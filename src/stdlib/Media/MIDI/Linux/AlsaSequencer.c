@@ -35,31 +35,6 @@ unsigned long long btrcPlatformMidiChanges(void) { return atomic_load(&changes);
 
 typedef struct BtrcMidiInputStorage BtrcMidiInputStorage;
 typedef struct BtrcMidiOutputStorage BtrcMidiOutputStorage;
-struct AlsaCodes;
-struct AlsaPacket;
-struct AlsaMessage;
-static inline const struct AlsaCodes* alsaCodes(void);
-static inline void alsaChanged(void);
-static inline void* alsaAcquire(int port);
-static inline void alsaRelease(int port);
-static inline int alsaClient(void *cursor);
-static inline int alsaPort(void *cursor, BtrcMidiDeviceRow *row);
-static inline int alsaRead(unsigned char *buffer, size_t capacity);
-static inline void alsaDecode(const unsigned char* data, struct AlsaPacket* packet);
-static inline int alsaEncode(void* output, const struct AlsaMessage* message, const unsigned char* bytes, unsigned int length);
-static inline int alsaWrite(const unsigned char* wire, size_t length);
-static inline void alsaWaitWritable(void);
-static inline int alsaLookup(int client, int port, struct BtrcMidiDeviceRow* row);
-static int createPort(const char* name, unsigned int capability);
-static inline void alsaDrop(int port);
-static inline void alsaBind(int port, void* input);
-static inline int alsaSubscribe(int client, int source, int port);
-static int alsaOpenDevice(void);
-static int alsaIdentifyClient(void);
-static void alsaNameClient(const char* name);
-static void alsaJoinReader(void);
-static void alsaCloseClient(void);
-static int alsaStartReader(int port);
 static inline int alsaOwnClient(void) { return alsa.client; }
 
 #include "AlsaSequencerPolicy.generated.h"

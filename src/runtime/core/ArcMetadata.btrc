@@ -6,6 +6,22 @@ struct BtrcInterfaceEntry {
 	const void* methods;
 };
 
+// Both compilers initialize these fields in order. A fallback descriptor
+// can live on the caller's stack. Never save its address in a suspended graph.
+struct BtrcArcType {
+	CFunction<void, void*, CFunction<void, volatile void*,
+		CFunction<void*, volatile void*, void*, void*, int>, const struct BtrcArcType*, void*>, void*> visit;
+	CFunction<void, void*> destroy;
+	CFunction<void, void*> hook;
+	CFunction<int, CFunction<void, void*>, void*, char*, size_t> guard;
+	CFunction<void, const char*> raise;
+	const struct BtrcInterfaceEntry* interfaces;
+	size_t interface_count;
+};
+
+@noThrow
+const struct BtrcArcType* arc_type_of(void* object, const struct BtrcArcType* fallback);
+
 @noThrow
 int strcmp(const char* left, const char* right);
 
@@ -35,4 +51,32 @@ bool arc_header_valid(bool live, bool queued, bool destroying, int references, i
 	}
 	if (references != 0 || edges != 0 || linked) { return false; }
 	return queued || (destroying && !deferred && !suppressed);
+}
+
+@noThrow
+const void* interface_try_methods(void* object, const char* name) {
+	const struct BtrcArcType* type = arc_type_of(object, null);
+	if (type == null) { return null; }
+	return interface_lookup(type->interfaces, type->interface_count, name);
+}
+
+// A leaf has a destructor but does not supply an edge visitor. It can
+// finish a traversal, but cannot start one as a cycle suspect.
+@noThrow
+const void* cycle_trace_descriptor(void* object, const void* fallback, int requireVisit) {
+	const struct BtrcArcType* type = arc_type_of(object, (const struct BtrcArcType*)fallback);
+	if (type == null || type->destroy == null) { return null; }
+	if (requireVisit != 0 && type->visit == null) { return null; }
+	return type;
+}
+
+@noThrow
+int cycle_locked_visiting(const void* descriptor) {
+	const struct BtrcArcType* type = (const struct BtrcArcType*)descriptor;
+	return type != null && type->visit != null ? 1 : 0;
+}
+
+@noThrow
+int cycle_visits_edges(void* object) {
+	return cycle_locked_visiting(arc_type_of(object, null));
 }

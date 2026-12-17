@@ -640,7 +640,7 @@ static inline int winPrepare(WinLaunch* launch, const char* executable, char** a
     __btrc_cond_value_1 = (!(!(argc <= 0)));
     if (!__btrc_cond_value_1) {
         int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = wos_quote(argv, ((size_t)argc), ((unsigned short*)0), ((size_t)0), (&size), ((size_t)32767))));
+        (void)((__btrc_call_result_2 = wos_quote(argv, ((size_t)argc), ((unsigned short*)0), ((size_t)0), (&size), ((size_t)BTRC_WOS_COMMAND_LINE_UNITS))));
         __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != 0)));
     }
     if (__btrc_cond_value_1) {
@@ -653,7 +653,7 @@ static inline int winPrepare(WinLaunch* launch, const char* executable, char** a
     __btrc_cond_value_5 = (!(!(launch->command == NULL)));
     if (!__btrc_cond_value_5) {
         int __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = wos_quote(argv, ((size_t)argc), launch->command, size, (&size), ((size_t)32767))));
+        (void)((__btrc_call_result_6 = wos_quote(argv, ((size_t)argc), launch->command, size, (&size), ((size_t)BTRC_WOS_COMMAND_LINE_UNITS))));
         __btrc_cond_value_5 = (!(!(__btrc_call_result_6 != 0)));
     }
     if (__btrc_cond_value_5) {
@@ -676,12 +676,15 @@ static inline void winCloseChild(WinChild* child) {
 }
 
 static inline bool winSpawn(WinLaunch* launch, WinStreams* streams, bool killOnDrop, WinChild* child) {
-    void* thread = NULL;
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winCreateSuspended(launch, streams, child, (&thread))));
-    if (!__btrc_call_result_1) {
+    WosProcess process = (WosProcess){0};
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = launchProcess(launch->image, launch->command, launch->environment, launch->directory, streams->input, streams->output, streams->errors, (&process), NULL)));
+    if (__btrc_call_result_1 != 0) {
         return false;
     }
+    (void)((child->pid = ((int)process.pid)));
+    (void)((child->process = process.process));
+    void* thread = process.thread;
     WinChild* __btrc_call_operand_2;
     void* __btrc_call_result_3;
     (void)((__btrc_call_operand_2 = child));

@@ -334,10 +334,7 @@ static int __btrc_os_getcwd_result(char* buffer, int capacity) {
 /* btrc-runtime-helper:end __btrc_os_getcwd_result */
 /* btrc-runtime-helper:begin __btrc_os_open_readonly */
 static inline int __btrc_os_open_readonly(const char* path) {
-#if !defined(__linux__)
-    (void)path;
-    return -1;
-#elif defined(O_CLOEXEC)
+#if defined(O_CLOEXEC)
     return open(path, O_RDONLY | O_CLOEXEC);
 #else
     int fd = open(path, O_RDONLY);
@@ -348,28 +345,16 @@ static inline int __btrc_os_open_readonly(const char* path) {
 /* btrc-runtime-helper:end __btrc_os_open_readonly */
 /* btrc-runtime-helper:begin __btrc_os_program_read */
 static inline int __btrc_os_program_read(int descriptor, char* buffer, int available) {
-#if defined(__linux__)
     if (descriptor < 0)
         return (int)readlink("/proc/self/exe", buffer, (size_t)available);
     ssize_t n = read(descriptor, buffer, (size_t)available);
     return n < 0 && errno == EINTR ? -2 : (int)n;
-#else
-    (void)descriptor; (void)buffer; (void)available;
-    return -1;
-#endif
 }
 /* btrc-runtime-helper:end __btrc_os_program_read */
 /* btrc-runtime-helper:begin __btrc_os_apple_executable */
-#if defined(__APPLE__)
 #include <mach-o/dyld.h>
-#endif
 static inline int __btrc_os_apple_executable(char* path, unsigned int* length) {
-#if defined(__APPLE__)
     return _NSGetExecutablePath(path, length);
-#else
-    (void)path; (void)length;
-    return -1;
-#endif
 }
 /* btrc-runtime-helper:end __btrc_os_apple_executable */
 /* btrc-runtime-helper:begin __btrc_os_program_name */
@@ -481,10 +466,7 @@ static unsigned long long __btrc_posix_total_memory_bytes(void) {
 #elif defined(__APPLE__)
     uint64_t memsize = 0ULL;
     size_t size = sizeof(memsize);
-    if (sysctlbyname("hw.memsize", &memsize, &size, NULL, (size_t)0) == 0 && memsize > 0ULL) {
-        return (unsigned long long)memsize;
-    }
-    return 0ULL;
+    return sysctlbyname("hw.memsize", &memsize, &size, NULL, 0) == 0 ? memsize : 0ULL;
 #elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGE_SIZE)
     long pages = sysconf(_SC_PHYS_PAGES);
     long page_size = sysconf(_SC_PAGE_SIZE);
@@ -494,11 +476,14 @@ static unsigned long long __btrc_posix_total_memory_bytes(void) {
 #endif
 }
 /* btrc-runtime-helper:end __btrc_posix_total_memory_bytes */
+/* btrc-runtime-helper:begin __btrc_os_bus_wait */
+static inline int __btrc_os_bus_wait(int fd, int writing, int timeout_ms) {
+    struct pollfd request = { fd, writing ? POLLOUT : POLLIN, 0 };
+    return poll(&request, 1, timeout_ms);
+}
+/* btrc-runtime-helper:end __btrc_os_bus_wait */
 /* btrc-runtime-helper:begin __btrc_os_bus_send */
 static inline int __btrc_os_bus_send(int fd, const unsigned char* bytes, size_t count, int attachment) {
-#if defined(__linux__) && !defined(__ANDROID__)
-    struct pollfd pfd = { fd, POLLOUT, 0 };
-    if (poll(&pfd, 1, 2000) <= 0) return -1;
     struct msghdr msg;
     memset(&msg, 0, sizeof(msg));
     struct iovec iov = { (void*)bytes, count };
@@ -524,28 +509,16 @@ static inline int __btrc_os_bus_send(int fd, const unsigned char* bytes, size_t 
 #endif
     ssize_t sent = sendmsg(fd, &msg, flags);
     return sent < 0 && errno == EINTR ? -2 : (int)sent;
-#else
-    (void)fd; (void)bytes; (void)count; (void)attachment;
-    return -1;
-#endif
 }
 /* btrc-runtime-helper:end __btrc_os_bus_send */
 /* btrc-runtime-helper:begin __btrc_os_bus_recv */
 static inline int __btrc_os_bus_recv(int fd, unsigned char* bytes, size_t count) {
-#if defined(__linux__) && !defined(__ANDROID__)
-    struct pollfd pfd = { fd, POLLIN, 0 };
-    if (poll(&pfd, 1, 2000) <= 0) return -1;
     ssize_t got = recv(fd, bytes, count, 0);
     return got < 0 && errno == EINTR ? -2 : (int)got;
-#else
-    (void)fd; (void)bytes; (void)count;
-    return -1;
-#endif
 }
 /* btrc-runtime-helper:end __btrc_os_bus_recv */
 /* btrc-runtime-helper:begin __btrc_os_bus_connect */
 static inline int __btrc_os_bus_connect(void) {
-#if defined(__linux__) && !defined(__ANDROID__)
     struct sockaddr_un sa;
     memset(&sa, 0, sizeof(sa));
     sa.sun_family = AF_UNIX;
@@ -562,9 +535,6 @@ static inline int __btrc_os_bus_connect(void) {
 #endif
     if (connect(fd, (struct sockaddr*)&sa, sizeof(sa)) != 0) { close(fd); return -1; }
     return fd;
-#else
-    return -1;
-#endif
 }
 /* btrc-runtime-helper:end __btrc_os_bus_connect */
 /* btrc-runtime-helper:begin __btrc_os_workspace_bind */

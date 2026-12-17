@@ -2569,43 +2569,17 @@ static const char* webScratch(void) { return gWebDomJsScratch; }
 static bool webHasPage(void) { return false; }
 static double btrcJsWebLinearMemoryMb(void) { return 0.0; }
 static const char* webScratch(void) { return ""; }
-static void btrcJsDomInit(void) {}
-static void btrcJsDriverInstall(void) {}
-static void btrcJsDriverUninstall(void) {}
 static double btrcJsViewportWidth(void) { return 0; }
 static double btrcJsViewportHeight(void) { return 0; }
 static double btrcJsDevicePixelRatio(void) { return 0; }
 static int btrcJsInputModality(void) { return 0; }
 static double btrcJsSafeAreaInset(int side) { (void)side; return 0; }
-static void btrcJsSetDocumentTitle(const char* titlePtr) { (void)titlePtr; }
 static int btrcJsModifierState(void) { return 0; }
-static void btrcJsElementCreate(int elementId, int kind, const char* textPtr, const char* selectorPtr) { (void)elementId; (void)kind; (void)textPtr; (void)selectorPtr; }
-static void btrcJsElementDestroy(int elementId) { (void)elementId; }
-static void btrcJsElementMountRoot(int elementId, int visible) { (void)elementId; (void)visible; }
-static void btrcJsWindowPresentSheet(int windowId, int parentWindowId, int appearance) { (void)windowId; (void)parentWindowId; (void)appearance; }
-static void btrcJsWindowDismissSheet(int windowId) { (void)windowId; }
-static void btrcJsWindowSetAppearance(int elementId, int appearance, int local) { (void)elementId; (void)appearance; (void)local; }
-static void btrcJsWindowSetDisplayFrameActive(int windowId, int active) { (void)windowId; (void)active; }
-static void btrcJsElementInsertChild(int parentId, int childId, int index) { (void)parentId; (void)childId; (void)index; }
-static void btrcJsElementRemoveChild(int parentId, int childId) { (void)parentId; (void)childId; }
 static int btrcJsButtonSize(int elementId, int* outW, int* outH) { (void)elementId; (void)outW; (void)outH; return 0; }
-static void btrcJsElementFocus(int elementId) { (void)elementId; }
-static void btrcJsGridSpacing(int id, double columns, double rows) { (void)id; (void)columns; (void)rows; }
 static int btrcJsWaitForEvents(double timeoutMs) { (void)timeoutMs; return 0; }
-static void btrcJsWakeWaiter(void) {}
-static void btrcJsScheduleWakeAt(double delayMs) { (void)delayMs; }
-static void btrcJsClipboardWrite(const char* textPtr) { (void)textPtr; }
-static void btrcJsAlert(const char* titlePtr, const char* msgPtr) { (void)titlePtr; (void)msgPtr; }
-static void btrcJsWindowSetBatchActive(int windowId, int active) { (void)windowId; (void)active; }
 static int btrcJsDialog(const char* titlePtr, const char* msgPtr, const char* labelsPtr, int count, const char* cancelPtr, const char* defPtr, const char* phPtr) {
 	(void)titlePtr; (void)msgPtr; (void)labelsPtr; (void)count; (void)cancelPtr; (void)defPtr; (void)phPtr; return -1;
 }
-static void btrcJsMenuCreate(int menuId) { (void)menuId; }
-static void btrcJsMenuAddItem(int menuId, int parentRow, int kind, int leaf, const char* titlePtr, int enabled, int checked, const char* shortcutPtr) { (void)menuId; (void)parentRow; (void)kind; (void)leaf; (void)titlePtr; (void)enabled; (void)checked; (void)shortcutPtr; }
-static void btrcJsMenuInstallBar(int menuId) { (void)menuId; }
-static void btrcJsMenuShowContext(int menuId, int anchorId, double x, double y) { (void)menuId; (void)anchorId; (void)x; (void)y; }
-static void btrcJsMenuDismiss(int menuId) { (void)menuId; }
-static void btrcJsMenuDestroy(int menuId) { (void)menuId; }
 static int btrcJsExecEdit(const char* command) { (void)command; return 0; }
 static int btrcJsSelectText(void) { return 0; }
 static int btrcJsPasteText(void) { return 0; }
@@ -2615,8 +2589,6 @@ static int btrcJsChooseFileAsync(int requestId, int mode, const char* defaultNam
 static int btrcJsDownloadFile(const char* pathPtr) { (void)pathPtr; return 0; }
 static int btrcJsMeasureText(const char* textPtr, const char* familyPtr, double pixelSize, int weight, double* metrics, double* widths) { (void)textPtr; (void)familyPtr; (void)pixelSize; (void)weight; (void)metrics; (void)widths; return 0; }
 static int btrcJsRasterizeTextInto(const char* textPtr, const char* familyPtr, double pixelSize, int weight, int width, int height, int left, int baseline, unsigned char* dstPtr) { (void)textPtr; (void)familyPtr; (void)pixelSize; (void)weight; (void)width; (void)height; (void)left; (void)baseline; (void)dstPtr; return 0; }
-static void btrcJsCaptureSetLayer(int elementId, int width, int height, const unsigned char* pixelsPtr) { (void)elementId; (void)width; (void)height; (void)pixelsPtr; }
-static void btrcJsCaptureClearLayers(void) {}
 static int btrcJsCaptureMeasure(int elementId, double* measurement) { (void)elementId; (void)measurement; return 0; }
 static int btrcJsCaptureRenderInto(int elementId, int pxW, int pxH, double dpr, unsigned char* dstPtr) { (void)elementId; (void)pxW; (void)pxH; (void)dpr; (void)dstPtr; return 0; }
 static int btrcJsCanvasConfigureWebGPU(int elementId, int pixelWidth, int pixelHeight, int hdr) { (void)elementId; (void)pixelWidth; (void)pixelHeight; (void)hdr; return 0; }
@@ -2639,93 +2611,6 @@ static struct WebDestroyQueue* webDestroyQueue(void);
 #include "WebDomPolicy.generated.h"
 #include "WebElements.generated.h"
 
-/* Check the private provider's IDs against the browser ABI. */
-#define WEB_ELEMENT(name) _Static_assert((int)WEB_##name == (int)BTRC_WEB_DOM_ELEMENT_##name, "web element " #name)
-WEB_ELEMENT(WINDOW);
-WEB_ELEMENT(CONTAINER);
-WEB_ELEMENT(BUTTON);
-WEB_ELEMENT(LABEL);
-WEB_ELEMENT(TEXT_INPUT);
-WEB_ELEMENT(CANVAS);
-WEB_ELEMENT(IMAGE);
-WEB_ELEMENT(PROGRESS);
-WEB_ELEMENT(METER);
-WEB_ELEMENT(SLIDER);
-WEB_ELEMENT(SELECT);
-WEB_ELEMENT(IFRAME);
-WEB_ELEMENT(SWITCH);
-WEB_ELEMENT(SEGMENTED);
-#undef WEB_ELEMENT
-_Static_assert((int)WEB_LIGHT == (int)BTRC_WEB_DOM_APPEARANCE_LIGHT &&
-               (int)WEB_DARK == (int)BTRC_WEB_DOM_APPEARANCE_DARK, "web appearance");
-#define WEB_EVENT(name, kind) _Static_assert((int)WEB_##name == (int)BTRC_WEB_DOM_EVENT_##kind, "web event " #name)
-WEB_EVENT(MOVE, POINTER_MOVE);
-WEB_EVENT(DOWN, POINTER_DOWN);
-WEB_EVENT(UP, POINTER_UP);
-WEB_EVENT(WHEEL, WHEEL);
-WEB_EVENT(KEY_DOWN, KEY_DOWN);
-WEB_EVENT(KEY_UP, KEY_UP);
-WEB_EVENT(CLICK, CLICK);
-WEB_EVENT(MAGNIFY, MAGNIFY);
-WEB_EVENT(TOUCH, TOUCH);
-WEB_EVENT(COMMIT, COMMIT);
-WEB_EVENT(CANCEL, CANCEL);
-WEB_EVENT(SLIDER_INPUT, SLIDER_INPUT);
-WEB_EVENT(SLIDER_COMMIT, SLIDER_COMMIT);
-WEB_EVENT(SELECT_CHANGE, SELECT_CHANGE);
-WEB_EVENT(SLIDER_RESET, SLIDER_RESET);
-WEB_EVENT(LIVE_RESIZE_START, LIVE_RESIZE_START);
-WEB_EVENT(LIVE_RESIZE_END, LIVE_RESIZE_END);
-#undef WEB_EVENT
-
-#define WEB_ID(name, abi) _Static_assert((int)WEB_##name == (int)BTRC_WEB_DOM_##abi, "web " #name)
-WEB_ID(CURSOR_DEFAULT, CURSOR_DEFAULT);
-WEB_ID(CURSOR_TEXT, CURSOR_TEXT);
-WEB_ID(CURSOR_POINTER, CURSOR_POINTER);
-WEB_ID(CURSOR_CROSSHAIR, CURSOR_CROSSHAIR);
-WEB_ID(CURSOR_RESIZE_EW, CURSOR_RESIZE_EW);
-WEB_ID(CURSOR_RESIZE_NS, CURSOR_RESIZE_NS);
-WEB_ID(CURSOR_OPEN_HAND, CURSOR_OPEN_HAND);
-WEB_ID(CURSOR_CLOSED_HAND, CURSOR_CLOSED_HAND);
-WEB_ID(CURSOR_RESIZE_NWSE, CURSOR_RESIZE_NWSE);
-WEB_ID(CURSOR_RESIZE_NESW, CURSOR_RESIZE_NESW);
-WEB_ID(CURSOR_COPY, CURSOR_COPY);
-WEB_ID(CURSOR_MOVE, CURSOR_MOVE);
-WEB_ID(CURSOR_NOT_ALLOWED, CURSOR_NOT_ALLOWED);
-WEB_ID(CURSOR_NONE, CURSOR_NONE);
-WEB_ID(NONE, EVENT_NONE);
-WEB_ID(QUIT, EVENT_QUIT);
-WEB_ID(WAKE, EVENT_WAKE);
-WEB_ID(RESIZE, EVENT_RESIZE);
-WEB_ID(INPUT, EVENT_INPUT);
-WEB_ID(MENU_CHOSEN, EVENT_MENU_CHOSEN);
-WEB_ID(MENU_DISMISSED, EVENT_MENU_DISMISSED);
-WEB_ID(FILE_PICKER_DONE, EVENT_FILE_PICKER_DONE);
-WEB_ID(DIRECTORY_PICKER_DONE, EVENT_DIRECTORY_PICKER_DONE);
-WEB_ID(DISPLAY_FRAME, EVENT_DISPLAY_FRAME);
-WEB_ID(WINDOW_MODE_CHANGED, EVENT_WINDOW_MODE_CHANGED);
-WEB_ID(POINTER_MOTION_RELATIVE, EVENT_POINTER_MOTION_RELATIVE);
-WEB_ID(WINDOW_MODE_FULL_SCREEN, WINDOW_MODE_FULL_SCREEN);
-WEB_ID(WINDOW_MODE_POINTER_LOCK, WINDOW_MODE_POINTER_LOCK);
-WEB_ID(WINDOW_MODE_KEYBOARD_GRAB, WINDOW_MODE_KEYBOARD_GRAB);
-WEB_ID(WINDOW_MODE_REQUESTED, WINDOW_MODE_REQUESTED);
-WEB_ID(WINDOW_MODE_USER, WINDOW_MODE_USER);
-WEB_ID(WINDOW_MODE_FOCUS_LOST, WINDOW_MODE_FOCUS_LOST);
-WEB_ID(WINDOW_MODE_REFUSED, WINDOW_MODE_REFUSED);
-WEB_ID(APPEARANCE_SYSTEM, APPEARANCE_SYSTEM);
-WEB_ID(MENU_ITEM_ACTION, MENU_ITEM_ACTION);
-WEB_ID(MENU_ITEM_SUBMENU, MENU_ITEM_SUBMENU);
-WEB_ID(MENU_ITEM_STANDARD_EDIT, MENU_ITEM_STANDARD_EDIT);
-WEB_ID(STANDARD_EDIT_CUT, STANDARD_EDIT_CUT);
-WEB_ID(STANDARD_EDIT_COPY, STANDARD_EDIT_COPY);
-WEB_ID(STANDARD_EDIT_PASTE, STANDARD_EDIT_PASTE);
-WEB_ID(STANDARD_EDIT_SELECT_ALL, STANDARD_EDIT_SELECT_ALL);
-WEB_ID(PICKER_PENDING, PICKER_PENDING);
-WEB_ID(PICKER_SELECTED, PICKER_SELECTED);
-WEB_ID(PICKER_CANCELLED, PICKER_CANCELLED);
-WEB_ID(PICKER_FAILED, PICKER_FAILED);
-WEB_ID(PICKER_UNAVAILABLE, PICKER_UNAVAILABLE);
-#undef WEB_ID
 _Static_assert(WEB_MODE_CHANGE_CAPACITY > 0 && (WEB_MODE_CHANGE_CAPACITY & (WEB_MODE_CHANGE_CAPACITY - 1)) == 0,
 	"the mode change ring needs a power-of-two capacity");
 
@@ -2734,98 +2619,10 @@ static BtrcWebDomState* webState(void) { return &gWebDomState; }
 
 #ifdef __EMSCRIPTEN__
 _Static_assert(sizeof(WebContact) == 3 * sizeof(double), "browser touch record");
-BTRC_WEB_KEEPALIVE WebContact* btrcWebDomTouchBufferFromJs(int active, int changed) {
-	return webTouchBuffer(active, changed);
-}
-
-BTRC_WEB_KEEPALIVE void btrcWebDomTouchFromJs(int id, int phase, int active, int changed,
-	double left, double top, double width, double height, int modifiers, double timestampMs) {
-	webTouchEvent(id, phase, active, changed, left, top, width, height, modifiers, timestampMs);
-}
-
 BTRC_WEB_KEEPALIVE char* btrcWebDomKeyBufferFromJs(void) { return gWebDomState.browserKey; }
-
-BTRC_WEB_KEEPALIVE int btrcWebDomKeyCodeFromJs(int character, int length, int fallback) {
-	return webBrowserKey(character, length, fallback);
-}
-
-BTRC_WEB_KEEPALIVE void btrcWebDomWakeTimerFromJs(int modifiers) { webWakeTimerFired(modifiers); }
-
-BTRC_WEB_KEEPALIVE void btrcWebDomLiveResizeFromJs(int active, double width, double height, int modifiers) {
-	webLiveResize(active != 0, width, height, modifiers);
-}
-
-BTRC_WEB_KEEPALIVE int btrcWebDomWheelFromJs(int id, double x, double y, double dx, double dy, int modifiers, int precise, int zoom) {
-	return webWheel(id, x, y, dx, dy, modifiers, precise != 0, zoom != 0);
-}
-
-BTRC_WEB_KEEPALIVE void btrcWebDomGestureFromJs(int id, int phase, double x, double y, double scale, int modifiers) {
-	webGesture(id, phase, x, y, scale, modifiers);
-}
-
-BTRC_WEB_KEEPALIVE int btrcWebDomSliderFromJs(int id, int kind, double value, int start, int modifiers) {
-	return webSliderEvent(id, kind, value, start != 0, modifiers);
-}
-
-BTRC_WEB_KEEPALIVE int btrcWebDomTextActionFromJs(int id, int key, int search, int composing, int modifiers) {
-	return webTextAction(id, key, search != 0, composing != 0, modifiers, gWebDomJsScratch);
-}
-
-BTRC_WEB_KEEPALIVE void btrcWebDomNotifyResize(double width, double height, double dpr) { webNotifyResize(width, height, dpr); }
-BTRC_WEB_KEEPALIVE int btrcWebDomHandleKeyDown(int keyCode, int modifiers) { return webHandleKeyDown(keyCode, modifiers); }
-BTRC_WEB_KEEPALIVE int btrcWebDomMenuBarKeyFromJs(int key) { return webMenuBarKey(key); }
-BTRC_WEB_KEEPALIVE int btrcWebDomMenuKeyFromJs(int key, int index, int count, int child, int submenu) {
-	return webMenuKey(key, index, count, child != 0, submenu != 0);
-}
-BTRC_WEB_KEEPALIVE void btrcWebDomMenuActivatedFromJs(int menuId, int rowIndex) { webMenuActivatedFromJs(menuId, rowIndex); }
-BTRC_WEB_KEEPALIVE void btrcWebDomMenuDismissedFromJs(int menuId) { webMenuDismissedFromJs(menuId); }
-BTRC_WEB_KEEPALIVE void btrcWebDomDisplayFrameFromJs(int windowId, double timestampMs, double targetTimestampMs, int refreshRateMillihertz, double displayScale) { webDisplayFrameFromJs(windowId, timestampMs, targetTimestampMs, refreshRateMillihertz, displayScale); }
-
-BTRC_WEB_KEEPALIVE void btrcWebDomPushEventFromJs(
-	int kind,
-	int targetId,
-	double x,
-	double y,
-	double deltaX,
-	double deltaY,
-	int button,
-	int keyCode,
-	int modifiers,
-	double value,
-	int intData,
-	int useScratchText
-) {
-	webBrowserEvent(kind, targetId, x, y, deltaX, deltaY, button, keyCode, modifiers, value, intData, useScratchText != 0);
-}
 
 BTRC_WEB_KEEPALIVE void btrcWebDomPickerFinishFromJs(int requestId, int isDirectory, int notify, int state) {
 	webPickerFinish(requestId, isDirectory != 0, notify != 0, state, gWebDomJsScratch, gWebDomJsScratchErr);
-}
-
-BTRC_WEB_KEEPALIVE void btrcWebDomModeErrorFromJs(int mode) { webModeError(mode); }
-
-BTRC_WEB_KEEPALIVE int btrcWebDomPointerLockChangeFromJs(int windowId, int focusLost, int pending) {
-	return webPointerLockChanged(windowId, focusLost != 0, pending != 0);
-}
-
-BTRC_WEB_KEEPALIVE void btrcWebDomModeHolderFromJs(int mode, int windowId, int focusLost) {
-	webModeHolderChanged(mode, windowId, focusLost != 0);
-}
-
-BTRC_WEB_KEEPALIVE void btrcWebDomModeFailedFromJs(int mode, int serial) {
-	webModeRequestFailed(mode, serial);
-}
-
-BTRC_WEB_KEEPALIVE void btrcWebDomModeGrantedFromJs(int mode, int serial) {
-	webKeyboardLockGranted(mode, serial);
-}
-
-BTRC_WEB_KEEPALIVE void btrcWebDomDocumentBlurredFromJs(void) {
-	webDocumentBlurred();
-}
-
-BTRC_WEB_KEEPALIVE void btrcWebDomPointerLockMovedFromJs(double deltaX, double deltaY, double timeMs) {
-	webPointerLockMoved(deltaX, deltaY, timeMs);
 }
 #else
 void btrcWebDomTestSetModeSupport(int modeMask) { webTestSetModeSupport(modeMask); }

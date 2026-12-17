@@ -129,6 +129,10 @@ typedef struct CudaDimensions CudaDimensions;
 #define BTRC_FWD_btrc_Span_BtrcGpuBuffer_p1
 typedef struct btrc_Span_BtrcGpuBuffer_p1 btrc_Span_BtrcGpuBuffer_p1;
 #endif
+#ifndef BTRC_FWD_btrc_Span_GpuErrorArg
+#define BTRC_FWD_btrc_Span_GpuErrorArg
+typedef struct btrc_Span_GpuErrorArg btrc_Span_GpuErrorArg;
+#endif
 #ifndef BTRC_FWD_btrc_Span_char
 #define BTRC_FWD_btrc_Span_char
 typedef struct btrc_Span_char btrc_Span_char;
@@ -182,6 +186,14 @@ enum {
 #define BTRC_DECL_btrc_Span_BtrcGpuBuffer_p1
 struct btrc_Span_BtrcGpuBuffer_p1 {
     BtrcGpuBuffer** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_GpuErrorArg
+#define BTRC_DECL_btrc_Span_GpuErrorArg
+struct btrc_Span_GpuErrorArg {
+    GpuErrorArg* data;
     size_t length;
 };
 #endif
@@ -454,6 +466,18 @@ struct CudaDimensions {
     float beta;
 };
 
+static inline void cudaDeleteDevice(BtrcGpuDevice* device);
+static inline const CudaLibraries* cudaDriverLibraries(void);
+static inline bool cudaEnsureBlasLibrary(void);
+static inline int cudaGemmBatchedEx(cublasContext* blas, const CudaDimensions* dims);
+static inline int cudaGemmEx(cublasContext* blas, const CudaDimensions* dims);
+static inline CudaLimits* cudaLimits(BtrcGpuDevice* device);
+static inline void cudaLock(BtrcGpuDevice* device);
+static inline BtrcGpuDevice* cudaNewDevice(void);
+static inline int cudaSgemm(cublasContext* blas, const CudaDimensions* dims);
+static inline int cudaSgemmBatched(cublasContext* blas, const CudaDimensions* dims);
+static inline CudaState* cudaState(BtrcGpuDevice* device);
+static inline void cudaUnlock(BtrcGpuDevice* device);
 static inline const char* cudaDriverStatus(int code, uint32_t* status);
 static inline const char* cudaBlasStatus(int code, uint32_t* status);
 static inline const char* cudaResultName(int code, bool blas, uint32_t* status, char* scratch, size_t size);
@@ -1104,7 +1128,17 @@ static inline const char* cudaResultName(int code, bool blas, uint32_t* status, 
     if (name != NULL) {
         return name;
     }
-    (void)(cudaFormatCode(scratch, size, "error %d", code));
+    char* __btrc_call_operand_4;
+    size_t __btrc_call_operand_5;
+    char* __btrc_call_operand_6;
+    GpuErrorArg __btrc_call_operand_7;
+    int __btrc_call_result_8;
+    (void)((__btrc_call_operand_4 = scratch));
+    (void)((__btrc_call_operand_5 = size));
+    (void)((__btrc_call_operand_6 = "error %d"));
+    (void)((__btrc_call_operand_7 = driver_signed(code)));
+    (void)((__btrc_call_result_8 = driver_format1(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+    (void)(__btrc_call_result_8);
     return scratch;
 }
 
@@ -1118,7 +1152,19 @@ static inline bool cudaCheckResult(BtrcGpuError* error, int code, const char* op
     if (blas || ((code != CUDA_EVENT_BUSY) && (code != CUDA_EVENT_TIMEOUT))) {
         (void)(cudaReportError(((int32_t)status)));
     }
-    (void)(cudaFailPair(error, status, "%s: %s", operation, name));
+    BtrcGpuError* __btrc_call_operand_1;
+    uint32_t __btrc_call_operand_2;
+    char* __btrc_call_operand_3;
+    GpuErrorArg __btrc_call_operand_4;
+    GpuErrorArg __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_operand_1 = error));
+    (void)((__btrc_call_operand_2 = status));
+    (void)((__btrc_call_operand_3 = "%s: %s"));
+    (void)((__btrc_call_operand_4 = driver_string(operation)));
+    (void)((__btrc_call_operand_5 = driver_string(name)));
+    (void)((__btrc_call_result_6 = driver_error2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    (void)(__btrc_call_result_6);
     return false;
 }
 
@@ -1161,7 +1207,17 @@ static inline void cudaMarkLost(BtrcGpuDevice* device, const BtrcGpuError* cause
         return;
     }
     (void)((queue->lost = true));
-    (void)(cudaFailName((&queue->lostError), BTRC_GPU_DEVICE_LOST, "the CUDA device was lost: %.200s", cause->message));
+    BtrcGpuError* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    char* __btrc_call_operand_4;
+    GpuErrorArg __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_operand_2 = (&queue->lostError)));
+    (void)((__btrc_call_operand_3 = BTRC_GPU_DEVICE_LOST));
+    (void)((__btrc_call_operand_4 = "the CUDA device was lost: %.200s"));
+    (void)((__btrc_call_operand_5 = driver_string(cause->message)));
+    (void)((__btrc_call_result_6 = driver_error1(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    (void)(__btrc_call_result_6);
     return;
 }
 
@@ -1377,14 +1433,14 @@ static inline CudaBlock* cudaPoolAllocate(BtrcGpuDevice* device, uint64_t size, 
         }
         CudaBlock* block = ((CudaBlock*)calloc(((size_t)1), sizeof(CudaBlock)));
         if (block == NULL) {
-            (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record"));
+            (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record"));
             return ((CudaBlock*)0);
         }
         if (slab == NULL) {
             (void)((slab = ((CudaSlab*)calloc(((size_t)1), sizeof(CudaSlab)))));
             if (slab == NULL) {
                 (void)(free(block));
-                (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record"));
+                (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record"));
                 return ((CudaBlock*)0);
             }
             (void)((slab->capacity = CUDA_SLAB_SIZE));
@@ -1417,7 +1473,7 @@ static inline CudaBlock* cudaPoolAllocate(BtrcGpuDevice* device, uint64_t size, 
         return block;
     }
     if (((unsigned long long)size) > ((unsigned long long)(((unsigned long long)(~((uint64_t)0))) - ((unsigned long long)(((unsigned long long)((uint64_t)CUDA_LARGE_GRANULE)) - ((unsigned long long)1u)))))) {
-        (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA device allocation size overflows"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA device allocation size overflows"));
         return ((CudaBlock*)0);
     }
     uint64_t granuleMask = (((unsigned long long)((uint64_t)CUDA_LARGE_GRANULE)) - ((unsigned long long)1u));
@@ -1445,7 +1501,7 @@ static inline CudaBlock* cudaPoolAllocate(BtrcGpuDevice* device, uint64_t size, 
     }
     CudaBlock* block = ((CudaBlock*)calloc(((size_t)1), sizeof(CudaBlock)));
     if (block == NULL) {
-        (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record"));
         return ((CudaBlock*)0);
     }
     BtrcGpuError* __btrc_call_operand_15;
@@ -1550,21 +1606,49 @@ static inline bool cudaCompileModule(BtrcGpuPipeline* pipeline, const BtrcGpuSha
     }
     (void)(cudaReportError(((int32_t)status)));
     if (loaded) {
-        (void)(cudaFailShader(error, status, "shader '%s': cuModuleGetFunction(%s): %s", pipeline->shader->name, payload->entry, reason));
+        BtrcGpuError* __btrc_call_operand_3;
+        uint32_t __btrc_call_operand_4;
+        char* __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_operand_3 = error));
+        (void)((__btrc_call_operand_4 = status));
+        (void)((__btrc_call_operand_5 = "shader '%s': cuModuleGetFunction(%s): %s"));
+        (void)((__btrc_call_operand_6 = driver_string(pipeline->shader->name)));
+        (void)((__btrc_call_operand_7 = driver_string(payload->entry)));
+        (void)((__btrc_call_operand_8 = driver_string(reason)));
+        (void)((__btrc_call_result_9 = driver_error3(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+        (void)(__btrc_call_result_9);
     } else {
         (void)((pipeline->module = NULL));
-        size_t __btrc_storage_index_3;
-        (void)(((__btrc_storage_index_3 = (sizeof(log) - ((size_t)1))), (log[__btrc_storage_index_3] = ((char)0))));
+        size_t __btrc_storage_index_10;
+        (void)(((__btrc_storage_index_10 = (sizeof(log) - ((size_t)1))), (log[__btrc_storage_index_10] = ((char)0))));
         {
             size_t i = 0;
             for (; (log[i] != ((char)0)); ((void)(i++))) {
                 if (((log[i] == ((char)10)) || (log[i] == ((char)13))) || (log[i] == ((char)9))) {
-                    size_t __btrc_storage_index_4;
-                    (void)(((__btrc_storage_index_4 = i), (log[__btrc_storage_index_4] = ((char)32))));
+                    size_t __btrc_storage_index_11;
+                    (void)(((__btrc_storage_index_11 = i), (log[__btrc_storage_index_11] = ((char)32))));
                 }
             }
         }
-        (void)(cudaFailShader(error, status, "shader '%s': cuModuleLoadDataEx: %s: %s", pipeline->shader->name, reason, log));
+        BtrcGpuError* __btrc_call_operand_12;
+        uint32_t __btrc_call_operand_13;
+        char* __btrc_call_operand_14;
+        GpuErrorArg __btrc_call_operand_15;
+        GpuErrorArg __btrc_call_operand_16;
+        GpuErrorArg __btrc_call_operand_17;
+        bool __btrc_call_result_18;
+        (void)((__btrc_call_operand_12 = error));
+        (void)((__btrc_call_operand_13 = status));
+        (void)((__btrc_call_operand_14 = "shader '%s': cuModuleLoadDataEx: %s: %s"));
+        (void)((__btrc_call_operand_15 = driver_string(pipeline->shader->name)));
+        (void)((__btrc_call_operand_16 = driver_string(reason)));
+        (void)((__btrc_call_operand_17 = driver_string(log)));
+        (void)((__btrc_call_result_18 = driver_error3(__btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+        (void)(__btrc_call_result_18);
     }
     return false;
 }
@@ -1625,25 +1709,47 @@ static inline bool cudaSetSpecializations(const BtrcGpuShaderDescriptor* shader,
         uint32_t index = 0u;
         for (; (index < shader->specializationCount); ((void)(index++))) {
             char declaration[96];
-            int prefix = cudaSpecPrefix(declaration, sizeof(declaration), "\n.const .align 8 .u64 __btrc_spec_%u = 0x", index);
+            char* __btrc_call_operand_1;
+            size_t __btrc_call_operand_2;
+            char* __btrc_call_operand_3;
+            GpuErrorArg __btrc_call_operand_4;
+            int __btrc_call_result_5;
+            (void)((__btrc_call_operand_1 = declaration));
+            (void)((__btrc_call_operand_2 = sizeof(declaration)));
+            (void)((__btrc_call_operand_3 = "\n.const .align 8 .u64 __btrc_spec_%u = 0x"));
+            (void)((__btrc_call_operand_4 = driver_number(index)));
+            (void)((__btrc_call_result_5 = driver_format1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+            int prefix = __btrc_call_result_5;
             size_t digits = image.length;
             while (((cursor < image.length) && (prefix > 0)) && (((size_t)prefix) < sizeof(declaration))) {
                 size_t line = cudaPtxFind(image, cursor, ((char)10));
                 if (line == image.length) {
                     break;
                 }
-                bool __btrc_call_result_1;
-                (void)((__btrc_call_result_1 = cudaPtxStarts(image, line, declaration)));
-                if (__btrc_call_result_1) {
+                bool __btrc_call_result_6;
+                (void)((__btrc_call_result_6 = cudaPtxStarts(image, line, declaration)));
+                if (__btrc_call_result_6) {
                     (void)((digits = (line + ((size_t)prefix))));
                     break;
                 }
                 (void)((cursor = (line + ((size_t)1))));
             }
-            bool __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = cudaPtxStarts(image, digits, "0000000000000000;")));
-            if (!__btrc_call_result_2) {
-                (void)(cudaFailBinding(error, BTRC_GPU_SHADER_REJECTED, "shader '%s': PTX has no specialization constant at index %u", shader->name, index));
+            bool __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = cudaPtxStarts(image, digits, "0000000000000000;")));
+            if (!__btrc_call_result_13) {
+                BtrcGpuError* __btrc_call_operand_7;
+                int __btrc_call_operand_8;
+                char* __btrc_call_operand_9;
+                GpuErrorArg __btrc_call_operand_10;
+                GpuErrorArg __btrc_call_operand_11;
+                bool __btrc_call_result_12;
+                (void)((__btrc_call_operand_7 = error));
+                (void)((__btrc_call_operand_8 = BTRC_GPU_SHADER_REJECTED));
+                (void)((__btrc_call_operand_9 = "shader '%s': PTX has no specialization constant at index %u"));
+                (void)((__btrc_call_operand_10 = driver_string(shader->name)));
+                (void)((__btrc_call_operand_11 = driver_number(index)));
+                (void)((__btrc_call_result_12 = driver_error2(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+                (void)(__btrc_call_result_12);
                 return false;
             }
             uint64_t bits = ((shader->specializationValues == NULL) ? ((uint64_t)0) : shader->specializationValues[index]);
@@ -1652,9 +1758,9 @@ static inline bool cudaSetSpecializations(const BtrcGpuShaderDescriptor* shader,
                 size_t i = cursor;
                 for (; (i > digits); ((void)(i--))) {
                     int nibble = ((int)(((unsigned long long)bits) & ((unsigned long long)15u)));
-                    btrc_Span_char __btrc_span_3;
-                    size_t __btrc_span_index_4;
-                    (void)(((__btrc_span_3 = output), (__btrc_span_index_4 = (i - ((size_t)1))), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = ((char)(nibble + ((nibble < 10) ? 48 : 87)))), true) : false)));
+                    btrc_Span_char __btrc_span_14;
+                    size_t __btrc_span_index_15;
+                    (void)(((__btrc_span_14 = output), (__btrc_span_index_15 = (i - ((size_t)1))), (((__btrc_span_14.data != NULL) && (__btrc_span_index_15 < __btrc_span_14.length)) ? ((__btrc_span_14.data[__btrc_span_index_15] = ((char)(nibble + ((nibble < 10) ? 48 : 87)))), true) : false)));
                     (void)((bits = (bits >> 4u)));
                 }
             }
@@ -1666,34 +1772,44 @@ static inline bool cudaSetSpecializations(const BtrcGpuShaderDescriptor* shader,
 static inline char* cudaSpecialize(const BtrcGpuShaderDescriptor* shader, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 image, BtrcGpuError* error) {
     char* text = ((char*)malloc((image.length + ((size_t)1))));
     if (text == NULL) {
-        (void)(cudaFailName(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory specializing shader '%s'", shader->name));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_OUT_OF_MEMORY));
+        (void)((__btrc_call_operand_3 = "out of host memory specializing shader '%s'"));
+        (void)((__btrc_call_operand_4 = driver_string(shader->name)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return NULL;
     }
-    btrc_Span_char __btrc_call_operand_1;
-    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = text, .length = image.length}));
-    (void)((__btrc_call_operand_2 = image));
-    (void)((__btrc_call_result_3 = CudaPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
-    if (!__btrc_call_result_3) {
-        (void)(free(text));
-        (void)(cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid shader image"));
-        return NULL;
-    }
-    char* __btrc_storage_receiver_4;
-    size_t __btrc_storage_index_5;
-    (void)(((__btrc_storage_receiver_4 = text), (__btrc_storage_index_5 = image.length), (__btrc_storage_receiver_4[__btrc_storage_index_5] = ((char)0))));
-    const BtrcGpuShaderDescriptor* __btrc_call_operand_6;
+    btrc_Span_char __btrc_call_operand_6;
     btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_7;
-    btrc_Span_char __btrc_call_operand_8;
-    BtrcGpuError* __btrc_call_operand_9;
-    bool __btrc_call_result_10;
-    (void)((__btrc_call_operand_6 = shader));
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_operand_6 = (btrc_Span_char){.data = text, .length = image.length}));
     (void)((__btrc_call_operand_7 = image));
-    (void)((__btrc_call_operand_8 = (btrc_Span_char){.data = text, .length = image.length}));
-    (void)((__btrc_call_operand_9 = error));
-    (void)((__btrc_call_result_10 = cudaSetSpecializations(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
-    if (!__btrc_call_result_10) {
+    (void)((__btrc_call_result_8 = CudaPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_6, __btrc_call_operand_7)));
+    if (!__btrc_call_result_8) {
+        (void)(free(text));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid shader image"));
+        return NULL;
+    }
+    char* __btrc_storage_receiver_9;
+    size_t __btrc_storage_index_10;
+    (void)(((__btrc_storage_receiver_9 = text), (__btrc_storage_index_10 = image.length), (__btrc_storage_receiver_9[__btrc_storage_index_10] = ((char)0))));
+    const BtrcGpuShaderDescriptor* __btrc_call_operand_11;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_12;
+    btrc_Span_char __btrc_call_operand_13;
+    BtrcGpuError* __btrc_call_operand_14;
+    bool __btrc_call_result_15;
+    (void)((__btrc_call_operand_11 = shader));
+    (void)((__btrc_call_operand_12 = image));
+    (void)((__btrc_call_operand_13 = (btrc_Span_char){.data = text, .length = image.length}));
+    (void)((__btrc_call_operand_14 = error));
+    (void)((__btrc_call_result_15 = cudaSetSpecializations(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14)));
+    if (!__btrc_call_result_15) {
         (void)(free(text));
         return NULL;
     }
@@ -1715,17 +1831,27 @@ static inline void cudaPipelineRelease(BtrcGpuPipeline* pipeline) {
 
 static inline BtrcGpuPipeline* cudaComputePipelineCreate(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error) {
     if ((shader == NULL) || ((((unsigned int)shader->bindingCount) != ((unsigned int)0u)) && (shader->bindings == NULL))) {
-        (void)(cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: missing shader or bindings"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: missing shader or bindings"));
         return NULL;
     }
     const BtrcGpuShaderPayload* payload = cudaPtx(shader);
     if ((((unsigned int)shader->stage) != ((unsigned int)BTRC_GPU_STAGE_COMPUTE)) || (payload == NULL)) {
-        (void)(cudaFailName(error, BTRC_GPU_UNSUPPORTED, "shader '%s' has no PTX payload; build it with --gpu-target ptx", shader->name));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_3 = "shader '%s' has no PTX payload; build it with --gpu-target ptx"));
+        (void)((__btrc_call_operand_4 = driver_string(shader->name)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return ((BtrcGpuPipeline*)0);
     }
     BtrcGpuPipeline* pipeline = ((BtrcGpuPipeline*)calloc(((size_t)1), sizeof(BtrcGpuPipeline)));
     if (pipeline == NULL) {
-        (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA pipeline"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA pipeline"));
         return ((BtrcGpuPipeline*)0);
     }
     (void)((pipeline->device = device));
@@ -1733,22 +1859,34 @@ static inline BtrcGpuPipeline* cudaComputePipelineCreate(BtrcGpuDevice* device, 
     (void)((pipeline->references = 1u));
     (void)((pipeline->uniformSize = shader->uniformSize));
     btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 bindings = (btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0){.data = shader->bindings, .length = shader->bindingCount};
-    btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 __span_1 = bindings;
-    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
-        const BtrcGpuBindingDescriptor binding = __span_1.data[__i_2];
+    btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 __span_6 = bindings;
+    for (size_t __i_7 = 0; (__i_7 < __span_6.length); (__i_7++)) {
+        const BtrcGpuBindingDescriptor binding = __span_6.data[__i_7];
         (void)(binding);
         if ((((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK)) && (!pipeline->hasUniformBlock)) {
             (void)((pipeline->hasUniformBlock = true));
         } else {
             if (((((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER)) && (((unsigned int)binding.slot) < ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS))) && (((unsigned int)pipeline->rowBySlot[binding.slot]) == ((unsigned int)0u))) {
-                uint8_t* __btrc_storage_receiver_3;
-                uint32_t __btrc_storage_index_4;
-                (void)(((__btrc_storage_receiver_3 = pipeline->rowBySlot), (__btrc_storage_index_4 = binding.slot), (__btrc_storage_receiver_3[__btrc_storage_index_4] = 1u)));
-                uint32_t* __btrc_storage_receiver_5;
-                uint32_t __btrc_storage_index_6;
-                (void)(((__btrc_storage_receiver_5 = pipeline->bufferAccess), (__btrc_storage_index_6 = binding.slot), (__btrc_storage_receiver_5[__btrc_storage_index_6] = binding.access)));
+                uint8_t* __btrc_storage_receiver_8;
+                uint32_t __btrc_storage_index_9;
+                (void)(((__btrc_storage_receiver_8 = pipeline->rowBySlot), (__btrc_storage_index_9 = binding.slot), (__btrc_storage_receiver_8[__btrc_storage_index_9] = 1u)));
+                uint32_t* __btrc_storage_receiver_10;
+                uint32_t __btrc_storage_index_11;
+                (void)(((__btrc_storage_receiver_10 = pipeline->bufferAccess), (__btrc_storage_index_11 = binding.slot), (__btrc_storage_receiver_10[__btrc_storage_index_11] = binding.access)));
             } else {
-                (void)(cudaFailBinding(error, BTRC_GPU_UNSUPPORTED, "shader '%s': unsupported CUDA binding at slot %u", shader->name, binding.slot));
+                BtrcGpuError* __btrc_call_operand_12;
+                int __btrc_call_operand_13;
+                char* __btrc_call_operand_14;
+                GpuErrorArg __btrc_call_operand_15;
+                GpuErrorArg __btrc_call_operand_16;
+                bool __btrc_call_result_17;
+                (void)((__btrc_call_operand_12 = error));
+                (void)((__btrc_call_operand_13 = BTRC_GPU_UNSUPPORTED));
+                (void)((__btrc_call_operand_14 = "shader '%s': unsupported CUDA binding at slot %u"));
+                (void)((__btrc_call_operand_15 = driver_string(shader->name)));
+                (void)((__btrc_call_operand_16 = driver_number(binding.slot)));
+                (void)((__btrc_call_result_17 = driver_error2(__btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16)));
+                (void)(__btrc_call_result_17);
                 (void)(free(pipeline));
                 return NULL;
             }
@@ -1760,39 +1898,39 @@ static inline BtrcGpuPipeline* cudaComputePipelineCreate(BtrcGpuDevice* device, 
             if (((unsigned int)pipeline->rowBySlot[slot]) == ((unsigned int)0u)) {
                 continue;
             }
-            uint8_t* __btrc_storage_receiver_7;
-            uint32_t __btrc_storage_index_8;
-            (void)(((__btrc_storage_receiver_7 = pipeline->bufferSlots), (__btrc_storage_index_8 = pipeline->bufferCount), (__btrc_storage_receiver_7[__btrc_storage_index_8] = ((uint8_t)slot))));
+            uint8_t* __btrc_storage_receiver_18;
+            uint32_t __btrc_storage_index_19;
+            (void)(((__btrc_storage_receiver_18 = pipeline->bufferSlots), (__btrc_storage_index_19 = pipeline->bufferCount), (__btrc_storage_receiver_18[__btrc_storage_index_19] = ((uint8_t)slot))));
             (void)((pipeline->bufferCount++));
-            uint8_t* __btrc_storage_receiver_9;
-            uint32_t __btrc_storage_index_10;
-            (void)(((__btrc_storage_receiver_9 = pipeline->rowBySlot), (__btrc_storage_index_10 = slot), (__btrc_storage_receiver_9[__btrc_storage_index_10] = ((uint8_t)pipeline->bufferCount))));
+            uint8_t* __btrc_storage_receiver_20;
+            uint32_t __btrc_storage_index_21;
+            (void)(((__btrc_storage_receiver_20 = pipeline->rowBySlot), (__btrc_storage_index_21 = slot), (__btrc_storage_receiver_20[__btrc_storage_index_21] = ((uint8_t)pipeline->bufferCount))));
         }
     }
-    bool __btrc_call_result_11;
-    (void)((__btrc_call_result_11 = cudaEnter(device, error)));
-    if (!__btrc_call_result_11) {
+    bool __btrc_call_result_22;
+    (void)((__btrc_call_result_22 = cudaEnter(device, error)));
+    if (!__btrc_call_result_22) {
         (void)(free(pipeline));
         return ((BtrcGpuPipeline*)0);
     }
-    bool __btrc_call_result_12;
-    (void)((__btrc_call_result_12 = cudaRefuseLost(device, error)));
-    bool created = (!__btrc_call_result_12);
+    bool __btrc_call_result_23;
+    (void)((__btrc_call_result_23 = cudaRefuseLost(device, error)));
+    bool created = (!__btrc_call_result_23);
     char* specialized = ((char*)0);
     btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 image = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((const char*)payload->data), .length = ((size_t)payload->size)};
-    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_13;
-    uint64_t __btrc_span_index_14;
-    char __btrc_span_fallback_15;
-    if (created && ((((unsigned int)shader->specializationCount) != ((unsigned int)0u)) || (((__btrc_span_13 = image), (__btrc_span_index_14 = (image.length - ((size_t)1))), (__btrc_span_fallback_15 = ((char)0)), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? __btrc_span_13.data[__btrc_span_index_14] : __btrc_span_fallback_15)) != ((char)0)))) {
-        char* __btrc_call_result_16;
-        (void)((__btrc_call_result_16 = cudaSpecialize(shader, image, error)));
-        (void)((specialized = __btrc_call_result_16));
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_24;
+    uint64_t __btrc_span_index_25;
+    char __btrc_span_fallback_26;
+    if (created && ((((unsigned int)shader->specializationCount) != ((unsigned int)0u)) || (((__btrc_span_24 = image), (__btrc_span_index_25 = (image.length - ((size_t)1))), (__btrc_span_fallback_26 = ((char)0)), (((__btrc_span_24.data != NULL) && (__btrc_span_index_25 < __btrc_span_24.length)) ? __btrc_span_24.data[__btrc_span_index_25] : __btrc_span_fallback_26)) != ((char)0)))) {
+        char* __btrc_call_result_27;
+        (void)((__btrc_call_result_27 = cudaSpecialize(shader, image, error)));
+        (void)((specialized = __btrc_call_result_27));
         (void)((created = (specialized != NULL)));
     }
     if (created) {
-        bool __btrc_call_result_17;
-        (void)((__btrc_call_result_17 = cudaCompileModule(pipeline, payload, specialized, error)));
-        (void)((created = __btrc_call_result_17));
+        bool __btrc_call_result_28;
+        (void)((__btrc_call_result_28 = cudaCompileModule(pipeline, payload, specialized, error)));
+        (void)((created = __btrc_call_result_28));
     }
     (void)(free(specialized));
     if (!created) {
@@ -1842,16 +1980,26 @@ static inline void cudaPtxText(CudaPtxWriter* out, const char* text) {
 
 static inline void cudaPtxNumber(CudaPtxWriter* out, uint32_t value) {
     char digits[12];
-    int count = cudaSpecPrefix(digits, sizeof(digits), "%u", value);
+    char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    char* __btrc_call_operand_3;
+    GpuErrorArg __btrc_call_operand_4;
+    int __btrc_call_result_5;
+    (void)((__btrc_call_operand_1 = digits));
+    (void)((__btrc_call_operand_2 = sizeof(digits)));
+    (void)((__btrc_call_operand_3 = "%u"));
+    (void)((__btrc_call_operand_4 = driver_number(value)));
+    (void)((__btrc_call_result_5 = driver_format1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    int count = __btrc_call_result_5;
     if ((count <= 0) || (((size_t)count) >= sizeof(digits))) {
         (void)((out->overflow = true));
         return;
     }
-    CudaPtxWriter* __btrc_call_operand_1;
-    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
-    (void)((__btrc_call_operand_1 = out));
-    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = digits, .length = ((size_t)count)}));
-    (void)(cudaPtxAppend(__btrc_call_operand_1, __btrc_call_operand_2));
+    CudaPtxWriter* __btrc_call_operand_6;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_7;
+    (void)((__btrc_call_operand_6 = out));
+    (void)((__btrc_call_operand_7 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = digits, .length = ((size_t)count)}));
+    (void)(cudaPtxAppend(__btrc_call_operand_6, __btrc_call_operand_7));
     return;
 }
 
@@ -1896,24 +2044,34 @@ static inline bool cudaPtxSignature(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0
         return false;
     }
     char tail[32];
-    int count = cudaSpecPrefix(tail, sizeof(tail), "%u]\n)\n{\n", stage->uniformSize);
-    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_8;
-    size_t __btrc_call_operand_12;
-    char* __btrc_call_operand_13;
-    bool __btrc_call_result_14;
+    char* __btrc_call_operand_8;
     size_t __btrc_call_operand_9;
-    size_t __btrc_call_operand_10;
-    size_t __btrc_call_result_11;
-    bool __btrc_cond_value_15;
-    __btrc_cond_value_15 = (!(!((count > 0) && (((size_t)count) < sizeof(tail)))));
-    if (__btrc_cond_value_15) {
-        (void)((__btrc_call_operand_8 = text));
-        (void)((__btrc_call_operand_12 = ((__btrc_call_operand_9 = at), (__btrc_call_operand_10 = strlen(args)), (__btrc_call_result_11 = (__btrc_call_operand_9 + __btrc_call_operand_10)), __btrc_call_result_11)));
-        (void)((__btrc_call_operand_13 = tail));
-        (void)((__btrc_call_result_14 = cudaPtxStarts(__btrc_call_operand_8, __btrc_call_operand_12, __btrc_call_operand_13)));
-        __btrc_cond_value_15 = (!(!__btrc_call_result_14));
+    char* __btrc_call_operand_10;
+    GpuErrorArg __btrc_call_operand_11;
+    int __btrc_call_result_12;
+    (void)((__btrc_call_operand_8 = tail));
+    (void)((__btrc_call_operand_9 = sizeof(tail)));
+    (void)((__btrc_call_operand_10 = "%u]\n)\n{\n"));
+    (void)((__btrc_call_operand_11 = driver_number(stage->uniformSize)));
+    (void)((__btrc_call_result_12 = driver_format1(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+    int count = __btrc_call_result_12;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_13;
+    size_t __btrc_call_operand_17;
+    char* __btrc_call_operand_18;
+    bool __btrc_call_result_19;
+    size_t __btrc_call_operand_14;
+    size_t __btrc_call_operand_15;
+    size_t __btrc_call_result_16;
+    bool __btrc_cond_value_20;
+    __btrc_cond_value_20 = (!(!((count > 0) && (((size_t)count) < sizeof(tail)))));
+    if (__btrc_cond_value_20) {
+        (void)((__btrc_call_operand_13 = text));
+        (void)((__btrc_call_operand_17 = ((__btrc_call_operand_14 = at), (__btrc_call_operand_15 = strlen(args)), (__btrc_call_result_16 = (__btrc_call_operand_14 + __btrc_call_operand_15)), __btrc_call_result_16)));
+        (void)((__btrc_call_operand_18 = tail));
+        (void)((__btrc_call_result_19 = cudaPtxStarts(__btrc_call_operand_13, __btrc_call_operand_17, __btrc_call_operand_18)));
+        __btrc_cond_value_20 = (!(!__btrc_call_result_19));
     }
-    return __btrc_cond_value_15;
+    return __btrc_cond_value_20;
 }
 
 static inline size_t cudaPtxSymbol(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 line, size_t at, bool call) {
@@ -2177,32 +2335,82 @@ static inline bool cudaComposePtx(CudaPtxWriter* out, const BtrcGpuFusedDescript
         for (; (i < desc->stageCount); ((void)(i++))) {
             const BtrcGpuShaderDescriptor* shader = desc->stages[i];
             if ((shader == NULL) || (((unsigned int)shader->abi) != ((unsigned int)BTRC_GPU_DRIVER_ABI))) {
-                (void)(cudaFailIndex(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid descriptor for stage %u", i));
+                BtrcGpuError* __btrc_call_operand_3;
+                int __btrc_call_operand_4;
+                char* __btrc_call_operand_5;
+                GpuErrorArg __btrc_call_operand_6;
+                bool __btrc_call_result_7;
+                (void)((__btrc_call_operand_3 = error));
+                (void)((__btrc_call_operand_4 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_5 = "CUDA: invalid descriptor for stage %u"));
+                (void)((__btrc_call_operand_6 = driver_number(i)));
+                (void)((__btrc_call_result_7 = driver_error1(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+                (void)(__btrc_call_result_7);
                 return false;
             }
             if (((((((((unsigned int)shader->stage) != ((unsigned int)BTRC_GPU_STAGE_ELEMENT)) || (shader->elementByteSize != desc->elementByteSize)) || (((unsigned int)shader->specializationCount) != ((unsigned int)0u))) || (((unsigned int)shader->bindingCount) != ((unsigned int)1u))) || (shader->bindings == NULL)) || (((unsigned int)shader->bindings[0].kind) != ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK))) || (((unsigned int)shader->bindings[0].slot) != ((unsigned int)0u))) {
-                (void)(cudaFailIndex(error, BTRC_GPU_UNSUPPORTED, "CUDA: unsupported element type, specialization or resource layout at stage %u", i));
+                BtrcGpuError* __btrc_call_operand_8;
+                int __btrc_call_operand_9;
+                char* __btrc_call_operand_10;
+                GpuErrorArg __btrc_call_operand_11;
+                bool __btrc_call_result_12;
+                (void)((__btrc_call_operand_8 = error));
+                (void)((__btrc_call_operand_9 = BTRC_GPU_UNSUPPORTED));
+                (void)((__btrc_call_operand_10 = "CUDA: unsupported element type, specialization or resource layout at stage %u"));
+                (void)((__btrc_call_operand_11 = driver_number(i)));
+                (void)((__btrc_call_result_12 = driver_error1(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+                (void)(__btrc_call_result_12);
                 return false;
             }
             uint32_t offset = desc->uniformOffsets[i];
             if ((((((offset < end) || (offset > desc->totalUniformSize)) || (((unsigned int)(((unsigned int)offset) & ((unsigned int)15u))) != ((unsigned int)0u))) || (((unsigned int)shader->uniformSize) < ((unsigned int)BTRC_GPU_DISPATCH_HEADER_SIZE))) || (((unsigned int)(((unsigned int)shader->uniformSize) & ((unsigned int)15u))) != ((unsigned int)0u))) || (shader->uniformSize > (desc->totalUniformSize - offset))) {
-                (void)(cudaFailIndex(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid uniform block at stage %u", i));
+                BtrcGpuError* __btrc_call_operand_13;
+                int __btrc_call_operand_14;
+                char* __btrc_call_operand_15;
+                GpuErrorArg __btrc_call_operand_16;
+                bool __btrc_call_result_17;
+                (void)((__btrc_call_operand_13 = error));
+                (void)((__btrc_call_operand_14 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_15 = "CUDA: invalid uniform block at stage %u"));
+                (void)((__btrc_call_operand_16 = driver_number(i)));
+                (void)((__btrc_call_result_17 = driver_error1(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16)));
+                (void)(__btrc_call_result_17);
                 return false;
             }
             (void)((end = (offset + shader->uniformSize)));
             const BtrcGpuShaderPayload* image = cudaPtx(shader);
             if ((image == NULL) || (image->size >= ((uint64_t)((~((size_t)0)) - out->length)))) {
-                (void)(cudaFailIndex(error, BTRC_GPU_UNSUPPORTED, "CUDA: stage %u has no usable PTX payload", i));
+                BtrcGpuError* __btrc_call_operand_18;
+                int __btrc_call_operand_19;
+                char* __btrc_call_operand_20;
+                GpuErrorArg __btrc_call_operand_21;
+                bool __btrc_call_result_22;
+                (void)((__btrc_call_operand_18 = error));
+                (void)((__btrc_call_operand_19 = BTRC_GPU_UNSUPPORTED));
+                (void)((__btrc_call_operand_20 = "CUDA: stage %u has no usable PTX payload"));
+                (void)((__btrc_call_operand_21 = driver_number(i)));
+                (void)((__btrc_call_result_22 = driver_error1(__btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21)));
+                (void)(__btrc_call_result_22);
                 return false;
             }
             (void)((stages[i].entry = image->entry));
             (void)((stages[i].uniformOffset = offset));
             (void)((stages[i].uniformSize = shader->uniformSize));
             btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 bytes = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((const char*)image->data), .length = ((size_t)image->size)};
-            bool __btrc_call_result_3;
-            (void)((__btrc_call_result_3 = cudaPtxModule(out, bytes, i, (&stages[i]))));
-            if (!__btrc_call_result_3) {
-                (void)(cudaFailIndex(error, BTRC_GPU_UNSUPPORTED, "CUDA: incompatible PTX function at stage %u", i));
+            bool __btrc_call_result_28;
+            (void)((__btrc_call_result_28 = cudaPtxModule(out, bytes, i, (&stages[i]))));
+            if (!__btrc_call_result_28) {
+                BtrcGpuError* __btrc_call_operand_23;
+                int __btrc_call_operand_24;
+                char* __btrc_call_operand_25;
+                GpuErrorArg __btrc_call_operand_26;
+                bool __btrc_call_result_27;
+                (void)((__btrc_call_operand_23 = error));
+                (void)((__btrc_call_operand_24 = BTRC_GPU_UNSUPPORTED));
+                (void)((__btrc_call_operand_25 = "CUDA: incompatible PTX function at stage %u"));
+                (void)((__btrc_call_operand_26 = driver_number(i)));
+                (void)((__btrc_call_result_27 = driver_error1(__btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26)));
+                (void)(__btrc_call_result_27);
                 return false;
             }
         }
@@ -2216,7 +2424,7 @@ static inline bool cudaComposePtx(CudaPtxWriter* out, const BtrcGpuFusedDescript
     }
     (void)(cudaPtxText(out, "    st.global.b32 [%dest], %value;\n_done:\n    ret;\n}\n"));
     if (out->overflow) {
-        (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA: PTX stage chain is too large"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA: PTX stage chain is too large"));
         return false;
     }
     return true;
@@ -2224,11 +2432,11 @@ static inline bool cudaComposePtx(CudaPtxWriter* out, const BtrcGpuFusedDescript
 
 static inline BtrcGpuPipeline* cudaFusedPipelineCreate(BtrcGpuDevice* device, const BtrcGpuFusedDescriptor* desc, BtrcGpuError* error) {
     if ((((((desc == NULL) || (desc->stages == NULL)) || (((unsigned int)desc->stageCount) == ((unsigned int)0u))) || (((unsigned int)desc->stageCount) > ((unsigned int)BTRC_GPU_MAX_FUSED_STAGES))) || (((unsigned int)desc->totalUniformSize) < ((unsigned int)BTRC_GPU_DISPATCH_HEADER_SIZE))) || (((unsigned int)(((unsigned int)desc->totalUniformSize) & ((unsigned int)15u))) != ((unsigned int)0u))) {
-        (void)(cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid fused stage descriptor"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid fused stage descriptor"));
         return NULL;
     }
     if (((((unsigned int)desc->dispatchShape) != ((unsigned int)BTRC_GPU_DISPATCH_ELEMENTS)) || (((unsigned int)desc->elementByteSize) != ((unsigned int)4u))) || (((unsigned int)desc->totalUniformSize) > ((unsigned int)(CUDA_MAX_KERNEL_PARAMETER_BYTES - 16u)))) {
-        (void)(cudaFail(error, BTRC_GPU_UNSUPPORTED, "CUDA: fusion requires 32-bit elements and inline uniform blocks within the kernel parameter limit"));
+        (void)(driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "CUDA: fusion requires 32-bit elements and inline uniform blocks within the kernel parameter limit"));
         return NULL;
     }
     CudaPtxWriter out = (CudaPtxWriter){0};
@@ -2241,7 +2449,7 @@ static inline BtrcGpuPipeline* cudaFusedPipelineCreate(BtrcGpuDevice* device, co
     size_t length = (out.length + ((size_t)1));
     char* text = ((char*)malloc(length));
     if (text == NULL) {
-        (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA: out of memory assembling PTX stage chain"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA: out of memory assembling PTX stage chain"));
         return NULL;
     }
     (void)((out.data = text));
@@ -2259,7 +2467,7 @@ static inline BtrcGpuPipeline* cudaFusedPipelineCreate(BtrcGpuDevice* device, co
     CudaOwnedShader* owned = ((CudaOwnedShader*)calloc(((size_t)1), sizeof(CudaOwnedShader)));
     if (owned == NULL) {
         (void)(free(text));
-        (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a fused CUDA shader descriptor"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a fused CUDA shader descriptor"));
         return ((BtrcGpuPipeline*)0);
     }
     (void)(cudaFusedBinding(owned, 0u, "uniforms", BTRC_GPU_BINDING_UNIFORM_BLOCK, BTRC_GPU_ACCESS_READ));
@@ -2503,14 +2711,14 @@ static inline void cudaBatchNoteReadbackRange(BtrcGpuBatch* batch, BtrcGpuBuffer
 }
 
 static inline BtrcGpuBuffer* cudaRejectHostWrap(BtrcGpuError* error) {
-    (void)(cudaFail(error, BTRC_GPU_UNSUPPORTED, "a CUDA device cannot share host memory without a copy"));
+    (void)(driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "a CUDA device cannot share host memory without a copy"));
     return NULL;
 }
 
 static inline BtrcGpuBatch* cudaBatchBegin(BtrcGpuDevice* device, BtrcGpuError* error) {
     BtrcGpuBatch* batch = ((BtrcGpuBatch*)calloc(((size_t)1), sizeof(BtrcGpuBatch)));
     if (batch == NULL) {
-        (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch"));
         return ((BtrcGpuBatch*)0);
     }
     (void)((batch->device = device));
@@ -2521,7 +2729,7 @@ static inline CudaCommand* cudaBatchAppend(BtrcGpuBatch* batch, BtrcGpuError* er
     if (batch->count == batch->capacity) {
         void* grown = cudaGrow(batch->commands, (&batch->capacity), 8u, sizeof(CudaCommand));
         if (grown == NULL) {
-            (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch"));
+            (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch"));
             return ((CudaCommand*)0);
         }
         (void)((batch->commands = ((CudaCommand*)grown)));
@@ -2536,7 +2744,32 @@ static inline bool cudaBatchDispatch(BtrcGpuBatch* batch, BtrcGpuPipeline* pipel
     const CudaLimits* limits = cudaLimits(device);
     const BtrcGpuShaderDescriptor* shader = pipeline->shader;
     if (((x > limits->maxGrid[0]) || (y > limits->maxGrid[1])) || (z > limits->maxGrid[2])) {
-        (void)(cudaFailGrid(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%s': %u x %u x %u workgroups exceed the CUDA grid limit %u x %u x %u", shader->name, x, y, z, limits->maxGrid[0], limits->maxGrid[1], limits->maxGrid[2]));
+        GpuErrorArg __btrc_call_operand_1;
+        GpuErrorArg __btrc_call_operand_2;
+        GpuErrorArg __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        (void)((__btrc_call_operand_1 = driver_string(shader->name)));
+        (void)((__btrc_call_operand_2 = driver_number(x)));
+        (void)((__btrc_call_operand_3 = driver_number(y)));
+        (void)((__btrc_call_operand_4 = driver_number(z)));
+        (void)((__btrc_call_operand_5 = driver_number(limits->maxGrid[0])));
+        (void)((__btrc_call_operand_6 = driver_number(limits->maxGrid[1])));
+        (void)((__btrc_call_operand_7 = driver_number(limits->maxGrid[2])));
+        GpuErrorArg fields[7] = {__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7};
+        BtrcGpuError* __btrc_call_operand_8;
+        int __btrc_call_operand_9;
+        char* __btrc_call_operand_10;
+        btrc_Span_GpuErrorArg __btrc_call_operand_11;
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_operand_8 = error));
+        (void)((__btrc_call_operand_9 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_10 = "shader '%s': %u x %u x %u workgroups exceed the CUDA grid limit %u x %u x %u"));
+        (void)((__btrc_call_operand_11 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)7)}));
+        (void)((__btrc_call_result_12 = driver_error(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+        (void)(__btrc_call_result_12);
         return false;
     }
     CudaCommand* command = cudaBatchAppend(batch, error);
@@ -2545,23 +2778,23 @@ static inline bool cudaBatchDispatch(BtrcGpuBatch* batch, BtrcGpuPipeline* pipel
     }
     CudaDispatch* dispatch = (&command->payload.dispatch);
     (void)((dispatch->pipeline = pipeline));
-    uint32_t* __btrc_storage_receiver_1;
-    int __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = dispatch->grid), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] = x)));
-    uint32_t* __btrc_storage_receiver_3;
-    int __btrc_storage_index_4;
-    (void)(((__btrc_storage_receiver_3 = dispatch->grid), (__btrc_storage_index_4 = 1), (__btrc_storage_receiver_3[__btrc_storage_index_4] = y)));
-    uint32_t* __btrc_storage_receiver_5;
-    int __btrc_storage_index_6;
-    (void)(((__btrc_storage_receiver_5 = dispatch->grid), (__btrc_storage_index_6 = 2), (__btrc_storage_receiver_5[__btrc_storage_index_6] = z)));
+    uint32_t* __btrc_storage_receiver_13;
+    int __btrc_storage_index_14;
+    (void)(((__btrc_storage_receiver_13 = dispatch->grid), (__btrc_storage_index_14 = 0), (__btrc_storage_receiver_13[__btrc_storage_index_14] = x)));
+    uint32_t* __btrc_storage_receiver_15;
+    int __btrc_storage_index_16;
+    (void)(((__btrc_storage_receiver_15 = dispatch->grid), (__btrc_storage_index_16 = 1), (__btrc_storage_receiver_15[__btrc_storage_index_16] = y)));
+    uint32_t* __btrc_storage_receiver_17;
+    int __btrc_storage_index_18;
+    (void)(((__btrc_storage_receiver_17 = dispatch->grid), (__btrc_storage_index_18 = 2), (__btrc_storage_receiver_17[__btrc_storage_index_18] = z)));
     if ((arguments == NULL) || ((((unsigned int)arguments->resourceCount) != ((unsigned int)0u)) && (arguments->resources == NULL))) {
-        (void)(cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: missing dispatch arguments or resources"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: missing dispatch arguments or resources"));
         return false;
     }
     btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 resources = (btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0){.data = arguments->resources, .length = arguments->resourceCount};
-    btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 __span_7 = resources;
-    for (size_t __i_8 = 0; (__i_8 < __span_7.length); (__i_8++)) {
-        const BtrcGpuBoundResource resource = __span_7.data[__i_8];
+    btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 __span_19 = resources;
+    for (size_t __i_20 = 0; (__i_20 < __span_19.length); (__i_20++)) {
+        const BtrcGpuBoundResource resource = __span_19.data[__i_20];
         (void)(resource);
         if (((((unsigned int)resource.slot) >= ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS)) || (resource.buffer == NULL)) || (((unsigned int)(resource.stage & (~((uint32_t)BTRC_GPU_STAGE_COMPUTE)))) != ((unsigned int)0u))) {
             continue;
@@ -2571,32 +2804,66 @@ static inline bool cudaBatchDispatch(BtrcGpuBatch* batch, BtrcGpuPipeline* pipel
             continue;
         }
         if ((resource.offset > resource.buffer->size) || (resource.size > (resource.buffer->size - resource.offset))) {
-            (void)(cudaFailBinding(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%s': binding slot %u exceeds its CUDA buffer", shader->name, resource.slot));
+            BtrcGpuError* __btrc_call_operand_21;
+            int __btrc_call_operand_22;
+            char* __btrc_call_operand_23;
+            GpuErrorArg __btrc_call_operand_24;
+            GpuErrorArg __btrc_call_operand_25;
+            bool __btrc_call_result_26;
+            (void)((__btrc_call_operand_21 = error));
+            (void)((__btrc_call_operand_22 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_23 = "shader '%s': binding slot %u exceeds its CUDA buffer"));
+            (void)((__btrc_call_operand_24 = driver_string(shader->name)));
+            (void)((__btrc_call_operand_25 = driver_number(resource.slot)));
+            (void)((__btrc_call_result_26 = driver_error2(__btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25)));
+            (void)(__btrc_call_result_26);
             return false;
         }
         uint32_t index = (((unsigned int)row) - ((unsigned int)1u));
-        BtrcGpuBuffer** __btrc_storage_receiver_9;
-        uint32_t __btrc_storage_index_10;
-        (void)(((__btrc_storage_receiver_9 = dispatch->buffers), (__btrc_storage_index_10 = index), (__btrc_storage_receiver_9[__btrc_storage_index_10] = resource.buffer)));
-        uint64_t* __btrc_storage_receiver_11;
-        uint32_t __btrc_storage_index_12;
-        (void)(((__btrc_storage_receiver_11 = dispatch->offsets), (__btrc_storage_index_12 = index), (__btrc_storage_receiver_11[__btrc_storage_index_12] = resource.offset)));
-        uint64_t* __btrc_storage_receiver_13;
-        uint32_t __btrc_storage_index_14;
-        (void)(((__btrc_storage_receiver_13 = dispatch->sizes), (__btrc_storage_index_14 = index), (__btrc_storage_receiver_13[__btrc_storage_index_14] = ((((unsigned long long)resource.size) != ((unsigned long long)0u)) ? resource.size : (resource.buffer->size - resource.offset)))));
+        BtrcGpuBuffer** __btrc_storage_receiver_27;
+        uint32_t __btrc_storage_index_28;
+        (void)(((__btrc_storage_receiver_27 = dispatch->buffers), (__btrc_storage_index_28 = index), (__btrc_storage_receiver_27[__btrc_storage_index_28] = resource.buffer)));
+        uint64_t* __btrc_storage_receiver_29;
+        uint32_t __btrc_storage_index_30;
+        (void)(((__btrc_storage_receiver_29 = dispatch->offsets), (__btrc_storage_index_30 = index), (__btrc_storage_receiver_29[__btrc_storage_index_30] = resource.offset)));
+        uint64_t* __btrc_storage_receiver_31;
+        uint32_t __btrc_storage_index_32;
+        (void)(((__btrc_storage_receiver_31 = dispatch->sizes), (__btrc_storage_index_32 = index), (__btrc_storage_receiver_31[__btrc_storage_index_32] = ((((unsigned long long)resource.size) != ((unsigned long long)0u)) ? resource.size : (resource.buffer->size - resource.offset)))));
     }
     {
         uint32_t index = 0u;
         for (; (index < pipeline->bufferCount); ((void)(index++))) {
             if (dispatch->buffers[index] == NULL) {
-                (void)(cudaFailBinding(error, BTRC_GPU_INTERNAL, "shader '%s': no buffer reached the CUDA backend for binding slot %u", shader->name, ((uint32_t)pipeline->bufferSlots[index])));
+                BtrcGpuError* __btrc_call_operand_33;
+                int __btrc_call_operand_34;
+                char* __btrc_call_operand_35;
+                GpuErrorArg __btrc_call_operand_36;
+                GpuErrorArg __btrc_call_operand_37;
+                bool __btrc_call_result_38;
+                (void)((__btrc_call_operand_33 = error));
+                (void)((__btrc_call_operand_34 = BTRC_GPU_INTERNAL));
+                (void)((__btrc_call_operand_35 = "shader '%s': no buffer reached the CUDA backend for binding slot %u"));
+                (void)((__btrc_call_operand_36 = driver_string(shader->name)));
+                (void)((__btrc_call_operand_37 = driver_number(((uint32_t)pipeline->bufferSlots[index]))));
+                (void)((__btrc_call_result_38 = driver_error2(__btrc_call_operand_33, __btrc_call_operand_34, __btrc_call_operand_35, __btrc_call_operand_36, __btrc_call_operand_37)));
+                (void)(__btrc_call_result_38);
                 return false;
             }
         }
     }
     if (pipeline->hasUniformBlock) {
         if ((arguments->uniforms[0] == NULL) || (((unsigned int)pipeline->uniformSize) == ((unsigned int)0u))) {
-            (void)(cudaFailName(error, BTRC_GPU_INTERNAL, "shader '%s': no uniform block image reached the CUDA backend", shader->name));
+            BtrcGpuError* __btrc_call_operand_39;
+            int __btrc_call_operand_40;
+            char* __btrc_call_operand_41;
+            GpuErrorArg __btrc_call_operand_42;
+            bool __btrc_call_result_43;
+            (void)((__btrc_call_operand_39 = error));
+            (void)((__btrc_call_operand_40 = BTRC_GPU_INTERNAL));
+            (void)((__btrc_call_operand_41 = "shader '%s': no uniform block image reached the CUDA backend"));
+            (void)((__btrc_call_operand_42 = driver_string(shader->name)));
+            (void)((__btrc_call_result_43 = driver_error1(__btrc_call_operand_39, __btrc_call_operand_40, __btrc_call_operand_41, __btrc_call_operand_42)));
+            (void)(__btrc_call_result_43);
             return false;
         }
         if (pipeline->ownedShader != NULL) {
@@ -2605,15 +2872,15 @@ static inline bool cudaBatchDispatch(BtrcGpuBatch* batch, BtrcGpuPipeline* pipel
             uint64_t bytes = (((uint64_t)count) * ((uint64_t)shader->elementByteSize));
             uint32_t groups = ((((unsigned int)count) == ((unsigned int)0u)) ? 1u : (1u + ((((unsigned int)count) - ((unsigned int)1u)) >> CUDA_FUSED_THREAD_SHIFT)));
             if ((((((x != groups) || (((unsigned int)y) != ((unsigned int)1u))) || (((unsigned int)z) != ((unsigned int)1u))) || (dispatch->sizes[0] < bytes)) || (dispatch->sizes[1] < bytes)) || (((unsigned long long)(((unsigned long long)(dispatch->offsets[0] | dispatch->offsets[1])) & ((unsigned long long)3u))) != ((unsigned long long)0u))) {
-                (void)(cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: fused grid or buffer range does not match the element count"));
+                (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: fused grid or buffer range does not match the element count"));
                 return false;
             }
         }
-        CudaDispatch* __btrc_call_operand_15;
-        void* __btrc_call_result_16;
-        (void)(((__btrc_call_operand_15 = dispatch), (__btrc_call_result_16 = (__btrc_call_operand_15->uniforms = malloc(((size_t)pipeline->uniformSize)))), __btrc_call_result_16));
+        CudaDispatch* __btrc_call_operand_44;
+        void* __btrc_call_result_45;
+        (void)(((__btrc_call_operand_44 = dispatch), (__btrc_call_result_45 = (__btrc_call_operand_44->uniforms = malloc(((size_t)pipeline->uniformSize)))), __btrc_call_result_45));
         if (dispatch->uniforms == NULL) {
-            (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch"));
+            (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch"));
             return false;
         }
         (void)(memcpy(dispatch->uniforms, arguments->uniforms[0], ((size_t)pipeline->uniformSize)));
@@ -2656,20 +2923,20 @@ static inline bool cudaBlasGemm(BtrcGpuBatch* batch, const BtrcGpuBlasGemm* gemm
     BtrcGpuDevice* device = batch->device;
     const CudaLimits* limits = cudaLimits(device);
     if (!limits->blas) {
-        (void)(cudaFail(error, BTRC_GPU_UNSUPPORTED, "cuBLAS is not installed"));
+        (void)(driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "cuBLAS is not installed"));
         return false;
     }
     if (((((unsigned int)gemm->type) == ((unsigned int)BTRC_GPU_BLAS_FLOAT16)) && (!limits->blasFloat16)) || ((((unsigned int)gemm->type) == ((unsigned int)BTRC_GPU_BLAS_BFLOAT16)) && (!limits->blasBFloat16))) {
         if (((unsigned int)gemm->type) == ((unsigned int)BTRC_GPU_BLAS_FLOAT16)) {
-            (void)(cudaFail(error, BTRC_GPU_UNSUPPORTED, "this cuBLAS does not multiply Float16 matrices"));
+            (void)(driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "this cuBLAS does not multiply Float16 matrices"));
         } else {
-            (void)(cudaFail(error, BTRC_GPU_UNSUPPORTED, "this cuBLAS does not multiply BFloat16 matrices"));
+            (void)(driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "this cuBLAS does not multiply BFloat16 matrices"));
         }
         return false;
     }
     uint64_t mask = ((((unsigned int)gemm->type) == ((unsigned int)BTRC_GPU_BLAS_FLOAT)) ? ((uint64_t)3) : ((uint64_t)1));
     if ((((unsigned int)gemm->batchCount) > ((unsigned int)1u)) && (((unsigned long long)(((gemm->a.batchStride | gemm->b.batchStride) | gemm->c.batchStride) & mask)) != ((unsigned long long)0u))) {
-        (void)(cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "a GEMM batch stride is not a whole number of elements"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a GEMM batch stride is not a whole number of elements"));
         return false;
     }
     CudaCommand* command = cudaBatchAppend(batch, error);
@@ -3455,7 +3722,7 @@ static inline BtrcGpuFence* cudaSubmissionFinish(BtrcGpuDevice* device, CudaSubm
     }
     (void)((queue->pendingTail = submission));
     if (fence == NULL) {
-        (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA fence"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA fence"));
         return ((BtrcGpuFence*)0);
     }
     (void)((fence->device = device));
@@ -3490,7 +3757,7 @@ static inline BtrcGpuFence* cudaBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* e
     }
     if (__btrc_cond_value_1) {
         if (submission == NULL) {
-            (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA submission"));
+            (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA submission"));
         }
         (void)(free(submission));
         (void)(cudaBatchDiscard(batch));
@@ -3691,9 +3958,9 @@ static inline bool cudaDeviceWaitIdle(BtrcGpuDevice* device, uint64_t timeoutNan
     uint64_t deadline = cudaDeadline(timeoutNanoseconds, (&bounded));
     uint64_t step = 20000u;
     while (1) {
-        bool __btrc_call_result_15;
-        (void)((__btrc_call_result_15 = cudaEnter(device, error)));
-        if (!__btrc_call_result_15) {
+        bool __btrc_call_result_20;
+        (void)((__btrc_call_result_20 = cudaEnter(device, error)));
+        if (!__btrc_call_result_20) {
             break;
         }
         {
@@ -3723,18 +3990,28 @@ static inline bool cudaDeviceWaitIdle(BtrcGpuDevice* device, uint64_t timeoutNan
             uint64_t __btrc_call_operand_11;
             uint64_t __btrc_call_operand_12;
             bool __btrc_call_result_13;
-            bool __btrc_cond_value_14;
-            __btrc_cond_value_14 = (!(!bounded));
-            if (__btrc_cond_value_14) {
+            bool __btrc_cond_value_19;
+            __btrc_cond_value_19 = (!(!bounded));
+            if (__btrc_cond_value_19) {
                 (void)((__btrc_call_operand_11 = cudaNow()));
                 (void)((__btrc_call_operand_12 = deadline));
                 (void)((__btrc_call_result_13 = (__btrc_call_operand_11 >= __btrc_call_operand_12)));
-                __btrc_cond_value_14 = (!(!__btrc_call_result_13));
+                __btrc_cond_value_19 = (!(!__btrc_call_result_13));
             }
-            if (__btrc_cond_value_14) {
+            if (__btrc_cond_value_19) {
                 (void)(cudaEventDestroy(event));
                 (void)(cudaLeave(device));
-                (void)(cudaFailTimeout(error, BTRC_GPU_TIMEOUT, "the CUDA device was not idle within %llu ns", ((unsigned long long)timeoutNanoseconds)));
+                BtrcGpuError* __btrc_call_operand_14;
+                int __btrc_call_operand_15;
+                char* __btrc_call_operand_16;
+                GpuErrorArg __btrc_call_operand_17;
+                bool __btrc_call_result_18;
+                (void)((__btrc_call_operand_14 = error));
+                (void)((__btrc_call_operand_15 = BTRC_GPU_TIMEOUT));
+                (void)((__btrc_call_operand_16 = "the CUDA device was not idle within %llu ns"));
+                (void)((__btrc_call_operand_17 = driver_number(((unsigned long long)timeoutNanoseconds))));
+                (void)((__btrc_call_result_18 = driver_error1(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+                (void)(__btrc_call_result_18);
                 return false;
             }
             (void)(cudaLeave(device));
@@ -3747,7 +4024,7 @@ static inline bool cudaDeviceWaitIdle(BtrcGpuDevice* device, uint64_t timeoutNan
 static inline BtrcGpuBuffer* cudaBufferCreate(BtrcGpuDevice* device, const BtrcGpuBufferDescriptor* descriptor, BtrcGpuError* error) {
     BtrcGpuBuffer* buffer = ((BtrcGpuBuffer*)calloc(((size_t)1), sizeof(BtrcGpuBuffer)));
     if (buffer == NULL) {
-        (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record"));
         return ((BtrcGpuBuffer*)0);
     }
     bool __btrc_call_result_1;
@@ -3965,52 +4242,92 @@ static inline bool cudaLoadDriver(CudaLibraries* state, bool windows, void* api,
     size_t length = ((size_t)160);
     void* library = cudaOpenDriverLibrary(windows);
     if (library == NULL) {
-        (void)(cudaFormatName(state->unavailableReason, length, "%s", "the NVIDIA driver library (libcuda) is not installed"));
+        char* __btrc_call_operand_1;
+        size_t __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        int __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = state->unavailableReason));
+        (void)((__btrc_call_operand_2 = length));
+        (void)((__btrc_call_operand_3 = "%s"));
+        (void)((__btrc_call_operand_4 = driver_string("the NVIDIA driver library (libcuda) is not installed")));
+        (void)((__btrc_call_result_5 = driver_format1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return false;
     }
-    void* __btrc_call_operand_1;
-    void* __btrc_call_operand_2;
-    btrc_ZQgb8_5370616ek1t36_b20_4375646153796d626f6cp0n0o0a0q1k0 __btrc_call_operand_3;
-    const char* __btrc_call_result_4;
-    (void)((__btrc_call_operand_1 = library));
-    (void)((__btrc_call_operand_2 = api));
-    (void)((__btrc_call_operand_3 = (btrc_ZQgb8_5370616ek1t36_b20_4375646153796d626f6cp0n0o0a0q1k0){.data = symbols, .length = count}));
-    (void)((__btrc_call_result_4 = cudaResolveAll(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
-    const char* missing = __btrc_call_result_4;
+    void* __btrc_call_operand_6;
+    void* __btrc_call_operand_7;
+    btrc_ZQgb8_5370616ek1t36_b20_4375646153796d626f6cp0n0o0a0q1k0 __btrc_call_operand_8;
+    const char* __btrc_call_result_9;
+    (void)((__btrc_call_operand_6 = library));
+    (void)((__btrc_call_operand_7 = api));
+    (void)((__btrc_call_operand_8 = (btrc_ZQgb8_5370616ek1t36_b20_4375646153796d626f6cp0n0o0a0q1k0){.data = symbols, .length = count}));
+    (void)((__btrc_call_result_9 = cudaResolveAll(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+    const char* missing = __btrc_call_result_9;
     if (missing != NULL) {
-        (void)(cudaFormatName(state->unavailableReason, length, "the NVIDIA driver library does not export %s", missing));
+        char* __btrc_call_operand_10;
+        size_t __btrc_call_operand_11;
+        char* __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        int __btrc_call_result_14;
+        (void)((__btrc_call_operand_10 = state->unavailableReason));
+        (void)((__btrc_call_operand_11 = length));
+        (void)((__btrc_call_operand_12 = "the NVIDIA driver library does not export %s"));
+        (void)((__btrc_call_operand_13 = driver_string(missing)));
+        (void)((__btrc_call_result_14 = driver_format1(__btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+        (void)(__btrc_call_result_14);
         return false;
     }
     (void)(cudaResolve(library, "cuEventElapsedTime", timing, 0));
     BtrcGpuError error;
     int devices = 0;
-    BtrcGpuError* __btrc_call_operand_5;
-    int __btrc_call_operand_6;
-    char* __btrc_call_operand_7;
-    bool __btrc_call_result_8;
-    BtrcGpuError* __btrc_call_operand_9;
-    int __btrc_call_operand_10;
-    char* __btrc_call_operand_11;
-    bool __btrc_call_result_12;
-    bool __btrc_cond_value_13;
-    (void)((__btrc_call_operand_5 = (&error)));
-    (void)((__btrc_call_operand_6 = cudaInitDriver(0U)));
-    (void)((__btrc_call_operand_7 = "cuInit"));
-    (void)((__btrc_call_result_8 = cudaCheck(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
-    __btrc_cond_value_13 = (!(!(!__btrc_call_result_8)));
-    if (!__btrc_cond_value_13) {
-        (void)((__btrc_call_operand_9 = (&error)));
-        (void)((__btrc_call_operand_10 = cudaCountDevices((&devices))));
-        (void)((__btrc_call_operand_11 = "cuDeviceGetCount"));
-        (void)((__btrc_call_result_12 = cudaCheck(__btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
-        __btrc_cond_value_13 = (!(!(!__btrc_call_result_12)));
+    BtrcGpuError* __btrc_call_operand_15;
+    int __btrc_call_operand_16;
+    char* __btrc_call_operand_17;
+    bool __btrc_call_result_18;
+    BtrcGpuError* __btrc_call_operand_19;
+    int __btrc_call_operand_20;
+    char* __btrc_call_operand_21;
+    bool __btrc_call_result_22;
+    bool __btrc_cond_value_28;
+    (void)((__btrc_call_operand_15 = (&error)));
+    (void)((__btrc_call_operand_16 = cudaInitDriver(0U)));
+    (void)((__btrc_call_operand_17 = "cuInit"));
+    (void)((__btrc_call_result_18 = cudaCheck(__btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+    __btrc_cond_value_28 = (!(!(!__btrc_call_result_18)));
+    if (!__btrc_cond_value_28) {
+        (void)((__btrc_call_operand_19 = (&error)));
+        (void)((__btrc_call_operand_20 = cudaCountDevices((&devices))));
+        (void)((__btrc_call_operand_21 = "cuDeviceGetCount"));
+        (void)((__btrc_call_result_22 = cudaCheck(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21)));
+        __btrc_cond_value_28 = (!(!(!__btrc_call_result_22)));
     }
-    if (__btrc_cond_value_13) {
-        (void)(cudaFormatName(state->unavailableReason, length, "%.150s", error.message));
+    if (__btrc_cond_value_28) {
+        char* __btrc_call_operand_23;
+        size_t __btrc_call_operand_24;
+        char* __btrc_call_operand_25;
+        GpuErrorArg __btrc_call_operand_26;
+        int __btrc_call_result_27;
+        (void)((__btrc_call_operand_23 = state->unavailableReason));
+        (void)((__btrc_call_operand_24 = length));
+        (void)((__btrc_call_operand_25 = "%.150s"));
+        (void)((__btrc_call_operand_26 = driver_string(error.message)));
+        (void)((__btrc_call_result_27 = driver_format1(__btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26)));
+        (void)(__btrc_call_result_27);
         return false;
     }
     if (devices <= 0) {
-        (void)(cudaFormatName(state->unavailableReason, length, "%s", "no CUDA device is present"));
+        char* __btrc_call_operand_29;
+        size_t __btrc_call_operand_30;
+        char* __btrc_call_operand_31;
+        GpuErrorArg __btrc_call_operand_32;
+        int __btrc_call_result_33;
+        (void)((__btrc_call_operand_29 = state->unavailableReason));
+        (void)((__btrc_call_operand_30 = length));
+        (void)((__btrc_call_operand_31 = "%s"));
+        (void)((__btrc_call_operand_32 = driver_string("no CUDA device is present")));
+        (void)((__btrc_call_result_33 = driver_format1(__btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32)));
+        (void)(__btrc_call_result_33);
         return false;
     }
     (void)((state->deviceCount = devices));
@@ -4109,7 +4426,19 @@ static inline bool cudaAttribute(BtrcGpuError* error, int handle, int attribute,
     char scratch[32];
     uint32_t status = BTRC_GPU_INTERNAL;
     const char* reason = cudaResultName(code, false, (&status), scratch, sizeof(scratch));
-    (void)(cudaFailPair(error, status, "cuDeviceGetAttribute(%s): %s", what, reason));
+    BtrcGpuError* __btrc_call_operand_1;
+    uint32_t __btrc_call_operand_2;
+    char* __btrc_call_operand_3;
+    GpuErrorArg __btrc_call_operand_4;
+    GpuErrorArg __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_operand_1 = error));
+    (void)((__btrc_call_operand_2 = status));
+    (void)((__btrc_call_operand_3 = "cuDeviceGetAttribute(%s): %s"));
+    (void)((__btrc_call_operand_4 = driver_string(what)));
+    (void)((__btrc_call_operand_5 = driver_string(reason)));
+    (void)((__btrc_call_result_6 = driver_error2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    (void)(__btrc_call_result_6);
     return false;
 }
 
@@ -4316,33 +4645,47 @@ static inline bool cudaIdentify(BtrcGpuDevice* device, int ordinal, BtrcGpuError
         return false;
     }
     if (majorVersion < 6) {
-        (void)(cudaFailCapability(error, BTRC_GPU_UNSUPPORTED, "CUDA device %d has compute capability %d.%d; 6.0 is the oldest supported", ordinal, majorVersion, minorVersion));
+        BtrcGpuError* __btrc_call_operand_22;
+        int __btrc_call_operand_23;
+        char* __btrc_call_operand_24;
+        GpuErrorArg __btrc_call_operand_25;
+        GpuErrorArg __btrc_call_operand_26;
+        GpuErrorArg __btrc_call_operand_27;
+        bool __btrc_call_result_28;
+        (void)((__btrc_call_operand_22 = error));
+        (void)((__btrc_call_operand_23 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_24 = "CUDA device %d has compute capability %d.%d; 6.0 is the oldest supported"));
+        (void)((__btrc_call_operand_25 = driver_signed(ordinal)));
+        (void)((__btrc_call_operand_26 = driver_signed(majorVersion)));
+        (void)((__btrc_call_operand_27 = driver_signed(minorVersion)));
+        (void)((__btrc_call_result_28 = driver_error3(__btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27)));
+        (void)(__btrc_call_result_28);
         return false;
     }
-    BtrcGpuDeviceInfo* __btrc_call_operand_22;
-    CudaLimits* __btrc_call_operand_23;
-    uint64_t __btrc_call_operand_24;
-    int __btrc_call_operand_25;
-    int __btrc_call_operand_26;
-    int __btrc_call_operand_27;
-    int __btrc_call_operand_28;
-    (void)((__btrc_call_operand_22 = (&state->info)));
-    (void)((__btrc_call_operand_23 = cudaLimits(device)));
-    (void)((__btrc_call_operand_24 = ((uint64_t)total)));
-    (void)((__btrc_call_operand_25 = threads));
-    (void)((__btrc_call_operand_26 = gridX));
-    (void)((__btrc_call_operand_27 = gridY));
-    (void)((__btrc_call_operand_28 = gridZ));
-    (void)(cudaDescribe(__btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28));
-    BtrcGpuError* __btrc_call_operand_29;
-    int __btrc_call_operand_30;
-    char* __btrc_call_operand_31;
-    bool __btrc_call_result_32;
-    (void)((__btrc_call_operand_29 = error));
-    (void)((__btrc_call_operand_30 = cudaRetainContext((&state->context), state->handle)));
-    (void)((__btrc_call_operand_31 = "cuDevicePrimaryCtxRetain"));
-    (void)((__btrc_call_result_32 = cudaCheck(__btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31)));
-    return __btrc_call_result_32;
+    BtrcGpuDeviceInfo* __btrc_call_operand_29;
+    CudaLimits* __btrc_call_operand_30;
+    uint64_t __btrc_call_operand_31;
+    int __btrc_call_operand_32;
+    int __btrc_call_operand_33;
+    int __btrc_call_operand_34;
+    int __btrc_call_operand_35;
+    (void)((__btrc_call_operand_29 = (&state->info)));
+    (void)((__btrc_call_operand_30 = cudaLimits(device)));
+    (void)((__btrc_call_operand_31 = ((uint64_t)total)));
+    (void)((__btrc_call_operand_32 = threads));
+    (void)((__btrc_call_operand_33 = gridX));
+    (void)((__btrc_call_operand_34 = gridY));
+    (void)((__btrc_call_operand_35 = gridZ));
+    (void)(cudaDescribe(__btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34, __btrc_call_operand_35));
+    BtrcGpuError* __btrc_call_operand_36;
+    int __btrc_call_operand_37;
+    char* __btrc_call_operand_38;
+    bool __btrc_call_result_39;
+    (void)((__btrc_call_operand_36 = error));
+    (void)((__btrc_call_operand_37 = cudaRetainContext((&state->context), state->handle)));
+    (void)((__btrc_call_operand_38 = "cuDevicePrimaryCtxRetain"));
+    (void)((__btrc_call_result_39 = cudaCheck(__btrc_call_operand_36, __btrc_call_operand_37, __btrc_call_operand_38)));
+    return __btrc_call_result_39;
 }
 
 static inline bool cudaOpenStreams(BtrcGpuDevice* device, uint32_t required, BtrcGpuError* error) {
@@ -4372,52 +4715,94 @@ static inline bool cudaOpenStreams(BtrcGpuDevice* device, uint32_t required, Btr
         return false;
     }
     BtrcGpuDeviceInfo* info = (&state->info);
-    int __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = cudaGetName(info->name, ((int)sizeof(info->name)), state->handle)));
-    if (__btrc_call_result_10 != 0) {
-        (void)(cudaFormatCode(info->name, sizeof(info->name), "CUDA device %d", state->ordinal));
+    int __btrc_call_result_15;
+    (void)((__btrc_call_result_15 = cudaGetName(info->name, ((int)sizeof(info->name)), state->handle)));
+    if (__btrc_call_result_15 != 0) {
+        char* __btrc_call_operand_10;
+        size_t __btrc_call_operand_11;
+        char* __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        int __btrc_call_result_14;
+        (void)((__btrc_call_operand_10 = info->name));
+        (void)((__btrc_call_operand_11 = sizeof(info->name)));
+        (void)((__btrc_call_operand_12 = "CUDA device %d"));
+        (void)((__btrc_call_operand_13 = driver_signed(state->ordinal)));
+        (void)((__btrc_call_result_14 = driver_format1(__btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+        (void)(__btrc_call_result_14);
     }
     (void)(cudaEnableBlas(device));
     uint32_t missing = (required & (~info->features));
     if (((unsigned int)missing) == ((unsigned int)0u)) {
         return true;
     }
-    (void)(cudaFailIndex(error, BTRC_GPU_UNSUPPORTED, "the CUDA device lacks required features 0x%x", missing));
+    BtrcGpuError* __btrc_call_operand_16;
+    int __btrc_call_operand_17;
+    char* __btrc_call_operand_18;
+    GpuErrorArg __btrc_call_operand_19;
+    bool __btrc_call_result_20;
+    (void)((__btrc_call_operand_16 = error));
+    (void)((__btrc_call_operand_17 = BTRC_GPU_UNSUPPORTED));
+    (void)((__btrc_call_operand_18 = "the CUDA device lacks required features 0x%x"));
+    (void)((__btrc_call_operand_19 = driver_number(missing)));
+    (void)((__btrc_call_result_20 = driver_error1(__btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19)));
+    (void)(__btrc_call_result_20);
     return false;
 }
 
 static inline BtrcGpuDevice* cudaDeviceOpen(const BtrcGpuDeviceDescriptor* descriptor, BtrcGpuError* error) {
     const CudaLibraries* libraries = cudaDriverLibraries();
     if (!libraries->driverUsable) {
-        (void)(cudaFailName(error, BTRC_GPU_UNAVAILABLE, "CUDA is unavailable: %s", libraries->unavailableReason));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_UNAVAILABLE));
+        (void)((__btrc_call_operand_3 = "CUDA is unavailable: %s"));
+        (void)((__btrc_call_operand_4 = driver_string(libraries->unavailableReason)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return ((BtrcGpuDevice*)0);
     }
     if (descriptor->compatibleSurface != NULL) {
-        (void)(cudaFail(error, BTRC_GPU_UNSUPPORTED, "a CUDA device cannot present to a surface"));
+        (void)(driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "a CUDA device cannot present to a surface"));
         return ((BtrcGpuDevice*)0);
     }
     int ordinal = ((((int)descriptor->deviceIndex) < ((int)0)) ? 0 : ((int)descriptor->deviceIndex));
     if (ordinal >= libraries->deviceCount) {
-        (void)(cudaFailOrdinal(error, BTRC_GPU_UNAVAILABLE, "CUDA device %d does not exist; the machine has %d", ordinal, libraries->deviceCount));
+        BtrcGpuError* __btrc_call_operand_6;
+        int __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        GpuErrorArg __btrc_call_operand_10;
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_operand_6 = error));
+        (void)((__btrc_call_operand_7 = BTRC_GPU_UNAVAILABLE));
+        (void)((__btrc_call_operand_8 = "CUDA device %d does not exist; the machine has %d"));
+        (void)((__btrc_call_operand_9 = driver_signed(ordinal)));
+        (void)((__btrc_call_operand_10 = driver_signed(libraries->deviceCount)));
+        (void)((__btrc_call_result_11 = driver_error2(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10)));
+        (void)(__btrc_call_result_11);
         return ((BtrcGpuDevice*)0);
     }
     BtrcGpuDevice* device = cudaNewDevice();
     if (device == NULL) {
-        (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA device"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA device"));
         return ((BtrcGpuDevice*)0);
     }
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = cudaIdentify(device, ordinal, error)));
-    if (!__btrc_call_result_1) {
+    bool __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = cudaIdentify(device, ordinal, error)));
+    if (!__btrc_call_result_12) {
         (void)(cudaDeleteDevice(device));
         return ((BtrcGpuDevice*)0);
     }
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = cudaEnter(device, error)));
-    if (!__btrc_call_result_3) {
-        CudaState* __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = cudaState(device)));
-        (void)(cudaReleaseContext(__btrc_call_result_2->handle));
+    bool __btrc_call_result_14;
+    (void)((__btrc_call_result_14 = cudaEnter(device, error)));
+    if (!__btrc_call_result_14) {
+        CudaState* __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = cudaState(device)));
+        (void)(cudaReleaseContext(__btrc_call_result_13->handle));
         (void)(cudaDeleteDevice(device));
         return ((BtrcGpuDevice*)0);
     }
@@ -4507,7 +4892,7 @@ BtrcGpuFence* btrc_gpu_cuda_external_end(BtrcGpuDevice* device, BtrcGpuBuffer* b
     }
     if (__btrc_cond_value_5) {
         if (submission == NULL) {
-            (void)(cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA submission"));
+            (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA submission"));
         }
         (void)(free(submission));
         (void)(cudaUnlock(device));
@@ -4531,12 +4916,32 @@ static inline bool cudaBatchDispatchIndirect(BtrcGpuBatch* batch, BtrcGpuPipelin
     (void)(((void)arguments));
     (void)(((void)indirect));
     (void)(((void)offset));
-    (void)(cudaFailName(error, BTRC_GPU_UNSUPPORTED, "shader '%s': a CUDA device has no indirect dispatch", pipeline->shader->name));
+    BtrcGpuError* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    char* __btrc_call_operand_3;
+    GpuErrorArg __btrc_call_operand_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_operand_1 = error));
+    (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
+    (void)((__btrc_call_operand_3 = "shader '%s': a CUDA device has no indirect dispatch"));
+    (void)((__btrc_call_operand_4 = driver_string(pipeline->shader->name)));
+    (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    (void)(__btrc_call_result_5);
     return false;
 }
 
 static inline bool cudaNoRendering(BtrcGpuError* error, const char* what) {
-    (void)(cudaFailName(error, BTRC_GPU_UNSUPPORTED, "a CUDA device runs compute only and has no %s", what));
+    BtrcGpuError* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    char* __btrc_call_operand_3;
+    GpuErrorArg __btrc_call_operand_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_operand_1 = error));
+    (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
+    (void)((__btrc_call_operand_3 = "a CUDA device runs compute only and has no %s"));
+    (void)((__btrc_call_operand_4 = driver_string(what)));
+    (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    (void)(__btrc_call_result_5);
     return false;
 }
 

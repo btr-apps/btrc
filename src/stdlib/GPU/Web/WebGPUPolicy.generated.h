@@ -61,6 +61,10 @@ typedef struct WgGroupPacket WgGroupPacket;
 #define BTRC_FWD_WgCall
 typedef struct WgCall WgCall;
 #endif
+#ifndef BTRC_FWD_btrc_Span_GpuErrorArg
+#define BTRC_FWD_btrc_Span_GpuErrorArg
+typedef struct btrc_Span_GpuErrorArg btrc_Span_GpuErrorArg;
+#endif
 #ifndef BTRC_FWD_btrc_Span_WgWrite
 #define BTRC_FWD_btrc_Span_WgWrite
 typedef struct btrc_Span_WgWrite btrc_Span_WgWrite;
@@ -133,6 +137,14 @@ enum {
 enum {
     WG_WRITE_CHUNK = 32
 };
+
+#ifndef BTRC_DECL_btrc_Span_GpuErrorArg
+#define BTRC_DECL_btrc_Span_GpuErrorArg
+struct btrc_Span_GpuErrorArg {
+    GpuErrorArg* data;
+    size_t length;
+};
+#endif
 
 #ifndef BTRC_DECL_btrc_Span_WgWrite
 #define BTRC_DECL_btrc_Span_WgWrite
@@ -446,21 +458,31 @@ static inline BtrcGpuDevice* wg_device_open(const BtrcGpuDeviceDescriptor* descr
     BtrcGpuDevice* device;
     (void)(wg_install());
     if (((int)descriptor->deviceIndex) > ((int)0)) {
-        (void)(wg_fail_d(error, BTRC_GPU_UNAVAILABLE, "WebGPU: a browser offers one adapter; there is no adapter %d", ((int)descriptor->deviceIndex)));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_UNAVAILABLE));
+        (void)((__btrc_call_operand_3 = "WebGPU: a browser offers one adapter; there is no adapter %d"));
+        (void)((__btrc_call_operand_4 = driver_signed(((int)descriptor->deviceIndex))));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return ((BtrcGpuDevice*)0);
     }
     (void)((device = ((BtrcGpuDevice*)calloc(((size_t)1), sizeof(BtrcGpuDevice)))));
     if (device == NULL) {
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory opening a device"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory opening a device"));
         return ((BtrcGpuDevice*)0);
     }
-    BtrcGpuDevice* __btrc_call_operand_1;
-    int __btrc_call_result_2;
-    (void)((__btrc_call_operand_1 = device));
-    int __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = btrcWgDeviceOpen((descriptor->preferLowPower ? 1 : 0), limits, device->info.name, error)));
-    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->id = __btrc_call_result_3)));
-    (void)(__btrc_call_result_2);
+    BtrcGpuDevice* __btrc_call_operand_6;
+    int __btrc_call_result_7;
+    (void)((__btrc_call_operand_6 = device));
+    int __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = btrcWgDeviceOpen((descriptor->preferLowPower ? 1 : 0), limits, device->info.name, error)));
+    (void)((__btrc_call_result_7 = (__btrc_call_operand_6->id = __btrc_call_result_8)));
+    (void)(__btrc_call_result_7);
     if (device->id == 0) {
         (void)(free(device));
         return ((BtrcGpuDevice*)0);
@@ -502,7 +524,7 @@ static inline bool wg_device_wait_idle(BtrcGpuDevice* device, uint64_t timeoutNa
         return true;
     }
     bool __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = wg_fail(error, BTRC_GPU_TIMEOUT, "WebGPU: submitted work did not complete within the time limit")));
+    (void)((__btrc_call_result_4 = driver_error_plain(error, BTRC_GPU_TIMEOUT, "WebGPU: submitted work did not complete within the time limit")));
     return __btrc_call_result_4;
 }
 
@@ -576,12 +598,12 @@ static inline int wg_texture_usage(uint32_t usage) {
 
 static inline BtrcGpuBuffer* wg_buffer_create(BtrcGpuDevice* device, const BtrcGpuBufferDescriptor* descriptor, BtrcGpuError* error) {
     if (descriptor->size > ((~((uint64_t)0)) - ((uint64_t)3))) {
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: buffer size exceeds the aligned address range"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: buffer size exceeds the aligned address range"));
         return NULL;
     }
     BtrcGpuBuffer* buffer = ((BtrcGpuBuffer*)calloc(((size_t)1), sizeof(BtrcGpuBuffer)));
     if (buffer == NULL) {
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a buffer"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a buffer"));
         return ((BtrcGpuBuffer*)0);
     }
     (void)((buffer->device = device));
@@ -595,38 +617,48 @@ static inline BtrcGpuBuffer* wg_buffer_create(BtrcGpuDevice* device, const BtrcG
         }
         if (buffer->mirror == NULL) {
             (void)(free(buffer));
-            (void)(wg_fail_l(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory for the host copy of a %llu-byte buffer", ((unsigned long long)descriptor->size)));
+            BtrcGpuError* __btrc_call_operand_3;
+            int __btrc_call_operand_4;
+            char* __btrc_call_operand_5;
+            GpuErrorArg __btrc_call_operand_6;
+            bool __btrc_call_result_7;
+            (void)((__btrc_call_operand_3 = error));
+            (void)((__btrc_call_operand_4 = BTRC_GPU_OUT_OF_MEMORY));
+            (void)((__btrc_call_operand_5 = "WebGPU: out of memory for the host copy of a %llu-byte buffer"));
+            (void)((__btrc_call_operand_6 = driver_number(descriptor->size)));
+            (void)((__btrc_call_result_7 = driver_error1(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+            (void)(__btrc_call_result_7);
             return ((BtrcGpuBuffer*)0);
         }
     }
     if (buffer->mirror != NULL) {
-        uint32_t* __btrc_storage_receiver_3;
-        int __btrc_storage_index_4;
-        (void)(((__btrc_storage_receiver_3 = buffer->transfer), (__btrc_storage_index_4 = 2), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((uint32_t)buffer->size))));
+        uint32_t* __btrc_storage_receiver_8;
+        int __btrc_storage_index_9;
+        (void)(((__btrc_storage_receiver_8 = buffer->transfer), (__btrc_storage_index_9 = 2), (__btrc_storage_receiver_8[__btrc_storage_index_9] = ((uint32_t)buffer->size))));
     }
-    BtrcGpuBuffer* __btrc_call_operand_5;
-    int __btrc_call_result_15;
-    int __btrc_call_operand_6;
-    double __btrc_call_operand_7;
-    double __btrc_call_operand_8;
-    int __btrc_call_operand_9;
-    unsigned char* __btrc_call_operand_10;
-    uint32_t* __btrc_call_operand_11;
-    const char* __btrc_call_operand_12;
-    BtrcGpuError* __btrc_call_operand_13;
-    int __btrc_call_result_14;
-    (void)((__btrc_call_operand_5 = buffer));
-    (void)((__btrc_call_operand_6 = device->id));
-    (void)((__btrc_call_operand_7 = ((double)buffer->size)));
-    (void)((__btrc_call_operand_8 = ((double)aligned)));
-    (void)((__btrc_call_operand_9 = wg_buffer_usage(descriptor->usage)));
-    (void)((__btrc_call_operand_10 = buffer->mirror));
-    (void)((__btrc_call_operand_11 = buffer->transfer));
-    (void)((__btrc_call_operand_12 = descriptor->label));
-    (void)((__btrc_call_operand_13 = error));
-    (void)((__btrc_call_result_14 = btrcWgBufferCreate(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
-    (void)((__btrc_call_result_15 = (__btrc_call_operand_5->id = __btrc_call_result_14)));
-    (void)(__btrc_call_result_15);
+    BtrcGpuBuffer* __btrc_call_operand_10;
+    int __btrc_call_result_20;
+    int __btrc_call_operand_11;
+    double __btrc_call_operand_12;
+    double __btrc_call_operand_13;
+    int __btrc_call_operand_14;
+    unsigned char* __btrc_call_operand_15;
+    uint32_t* __btrc_call_operand_16;
+    const char* __btrc_call_operand_17;
+    BtrcGpuError* __btrc_call_operand_18;
+    int __btrc_call_result_19;
+    (void)((__btrc_call_operand_10 = buffer));
+    (void)((__btrc_call_operand_11 = device->id));
+    (void)((__btrc_call_operand_12 = ((double)buffer->size)));
+    (void)((__btrc_call_operand_13 = ((double)aligned)));
+    (void)((__btrc_call_operand_14 = wg_buffer_usage(descriptor->usage)));
+    (void)((__btrc_call_operand_15 = buffer->mirror));
+    (void)((__btrc_call_operand_16 = buffer->transfer));
+    (void)((__btrc_call_operand_17 = descriptor->label));
+    (void)((__btrc_call_operand_18 = error));
+    (void)((__btrc_call_result_19 = btrcWgBufferCreate(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
+    (void)((__btrc_call_result_20 = (__btrc_call_operand_10->id = __btrc_call_result_19)));
+    (void)(__btrc_call_result_20);
     if (buffer->id == 0) {
         (void)(free(buffer->mirror));
         (void)(free(buffer));
@@ -636,7 +668,7 @@ static inline BtrcGpuBuffer* wg_buffer_create(BtrcGpuDevice* device, const BtrcG
 }
 
 static inline BtrcGpuBuffer* wg_unsupported_host_buffer(BtrcGpuError* error) {
-    (void)(wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a browser cannot share host memory with the GPU without a copy"));
+    (void)(driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a browser cannot share host memory with the GPU without a copy"));
     return NULL;
 }
 
@@ -691,11 +723,21 @@ static inline BtrcGpuTexture* wg_texture_create(BtrcGpuDevice* device, const Btr
         return NULL;
     }
     if ((((unsigned int)descriptor->sampleCount) != ((unsigned int)1u)) && (((unsigned int)descriptor->sampleCount) != ((unsigned int)4u))) {
-        (void)(wg_fail_u(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a texture has 1 or 4 samples, not %u", descriptor->sampleCount));
+        BtrcGpuError* __btrc_call_operand_2;
+        int __btrc_call_operand_3;
+        char* __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_operand_2 = error));
+        (void)((__btrc_call_operand_3 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_4 = "WebGPU: a texture has 1 or 4 samples, not %u"));
+        (void)((__btrc_call_operand_5 = driver_number(descriptor->sampleCount)));
+        (void)((__btrc_call_result_6 = driver_error1(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        (void)(__btrc_call_result_6);
         return NULL;
     }
     if (((unsigned int)descriptor->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_1D_ARRAY)) {
-        (void)(wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: 1D array textures are not supported"));
+        (void)(driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "WebGPU: 1D array textures are not supported"));
         return NULL;
     }
     uint32_t format = descriptor->format;
@@ -704,51 +746,51 @@ static inline BtrcGpuTexture* wg_texture_create(BtrcGpuDevice* device, const Btr
     bool integer = (((((unsigned int)format) == ((unsigned int)BTRC_GPU_FORMAT_R16_UINT)) || (((unsigned int)format) == ((unsigned int)BTRC_GPU_FORMAT_R32_UINT))) || (((unsigned int)format) == ((unsigned int)BTRC_GPU_FORMAT_R32_SINT)));
     uint32_t usage = descriptor->usage;
     if ((((((unsigned int)descriptor->mipLevels) > ((unsigned int)1u)) && (!depth)) && (!integer)) && (((unsigned int)descriptor->dimension) != ((unsigned int)BTRC_GPU_TEXTURE_1D))) {
-        uint32_t __btrc_update_old_2;
-        int __btrc_update_rhs_3;
-        uint32_t __btrc_update_new_4;
-        (void)(((__btrc_update_old_2 = usage), (__btrc_update_rhs_3 = (BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_RENDER_TARGET)), (__btrc_update_new_4 = (((unsigned int)__btrc_update_old_2) | ((unsigned int)__btrc_update_rhs_3))), (usage = __btrc_update_new_4), __btrc_update_new_4));
+        uint32_t __btrc_update_old_7;
+        int __btrc_update_rhs_8;
+        uint32_t __btrc_update_new_9;
+        (void)(((__btrc_update_old_7 = usage), (__btrc_update_rhs_8 = (BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_RENDER_TARGET)), (__btrc_update_new_9 = (((unsigned int)__btrc_update_old_7) | ((unsigned int)__btrc_update_rhs_8))), (usage = __btrc_update_new_9), __btrc_update_new_9));
     }
     BtrcGpuTexture* texture = ((BtrcGpuTexture*)calloc(((size_t)1), sizeof(BtrcGpuTexture)));
     if (texture == NULL) {
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a texture"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a texture"));
         return ((BtrcGpuTexture*)0);
     }
     (void)((texture->device = device));
     (void)((texture->format = descriptor->format));
-    BtrcGpuTexture* __btrc_call_operand_5;
-    int __btrc_call_result_20;
-    int __btrc_call_operand_6;
-    int __btrc_call_operand_7;
-    int __btrc_call_operand_8;
-    int __btrc_call_operand_9;
-    int __btrc_call_operand_10;
+    BtrcGpuTexture* __btrc_call_operand_10;
+    int __btrc_call_result_25;
     int __btrc_call_operand_11;
     int __btrc_call_operand_12;
     int __btrc_call_operand_13;
     int __btrc_call_operand_14;
     int __btrc_call_operand_15;
     int __btrc_call_operand_16;
-    const char* __btrc_call_operand_17;
-    BtrcGpuError* __btrc_call_operand_18;
-    int __btrc_call_result_19;
-    (void)((__btrc_call_operand_5 = texture));
-    (void)((__btrc_call_operand_6 = device->id));
-    (void)((__btrc_call_operand_7 = ((int)descriptor->dimension)));
-    (void)((__btrc_call_operand_8 = ((int)descriptor->format)));
-    (void)((__btrc_call_operand_9 = ((int)descriptor->width)));
-    (void)((__btrc_call_operand_10 = ((int)descriptor->height)));
-    (void)((__btrc_call_operand_11 = ((int)descriptor->depthOrLayers)));
-    (void)((__btrc_call_operand_12 = ((int)descriptor->mipLevels)));
-    (void)((__btrc_call_operand_13 = ((int)descriptor->sampleCount)));
-    (void)((__btrc_call_operand_14 = wg_texture_usage(usage)));
-    (void)((__btrc_call_operand_15 = (depth ? 1 : 0)));
-    (void)((__btrc_call_operand_16 = (stencil ? 1 : 0)));
-    (void)((__btrc_call_operand_17 = descriptor->label));
-    (void)((__btrc_call_operand_18 = error));
-    (void)((__btrc_call_result_19 = btrcWgTextureCreate(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
-    (void)((__btrc_call_result_20 = (__btrc_call_operand_5->id = __btrc_call_result_19)));
-    (void)(__btrc_call_result_20);
+    int __btrc_call_operand_17;
+    int __btrc_call_operand_18;
+    int __btrc_call_operand_19;
+    int __btrc_call_operand_20;
+    int __btrc_call_operand_21;
+    const char* __btrc_call_operand_22;
+    BtrcGpuError* __btrc_call_operand_23;
+    int __btrc_call_result_24;
+    (void)((__btrc_call_operand_10 = texture));
+    (void)((__btrc_call_operand_11 = device->id));
+    (void)((__btrc_call_operand_12 = ((int)descriptor->dimension)));
+    (void)((__btrc_call_operand_13 = ((int)descriptor->format)));
+    (void)((__btrc_call_operand_14 = ((int)descriptor->width)));
+    (void)((__btrc_call_operand_15 = ((int)descriptor->height)));
+    (void)((__btrc_call_operand_16 = ((int)descriptor->depthOrLayers)));
+    (void)((__btrc_call_operand_17 = ((int)descriptor->mipLevels)));
+    (void)((__btrc_call_operand_18 = ((int)descriptor->sampleCount)));
+    (void)((__btrc_call_operand_19 = wg_texture_usage(usage)));
+    (void)((__btrc_call_operand_20 = (depth ? 1 : 0)));
+    (void)((__btrc_call_operand_21 = (stencil ? 1 : 0)));
+    (void)((__btrc_call_operand_22 = descriptor->label));
+    (void)((__btrc_call_operand_23 = error));
+    (void)((__btrc_call_result_24 = btrcWgTextureCreate(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23)));
+    (void)((__btrc_call_result_25 = (__btrc_call_operand_10->id = __btrc_call_result_24)));
+    (void)(__btrc_call_result_25);
     if (texture->id == 0) {
         (void)(free(texture));
         return ((BtrcGpuTexture*)0);
@@ -765,7 +807,7 @@ static inline void wg_texture_destroy(BtrcGpuTexture* texture) {
 static inline BtrcGpuSampler* wg_sampler_create(BtrcGpuDevice* device, const BtrcGpuSamplerDescriptor* descriptor, BtrcGpuError* error) {
     BtrcGpuSampler* sampler = ((BtrcGpuSampler*)calloc(((size_t)1), sizeof(BtrcGpuSampler)));
     if (sampler == NULL) {
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a sampler"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a sampler"));
         return ((BtrcGpuSampler*)0);
     }
     (void)((sampler->device = device));
@@ -793,31 +835,41 @@ static inline void wg_sampler_destroy(BtrcGpuSampler* sampler) {
 
 static inline BtrcGpuOcclusionPool* wg_occlusion_pool_create(BtrcGpuDevice* device, uint32_t count, BtrcGpuError* error) {
     if ((((unsigned int)count) == ((unsigned int)0u)) || (((unsigned int)count) > ((unsigned int)WG_QUERY_LIMIT))) {
-        (void)(wg_fail_u(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: a query set requires 1 to %u slots", ((uint32_t)WG_QUERY_LIMIT)));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "WebGPU: a query set requires 1 to %u slots"));
+        (void)((__btrc_call_operand_4 = driver_number(((uint32_t)WG_QUERY_LIMIT))));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return NULL;
     }
     BtrcGpuOcclusionPool* pool = ((BtrcGpuOcclusionPool*)calloc(((size_t)1), sizeof(BtrcGpuOcclusionPool)));
     if (pool == NULL) {
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating an occlusion query pool"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating an occlusion query pool"));
         return ((BtrcGpuOcclusionPool*)0);
     }
-    BtrcGpuOcclusionPool* __btrc_call_operand_1;
-    uint64_t* __btrc_call_result_2;
-    (void)(((__btrc_call_operand_1 = pool), (__btrc_call_result_2 = (__btrc_call_operand_1->mirror = ((uint64_t*)calloc(((size_t)count), sizeof(uint64_t))))), __btrc_call_result_2));
+    BtrcGpuOcclusionPool* __btrc_call_operand_6;
+    uint64_t* __btrc_call_result_7;
+    (void)(((__btrc_call_operand_6 = pool), (__btrc_call_result_7 = (__btrc_call_operand_6->mirror = ((uint64_t*)calloc(((size_t)count), sizeof(uint64_t))))), __btrc_call_result_7));
     if (pool->mirror == NULL) {
         (void)(free(pool));
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory allocating an occlusion query mirror"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory allocating an occlusion query mirror"));
         return ((BtrcGpuOcclusionPool*)0);
     }
     (void)((pool->device = device));
     (void)((pool->count = count));
-    BtrcGpuOcclusionPool* __btrc_call_operand_3;
-    int __btrc_call_result_4;
-    (void)((__btrc_call_operand_3 = pool));
-    int __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = btrcWgOcclusionPoolCreate(device->id, ((int)count), pool->mirror, error)));
-    (void)((__btrc_call_result_4 = (__btrc_call_operand_3->id = __btrc_call_result_5)));
-    (void)(__btrc_call_result_4);
+    BtrcGpuOcclusionPool* __btrc_call_operand_8;
+    int __btrc_call_result_9;
+    (void)((__btrc_call_operand_8 = pool));
+    int __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = btrcWgOcclusionPoolCreate(device->id, ((int)count), pool->mirror, error)));
+    (void)((__btrc_call_result_9 = (__btrc_call_operand_8->id = __btrc_call_result_10)));
+    (void)(__btrc_call_result_9);
     if (pool->id == 0) {
         (void)(free(pool->mirror));
         (void)(free(pool));
@@ -839,7 +891,7 @@ static inline void wg_occlusion_pool_destroy(BtrcGpuOcclusionPool* pool) {
 static inline bool wg_query_range(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error) {
     if ((((pool == NULL) || (((const void*)pool->device) != ((const void*)device))) || (first > pool->count)) || (count > (pool->count - first))) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = wg_fail(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: invalid occlusion query range")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: invalid occlusion query range")));
         return __btrc_call_result_1;
     }
     return true;
@@ -874,7 +926,7 @@ static inline bool wg_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusio
     }
     if (outSamples == NULL) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = wg_fail(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: missing occlusion query destination")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: missing occlusion query destination")));
         return __btrc_call_result_3;
     }
     btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 samples = (btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0){.data = pool->mirror, .length = ((size_t)pool->count)};
@@ -1011,91 +1063,147 @@ static inline bool wg_pack_shader(BtrcGpuDevice* device, const BtrcGpuShaderDesc
         }
     }
     if ((payload.data == NULL) || (payload.entry == NULL)) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' carries no WGSL payload; compile it with --gpu-target wgsl", name)));
-        return __btrc_call_result_3;
+        BtrcGpuError* __btrc_call_operand_3;
+        int __btrc_call_operand_4;
+        char* __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_operand_3 = error));
+        (void)((__btrc_call_operand_4 = BTRC_GPU_SHADER_REJECTED));
+        (void)((__btrc_call_operand_5 = "WebGPU: shader '%.80s' carries no WGSL payload; compile it with --gpu-target wgsl"));
+        (void)((__btrc_call_operand_6 = driver_string(name)));
+        (void)((__btrc_call_result_7 = driver_error1(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+        return __btrc_call_result_7;
     }
     if (((unsigned int)shader->bindingCount) > ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS)) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = wg_fail_suu(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' declares %u bindings; at most %u exist", name, ((uint32_t)shader->bindingCount), ((uint32_t)BTRC_GPU_MAX_BINDING_SLOTS))));
-        return __btrc_call_result_4;
+        BtrcGpuError* __btrc_call_operand_8;
+        int __btrc_call_operand_9;
+        char* __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        GpuErrorArg __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_operand_8 = error));
+        (void)((__btrc_call_operand_9 = BTRC_GPU_SHADER_REJECTED));
+        (void)((__btrc_call_operand_10 = "WebGPU: shader '%.80s' declares %u bindings; at most %u exist"));
+        (void)((__btrc_call_operand_11 = driver_string(name)));
+        (void)((__btrc_call_operand_12 = driver_number(((uint32_t)shader->bindingCount))));
+        (void)((__btrc_call_operand_13 = driver_number(((uint32_t)BTRC_GPU_MAX_BINDING_SLOTS))));
+        (void)((__btrc_call_result_14 = driver_error3(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+        return __btrc_call_result_14;
     }
     uint32_t entries = 0u;
     uint32_t uniformSlot = (~0u);
     btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 records = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = pack->bindings, .length = ((size_t)160)};
-    btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 __span_5 = (btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0){.data = shader->bindings, .length = ((size_t)shader->bindingCount)};
-    for (size_t __i_6 = 0; (__i_6 < __span_5.length); (__i_6++)) {
-        const BtrcGpuBindingDescriptor binding = __span_5.data[__i_6];
+    btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 __span_15 = (btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0){.data = shader->bindings, .length = ((size_t)shader->bindingCount)};
+    for (size_t __i_16 = 0; (__i_16 < __span_15.length); (__i_16++)) {
+        const BtrcGpuBindingDescriptor binding = __span_15.data[__i_16];
         (void)(binding);
         if ((((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE)) && (((unsigned int)binding.format) == ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))) {
-            BtrcGpuError* __btrc_call_operand_7;
-            int __btrc_call_operand_8;
-            char* __btrc_call_operand_9;
-            const char* __btrc_call_operand_10;
-            const char* __btrc_call_operand_11;
-            bool __btrc_call_result_12;
-            (void)((__btrc_call_operand_7 = error));
-            (void)((__btrc_call_operand_8 = BTRC_GPU_UNSUPPORTED));
-            (void)((__btrc_call_operand_9 = "WebGPU: shader '%.80s': the write texture '%.60s' names no format, which WGSL requires"));
-            (void)((__btrc_call_operand_10 = name));
-            (void)((__btrc_call_operand_11 = wg_label(binding.name)));
-            (void)((__btrc_call_result_12 = wg_fail_ss(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
-            return __btrc_call_result_12;
+            BtrcGpuError* __btrc_call_operand_17;
+            int __btrc_call_operand_18;
+            char* __btrc_call_operand_19;
+            GpuErrorArg __btrc_call_operand_20;
+            GpuErrorArg __btrc_call_operand_21;
+            bool __btrc_call_result_22;
+            (void)((__btrc_call_operand_17 = error));
+            (void)((__btrc_call_operand_18 = BTRC_GPU_UNSUPPORTED));
+            (void)((__btrc_call_operand_19 = "WebGPU: shader '%.80s': the write texture '%.60s' names no format, which WGSL requires"));
+            (void)((__btrc_call_operand_20 = driver_string(name)));
+            const char* __btrc_call_result_23;
+            (void)((__btrc_call_result_23 = wg_label(binding.name)));
+            (void)((__btrc_call_operand_21 = driver_string(__btrc_call_result_23)));
+            (void)((__btrc_call_result_22 = driver_error2(__btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21)));
+            return __btrc_call_result_22;
         }
         uint32_t kind = wg_binding_kind(binding);
         uint32_t width = wg_binding_width(kind);
         if ((((unsigned int)binding.slot) > ((unsigned int)(((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS) - ((unsigned int)width)))) || (((unsigned int)entries) > ((unsigned int)(((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS) - ((unsigned int)width))))) {
-            bool __btrc_call_result_13;
-            (void)((__btrc_call_result_13 = wg_fail_su(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' has an invalid binding slot %u", name, binding.slot)));
-            return __btrc_call_result_13;
+            BtrcGpuError* __btrc_call_operand_24;
+            int __btrc_call_operand_25;
+            char* __btrc_call_operand_26;
+            GpuErrorArg __btrc_call_operand_27;
+            GpuErrorArg __btrc_call_operand_28;
+            bool __btrc_call_result_29;
+            (void)((__btrc_call_operand_24 = error));
+            (void)((__btrc_call_operand_25 = BTRC_GPU_SHADER_REJECTED));
+            (void)((__btrc_call_operand_26 = "WebGPU: shader '%.80s' has an invalid binding slot %u"));
+            (void)((__btrc_call_operand_27 = driver_string(name)));
+            (void)((__btrc_call_operand_28 = driver_number(binding.slot)));
+            (void)((__btrc_call_result_29 = driver_error2(__btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28)));
+            return __btrc_call_result_29;
         }
         if (((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK)) {
             if (((unsigned int)shader->uniformSize) > ((unsigned int)(~3u))) {
-                bool __btrc_call_result_14;
-                (void)((__btrc_call_result_14 = wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' has an oversized uniform block", name)));
-                return __btrc_call_result_14;
+                BtrcGpuError* __btrc_call_operand_30;
+                int __btrc_call_operand_31;
+                char* __btrc_call_operand_32;
+                GpuErrorArg __btrc_call_operand_33;
+                bool __btrc_call_result_34;
+                (void)((__btrc_call_operand_30 = error));
+                (void)((__btrc_call_operand_31 = BTRC_GPU_SHADER_REJECTED));
+                (void)((__btrc_call_operand_32 = "WebGPU: shader '%.80s' has an oversized uniform block"));
+                (void)((__btrc_call_operand_33 = driver_string(name)));
+                (void)((__btrc_call_result_34 = driver_error1(__btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33)));
+                return __btrc_call_result_34;
             }
-            unsigned int __btrc_cond_value_15;
+            unsigned int __btrc_cond_value_35;
             if (((unsigned int)shader->uniformSize) == ((unsigned int)0u)) {
-                __btrc_cond_value_15 = ((unsigned int)4u);
+                __btrc_cond_value_35 = ((unsigned int)4u);
             } else {
-                uint64_t __btrc_call_result_16;
-                (void)((__btrc_call_result_16 = wg_word_size(shader->uniformSize)));
-                __btrc_cond_value_15 = ((unsigned int)((uint32_t)__btrc_call_result_16));
+                uint64_t __btrc_call_result_36;
+                (void)((__btrc_call_result_36 = wg_word_size(shader->uniformSize)));
+                __btrc_cond_value_35 = ((unsigned int)((uint32_t)__btrc_call_result_36));
             }
-            uint32_t bytes = __btrc_cond_value_15;
+            uint32_t bytes = __btrc_cond_value_35;
             (void)((uniformSlot = binding.slot));
             (void)((pack->layout.uniformBytes = bytes));
             (void)((pack->layout.uniformStride = ((bytes + device->alignmentMask) & (~device->alignmentMask))));
         }
-        uint32_t* __btrc_storage_receiver_17;
-        uint32_t __btrc_storage_index_18;
-        (void)(((__btrc_storage_receiver_17 = pack->layout.slots), (__btrc_storage_index_18 = binding.slot), (__btrc_storage_receiver_17[__btrc_storage_index_18] = kind)));
-        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_19;
-        BtrcGpuBindingDescriptor __btrc_call_operand_20;
-        uint32_t __btrc_call_operand_21;
-        (void)((__btrc_call_operand_19 = WebGPUPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(records, (((unsigned int)entries) * ((unsigned int)WG_BINDING_WORDS)), (((unsigned int)width) * ((unsigned int)WG_BINDING_WORDS)), NULL)));
-        (void)((__btrc_call_operand_20 = binding));
-        (void)((__btrc_call_operand_21 = kind));
-        (void)(wg_pack_binding(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21));
-        uint32_t __btrc_update_old_22;
-        uint32_t __btrc_update_rhs_23;
-        uint32_t __btrc_update_new_24;
-        (void)(((__btrc_update_old_22 = entries), (__btrc_update_rhs_23 = width), (__btrc_update_new_24 = (__btrc_update_old_22 + __btrc_update_rhs_23)), (entries = __btrc_update_new_24), __btrc_update_new_24));
+        uint32_t* __btrc_storage_receiver_37;
+        uint32_t __btrc_storage_index_38;
+        (void)(((__btrc_storage_receiver_37 = pack->layout.slots), (__btrc_storage_index_38 = binding.slot), (__btrc_storage_receiver_37[__btrc_storage_index_38] = kind)));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_39;
+        BtrcGpuBindingDescriptor __btrc_call_operand_40;
+        uint32_t __btrc_call_operand_41;
+        (void)((__btrc_call_operand_39 = WebGPUPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(records, (((unsigned int)entries) * ((unsigned int)WG_BINDING_WORDS)), (((unsigned int)width) * ((unsigned int)WG_BINDING_WORDS)), NULL)));
+        (void)((__btrc_call_operand_40 = binding));
+        (void)((__btrc_call_operand_41 = kind));
+        (void)(wg_pack_binding(__btrc_call_operand_39, __btrc_call_operand_40, __btrc_call_operand_41));
+        uint32_t __btrc_update_old_42;
+        uint32_t __btrc_update_rhs_43;
+        uint32_t __btrc_update_new_44;
+        (void)(((__btrc_update_old_42 = entries), (__btrc_update_rhs_43 = width), (__btrc_update_new_44 = (__btrc_update_old_42 + __btrc_update_rhs_43)), (entries = __btrc_update_new_44), __btrc_update_new_44));
     }
     if (((unsigned int)shader->specializationCount) != ((unsigned int)0u)) {
         if (shader->specializationTypes == NULL) {
-            bool __btrc_call_result_25;
-            (void)((__btrc_call_result_25 = wg_fail_s(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: shader '%.80s' declares constants without types", name)));
-            return __btrc_call_result_25;
+            BtrcGpuError* __btrc_call_operand_45;
+            int __btrc_call_operand_46;
+            char* __btrc_call_operand_47;
+            GpuErrorArg __btrc_call_operand_48;
+            bool __btrc_call_result_49;
+            (void)((__btrc_call_operand_45 = error));
+            (void)((__btrc_call_operand_46 = BTRC_GPU_SHADER_REJECTED));
+            (void)((__btrc_call_operand_47 = "WebGPU: shader '%.80s' declares constants without types"));
+            (void)((__btrc_call_operand_48 = driver_string(name)));
+            (void)((__btrc_call_result_49 = driver_error1(__btrc_call_operand_45, __btrc_call_operand_46, __btrc_call_operand_47, __btrc_call_operand_48)));
+            return __btrc_call_result_49;
         }
-        WgShaderPack* __btrc_call_operand_26;
-        double* __btrc_call_result_27;
-        (void)(((__btrc_call_operand_26 = pack), (__btrc_call_result_27 = (__btrc_call_operand_26->constants = ((double*)calloc(((size_t)shader->specializationCount), sizeof(double))))), __btrc_call_result_27));
+        WgShaderPack* __btrc_call_operand_50;
+        double* __btrc_call_result_51;
+        (void)(((__btrc_call_operand_50 = pack), (__btrc_call_result_51 = (__btrc_call_operand_50->constants = ((double*)calloc(((size_t)shader->specializationCount), sizeof(double))))), __btrc_call_result_51));
         if (pack->constants == NULL) {
-            bool __btrc_call_result_28;
-            (void)((__btrc_call_result_28 = wg_fail_s(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory packing the constants of shader '%.80s'", name)));
-            return __btrc_call_result_28;
+            BtrcGpuError* __btrc_call_operand_52;
+            int __btrc_call_operand_53;
+            char* __btrc_call_operand_54;
+            GpuErrorArg __btrc_call_operand_55;
+            bool __btrc_call_result_56;
+            (void)((__btrc_call_operand_52 = error));
+            (void)((__btrc_call_operand_53 = BTRC_GPU_OUT_OF_MEMORY));
+            (void)((__btrc_call_operand_54 = "WebGPU: out of memory packing the constants of shader '%.80s'"));
+            (void)((__btrc_call_operand_55 = driver_string(name)));
+            (void)((__btrc_call_result_56 = driver_error1(__btrc_call_operand_52, __btrc_call_operand_53, __btrc_call_operand_54, __btrc_call_operand_55)));
+            return __btrc_call_result_56;
         }
         {
             uint32_t index = 0u;
@@ -1105,56 +1213,66 @@ static inline bool wg_pack_shader(BtrcGpuDevice* device, const BtrcGpuShaderDesc
                 if ((((((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_I64)) || (((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_U64))) || (((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_F16))) || (((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_BF16))) {
                     (void)(free(pack->constants));
                     (void)((pack->constants = NULL));
-                    bool __btrc_call_result_29;
-                    (void)((__btrc_call_result_29 = wg_fail_su(error, BTRC_GPU_UNSUPPORTED, "WebGPU: shader '%.80s': constant %u has a 64-bit or 16-bit float type, which WGSL does not have", name, ((uint32_t)index))));
-                    return __btrc_call_result_29;
+                    BtrcGpuError* __btrc_call_operand_57;
+                    int __btrc_call_operand_58;
+                    char* __btrc_call_operand_59;
+                    GpuErrorArg __btrc_call_operand_60;
+                    GpuErrorArg __btrc_call_operand_61;
+                    bool __btrc_call_result_62;
+                    (void)((__btrc_call_operand_57 = error));
+                    (void)((__btrc_call_operand_58 = BTRC_GPU_UNSUPPORTED));
+                    (void)((__btrc_call_operand_59 = "WebGPU: shader '%.80s': constant %u has a 64-bit or 16-bit float type, which WGSL does not have"));
+                    (void)((__btrc_call_operand_60 = driver_string(name)));
+                    (void)((__btrc_call_operand_61 = driver_number(((uint32_t)index))));
+                    (void)((__btrc_call_result_62 = driver_error2(__btrc_call_operand_57, __btrc_call_operand_58, __btrc_call_operand_59, __btrc_call_operand_60, __btrc_call_operand_61)));
+                    return __btrc_call_result_62;
                 }
                 uint32_t low = ((uint32_t)value);
                 if (((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_I32)) {
-                    double* __btrc_storage_receiver_30;
-                    uint32_t __btrc_storage_index_31;
-                    (void)(((__btrc_storage_receiver_30 = pack->constants), (__btrc_storage_index_31 = index), (__btrc_storage_receiver_30[__btrc_storage_index_31] = ((double)((int32_t)low)))));
+                    double* __btrc_storage_receiver_63;
+                    uint32_t __btrc_storage_index_64;
+                    (void)(((__btrc_storage_receiver_63 = pack->constants), (__btrc_storage_index_64 = index), (__btrc_storage_receiver_63[__btrc_storage_index_64] = ((double)((int32_t)low)))));
                 } else {
                     if (((unsigned int)type) == ((unsigned int)BTRC_GPU_SPECIALIZE_BOOL)) {
-                        double* __btrc_storage_receiver_32;
-                        uint32_t __btrc_storage_index_33;
-                        (void)(((__btrc_storage_receiver_32 = pack->constants), (__btrc_storage_index_33 = index), (__btrc_storage_receiver_32[__btrc_storage_index_33] = ((((unsigned int)low) != ((unsigned int)0u)) ? 1.0 : 0.0))));
+                        double* __btrc_storage_receiver_65;
+                        uint32_t __btrc_storage_index_66;
+                        (void)(((__btrc_storage_receiver_65 = pack->constants), (__btrc_storage_index_66 = index), (__btrc_storage_receiver_65[__btrc_storage_index_66] = ((((unsigned int)low) != ((unsigned int)0u)) ? 1.0 : 0.0))));
                     } else {
-                        double* __btrc_storage_receiver_34;
-                        uint32_t __btrc_storage_index_35;
-                        (void)(((__btrc_storage_receiver_34 = pack->constants), (__btrc_storage_index_35 = index), (__btrc_storage_receiver_34[__btrc_storage_index_35] = ((double)low))));
+                        double* __btrc_storage_receiver_67;
+                        uint32_t __btrc_storage_index_68;
+                        (void)(((__btrc_storage_receiver_67 = pack->constants), (__btrc_storage_index_68 = index), (__btrc_storage_receiver_67[__btrc_storage_index_68] = ((double)low))));
                     }
                 }
             }
         }
     }
-    uint32_t* __btrc_storage_receiver_36;
-    int __btrc_storage_index_37;
-    (void)(((__btrc_storage_receiver_36 = pack->words), (__btrc_storage_index_37 = 0), (__btrc_storage_receiver_36[__btrc_storage_index_37] = ((uint32_t)((uintptr_t)payload.data)))));
-    uint32_t* __btrc_storage_receiver_38;
-    int __btrc_storage_index_39;
-    (void)(((__btrc_storage_receiver_38 = pack->words), (__btrc_storage_index_39 = 1), (__btrc_storage_receiver_38[__btrc_storage_index_39] = ((uint32_t)((uintptr_t)payload.entry)))));
-    uint32_t* __btrc_storage_receiver_40;
-    int __btrc_storage_index_41;
-    (void)(((__btrc_storage_receiver_40 = pack->words), (__btrc_storage_index_41 = 2), (__btrc_storage_receiver_40[__btrc_storage_index_41] = ((uint32_t)((uintptr_t)shader->name)))));
-    uint32_t* __btrc_storage_receiver_42;
-    int __btrc_storage_index_43;
-    (void)(((__btrc_storage_receiver_42 = pack->words), (__btrc_storage_index_43 = 3), (__btrc_storage_receiver_42[__btrc_storage_index_43] = ((uint32_t)((uintptr_t)pack->bindings)))));
-    uint32_t* __btrc_storage_receiver_44;
-    int __btrc_storage_index_45;
-    (void)(((__btrc_storage_receiver_44 = pack->words), (__btrc_storage_index_45 = 4), (__btrc_storage_receiver_44[__btrc_storage_index_45] = entries)));
-    uint32_t* __btrc_storage_receiver_46;
-    int __btrc_storage_index_47;
-    (void)(((__btrc_storage_receiver_46 = pack->words), (__btrc_storage_index_47 = 5), (__btrc_storage_receiver_46[__btrc_storage_index_47] = ((uint32_t)((uintptr_t)pack->constants)))));
-    uint32_t* __btrc_storage_receiver_48;
-    int __btrc_storage_index_49;
-    (void)(((__btrc_storage_receiver_48 = pack->words), (__btrc_storage_index_49 = 6), (__btrc_storage_receiver_48[__btrc_storage_index_49] = shader->specializationCount)));
-    uint32_t* __btrc_storage_receiver_50;
-    int __btrc_storage_index_51;
-    (void)(((__btrc_storage_receiver_50 = pack->words), (__btrc_storage_index_51 = 7), (__btrc_storage_receiver_50[__btrc_storage_index_51] = shader->uniformSize)));
-    uint32_t* __btrc_storage_receiver_52;
-    int __btrc_storage_index_53;
-    (void)(((__btrc_storage_receiver_52 = pack->words), (__btrc_storage_index_53 = 8), (__btrc_storage_receiver_52[__btrc_storage_index_53] = uniformSlot)));
+    uint32_t* __btrc_storage_receiver_69;
+    int __btrc_storage_index_70;
+    (void)(((__btrc_storage_receiver_69 = pack->words), (__btrc_storage_index_70 = 0), (__btrc_storage_receiver_69[__btrc_storage_index_70] = ((uint32_t)((uintptr_t)payload.data)))));
+    uint32_t* __btrc_storage_receiver_71;
+    int __btrc_storage_index_72;
+    (void)(((__btrc_storage_receiver_71 = pack->words), (__btrc_storage_index_72 = 1), (__btrc_storage_receiver_71[__btrc_storage_index_72] = ((uint32_t)((uintptr_t)payload.entry)))));
+    uint32_t* __btrc_storage_receiver_73;
+    int __btrc_storage_index_74;
+    (void)(((__btrc_storage_receiver_73 = pack->words), (__btrc_storage_index_74 = 2), (__btrc_storage_receiver_73[__btrc_storage_index_74] = ((uint32_t)((uintptr_t)shader->name)))));
+    uint32_t* __btrc_storage_receiver_75;
+    int __btrc_storage_index_76;
+    (void)(((__btrc_storage_receiver_75 = pack->words), (__btrc_storage_index_76 = 3), (__btrc_storage_receiver_75[__btrc_storage_index_76] = ((uint32_t)((uintptr_t)pack->bindings)))));
+    uint32_t* __btrc_storage_receiver_77;
+    int __btrc_storage_index_78;
+    (void)(((__btrc_storage_receiver_77 = pack->words), (__btrc_storage_index_78 = 4), (__btrc_storage_receiver_77[__btrc_storage_index_78] = entries)));
+    uint32_t* __btrc_storage_receiver_79;
+    int __btrc_storage_index_80;
+    (void)(((__btrc_storage_receiver_79 = pack->words), (__btrc_storage_index_80 = 5), (__btrc_storage_receiver_79[__btrc_storage_index_80] = ((uint32_t)((uintptr_t)pack->constants)))));
+    uint32_t* __btrc_storage_receiver_81;
+    int __btrc_storage_index_82;
+    (void)(((__btrc_storage_receiver_81 = pack->words), (__btrc_storage_index_82 = 6), (__btrc_storage_receiver_81[__btrc_storage_index_82] = shader->specializationCount)));
+    uint32_t* __btrc_storage_receiver_83;
+    int __btrc_storage_index_84;
+    (void)(((__btrc_storage_receiver_83 = pack->words), (__btrc_storage_index_84 = 7), (__btrc_storage_receiver_83[__btrc_storage_index_84] = shader->uniformSize)));
+    uint32_t* __btrc_storage_receiver_85;
+    int __btrc_storage_index_86;
+    (void)(((__btrc_storage_receiver_85 = pack->words), (__btrc_storage_index_86 = 8), (__btrc_storage_receiver_85[__btrc_storage_index_86] = uniformSlot)));
     return true;
 }
 
@@ -1166,7 +1284,7 @@ static inline BtrcGpuPipeline* wg_pipeline_wrap(BtrcGpuDevice* device, int id, c
     (void)((pipeline = ((BtrcGpuPipeline*)calloc(((size_t)1), sizeof(BtrcGpuPipeline)))));
     if (pipeline == NULL) {
         (void)(btrcWgDrop(id));
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a pipeline"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a pipeline"));
         return ((BtrcGpuPipeline*)0);
     }
     (void)((pipeline->device = device));
@@ -1299,11 +1417,11 @@ static inline BtrcGpuPipeline* wg_render_pipeline_create(BtrcGpuDevice* device, 
     uint32_t words[27] = {0};
     int id;
     if (((unsigned int)descriptor->colorTargetCount) > ((unsigned int)BTRC_GPU_MAX_COLOR_TARGETS)) {
-        (void)(wg_fail(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: the pipeline declares too many color targets"));
+        (void)(driver_error_plain(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: the pipeline declares too many color targets"));
         return ((BtrcGpuPipeline*)0);
     }
     if ((((unsigned int)descriptor->vertex->attributeCount) > ((unsigned int)BTRC_GPU_MAX_VERTEX_ATTRIBUTES)) || (((unsigned int)descriptor->vertex->vertexBufferCount) > ((unsigned int)BTRC_GPU_MAX_VERTEX_BUFFERS))) {
-        (void)(wg_fail(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: the vertex shader declares more attributes or vertex buffers than exist"));
+        (void)(driver_error_plain(error, BTRC_GPU_SHADER_REJECTED, "WebGPU: the vertex shader declares more attributes or vertex buffers than exist"));
         return ((BtrcGpuPipeline*)0);
     }
     bool __btrc_call_result_1;
@@ -1407,7 +1525,7 @@ static inline void wg_pipeline_destroy(BtrcGpuPipeline* pipeline) {
 static inline BtrcGpuBatch* wg_batch_begin(BtrcGpuDevice* device, BtrcGpuError* error) {
     BtrcGpuBatch* batch = ((BtrcGpuBatch*)calloc(((size_t)1), sizeof(BtrcGpuBatch)));
     if (batch == NULL) {
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory beginning a batch"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory beginning a batch"));
         return ((BtrcGpuBatch*)0);
     }
     (void)((batch->device = device));
@@ -1499,7 +1617,7 @@ static inline BtrcGpuFence* wg_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* e
     BtrcGpuFence* fence = ((BtrcGpuFence*)calloc(((size_t)1), sizeof(BtrcGpuFence)));
     if (fence == NULL) {
         (void)(wg_batch_discard(batch));
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory submitting a batch"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory submitting a batch"));
         return ((BtrcGpuFence*)0);
     }
     (void)(wg_prepare_readbacks(batch->id));
@@ -1635,21 +1753,31 @@ static inline void wg_pack_resource(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f7
 static inline bool wg_pack_call(BtrcGpuBatch* batch, const BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, const BtrcGpuBuffer* indirect, WgCall* call, BtrcGpuError* error) {
     uint32_t capacity = (2u * BTRC_GPU_MAX_BINDING_SLOTS);
     if (arguments->resourceCount > capacity) {
-        bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = wg_fail_uu(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: a call binds %u resources; at most %u exist", arguments->resourceCount, capacity)));
-        return __btrc_call_result_1;
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "WebGPU: a call binds %u resources; at most %u exist"));
+        (void)((__btrc_call_operand_4 = driver_number(arguments->resourceCount)));
+        (void)((__btrc_call_operand_5 = driver_number(capacity)));
+        (void)((__btrc_call_result_6 = driver_error2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        return __btrc_call_result_6;
     }
-    uint32_t* __btrc_storage_receiver_2;
-    int __btrc_storage_index_3;
-    (void)(((__btrc_storage_receiver_2 = call->primary.words), (__btrc_storage_index_3 = 4), (__btrc_storage_receiver_2[__btrc_storage_index_3] = 0u)));
-    uint32_t* __btrc_storage_receiver_4;
-    int __btrc_storage_index_5;
-    (void)(((__btrc_storage_receiver_4 = call->pixel.words), (__btrc_storage_index_5 = 4), (__btrc_storage_receiver_4[__btrc_storage_index_5] = 0u)));
+    uint32_t* __btrc_storage_receiver_7;
+    int __btrc_storage_index_8;
+    (void)(((__btrc_storage_receiver_7 = call->primary.words), (__btrc_storage_index_8 = 4), (__btrc_storage_receiver_7[__btrc_storage_index_8] = 0u)));
+    uint32_t* __btrc_storage_receiver_9;
+    int __btrc_storage_index_10;
+    (void)(((__btrc_storage_receiver_9 = call->pixel.words), (__btrc_storage_index_10 = 4), (__btrc_storage_receiver_9[__btrc_storage_index_10] = 0u)));
     (void)((call->aliased = false));
     btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 resources = (btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0){.data = arguments->resources, .length = ((size_t)arguments->resourceCount)};
-    btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 __span_6 = resources;
-    for (size_t __i_7 = 0; (__i_7 < __span_6.length); (__i_7++)) {
-        const BtrcGpuBoundResource resource = __span_6.data[__i_7];
+    btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 __span_11 = resources;
+    for (size_t __i_12 = 0; (__i_12 < __span_11.length); (__i_12++)) {
+        const BtrcGpuBoundResource resource = __span_11.data[__i_12];
         (void)(resource);
         bool pixel = (((unsigned int)resource.stage) == ((unsigned int)BTRC_GPU_STAGE_PIXEL));
         const WgStageLayout* stage = (pixel ? (&pipeline->pixel) : (&pipeline->primary));
@@ -1661,80 +1789,116 @@ static inline bool wg_pack_call(BtrcGpuBatch* batch, const BtrcGpuPipeline* pipe
             continue;
         }
         WgGroupPacket* group = (pixel ? (&call->pixel) : (&call->primary));
-        uint32_t __btrc_call_operand_8;
-        unsigned int __btrc_call_operand_9;
-        bool __btrc_call_result_10;
-        (void)((__btrc_call_operand_8 = group->words[4]));
-        uint32_t __btrc_call_result_12;
-        (void)((__btrc_call_result_12 = wg_binding_width(kind)));
-        (void)((__btrc_call_operand_9 = (((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS) - ((unsigned int)__btrc_call_result_12))));
-        (void)((__btrc_call_result_10 = (((unsigned int)__btrc_call_operand_8) > ((unsigned int)__btrc_call_operand_9))));
-        if (__btrc_call_result_10) {
-            bool __btrc_call_result_11;
-            (void)((__btrc_call_result_11 = wg_fail(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: too many resources in one shader stage")));
-            return __btrc_call_result_11;
+        uint32_t __btrc_call_operand_13;
+        unsigned int __btrc_call_operand_14;
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_operand_13 = group->words[4]));
+        uint32_t __btrc_call_result_17;
+        (void)((__btrc_call_result_17 = wg_binding_width(kind)));
+        (void)((__btrc_call_operand_14 = (((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS) - ((unsigned int)__btrc_call_result_17))));
+        (void)((__btrc_call_result_15 = (((unsigned int)__btrc_call_operand_13) > ((unsigned int)__btrc_call_operand_14))));
+        if (__btrc_call_result_15) {
+            bool __btrc_call_result_16;
+            (void)((__btrc_call_result_16 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: too many resources in one shader stage")));
+            return __btrc_call_result_16;
         }
         uint64_t size = resource.size;
         if ((((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER)) || (((unsigned int)kind) == ((unsigned int)WG_WRITABLE_BUFFER))) {
             const BtrcGpuBuffer* buffer = resource.buffer;
             if (((buffer == NULL) || (resource.offset > buffer->size)) || (size > (buffer->size - resource.offset))) {
-                bool __btrc_call_result_13;
-                (void)((__btrc_call_result_13 = wg_fail_u(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: binding %u exceeds its buffer", resource.slot)));
-                return __btrc_call_result_13;
+                BtrcGpuError* __btrc_call_operand_18;
+                int __btrc_call_operand_19;
+                char* __btrc_call_operand_20;
+                GpuErrorArg __btrc_call_operand_21;
+                bool __btrc_call_result_22;
+                (void)((__btrc_call_operand_18 = error));
+                (void)((__btrc_call_operand_19 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_20 = "WebGPU: binding %u exceeds its buffer"));
+                (void)((__btrc_call_operand_21 = driver_number(resource.slot)));
+                (void)((__btrc_call_result_22 = driver_error1(__btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21)));
+                return __btrc_call_result_22;
             }
             if (((unsigned long long)size) == ((unsigned long long)0u)) {
                 (void)((size = (buffer->size - resource.offset)));
             }
             if ((((unsigned long long)size) > ((unsigned long long)4294967295ULL)) || (((unsigned long long)resource.offset) > ((unsigned long long)4294967295ULL))) {
-                bool __btrc_call_result_14;
-                (void)((__btrc_call_result_14 = wg_fail_u(error, BTRC_GPU_UNSUPPORTED, "WebGPU: binding %u exceeds the 32-bit browser packet", resource.slot)));
-                return __btrc_call_result_14;
+                BtrcGpuError* __btrc_call_operand_23;
+                int __btrc_call_operand_24;
+                char* __btrc_call_operand_25;
+                GpuErrorArg __btrc_call_operand_26;
+                bool __btrc_call_result_27;
+                (void)((__btrc_call_operand_23 = error));
+                (void)((__btrc_call_operand_24 = BTRC_GPU_UNSUPPORTED));
+                (void)((__btrc_call_operand_25 = "WebGPU: binding %u exceeds the 32-bit browser packet"));
+                (void)((__btrc_call_operand_26 = driver_number(resource.slot)));
+                (void)((__btrc_call_result_27 = driver_error1(__btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26)));
+                return __btrc_call_result_27;
             }
             uint32_t mask = batch->device->alignmentMask;
             if (((unsigned int)(((uint32_t)resource.offset) & mask)) != ((unsigned int)0u)) {
-                bool __btrc_call_result_15;
-                (void)((__btrc_call_result_15 = wg_fail_uuu(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a buffer binds at a multiple of %u bytes; slot %u is bound at byte %u", (((unsigned int)mask) + ((unsigned int)1u)), resource.slot, ((uint32_t)resource.offset))));
-                return __btrc_call_result_15;
+                BtrcGpuError* __btrc_call_operand_28;
+                int __btrc_call_operand_29;
+                char* __btrc_call_operand_30;
+                GpuErrorArg __btrc_call_operand_31;
+                GpuErrorArg __btrc_call_operand_32;
+                GpuErrorArg __btrc_call_operand_33;
+                bool __btrc_call_result_34;
+                (void)((__btrc_call_operand_28 = error));
+                (void)((__btrc_call_operand_29 = BTRC_GPU_UNSUPPORTED));
+                (void)((__btrc_call_operand_30 = "WebGPU: a buffer binds at a multiple of %u bytes; slot %u is bound at byte %u"));
+                (void)((__btrc_call_operand_31 = driver_number((((unsigned int)mask) + ((unsigned int)1u)))));
+                (void)((__btrc_call_operand_32 = driver_number(resource.slot)));
+                (void)((__btrc_call_operand_33 = driver_number(((uint32_t)resource.offset))));
+                (void)((__btrc_call_result_34 = driver_error3(__btrc_call_operand_28, __btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33)));
+                return __btrc_call_result_34;
             }
             if ((((const void*)buffer) == ((const void*)indirect)) && (((unsigned int)kind) == ((unsigned int)WG_WRITABLE_BUFFER))) {
                 (void)((call->aliased = true));
             }
         } else {
             if ((((unsigned int)kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLER)) ? (resource.sampler == NULL) : (resource.texture == NULL)) {
-                bool __btrc_call_result_16;
-                (void)((__btrc_call_result_16 = wg_fail_u(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: binding %u has no resource", resource.slot)));
-                return __btrc_call_result_16;
+                BtrcGpuError* __btrc_call_operand_35;
+                int __btrc_call_operand_36;
+                char* __btrc_call_operand_37;
+                GpuErrorArg __btrc_call_operand_38;
+                bool __btrc_call_result_39;
+                (void)((__btrc_call_operand_35 = error));
+                (void)((__btrc_call_operand_36 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_37 = "WebGPU: binding %u has no resource"));
+                (void)((__btrc_call_operand_38 = driver_number(resource.slot)));
+                (void)((__btrc_call_result_39 = driver_error1(__btrc_call_operand_35, __btrc_call_operand_36, __btrc_call_operand_37, __btrc_call_operand_38)));
+                return __btrc_call_result_39;
             }
         }
-        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_17;
-        uint32_t __btrc_call_operand_18;
-        BtrcGpuBoundResource __btrc_call_operand_19;
-        uint64_t __btrc_call_operand_20;
-        (void)((__btrc_call_operand_17 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = group->words, .length = ((size_t)197)}));
-        (void)((__btrc_call_operand_18 = kind));
-        (void)((__btrc_call_operand_19 = resource));
-        (void)((__btrc_call_operand_20 = size));
-        (void)(wg_pack_resource(__btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20));
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_40;
+        uint32_t __btrc_call_operand_41;
+        BtrcGpuBoundResource __btrc_call_operand_42;
+        uint64_t __btrc_call_operand_43;
+        (void)((__btrc_call_operand_40 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = group->words, .length = ((size_t)197)}));
+        (void)((__btrc_call_operand_41 = kind));
+        (void)((__btrc_call_operand_42 = resource));
+        (void)((__btrc_call_operand_43 = size));
+        (void)(wg_pack_resource(__btrc_call_operand_40, __btrc_call_operand_41, __btrc_call_operand_42, __btrc_call_operand_43));
     }
-    BtrcGpuBatch* __btrc_call_operand_21;
-    const WgStageLayout* __btrc_call_operand_22;
-    void* __btrc_call_operand_23;
-    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_24;
-    (void)((__btrc_call_operand_21 = batch));
-    (void)((__btrc_call_operand_22 = (&pipeline->primary)));
-    (void)((__btrc_call_operand_23 = arguments->uniforms[0]));
-    (void)((__btrc_call_operand_24 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = call->primary.words, .length = ((size_t)197)}));
-    (void)(wg_place_uniform(__btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24));
+    BtrcGpuBatch* __btrc_call_operand_44;
+    const WgStageLayout* __btrc_call_operand_45;
+    void* __btrc_call_operand_46;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_47;
+    (void)((__btrc_call_operand_44 = batch));
+    (void)((__btrc_call_operand_45 = (&pipeline->primary)));
+    (void)((__btrc_call_operand_46 = arguments->uniforms[0]));
+    (void)((__btrc_call_operand_47 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = call->primary.words, .length = ((size_t)197)}));
+    (void)(wg_place_uniform(__btrc_call_operand_44, __btrc_call_operand_45, __btrc_call_operand_46, __btrc_call_operand_47));
     if (((unsigned int)pipeline->pixel.uniformBytes) != ((unsigned int)0u)) {
-        BtrcGpuBatch* __btrc_call_operand_25;
-        const WgStageLayout* __btrc_call_operand_26;
-        void* __btrc_call_operand_27;
-        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_28;
-        (void)((__btrc_call_operand_25 = batch));
-        (void)((__btrc_call_operand_26 = (&pipeline->pixel)));
-        (void)((__btrc_call_operand_27 = arguments->uniforms[1]));
-        (void)((__btrc_call_operand_28 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = call->pixel.words, .length = ((size_t)197)}));
-        (void)(wg_place_uniform(__btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28));
+        BtrcGpuBatch* __btrc_call_operand_48;
+        const WgStageLayout* __btrc_call_operand_49;
+        void* __btrc_call_operand_50;
+        btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_51;
+        (void)((__btrc_call_operand_48 = batch));
+        (void)((__btrc_call_operand_49 = (&pipeline->pixel)));
+        (void)((__btrc_call_operand_50 = arguments->uniforms[1]));
+        (void)((__btrc_call_operand_51 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = call->pixel.words, .length = ((size_t)197)}));
+        (void)(wg_place_uniform(__btrc_call_operand_48, __btrc_call_operand_49, __btrc_call_operand_50, __btrc_call_operand_51));
     }
     return true;
 }
@@ -1769,9 +1933,21 @@ static inline bool wg_batch_copy_buffer(BtrcGpuBatch* batch, BtrcGpuBuffer* sour
         (void)((whole = __btrc_call_result_1));
     }
     if (((unsigned long long)(((sourceOffset | destinationOffset) | whole) & ((uint64_t)3))) != ((unsigned long long)0u)) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = wg_fail_lll(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a buffer copy moves whole 4-byte words; this one copies %llu bytes from byte %llu to byte %llu", ((unsigned long long)size), ((unsigned long long)sourceOffset), ((unsigned long long)destinationOffset))));
-        return __btrc_call_result_2;
+        BtrcGpuError* __btrc_call_operand_2;
+        int __btrc_call_operand_3;
+        char* __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_operand_2 = error));
+        (void)((__btrc_call_operand_3 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_4 = "WebGPU: a buffer copy moves whole 4-byte words; this one copies %llu bytes from byte %llu to byte %llu"));
+        (void)((__btrc_call_operand_5 = driver_number(size)));
+        (void)((__btrc_call_operand_6 = driver_number(sourceOffset)));
+        (void)((__btrc_call_operand_7 = driver_number(destinationOffset)));
+        (void)((__btrc_call_result_8 = driver_error3(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+        return __btrc_call_result_8;
     }
     (void)(btrcWgCopyBuffer(batch->id, source->id, ((double)sourceOffset), destination->id, ((double)destinationOffset), ((double)size), ((double)whole)));
     return true;
@@ -1984,7 +2160,7 @@ static inline void wg_pack_attachments(const BtrcGpuRenderPassDescriptor* descri
 static inline bool wg_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error) {
     if (((unsigned int)descriptor->colorCount) > ((unsigned int)BTRC_GPU_MAX_COLOR_TARGETS)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = wg_fail(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: too many render pass color attachments")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: too many render pass color attachments")));
         return __btrc_call_result_1;
     }
     uint32_t words[56];
@@ -2198,7 +2374,7 @@ static inline bool wg_batch_draw_indexed(BtrcGpuBatch* batch, BtrcGpuPipeline* p
 static inline bool wg_batch_draw_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline* pipeline, const BtrcGpuArguments* arguments, BtrcGpuBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, bool indexed, BtrcGpuError* error) {
     if (((unsigned long long)offset) > ((unsigned long long)4294967295ULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: indirect offset exceeds the 32-bit browser packet")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "WebGPU: indirect offset exceeds the 32-bit browser packet")));
         return __btrc_call_result_1;
     }
     bool __btrc_call_result_2;
@@ -2239,23 +2415,33 @@ static inline void wg_fence_destroy(BtrcGpuFence* fence) {
 static inline BtrcGpuSurface* wg_surface_create(BtrcGpuDevice* device, const BtrcGpuSurfaceSource* source, BtrcGpuError* error) {
     BtrcGpuSurface* surface;
     if (((unsigned int)source->kind) != ((unsigned int)BTRC_GPU_SURFACE_WEB_CANVAS)) {
-        (void)(wg_fail_u(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a surface is a canvas named by its CSS selector, not surface kind %u", ((uint32_t)source->kind)));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_3 = "WebGPU: a surface is a canvas named by its CSS selector, not surface kind %u"));
+        (void)((__btrc_call_operand_4 = driver_number(((uint32_t)source->kind))));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return ((BtrcGpuSurface*)0);
     }
     (void)((surface = ((BtrcGpuSurface*)calloc(((size_t)1), sizeof(BtrcGpuSurface)))));
     if (surface == NULL) {
-        (void)(wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a surface"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating a surface"));
         return ((BtrcGpuSurface*)0);
     }
     (void)((surface->device = device));
     uint32_t properties[3];
-    BtrcGpuSurface* __btrc_call_operand_1;
-    int __btrc_call_result_2;
-    (void)((__btrc_call_operand_1 = surface));
-    int __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = btrcWgSurfaceCreate(device->id, ((const char*)source->first), properties, error)));
-    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->id = __btrc_call_result_3)));
-    (void)(__btrc_call_result_2);
+    BtrcGpuSurface* __btrc_call_operand_6;
+    int __btrc_call_result_7;
+    (void)((__btrc_call_operand_6 = surface));
+    int __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = btrcWgSurfaceCreate(device->id, ((const char*)source->first), properties, error)));
+    (void)((__btrc_call_result_7 = (__btrc_call_operand_6->id = __btrc_call_result_8)));
+    (void)(__btrc_call_result_7);
     if (surface->id == 0) {
         (void)(free(surface));
         return ((BtrcGpuSurface*)0);
@@ -2273,17 +2459,17 @@ static inline bool wg_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSu
     bool hdr = (((unsigned int)(((unsigned int)spaces) & ((unsigned int)(1u << BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16)))) != ((unsigned int)0u));
     if (((unsigned int)space) == ((unsigned int)BTRC_GPU_COLOR_SPACE_REC2020)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a canvas has no Rec. 2020 color space")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "WebGPU: a canvas has no Rec. 2020 color space")));
         return __btrc_call_result_1;
     }
     if ((((unsigned int)space) == ((unsigned int)BTRC_GPU_COLOR_SPACE_DISPLAY_P3)) && (((unsigned int)(((unsigned int)spaces) & ((unsigned int)(1u << BTRC_GPU_COLOR_SPACE_DISPLAY_P3)))) == ((unsigned int)0u))) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: this browser's canvases do not take the display-p3 color space")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "WebGPU: this browser's canvases do not take the display-p3 color space")));
         return __btrc_call_result_2;
     }
     if ((((unsigned int)space) == ((unsigned int)BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16)) && (!hdr)) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = wg_fail(error, BTRC_GPU_UNSUPPORTED, "WebGPU: this browser's canvases do not take linear float16 with extended tone mapping")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "WebGPU: this browser's canvases do not take linear float16 with extended tone mapping")));
         return __btrc_call_result_3;
     }
     bool extended = ((((unsigned int)space) == ((unsigned int)BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16)) || (((((unsigned int)space) == ((unsigned int)BTRC_GPU_COLOR_SPACE_DEFAULT)) && configuration->extendedRange) && hdr));
@@ -2292,13 +2478,21 @@ static inline bool wg_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSu
         (void)((format = (extended ? ((unsigned int)BTRC_GPU_FORMAT_RGBA16_FLOAT) : ((unsigned int)surface->preferredFormat))));
     }
     if ((((unsigned int)format) != ((unsigned int)BTRC_GPU_FORMAT_RGBA16_FLOAT)) && (extended || ((((unsigned int)format) != ((unsigned int)BTRC_GPU_FORMAT_BGRA8_UNORM)) && (((unsigned int)format) != ((unsigned int)BTRC_GPU_FORMAT_RGBA8_UNORM))))) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = wg_fail_u(error, BTRC_GPU_UNSUPPORTED, "WebGPU: incompatible canvas format %u for the requested color space", format)));
-        return __btrc_call_result_4;
+        BtrcGpuError* __btrc_call_operand_4;
+        int __btrc_call_operand_5;
+        char* __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_operand_4 = error));
+        (void)((__btrc_call_operand_5 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_6 = "WebGPU: incompatible canvas format %u for the requested color space"));
+        (void)((__btrc_call_operand_7 = driver_number(format)));
+        (void)((__btrc_call_result_8 = driver_error1(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+        return __btrc_call_result_8;
     }
-    int __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = btrcWgSurfaceConfigure(surface->id, ((int)configuration->width), ((int)configuration->height), ((int)format), (extended ? 1 : 0), (configuration->readable ? 1 : 0), (configuration->transparent ? 1 : 0), ((int)space), error)));
-    if (__btrc_call_result_5 == 0) {
+    int __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = btrcWgSurfaceConfigure(surface->id, ((int)configuration->width), ((int)configuration->height), ((int)format), (extended ? 1 : 0), (configuration->readable ? 1 : 0), (configuration->transparent ? 1 : 0), ((int)space), error)));
+    if (__btrc_call_result_9 == 0) {
         return false;
     }
     (void)((surface->frame.format = format));
@@ -2320,9 +2514,19 @@ static inline bool wg_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFra
         return false;
     }
     if ((surface->current.width != size[0]) || (surface->current.height != size[1])) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = wg_fail_uu(error, BTRC_GPU_SURFACE_OUTDATED, "WebGPU: the canvas was resized to %u x %u after it was configured", size[0], size[1])));
-        return __btrc_call_result_2;
+        BtrcGpuError* __btrc_call_operand_2;
+        int __btrc_call_operand_3;
+        char* __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_operand_2 = error));
+        (void)((__btrc_call_operand_3 = BTRC_GPU_SURFACE_OUTDATED));
+        (void)((__btrc_call_operand_4 = "WebGPU: the canvas was resized to %u x %u after it was configured"));
+        (void)((__btrc_call_operand_5 = driver_number(size[0])));
+        (void)((__btrc_call_operand_6 = driver_number(size[1])));
+        (void)((__btrc_call_result_7 = driver_error2(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+        return __btrc_call_result_7;
     }
     (void)(((*frame) = surface->current));
     return true;

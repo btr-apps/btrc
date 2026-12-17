@@ -37,7 +37,6 @@
 #endif
 #include <dlfcn.h>
 #include <pthread.h>
-#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,61 +57,8 @@
 #endif
 #define BTRC_METAL(type, pointer) ((__bridge type)(pointer))
 
-struct MetalCopy;
-struct MetalTransfer;
-static void btrcMetalCopyPlane(void* encoder, const BtrcGpuTextureRegion* source, const BtrcGpuTextureRegion* destination,
-	const struct MetalCopy* copy);
-static void btrcMetalTransferPlane(void* encoder, void* buffer, const BtrcGpuTextureRegion* region,
-	const struct MetalTransfer* transfer, bool upload);
-static void btrcMetalUnhold(void* object);
-static void btrcMetalRetire(void* object, uint64_t serial);
-static void btrcMetalDeviceRelease(BtrcGpuDevice* device);
-static bool btrcMetalRecycleBatch(BtrcGpuBatch* batch);
-static void btrcMetalFinishEncoder(void* encoder);
-static void* btrcMetalStartEncoder(void* commands, bool compute);
-static void btrcMetalClearColor(void* pass, uint32_t index);
-static void btrcMetalApplyColor(void* pass, uint32_t index, const BtrcGpuColorAttachment* color, bool preserve);
-static void btrcMetalApplyDepth(void* pass, const BtrcGpuDepthStencilAttachment* depth, bool stencil);
-static bool btrcMetalConstant(void* constants, uint32_t index, uint32_t type, uint64_t bits);
-static uint64_t btrcMetalNow(void);
-static void btrcMetalFail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) __attribute__((format(printf, 3, 4)));
-static bool btrcMetalHasIOSurface(void);
-static void* btrcMetalOpenShared(const BtrcGpuTextureDescriptor* descriptor, uint32_t fourcc, uint32_t bytes, uint64_t stride, uint64_t size);
-static size_t btrcMetalSharedPitch(void* surface, size_t fallback);
-static void* btrcMetalWrapShared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, void* surface);
-static void btrcMetalSetAttachment(void* attachments, uint32_t index, uint32_t format, const BtrcGpuBlendState* blend);
-static void btrcMetalSetAttribute(void* layout, const BtrcGpuVertexAttribute* attribute, uint32_t slot);
-static void btrcMetalSetStream(void* layout, uint32_t slot, uint32_t stride, bool instance);
-static uint64_t btrcMetalGpuEndLoad(BtrcGpuDevice* device);
-static bool btrcMetalGpuEndAdvance(BtrcGpuDevice* device, uint64_t* expected, uint64_t end);
-static void btrcMetalReportExecution(BtrcGpuDevice* device, uint64_t gpuNs, bool failed);
-static void btrcMetalPublishFence(BtrcGpuFence* fence, int state, uint64_t gpuNs);
-static void btrcMetalFenceRelease(BtrcGpuFence* fence);
-static void btrcMetalCompletePresent(BtrcGpuSurface* surface);
-static void btrcMetalCloseBatch(uint64_t serial);
-static void btrcMetalCompleteDevice(BtrcGpuDevice* device);
-static void btrcMetalSetBuffer(BtrcGpuBatch* batch, int target, void* handle, uint64_t offset, uint32_t index);
-static void btrcMetalSetBytes(BtrcGpuBatch* batch, int target, const void* bytes, uint32_t size, uint32_t index);
-static void btrcMetalSetTexture(BtrcGpuBatch* batch, int target, void* handle, uint32_t index);
-static void btrcMetalSetSampler(BtrcGpuBatch* batch, int target, void* handle, uint32_t index);
-static void* btrcMetalDefaultSampler(BtrcGpuBatch* batch);
-static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error);
-
-/* Keep the policy's typed diagnostics visible to Clang's format checker. */
-#define btrcMetalFailPlain(error, status, message) btrcMetalFail(error, status, "%s", message)
-#define btrcMetalFailIndex btrcMetalFail
-#define btrcMetalFailConstant btrcMetalFail
-#define btrcMetalFailSize btrcMetalFail
-#define btrcMetalFailTexture btrcMetalFail
-#define btrcMetalFailGroup(error, status, message, name, count, limit) \
-	btrcMetalFail(error, status, message, name, (unsigned long long)(count), (unsigned long)(limit))
+#include "../../../runtime/gpu/DriverDiagnostics.generated.h"
 #include "MetalPolicy.generated.h"
-#undef btrcMetalFailPlain
-#undef btrcMetalFailIndex
-#undef btrcMetalFailConstant
-#undef btrcMetalFailSize
-#undef btrcMetalFailTexture
-#undef btrcMetalFailGroup
 
 struct BtrcGpuDevice {
 	atomic_int references;
@@ -216,18 +162,6 @@ static void btrcMetalRetire(void* object, uint64_t serial) {
 	bool release = metalReleaseNow(&gBtrcMetalLifetime, object, serial);
 	pthread_mutex_unlock(&gBtrcMetalRetireLock);
 	if (release) { btrcMetalUnhold(object); }
-}
-
-static void btrcMetalFail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) {
-	if (status != BTRC_GPU_OK && status != BTRC_GPU_TIMEOUT) {
-		btrcGpuTelemetryEmitError((int32_t)status);
-	}
-	if (error == NULL) { return; }
-	error->status = status;
-	va_list arguments;
-	va_start(arguments, format);
-	vsnprintf(error->message, sizeof error->message, format, arguments);
-	va_end(arguments);
 }
 
 static const char* btrcMetalReason(NSError* error) {
@@ -339,7 +273,7 @@ static void btrcMetalArchiveOpen(BtrcGpuDevice* record, id<MTLDevice> device) {
 		key = gpu_cache_fnv1a64(key, &registryId, sizeof registryId);
 		NSString* osVersion = [NSProcessInfo processInfo].operatingSystemVersionString;
 		key = gpu_cache_fnv1a64_str(key, osVersion != nil ? osVersion.UTF8String : "");
-		int written = snprintf(record->archivePath, sizeof record->archivePath, "%s/metal-%016llx.metallib", dir, (unsigned long long)key);
+		int written = driver_format2(record->archivePath, sizeof record->archivePath, "%s/metal-%016llx.metallib", driver_string(dir), driver_number(key));
 		if (written <= 0 || (size_t)written >= sizeof record->archivePath) {
 			record->archivePath[0] = '\0';
 			return;
@@ -602,7 +536,7 @@ static void btrcMetalDescribeDevice(id<MTLDevice> device, BtrcGpuDeviceInfo* inf
 	if (@available(macOS 13.0, iOS 16.0, *)) {
 		mesh = [device supportsFamily:MTLGPUFamilyMetal3] || [device supportsFamily:MTLGPUFamilyApple7];
 	}
-	snprintf(info->name, sizeof info->name, "%s", device.name.UTF8String);
+	driver_format1(info->name, sizeof info->name, "%s", driver_string(device.name.UTF8String));
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 	/* The Mac2 family is how an Intel Mac's GPU answers. */
@@ -624,14 +558,14 @@ static BtrcGpuDevice* btrcMetalDeviceOpen(const BtrcGpuDeviceDescriptor* descrip
 	@autoreleasepool {
 		id<MTLDevice> device = btrcMetalSelectDevice(descriptor);
 		if (device == nil) {
-			btrcMetalFail(error, BTRC_GPU_UNAVAILABLE, "Metal: no device matches the request");
+			driver_error_plain(error, metalReportError(BTRC_GPU_UNAVAILABLE), "Metal: no device matches the request");
 			return NULL;
 		}
 		BtrcGpuDeviceInfo info;
 		btrcMetalDescribeDevice(device, &info);
 		if ((descriptor->requiredFeatures & ~info.features) != 0u) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: device '%s' lacks required features 0x%x", info.name,
-				descriptor->requiredFeatures & ~info.features);
+			driver_error2(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: device '%s' lacks required features 0x%x", driver_string(info.name),
+				driver_number(descriptor->requiredFeatures & ~info.features));
 			BTRC_METAL_DROP(device);
 			return NULL;
 		}
@@ -645,7 +579,7 @@ static BtrcGpuDevice* btrcMetalDeviceOpen(const BtrcGpuDeviceDescriptor* descrip
 		id<MTLDepthStencilState> depthDisabled = [device newDepthStencilStateWithDescriptor:depthDescriptor];
 		BtrcGpuDevice* record = calloc(1, sizeof *record);
 		if (record == NULL || queue == nil || sampler == nil || depthDisabled == nil) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot create the device's command queue");
+			driver_error_plain(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot create the device's command queue");
 			free(record);
 			record = NULL;
 		} else {
@@ -686,8 +620,8 @@ static bool btrcMetalDeviceWaitIdle(BtrcGpuDevice* device, uint64_t timeoutNanos
 	uint64_t pending = atomic_load_explicit(&device->pending, memory_order_acquire);
 	if (pending == 0u) { return true; }
 	if (timeoutNanoseconds == 0u) {
-		btrcMetalFail(error, BTRC_GPU_TIMEOUT, "Metal: %llu submitted batches are still running",
-			(unsigned long long)pending);
+		driver_error1(error, metalReportError(BTRC_GPU_TIMEOUT), "Metal: %llu submitted batches are still running",
+			driver_number(pending));
 		return false;
 	}
 	uint64_t deadline = btrcMetalDeadline(timeoutNanoseconds);
@@ -700,8 +634,8 @@ static bool btrcMetalDeviceWaitIdle(BtrcGpuDevice* device, uint64_t timeoutNanos
 	atomic_fetch_sub_explicit(&device->idleWaiters, 1u, memory_order_relaxed);
 	pthread_mutex_unlock(&device->lock);
 	if (pending != 0u) {
-		btrcMetalFail(error, BTRC_GPU_TIMEOUT, "Metal: %llu submitted batches are still running",
-			(unsigned long long)pending);
+		driver_error1(error, metalReportError(BTRC_GPU_TIMEOUT), "Metal: %llu submitted batches are still running",
+			driver_number(pending));
 		return false;
 	}
 	return true;
@@ -720,8 +654,8 @@ static MTLResourceOptions btrcMetalBufferOptions(uint32_t storage) {
 static BtrcGpuBuffer* btrcMetalBufferRecord(id<MTLBuffer> buffer, const BtrcGpuBufferDescriptor* descriptor, BtrcGpuError* error) {
 	BtrcGpuBuffer* record = buffer == nil ? NULL : calloc(1, sizeof *record);
 	if (record == NULL) {
-		btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a buffer of %llu bytes",
-			(unsigned long long)descriptor->size);
+		driver_error1(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot allocate a buffer of %llu bytes",
+			driver_number(descriptor->size));
 		return NULL;
 	}
 	if (descriptor->label != NULL) { buffer.label = [NSString stringWithUTF8String:descriptor->label]; }
@@ -839,9 +773,8 @@ static BtrcGpuTexture* btrcMetalTextureCreate(BtrcGpuDevice* device, const BtrcG
 			: [BTRC_METAL(id<MTLDevice>, device->device) newTextureWithDescriptor:texture];
 		BtrcGpuTexture* record = created == nil ? NULL : calloc(1, sizeof *record);
 		if (record == NULL) {
-			btrcMetalFail(error, texture.pixelFormat == MTLPixelFormatInvalid ? BTRC_GPU_UNSUPPORTED : BTRC_GPU_OUT_OF_MEMORY,
-				"Metal: cannot create a %ux%ux%u texture of format %u", descriptor->width, descriptor->height,
-				descriptor->depthOrLayers, descriptor->format);
+			driver_error4(error, metalReportError(texture.pixelFormat == MTLPixelFormatInvalid ? BTRC_GPU_UNSUPPORTED : BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot create a %ux%ux%u texture of format %u", driver_number(descriptor->width), driver_number(descriptor->height),
+				driver_number(descriptor->depthOrLayers), driver_number(descriptor->format));
 		} else {
 			if (descriptor->label != NULL) { created.label = [NSString stringWithUTF8String:descriptor->label]; }
 			record->texture = btrcMetalHold(created);
@@ -930,7 +863,7 @@ static BtrcGpuSampler* btrcMetalSamplerCreate(BtrcGpuDevice* device, const BtrcG
 		id<MTLSamplerState> created = [BTRC_METAL(id<MTLDevice>, device->device) newSamplerStateWithDescriptor:sampler];
 		BtrcGpuSampler* record = created == nil ? NULL : calloc(1, sizeof *record);
 		if (record == NULL) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot create a sampler");
+			driver_error_plain(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot create a sampler");
 		} else {
 			record->sampler = btrcMetalHold(created);
 		}
@@ -953,7 +886,7 @@ static BtrcGpuOcclusionPool* btrcMetalOcclusionPoolCreate(BtrcGpuDevice* device,
 		BtrcGpuOcclusionPool* pool = created == nil ? NULL : calloc(1u, sizeof *pool);
 		if (pool == NULL) {
 			BTRC_METAL_DROP(created);
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot create an occlusion query pool of %u slots", count);
+			driver_error1(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot create an occlusion query pool of %u slots", driver_number(count));
 			return NULL;
 		}
 		memset([created contents], 0, (size_t)bytes);
@@ -1017,12 +950,12 @@ static bool btrcMetalConstant(void* handle, uint32_t index, uint32_t type, uint6
 NS_RETURNS_RETAINED static id<MTLFunction> btrcMetalFunction(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error) {
 	if ((shader->requiredFeatures & BTRC_GPU_FEATURE_TEXTURE_ATOMIC) != 0u &&
 		(device->info.features & BTRC_GPU_FEATURE_TEXTURE_ATOMIC) == 0u) {
-		btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: shader '%s' needs texture atomics", shader->name);
+		driver_error1(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: shader '%s' needs texture atomics", driver_string(shader->name));
 		return nil;
 	}
 	const BtrcGpuShaderPayload* payload = metalPayload(shader, false);
 	if (payload == NULL) {
-		btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: shader '%s' has no MSL or metallib payload", shader->name);
+		driver_error1(error, metalReportError(BTRC_GPU_SHADER_REJECTED), "Metal: shader '%s' has no MSL or metallib payload", driver_string(shader->name));
 		return nil;
 	}
 	id<MTLDevice> metal = BTRC_METAL(id<MTLDevice>, device->device);
@@ -1057,7 +990,7 @@ NS_RETURNS_RETAINED static id<MTLFunction> btrcMetalFunction(BtrcGpuDevice* devi
 		BTRC_METAL_DROP(options);
 	}
 	if (library == nil) {
-		btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: shader '%s' was rejected: %s", shader->name, btrcMetalReason(failure));
+		driver_error2(error, metalReportError(BTRC_GPU_SHADER_REJECTED), "Metal: shader '%s' was rejected: %s", driver_string(shader->name), driver_string(btrcMetalReason(failure)));
 		return nil;
 	}
 	NSString* name = [NSString stringWithUTF8String:payload->entry];
@@ -1086,7 +1019,7 @@ NS_RETURNS_RETAINED static id<MTLFunction> btrcMetalFunction(BtrcGpuDevice* devi
 	}
 	BTRC_METAL_DROP(library);
 	if (function == nil) {
-		btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: shader '%s' has no entry '%s' in its payload: %s", shader->name, payload->entry, btrcMetalReason(failure));
+		driver_error3(error, metalReportError(BTRC_GPU_SHADER_REJECTED), "Metal: shader '%s' has no entry '%s' in its payload: %s", driver_string(shader->name), driver_string(payload->entry), driver_string(btrcMetalReason(failure)));
 	}
 	return function;
 }
@@ -1135,7 +1068,7 @@ static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, co
 		}
 		BTRC_METAL_DROP(function);
 		if (state == nil) {
-			btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: no compute pipeline for '%s': %s", shader->name, btrcMetalReason(failure));
+			driver_error2(error, metalReportError(BTRC_GPU_SHADER_REJECTED), "Metal: no compute pipeline for '%s': %s", driver_string(shader->name), driver_string(btrcMetalReason(failure)));
 			return NULL;
 		}
 		if (!metalGroupFits(shader, state.maxTotalThreadsPerThreadgroup, error)) {
@@ -1144,7 +1077,7 @@ static BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, co
 		}
 		BtrcGpuPipeline* pipeline = calloc(1, sizeof *pipeline);
 		if (pipeline == NULL) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a pipeline record");
+			driver_error_plain(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot allocate a pipeline record");
 		} else {
 			pipeline->state = btrcMetalHold(state);
 			pipeline->bindings = metalPipelineBindings(shader, NULL, NULL);
@@ -1239,8 +1172,8 @@ static BtrcGpuPipeline* btrcMetalRenderRecord(id<MTLDevice> metal, id<MTLRenderP
 	const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuShaderDescriptor* input,
 	const BtrcGpuShaderDescriptor* object, const MetalRenderLayout* layout, BtrcGpuError* error) {
 	if (state == nil) {
-		btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: no render pipeline for '%s' and '%s': %s",
-			input->name, descriptor->pixel != NULL ? descriptor->pixel->name : "<none>", btrcMetalReason(failure));
+		driver_error3(error, metalReportError(BTRC_GPU_SHADER_REJECTED), "Metal: no render pipeline for '%s' and '%s': %s",
+			driver_string(input->name), driver_string(descriptor->pixel != NULL ? descriptor->pixel->name : "<none>"), driver_string(btrcMetalReason(failure)));
 		return NULL;
 	}
 	MTLDepthStencilDescriptor* depth = [[MTLDepthStencilDescriptor alloc] init];
@@ -1262,7 +1195,7 @@ static BtrcGpuPipeline* btrcMetalRenderRecord(id<MTLDevice> metal, id<MTLRenderP
 
 	BtrcGpuPipeline* record = depthState == nil ? NULL : calloc(1, sizeof *record);
 	if (record == NULL) {
-		btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a pipeline record");
+		driver_error_plain(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot allocate a pipeline record");
 	} else {
 		record->state = btrcMetalHold(state);
 		record->depthStencil = btrcMetalHold(depthState);
@@ -1304,7 +1237,7 @@ static BtrcGpuPipeline* btrcMetalRenderStagesCreate(BtrcGpuDevice* device, const
 			}
 			if (mesh.functionType != MTLFunctionTypeMesh || pixel.functionType != MTLFunctionTypeFragment ||
 				(object != nil && object.functionType != MTLFunctionTypeObject)) {
-				btrcMetalFail(error, BTRC_GPU_SHADER_REJECTED, "Metal: entry point type does not match the requested mesh pipeline stage");
+				driver_error_plain(error, metalReportError(BTRC_GPU_SHADER_REJECTED), "Metal: entry point type does not match the requested mesh pipeline stage");
 				BTRC_METAL_DROP(pixel);
 				BTRC_METAL_DROP(object);
 				BTRC_METAL_DROP(mesh);
@@ -1336,7 +1269,7 @@ static BtrcGpuPipeline* btrcMetalRenderStagesCreate(BtrcGpuDevice* device, const
 			return record;
 		}
 	}
-	btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: mesh pipelines require Metal 3");
+	driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: mesh pipelines require Metal 3");
 	return NULL;
 }
 
@@ -1453,7 +1386,7 @@ static BtrcGpuBatch* btrcMetalBatchBegin(BtrcGpuDevice* device, BtrcGpuError* er
 		uint64_t serial = batch == NULL ? 0u : btrcMetalOpenBatch();
 		if (serial == 0u) {
 			if (batch != NULL) { btrcMetalBatchFree(batch); }
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot create a command buffer");
+			driver_error_plain(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot create a command buffer");
 			return NULL;
 		}
 		atomic_fetch_add(&device->references, 1);
@@ -1512,7 +1445,7 @@ static void btrcMetalFenceComplete(BtrcGpuFence* fence, id<MTLCommandBuffer> com
 		if (failure != nil && failure.code == MTLCommandBufferErrorDeviceRemoved) { status = BTRC_GPU_DEVICE_LOST; }
 #pragma clang diagnostic pop
 #endif
-		btrcMetalFail(&fence->error, status, "Metal: the batch failed: %s", btrcMetalReason(failure));
+		driver_error1(&fence->error, metalReportError(status), "Metal: the batch failed: %s", driver_string(btrcMetalReason(failure)));
 	}
 	metalComplete(fence, &fence->submission, hadError, gpuNs);
 }
@@ -1579,7 +1512,7 @@ static BtrcGpuFence* btrcMetalBatchSubmit(BtrcGpuBatch* batch, BtrcGpuError* err
 		btrcMetalEndEncoders(batch);
 		BtrcGpuFence* fence = btrcMetalFenceTake();
 		if (fence == NULL) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a fence");
+			driver_error_plain(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot allocate a fence");
 			metalCancel(batch);
 			return NULL;
 		}
@@ -1983,7 +1916,7 @@ static bool btrcMetalBatchDrawMesh(BtrcGpuBatch* batch, BtrcGpuPipeline* pipelin
 			return true;
 		}
 	}
-	btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: mesh draws require Metal 3");
+	driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: mesh draws require Metal 3");
 	return false;
 }
 
@@ -2004,7 +1937,7 @@ static bool btrcMetalBatchDrawMeshIndirect(BtrcGpuBatch* batch, BtrcGpuPipeline*
 			return true;
 		}
 	}
-	btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: indirect mesh draws require Metal 3");
+	driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: indirect mesh draws require Metal 3");
 	return false;
 }
 
@@ -2109,12 +2042,12 @@ static bool btrcMetalFenceGpuTime(BtrcGpuFence* fence, uint64_t* nanoseconds) {
 static BtrcGpuSurface* btrcMetalSurfaceCreate(BtrcGpuDevice* device, const BtrcGpuSurfaceSource* source, BtrcGpuError* error) {
 	@autoreleasepool {
 		if (source->kind != BTRC_GPU_SURFACE_METAL_LAYER || source->first == NULL) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: a surface needs a CAMetalLayer");
+			driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: a surface needs a CAMetalLayer");
 			return NULL;
 		}
 		BtrcGpuSurface* surface = calloc(1, sizeof *surface);
 		if (surface == NULL) {
-			btrcMetalFail(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate a surface record");
+			driver_error_plain(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot allocate a surface record");
 			return NULL;
 		}
 		CAMetalLayer* layer = BTRC_METAL(CAMetalLayer*, source->first);
@@ -2223,7 +2156,7 @@ static bool btrcMetalSurfaceConfigure(BtrcGpuSurface* surface, const BtrcGpuSurf
 
 		CGColorSpaceRef named = name == NULL ? NULL : CGColorSpaceCreateWithName(name);
 		if (name != NULL && named == NULL) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: the system has no color space for space %u", configuration->colorSpace);
+			driver_error1(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: the system has no color space for space %u", driver_number(configuration->colorSpace));
 			return false;
 		}
 		CAMetalLayer* layer = BTRC_METAL(CAMetalLayer*, surface->layer);
@@ -2295,7 +2228,7 @@ static bool btrcMetalSurfaceAcquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame
 			} else if (legacyTel != NULL) {
 				legacyTel->recordNextDrawable(0ull, 1);
 			}
-			btrcMetalFail(error, BTRC_GPU_SURFACE_OUTDATED, "Metal: the surface is not configured");
+			driver_error_plain(error, metalReportError(BTRC_GPU_SURFACE_OUTDATED), "Metal: the surface is not configured");
 			return false;
 		}
 		btrcMetalSurfaceDiscard(surface);
@@ -2312,7 +2245,7 @@ static bool btrcMetalSurfaceAcquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame
 			} else if (legacyTel != NULL) {
 				legacyTel->recordNextDrawable(0ull, 1);
 			}
-			btrcMetalFail(error, BTRC_GPU_SURFACE_RETRY, "Metal: surface busy (%d in-flight, %d unpresented)", inFlight, unpresented);
+			driver_error2(error, metalReportError(BTRC_GPU_SURFACE_RETRY), "Metal: surface busy (%d in-flight, %d unpresented)", driver_signed(inFlight), driver_signed(unpresented));
 			return false;
 		}
 		/* Blocks for at most one second: allowsNextDrawableTimeout. */
@@ -2331,7 +2264,7 @@ static bool btrcMetalSurfaceAcquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame
 			}
 		}
 		if (drawable == nil) {
-			btrcMetalFail(error, BTRC_GPU_SURFACE_RETRY, "Metal: no drawable became available within one second");
+			driver_error_plain(error, metalReportError(BTRC_GPU_SURFACE_RETRY), "Metal: no drawable became available within one second");
 			return false;
 		}
 		surface->drawable = btrcMetalHold(drawable);
@@ -2353,7 +2286,7 @@ static void btrcMetalSurfaceDestroy(BtrcGpuSurface* surface) {
 static bool btrcMetalBatchPresent(BtrcGpuBatch* batch, BtrcGpuSurface* surface, BtrcGpuError* error) {
 	@autoreleasepool {
 		if (surface->drawable == NULL) {
-			btrcMetalFail(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: the surface has no acquired frame to present");
+			driver_error_plain(error, metalReportError(BTRC_GPU_INVALID_ARGUMENT), "Metal: the surface has no acquired frame to present");
 			return false;
 		}
 		/* The command buffer presents once its rendering is scheduled, and
@@ -2434,7 +2367,7 @@ static bool btrcMetalBlasGemm(BtrcGpuBatch* batch, const BtrcGpuBlasGemm* gemm, 
 			transposeRight:gemm->b.transpose resultRows:gemm->c.rows resultColumns:gemm->c.columns interiorColumns:interior
 			alpha:gemm->alpha beta:gemm->beta];
 		if (kernel == nil) {
-			btrcMetalFail(error, BTRC_GPU_UNSUPPORTED, "Metal: MetalPerformanceShaders rejected the matrix product");
+			driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: MetalPerformanceShaders rejected the matrix product");
 			return false;
 		}
 		/* MPS opens encoders of its own. */
@@ -2445,7 +2378,7 @@ static bool btrcMetalBlasGemm(BtrcGpuBatch* batch, const BtrcGpuBlasGemm* gemm, 
 			MPSMatrix* right = btrcMetalBlasMatrix(&gemm->b, index);
 			MPSMatrix* result = btrcMetalBlasMatrix(&gemm->c, index);
 			if (left == nil || right == nil || result == nil) {
-				btrcMetalFail(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: a GEMM operand does not fit its buffer");
+				driver_error_plain(error, metalReportError(BTRC_GPU_INVALID_ARGUMENT), "Metal: a GEMM operand does not fit its buffer");
 				encoded = false;
 			} else {
 				[kernel encodeToCommandBuffer:BTRC_METAL(id<MTLCommandBuffer>, batch->commands) leftMatrix:left rightMatrix:right

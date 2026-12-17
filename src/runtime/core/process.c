@@ -285,36 +285,22 @@ static int __btrc_process_descriptors_supported(void) {
 #endif
 }
 /* btrc-runtime-helper:end __btrc_process_descriptors_supported */
-/* btrc-runtime-helper:begin __btrc_validate_executable_descriptor */
-static int __btrc_validate_executable_descriptor(int descriptor) {
+/* btrc-runtime-helper:begin __btrc_process_descriptor_observe */
+/* stat layout, mode predicates and errno values belong to the target. */
+static BtrcDescriptorObservation __btrc_process_descriptor_observe(int descriptor) {
 #if defined(__linux__)
     struct stat status;
-    if (descriptor < 0) { errno = EBADF; return -1; }
-    if (fstat(descriptor, &status) != 0) return -1;
-    if (!S_ISREG(status.st_mode)) { errno = EACCES; return -1; }
-    return 0;
+    if (fstat(descriptor, &status) != 0) return (BtrcDescriptorObservation){.error = errno};
+    return (BtrcDescriptorObservation){
+        .regular = S_ISREG(status.st_mode), .directory = S_ISDIR(status.st_mode),
+        .denied = EACCES, .notDirectory = ENOTDIR
+    };
 #else
     (void)descriptor;
-    errno = ENOTSUP;
-    return -1;
+    return (BtrcDescriptorObservation){.error = ENOTSUP};
 #endif
 }
-/* btrc-runtime-helper:end __btrc_validate_executable_descriptor */
-/* btrc-runtime-helper:begin __btrc_validate_working_directory_descriptor */
-static int __btrc_validate_working_directory_descriptor(int descriptor) {
-#if defined(__linux__)
-    struct stat status;
-    if (descriptor < 0) { errno = EBADF; return -1; }
-    if (fstat(descriptor, &status) != 0) return -1;
-    if (!S_ISDIR(status.st_mode)) { errno = ENOTDIR; return -1; }
-    return 0;
-#else
-    (void)descriptor;
-    errno = ENOTSUP;
-    return -1;
-#endif
-}
-/* btrc-runtime-helper:end __btrc_validate_working_directory_descriptor */
+/* btrc-runtime-helper:end __btrc_process_descriptor_observe */
 /* btrc-runtime-helper:begin __btrc_enter_working_directory_descriptor */
 static int __btrc_enter_working_directory_descriptor(int descriptor) {
 #if defined(__linux__)

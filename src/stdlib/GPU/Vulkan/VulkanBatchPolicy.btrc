@@ -9,7 +9,6 @@
 @noThrow void* memset(void* destination, int value, size_t bytes);
 @noThrow bool bvk_check(struct BtrcGpuDevice* device, int result, const char* action, struct BtrcGpuError* error);
 @noThrow void* bvk_grow(void* items, uint32_t* capacity, uint32_t needed, size_t itemSize);
-@noThrow void bvk_batch_error(struct BtrcGpuError* error, uint32_t status, const char* message);
 @noThrow uint32_t bvk_query_capacity();
 @noThrow uint32_t bvk_inline_references();
 @noThrow size_t bvk_arena_alignment();
@@ -167,7 +166,7 @@ struct BtrcGpuBatch* bvk_batch_begin(struct BtrcGpuDevice* device, struct BtrcGp
 	} else {
 		batch = (struct BtrcGpuBatch*)calloc(1, sizeof(struct BtrcGpuBatch));
 		if (batch == null) {
-			bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory beginning a batch");
+			driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory beginning a batch");
 			return null;
 		}
 		batch->objects = batch->inlineObjects;
@@ -296,7 +295,7 @@ struct BvkCommand* bvk_batch_push(struct BtrcGpuBatch* batch, uint32_t kind) {
 @noThrow
 bool bvk_record_failed(struct BtrcGpuBatch* batch, struct BtrcGpuError* error) {
 	batch->exhausted = true;
-	bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory recording a command");
+	driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory recording a command");
 	return false;
 }
 
@@ -443,7 +442,7 @@ bool bvk_batch_generate_mipmaps(struct BtrcGpuBatch* batch, struct BtrcGpuTextur
 @noThrow
 bool bvk_batch_render_begin(struct BtrcGpuBatch* batch, const struct BtrcGpuRenderPassDescriptor* descriptor, struct BtrcGpuError* error) {
 	if (descriptor->colorCount > BTRC_GPU_MAX_COLOR_TARGETS) {
-		bvk_batch_error(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: too many color attachments");
+		driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: too many color attachments");
 		return false;
 	}
 	struct BvkCommand* command = bvk_batch_push(batch, BVK_RENDER_BEGIN);
@@ -620,7 +619,7 @@ uint32_t bvk_copy_damage(Span<struct BtrcGpuDamageRect> target, Span<const struc
 @noThrow
 bool bvk_batch_present_damaged(struct BtrcGpuBatch* batch, struct BtrcGpuSurface* surface, const struct BtrcGpuDamageRect* rects, uint32_t rectCount, struct BtrcGpuError* error) {
 	if (!surface->holding) {
-		bvk_batch_error(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: the surface has no acquired frame to present");
+		driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: the surface has no acquired frame to present");
 		return false;
 	}
 	struct BvkCommand* command = bvk_batch_push(batch, BVK_PRESENT);
@@ -1577,7 +1576,7 @@ bool bvk_encode_command(struct BvkEncoder* encoder, uint32_t position, struct Bt
 			struct BvkPresentRequest* grown = (struct BvkPresentRequest*)bvk_grow(encoder->presents, &encoder->presentCapacity, encoder->presentCount + 1, sizeof(struct BvkPresentRequest));
 			if (grown == null) {
 				encoder->exhausted = true;
-				bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory tracking present surfaces");
+				driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory tracking present surfaces");
 				return false;
 			}
 			encoder->presents = grown;
@@ -1589,7 +1588,7 @@ bool bvk_encode_command(struct BvkEncoder* encoder, uint32_t position, struct Bt
 			return true;
 		}
 		default:
-			bvk_batch_error(error, BTRC_GPU_INTERNAL, "Vulkan: a batch holds an unknown command");
+			driver_error_plain(error, BTRC_GPU_INTERNAL, "Vulkan: a batch holds an unknown command");
 			return false;
 	}
 }
@@ -1857,7 +1856,7 @@ bool bvk_encode(struct BvkEncoder* encoder, struct BtrcGpuError* error) {
 	bvk_host_barrier(encoder);
 	if (batch->querySlot < bvk_query_capacity()) { bvk_end_stamp(encoder, batch->querySlot); }
 	if (encoder->exhausted) {
-		bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory encoding a batch");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory encoding a batch");
 		return false;
 	}
 	return bvk_end_commands(encoder, error);
@@ -1940,13 +1939,13 @@ struct BtrcGpuFence* bvk_batch_submit(struct BtrcGpuBatch* batch, struct BtrcGpu
 	struct BtrcGpuFence* fence = batch->exhausted ? null : bvk_fence_take(device);
 	struct BvkEncoder* encoder = fence != null ? bvk_encoder_take(device, batch) : null;
 	if (encoder == null) {
-		bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory submitting a batch");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory submitting a batch");
 		return bvk_cancel_submit(batch, fence);
 	}
 	if (!bvk_encode(encoder, error)) { return bvk_cancel_submit(batch, fence); }
 	uint64_t value = bvk_submitted(device) + (uint64_t)1;
 	if (!bvk_reserve_semaphores(encoder)) {
-		bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory allocating submission semaphores");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory allocating submission semaphores");
 		return bvk_cancel_submit(batch, fence);
 	}
 	struct BvkSync* sync = null;
@@ -2044,7 +2043,7 @@ struct BvkFramebuffer* bvk_framebuffer(struct BvkEncoder* encoder, struct BvkFra
 	void* grown = bvk_grow(batch->framebuffers, &batch->framebufferCapacity, batch->framebufferCount + 1U, bvk_framebuffer_width());
 	if (grown == null) {
 		bvk_drop_framebuffer(device, frame);
-		bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a framebuffer");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a framebuffer");
 		return null;
 	}
 	batch->framebuffers = grown;
@@ -2183,7 +2182,7 @@ bool bvk_descriptor_set(struct BvkEncoder* encoder, struct BvkDescriptorRequest*
 	}
 	void* grown = bvk_grow(batch->descriptorPools, &batch->descriptorPoolCapacity, batch->descriptorPoolCount + 1U, bvk_descriptor_pool_width());
 	if (grown == null) {
-		bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory taking a descriptor pool");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory taking a descriptor pool");
 		return false;
 	}
 	batch->descriptorPools = grown;

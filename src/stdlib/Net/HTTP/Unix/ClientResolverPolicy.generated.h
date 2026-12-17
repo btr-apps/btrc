@@ -20,6 +20,16 @@ struct HttpLookup {
     bool abandoned;
 };
 
+static inline int resolverAddress(void** cursor, char* output);
+static inline int resolverBegin(void** cursor, int* descriptor);
+static inline void resolverEnter(void);
+static inline void resolverLeave(void);
+static inline void resolverNotify(void);
+static inline long long resolverNow(void);
+static inline int resolverNumeric(const char* host, char* output);
+static inline int resolverPoll(int descriptor, int milliseconds);
+static inline bool resolverStart(void* lookup);
+static inline int resolverWait(long long deadline);
 static inline void resolverFinish(HttpLookup* lookup, void* addresses, unsigned int* active);
 static inline int resolverLookup(const char* host, const char* service, long long deadline, void** result, unsigned int* active);
 static inline int resolverSocks(const char* host, bool local, bool ipv4, long long deadline, char* output);

@@ -66,6 +66,26 @@ struct WinWorker {
     void* registration;
 };
 
+static inline WinCore wtCore(const unsigned char* records, unsigned int offset, unsigned int remaining);
+static inline int wtCreate(BtrcRealtimePlatform* platform, int slot, __btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 entry, void* argument);
+static inline int wtCritical(void);
+static inline void wtDispose(BtrcRealtimePlatform* platform);
+static inline void wtJoin(BtrcRealtimePlatform* platform, int slot);
+static inline WorkerLayout wtLayout(void);
+static inline WorkerSleep wtNap(WorkerSleep duration);
+static inline int wtOnline(void);
+static inline int wtPrepare(BtrcRealtimePlatform* platform);
+static inline WorkerPriority wtPriority(void);
+static inline void wtPublish(BtrcRealtimePlatform* platform, uint32_t task);
+static inline WinEnrollment wtRegister(uint32_t task);
+static inline int wtRestore(int priority);
+static inline int wtRevert(void* handle);
+static inline WorkerThreads* wtRoster(BtrcRealtimePlatform* platform);
+static inline void wtSleep(unsigned int milliseconds);
+static inline uint32_t wtTask(BtrcRealtimePlatform* platform);
+static inline unsigned int wtTopology(unsigned char* records, unsigned int capacity);
+static inline void wtWake(BtrcRealtimePlatform* platform, void* word, int count);
+static inline WinWorker* wtWorker(BtrcRealtimePlatform* platform, int slot);
 static inline WorkerSleep workerSleepTime(long long duration);
 void btrcRealtimePlatformSleep(long long duration);
 void btrcRealtimePlatformClose(BtrcRealtimePlatform* platform);

@@ -1,6 +1,54 @@
 //! Ownership and progress for ordinary launches and supervised process trees.
 //! The Win32 host owns the OVERLAPPED records, job calls and ABI diagnostics.
 
+enum { WL_INPUT, WL_OUTPUT, WL_ERRORS, WL_STREAMS };
+
+struct WosManaged {
+	void* job;
+	void* process;
+	void* thread;
+	unsigned int exitCode;
+	bool started;
+	bool assigned;
+	bool terminated;
+	bool done;
+};
+
+struct LaunchCommand {
+	unsigned short* application;
+	unsigned short* directory;
+	unsigned short* line;
+	unsigned short* environment;
+	size_t units;
+};
+
+// Store the exact CRT descriptors saved by this owner. Stdio and the Win32
+// handles must agree before any launch can leave the spawn lock.
+enum { WL_SAVED_OUT, WL_SAVED_ERR, WL_LOG_FD, WL_FDS };
+struct LaunchDiagnostics {
+	int saved[WL_FDS];
+	bool changed;
+	void* copy;
+};
+
+// Startup and shutdown use the same owner. An uncertain close makes
+// every subsequent launch inadmissible, including a service restart.
+struct windows_supervisor_owner {
+	struct host_wos_bootstrap_pipe* request;
+	struct host_wos_bootstrap_pipe* reply;
+	struct DaemonMessage startup;
+	struct DaemonHandshake handshake;
+	uint64_t deadline;
+	struct WosManaged managed;
+	void* inherited[WL_STREAMS];
+	struct windows_daemon_file_owner* log;
+	struct windows_daemon_file_owner* record;
+	struct LaunchCommand command;
+	struct LaunchDiagnostics diagnostics;
+	int closing;
+	int poisoned;
+};
+
 @noThrow struct WosFailure wosNative(uint32_t stage, uint32_t code);
 @noThrow struct WosFailure wosArgument(uint32_t stage);
 @noThrow struct WosFailure wosRefusal(uint32_t stage, uint32_t code);
@@ -25,7 +73,7 @@ enum {
 	WL_BAD_LIST, WL_LIST_MEMORY, WL_ATTRIBUTES, WL_CREATE, WL_BAD_ROOT, WL_REDIRECT, WL_RESTORE
 };
 enum { WL_ACTIVE, WL_EXITED, WL_TIMED_OUT, WL_EXCEEDED, WL_FAILED };
-enum { WL_INPUT, WL_OUTPUT, WL_ERRORS, WL_STREAMS };
+
 enum { WL_COLLECT, WL_INHERIT, WL_COMBINE, WL_SUPPRESS };
 enum { WL_POLL, WL_BOUNDED, WL_FOREVER };
 enum { WL_CHUNK = 65536, WL_REAP_MS = 10000 };
@@ -65,34 +113,77 @@ struct WosFailure launchDiagnostic(int reason, uint32_t code) {
 	}
 }
 
-@noThrow int launchFail(void* error, int reason);
+@noThrow
+int launchFail(struct windows_launch_error_t* error, int reason) {
+	struct WosFailure failure = launchDiagnostic(reason, GetLastError());
+	if (reason == WL_RESTORE) { wosOwnership(error, 2U); }
+	return wosPublish(error, failure);
+}
+
 @noThrow void launchCloseHandle(void** handle);
-@noThrow int launchQuote(char** argv, size_t count, unsigned short* line, size_t capacity, size_t* required, void* error);
+@noThrow int launchQuote(char** argv, size_t count, unsigned short* line, size_t capacity, size_t* required, struct windows_launch_error_t* error);
 @noThrow int wos_widen(const char* text, unsigned short** output);
-@noThrow int wosPublish(void* error, struct WosFailure failure);
+@noThrow int wosPublish(struct windows_launch_error_t* error, struct WosFailure failure);
 @noThrow struct WosFailure wosValidation(uint32_t stage, int reason);
 @noThrow struct WosFailure wosEnvironmentDiagnostic(uint32_t stage, int reason);
 
 @noThrow
-unsigned short* launchWide(const char* text, void* error) {
+unsigned short* launchWide(const char* text, struct windows_launch_error_t* error) {
 	unsigned short* result = null;
 	int reason = wos_widen(text, &result);
 	if (reason != 0) { wosPublish(error, wosEnvironmentDiagnostic(BTRC_WOS_STAGE_UTF, reason)); }
 	return result;
 }
 
-@noThrow int launchEnvironment(const void* options, unsigned short** block, const unsigned short** path, void* error);
-@noThrow void* launchStandard(int index, bool inherit);
+@noThrow int launchEnvironment(const struct windows_launch_options_t* options, unsigned short** block, const unsigned short** path, struct windows_launch_error_t* error);
+@noThrow void* bootstrapStandard(int index);
+@noThrow void* launchNullStream(bool writable);
+@noThrow bool launchDuplicateHandle(void* handle, void** copy);
 @noThrow void* launchEvent(void* operation);
-@noThrow void* launchJob(void* error);
-@noThrow int launchEndJob(void* job, void* error);
-@noThrow int launchPoll(void* process, unsigned int duration);
+@noThrow
+void* launchJob(struct windows_launch_error_t* error) {
+	void* job = CreateJobObjectW(null, null);
+	if (job == null) { launchFail(error, WL_JOB); }
+	else if (launchJobLimits(job, true, error) != 0) { launchCloseHandle(&job); }
+	return job;
+}
+
+@noThrow unsigned int WaitForSingleObject(void* handle, unsigned int duration);
 @noThrow bool launchExitCode(void* process, unsigned int* code);
-@noThrow int launchWaitAny(void** handles, int count, unsigned int duration);
+@noThrow unsigned int WaitForMultipleObjects(unsigned int count, void** handles, int all, unsigned int duration);
 @noThrow void launchCancel(void* server, void* operation);
-@noThrow int launchIssue(void* server, void* operation, bool reading, unsigned char* bytes, unsigned int size);
+@noThrow bool launchIssue(void* server, void* operation, bool reading, unsigned char* bytes, unsigned int size);
 @noThrow int launchTransferred(void* server, void* operation);
 @noThrow void* realloc(void* address, size_t bytes);
+
+@noThrow unsigned int GetLastError();
+
+// Only a private handle may enter the child's inheritance list. GUI
+// parents may have missing or unusable streams, so fall back to NUL.
+@noThrow
+void* launchStandard(int index, bool inherit) {
+	if (inherit) {
+		void* parent = bootstrapStandard(index);
+		void* copy = null;
+		if (parent != null && launchDuplicateHandle(parent, &copy)) { return copy; }
+	}
+	return launchNullStream(index != WL_INPUT);
+}
+
+@noThrow
+int launchPoll(void* process, unsigned int duration) {
+	unsigned int state = WaitForSingleObject(process, duration);
+	if (state == (unsigned int)BTRC_WOS_WAIT_TIMEOUT) { return 0; }
+	return state == 0U ? 1 : -1;
+}
+
+enum { WL_HANDLE_EOF = 38, WL_NO_DATA = 232, WL_IO_INCOMPLETE = 996, WL_IO_QUEUED = 997 };
+
+@noThrow
+bool launchPipeEnd(unsigned int failure) {
+	return failure == (unsigned int)BTRC_WOS_ERROR_BROKEN_PIPE ||
+		failure == (unsigned int)WL_NO_DATA || failure == (unsigned int)WL_HANDLE_EOF;
+}
 
 struct BtrcWindowsCapture {
 	unsigned char* retained;
@@ -171,7 +262,6 @@ struct WosPlan {
 	void* thread;
 };
 
-@noThrow int launchSpawn(struct WosLaunch* owner, struct WosPlan* plan, bool setDirectory, void* error);
 
 // A kernel operation can refer to the buffer until its completion has
 // been observed, including after cancellation.
@@ -214,7 +304,7 @@ void launchDiscard(struct WosPlan* plan) {
 }
 
 @noThrow
-int launchCommand(char** arguments, size_t count, unsigned short** command, void* error) {
+int launchCommand(char** arguments, size_t count, unsigned short** command, struct windows_launch_error_t* error) {
 	size_t units = 0;
 	if (launchQuote(arguments, count, (unsigned short*)0, (size_t)0, &units, error) != 0) { return -1; }
 	*command = (unsigned short*)calloc(units, sizeof(unsigned short));
@@ -224,7 +314,7 @@ int launchCommand(char** arguments, size_t count, unsigned short** command, void
 
 @noThrow
 int launchConnect(struct WosLaunch* owner, struct WosPlan* plan, int index, unsigned int mode,
-	const unsigned char* input, size_t inputSize, void* error) {
+	const unsigned char* input, size_t inputSize, struct windows_launch_error_t* error) {
 	if (index == WL_ERRORS && mode == WL_COMBINE) { return 0; }
 	bool reading = index != WL_INPUT;
 	bool pipe = reading ? mode == WL_COLLECT : inputSize > (size_t)0;
@@ -251,21 +341,29 @@ int launchConnect(struct WosLaunch* owner, struct WosPlan* plan, int index, unsi
 // The child is suspended until it belongs to the job. Failed assignment
 // leaves just the root to terminate, failed resume leaves the job.
 @noThrow
-int launchBegin(struct WosLaunch* owner, struct WosPlan* plan, const void* options, const char* executable,
-	char** argv, size_t count, const char* cwd, unsigned int inputMode, unsigned int outputMode, unsigned int errorMode,
-	const unsigned char* input, size_t inputSize, void* error) {
-	if (launchCommand(argv, count, &plan->command, error) != 0) { return -1; }
-	const unsigned short* path = (const unsigned short*)0;
+int launchBegin(struct WosLaunch* owner, struct WosPlan* plan,
+		const struct windows_launch_options_t* options, struct windows_launch_error_t* error) {
+	if (launchCommand(options->argv_utf8, options->argc, &plan->command, error) != 0) { return -1; }
+	const unsigned short* path = null;
 	if (launchEnvironment(options, &plan->environment, &path, error) != 0) { return -1; }
+	const char* cwd = options->cwd_utf8;
 	plan->directory = launchDirectory(cwd, error);
 	if (plan->directory == null) { return -1; }
-	plan->executable = launchWide(executable, error);
+	plan->executable = launchWide(options->executable_utf8, error);
 	if (plan->executable == null || launchResolve(plan->executable, plan->directory, path, &plan->application, error) != 0) { return -1; }
-	if (launchConnect(owner, plan, WL_INPUT, inputMode, input, inputSize, error) != 0 ||
-		launchConnect(owner, plan, WL_OUTPUT, outputMode, input, inputSize, error) != 0 ||
-		launchConnect(owner, plan, WL_ERRORS, errorMode, input, inputSize, error) != 0) { return -1; }
+	const unsigned char* input = options->stdin_bytes;
+	size_t size = options->stdin_size;
+	if (launchConnect(owner, plan, WL_INPUT, options->stdin_mode, input, size, error) != 0 ||
+		launchConnect(owner, plan, WL_OUTPUT, options->stdout_mode, input, size, error) != 0 ||
+		launchConnect(owner, plan, WL_ERRORS, options->stderr_mode, input, size, error) != 0) { return -1; }
 	owner->job = launchJob(error);
-	if (owner->job == null || launchSpawn(owner, plan, cwd != null && *cwd != '\0', error) != 0) { return -1; }
+	if (owner->job == null) { return -1; }
+	struct WosProcess process = {};
+	if (launchProcess(plan->application, plan->command, plan->environment,
+			cwd != null && *cwd != '\0' ? plan->directory : null, plan->handles[WL_INPUT],
+			plan->handles[WL_OUTPUT], plan->handles[WL_ERRORS], &process, error) != 0) { return -1; }
+	owner->process = process.process;
+	plan->thread = process.thread;
 	if (AssignProcessToJobObject(owner->job, owner->process) == 0) {
 		launchFail(error, WL_ASSIGN);
 		TerminateProcess(owner->process, 1U);
@@ -294,24 +392,30 @@ bool launchSubmit(struct WosLaunch* owner, int index) {
 		if (remaining < size) { size = remaining; }
 		bytes = bytes + owner->inputOffset;
 	}
-	int issued = launchIssue(stream->server, stream->operation, index != WL_INPUT, bytes, (unsigned int)size);
-	if (issued > 0) { stream->pending = true; }
-	else { launchShut(stream); }
-	return issued >= 0;
+	// Immediate and queued operations both retire through launchComplete.
+	if (!launchIssue(stream->server, stream->operation, index != WL_INPUT, bytes, (unsigned int)size)) {
+		unsigned int failure = GetLastError();
+		if (failure != (unsigned int)WL_IO_QUEUED) {
+			launchShut(stream);
+			return launchPipeEnd(failure);
+		}
+	}
+	stream->pending = true;
+	return true;
 }
-
-enum { WL_IO_FAILED = -1, WL_IO_EOF = -2, WL_IO_PENDING = -3 };
 
 @noThrow
 int launchComplete(struct WosLaunch* owner, int index) {
 	struct WosChannel* stream = &owner->streams[index];
 	int received = launchTransferred(stream->server, stream->operation);
-	if (received == WL_IO_PENDING) { return WL_ACTIVE; }
-	stream->pending = false;
 	if (received < 0) {
+		unsigned int failure = GetLastError();
+		if (failure == (unsigned int)WL_IO_INCOMPLETE) { return WL_ACTIVE; }
+		stream->pending = false;
 		launchShut(stream);
-		return received == WL_IO_EOF ? WL_ACTIVE : WL_FAILED;
+		return launchPipeEnd(failure) ? WL_ACTIVE : WL_FAILED;
 	}
+	stream->pending = false;
 	if (index == WL_INPUT) {
 		owner->inputOffset += (size_t)received;
 		return WL_ACTIVE;
@@ -358,7 +462,7 @@ bool launchWaitValid(unsigned int mode, unsigned long long timeout) {
 // One deadline belongs to the launch. Neither partial I/O nor subsequent
 // waits restart it. A poll samples ready events without imposing a timeout.
 @noThrow
-int launchSetDeadline(struct WosLaunch* owner, unsigned int mode, unsigned long long timeout, void* error) {
+int launchSetDeadline(struct WosLaunch* owner, unsigned int mode, unsigned long long timeout, struct windows_launch_error_t* error) {
 	if (mode == WL_BOUNDED && owner->deadline == 0ULL) {
 		owner->deadline = wos_deadline(GetTickCount64(), timeout);
 		if (owner->deadline == 0ULL) { return launchFail(error, WL_BAD_ARGUMENT); }
@@ -367,13 +471,13 @@ int launchSetDeadline(struct WosLaunch* owner, unsigned int mode, unsigned long 
 }
 
 @noThrow
-int launchWait(struct WosLaunch* owner, unsigned int mode, void* error) {
+int launchWait(struct WosLaunch* owner, unsigned int mode, struct windows_launch_error_t* error) {
 	while (owner->state == WL_ACTIVE) {
 		if (launchDrained(owner)) {
 			launchShut(&owner->streams[WL_INPUT]);
 			owner->state = WL_EXITED;
 			// A descendant that released both pipes may outlive a normal run.
-			int status = launchEndJob(owner->job, error);
+			int status = launchJobLimits(owner->job, false, error);
 			launchCloseHandle(&owner->job);
 			return status;
 		}
@@ -406,12 +510,12 @@ int launchWait(struct WosLaunch* owner, unsigned int mode, void* error) {
 				break;
 			}
 		}
-		int ready = launchWaitAny(handles, count, wait);
-		if (ready == -1) {
+		unsigned int ready = WaitForMultipleObjects((unsigned int)count, handles, 0, wait);
+		if (ready == (unsigned int)BTRC_WOS_WAIT_TIMEOUT) {
 			if (mode == WL_POLL) { break; }
 			continue;
 		}
-		if (ready < 0 || ready >= count) {
+		if (ready >= (unsigned int)count) {
 			launchFail(error, WL_WAIT);
 			launchAbort(owner, WL_FAILED);
 			return -1;
@@ -423,92 +527,124 @@ int launchWait(struct WosLaunch* owner, unsigned int mode, void* error) {
 	return 0;
 }
 
+// The host allocates the owner with the native OVERLAPPED records that
+// must stay at fixed addresses until the last pending operation retires.
+@noThrow struct windows_launch_owner_t* launchNativeOwner();
+@noThrow struct WosLaunch* launchNativeState(struct windows_launch_owner_t* owner);
+@noThrow int host_wos_validate_options(const struct windows_launch_options_t* options,
+	struct windows_launch_error_t* error);
+
 @noThrow
-int launchTerminate(struct WosLaunch* owner, unsigned int code, void* error) {
-	if (owner->job != null && TerminateJobObject(owner->job, code) == 0) { return launchFail(error, WL_TERMINATE); }
+int windows_launch(const struct windows_launch_options_t* options,
+		struct windows_launch_owner_t** out, struct windows_launch_error_t* error) {
+	launchClear(error);
+	if (out == null) { return launchFail(error, WL_BAD_ARGUMENT); }
+	*out = null;
+	if (options == null) { return launchFail(error, WL_BAD_ARGUMENT); }
+	if (host_wos_validate_options(options, error) != 0) { return -1; }
+	struct windows_launch_owner_t* handle = launchNativeOwner();
+	if (handle == null) { return launchFail(error, WL_ALLOCATION); }
+	struct WosLaunch* owner = launchNativeState(handle);
+	owner->output.limit = options->stdout_limit;
+	owner->errors.limit = options->stderr_limit;
+	struct WosPlan plan = {};
+	int status = launchBegin(owner, &plan, options, error);
+	launchDiscard(&plan);
+	if (status != 0) {
+		launchDispose(owner);
+		wosOwnership(error, 0U);
+		free(handle);
+		return status;
+	}
+	*out = handle;
 	return 0;
 }
 
-// Do not release an abandoned operation on a timeout. Its owner stays
-// alive for a later close and still holds the kill-on-close job.
+// A wait publishes one snapshot. A later poll can drain more bytes into
+// the same prefix, but cannot change the result already returned.
 @noThrow
-int launchClose(struct WosLaunch* owner, unsigned long long timeout, void* error) {
-	unsigned int bound = timeout > 0xfffffffeULL ? 0xfffffffeU : (unsigned int)timeout;
-	if (owner->state == WL_ACTIVE && !launchStop(owner, 1U, bound)) { return launchFail(error, WL_CLOSE_TIMEOUT); }
-	launchDispose(owner);
-	return 0;
-}
-
-
-// Both the completion state and byte counters describe this wait. A later
-// poll may drain more data into the same prefix, but cannot change this value.
-struct LaunchOutcome {
-	int status;
-	unsigned int state;
-	unsigned int exitCode;
-	bool hasExit;
-	bool timedOut;
-	bool exceeded;
-	bool failed;
-	uint64_t outputSeen;
-	uint64_t errorsSeen;
-	size_t outputSize;
-	size_t errorsSize;
-};
-
-@noThrow
-struct LaunchOutcome launchAwait(struct WosLaunch* owner, unsigned int mode, uint64_t timeout, void* error) {
-	struct LaunchOutcome result = {};
-	result.status = launchSetDeadline(owner, mode, timeout, error);
-	if (result.status != 0) { return result; }
-	result.status = launchWait(owner, mode, error);
-	result.state = (unsigned int)owner->state;
-	result.hasExit = owner->exited && owner->state == WL_EXITED;
-	if (result.hasExit) { result.exitCode = owner->exitCode; }
-	result.timedOut = owner->state == WL_TIMED_OUT;
-	result.exceeded = owner->state == WL_EXCEEDED;
-	result.failed = owner->state == WL_FAILED;
-	result.outputSeen = owner->output.seen;
-	result.errorsSeen = owner->errors.seen;
-	result.outputSize = owner->output.size;
-	result.errorsSize = owner->errors.size;
-	return result;
+int windows_launch_wait(struct windows_launch_owner_t* handle, uint32_t mode, uint64_t timeout,
+		struct windows_launch_result_t* result, struct windows_launch_error_t* error) {
+	launchClear(error);
+	if (handle == null || result == null || !launchWaitValid(mode, timeout)) {
+		return launchFail(error, WL_BAD_ARGUMENT);
+	}
+	struct WosLaunch* owner = launchNativeState(handle);
+	struct windows_launch_result_t empty = {};
+	*result = empty;
+	int status = launchSetDeadline(owner, mode, timeout, error);
+	if (status != 0) { return status; }
+	status = launchWait(owner, mode, error);
+	result->state = (uint32_t)owner->state;
+	if (owner->exited && owner->state == WL_EXITED) {
+		result->has_exit_code = 1U;
+		result->native_exit_code = owner->exitCode;
+	}
+	result->timed_out = owner->state == WL_TIMED_OUT ? 1U : 0U;
+	result->capture_exceeded = owner->state == WL_EXCEEDED ? 1U : 0U;
+	result->capture_failed = owner->state == WL_FAILED ? 1U : 0U;
+	result->stdout_bytes_seen = owner->output.seen;
+	result->stderr_bytes_seen = owner->errors.seen;
+	result->stdout_bytes_retained = owner->output.size;
+	result->stderr_bytes_retained = owner->errors.size;
+	return status;
 }
 
 @noThrow
-int launchCopy(const struct WosLaunch* owner, unsigned int stream, unsigned char* buffer,
-	size_t capacity, size_t* written) {
+int windows_launch_copy_output(struct windows_launch_owner_t* handle,
+		uint32_t stream, unsigned char* buffer, size_t capacity, size_t* written) {
 	if (written == null) { return -1; }
 	*written = 0;
-	if (owner == null || owner->state == WL_ACTIVE || (stream != WL_OUTPUT && stream != WL_ERRORS)) { return -1; }
+	if (handle == null || (stream != WL_OUTPUT && stream != WL_ERRORS)) { return -1; }
+	const struct WosLaunch* owner = launchNativeState(handle);
+	if (owner->state == WL_ACTIVE) { return -1; }
 	const struct BtrcWindowsCapture* capture = stream == WL_OUTPUT ? &owner->output : &owner->errors;
 	return wos_copy_capture(capture, buffer, capacity, written);
 }
 
 @noThrow
-int launchStart(struct WosLaunch* owner, const void* options, const char* executable, char** argv, size_t count,
-	const char* cwd, unsigned int inputMode, unsigned int outputMode, unsigned int errorMode,
-	const unsigned char* input, size_t inputSize, size_t maxOutput, size_t maxErrors, void* error) {
-	struct WosPlan plan = {};
-	owner->output.limit = maxOutput;
-	owner->errors.limit = maxErrors;
-	int status = launchBegin(owner, &plan, options, executable, argv, count, cwd,
-		inputMode, outputMode, errorMode, input, inputSize, error);
-	launchDiscard(&plan);
-	if (status != 0) {
-		launchDispose(owner);
-		storageOwnership(error, 0U);
+int windows_launch_terminate(struct windows_launch_owner_t* handle, uint32_t code,
+		struct windows_launch_error_t* error) {
+	launchClear(error);
+	if (handle == null) { return launchFail(error, WL_BAD_ARGUMENT); }
+	struct WosLaunch* owner = launchNativeState(handle);
+	if (owner->job != null && TerminateJobObject(owner->job, code) == 0) { return launchFail(error, WL_TERMINATE); }
+	return 0;
+}
+
+// A timeout retains the owner and its kill-on-close job for a later close.
+@noThrow
+int windows_launch_close(struct windows_launch_owner_t** slot, uint64_t timeout,
+		struct windows_launch_error_t* error) {
+	launchClear(error);
+	if (slot == null || *slot == null) { return 0; }
+	struct windows_launch_owner_t* handle = *slot;
+	struct WosLaunch* owner = launchNativeState(handle);
+	unsigned int bound = timeout > 0xfffffffeULL ? 0xfffffffeU : (unsigned int)timeout;
+	if (owner->state == WL_ACTIVE && !launchStop(owner, 1U, bound)) {
+		launchFail(error, WL_CLOSE_TIMEOUT);
+		if (error != null) { error->ownership_state = 1U; }
+		return -1;
 	}
-	return status;
+	launchDispose(owner);
+	free(handle);
+	*slot = null;
+	return 0;
 }
 
 // A restart uses the exact supervisor snapshot. Never mix the current
 // process environment into an authorized child environment.
-@noThrow char* launchNextText(void* reader, void* error);
-@noThrow int launchPackEnvironment(void* owner, unsigned short** entries, size_t count, const unsigned short** path, void* error);
+@noThrow struct DaemonText daemonReadText(struct DaemonReader* reader);
 
 @noThrow
-int launchSnapshot(void* owner, void* reader, size_t count, const unsigned short** path, void* error) {
+char* launchNextText(struct DaemonReader* reader, struct windows_launch_error_t* error) {
+	return launchCopyText(daemonReadText(reader), error);
+}
+
+@noThrow int launchPackEnvironment(struct LaunchCommand* owner, unsigned short** entries, size_t count, const unsigned short** path, struct windows_launch_error_t* error);
+
+@noThrow
+int launchSnapshot(struct LaunchCommand* owner, struct DaemonReader* reader, size_t count, const unsigned short** path, struct windows_launch_error_t* error) {
 	unsigned short** entries = (unsigned short**)calloc(count == (size_t)0 ? (size_t)1 : count, sizeof(unsigned short*));
 	if (entries == null) { return launchFail(error, WL_ALLOCATION); }
 	size_t ready = 0;
@@ -527,7 +663,7 @@ int launchSnapshot(void* owner, void* reader, size_t count, const unsigned short
 }
 
 @noThrow
-int launchArguments(void* reader, size_t count, unsigned short** command, void* error) {
+int launchArguments(struct DaemonReader* reader, size_t count, unsigned short** command, struct windows_launch_error_t* error) {
 	if (count == (size_t)0) { return launchFail(error, WL_BAD_ARGUMENT); }
 	char** arguments = (char**)calloc(count, sizeof(char*));
 	if (arguments == null) { return launchFail(error, WL_ALLOCATION); }
@@ -564,40 +700,19 @@ bool launchDistinctPaths(unsigned short* control, unsigned short* log) {
 	return comparison == 1 || comparison == -1;
 }
 
-struct WosManaged {
-	void* job;
-	void* process;
-	void* thread;
-	unsigned int exitCode;
-	bool started;
-	bool assigned;
-	bool terminated;
-	bool done;
-};
-
-struct LaunchSupervisor {
-	struct WosManaged* child;
-	const void* handshake;
-	int* poisoned;
-	bool closing;
-	bool hasLog;
-};
-
-@noThrow struct LaunchSupervisor launchSupervisorView(void* owner);
-@noThrow int daemonHandshakeCanRun(const void* handshake);
-@noThrow void launchClear(void* error);
+@noThrow int daemonHandshakeCanRun(const struct DaemonHandshake* handshake);
+@noThrow void launchClear(struct windows_launch_error_t* error);
 
 // A handle whose close failed may no longer be valid. Never retry it or
 // allow a restart on this supervisor. Preserve the native close diagnostic.
 @noThrow
-int launchManagedRelease(void* owner, void** handle, int reason, void* error) {
+int launchManagedRelease(struct windows_supervisor_owner* owner, void** handle, int reason, struct windows_launch_error_t* error) {
 	if (*handle == null) { return 0; }
 	if (CloseHandle(*handle) == 0) {
 		unsigned int code = GetLastError();
-		struct LaunchSupervisor session = launchSupervisorView(owner);
-		*session.poisoned = 1;
+		owner->poisoned = 1;
 		launchClear(error);
-		storageOwnership(error, 2U);
+		wosOwnership(error, 2U);
 		return wosPublish(error, launchDiagnostic(reason, code));
 	}
 	*handle = null;
@@ -609,7 +724,7 @@ int launchManagedRelease(void* owner, void** handle, int reason, void* error) {
 // A failed assignment leaves a live suspended root outside the job.
 // Publish that root to the cleanup path before trying to assign it.
 @noThrow
-int launchManagedAssign(struct WosManaged* child, void* process, void* thread, void* error) {
+int launchManagedAssign(struct WosManaged* child, void* process, void* thread, struct windows_launch_error_t* error) {
 	child->started = true;
 	child->assigned = false;
 	child->terminated = false;
@@ -623,7 +738,7 @@ int launchManagedAssign(struct WosManaged* child, void* process, void* thread, v
 }
 
 @noThrow
-int launchManagedResume(struct WosManaged* child, void* supervisor, void* error) {
+int launchManagedResume(struct WosManaged* child, struct windows_supervisor_owner* supervisor, struct windows_launch_error_t* error) {
 	if (ResumeThread(child->thread) == ~0U) { return launchFail(error, WL_RESUME); }
 	return launchManagedRelease(supervisor, &child->thread, WL_RESUME, error);
 }
@@ -631,7 +746,7 @@ int launchManagedResume(struct WosManaged* child, void* supervisor, void* error)
 // Reap the direct process and retain its exit code while its descendants
 // are still running. Only the empty job makes a new generation admissible.
 @noThrow
-int launchManagedReap(struct WosManaged* child, void* supervisor, unsigned int* running, void* error) {
+int launchManagedReap(struct WosManaged* child, struct windows_supervisor_owner* supervisor, uint32_t* running, struct windows_launch_error_t* error) {
 	*running = 0U;
 	if (!child->started || child->done) { return 0; }
 	*running = 1U;
@@ -653,7 +768,7 @@ int launchManagedReap(struct WosManaged* child, void* supervisor, unsigned int* 
 }
 
 @noThrow
-int launchManagedStop(struct WosManaged* child, unsigned int code, void* error) {
+int launchManagedStop(struct WosManaged* child, unsigned int code, struct windows_launch_error_t* error) {
 	if (!child->started || child->done || child->terminated) { return 0; }
 	if (child->assigned) {
 		if (TerminateJobObject(child->job, code) == 0) { return launchFail(error, WL_TERMINATE); }
@@ -667,10 +782,10 @@ int launchManagedStop(struct WosManaged* child, unsigned int code, void* error) 
 }
 
 @noThrow
-int launchManagedClose(struct WosManaged* child, void* supervisor, unsigned long long deadline, void* error) {
+int launchManagedClose(struct WosManaged* child, struct windows_supervisor_owner* supervisor, unsigned long long deadline, struct windows_launch_error_t* error) {
 	if (launchManagedStop(child, 1U, error) != 0) { return -1; }
 	while (true) {
-		unsigned int running = 0U;
+		uint32_t running = 0U;
 		if (launchManagedReap(child, supervisor, &running, error) != 0) { return -1; }
 		if (running == 0U) { return 0; }
 		unsigned int remaining = wos_wait_ms(GetTickCount64(), deadline);
@@ -683,32 +798,31 @@ int launchManagedClose(struct WosManaged* child, void* supervisor, unsigned long
 // Spawn, poll and terminate all require a committed, live supervisor.
 // Shutdown has a separate path that also works before COMMIT.
 @noThrow
-struct WosManaged* launchManagedAccess(void* owner, void* error) {
+struct WosManaged* launchManagedAccess(struct windows_supervisor_owner* owner, struct windows_launch_error_t* error) {
 	launchClear(error);
 	if (owner == null) {
 		launchFail(error, WL_BAD_ARGUMENT);
 		return null;
 	}
-	struct LaunchSupervisor session = launchSupervisorView(owner);
-	if (session.closing || *session.poisoned != 0 || !session.hasLog || daemonHandshakeCanRun(session.handshake) == 0) {
+	if (owner->closing != 0 || owner->poisoned != 0 || owner->log == null || daemonHandshakeCanRun(&owner->handshake) == 0) {
 		launchFail(error, WL_BAD_ARGUMENT);
-		storageOwnership(error, *session.poisoned != 0 ? 2U : 1U);
+		wosOwnership(error, owner->poisoned != 0 ? 2U : 1U);
 		return null;
 	}
-	return session.child;
+	return &owner->managed;
 }
 
 @noThrow
-int launchManagedResult(void* owner, int status, void* error) {
+int launchManagedResult(struct windows_supervisor_owner* owner, int status, struct windows_launch_error_t* error) {
 	if (status != 0) {
-		struct LaunchSupervisor session = launchSupervisorView(owner);
-		storageOwnership(error, *session.poisoned != 0 ? 2U : 1U);
+		wosOwnership(error, owner->poisoned != 0 ? 2U : 1U);
 	}
 	return status;
 }
 
 @noThrow
-int launchManagedPoll(void* owner, unsigned int* running, unsigned int* exitCode, void* error) {
+int windows_supervisor_poll_managed(struct windows_supervisor_owner* owner,
+		uint32_t* running, uint32_t* exitCode, struct windows_launch_error_t* error) {
 	if (running != null) { *running = 0U; }
 	if (exitCode != null) { *exitCode = 0U; }
 	struct WosManaged* child = launchManagedAccess(owner, error);
@@ -722,7 +836,8 @@ int launchManagedPoll(void* owner, unsigned int* running, unsigned int* exitCode
 }
 
 @noThrow
-int launchManagedTerminate(void* owner, uint32_t code, void* error) {
+int windows_supervisor_terminate_managed(struct windows_supervisor_owner* owner,
+		uint32_t code, struct windows_launch_error_t* error) {
 	struct WosManaged* child = launchManagedAccess(owner, error);
 	if (child == null) { return -1; }
 	return launchManagedResult(owner, launchManagedStop(child, code, error), error);
@@ -746,7 +861,11 @@ struct WosFailure transferDiagnostic(int reason, uint32_t code) {
 	}
 }
 
-struct WosTransfer {
+// Close the inherited ends first. A failed close keeps its slot live.
+enum { WT_CHILD_REQUEST, WT_CHILD_REPLY, WT_PARENT_REQUEST, WT_PARENT_REPLY, WT_PIPE_COUNT };
+
+struct host_wos_transfer {
+	struct host_wos_bootstrap_pipe* pipes[WT_PIPE_COUNT];
 	void* process;
 	void* thread;
 	void* job;
@@ -762,25 +881,35 @@ struct WosTransfer {
 };
 
 @noThrow int CloseHandle(void* handle);
-@noThrow unsigned int GetLastError();
-@noThrow int transferFault(void* error, int reason, uint32_t code, uint32_t ownership);
+@noThrow
+int transferFault(struct windows_launch_error_t* error, int reason, uint32_t code, uint32_t ownership) {
+	if (reason == WT_CLOSE) { launchClear(error); }
+	wosOwnership(error, ownership);
+	return wosPublish(error, transferDiagnostic(reason, code));
+}
+
 @noThrow bool transferCommitJob(void* job);
-@noThrow int transferClosePipe(void* owner, int index, uint64_t deadline, void* error);
+@noThrow int host_wos_bootstrap_close(struct host_wos_bootstrap_pipe** slot,
+	uint64_t deadline, struct windows_launch_error_t* error);
+@noThrow int host_wos_bootstrap_pair(const unsigned char* nonce, struct host_wos_bootstrap_pipe** reader,
+	struct host_wos_bootstrap_pipe** writer, struct windows_launch_error_t* error);
+@noThrow void* transferPipeHandle(struct host_wos_bootstrap_pipe* pipe);
+@noThrow const char* wosBootstrapSuffix();
+@noThrow bool wos_bootstrap_command(unsigned short* command, size_t capacity, const unsigned short* image,
+	const char* suffix, uintptr_t request, uintptr_t reply);
 @noThrow bool transferInherit(void* handle, void** output);
-@noThrow int transferSpawn(struct WosTransfer* state, const unsigned short* image, unsigned short* command,
-	size_t capacity, bool breakaway, uint32_t* pid, void* error);
 @noThrow int transferInJob(void* process);
 @noThrow void* transferObserve(void* process, unsigned short* path, size_t capacity);
-@noThrow int storageMatchImage(void* verified, void* observed, void* error);
+@noThrow int storageMatchImage(void* verified, void* observed, struct windows_launch_error_t* error);
 
 @noThrow
-int transferInvalid(const struct WosTransfer* state, void* error) {
+int transferInvalid(const struct host_wos_transfer* state, struct windows_launch_error_t* error) {
 	uint32_t ownership = state == null ? 0U : (state->poisoned ? 2U : 1U);
 	return transferFault(error, WT_INVALID, 0U, ownership);
 }
 
 @noThrow
-int transferDrop(struct WosTransfer* state, void** handle, void* error) {
+int transferDrop(struct host_wos_transfer* state, void** handle, struct windows_launch_error_t* error) {
 	if (*handle == null) { return 0; }
 	if (CloseHandle(*handle) == 0) {
 		state->poisoned = true;
@@ -793,7 +922,7 @@ int transferDrop(struct WosTransfer* state, void** handle, void* error) {
 // Release every inheritable copy before unlocking the spawn gate. On
 // ordinary teardown the first uncertain close instead stops all progress.
 @noThrow
-int transferTemporary(struct WosTransfer* state, bool exhaustive, void* error) {
+int transferTemporary(struct host_wos_transfer* state, bool exhaustive, struct windows_launch_error_t* error) {
 	int status = 0;
 	for (int index = 0; index < WT_INHERITED + WL_STREAMS; index++) {
 		void** slot = index < WT_INHERITED ? &state->inherited[index] : &state->nulls[index - WT_INHERITED];
@@ -808,7 +937,7 @@ int transferTemporary(struct WosTransfer* state, bool exhaustive, void* error) {
 // The three launch paths share the same duplicate-only inheritance rule.
 // Only an ordinary launch can omit a handle to combine stdout and stderr.
 @noThrow
-int launchInherit(void** sources, void** inherited, int count, bool optional, void* error) {
+int launchInherit(void** sources, void** inherited, int count, bool optional, struct windows_launch_error_t* error) {
 	for (int index = 0; index < count; index++) {
 		if (optional && sources[index] == null) { continue; }
 		if (!transferInherit(sources[index], &inherited[index])) {
@@ -819,10 +948,27 @@ int launchInherit(void** sources, void** inherited, int count, bool optional, vo
 	return 0;
 }
 
+// CreateProcessW can mutate its input on either attempt.
 @noThrow
-int transferStart(struct WosTransfer* state, const unsigned short* image, unsigned short* command,
+int transferSpawn(struct host_wos_transfer* state, const unsigned short* image, unsigned short* command,
+		size_t capacity, bool breakaway, uint32_t* pid, struct windows_launch_error_t* error) {
+	if (!wos_bootstrap_command(command, capacity, image, wosBootstrapSuffix(),
+			(uintptr_t)state->inherited[WT_REQUEST], (uintptr_t)state->inherited[WT_REPLY])) {
+		return transferInvalid(state, error);
+	}
+	struct WosProcess process = {};
+	int status = launchSuspended(image, command, null, null, state->inherited,
+		(size_t)WT_INHERITED, true, breakaway, &process, error);
+	state->process = process.process;
+	state->thread = process.thread;
+	*pid = process.pid;
+	return status;
+}
+
+@noThrow
+int transferStart(struct host_wos_transfer* state, const unsigned short* image, unsigned short* command,
 	size_t capacity, void* request, void* reply, void* verified, bool inJob,
-	uint32_t* pid, uint32_t* lifetime, void* error) {
+	uint32_t* pid, uint32_t* lifetime, struct windows_launch_error_t* error) {
 	for (int index = 0; index < WL_STREAMS; index++) {
 		state->nulls[index] = launchStandard(index, false);
 		if (state->nulls[index] == null) { return launchFail(error, WL_STDIO); }
@@ -834,8 +980,10 @@ int transferStart(struct WosTransfer* state, const unsigned short* image, unsign
 	if (launchInherit(sources, state->inherited, WT_INHERITED, false, error) != 0) { return -1; }
 	uint32_t child = 0U;
 	int status = transferSpawn(state, image, command, capacity, inJob, &child, error);
-	if (status == 1) {
+	if (status != 0 && inJob && state->process == null && state->thread == null &&
+			error->domain == BTRC_WOS_DOMAIN_WIN32 && error->native_code == BTRC_WOS_ERROR_ACCESS_DENIED) {
 		// The parent job forbids breakaway. Retry only with no child created.
+		launchClear(error);
 		status = transferSpawn(state, image, command, capacity, false, &child, error);
 	}
 	if (status != 0) { return -1; }
@@ -857,8 +1005,10 @@ int transferStart(struct WosTransfer* state, const unsigned short* image, unsign
 }
 
 @noThrow
-int transferResume(struct WosTransfer* state, bool endpointsClosed, void* error) {
-	if (state == null || state->poisoned || state->resumed || state->terminated || !state->assigned || !endpointsClosed) {
+int host_wos_transfer_resume(struct host_wos_transfer* state, struct windows_launch_error_t* error) {
+	launchClear(error);
+	if (state == null || state->poisoned || state->resumed || state->terminated || !state->assigned ||
+			state->pipes[WT_CHILD_REQUEST] != null || state->pipes[WT_CHILD_REPLY] != null) {
 		return transferInvalid(state, error);
 	}
 	if (GetTickCount64() >= state->deadline) { return transferFault(error, WT_TIMEOUT, 0U, 1U); }
@@ -868,7 +1018,9 @@ int transferResume(struct WosTransfer* state, bool endpointsClosed, void* error)
 }
 
 @noThrow
-int transferCommit(struct WosTransfer* state, unsigned long long deadline, void* error) {
+int host_wos_transfer_begin_commit(struct host_wos_transfer* state, uint64_t deadline,
+		struct windows_launch_error_t* error) {
+	launchClear(error);
 	if (state == null || state->poisoned || !state->resumed || state->terminated || state->committed) {
 		return transferInvalid(state, error);
 	}
@@ -880,7 +1032,7 @@ int transferCommit(struct WosTransfer* state, unsigned long long deadline, void*
 }
 
 @noThrow
-int transferStop(struct WosTransfer* state, void* error) {
+int transferStop(struct host_wos_transfer* state, struct windows_launch_error_t* error) {
 	if (state->process == null || state->terminated) { return 0; }
 	int stopped = state->assigned ? TerminateJobObject(state->job, 1U) : TerminateProcess(state->process, 1U);
 	if (stopped == 0) {
@@ -896,7 +1048,17 @@ int transferStop(struct WosTransfer* state, void* error) {
 // A lost ACK can leave a running supervisor. After COMMIT, cleanup must
 // neither stop it nor wait for it to exit.
 @noThrow
-int transferClose(struct WosTransfer* state, void* owner, unsigned long long deadline, void* error) {
+int transferClosePipe(struct host_wos_transfer* state, int index, uint64_t deadline,
+		struct windows_launch_error_t* error) {
+	struct windows_launch_error_t cleanup = {};
+	if (host_wos_bootstrap_close(&state->pipes[index], deadline, &cleanup) == 0) { return 0; }
+	if (error != null) { *error = cleanup; }
+	if (cleanup.ownership_state == 2U) { state->poisoned = true; }
+	return -1;
+}
+
+@noThrow
+int transferClose(struct host_wos_transfer* state, uint64_t deadline, struct windows_launch_error_t* error) {
 	if (!state->committed && transferStop(state, error) != 0) { return -1; }
 	if (state->poisoned) { return transferInvalid(state, error); }
 	if (!state->committed && state->process != null) {
@@ -914,12 +1076,8 @@ int transferClose(struct WosTransfer* state, void* owner, unsigned long long dea
 			Sleep(remaining < 10U ? remaining : 10U);
 		}
 	}
-	for (int index = 0; index < 4; index++) {
-		int retained = transferClosePipe(owner, index, (uint64_t)deadline, error);
-		if (retained != 0) {
-			state->poisoned = retained == 2;
-			return -1;
-		}
+	for (int index = 0; index < WT_PIPE_COUNT; index++) {
+		if (transferClosePipe(state, index, deadline, error) != 0) { return -1; }
 	}
 	if (transferTemporary(state, false, error) != 0 ||
 		transferDrop(state, &state->observedImage, error) != 0 || transferDrop(state, &state->job, error) != 0) { return -1; }
@@ -934,15 +1092,15 @@ int transferClose(struct WosTransfer* state, void* owner, unsigned long long dea
 @noThrow bool launchListHandles(void* list, void** handles, size_t count);
 @noThrow void* GetConsoleWindow();
 @noThrow bool launchCreate(const unsigned short* application, unsigned short* command, unsigned short* block,
-	const unsigned short* directory, void* attributes, void* input, void* output, void* errors, unsigned int flags,
-	bool hideConsole, void* process);
+	const unsigned short* directory, void* attributes, void* input, void* output, void* errors, bool detached,
+	bool breakaway, bool hideConsole, struct WosProcess* process);
 
 // The handle array is borrowed by UpdateProcThreadAttribute until the attribute
 // list is deleted. Keep it alive through creation, including the merged stream.
 @noThrow
 int launchSuspended(const unsigned short* application, unsigned short* command, unsigned short* block,
-	const unsigned short* directory, void** inherited, size_t count, unsigned int flags, bool detached,
-	void* process, void* error) {
+	const unsigned short* directory, void** inherited, size_t count, bool detached, bool breakaway,
+	struct WosProcess* process, struct windows_launch_error_t* error) {
 	if (count < (size_t)WL_STREAMS || count > (size_t)WT_INHERITED) { return launchFail(error, WL_BAD_LIST); }
 	void* handles[WT_INHERITED];
 	size_t used = 0;
@@ -969,7 +1127,7 @@ int launchSuspended(const unsigned short* application, unsigned short* command, 
 		void* errors = inherited[WL_ERRORS] == null ? inherited[WL_OUTPUT] : inherited[WL_ERRORS];
 		bool hideConsole = !detached && GetConsoleWindow() == null;
 		if (!launchCreate(application, command, block, directory, list, inherited[WL_INPUT],
-			inherited[WL_OUTPUT], errors, flags, hideConsole, process)) {
+			inherited[WL_OUTPUT], errors, detached, breakaway, hideConsole, process)) {
 			status = launchFail(error, WL_CREATE);
 		}
 	}
@@ -978,11 +1136,33 @@ int launchSuspended(const unsigned short* application, unsigned short* command, 
 	return status;
 }
 
-@noThrow struct WosTransfer* transferAllocate(void** owner);
-@noThrow void* transferAbort(void* owner, uint64_t deadline, void* error);
-@noThrow void* transferChannel(void* owner, const unsigned char* nonce, bool request, void* error);
+@noThrow
+int host_wos_transfer_close(struct host_wos_transfer** slot, uint64_t deadline,
+		struct windows_launch_error_t* error) {
+	launchClear(error);
+	if (slot == null || *slot == null) { return 0; }
+	struct host_wos_transfer* owner = *slot;
+	if (transferClose(owner, deadline, error) != 0) {
+		wosOwnership(error, owner->poisoned ? 2U : 1U);
+		return -1;
+	}
+	free(owner);
+	*slot = null;
+	return 0;
+}
+
+@noThrow
+struct host_wos_bootstrap_pipe* host_wos_transfer_request(struct host_wos_transfer* owner) {
+	return owner == null || owner->poisoned ? null : owner->pipes[WT_PARENT_REQUEST];
+}
+
+@noThrow
+struct host_wos_bootstrap_pipe* host_wos_transfer_reply(struct host_wos_transfer* owner) {
+	return owner == null || owner->poisoned ? null : owner->pipes[WT_PARENT_REPLY];
+}
+
 @noThrow void* CreateJobObjectW(void* security, const unsigned short* name);
-@noThrow int launchJobLimits(void* job, bool kill, void* error);
+@noThrow int launchJobLimits(void* job, bool kill, struct windows_launch_error_t* error);
 @noThrow void* GetCurrentProcess();
 @noThrow void launchLock();
 @noThrow void launchUnlock();
@@ -991,7 +1171,7 @@ int launchSuspended(const unsigned short* application, unsigned short* command, 
 // inheritable copies belong to this call, even on partial duplication.
 @noThrow
 int launchProcess(const unsigned short* application, unsigned short* command, unsigned short* block,
-	const unsigned short* directory, void* input, void* output, void* errors, void* process, void* error) {
+	const unsigned short* directory, void* input, void* output, void* errors, struct WosProcess* process, struct windows_launch_error_t* error) {
 	void* sources[WL_STREAMS];
 	sources[WL_INPUT] = input;
 	sources[WL_OUTPUT] = output;
@@ -1002,7 +1182,7 @@ int launchProcess(const unsigned short* application, unsigned short* command, un
 	int status = launchInherit(sources, inherited, WL_STREAMS, true, error);
 	if (status == 0) {
 		status = launchSuspended(application, command, block, directory, inherited,
-			(size_t)WL_STREAMS, 0U, false, process, error);
+			(size_t)WL_STREAMS, false, false, process, error);
 	}
 	for (int i = 0; i < WL_STREAMS; i++) { launchCloseHandle(&inherited[i]); }
 	launchUnlock();
@@ -1010,13 +1190,16 @@ int launchProcess(const unsigned short* application, unsigned short* command, un
 }
 
 @noThrow
-int transferPrepare(struct WosTransfer* state, void* owner, const unsigned char* nonces,
-	const unsigned short* image, void* verified, unsigned short* command, size_t capacity,
-	uint32_t* pid, uint32_t* lifetime, void* error) {
-	void* request = transferChannel(owner, nonces, true, error);
-	if (request == null) { return -1; }
-	void* reply = transferChannel(owner, nonces + 16, false, error);
-	if (reply == null) { return -1; }
+int transferPrepare(struct host_wos_transfer* state, const unsigned char* nonces,
+		const unsigned short* image, void* verified, unsigned short* command, size_t capacity,
+		uint32_t* pid, uint32_t* lifetime, struct windows_launch_error_t* error) {
+	if (host_wos_bootstrap_pair(nonces, &state->pipes[WT_CHILD_REQUEST],
+			&state->pipes[WT_PARENT_REQUEST], error) != 0) { return -1; }
+	if (host_wos_bootstrap_pair(nonces + 16, &state->pipes[WT_PARENT_REPLY],
+			&state->pipes[WT_CHILD_REPLY], error) != 0) { return -1; }
+	void* request = transferPipeHandle(state->pipes[WT_CHILD_REQUEST]);
+	void* reply = transferPipeHandle(state->pipes[WT_CHILD_REPLY]);
+	if (request == null || reply == null) { return transferInvalid(state, error); }
 	state->job = CreateJobObjectW(null, null);
 	if (state->job == null) { return launchFail(error, WL_JOB); }
 	if (launchJobLimits(state->job, true, error) != 0) { return -1; }
@@ -1028,18 +1211,24 @@ int transferPrepare(struct WosTransfer* state, void* owner, const unsigned char*
 	if (transferTemporary(state, true, error) != 0) { status = -1; }
 	launchUnlock();
 	if (status != 0) { return -1; }
-	if (transferClosePipe(owner, 0, state->deadline, error) != 0 ||
-		transferClosePipe(owner, 1, state->deadline, error) != 0) { return -1; }
+	if (transferClosePipe(state, WT_CHILD_REQUEST, state->deadline, error) != 0 ||
+		transferClosePipe(state, WT_CHILD_REPLY, state->deadline, error) != 0) { return -1; }
 	return 0;
 }
 
 @noThrow
-int transferOpen(const unsigned short* image, size_t commandLimit, void* verified,
-	const unsigned char* nonces, uint64_t deadline, void** output, uint32_t* pid, uint32_t* lifetime, void* error) {
+int host_wos_transfer_open(const unsigned short* image, void* verified, const unsigned char nonces[32],
+		uint64_t deadline, struct host_wos_transfer** output, uint32_t* pid, uint32_t* lifetime,
+		struct windows_launch_error_t* error) {
+	struct windows_launch_error_t local = {};
+	if (error == null) { error = &local; }
+	launchClear(error);
+	if (output != null) { *output = null; }
+	size_t commandLimit = (size_t)BTRC_WOS_COMMAND_LINE_UNITS;
 	if (pid != null) { *pid = 0U; }
 	if (lifetime != null) { *lifetime = 0U; }
 	if (output == null || pid == null || lifetime == null || pid == lifetime || image == null ||
-		verified == null || nonces == null) { return transferInvalid(null, error); }
+		verified == null || (uintptr_t)verified == ~(uintptr_t)0 || nonces == null) { return transferInvalid(null, error); }
 	if (GetTickCount64() >= deadline) { return launchFail(error, WL_REAP_TIMEOUT); }
 	size_t units = 0;
 	while (image[units] != 0) {
@@ -1052,22 +1241,24 @@ int transferOpen(const unsigned short* image, size_t commandLimit, void* verifie
 	size_t capacity = commandLimit + (size_t)1;
 	unsigned short* command = (unsigned short*)calloc(capacity, sizeof(unsigned short));
 	if (command == null) { return launchFail(error, WL_ALLOCATION); }
-	void* owner = null;
-	struct WosTransfer* state = transferAllocate(&owner);
+	struct host_wos_transfer* state = (struct host_wos_transfer*)calloc(1U, sizeof(struct host_wos_transfer));
 	if (state == null) {
 		free(command);
 		return launchFail(error, WL_ALLOCATION);
 	}
 	state->deadline = deadline;
-	int status = transferPrepare(state, owner, nonces, image, verified, command, capacity, pid, lifetime, error);
+	int status = transferPrepare(state, nonces, image, verified, command, capacity, pid, lifetime, error);
 	free(command);
 	if (status == 0 && GetTickCount64() >= deadline) { status = launchFail(error, WL_REAP_TIMEOUT); }
 	if (status != 0) {
 		*pid = 0U;
 		*lifetime = 0U;
-		owner = transferAbort(owner, deadline, error);
+		struct windows_launch_error_t cleanup = {};
+		if (host_wos_transfer_close(&state, deadline, &cleanup) != 0) {
+			error->ownership_state = cleanup.ownership_state;
+		}
 	}
-	*output = owner;
+	*output = state;
 	return status;
 }
 
@@ -1098,7 +1289,7 @@ enum {
 enum { WL_ATTR_DIRECTORY = 16, WL_ATTR_LINK = 1024 };
 
 @noThrow
-int launchPathError(void* error, int reason, unsigned int code) {
+int launchPathError(struct windows_launch_error_t* error, int reason, unsigned int code) {
 	switch (reason) {
 	case WL_LOCATION: return wosPublish(error, wosNative(BTRC_WOS_STAGE_DIRECTORY, code));
 	case WL_RESOLUTION: return wosPublish(error, wosNative(BTRC_WOS_STAGE_NOT_FOUND, code));
@@ -1153,7 +1344,7 @@ struct LaunchPath launchAbsolute(const unsigned short* path) {
 }
 
 @noThrow
-unsigned short* launchDirectory(const char* cwd, void* error) {
+unsigned short* launchDirectory(const char* cwd, struct windows_launch_error_t* error) {
 	bool current = cwd == null || cwd[0] == '\0';
 	unsigned short* wide = null;
 	if (!current) {
@@ -1242,14 +1433,14 @@ int launchImageReason(void* file, uint64_t size, unsigned short machine) {
 }
 
 @noThrow
-int launchProbeError(void* error) {
+int launchProbeError(struct windows_launch_error_t* error) {
 	return wosPublish(error, wosNative(BTRC_WOS_STAGE_REFUSED, GetLastError()));
 }
 
 // Skip unreadable attributes and directories. Inspect a reparse point before
 // opening the image and preserve failures across handle cleanup.
 @noThrow
-int launchProbe(const unsigned short* name, unsigned short machine, void* error) {
+int launchProbe(const unsigned short* name, unsigned short machine, struct windows_launch_error_t* error) {
 	unsigned int attributes = GetFileAttributesW(name);
 	if (attributes == ~0U || (attributes & (unsigned int)WL_ATTR_DIRECTORY) != 0U) { return 0; }
 	if (wos_batch(name)) { return wosPublish(error, wosRefusal(BTRC_WOS_STAGE_REFUSED, BTRC_WOS_REASON_BATCH)); }
@@ -1281,7 +1472,7 @@ int launchProbe(const unsigned short* name, unsigned short machine, void* error)
 // nonempty PATH entries, stopping immediately on an existing refused file.
 @noThrow
 int launchResolve(const unsigned short* executable, const unsigned short* directory,
-	const unsigned short* path, unsigned short** application, void* error) {
+	const unsigned short* path, unsigned short** application, struct windows_launch_error_t* error) {
 	*application = null;
 	unsigned short process = 0;
 	unsigned short machine = 0;
@@ -1336,7 +1527,7 @@ bool launchPipeName(unsigned short* name, size_t capacity, unsigned int pid, uns
 // A server name may collide before the client opens. Once a server exists
 // do not retry or publish either handle until the OS confirms its peer.
 @noThrow
-int launchChannel(bool reading, void** server, void** client, void* error) {
+int launchChannel(bool reading, void** server, void** client, struct windows_launch_error_t* error) {
 	*server = null;
 	*client = null;
 	unsigned int pid = GetCurrentProcessId();
@@ -1370,38 +1561,13 @@ int launchChannel(bool reading, void** server, void** client, void* error) {
 
 // Text received from a verified frame is borrowed. Only the resolved command,
 // directory and environment survive preparation and are reused for restarts.
-struct LaunchWord {
-	const unsigned char* data;
-	size_t size;
-};
-
-struct LaunchService {
-	struct LaunchWord name;
-	struct LaunchWord control;
-	struct LaunchWord log;
-	struct LaunchWord cwd;
-	struct LaunchWord executable;
-	void* arguments;
-	size_t argumentCount;
-	void* environment;
-	size_t entryCount;
-};
-
-struct LaunchCommand {
-	unsigned short* application;
-	unsigned short* directory;
-	unsigned short* line;
-	unsigned short* environment;
-	size_t units;
-};
-
 @noThrow size_t strlen(const char* text);
 @noThrow int storageRoot(char* path, size_t size);
 @noThrow int btrcWinRootLength(const char* path);
-@noThrow void launchWipe(void* bytes, size_t length);
+@noThrow void bootstrapWipe(void* bytes, size_t length);
 
 @noThrow
-char* launchCopyText(struct LaunchWord word, void* error) {
+char* launchCopyText(struct DaemonText word, struct windows_launch_error_t* error) {
 	char* text = (char*)malloc(word.size + (size_t)1);
 	if (text == null) {
 		launchFail(error, WL_ALLOCATION);
@@ -1419,14 +1585,14 @@ char* launchCopyText(struct LaunchWord word, void* error) {
 @noThrow
 void launchFreeText(char* text) {
 	if (text == null) { return; }
-	launchWipe(text, strlen(text));
+	bootstrapWipe(text, strlen(text));
 	free(text);
 }
 
 @noThrow
 void launchFreeWide(unsigned short** text) {
 	if (*text == null) { return; }
-	launchWipe(*text, wos_wide_length(*text) * sizeof(unsigned short));
+	bootstrapWipe(*text, wos_wide_length(*text) * sizeof(unsigned short));
 	free(*text);
 	*text = null;
 }
@@ -1437,7 +1603,7 @@ void launchFreeCommand(struct LaunchCommand* command) {
 	launchFreeWide(&command->directory);
 	launchFreeWide(&command->line);
 	if (command->environment != null) {
-		launchWipe(command->environment, command->units * sizeof(unsigned short));
+		bootstrapWipe(command->environment, command->units * sizeof(unsigned short));
 		free(command->environment);
 		command->environment = null;
 		command->units = 0;
@@ -1445,9 +1611,9 @@ void launchFreeCommand(struct LaunchCommand* command) {
 }
 
 @noThrow
-int launchCheckNames(const struct LaunchService* service, char* control, char* log, char* cwd,
-	char* executable, void* error) {
-	if (storageRoot(control, service->control.size) < 0 || storageRoot(log, service->log.size) < 0) {
+int launchCheckNames(const struct DaemonFrame* service, char* control, char* log, char* cwd,
+	char* executable, struct windows_launch_error_t* error) {
+	if (storageRoot(control, service->control_path.size) < 0 || storageRoot(log, service->log_path.size) < 0) {
 		return launchFail(error, WL_BAD_ROOT);
 	}
 	unsigned short* left = launchWide(control, error);
@@ -1463,25 +1629,29 @@ int launchCheckNames(const struct LaunchService* service, char* control, char* l
 }
 
 @noThrow
-int launchBindCommand(struct LaunchCommand* command, const struct LaunchService* service,
-	char* cwd, char* executable, void* error) {
+int launchBindCommand(struct LaunchCommand* command, const struct DaemonFrame* service,
+	char* cwd, char* executable, struct windows_launch_error_t* error) {
 	command->directory = launchDirectory(cwd, error);
 	if (command->directory == null) { return -1; }
 	const unsigned short* path = (const unsigned short*)0;
-	if (launchSnapshot(command, service->environment, service->entryCount, &path, error) != 0) { return -1; }
+	struct DaemonText env = service->environment.encoded;
+	struct DaemonReader environment = {env.data, env.size, 1};
+	if (launchSnapshot(command, &environment, (size_t)service->environment.count, &path, error) != 0) { return -1; }
 	unsigned short* wide = launchWide(executable, error);
 	if (wide == null) { return -1; }
 	int status = launchResolve(wide, command->directory, path, &command->application, error);
 	launchFreeWide(&wide);
 	if (status != 0) { return -1; }
-	return launchArguments(service->arguments, service->argumentCount, &command->line, error);
+	struct DaemonText args = service->arguments.encoded;
+	struct DaemonReader arguments = {args.data, args.size, 1};
+	return launchArguments(&arguments, (size_t)service->arguments.count, &command->line, error);
 }
 
 @noThrow
-int launchPlanService(struct LaunchCommand* command, const struct LaunchService* service, void* error) {
+int launchPlanService(struct LaunchCommand* command, const struct DaemonFrame* service, struct windows_launch_error_t* error) {
 	if (!launchServiceName(Span(service->name.data, service->name.size))) { return launchFail(error, WL_BAD_ARGUMENT); }
-	char* control = launchCopyText(service->control, error);
-	char* log = launchCopyText(service->log, error);
+	char* control = launchCopyText(service->control_path, error);
+	char* log = launchCopyText(service->log_path, error);
 	char* cwd = launchCopyText(service->cwd, error);
 	char* executable = launchCopyText(service->executable, error);
 	int status = -1;
@@ -1496,24 +1666,17 @@ int launchPlanService(struct LaunchCommand* command, const struct LaunchService*
 	return status;
 }
 
-// Store the exact CRT descriptors saved by this owner. Stdio and the Win32
-// handles must agree before any launch can leave the spawn lock.
-enum { WL_SAVED_OUT, WL_SAVED_ERR, WL_LOG_FD, WL_FDS };
-struct LaunchDiagnostics {
-	int saved[WL_FDS];
-	bool changed;
-	void* copy;
-};
-
 @noThrow int launchDup(int fd);
 @noThrow int launchDupTo(int fd, int target);
 @noThrow int launchCloseFd(int fd);
 @noThrow bool launchPrivateFd(int fd);
 @noThrow bool launchFlush();
 @noThrow bool launchSyncStdio();
-@noThrow bool launchDuplicateLog(void* handle, void** copy);
 @noThrow int launchOpenLog(void* copy);
-@noThrow int launchReleaseFile(void* owner, bool record, void* error);
+@noThrow int windows_daemon_file_close(struct windows_daemon_file_owner** slot, struct windows_launch_error_t* error);
+@noThrow int windows_daemon_log_open(const unsigned char* path, size_t size,
+	struct windows_daemon_file_owner** out, struct windows_launch_error_t* error);
+@noThrow void* launchFileHandle(struct windows_daemon_file_owner* file);
 
 @noThrow
 void launchDiagnosticsInit(struct LaunchDiagnostics* streams) {
@@ -1541,7 +1704,7 @@ bool launchInstallLog(struct LaunchDiagnostics* streams, void* log) {
 	streams->saved[WL_SAVED_ERR] = launchDup(2);
 	if (streams->saved[WL_SAVED_OUT] < 0 || streams->saved[WL_SAVED_ERR] < 0 ||
 		!launchPrivateFd(streams->saved[WL_SAVED_OUT]) || !launchPrivateFd(streams->saved[WL_SAVED_ERR])) { return false; }
-	if (!launchDuplicateLog(log, &streams->copy)) { return false; }
+	if (!launchDuplicateHandle(log, &streams->copy)) { return false; }
 	int fd = launchOpenLog(streams->copy);
 	if (fd < 0) { return false; }
 	streams->saved[WL_LOG_FD] = fd;
@@ -1552,13 +1715,13 @@ bool launchInstallLog(struct LaunchDiagnostics* streams, void* log) {
 }
 
 @noThrow
-int launchPoisonStreams(int* poisoned, void* error) {
+int launchPoisonStreams(int* poisoned, struct windows_launch_error_t* error) {
 	*poisoned = 1;
 	return launchFail(error, WL_RESTORE);
 }
 
 @noThrow
-int launchRedirect(struct LaunchDiagnostics* streams, void* log, int* poisoned, void* error) {
+int launchRedirect(struct LaunchDiagnostics* streams, void* log, int* poisoned, struct windows_launch_error_t* error) {
 	int status = 0;
 	launchLock();
 	if (!launchInstallLog(streams, log)) {
@@ -1572,34 +1735,31 @@ int launchRedirect(struct LaunchDiagnostics* streams, void* log, int* poisoned, 
 }
 
 @noThrow
-int launchReleaseService(void* owner, struct LaunchDiagnostics* streams, struct WosManaged* child,
-	struct LaunchCommand* command, int* poisoned, void* error) {
+int launchReleaseService(struct windows_supervisor_owner* owner, struct windows_launch_error_t* error) {
 	launchLock();
-	bool restored = launchRestore(streams);
+	bool restored = launchRestore(&owner->diagnostics);
 	launchUnlock();
-	if (!restored) { return launchPoisonStreams(poisoned, error); }
-	if (launchManagedRelease(owner, &streams->copy, WL_STDIO, error) != 0 ||
-		launchManagedRelease(owner, &child->job, WL_JOB, error) != 0) { return -1; }
-	if (launchReleaseFile(owner, true, error) != 0 || launchReleaseFile(owner, false, error) != 0) {
-		*poisoned = 1;
+	if (!restored) { return launchPoisonStreams(&owner->poisoned, error); }
+	if (launchManagedRelease(owner, &owner->diagnostics.copy, WL_STDIO, error) != 0 ||
+		launchManagedRelease(owner, &owner->managed.job, WL_JOB, error) != 0) { return -1; }
+	if (windows_daemon_file_close(&owner->record, error) != 0 ||
+		windows_daemon_file_close(&owner->log, error) != 0) {
+		owner->poisoned = 1;
 		return -1;
 	}
-	launchFreeCommand(command);
+	launchFreeCommand(&owner->command);
 	return 0;
 }
 
 // The owner supplied to launchManagedRelease keeps poisoned handles for
 // diagnosis. Closing the job and every inherited copy uses that same path.
-@noThrow int launchAssignProcess(struct WosManaged* child, void* processInfo, void* error);
-@noThrow void launchPreferError(void* error, const void* cleanup);
-@noThrow void storageOwnership(void* error, uint32_t ownership);
+@noThrow void wosOwnership(struct windows_launch_error_t* error, uint32_t ownership);
 @noThrow bool daemonStartupReady(const void* state, bool prepared);
 @noThrow int daemonHandshakePrepared(void* state);
 @noThrow int daemonHandshakeFail(void* state);
-@noThrow void* launchLogHandle(void* owner, void* error);
 
 @noThrow
-int launchManagedJob(void* owner, struct WosManaged* child, void* error) {
+int launchManagedJob(struct windows_supervisor_owner* owner, struct WosManaged* child, struct windows_launch_error_t* error) {
 	child->job = CreateJobObjectW(null, null);
 	if (child->job == null) { return launchFail(error, WL_JOB); }
 	if (launchJobLimits(child->job, true, error) == 0) { return 0; }
@@ -1608,38 +1768,43 @@ int launchManagedJob(void* owner, struct WosManaged* child, void* error) {
 }
 
 @noThrow
-int launchPrepareService(void* owner, struct LaunchCommand* command, const struct LaunchService* service,
-	struct WosManaged* child, struct LaunchDiagnostics* streams, uint64_t deadline, int* poisoned, void* error) {
-	if (GetTickCount64() >= deadline) { return launchFail(error, WL_REAP_TIMEOUT); }
-	if (launchPlanService(command, service, error) != 0 || launchManagedJob(owner, child, error) != 0) { return -1; }
-	void* log = launchLogHandle(owner, error);
-	if (log == null) { return -1; }
-	if (GetTickCount64() >= deadline) { return launchFail(error, WL_REAP_TIMEOUT); }
-	return launchRedirect(streams, log, poisoned, error);
+int launchPrepareService(struct windows_supervisor_owner* owner, struct windows_launch_error_t* error) {
+	if (GetTickCount64() >= owner->deadline) { return launchFail(error, WL_REAP_TIMEOUT); }
+	const struct DaemonFrame* service = &owner->startup.frame;
+	if (launchPlanService(&owner->command, service, error) != 0 ||
+			launchManagedJob(owner, &owner->managed, error) != 0) { return -1; }
+	struct DaemonText path = service->log_path;
+	if (windows_daemon_log_open(path.data, path.size, &owner->log, error) != 0) {
+		if (owner->log != null || (error != null && error->ownership_state == 2U)) { owner->poisoned = 1; }
+		return -1;
+	}
+	if (GetTickCount64() >= owner->deadline) { return launchFail(error, WL_REAP_TIMEOUT); }
+	return launchRedirect(&owner->diagnostics, launchFileHandle(owner->log), &owner->poisoned, error);
 }
 
 @noThrow
-int launchPrepared(void* owner, struct LaunchCommand* command, const struct LaunchService* service,
-	struct WosManaged* child, struct LaunchDiagnostics* streams, void* state, uint64_t deadline,
-	bool closing, int* poisoned, void* error) {
-	if (closing || *poisoned != 0 || !daemonStartupReady(state, false)) {
+int windows_supervisor_prepare(struct windows_supervisor_owner* owner, struct windows_launch_error_t* error) {
+	launchClear(error);
+	if (owner == null) { return launchFail(error, WL_BAD_ARGUMENT); }
+	if (owner->closing != 0 || owner->poisoned != 0 || !daemonStartupReady(&owner->handshake, false)) {
 		launchFail(error, WL_BAD_ARGUMENT);
-	} else if (launchPrepareService(owner, command, service, child, streams, deadline, poisoned, error) != 0) {
-		daemonHandshakeFail(state);
+	} else if (launchPrepareService(owner, error) != 0) {
+		daemonHandshakeFail(&owner->handshake);
 	} else {
-		daemonHandshakePrepared(state);
+		daemonHandshakePrepared(&owner->handshake);
 		return 0;
 	}
-	storageOwnership(error, *poisoned != 0 ? 2U : 1U);
+	wosOwnership(error, owner->poisoned != 0 ? 2U : 1U);
 	return -1;
 }
 
 // CreateProcessW may edit the command string. Never let that change the
 // immutable restart command, even if the launch failed before assignment.
 @noThrow
-int launchRestart(void* owner, struct WosManaged* child, const struct LaunchCommand* command,
-	void* input, void* log, void** inherited, void* processInfo, int* poisoned, void* error, void* termination) {
-	unsigned int running = 0U;
+int launchRestart(struct windows_supervisor_owner* owner, struct windows_launch_error_t* error) {
+	struct WosManaged* child = &owner->managed;
+	const struct LaunchCommand* command = &owner->command;
+	uint32_t running = 0U;
 	if (launchManagedReap(child, owner, &running, error) != 0) { return -1; }
 	if (running != 0U) { return launchFail(error, WL_BAD_ARGUMENT); }
 	if (child->job == null && launchManagedJob(owner, child, error) != 0) { return -1; }
@@ -1651,28 +1816,38 @@ int launchRestart(void* owner, struct WosManaged* child, const struct LaunchComm
 		free(copy);
 		return launchFail(error, WL_BAD_ARGUMENT);
 	}
-	void* sources[WL_STREAMS];
-	sources[WL_INPUT] = input;
-	sources[WL_OUTPUT] = log;
-	sources[WL_ERRORS] = log;
+	void* log = launchFileHandle(owner->log);
+	void* sources[WL_STREAMS] = {bootstrapStandard(WL_INPUT), log, log};
+	struct WosProcess process = {};
 	launchLock();
-	int status = launchInherit(sources, inherited, WL_STREAMS, false, error);
+	int status = launchInherit(sources, owner->inherited, WL_STREAMS, false, error);
 	if (status == 0) {
 		status = launchSuspended(command->application, copy, command->environment, command->directory,
-			inherited, (size_t)WL_STREAMS, 0U, false, processInfo, error);
+			owner->inherited, (size_t)WL_STREAMS, false, false, &process, error);
 	}
-	if (status == 0) { status = launchAssignProcess(child, processInfo, error); }
+	if (status == 0) { status = launchManagedAssign(child, process.process, process.thread, error); }
 	for (int index = 0; index < WL_STREAMS; index++) {
-		if (launchManagedRelease(owner, &inherited[index], WL_STDIO, error) != 0) { status = -1; }
+		if (launchManagedRelease(owner, &owner->inherited[index], WL_STDIO, error) != 0) { status = -1; }
 	}
 	launchUnlock();
-	launchWipe(copy, bytes);
+	bootstrapWipe(copy, bytes);
 	free(copy);
 	if (status == 0) { status = launchManagedResume(child, owner, error); }
 	// Try termination even after an uncertain close. Failed assignment
 	// leaves a suspended process outside the job, which must stop separately.
-	if (status != 0 && launchManagedStop(child, 1U, termination) != 0 && *poisoned == 0) {
-		launchPreferError(error, termination);
+	if (status != 0) {
+		struct windows_launch_error_t termination = {};
+		if (launchManagedStop(child, 1U, &termination) != 0 && owner->poisoned == 0 && error != null) {
+			*error = termination;
+		}
 	}
 	return status;
+}
+
+@noThrow
+int windows_supervisor_spawn_managed(struct windows_supervisor_owner* owner,
+		struct windows_launch_error_t* error) {
+	if (launchManagedAccess(owner, error) == null) { return -1; }
+	int status = launchRestart(owner, error);
+	return launchManagedResult(owner, status, error);
 }

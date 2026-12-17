@@ -1661,7 +1661,7 @@ def test_runtime_helpers_are_compiled_once_in_the_runtime_unit(compiler: str, tm
     # cycles and exceptions; each is defined here and declared elsewhere.
     assert {
         "__btrc_arc_release",
-        "__btrc_arc_release_locked_obj",
+        "__btrc_arc_release_impl",
         "__btrc_error_raise",
     } <= defined.keys()
     assert not any("static" in storage or "inline" in storage for storage in defined.values())

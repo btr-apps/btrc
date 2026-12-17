@@ -125,6 +125,13 @@ void workspaceSend1(void* receiver, void* selector, void* argument) {
 int os_bus_connect() { return -1; }
 
 @noThrow
+int os_bus_wait(int fd, int writing, int timeoutMs) {
+	if (timeoutMs <= 0) { return -1; }
+	if (fd == 0) { return 0; }
+	return fd == 1 && (writing == 0 || writing == 1) ? 1 : -1;
+}
+
+@noThrow
 int os_bus_send(int fd, const unsigned char* bytes, size_t count, int attachment) {
 	if (count == 4 && bytes[0] == 1 && attachment == 9) { return 2; }
 	if (count == 2 && bytes[0] == 3 && attachment < 0) { return 2; }
@@ -190,7 +197,7 @@ int main() {
 	unsigned char receive[4] = {0, 0, 0, 0};
 	if (os_bus_write(1, send, 4, 9) != 1 || os_bus_write(1, send, 4, -1) != 0) { return 21; }
 	if (os_bus_read(1, receive, 4) != 1 || receive[0] != 4 || receive[3] != 1) { return 22; }
-	if (os_bus_read(0, receive, 4) != 0) { return 23; }
+	if (os_bus_read(0, receive, 4) != 0 || os_bus_write(0, send, 4, 9) != 0 || os_bus_write(-1, send, 4, 9) != 0) { return 23; }
 	if (os_stage_permissions(7ULL, 7ULL, 0x41c0U, 1) != 1 || os_stage_permissions(0ULL, 7ULL, 0x1c0U, 1) != 0) { return 24; }
 	if (os_stage_permissions(0ULL, 7ULL, 0x1edU, 0) != 1 || os_stage_permissions(7ULL, 7ULL, 0x1fdU, 0) != 0) { return 25; }
 	if (os_stage_permissions(8ULL, 7ULL, 0x1edU, 0) != 0 || os_stage_permissions(7ULL, 7ULL, 0x1edU, 1) != 0) { return 26; }

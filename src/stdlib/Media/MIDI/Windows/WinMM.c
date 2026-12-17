@@ -6,19 +6,6 @@
 #include "../Native/MidiCorePrivate.h"
 #include <stdbool.h>
 
-static unsigned winCount(int input);
-static int winName(unsigned index, int input, char *name);
-static int winOpen(void *owner, int input, unsigned index, void *device);
-static int winPrepare(void *device, int buffer);
-static int winStart(void *device);
-static void winStop(void *device);
-static int winRetire(void *device, int buffer);
-static void winRelease(void *device, int input);
-static void winPause(void);
-static int winLong(void *device, unsigned length);
-static int winShort(void *device, unsigned packed);
-static int winComplete(void *device);
-static void winReset(void *device);
 #include "WinMMPolicy.generated.h"
 
 enum { SysexBufferBytes = 1024 };

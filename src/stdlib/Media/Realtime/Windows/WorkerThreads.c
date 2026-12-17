@@ -29,35 +29,6 @@ typedef BOOL(WINAPI *BtrcWaitOnAddressFn)(volatile VOID *, PVOID, SIZE_T, DWORD)
 typedef VOID(WINAPI *BtrcWakeByAddressSingleFn)(PVOID);
 typedef VOID(WINAPI *BtrcWakeByAddressAllFn)(PVOID);
 
-static inline int wtOnline(void);
-static inline unsigned int wtTopology(unsigned char* records, unsigned int capacity);
-struct WinWorker;
-static inline struct WinWorker *wtWorker(BtrcRealtimePlatform *platform, int slot);
-struct WinCore;
-struct WinEnrollment;
-struct WorkerPriority;
-static inline struct WinCore wtCore(const unsigned char *records, unsigned int offset, unsigned int remaining);
-static inline struct WinEnrollment wtRegister(uint32_t task);
-static inline int wtRevert(void* handle);
-static inline struct WorkerPriority wtPriority(void);
-static inline int wtCritical(void);
-static inline int wtRestore(int priority);
-static inline uint32_t wtTask(BtrcRealtimePlatform* platform);
-static inline void wtPublish(BtrcRealtimePlatform* platform, uint32_t task);
-static inline void wtSleep(unsigned int milliseconds);
-
-struct WorkerLayout;
-struct WorkerThreads;
-static inline struct WorkerLayout wtLayout(void);
-static inline struct WorkerThreads *wtRoster(BtrcRealtimePlatform *platform);
-static inline int wtPrepare(BtrcRealtimePlatform *platform);
-static inline void wtDispose(BtrcRealtimePlatform *platform);
-struct WorkerSleep;
-static inline struct WorkerSleep wtNap(struct WorkerSleep duration);
-static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, void *(*entry)(void *), void *argument);
-static inline void wtJoin(BtrcRealtimePlatform *platform, int slot);
-static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count);
-
 #include "WorkerThreadsPolicy.generated.h"
 
 _Static_assert(WORKER_THREADS == BTRC_REALTIME_MAX_WORKERS, "worker slot capacity");

@@ -1,6 +1,7 @@
 /* Private consumer-to-runtime launch ownership. Include windows_os.h first.
  * The image handle and UTF-16 path are borrowed only during open. Every
- * process/job/pipe handle belongs to windows_os.c; none reaches BTRC. */
+ * process, job and pipe belongs to the runtime transfer owner. Callers see
+ * only opaque references. */
 #ifndef BTRC_WINDOWS_DAEMON_TRANSFER_H
 #define BTRC_WINDOWS_DAEMON_TRANSFER_H
 #include "windows_bootstrap.h"

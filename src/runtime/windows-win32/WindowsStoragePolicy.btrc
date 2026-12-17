@@ -7,6 +7,8 @@
 @noThrow struct WosFailure wosRefusal(uint32_t stage, uint32_t code);
 @noThrow struct WosFailure wosFailure(uint32_t stage, uint32_t domain, uint32_t code);
 
+@noThrow void host_wos_clear(struct windows_launch_error_t* error);
+@noThrow void* memset(void* buffer, int value, size_t bytes);
 @noThrow void* malloc(size_t bytes);
 @noThrow void* calloc(size_t count, size_t width);
 @noThrow void free(void* address);
@@ -27,21 +29,21 @@
 @noThrow int btrcWinFlush(void* handle);
 @noThrow int btrcWinPosixUnlinkSupported(void* handle, int* supported);
 @noThrow int btrcWinDeletePosix(void* handle, int ignoreReadOnly);
-@noThrow int storageError(void* error, int reason, int status, uint32_t ownership);
-@noThrow void storageOwnership(void* error, uint32_t ownership);
-@noThrow bool storageDeleteRefused(int status);
+@noThrow unsigned int GetLastError();
+@noThrow void wosOwnership(struct windows_launch_error_t* error, uint32_t ownership);
 @noThrow bool storageSurrogate(long long tag);
 @noThrow bool daemonPathValid(const unsigned char* data, size_t size);
 @noThrow bool daemonValidPid(uint32_t pid);
 @noThrow size_t daemonRecord(unsigned char* bytes, size_t capacity, const unsigned char* token, uint32_t pid);
 @noThrow void bootstrapWipe(void* buffer, size_t size);
-@noThrow int wosPublish(void* error, struct WosFailure failure);
+@noThrow int wosPublish(struct windows_launch_error_t* error, struct WosFailure failure);
 @noThrow int btrcWinPrivateDescriptor(int container, void** result);
-@noThrow int storageCloneHandle(void* source, void** output, void* error);
-@noThrow int storageNativeIdentity(void* handle, uint64_t* volume, unsigned char* id, void* error);
+@noThrow bool launchDuplicateHandle(void* handle, void** copy);
+@noThrow int storageNativeIdentity(void* handle, uint64_t* volume, unsigned char* id, struct windows_launch_error_t* error);
 
 // The layout and mode numbers below are checked against the provider ABI.
 enum {
+	WS_READONLY = 1,
 	WS_KIND = 0, WS_VOLUME = 2, WS_ID = 3, WS_ATTRIBUTES = 9, WS_TAG = 10,
 	WS_LINKS = 11, WS_HIGH = 12, WS_PENDING = 13, WS_FIELDS = 14
 };
@@ -81,6 +83,19 @@ struct WosFailure storageDiagnostic(int reason, int status, uint32_t lastError) 
 	case WS_UNSUPPORTED: return wosRefusal(stage, BTRC_WOS_ERROR_NOT_SUPPORTED);
 	default: return wosRefusal(stage, (uint32_t)status);
 	}
+}
+
+@noThrow
+int storageError(struct windows_launch_error_t* error, int reason, int status, uint32_t ownership) {
+	struct WosFailure failure = storageDiagnostic(reason, status, GetLastError());
+	wosOwnership(error, ownership);
+	return wosPublish(error, failure);
+}
+
+@noThrow
+bool storageDeleteRefused(int status) {
+	return status == BTRC_WOS_ERROR_INVALID_PARAMETER || status == BTRC_WOS_ERROR_NOT_SUPPORTED ||
+		status == BTRC_WOS_ERROR_INVALID_FUNCTION;
 }
 
 // Only these access bits vary by request. The host always asks for
@@ -126,10 +141,10 @@ struct WosOpenMode storageMode(int mode) {
 }
 
 @noThrow int storageNativeOpen(void* parent, const char* name, struct WosOpenMode plan,
-	void* descriptor, void** output, void* error);
+	void* descriptor, void** output, struct windows_launch_error_t* error);
 
 @noThrow
-int storagePathHandle(void* parent, const char* name, int mode, void** output, void* error) {
+int storagePathHandle(void* parent, const char* name, int mode, void** output, struct windows_launch_error_t* error) {
 	struct WosOpenMode plan = storageMode(mode);
 	void* descriptor = null;
 	int status = 0;
@@ -147,7 +162,7 @@ struct WosAncestor {
 	long long identity[WS_FIELDS];
 };
 
-struct WosStorage {
+struct windows_daemon_file_owner {
 	void* handle;
 	struct WosAncestor* directories;
 	size_t count;
@@ -162,26 +177,19 @@ struct WosStorage {
 	bool poisoned;
 };
 
-struct WosEntry {
-	uint32_t present;
-	uint32_t kind;
-	uint64_t volume;
-	unsigned char id[16];
-};
-
 @noThrow
-uint32_t storageClaim(const struct WosStorage* file) {
+uint32_t storageClaim(const struct windows_daemon_file_owner* file) {
 	if (file == null) { return 0U; }
 	return file->poisoned ? 2U : 1U;
 }
 
 @noThrow
-int storageReject(const struct WosStorage* file, void* error, int reason) {
+int storageReject(const struct windows_daemon_file_owner* file, struct windows_launch_error_t* error, int reason) {
 	return storageError(error, reason, 0, storageClaim(file));
 }
 
 @noThrow
-int storageRelease(struct WosStorage* file, void* error) {
+int storageRelease(struct windows_daemon_file_owner* file, struct windows_launch_error_t* error) {
 	if (file == null) { return 0; }
 	if (file->poisoned) { return storageReject(file, error, WS_POISONED); }
 	// Close the leaf first, then each parent up to the root.
@@ -211,7 +219,7 @@ bool storageSameIdentity(const long long* a, const long long* b) {
 // Reopening the path of the suspended child can race a replacement.
 // Compare both live file identities before allowing the child to resume.
 @noThrow
-int storageMatchImage(void* verified, void* observed, void* error) {
+int storageMatchImage(void* verified, void* observed, struct windows_launch_error_t* error) {
 	long long expected[WS_FIELDS];
 	long long actual[WS_FIELDS];
 	int status = btrcWinDescribeHandle(verified, expected);
@@ -225,7 +233,7 @@ int storageMatchImage(void* verified, void* observed, void* error) {
 }
 
 @noThrow
-int storageInspect(void* handle, long long* fields, bool directory, bool leaf, void* error) {
+int storageInspect(void* handle, long long* fields, bool directory, bool leaf, struct windows_launch_error_t* error) {
 	int status = btrcWinDescribeHandle(handle, fields);
 	if (status == 0 && leaf) { status = btrcWinCheckPrivate(handle, 1); }
 	if (status != 0) { return storageError(error, WS_NATIVE, status, 0U); }
@@ -237,14 +245,14 @@ int storageInspect(void* handle, long long* fields, bool directory, bool leaf, v
 }
 
 @noThrow
-int storageCheck(struct WosStorage* file, void* error) {
+int storageCheck(struct windows_daemon_file_owner* file, struct windows_launch_error_t* error) {
 	if (file == null) { return storageReject(file, error, WS_INVALID); }
 	if (file->disposition != 0U) { return storageReject(file, error, WS_DISPOSED); }
 	if (file->poisoned || file->handle == null) { return storageReject(file, error, WS_CLOSED); }
 	bool directory = file->access >= WS_DIRECTORY;
 	long long current[WS_FIELDS];
 	if (storageInspect(file->handle, current, directory, true, error) != 0) {
-		storageOwnership(error, 1U);
+		wosOwnership(error, 1U);
 		return -1;
 	}
 	if (!storageSameIdentity(current, file->identity)) { return storageReject(file, error, WS_CHANGED); }
@@ -252,7 +260,7 @@ int storageCheck(struct WosStorage* file, void* error) {
 	for (size_t index = 0; index < file->count; index++) {
 		struct WosAncestor* held = &file->directories[index];
 		if (storageInspect(held->handle, fields, true, false, error) != 0) {
-			storageOwnership(error, 1U);
+			wosOwnership(error, 1U);
 			return -1;
 		}
 		if (!storageSameIdentity(fields, held->identity)) { return storageReject(file, error, WS_CHANGED); }
@@ -294,7 +302,7 @@ int storageRoot(char* path, size_t size) {
 }
 
 @noThrow
-int storageWalk(struct WosStorage* file, char* path, size_t size, void* error) {
+int storageWalk(struct windows_daemon_file_owner* file, char* path, size_t size, struct windows_launch_error_t* error) {
 	size_t capacity = 1;
 	for (size_t index = 0; index < size; index++) {
 		if (storageSeparator(path[index])) { capacity++; }
@@ -326,7 +334,7 @@ int storageWalk(struct WosStorage* file, char* path, size_t size, void* error) {
 // Relative opens retain the exact directory chain independently of the
 // enumerator. Publish the count after each acquisition for reverse cleanup.
 @noThrow
-int storageInherit(struct WosStorage* file, const struct WosStorage* directory, char* name, void* error) {
+int storageInherit(struct windows_daemon_file_owner* file, const struct windows_daemon_file_owner* directory, char* name, struct windows_launch_error_t* error) {
 	if (btrcWinValidComponent(name) == 0) { return storageError(error, WS_INVALID, 0, 0U); }
 	size_t capacity = directory->count + (size_t)1;
 	file->directories = (struct WosAncestor*)calloc(capacity, sizeof(struct WosAncestor));
@@ -339,7 +347,9 @@ int storageInherit(struct WosStorage* file, const struct WosStorage* directory, 
 			identity = directory->directories[index].identity;
 		}
 		struct WosAncestor* held = &file->directories[index];
-		if (storageCloneHandle(source, &held->handle, error) != 0) { return -1; }
+		if (!launchDuplicateHandle(source, &held->handle)) {
+			return wosPublish(error, wosNative(BTRC_WOS_STAGE_DIRECTORY, GetLastError()));
+		}
 		file->count++;
 		Span(held->identity).copyFrom(Span(identity, (size_t)WS_FIELDS));
 	}
@@ -347,7 +357,7 @@ int storageInherit(struct WosStorage* file, const struct WosStorage* directory, 
 }
 
 @noThrow
-int storageMatch(void* handle, uint64_t expectedVolume, const unsigned char* expectedId, void* error) {
+int storageMatch(void* handle, uint64_t expectedVolume, const unsigned char* expectedId, struct windows_launch_error_t* error) {
 	uint64_t volume = 0ULL;
 	unsigned char id[16];
 	if (storageNativeIdentity(handle, &volume, id, error) != 0) { return -1; }
@@ -358,7 +368,7 @@ int storageMatch(void* handle, uint64_t expectedVolume, const unsigned char* exp
 }
 
 @noThrow
-int storageLeaf(struct WosStorage* file, const char* name, const struct WosEntry* expected, void* error) {
+int storageLeaf(struct windows_daemon_file_owner* file, const char* name, const struct windows_daemon_directory_entry* expected, struct windows_launch_error_t* error) {
 	void* parent = file->directories[file->count - (size_t)1].handle;
 	bool directory = file->access >= WS_DIRECTORY;
 	if (!directory) {
@@ -373,19 +383,19 @@ int storageLeaf(struct WosStorage* file, const char* name, const struct WosEntry
 		status = btrcWinFinalPath(file->handle, &file->path);
 		if (status != 0) { return storageError(error, WS_NATIVE, status, 0U); }
 	}
-	if (expected != null) { return storageMatch(file->handle, expected->volume, expected->id, error); }
+	if (expected != null) { return storageMatch(file->handle, expected->volume, expected->file_id, error); }
 	return 0;
 }
 
 @noThrow
-int storageOpen(struct WosStorage* directory, const unsigned char* name, size_t size,
-	uint32_t access, const struct WosEntry* expected, struct WosStorage** result, void* error) {
+int storageOpen(struct windows_daemon_file_owner* directory, const unsigned char* name, size_t size,
+	uint32_t access, const struct windows_daemon_directory_entry* expected, struct windows_daemon_file_owner** result, struct windows_launch_error_t* error) {
 	if (directory != null) {
 		if (storageCheck(directory, error) != 0) { return -1; }
 		if (directory->access < WS_DIRECTORY) { return storageError(error, WS_INVALID, 0, 0U); }
 	}
 	char* path = (char*)malloc(size + (size_t)1);
-	struct WosStorage* file = (struct WosStorage*)calloc((size_t)1, sizeof(struct WosStorage));
+	struct windows_daemon_file_owner* file = (struct windows_daemon_file_owner*)calloc((size_t)1, sizeof(struct windows_daemon_file_owner));
 	if (path == null || file == null) {
 		free(path);
 		free(file);
@@ -404,7 +414,7 @@ int storageOpen(struct WosStorage* directory, const unsigned char* name, size_t 
 	free(path);
 	if (status != 0) {
 		if (storageRelease(file, (void*)0) == 0) { file = null; }
-		storageOwnership(error, storageClaim(file));
+		wosOwnership(error, storageClaim(file));
 	}
 	*result = file;
 	return status;
@@ -415,8 +425,10 @@ int storageOpen(struct WosStorage* directory, const unsigned char* name, size_t 
 enum { WS_CONTROL_PATH, WS_CONTROL_CHILD, WS_LOG_PATH, WS_DIRECTORY_PATH };
 
 @noThrow
-int storageRequest(int kind, struct WosStorage* directory, const unsigned char* name, size_t size,
-	uint32_t access, const struct WosEntry* expected, struct WosStorage** output, void* error) {
+int storageRequest(int kind, struct windows_daemon_file_owner* directory, const unsigned char* name, size_t size,
+	uint32_t access, const struct windows_daemon_directory_entry* expected,
+	struct windows_daemon_file_owner** output, struct windows_launch_error_t* error) {
+	host_wos_clear(error);
 	if (output != null) { *output = null; }
 	if (kind == WS_DIRECTORY_PATH) {
 		if (access > 1U) { return storageError(error, WS_INVALID, 0, 0U); }
@@ -438,7 +450,10 @@ int storageRequest(int kind, struct WosStorage* directory, const unsigned char* 
 }
 
 @noThrow
-int storagePath(struct WosStorage* directory, unsigned char* buffer, size_t capacity, size_t* required, void* error) {
+int windows_daemon_directory_path(struct windows_daemon_file_owner* directory,
+		unsigned char* buffer, size_t capacity, size_t* required,
+		struct windows_launch_error_t* error) {
+	host_wos_clear(error);
 	if (required != null) { *required = (size_t)0; }
 	if (required == null || (buffer == null && capacity != (size_t)0)) {
 		return storageReject(directory, error, WS_INVALID);
@@ -456,11 +471,14 @@ int storagePath(struct WosStorage* directory, unsigned char* buffer, size_t capa
 }
 
 @noThrow
-int storageIdentity(struct WosStorage* file, struct WosEntry* entry, void* error) {
+int windows_daemon_file_identity(struct windows_daemon_file_owner* file,
+		struct windows_daemon_directory_entry* entry, struct windows_launch_error_t* error) {
+	host_wos_clear(error);
+	if (entry != null) { memset(entry, 0, sizeof(struct windows_daemon_directory_entry)); }
 	if (entry == null) { return storageReject(file, error, WS_INVALID); }
 	if (storageCheck(file, error) != 0) { return -1; }
-	if (storageNativeIdentity(file->handle, &entry->volume, entry->id, error) != 0) {
-		storageOwnership(error, 1U);
+	if (storageNativeIdentity(file->handle, &entry->volume, entry->file_id, error) != 0) {
+		wosOwnership(error, 1U);
 		return -1;
 	}
 	entry->kind = (uint32_t)file->identity[WS_KIND];
@@ -469,7 +487,7 @@ int storageIdentity(struct WosStorage* file, struct WosEntry* entry, void* error
 }
 
 @noThrow
-int storagePending(struct WosStorage* directory, bool restart, void* error) {
+int storagePending(struct windows_daemon_file_owner* directory, bool restart, struct windows_launch_error_t* error) {
 	if (directory->access < WS_DIRECTORY) { return storageReject(directory, error, WS_INVALID); }
 	if (directory->cursor == null) {
 		directory->cursor = btrcWinDirectoryOpen(directory->handle);
@@ -490,7 +508,7 @@ int storagePending(struct WosStorage* directory, bool restart, void* error) {
 }
 
 @noThrow
-bool storageCloseProbe(struct WosStorage* directory) {
+bool storageCloseProbe(struct windows_daemon_file_owner* directory) {
 	if (directory->probe == null) { return true; }
 	if (CloseHandle(directory->probe) == 0) {
 		directory->poisoned = true;
@@ -503,8 +521,8 @@ bool storageCloseProbe(struct WosStorage* directory) {
 // The name and its identity form one pending result. Sizing and short
 // buffers leave it pending. Release the probe before publishing any output.
 @noThrow
-int storageProbe(struct WosStorage* directory, unsigned char* buffer, size_t capacity,
-	size_t* required, struct WosEntry* entry, void* error) {
+int storageProbe(struct windows_daemon_file_owner* directory, unsigned char* buffer, size_t capacity,
+	size_t* required, struct windows_daemon_directory_entry* entry, struct windows_launch_error_t* error) {
 	if (storagePathHandle(directory->handle, directory->pendingName, WS_PROBE, &directory->probe, error) != 0) { return -1; }
 	uint64_t volume = (uint64_t)directory->identity[WS_VOLUME];
 	if (storageMatch(directory->probe, volume, directory->pendingId, error) != 0) { return -1; }
@@ -518,7 +536,7 @@ int storageProbe(struct WosStorage* directory, unsigned char* buffer, size_t cap
 	entry->present = 1U;
 	entry->kind = (uint32_t)fields[WS_KIND];
 	entry->volume = volume;
-	Span(entry->id).copyFrom(Span(directory->pendingId));
+	Span(entry->file_id).copyFrom(Span(directory->pendingId));
 	if (buffer != null) {
 		Span(buffer, capacity).copyFrom(Span((const unsigned char*)directory->pendingName, *required));
 		free(directory->pendingName);
@@ -528,8 +546,11 @@ int storageProbe(struct WosStorage* directory, unsigned char* buffer, size_t cap
 }
 
 @noThrow
-int storageNext(struct WosStorage* directory, uint32_t restart, unsigned char* buffer, size_t capacity,
-	size_t* required, struct WosEntry* entry, void* error) {
+int windows_daemon_directory_next(struct windows_daemon_file_owner* directory, uint32_t restart,
+		unsigned char* buffer, size_t capacity, size_t* required,
+		struct windows_daemon_directory_entry* entry, struct windows_launch_error_t* error) {
+	host_wos_clear(error);
+	if (entry != null) { memset(entry, 0, sizeof(struct windows_daemon_directory_entry)); }
 	if (required != null) { *required = (size_t)0; }
 	if (required == null || entry == null || restart > 1U || (buffer == null && capacity != (size_t)0)) {
 		return storageReject(directory, error, WS_INVALID);
@@ -540,14 +561,14 @@ int storageNext(struct WosStorage* directory, uint32_t restart, unsigned char* b
 	int status = storageProbe(directory, buffer, capacity, required, entry, error);
 	if (status != 0) {
 		if (!directory->poisoned) { storageCloseProbe(directory); }
-		storageOwnership(error, storageClaim(directory));
+		wosOwnership(error, storageClaim(directory));
 	}
 	return status;
 }
 
 @noThrow
-int storageTransfer(struct WosStorage* file, uint64_t offset, unsigned char* destination,
-	const unsigned char* source, size_t size, size_t* transferred, bool writing, void* error) {
+int storageTransfer(struct windows_daemon_file_owner* file, uint64_t offset, unsigned char* destination,
+	const unsigned char* source, size_t size, size_t* transferred, bool writing, struct windows_launch_error_t* error) {
 	if (transferred != null) { *transferred = (size_t)0; }
 	uint64_t limit = ~0ULL >> 1ULL;
 	if (transferred == null || (destination == null && source == null && size != (size_t)0) ||
@@ -585,8 +606,10 @@ bool storageSameRecord(Span<const unsigned char> expected, Span<const unsigned c
 }
 
 @noThrow
-int storageOpenRecord(const unsigned char* path, size_t size, const unsigned char* token, uint32_t pid,
-	struct WosStorage** output, void* error) {
+int windows_daemon_record_open(const unsigned char* path, size_t size,
+		const unsigned char token[16], uint32_t pid,
+		struct windows_daemon_file_owner** output, struct windows_launch_error_t* error) {
+	host_wos_clear(error);
 	if (output != null) { *output = null; }
 	if (output == null || token == null || !daemonValidPid(pid)) {
 		return wosPublish(error, wosArgument(BTRC_WOS_STAGE_VALIDATION));
@@ -608,13 +631,15 @@ int storageOpenRecord(const unsigned char* path, size_t size, const unsigned cha
 	bootstrapWipe(received, sizeof(received));
 	if (status != 0) {
 		if (storageRelease(*output, null) == 0) { *output = null; }
-		storageOwnership(error, storageClaim(*output));
+		wosOwnership(error, storageClaim(*output));
 	}
 	return status;
 }
 
 @noThrow
-int storageFlush(struct WosStorage* file, void* error) {
+int windows_daemon_file_flush(struct windows_daemon_file_owner* file,
+		struct windows_launch_error_t* error) {
+	host_wos_clear(error);
 	if (storageCheck(file, error) != 0) { return -1; }
 	if (file->access != WS_CREATE && file->access != WS_LOG) { return storageReject(file, error, WS_DENIED); }
 	int status = btrcWinFlush(file->handle);
@@ -623,12 +648,14 @@ int storageFlush(struct WosStorage* file, void* error) {
 }
 
 @noThrow
-int storageDispose(struct WosStorage* file, uint32_t* state, unsigned int readOnly, void* error) {
+int windows_daemon_file_dispose(struct windows_daemon_file_owner* file, uint32_t* state,
+		struct windows_launch_error_t* error) {
+	host_wos_clear(error);
 	if (state == null) { return storageReject(file, error, WS_INVALID); }
 	*state = file == null ? 0U : file->disposition;
 	if (storageCheck(file, error) != 0) { return -1; }
 	if ((file->access != WS_CREATE && file->access != WS_REMOVE) ||
-		((unsigned int)file->identity[WS_ATTRIBUTES] & readOnly) != 0U) {
+		((unsigned int)file->identity[WS_ATTRIBUTES] & WS_READONLY) != 0U) {
 		return storageReject(file, error, WS_DENIED);
 	}
 	int supported = 0;
@@ -646,4 +673,56 @@ int storageDispose(struct WosStorage* file, uint32_t* state, unsigned int readOn
 		*state = 2U;
 	}
 	return storageError(error, WS_NATIVE, status, 1U);
+}
+
+@noThrow
+int windows_daemon_directory_open(const unsigned char* path, size_t size,
+		uint32_t create, struct windows_daemon_file_owner** out, struct windows_launch_error_t* error) {
+	return storageRequest(WS_DIRECTORY_PATH, null, path, size, create, null, out, error);
+}
+
+@noThrow
+int windows_daemon_control_open(const unsigned char* path, size_t size, uint32_t access,
+		struct windows_daemon_file_owner** out, struct windows_launch_error_t* error) {
+	return storageRequest(WS_CONTROL_PATH, null, path, size, access, null, out, error);
+}
+
+@noThrow
+int windows_daemon_control_open_at(struct windows_daemon_file_owner* directory,
+		const unsigned char* name, size_t size, uint32_t access,
+		const struct windows_daemon_directory_entry* expected,
+		struct windows_daemon_file_owner** out, struct windows_launch_error_t* error) {
+	return storageRequest(WS_CONTROL_CHILD, directory, name, size, access, expected, out, error);
+}
+
+@noThrow
+int windows_daemon_log_open(const unsigned char* path, size_t size,
+		struct windows_daemon_file_owner** out, struct windows_launch_error_t* error) {
+	return storageRequest(WS_LOG_PATH, null, path, size, 0U, null, out, error);
+}
+
+@noThrow
+int windows_daemon_file_read(struct windows_daemon_file_owner* file, uint64_t offset,
+		unsigned char* buffer, size_t capacity, size_t* transferred,
+		struct windows_launch_error_t* error) {
+	host_wos_clear(error);
+	return storageTransfer(file, offset, buffer, null, capacity, transferred, false, error);
+}
+
+@noThrow
+int windows_daemon_file_write(struct windows_daemon_file_owner* file, uint64_t offset,
+		const unsigned char* buffer, size_t size, size_t* transferred,
+		struct windows_launch_error_t* error) {
+	host_wos_clear(error);
+	return storageTransfer(file, offset, null, buffer, size, transferred, true, error);
+}
+
+@noThrow
+int windows_daemon_file_close(struct windows_daemon_file_owner** file,
+		struct windows_launch_error_t* error) {
+	host_wos_clear(error);
+	if (file == null) { return 0; }
+	int status = storageRelease(*file, error);
+	if (status == 0) { *file = null; }
+	return status;
 }

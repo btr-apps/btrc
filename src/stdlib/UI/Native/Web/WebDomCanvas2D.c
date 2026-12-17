@@ -209,16 +209,10 @@ static bool webHasPage(void) { return true; }
 
 static bool webHasPage(void) { return false; }
 static int btrcJsCanvas2DInstall(void) { return 1; }
-static void btrcJsCanvas2DOpen(int elementId) { (void)elementId; }
-static void btrcJsCanvas2DClose(int elementId) { (void)elementId; }
-static void btrcJsCanvas2DSetNumbers(int elementId, const double* numbers, int count) {
-	(void)elementId; (void)numbers; (void)count;
-}
 static int btrcJsCanvas2DAddImage(int elementId, const unsigned char* pixels, int width, int height) {
 	(void)elementId; (void)pixels; (void)width; (void)height;
 	return 0;
 }
-static void btrcJsCanvas2DDraw(int elementId) { (void)elementId; }
 
 #endif
 

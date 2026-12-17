@@ -1,5 +1,5 @@
 /* Private runtime-to-runtime bootstrap transport. Include windows_os.h first.
- * Only windows_os.c owns the handles, events and pending buffers. These entries
+ * The bootstrap provider owns handles, events and pending buffers. These entries
  * are not part of the generated BTRC ABI. All deadlines are absolute values on
  * the GetTickCount64 clock, shared by every operation in one transfer. Each
  * endpoint has one caller at a time, including during close. */
@@ -21,11 +21,7 @@ int btrc_wos_bootstrap_invocation(const uint16_t *command, size_t units,
 int btrc_wos_bootstrap_admit(btrc_wos_bootstrap_pipe **request,
     btrc_wos_bootstrap_pipe **reply, __btrc_windows_launch_error_t *error);
 
-typedef struct {
-    unsigned char *bytes;
-    size_t size;
-    btrc_daemon_frame frame;
-} btrc_wos_bootstrap_message;
+typedef DaemonMessage btrc_wos_bootstrap_message;
 
 /* Framed exchange enforces ordering before sending and after fully receiving.
  * Incoming views borrow message->bytes until release. Receive requires an empty

@@ -63,6 +63,24 @@ struct WinFrameArea {
     int height;
 };
 
+static inline void* winFrameAcquire(void* texture);
+static inline unsigned int winFrameClient(void* pipe);
+static inline bool winFrameCopy(void* host, void* texture);
+static inline void winFrameHide(void* host);
+static inline bool winFrameImport(void* host, const void* message);
+static inline void winFrameLayout(void* host);
+static inline unsigned int winFrameMessageSize(void);
+static inline bool winFrameOpenDevice(void* host, unsigned int low, int high);
+static inline bool winFrameOpenPipe(void* host);
+static inline int winFramePending(void* pipe);
+static inline int winFramePipeStatus(void* pipe);
+static inline bool winFrameRead(void* pipe, void* message);
+static inline bool winFrameRelease(void* mutex);
+static inline void winFrameReleaseDevice(void* host);
+static inline bool winFrameReply(void* pipe, bool accepted);
+static inline bool winFrameResize(void* host, unsigned int width, unsigned int height);
+static inline int winFrameSwap(void* host);
+static inline void winFrameWatch(void* host, bool start);
 static inline WinFrameArea winFitFrame(const WinFrame* frame, int width, int height);
 static inline void winFrameReset(WinFrame* frame);
 static inline void winFrameDropDevice(WinFrame* frame, void* host);

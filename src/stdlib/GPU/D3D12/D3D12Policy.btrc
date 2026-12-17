@@ -8,7 +8,6 @@
 @noThrow void* calloc(size_t count, size_t width);
 @noThrow void free(void* storage);
 @noThrow void* memset(void* destination, int byte, size_t length);
-@noThrow void bdx_fail(struct BtrcGpuError* error, uint32_t status, const char* message);
 // The native device has a stable address. Borrow its atomic words rather
 // than copying them into the batch or a transient projection.
 @noThrow Atomic<uint64_t>* bdx_allocation_word(struct BtrcGpuDevice* device);
@@ -54,8 +53,6 @@ void bdx_mark_lost(struct BtrcGpuDevice* device) {
 	bdx_loss_word(device)[0].store(true, MemoryOrder.SEQ_CST);
 }
 
-@noThrow void bdx_fail_name(struct BtrcGpuError* error, uint32_t status, const char* message, const char* name);
-@noThrow void bdx_fail_named_value(struct BtrcGpuError* error, uint32_t status, const char* message, const char* name, uint32_t value);
 
 // Classify a failed HRESULT once so diagnostics and device state agree.
 struct BdxFailure {
@@ -960,7 +957,7 @@ struct BtrcGpuBuffer* bdx_buffer_create(struct BtrcGpuDevice* device,
 		const struct BtrcGpuBufferDescriptor* descriptor, struct BtrcGpuError* error) {
 	struct BtrcGpuBuffer* buffer = (struct BtrcGpuBuffer*)calloc((size_t)1, sizeof(struct BtrcGpuBuffer));
 	if (buffer == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a buffer");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a buffer");
 		return null;
 	}
 	buffer->object.kind = BDX_KIND_BUFFER;
@@ -1023,7 +1020,7 @@ struct BdxAttachment bdx_attachment(struct BtrcGpuTexture* texture, uint32_t lay
 	uint32_t slot = bdx_target_slot(texture, layer, mip);
 	Span<uint8_t> ready = Span(texture->targetReady, texture->targetCount);
 	if ((size_t)slot >= ready.length) {
-		bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: attachment view outside texture");
+		driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: attachment view outside texture");
 		return view;
 	}
 	if (texture->targets == null && !bdx_allocate_targets(texture, error)) { return view; }
@@ -1051,7 +1048,7 @@ bool bdx_texture_finish(struct BtrcGpuTexture* texture, struct BtrcGpuError* err
 	size_t bytes = (size_t)texture->mips * (size_t)texture->layers * sizeof(struct BdxTrack);
 	uint8_t* storage = (uint8_t*)calloc((size_t)1, bytes + (size_t)texture->targetCount);
 	if (storage == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a texture");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a texture");
 		return false;
 	}
 	texture->tracks = (struct BdxTrack*)storage;
@@ -1065,7 +1062,7 @@ struct BtrcGpuTexture* bdx_texture_create(struct BtrcGpuDevice* device,
 		const struct BtrcGpuTextureDescriptor* descriptor, struct BtrcGpuError* error) {
 	struct BtrcGpuTexture* texture = (struct BtrcGpuTexture*)calloc((size_t)1, sizeof(struct BtrcGpuTexture));
 	if (texture == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a texture");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a texture");
 		return null;
 	}
 	const struct BdxFormat* format = bdx_format(descriptor->format);
@@ -1144,7 +1141,7 @@ struct BtrcGpuSampler* bdx_sampler_create(struct BtrcGpuDevice* device,
 		const struct BtrcGpuSamplerDescriptor* descriptor, struct BtrcGpuError* error) {
 	struct BtrcGpuSampler* sampler = (struct BtrcGpuSampler*)calloc((size_t)1, sizeof(struct BtrcGpuSampler));
 	if (sampler == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a sampler");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a sampler");
 		return null;
 	}
 	sampler->object.kind = BDX_KIND_SAMPLER;
@@ -1162,12 +1159,12 @@ struct BtrcGpuOcclusionPool* bdx_occlusion_pool_create(struct BtrcGpuDevice* dev
 		uint32_t count, struct BtrcGpuError* error) {
 	size_t bytes = sizeof(struct BtrcGpuOcclusionPool) + (size_t)count;
 	if (bytes < (size_t)count) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: occlusion query count exceeds addressable memory");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: occlusion query count exceeds addressable memory");
 		return null;
 	}
 	struct BtrcGpuOcclusionPool* pool = (struct BtrcGpuOcclusionPool*)calloc((size_t)1, bytes);
 	if (pool == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating an occlusion query pool");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating an occlusion query pool");
 		return null;
 	}
 	pool->object.kind = BDX_KIND_OCCLUSION_POOL;
@@ -1189,7 +1186,7 @@ struct BtrcGpuOcclusionPool* bdx_occlusion_pool_create(struct BtrcGpuDevice* dev
 bool bdx_query_range(struct BtrcGpuDevice* device, struct BtrcGpuOcclusionPool* pool,
 		uint32_t first, uint32_t count, struct BtrcGpuError* error) {
 	if (pool->device != device || first > pool->count || count > pool->count - first) {
-		bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: invalid occlusion query range");
+		driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: invalid occlusion query range");
 		return false;
 	}
 	return true;
@@ -1208,12 +1205,12 @@ bool bdx_occlusion_pool_reset(struct BtrcGpuDevice* device, struct BtrcGpuOcclus
 bool bdx_occlusion_pool_read(struct BtrcGpuDevice* device, struct BtrcGpuOcclusionPool* pool,
 		uint32_t first, uint32_t count, uint64_t* samples, struct BtrcGpuError* error) {
 	if (bdx_device_lost(device)) {
-		bdx_fail(error, BTRC_GPU_DEVICE_LOST, "Direct3D 12: the device was lost");
+		driver_error_plain(error, BTRC_GPU_DEVICE_LOST, "Direct3D 12: the device was lost");
 		return false;
 	}
 	if (!bdx_query_range(device, pool, first, count, error)) { return false; }
 	if (samples == null && count != 0U) {
-		bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: missing occlusion query output");
+		driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: missing occlusion query output");
 		return false;
 	}
 	bdx_read_queries(Span(pool->written, pool->count), Span(pool->values, pool->count), first, Span(samples, count));
@@ -1224,7 +1221,7 @@ bool bdx_occlusion_pool_read(struct BtrcGpuDevice* device, struct BtrcGpuOcclusi
 struct BtrcGpuPipeline* bdx_pipeline_begin(struct BtrcGpuDevice* device, bool render, bool pixel, struct BtrcGpuError* error) {
 	struct BtrcGpuPipeline* pipeline = (struct BtrcGpuPipeline*)calloc((size_t)1, sizeof(struct BtrcGpuPipeline));
 	if (pipeline == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a pipeline");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a pipeline");
 		return null;
 	}
 	pipeline->object.kind = BDX_KIND_PIPELINE;
@@ -1246,7 +1243,6 @@ struct IDXGIFactory6;
 @noThrow bool bdx_supports_samples(struct BtrcGpuDevice* device, uint32_t format, uint32_t count);
 @noThrow uint32_t IDXGIAdapter1_Release(struct IDXGIAdapter1* adapter);
 @noThrow uint32_t IDXGIFactory6_Release(struct IDXGIFactory6* factory);
-@noThrow void bdx_fail_index(struct BtrcGpuError* error, uint32_t status, const char* message, int32_t index);
 
 @noThrow
 bool bdx_try_warp(struct BtrcGpuDevice* device, struct BtrcGpuError* error) {
@@ -1254,7 +1250,7 @@ bool bdx_try_warp(struct BtrcGpuDevice* device, struct BtrcGpuError* error) {
 	if (warp == null) { return false; }
 	if (bdx_try_adapter(device, warp)) { return true; }
 	IDXGIAdapter1_Release(warp);
-	bdx_fail(error, BTRC_GPU_UNAVAILABLE, "Direct3D 12: no hardware adapter and not WARP creates a feature level 11.0 device");
+	driver_error_plain(error, BTRC_GPU_UNAVAILABLE, "Direct3D 12: no hardware adapter and not WARP creates a feature level 11.0 device");
 	return false;
 }
 
@@ -1269,7 +1265,7 @@ bool bdx_choose_hardware(struct BtrcGpuDevice* device, const struct BtrcGpuDevic
 		struct IDXGIAdapter1* adapter = bdx_next_adapter(device, ordered, index, descriptor->preferLowPower);
 		if (adapter == null) {
 			if (ordinal >= 0) {
-				bdx_fail_index(error, BTRC_GPU_UNAVAILABLE, "Direct3D 12: there is no hardware adapter %d", descriptor->deviceIndex);
+				driver_error1(error, BTRC_GPU_UNAVAILABLE, "Direct3D 12: there is no hardware adapter %d", driver_signed(descriptor->deviceIndex));
 			}
 			return false;
 		}
@@ -1278,7 +1274,7 @@ bool bdx_choose_hardware(struct BtrcGpuDevice* device, const struct BtrcGpuDevic
 			else if (bdx_try_adapter(device, adapter)) { return true; }
 			else if (ordinal == 0) {
 				IDXGIAdapter1_Release(adapter);
-				bdx_fail_index(error, BTRC_GPU_UNAVAILABLE, "Direct3D 12: D3D12CreateDevice refused hardware adapter %d at feature level 11.0", descriptor->deviceIndex);
+				driver_error1(error, BTRC_GPU_UNAVAILABLE, "Direct3D 12: D3D12CreateDevice refused hardware adapter %d at feature level 11.0", driver_signed(descriptor->deviceIndex));
 				return false;
 			}
 		}
@@ -1420,7 +1416,7 @@ struct BdxEvent* bdx_take_event(struct BtrcGpuDevice* device, struct BtrcGpuErro
 	if (event == null) {
 		event = (struct BdxEvent*)calloc((size_t)1, sizeof(struct BdxEvent));
 		if (event == null) {
-			bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory registering a fence wait");
+			driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory registering a fence wait");
 			return null;
 		}
 		event->overflow = true;
@@ -1478,7 +1474,7 @@ uint32_t bdx_wait_value(struct BtrcGpuDevice* device, uint64_t value, uint64_t t
 bool bdx_device_wait_idle(struct BtrcGpuDevice* device, uint64_t timeout, struct BtrcGpuError* error) {
 	uint32_t state = bdx_wait_value(device, bdx_submitted(device), timeout, error);
 	if (state == BTRC_GPU_FENCE_PENDING) {
-		bdx_fail(error, BTRC_GPU_TIMEOUT, "Direct3D 12: submitted work did not finish in time");
+		driver_error_plain(error, BTRC_GPU_TIMEOUT, "Direct3D 12: submitted work did not finish in time");
 	}
 	return state == BTRC_GPU_FENCE_SIGNALED;
 }
@@ -1486,8 +1482,7 @@ bool bdx_device_wait_idle(struct BtrcGpuDevice* device, uint64_t timeout, struct
 @noThrow
 void bdx_missing_shader(const struct BtrcGpuShaderDescriptor* shader, struct BtrcGpuError* error) {
 	btrcGpuTelemetryEmitError((int32_t)BTRC_GPU_SHADER_REJECTED);
-	bdx_fail_name(error, BTRC_GPU_SHADER_REJECTED, "Direct3D 12: shader '%s' has no DXBC payload",
-		shader->name != null ? shader->name : "");
+	driver_error1(error, BTRC_GPU_SHADER_REJECTED, "Direct3D 12: shader '%s' has no DXBC payload", driver_string(shader->name != null ? shader->name : ""));
 }
 
 @noThrow bool bdx_create_root(struct BtrcGpuPipeline* pipeline, const struct BdxRootPlan* plan, struct BtrcGpuError* error);
@@ -1500,13 +1495,11 @@ bool bdx_build_root(struct BtrcGpuPipeline* pipeline, const struct BtrcGpuShader
 		const struct BtrcGpuShaderDescriptor* shader = i == 0U ? first : pixel;
 		uint32_t visibility = pipeline->render ? (i == 0U ? BTRC_GPU_STAGE_VERTEX : BTRC_GPU_STAGE_PIXEL) : BTRC_GPU_STAGE_COMPUTE;
 		if (shader->bindingCount != 0U && shader->bindings == null) {
-			bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: missing shader binding descriptors");
+			driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: missing shader binding descriptors");
 			return false;
 		}
 		if (!bdx_plan_stage(&plan, &pipeline->stages[i], shader, visibility)) {
-			bdx_fail_named_value(error, BTRC_GPU_UNSUPPORTED,
-				"Direct3D 12: shader '%s' needs a root signature larger than %u DWORDs",
-				shader->name != null ? shader->name : "", (uint32_t)BDX_ROOT_DWORDS);
+			driver_error2(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: shader '%s' needs a root signature larger than %u DWORDs", driver_string(shader->name != null ? shader->name : ""), driver_number((uint32_t)BDX_ROOT_DWORDS));
 			return false;
 		}
 		struct BdxStage* stage = &pipeline->stages[i];
@@ -1527,7 +1520,6 @@ bool bdx_build_root(struct BtrcGpuPipeline* pipeline, const struct BtrcGpuShader
 @noThrow bool bdx_cache_root(char* root, size_t capacity);
 @noThrow bool bdx_cache_mkdir(const char* path);
 @noThrow uint64_t bdx_cache_app();
-@noThrow int bdx_cache_path(char* path, size_t capacity, const char* format, const char* directory, unsigned long long key);
 
 @noThrow
 void bdx_adapter_cache(char* path, size_t capacity, uint32_t vendor, uint32_t device,
@@ -1535,7 +1527,7 @@ void bdx_adapter_cache(char* path, size_t capacity, uint32_t vendor, uint32_t de
 	char root[768];
 	if (bdx_cache_limit() == (size_t)0 || !bdx_cache_root(root, sizeof(root))) { return; }
 	uint64_t key = bdx_adapter_key(bdx_cache_seed(), bdx_cache_app(), vendor, device, subsystem, revision, name);
-	int length = bdx_cache_path(path, capacity, "%s\\d3d12-%016llx", root, (unsigned long long)key);
+	int length = driver_format2(path, capacity, "%s\\d3d12-%016llx", driver_string(root), driver_number((unsigned long long)key));
 	if (length <= 0 || (size_t)length >= capacity || !bdx_cache_mkdir(path)) { path[0] = 0; }
 }
 
@@ -1578,8 +1570,7 @@ bool bdx_configure_device(struct BtrcGpuDevice* device, const struct BtrcGpuDevi
 	info->maxSampleCount = bdx_max_samples(device);
 	uint32_t missing = descriptor->requiredFeatures & ~info->features;
 	if (missing != 0U) {
-		bdx_fail_named_value(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: device '%s' lacks required features 0x%x",
-			info->name, missing);
+		driver_error2(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: device '%s' lacks required features 0x%x", driver_string(info->name), driver_number(missing));
 		return false;
 	}
 	bdx_adapter_cache(metadata->pipelineCacheDir, sizeof(metadata->pipelineCacheDir), adapter.vendor,
@@ -1590,12 +1581,12 @@ bool bdx_configure_device(struct BtrcGpuDevice* device, const struct BtrcGpuDevi
 @noThrow
 struct BtrcGpuDevice* bdx_device_open(const struct BtrcGpuDeviceDescriptor* descriptor, struct BtrcGpuError* error) {
 	if (!bdx_ready()) {
-		bdx_fail_name(error, BTRC_GPU_UNAVAILABLE, "Direct3D 12: %s", bdx_load_error());
+		driver_error1(error, BTRC_GPU_UNAVAILABLE, "Direct3D 12: %s", driver_string(bdx_load_error()));
 		return null;
 	}
 	struct BtrcGpuDevice* device = bdx_allocate_device();
 	if (device == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory opening the device");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory opening the device");
 		return null;
 	}
 	if (!bdx_configure_device(device, descriptor, error)) {
@@ -1622,7 +1613,7 @@ bool bdx_build_compute(struct BtrcGpuPipeline* pipeline, const struct BtrcGpuSha
 	bool cache = limit > (size_t)0 && directory[0] != 0;
 	if (cache) {
 		uint64_t key = bdx_compute_key(bdx_cache_seed(), shader, payload->data, (size_t)payload->size);
-		int length = bdx_cache_path(path, sizeof(path), "%s\\%016llx.bin", directory, (unsigned long long)key);
+		int length = driver_format2(path, sizeof(path), "%s\\%016llx.bin", driver_string(directory), driver_number((unsigned long long)key));
 		cache = length > 0 && (size_t)length < sizeof(path);
 	}
 	void* bytes = null;
@@ -1757,7 +1748,7 @@ struct ID3D12PipelineState* bdx_mip_pipeline(struct BtrcGpuDevice* device, const
 		struct BtrcGpuError* error) {
 	uint32_t format = texture->descriptor.format;
 	if (format > BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8) {
-		bdx_fail(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: unsupported mipmap format");
+		driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: unsupported mipmap format");
 		return null;
 	}
 	struct BdxMipCache* cache = bdx_mip_cache(device);
@@ -1819,8 +1810,6 @@ struct BtrcGpuSurface {
 @noThrow bool bdx_surface_hdr(struct BtrcGpuSurface* surface);
 @noThrow uint32_t bdx_surface_poll(struct BtrcGpuSurface* surface, struct BtrcGpuError* error);
 @noThrow uint32_t bdx_present(struct BtrcGpuSurface* surface, uint32_t interval, bool tearing, const struct BtrcGpuDamageRect* rects, uint32_t count);
-@noThrow void bdx_fail_value(struct BtrcGpuError* error, uint32_t status, const char* message, uint32_t value);
-@noThrow void bdx_fail_pair(struct BtrcGpuError* error, uint32_t status, const char* message, uint32_t a, uint32_t b);
 @noThrow uint32_t IDXGISwapChain3_GetCurrentBackBufferIndex(struct IDXGISwapChain3* chain);
 @noThrow uint32_t IDXGISwapChain3_Release(struct IDXGISwapChain3* chain);
 @noThrow bool btrcGpuTelemetryIsActive();
@@ -1832,21 +1821,21 @@ struct BtrcGpuSurface {
 struct BtrcGpuSurface* bdx_surface_create(struct BtrcGpuDevice* device, const struct BtrcGpuSurfaceSource* source, struct BtrcGpuError* error) {
 	if (source->kind == BTRC_GPU_SURFACE_WIN32) {
 		if (!bdx_is_window(source->second)) {
-			bdx_fail(error, BTRC_GPU_SURFACE_LOST, "Direct3D 12: the surface's HWND is not a window");
+			driver_error_plain(error, BTRC_GPU_SURFACE_LOST, "Direct3D 12: the surface's HWND is not a window");
 			return null;
 		}
 	} else if (source->kind == BTRC_GPU_SURFACE_COMPOSITION) {
 		if (!bdx_valid_target(source->first)) {
-			bdx_fail(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: a composition surface needs a target with an attach function");
+			driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: a composition surface needs a target with an attach function");
 			return null;
 		}
 	} else {
-		bdx_fail_value(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: surface kind %u is not a Windows surface", source->kind);
+		driver_error1(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: surface kind %u is not a Windows surface", driver_number(source->kind));
 		return null;
 	}
 	struct BtrcGpuSurface* surface = (struct BtrcGpuSurface*)calloc((size_t)1, sizeof(struct BtrcGpuSurface));
 	if (surface == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a surface");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a surface");
 		return null;
 	}
 	surface->device = device;
@@ -1907,11 +1896,11 @@ uint32_t bdx_surface_choose(const struct BtrcGpuSurfaceConfiguration* config, st
 		if (wanted == BTRC_GPU_FORMAT_UNDEFINED || wanted == BTRC_GPU_FORMAT_RGBA16_FLOAT) { return BTRC_GPU_FORMAT_RGBA16_FLOAT; }
 		break;
 	case BTRC_GPU_COLOR_SPACE_DISPLAY_P3:
-		bdx_fail(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: DXGI has no Display P3 swapchain color space");
+		driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: DXGI has no Display P3 swapchain color space");
 		return BTRC_GPU_FORMAT_UNDEFINED;
 	default: break;
 	}
-	bdx_fail_pair(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: a swapchain does not present format %u in color space %u", wanted, config->colorSpace);
+	driver_error2(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: a swapchain does not present format %u in color space %u", driver_number(wanted), driver_number(config->colorSpace));
 	return BTRC_GPU_FORMAT_UNDEFINED;
 }
 
@@ -1930,7 +1919,7 @@ bool bdx_surface_wrap(struct BtrcGpuSurface* surface, struct BtrcGpuError* error
 	for (uint32_t index = 0; index < BDX_SWAPCHAIN_BUFFERS; index++) {
 		struct BtrcGpuTexture* texture = (struct BtrcGpuTexture*)calloc((size_t)1, sizeof(struct BtrcGpuTexture));
 		if (texture == null) {
-			bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory wrapping a swapchain buffer");
+			driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory wrapping a swapchain buffer");
 			return false;
 		}
 		texture->object.kind = BDX_KIND_TEXTURE;
@@ -1964,15 +1953,15 @@ bool bdx_surface_configure(struct BtrcGpuSurface* surface, const struct BtrcGpuS
 	uint32_t format = bdx_surface_choose(configuration, error);
 	if (format == BTRC_GPU_FORMAT_UNDEFINED) { return false; }
 	if (configuration->transparent) {
-		bdx_fail(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: the surface composites opaque frames only");
+		driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: the surface composites opaque frames only");
 		return false;
 	}
 	if (configuration->width == 0 || configuration->height == 0) {
-		bdx_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Direct3D 12: the surface has no area to present to");
+		driver_error_plain(error, BTRC_GPU_SURFACE_OUTDATED, "Direct3D 12: the surface has no area to present to");
 		return false;
 	}
 	if (surface->window != null && !bdx_is_window(surface->window)) {
-		bdx_fail(error, BTRC_GPU_SURFACE_LOST, "Direct3D 12: the surface's window is gone");
+		driver_error_plain(error, BTRC_GPU_SURFACE_LOST, "Direct3D 12: the surface's window is gone");
 		return false;
 	}
 	bdx_surface_idle(surface);
@@ -1991,7 +1980,7 @@ bool bdx_surface_configure(struct BtrcGpuSurface* surface, const struct BtrcGpuS
 	if (bdx_surface_supports(surface, format)) {
 		if (!bdx_surface_set_space(surface, format, error)) { return false; }
 	} else if (format == BTRC_GPU_FORMAT_RGBA16_FLOAT || format == BTRC_GPU_FORMAT_RGB10A2_UNORM) {
-		bdx_fail_value(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: the swapchain does not present color space %u (IDXGISwapChain3::CheckColorSpaceSupport)", configuration->colorSpace);
+		driver_error1(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: the swapchain does not present color space %u (IDXGISwapChain3::CheckColorSpaceSupport)", driver_number(configuration->colorSpace));
 		return false;
 	}
 	surface->format = format;
@@ -2017,7 +2006,7 @@ bool bdx_surface_acquire(struct BtrcGpuSurface* surface, struct BtrcGpuSurfaceFr
 	if (surface->swapChain == null || surface->outdated) {
 		btrcGpuTelemetryEmitAcquire((uint64_t)0, true);
 		btrcGpuTelemetryEmitError((int32_t)BTRC_GPU_SURFACE_OUTDATED);
-		bdx_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Direct3D 12: the surface must be configured again");
+		driver_error_plain(error, BTRC_GPU_SURFACE_OUTDATED, "Direct3D 12: the surface must be configured again");
 		return false;
 	}
 	if (bdx_device_lost(device)) {
@@ -2032,7 +2021,7 @@ bool bdx_surface_acquire(struct BtrcGpuSurface* surface, struct BtrcGpuSurfaceFr
 		if (status != BTRC_GPU_OK) {
 			btrcGpuTelemetryEmitAcquire(waitNs, true);
 			if (status == BTRC_GPU_TIMEOUT) {
-				bdx_fail(error, status, "Direct3D 12: the swapchain is at its frame-latency limit");
+				driver_error_plain(error, status, "Direct3D 12: the swapchain is at its frame-latency limit");
 			}
 			return false;
 		}
@@ -2040,7 +2029,7 @@ bool bdx_surface_acquire(struct BtrcGpuSurface* surface, struct BtrcGpuSurfaceFr
 		surface->current = IDXGISwapChain3_GetCurrentBackBufferIndex(surface->swapChain);
 		if (surface->current >= BDX_SWAPCHAIN_BUFFERS) {
 			surface->outdated = true;
-			bdx_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Direct3D 12: invalid swapchain buffer index");
+			driver_error_plain(error, BTRC_GPU_SURFACE_OUTDATED, "Direct3D 12: invalid swapchain buffer index");
 			return false;
 		}
 		surface->holding = true;
@@ -2485,7 +2474,7 @@ struct BdxTableRange bdx_reserve_table(struct BtrcGpuBatch* batch, bool samplers
 	}
 	uint32_t capacity = samplers ? BDX_SAMPLER_PAGE : BDX_VIEW_PAGE;
 	if (count > capacity) {
-		bdx_fail(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: descriptor table exceeds heap page capacity");
+		driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: descriptor table exceeds heap page capacity");
 		return range;
 	}
 	struct BdxPage** active = samplers ? &batch->samplerPages : &batch->viewPages;
@@ -2499,7 +2488,7 @@ struct BdxTableRange bdx_reserve_table(struct BtrcGpuBatch* batch, bool samplers
 		} else {
 			page = (struct BdxPage*)calloc((size_t)1, sizeof(struct BdxPage));
 			if (page == null) {
-				bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory allocating descriptors");
+				driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory allocating descriptors");
 				return range;
 			}
 			page->capacity = capacity;
@@ -2560,7 +2549,7 @@ struct BtrcGpuBatch* bdx_batch_begin(struct BtrcGpuDevice* device, struct BtrcGp
 	} else {
 		batch = (struct BtrcGpuBatch*)calloc((size_t)1, sizeof(struct BtrcGpuBatch));
 		if (batch == null) {
-			bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory beginning a batch");
+			driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory beginning a batch");
 			return null;
 		}
 	}
@@ -2616,7 +2605,7 @@ bool bdx_append(struct BtrcGpuBatch* batch, uint32_t op, void* payload, struct B
 	if (batch->commandCount == batch->commandCapacity) {
 		void* grown = bdx_grow(batch->commands, &batch->commandCapacity, batch->commandCount + 1U, sizeof(struct BdxCommand));
 		if (grown == null) {
-			bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a command");
+			driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a command");
 			return false;
 		}
 		batch->commands = (struct BdxCommand*)grown;
@@ -2632,7 +2621,7 @@ bool bdx_append(struct BtrcGpuBatch* batch, uint32_t op, void* payload, struct B
 void* bdx_command(struct BtrcGpuBatch* batch, uint32_t op, size_t size, struct BtrcGpuError* error) {
 	void* payload = bdx_batch_allocate(batch, size);
 	if (payload == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a command");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a command");
 		return null;
 	}
 	if (!bdx_append(batch, op, payload, error)) { return null; }
@@ -2655,7 +2644,7 @@ bool bdx_reference(struct BtrcGpuBatch* batch, struct BdxObject* object, struct 
 	if (batch->objectCount == batch->objectCapacity) {
 		void* grown = bdx_grow(batch->objects, &batch->objectCapacity, batch->objectCount + 1U, sizeof(struct BdxObject*));
 		if (grown == null) {
-			bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a command");
+			driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a command");
 			return false;
 		}
 		batch->objects = (struct BdxObject**)grown;
@@ -2663,7 +2652,7 @@ bool bdx_reference(struct BtrcGpuBatch* batch, struct BdxObject* object, struct 
 	if (object->kind == BDX_KIND_TEXTURE) {
 		size_t bytes = bdx_track_bytes((struct BtrcGpuTexture*)object);
 		if (bytes > ~(size_t)0 - batch->trackBytes) {
-			bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: texture state exceeds addressable memory");
+			driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: texture state exceeds addressable memory");
 			return false;
 		}
 		batch->trackBytes += bytes;
@@ -2730,17 +2719,17 @@ bool bdx_call_record(struct BtrcGpuBatch* batch, struct BdxCall* call, struct Bt
 	uint32_t count = arguments != null ? arguments->resourceCount : 0u;
 	if (count == 0U) { return bdx_reference(batch, &pipeline->object, error); }
 	if (arguments->resources == null) {
-		bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: missing call resources");
+		driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: missing call resources");
 		return false;
 	}
 	size_t bytes = (size_t)count * sizeof(struct BdxBind);
 	if (bytes / sizeof(struct BdxBind) != (size_t)count) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: call resources exceed addressable memory");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: call resources exceed addressable memory");
 		return false;
 	}
 	struct BdxBind* storage = (struct BdxBind*)bdx_batch_allocate(batch, bytes);
 	if (storage == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a call");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory recording a call");
 		return false;
 	}
 	if (!bdx_reference(batch, &pipeline->object, error)) { return false; }
@@ -2855,12 +2844,12 @@ struct BdxPass* bdx_pass_views(struct BtrcGpuBatch* batch, const struct BtrcGpuR
 		struct BtrcGpuError* error) {
 	Span<const struct BtrcGpuColorAttachment> colors = Span(descriptor->colors);
 	if ((size_t)descriptor->colorCount > colors.length) {
-		bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: too many color attachments");
+		driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: too many color attachments");
 		return null;
 	}
 	struct BdxPass* pass = (struct BdxPass*)bdx_batch_allocate(batch, sizeof(struct BdxPass));
 	if (pass == null) {
-		bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory beginning a render pass");
+		driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory beginning a render pass");
 		return null;
 	}
 	pass->descriptor = *descriptor;
@@ -3081,7 +3070,7 @@ bool bdx_batch_draw_indirect(struct BtrcGpuBatch* batch, struct BtrcGpuPipeline*
 @noThrow
 bool bdx_batch_generate_mipmaps(struct BtrcGpuBatch* batch, struct BtrcGpuTexture* texture, struct BtrcGpuError* error) {
 	if (texture->plan.line) {
-		bdx_fail(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: 1D mipmap generation is not supported");
+		driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: 1D mipmap generation is not supported");
 		return false;
 	}
 	struct ID3D12PipelineState* state = bdx_mip_pipeline(batch->device, texture, error);
@@ -3105,7 +3094,7 @@ bool bdx_batch_generate_mipmaps(struct BtrcGpuBatch* batch, struct BtrcGpuTextur
 bool bdx_batch_present_damaged(struct BtrcGpuBatch* batch, struct BtrcGpuSurface* surface,
 		const struct BtrcGpuDamageRect* rects, uint32_t count, struct BtrcGpuError* error) {
 	if (!surface->holding || surface->buffers[surface->current] == null) {
-		bdx_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Direct3D 12: the surface holds no acquired frame to present");
+		driver_error_plain(error, BTRC_GPU_SURFACE_OUTDATED, "Direct3D 12: the surface holds no acquired frame to present");
 		return false;
 	}
 	struct BtrcGpuTexture* texture = surface->buffers[surface->current];
@@ -3267,7 +3256,7 @@ bool bdx_tracks_save(struct BtrcGpuBatch* batch, struct BtrcGpuError* error) {
 	if (batch->trackBytes > pool->savedCapacity) {
 		uint8_t* grown = (uint8_t*)realloc(pool->savedTracks, batch->trackBytes);
 		if (grown == null) {
-			bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory submitting a batch");
+			driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory submitting a batch");
 			return false;
 		}
 		pool->savedTracks = grown;
@@ -3370,7 +3359,7 @@ struct BtrcGpuFence* bdx_fence_take(struct BtrcGpuDevice* device, struct BtrcGpu
 	if (overflow) {
 		fence = bdx_new_fence();
 		if (fence == null) {
-			bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory submitting a batch");
+			driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory submitting a batch");
 			return null;
 		}
 	}

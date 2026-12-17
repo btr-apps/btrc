@@ -1092,6 +1092,9 @@ class IROptimizer:
         # A provider owns its records even when an earlier runtime catalog
         # already publishes those names. Importing them here forms a cycle.
         type_names.difference_update(record.name for record in module.struct_defs)
+        # A local forward declaration also owns its opaque name. Importing
+        # the complete layout here would couple otherwise separate providers.
+        type_names.difference_update(record.name for record in module.struct_forwards)
         providers.update(self._runtime_catalog.helper_names_providing_types(type_names))
         providers.update(self._runtime_catalog.helper_names_providing_objects(object_names))
 

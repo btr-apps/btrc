@@ -16,26 +16,6 @@
 #define BTRC_STATUS_ITEM_MSG (WM_APP + 2)
 #define BTRC_STATUS_ITEM_CHOOSE (WM_APP + 3)
 
-struct TrayNativeRow;
-static void* trayNewHost(void* owner, bool simple);
-static void trayFreeHost(void* context);
-static bool trayNotify(void* context, bool show);
-static bool trayNativeTip(void* context, const unsigned short* text, size_t length, bool shown);
-static bool trayNativeIcon(void* context, void* icon, bool shown);
-static void* trayLoadIcon(const unsigned short* path);
-static void* trayPixelIcon(const unsigned char* source, int width, int height, bool symbol);
-static void* trayNewMenu(void);
-static void trayDeleteMenu(void* handle);
-static bool trayAppendNative(void* handle, void* submenu, int command, const unsigned short* label, bool enabled, bool checked);
-static int trayMenuSize(void* handle);
-static bool trayRead(void* handle, int position, bool title, struct TrayNativeRow* row);
-static int trayPopup(void* context, void* handle);
-static void trayCancel(void* context);
-static bool trayReadTitle(void* handle, int position, unsigned short* title, unsigned int capacity);
-static void trayPerform(void* context, int command);
-static void trayWait(int milliseconds);
-static int trayDispatch(void);
-
 #include "Win32TrayPolicy.generated.h"
 
 _Static_assert(TRAY_UTF8 == CP_UTF8, "Windows UTF-8 code page");

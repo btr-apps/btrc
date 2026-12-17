@@ -20,111 +20,15 @@
 #include <wchar.h>
 #include <windowsx.h>
 
-struct Host;
 struct View;
-struct WinRect;
-struct WinBox;
-struct Toolbar;
-struct WinBarLayout;
-struct Dialog;
-struct Glyphs;
-struct ToolItem;
+struct Split;
+struct Table;
 static struct View* viewOf(HWND handle);
 static COLORREF textColour(void);
-static HFONT winSymbolFont(int height, bool legacy);
-static bool winSymbolMatches(void* context, bool legacy);
-static HBITMAP winGlyphBitmap(void* context, int side, unsigned char** pixels);
-static bool winDrawGlyph(void* context, int side, unsigned int code);
-static int winToolWidth(void* bar, int index);
-static void winSetToolWidth(void* bar, int index, int width);
-static int winNextRow(void* list, int from, bool focused);
-static void winSelectRow(void* list, int row, bool focus);
-static bool winToolChecked(void* bar, int command);
-static void winToolAnchor(void* bar, void* owner, int command, int* x, int* y);
-
-struct Split;
-static int winClientWidth(void* handle);
-static void winFillDivider(void* drawing, void* brush, int x, int height);
 static COLORREF lineColour(void);
-
-struct Table;
-static bool winViewport(void* list, int* first, int* count);
-static bool winPostTable(void* container, bool edit, unsigned int generation);
-static void* winCreateEditor(void* list, void* container, int row, int index, void* text);
-static void winActivateEditor(struct Table* table);
-static void winClearSelection(void* list);
-static void winHideFrame(void* frame);
-
-struct Tabs;
-struct WinTabLayout;
-static void winTabText(void* strip, int index, void* text, int image, int tab);
-static void winMarkTab(void* strip, int index);
-static int winTabHit(void* strip, int x, int y);
-static bool winTabBounds(void* strip, int index, struct WinRect* target);
-
-static bool winClientSize(void* handle, int* width, int* height);
-struct WinSymbol;
-static const struct WinSymbol* winGlyphNames(size_t* count);
-static void* winCreateImages(int side);
-static bool winResizeImages(void* list, int side);
-static bool winInsertColumn(void* list, int index, void* title, int width);
-static void winSetRowCount(void* list, int count);
-static void winRedrawRows(void* list, int first, int last);
-static int winCountSelected(void* list);
-static void winEnsureRow(void* list, int row);
-static void winHeaderSort(void* list, int clearIndex, int markIndex, bool ascending);
-static bool winAddPage(void* strip, int index);
-static bool winDeletePage(void* strip, int index);
-static void* winDialogButton(void* frame, int command, void* text, bool preferred);
-static void winDialogResize(void* handle, int change);
-static void winDialogCenter(struct Dialog* dialog);
-static void winShowDialog(void* handle);
-static bool winAddTool(void* bar, const struct ToolItem* item, int command, bool checked, int width, int image);
-static void* winAddSearch(void* container, int command);
-static void winSearchHint(void* search, void* text);
-static void winToolState(void* bar, int command, bool toggle, bool enabled);
-static void winToolLabel(void* bar, int index, void* text);
-static int winBarHeight(void* bar);
-static void winBarPlace(struct Toolbar* toolbar, void* container, const struct WinBarLayout* layout, int width, int height);
-static void winSearchPlace(void* bar, int index, void* search, void* container, const struct WinBarLayout* layout);
-static void winPlaceSplit(void* handle, int top, int width, int height);
-static void winPlacePage(void* handle, int x, int y, int width, int height, bool shown);
-static bool winTreeCreate(struct Split* split, void* container, int rowHeight);
-static void* winTreeAdd(void* list, void* parent, int item, void* text, int image);
-static void winTreeExpand(void* list, void* node);
-static void winTreeSelect(void* list, void* node);
-static void winStackSplit(void* handle, void* content);
-static bool winVisible(void* handle);
-static void winOrigin(void* handle, void* reference, int* x, int* y);
-static BtrcShimControl* winRegisterView(unsigned int id, struct View* view);
-static void winDetachView(void* handle);
-static void winDetachHost(void* handle);
-static void winRemoveEditor(void* handle);
-static void winRemoveStrip(void* handle);
-static void winExplorerLook(void* handle);
 static void splitListColours(struct Split* split);
 static void tableColours(struct Table* table);
-static bool winCreateToolbar(struct Toolbar* toolbar, void* container);
-static bool winCreateTable(struct Table* table, void* container);
-static bool winCreateTabs(struct Tabs* tabs, void* container);
-static void* winCreateDialogFrame(void* owner, void* caption);
-static void winRootFrame(void* frame, struct View* view);
-static void winAttachContent(void* frame, void* handle);
-static void winSizeDialog(struct Dialog* dialog, const struct WinRect* initial);
-static bool winPopoverFrame(struct Host* host);
-static void winFrameSize(void* frame, int width, int height);
-static bool winAnchorBounds(void* handle, struct WinRect* box);
-static bool winWorkArea(void* relative, struct WinRect* target, struct WinRect* work);
-static void winSetOwner(void* frame, void* owner);
-static void winShowPopover(void* frame, const struct WinBox* box);
-static void winPlaceBox(void* handle, const struct WinBox* box);
-static void winShowPage(void* handle);
-static void winPlaceAddButton(void* handle, const struct WinTabLayout* layout);
-struct WinBackdrop;
-static struct WinBackdrop* winBackdropState(void);
-static int winApplyBackdrop(void* handle, int type);
-static bool winControlTakesReturn(void* handle);
-static void winSendCancel(void* root);
+
 #include "Win32ViewsPolicy.generated.h"
 
 _Static_assert(VK_LEFT == WIN_KEY_LEFT && VK_RIGHT == WIN_KEY_RIGHT, "Win32 outline keys");
@@ -199,7 +103,7 @@ static const wchar_t* symbolFace(bool legacy) {
 	return legacy ? L"Segoe MDL2 Assets" : L"Segoe Fluent Icons";
 }
 
-static HFONT winSymbolFont(int height, bool legacy) {
+static void* winSymbolFont(int height, bool legacy) {
 	return CreateFontW(-height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
 		OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, symbolFace(legacy));
 }
@@ -210,7 +114,7 @@ static bool winSymbolMatches(void* context, bool legacy) {
 }
 
 /* A top-down 32-bit DIB has exactly four bytes per pixel and no row padding. */
-static HBITMAP winGlyphBitmap(void* context, int side, unsigned char** pixels) {
+static void* winGlyphBitmap(void* context, int side, unsigned char** pixels) {
 	BITMAPINFO info = {0};
 	info.bmiHeader.biSize = sizeof info.bmiHeader;
 	info.bmiHeader.biWidth = side;

@@ -180,7 +180,7 @@ int webKeyCodeFromName(const char* key) {
 }
 
 @noThrow
-int webBrowserKey(int character, int length, int fallback) {
+int btrcWebDomKeyCodeFromJs(int character, int length, int fallback) {
 	int code = 0;
 	if (length == 1) {
 		code = webCharacterKey(character);
@@ -732,7 +732,7 @@ int webWindow(struct BtrcWebDomNode* nodes, int windowIndex) {
 	int seen = 0;
 	int first = 0;
 	for (int id = 1; id < WEB_DOM_MAX_ELEMENTS; id++) {
-		if (!nodes[id].active || nodes[id].kind != WEB_WINDOW) { continue; }
+		if (!nodes[id].active || nodes[id].kind != BTRC_WEB_DOM_ELEMENT_WINDOW) { continue; }
 		if (first == 0) { first = id; }
 		if (seen == windowIndex) { return id; }
 		seen++;
@@ -800,13 +800,13 @@ bool webPointer(struct BtrcWebDomNode* nodes, int index, int action, int button,
 	int target = webTarget(nodes, index, x, y);
 	if (target == 0) { return false; }
 	int domButton = button == 2 ? 2 : (button == 3 ? 1 : 0);
-	int kind = action == 1 ? WEB_DOWN : (action == 2 ? WEB_UP : WEB_MOVE);
+	int kind = action == 1 ? BTRC_WEB_DOM_EVENT_POINTER_DOWN : (action == 2 ? BTRC_WEB_DOM_EVENT_POINTER_UP : BTRC_WEB_DOM_EVENT_POINTER_MOVE);
 	bool ok = btrcWebDomPushEvent(kind, target, x, y, 0.0, 0.0, domButton, 0, modifiers, (double)clicks, clicks, "");
 	if (action == 2) {
 		struct BtrcWebDomNode* node = webNode(nodes, target);
-		if (node != null && node->enabled && (node->kind == WEB_BUTTON || node->kind == WEB_SWITCH)) {
-			if (node->kind == WEB_SWITCH) { node->selected = !node->selected; }
-			btrcWebDomPushEvent(WEB_CLICK, target, x, y, 0.0, 0.0, domButton, 0, modifiers, (double)clicks, clicks, "");
+		if (node != null && node->enabled && (node->kind == BTRC_WEB_DOM_ELEMENT_BUTTON || node->kind == BTRC_WEB_DOM_ELEMENT_SWITCH)) {
+			if (node->kind == BTRC_WEB_DOM_ELEMENT_SWITCH) { node->selected = !node->selected; }
+			btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_CLICK, target, x, y, 0.0, 0.0, domButton, 0, modifiers, (double)clicks, clicks, "");
 		}
 	}
 	return ok;
@@ -816,14 +816,14 @@ bool webPointer(struct BtrcWebDomNode* nodes, int index, int action, int button,
 bool webScroll(struct BtrcWebDomNode* nodes, int index, double x, double y, double dx, double dy, bool precise, int modifiers) {
 	int target = webTarget(nodes, index, x, y);
 	if (target == 0) { return false; }
-	return btrcWebDomPushEvent(WEB_WHEEL, target, x, y, dx, dy, 0, 0, modifiers, 0.0, precise ? 1 : 0, "");
+	return btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_WHEEL, target, x, y, dx, dy, 0, 0, modifiers, 0.0, precise ? 1 : 0, "");
 }
 
 @noThrow
 bool webMagnify(struct BtrcWebDomNode* nodes, int index, double x, double y, double amount, int phase, int modifiers) {
 	int target = webTarget(nodes, index, x, y);
 	if (target == 0) { return false; }
-	return btrcWebDomPushEvent(WEB_MAGNIFY, target, x, y, 0.0, 0.0, 0, 0, modifiers, amount, phase, "");
+	return btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_MAGNIFY, target, x, y, 0.0, 0.0, 0, 0, modifiers, amount, phase, "");
 }
 
 // Browser TouchLists are copied in one batch, active contacts followed by
@@ -934,7 +934,7 @@ void webPackContacts(Span<char> text, Span<struct WebContact> active, Span<struc
 }
 
 @noThrow
-struct WebContact* webTouchBuffer(int count, int changed) {
+struct WebContact* btrcWebDomTouchBufferFromJs(int count, int changed) {
 	struct WebTouchBuffer* input = &webState()->touch;
 	size_t capacity = sizeof(input->contacts) / sizeof(struct WebContact);
 	if (count < 0 || changed < 0 || (size_t)count + (size_t)changed > capacity) { return null; }
@@ -942,14 +942,14 @@ struct WebContact* webTouchBuffer(int count, int changed) {
 }
 
 @noThrow
-void webTouchEvent(int id, int phase, int count, int changed, double left, double top,
+void btrcWebDomTouchFromJs(int id, int phase, int count, int changed, double left, double top,
 	double width, double height, int modifiers, double timestampMs) {
-	struct WebContact* input = webTouchBuffer(count, changed);
+	struct WebContact* input = btrcWebDomTouchBufferFromJs(count, changed);
 	if (input == null) { return; }
 	char packed[WEB_DOM_TEXT_CAPACITY];
 	webPackContacts(Span(packed), Span(input, (size_t)count),
 		Span(input + count, (size_t)changed), phase, left, top);
-	btrcWebDomPushEvent(WEB_TOUCH, id, width, height, 0.0, 0.0, 0, 0, modifiers, timestampMs * 0.001, phase, packed);
+	btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_TOUCH, id, width, height, 0.0, 0.0, 0, 0, modifiers, timestampMs * 0.001, phase, packed);
 }
 
 @noThrow
@@ -963,7 +963,7 @@ bool webTouch(struct BtrcWebDomNode* nodes, int index, double x, double y, int p
 	size_t at = webPackTouch(Span(packed), (size_t)0, first, phase, ax * sw, ay * sh, 3);
 	at = webPackTouch(Span(packed), at, second, phase, bx * sw, by * sh, 3);
 	packed[at] = 0;
-	return btrcWebDomPushEvent(WEB_TOUCH, target, sw, sh, 0.0, 0.0, 0, 0, modifiers, timestamp, phase, packed);
+	return btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_TOUCH, target, sw, sh, 0.0, 0.0, 0, 0, modifiers, timestamp, phase, packed);
 }
 
 @noThrow
@@ -971,26 +971,26 @@ bool webKey(struct BtrcWebDomNode* nodes, int index, const char* keyName, int mo
 	int window = webWindow(nodes, index);
 	if (window == 0) { return false; }
 	int code = btrcWebDriverKeyCodeFromName(keyName, text);
-	bool down = btrcWebDomPushEvent(WEB_KEY_DOWN, window, 0.0, 0.0, 0.0, 0.0, 0, code, modifiers, 0.0, 0, text != null ? text : "");
-	return btrcWebDomPushEvent(WEB_KEY_UP, window, 0.0, 0.0, 0.0, 0.0, 0, code, modifiers, 0.0, 0, "") && down;
+	bool down = btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_KEY_DOWN, window, 0.0, 0.0, 0.0, 0.0, 0, code, modifiers, 0.0, 0, text != null ? text : "");
+	return btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_KEY_UP, window, 0.0, 0.0, 0.0, 0.0, 0, code, modifiers, 0.0, 0, "") && down;
 }
 
 @noThrow
 const char* webKind(int kind) {
-	if (kind == WEB_WINDOW) { return "window"; }
-	if (kind == WEB_CONTAINER) { return "container"; }
-	if (kind == WEB_BUTTON) { return "button"; }
-	if (kind == WEB_LABEL) { return "label"; }
-	if (kind == WEB_TEXT_INPUT) { return "text_field"; }
-	if (kind == WEB_CANVAS) { return "gpu_canvas"; }
-	if (kind == WEB_IMAGE) { return "image"; }
-	if (kind == WEB_PROGRESS) { return "progress"; }
-	if (kind == WEB_METER) { return "level"; }
-	if (kind == WEB_SLIDER) { return "slider"; }
-	if (kind == WEB_SELECT) { return "select"; }
-	if (kind == WEB_IFRAME) { return "webview"; }
-	if (kind == WEB_SWITCH) { return "switch"; }
-	if (kind == WEB_SEGMENTED) { return "segmented"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_WINDOW) { return "window"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_CONTAINER) { return "container"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_BUTTON) { return "button"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_LABEL) { return "label"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_TEXT_INPUT) { return "text_field"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_CANVAS) { return "gpu_canvas"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_IMAGE) { return "image"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_PROGRESS) { return "progress"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_METER) { return "level"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_SLIDER) { return "slider"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_SELECT) { return "select"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_IFRAME) { return "webview"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_SWITCH) { return "switch"; }
+	if (kind == BTRC_WEB_DOM_ELEMENT_SEGMENTED) { return "segmented"; }
 	return "view";
 }
 
@@ -1025,7 +1025,7 @@ void webInspect(void* output, struct BtrcWebDomNode* nodes) {
 	int index = 0;
 	for (int root = 1; root < WEB_DOM_MAX_ELEMENTS; root++) {
 		struct BtrcWebDomNode* window = nodes + root;
-		if (!window->active || window->kind != WEB_WINDOW) { continue; }
+		if (!window->active || window->kind != BTRC_WEB_DOM_ELEMENT_WINDOW) { continue; }
 		if (index != 0) { btrcJsonAppendStr(output, ","); }
 		btrcJsonAppendStr(output, "{\"index\":");
 		webJsonInt(output, index);
@@ -1215,7 +1215,7 @@ struct WebCaptureExtent webCaptureSize(struct BtrcWebDomNode* nodes, int rootId)
 	double h = root->height;
 	if (w <= 0.0 || h <= 0.0) {
 		struct BtrcWebDomNode* parent = webNode(nodes, root->parentId);
-		if (parent != null && parent->kind == WEB_WINDOW && parent->width > 0.0 && parent->height > 0.0) {
+		if (parent != null && parent->kind == BTRC_WEB_DOM_ELEMENT_WINDOW && parent->width > 0.0 && parent->height > 0.0) {
 			w = parent->width;
 			h = parent->height;
 		} else {
@@ -1257,13 +1257,13 @@ void webPaintControl(unsigned char* dst, int dstW, int dstH, struct BtrcWebDomNo
 		fgA = btrcWebDomClampByte(node->textColor[3]);
 	}
 
-	if (node->kind == WEB_WINDOW) {
+	if (node->kind == BTRC_WEB_DOM_ELEMENT_WINDOW) {
 		if (nodeDark) {
 			btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, 28, 28, 30, 255);
 		} else {
 			btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, 245, 245, 247, 255);
 		}
-	} else if (node->kind == WEB_CONTAINER) {
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_CONTAINER) {
 		if (node->hasPanelFill) {
 			btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh,
 				btrcWebDomClampByte(node->panelFill[0]),
@@ -1283,14 +1283,14 @@ void webPaintControl(unsigned char* dst, int dstW, int dstH, struct BtrcWebDomNo
 				btrcWebDomClampByte(node->borderColor[3])
 			);
 		}
-	} else if (node->kind == WEB_IMAGE || node->kind == WEB_CANVAS) {
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_IMAGE || node->kind == BTRC_WEB_DOM_ELEMENT_CANVAS) {
 		if (node->image.pixels != null && node->image.width > 0 && node->image.height > 0) {
 			btrcHostBlit(dst, dstW, dstH, rx, ry, rw, rh, node->image.pixels, node->image.width, node->image.height,
 				node->imageCropActive, node->imageCropX, node->imageCropY, node->imageCropW, node->imageCropH);
 		} else {
 			btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, 20, 24, 32, 255);
 		}
-	} else if (node->kind == WEB_SWITCH) {
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_SWITCH) {
 		int tr = node->selected ? 52 : (nodeDark ? 76 : 196);
 		int tg = node->selected ? 199 : (nodeDark ? 76 : 196);
 		int tb = node->selected ? 89 : (nodeDark ? 76 : 196);
@@ -1298,7 +1298,7 @@ void webPaintControl(unsigned char* dst, int dstW, int dstH, struct BtrcWebDomNo
 		int knob = rh > 4 ? rh - 4 : rh;
 		int kx = node->selected ? (rx + rw - knob - 2) : (rx + 2);
 		btrcHostFillRect(dst, dstW, dstH, kx, ry + 2, knob, knob, 255, 255, 255, 255);
-	} else if (node->kind == WEB_SEGMENTED) {
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_SEGMENTED) {
 		int tr = nodeDark ? 44 : 226;
 		btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, tr, tr, tr + 4, 255);
 		btrcHostStrokeRect(dst, dstW, dstH, rx, ry, rw, rh, 1, 120, 120, 128, 255);
@@ -1309,7 +1309,7 @@ void webPaintControl(unsigned char* dst, int dstW, int dstH, struct BtrcWebDomNo
 			int pr = nodeDark ? 84 : 255;
 			btrcHostFillRect(dst, dstW, dstH, sx0, ry + 2, sw, rh > 4 ? rh - 4 : rh, pr, pr, nodeDark ? 92 : 255, 255);
 		}
-	} else if (node->kind == WEB_BUTTON) {
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_BUTTON) {
 		bool subtle = node->enabled && node->buttonRole == 3 && !node->selected;
 		if (!node->transparent && !subtle) {
 			int br = 224;
@@ -1333,10 +1333,10 @@ void webPaintControl(unsigned char* dst, int dstW, int dstH, struct BtrcWebDomNo
 			btrcHostStrokeRect(dst, dstW, dstH, rx, ry, rw, rh, 1, 120, 120, 128, 255);
 		}
 		btrcHostDrawText(dst, dstW, dstH, node->text, rx + 2, ry, rw > 4 ? rw - 4 : rw, rh, node->fontSize * scale, node->bold, 1, fgR, fgG, fgB, fgA);
-	} else if (node->kind == WEB_LABEL) {
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_LABEL) {
 		int la = node->secondary ? (fgA * 170) / 255 : fgA;
 		btrcHostDrawText(dst, dstW, dstH, node->text, rx, ry, rw, rh, node->fontSize * scale, node->bold, node->textAlignment, fgR, fgG, fgB, la);
-	} else if (node->kind == WEB_TEXT_INPUT) {
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_TEXT_INPUT) {
 		if (node->bordered) {
 			if (nodeDark) {
 				btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, 44, 44, 46, 255);
@@ -1348,7 +1348,7 @@ void webPaintControl(unsigned char* dst, int dstW, int dstH, struct BtrcWebDomNo
 		const char* shown = node->text[0] != '\0' ? node->text : node->placeholder;
 		int ta = node->text[0] != '\0' ? fgA : (fgA / 2);
 		btrcHostDrawText(dst, dstW, dstH, shown, rx + 4, ry, rw > 8 ? rw - 8 : rw, rh, node->fontSize * scale, false, node->textAlignment, fgR, fgG, fgB, ta);
-	} else if (node->kind == WEB_SLIDER) {
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_SLIDER) {
 		int tr = node->hasSliderTrackColor ? btrcWebDomClampByte(node->sliderTrackColor[0]) : 196;
 		int tg = node->hasSliderTrackColor ? btrcWebDomClampByte(node->sliderTrackColor[1]) : 196;
 		int tb = node->hasSliderTrackColor ? btrcWebDomClampByte(node->sliderTrackColor[2]) : 204;
@@ -1368,15 +1368,15 @@ void webPaintControl(unsigned char* dst, int dstW, int dstH, struct BtrcWebDomNo
 		}
 		int knob = th + 4;
 		btrcHostFillRect(dst, dstW, dstH, rx + fillW - knob / 2, ry + (rh - knob) / 2, knob, knob, ar, ag, ab, aa);
-	} else if (node->kind == WEB_PROGRESS || node->kind == WEB_METER) {
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_PROGRESS || node->kind == BTRC_WEB_DOM_ELEMENT_METER) {
 		int pr = node->hasProgressColor ? btrcWebDomClampByte(node->progressColor[0]) : 10;
 		int pg = node->hasProgressColor ? btrcWebDomClampByte(node->progressColor[1]) : 132;
 		int pb = node->hasProgressColor ? btrcWebDomClampByte(node->progressColor[2]) : 255;
 		int pa = node->hasProgressColor ? btrcWebDomClampByte(node->progressColor[3]) : 255;
 		btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, 210, 210, 215, 255);
-		double frac = node->kind == WEB_METER ? webValueFraction(node, 0.5) : 0.5;
+		double frac = node->kind == BTRC_WEB_DOM_ELEMENT_METER ? webValueFraction(node, 0.5) : 0.5;
 		btrcHostFillRect(dst, dstW, dstH, rx, ry, (int)((double)rw * frac), rh, pr, pg, pb, pa);
-	} else if (node->kind == WEB_SELECT) {
+	} else if (node->kind == BTRC_WEB_DOM_ELEMENT_SELECT) {
 		btrcHostFillRect(dst, dstW, dstH, rx, ry, rw, rh, nodeDark ? 50 : 250, nodeDark ? 50 : 250, nodeDark ? 54 : 252, 255);
 		btrcHostStrokeRect(dst, dstW, dstH, rx, ry, rw, rh, 1, 140, 140, 148, 255);
 	}
@@ -1388,7 +1388,7 @@ void webPaintControl(unsigned char* dst, int dstW, int dstH, struct BtrcWebDomNo
 bool webPaintNode(unsigned char* pixels, int width, int height, struct BtrcWebDomNode* node,
 	struct WebCaptureLayers* layers, double x, double y, double scale, bool root, bool dark) {
 	if (!node->visible || node->gridHidden) { return false; }
-	node->compositeDark = node->appearance == WEB_DARK || (node->appearance != WEB_LIGHT && dark);
+	node->compositeDark = node->appearance == BTRC_WEB_DOM_APPEARANCE_DARK || (node->appearance != BTRC_WEB_DOM_APPEARANCE_LIGHT && dark);
 	int w = webCeilPositive(node->width * scale);
 	int h = webCeilPositive(node->height * scale);
 	if (root && (w == 0 || h == 0)) { w = width; h = height; }
@@ -1409,13 +1409,13 @@ bool webPaintNode(unsigned char* pixels, int width, int height, struct BtrcWebDo
 // Continue past the first explicit theme to reject cycles before reparenting.
 @noThrow @realtime
 int webAncestorAppearance(Span<struct BtrcWebDomNode> nodes, int parent, int child) {
-	int appearance = WEB_APPEARANCE_SYSTEM;
+	int appearance = BTRC_WEB_DOM_APPEARANCE_SYSTEM;
 	for (size_t depth = 0; depth < nodes.length; depth++) {
 		if (parent == 0) { return appearance; }
 		if (parent == child || parent < 0 || (size_t)parent >= nodes.length) { return -1; }
 		size_t index = (size_t)parent;
 		if (!nodes[index].active) { return -1; }
-		if (appearance == WEB_APPEARANCE_SYSTEM) { appearance = nodes[index].appearance; }
+		if (appearance == BTRC_WEB_DOM_APPEARANCE_SYSTEM) { appearance = nodes[index].appearance; }
 		parent = nodes[index].isSheet ? nodes[index].sheetParentId : nodes[index].parentId;
 	}
 	return -1;
@@ -1425,7 +1425,7 @@ int webAncestorAppearance(Span<struct BtrcWebDomNode> nodes, int parent, int chi
 void webComposite(struct BtrcWebDomNode* nodes, int root, struct WebCaptureLayers* layers,
 	unsigned char* pixels, int width, int height, double scale) {
 	int parent = nodes[root].isSheet ? nodes[root].sheetParentId : nodes[root].parentId;
-	bool inheritedDark = webAncestorAppearance(Span(nodes, (size_t)WEB_DOM_MAX_ELEMENTS), parent, root) == WEB_DARK;
+	bool inheritedDark = webAncestorAppearance(Span(nodes, (size_t)WEB_DOM_MAX_ELEMENTS), parent, root) == BTRC_WEB_DOM_APPEARANCE_DARK;
 	double x = 0.0;
 	double y = 0.0;
 	int id = root;
@@ -1462,61 +1462,7 @@ bool webCursorAxis(struct WebCursorAxis* axis, int pixels, int hot, double scale
 enum {
 	WEB_MAX_MENUS = 64,
 	WEB_MAX_PICKERS = 64,
-	WEB_MODE_CHANGE_CAPACITY = 32,
-	WEB_CURSOR_DEFAULT = 0,
-	WEB_CURSOR_TEXT = 1,
-	WEB_CURSOR_POINTER = 2,
-	WEB_CURSOR_CROSSHAIR = 3,
-	WEB_CURSOR_RESIZE_EW = 4,
-	WEB_CURSOR_RESIZE_NS = 5,
-	WEB_CURSOR_OPEN_HAND = 6,
-	WEB_CURSOR_CLOSED_HAND = 7,
-	WEB_CURSOR_RESIZE_NWSE = 8,
-	WEB_CURSOR_RESIZE_NESW = 9,
-	WEB_CURSOR_COPY = 10,
-	WEB_CURSOR_MOVE = 11,
-	WEB_CURSOR_NOT_ALLOWED = 12,
-	WEB_CURSOR_NONE = 13,
-	WEB_NONE = 0,
-	WEB_QUIT = 1,
-	WEB_WAKE = 2,
-	WEB_RESIZE = 3,
-	WEB_INPUT = 13,
-	WEB_COMMIT = 14,
-	WEB_CANCEL = 15,
-	WEB_SLIDER_INPUT = 16,
-	WEB_SLIDER_COMMIT = 17,
-	WEB_SELECT_CHANGE = 18,
-	WEB_SLIDER_RESET = 32,
-	WEB_LIVE_RESIZE_START = 33,
-	WEB_LIVE_RESIZE_END = 34,
-	WEB_MENU_CHOSEN = 25,
-	WEB_MENU_DISMISSED = 26,
-	WEB_FILE_PICKER_DONE = 27,
-	WEB_DIRECTORY_PICKER_DONE = 28,
-	WEB_DISPLAY_FRAME = 29,
-	WEB_WINDOW_MODE_CHANGED = 36,
-	WEB_POINTER_MOTION_RELATIVE = 37,
-	WEB_WINDOW_MODE_FULL_SCREEN = 0,
-	WEB_WINDOW_MODE_POINTER_LOCK = 1,
-	WEB_WINDOW_MODE_KEYBOARD_GRAB = 2,
-	WEB_WINDOW_MODE_REQUESTED = 0,
-	WEB_WINDOW_MODE_USER = 1,
-	WEB_WINDOW_MODE_FOCUS_LOST = 2,
-	WEB_WINDOW_MODE_REFUSED = 3,
-	WEB_APPEARANCE_SYSTEM = 0,
-	WEB_MENU_ITEM_ACTION = 0,
-	WEB_MENU_ITEM_SUBMENU = 2,
-	WEB_MENU_ITEM_STANDARD_EDIT = 3,
-	WEB_STANDARD_EDIT_CUT = 1,
-	WEB_STANDARD_EDIT_COPY = 2,
-	WEB_STANDARD_EDIT_PASTE = 3,
-	WEB_STANDARD_EDIT_SELECT_ALL = 4,
-	WEB_PICKER_PENDING = 0,
-	WEB_PICKER_SELECTED = 1,
-	WEB_PICKER_CANCELLED = 2,
-	WEB_PICKER_FAILED = 3,
-	WEB_PICKER_UNAVAILABLE = 4
+	WEB_MODE_CHANGE_CAPACITY = 32
 };
 
 struct BtrcWebDomPickerSlot {
@@ -1808,47 +1754,47 @@ int webPickerAllocateSlot(bool isDirectory) {
 	memset(slot, 0, sizeof(struct BtrcWebDomPickerSlot));
 	slot->active = true;
 	slot->isDirectory = isDirectory;
-	slot->state = WEB_PICKER_PENDING;
+	slot->state = BTRC_WEB_DOM_PICKER_PENDING;
 	return id;
 }
 
 @noThrow
 bool webActivateItem(const struct BtrcWebDomMenu* menu, int index, int keyCode, int modifiers) {
 	const struct BtrcWebDomMenuItem* item = &menu->items[index];
-	if (item->kind == WEB_MENU_ITEM_STANDARD_EDIT) { return btrcWebDomPerformStandardEdit(item->standardAction); }
-	return item->kind == WEB_MENU_ITEM_ACTION && item->actionId > 0 &&
-		btrcWebDomPushEvent(WEB_MENU_CHOSEN, menu->token,
+	if (item->kind == BTRC_WEB_DOM_MENU_ITEM_STANDARD_EDIT) { return btrcWebDomPerformStandardEdit(item->standardAction); }
+	return item->kind == BTRC_WEB_DOM_MENU_ITEM_ACTION && item->actionId > 0 &&
+		btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_MENU_CHOSEN, menu->token,
 			0.0, 0.0, 0.0, 0.0, 0, keyCode, modifiers, 0.0, item->actionId, "");
 }
 
 @noThrow
 const char* btrcWebDomCursorCss(int cursorKind) {
 	switch (cursorKind) {
-	case WEB_CURSOR_TEXT:
+	case BTRC_WEB_DOM_CURSOR_TEXT:
 		return "text";
-	case WEB_CURSOR_POINTER:
+	case BTRC_WEB_DOM_CURSOR_POINTER:
 		return "pointer";
-	case WEB_CURSOR_CROSSHAIR:
+	case BTRC_WEB_DOM_CURSOR_CROSSHAIR:
 		return "crosshair";
-	case WEB_CURSOR_RESIZE_EW:
+	case BTRC_WEB_DOM_CURSOR_RESIZE_EW:
 		return "ew-resize";
-	case WEB_CURSOR_RESIZE_NS:
+	case BTRC_WEB_DOM_CURSOR_RESIZE_NS:
 		return "ns-resize";
-	case WEB_CURSOR_OPEN_HAND:
+	case BTRC_WEB_DOM_CURSOR_OPEN_HAND:
 		return "grab";
-	case WEB_CURSOR_CLOSED_HAND:
+	case BTRC_WEB_DOM_CURSOR_CLOSED_HAND:
 		return "grabbing";
-	case WEB_CURSOR_RESIZE_NWSE:
+	case BTRC_WEB_DOM_CURSOR_RESIZE_NWSE:
 		return "nwse-resize";
-	case WEB_CURSOR_RESIZE_NESW:
+	case BTRC_WEB_DOM_CURSOR_RESIZE_NESW:
 		return "nesw-resize";
-	case WEB_CURSOR_COPY:
+	case BTRC_WEB_DOM_CURSOR_COPY:
 		return "copy";
-	case WEB_CURSOR_MOVE:
+	case BTRC_WEB_DOM_CURSOR_MOVE:
 		return "move";
-	case WEB_CURSOR_NOT_ALLOWED:
+	case BTRC_WEB_DOM_CURSOR_NOT_ALLOWED:
 		return "not-allowed";
-	case WEB_CURSOR_NONE:
+	case BTRC_WEB_DOM_CURSOR_NONE:
 		return "none";
 	default:
 		return "default";
@@ -1856,46 +1802,50 @@ const char* btrcWebDomCursorCss(int cursorKind) {
 }
 
 @noThrow
-void webLiveResize(bool active, double width, double height, int modifiers) {
+void btrcWebDomLiveResizeFromJs(int activeFlag, double width, double height, int modifiers) {
+	bool active = activeFlag != 0;
 	struct BtrcWebDomState* dom = webState();
 	if (dom->liveResizing == active) { return; }
 	dom->liveResizing = active;
-	int kind = active ? WEB_LIVE_RESIZE_START : WEB_LIVE_RESIZE_END;
+	int kind = active ? BTRC_WEB_DOM_EVENT_LIVE_RESIZE_START : BTRC_WEB_DOM_EVENT_LIVE_RESIZE_END;
 	btrcWebDomPushEvent(kind, 0, width, height, 0.0, 0.0, 0, 0, modifiers, 0.0, 0, "");
 }
 
 // Control-wheel reports magnification before any concurrent horizontal
 // scroll. The original wheel event is consumed only for magnification.
 @noThrow
-bool webWheel(int id, double x, double y, double dx, double dy, int modifiers, bool precise, bool zoom) {
+int btrcWebDomWheelFromJs(int id, double x, double y, double dx, double dy, int modifiers, int preciseFlag, int zoomFlag) {
+	bool precise = preciseFlag != 0;
+	bool zoom = zoomFlag != 0;
 	if (zoom) {
 		double amount = -dy * 0.01;
 		if (amount < -0.5) { amount = -0.5; }
 		if (amount > 0.5) { amount = 0.5; }
-		btrcWebDomPushEvent(WEB_MAGNIFY, id, x, y, 0.0, 0.0, 0, 0, modifiers, amount, 2, "");
-		if (dx >= -0.01 && dx <= 0.01) { return true; }
+		btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_MAGNIFY, id, x, y, 0.0, 0.0, 0, 0, modifiers, amount, 2, "");
+		if (dx >= -0.01 && dx <= 0.01) { return 1; }
 		dy = 0.0;
 	}
-	btrcWebDomPushEvent(WEB_WHEEL, id, x, y, dx, dy, 0, 0, modifiers, 0.0, precise ? 1 : 0, "");
-	return zoom;
+	btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_WHEEL, id, x, y, dx, dy, 0, 0, modifiers, 0.0, precise ? 1 : 0, "");
+	return zoom ? 1 : 0;
 }
 
 @noThrow
-void webGesture(int id, int phase, double x, double y, double scale, int modifiers) {
+void btrcWebDomGestureFromJs(int id, int phase, double x, double y, double scale, int modifiers) {
 	if (btrcWebDomNodeLookup(id) == null) { return; }
 	struct WebInteraction* input = &webState()->input[id];
 	double delta = phase == 1 ? 0.0 : scale - input->gestureScale;
 	input->gestureScale = phase == 3 ? 1.0 : scale;
-	btrcWebDomPushEvent(WEB_MAGNIFY, id, x, y, 0.0, 0.0, 0, 0, modifiers, delta, phase, "");
+	btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_MAGNIFY, id, x, y, 0.0, 0.0, 0, 0, modifiers, delta, phase, "");
 }
 
 @noThrow
-void webBrowserEvent(int kind, int id, double x, double y, double dx, double dy, int button,
-	int keyCode, int modifiers, double value, int data, bool hasText) {
-	if (kind == WEB_SELECT_CHANGE) {
+void btrcWebDomPushEventFromJs(int kind, int id, double x, double y, double dx, double dy, int button,
+	int keyCode, int modifiers, double value, int data, int hasTextFlag) {
+	bool hasText = hasTextFlag != 0;
+	if (kind == BTRC_WEB_DOM_EVENT_SELECT_CHANGE) {
 		struct BtrcWebDomNode* node = btrcWebDomNodeLookup(id);
-		if (node == null || (node->kind != WEB_SEGMENTED && node->kind != WEB_SELECT)) { return; }
-		bool segmented = node->kind == WEB_SEGMENTED;
+		if (node == null || (node->kind != BTRC_WEB_DOM_ELEMENT_SEGMENTED && node->kind != BTRC_WEB_DOM_ELEMENT_SELECT)) { return; }
+		bool segmented = node->kind == BTRC_WEB_DOM_ELEMENT_SEGMENTED;
 		if (data < (segmented ? 0 : -1) || data >= node->optionCount) { return; }
 		node->selectedIndex = data;
 		value = segmented ? (double)data : 0.0;
@@ -1906,45 +1856,49 @@ void webBrowserEvent(int kind, int id, double x, double y, double dx, double dy,
 
 // Restart the first-input marker even when the last drag never committed.
 @noThrow
-bool webSliderEvent(int id, int kind, double value, bool start, int modifiers) {
+int btrcWebDomSliderFromJs(int id, int kind, double value, int startFlag, int modifiers) {
+	bool start = startFlag != 0;
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(id);
-	if (node == null || node->kind != WEB_SLIDER) { return false; }
+	if (node == null || node->kind != BTRC_WEB_DOM_ELEMENT_SLIDER) { return 0; }
 	struct WebInteraction* input = &webState()->input[id];
 	if (start) { input->sliderStart = true; }
 	int first = 0;
-	if (kind == WEB_SLIDER_INPUT) {
+	if (kind == BTRC_WEB_DOM_EVENT_SLIDER_INPUT) {
 		first = input->sliderStart ? 1 : 0;
 		input->sliderStart = false;
-	} else if (kind == WEB_SLIDER_RESET) {
-		if (!node->hasSliderDefault) { return false; }
+	} else if (kind == BTRC_WEB_DOM_EVENT_SLIDER_RESET) {
+		if (!node->hasSliderDefault) { return 0; }
 		value = node->sliderDefaultValue;
-	} else if (kind != WEB_SLIDER_COMMIT) { return false; }
+	} else if (kind != BTRC_WEB_DOM_EVENT_SLIDER_COMMIT) { return 0; }
 	btrcWebDomPushEvent(kind, id, 0.0, 0.0, 0.0, 0.0, 0, 0, modifiers, value, first, "");
-	return kind == WEB_SLIDER_RESET;
+	return kind == BTRC_WEB_DOM_EVENT_SLIDER_RESET ? 1 : 0;
 }
 
 @noThrow
-bool webTextAction(int id, int key, bool search, bool composing, int modifiers, const char* text) {
-	if (search && (key == 0 || composing)) { return false; }
+int btrcWebDomTextActionFromJs(int id, int key, int searchFlag, int composingFlag, int modifiers) {
+	bool search = searchFlag != 0;
+	bool composing = composingFlag != 0;
+	const char* text = webScratch();
+	if (search && (key == 0 || composing)) { return 0; }
 	if (search && key == 27) {
 		if (text[0] != 0) {
-			btrcWebDomPushEvent(WEB_INPUT, id, 0.0, 0.0, 0.0, 0.0, 0, 0, modifiers, 0.0, 0, "");
+			btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_INPUT, id, 0.0, 0.0, 0.0, 0.0, 0, 0, modifiers, 0.0, 0, "");
 		}
-		return true;
+		return 1;
 	}
-	int kind = key == 27 ? WEB_CANCEL : WEB_COMMIT;
+	int kind = key == 27 ? BTRC_WEB_DOM_EVENT_CANCEL : BTRC_WEB_DOM_EVENT_COMMIT;
 	btrcWebDomPushEvent(kind, id, 0.0, 0.0, 0.0, 0.0, 0, key, modifiers, 0.0, 0, key == 27 ? "" : text);
-	return false;
+	return 0;
 }
 
 @noThrow
-void webNotifyResize(double width, double height, double dpr) {
+void btrcWebDomNotifyResize(double width, double height, double dpr) {
 	struct BtrcWebDomState* dom = webState();
 	dom->viewportWidth = width > 0.0 ? width : 1.0;
 	dom->viewportHeight = height > 0.0 ? height : 1.0;
 	dom->devicePixelRatio = dpr > 0.0 ? dpr : 1.0;
 	btrcWebDomPushEvent(
-		WEB_RESIZE,
+		BTRC_WEB_DOM_EVENT_RESIZE,
 		0,
 		dom->viewportWidth,
 		dom->viewportHeight,
@@ -1960,11 +1914,11 @@ void webNotifyResize(double width, double height, double dpr) {
 }
 
 @noThrow
-int webHandleKeyDown(int keyCode, int modifiers) {
+int btrcWebDomHandleKeyDown(int keyCode, int modifiers) {
 	webState()->modifiers = modifiers;
 	if (btrcWebDomMenuTriggerShortcut(keyCode, modifiers)) { return 1; }
 	btrcWebDomPushEvent(
-		WEB_KEY_DOWN,
+		BTRC_WEB_DOM_EVENT_KEY_DOWN,
 		0,
 		0.0,
 		0.0,
@@ -1992,7 +1946,9 @@ enum WebMenuKeyAction {
 };
 
 @noThrow
-int webMenuKey(int key, int index, int count, bool child, bool submenu) {
+int btrcWebDomMenuKeyFromJs(int key, int index, int count, int childFlag, int submenuFlag) {
+	bool child = childFlag != 0;
+	bool submenu = submenuFlag != 0;
 	if (key == 13 || key == 32 || key == 39) {
 		return index >= 0 && (key != 39 || submenu) ? WEB_MENU_ACTIVATE : WEB_MENU_CONSUME;
 	}
@@ -2010,13 +1966,13 @@ int webMenuKey(int key, int index, int count, bool child, bool submenu) {
 }
 
 @noThrow
-int webMenuBarKey(int key) {
+int btrcWebDomMenuBarKeyFromJs(int key) {
 	if (key == 38) { return -1; }
 	return key == 13 || key == 32 || key == 40 ? 1 : 0;
 }
 
 @noThrow
-void webMenuActivatedFromJs(int menuId, int rowIndex) {
+void btrcWebDomMenuActivatedFromJs(int menuId, int rowIndex) {
 	struct BtrcWebDomMenu* menu = webMenuLookup(menuId);
 	if (menu != null && menu->presented && rowIndex >= 0 && rowIndex < menu->itemCount && menu->items[rowIndex].enabled) {
 		webActivateItem(menu, rowIndex, 0, 0);
@@ -2024,7 +1980,7 @@ void webMenuActivatedFromJs(int menuId, int rowIndex) {
 }
 
 @noThrow
-void webMenuDismissedFromJs(int menuId) {
+void btrcWebDomMenuDismissedFromJs(int menuId) {
 	struct BtrcWebDomState* dom = webState();
 	struct BtrcWebDomMenu* menu = webMenuLookup(menuId);
 	if (menu == null) {
@@ -2034,7 +1990,7 @@ void webMenuDismissedFromJs(int menuId) {
 		dom->activeContextMenuId = 0;
 		menu->presented = false;
 	}
-	btrcWebDomPushEvent(WEB_MENU_DISMISSED, menu->token, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
+	btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_MENU_DISMISSED, menu->token, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
 }
 
 // Callback spacing predicts the next frame. It cannot establish the
@@ -2050,7 +2006,7 @@ double webFrameTarget(struct WebFrameClock* clock, double nowMs) {
 }
 
 @noThrow
-void webDisplayFrameFromJs(
+void btrcWebDomDisplayFrameFromJs(
 	int windowId,
 	double timestampMs,
 	double targetTimestampMs,
@@ -2121,7 +2077,7 @@ void webModeEmit(int windowId, int mode, bool on, int reason) {
 		return;
 	}
 	node->modeReported[mode] = on;
-	if (mode == WEB_WINDOW_MODE_POINTER_LOCK) {
+	if (mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) {
 		webModeDropMotion();
 	}
 	if (modes->changeCount >= WEB_MODE_CHANGE_CAPACITY) {
@@ -2177,7 +2133,7 @@ void webModeAskOn(int mode, int windowId) {
 	modes->pendingSerial[mode] = modes->nextSerial;
 	if (!webModeBrowserEnter(mode, windowId, modes->nextSerial)) {
 		webModeClearPending(mode);
-		webModeEmit(windowId, mode, false, WEB_WINDOW_MODE_REFUSED);
+		webModeEmit(windowId, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED);
 	}
 }
 
@@ -2193,7 +2149,7 @@ void webModeSupersede(int mode, int windowId) {
 	bool asked = modes->pendingOn[mode];
 	webModeClearPending(mode);
 	if (asked) {
-		webModeEmit(other, mode, false, WEB_WINDOW_MODE_REFUSED);
+		webModeEmit(other, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED);
 	}
 }
 
@@ -2201,14 +2157,14 @@ void webModeSupersede(int mode, int windowId) {
  * so if it had the grab or was waiting for it. */
 @noThrow
 void webKeyboardGrabEnd(int windowId, int reason) {
-	int mode = WEB_WINDOW_MODE_KEYBOARD_GRAB;
+	int mode = BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB;
 	struct BtrcWebDomModes* modes = &webState()->modes;
 	if (modes->pendingWindow[mode] == windowId) {
 		bool asked = modes->pendingOn[mode];
 		webModeClearPending(mode);
 		webModeBrowserLeave(mode, windowId, 0);
 		if (asked) {
-			webModeEmit(windowId, mode, false, WEB_WINDOW_MODE_REFUSED);
+			webModeEmit(windowId, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED);
 		}
 	}
 	if (modes->holder[mode] == windowId) {
@@ -2222,11 +2178,12 @@ void webKeyboardGrabEnd(int windowId, int reason) {
  * now, 0 for none. focusLost says the document had no focus when a pointer
  * lock ended. */
 @noThrow
-void webModeHolderChanged(int mode, int holderId, bool focusLost) {
-	if (mode != WEB_WINDOW_MODE_FULL_SCREEN && mode != WEB_WINDOW_MODE_POINTER_LOCK) { return; }
+void btrcWebDomModeHolderFromJs(int mode, int holderId, int focusLostFlag) {
+	bool focusLost = focusLostFlag != 0;
+	if (mode != BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN && mode != BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) { return; }
 	struct BtrcWebDomModes* modes = &webState()->modes;
 	struct BtrcWebDomNode* holder = btrcWebDomNodeLookup(holderId);
-	if (holder == null || holder->kind != WEB_WINDOW) {
+	if (holder == null || holder->kind != BTRC_WEB_DOM_ELEMENT_WINDOW) {
 		holderId = 0;
 	}
 	int old = modes->holder[mode];
@@ -2237,18 +2194,18 @@ void webModeHolderChanged(int mode, int holderId, bool focusLost) {
 	bool askedOnForNew = holderId != 0 && modes->pendingWindow[mode] == holderId && modes->pendingOn[mode];
 	if (old != 0) {
 		bool pendingForOld = modes->pendingWindow[mode] == old;
-		int reason = WEB_WINDOW_MODE_USER;
+		int reason = BTRC_WEB_DOM_WINDOW_MODE_USER;
 		if (pendingForOld || askedOnForNew) {
-			reason = WEB_WINDOW_MODE_REQUESTED;
-		} else if (mode == WEB_WINDOW_MODE_POINTER_LOCK && focusLost) {
-			reason = WEB_WINDOW_MODE_FOCUS_LOST;
+			reason = BTRC_WEB_DOM_WINDOW_MODE_REQUESTED;
+		} else if (mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK && focusLost) {
+			reason = BTRC_WEB_DOM_WINDOW_MODE_FOCUS_LOST;
 		}
 		/* Off was asked for and then on again before the exit landed. */
 		bool askAgain = pendingForOld && modes->pendingOn[mode] && holderId == 0;
 		if (pendingForOld) {
 			webModeClearPending(mode);
 		}
-		if (mode == WEB_WINDOW_MODE_FULL_SCREEN) {
+		if (mode == BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN) {
 			webKeyboardGrabEnd(old, reason);
 		}
 		if (webModeReported(old, mode)) {
@@ -2260,10 +2217,10 @@ void webModeHolderChanged(int mode, int holderId, bool focusLost) {
 	}
 	if (holderId != 0) {
 		if (modes->pendingWindow[mode] != holderId) {
-			webModeEmit(holderId, mode, true, WEB_WINDOW_MODE_USER);
+			webModeEmit(holderId, mode, true, BTRC_WEB_DOM_WINDOW_MODE_USER);
 		} else if (modes->pendingOn[mode]) {
 			webModeClearPending(mode);
-			webModeEmit(holderId, mode, true, WEB_WINDOW_MODE_REQUESTED);
+			webModeEmit(holderId, mode, true, BTRC_WEB_DOM_WINDOW_MODE_REQUESTED);
 		} else {
 			/* Off was asked for while the request was on its way: leave again,
 			 * and the window is told nothing. */
@@ -2276,26 +2233,28 @@ void webModeHolderChanged(int mode, int holderId, bool focusLost) {
 // 100 ms for that signal unless this was an explicit release. If another
 // change arrives sooner, settle the previous loss before the new holder.
 @noThrow
-int webPointerLockChanged(int windowId, bool focusLost, bool lossPending) {
+int btrcWebDomPointerLockChangeFromJs(int windowId, int focusLostFlag, int lossPendingFlag) {
+	bool focusLost = focusLostFlag != 0;
+	bool lossPending = lossPendingFlag != 0;
 	struct BtrcWebDomModes* modes = &webState()->modes;
-	if (lossPending) { webModeHolderChanged(WEB_WINDOW_MODE_POINTER_LOCK, 0, focusLost); }
+	if (lossPending) { btrcWebDomModeHolderFromJs(BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK, 0, focusLostFlag); }
 	if (windowId == 0 && !modes->leavingPointerLock && !focusLost) { return 100; }
 	modes->leavingPointerLock = false;
-	webModeHolderChanged(WEB_WINDOW_MODE_POINTER_LOCK, windowId, focusLost);
+	btrcWebDomModeHolderFromJs(BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK, windowId, focusLostFlag);
 	return 0;
 }
 
 @noThrow
-void webModeError(int mode) {
+void btrcWebDomModeErrorFromJs(int mode) {
 	if (!webModeValid(mode)) { return; }
-	webModeRequestFailed(mode, webState()->modes.errorSerial[mode]);
+	btrcWebDomModeFailedFromJs(mode, webState()->modes.errorSerial[mode]);
 }
 
 /* The browser failed the request sent under this serial. A request to turn
  * the mode on is answered as declined. A failed exit, and a request taken
  * back before the answer, leave the window with what it was last told. */
 @noThrow
-void webModeRequestFailed(int mode, int serial) {
+void btrcWebDomModeFailedFromJs(int mode, int serial) {
 	if (!webModeValid(mode)) { return; }
 	struct BtrcWebDomModes* modes = &webState()->modes;
 	int windowId = modes->pendingWindow[mode];
@@ -2306,7 +2265,7 @@ void webModeRequestFailed(int mode, int serial) {
 	bool holds = modes->holder[mode] == windowId;
 	webModeClearPending(mode);
 	if (asked && !holds) {
-		webModeEmit(windowId, mode, false, WEB_WINDOW_MODE_REFUSED);
+		webModeEmit(windowId, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED);
 	}
 }
 
@@ -2314,8 +2273,8 @@ void webModeRequestFailed(int mode, int serial) {
  * The grab is on if the window still wants it and is still in full screen;
  * otherwise the keys are unlocked again. */
 @noThrow
-void webKeyboardLockGranted(int mode, int serial) {
-	if (mode != WEB_WINDOW_MODE_KEYBOARD_GRAB) { return; }
+void btrcWebDomModeGrantedFromJs(int mode, int serial) {
+	if (mode != BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB) { return; }
 	struct BtrcWebDomModes* modes = &webState()->modes;
 	int windowId = modes->pendingWindow[mode];
 	if (windowId == 0 || serial == 0 || modes->pendingSerial[mode] != serial) {
@@ -2326,26 +2285,26 @@ void webKeyboardLockGranted(int mode, int serial) {
 	}
 	bool asked = modes->pendingOn[mode];
 	webModeClearPending(mode);
-	if (!asked || modes->holder[WEB_WINDOW_MODE_FULL_SCREEN] != windowId) {
+	if (!asked || modes->holder[BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN] != windowId) {
 		webModeBrowserLeave(mode, windowId, 0);
 		if (asked) {
-			webModeEmit(windowId, mode, false, WEB_WINDOW_MODE_REFUSED);
+			webModeEmit(windowId, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED);
 		}
 		return;
 	}
 	modes->holder[mode] = windowId;
-	webModeEmit(windowId, mode, true, WEB_WINDOW_MODE_REQUESTED);
+	webModeEmit(windowId, mode, true, BTRC_WEB_DOM_WINDOW_MODE_REQUESTED);
 }
 
 /* The document lost focus, which ends a keyboard grab. The browser ends a
  * pointer lock itself and reports that as a change of holder. */
 @noThrow
-void webDocumentBlurred() {
-	int mode = WEB_WINDOW_MODE_KEYBOARD_GRAB;
+void btrcWebDomDocumentBlurredFromJs() {
+	int mode = BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB;
 	struct BtrcWebDomModes* modes = &webState()->modes;
 	int windowId = modes->holder[mode] != 0 ? modes->holder[mode] : modes->pendingWindow[mode];
 	if (windowId != 0) {
-		webKeyboardGrabEnd(windowId, WEB_WINDOW_MODE_FOCUS_LOST);
+		webKeyboardGrabEnd(windowId, BTRC_WEB_DOM_WINDOW_MODE_FOCUS_LOST);
 	}
 }
 
@@ -2353,10 +2312,10 @@ void webDocumentBlurred() {
  * hands over. timeMs is the event's time on the clock of
  * btrcWebDomMonotonicNowNs, or 0. */
 @noThrow
-void webPointerLockMoved(double deltaX, double deltaY, double timeMs) {
+void btrcWebDomPointerLockMovedFromJs(double deltaX, double deltaY, double timeMs) {
 	struct BtrcWebDomModes* modes = &webState()->modes;
-	int windowId = modes->holder[WEB_WINDOW_MODE_POINTER_LOCK];
-	if (windowId == 0 || !webModeReported(windowId, WEB_WINDOW_MODE_POINTER_LOCK)) {
+	int windowId = modes->holder[BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK];
+	if (windowId == 0 || !webModeReported(windowId, BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK)) {
 		return;
 	}
 	if (deltaX == 0.0 && deltaY == 0.0) {
@@ -2381,7 +2340,7 @@ void webModesForgetWindow(int windowId) {
 		}
 		if (modes->holder[mode] == windowId) {
 			modes->holder[mode] = 0;
-			if (mode == WEB_WINDOW_MODE_POINTER_LOCK) {
+			if (mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) {
 				webModeDropMotion();
 			}
 		}
@@ -2410,7 +2369,7 @@ bool webModeTakeEvent(struct BtrcWebDomEventRecord* record) {
 		modes->changeHead = (modes->changeHead + 1) & (WEB_MODE_CHANGE_CAPACITY - 1);
 		modes->changeCount--;
 		memset(record, 0, sizeof(struct BtrcWebDomEventRecord));
-		record->kind = WEB_WINDOW_MODE_CHANGED;
+		record->kind = BTRC_WEB_DOM_EVENT_WINDOW_MODE_CHANGED;
 		record->targetId = change.windowId;
 		record->intData = change.mode;
 		record->button = change.on ? 1 : 0;
@@ -2420,8 +2379,8 @@ bool webModeTakeEvent(struct BtrcWebDomEventRecord* record) {
 	}
 	if (modes->moved) {
 		memset(record, 0, sizeof(struct BtrcWebDomEventRecord));
-		record->kind = WEB_POINTER_MOTION_RELATIVE;
-		record->targetId = modes->holder[WEB_WINDOW_MODE_POINTER_LOCK];
+		record->kind = BTRC_WEB_DOM_EVENT_POINTER_MOTION_RELATIVE;
+		record->targetId = modes->holder[BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK];
 		record->deltaX = modes->motionX;
 		record->deltaY = modes->motionY;
 		record->timestampNs = modes->motionTimestampNs;
@@ -2434,16 +2393,16 @@ bool webModeTakeEvent(struct BtrcWebDomEventRecord* record) {
 @noThrow
 bool btrcWebDomWindowSupportsMode(int windowId, int mode) {
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(windowId);
-	if (node == null || node->kind != WEB_WINDOW || !webModeValid(mode)) { return false; }
+	if (node == null || node->kind != BTRC_WEB_DOM_ELEMENT_WINDOW || !webModeValid(mode)) { return false; }
 	if (webHasPage()) { return btrcJsModeSupported(mode) != 0; }
 	int support = webState()->modes.hostSupport;
-	if (mode == WEB_WINDOW_MODE_KEYBOARD_GRAB && (support & (1 << WEB_WINDOW_MODE_FULL_SCREEN)) == 0) { return false; }
+	if (mode == BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB && (support & (1 << BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN)) == 0) { return false; }
 	return ((support >> mode) & 1) != 0;
 }
 
 @noThrow
 void webKeyboardGrabRequest(int windowId, bool on) {
-	int mode = WEB_WINDOW_MODE_KEYBOARD_GRAB;
+	int mode = BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB;
 	struct BtrcWebDomModes* modes = &webState()->modes;
 	if (modes->pendingWindow[mode] == windowId) {
 		/* lock() has not answered: it is told then what is wanted now. */
@@ -2452,16 +2411,16 @@ void webKeyboardGrabRequest(int windowId, bool on) {
 	}
 	if (!on) {
 		if (modes->holder[mode] == windowId) {
-			webKeyboardGrabEnd(windowId, WEB_WINDOW_MODE_REQUESTED);
+			webKeyboardGrabEnd(windowId, BTRC_WEB_DOM_WINDOW_MODE_REQUESTED);
 		}
 		return;
 	}
 	if (modes->holder[mode] == windowId) {
 		return;
 	}
-	if (modes->holder[WEB_WINDOW_MODE_FULL_SCREEN] != windowId
-		|| !webModeReported(windowId, WEB_WINDOW_MODE_FULL_SCREEN)) {
-		webModeEmit(windowId, mode, false, WEB_WINDOW_MODE_REFUSED);
+	if (modes->holder[BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN] != windowId
+		|| !webModeReported(windowId, BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN)) {
+		webModeEmit(windowId, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED);
 		return;
 	}
 	webModeSupersede(mode, windowId);
@@ -2472,10 +2431,10 @@ void webKeyboardGrabRequest(int windowId, bool on) {
 void btrcWebDomWindowRequestMode(int windowId, int mode, bool on) {
 	struct BtrcWebDomModes* modes = &webState()->modes;
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(windowId);
-	if (node == null || node->kind != WEB_WINDOW || !webModeValid(mode)) {
+	if (node == null || node->kind != BTRC_WEB_DOM_ELEMENT_WINDOW || !webModeValid(mode)) {
 		return;
 	}
-	if (mode == WEB_WINDOW_MODE_KEYBOARD_GRAB) {
+	if (mode == BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB) {
 		webKeyboardGrabRequest(windowId, on);
 		return;
 	}
@@ -2489,7 +2448,7 @@ void btrcWebDomWindowRequestMode(int windowId, int mode, bool on) {
 	if (on) {
 		if (holds) {
 			if (!node->modeReported[mode]) {
-				webModeEmit(windowId, mode, true, WEB_WINDOW_MODE_REQUESTED);
+				webModeEmit(windowId, mode, true, BTRC_WEB_DOM_WINDOW_MODE_REQUESTED);
 			}
 			return;
 		}
@@ -2527,32 +2486,32 @@ void webTestAnswerModeRequest(int mode, bool granted) {
 	int windowId = modes->pendingWindow[mode];
 	int serial = modes->pendingSerial[mode];
 	if (!granted) {
-		webModeRequestFailed(mode, serial);
-	} else if (mode == WEB_WINDOW_MODE_KEYBOARD_GRAB) {
-		webKeyboardLockGranted(mode, serial);
+		btrcWebDomModeFailedFromJs(mode, serial);
+	} else if (mode == BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB) {
+		btrcWebDomModeGrantedFromJs(mode, serial);
 	} else {
 		/* A window that holds the mode is waiting for its exit; one that does
 		 * not is waiting to get it. */
-		webModeHolderChanged(mode, modes->holder[mode] == windowId ? 0 : windowId, false);
+		btrcWebDomModeHolderFromJs(mode, modes->holder[mode] == windowId ? 0 : windowId, 0);
 	}
 }
 
 @noThrow
 void webTestEndMode(int mode) {
-	if (mode == WEB_WINDOW_MODE_FULL_SCREEN || mode == WEB_WINDOW_MODE_POINTER_LOCK) {
-		webModeHolderChanged(mode, 0, false);
+	if (mode == BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN || mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) {
+		btrcWebDomModeHolderFromJs(mode, 0, 0);
 	}
 }
 
 @noThrow
 void webTestBlurDocument() {
-	webModeHolderChanged(WEB_WINDOW_MODE_POINTER_LOCK, 0, true);
-	webDocumentBlurred();
+	btrcWebDomModeHolderFromJs(BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK, 0, 1);
+	btrcWebDomDocumentBlurredFromJs();
 }
 
 @noThrow
 void webTestMoveLockedPointer(double deltaX, double deltaY) {
-	webPointerLockMoved(deltaX, deltaY, 0.0);
+	btrcWebDomPointerLockMovedFromJs(deltaX, deltaY, 0.0);
 }
 
 @noThrow
@@ -2597,7 +2556,7 @@ void btrcWebDomShutdown() {
 	for (int id = 1; id < WEB_DOM_MAX_ELEMENTS; id++) {
 		if (dom->nodes[id].active) {
 			webRasterClear(&dom->nodes[id].image);
-			if (dom->nodes[id].kind == WEB_WINDOW) {
+			if (dom->nodes[id].kind == BTRC_WEB_DOM_ELEMENT_WINDOW) {
 				webModesForgetWindow(id);
 			}
 			btrcJsElementDestroy(id);
@@ -2699,7 +2658,7 @@ bool btrcWebDomRequestWake() {
 	struct BtrcWebDomState* dom = webState();
 	if (!dom->initialized) { return false; }
 	dom->wakeCount++;
-	return btrcWebDomPushEvent(WEB_WAKE, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
+	return btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_WAKE, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
 }
 
 @noThrow
@@ -2710,9 +2669,9 @@ void webClearWakeTimer(struct BtrcWebDomState* dom) {
 }
 
 @noThrow
-void webWakeTimerFired(int modifiers) {
+void btrcWebDomWakeTimerFromJs(int modifiers) {
 	webClearWakeTimer(webState());
-	btrcWebDomPushEvent(WEB_WAKE, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, modifiers, 0.0, 0, "");
+	btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_WAKE, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, modifiers, 0.0, 0, "");
 }
 
 @noThrow
@@ -2764,7 +2723,7 @@ void btrcWebDomTestResetWakeMetrics() {
 @noThrow
 void btrcWebDomRequestQuit() {
 	webState()->quitRequested = true;
-	btrcWebDomPushEvent(WEB_QUIT, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
+	btrcWebDomPushEvent(BTRC_WEB_DOM_EVENT_QUIT, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
 }
 
 @noThrow
@@ -2807,7 +2766,7 @@ int btrcWebDomElementCreate(int kind, const char* text) {
 	node->gridColumn = -1;
 	node->gridRow = -1;
 	btrcWebDomCopyString(node->text, sizeof(node->text), text);
-	if (kind == WEB_CANVAS) {
+	if (kind == BTRC_WEB_DOM_ELEMENT_CANVAS) {
 		snprintf(node->selector, sizeof(node->selector), "#btrc-gpu-canvas-%d", id);
 	}
 	btrcJsElementCreate(id, kind, node->text, node->selector);
@@ -2827,7 +2786,7 @@ void btrcWebDomElementDestroy(int elementId) {
 	if (node->displayFrameActive) {
 		btrcWebDomWindowSetDisplayFrameActive(elementId, false);
 	}
-	if (node->kind == WEB_WINDOW) {
+	if (node->kind == BTRC_WEB_DOM_ELEMENT_WINDOW) {
 		webModesForgetWindow(elementId);
 	}
 	if (node->parentId > 0) {
@@ -2866,7 +2825,7 @@ bool btrcWebDomWindowPresentSheet(int windowId, int parentWindowId) {
 	if (sheet == null || parentWindowId <= 0) { return false; }
 	int inherited = webAncestorAppearance(Span(webState()->nodes, (size_t)WEB_DOM_MAX_ELEMENTS), parentWindowId, windowId);
 	if (inherited < 0) { return false; }
-	int appearance = sheet->appearance == WEB_APPEARANCE_SYSTEM ? inherited : sheet->appearance;
+	int appearance = sheet->appearance == BTRC_WEB_DOM_APPEARANCE_SYSTEM ? inherited : sheet->appearance;
 	sheet->isSheet = true;
 	sheet->sheetParentId = parentWindowId;
 	sheet->visible = true;
@@ -2903,11 +2862,11 @@ void btrcWebDomWindowSetAppearance(int elementId, int appearance) {
 	if (node == null) {
 		return;
 	}
-	if (appearance < WEB_APPEARANCE_SYSTEM || appearance > WEB_DARK) {
-		appearance = WEB_APPEARANCE_SYSTEM;
+	if (appearance < BTRC_WEB_DOM_APPEARANCE_SYSTEM || appearance > BTRC_WEB_DOM_APPEARANCE_DARK) {
+		appearance = BTRC_WEB_DOM_APPEARANCE_SYSTEM;
 	}
 	node->appearance = appearance;
-	if (node->isSheet && appearance == WEB_APPEARANCE_SYSTEM) {
+	if (node->isSheet && appearance == BTRC_WEB_DOM_APPEARANCE_SYSTEM) {
 		int inherited = webAncestorAppearance(Span(webState()->nodes, (size_t)WEB_DOM_MAX_ELEMENTS), node->sheetParentId, elementId);
 		if (inherited >= 0) { appearance = inherited; }
 	}
@@ -2917,7 +2876,7 @@ void btrcWebDomWindowSetAppearance(int elementId, int appearance) {
 @noThrow
 int btrcWebDomWindowAppearance(int elementId) {
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
-	return node != null ? node->appearance : WEB_APPEARANCE_SYSTEM;
+	return node != null ? node->appearance : BTRC_WEB_DOM_APPEARANCE_SYSTEM;
 }
 
 @noThrow
@@ -2994,7 +2953,7 @@ bool btrcWebDomPushDisplayFrame(
 	}
 	int rate = refreshRateMillihertz > 0 ? refreshRateMillihertz : 0;
 	double scale = displayScale > 0.0 ? displayScale : btrcWebDomDevicePixelRatio();
-	if (!btrcWebEnqueue(&webState()->queue, WEB_DISPLAY_FRAME, windowId,
+	if (!btrcWebEnqueue(&webState()->queue, BTRC_WEB_DOM_EVENT_DISPLAY_FRAME, windowId,
 		0.0, 0.0, 0.0, 0.0, 0, 0, 0, scale, rate, null, timestampNs, targetTimestampNs, sequence)) { return false; }
 	webEventQueued();
 	btrcWebTelemetryRecordRafFrame(timestampNs, 0.0, rate);
@@ -3036,7 +2995,7 @@ bool btrcWebDomElementSetPixelCursor(int elementId, const unsigned char* rgba, i
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
 	if (node == null) { return false; }
 	if (rgba == null) {
-		btrcWebDomElementSetCursor(elementId, WEB_CURSOR_DEFAULT);
+		btrcWebDomElementSetCursor(elementId, BTRC_WEB_DOM_CURSOR_DEFAULT);
 		return true;
 	}
 	struct WebCursorAxis x;
@@ -3069,7 +3028,7 @@ void btrcWebDomElementFocus(int elementId) {
 @noThrow
 bool btrcWebDomElementButtonSize(int elementId, int* width, int* height) {
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
-	if (node == null || node->kind != WEB_BUTTON || width == null || height == null) { return false; }
+	if (node == null || node->kind != BTRC_WEB_DOM_ELEMENT_BUTTON || width == null || height == null) { return false; }
 	if (webHasPage()) { return btrcJsButtonSize(elementId, width, height) != 0; }
 	btrcHostButtonSize(node->text, node->fontSize, node->symbolName[0] != 0, width, height);
 	return true;
@@ -3246,8 +3205,8 @@ int btrcWebDomMenuAddItem(
 	int standardAction
 ) {
 	struct BtrcWebDomMenu* menu = webMenuLookup(menuId);
-	if (menu == null || kind < WEB_MENU_ITEM_ACTION || kind > WEB_MENU_ITEM_STANDARD_EDIT) { return 0; }
-	int nextCap = btrcWebMenuCapacity(menu, parentRow, WEB_MENU_ITEM_SUBMENU);
+	if (menu == null || kind < BTRC_WEB_DOM_MENU_ITEM_ACTION || kind > BTRC_WEB_DOM_MENU_ITEM_STANDARD_EDIT) { return 0; }
+	int nextCap = btrcWebMenuCapacity(menu, parentRow, BTRC_WEB_DOM_MENU_ITEM_SUBMENU);
 	if (nextCap == 0) { return 0; }
 	if (nextCap > menu->itemCapacity) {
 		struct BtrcWebDomMenuItem* grown = (struct BtrcWebDomMenuItem*)realloc(menu->items, (size_t)nextCap * sizeof(struct BtrcWebDomMenuItem));
@@ -3257,7 +3216,7 @@ int btrcWebDomMenuAddItem(
 	}
 	btrcWebAppendMenuRow(menu, parentRow, kind, actionId, title, enabled, checked, key, modifiers, shortcut, standardAction);
 	const struct BtrcWebDomMenuItem* row = &menu->items[menu->itemCount - 1];
-	bool branch = kind == WEB_MENU_ITEM_SUBMENU || (menu->isBar && parentRow == 0);
+	bool branch = kind == BTRC_WEB_DOM_MENU_ITEM_SUBMENU || (menu->isBar && parentRow == 0);
 	btrcJsMenuAddItem(
 		menuId,
 		parentRow,
@@ -3362,7 +3321,7 @@ int btrcWebDomMenuActiveContextId() {
 @noThrow
 bool btrcWebDomMenuTriggerShortcut(int keyCode, int modifiers) {
 	struct BtrcWebDomMenu* bar = webMenuLookup(webState()->activeMenuBarId);
-	int index = btrcWebShortcutRow(bar, keyCode, modifiers, WEB_MENU_ITEM_ACTION, WEB_MENU_ITEM_STANDARD_EDIT);
+	int index = btrcWebShortcutRow(bar, keyCode, modifiers, BTRC_WEB_DOM_MENU_ITEM_ACTION, BTRC_WEB_DOM_MENU_ITEM_STANDARD_EDIT);
 	return index >= 0 && webActivateItem(bar, index, keyCode, modifiers);
 }
 
@@ -3370,13 +3329,13 @@ bool btrcWebDomMenuTriggerShortcut(int keyCode, int modifiers) {
 // it can execute a native cut or copy. Only then use the selection fallback.
 @noThrow
 bool webPageEdit(int action) {
-	if (action == WEB_STANDARD_EDIT_SELECT_ALL) {
+	if (action == BTRC_WEB_DOM_STANDARD_EDIT_SELECT_ALL) {
 		return btrcJsSelectText() != 0 || btrcJsExecEdit("selectAll") != 0;
 	}
-	if (action == WEB_STANDARD_EDIT_PASTE) {
+	if (action == BTRC_WEB_DOM_STANDARD_EDIT_PASTE) {
 		return btrcJsPasteText() != 0 || btrcJsExecEdit("paste") != 0;
 	}
-	bool cut = action == WEB_STANDARD_EDIT_CUT;
+	bool cut = action == BTRC_WEB_DOM_STANDARD_EDIT_CUT;
 	if ((cut ? btrcJsExecEdit("cut") : btrcJsExecEdit("copy")) != 0) { return true; }
 	if (btrcJsCopySelection(cut ? 1 : 0) == 0) { return false; }
 	webRememberClipboard(webScratch());
@@ -3386,16 +3345,16 @@ bool webPageEdit(int action) {
 @noThrow
 bool btrcWebDomPerformStandardEdit(int standardAction) {
 	struct BtrcWebDomState* dom = webState();
-	if (standardAction < WEB_STANDARD_EDIT_CUT || standardAction > WEB_STANDARD_EDIT_SELECT_ALL) { return false; }
+	if (standardAction < BTRC_WEB_DOM_STANDARD_EDIT_CUT || standardAction > BTRC_WEB_DOM_STANDARD_EDIT_SELECT_ALL) { return false; }
 	dom->mock.lastStandardEditAction = standardAction;
 	if (webHasPage()) { return webPageEdit(standardAction); }
 	struct BtrcWebDomNode* focused = btrcWebDomNodeLookup(dom->focusedElementId);
-	if (focused == null || focused->kind != WEB_TEXT_INPUT) { return true; }
-	if (standardAction == WEB_STANDARD_EDIT_PASTE) {
+	if (focused == null || focused->kind != BTRC_WEB_DOM_ELEMENT_TEXT_INPUT) { return true; }
+	if (standardAction == BTRC_WEB_DOM_STANDARD_EDIT_PASTE) {
 		btrcWebDomCopyString(focused->text, sizeof(focused->text), dom->clipboard);
-	} else if (standardAction == WEB_STANDARD_EDIT_COPY || standardAction == WEB_STANDARD_EDIT_CUT) {
+	} else if (standardAction == BTRC_WEB_DOM_STANDARD_EDIT_COPY || standardAction == BTRC_WEB_DOM_STANDARD_EDIT_CUT) {
 		webRememberClipboard(focused->text);
-		if (standardAction == WEB_STANDARD_EDIT_CUT) { focused->text[0] = '\0'; }
+		if (standardAction == BTRC_WEB_DOM_STANDARD_EDIT_CUT) { focused->text[0] = '\0'; }
 	}
 	return true;
 }
@@ -3427,13 +3386,13 @@ void webPickerFinish(int requestId, bool isDirectory, bool notify, int state, co
 	if (slot == null || slot->cancelled) { return; }
 	slot->state = state;
 	btrcWebDomCopyString(slot->error, sizeof(slot->error), error);
-	if (state == WEB_PICKER_SELECTED) {
+	if (state == BTRC_WEB_DOM_PICKER_SELECTED) {
 		webPickerPopulatePackedPaths(slot, packedPaths);
 	} else {
 		webPickerClearSlotPaths(slot);
 	}
 	if (notify) {
-		int kind = isDirectory ? WEB_DIRECTORY_PICKER_DONE : WEB_FILE_PICKER_DONE;
+		int kind = isDirectory ? BTRC_WEB_DOM_EVENT_DIRECTORY_PICKER_DONE : BTRC_WEB_DOM_EVENT_FILE_PICKER_DONE;
 		btrcWebDomPushEvent(kind, requestId, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, state, "");
 	}
 }
@@ -3516,7 +3475,7 @@ int webChoose(int mode, const char* title, const char* initialDirectory, const c
 	webRecordPickerRequest(mode, title, initialDirectory, defaultName, filters, canCreateDirectories);
 	if (!webHasPage()) {
 		struct BtrcWebDomPickerMock* mock = &webState()->mock;
-		webPickerFinish(requestId, directory, notify, mock->configured ? mock->state : WEB_PICKER_CANCELLED,
+		webPickerFinish(requestId, directory, notify, mock->configured ? mock->state : BTRC_WEB_DOM_PICKER_CANCELLED,
 			mock->packedPaths, mock->configured ? mock->errorMessage : "");
 		return requestId;
 	}
@@ -3526,7 +3485,7 @@ int webChoose(int mode, const char* title, const char* initialDirectory, const c
 		webPickerFilters(&encoded, Span(filters, strlen(filters)));
 		if (encoded.failed) {
 			free(encoded.data);
-			webPickerFinish(requestId, false, notify, WEB_PICKER_FAILED, "", "Could not prepare file filters");
+			webPickerFinish(requestId, false, notify, BTRC_WEB_DOM_PICKER_FAILED, "", "Could not prepare file filters");
 			return requestId;
 		}
 	}
@@ -3535,7 +3494,7 @@ int webChoose(int mode, const char* title, const char* initialDirectory, const c
 	int started = notify ? btrcJsChooseFileAsync(requestId, control, name, types)
 		: btrcJsChooseFileSync(requestId, control, name, types);
 	free(encoded.data);
-	if (started == 0) { webPickerFinish(requestId, directory, notify, WEB_PICKER_UNAVAILABLE, "", ""); }
+	if (started == 0) { webPickerFinish(requestId, directory, notify, BTRC_WEB_DOM_PICKER_UNAVAILABLE, "", ""); }
 	return requestId;
 }
 
@@ -3564,7 +3523,7 @@ int btrcWebDomChooseDirectoryAsync(const char* title, const char* initialDirecto
 @noThrow
 int btrcWebDomPickerState(int requestId) {
 	struct BtrcWebDomPickerSlot* slot = webPickerLookup(requestId);
-	return slot != null ? slot->state : WEB_PICKER_FAILED;
+	return slot != null ? slot->state : BTRC_WEB_DOM_PICKER_FAILED;
 }
 
 @noThrow
@@ -3593,7 +3552,7 @@ void btrcWebDomPickerCancel(int requestId) {
 		return;
 	}
 	slot->cancelled = true;
-	slot->state = WEB_PICKER_CANCELLED;
+	slot->state = BTRC_WEB_DOM_PICKER_CANCELLED;
 	webPickerClearSlotPaths(slot);
 }
 
@@ -3820,8 +3779,8 @@ bool btrcWebDomPushEvent(
 	if (!btrcWebEnqueue(&webState()->queue, kind, targetId, x, y, deltaX, deltaY,
 		button, keyCode, modifiers, value, intData, text, btrcWebDomMonotonicNowNs(), 0ULL, 0ULL)) { return false; }
 	webEventQueued();
-	if ((kind >= WEB_MOVE && kind <= WEB_INPUT) ||
-	    kind == WEB_MAGNIFY || kind == WEB_TOUCH) {
+	if ((kind >= BTRC_WEB_DOM_EVENT_POINTER_MOVE && kind <= BTRC_WEB_DOM_EVENT_INPUT) ||
+	    kind == BTRC_WEB_DOM_EVENT_MAGNIFY || kind == BTRC_WEB_DOM_EVENT_TOUCH) {
 		btrcWebTelemetryRecordInputEvent(1ULL);
 	}
 	return true;
@@ -3835,7 +3794,7 @@ int btrcWebDomPollEvent() {
 	if (webModeTakeEvent(&dom->lastEvent)) { return dom->lastEvent.kind; }
 	if (!btrcWebDequeue(&dom->queue, &dom->lastEvent)) {
 		memset(&dom->lastEvent, 0, sizeof(dom->lastEvent));
-		return WEB_NONE;
+		return BTRC_WEB_DOM_EVENT_NONE;
 	}
 	return dom->lastEvent.kind;
 }
@@ -3886,7 +3845,7 @@ uint64_t btrcWebDomEventSequence() { return webState()->lastEvent.sequence; }
 
 @noThrow
 int btrcWebDomCanvasCreate(double width, double height, bool capture) {
-	int id = btrcWebDomElementCreate(WEB_CANVAS, "");
+	int id = btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_CANVAS, "");
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(id);
 	if (node == null) { return 0; }
 	node->capture = capture;
@@ -3929,7 +3888,7 @@ int btrcWebDomCanvasPixelHeight(int elementId) {
 @noThrow
 bool btrcWebDomCanvasUse2D(int elementId) {
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
-	if (node == null || node->kind != WEB_CANVAS || (node->webgpuReady && !node->canvas2dFallback)) { return false; }
+	if (node == null || node->kind != BTRC_WEB_DOM_ELEMENT_CANVAS || (node->webgpuReady && !node->canvas2dFallback)) { return false; }
 	if (webHasPage() && btrcJsCanvasUse2D(elementId) == 0) { return false; }
 	node->canvas2dFallback = true;
 	node->hdr = false;
@@ -3939,7 +3898,7 @@ bool btrcWebDomCanvasUse2D(int elementId) {
 @noThrow
 bool btrcWebDomCanvasConfigureWebGPU(int elementId, int pixelWidth, int pixelHeight, bool hdr) {
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
-	if (node == null || node->kind != WEB_CANVAS) { return false; }
+	if (node == null || node->kind != BTRC_WEB_DOM_ELEMENT_CANVAS) { return false; }
 	webCanvasResize(node, pixelWidth, pixelHeight, 1);
 	node->hdr = hdr;
 	if (webHasPage()) {
@@ -3975,7 +3934,7 @@ bool btrcWebDomCanvasSupportsHDR(int elementId) {
 @noThrow
 bool btrcWebDomCanvasClearRGBA(int elementId, int red, int green, int blue, int alpha) {
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
-	if (node == null || node->kind != WEB_CANVAS) { return false; }
+	if (node == null || node->kind != BTRC_WEB_DOM_ELEMENT_CANVAS) { return false; }
 	int r = btrcWebDomClampByte(red);
 	int g = btrcWebDomClampByte(green);
 	int b = btrcWebDomClampByte(blue);
@@ -3988,7 +3947,7 @@ bool btrcWebDomCanvasClearRGBA(int elementId, int red, int green, int blue, int 
 @noThrow
 bool btrcWebDomCanvasPresentRGBA(int elementId, int width, int height, const unsigned char* pixels) {
 	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
-	if (node == null || node->kind != WEB_CANVAS) { return false; }
+	if (node == null || node->kind != BTRC_WEB_DOM_ELEMENT_CANVAS) { return false; }
 	size_t bytes = webRasterBytes(width, height);
 	if (pixels == null || bytes == (size_t)0 || !webImageSet(node, width, height, pixels)) { return false; }
 	btrcWebTelemetryRecordGpuMemory((uint64_t)bytes);

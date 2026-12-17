@@ -468,11 +468,6 @@ static int winRequestStop(int child_pid) {
     return asked;
 }
 
-struct WinLaunch;
-struct WinStreams;
-struct WinChild;
-static bool winCreateSuspended(struct WinLaunch *launch, struct WinStreams *streams,
-    struct WinChild *child, void **thread);
 #define winClose btrc_wos_close
 #define winFullPath btrc_wos_full_path
 #define winWrite(handle, span) winWriteBytes(handle, (span).data, (DWORD)(span).length)
@@ -483,16 +478,6 @@ static bool winCreateSuspended(struct WinLaunch *launch, struct WinStreams *stre
 _Static_assert(WOS_PIPE_DISCONNECTED == ERROR_PIPE_NOT_CONNECTED, "Win32 pipe status");
 #undef winFullPath
 #undef winClose
-
-static bool winCreateSuspended(WinLaunch *launch, WinStreams *streams, WinChild *child, void **thread) {
-    PROCESS_INFORMATION pi = {0};
-    if (btrc_wos_spawn(launch->image, launch->command, launch->environment, launch->directory,
-            streams->input, streams->output, streams->errors, &pi, NULL) != 0) return false;
-    child->pid = (int)pi.dwProcessId;
-    child->process = pi.hProcess;
-    *thread = pi.hThread;
-    return true;
-}
 
 _Static_assert(WOS_FS_KIND == BTRC_WIN_FIELD_KIND && WOS_FS_SIZE == BTRC_WIN_FIELD_SIZE &&
     WOS_FS_MODE == BTRC_WIN_FIELD_MODE && WOS_FS_MODIFIED == BTRC_WIN_FIELD_MODIFIED_SECONDS &&

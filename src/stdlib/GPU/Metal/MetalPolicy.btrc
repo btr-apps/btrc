@@ -18,17 +18,8 @@
 @noThrow void btrcMetalApplyColor(void* pass, uint32_t index, const struct BtrcGpuColorAttachment* color, bool preserve);
 @noThrow void btrcMetalApplyDepth(void* pass, const struct BtrcGpuDepthStencilAttachment* depth, bool stencil);
 @noThrow bool btrcMetalConstant(void* constants, uint32_t index, uint32_t type, uint64_t bits);
-@noThrow void btrcMetalFailConstant(struct BtrcGpuError* error, uint32_t status, const char* message,
-    const char* name, uint32_t index);
+@noThrow void btrcGpuTelemetryEmitError(int32_t status);
 @noThrow uint64_t btrcMetalNow();
-@noThrow void btrcMetalFailPlain(struct BtrcGpuError* error, uint32_t status, const char* message);
-@noThrow void btrcMetalFailIndex(struct BtrcGpuError* error, uint32_t status, const char* message, uint32_t index);
-@noThrow void btrcMetalFailSize(struct BtrcGpuError* error, uint32_t status, const char* message,
-    uint32_t width, uint32_t height);
-@noThrow void btrcMetalFailTexture(struct BtrcGpuError* error, uint32_t status, const char* message,
-    uint32_t width, uint32_t height, uint32_t format);
-@noThrow void btrcMetalFailGroup(struct BtrcGpuError* error, uint32_t status, const char* message,
-    const char* name, uint64_t actual, uint64_t maximum);
 @noThrow bool btrcMetalHasIOSurface();
 @noThrow void* btrcMetalOpenShared(const struct BtrcGpuTextureDescriptor* descriptor, uint32_t fourcc,
     uint32_t bytes, uint64_t stride, uint64_t size);
@@ -52,6 +43,15 @@
 @noThrow void* btrcMetalDefaultSampler(struct BtrcGpuBatch* batch);
 @noThrow struct BtrcGpuPipeline* btrcMetalComputePipelineCreate(struct BtrcGpuDevice* device,
     const struct BtrcGpuShaderDescriptor* shader, struct BtrcGpuError* error);
+
+// Count a failure even when the caller declined a diagnostic buffer.
+@noThrow
+uint32_t metalReportError(uint32_t status) {
+    if (status != BTRC_GPU_OK && status != BTRC_GPU_TIMEOUT) {
+        btrcGpuTelemetryEmitError((int32_t)status);
+    }
+    return status;
+}
 
 enum {
     BTRC_METAL_COMPUTE = 0,
@@ -146,7 +146,7 @@ struct BtrcGpuBatch {
 
 @noThrow bool metalHasIndices(const struct BtrcGpuBatch* batch, struct BtrcGpuError* error) {
     if (batch->indexBuffer != null) { return true; }
-    btrcMetalFailPlain(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: an indexed draw needs an index buffer");
+    driver_error_plain(error, metalReportError(BTRC_GPU_INVALID_ARGUMENT), "Metal: an indexed draw needs an index buffer");
     return false;
 }
 
@@ -411,19 +411,19 @@ enum { METAL_DRAWABLE_COUNT = 3 };
     bool named = config->colorSpace != BTRC_GPU_COLOR_SPACE_DEFAULT;
     bool extended = config->colorSpace == BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16;
     if (named && !knownSpace) {
-        btrcMetalFailIndex(error, BTRC_GPU_UNSUPPORTED, "Metal: a layer on this platform cannot present color space %u", config->colorSpace);
+        driver_error1(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: a layer on this platform cannot present color space %u", driver_number(config->colorSpace));
         return false;
     }
     if (extended && format != BTRC_GPU_FORMAT_RGBA16_FLOAT) {
-        btrcMetalFailIndex(error, BTRC_GPU_UNSUPPORTED, "Metal: extended linear frames are RGBA16_FLOAT, not format %u", format);
+        driver_error1(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: extended linear frames are RGBA16_FLOAT, not format %u", driver_number(format));
         return false;
     }
     if (extended && !extendedLayers) {
-        btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: extended range layers need iOS 16");
+        driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: extended range layers need iOS 16");
         return false;
     }
     if (!btrcMetalIsLayerFormat(format)) {
-        btrcMetalFailIndex(error, BTRC_GPU_UNSUPPORTED, "Metal: a layer cannot present format %u", format);
+        driver_error1(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: a layer cannot present format %u", driver_number(format));
         return false;
     }
     plan->config = *config;
@@ -460,11 +460,11 @@ enum { METAL_DRAWABLE_COUNT = 3 };
 @noThrow uint64_t metalWrapLength(uint64_t address, uint64_t size, uint64_t page, struct BtrcGpuError* error) {
     uint64_t mask = page - 1u;
     if ((address & mask) != 0u) {
-        btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: host memory must be page-aligned to be wrapped without a copy");
+        driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: host memory must be page-aligned to be wrapped without a copy");
         return 0u;
     }
     if (size == 0u || size > (uint64_t)(~(size_t)0) - mask) {
-        btrcMetalFailPlain(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: wrapped buffer exceeds address space");
+        driver_error_plain(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: wrapped buffer exceeds address space");
         return 0u;
     }
     return (size + mask) & ~mask;
@@ -485,15 +485,15 @@ struct MetalTextureLayout {
     bool linear = dimension == BTRC_GPU_TEXTURE_1D || dimension == BTRC_GPU_TEXTURE_1D_ARRAY;
     if (linear && descriptor->mipLevels > 1u) {
         if (dimension == BTRC_GPU_TEXTURE_1D) {
-            btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: 1D textures support 1 mip level only");
+            driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: 1D textures support 1 mip level only");
         } else {
-            btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: 1D array textures support 1 mip level only");
+            driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: 1D array textures support 1 mip level only");
         }
         return false;
     }
     layout->atomicAccess = (descriptor->usage & BTRC_GPU_TEXTURE_ATOMIC) != 0u;
     if (layout->atomicAccess && (features & BTRC_GPU_FEATURE_TEXTURE_ATOMIC) == 0u) {
-        btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: texture atomics require Apple6 and Metal 3.1");
+        driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: texture atomics require Apple6 and Metal 3.1");
         return false;
     }
     layout->height = linear ? 1u : descriptor->height;
@@ -546,17 +546,17 @@ struct MetalTextureLayout {
 @noThrow struct BtrcGpuTexture* metalCreateShared(struct BtrcGpuDevice* device,
         const struct BtrcGpuTextureDescriptor* descriptor, struct BtrcGpuSharedTexture* shared, struct BtrcGpuError* error) {
     if ((descriptor->usage & BTRC_GPU_TEXTURE_ATOMIC) != 0u) {
-        btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: IOSurface textures cannot be used for atomic operations");
+        driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: IOSurface textures cannot be used for atomic operations");
         return (struct BtrcGpuTexture*)0;
     }
     if (!btrcMetalHasIOSurface()) {
-        btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: IOSurfaceCreate is unavailable in this process");
+        driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: IOSurfaceCreate is unavailable in this process");
         return (struct BtrcGpuTexture*)0;
     }
     uint32_t fourcc = 0u;
     uint32_t bytes = 0u;
     if (!btrcMetalSharedFormat(descriptor->format, &fourcc, &bytes)) {
-        btrcMetalFailIndex(error, BTRC_GPU_UNSUPPORTED, "Metal: shared IOSurface textures do not support format %u", descriptor->format);
+        driver_error1(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: shared IOSurface textures do not support format %u", driver_number(descriptor->format));
         return (struct BtrcGpuTexture*)0;
     }
     uint32_t width = descriptor->width;
@@ -564,18 +564,18 @@ struct MetalTextureLayout {
     uint64_t stride = metalSharedStride(width, bytes);
     uint64_t size = stride * (uint64_t)height;
     if (stride == 0u || size > (uint64_t)(~(size_t)0)) {
-        btrcMetalFailSize(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: shared IOSurface %ux%u overflows allocation size", width, height);
+        driver_error2(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: shared IOSurface %ux%u overflows allocation size", driver_number(width), driver_number(height));
         return (struct BtrcGpuTexture*)0;
     }
     void* surface = btrcMetalOpenShared(descriptor, fourcc, bytes, stride, size);
     if (surface == null) {
-        btrcMetalFailSize(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate an IOSurface of %ux%u", width, height);
+        driver_error2(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot allocate an IOSurface of %ux%u", driver_number(width), driver_number(height));
         return (struct BtrcGpuTexture*)0;
     }
     size_t pitch = btrcMetalSharedPitch(surface, (size_t)stride);
     if (pitch > (size_t)(~0u) || (uint64_t)pitch < (uint64_t)width * bytes) {
         btrcMetalUnhold(surface);
-        btrcMetalFailSize(error, BTRC_GPU_UNSUPPORTED, "Metal: unsupported row stride for %ux%u IOSurface", width, height);
+        driver_error2(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: unsupported row stride for %ux%u IOSurface", driver_number(width), driver_number(height));
         return (struct BtrcGpuTexture*)0;
     }
     struct BtrcGpuTexture* record = (struct BtrcGpuTexture*)calloc((size_t)1, sizeof(struct BtrcGpuTexture));
@@ -583,7 +583,7 @@ struct MetalTextureLayout {
     if (record == null || record->texture == null) {
         free(record);
         btrcMetalUnhold(surface);
-        btrcMetalFailTexture(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot wrap a %ux%u IOSurface of format %u", width, height, descriptor->format);
+        driver_error3(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot wrap a %ux%u IOSurface of format %u", driver_number(width), driver_number(height), driver_number(descriptor->format));
         return (struct BtrcGpuTexture*)0;
     }
     record->ioSurface = surface;
@@ -637,11 +637,11 @@ struct MetalTextureLayout {
     uint64_t threads = metalThreadCount(shader);
     if (threads <= maximum) { return true; }
     if (shader->stage == BTRC_GPU_STAGE_COMPUTE) {
-        btrcMetalFailGroup(error, BTRC_GPU_UNSUPPORTED, "Metal: '%s' has a workgroup of %llu threads and this kernel allows %lu",
-            shader->name, threads, maximum);
+        driver_error3(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: '%s' has a workgroup of %llu threads and this kernel allows %lu",
+            driver_string(shader->name), driver_number(threads), driver_number(maximum));
     } else {
-        btrcMetalFailGroup(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: '%s' needs %llu threads per group, the pipeline allows %lu",
-            shader->name, threads, maximum);
+        driver_error3(error, metalReportError(BTRC_GPU_INVALID_ARGUMENT), "Metal: '%s' needs %llu threads per group, the pipeline allows %lu",
+            driver_string(shader->name), driver_number(threads), driver_number(maximum));
     }
     return false;
 }
@@ -687,7 +687,7 @@ struct MetalTarget {
 @noThrow bool metalRenderEncoder(struct BtrcGpuBatch* batch, void* encoder, uint32_t width,
         uint32_t height, uint32_t level, struct BtrcGpuError* error) {
     if (encoder == null) {
-        btrcMetalFailPlain(error, BTRC_GPU_INTERNAL, "Metal: cannot begin the render pass");
+        driver_error_plain(error, metalReportError(BTRC_GPU_INTERNAL), "Metal: cannot begin the render pass");
         return false;
     }
     batch->encoder = encoder;
@@ -806,15 +806,15 @@ struct MetalCopy {
 // The portable kernel accumulates in float and rounds only on store.
 @noThrow bool metalGemm(uint32_t features, const struct BtrcGpuBlasGemm* gemm, struct BtrcGpuError* error) {
     if ((features & BTRC_GPU_FEATURE_BLAS) == 0u) {
-        btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: MetalPerformanceShaders does not support this device");
+        driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: MetalPerformanceShaders does not support this device");
         return false;
     }
     if (gemm->type != BTRC_GPU_BLAS_FLOAT) {
-        btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: MetalPerformanceShaders multiplies float matrices only");
+        driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: MetalPerformanceShaders multiplies float matrices only");
         return false;
     }
     if (gemm->c.transpose) {
-        btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: MetalPerformanceShaders cannot write a transposed result");
+        driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: MetalPerformanceShaders cannot write a transposed result");
         return false;
     }
     return true;
@@ -838,8 +838,7 @@ struct MetalCopy {
     uint32_t index = 0u;
     for type in types {
         if (!btrcMetalConstant(constants, index, type, values.getOr(index, (uint64_t)0))) {
-            btrcMetalFailConstant(error, BTRC_GPU_UNSUPPORTED,
-                "Metal: shader '%s' uses an unsupported function constant type at index %u", shader->name, index);
+            driver_error2(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: shader '%s' uses an unsupported function constant type at index %u", driver_string(shader->name), driver_number(index));
             return false;
         }
         index++;
@@ -988,11 +987,11 @@ struct MetalRenderLayout {
 @noThrow bool metalMeshSupported(uint32_t features, const struct BtrcGpuRenderPipelineDescriptor* descriptor,
         const struct BtrcGpuRenderStages* stages, struct BtrcGpuError* error) {
     if ((features & BTRC_GPU_FEATURE_MESH) == 0u || stages->mesh == null) {
-        btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: this device does not offer the requested render stages");
+        driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: this device does not offer the requested render stages");
         return false;
     }
     if (descriptor->pixel == null) {
-        btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: rasterizing a mesh requires a fragment function");
+        driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: rasterizing a mesh requires a fragment function");
         return false;
     }
     return true;
@@ -1171,12 +1170,12 @@ struct MetalStage { const char* entry; };
         const struct BtrcGpuShaderDescriptor* stage = desc->stages[i];
         const struct BtrcGpuShaderPayload* image = metalPayload(stage, true);
         if (image == null) {
-            btrcMetalFailIndex(error, BTRC_GPU_UNSUPPORTED, "Metal: stage %u has no MSL payload", i);
+            driver_error1(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: stage %u has no MSL payload", driver_number(i));
             return (struct BtrcGpuPipeline*)0;
         }
         stages[i].entry = image->entry != null && image->entry[0] != (char)0 ? image->entry : stage->name;
         if (stages[i].entry == null) {
-            btrcMetalFailIndex(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: stage %u has no entry point", i);
+            driver_error1(error, metalReportError(BTRC_GPU_INVALID_ARGUMENT), "Metal: stage %u has no entry point", driver_number(i));
             return (struct BtrcGpuPipeline*)0;
         }
         metalStageBody(source, image);
@@ -1209,7 +1208,7 @@ struct MetalStage { const char* entry; };
             if (parameter.kind != BTRC_GPU_BINDING_UNIFORM_BLOCK) {
                 uint32_t width = parameter.kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE ? 2u : 1u;
                 if (count >= BTRC_GPU_MAX_BINDING_SLOTS || slot > BTRC_GPU_MAX_BINDING_SLOTS - width) {
-                    btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: fused stage chain exceeds binding slots");
+                    driver_error_plain(error, metalReportError(BTRC_GPU_UNSUPPORTED), "Metal: fused stage chain exceeds binding slots");
                     return (struct BtrcGpuPipeline*)0;
                 }
                 bindings[count] = parameter;
@@ -1232,7 +1231,7 @@ struct MetalStage { const char* entry; };
     if (pixels) { metalText(source, "  _dst.write(_val, _gid);\n}\n"); }
     else { metalText(source, "  _dst[_gid] = _val;\n}\n"); }
     if (source->failed) {
-        btrcMetalFailPlain(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot encode fused shader source");
+        driver_error_plain(error, metalReportError(BTRC_GPU_OUT_OF_MEMORY), "Metal: cannot encode fused shader source");
         return (struct BtrcGpuPipeline*)0;
     }
     struct BtrcGpuShaderPayload payload;
@@ -1261,7 +1260,7 @@ struct MetalStage { const char* entry; };
 @noThrow struct BtrcGpuPipeline* btrcMetalFusedPipelineCreate(struct BtrcGpuDevice* device,
         const struct BtrcGpuFusedDescriptor* desc, struct BtrcGpuError* error) {
     if (desc == null || desc->stages == null || desc->stageCount == 0u || desc->stageCount > BTRC_GPU_MAX_FUSED_STAGES) {
-        btrcMetalFailPlain(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: invalid fused stage descriptor");
+        driver_error_plain(error, metalReportError(BTRC_GPU_INVALID_ARGUMENT), "Metal: invalid fused stage descriptor");
         return (struct BtrcGpuPipeline*)0;
     }
     struct MetalSource source;

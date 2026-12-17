@@ -109,21 +109,6 @@ static void jsseReleaseSocket(void *state, void *socket) {
     (*s->env)->DeleteGlobalRef(s->env, socket);
 }
 
-static int jsseWait(long long deadline);
-static bool jsseStart(void *connection);
-static int jsseSetTimeout(void *addresses, int milliseconds);
-static int jsseLoadTrust(void *state);
-static int jsseSelectRoute(void *state);
-static int jsseReadRoute(void *routes, int index, char **host, int *port);
-static int jsseConnectAddress(void *state, const char *name, int port, bool *opened);
-static void *jsseEndpoint(void *addresses, int index);
-static bool jsseDial(void *addresses, void *endpoint, int milliseconds);
-static void jsseDiscardSocket(void *state);
-static int jsseLayer(void *state, bool proxy, const char *hostname, int port, bool platformTrust);
-static int jsseOpenEngine(void *state);
-static int jsseWriteChunk(void *state, const char *bytes, int count);
-static int jsseReadChunk(void *state, int limit);
-static int jsseCopyChunk(void *state, char *bytes, int count);
 #include "JSSESocketPolicy.generated.h"
 
 static int jsseWait(long long deadline) {

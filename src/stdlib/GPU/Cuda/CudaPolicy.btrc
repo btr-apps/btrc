@@ -206,14 +206,6 @@ struct CudaState {
 @noThrow void* memcpy(void* destination, const void* source, size_t length);
 @noThrow void* memset(void* destination, int byte, size_t length);
 @noThrow size_t strlen(const char* source);
-@noThrow void cudaFail(struct BtrcGpuError* error, uint32_t status, const char* message);
-@noThrow void cudaFailName(struct BtrcGpuError* error, uint32_t status, const char* message, const char* name);
-@noThrow void cudaFailIndex(struct BtrcGpuError* error, uint32_t status, const char* message, uint32_t index);
-@noThrow void cudaFailBinding(struct BtrcGpuError* error, uint32_t status, const char* message, const char* name, uint32_t index);
-@noThrow void cudaFailPair(struct BtrcGpuError* error, uint32_t status, const char* message, const char* first, const char* second);
-@noThrow void cudaFailShader(struct BtrcGpuError* error, uint32_t status, const char* message, const char* name, const char* op, const char* reason);
-@noThrow void cudaFailOrdinal(struct BtrcGpuError* error, uint32_t status, const char* message, int ordinal, int count);
-@noThrow void cudaFailCapability(struct BtrcGpuError* error, uint32_t status, const char* message, int ordinal, int majorVersion, int minorVersion);
 @noThrow struct CudaState* cudaState(struct BtrcGpuDevice* device);
 @noThrow void cudaReportError(int32_t code);
 @noThrow void cudaReportMemory(uint64_t allocated);
@@ -228,7 +220,6 @@ struct CudaState {
 
 @noThrow int cudaPush(struct CUctx_st* context);
 @noThrow void cudaPop();
-@noThrow int cudaFormatCode(char* destination, size_t size, const char* format, int code);
 
 // CUDA and cuBLAS use separate status spaces. The named constants are
 // projected directly from the driver ABI.
@@ -355,7 +346,7 @@ struct CudaState {
     *status = BTRC_GPU_INTERNAL;
     const char* name = blas ? cudaBlasStatus(code, status) : cudaDriverStatus(code, status);
     if (name != null) { return name; }
-    cudaFormatCode(scratch, size, "error %d", code);
+    driver_format1(scratch, size, "error %d", driver_signed(code));
     return scratch;
 }
 
@@ -367,7 +358,7 @@ struct CudaState {
     if (blas || (code != CUDA_EVENT_BUSY && code != CUDA_EVENT_TIMEOUT)) {
         cudaReportError((int32_t)status);
     }
-    cudaFailPair(error, status, "%s: %s", operation, name);
+    driver_error2(error, status, "%s: %s", driver_string(operation), driver_string(name));
     return false;
 }
 
@@ -391,7 +382,7 @@ struct CudaState {
     struct CudaQueue* queue = &cudaState(device)->queue;
     if (queue->lost) { return; }
     queue->lost = true;
-    cudaFailName(&queue->lostError, BTRC_GPU_DEVICE_LOST, "the CUDA device was lost: %.200s", cause->message);
+    driver_error1(&queue->lostError, BTRC_GPU_DEVICE_LOST, "the CUDA device was lost: %.200s", driver_string(cause->message));
 }
 
 @noThrow bool cudaRefuseLost(struct BtrcGpuDevice* device, struct BtrcGpuError* error) {
@@ -554,14 +545,14 @@ struct CudaState {
         while (slab != null && slab->capacity - slab->used < classSize) { slab = slab->next; }
         struct CudaBlock* block = (struct CudaBlock*)calloc((size_t)1, sizeof(struct CudaBlock));
         if (block == null) {
-            cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record");
+            driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record");
             return (struct CudaBlock*)0;
         }
         if (slab == null) {
             slab = (struct CudaSlab*)calloc((size_t)1, sizeof(struct CudaSlab));
             if (slab == null) {
                 free(block);
-                cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record");
+                driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record");
                 return (struct CudaBlock*)0;
             }
             /* A full slab when the device has room for one, else just this block. */
@@ -589,7 +580,7 @@ struct CudaState {
     }
 
     if (size > ~(uint64_t)0 - ((uint64_t)CUDA_LARGE_GRANULE - 1u)) {
-        cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA device allocation size overflows");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA device allocation size overflows");
         return (struct CudaBlock*)0;
     }
     uint64_t granuleMask = (uint64_t)CUDA_LARGE_GRANULE - 1u;
@@ -609,7 +600,7 @@ struct CudaState {
     }
     struct CudaBlock* block = (struct CudaBlock*)calloc((size_t)1, sizeof(struct CudaBlock));
     if (block == null) {
-        cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record");
         return (struct CudaBlock*)0;
     }
     if (!cudaCheck(error, cudaDeviceAllocate(device, rounded, &block->address), "cuMemAlloc")) {
@@ -703,9 +694,6 @@ struct CudaLimits {
 
 /* Binding and shader preparation */
 
-@noThrow void cudaFailGrid(struct BtrcGpuError* error, uint32_t status, const char* message, const char* name,
-    uint32_t x, uint32_t y, uint32_t z, uint32_t maxX, uint32_t maxY, uint32_t maxZ);
-@noThrow int cudaSpecPrefix(char* output, size_t size, const char* format, uint32_t index);
 @noThrow int cudaLoadModule(struct CUmod_st** module, const void* image, char* log, size_t length);
 @noThrow int cudaGetKernel(struct CUfunc_st** kernel, struct CUmod_st* module, const char* name);
 @noThrow void cudaUnload(struct CUmod_st* module);
@@ -727,14 +715,14 @@ struct CudaLimits {
     if (loaded || status == BTRC_GPU_INTERNAL) { status = BTRC_GPU_SHADER_REJECTED; }
     cudaReportError((int32_t)status);
     if (loaded) {
-        cudaFailShader(error, status, "shader '%s': cuModuleGetFunction(%s): %s", pipeline->shader->name, payload->entry, reason);
+        driver_error3(error, status, "shader '%s': cuModuleGetFunction(%s): %s", driver_string(pipeline->shader->name), driver_string(payload->entry), driver_string(reason));
     } else {
         pipeline->module = null;
         log[sizeof(log) - (size_t)1] = (char)0;
         for (size_t i = 0; log[i] != (char)0; i++) {
             if (log[i] == (char)10 || log[i] == (char)13 || log[i] == (char)9) { log[i] = (char)32; }
         }
-        cudaFailShader(error, status, "shader '%s': cuModuleLoadDataEx: %s: %s", pipeline->shader->name, reason, log);
+        driver_error3(error, status, "shader '%s': cuModuleLoadDataEx: %s: %s", driver_string(pipeline->shader->name), driver_string(reason), driver_string(log));
     }
     return false;
 }
@@ -774,7 +762,7 @@ size_t cudaPtxFind(Span<const char> text, size_t start, char byte) {
     size_t cursor = 0;
     for (uint32_t index = 0u; index < shader->specializationCount; index++) {
         char declaration[96];
-        int prefix = cudaSpecPrefix(declaration, sizeof(declaration), "\n.const .align 8 .u64 __btrc_spec_%u = 0x", index);
+        int prefix = driver_format1(declaration, sizeof(declaration), "\n.const .align 8 .u64 __btrc_spec_%u = 0x", driver_number(index));
         size_t digits = image.length;
         while (cursor < image.length && prefix > 0 && (size_t)prefix < sizeof(declaration)) {
             size_t line = cudaPtxFind(image, cursor, (char)10);
@@ -786,7 +774,7 @@ size_t cudaPtxFind(Span<const char> text, size_t start, char byte) {
             cursor = line + (size_t)1;
         }
         if (!cudaPtxStarts(image, digits, "0000000000000000;")) {
-            cudaFailBinding(error, BTRC_GPU_SHADER_REJECTED, "shader '%s': PTX has no specialization constant at index %u", shader->name, index);
+            driver_error2(error, BTRC_GPU_SHADER_REJECTED, "shader '%s': PTX has no specialization constant at index %u", driver_string(shader->name), driver_number(index));
             return false;
         }
         uint64_t bits = shader->specializationValues == null ? (uint64_t)0 : shader->specializationValues[index];
@@ -803,12 +791,12 @@ size_t cudaPtxFind(Span<const char> text, size_t start, char byte) {
 @noThrow char* cudaSpecialize(const struct BtrcGpuShaderDescriptor* shader, Span<const char> image, struct BtrcGpuError* error) {
     char* text = (char*)malloc(image.length + (size_t)1);
     if (text == null) {
-        cudaFailName(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory specializing shader '%s'", shader->name);
+        driver_error1(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory specializing shader '%s'", driver_string(shader->name));
         return null;
     }
     if (!Span(text, image.length).copyFrom(image)) {
         free(text);
-        cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid shader image");
+        driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid shader image");
         return null;
     }
     text[image.length] = (char)0;
@@ -830,17 +818,17 @@ size_t cudaPtxFind(Span<const char> text, size_t start, char byte) {
 @noThrow struct BtrcGpuPipeline* cudaComputePipelineCreate(struct BtrcGpuDevice* device, const struct BtrcGpuShaderDescriptor* shader,
         struct BtrcGpuError* error) {
     if (shader == null || (shader->bindingCount != 0u && shader->bindings == null)) {
-        cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: missing shader or bindings");
+        driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: missing shader or bindings");
         return null;
     }
     const struct BtrcGpuShaderPayload* payload = cudaPtx(shader);
     if (shader->stage != BTRC_GPU_STAGE_COMPUTE || payload == null) {
-        cudaFailName(error, BTRC_GPU_UNSUPPORTED, "shader '%s' has no PTX payload; build it with --gpu-target ptx", shader->name);
+        driver_error1(error, BTRC_GPU_UNSUPPORTED, "shader '%s' has no PTX payload; build it with --gpu-target ptx", driver_string(shader->name));
         return (struct BtrcGpuPipeline*)0;
     }
     struct BtrcGpuPipeline* pipeline = (struct BtrcGpuPipeline*)calloc((size_t)1, sizeof(struct BtrcGpuPipeline));
     if (pipeline == null) {
-        cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA pipeline");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA pipeline");
         return (struct BtrcGpuPipeline*)0;
     }
     pipeline->device = device;
@@ -858,7 +846,7 @@ size_t cudaPtxFind(Span<const char> text, size_t start, char byte) {
             pipeline->rowBySlot[binding.slot] = 1u;
             pipeline->bufferAccess[binding.slot] = binding.access;
         } else {
-            cudaFailBinding(error, BTRC_GPU_UNSUPPORTED, "shader '%s': unsupported CUDA binding at slot %u", shader->name, binding.slot);
+            driver_error2(error, BTRC_GPU_UNSUPPORTED, "shader '%s': unsupported CUDA binding at slot %u", driver_string(shader->name), driver_number(binding.slot));
             free(pipeline);
             return null;
         }
@@ -935,7 +923,7 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
 
 @noThrow void cudaPtxNumber(struct CudaPtxWriter* out, uint32_t value) {
     char digits[12];
-    int count = cudaSpecPrefix(digits, sizeof(digits), "%u", value);
+    int count = driver_format1(digits, sizeof(digits), "%u", driver_number(value));
     if (count <= 0 || (size_t)count >= sizeof(digits)) { out->overflow = true; return; }
     cudaPtxAppend(out, Span(digits, (size_t)count));
 }
@@ -960,7 +948,7 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     const char* args = cudaPtxArguments();
     if (!cudaPtxStarts(text, at, args)) { return false; }
     char tail[32];
-    int count = cudaSpecPrefix(tail, sizeof(tail), "%u]\n)\n{\n", stage->uniformSize);
+    int count = driver_format1(tail, sizeof(tail), "%u]\n)\n{\n", driver_number(stage->uniformSize));
     return count > 0 && (size_t)count < sizeof(tail) && cudaPtxStarts(text, at + strlen(args), tail);
 }
 
@@ -1087,7 +1075,7 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     for (uint32_t i = 0u; i < desc->stageCount; i++) {
         const struct BtrcGpuShaderDescriptor* shader = desc->stages[i];
         if (shader == null || shader->abi != BTRC_GPU_DRIVER_ABI) {
-            cudaFailIndex(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid descriptor for stage %u", i);
+            driver_error1(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid descriptor for stage %u", driver_number(i));
             return false;
         }
         // The source and destination are the only buffer arguments of
@@ -1095,20 +1083,20 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
         if (shader->stage != BTRC_GPU_STAGE_ELEMENT || shader->elementByteSize != desc->elementByteSize ||
             shader->specializationCount != 0u || shader->bindingCount != 1u || shader->bindings == null ||
             shader->bindings[0].kind != BTRC_GPU_BINDING_UNIFORM_BLOCK || shader->bindings[0].slot != 0u) {
-            cudaFailIndex(error, BTRC_GPU_UNSUPPORTED, "CUDA: unsupported element type, specialization or resource layout at stage %u", i);
+            driver_error1(error, BTRC_GPU_UNSUPPORTED, "CUDA: unsupported element type, specialization or resource layout at stage %u", driver_number(i));
             return false;
         }
         uint32_t offset = desc->uniformOffsets[i];
         if (offset < end || offset > desc->totalUniformSize || (offset & 15u) != 0u ||
             shader->uniformSize < BTRC_GPU_DISPATCH_HEADER_SIZE || (shader->uniformSize & 15u) != 0u ||
             shader->uniformSize > desc->totalUniformSize - offset) {
-            cudaFailIndex(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid uniform block at stage %u", i);
+            driver_error1(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid uniform block at stage %u", driver_number(i));
             return false;
         }
         end = offset + shader->uniformSize;
         const struct BtrcGpuShaderPayload* image = cudaPtx(shader);
         if (image == null || image->size >= (uint64_t)(~(size_t)0 - out->length)) {
-            cudaFailIndex(error, BTRC_GPU_UNSUPPORTED, "CUDA: stage %u has no usable PTX payload", i);
+            driver_error1(error, BTRC_GPU_UNSUPPORTED, "CUDA: stage %u has no usable PTX payload", driver_number(i));
             return false;
         }
         stages[i].entry = image->entry;
@@ -1116,7 +1104,7 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
         stages[i].uniformSize = shader->uniformSize;
         var bytes = Span((const char*)image->data, (size_t)image->size);
         if (!cudaPtxModule(out, bytes, i, &stages[i])) {
-            cudaFailIndex(error, BTRC_GPU_UNSUPPORTED, "CUDA: incompatible PTX function at stage %u", i);
+            driver_error1(error, BTRC_GPU_UNSUPPORTED, "CUDA: incompatible PTX function at stage %u", driver_number(i));
             return false;
         }
     }
@@ -1124,7 +1112,7 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     for (uint32_t i = 0u; i < desc->stageCount; i++) { cudaPtxCall(out, i, &stages[i]); }
     cudaPtxText(out, "    st.global.b32 [%dest], %value;\n_done:\n    ret;\n}\n");
     if (out->overflow) {
-        cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA: PTX stage chain is too large");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA: PTX stage chain is too large");
         return false;
     }
     return true;
@@ -1133,12 +1121,12 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
 @noThrow struct BtrcGpuPipeline* cudaFusedPipelineCreate(struct BtrcGpuDevice* device, const struct BtrcGpuFusedDescriptor* desc, struct BtrcGpuError* error) {
     if (desc == null || desc->stages == null || desc->stageCount == 0u || desc->stageCount > BTRC_GPU_MAX_FUSED_STAGES ||
         desc->totalUniformSize < BTRC_GPU_DISPATCH_HEADER_SIZE || (desc->totalUniformSize & 15u) != 0u) {
-        cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid fused stage descriptor");
+        driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: invalid fused stage descriptor");
         return null;
     }
     if (desc->dispatchShape != BTRC_GPU_DISPATCH_ELEMENTS || desc->elementByteSize != 4u ||
         desc->totalUniformSize > CUDA_MAX_KERNEL_PARAMETER_BYTES - 16u) {
-        cudaFail(error, BTRC_GPU_UNSUPPORTED, "CUDA: fusion requires 32-bit elements and inline uniform blocks within the kernel parameter limit");
+        driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "CUDA: fusion requires 32-bit elements and inline uniform blocks within the kernel parameter limit");
         return null;
     }
     struct CudaPtxWriter out = {};
@@ -1147,7 +1135,7 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     size_t length = out.length + (size_t)1;
     char* text = (char*)malloc(length);
     if (text == null) {
-        cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA: out of memory assembling PTX stage chain");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "CUDA: out of memory assembling PTX stage chain");
         return null;
     }
     out.data = text;
@@ -1162,7 +1150,7 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     struct CudaOwnedShader* owned = (struct CudaOwnedShader*)calloc((size_t)1, sizeof(struct CudaOwnedShader));
     if (owned == null) {
         free(text);
-        cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a fused CUDA shader descriptor");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a fused CUDA shader descriptor");
         return (struct BtrcGpuPipeline*)0;
     }
     cudaFusedBinding(owned, 0u, "uniforms", BTRC_GPU_BINDING_UNIFORM_BLOCK, BTRC_GPU_ACCESS_READ);
@@ -1345,14 +1333,14 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
 
 // A command acquires references only after its data is complete.
 @noThrow struct BtrcGpuBuffer* cudaRejectHostWrap(struct BtrcGpuError* error) {
-    cudaFail(error, BTRC_GPU_UNSUPPORTED, "a CUDA device cannot share host memory without a copy");
+    driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "a CUDA device cannot share host memory without a copy");
     return null;
 }
 
 @noThrow struct BtrcGpuBatch* cudaBatchBegin(struct BtrcGpuDevice* device, struct BtrcGpuError* error) {
     struct BtrcGpuBatch* batch = (struct BtrcGpuBatch*)calloc((size_t)1, sizeof(struct BtrcGpuBatch));
     if (batch == null) {
-        cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch");
         return (struct BtrcGpuBatch*)0;
     }
     batch->device = device;
@@ -1363,7 +1351,7 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     if (batch->count == batch->capacity) {
         void* grown = cudaGrow(batch->commands, &batch->capacity, 8u, sizeof(struct CudaCommand));
         if (grown == null) {
-            cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch");
+            driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch");
             return (struct CudaCommand*)0;
         }
         batch->commands = (struct CudaCommand*)grown;
@@ -1379,8 +1367,16 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     const struct CudaLimits* limits = cudaLimits(device);
     const struct BtrcGpuShaderDescriptor* shader = pipeline->shader;
     if (x > limits->maxGrid[0] || y > limits->maxGrid[1] || z > limits->maxGrid[2]) {
-        cudaFailGrid(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%s': %u x %u x %u workgroups exceed the CUDA grid limit %u x %u x %u",
-            shader->name, x, y, z, limits->maxGrid[0], limits->maxGrid[1], limits->maxGrid[2]);
+        struct GpuErrorArg fields[7] = {
+            driver_string(shader->name),
+            driver_number(x),
+            driver_number(y),
+            driver_number(z),
+            driver_number(limits->maxGrid[0]),
+            driver_number(limits->maxGrid[1]),
+            driver_number(limits->maxGrid[2])
+        };
+        driver_error(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%s': %u x %u x %u workgroups exceed the CUDA grid limit %u x %u x %u", Span(fields));
         return false;
     }
     // Write directly into the uncommitted batch slot. A rejected binding
@@ -1393,7 +1389,7 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     dispatch->grid[1] = y;
     dispatch->grid[2] = z;
     if (arguments == null || (arguments->resourceCount != 0u && arguments->resources == null)) {
-        cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: missing dispatch arguments or resources");
+        driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: missing dispatch arguments or resources");
         return false;
     }
     var resources = Span(arguments->resources, arguments->resourceCount);
@@ -1403,8 +1399,7 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
         uint32_t row = pipeline->rowBySlot[resource.slot];
         if (row == 0u || dispatch->buffers[row - 1u] != null) { continue; }
         if (resource.offset > resource.buffer->size || resource.size > resource.buffer->size - resource.offset) {
-            cudaFailBinding(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%s': binding slot %u exceeds its CUDA buffer",
-                shader->name, resource.slot);
+            driver_error2(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%s': binding slot %u exceeds its CUDA buffer", driver_string(shader->name), driver_number(resource.slot));
             return false;
         }
         uint32_t index = row - 1u;
@@ -1414,14 +1409,13 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     }
     for (uint32_t index = 0u; index < pipeline->bufferCount; index++) {
         if (dispatch->buffers[index] == null) {
-            cudaFailBinding(error, BTRC_GPU_INTERNAL, "shader '%s': no buffer reached the CUDA backend for binding slot %u",
-                shader->name, (uint32_t)pipeline->bufferSlots[index]);
+            driver_error2(error, BTRC_GPU_INTERNAL, "shader '%s': no buffer reached the CUDA backend for binding slot %u", driver_string(shader->name), driver_number((uint32_t)pipeline->bufferSlots[index]));
             return false;
         }
     }
     if (pipeline->hasUniformBlock) {
         if (arguments->uniforms[0] == null || pipeline->uniformSize == 0u) {
-            cudaFailName(error, BTRC_GPU_INTERNAL, "shader '%s': no uniform block image reached the CUDA backend", shader->name);
+            driver_error1(error, BTRC_GPU_INTERNAL, "shader '%s': no uniform block image reached the CUDA backend", driver_string(shader->name));
             return false;
         }
         if (pipeline->ownedShader != null) {
@@ -1432,13 +1426,13 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
             uint32_t groups = count == 0u ? 1u : 1u + ((count - 1u) >> CUDA_FUSED_THREAD_SHIFT);
             if (x != groups || y != 1u || z != 1u || dispatch->sizes[0] < bytes || dispatch->sizes[1] < bytes ||
                     ((dispatch->offsets[0] | dispatch->offsets[1]) & 3u) != 0u) {
-                cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: fused grid or buffer range does not match the element count");
+                driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CUDA: fused grid or buffer range does not match the element count");
                 return false;
             }
         }
         dispatch->uniforms = malloc((size_t)pipeline->uniformSize);
         if (dispatch->uniforms == null) {
-            cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch");
+            driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA batch");
             return false;
         }
         memcpy(dispatch->uniforms, arguments->uniforms[0], (size_t)pipeline->uniformSize);
@@ -1475,21 +1469,21 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     struct BtrcGpuDevice* device = batch->device;
     const struct CudaLimits* limits = cudaLimits(device);
     if (!limits->blas) {
-        cudaFail(error, BTRC_GPU_UNSUPPORTED, "cuBLAS is not installed");
+        driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "cuBLAS is not installed");
         return false;
     }
     if ((gemm->type == BTRC_GPU_BLAS_FLOAT16 && !limits->blasFloat16) ||
             (gemm->type == BTRC_GPU_BLAS_BFLOAT16 && !limits->blasBFloat16)) {
         if (gemm->type == BTRC_GPU_BLAS_FLOAT16) {
-            cudaFail(error, BTRC_GPU_UNSUPPORTED, "this cuBLAS does not multiply Float16 matrices");
+            driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "this cuBLAS does not multiply Float16 matrices");
         } else {
-            cudaFail(error, BTRC_GPU_UNSUPPORTED, "this cuBLAS does not multiply BFloat16 matrices");
+            driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "this cuBLAS does not multiply BFloat16 matrices");
         }
         return false;
     }
     uint64_t mask = gemm->type == BTRC_GPU_BLAS_FLOAT ? (uint64_t)3 : (uint64_t)1;
     if (gemm->batchCount > 1u && ((gemm->a.batchStride | gemm->b.batchStride | gemm->c.batchStride) & mask) != 0u) {
-        cudaFail(error, BTRC_GPU_INVALID_ARGUMENT, "a GEMM batch stride is not a whole number of elements");
+        driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a GEMM batch stride is not a whole number of elements");
         return false;
     }
     struct CudaCommand* command = cudaBatchAppend(batch, error);
@@ -1901,7 +1895,7 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
     else { queue->pendingHead = submission; }
     queue->pendingTail = submission;
     if (fence == null) {
-        cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA fence");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA fence");
         return (struct BtrcGpuFence*)0;
     }
     fence->device = device;
@@ -1925,7 +1919,7 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
     struct BtrcGpuDevice* device = batch->device;
     struct CudaSubmission* submission = (struct CudaSubmission*)calloc((size_t)1, sizeof(struct CudaSubmission));
     if (submission == null || !cudaEnter(device, error)) {
-        if (submission == null) { cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA submission"); }
+        if (submission == null) { driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA submission"); }
         free(submission);
         cudaBatchDiscard(batch);
         return (struct BtrcGpuFence*)0;
@@ -2010,7 +2004,6 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
 
 /* Device lifetime and waits */
 
-@noThrow void cudaFailTimeout(struct BtrcGpuError* error, uint32_t status, const char* message, unsigned long long timeout);
 @noThrow int cudaPinHost(void** bytes, size_t length, uint32_t flags);
 @noThrow int cudaSetBytes(unsigned long long address, unsigned char value, size_t size, struct CUstream_st* stream);
 
@@ -2077,7 +2070,7 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
         if (bounded && cudaNow() >= deadline) {
             cudaEventDestroy(event);
             cudaLeave(device);
-            cudaFailTimeout(error, BTRC_GPU_TIMEOUT, "the CUDA device was not idle within %llu ns", (unsigned long long)timeoutNanoseconds);
+            driver_error1(error, BTRC_GPU_TIMEOUT, "the CUDA device was not idle within %llu ns", driver_number((unsigned long long)timeoutNanoseconds));
             return false;
         }
         cudaLeave(device);
@@ -2089,7 +2082,7 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
 @noThrow struct BtrcGpuBuffer* cudaBufferCreate(struct BtrcGpuDevice* device, const struct BtrcGpuBufferDescriptor* descriptor, struct BtrcGpuError* error) {
     struct BtrcGpuBuffer* buffer = (struct BtrcGpuBuffer*)calloc((size_t)1, sizeof(struct BtrcGpuBuffer));
     if (buffer == null) {
-        cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA buffer record");
         return (struct BtrcGpuBuffer*)0;
     }
     if (!cudaEnter(device, error)) {
@@ -2186,7 +2179,6 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
 @noThrow bool cudaResolve(void* library, const char* name, void* api, size_t offset);
 @noThrow int cudaInitDriver(uint32_t flags);
 @noThrow int cudaCountDevices(int* count);
-@noThrow int cudaFormatName(char* destination, size_t size, const char* format, const char* text);
 
 @noThrow void* cudaOpenDriverLibrary(bool windows) {
     if (windows) { return cudaOpenLibrary("nvcuda.dll"); }
@@ -2223,23 +2215,23 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
     size_t length = (size_t)160;
     void* library = cudaOpenDriverLibrary(windows);
     if (library == null) {
-        cudaFormatName(state->unavailableReason, length, "%s", "the NVIDIA driver library (libcuda) is not installed");
+        driver_format1(state->unavailableReason, length, "%s", driver_string("the NVIDIA driver library (libcuda) is not installed"));
         return false;
     }
     const char* missing = cudaResolveAll(library, api, Span(symbols, count));
     if (missing != null) {
-        cudaFormatName(state->unavailableReason, length, "the NVIDIA driver library does not export %s", missing);
+        driver_format1(state->unavailableReason, length, "the NVIDIA driver library does not export %s", driver_string(missing));
         return false;
     }
     cudaResolve(library, "cuEventElapsedTime", timing, 0);
     struct BtrcGpuError error;
     int devices = 0;
     if (!cudaCheck(&error, cudaInitDriver(0U), "cuInit") || !cudaCheck(&error, cudaCountDevices(&devices), "cuDeviceGetCount")) {
-        cudaFormatName(state->unavailableReason, length, "%.150s", error.message);
+        driver_format1(state->unavailableReason, length, "%.150s", driver_string(error.message));
         return false;
     }
     if (devices <= 0) {
-        cudaFormatName(state->unavailableReason, length, "%s", "no CUDA device is present");
+        driver_format1(state->unavailableReason, length, "%s", driver_string("no CUDA device is present"));
         return false;
     }
     state->deviceCount = devices;
@@ -2333,7 +2325,7 @@ enum {
     char scratch[32];
     uint32_t status = BTRC_GPU_INTERNAL;
     const char* reason = cudaResultName(code, false, &status, scratch, sizeof(scratch));
-    cudaFailPair(error, status, "cuDeviceGetAttribute(%s): %s", what, reason);
+    driver_error2(error, status, "cuDeviceGetAttribute(%s): %s", driver_string(what), driver_string(reason));
     return false;
 }
 
@@ -2418,8 +2410,7 @@ enum {
         !cudaAttribute(error, state->handle, CUDA_GRID_Z, "MAX_GRID_DIM_Z", &gridZ) ||
         !cudaCheck(error, cudaGetMemory(&total, state->handle), "cuDeviceTotalMem")) { return false; }
     if (majorVersion < 6) {
-        cudaFailCapability(error, BTRC_GPU_UNSUPPORTED, "CUDA device %d has compute capability %d.%d; 6.0 is the oldest supported",
-            ordinal, majorVersion, minorVersion);
+        driver_error3(error, BTRC_GPU_UNSUPPORTED, "CUDA device %d has compute capability %d.%d; 6.0 is the oldest supported", driver_signed(ordinal), driver_signed(majorVersion), driver_signed(minorVersion));
         return false;
     }
     cudaDescribe(&state->info, cudaLimits(device), (uint64_t)total, threads, gridX, gridY, gridZ);
@@ -2432,33 +2423,33 @@ enum {
         !cudaCheck(error, cudaNewStream(&state->transferStream), "cuStreamCreate")) { return false; }
     struct BtrcGpuDeviceInfo* info = &state->info;
     if (cudaGetName(info->name, (int)sizeof(info->name), state->handle) != 0) {
-        cudaFormatCode(info->name, sizeof(info->name), "CUDA device %d", state->ordinal);
+        driver_format1(info->name, sizeof(info->name), "CUDA device %d", driver_signed(state->ordinal));
     }
     cudaEnableBlas(device);
     uint32_t missing = required & ~info->features;
     if (missing == 0u) { return true; }
-    cudaFailIndex(error, BTRC_GPU_UNSUPPORTED, "the CUDA device lacks required features 0x%x", missing);
+    driver_error1(error, BTRC_GPU_UNSUPPORTED, "the CUDA device lacks required features 0x%x", driver_number(missing));
     return false;
 }
 
 @noThrow struct BtrcGpuDevice* cudaDeviceOpen(const struct BtrcGpuDeviceDescriptor* descriptor, struct BtrcGpuError* error) {
     const struct CudaLibraries* libraries = cudaDriverLibraries();
     if (!libraries->driverUsable) {
-        cudaFailName(error, BTRC_GPU_UNAVAILABLE, "CUDA is unavailable: %s", libraries->unavailableReason);
+        driver_error1(error, BTRC_GPU_UNAVAILABLE, "CUDA is unavailable: %s", driver_string(libraries->unavailableReason));
         return (struct BtrcGpuDevice*)0;
     }
     if (descriptor->compatibleSurface != null) {
-        cudaFail(error, BTRC_GPU_UNSUPPORTED, "a CUDA device cannot present to a surface");
+        driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "a CUDA device cannot present to a surface");
         return (struct BtrcGpuDevice*)0;
     }
     int ordinal = descriptor->deviceIndex < 0 ? 0 : (int)descriptor->deviceIndex;
     if (ordinal >= libraries->deviceCount) {
-        cudaFailOrdinal(error, BTRC_GPU_UNAVAILABLE, "CUDA device %d does not exist; the machine has %d", ordinal, libraries->deviceCount);
+        driver_error2(error, BTRC_GPU_UNAVAILABLE, "CUDA device %d does not exist; the machine has %d", driver_signed(ordinal), driver_signed(libraries->deviceCount));
         return (struct BtrcGpuDevice*)0;
     }
     struct BtrcGpuDevice* device = cudaNewDevice();
     if (device == null) {
-        cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA device");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA device");
         return (struct BtrcGpuDevice*)0;
     }
     if (!cudaIdentify(device, ordinal, error)) {
@@ -2516,7 +2507,7 @@ enum {
     struct CudaState* state = cudaState(device);
     struct CudaSubmission* submission = (struct CudaSubmission*)calloc((size_t)1, sizeof(struct CudaSubmission));
     if (submission == null || !cudaCheck(error, cudaPush(state->context), "cuCtxPushCurrent")) {
-        if (submission == null) { cudaFail(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA submission"); }
+        if (submission == null) { driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA submission"); }
         free(submission);
         cudaUnlock(device);
         return (struct BtrcGpuFence*)0;
@@ -2544,12 +2535,12 @@ enum {
     (void)offset;
     /* CUDA launches take their grid from the host. Reading it from device
      * memory would block batch_submit on the work that produces it. */
-    cudaFailName(error, BTRC_GPU_UNSUPPORTED, "shader '%s': a CUDA device has no indirect dispatch", pipeline->shader->name);
+    driver_error1(error, BTRC_GPU_UNSUPPORTED, "shader '%s': a CUDA device has no indirect dispatch", driver_string(pipeline->shader->name));
     return false;
 }
 
 @noThrow bool cudaNoRendering(struct BtrcGpuError* error, const char* what) {
-    cudaFailName(error, BTRC_GPU_UNSUPPORTED, "a CUDA device runs compute only and has no %s", what);
+    driver_error1(error, BTRC_GPU_UNSUPPORTED, "a CUDA device runs compute only and has no %s", driver_string(what));
     return false;
 }
 

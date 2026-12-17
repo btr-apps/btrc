@@ -13,83 +13,13 @@
 #include <windowsx.h>
 #include <oleacc.h>
 
-static BtrcShimControl* winAllocateControl(void);
-static void* winCreateHandle(const BtrcShimControl* control, const void* title, const void* hostClass);
-static void winAttachControl(BtrcShimControl* control, void* handle);
-static void winSubclass(BtrcShimControl* control, void* handle);
-static void winDestroyHandle(void* handle);
-static void winReleaseHost(BtrcShimControl* control);
 static void btrcWinForget(BtrcShimControl* control);
-static void* winCurrentFont(void* handle);
-static void winUseFont(void* handle, void* font, bool redraw);
-static void winSetRange(void* handle, bool slider, int range);
-static void winSetLevel(void* handle, int position, bool warning, bool critical);
-static void winSetScroll(void* handle, int last, uint32_t page, int position);
 static void btrcWinSelectApplyHeight(BtrcShimControl* control, int height);
-static void winControlVisible(void* handle, bool visible);
-static void* winSiblingAbove(void* handle);
-static bool winPosition(void** batch, const BtrcShimControl* control, void* above, bool restack);
-static void winRaiseToolbar(void* window, void* toolbar);
-struct WinRect;
-struct WinControlFrame;
-struct WinCapture;
-struct WinHoleSearch;
 static BtrcShimControl* btrcWinControlOf(HWND handle);
-static bool winChildStyle(void* handle) { return (GetWindowLongPtrW(handle, GWL_STYLE) & WS_CHILD) != 0; }
-static bool winVisibleStyle(void* handle) { return (GetWindowLongPtrW(handle, GWL_STYLE) & WS_VISIBLE) != 0; }
-static struct WinRect winMappedHole(void* handle, void* top, const BtrcWinHole* hole);
-static void* winClientRegion(void* handle);
-static void winVisitHoles(struct WinHoleSearch* search);
-static bool winReadFrame(void* window, void* handle, struct WinRect* frame, struct WinRect* client);
-static bool winPrintControl(void* drawing, const struct WinControlFrame* item, const struct WinCapture* capture);
-static void winInvalidate(void* handle);
-static int winClientWidth(void* handle);
-static bool winAltDown(void);
-static void winClick(void* handle);
 static double btrcWinSliderAt(const BtrcShimControl* slider, int x);
-static void winRedrawEnabled(void* handle, bool enabled);
-static void winRedrawAll(void* handle);
-static void winButtonMargin(void* handle, int margin);
-static void winLabelStyle(void* handle, int alignment, bool wrapping);
-struct WinTextSelection;
-static void winReadSelection(void* handle, struct WinTextSelection* selection);
-static void winWriteSelection(void* handle, const struct WinTextSelection* selection);
-static void* winCreateEdit(void* old, int alignment, bool borderless, const void* text);
-static bool winIsChecked(void* handle);
-static int winMenuSelection(void* handle);
-static bool winMenuOpen(void* handle);
-static bool winEscapeDown(void);
-static void winMenuSelect(void* handle, int index);
-static int winTrackPosition(void* handle);
-static void winSliderShow(void* handle, int position);
-static void winSetButtonState(void* handle, bool selected);
-static void winSetToolTip(void* handle, void* title);
-static void winButtonCenter(void* handle, bool centered);
-static void winSpinnerRun(void* handle, bool running, int interval);
-static void winSpinnerColor(void* handle, bool custom, uint32_t color);
-static void winDismissMenu(void* handle);
-static void winSetCheck(void* handle, bool checked);
 static void btrcWinAnnounce(BtrcShimControl* control);
-static void winSetBorderless(void* handle, bool borderless);
-static void winSetCue(void* handle, void* text);
-static int winMenuWidth(BtrcShimControl* control, int index);
-static int winScrollThickness(bool vertical);
-static int winButtonHeight(void* handle);
-static int winMeasureLabel(BtrcShimControl* control, const void* label, int width, int* height);
-static void winMenuClear(void* handle);
-static bool winMenuAdd(void* handle, void* label);
-static void winMenuShow(void* handle, int index, void* cue, bool available);
-static void winApplyText(void* handle, void* text);
-static bool winDifferentText(const void* text, const void* present);
 static uint32_t btrcWinTextColour(void);
-static uint32_t winDisabledColour(void);
-static void winFillBackground(void* drawing, const struct WinRect* area);
-static void winDrawFigure(void* drawing, const struct WinRect* area, int radius, uint32_t fill, bool outline, uint32_t border, bool ellipse);
-static void winDrawDivider(void* drawing, int x, int top, int bottom, uint32_t colour);
-static void winDrawCaption(void* drawing, const struct WinRect* area, const void* title, uint32_t colour, bool left);
-static bool winLeftAligned(void* handle);
-static bool winBeginSymbol(void* drawing, const struct WinRect* area, uint32_t colour);
-static struct WinRect winThumbBounds(void* handle);
+
 #include "Win32ControlsPolicy.generated.h"
 
 _Static_assert(WIN_REGION_AND == RGN_AND && WIN_REGION_DIFF == RGN_DIFF, "Win32 region operations");
@@ -146,6 +76,8 @@ typedef struct WinNativeControl {
 static HWND btrcWinNursery;
 static HWND btrcWinToolTips;
 
+static bool winChildStyle(void* handle) { return (GetWindowLongPtrW(handle, GWL_STYLE) & WS_CHILD) != 0; }
+static bool winVisibleStyle(void* handle) { return (GetWindowLongPtrW(handle, GWL_STYLE) & WS_VISIBLE) != 0; }
 static void winInvalidate(void* handle) { InvalidateRect(handle, NULL, TRUE); }
 static bool winAltDown(void) { return GetKeyState(VK_MENU) < 0; }
 static void winClick(void* handle) { SendMessageW(handle, BM_CLICK, 0u, 0); }

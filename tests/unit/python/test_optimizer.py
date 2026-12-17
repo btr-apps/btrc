@@ -33,6 +33,7 @@ from src.compiler.python.ir.nodes import (
     IRReturn,
     IRStructDef,
     IRStructField,
+    IRStructForward,
     IRTaggedUnionDef,
     IRTaggedUnionVariant,
     IRTypedefDef,
@@ -630,6 +631,18 @@ def test_structured_runtime_call_rematerializes_catalog_closure_without_dce():
     assert names.index("__btrc_close_descriptor_range") < names.index("__btrc_close_descriptors_except")
     assert IRInclude(header="errno.h") in module.preprocessor_decls
     assert IRInclude(header="unistd.h") in module.preprocessor_decls
+
+
+def test_local_forward_keeps_runtime_record_opaque():
+    def helpers(forwards):
+        entry = _fn("visit")
+        entry.params = [IRParam(CType("BtrcCycleIndex*"), "index")]
+        module = IRModule(struct_forwards=forwards, function_defs=[entry])
+        IROptimizer(module, dce=False).optimize()
+        return {helper.name for helper in module.helper_decls}
+
+    assert "__btrc_CyclePolicy_types" in helpers([])
+    assert "__btrc_CyclePolicy_types" not in helpers([IRStructForward("BtrcCycleIndex")])
 
 
 def test_live_runtime_object_reference_rematerializes_catalog_provider():

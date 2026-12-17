@@ -13,13 +13,9 @@ typedef struct WosOpenMode WosOpenMode;
 #define BTRC_FWD_WosAncestor
 typedef struct WosAncestor WosAncestor;
 #endif
-#ifndef BTRC_FWD_WosStorage
-#define BTRC_FWD_WosStorage
-typedef struct WosStorage WosStorage;
-#endif
-#ifndef BTRC_FWD_WosEntry
-#define BTRC_FWD_WosEntry
-typedef struct WosEntry WosEntry;
+#ifndef BTRC_FWD_windows_daemon_file_owner
+#define BTRC_FWD_windows_daemon_file_owner
+typedef struct __btrc_windows_daemon_file_owner __btrc_windows_daemon_file_owner;
 #endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0
@@ -39,6 +35,7 @@ typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1
 #endif
 
 enum {
+    WS_READONLY = 1,
     WS_KIND = 0,
     WS_VOLUME = 2,
     WS_ID = 3,
@@ -148,7 +145,7 @@ struct WosAncestor {
     long long identity[14];
 };
 
-struct WosStorage {
+struct __btrc_windows_daemon_file_owner {
     void* handle;
     WosAncestor* directories;
     size_t count;
@@ -163,43 +160,48 @@ struct WosStorage {
     bool poisoned;
 };
 
-struct WosEntry {
-    uint32_t present;
-    uint32_t kind;
-    uint64_t volume;
-    unsigned char id[16];
-};
-
+static inline int storageNativeIdentity(void* handle, uint64_t* volume, unsigned char* id, __btrc_windows_launch_error_t* error);
+static inline int storageNativeOpen(void* parent, const char* name, WosOpenMode plan, void* descriptor, void** output, __btrc_windows_launch_error_t* error);
+static inline bool storageSurrogate(long long tag);
 static inline WosFailure storageStatus(int status, uint32_t nativeCode);
 static inline WosFailure storageDiagnostic(int reason, int status, uint32_t lastError);
+static inline int storageError(__btrc_windows_launch_error_t* error, int reason, int status, uint32_t ownership);
+static inline bool storageDeleteRefused(int status);
 static inline WosOpenMode storageMode(int mode);
-static inline int storagePathHandle(void* parent, const char* name, int mode, void** output, void* error);
-static inline uint32_t storageClaim(const WosStorage* file);
-static inline int storageReject(const WosStorage* file, void* error, int reason);
-static inline int storageRelease(WosStorage* file, void* error);
+static inline int storagePathHandle(void* parent, const char* name, int mode, void** output, __btrc_windows_launch_error_t* error);
+static inline uint32_t storageClaim(const __btrc_windows_daemon_file_owner* file);
+static inline int storageReject(const __btrc_windows_daemon_file_owner* file, __btrc_windows_launch_error_t* error, int reason);
+static inline int storageRelease(__btrc_windows_daemon_file_owner* file, __btrc_windows_launch_error_t* error);
 static inline bool storageSameIdentity(const long long* a, const long long* b);
-static inline int storageMatchImage(void* verified, void* observed, void* error);
-static inline int storageInspect(void* handle, long long* fields, bool directory, bool leaf, void* error);
-static inline int storageCheck(WosStorage* file, void* error);
+static inline int storageMatchImage(void* verified, void* observed, __btrc_windows_launch_error_t* error);
+static inline int storageInspect(void* handle, long long* fields, bool directory, bool leaf, __btrc_windows_launch_error_t* error);
+static inline int storageCheck(__btrc_windows_daemon_file_owner* file, __btrc_windows_launch_error_t* error);
 static inline bool storageSeparator(char value);
 static inline int storageRoot(char* path, size_t size);
-static inline int storageWalk(WosStorage* file, char* path, size_t size, void* error);
-static inline int storageInherit(WosStorage* file, const WosStorage* directory, char* name, void* error);
-static inline int storageMatch(void* handle, uint64_t expectedVolume, const unsigned char* expectedId, void* error);
-static inline int storageLeaf(WosStorage* file, const char* name, const WosEntry* expected, void* error);
-static inline int storageOpen(WosStorage* directory, const unsigned char* name, size_t size, uint32_t access, const WosEntry* expected, WosStorage** result, void* error);
-static inline int storageRequest(int kind, WosStorage* directory, const unsigned char* name, size_t size, uint32_t access, const WosEntry* expected, WosStorage** output, void* error);
-static inline int storagePath(WosStorage* directory, unsigned char* buffer, size_t capacity, size_t* required, void* error);
-static inline int storageIdentity(WosStorage* file, WosEntry* entry, void* error);
-static inline int storagePending(WosStorage* directory, bool restart, void* error);
-static inline bool storageCloseProbe(WosStorage* directory);
-static inline int storageProbe(WosStorage* directory, unsigned char* buffer, size_t capacity, size_t* required, WosEntry* entry, void* error);
-static inline int storageNext(WosStorage* directory, uint32_t restart, unsigned char* buffer, size_t capacity, size_t* required, WosEntry* entry, void* error);
-static inline int storageTransfer(WosStorage* file, uint64_t offset, unsigned char* destination, const unsigned char* source, size_t size, size_t* transferred, bool writing, void* error);
+static inline int storageWalk(__btrc_windows_daemon_file_owner* file, char* path, size_t size, __btrc_windows_launch_error_t* error);
+static inline int storageInherit(__btrc_windows_daemon_file_owner* file, const __btrc_windows_daemon_file_owner* directory, char* name, __btrc_windows_launch_error_t* error);
+static inline int storageMatch(void* handle, uint64_t expectedVolume, const unsigned char* expectedId, __btrc_windows_launch_error_t* error);
+static inline int storageLeaf(__btrc_windows_daemon_file_owner* file, const char* name, const __btrc_windows_daemon_directory_entry* expected, __btrc_windows_launch_error_t* error);
+static inline int storageOpen(__btrc_windows_daemon_file_owner* directory, const unsigned char* name, size_t size, uint32_t access, const __btrc_windows_daemon_directory_entry* expected, __btrc_windows_daemon_file_owner** result, __btrc_windows_launch_error_t* error);
+static inline int storageRequest(int kind, __btrc_windows_daemon_file_owner* directory, const unsigned char* name, size_t size, uint32_t access, const __btrc_windows_daemon_directory_entry* expected, __btrc_windows_daemon_file_owner** output, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_directory_path(__btrc_windows_daemon_file_owner* directory, unsigned char* buffer, size_t capacity, size_t* required, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_file_identity(__btrc_windows_daemon_file_owner* file, __btrc_windows_daemon_directory_entry* entry, __btrc_windows_launch_error_t* error);
+static inline int storagePending(__btrc_windows_daemon_file_owner* directory, bool restart, __btrc_windows_launch_error_t* error);
+static inline bool storageCloseProbe(__btrc_windows_daemon_file_owner* directory);
+static inline int storageProbe(__btrc_windows_daemon_file_owner* directory, unsigned char* buffer, size_t capacity, size_t* required, __btrc_windows_daemon_directory_entry* entry, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_directory_next(__btrc_windows_daemon_file_owner* directory, uint32_t restart, unsigned char* buffer, size_t capacity, size_t* required, __btrc_windows_daemon_directory_entry* entry, __btrc_windows_launch_error_t* error);
+static inline int storageTransfer(__btrc_windows_daemon_file_owner* file, uint64_t offset, unsigned char* destination, const unsigned char* source, size_t size, size_t* transferred, bool writing, __btrc_windows_launch_error_t* error);
 static inline bool storageSameRecord(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 expected, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 received);
-static inline int storageOpenRecord(const unsigned char* path, size_t size, const unsigned char* token, uint32_t pid, WosStorage** output, void* error);
-static inline int storageFlush(WosStorage* file, void* error);
-static inline int storageDispose(WosStorage* file, uint32_t* state, unsigned int readOnly, void* error);
+int __btrc_windows_daemon_record_open(const unsigned char* path, size_t size, const unsigned char token[16], uint32_t pid, __btrc_windows_daemon_file_owner** output, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_file_flush(__btrc_windows_daemon_file_owner* file, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_file_dispose(__btrc_windows_daemon_file_owner* file, uint32_t* state, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_directory_open(const unsigned char* path, size_t size, uint32_t create, __btrc_windows_daemon_file_owner** out, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_control_open(const unsigned char* path, size_t size, uint32_t access, __btrc_windows_daemon_file_owner** out, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_control_open_at(__btrc_windows_daemon_file_owner* directory, const unsigned char* name, size_t size, uint32_t access, const __btrc_windows_daemon_directory_entry* expected, __btrc_windows_daemon_file_owner** out, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_log_open(const unsigned char* path, size_t size, __btrc_windows_daemon_file_owner** out, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_file_read(__btrc_windows_daemon_file_owner* file, uint64_t offset, unsigned char* buffer, size_t capacity, size_t* transferred, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_file_write(__btrc_windows_daemon_file_owner* file, uint64_t offset, const unsigned char* buffer, size_t size, size_t* transferred, __btrc_windows_launch_error_t* error);
+int __btrc_windows_daemon_file_close(__btrc_windows_daemon_file_owner** file, __btrc_windows_launch_error_t* error);
 static inline bool WindowsStoragePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q1k0 src);
 static inline bool WindowsStoragePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
 
@@ -321,6 +323,26 @@ static inline WosFailure storageDiagnostic(int reason, int status, uint32_t last
     }
 }
 
+static inline int storageError(__btrc_windows_launch_error_t* error, int reason, int status, uint32_t ownership) {
+    int __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    unsigned int __btrc_call_operand_3;
+    WosFailure __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = reason));
+    (void)((__btrc_call_operand_2 = status));
+    (void)((__btrc_call_operand_3 = GetLastError()));
+    (void)((__btrc_call_result_4 = storageDiagnostic(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    WosFailure failure = __btrc_call_result_4;
+    (void)(wosOwnership(error, ownership));
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = wosPublish(error, failure)));
+    return __btrc_call_result_5;
+}
+
+static inline bool storageDeleteRefused(int status) {
+    return (((status == BTRC_WOS_ERROR_INVALID_PARAMETER) || (status == BTRC_WOS_ERROR_NOT_SUPPORTED)) || (status == BTRC_WOS_ERROR_INVALID_FUNCTION));
+}
+
 static inline WosOpenMode storageMode(int mode) {
     WosOpenMode plan = (WosOpenMode){.shape = WS_ANY_SHAPE, .rights = 0, .disposition = WS_OPEN_EXISTING, .shareWrites = true};
     if (mode == WS_PROBE) {
@@ -364,7 +386,7 @@ static inline WosOpenMode storageMode(int mode) {
     return plan;
 }
 
-static inline int storagePathHandle(void* parent, const char* name, int mode, void** output, void* error) {
+static inline int storagePathHandle(void* parent, const char* name, int mode, void** output, __btrc_windows_launch_error_t* error) {
     WosOpenMode plan = storageMode(mode);
     void* descriptor = NULL;
     int status = 0;
@@ -373,7 +395,7 @@ static inline int storagePathHandle(void* parent, const char* name, int mode, vo
         (void)((__btrc_call_result_1 = btrcWinPrivateDescriptor(((plan.shape == WS_DIRECTORY_SHAPE) ? 1 : 0), (&descriptor))));
         (void)((status = __btrc_call_result_1));
     }
-    void* __btrc_call_operand_2;
+    __btrc_windows_launch_error_t* __btrc_call_operand_2;
     WosFailure __btrc_call_operand_3;
     int __btrc_call_result_4;
     int __btrc_cond_value_5;
@@ -392,15 +414,15 @@ static inline int storagePathHandle(void* parent, const char* name, int mode, vo
     return result;
 }
 
-static inline uint32_t storageClaim(const WosStorage* file) {
+static inline uint32_t storageClaim(const __btrc_windows_daemon_file_owner* file) {
     if (file == NULL) {
         return 0U;
     }
     return (file->poisoned ? 2U : 1U);
 }
 
-static inline int storageReject(const WosStorage* file, void* error, int reason) {
-    void* __btrc_call_operand_1;
+static inline int storageReject(const __btrc_windows_daemon_file_owner* file, __btrc_windows_launch_error_t* error, int reason) {
+    __btrc_windows_launch_error_t* __btrc_call_operand_1;
     int __btrc_call_operand_2;
     int __btrc_call_operand_3;
     uint32_t __btrc_call_operand_4;
@@ -413,7 +435,7 @@ static inline int storageReject(const WosStorage* file, void* error, int reason)
     return __btrc_call_result_5;
 }
 
-static inline int storageRelease(WosStorage* file, void* error) {
+static inline int storageRelease(__btrc_windows_daemon_file_owner* file, __btrc_windows_launch_error_t* error) {
     if (file == NULL) {
         return 0;
     }
@@ -455,7 +477,7 @@ static inline bool storageSameIdentity(const long long* a, const long long* b) {
     return ((((a[WS_VOLUME] == b[WS_VOLUME]) && (a[WS_ID] == b[WS_ID])) && (a[WS_HIGH] == b[WS_HIGH])) && (a[WS_TAG] == b[WS_TAG]));
 }
 
-static inline int storageMatchImage(void* verified, void* observed, void* error) {
+static inline int storageMatchImage(void* verified, void* observed, __btrc_windows_launch_error_t* error) {
     long long expected[14];
     long long actual[14];
     int status = btrcWinDescribeHandle(verified, expected);
@@ -465,7 +487,7 @@ static inline int storageMatchImage(void* verified, void* observed, void* error)
         (void)((status = __btrc_call_result_1));
     }
     if (status != 0) {
-        void* __btrc_call_operand_2;
+        __btrc_windows_launch_error_t* __btrc_call_operand_2;
         WosFailure __btrc_call_operand_3;
         int __btrc_call_result_4;
         (void)((__btrc_call_operand_2 = error));
@@ -481,7 +503,7 @@ static inline int storageMatchImage(void* verified, void* observed, void* error)
         __btrc_cond_value_8 = (!(!(!__btrc_call_result_9)));
     }
     if (__btrc_cond_value_8) {
-        void* __btrc_call_operand_5;
+        __btrc_windows_launch_error_t* __btrc_call_operand_5;
         WosFailure __btrc_call_operand_6;
         int __btrc_call_result_7;
         (void)((__btrc_call_operand_5 = error));
@@ -492,7 +514,7 @@ static inline int storageMatchImage(void* verified, void* observed, void* error)
     return 0;
 }
 
-static inline int storageInspect(void* handle, long long* fields, bool directory, bool leaf, void* error) {
+static inline int storageInspect(void* handle, long long* fields, bool directory, bool leaf, __btrc_windows_launch_error_t* error) {
     int status = btrcWinDescribeHandle(handle, fields);
     if ((status == 0) && leaf) {
         int __btrc_call_result_1;
@@ -525,7 +547,7 @@ static inline int storageInspect(void* handle, long long* fields, bool directory
     return 0;
 }
 
-static inline int storageCheck(WosStorage* file, void* error) {
+static inline int storageCheck(__btrc_windows_daemon_file_owner* file, __btrc_windows_launch_error_t* error) {
     if (file == NULL) {
         int __btrc_call_result_1;
         (void)((__btrc_call_result_1 = storageReject(file, error, WS_INVALID)));
@@ -546,7 +568,7 @@ static inline int storageCheck(WosStorage* file, void* error) {
     int __btrc_call_result_4;
     (void)((__btrc_call_result_4 = storageInspect(file->handle, current, directory, true, error)));
     if (__btrc_call_result_4 != 0) {
-        (void)(storageOwnership(error, 1U));
+        (void)(wosOwnership(error, 1U));
         return (-1);
     }
     bool __btrc_call_result_6;
@@ -564,7 +586,7 @@ static inline int storageCheck(WosStorage* file, void* error) {
             int __btrc_call_result_7;
             (void)((__btrc_call_result_7 = storageInspect(held->handle, fields, true, false, error)));
             if (__btrc_call_result_7 != 0) {
-                (void)(storageOwnership(error, 1U));
+                (void)(wosOwnership(error, 1U));
                 return (-1);
             }
             bool __btrc_call_result_9;
@@ -642,7 +664,7 @@ static inline int storageRoot(char* path, size_t size) {
     return root;
 }
 
-static inline int storageWalk(WosStorage* file, char* path, size_t size, void* error) {
+static inline int storageWalk(__btrc_windows_daemon_file_owner* file, char* path, size_t size, __btrc_windows_launch_error_t* error) {
     size_t capacity = 1;
     {
         size_t index = 0;
@@ -654,7 +676,7 @@ static inline int storageWalk(WosStorage* file, char* path, size_t size, void* e
             }
         }
     }
-    WosStorage* __btrc_call_operand_2;
+    __btrc_windows_daemon_file_owner* __btrc_call_operand_2;
     WosAncestor* __btrc_call_result_3;
     (void)(((__btrc_call_operand_2 = file), (__btrc_call_result_3 = (__btrc_call_operand_2->directories = ((WosAncestor*)calloc(capacity, sizeof(WosAncestor))))), __btrc_call_result_3));
     if (file->directories == NULL) {
@@ -712,7 +734,7 @@ static inline int storageWalk(WosStorage* file, char* path, size_t size, void* e
     return ((int)component);
 }
 
-static inline int storageInherit(WosStorage* file, const WosStorage* directory, char* name, void* error) {
+static inline int storageInherit(__btrc_windows_daemon_file_owner* file, const __btrc_windows_daemon_file_owner* directory, char* name, __btrc_windows_launch_error_t* error) {
     int __btrc_call_result_2;
     (void)((__btrc_call_result_2 = btrcWinValidComponent(name)));
     if (__btrc_call_result_2 == 0) {
@@ -721,7 +743,7 @@ static inline int storageInherit(WosStorage* file, const WosStorage* directory, 
         return __btrc_call_result_1;
     }
     size_t capacity = (directory->count + ((size_t)1));
-    WosStorage* __btrc_call_operand_3;
+    __btrc_windows_daemon_file_owner* __btrc_call_operand_3;
     WosAncestor* __btrc_call_result_4;
     (void)(((__btrc_call_operand_3 = file), (__btrc_call_result_4 = (__btrc_call_operand_3->directories = ((WosAncestor*)calloc(capacity, sizeof(WosAncestor))))), __btrc_call_result_4));
     if (file->directories == NULL) {
@@ -739,25 +761,33 @@ static inline int storageInherit(WosStorage* file, const WosStorage* directory, 
                 (void)((identity = directory->directories[index].identity));
             }
             WosAncestor* held = (&file->directories[index]);
-            int __btrc_call_result_6;
-            (void)((__btrc_call_result_6 = storageCloneHandle(source, (&held->handle), error)));
-            if (__btrc_call_result_6 != 0) {
-                return (-1);
+            bool __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = launchDuplicateHandle(source, (&held->handle))));
+            if (!__btrc_call_result_10) {
+                __btrc_windows_launch_error_t* __btrc_call_operand_6;
+                WosFailure __btrc_call_operand_7;
+                int __btrc_call_result_8;
+                (void)((__btrc_call_operand_6 = error));
+                unsigned int __btrc_call_result_9;
+                (void)((__btrc_call_result_9 = GetLastError()));
+                (void)((__btrc_call_operand_7 = wosNative(BTRC_WOS_STAGE_DIRECTORY, __btrc_call_result_9)));
+                (void)((__btrc_call_result_8 = wosPublish(__btrc_call_operand_6, __btrc_call_operand_7)));
+                return __btrc_call_result_8;
             }
             (void)((file->count++));
-            btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 __btrc_call_operand_7;
-            btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q1k0 __btrc_call_operand_8;
-            bool __btrc_call_result_9;
-            (void)((__btrc_call_operand_7 = (btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0){.data = held->identity, .length = ((size_t)14)}));
-            (void)((__btrc_call_operand_8 = (btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q1k0){.data = identity, .length = ((size_t)WS_FIELDS)}));
-            (void)((__btrc_call_result_9 = WindowsStoragePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0(__btrc_call_operand_7, __btrc_call_operand_8)));
-            (void)(__btrc_call_result_9);
+            btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 __btrc_call_operand_11;
+            btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q1k0 __btrc_call_operand_12;
+            bool __btrc_call_result_13;
+            (void)((__btrc_call_operand_11 = (btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0){.data = held->identity, .length = ((size_t)14)}));
+            (void)((__btrc_call_operand_12 = (btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q1k0){.data = identity, .length = ((size_t)WS_FIELDS)}));
+            (void)((__btrc_call_result_13 = WindowsStoragePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0(__btrc_call_operand_11, __btrc_call_operand_12)));
+            (void)(__btrc_call_result_13);
         }
     }
     return 0;
 }
 
-static inline int storageMatch(void* handle, uint64_t expectedVolume, const unsigned char* expectedId, void* error) {
+static inline int storageMatch(void* handle, uint64_t expectedVolume, const unsigned char* expectedId, __btrc_windows_launch_error_t* error) {
     uint64_t volume = 0ULL;
     unsigned char id[16];
     int __btrc_call_result_1;
@@ -773,7 +803,7 @@ static inline int storageMatch(void* handle, uint64_t expectedVolume, const unsi
     return 0;
 }
 
-static inline int storageLeaf(WosStorage* file, const char* name, const WosEntry* expected, void* error) {
+static inline int storageLeaf(__btrc_windows_daemon_file_owner* file, const char* name, const __btrc_windows_daemon_directory_entry* expected, __btrc_windows_launch_error_t* error) {
     void* parent = file->directories[(file->count - ((size_t)1))].handle;
     bool directory = (((unsigned int)file->access) >= ((unsigned int)WS_DIRECTORY));
     if (!directory) {
@@ -812,13 +842,13 @@ static inline int storageLeaf(WosStorage* file, const char* name, const WosEntry
     }
     if (expected != NULL) {
         int __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = storageMatch(file->handle, expected->volume, expected->id, error)));
+        (void)((__btrc_call_result_7 = storageMatch(file->handle, expected->volume, expected->file_id, error)));
         return __btrc_call_result_7;
     }
     return 0;
 }
 
-static inline int storageOpen(WosStorage* directory, const unsigned char* name, size_t size, uint32_t access, const WosEntry* expected, WosStorage** result, void* error) {
+static inline int storageOpen(__btrc_windows_daemon_file_owner* directory, const unsigned char* name, size_t size, uint32_t access, const __btrc_windows_daemon_directory_entry* expected, __btrc_windows_daemon_file_owner** result, __btrc_windows_launch_error_t* error) {
     if (directory != NULL) {
         int __btrc_call_result_1;
         (void)((__btrc_call_result_1 = storageCheck(directory, error)));
@@ -832,7 +862,7 @@ static inline int storageOpen(WosStorage* directory, const unsigned char* name, 
         }
     }
     char* path = ((char*)malloc((size + ((size_t)1))));
-    WosStorage* file = ((WosStorage*)calloc(((size_t)1), sizeof(WosStorage)));
+    __btrc_windows_daemon_file_owner* file = ((__btrc_windows_daemon_file_owner*)calloc(((size_t)1), sizeof(__btrc_windows_daemon_file_owner)));
     if ((path == NULL) || (file == NULL)) {
         (void)(free(path));
         (void)(free(file));
@@ -881,17 +911,18 @@ static inline int storageOpen(WosStorage* directory, const unsigned char* name, 
         if (__btrc_call_result_14 == 0) {
             (void)((file = NULL));
         }
-        void* __btrc_call_operand_15;
+        __btrc_windows_launch_error_t* __btrc_call_operand_15;
         uint32_t __btrc_call_operand_16;
         (void)((__btrc_call_operand_15 = error));
         (void)((__btrc_call_operand_16 = storageClaim(file)));
-        (void)(storageOwnership(__btrc_call_operand_15, __btrc_call_operand_16));
+        (void)(wosOwnership(__btrc_call_operand_15, __btrc_call_operand_16));
     }
     (void)(((*result) = file));
     return status;
 }
 
-static inline int storageRequest(int kind, WosStorage* directory, const unsigned char* name, size_t size, uint32_t access, const WosEntry* expected, WosStorage** output, void* error) {
+static inline int storageRequest(int kind, __btrc_windows_daemon_file_owner* directory, const unsigned char* name, size_t size, uint32_t access, const __btrc_windows_daemon_directory_entry* expected, __btrc_windows_daemon_file_owner** output, __btrc_windows_launch_error_t* error) {
+    (void)(btrc_wos_clear(error));
     if (output != NULL) {
         (void)(((*output) = NULL));
     }
@@ -935,7 +966,7 @@ static inline int storageRequest(int kind, WosStorage* directory, const unsigned
             __btrc_cond_value_9 = (!(!(!__btrc_call_result_10)));
         }
         if (__btrc_cond_value_9) {
-            void* __btrc_call_operand_6;
+            __btrc_windows_launch_error_t* __btrc_call_operand_6;
             WosFailure __btrc_call_operand_7;
             int __btrc_call_result_8;
             (void)((__btrc_call_operand_6 = error));
@@ -949,7 +980,8 @@ static inline int storageRequest(int kind, WosStorage* directory, const unsigned
     return __btrc_call_result_11;
 }
 
-static inline int storagePath(WosStorage* directory, unsigned char* buffer, size_t capacity, size_t* required, void* error) {
+int __btrc_windows_daemon_directory_path(__btrc_windows_daemon_file_owner* directory, unsigned char* buffer, size_t capacity, size_t* required, __btrc_windows_launch_error_t* error) {
+    (void)(btrc_wos_clear(error));
     if (required != NULL) {
         (void)(((*required) = ((size_t)0)));
     }
@@ -986,7 +1018,11 @@ static inline int storagePath(WosStorage* directory, unsigned char* buffer, size
     return 0;
 }
 
-static inline int storageIdentity(WosStorage* file, WosEntry* entry, void* error) {
+int __btrc_windows_daemon_file_identity(__btrc_windows_daemon_file_owner* file, __btrc_windows_daemon_directory_entry* entry, __btrc_windows_launch_error_t* error) {
+    (void)(btrc_wos_clear(error));
+    if (entry != NULL) {
+        (void)(memset(entry, 0, sizeof(__btrc_windows_daemon_directory_entry)));
+    }
     if (entry == NULL) {
         int __btrc_call_result_1;
         (void)((__btrc_call_result_1 = storageReject(file, error, WS_INVALID)));
@@ -998,9 +1034,9 @@ static inline int storageIdentity(WosStorage* file, WosEntry* entry, void* error
         return (-1);
     }
     int __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = storageNativeIdentity(file->handle, (&entry->volume), entry->id, error)));
+    (void)((__btrc_call_result_3 = storageNativeIdentity(file->handle, (&entry->volume), entry->file_id, error)));
     if (__btrc_call_result_3 != 0) {
-        (void)(storageOwnership(error, 1U));
+        (void)(wosOwnership(error, 1U));
         return (-1);
     }
     (void)((entry->kind = ((uint32_t)file->identity[WS_KIND])));
@@ -1008,14 +1044,14 @@ static inline int storageIdentity(WosStorage* file, WosEntry* entry, void* error
     return 0;
 }
 
-static inline int storagePending(WosStorage* directory, bool restart, void* error) {
+static inline int storagePending(__btrc_windows_daemon_file_owner* directory, bool restart, __btrc_windows_launch_error_t* error) {
     if (((unsigned int)directory->access) < ((unsigned int)WS_DIRECTORY)) {
         int __btrc_call_result_1;
         (void)((__btrc_call_result_1 = storageReject(directory, error, WS_INVALID)));
         return __btrc_call_result_1;
     }
     if (directory->cursor == NULL) {
-        WosStorage* __btrc_call_operand_2;
+        __btrc_windows_daemon_file_owner* __btrc_call_operand_2;
         void* __btrc_call_result_3;
         (void)((__btrc_call_operand_2 = directory));
         void* __btrc_call_result_4;
@@ -1054,7 +1090,7 @@ static inline int storagePending(WosStorage* directory, bool restart, void* erro
     return 1;
 }
 
-static inline bool storageCloseProbe(WosStorage* directory) {
+static inline bool storageCloseProbe(__btrc_windows_daemon_file_owner* directory) {
     if (directory->probe == NULL) {
         return true;
     }
@@ -1068,7 +1104,7 @@ static inline bool storageCloseProbe(WosStorage* directory) {
     return true;
 }
 
-static inline int storageProbe(WosStorage* directory, unsigned char* buffer, size_t capacity, size_t* required, WosEntry* entry, void* error) {
+static inline int storageProbe(__btrc_windows_daemon_file_owner* directory, unsigned char* buffer, size_t capacity, size_t* required, __btrc_windows_daemon_directory_entry* entry, __btrc_windows_launch_error_t* error) {
     int __btrc_call_result_1;
     (void)((__btrc_call_result_1 = storagePathHandle(directory->handle, directory->pendingName, WS_PROBE, (&directory->probe), error)));
     if (__btrc_call_result_1 != 0) {
@@ -1111,7 +1147,7 @@ static inline int storageProbe(WosStorage* directory, unsigned char* buffer, siz
     btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_8;
     btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_9;
     bool __btrc_call_result_10;
-    (void)((__btrc_call_operand_8 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = entry->id, .length = ((size_t)16)}));
+    (void)((__btrc_call_operand_8 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = entry->file_id, .length = ((size_t)16)}));
     (void)((__btrc_call_operand_9 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = directory->pendingId, .length = ((size_t)16)}));
     (void)((__btrc_call_result_10 = WindowsStoragePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_8, __btrc_call_operand_9)));
     (void)(__btrc_call_result_10);
@@ -1129,7 +1165,11 @@ static inline int storageProbe(WosStorage* directory, unsigned char* buffer, siz
     return 0;
 }
 
-static inline int storageNext(WosStorage* directory, uint32_t restart, unsigned char* buffer, size_t capacity, size_t* required, WosEntry* entry, void* error) {
+int __btrc_windows_daemon_directory_next(__btrc_windows_daemon_file_owner* directory, uint32_t restart, unsigned char* buffer, size_t capacity, size_t* required, __btrc_windows_daemon_directory_entry* entry, __btrc_windows_launch_error_t* error) {
+    (void)(btrc_wos_clear(error));
+    if (entry != NULL) {
+        (void)(memset(entry, 0, sizeof(__btrc_windows_daemon_directory_entry)));
+    }
     if (required != NULL) {
         (void)(((*required) = ((size_t)0)));
     }
@@ -1152,16 +1192,16 @@ static inline int storageNext(WosStorage* directory, uint32_t restart, unsigned 
         if (!directory->poisoned) {
             (void)(storageCloseProbe(directory));
         }
-        void* __btrc_call_operand_3;
+        __btrc_windows_launch_error_t* __btrc_call_operand_3;
         uint32_t __btrc_call_operand_4;
         (void)((__btrc_call_operand_3 = error));
         (void)((__btrc_call_operand_4 = storageClaim(directory)));
-        (void)(storageOwnership(__btrc_call_operand_3, __btrc_call_operand_4));
+        (void)(wosOwnership(__btrc_call_operand_3, __btrc_call_operand_4));
     }
     return status;
 }
 
-static inline int storageTransfer(WosStorage* file, uint64_t offset, unsigned char* destination, const unsigned char* source, size_t size, size_t* transferred, bool writing, void* error) {
+static inline int storageTransfer(__btrc_windows_daemon_file_owner* file, uint64_t offset, unsigned char* destination, const unsigned char* source, size_t size, size_t* transferred, bool writing, __btrc_windows_launch_error_t* error) {
     if (transferred != NULL) {
         (void)(((*transferred) = ((size_t)0)));
     }
@@ -1230,7 +1270,8 @@ static inline bool storageSameRecord(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65
     return (difference == 0U);
 }
 
-static inline int storageOpenRecord(const unsigned char* path, size_t size, const unsigned char* token, uint32_t pid, WosStorage** output, void* error) {
+int __btrc_windows_daemon_record_open(const unsigned char* path, size_t size, const unsigned char token[16], uint32_t pid, __btrc_windows_daemon_file_owner** output, __btrc_windows_launch_error_t* error) {
+    (void)(btrc_wos_clear(error));
     if (output != NULL) {
         (void)(((*output) = NULL));
     }
@@ -1242,7 +1283,7 @@ static inline int storageOpenRecord(const unsigned char* path, size_t size, cons
         __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
     }
     if (__btrc_cond_value_4) {
-        void* __btrc_call_operand_1;
+        __btrc_windows_launch_error_t* __btrc_call_operand_1;
         WosFailure __btrc_call_operand_2;
         int __btrc_call_result_3;
         (void)((__btrc_call_operand_1 = error));
@@ -1282,7 +1323,7 @@ static inline int storageOpenRecord(const unsigned char* path, size_t size, cons
         __btrc_cond_value_14 = (!(!__btrc_cond_value_15));
     }
     if (__btrc_cond_value_14) {
-        void* __btrc_call_operand_11;
+        __btrc_windows_launch_error_t* __btrc_call_operand_11;
         WosFailure __btrc_call_operand_12;
         int __btrc_call_result_13;
         (void)((__btrc_call_operand_11 = error));
@@ -1298,16 +1339,17 @@ static inline int storageOpenRecord(const unsigned char* path, size_t size, cons
         if (__btrc_call_result_16 == 0) {
             (void)(((*output) = NULL));
         }
-        void* __btrc_call_operand_17;
+        __btrc_windows_launch_error_t* __btrc_call_operand_17;
         uint32_t __btrc_call_operand_18;
         (void)((__btrc_call_operand_17 = error));
         (void)((__btrc_call_operand_18 = storageClaim((*output))));
-        (void)(storageOwnership(__btrc_call_operand_17, __btrc_call_operand_18));
+        (void)(wosOwnership(__btrc_call_operand_17, __btrc_call_operand_18));
     }
     return status;
 }
 
-static inline int storageFlush(WosStorage* file, void* error) {
+int __btrc_windows_daemon_file_flush(__btrc_windows_daemon_file_owner* file, __btrc_windows_launch_error_t* error) {
+    (void)(btrc_wos_clear(error));
     int __btrc_call_result_1;
     (void)((__btrc_call_result_1 = storageCheck(file, error)));
     if (__btrc_call_result_1 != 0) {
@@ -1327,7 +1369,8 @@ static inline int storageFlush(WosStorage* file, void* error) {
     return 0;
 }
 
-static inline int storageDispose(WosStorage* file, uint32_t* state, unsigned int readOnly, void* error) {
+int __btrc_windows_daemon_file_dispose(__btrc_windows_daemon_file_owner* file, uint32_t* state, __btrc_windows_launch_error_t* error) {
+    (void)(btrc_wos_clear(error));
     if (state == NULL) {
         int __btrc_call_result_1;
         (void)((__btrc_call_result_1 = storageReject(file, error, WS_INVALID)));
@@ -1339,7 +1382,7 @@ static inline int storageDispose(WosStorage* file, uint32_t* state, unsigned int
     if (__btrc_call_result_2 != 0) {
         return (-1);
     }
-    if (((((unsigned int)file->access) != ((unsigned int)WS_CREATE)) && (((unsigned int)file->access) != ((unsigned int)WS_REMOVE))) || (((unsigned int)(((unsigned int)file->identity[WS_ATTRIBUTES]) & readOnly)) != ((unsigned int)0U))) {
+    if (((((unsigned int)file->access) != ((unsigned int)WS_CREATE)) && (((unsigned int)file->access) != ((unsigned int)WS_REMOVE))) || (((unsigned int)(((unsigned int)file->identity[WS_ATTRIBUTES]) & WS_READONLY)) != ((unsigned int)0U))) {
         int __btrc_call_result_3;
         (void)((__btrc_call_result_3 = storageReject(file, error, WS_DENIED)));
         return __btrc_call_result_3;
@@ -1373,6 +1416,56 @@ static inline int storageDispose(WosStorage* file, uint32_t* state, unsigned int
     int __btrc_call_result_8;
     (void)((__btrc_call_result_8 = storageError(error, WS_NATIVE, status, 1U)));
     return __btrc_call_result_8;
+}
+
+int __btrc_windows_daemon_directory_open(const unsigned char* path, size_t size, uint32_t create, __btrc_windows_daemon_file_owner** out, __btrc_windows_launch_error_t* error) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = storageRequest(WS_DIRECTORY_PATH, NULL, path, size, create, NULL, out, error)));
+    return __btrc_call_result_1;
+}
+
+int __btrc_windows_daemon_control_open(const unsigned char* path, size_t size, uint32_t access, __btrc_windows_daemon_file_owner** out, __btrc_windows_launch_error_t* error) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = storageRequest(WS_CONTROL_PATH, NULL, path, size, access, NULL, out, error)));
+    return __btrc_call_result_1;
+}
+
+int __btrc_windows_daemon_control_open_at(__btrc_windows_daemon_file_owner* directory, const unsigned char* name, size_t size, uint32_t access, const __btrc_windows_daemon_directory_entry* expected, __btrc_windows_daemon_file_owner** out, __btrc_windows_launch_error_t* error) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = storageRequest(WS_CONTROL_CHILD, directory, name, size, access, expected, out, error)));
+    return __btrc_call_result_1;
+}
+
+int __btrc_windows_daemon_log_open(const unsigned char* path, size_t size, __btrc_windows_daemon_file_owner** out, __btrc_windows_launch_error_t* error) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = storageRequest(WS_LOG_PATH, NULL, path, size, 0U, NULL, out, error)));
+    return __btrc_call_result_1;
+}
+
+int __btrc_windows_daemon_file_read(__btrc_windows_daemon_file_owner* file, uint64_t offset, unsigned char* buffer, size_t capacity, size_t* transferred, __btrc_windows_launch_error_t* error) {
+    (void)(btrc_wos_clear(error));
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = storageTransfer(file, offset, buffer, NULL, capacity, transferred, false, error)));
+    return __btrc_call_result_1;
+}
+
+int __btrc_windows_daemon_file_write(__btrc_windows_daemon_file_owner* file, uint64_t offset, const unsigned char* buffer, size_t size, size_t* transferred, __btrc_windows_launch_error_t* error) {
+    (void)(btrc_wos_clear(error));
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = storageTransfer(file, offset, NULL, buffer, size, transferred, true, error)));
+    return __btrc_call_result_1;
+}
+
+int __btrc_windows_daemon_file_close(__btrc_windows_daemon_file_owner** file, __btrc_windows_launch_error_t* error) {
+    (void)(btrc_wos_clear(error));
+    if (file == NULL) {
+        return 0;
+    }
+    int status = storageRelease((*file), error);
+    if (status == 0) {
+        (void)(((*file) = NULL));
+    }
+    return status;
 }
 
 static inline bool WindowsStoragePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t34_b18_6c6f6e67206c6f6e67p0n0o0a0q1k0 src) {

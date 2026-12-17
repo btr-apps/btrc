@@ -18,7 +18,6 @@
 
 #include "CudaCollective.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -81,10 +80,6 @@ static int collectiveWait(BtrcGpuFence* fence, uint64_t timeout, BtrcGpuError* e
 
 static void collectiveRelease(BtrcGpuFence* fence) { btrc_gpu_cuda_driver()->fence_destroy(fence); }
 
-#define collectiveMessage snprintf
-#define collectiveIndex snprintf
-#define collectiveError snprintf
-#define collectiveSize snprintf
 #define collectiveGetVersion nccl.ncclGetVersion
 #define collectiveConnect nccl.ncclCommInitAll
 #define collectiveDestroy nccl.ncclCommDestroy
@@ -96,16 +91,13 @@ static void collectiveRelease(BtrcGpuFence* fence) { btrc_gpu_cuda_driver()->fen
 #define collectiveOrdinal btrc_gpu_cuda_device_ordinal
 #define collectiveBegin btrc_gpu_cuda_external_begin
 #define collectiveEnd btrc_gpu_cuda_external_end
+#include "../../../runtime/gpu/DriverDiagnostics.generated.h"
 #include "CollectivePolicy.generated.h"
 #undef collectiveIsDevice
 #undef collectiveOwnsBuffer
 #undef collectiveOrdinal
 #undef collectiveBegin
 #undef collectiveEnd
-#undef collectiveMessage
-#undef collectiveIndex
-#undef collectiveError
-#undef collectiveSize
 #undef collectiveGetVersion
 #undef collectiveConnect
 #undef collectiveDestroy

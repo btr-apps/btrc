@@ -5,6 +5,10 @@
 #include <limits.h>
 #include <string.h>
 
+#ifndef BTRC_FWD_WosProcess
+#define BTRC_FWD_WosProcess
+typedef struct WosProcess WosProcess;
+#endif
 #ifndef BTRC_FWD_WosFailure
 #define BTRC_FWD_WosFailure
 typedef struct WosFailure WosFailure;
@@ -29,6 +33,10 @@ typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0;
 #endif
+
+enum {
+    BTRC_WOS_COMMAND_LINE_UNITS = 32767
+};
 
 enum {
     BTRC_WOS_STAGE_NONE = 0,
@@ -75,6 +83,7 @@ enum {
 };
 
 enum {
+    BTRC_WOS_ERROR_INVALID_FUNCTION = 1,
     BTRC_WOS_ERROR_FILE_NOT_FOUND = 2,
     BTRC_WOS_ERROR_PATH_NOT_FOUND = 3,
     BTRC_WOS_ERROR_ACCESS_DENIED = 5,
@@ -83,6 +92,7 @@ enum {
     BTRC_WOS_ERROR_INVALID_DATA = 13,
     BTRC_WOS_ERROR_WRITE_FAULT = 29,
     BTRC_WOS_ERROR_NOT_SUPPORTED = 50,
+    BTRC_WOS_ERROR_INVALID_PARAMETER = 87,
     BTRC_WOS_ERROR_BROKEN_PIPE = 109,
     BTRC_WOS_ERROR_OPEN_FAILED = 110,
     BTRC_WOS_ERROR_BUFFER_OVERFLOW = 111,
@@ -116,6 +126,12 @@ struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 {
     size_t length;
 };
 #endif
+
+struct WosProcess {
+    void* process;
+    void* thread;
+    uint32_t pid;
+};
 
 struct WosFailure {
     uint32_t stage;

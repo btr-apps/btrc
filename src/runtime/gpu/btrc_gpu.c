@@ -1,6 +1,6 @@
 /* Native adapters for DriverPolicy.btrc. The btrc front end owns driver
  * dispatch and object lifetimes. Native code handles host synchronization,
- * file mappings, ABI layout, SIMD and variadic diagnostics. */
+ * file mappings, ABI layout and SIMD. */
 #if !defined(_WIN32)
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -17,9 +17,7 @@
 
 #include <errno.h>
 #include <math.h>
-#include <stdarg.h>
 #include <stdatomic.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,14 +48,7 @@
 /* Front objects                                                       */
 /* ------------------------------------------------------------------ */
 
-#if defined(__GNUC__) || defined(__clang__)
-#define FRONT_PRINTF(text, first) __attribute__((format(printf, text, first)))
-#else
-#define FRONT_PRINTF(text, first)
-#endif
-
-static bool front_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) FRONT_PRINTF(3, 4);
-
+#include "DriverDiagnostics.generated.h"
 #include "DriverPolicy.generated.h"
 
 /* Atomic owners cannot be fields of a shallow-copyable btrc record.
@@ -108,18 +99,6 @@ static atomic_uint* front_buffer_refs(FrontBuffer* buffer) { return &((FrontNati
 static atomic_uint* front_upload_count(FrontBuffer* buffer) { return &((FrontNativeBuffer*)buffer)->uploadPending; }
 static size_t front_fence_size(void) { return sizeof(FrontNativeFence); }
 static size_t front_buffer_size(void) { return sizeof(FrontNativeBuffer); }
-
-/* Fills the caller's record, when there is one, and returns false. */
-static bool front_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) {
-    if (error != NULL) {
-        va_list arguments;
-        error->status = status;
-        va_start(arguments, format);
-        (void)vsnprintf(error->message, sizeof error->message, format, arguments);
-        va_end(arguments);
-    }
-    return false;
-}
 
 /* One register shuffle. Only the provider advances through the image. */
 static inline bool front_shuffle_rgba4(unsigned char* destination, const unsigned char* source) {
@@ -321,7 +300,7 @@ static int front_file_acquire(FrontFile* file, const char* path, btrc_Span_char 
         : INVALID_HANDLE_VALUE;
     if (handle == INVALID_HANDLE_VALUE) {
         DWORD code = GetLastError();
-        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "cannot open '%.120s': Win32 error %lu", front_path_tail(path), (unsigned long)code);
+        front_file_failure(error, false, path, NULL, (uint32_t)code);
         return FRONT_FILE_FAILED;
     }
     SYSTEM_INFO system;
@@ -336,7 +315,7 @@ static int front_file_acquire(FrontFile* file, const char* path, btrc_Span_char 
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
         int code = errno;
-        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "cannot open '%.120s': %.60s", front_path_tail(path), strerror(code));
+        front_file_failure(error, false, path, strerror(code), 0u);
         return FRONT_FILE_FAILED;
     }
     struct stat status;
@@ -381,12 +360,12 @@ static int front_file_read(FrontFile* file, uint64_t offset, btrc_Span_char byte
     start.QuadPart = (LONGLONG)offset;
     DWORD got = 0;
     if (SetFilePointerEx((HANDLE)file->handle, start, NULL, FILE_BEGIN) && ReadFile((HANDLE)file->handle, bytes.data, (DWORD)bytes.length, &got, NULL)) { return (int)got; }
-    front_fail(error, BTRC_GPU_INTERNAL, "cannot read '%.120s': Win32 error %lu", path, (unsigned long)GetLastError());
+    front_file_failure(error, true, path, NULL, (uint32_t)GetLastError());
 #else
     ssize_t got = pread((int)file->handle, bytes.data, bytes.length, (off_t)offset);
     if (got >= 0) return (int)got;
     if (errno == EINTR) return FRONT_FILE_INTERRUPTED;
-    front_fail(error, BTRC_GPU_INTERNAL, "cannot read '%.120s': %.60s", path, strerror(errno));
+    front_file_failure(error, true, path, strerror(errno), 0u);
 #endif
     return FRONT_FILE_FAILED;
 }

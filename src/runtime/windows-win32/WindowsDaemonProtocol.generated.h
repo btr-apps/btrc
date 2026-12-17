@@ -33,6 +33,10 @@ typedef struct DaemonWriter DaemonWriter;
 #define BTRC_FWD_DaemonHandshake
 typedef struct DaemonHandshake DaemonHandshake;
 #endif
+#ifndef BTRC_FWD_DaemonMessage
+#define BTRC_FWD_DaemonMessage
+typedef struct DaemonMessage DaemonMessage;
+#endif
 #ifndef BTRC_FWD_btrc_Span_char
 #define BTRC_FWD_btrc_Span_char
 typedef struct btrc_Span_char btrc_Span_char;
@@ -173,6 +177,12 @@ struct DaemonHandshake {
     int failed;
 };
 
+struct DaemonMessage {
+    unsigned char* bytes;
+    size_t size;
+    DaemonFrame frame;
+};
+
 static inline int daemonTextValid(DaemonText text);
 static inline bool daemonPathValid(const unsigned char* data, size_t size);
 static inline const unsigned char* daemonRead(DaemonReader* reader, size_t size);
@@ -183,7 +193,6 @@ static inline int daemonHeader(const unsigned char* data, size_t size, uint16_t*
 static inline bool daemonValidPid(uint32_t pid);
 static inline int daemonDecode(const unsigned char* data, size_t size, DaemonFrame* frame);
 static inline void daemonBindVector(DaemonVector vector, DaemonText* items);
-static inline size_t daemonTextBytes(void);
 static inline void daemonSetEntry(DaemonText* values, size_t index, const char* text);
 static inline const unsigned char* daemonEntryAt(const DaemonText* values, size_t index);
 static inline bool daemonCommandView(DaemonInit* init, const char* cwd, const char* executable, char** argv, size_t count, DaemonText* arguments, DaemonText* environment, size_t entries);
@@ -532,10 +541,6 @@ static inline void daemonBindVector(DaemonVector vector, DaemonText* items) {
         }
     }
     return;
-}
-
-static inline size_t daemonTextBytes(void) {
-    return sizeof(DaemonText);
 }
 
 static inline void daemonSetEntry(DaemonText* values, size_t index, const char* text) {

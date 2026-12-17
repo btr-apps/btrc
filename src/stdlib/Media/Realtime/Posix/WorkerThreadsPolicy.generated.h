@@ -116,6 +116,26 @@ struct PosixHints {
     __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 closeSession;
 };
 
+static inline int pxAllowed(void);
+static inline long long pxFrequency(int cpu);
+static inline WorkerPriority pxGetNice(int tid);
+static inline int pxGrant(int* ids, int count, int priority, int* promoted);
+static inline PosixHints* pxHints(BtrcRealtimePlatform* platform);
+static inline bool pxMobile(void);
+static inline int pxNap(int nanoseconds);
+static inline void* pxOpenHints(BtrcRealtimePlatform* platform, int workers);
+static inline int pxRealtime(void);
+static inline int pxSetFifo(int priority);
+static inline int pxSetNice(int tid, int priority);
+static inline int* pxThreadIds(BtrcRealtimePlatform* platform);
+static inline int wtCreate(BtrcRealtimePlatform* platform, int slot, __btrc_fn_ZQfk2t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 entry, void* argument);
+static inline void wtDispose(BtrcRealtimePlatform* platform);
+static inline void wtJoin(BtrcRealtimePlatform* platform, int slot);
+static inline WorkerLayout wtLayout(void);
+static inline WorkerSleep wtNap(WorkerSleep duration);
+static inline int wtPrepare(BtrcRealtimePlatform* platform);
+static inline WorkerThreads* wtRoster(BtrcRealtimePlatform* platform);
+static inline void wtWake(BtrcRealtimePlatform* platform, void* word, int count);
 static inline WorkerSleep workerSleepTime(long long duration);
 void btrcRealtimePlatformSleep(long long duration);
 void btrcRealtimePlatformClose(BtrcRealtimePlatform* platform);

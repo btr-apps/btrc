@@ -105,12 +105,12 @@ static void bvk_surface_destroy(BtrcGpuSurface* surface) {
 
 static BtrcGpuSurface* bvk_surface_create(BtrcGpuDevice* device, const BtrcGpuSurfaceSource* source, BtrcGpuError* error) {
     if (!device->swapchains || device->vk.CreateSwapchainKHR == NULL) {
-        bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: device '%s' cannot present", device->info.name);
+        driver_error1(error, BTRC_GPU_UNSUPPORTED, "Vulkan: device '%s' cannot present", driver_string(device->info.name));
         return NULL;
     }
     BtrcGpuSurface* surface = calloc(1, sizeof *surface);
     if (surface == NULL) {
-        bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a surface");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a surface");
         return NULL;
     }
     surface->device = device;
@@ -121,7 +121,7 @@ static BtrcGpuSurface* bvk_surface_create(BtrcGpuDevice* device, const BtrcGpuSu
     VkBool32 presents = VK_FALSE;
     VkResult result = bvk.GetPhysicalDeviceSurfaceSupportKHR(device->physical, device->queueFamily, surface->surface, &presents);
     if (result != VK_SUCCESS || presents != VK_TRUE) {
-        bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: device '%s' cannot present to this surface", device->info.name);
+        driver_error1(error, BTRC_GPU_UNSUPPORTED, "Vulkan: device '%s' cannot present to this surface", driver_string(device->info.name));
         bvk.DestroySurfaceKHR(bvk.instance, surface->surface, NULL);
         free(surface);
         return NULL;
@@ -141,7 +141,7 @@ static bool bvk_surface_formats(BtrcGpuSurface* surface, VkSurfaceFormatKHR** fo
     if (!bvk_check(device, result, "counting the surface's formats", error)) { return false; }
     *formats = calloc(*count, sizeof **formats);
     if (*formats == NULL) {
-        bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory listing a surface's formats");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory listing a surface's formats");
         return false;
     }
     result = bvk.GetPhysicalDeviceSurfaceFormatsKHR(device->physical, surface->surface, count, *formats);
@@ -193,17 +193,17 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
         free(formats);
         if (configuration->colorSpace == BTRC_GPU_COLOR_SPACE_REC2020) {
             /* See bvk_color_space: Vulkan names no such swapchain. */
-            bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: no swapchain color space has BT.2020 primaries with the sRGB transfer function");
+            driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "Vulkan: no swapchain color space has BT.2020 primaries with the sRGB transfer function");
         } else if (configuration->format != BTRC_GPU_FORMAT_UNDEFINED) {
-            bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the surface does not present format %u in color space %u", (unsigned)configuration->format, (unsigned)configuration->colorSpace);
+            driver_error2(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the surface does not present format %u in color space %u", driver_number(configuration->format), driver_number(configuration->colorSpace));
         } else {
-            bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the surface does not present color space %u", (unsigned)configuration->colorSpace);
+            driver_error1(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the surface does not present color space %u", driver_number(configuration->colorSpace));
         }
         return false;
     }
     free(formats);
     if (bvk_format_of(format.format) == BTRC_GPU_FORMAT_UNDEFINED) {
-        bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the surface offers no format this driver names");
+        driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the surface offers no format this driver names");
         return false;
     }
     BvkSwapchain plan = bvk_swapchain(configuration, capabilities.currentExtent.width, capabilities.currentExtent.height,
@@ -212,11 +212,11 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
         capabilities.supportedCompositeAlpha, capabilities.supportedUsageFlags);
     VkExtent2D extent = {plan.width, plan.height};
     if (extent.width == 0 || extent.height == 0) {
-        bvk_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Vulkan: the surface has no area to present to");
+        driver_error_plain(error, BTRC_GPU_SURFACE_OUTDATED, "Vulkan: the surface has no area to present to");
         return false;
     }
     if (plan.alpha == 0u) {
-        bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the surface composites opaque frames only (supportedCompositeAlpha 0x%x)", (unsigned)capabilities.supportedCompositeAlpha);
+        driver_error1(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the surface composites opaque frames only (supportedCompositeAlpha 0x%x)", driver_number(capabilities.supportedCompositeAlpha));
         return false;
     }
     VkSwapchainKHR previous = surface->swapchain;
@@ -262,7 +262,7 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
         bvk_surface_release_swapchain(surface);
         device->vk.DestroySwapchainKHR(device->device, surface->swapchain, NULL);
         surface->swapchain = VK_NULL_HANDLE;
-        bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory configuring a surface");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory configuring a surface");
         return false;
     }
     surface->semaphoreCount = count;
@@ -293,7 +293,7 @@ static bool bvk_surface_configure(BtrcGpuSurface* surface, const BtrcGpuSurfaceC
             bvk_surface_release_swapchain(surface);
             device->vk.DestroySwapchainKHR(device->device, surface->swapchain, NULL);
             surface->swapchain = VK_NULL_HANDLE;
-            bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory configuring a surface");
+            driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory configuring a surface");
             return false;
         }
         bvk_object_init(&texture->object, BVK_KIND_TEXTURE, &device->nextObjectId);
@@ -326,7 +326,7 @@ static bool bvk_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
          * configuration failed, and that is an error. */
         btrcGpuTelemetryEmitAcquire(0ull, true);
         if (surface->swapchain == VK_NULL_HANDLE) { btrcGpuTelemetryEmitError((int32_t)BTRC_GPU_SURFACE_OUTDATED); }
-        bvk_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Vulkan: the surface must be configured again");
+        driver_error_plain(error, BTRC_GPU_SURFACE_OUTDATED, "Vulkan: the surface must be configured again");
         return false;
     }
     if (!surface->holding) {
@@ -337,7 +337,7 @@ static bool bvk_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
                 /* All acquire semaphores still have in-flight GPU waits; retry
                  * without stalling the UI thread (parity with Metal's inFlight cap). */
                 btrcGpuTelemetryEmitAcquire(0ull, true);
-                bvk_fail(error, BTRC_GPU_SURFACE_RETRY, "Vulkan: swapchain busy (all acquire semaphores in flight)");
+                driver_error_plain(error, BTRC_GPU_SURFACE_RETRY, "Vulkan: swapchain busy (all acquire semaphores in flight)");
                 return false;
             }
             surface->acquireValues[slot] = 0u;
@@ -356,12 +356,12 @@ static bool bvk_surface_acquire(BtrcGpuSurface* surface, BtrcGpuSurfaceFrame* fr
         if (status != BVK_ACQUIRE_OK) {
             btrcGpuTelemetryEmitAcquire(waitNs, true);
             if (status == BVK_ACQUIRE_RETRY) {
-                bvk_fail(error, BTRC_GPU_SURFACE_RETRY, "Vulkan: swapchain image not ready");
+                driver_error_plain(error, BTRC_GPU_SURFACE_RETRY, "Vulkan: swapchain image not ready");
             } else if (status == BVK_ACQUIRE_OUTDATED) {
-                bvk_fail(error, BTRC_GPU_SURFACE_OUTDATED, "Vulkan: the swapchain is out of date");
+                driver_error_plain(error, BTRC_GPU_SURFACE_OUTDATED, "Vulkan: the swapchain is out of date");
             } else if (status == BVK_ACQUIRE_INVALID) {
                 btrcGpuTelemetryEmitError((int32_t)BTRC_GPU_INTERNAL);
-                bvk_fail(error, BTRC_GPU_INTERNAL, "Vulkan: AcquireNextImageKHR returned invalid image index %u", (unsigned)surface->current);
+                driver_error1(error, BTRC_GPU_INTERNAL, "Vulkan: AcquireNextImageKHR returned invalid image index %u", driver_number(surface->current));
             } else {
                 return bvk_check(device, result, "acquiring a surface frame", error);
             }

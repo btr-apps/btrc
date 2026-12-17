@@ -89,7 +89,7 @@ void cycle_owner_reset(struct BtrcCycleOwners* owners) {
 @noThrow
 int cycle_owner_exited(void* context);
 @noThrow
-int cycle_seed_row(void* context, int row, int full);
+int cycle_seed_row(void* graph, int row, int full);
 @noThrow
 int cycle_seed_limit(int count);
 @noThrow
@@ -101,7 +101,9 @@ bool cycle_eligible(void* owner, void* current) {
 }
 
 @noThrow
-bool cycle_has_owner(struct BtrcCycleOwners* owners, void* current) {
+bool cycle_has_owner(struct BtrcCycleOwners* owners, struct BtrcCycleOwner* unbound,
+		struct BtrcCycleOwner* local, void* current) {
+	if (unbound->first != 0 || (local != null && local->first != 0)) { return true; }
 	for (struct BtrcCycleOwner* owner = owners->first; owner != (struct BtrcCycleOwner*)0; owner = owner->next) {
 		if (cycle_eligible(owner->context, current)) { return true; }
 	}
@@ -113,7 +115,7 @@ bool cycle_has_owner(struct BtrcCycleOwners* owners, void* current) {
 // The return value distinguishes a full drain (2), a bounded pass (1)
 // and a pass that skipped a different living owner (0).
 @noThrow
-int cycle_select(struct BtrcCycleOwners* owners, void* current, void* context,
+int cycle_select(struct BtrcCycleOwners* owners, void* current, void* graph,
 		void** roots, int* remaining, int* retained, bool budgeted) {
 	int count = *remaining;
 	bool full = !budgeted;
@@ -123,7 +125,7 @@ int cycle_select(struct BtrcCycleOwners* owners, void* current, void* context,
 		}
 	}
 	if (full) {
-		for (int i = 0; i < count; i++) { cycle_seed_row(context, i, 1); }
+		for (int i = 0; i < count; i++) { cycle_seed_row(graph, i, 1); }
 		if (owners != (struct BtrcCycleOwners*)0) { cycle_owner_reset(owners); }
 		return 2;
 	}
@@ -131,7 +133,7 @@ int cycle_select(struct BtrcCycleOwners* owners, void* current, void* context,
 	if (owners == (struct BtrcCycleOwners*)0) {
 		for (int i = 0; i < limit; i++) {
 			int row = *remaining - 1 - *retained;
-			if (cycle_seed_row(context, row, 0) != 0) { *retained = *retained + 1; }
+			if (cycle_seed_row(graph, row, 0) != 0) { *retained = *retained + 1; }
 			else { forget_suspect(roots[row]); }
 		}
 		return 1;
@@ -145,7 +147,7 @@ int cycle_select(struct BtrcCycleOwners* owners, void* current, void* context,
 			int row = owner->first - 1;
 			while (row >= 0 && limit > 0) {
 				int next = owners->links[row].next - 1;
-				int added = cycle_seed_row(context, row, 0);
+				int added = cycle_seed_row(graph, row, 0);
 				limit--;
 				if (budgeted && added != 0) { *retained = *retained + 1; }
 				else {

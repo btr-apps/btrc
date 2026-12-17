@@ -2,10 +2,6 @@
 //! views borrow a complete frame buffer. The protocol checks bytes and order,
 //! leaving path validation, deadlines and resource ownership to the host.
 
-@noThrow size_t windows_utf8_next(const unsigned char* text, size_t available, unsigned int* value);
-@noThrow void* memset(void* target, int value, size_t count);
-@noThrow int memcmp(const void* left, const void* right, size_t count);
-
 enum {
 	BTRC_DAEMON_HEADER_BYTES = 16,
 	BTRC_DAEMON_MAX_PAYLOAD = 1048576,
@@ -78,6 +74,36 @@ struct DaemonWriter {
 	size_t size;
 	int valid;
 };
+
+// The lifecycle owner marks preparation, verified publication and drained
+// bootstrap endpoints only after it has established each condition.
+enum { BTRC_DAEMON_LAUNCHER = 1, BTRC_DAEMON_SUPERVISOR = 2 };
+
+struct DaemonHandshake {
+	uint32_t role;
+	uint32_t supervisor_pid;
+	uint32_t lifetime;
+	uint16_t last_type;
+	unsigned char token[16];
+	int prepared;
+	int record_verified;
+	int commit_attempted;
+	int commit_accepted;
+	int ack_received;
+	int bootstrap_closed;
+	int failed;
+};
+
+// The decoded frame borrows text and vectors from this one owned buffer.
+struct DaemonMessage {
+	unsigned char* bytes;
+	size_t size;
+	struct DaemonFrame frame;
+};
+
+@noThrow size_t windows_utf8_next(const unsigned char* text, size_t available, unsigned int* value);
+@noThrow void* memset(void* target, int value, size_t count);
+@noThrow int memcmp(const void* left, const void* right, size_t count);
 
 @noThrow
 int daemonTextValid(struct DaemonText text) {
@@ -233,9 +259,6 @@ void daemonBindVector(struct DaemonVector vector, struct DaemonText* items) {
 // environment. They only live through encoding. daemonBindStartup then reuses
 // their slots for views into the owned frame.
 @noThrow size_t strlen(const char* text);
-
-@noThrow
-size_t daemonTextBytes() { return sizeof(struct DaemonText); }
 
 @noThrow
 void daemonSetEntry(struct DaemonText* values, size_t index, const char* text) {
@@ -462,25 +485,6 @@ int daemonEncodeSignal(const struct DaemonFrame* frame, unsigned char* data, siz
 	}
 	return daemonFinish(&writer, size);
 }
-
-// The lifecycle owner marks preparation, verified publication and drained
-// bootstrap endpoints only after it has established each condition.
-enum { BTRC_DAEMON_LAUNCHER = 1, BTRC_DAEMON_SUPERVISOR = 2 };
-
-struct DaemonHandshake {
-	uint32_t role;
-	uint32_t supervisor_pid;
-	uint32_t lifetime;
-	uint16_t last_type;
-	unsigned char token[16];
-	int prepared;
-	int record_verified;
-	int commit_attempted;
-	int commit_accepted;
-	int ack_received;
-	int bootstrap_closed;
-	int failed;
-};
 
 @noThrow
 void daemonHandshakeClear(struct DaemonHandshake* state) {

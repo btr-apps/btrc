@@ -29,9 +29,6 @@ enum {
 	CELL_TEXT = 1,
 	CELL_DRAWING = 2,
 	CELL_CHECK = 4,
-	MOD_SHIFT = 1,
-	MOD_CTRL = 2,
-	MOD_META = 8,
 	KEY_RETURN = 13,
 	KEY_SPACE = 32,
 	KEY_PAGE_UP = 33,
@@ -234,29 +231,6 @@ struct Host {
 	double height;
 };
 
-enum {
-	VIEW_HOST_RESIZED = 53,
-	VIEW_TOOLBAR_ITEM = 54,
-	VIEW_TOOLBAR_TOGGLE = 55,
-	VIEW_TOOLBAR_SEARCH = 56,
-	VIEW_SPLIT_RESIZED = 57,
-	VIEW_SPLIT_COLLAPSED = 58,
-	VIEW_SPLIT_ITEM = 59,
-	VIEW_TABLE_VISIBLE = 60,
-	VIEW_TABLE_SELECTION = 61,
-	VIEW_TABLE_ACTIVATED = 62,
-	VIEW_TABLE_SORT = 63,
-	VIEW_TABLE_EXPANDED = 64,
-	VIEW_TABLE_EDITED = 65,
-	VIEW_TABLE_TOGGLED = 66,
-	VIEW_POPOVER_CLOSED = 67,
-	VIEW_DIALOG_CLOSED = 68,
-	VIEW_TAB_SELECTED = 69,
-	VIEW_TAB_CLOSE_REQUESTED = 70,
-	VIEW_TAB_MOVED = 71,
-	VIEW_TAB_ADD_REQUESTED = 72
-};
-
 struct WebRegistry {
 	struct View views[VIEW_LIMIT];
 	struct Host hosts[HOST_LIMIT];
@@ -453,7 +427,7 @@ void btrcWebDomHostResized(int element, double width, double height) {
 		host->width = width;
 		host->height = height;
 	}
-	push(owner, VIEW_HOST_RESIZED, host == null ? 0 : host->key, 0, width, height, 0, null);
+	push(owner, BTRC_WEB_DOM_VIEW_HOST_RESIZED, host == null ? 0 : host->key, 0, width, height, 0, null);
 }
 
 /* ---- Toolbar -------------------------------------------------------- */
@@ -497,7 +471,7 @@ int btrcWebDomViewFocus(int element, int at, int key) {
 	if (!toolbar && key == KEY_DELETE) {
 		struct Tab current = tabAt(view, at);
 		if (!current.closable) { return -1; }
-		push(view, VIEW_TAB_CLOSE_REQUESTED, current.id, 0, 0.0, 0.0, 0, null);
+		push(view, BTRC_WEB_DOM_VIEW_TAB_CLOSE_REQUESTED, current.id, 0, 0.0, 0.0, 0, null);
 		return -2;
 	}
 	int step = horizontalStep(key);
@@ -600,9 +574,9 @@ void btrcWebDomToolbarActivated(int toolbar, int element) {
 	if (item->kind == ITEM_TOGGLE) {
 		item->checked = !item->checked;
 		btrcJsToolbarSet(toolbar, item->id, 1, item->checked ? 1 : 0, null);
-		push(view, VIEW_TOOLBAR_TOGGLE, item->id, item->checked ? 1 : 0, 0.0, 0.0, 0, null);
+		push(view, BTRC_WEB_DOM_VIEW_TOOLBAR_TOGGLE, item->id, item->checked ? 1 : 0, 0.0, 0.0, 0, null);
 	} else if (item->kind == ITEM_BUTTON) {
-		push(view, VIEW_TOOLBAR_ITEM, item->id, 0, 0.0, 0.0, 0, null);
+		push(view, BTRC_WEB_DOM_VIEW_TOOLBAR_ITEM, item->id, 0, 0.0, 0.0, 0, null);
 	}
 }
 
@@ -610,7 +584,7 @@ void btrcWebDomToolbarActivated(int toolbar, int element) {
 void btrcWebDomToolbarSearched(int toolbar, int element, const char* text) {
 	struct View* view = viewOf(toolbar, KIND_TOOLBAR);
 	struct Item* item = itemOf(view, element);
-	if (item != null && item->kind == ITEM_SEARCH) { push(view, VIEW_TOOLBAR_SEARCH, item->id, 0, 0.0, 0.0, 0, text); }
+	if (item != null && item->kind == ITEM_SEARCH) { push(view, BTRC_WEB_DOM_VIEW_TOOLBAR_SEARCH, item->id, 0, 0.0, 0.0, 0, text); }
 }
 
 /* A menu item's menu, shown under it (x and y in the window's CSS pixels). */
@@ -670,11 +644,11 @@ void splitLayout(struct View* view, bool quiet) {
 			if (side(view, pane) && narrow && !view->collapsed[pane]) {
 				view->collapsed[pane] = true;
 				view->folded[pane] = true;
-				if (!first && !quiet) { push(view, VIEW_SPLIT_COLLAPSED, pane, 1, 0.0, 0.0, 0, null); }
+				if (!first && !quiet) { push(view, BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, pane, 1, 0.0, 0.0, 0, null); }
 			} else if (!narrow && view->folded[pane]) {
 				view->folded[pane] = false;
 				view->collapsed[pane] = false;
-				if (!quiet) { push(view, VIEW_SPLIT_COLLAPSED, pane, 0, 0.0, 0.0, 0, null); }
+				if (!quiet) { push(view, BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, pane, 0, 0.0, 0.0, 0, null); }
 			}
 		}
 	}
@@ -702,7 +676,7 @@ void splitLayout(struct View* view, bool quiet) {
 		double now = side(view, pane) && view->collapsed[pane] ? 0.0 : view->laid[pane];
 		if (now != view->reported[pane]) {
 			view->reported[pane] = now;
-			if (!quiet) { push(view, VIEW_SPLIT_RESIZED, pane, 0, now, 0.0, 0, null); }
+			if (!quiet) { push(view, BTRC_WEB_DOM_VIEW_SPLIT_RESIZED, pane, 0, now, 0.0, 0, null); }
 		}
 	}
 }
@@ -768,7 +742,7 @@ void splitCollapse(struct View* view, int pane, bool collapsed, bool person) {
 	view->folded[pane] = false;
 	if (view->collapsed[pane] == collapsed) { return; }
 	view->collapsed[pane] = collapsed;
-	if (person) { push(view, VIEW_SPLIT_COLLAPSED, pane, collapsed ? 1 : 0, 0.0, 0.0, 0, null); }
+	if (person) { push(view, BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, pane, collapsed ? 1 : 0, 0.0, 0.0, 0, null); }
 	splitLayout(view, !person);
 }
 
@@ -890,7 +864,7 @@ void btrcWebDomSplitDismiss(int split) {
 		view->folded[pane] = false;
 		if (view->collapsed[pane]) { continue; }
 		view->collapsed[pane] = true;
-		push(view, VIEW_SPLIT_COLLAPSED, pane, 1, 0.0, 0.0, 0, null);
+		push(view, BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, pane, 1, 0.0, 0.0, 0, null);
 	}
 	splitLayout(view, false);
 }
@@ -906,7 +880,7 @@ void btrcWebDomSplitChose(int split, int item) {
 	struct View* view = viewOf(split, KIND_SPLIT);
 	if (view == null) { return; }
 	btrcWebDomSplitSelectItem(split, item);
-	push(view, VIEW_SPLIT_ITEM, item, 0, 0.0, 0.0, 0, null);
+	push(view, BTRC_WEB_DOM_VIEW_SPLIT_ITEM, item, 0, 0.0, 0.0, 0, null);
 	if (view->overlay) { splitCollapse(view, 0, true, true); }
 }
 
@@ -1286,7 +1260,7 @@ void btrcWebDomTableShown(int table, int first, int count, int direction) {
 	if (!missing || (from == view->askedFirst && to - from == view->askedCount)) { return; }
 	view->askedFirst = from;
 	view->askedCount = to - from;
-	push(view, VIEW_TABLE_VISIBLE, from, to - from, 0.0, 0.0, 0, null);
+	push(view, BTRC_WEB_DOM_VIEW_TABLE_VISIBLE, from, to - from, 0.0, 0.0, 0, null);
 }
 
 @noThrow
@@ -1446,11 +1420,11 @@ void btrcWebDomTableClicked(int table, int row, int column, int modifiers, int c
 	if (view == null || row < 0 || row >= view->rowCount) { return; }
 	bool changed;
 	int previousAnchor = view->anchor;
-	if ((modifiers & MOD_SHIFT) != 0 && view->anchor >= 0) {
+	if ((modifiers & BTRC_WEB_DOM_MOD_SHIFT) != 0 && view->anchor >= 0) {
 		int low = view->anchor < row ? view->anchor : row;
 		int high = view->anchor < row ? row : view->anchor;
 		changed = selectRange(view, low, high);
-	} else if ((modifiers & (MOD_CTRL | MOD_META)) != 0) {
+	} else if ((modifiers & (BTRC_WEB_DOM_MOD_CTRL | BTRC_WEB_DOM_MOD_META)) != 0) {
 		changed = selectRow(view, row, !selected(view, row));
 		view->anchor = row;
 	} else {
@@ -1458,8 +1432,8 @@ void btrcWebDomTableClicked(int table, int row, int column, int modifiers, int c
 		view->anchor = row;
 	}
 	if (changed || previousAnchor != view->anchor) { invalidateTable(view); }
-	if (changed) { push(view, VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, null); }
-	if (clicks >= 2) { push(view, VIEW_TABLE_ACTIVATED, row, 0, 0.0, 0.0, 0, null); }
+	if (changed) { push(view, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, null); }
+	if (clicks >= 2) { push(view, BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED, row, 0, 0.0, 0.0, 0, null); }
 }
 
 /* The grid's keys: the arrows, Home, End and the page keys move the selection (Shift extends it), Enter activates, Space toggles the first check box. */
@@ -1478,7 +1452,7 @@ int btrcWebDomTableKey(int table, int key, int modifiers) {
 		case KEY_PAGE_UP: next = at - page; break;
 		case KEY_PAGE_DOWN: next = page >= view->rowCount - at ? view->rowCount - 1 : at + page; break;
 		case KEY_RETURN:
-			if (view->anchor >= 0) { push(view, VIEW_TABLE_ACTIVATED, view->anchor, 0, 0.0, 0.0, 0, null); }
+			if (view->anchor >= 0) { push(view, BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED, view->anchor, 0, 0.0, 0.0, 0, null); }
 			return -1;
 		case KEY_SPACE:
 			for (int index = 0; index < view->columnCount && view->anchor >= 0; index++) {
@@ -1493,11 +1467,11 @@ int btrcWebDomTableKey(int table, int key, int modifiers) {
 	}
 	if (next < 0) { next = 0; }
 	if (next >= view->rowCount) { next = view->rowCount - 1; }
-	bool extend = (modifiers & MOD_SHIFT) != 0 && view->anchor >= 0;
+	bool extend = (modifiers & BTRC_WEB_DOM_MOD_SHIFT) != 0 && view->anchor >= 0;
 	bool changed = extend ? selectRow(view, next, true) : selectRange(view, next, next);
 	if (changed || view->anchor != next) { invalidateTable(view); }
 	view->anchor = next;
-	if (changed) { push(view, VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, null); }
+	if (changed) { push(view, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, 0, null); }
 	return next;
 }
 
@@ -1515,7 +1489,7 @@ void btrcWebDomTableToggled(int table, int row, int column) {
 		slot->cellsChanged = true;
 	}
 	invalidateTable(view);
-	push(view, VIEW_TABLE_TOGGLED, row, column, 0.0, 0.0, now ? 1 : 0, null);
+	push(view, BTRC_WEB_DOM_VIEW_TABLE_TOGGLED, row, column, 0.0, 0.0, now ? 1 : 0, null);
 }
 
 @noThrow
@@ -1524,13 +1498,13 @@ void btrcWebDomTableEdited(int table, int row, int column, const char* text) {
 	if (view == null || row < 0 || row >= view->rowCount) { return; }
 	int index = columnIndex(view, column);
 	if (index < 0 || (view->columns[index].flags & TABLE_EDITABLE) == 0u) { return; }
-	push(view, VIEW_TABLE_EDITED, row, column, 0.0, 0.0, 0, text);
+	push(view, BTRC_WEB_DOM_VIEW_TABLE_EDITED, row, column, 0.0, 0.0, 0, text);
 }
 @noThrow
 void btrcWebDomTableExpandAsked(int table, int row) {
 	struct View* view = viewOf(table, KIND_TABLE);
 	struct RowSlot* slot = view == null ? null : slotOf(view, row);
-	if (slot != null && slot->expandable) { push(view, VIEW_TABLE_EXPANDED, row, slot->expanded ? 0 : 1, 0.0, 0.0, 0, null); }
+	if (slot != null && slot->expandable) { push(view, BTRC_WEB_DOM_VIEW_TABLE_EXPANDED, row, slot->expanded ? 0 : 1, 0.0, 0.0, 0, null); }
 }
 
 @noThrow
@@ -1539,7 +1513,7 @@ void btrcWebDomTableHeaderClicked(int table, int column) {
 	int index = view == null ? -1 : columnIndex(view, column);
 	if (index < 0 || (view->columns[index].flags & TABLE_SORTABLE) == 0u) { return; }
 	bool ascending = column == view->sortColumn ? !view->ascending : true;
-	push(view, VIEW_TABLE_SORT, column, ascending ? 1 : 0, 0.0, 0.0, 0, null);
+	push(view, BTRC_WEB_DOM_VIEW_TABLE_SORT, column, ascending ? 1 : 0, 0.0, 0.0, 0, null);
 }
 
 @noThrow
@@ -1680,7 +1654,7 @@ void btrcWebDomPopoverDismissed(int popover) {
 	if (view == null || !view->shown) { return; }
 	view->shown = false;
 	btrcJsPopoverHide(popover);
-	push(view, VIEW_POPOVER_CLOSED, 1, 0, 0.0, 0.0, 0, null);
+	push(view, BTRC_WEB_DOM_VIEW_POPOVER_CLOSED, 1, 0, 0.0, 0.0, 0, null);
 }
 
 @noThrow
@@ -1745,7 +1719,7 @@ void btrcWebDomDialogAnswered(int dialog, int button) {
 	if (view == null || !view->shown || button < 0 || button > 2 || (button != 0 && view->buttons[button] == null)) { return; }
 	view->shown = false;
 	btrcJsDialogHide(dialog);
-	push(view, VIEW_DIALOG_CLOSED, button, 0, 0.0, 0.0, 0, null);
+	push(view, BTRC_WEB_DOM_VIEW_DIALOG_CLOSED, button, 0, 0.0, 0.0, 0, null);
 }
 
 /* ---- Tabs ----------------------------------------------------------- */
@@ -1807,7 +1781,7 @@ void showTab(struct View* view, int index, bool notify) {
 		btrcJsTabsSelect(view->element, previous, old.host, 0);
 	}
 	btrcJsTabsSelect(view->element, index, next.host, 1);
-	if (notify) { push(view, VIEW_TAB_SELECTED, next.id, 0, 0.0, 0.0, 0, null); }
+	if (notify) { push(view, BTRC_WEB_DOM_VIEW_TAB_SELECTED, next.id, 0, 0.0, 0.0, 0, null); }
 }
 
 @noThrow
@@ -1888,7 +1862,7 @@ void btrcWebDomTabsCloseAsked(int tabs, int tab) {
 	struct View* view = viewOf(tabs, KIND_TABS);
 	if (view == null) { return; }
 	struct Tab found = tabAt(view, tabIndex(view, tab));
-	if (found.closable) { push(view, VIEW_TAB_CLOSE_REQUESTED, tab, 0, 0.0, 0.0, 0, null); }
+	if (found.closable) { push(view, BTRC_WEB_DOM_VIEW_TAB_CLOSE_REQUESTED, tab, 0, 0.0, 0.0, 0, null); }
 }
 
 @noThrow
@@ -1899,7 +1873,7 @@ void btrcWebDomTabsMoved(int tabs, int tab, int index) {
 	if (at < 0 || at == index) { return; }
 	rotateTab(view, at, index);
 	btrcJsTabsMove(tabs, at, at < index ? index + 1 : index);
-	push(view, VIEW_TAB_MOVED, tab, index, 0.0, 0.0, 0, null);
+	push(view, BTRC_WEB_DOM_VIEW_TAB_MOVED, tab, index, 0.0, 0.0, 0, null);
 }
 
 // The single flex row is monotonic in reading order. Find the gap before
@@ -1924,7 +1898,7 @@ void btrcWebDomTabsDrop(int tabs, int tab, double x, int rtl) {
 @noThrow
 void btrcWebDomTabsAddAsked(int tabs) {
 	struct View* view = viewOf(tabs, KIND_TABS);
-	if (view != null && view->addButton) { push(view, VIEW_TAB_ADD_REQUESTED, 0, 0, 0.0, 0.0, 0, null); }
+	if (view != null && view->addButton) { push(view, BTRC_WEB_DOM_VIEW_TAB_ADD_REQUESTED, 0, 0, 0.0, 0.0, 0, null); }
 }
 
 /* ---- Backdrop and destruction --------------------------------------- */

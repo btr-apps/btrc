@@ -28,6 +28,10 @@ typedef struct BtrcCudaCollective BtrcCudaCollective;
 #define BTRC_FWD_btrc_Span_CollectiveRank
 typedef struct btrc_Span_CollectiveRank btrc_Span_CollectiveRank;
 #endif
+#ifndef BTRC_FWD_btrc_Span_GpuErrorArg
+#define BTRC_FWD_btrc_Span_GpuErrorArg
+typedef struct btrc_Span_GpuErrorArg btrc_Span_GpuErrorArg;
+#endif
 #ifndef BTRC_FWD_btrc_Span_int
 #define BTRC_FWD_btrc_Span_int
 typedef struct btrc_Span_int btrc_Span_int;
@@ -48,6 +52,14 @@ enum {
 #define BTRC_DECL_btrc_Span_CollectiveRank
 struct btrc_Span_CollectiveRank {
     CollectiveRank* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_GpuErrorArg
+#define BTRC_DECL_btrc_Span_GpuErrorArg
+struct btrc_Span_GpuErrorArg {
+    GpuErrorArg* data;
     size_t length;
 };
 #endif
@@ -234,13 +246,15 @@ bool btrcCudaCollectiveConnect(BtrcCudaCollective* group) {
         char* __btrc_call_operand_9;
         int __btrc_call_operand_10;
         char* __btrc_call_operand_11;
-        const char* __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_12;
         int __btrc_call_result_13;
         (void)((__btrc_call_operand_9 = group->message));
         (void)((__btrc_call_operand_10 = COLLECTIVE_MESSAGE_SIZE));
         (void)((__btrc_call_operand_11 = "ncclCommInitAll: %s"));
-        (void)((__btrc_call_operand_12 = collectiveErrorString(status)));
-        (void)((__btrc_call_result_13 = collectiveMessage(__btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
+        const char* __btrc_call_result_14;
+        (void)((__btrc_call_result_14 = collectiveErrorString(status)));
+        (void)((__btrc_call_operand_12 = driver_string(__btrc_call_result_14)));
+        (void)((__btrc_call_result_13 = driver_format1(__btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
         (void)(__btrc_call_result_13);
         return false;
     }
@@ -267,12 +281,34 @@ bool btrcCudaCollectiveSetBuffer(BtrcCudaCollective* group, int index, BtrcGpuBu
 }
 
 static inline int collectiveFail(BtrcCudaCollective* group, const char* reason) {
-    (void)(collectiveMessage(group->message, COLLECTIVE_MESSAGE_SIZE, "%s", reason));
+    char* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    char* __btrc_call_operand_3;
+    GpuErrorArg __btrc_call_operand_4;
+    int __btrc_call_result_5;
+    (void)((__btrc_call_operand_1 = group->message));
+    (void)((__btrc_call_operand_2 = COLLECTIVE_MESSAGE_SIZE));
+    (void)((__btrc_call_operand_3 = "%s"));
+    (void)((__btrc_call_operand_4 = driver_string(reason)));
+    (void)((__btrc_call_result_5 = driver_format1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    (void)(__btrc_call_result_5);
     return COLLECTIVE_FAILED;
 }
 
 static inline void collectiveDeviceError(BtrcCudaCollective* group, int index, const BtrcGpuError* error) {
-    (void)(collectiveError(group->message, COLLECTIVE_MESSAGE_SIZE, "device %d: %.200s", index, error->message));
+    char* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    char* __btrc_call_operand_3;
+    GpuErrorArg __btrc_call_operand_4;
+    GpuErrorArg __btrc_call_operand_5;
+    int __btrc_call_result_6;
+    (void)((__btrc_call_operand_1 = group->message));
+    (void)((__btrc_call_operand_2 = COLLECTIVE_MESSAGE_SIZE));
+    (void)((__btrc_call_operand_3 = "device %d: %.200s"));
+    (void)((__btrc_call_operand_4 = driver_signed(index)));
+    (void)((__btrc_call_operand_5 = driver_string(error->message)));
+    (void)((__btrc_call_result_6 = driver_format2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    (void)(__btrc_call_result_6);
     return;
 }
 
@@ -303,13 +339,15 @@ static inline bool collectiveIssue(BtrcCudaCollective* group, int type, size_t c
     char* __btrc_call_operand_3;
     int __btrc_call_operand_4;
     char* __btrc_call_operand_5;
-    const char* __btrc_call_operand_6;
+    GpuErrorArg __btrc_call_operand_6;
     int __btrc_call_result_7;
     (void)((__btrc_call_operand_3 = group->message));
     (void)((__btrc_call_operand_4 = COLLECTIVE_MESSAGE_SIZE));
     (void)((__btrc_call_operand_5 = "NCCL: %s"));
-    (void)((__btrc_call_operand_6 = collectiveErrorString(status)));
-    (void)((__btrc_call_result_7 = collectiveMessage(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+    const char* __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = collectiveErrorString(status)));
+    (void)((__btrc_call_operand_6 = driver_string(__btrc_call_result_8)));
+    (void)((__btrc_call_result_7 = driver_format1(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
     (void)(__btrc_call_result_7);
     return false;
 }
@@ -374,20 +412,40 @@ static inline int collectiveRun(BtrcCudaCollective* group, int type, long long c
         return __btrc_call_result_3;
     }
     if (((type != BTRC_GPU_BLAS_FLOAT) && (type != BTRC_GPU_BLAS_FLOAT16)) && (type != BTRC_GPU_BLAS_BFLOAT16)) {
-        (void)(collectiveIndex(group->message, COLLECTIVE_MESSAGE_SIZE, "unknown element type %d", type));
+        char* __btrc_call_operand_6;
+        int __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        int __btrc_call_result_10;
+        (void)((__btrc_call_operand_6 = group->message));
+        (void)((__btrc_call_operand_7 = COLLECTIVE_MESSAGE_SIZE));
+        (void)((__btrc_call_operand_8 = "unknown element type %d"));
+        (void)((__btrc_call_operand_9 = driver_signed(type)));
+        (void)((__btrc_call_result_10 = driver_format1(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        (void)(__btrc_call_result_10);
         return COLLECTIVE_FAILED;
     }
     uint32_t shift = ((type == BTRC_GPU_BLAS_FLOAT) ? 2u : 1u);
     if ((((!group->connected) || (((long long)count) <= ((long long)0))) || (root >= group->count)) || (((unsigned long long)((uint64_t)count)) > ((unsigned long long)(((uint64_t)(~((size_t)0))) >> shift)))) {
-        int __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = collectiveFail(group, "the collective is not connected, or the count or root device is out of range")));
-        return __btrc_call_result_6;
+        int __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = collectiveFail(group, "the collective is not connected, or the count or root device is out of range")));
+        return __btrc_call_result_11;
     }
     {
         int i = 0;
         for (; (i < group->count); ((void)(i++))) {
             if (group->ranks[i].buffer == NULL) {
-                (void)(collectiveIndex(group->message, COLLECTIVE_MESSAGE_SIZE, "device %d has no buffer for this operation", i));
+                char* __btrc_call_operand_12;
+                int __btrc_call_operand_13;
+                char* __btrc_call_operand_14;
+                GpuErrorArg __btrc_call_operand_15;
+                int __btrc_call_result_16;
+                (void)((__btrc_call_operand_12 = group->message));
+                (void)((__btrc_call_operand_13 = COLLECTIVE_MESSAGE_SIZE));
+                (void)((__btrc_call_operand_14 = "device %d has no buffer for this operation"));
+                (void)((__btrc_call_operand_15 = driver_signed(i)));
+                (void)((__btrc_call_result_16 = driver_format1(__btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
+                (void)(__btrc_call_result_16);
                 return COLLECTIVE_FAILED;
             }
         }
@@ -395,9 +453,9 @@ static inline int collectiveRun(BtrcCudaCollective* group, int type, long long c
     uint64_t bytes = (((uint64_t)count) << shift);
     uint64_t start = collectiveNow();
     BtrcGpuError error;
-    char* __btrc_storage_receiver_7;
-    int __btrc_storage_index_8;
-    (void)(((__btrc_storage_receiver_7 = error.message), (__btrc_storage_index_8 = 0), (__btrc_storage_receiver_7[__btrc_storage_index_8] = ((char)0))));
+    char* __btrc_storage_receiver_17;
+    int __btrc_storage_index_18;
+    (void)(((__btrc_storage_receiver_17 = error.message), (__btrc_storage_index_18 = 0), (__btrc_storage_receiver_17[__btrc_storage_index_18] = ((char)0))));
     int begun = 0;
     bool issued = true;
     {
@@ -405,46 +463,58 @@ static inline int collectiveRun(BtrcCudaCollective* group, int type, long long c
         for (; (i < group->count); ((void)(i++))) {
             CollectiveRank* rank = (&group->ranks[i]);
             uint64_t size = 0u;
-            bool __btrc_call_result_9;
-            (void)((__btrc_call_result_9 = collectiveBegin(rank->device, rank->buffer, (&rank->stream), (&rank->address), (&size), (&error))));
-            if (!__btrc_call_result_9) {
+            bool __btrc_call_result_19;
+            (void)((__btrc_call_result_19 = collectiveBegin(rank->device, rank->buffer, (&rank->stream), (&rank->address), (&size), (&error))));
+            if (!__btrc_call_result_19) {
                 (void)(collectiveDeviceError(group, i, (&error)));
                 (void)((issued = false));
                 break;
             }
             (void)((begun++));
             if (bytes > size) {
-                (void)(collectiveSize(group->message, COLLECTIVE_MESSAGE_SIZE, "device %d: %lld elements do not fit its buffer", i, count));
+                char* __btrc_call_operand_20;
+                int __btrc_call_operand_21;
+                char* __btrc_call_operand_22;
+                GpuErrorArg __btrc_call_operand_23;
+                GpuErrorArg __btrc_call_operand_24;
+                int __btrc_call_result_25;
+                (void)((__btrc_call_operand_20 = group->message));
+                (void)((__btrc_call_operand_21 = COLLECTIVE_MESSAGE_SIZE));
+                (void)((__btrc_call_operand_22 = "device %d: %lld elements do not fit its buffer"));
+                (void)((__btrc_call_operand_23 = driver_signed(i)));
+                (void)((__btrc_call_operand_24 = driver_number(count)));
+                (void)((__btrc_call_result_25 = driver_format2(__btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24)));
+                (void)(__btrc_call_result_25);
                 (void)((issued = false));
                 break;
             }
         }
     }
     if (issued) {
-        bool __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = collectiveIssue(group, type, ((size_t)count), root)));
-        (void)((issued = __btrc_call_result_10));
+        bool __btrc_call_result_26;
+        (void)((__btrc_call_result_26 = collectiveIssue(group, type, ((size_t)count), root)));
+        (void)((issued = __btrc_call_result_26));
     }
     {
         int i = 0;
         for (; (i < begun); ((void)(i++))) {
             CollectiveRank* rank = (&group->ranks[i]);
-            CollectiveRank* __btrc_call_operand_11;
-            BtrcGpuFence* __btrc_call_result_12;
-            (void)((__btrc_call_operand_11 = rank));
-            BtrcGpuFence* __btrc_call_result_13;
-            (void)((__btrc_call_result_13 = collectiveEnd(rank->device, rank->buffer, issued, bytes, (&error))));
-            (void)((__btrc_call_result_12 = (__btrc_call_operand_11->fence = __btrc_call_result_13)));
-            (void)(__btrc_call_result_12);
+            CollectiveRank* __btrc_call_operand_27;
+            BtrcGpuFence* __btrc_call_result_28;
+            (void)((__btrc_call_operand_27 = rank));
+            BtrcGpuFence* __btrc_call_result_29;
+            (void)((__btrc_call_result_29 = collectiveEnd(rank->device, rank->buffer, issued, bytes, (&error))));
+            (void)((__btrc_call_result_28 = (__btrc_call_operand_27->fence = __btrc_call_result_29)));
+            (void)(__btrc_call_result_28);
             if ((rank->fence == NULL) && issued) {
                 (void)(collectiveDeviceError(group, i, (&error)));
                 (void)((issued = false));
             }
         }
     }
-    int __btrc_call_result_14;
-    (void)((__btrc_call_result_14 = collectiveFinish(group, begun, issued, start, timeout)));
-    return __btrc_call_result_14;
+    int __btrc_call_result_30;
+    (void)((__btrc_call_result_30 = collectiveFinish(group, begun, issued, start, timeout)));
+    return __btrc_call_result_30;
 }
 
 int btrcCudaCollectiveAllReduceSum(BtrcCudaCollective* group, int type, long long elementCount, long long timeoutNanoseconds) {

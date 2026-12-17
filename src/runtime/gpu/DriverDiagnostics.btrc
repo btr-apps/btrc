@@ -1,0 +1,108 @@
+// Diagnostic values are borrowed for one call. Keep each argument typed
+// until the shared formatter consumes it, including full-width GPU offsets.
+struct GpuErrorArg {
+    const char* text;
+    uint64_t magnitude;
+    double real;
+    bool negative;
+};
+
+@noThrow struct GpuErrorArg driver_string(const char* value) {
+    struct GpuErrorArg arg = {};
+    arg.text = value != null ? value : "(null)";
+    return arg;
+}
+
+@noThrow struct GpuErrorArg driver_number(uint64_t value) {
+    struct GpuErrorArg arg = {};
+    arg.magnitude = value;
+    return arg;
+}
+
+@noThrow struct GpuErrorArg driver_signed(int value) {
+    struct GpuErrorArg arg = {};
+    arg.negative = value < 0;
+    arg.magnitude = (uint64_t)(value < 0 ? -(long long)value : (long long)value);
+    return arg;
+}
+
+@noThrow struct GpuErrorArg driver_real(double value) {
+    struct GpuErrorArg arg = {};
+    arg.real = value;
+    return arg;
+}
+
+// Like snprintf, report the length before truncation. PTX specialization
+// and cache paths must reject a partial result to avoid using a truncated prefix.
+@noThrow int driver_format(char* destination, size_t capacity, const char* format,
+        Span<struct GpuErrorArg> arguments) {
+    struct BtrcFormatSink sink = {};
+    sink.out = destination;
+    sink.cap = capacity;
+    int maximum = (int)((~0u) >> 1u);
+    struct BtrcFormatField field;
+    for arg in arguments {
+        format = btrcNextField(&sink, format, &field, maximum);
+        if (format == null) { break; }
+        if (field.spec == 's') { btrcEmitText(&sink, &field, arg.text != null ? arg.text : ""); }
+        else if (field.spec == 'g') { btrcEmitReal(&sink, &field, (long double)arg.real); }
+        else { btrcEmitInteger(&sink, &field, arg.magnitude, arg.negative); }
+    }
+    if (format != null) { btrcNextField(&sink, format, &field, maximum); }
+    size_t length = btrcFinishFormat(&sink);
+    return length > (size_t)maximum ? -1 : (int)length;
+}
+
+@noThrow int driver_format1(char* destination, size_t capacity, const char* format, struct GpuErrorArg a) {
+    struct GpuErrorArg fields[1] = {a};
+    return driver_format(destination, capacity, format, Span(fields));
+}
+
+@noThrow int driver_format2(char* destination, size_t capacity, const char* format,
+        struct GpuErrorArg a, struct GpuErrorArg b) {
+    struct GpuErrorArg fields[2] = {a, b};
+    return driver_format(destination, capacity, format, Span(fields));
+}
+
+@noThrow bool driver_error(struct BtrcGpuError* error, uint32_t status, const char* format,
+        Span<struct GpuErrorArg> arguments) {
+    if (error == null) { return false; }
+    error->status = status;
+    driver_format(error->message, sizeof(error->message), format, arguments);
+    return false;
+}
+
+@noThrow bool driver_error_plain(struct BtrcGpuError* error, uint32_t status, const char* message) {
+    if (error == null) { return false; }
+    error->status = status;
+    struct BtrcFormatSink sink = {};
+    sink.out = error->message;
+    sink.cap = sizeof(error->message);
+    while (sink.pos + (size_t)1 < sink.cap && *message != '\0') { btrcPut(&sink, *message); message++; }
+    btrcFinishFormat(&sink);
+    return false;
+}
+
+@noThrow bool driver_error1(struct BtrcGpuError* error, uint32_t status, const char* format,
+        struct GpuErrorArg a) {
+    struct GpuErrorArg fields[1] = {a};
+    return driver_error(error, status, format, Span(fields));
+}
+
+@noThrow bool driver_error2(struct BtrcGpuError* error, uint32_t status, const char* format,
+        struct GpuErrorArg a, struct GpuErrorArg b) {
+    struct GpuErrorArg fields[2] = {a, b};
+    return driver_error(error, status, format, Span(fields));
+}
+
+@noThrow bool driver_error3(struct BtrcGpuError* error, uint32_t status, const char* format,
+        struct GpuErrorArg a, struct GpuErrorArg b, struct GpuErrorArg c) {
+    struct GpuErrorArg fields[3] = {a, b, c};
+    return driver_error(error, status, format, Span(fields));
+}
+
+@noThrow bool driver_error4(struct BtrcGpuError* error, uint32_t status, const char* format,
+        struct GpuErrorArg a, struct GpuErrorArg b, struct GpuErrorArg c, struct GpuErrorArg d) {
+    struct GpuErrorArg fields[4] = {a, b, c, d};
+    return driver_error(error, status, format, Span(fields));
+}

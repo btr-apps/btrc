@@ -44,38 +44,9 @@
 
 #include <stdbool.h>
 
-static inline int awCpuCount(const char* key);
-struct AppleMember;
-static inline struct AppleMember *awBind(BtrcRealtimePlatform *platform, int index);
-static inline struct AppleMember *awMember(BtrcRealtimePlatform *platform, int index);
-struct AppleGroups;
-static inline struct AppleGroups *awGroups(BtrcRealtimePlatform *platform);
-static inline void awStart(void *group, uint64_t start, uint64_t deadline);
-static inline void awFinish(void *group);
-static inline void awRetain(void* group);
-static inline void awRelease(void* group);
-static inline int awSupportsDevices(void) { return TARGET_OS_OSX; }
-static inline unsigned int awDeviceCount(void);
-static inline unsigned int awDevices(uint32_t* devices, unsigned int capacity);
-static inline int awUid(uint32_t device, char* text, int capacity);
-static inline uint32_t awFindDevice(const char* uid);
-static inline uint32_t awDefaultDevice(void);
-static inline void* awDeviceGroup(uint32_t device);
-static inline void* awNewInterval(void);
-
-struct WorkerLayout;
-struct WorkerThreads;
-static inline struct WorkerLayout wtLayout(void);
-static inline struct WorkerThreads *wtRoster(BtrcRealtimePlatform *platform);
-static inline int wtPrepare(BtrcRealtimePlatform *platform);
-static inline void wtDispose(BtrcRealtimePlatform *platform);
-struct WorkerSleep;
-static inline struct WorkerSleep wtNap(struct WorkerSleep duration);
-static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, void *(*entry)(void *), void *argument);
-static inline void wtJoin(BtrcRealtimePlatform *platform, int slot);
-static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count);
-
 #include "WorkerThreadsPolicy.generated.h"
+
+static inline int awSupportsDevices(void) { return TARGET_OS_OSX; }
 
 _Static_assert(WORKER_THREADS == BTRC_REALTIME_MAX_WORKERS, "worker slot capacity");
 

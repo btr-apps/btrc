@@ -8,27 +8,9 @@
 #include <stdint.h>
 #include <wchar.h>
 
-static void winFrameWatch(void* host, bool start);
-static bool winFrameOpenPipe(void* host);
-static int winFramePipeStatus(void* pipe);
-static unsigned int winFrameClient(void* pipe);
-static int winFramePending(void* pipe);
-static bool winFrameRead(void* pipe, void* message);
-#define winFrameMessageSize() ((unsigned int)sizeof(BtrcDxgiFrameMessage))
-static bool winFrameImport(void* host, const void* message);
-static bool winFrameReply(void* pipe, bool accepted);
-static void winFrameReleaseDevice(void* host);
-static bool winFrameOpenDevice(void* host, unsigned int low, int high);
-static bool winFrameResize(void* host, unsigned int width, unsigned int height);
-static void* winFrameAcquire(void* texture);
-static bool winFrameCopy(void* host, void* texture);
-static bool winFrameRelease(void* mutex);
-static void winFrameLayout(void* host);
-static int winFrameSwap(void* host);
-static void winFrameHide(void* host);
-
 #include "Win32SharedFramePolicy.generated.h"
-#undef winFrameMessageSize
+
+static inline unsigned int winFrameMessageSize(void) { return (unsigned int)sizeof(BtrcDxgiFrameMessage); }
 
 typedef struct {
 	HWND host, canvas;

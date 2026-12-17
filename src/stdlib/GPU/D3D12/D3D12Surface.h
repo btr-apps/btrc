@@ -130,7 +130,7 @@ static uint32_t bdx_surface_poll(BtrcGpuSurface* surface, BtrcGpuError* error) {
     DWORD waited = surface->waitable != NULL ? WaitForSingleObjectEx(surface->waitable, 0u, FALSE) : WAIT_OBJECT_0;
     if (waited == WAIT_OBJECT_0) { return BTRC_GPU_OK; }
     if (waited == WAIT_TIMEOUT) { return BTRC_GPU_SURFACE_RETRY; }
-    bdx_fail(error, BTRC_GPU_INTERNAL, "Direct3D 12: waiting for the frame-latency object failed (error %lu)", (unsigned long)GetLastError());
+    driver_error1(error, BTRC_GPU_INTERNAL, "Direct3D 12: waiting for the frame-latency object failed (error %lu)", driver_number((unsigned long)GetLastError()));
     return BTRC_GPU_INTERNAL;
 }
 

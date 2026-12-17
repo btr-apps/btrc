@@ -21,36 +21,14 @@
  * its data2, modifiers its `down`, x and y its x and y, and text its text,
  * all as ShimViews.h describes them.
  *
- * The state of every view is kept here, in C, for the browser and the host
- * build alike: the page draws it and reports what the person did through
+ * WebDomViewsPolicy.btrc owns view state on both the host and the web.
+ * The page draws each view and reports user actions through
  * the functions under "What the page reports", which a host test calls in
  * the page's place. */
 
 #include <stdbool.h>
 
-/* The numbers of the events in ../Shim/Shim.h, which WebDomViews.c checks. */
-enum BtrcWebDomViewEvent {
-	BTRC_WEB_DOM_VIEW_HOST_RESIZED = 53,
-	BTRC_WEB_DOM_VIEW_TOOLBAR_ITEM = 54,
-	BTRC_WEB_DOM_VIEW_TOOLBAR_TOGGLE = 55,
-	BTRC_WEB_DOM_VIEW_TOOLBAR_SEARCH = 56,
-	BTRC_WEB_DOM_VIEW_SPLIT_RESIZED = 57,
-	BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED = 58,
-	BTRC_WEB_DOM_VIEW_SPLIT_ITEM = 59,
-	BTRC_WEB_DOM_VIEW_TABLE_VISIBLE = 60,
-	BTRC_WEB_DOM_VIEW_TABLE_SELECTION = 61,
-	BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED = 62,
-	BTRC_WEB_DOM_VIEW_TABLE_SORT = 63,
-	BTRC_WEB_DOM_VIEW_TABLE_EXPANDED = 64,
-	BTRC_WEB_DOM_VIEW_TABLE_EDITED = 65,
-	BTRC_WEB_DOM_VIEW_TABLE_TOGGLED = 66,
-	BTRC_WEB_DOM_VIEW_POPOVER_CLOSED = 67,
-	BTRC_WEB_DOM_VIEW_DIALOG_CLOSED = 68,
-	BTRC_WEB_DOM_VIEW_TAB_SELECTED = 69,
-	BTRC_WEB_DOM_VIEW_TAB_CLOSE_REQUESTED = 70,
-	BTRC_WEB_DOM_VIEW_TAB_MOVED = 71,
-	BTRC_WEB_DOM_VIEW_TAB_ADD_REQUESTED = 72
-};
+#include "WebDomIds.generated.h"
 
 /* Views and hosts. */
 void btrcWebDomViewDestroy(int view);

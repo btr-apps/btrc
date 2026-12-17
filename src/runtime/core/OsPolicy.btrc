@@ -89,6 +89,8 @@ int os_stat_probe(const char* path, int follow, int* nativeError, int* mode,
 @noThrow
 int os_bus_connect();
 @noThrow
+int os_bus_wait(int fd, int writing, int timeoutMs);
+@noThrow
 int os_bus_send(int fd, const unsigned char* bytes, size_t count, int attachment);
 @noThrow
 int os_bus_recv(int fd, unsigned char* bytes, size_t count);
@@ -588,12 +590,20 @@ unsigned int os_bus_serial(const unsigned char* fields, unsigned int length) {
 	return 0U;
 }
 
+// Each transfer, including an interrupted retry, gets one readiness wait.
+// A timeout or failed poll ends the exchange before any further I/O.
+@noThrow
+int os_bus_ready(int fd, int writing) {
+	return os_bus_wait(fd, writing, 2000) > 0 ? 1 : 0;
+}
+
 // A successful send carries the attachment once, even when the payload
 // needs additional writes. Interrupted transfers report -2 to retry.
 @noThrow
 int os_bus_write(int fd, const unsigned char* bytes, int count, int attachment) {
 	if (count <= 0) { return 0; }
 	while (count > 0) {
+		if (os_bus_ready(fd, 1) == 0) { return 0; }
 		int sent = os_bus_send(fd, bytes, (size_t)count, attachment);
 		if (sent == -2) { continue; }
 		if (sent <= 0 || sent > count) { return 0; }
@@ -607,6 +617,7 @@ int os_bus_write(int fd, const unsigned char* bytes, int count, int attachment) 
 @noThrow
 int os_bus_read(int fd, unsigned char* bytes, int count) {
 	while (count > 0) {
+		if (os_bus_ready(fd, 0) == 0) { return 0; }
 		int got = os_bus_recv(fd, bytes, (size_t)count);
 		if (got == -2) { continue; }
 		if (got <= 0 || got > count) { return 0; }

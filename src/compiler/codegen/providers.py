@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 _DRIVER = "src/runtime/gpu/DriverPolicy.btrc"
 _DRIVER_TYPES = "src/runtime/gpu/DriverTypes.btrc"
+_DRIVER_DIAGNOSTICS = "src/runtime/gpu/DriverDiagnostics.btrc"
 
 _WINDOWS_PATTERNS = {
     "MatchBytesPolicy": None,
@@ -54,6 +55,14 @@ def _driver_types(
     return "\n".join([*constants, types]), _external_records(types) | typed
 
 
+def _export_enum_members(module: IRModule) -> None:
+    """Preserve public C constant names without the compiler's enum prefix."""
+    for enum in module.enum_defs:
+        if enum.name:
+            for entry in enum.values:
+                entry.name = entry.name.removeprefix(enum.name + "_")
+
+
 def _driver_abi_names(
     module: IRModule, *, public: bool, external: set[str]
 ) -> dict[str, str]:
@@ -80,10 +89,7 @@ def _driver_abi_names(
             functions[:] = [fn for fn in functions if fn.name.startswith("gpu_")]
             for fn in functions:
                 fn.name = "btrc_" + fn.name
-        for enum in module.enum_defs:
-            if enum.name:
-                for entry in enum.values:
-                    entry.name = entry.name.removeprefix(enum.name + "_")
+        _export_enum_members(module)
     else:
         # The host already includes the public declarations.
         external.update(names)
@@ -271,10 +277,16 @@ def _vulkan_types(folder: Path, implementation: str) -> tuple[str, set[str]]:
         "VkDrmFormatModifierPropertiesEXT",
         "VkSpecializationMapEntry",
         "VkSurfaceFormatKHR",
+        "VkExtensionProperties",
     )
     for name in records:
         # Only fields with scalar flag or enumeration types are projected.
         record = _native_record(header, name)
+        if name == "VkExtensionProperties":
+            width = re.search(r"^#define VK_MAX_EXTENSION_NAME_SIZE\s+(\d+)", header, re.M)
+            if not width:
+                raise GeneratedSourceError("missing Vulkan extension name bound")
+            record = record.replace("VK_MAX_EXTENSION_NAME_SIZE", width[1])
         lines.append(re.sub(r"(?m)^(\s*)Vk\w+\s+", r"\1uint32_t ", record))
     return "\n".join(lines) + "\n", set(records)
 
@@ -342,22 +354,60 @@ def _external_records(types: str) -> set[str]:
     return set(re.findall(r"^struct (\w+)[ ;]", types, re.MULTILINE))
 
 
+# Share the public, SDK-free ABI records. Only the provider that owns a
+# handle defines its layout. Other providers see a forward declaration.
+_WINDOWS_ABI = {
+    "WindowsBootstrapPolicy", "WindowsLaunchAbi", "WindowsLaunchPolicy",
+    "WindowsStoragePolicy", "WindowsUnavailable",
+}
+
+
+def _windows_abi_records(folder: Path, stem: str) -> str:
+    header = (folder / "windows_os.h").read_text(encoding="utf-8")
+    records = []
+    for name in ("launch_options_t", "launch_error_t", "launch_result_t", "daemon_directory_entry"):
+        record = re.search(rf"typedef struct \{{([^{{}}]+)\}} __btrc_windows_{name};", header)
+        if not record:
+            raise GeneratedSourceError(f"missing Windows ABI record {name}")
+        fields = record[1].replace("uint32_t present, kind;", "uint32_t present; uint32_t kind;")
+        records.append(f"struct windows_{name} {{{fields}}};")
+    for handle in (
+        "windows_launch_owner_t", "windows_supervisor_owner",
+        "windows_daemon_file_owner", "host_daemon_init", "host_wos_bootstrap_pipe",
+        "host_wos_startup_snapshot", "host_wos_transfer",
+    ):
+        if (stem, handle) in {
+            ("WindowsStoragePolicy", "windows_daemon_file_owner"),
+            ("WindowsLaunchPolicy", "host_wos_transfer"),
+            ("WindowsLaunchPolicy", "windows_supervisor_owner"),
+            ("WindowsBootstrapPolicy", "windows_supervisor_owner"),
+            ("WindowsBootstrapPolicy", "host_wos_startup_snapshot"),
+        }:
+            continue  # The provider imports or defines the complete record.
+        records.append(f"struct {handle};")
+    return "\n".join(records) + "\n"
+
+
 def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
     """Read the same restricted translation unit for both compiler stages."""
     implementation = (root / path).read_text(encoding="utf-8")
     source = root / path
     folder, stem = source.parent, source.stem
     native = root / "src/stdlib/UI/Native"
-    if stem in {
-        "WindowsLaunchPolicy",
-        "WindowsBootstrapPolicy",
-        "WindowsStoragePolicy",
-    }:
+    if stem in _WINDOWS_ABI or stem == "Win32ProcessPolicy":
         types = (
             (folder / "WindowsPolicy.btrc")
             .read_text(encoding="utf-8")
             .partition("@noThrow")[0]
         )
+        if stem in {"WindowsBootstrapPolicy", "WindowsLaunchPolicy"}:
+            protocol = (folder / "WindowsDaemonProtocol.btrc").read_text(encoding="utf-8")
+            types += protocol.partition("@noThrow")[0]
+        if stem in _WINDOWS_ABI:
+            types += _windows_abi_records(folder, stem)
+        if stem == "WindowsBootstrapPolicy":
+            launch = (folder / "WindowsLaunchPolicy.btrc").read_text(encoding="utf-8")
+            types += launch.partition("@noThrow")[0]
         return types + implementation, _external_records(types)
     if stem == "MenuPolicy":
         types = _menu_types(native)
@@ -743,8 +793,15 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
     if path in {
         "src/stdlib/UI/Native/Web/WebDomPolicy.btrc",
         "src/stdlib/UI/Native/Web/WebElements.btrc",
+        "src/stdlib/UI/Native/Web/WebDomViewsPolicy.btrc",
     }:
         native = (root / path).parent
+        if stem in {"WebDomPolicy", "WebDomViewsPolicy"}:
+            ids = (native / "WebDomIds.btrc").read_text(encoding="utf-8")
+            constants = re.sub(r"^enum BtrcWebDom\w+ \{", "enum {", ids, flags=re.M)
+            implementation = constants + implementation
+        if stem == "WebDomViewsPolicy":
+            return implementation, set()
         types = (native / "WebDomTypes.btrc").read_text(encoding="utf-8")
         if path.endswith("/WebDomPolicy.btrc"):
             telemetry, external = _telemetry_declarations(
@@ -812,6 +869,7 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
         return _driver_types(root, public=True)
     if path not in {
         _DRIVER,
+        _DRIVER_DIAGNOSTICS,
         "src/stdlib/GPU/Vulkan/VulkanPolicy.btrc",
         "src/stdlib/GPU/Vulkan/VulkanDevicePolicy.btrc",
         "src/stdlib/GPU/Vulkan/VulkanBatchPolicy.btrc",
@@ -825,6 +883,22 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
     }:
         return implementation, set()
     prelude, external = _driver_types(root, implementation=implementation)
+    if path == _DRIVER_DIAGNOSTICS:
+        # The freestanding and GPU formatters share the same bounded sink.
+        bootstrap = (root / "src/runtime/core/Bootstrap.btrc").read_text(encoding="utf-8")
+        prelude += "@noThrow void* memset(void* dest, int value, size_t count);\n"
+        prelude += bootstrap[bootstrap.index("struct BtrcFormatSink {"):] + "\n"
+    elif path == _DRIVER or stem in {
+        "CudaPolicy", "CollectivePolicy", "D3D12Policy", "MetalPolicy",
+        "VulkanBatchPolicy", "VulkanDevicePolicy", "VulkanPolicy", "WebGPUPolicy",
+    }:
+        # Check each caller against the same btrc signatures. Only the
+        # diagnostics header emits the implementation and argument layout.
+        diagnostics = (root / _DRIVER_DIAGNOSTICS).read_text(encoding="utf-8")
+        records = diagnostics.partition("@noThrow")[0]
+        external.update(_external_records(records))
+        signatures = re.findall(r"^@noThrow [^;{}]+?\)", diagnostics, re.MULTILINE)
+        prelude += records + "".join(f"{signature};\n" for signature in signatures)
     if stem == "CudaPolicy":
         header = (folder / "CudaBackend.h").read_text(encoding="utf-8")
         prelude += _native_record(header, "BtrcGpuCudaStatistics") + "\n"
@@ -846,6 +920,13 @@ def _translation_unit(root: Path, path: str) -> tuple[str, set[str]]:
         vk, records = _vulkan_types(folder, implementation)
         prelude += vk
         external.update(records)
+        if stem != "VulkanSurfacePolicy":
+            shared = (folder / "VulkanTypes.btrc").read_text(encoding="utf-8")
+            if stem == "VulkanPolicy":
+                implementation = shared + "\n" + implementation
+            else:
+                external.update(_external_records(shared))
+                prelude += shared + "\n"
         if stem in {"VulkanBatchPolicy", "VulkanDevicePolicy"}:
             projection = (
                 folder / (stem.removesuffix("Policy") + "Types.btrc")
@@ -892,6 +973,11 @@ def native_provider_source(
 
 # Only definitions in these host namespaces have external linkage.
 _PUBLIC_ENTRY_POINTS: dict[str, str | tuple[str, ...]] = {
+    "WindowsBootstrapPolicy": ("windows_supervisor_", "host_wos_bootstrap_", "host_wos_startup_snapshot_"),
+    "WindowsLaunchAbi": ("windows_", "host_wos_bootstrap_invocation"),
+    "WindowsUnavailable": ("windows_", "host_wos_"),
+    "WindowsLaunchPolicy": ("windows_launch", "windows_supervisor_", "host_wos_transfer_"),
+    "WindowsStoragePolicy": "windows_daemon_",
     "ShimAccessibilityPolicy": "btrcShim",
     "ShimTelemetryHost": (
         "btrcShimTelemetry",
@@ -1057,8 +1143,11 @@ def native_provider(
                     node.callee = private[node.callee]
                 elif prefix and public and node.callee.startswith(public):
                     node.callee = prefix + node.callee
-                elif driver and node.callee.startswith("front_error_"):
-                    node.callee = "front_fail"
+    if source.stem == "WebDomIds":
+        # Only enum declarations belong in the public header.
+        module.function_decls.clear()
+        module.function_defs.clear()
+        _export_enum_members(module)
     public_types = path == _DRIVER_TYPES
     abi_names = {}
     if public_types or "BtrcGpuDriver" in external:
@@ -1068,7 +1157,7 @@ def native_provider(
         abi_names, aliases, lists = _toolkit_abi(
             module, public=toolkit_types, external=external
         )
-    if external or source.stem == "GtkWebPolicy" or public_types:
+    if external or source.stem in {"GtkWebPolicy", "WebDomViewsPolicy"} or public_types:
         # These records and constants already have definitions in the host headers.
         # Only the prefix is imported. Backends can still define private enums.
         imported = {
@@ -1081,12 +1170,14 @@ def native_provider(
                         "BTRC_GPU_",
                         "BTRC_FS_",
                         "BTRC_WOS_",
+                        "BTRC_DAEMON_",
                         "DETACHED_",
                         "BTRC_ASSET_",
                         "REG_",
                         "win_list_",
                         "BTRC_IMAGE_",
                         "BTRC_CANVAS_",
+                        "BTRC_WEB_DOM_",
                         "BTRC_SHIM_",
                         "BTRC_IPC_",
                         "VK_",
@@ -1106,6 +1197,10 @@ def native_provider(
                         "BTRC_GRAPHEME_",
                         "BTRC_LINE_BREAK_",
                     )
+                )
+                or (
+                    source.stem == "WindowsBootstrapPolicy"
+                    and item.values[0].name in {"WL_INPUT", "WL_SAVED_OUT"}
                 )
                 or (
                     path.endswith("/WebElements.btrc")
@@ -1134,21 +1229,56 @@ def native_provider(
         )
     # A host build exercises the same element state without a live DOM.
     # Consume each argument once so side effects and warning flags agree.
-    browser_sinks = []
-    if path.endswith("/WebElements.btrc"):
+    browser_sinks: dict[str, str] = {}
+    if source.stem in {
+        "WebElements",
+        "WebDomPolicy",
+        "WebDomViewsPolicy",
+        "WebDomFramePolicy",
+        "WebDomCanvas2DPolicy",
+    }:
         for fn in module.function_decls:
-            if fn.name in imports and fn.name.startswith("btrcJs"):
-                args = [f"a{i}" for i in range(len(fn.params))]
-                consume = ", ".join(f"(void)({arg})" for arg in args)
-                browser_sinks.append(
-                    f"#define {fn.name}({', '.join(args)}) ({consume})"
-                )
+            # btrcJson* helpers run on the host as well as in Wasm.
+            if fn.name not in imports or not re.match(r"btrcJs[A-Z]", fn.name) or str(fn.return_type) != "void":
+                continue
+            args = [f"a{i}" for i in range(len(fn.params))]
+            consume = ", ".join(f"(void)({arg})" for arg in args) or "(void)0"
+            browser_sinks[fn.name] = f"#define {fn.name}({', '.join(args)}) ({consume})"
 
     # Private driver adapters are defined after the generated records.
     # Their checked btrc declarations are the one prototype list.
     host_prefixes = {
+        "WindowsLaunchPolicy": (
+            "launchNative", "launchEnvironment", "launchNullStream", "launchExitCode",
+            "launchPackEnvironment", "launchFileHandle", "launchJob", "launchImage",
+            "launchReadImage", "launchSerial", "launchPipe", "launchPrivateFd",
+            "launchFlush", "launchSyncStdio", "launchDuplicateHandle", "launchOpenLog",
+            "launchListHandles", "launchCreate", "transfer", "bootstrapStandard",
+            "bootstrapClientPid", "bootstrapWipe",
+        ),
+        "WindowsBootstrapPolicy": (
+            "bootstrapPost", "bootstrapPoll", "bootstrapWait", "bootstrapCancel",
+            "bootstrapEventSlot", "bootstrapEndpointBytes", "bootstrapInherited",
+            "bootstrapCharacter", "bootstrapUninherit", "bootstrapPipe",
+            "bootstrapServer", "bootstrapClient", "bootstrapEnvironment", "bootstrapUtf8",
+        ),
+        "WindowsStoragePolicy": ("storageNative", "storageSurrogate"),
+        "MetalPolicy": "btrcMetal",
+        "CudaPolicy": (
+            "cudaState", "cudaLimits", "cudaNewDevice", "cudaDeleteDevice",
+            "cudaDriverLibraries", "cudaEnsureBlasLibrary", "cudaSgemm", "cudaGemm",
+        ),
+        "AlsaSequencerPolicy": ("alsa", "createPort"),
+        "WinMMPolicy": "win",
+        "ClientResolverPolicy": "resolver",
+        "JSSESocketPolicy": "jsse",
+        "Win32TrayPolicy": "tray",
         "AppKitTelemetryPolicy": ("driver", "telNative"),
         "Win32ShimPolicy": "win",
+        "Win32ControlsPolicy": "win",
+        "Win32ViewsPolicy": "win",
+        "Win32SharedFramePolicy": "winFrame",
+        "WorkerThreadsPolicy": ("aw", "px", "wt"),
         "Win32SocketsPolicy": "ws",
         "AndroidShimPolicy": "android",
         "AndroidViewsPolicy": "android",
@@ -1174,13 +1304,21 @@ def native_provider(
     }
 
     def declare_host(name: str) -> bool:
+        if source.stem == "WindowsBootstrapPolicy" and name == "bootstrapClientPid":
+            return False  # Already declared by the launch provider in this translation unit.
+        if source.stem == "CudaPolicy" and name in {"cudaLock", "cudaUnlock"}:
+            return True
+        if source.stem == "D3D12Policy" and name.startswith("bdx_"):
+            # The loader and cache aliases precede the policy. The two enum
+            # adapters retain the exact Windows or driver ABI in the host.
+            return not name.startswith("bdx_cache_") and name not in {
+                "bdx_env_enabled", "bdx_ready", "bdx_is_window", "bdx_load_error",
+                "bdx_hash", "bdx_read_mask", "bdx_shader_read", "bdx_unordered",
+                "bdx_lost", "bdx_transition",
+            }
         if source.stem in host_prefixes and name.startswith(host_prefixes[source.stem]):
             return True
-        return (
-            path == _DRIVER
-            and name.startswith("front_")
-            and not name.startswith("front_error_")
-        )
+        return path == _DRIVER and name.startswith("front_")
 
     module.function_decls = [
         fn
@@ -1226,6 +1364,27 @@ def native_provider(
         ),
         flags=re.MULTILINE,
     )
+    if source.stem == "WebDomIds":
+        output = f"#ifndef BTRC_WEB_DOM_IDS_H\n#define BTRC_WEB_DOM_IDS_H\n{output}\n#endif\n"
+    if source.stem in {"WebDomPolicy", "WebDomViewsPolicy"}:
+        # Derive page callbacks from Module references. The provider supplies
+        # the sole typed declaration, including any pointer return type.
+        page = root / source.with_name(source.stem.removesuffix("Policy") + ".c")
+        exports = set(re.findall(r"\bModule\._(btrcWebDom\w+)\b", page.read_text(encoding="utf-8")))
+        if source.stem == "WebDomViewsPolicy":
+            # Public Wasm entry points used by embedders outside the bundled page.
+            exports.update({
+                "btrcWebDomSplitDragged", "btrcWebDomSplitToggled", "btrcWebDomTabsMoved",
+                "btrcWebDomTableAnchor", "btrcWebDomTableCellChecked", "btrcWebDomTableCellSymbol",
+                "btrcWebDomTableCellSymbolDrawing", "btrcWebDomTableCellText", "btrcWebDomTableRowOutline",
+                "btrcWebDomTableRowSelected", "btrcWebDomSymbolDrawing",
+            })
+        output = re.sub(
+            r"^(?:const )?\w+\*? (btrcWebDom\w+)\([^;{}]*\) \{",
+            lambda match: ("BTRC_WEB_KEEPALIVE " if match[1] in exports else "") + match[0],
+            output,
+            flags=re.MULTILINE,
+        )
     if toolkit_types:
         output = f"#ifdef BTRC_SHIM_RENAME_BUILTINS\n{aliases}\n#else\n{output}\n{lists}\n\n#endif\n"
     if abi_names:
@@ -1234,6 +1393,19 @@ def native_provider(
             lambda m: abi_names.get(m[0], m[0]),
             output,
         )
+    if source.stem in _WINDOWS_ABI:
+        # C adjusts bounded array parameters to pointers. Keep each public
+        # declaration's bound without changing private parameters of the same name.
+        for function, params in re.findall(r"\b((?:windows_|host_wos_)\w+)\(([^(){};]*)\)\s*\{", text):
+            for name, count in re.findall(r"const unsigned char (\w+)\[(\d+)\]", params):
+                output = re.sub(
+                    rf"(\b{function}\([^()]*?)const unsigned char\* {name}(?=[,)])",
+                    rf"\g<1>const unsigned char {name}[{count}]",
+                    output,
+                )
+        # Only the runtime may spell the compiler-reserved prefix.
+        output = re.sub(r"\bwindows_(?=\w)", "__btrc_windows_", output)
+        output = re.sub(r"\bhost_(?=wos_|daemon_init\b)", "btrc_", output)
     if source.stem in _WINDOWS_OVERLAYS:
         # POSIX headers must not leak guard macros or collide with the
         # including program's span layouts. Give each overlay private types.
@@ -1253,14 +1425,14 @@ def native_provider(
     if browser_sinks:
         output = (
             "#ifndef __EMSCRIPTEN__\n"
-            + "\n".join(browser_sinks)
+            + "\n".join(browser_sinks.values())
             + "\n#endif\n"
             + output
         )
         output += (
             "\n#ifndef __EMSCRIPTEN__\n"
             + "".join(
-                f"#undef {name}\n" for name in imports if name.startswith("btrcJs")
+                f"#undef {name}\n" for name in browser_sinks
             )
             + "#endif\n"
         )
@@ -1276,6 +1448,7 @@ NATIVE_PROVIDERS = (
     "src/compiler/native_readers/NativeHeaderReaderPolicy.btrc",
     "src/runtime/core/Utf8.btrc",
     _DRIVER,
+    _DRIVER_DIAGNOSTICS,
     _DRIVER_TYPES,
     "src/runtime/gpu/PipelineCachePolicy.btrc",
     "src/runtime/gpu/SpirvFuse.btrc",
@@ -1289,9 +1462,11 @@ NATIVE_PROVIDERS = (
     "src/runtime/windows-win32/WindowsDaemonProtocol.btrc",
     "src/runtime/windows-win32/WindowsFilesystemPolicy.btrc",
     "src/runtime/windows-win32/WindowsImagePolicy.btrc",
+    "src/runtime/windows-win32/WindowsLaunchAbi.btrc",
     "src/runtime/windows-win32/WindowsLaunchPolicy.btrc",
     "src/runtime/windows-win32/WindowsPolicy.btrc",
     "src/runtime/windows-win32/WindowsStoragePolicy.btrc",
+    "src/runtime/windows-win32/WindowsUnavailable.btrc",
     "src/stdlib/Core/Text/Unicode/UnicodePolicy.btrc",
     "src/stdlib/GPU/AssetResidencyPolicy.btrc",
     "src/stdlib/GPU/Cuda/CollectivePolicy.btrc",
@@ -1485,6 +1660,7 @@ NATIVE_PROVIDERS = (
     "src/stdlib/UI/Native/Web/WebAccessibilityPolicy.btrc",
     "src/stdlib/UI/Native/Web/WebDomCanvas2DPolicy.btrc",
     "src/stdlib/UI/Native/Web/WebDomFramePolicy.btrc",
+    "src/stdlib/UI/Native/Web/WebDomIds.btrc",
     "src/stdlib/UI/Native/Web/WebDomPolicy.btrc",
     "src/stdlib/UI/Native/Web/WebDomViewsPolicy.btrc",
     "src/stdlib/UI/Native/Web/WebElements.btrc",

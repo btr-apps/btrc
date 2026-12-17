@@ -117,6 +117,10 @@ typedef struct FrontFile FrontFile;
 #define BTRC_FWD_FrontMapping
 typedef struct FrontMapping FrontMapping;
 #endif
+#ifndef BTRC_FWD_btrc_Span_GpuErrorArg
+#define BTRC_FWD_btrc_Span_GpuErrorArg
+typedef struct btrc_Span_GpuErrorArg btrc_Span_GpuErrorArg;
+#endif
 #ifndef BTRC_FWD_btrc_Span_char
 #define BTRC_FWD_btrc_Span_char
 typedef struct btrc_Span_char btrc_Span_char;
@@ -182,6 +186,14 @@ enum {
     FRONT_FILE_FAILED = (-1),
     FRONT_FILE_INTERRUPTED = (-2)
 };
+
+#ifndef BTRC_DECL_btrc_Span_GpuErrorArg
+#define BTRC_DECL_btrc_Span_GpuErrorArg
+struct btrc_Span_GpuErrorArg {
+    GpuErrorArg* data;
+    size_t length;
+};
+#endif
 
 #ifndef BTRC_DECL_btrc_Span_char
 #define BTRC_DECL_btrc_Span_char
@@ -723,6 +735,7 @@ BtrcGpuBuffer* btrc_gpu_backend_buffer(BtrcGpuBuffer* handle, uint32_t backend);
 static inline bool front_file_open(FrontFile* file, const char* path, BtrcGpuError* error);
 static inline void front_file_unmap(FrontMapping* owner);
 static inline const char* front_path_tail(const char* path);
+static inline void front_file_failure(BtrcGpuError* error, bool reading, const char* path, const char* detail, uint32_t code);
 static inline bool front_read_source(FrontFile* source, const char* path, uint64_t offset, btrc_Span_char destination, BtrcGpuError* error);
 static inline BtrcGpuBuffer* front_upload_file(BtrcGpuDevice* handle, const char* path, uint64_t size, uint32_t usage, FrontFile* source, uint64_t offset, BtrcGpuError* error);
 static inline BtrcGpuBuffer* front_map_source(FrontDevice* device, FrontFile* file, BtrcGpuBufferDescriptor* descriptor, uint64_t offset);
@@ -1331,279 +1344,525 @@ static inline bool front_validate_shader(const BtrcGpuDeviceInfo* info, uint32_t
         BtrcGpuError* __btrc_call_operand_1;
         int __btrc_call_operand_2;
         char* __btrc_call_operand_3;
-        const char* __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_4;
         bool __btrc_call_result_5;
         (void)((__btrc_call_operand_1 = error));
         (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
         (void)((__btrc_call_operand_3 = "a %s shader descriptor is required"));
-        (void)((__btrc_call_operand_4 = front_stage_name(stage)));
-        (void)((__btrc_call_result_5 = front_fail(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        const char* __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = front_stage_name(stage)));
+        (void)((__btrc_call_operand_4 = driver_string(__btrc_call_result_6)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
         return __btrc_call_result_5;
     }
     if (((unsigned int)shader->abi) != ((unsigned int)BTRC_GPU_DRIVER_ABI)) {
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a shader descriptor was compiled for GPU driver ABI %u; this runtime implements %u", ((unsigned int)shader->abi), ((unsigned int)BTRC_GPU_DRIVER_ABI))));
-        return __btrc_call_result_6;
+        BtrcGpuError* __btrc_call_operand_7;
+        int __btrc_call_operand_8;
+        char* __btrc_call_operand_9;
+        GpuErrorArg __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_operand_7 = error));
+        (void)((__btrc_call_operand_8 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_9 = "a shader descriptor was compiled for GPU driver ABI %u; this runtime implements %u"));
+        (void)((__btrc_call_operand_10 = driver_number(shader->abi)));
+        (void)((__btrc_call_operand_11 = driver_number(BTRC_GPU_DRIVER_ABI)));
+        (void)((__btrc_call_result_12 = driver_error2(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+        return __btrc_call_result_12;
     }
-    const char* __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = front_shader_name(shader)));
-    (void)((name = __btrc_call_result_7));
+    const char* __btrc_call_result_13;
+    (void)((__btrc_call_result_13 = front_shader_name(shader)));
+    (void)((name = __btrc_call_result_13));
     if ((((unsigned int)shader->specializationCount) != ((unsigned int)0u)) && (shader->specializationTypes == NULL)) {
-        bool __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' has no specialization types", name)));
-        return __btrc_call_result_8;
+        BtrcGpuError* __btrc_call_operand_14;
+        int __btrc_call_operand_15;
+        char* __btrc_call_operand_16;
+        GpuErrorArg __btrc_call_operand_17;
+        bool __btrc_call_result_18;
+        (void)((__btrc_call_operand_14 = error));
+        (void)((__btrc_call_operand_15 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_16 = "shader '%.80s' has no specialization types"));
+        (void)((__btrc_call_operand_17 = driver_string(name)));
+        (void)((__btrc_call_result_18 = driver_error1(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+        return __btrc_call_result_18;
     }
     btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 types = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0){.data = shader->specializationTypes, .length = shader->specializationCount};
     {
         size_t i = 0;
         for (; (i < types.length); ((void)(i++))) {
-            btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 __btrc_span_9;
-            uint64_t __btrc_span_index_10;
-            uint32_t __btrc_span_fallback_11;
-            bool __btrc_call_result_13;
-            (void)((__btrc_call_result_13 = front_in_range(((__btrc_span_9 = types), (__btrc_span_index_10 = i), (__btrc_span_fallback_11 = 0xffffffffu), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? __btrc_span_9.data[__btrc_span_index_10] : __btrc_span_fallback_11)), BTRC_GPU_SPECIALIZE_BOOL, BTRC_GPU_SPECIALIZE_BF16)));
-            if (!__btrc_call_result_13) {
-                bool __btrc_call_result_12;
-                (void)((__btrc_call_result_12 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' has an unknown specialization type at index %u", name, ((unsigned int)i))));
-                return __btrc_call_result_12;
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 __btrc_span_19;
+            uint64_t __btrc_span_index_20;
+            uint32_t __btrc_span_fallback_21;
+            bool __btrc_call_result_28;
+            (void)((__btrc_call_result_28 = front_in_range(((__btrc_span_19 = types), (__btrc_span_index_20 = i), (__btrc_span_fallback_21 = 0xffffffffu), (((__btrc_span_19.data != NULL) && (__btrc_span_index_20 < __btrc_span_19.length)) ? __btrc_span_19.data[__btrc_span_index_20] : __btrc_span_fallback_21)), BTRC_GPU_SPECIALIZE_BOOL, BTRC_GPU_SPECIALIZE_BF16)));
+            if (!__btrc_call_result_28) {
+                BtrcGpuError* __btrc_call_operand_22;
+                int __btrc_call_operand_23;
+                char* __btrc_call_operand_24;
+                GpuErrorArg __btrc_call_operand_25;
+                GpuErrorArg __btrc_call_operand_26;
+                bool __btrc_call_result_27;
+                (void)((__btrc_call_operand_22 = error));
+                (void)((__btrc_call_operand_23 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_24 = "shader '%.80s' has an unknown specialization type at index %u"));
+                (void)((__btrc_call_operand_25 = driver_string(name)));
+                (void)((__btrc_call_operand_26 = driver_number(i)));
+                (void)((__btrc_call_result_27 = driver_error2(__btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26)));
+                return __btrc_call_result_27;
             }
         }
     }
     if (shader->stage != stage) {
-        BtrcGpuError* __btrc_call_operand_14;
-        int __btrc_call_operand_15;
-        char* __btrc_call_operand_16;
-        const char* __btrc_call_operand_17;
-        const char* __btrc_call_operand_18;
-        const char* __btrc_call_operand_19;
-        bool __btrc_call_result_20;
-        (void)((__btrc_call_operand_14 = error));
-        (void)((__btrc_call_operand_15 = BTRC_GPU_INVALID_ARGUMENT));
-        (void)((__btrc_call_operand_16 = "shader '%.80s' is a %s entry; a %s entry is required here"));
-        (void)((__btrc_call_operand_17 = name));
-        (void)((__btrc_call_operand_18 = front_stage_name(shader->stage)));
-        (void)((__btrc_call_operand_19 = front_stage_name(stage)));
-        (void)((__btrc_call_result_20 = front_fail(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19)));
-        return __btrc_call_result_20;
+        BtrcGpuError* __btrc_call_operand_29;
+        int __btrc_call_operand_30;
+        char* __btrc_call_operand_31;
+        GpuErrorArg __btrc_call_operand_32;
+        GpuErrorArg __btrc_call_operand_33;
+        GpuErrorArg __btrc_call_operand_34;
+        bool __btrc_call_result_35;
+        (void)((__btrc_call_operand_29 = error));
+        (void)((__btrc_call_operand_30 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_31 = "shader '%.80s' is a %s entry; a %s entry is required here"));
+        (void)((__btrc_call_operand_32 = driver_string(name)));
+        const char* __btrc_call_result_36;
+        (void)((__btrc_call_result_36 = front_stage_name(shader->stage)));
+        (void)((__btrc_call_operand_33 = driver_string(__btrc_call_result_36)));
+        const char* __btrc_call_result_37;
+        (void)((__btrc_call_result_37 = front_stage_name(stage)));
+        (void)((__btrc_call_operand_34 = driver_string(__btrc_call_result_37)));
+        (void)((__btrc_call_result_35 = driver_error3(__btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34)));
+        return __btrc_call_result_35;
     }
     if ((((unsigned int)shader->payloadCount) != ((unsigned int)0u)) && (shader->payloads == NULL)) {
-        bool __btrc_call_result_21;
-        (void)((__btrc_call_result_21 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' counts payloads but carries none", name)));
-        return __btrc_call_result_21;
+        BtrcGpuError* __btrc_call_operand_38;
+        int __btrc_call_operand_39;
+        char* __btrc_call_operand_40;
+        GpuErrorArg __btrc_call_operand_41;
+        bool __btrc_call_result_42;
+        (void)((__btrc_call_operand_38 = error));
+        (void)((__btrc_call_operand_39 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_40 = "shader '%.80s' counts payloads but carries none"));
+        (void)((__btrc_call_operand_41 = driver_string(name)));
+        (void)((__btrc_call_result_42 = driver_error1(__btrc_call_operand_38, __btrc_call_operand_39, __btrc_call_operand_40, __btrc_call_operand_41)));
+        return __btrc_call_result_42;
     }
     btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0 payloads = (btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0){.data = shader->payloads, .length = shader->payloadCount};
-    btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0 __span_22 = payloads;
-    for (size_t __i_23 = 0; (__i_23 < __span_22.length); (__i_23++)) {
-        const BtrcGpuShaderPayload payload = __span_22.data[__i_23];
+    btrc_ZQgb8_5370616ek1t56_b40_427472634770755368616465725061796c6f6164p0n0o0a0q1k0 __span_43 = payloads;
+    for (size_t __i_44 = 0; (__i_44 < __span_43.length); (__i_44++)) {
+        const BtrcGpuShaderPayload payload = __span_43.data[__i_44];
         (void)(payload);
-        bool __btrc_call_result_24;
-        (void)((__btrc_call_result_24 = front_backend_accepts(backend, payload.format)));
-        if (((__btrc_call_result_24 && (payload.data != NULL)) && (((unsigned long long)payload.size) != ((unsigned long long)0u))) && (payload.entry != NULL)) {
+        bool __btrc_call_result_45;
+        (void)((__btrc_call_result_45 = front_backend_accepts(backend, payload.format)));
+        if (((__btrc_call_result_45 && (payload.data != NULL)) && (((unsigned long long)payload.size) != ((unsigned long long)0u))) && (payload.entry != NULL)) {
             (void)((accepted = true));
             break;
         }
     }
     if (!accepted) {
-        BtrcGpuError* __btrc_call_operand_25;
-        int __btrc_call_operand_26;
-        char* __btrc_call_operand_27;
-        const char* __btrc_call_operand_28;
-        const char* __btrc_call_operand_29;
-        const char* __btrc_call_operand_30;
-        bool __btrc_call_result_31;
-        (void)((__btrc_call_operand_25 = error));
-        (void)((__btrc_call_operand_26 = BTRC_GPU_INVALID_ARGUMENT));
-        (void)((__btrc_call_operand_27 = "shader '%.80s' has no payload for the %s backend; compile it with --gpu-target %s"));
-        (void)((__btrc_call_operand_28 = name));
-        (void)((__btrc_call_operand_29 = front_backend_name(backend)));
-        (void)((__btrc_call_operand_30 = front_backend_target(backend)));
-        (void)((__btrc_call_result_31 = front_fail(__btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28, __btrc_call_operand_29, __btrc_call_operand_30)));
-        return __btrc_call_result_31;
+        BtrcGpuError* __btrc_call_operand_46;
+        int __btrc_call_operand_47;
+        char* __btrc_call_operand_48;
+        GpuErrorArg __btrc_call_operand_49;
+        GpuErrorArg __btrc_call_operand_50;
+        GpuErrorArg __btrc_call_operand_51;
+        bool __btrc_call_result_52;
+        (void)((__btrc_call_operand_46 = error));
+        (void)((__btrc_call_operand_47 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_48 = "shader '%.80s' has no payload for the %s backend; compile it with --gpu-target %s"));
+        (void)((__btrc_call_operand_49 = driver_string(name)));
+        const char* __btrc_call_result_53;
+        (void)((__btrc_call_result_53 = front_backend_name(backend)));
+        (void)((__btrc_call_operand_50 = driver_string(__btrc_call_result_53)));
+        const char* __btrc_call_result_54;
+        (void)((__btrc_call_result_54 = front_backend_target(backend)));
+        (void)((__btrc_call_operand_51 = driver_string(__btrc_call_result_54)));
+        (void)((__btrc_call_result_52 = driver_error3(__btrc_call_operand_46, __btrc_call_operand_47, __btrc_call_operand_48, __btrc_call_operand_49, __btrc_call_operand_50, __btrc_call_operand_51)));
+        return __btrc_call_result_52;
     }
     if ((((unsigned int)shader->bindingCount) > ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS)) || ((((unsigned int)shader->bindingCount) != ((unsigned int)0u)) && (shader->bindings == NULL))) {
-        bool __btrc_call_result_32;
-        (void)((__btrc_call_result_32 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' declares %u bindings; at most %u slots exist", name, ((unsigned int)shader->bindingCount), ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS))));
-        return __btrc_call_result_32;
+        BtrcGpuError* __btrc_call_operand_55;
+        int __btrc_call_operand_56;
+        char* __btrc_call_operand_57;
+        GpuErrorArg __btrc_call_operand_58;
+        GpuErrorArg __btrc_call_operand_59;
+        GpuErrorArg __btrc_call_operand_60;
+        bool __btrc_call_result_61;
+        (void)((__btrc_call_operand_55 = error));
+        (void)((__btrc_call_operand_56 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_57 = "shader '%.80s' declares %u bindings; at most %u slots exist"));
+        (void)((__btrc_call_operand_58 = driver_string(name)));
+        (void)((__btrc_call_operand_59 = driver_number(shader->bindingCount)));
+        (void)((__btrc_call_operand_60 = driver_number(BTRC_GPU_MAX_BINDING_SLOTS)));
+        (void)((__btrc_call_result_61 = driver_error3(__btrc_call_operand_55, __btrc_call_operand_56, __btrc_call_operand_57, __btrc_call_operand_58, __btrc_call_operand_59, __btrc_call_operand_60)));
+        return __btrc_call_result_61;
     }
     if ((((unsigned long long)info->maxUniformBlockSize) != ((unsigned long long)0u)) && (((unsigned long long)shader->uniformSize) > ((unsigned long long)info->maxUniformBlockSize))) {
-        bool __btrc_call_result_33;
-        (void)((__btrc_call_result_33 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' has a uniform block of %u bytes; the device allows %llu", name, ((unsigned int)shader->uniformSize), ((unsigned long long)info->maxUniformBlockSize))));
-        return __btrc_call_result_33;
+        BtrcGpuError* __btrc_call_operand_62;
+        int __btrc_call_operand_63;
+        char* __btrc_call_operand_64;
+        GpuErrorArg __btrc_call_operand_65;
+        GpuErrorArg __btrc_call_operand_66;
+        GpuErrorArg __btrc_call_operand_67;
+        bool __btrc_call_result_68;
+        (void)((__btrc_call_operand_62 = error));
+        (void)((__btrc_call_operand_63 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_64 = "shader '%.80s' has a uniform block of %u bytes; the device allows %llu"));
+        (void)((__btrc_call_operand_65 = driver_string(name)));
+        (void)((__btrc_call_operand_66 = driver_number(shader->uniformSize)));
+        (void)((__btrc_call_operand_67 = driver_number(info->maxUniformBlockSize)));
+        (void)((__btrc_call_result_68 = driver_error3(__btrc_call_operand_62, __btrc_call_operand_63, __btrc_call_operand_64, __btrc_call_operand_65, __btrc_call_operand_66, __btrc_call_operand_67)));
+        return __btrc_call_result_68;
     }
     btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 bindings = (btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0){.data = shader->bindings, .length = shader->bindingCount};
-    btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 __span_34 = bindings;
-    for (size_t __i_35 = 0; (__i_35 < __span_34.length); (__i_35++)) {
-        const BtrcGpuBindingDescriptor binding = __span_34.data[__i_35];
+    btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 __span_69 = bindings;
+    for (size_t __i_70 = 0; (__i_70 < __span_69.length); (__i_70++)) {
+        const BtrcGpuBindingDescriptor binding = __span_69.data[__i_70];
         (void)(binding);
         const char* parameter = front_text(binding.name, "<unnamed>");
         uint32_t width = ((((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLED_TEXTURE)) ? 2u : 1u);
-        bool __btrc_cond_value_37;
-        bool __btrc_call_result_38;
-        (void)((__btrc_call_result_38 = front_in_range(binding.kind, BTRC_GPU_BINDING_UNIFORM_BLOCK, BTRC_GPU_BINDING_SAMPLER)));
-        __btrc_cond_value_37 = (!(!(!__btrc_call_result_38)));
-        if (!__btrc_cond_value_37) {
-            bool __btrc_call_result_39;
-            (void)((__btrc_call_result_39 = front_in_range(binding.access, BTRC_GPU_ACCESS_READ, BTRC_GPU_ACCESS_READ_WRITE)));
-            __btrc_cond_value_37 = (!(!(!__btrc_call_result_39)));
+        bool __btrc_cond_value_79;
+        bool __btrc_call_result_80;
+        (void)((__btrc_call_result_80 = front_in_range(binding.kind, BTRC_GPU_BINDING_UNIFORM_BLOCK, BTRC_GPU_BINDING_SAMPLER)));
+        __btrc_cond_value_79 = (!(!(!__btrc_call_result_80)));
+        if (!__btrc_cond_value_79) {
+            bool __btrc_call_result_81;
+            (void)((__btrc_call_result_81 = front_in_range(binding.access, BTRC_GPU_ACCESS_READ, BTRC_GPU_ACCESS_READ_WRITE)));
+            __btrc_cond_value_79 = (!(!(!__btrc_call_result_81)));
         }
-        if (__btrc_cond_value_37) {
-            bool __btrc_call_result_36;
-            (void)((__btrc_call_result_36 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' has binding kind %u and access %u, which do not exist", name, parameter, ((unsigned int)binding.kind), ((unsigned int)binding.access))));
-            return __btrc_call_result_36;
+        if (__btrc_cond_value_79) {
+            BtrcGpuError* __btrc_call_operand_71;
+            int __btrc_call_operand_72;
+            char* __btrc_call_operand_73;
+            GpuErrorArg __btrc_call_operand_74;
+            GpuErrorArg __btrc_call_operand_75;
+            GpuErrorArg __btrc_call_operand_76;
+            GpuErrorArg __btrc_call_operand_77;
+            bool __btrc_call_result_78;
+            (void)((__btrc_call_operand_71 = error));
+            (void)((__btrc_call_operand_72 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_73 = "shader '%.80s': parameter '%.60s' has binding kind %u and access %u, which do not exist"));
+            (void)((__btrc_call_operand_74 = driver_string(name)));
+            (void)((__btrc_call_operand_75 = driver_string(parameter)));
+            (void)((__btrc_call_operand_76 = driver_number(binding.kind)));
+            (void)((__btrc_call_operand_77 = driver_number(binding.access)));
+            (void)((__btrc_call_result_78 = driver_error4(__btrc_call_operand_71, __btrc_call_operand_72, __btrc_call_operand_73, __btrc_call_operand_74, __btrc_call_operand_75, __btrc_call_operand_76, __btrc_call_operand_77)));
+            return __btrc_call_result_78;
         }
         if ((((unsigned int)binding.slot) >= ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS)) || (((unsigned int)(binding.slot + width)) > ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS))) {
-            bool __btrc_call_result_40;
-            (void)((__btrc_call_result_40 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' uses slot %u; at most %u slots exist", name, parameter, ((unsigned int)binding.slot), ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS))));
-            return __btrc_call_result_40;
+            BtrcGpuError* __btrc_call_operand_82;
+            int __btrc_call_operand_83;
+            char* __btrc_call_operand_84;
+            GpuErrorArg __btrc_call_operand_85;
+            GpuErrorArg __btrc_call_operand_86;
+            GpuErrorArg __btrc_call_operand_87;
+            GpuErrorArg __btrc_call_operand_88;
+            bool __btrc_call_result_89;
+            (void)((__btrc_call_operand_82 = error));
+            (void)((__btrc_call_operand_83 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_84 = "shader '%.80s': parameter '%.60s' uses slot %u; at most %u slots exist"));
+            (void)((__btrc_call_operand_85 = driver_string(name)));
+            (void)((__btrc_call_operand_86 = driver_string(parameter)));
+            (void)((__btrc_call_operand_87 = driver_number(binding.slot)));
+            (void)((__btrc_call_operand_88 = driver_number(BTRC_GPU_MAX_BINDING_SLOTS)));
+            (void)((__btrc_call_result_89 = driver_error4(__btrc_call_operand_82, __btrc_call_operand_83, __btrc_call_operand_84, __btrc_call_operand_85, __btrc_call_operand_86, __btrc_call_operand_87, __btrc_call_operand_88)));
+            return __btrc_call_result_89;
         }
         if (separateTables) {
             uint64_t bit = (((uint64_t)1u) << binding.slot);
             if ((((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK)) || (((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER))) {
                 if (((unsigned long long)(bufferSlots & bit)) != ((unsigned long long)0u)) {
-                    bool __btrc_call_result_41;
-                    (void)((__btrc_call_result_41 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, ((unsigned int)binding.slot))));
-                    return __btrc_call_result_41;
+                    BtrcGpuError* __btrc_call_operand_90;
+                    int __btrc_call_operand_91;
+                    char* __btrc_call_operand_92;
+                    GpuErrorArg __btrc_call_operand_93;
+                    GpuErrorArg __btrc_call_operand_94;
+                    GpuErrorArg __btrc_call_operand_95;
+                    bool __btrc_call_result_96;
+                    (void)((__btrc_call_operand_90 = error));
+                    (void)((__btrc_call_operand_91 = BTRC_GPU_INVALID_ARGUMENT));
+                    (void)((__btrc_call_operand_92 = "shader '%.80s': parameter '%.60s' reuses slot %u"));
+                    (void)((__btrc_call_operand_93 = driver_string(name)));
+                    (void)((__btrc_call_operand_94 = driver_string(parameter)));
+                    (void)((__btrc_call_operand_95 = driver_number(binding.slot)));
+                    (void)((__btrc_call_result_96 = driver_error3(__btrc_call_operand_90, __btrc_call_operand_91, __btrc_call_operand_92, __btrc_call_operand_93, __btrc_call_operand_94, __btrc_call_operand_95)));
+                    return __btrc_call_result_96;
                 }
-                uint64_t __btrc_update_old_42;
-                uint64_t __btrc_update_rhs_43;
-                uint64_t __btrc_update_new_44;
-                (void)(((__btrc_update_old_42 = bufferSlots), (__btrc_update_rhs_43 = bit), (__btrc_update_new_44 = (__btrc_update_old_42 | __btrc_update_rhs_43)), (bufferSlots = __btrc_update_new_44), __btrc_update_new_44));
+                uint64_t __btrc_update_old_97;
+                uint64_t __btrc_update_rhs_98;
+                uint64_t __btrc_update_new_99;
+                (void)(((__btrc_update_old_97 = bufferSlots), (__btrc_update_rhs_98 = bit), (__btrc_update_new_99 = (__btrc_update_old_97 | __btrc_update_rhs_98)), (bufferSlots = __btrc_update_new_99), __btrc_update_new_99));
             } else {
                 if (((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLER)) {
                     if (((unsigned int)binding.slot) >= ((unsigned int)16u)) {
-                        bool __btrc_call_result_45;
-                        (void)((__btrc_call_result_45 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': sampler parameter '%.60s' uses slot %u; Metal supports sampler slots 0 to 15", name, parameter, ((unsigned int)binding.slot))));
-                        return __btrc_call_result_45;
+                        BtrcGpuError* __btrc_call_operand_100;
+                        int __btrc_call_operand_101;
+                        char* __btrc_call_operand_102;
+                        GpuErrorArg __btrc_call_operand_103;
+                        GpuErrorArg __btrc_call_operand_104;
+                        GpuErrorArg __btrc_call_operand_105;
+                        bool __btrc_call_result_106;
+                        (void)((__btrc_call_operand_100 = error));
+                        (void)((__btrc_call_operand_101 = BTRC_GPU_INVALID_ARGUMENT));
+                        (void)((__btrc_call_operand_102 = "shader '%.80s': sampler parameter '%.60s' uses slot %u; Metal supports sampler slots 0 to 15"));
+                        (void)((__btrc_call_operand_103 = driver_string(name)));
+                        (void)((__btrc_call_operand_104 = driver_string(parameter)));
+                        (void)((__btrc_call_operand_105 = driver_number(binding.slot)));
+                        (void)((__btrc_call_result_106 = driver_error3(__btrc_call_operand_100, __btrc_call_operand_101, __btrc_call_operand_102, __btrc_call_operand_103, __btrc_call_operand_104, __btrc_call_operand_105)));
+                        return __btrc_call_result_106;
                     }
                     if (((unsigned long long)(samplerSlots & bit)) != ((unsigned long long)0u)) {
-                        bool __btrc_call_result_46;
-                        (void)((__btrc_call_result_46 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, ((unsigned int)binding.slot))));
-                        return __btrc_call_result_46;
+                        BtrcGpuError* __btrc_call_operand_107;
+                        int __btrc_call_operand_108;
+                        char* __btrc_call_operand_109;
+                        GpuErrorArg __btrc_call_operand_110;
+                        GpuErrorArg __btrc_call_operand_111;
+                        GpuErrorArg __btrc_call_operand_112;
+                        bool __btrc_call_result_113;
+                        (void)((__btrc_call_operand_107 = error));
+                        (void)((__btrc_call_operand_108 = BTRC_GPU_INVALID_ARGUMENT));
+                        (void)((__btrc_call_operand_109 = "shader '%.80s': parameter '%.60s' reuses slot %u"));
+                        (void)((__btrc_call_operand_110 = driver_string(name)));
+                        (void)((__btrc_call_operand_111 = driver_string(parameter)));
+                        (void)((__btrc_call_operand_112 = driver_number(binding.slot)));
+                        (void)((__btrc_call_result_113 = driver_error3(__btrc_call_operand_107, __btrc_call_operand_108, __btrc_call_operand_109, __btrc_call_operand_110, __btrc_call_operand_111, __btrc_call_operand_112)));
+                        return __btrc_call_result_113;
                     }
-                    uint64_t __btrc_update_old_47;
-                    uint64_t __btrc_update_rhs_48;
-                    uint64_t __btrc_update_new_49;
-                    (void)(((__btrc_update_old_47 = samplerSlots), (__btrc_update_rhs_48 = bit), (__btrc_update_new_49 = (__btrc_update_old_47 | __btrc_update_rhs_48)), (samplerSlots = __btrc_update_new_49), __btrc_update_new_49));
+                    uint64_t __btrc_update_old_114;
+                    uint64_t __btrc_update_rhs_115;
+                    uint64_t __btrc_update_new_116;
+                    (void)(((__btrc_update_old_114 = samplerSlots), (__btrc_update_rhs_115 = bit), (__btrc_update_new_116 = (__btrc_update_old_114 | __btrc_update_rhs_115)), (samplerSlots = __btrc_update_new_116), __btrc_update_new_116));
                 } else {
                     if (((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLED_TEXTURE)) {
                         uint64_t smpBit = (((uint64_t)1u) << (((unsigned int)binding.slot) + ((unsigned int)1u)));
                         if (((unsigned int)(((unsigned int)binding.slot) + ((unsigned int)1u))) >= ((unsigned int)16u)) {
-                            bool __btrc_call_result_50;
-                            (void)((__btrc_call_result_50 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': sampled texture '%.60s' uses sampler slot %u; Metal supports sampler slots 0 to 15", name, parameter, ((unsigned int)(((unsigned int)binding.slot) + ((unsigned int)1u))))));
-                            return __btrc_call_result_50;
+                            BtrcGpuError* __btrc_call_operand_117;
+                            int __btrc_call_operand_118;
+                            char* __btrc_call_operand_119;
+                            GpuErrorArg __btrc_call_operand_120;
+                            GpuErrorArg __btrc_call_operand_121;
+                            GpuErrorArg __btrc_call_operand_122;
+                            bool __btrc_call_result_123;
+                            (void)((__btrc_call_operand_117 = error));
+                            (void)((__btrc_call_operand_118 = BTRC_GPU_INVALID_ARGUMENT));
+                            (void)((__btrc_call_operand_119 = "shader '%.80s': sampled texture '%.60s' uses sampler slot %u; Metal supports sampler slots 0 to 15"));
+                            (void)((__btrc_call_operand_120 = driver_string(name)));
+                            (void)((__btrc_call_operand_121 = driver_string(parameter)));
+                            (void)((__btrc_call_operand_122 = driver_number((((unsigned int)binding.slot) + ((unsigned int)1u)))));
+                            (void)((__btrc_call_result_123 = driver_error3(__btrc_call_operand_117, __btrc_call_operand_118, __btrc_call_operand_119, __btrc_call_operand_120, __btrc_call_operand_121, __btrc_call_operand_122)));
+                            return __btrc_call_result_123;
                         }
                         if ((((unsigned long long)(textureSlots & bit)) != ((unsigned long long)0u)) || (((unsigned long long)(samplerSlots & smpBit)) != ((unsigned long long)0u))) {
-                            bool __btrc_call_result_51;
-                            (void)((__btrc_call_result_51 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, ((unsigned int)binding.slot))));
-                            return __btrc_call_result_51;
+                            BtrcGpuError* __btrc_call_operand_124;
+                            int __btrc_call_operand_125;
+                            char* __btrc_call_operand_126;
+                            GpuErrorArg __btrc_call_operand_127;
+                            GpuErrorArg __btrc_call_operand_128;
+                            GpuErrorArg __btrc_call_operand_129;
+                            bool __btrc_call_result_130;
+                            (void)((__btrc_call_operand_124 = error));
+                            (void)((__btrc_call_operand_125 = BTRC_GPU_INVALID_ARGUMENT));
+                            (void)((__btrc_call_operand_126 = "shader '%.80s': parameter '%.60s' reuses slot %u"));
+                            (void)((__btrc_call_operand_127 = driver_string(name)));
+                            (void)((__btrc_call_operand_128 = driver_string(parameter)));
+                            (void)((__btrc_call_operand_129 = driver_number(binding.slot)));
+                            (void)((__btrc_call_result_130 = driver_error3(__btrc_call_operand_124, __btrc_call_operand_125, __btrc_call_operand_126, __btrc_call_operand_127, __btrc_call_operand_128, __btrc_call_operand_129)));
+                            return __btrc_call_result_130;
                         }
-                        uint64_t __btrc_update_old_52;
-                        uint64_t __btrc_update_rhs_53;
-                        uint64_t __btrc_update_new_54;
-                        (void)(((__btrc_update_old_52 = textureSlots), (__btrc_update_rhs_53 = bit), (__btrc_update_new_54 = (__btrc_update_old_52 | __btrc_update_rhs_53)), (textureSlots = __btrc_update_new_54), __btrc_update_new_54));
-                        uint64_t __btrc_update_old_55;
-                        uint64_t __btrc_update_rhs_56;
-                        uint64_t __btrc_update_new_57;
-                        (void)(((__btrc_update_old_55 = samplerSlots), (__btrc_update_rhs_56 = smpBit), (__btrc_update_new_57 = (__btrc_update_old_55 | __btrc_update_rhs_56)), (samplerSlots = __btrc_update_new_57), __btrc_update_new_57));
+                        uint64_t __btrc_update_old_131;
+                        uint64_t __btrc_update_rhs_132;
+                        uint64_t __btrc_update_new_133;
+                        (void)(((__btrc_update_old_131 = textureSlots), (__btrc_update_rhs_132 = bit), (__btrc_update_new_133 = (__btrc_update_old_131 | __btrc_update_rhs_132)), (textureSlots = __btrc_update_new_133), __btrc_update_new_133));
+                        uint64_t __btrc_update_old_134;
+                        uint64_t __btrc_update_rhs_135;
+                        uint64_t __btrc_update_new_136;
+                        (void)(((__btrc_update_old_134 = samplerSlots), (__btrc_update_rhs_135 = smpBit), (__btrc_update_new_136 = (__btrc_update_old_134 | __btrc_update_rhs_135)), (samplerSlots = __btrc_update_new_136), __btrc_update_new_136));
                     } else {
                         if (((unsigned long long)(textureSlots & bit)) != ((unsigned long long)0u)) {
-                            bool __btrc_call_result_58;
-                            (void)((__btrc_call_result_58 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, ((unsigned int)binding.slot))));
-                            return __btrc_call_result_58;
+                            BtrcGpuError* __btrc_call_operand_137;
+                            int __btrc_call_operand_138;
+                            char* __btrc_call_operand_139;
+                            GpuErrorArg __btrc_call_operand_140;
+                            GpuErrorArg __btrc_call_operand_141;
+                            GpuErrorArg __btrc_call_operand_142;
+                            bool __btrc_call_result_143;
+                            (void)((__btrc_call_operand_137 = error));
+                            (void)((__btrc_call_operand_138 = BTRC_GPU_INVALID_ARGUMENT));
+                            (void)((__btrc_call_operand_139 = "shader '%.80s': parameter '%.60s' reuses slot %u"));
+                            (void)((__btrc_call_operand_140 = driver_string(name)));
+                            (void)((__btrc_call_operand_141 = driver_string(parameter)));
+                            (void)((__btrc_call_operand_142 = driver_number(binding.slot)));
+                            (void)((__btrc_call_result_143 = driver_error3(__btrc_call_operand_137, __btrc_call_operand_138, __btrc_call_operand_139, __btrc_call_operand_140, __btrc_call_operand_141, __btrc_call_operand_142)));
+                            return __btrc_call_result_143;
                         }
-                        uint64_t __btrc_update_old_59;
-                        uint64_t __btrc_update_rhs_60;
-                        uint64_t __btrc_update_new_61;
-                        (void)(((__btrc_update_old_59 = textureSlots), (__btrc_update_rhs_60 = bit), (__btrc_update_new_61 = (__btrc_update_old_59 | __btrc_update_rhs_60)), (textureSlots = __btrc_update_new_61), __btrc_update_new_61));
+                        uint64_t __btrc_update_old_144;
+                        uint64_t __btrc_update_rhs_145;
+                        uint64_t __btrc_update_new_146;
+                        (void)(((__btrc_update_old_144 = textureSlots), (__btrc_update_rhs_145 = bit), (__btrc_update_new_146 = (__btrc_update_old_144 | __btrc_update_rhs_145)), (textureSlots = __btrc_update_new_146), __btrc_update_new_146));
                     }
                 }
             }
         } else {
             uint64_t bits = (((((uint64_t)1u) << width) - 1u) << binding.slot);
             if (((unsigned long long)(slots & bits)) != ((unsigned long long)0u)) {
-                bool __btrc_call_result_62;
-                (void)((__btrc_call_result_62 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' reuses slot %u", name, parameter, ((unsigned int)binding.slot))));
-                return __btrc_call_result_62;
+                BtrcGpuError* __btrc_call_operand_147;
+                int __btrc_call_operand_148;
+                char* __btrc_call_operand_149;
+                GpuErrorArg __btrc_call_operand_150;
+                GpuErrorArg __btrc_call_operand_151;
+                GpuErrorArg __btrc_call_operand_152;
+                bool __btrc_call_result_153;
+                (void)((__btrc_call_operand_147 = error));
+                (void)((__btrc_call_operand_148 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_149 = "shader '%.80s': parameter '%.60s' reuses slot %u"));
+                (void)((__btrc_call_operand_150 = driver_string(name)));
+                (void)((__btrc_call_operand_151 = driver_string(parameter)));
+                (void)((__btrc_call_operand_152 = driver_number(binding.slot)));
+                (void)((__btrc_call_result_153 = driver_error3(__btrc_call_operand_147, __btrc_call_operand_148, __btrc_call_operand_149, __btrc_call_operand_150, __btrc_call_operand_151, __btrc_call_operand_152)));
+                return __btrc_call_result_153;
             }
-            uint64_t __btrc_update_old_63;
-            uint64_t __btrc_update_rhs_64;
-            uint64_t __btrc_update_new_65;
-            (void)(((__btrc_update_old_63 = slots), (__btrc_update_rhs_64 = bits), (__btrc_update_new_65 = (__btrc_update_old_63 | __btrc_update_rhs_64)), (slots = __btrc_update_new_65), __btrc_update_new_65));
+            uint64_t __btrc_update_old_154;
+            uint64_t __btrc_update_rhs_155;
+            uint64_t __btrc_update_new_156;
+            (void)(((__btrc_update_old_154 = slots), (__btrc_update_rhs_155 = bits), (__btrc_update_new_156 = (__btrc_update_old_154 | __btrc_update_rhs_155)), (slots = __btrc_update_new_156), __btrc_update_new_156));
         }
         if (((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK)) {
             if (hasUniformBlock || (((unsigned int)shader->uniformSize) == ((unsigned int)0u))) {
-                bool __btrc_call_result_66;
-                (void)((__btrc_call_result_66 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' declares a uniform block binding without exactly one uniform block", name)));
-                return __btrc_call_result_66;
+                BtrcGpuError* __btrc_call_operand_157;
+                int __btrc_call_operand_158;
+                char* __btrc_call_operand_159;
+                GpuErrorArg __btrc_call_operand_160;
+                bool __btrc_call_result_161;
+                (void)((__btrc_call_operand_157 = error));
+                (void)((__btrc_call_operand_158 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_159 = "shader '%.80s' declares a uniform block binding without exactly one uniform block"));
+                (void)((__btrc_call_operand_160 = driver_string(name)));
+                (void)((__btrc_call_result_161 = driver_error1(__btrc_call_operand_157, __btrc_call_operand_158, __btrc_call_operand_159, __btrc_call_operand_160)));
+                return __btrc_call_result_161;
             }
             (void)((hasUniformBlock = true));
         } else {
             if (((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER)) {
                 if (((unsigned long long)binding.elementSize) == ((unsigned long long)0u)) {
-                    bool __btrc_call_result_67;
-                    (void)((__btrc_call_result_67 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': buffer parameter '%.60s' has no element size", name, parameter)));
-                    return __btrc_call_result_67;
+                    BtrcGpuError* __btrc_call_operand_162;
+                    int __btrc_call_operand_163;
+                    char* __btrc_call_operand_164;
+                    GpuErrorArg __btrc_call_operand_165;
+                    GpuErrorArg __btrc_call_operand_166;
+                    bool __btrc_call_result_167;
+                    (void)((__btrc_call_operand_162 = error));
+                    (void)((__btrc_call_operand_163 = BTRC_GPU_INVALID_ARGUMENT));
+                    (void)((__btrc_call_operand_164 = "shader '%.80s': buffer parameter '%.60s' has no element size"));
+                    (void)((__btrc_call_operand_165 = driver_string(name)));
+                    (void)((__btrc_call_operand_166 = driver_string(parameter)));
+                    (void)((__btrc_call_result_167 = driver_error2(__btrc_call_operand_162, __btrc_call_operand_163, __btrc_call_operand_164, __btrc_call_operand_165, __btrc_call_operand_166)));
+                    return __btrc_call_result_167;
                 }
                 if ((((unsigned int)binding.lengthOffset) != ((unsigned int)0xffffffffu)) && ((((unsigned int)(((unsigned int)binding.lengthOffset) % ((unsigned int)4u))) != ((unsigned int)0u)) || (((unsigned long long)(((unsigned long long)((uint64_t)binding.lengthOffset)) + ((unsigned long long)4u))) > ((unsigned long long)shader->uniformSize)))) {
-                    bool __btrc_call_result_68;
-                    (void)((__btrc_call_result_68 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the length word of buffer parameter '%.60s' lies outside the uniform block", name, parameter)));
-                    return __btrc_call_result_68;
+                    BtrcGpuError* __btrc_call_operand_168;
+                    int __btrc_call_operand_169;
+                    char* __btrc_call_operand_170;
+                    GpuErrorArg __btrc_call_operand_171;
+                    GpuErrorArg __btrc_call_operand_172;
+                    bool __btrc_call_result_173;
+                    (void)((__btrc_call_operand_168 = error));
+                    (void)((__btrc_call_operand_169 = BTRC_GPU_INVALID_ARGUMENT));
+                    (void)((__btrc_call_operand_170 = "shader '%.80s': the length word of buffer parameter '%.60s' lies outside the uniform block"));
+                    (void)((__btrc_call_operand_171 = driver_string(name)));
+                    (void)((__btrc_call_operand_172 = driver_string(parameter)));
+                    (void)((__btrc_call_result_173 = driver_error2(__btrc_call_operand_168, __btrc_call_operand_169, __btrc_call_operand_170, __btrc_call_operand_171, __btrc_call_operand_172)));
+                    return __btrc_call_result_173;
                 }
             } else {
                 if (((((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_TEXTURE)) || (((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE))) || (((unsigned int)binding.kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLED_TEXTURE))) {
-                    bool __btrc_cond_value_70;
-                    bool __btrc_call_result_71;
-                    (void)((__btrc_call_result_71 = front_in_range(binding.dimension, BTRC_GPU_TEXTURE_2D, BTRC_GPU_TEXTURE_2D_MS)));
-                    __btrc_cond_value_70 = (!(!(!__btrc_call_result_71)));
-                    if (!__btrc_cond_value_70) {
-                        bool __btrc_call_result_72;
-                        (void)((__btrc_call_result_72 = front_in_range(binding.sampleType, BTRC_GPU_SAMPLE_FLOAT, BTRC_GPU_SAMPLE_DEPTH)));
-                        __btrc_cond_value_70 = (!(!(!__btrc_call_result_72)));
+                    bool __btrc_cond_value_182;
+                    bool __btrc_call_result_183;
+                    (void)((__btrc_call_result_183 = front_in_range(binding.dimension, BTRC_GPU_TEXTURE_2D, BTRC_GPU_TEXTURE_2D_MS)));
+                    __btrc_cond_value_182 = (!(!(!__btrc_call_result_183)));
+                    if (!__btrc_cond_value_182) {
+                        bool __btrc_call_result_184;
+                        (void)((__btrc_call_result_184 = front_in_range(binding.sampleType, BTRC_GPU_SAMPLE_FLOAT, BTRC_GPU_SAMPLE_DEPTH)));
+                        __btrc_cond_value_182 = (!(!(!__btrc_call_result_184)));
                     }
-                    if (__btrc_cond_value_70) {
-                        bool __btrc_call_result_69;
-                        (void)((__btrc_call_result_69 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': texture parameter '%.60s' has dimension %u and sample type %u, which do not exist", name, parameter, ((unsigned int)binding.dimension), ((unsigned int)binding.sampleType))));
-                        return __btrc_call_result_69;
+                    if (__btrc_cond_value_182) {
+                        BtrcGpuError* __btrc_call_operand_174;
+                        int __btrc_call_operand_175;
+                        char* __btrc_call_operand_176;
+                        GpuErrorArg __btrc_call_operand_177;
+                        GpuErrorArg __btrc_call_operand_178;
+                        GpuErrorArg __btrc_call_operand_179;
+                        GpuErrorArg __btrc_call_operand_180;
+                        bool __btrc_call_result_181;
+                        (void)((__btrc_call_operand_174 = error));
+                        (void)((__btrc_call_operand_175 = BTRC_GPU_INVALID_ARGUMENT));
+                        (void)((__btrc_call_operand_176 = "shader '%.80s': texture parameter '%.60s' has dimension %u and sample type %u, which do not exist"));
+                        (void)((__btrc_call_operand_177 = driver_string(name)));
+                        (void)((__btrc_call_operand_178 = driver_string(parameter)));
+                        (void)((__btrc_call_operand_179 = driver_number(binding.dimension)));
+                        (void)((__btrc_call_operand_180 = driver_number(binding.sampleType)));
+                        (void)((__btrc_call_result_181 = driver_error4(__btrc_call_operand_174, __btrc_call_operand_175, __btrc_call_operand_176, __btrc_call_operand_177, __btrc_call_operand_178, __btrc_call_operand_179, __btrc_call_operand_180)));
+                        return __btrc_call_result_181;
                     }
-                    uint32_t __btrc_call_operand_73;
-                    uint32_t __btrc_call_operand_74;
-                    bool __btrc_call_result_75;
-                    bool __btrc_cond_value_77;
-                    __btrc_cond_value_77 = (!(!(((unsigned int)(((unsigned int)binding.flags) & ((unsigned int)BTRC_GPU_BINDING_ATOMIC))) != ((unsigned int)0u))));
-                    if (__btrc_cond_value_77) {
-                        bool __btrc_cond_value_78;
-                        bool __btrc_cond_value_79;
-                        __btrc_cond_value_79 = (!(!((((((unsigned int)binding.kind) != ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE)) || (((unsigned int)binding.access) != ((unsigned int)BTRC_GPU_ACCESS_READ_WRITE))) || (((unsigned int)(((unsigned int)shader->requiredFeatures) & ((unsigned int)BTRC_GPU_FEATURE_TEXTURE_ATOMIC))) == ((unsigned int)0u))) || (((unsigned int)binding.dimension) != ((unsigned int)BTRC_GPU_TEXTURE_2D)))));
-                        if (!__btrc_cond_value_79) {
-                            bool __btrc_call_result_80;
-                            (void)((__btrc_call_result_80 = front_texture_atomic_format(binding.format)));
-                            __btrc_cond_value_79 = (!(!(!__btrc_call_result_80)));
+                    uint32_t __btrc_call_operand_185;
+                    uint32_t __btrc_call_operand_186;
+                    bool __btrc_call_result_187;
+                    bool __btrc_cond_value_194;
+                    __btrc_cond_value_194 = (!(!(((unsigned int)(((unsigned int)binding.flags) & ((unsigned int)BTRC_GPU_BINDING_ATOMIC))) != ((unsigned int)0u))));
+                    if (__btrc_cond_value_194) {
+                        bool __btrc_cond_value_195;
+                        bool __btrc_cond_value_196;
+                        __btrc_cond_value_196 = (!(!((((((unsigned int)binding.kind) != ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE)) || (((unsigned int)binding.access) != ((unsigned int)BTRC_GPU_ACCESS_READ_WRITE))) || (((unsigned int)(((unsigned int)shader->requiredFeatures) & ((unsigned int)BTRC_GPU_FEATURE_TEXTURE_ATOMIC))) == ((unsigned int)0u))) || (((unsigned int)binding.dimension) != ((unsigned int)BTRC_GPU_TEXTURE_2D)))));
+                        if (!__btrc_cond_value_196) {
+                            bool __btrc_call_result_197;
+                            (void)((__btrc_call_result_197 = front_texture_atomic_format(binding.format)));
+                            __btrc_cond_value_196 = (!(!(!__btrc_call_result_197)));
                         }
-                        __btrc_cond_value_78 = (!(!__btrc_cond_value_79));
-                        if (!__btrc_cond_value_78) {
-                            (void)((__btrc_call_operand_73 = binding.sampleType));
-                            (void)((__btrc_call_operand_74 = front_format_sample_type(binding.format)));
-                            (void)((__btrc_call_result_75 = (__btrc_call_operand_73 != __btrc_call_operand_74)));
-                            __btrc_cond_value_78 = (!(!__btrc_call_result_75));
+                        __btrc_cond_value_195 = (!(!__btrc_cond_value_196));
+                        if (!__btrc_cond_value_195) {
+                            (void)((__btrc_call_operand_185 = binding.sampleType));
+                            (void)((__btrc_call_operand_186 = front_format_sample_type(binding.format)));
+                            (void)((__btrc_call_result_187 = (__btrc_call_operand_185 != __btrc_call_operand_186)));
+                            __btrc_cond_value_195 = (!(!__btrc_call_result_187));
                         }
-                        __btrc_cond_value_77 = (!(!__btrc_cond_value_78));
+                        __btrc_cond_value_194 = (!(!__btrc_cond_value_195));
                     }
-                    if (__btrc_cond_value_77) {
-                        bool __btrc_call_result_76;
-                        (void)((__btrc_call_result_76 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': atomic texture '%.60s' needs TEXTURE_ATOMIC and a read/write 2D R32_UINT or R32_SINT storage binding", name, parameter)));
-                        return __btrc_call_result_76;
+                    if (__btrc_cond_value_194) {
+                        BtrcGpuError* __btrc_call_operand_188;
+                        int __btrc_call_operand_189;
+                        char* __btrc_call_operand_190;
+                        GpuErrorArg __btrc_call_operand_191;
+                        GpuErrorArg __btrc_call_operand_192;
+                        bool __btrc_call_result_193;
+                        (void)((__btrc_call_operand_188 = error));
+                        (void)((__btrc_call_operand_189 = BTRC_GPU_INVALID_ARGUMENT));
+                        (void)((__btrc_call_operand_190 = "shader '%.80s': atomic texture '%.60s' needs TEXTURE_ATOMIC and a read/write 2D R32_UINT or R32_SINT storage binding"));
+                        (void)((__btrc_call_operand_191 = driver_string(name)));
+                        (void)((__btrc_call_operand_192 = driver_string(parameter)));
+                        (void)((__btrc_call_result_193 = driver_error2(__btrc_call_operand_188, __btrc_call_operand_189, __btrc_call_operand_190, __btrc_call_operand_191, __btrc_call_operand_192)));
+                        return __btrc_call_result_193;
                     }
-                    bool __btrc_cond_value_82;
-                    __btrc_cond_value_82 = (!(!(((unsigned int)binding.format) != ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))));
-                    if (__btrc_cond_value_82) {
-                        bool __btrc_call_result_83;
-                        (void)((__btrc_call_result_83 = front_format_valid(binding.format)));
-                        __btrc_cond_value_82 = (!(!(!__btrc_call_result_83)));
+                    bool __btrc_cond_value_205;
+                    __btrc_cond_value_205 = (!(!(((unsigned int)binding.format) != ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))));
+                    if (__btrc_cond_value_205) {
+                        bool __btrc_call_result_206;
+                        (void)((__btrc_call_result_206 = front_format_valid(binding.format)));
+                        __btrc_cond_value_205 = (!(!(!__btrc_call_result_206)));
                     }
-                    if (__btrc_cond_value_82) {
-                        bool __btrc_call_result_81;
-                        (void)((__btrc_call_result_81 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': texture parameter '%.60s' names format %u, which does not exist", name, parameter, ((unsigned int)binding.format))));
-                        return __btrc_call_result_81;
+                    if (__btrc_cond_value_205) {
+                        BtrcGpuError* __btrc_call_operand_198;
+                        int __btrc_call_operand_199;
+                        char* __btrc_call_operand_200;
+                        GpuErrorArg __btrc_call_operand_201;
+                        GpuErrorArg __btrc_call_operand_202;
+                        GpuErrorArg __btrc_call_operand_203;
+                        bool __btrc_call_result_204;
+                        (void)((__btrc_call_operand_198 = error));
+                        (void)((__btrc_call_operand_199 = BTRC_GPU_INVALID_ARGUMENT));
+                        (void)((__btrc_call_operand_200 = "shader '%.80s': texture parameter '%.60s' names format %u, which does not exist"));
+                        (void)((__btrc_call_operand_201 = driver_string(name)));
+                        (void)((__btrc_call_operand_202 = driver_string(parameter)));
+                        (void)((__btrc_call_operand_203 = driver_number(binding.format)));
+                        (void)((__btrc_call_result_204 = driver_error3(__btrc_call_operand_198, __btrc_call_operand_199, __btrc_call_operand_200, __btrc_call_operand_201, __btrc_call_operand_202, __btrc_call_operand_203)));
+                        return __btrc_call_result_204;
                     }
                 }
             }
@@ -1611,39 +1870,78 @@ static inline bool front_validate_shader(const BtrcGpuDeviceInfo* info, uint32_t
     }
     if (((unsigned int)stage) == ((unsigned int)BTRC_GPU_STAGE_COMPUTE)) {
         uint64_t total = (((unsigned long long)(((unsigned long long)((uint64_t)shader->workgroupSize[0])) * ((unsigned long long)shader->workgroupSize[1]))) * ((unsigned long long)shader->workgroupSize[2]));
-        bool __btrc_call_result_85;
-        (void)((__btrc_call_result_85 = front_in_range(shader->dispatchShape, BTRC_GPU_DISPATCH_ELEMENTS, BTRC_GPU_DISPATCH_GROUPS)));
-        if (!__btrc_call_result_85) {
-            bool __btrc_call_result_84;
-            (void)((__btrc_call_result_84 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' has dispatch shape %u, which does not exist", name, ((unsigned int)shader->dispatchShape))));
-            return __btrc_call_result_84;
+        bool __btrc_call_result_213;
+        (void)((__btrc_call_result_213 = front_in_range(shader->dispatchShape, BTRC_GPU_DISPATCH_ELEMENTS, BTRC_GPU_DISPATCH_GROUPS)));
+        if (!__btrc_call_result_213) {
+            BtrcGpuError* __btrc_call_operand_207;
+            int __btrc_call_operand_208;
+            char* __btrc_call_operand_209;
+            GpuErrorArg __btrc_call_operand_210;
+            GpuErrorArg __btrc_call_operand_211;
+            bool __btrc_call_result_212;
+            (void)((__btrc_call_operand_207 = error));
+            (void)((__btrc_call_operand_208 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_209 = "shader '%.80s' has dispatch shape %u, which does not exist"));
+            (void)((__btrc_call_operand_210 = driver_string(name)));
+            (void)((__btrc_call_operand_211 = driver_number(shader->dispatchShape)));
+            (void)((__btrc_call_result_212 = driver_error2(__btrc_call_operand_207, __btrc_call_operand_208, __btrc_call_operand_209, __btrc_call_operand_210, __btrc_call_operand_211)));
+            return __btrc_call_result_212;
         }
         if ((((((unsigned int)shader->workgroupSize[0]) == ((unsigned int)0u)) || (((unsigned int)shader->workgroupSize[1]) == ((unsigned int)0u))) || (((unsigned int)shader->workgroupSize[2]) == ((unsigned int)0u))) || ((((unsigned int)info->maxWorkgroupTotal) != ((unsigned int)0u)) && (((unsigned long long)total) > ((unsigned long long)info->maxWorkgroupTotal)))) {
-            bool __btrc_call_result_86;
-            (void)((__btrc_call_result_86 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' has workgroup size %u x %u x %u; the device allows a product of %u", name, ((unsigned int)shader->workgroupSize[0]), ((unsigned int)shader->workgroupSize[1]), ((unsigned int)shader->workgroupSize[2]), ((unsigned int)info->maxWorkgroupTotal))));
-            return __btrc_call_result_86;
+            GpuErrorArg __btrc_call_operand_214;
+            GpuErrorArg __btrc_call_operand_215;
+            GpuErrorArg __btrc_call_operand_216;
+            GpuErrorArg __btrc_call_operand_217;
+            GpuErrorArg __btrc_call_operand_218;
+            (void)((__btrc_call_operand_214 = driver_string(name)));
+            (void)((__btrc_call_operand_215 = driver_number(shader->workgroupSize[0])));
+            (void)((__btrc_call_operand_216 = driver_number(shader->workgroupSize[1])));
+            (void)((__btrc_call_operand_217 = driver_number(shader->workgroupSize[2])));
+            (void)((__btrc_call_operand_218 = driver_number(info->maxWorkgroupTotal)));
+            GpuErrorArg fields[5] = {__btrc_call_operand_214, __btrc_call_operand_215, __btrc_call_operand_216, __btrc_call_operand_217, __btrc_call_operand_218};
+            BtrcGpuError* __btrc_call_operand_219;
+            int __btrc_call_operand_220;
+            char* __btrc_call_operand_221;
+            btrc_Span_GpuErrorArg __btrc_call_operand_222;
+            bool __btrc_call_result_223;
+            (void)((__btrc_call_operand_219 = error));
+            (void)((__btrc_call_operand_220 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_221 = "shader '%.80s' has workgroup size %u x %u x %u; the device allows a product of %u"));
+            (void)((__btrc_call_operand_222 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+            (void)((__btrc_call_result_223 = driver_error(__btrc_call_operand_219, __btrc_call_operand_220, __btrc_call_operand_221, __btrc_call_operand_222)));
+            return __btrc_call_result_223;
         }
         if ((((unsigned int)shader->uniformSize) != ((unsigned int)0u)) && (((unsigned int)shader->uniformSize) < ((unsigned int)BTRC_GPU_DISPATCH_HEADER_SIZE))) {
-            bool __btrc_call_result_87;
-            (void)((__btrc_call_result_87 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' has a uniform block smaller than the dispatch header", name)));
-            return __btrc_call_result_87;
+            BtrcGpuError* __btrc_call_operand_224;
+            int __btrc_call_operand_225;
+            char* __btrc_call_operand_226;
+            GpuErrorArg __btrc_call_operand_227;
+            bool __btrc_call_result_228;
+            (void)((__btrc_call_operand_224 = error));
+            (void)((__btrc_call_operand_225 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_226 = "shader '%.80s' has a uniform block smaller than the dispatch header"));
+            (void)((__btrc_call_operand_227 = driver_string(name)));
+            (void)((__btrc_call_result_228 = driver_error1(__btrc_call_operand_224, __btrc_call_operand_225, __btrc_call_operand_226, __btrc_call_operand_227)));
+            return __btrc_call_result_228;
         }
     } else {
         if (((((unsigned int)stage) == ((unsigned int)BTRC_GPU_STAGE_MESH)) || (((unsigned int)stage) == ((unsigned int)BTRC_GPU_STAGE_OBJECT))) || (((unsigned int)stage) == ((unsigned int)BTRC_GPU_STAGE_GEOMETRY))) {
             if (((((unsigned int)shader->attributeCount) != ((unsigned int)0u)) || (((unsigned int)shader->vertexBufferCount) != ((unsigned int)0u))) || (((unsigned int)shader->colorTargetCount) != ((unsigned int)0u))) {
-                BtrcGpuError* __btrc_call_operand_88;
-                int __btrc_call_operand_89;
-                char* __btrc_call_operand_90;
-                const char* __btrc_call_operand_91;
-                const char* __btrc_call_operand_92;
-                bool __btrc_call_result_93;
-                (void)((__btrc_call_operand_88 = error));
-                (void)((__btrc_call_operand_89 = BTRC_GPU_INVALID_ARGUMENT));
-                (void)((__btrc_call_operand_90 = "shader '%.80s': a %s stage cannot declare vertex inputs or pixel outputs"));
-                (void)((__btrc_call_operand_91 = name));
-                (void)((__btrc_call_operand_92 = front_stage_name(stage)));
-                (void)((__btrc_call_result_93 = front_fail(__btrc_call_operand_88, __btrc_call_operand_89, __btrc_call_operand_90, __btrc_call_operand_91, __btrc_call_operand_92)));
-                return __btrc_call_result_93;
+                BtrcGpuError* __btrc_call_operand_229;
+                int __btrc_call_operand_230;
+                char* __btrc_call_operand_231;
+                GpuErrorArg __btrc_call_operand_232;
+                GpuErrorArg __btrc_call_operand_233;
+                bool __btrc_call_result_234;
+                (void)((__btrc_call_operand_229 = error));
+                (void)((__btrc_call_operand_230 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_231 = "shader '%.80s': a %s stage cannot declare vertex inputs or pixel outputs"));
+                (void)((__btrc_call_operand_232 = driver_string(name)));
+                const char* __btrc_call_result_235;
+                (void)((__btrc_call_result_235 = front_stage_name(stage)));
+                (void)((__btrc_call_operand_233 = driver_string(__btrc_call_result_235)));
+                (void)((__btrc_call_result_234 = driver_error2(__btrc_call_operand_229, __btrc_call_operand_230, __btrc_call_operand_231, __btrc_call_operand_232, __btrc_call_operand_233)));
+                return __btrc_call_result_234;
             }
             if (((unsigned int)stage) != ((unsigned int)BTRC_GPU_STAGE_GEOMETRY)) {
                 uint64_t limit = ((((unsigned int)info->maxWorkgroupTotal) == ((unsigned int)0u)) ? ((unsigned int)0xffffffffu) : ((unsigned int)info->maxWorkgroupTotal));
@@ -1652,24 +1950,26 @@ static inline bool front_validate_shader(const BtrcGpuDeviceInfo* info, uint32_t
                     uint32_t dim = 0;
                     for (; (((unsigned int)dim) < ((unsigned int)3u)); ((void)(dim++))) {
                         uint32_t size = shader->workgroupSize[dim];
-                        uint64_t __btrc_update_old_94;
-                        uint32_t __btrc_update_rhs_95;
-                        uint64_t __btrc_update_new_96;
-                        (void)(((__btrc_update_old_94 = total), (__btrc_update_rhs_95 = size), (__btrc_update_new_96 = (((unsigned long long)__btrc_update_old_94) * ((unsigned long long)__btrc_update_rhs_95))), (total = __btrc_update_new_96), __btrc_update_new_96));
+                        uint64_t __btrc_update_old_236;
+                        uint32_t __btrc_update_rhs_237;
+                        uint64_t __btrc_update_new_238;
+                        (void)(((__btrc_update_old_236 = total), (__btrc_update_rhs_237 = size), (__btrc_update_new_238 = (((unsigned long long)__btrc_update_old_236) * ((unsigned long long)__btrc_update_rhs_237))), (total = __btrc_update_new_238), __btrc_update_new_238));
                         if ((((unsigned int)size) == ((unsigned int)0u)) || (total > limit)) {
-                            BtrcGpuError* __btrc_call_operand_97;
-                            int __btrc_call_operand_98;
-                            char* __btrc_call_operand_99;
-                            const char* __btrc_call_operand_100;
-                            const char* __btrc_call_operand_101;
-                            bool __btrc_call_result_102;
-                            (void)((__btrc_call_operand_97 = error));
-                            (void)((__btrc_call_operand_98 = BTRC_GPU_INVALID_ARGUMENT));
-                            (void)((__btrc_call_operand_99 = "shader '%.80s' has an invalid %s threadgroup size"));
-                            (void)((__btrc_call_operand_100 = name));
-                            (void)((__btrc_call_operand_101 = front_stage_name(stage)));
-                            (void)((__btrc_call_result_102 = front_fail(__btrc_call_operand_97, __btrc_call_operand_98, __btrc_call_operand_99, __btrc_call_operand_100, __btrc_call_operand_101)));
-                            return __btrc_call_result_102;
+                            BtrcGpuError* __btrc_call_operand_239;
+                            int __btrc_call_operand_240;
+                            char* __btrc_call_operand_241;
+                            GpuErrorArg __btrc_call_operand_242;
+                            GpuErrorArg __btrc_call_operand_243;
+                            bool __btrc_call_result_244;
+                            (void)((__btrc_call_operand_239 = error));
+                            (void)((__btrc_call_operand_240 = BTRC_GPU_INVALID_ARGUMENT));
+                            (void)((__btrc_call_operand_241 = "shader '%.80s' has an invalid %s threadgroup size"));
+                            (void)((__btrc_call_operand_242 = driver_string(name)));
+                            const char* __btrc_call_result_245;
+                            (void)((__btrc_call_result_245 = front_stage_name(stage)));
+                            (void)((__btrc_call_operand_243 = driver_string(__btrc_call_result_245)));
+                            (void)((__btrc_call_result_244 = driver_error2(__btrc_call_operand_239, __btrc_call_operand_240, __btrc_call_operand_241, __btrc_call_operand_242, __btrc_call_operand_243)));
+                            return __btrc_call_result_244;
                         }
                     }
                 }
@@ -1677,65 +1977,108 @@ static inline bool front_validate_shader(const BtrcGpuDeviceInfo* info, uint32_t
         } else {
             if (((unsigned int)stage) == ((unsigned int)BTRC_GPU_STAGE_VERTEX)) {
                 if ((((((unsigned int)shader->attributeCount) > ((unsigned int)BTRC_GPU_MAX_VERTEX_ATTRIBUTES)) || (((unsigned int)shader->vertexBufferCount) > ((unsigned int)BTRC_GPU_MAX_VERTEX_BUFFERS))) || ((((unsigned int)shader->attributeCount) != ((unsigned int)0u)) && (shader->attributes == NULL))) || ((((unsigned int)shader->vertexBufferCount) != ((unsigned int)0u)) && (shader->vertexBuffers == NULL))) {
-                    bool __btrc_call_result_103;
-                    (void)((__btrc_call_result_103 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' declares %u vertex attributes in %u buffers; at most %u and %u exist", name, ((unsigned int)shader->attributeCount), ((unsigned int)shader->vertexBufferCount), ((unsigned int)BTRC_GPU_MAX_VERTEX_ATTRIBUTES), ((unsigned int)BTRC_GPU_MAX_VERTEX_BUFFERS))));
-                    return __btrc_call_result_103;
+                    GpuErrorArg __btrc_call_operand_246;
+                    GpuErrorArg __btrc_call_operand_247;
+                    GpuErrorArg __btrc_call_operand_248;
+                    GpuErrorArg __btrc_call_operand_249;
+                    GpuErrorArg __btrc_call_operand_250;
+                    (void)((__btrc_call_operand_246 = driver_string(name)));
+                    (void)((__btrc_call_operand_247 = driver_number(shader->attributeCount)));
+                    (void)((__btrc_call_operand_248 = driver_number(shader->vertexBufferCount)));
+                    (void)((__btrc_call_operand_249 = driver_number(BTRC_GPU_MAX_VERTEX_ATTRIBUTES)));
+                    (void)((__btrc_call_operand_250 = driver_number(BTRC_GPU_MAX_VERTEX_BUFFERS)));
+                    GpuErrorArg fields[5] = {__btrc_call_operand_246, __btrc_call_operand_247, __btrc_call_operand_248, __btrc_call_operand_249, __btrc_call_operand_250};
+                    BtrcGpuError* __btrc_call_operand_251;
+                    int __btrc_call_operand_252;
+                    char* __btrc_call_operand_253;
+                    btrc_Span_GpuErrorArg __btrc_call_operand_254;
+                    bool __btrc_call_result_255;
+                    (void)((__btrc_call_operand_251 = error));
+                    (void)((__btrc_call_operand_252 = BTRC_GPU_INVALID_ARGUMENT));
+                    (void)((__btrc_call_operand_253 = "shader '%.80s' declares %u vertex attributes in %u buffers; at most %u and %u exist"));
+                    (void)((__btrc_call_operand_254 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+                    (void)((__btrc_call_result_255 = driver_error(__btrc_call_operand_251, __btrc_call_operand_252, __btrc_call_operand_253, __btrc_call_operand_254)));
+                    return __btrc_call_result_255;
                 }
                 btrc_ZQgb8_5370616ek1t66_b50_427472634770755665727465784275666665724c61796f7574p0n0o0a0q1k0 layouts = (btrc_ZQgb8_5370616ek1t66_b50_427472634770755665727465784275666665724c61796f7574p0n0o0a0q1k0){.data = shader->vertexBuffers, .length = shader->vertexBufferCount};
                 uint32_t index = 0u;
-                btrc_ZQgb8_5370616ek1t66_b50_427472634770755665727465784275666665724c61796f7574p0n0o0a0q1k0 __span_104 = layouts;
-                for (size_t __i_105 = 0; (__i_105 < __span_104.length); (__i_105++)) {
-                    const BtrcGpuVertexBufferLayout layout = __span_104.data[__i_105];
+                btrc_ZQgb8_5370616ek1t66_b50_427472634770755665727465784275666665724c61796f7574p0n0o0a0q1k0 __span_256 = layouts;
+                for (size_t __i_257 = 0; (__i_257 < __span_256.length); (__i_257++)) {
+                    const BtrcGpuVertexBufferLayout layout = __span_256.data[__i_257];
                     (void)(layout);
-                    bool __btrc_cond_value_107;
-                    __btrc_cond_value_107 = (!(!(((unsigned int)layout.stride) == ((unsigned int)0u))));
-                    if (!__btrc_cond_value_107) {
-                        bool __btrc_call_result_108;
-                        (void)((__btrc_call_result_108 = front_in_range(layout.step, BTRC_GPU_STEP_VERTEX, BTRC_GPU_STEP_INSTANCE)));
-                        __btrc_cond_value_107 = (!(!(!__btrc_call_result_108)));
+                    bool __btrc_cond_value_264;
+                    __btrc_cond_value_264 = (!(!(((unsigned int)layout.stride) == ((unsigned int)0u))));
+                    if (!__btrc_cond_value_264) {
+                        bool __btrc_call_result_265;
+                        (void)((__btrc_call_result_265 = front_in_range(layout.step, BTRC_GPU_STEP_VERTEX, BTRC_GPU_STEP_INSTANCE)));
+                        __btrc_cond_value_264 = (!(!(!__btrc_call_result_265)));
                     }
-                    if (__btrc_cond_value_107) {
-                        bool __btrc_call_result_106;
-                        (void)((__btrc_call_result_106 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': vertex buffer %u has an invalid layout", name, ((unsigned int)index))));
-                        return __btrc_call_result_106;
+                    if (__btrc_cond_value_264) {
+                        BtrcGpuError* __btrc_call_operand_258;
+                        int __btrc_call_operand_259;
+                        char* __btrc_call_operand_260;
+                        GpuErrorArg __btrc_call_operand_261;
+                        GpuErrorArg __btrc_call_operand_262;
+                        bool __btrc_call_result_263;
+                        (void)((__btrc_call_operand_258 = error));
+                        (void)((__btrc_call_operand_259 = BTRC_GPU_INVALID_ARGUMENT));
+                        (void)((__btrc_call_operand_260 = "shader '%.80s': vertex buffer %u has an invalid layout"));
+                        (void)((__btrc_call_operand_261 = driver_string(name)));
+                        (void)((__btrc_call_operand_262 = driver_number(index)));
+                        (void)((__btrc_call_result_263 = driver_error2(__btrc_call_operand_258, __btrc_call_operand_259, __btrc_call_operand_260, __btrc_call_operand_261, __btrc_call_operand_262)));
+                        return __btrc_call_result_263;
                     }
                     (void)((index++));
                 }
                 BtrcGpuVertexBufferLayout missingLayout = (BtrcGpuVertexBufferLayout){0};
                 btrc_ZQgb8_5370616ek1t60_b44_42747263477075566572746578417474726962757465p0n0o0a0q1k0 attributes = (btrc_ZQgb8_5370616ek1t60_b44_42747263477075566572746578417474726962757465p0n0o0a0q1k0){.data = shader->attributes, .length = shader->attributeCount};
-                btrc_ZQgb8_5370616ek1t60_b44_42747263477075566572746578417474726962757465p0n0o0a0q1k0 __span_109 = attributes;
-                for (size_t __i_110 = 0; (__i_110 < __span_109.length); (__i_110++)) {
-                    const BtrcGpuVertexAttribute attribute = __span_109.data[__i_110];
+                btrc_ZQgb8_5370616ek1t60_b44_42747263477075566572746578417474726962757465p0n0o0a0q1k0 __span_266 = attributes;
+                for (size_t __i_267 = 0; (__i_267 < __span_266.length); (__i_267++)) {
+                    const BtrcGpuVertexAttribute attribute = __span_266.data[__i_267];
                     (void)(attribute);
-                    uint32_t __btrc_call_operand_111;
-                    uint32_t __btrc_call_operand_115;
-                    bool __btrc_call_result_116;
-                    btrc_ZQgb8_5370616ek1t66_b50_427472634770755665727465784275666665724c61796f7574p0n0o0a0q1k0 __btrc_span_112;
-                    uint64_t __btrc_span_index_113;
-                    BtrcGpuVertexBufferLayout __btrc_span_fallback_114;
-                    bool __btrc_call_result_123;
-                    (void)((__btrc_call_result_123 = front_in_range(attribute.format, BTRC_GPU_VERTEX_FLOAT, BTRC_GPU_VERTEX_UINT4)));
-                    if ((!__btrc_call_result_123) || ((__btrc_call_operand_111 = attribute.offset), (__btrc_call_operand_115 = ((__btrc_span_112 = layouts), (__btrc_span_index_113 = ((size_t)attribute.buffer)), (__btrc_span_fallback_114 = missingLayout), (((__btrc_span_112.data != NULL) && (__btrc_span_index_113 < __btrc_span_112.length)) ? __btrc_span_112.data[__btrc_span_index_113] : __btrc_span_fallback_114)).stride), (__btrc_call_result_116 = (__btrc_call_operand_111 >= __btrc_call_operand_115)), __btrc_call_result_116)) {
-                        BtrcGpuError* __btrc_call_operand_117;
-                        int __btrc_call_operand_118;
-                        char* __btrc_call_operand_119;
-                        const char* __btrc_call_operand_120;
-                        const char* __btrc_call_operand_121;
-                        bool __btrc_call_result_122;
-                        (void)((__btrc_call_operand_117 = error));
-                        (void)((__btrc_call_operand_118 = BTRC_GPU_INVALID_ARGUMENT));
-                        (void)((__btrc_call_operand_119 = "shader '%.80s': vertex attribute '%.60s' is invalid"));
-                        (void)((__btrc_call_operand_120 = name));
-                        (void)((__btrc_call_operand_121 = front_text(attribute.name, "<unnamed>")));
-                        (void)((__btrc_call_result_122 = front_fail(__btrc_call_operand_117, __btrc_call_operand_118, __btrc_call_operand_119, __btrc_call_operand_120, __btrc_call_operand_121)));
-                        return __btrc_call_result_122;
+                    uint32_t __btrc_call_operand_268;
+                    uint32_t __btrc_call_operand_272;
+                    bool __btrc_call_result_273;
+                    btrc_ZQgb8_5370616ek1t66_b50_427472634770755665727465784275666665724c61796f7574p0n0o0a0q1k0 __btrc_span_269;
+                    uint64_t __btrc_span_index_270;
+                    BtrcGpuVertexBufferLayout __btrc_span_fallback_271;
+                    bool __btrc_call_result_281;
+                    (void)((__btrc_call_result_281 = front_in_range(attribute.format, BTRC_GPU_VERTEX_FLOAT, BTRC_GPU_VERTEX_UINT4)));
+                    if ((!__btrc_call_result_281) || ((__btrc_call_operand_268 = attribute.offset), (__btrc_call_operand_272 = ((__btrc_span_269 = layouts), (__btrc_span_index_270 = ((size_t)attribute.buffer)), (__btrc_span_fallback_271 = missingLayout), (((__btrc_span_269.data != NULL) && (__btrc_span_index_270 < __btrc_span_269.length)) ? __btrc_span_269.data[__btrc_span_index_270] : __btrc_span_fallback_271)).stride), (__btrc_call_result_273 = (__btrc_call_operand_268 >= __btrc_call_operand_272)), __btrc_call_result_273)) {
+                        BtrcGpuError* __btrc_call_operand_274;
+                        int __btrc_call_operand_275;
+                        char* __btrc_call_operand_276;
+                        GpuErrorArg __btrc_call_operand_277;
+                        GpuErrorArg __btrc_call_operand_278;
+                        bool __btrc_call_result_279;
+                        (void)((__btrc_call_operand_274 = error));
+                        (void)((__btrc_call_operand_275 = BTRC_GPU_INVALID_ARGUMENT));
+                        (void)((__btrc_call_operand_276 = "shader '%.80s': vertex attribute '%.60s' is invalid"));
+                        (void)((__btrc_call_operand_277 = driver_string(name)));
+                        const char* __btrc_call_result_280;
+                        (void)((__btrc_call_result_280 = front_text(attribute.name, "<unnamed>")));
+                        (void)((__btrc_call_operand_278 = driver_string(__btrc_call_result_280)));
+                        (void)((__btrc_call_result_279 = driver_error2(__btrc_call_operand_274, __btrc_call_operand_275, __btrc_call_operand_276, __btrc_call_operand_277, __btrc_call_operand_278)));
+                        return __btrc_call_result_279;
                     }
                 }
             } else {
                 if (((unsigned int)shader->colorTargetCount) > ((unsigned int)BTRC_GPU_MAX_COLOR_TARGETS)) {
-                    bool __btrc_call_result_124;
-                    (void)((__btrc_call_result_124 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' writes %u color targets; at most %u are allowed", name, ((unsigned int)shader->colorTargetCount), ((unsigned int)BTRC_GPU_MAX_COLOR_TARGETS))));
-                    return __btrc_call_result_124;
+                    BtrcGpuError* __btrc_call_operand_282;
+                    int __btrc_call_operand_283;
+                    char* __btrc_call_operand_284;
+                    GpuErrorArg __btrc_call_operand_285;
+                    GpuErrorArg __btrc_call_operand_286;
+                    GpuErrorArg __btrc_call_operand_287;
+                    bool __btrc_call_result_288;
+                    (void)((__btrc_call_operand_282 = error));
+                    (void)((__btrc_call_operand_283 = BTRC_GPU_INVALID_ARGUMENT));
+                    (void)((__btrc_call_operand_284 = "shader '%.80s' writes %u color targets; at most %u are allowed"));
+                    (void)((__btrc_call_operand_285 = driver_string(name)));
+                    (void)((__btrc_call_operand_286 = driver_number(shader->colorTargetCount)));
+                    (void)((__btrc_call_operand_287 = driver_number(BTRC_GPU_MAX_COLOR_TARGETS)));
+                    (void)((__btrc_call_result_288 = driver_error3(__btrc_call_operand_282, __btrc_call_operand_283, __btrc_call_operand_284, __btrc_call_operand_285, __btrc_call_operand_286, __btrc_call_operand_287)));
+                    return __btrc_call_result_288;
                 }
             }
         }
@@ -1743,23 +2086,27 @@ static inline bool front_validate_shader(const BtrcGpuDeviceInfo* info, uint32_t
     (void)((missing = (shader->requiredFeatures & (~info->features))));
     if (((unsigned int)missing) != ((unsigned int)0u)) {
         const char* deviceName = info->name;
-        BtrcGpuError* __btrc_call_operand_125;
-        int __btrc_call_operand_126;
-        char* __btrc_call_operand_127;
-        const char* __btrc_call_operand_128;
-        const char* __btrc_call_operand_129;
-        const char* __btrc_call_operand_130;
-        const char* __btrc_call_operand_131;
-        bool __btrc_call_result_132;
-        (void)((__btrc_call_operand_125 = error));
-        (void)((__btrc_call_operand_126 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_127 = "shader '%.80s' needs the %s feature, which the %s device '%.60s' does not offer"));
-        (void)((__btrc_call_operand_128 = name));
-        (void)((__btrc_call_operand_129 = front_first_feature(missing)));
-        (void)((__btrc_call_operand_130 = front_backend_name(backend)));
-        (void)((__btrc_call_operand_131 = deviceName));
-        (void)((__btrc_call_result_132 = front_fail(__btrc_call_operand_125, __btrc_call_operand_126, __btrc_call_operand_127, __btrc_call_operand_128, __btrc_call_operand_129, __btrc_call_operand_130, __btrc_call_operand_131)));
-        return __btrc_call_result_132;
+        BtrcGpuError* __btrc_call_operand_289;
+        int __btrc_call_operand_290;
+        char* __btrc_call_operand_291;
+        GpuErrorArg __btrc_call_operand_292;
+        GpuErrorArg __btrc_call_operand_293;
+        GpuErrorArg __btrc_call_operand_294;
+        GpuErrorArg __btrc_call_operand_295;
+        bool __btrc_call_result_296;
+        (void)((__btrc_call_operand_289 = error));
+        (void)((__btrc_call_operand_290 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_291 = "shader '%.80s' needs the %s feature, which the %s device '%.60s' does not offer"));
+        (void)((__btrc_call_operand_292 = driver_string(name)));
+        const char* __btrc_call_result_297;
+        (void)((__btrc_call_result_297 = front_first_feature(missing)));
+        (void)((__btrc_call_operand_293 = driver_string(__btrc_call_result_297)));
+        const char* __btrc_call_result_298;
+        (void)((__btrc_call_result_298 = front_backend_name(backend)));
+        (void)((__btrc_call_operand_294 = driver_string(__btrc_call_result_298)));
+        (void)((__btrc_call_operand_295 = driver_string(deviceName)));
+        (void)((__btrc_call_result_296 = driver_error4(__btrc_call_operand_289, __btrc_call_operand_290, __btrc_call_operand_291, __btrc_call_operand_292, __btrc_call_operand_293, __btrc_call_operand_294, __btrc_call_operand_295)));
+        return __btrc_call_result_296;
     }
     return true;
 }
@@ -1769,15 +2116,17 @@ static inline bool front_check_values(const BtrcGpuShaderDescriptor* shader, con
         BtrcGpuError* __btrc_call_operand_1;
         int __btrc_call_operand_2;
         char* __btrc_call_operand_3;
-        const char* __btrc_call_operand_4;
-        unsigned int __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
         bool __btrc_call_result_6;
         (void)((__btrc_call_operand_1 = error));
         (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
         (void)((__btrc_call_operand_3 = "shader '%.80s' requires %u specialization values"));
-        (void)((__btrc_call_operand_4 = front_shader_name(shader)));
-        (void)((__btrc_call_operand_5 = ((unsigned int)shader->specializationCount)));
-        (void)((__btrc_call_result_6 = front_fail(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        const char* __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = front_shader_name(shader)));
+        (void)((__btrc_call_operand_4 = driver_string(__btrc_call_result_7)));
+        (void)((__btrc_call_operand_5 = driver_number(shader->specializationCount)));
+        (void)((__btrc_call_result_6 = driver_error2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
         return __btrc_call_result_6;
     }
     {
@@ -1827,19 +2176,21 @@ static inline bool front_check_values(const BtrcGpuShaderDescriptor* shader, con
                 }
             }
             if (values[i] > limit) {
-                BtrcGpuError* __btrc_call_operand_7;
-                int __btrc_call_operand_8;
-                char* __btrc_call_operand_9;
-                const char* __btrc_call_operand_10;
-                unsigned int __btrc_call_operand_11;
-                bool __btrc_call_result_12;
-                (void)((__btrc_call_operand_7 = error));
-                (void)((__btrc_call_operand_8 = BTRC_GPU_INVALID_ARGUMENT));
-                (void)((__btrc_call_operand_9 = "shader '%.80s' has invalid specialization bits at index %u"));
-                (void)((__btrc_call_operand_10 = front_shader_name(shader)));
-                (void)((__btrc_call_operand_11 = ((unsigned int)i)));
-                (void)((__btrc_call_result_12 = front_fail(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
-                return __btrc_call_result_12;
+                BtrcGpuError* __btrc_call_operand_8;
+                int __btrc_call_operand_9;
+                char* __btrc_call_operand_10;
+                GpuErrorArg __btrc_call_operand_11;
+                GpuErrorArg __btrc_call_operand_12;
+                bool __btrc_call_result_13;
+                (void)((__btrc_call_operand_8 = error));
+                (void)((__btrc_call_operand_9 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_10 = "shader '%.80s' has invalid specialization bits at index %u"));
+                const char* __btrc_call_result_14;
+                (void)((__btrc_call_result_14 = front_shader_name(shader)));
+                (void)((__btrc_call_operand_11 = driver_string(__btrc_call_result_14)));
+                (void)((__btrc_call_operand_12 = driver_number(i)));
+                (void)((__btrc_call_result_13 = driver_error2(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
+                return __btrc_call_result_13;
             }
         }
     }
@@ -1849,62 +2200,68 @@ static inline bool front_check_values(const BtrcGpuShaderDescriptor* shader, con
 static inline bool front_validate_buffer(const BtrcGpuDeviceInfo* info, const BtrcGpuBufferDescriptor* descriptor, BtrcGpuError* error) {
     if ((info == NULL) || (descriptor == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "creating a GPU buffer needs a device and a descriptor")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "creating a GPU buffer needs a device and a descriptor")));
         return __btrc_call_result_1;
     }
     if (((unsigned long long)descriptor->size) == ((unsigned long long)0u)) {
         BtrcGpuError* __btrc_call_operand_2;
         int __btrc_call_operand_3;
         char* __btrc_call_operand_4;
-        const char* __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_5;
         bool __btrc_call_result_6;
         (void)((__btrc_call_operand_2 = error));
         (void)((__btrc_call_operand_3 = BTRC_GPU_INVALID_ARGUMENT));
         (void)((__btrc_call_operand_4 = "GPU buffer '%.60s' has size zero"));
-        (void)((__btrc_call_operand_5 = front_text(descriptor->label, "")));
-        (void)((__btrc_call_result_6 = front_fail(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        const char* __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = front_text(descriptor->label, "")));
+        (void)((__btrc_call_operand_5 = driver_string(__btrc_call_result_7)));
+        (void)((__btrc_call_result_6 = driver_error1(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
         return __btrc_call_result_6;
     }
     if ((((unsigned long long)info->maxBufferSize) != ((unsigned long long)0u)) && (descriptor->size > info->maxBufferSize)) {
-        BtrcGpuError* __btrc_call_operand_7;
-        int __btrc_call_operand_8;
-        char* __btrc_call_operand_9;
-        const char* __btrc_call_operand_10;
-        unsigned long long __btrc_call_operand_11;
-        unsigned long long __btrc_call_operand_12;
-        bool __btrc_call_result_13;
-        (void)((__btrc_call_operand_7 = error));
-        (void)((__btrc_call_operand_8 = BTRC_GPU_INVALID_ARGUMENT));
-        (void)((__btrc_call_operand_9 = "GPU buffer '%.60s' asks for %llu bytes; the device allows %llu"));
-        (void)((__btrc_call_operand_10 = front_text(descriptor->label, "")));
-        (void)((__btrc_call_operand_11 = ((unsigned long long)descriptor->size)));
-        (void)((__btrc_call_operand_12 = ((unsigned long long)info->maxBufferSize)));
-        (void)((__btrc_call_result_13 = front_fail(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
-        return __btrc_call_result_13;
+        BtrcGpuError* __btrc_call_operand_8;
+        int __btrc_call_operand_9;
+        char* __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        GpuErrorArg __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_operand_8 = error));
+        (void)((__btrc_call_operand_9 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_10 = "GPU buffer '%.60s' asks for %llu bytes; the device allows %llu"));
+        const char* __btrc_call_result_15;
+        (void)((__btrc_call_result_15 = front_text(descriptor->label, "")));
+        (void)((__btrc_call_operand_11 = driver_string(__btrc_call_result_15)));
+        (void)((__btrc_call_operand_12 = driver_number(descriptor->size)));
+        (void)((__btrc_call_operand_13 = driver_number(info->maxBufferSize)));
+        (void)((__btrc_call_result_14 = driver_error3(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+        return __btrc_call_result_14;
     }
-    bool __btrc_cond_value_21;
-    __btrc_cond_value_21 = (!(!(((unsigned int)(descriptor->usage & (~((uint32_t)((BTRC_GPU_BUFFER_COPY_DESTINATION << 1) - 1u))))) != ((unsigned int)0u))));
-    if (!__btrc_cond_value_21) {
+    bool __btrc_cond_value_24;
+    __btrc_cond_value_24 = (!(!(((unsigned int)(descriptor->usage & (~((uint32_t)((BTRC_GPU_BUFFER_COPY_DESTINATION << 1) - 1u))))) != ((unsigned int)0u))));
+    if (!__btrc_cond_value_24) {
+        bool __btrc_call_result_25;
+        (void)((__btrc_call_result_25 = front_in_range(descriptor->storage, BTRC_GPU_STORAGE_DEVICE, BTRC_GPU_STORAGE_READBACK)));
+        __btrc_cond_value_24 = (!(!(!__btrc_call_result_25)));
+    }
+    if (__btrc_cond_value_24) {
+        BtrcGpuError* __btrc_call_operand_16;
+        int __btrc_call_operand_17;
+        char* __btrc_call_operand_18;
+        GpuErrorArg __btrc_call_operand_19;
+        GpuErrorArg __btrc_call_operand_20;
+        GpuErrorArg __btrc_call_operand_21;
         bool __btrc_call_result_22;
-        (void)((__btrc_call_result_22 = front_in_range(descriptor->storage, BTRC_GPU_STORAGE_DEVICE, BTRC_GPU_STORAGE_READBACK)));
-        __btrc_cond_value_21 = (!(!(!__btrc_call_result_22)));
-    }
-    if (__btrc_cond_value_21) {
-        BtrcGpuError* __btrc_call_operand_14;
-        int __btrc_call_operand_15;
-        char* __btrc_call_operand_16;
-        const char* __btrc_call_operand_17;
-        unsigned int __btrc_call_operand_18;
-        unsigned int __btrc_call_operand_19;
-        bool __btrc_call_result_20;
-        (void)((__btrc_call_operand_14 = error));
-        (void)((__btrc_call_operand_15 = BTRC_GPU_INVALID_ARGUMENT));
-        (void)((__btrc_call_operand_16 = "GPU buffer '%.60s' has usage 0x%x and storage %u, which do not exist"));
-        (void)((__btrc_call_operand_17 = front_text(descriptor->label, "")));
-        (void)((__btrc_call_operand_18 = ((unsigned int)descriptor->usage)));
-        (void)((__btrc_call_operand_19 = ((unsigned int)descriptor->storage)));
-        (void)((__btrc_call_result_20 = front_fail(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19)));
-        return __btrc_call_result_20;
+        (void)((__btrc_call_operand_16 = error));
+        (void)((__btrc_call_operand_17 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_18 = "GPU buffer '%.60s' has usage 0x%x and storage %u, which do not exist"));
+        const char* __btrc_call_result_23;
+        (void)((__btrc_call_result_23 = front_text(descriptor->label, "")));
+        (void)((__btrc_call_operand_19 = driver_string(__btrc_call_result_23)));
+        (void)((__btrc_call_operand_20 = driver_number(descriptor->usage)));
+        (void)((__btrc_call_operand_21 = driver_number(descriptor->storage)));
+        (void)((__btrc_call_result_22 = driver_error3(__btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21)));
+        return __btrc_call_result_22;
     }
     return true;
 }
@@ -1918,41 +2275,94 @@ static inline bool front_validate_texture(const BtrcGpuDeviceInfo* info, const B
     uint32_t limit;
     if ((info == NULL) || (descriptor == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "creating a GPU texture needs a device and a descriptor")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "creating a GPU texture needs a device and a descriptor")));
         return __btrc_call_result_1;
     }
     const char* __btrc_call_result_2;
     (void)((__btrc_call_result_2 = front_text(descriptor->label, "")));
     (void)((label = __btrc_call_result_2));
-    bool __btrc_cond_value_4;
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = front_in_range(descriptor->dimension, BTRC_GPU_TEXTURE_2D, BTRC_GPU_TEXTURE_2D_MS)));
-    __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
-    if (!__btrc_cond_value_4) {
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = front_format_valid(descriptor->format)));
-        __btrc_cond_value_4 = (!(!(!__btrc_call_result_6)));
+    bool __btrc_cond_value_10;
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = front_in_range(descriptor->dimension, BTRC_GPU_TEXTURE_2D, BTRC_GPU_TEXTURE_2D_MS)));
+    __btrc_cond_value_10 = (!(!(!__btrc_call_result_11)));
+    if (!__btrc_cond_value_10) {
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = front_format_valid(descriptor->format)));
+        __btrc_cond_value_10 = (!(!(!__btrc_call_result_12)));
     }
-    if (__btrc_cond_value_4) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU texture '%.60s' has dimension %u and format %u, which do not exist", label, ((unsigned int)descriptor->dimension), ((unsigned int)descriptor->format))));
-        return __btrc_call_result_3;
+    if (__btrc_cond_value_10) {
+        BtrcGpuError* __btrc_call_operand_3;
+        int __btrc_call_operand_4;
+        char* __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_operand_3 = error));
+        (void)((__btrc_call_operand_4 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_5 = "GPU texture '%.60s' has dimension %u and format %u, which do not exist"));
+        (void)((__btrc_call_operand_6 = driver_string(label)));
+        (void)((__btrc_call_operand_7 = driver_number(descriptor->dimension)));
+        (void)((__btrc_call_operand_8 = driver_number(descriptor->format)));
+        (void)((__btrc_call_result_9 = driver_error3(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+        return __btrc_call_result_9;
     }
     (void)((limit = ((((unsigned int)descriptor->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_3D)) ? info->maxTextureDimension3D : info->maxTextureDimension2D)));
     if ((((((unsigned int)descriptor->width) == ((unsigned int)0u)) || (((unsigned int)descriptor->height) == ((unsigned int)0u))) || (((unsigned int)descriptor->depthOrLayers) == ((unsigned int)0u))) || ((((unsigned int)limit) != ((unsigned int)0u)) && ((descriptor->width > limit) || (descriptor->height > limit)))) {
-        bool __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU texture '%.60s' is %u x %u x %u texels; each edge must be between 1 and %u", label, ((unsigned int)descriptor->width), ((unsigned int)descriptor->height), ((unsigned int)descriptor->depthOrLayers), ((unsigned int)limit))));
-        return __btrc_call_result_7;
+        GpuErrorArg __btrc_call_operand_13;
+        GpuErrorArg __btrc_call_operand_14;
+        GpuErrorArg __btrc_call_operand_15;
+        GpuErrorArg __btrc_call_operand_16;
+        GpuErrorArg __btrc_call_operand_17;
+        (void)((__btrc_call_operand_13 = driver_string(label)));
+        (void)((__btrc_call_operand_14 = driver_number(descriptor->width)));
+        (void)((__btrc_call_operand_15 = driver_number(descriptor->height)));
+        (void)((__btrc_call_operand_16 = driver_number(descriptor->depthOrLayers)));
+        (void)((__btrc_call_operand_17 = driver_number(limit)));
+        GpuErrorArg fields[5] = {__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17};
+        BtrcGpuError* __btrc_call_operand_18;
+        int __btrc_call_operand_19;
+        char* __btrc_call_operand_20;
+        btrc_Span_GpuErrorArg __btrc_call_operand_21;
+        bool __btrc_call_result_22;
+        (void)((__btrc_call_operand_18 = error));
+        (void)((__btrc_call_operand_19 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_20 = "GPU texture '%.60s' is %u x %u x %u texels; each edge must be between 1 and %u"));
+        (void)((__btrc_call_operand_21 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+        (void)((__btrc_call_result_22 = driver_error(__btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21)));
+        return __btrc_call_result_22;
     }
     if (((((unsigned int)descriptor->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_1D)) || (((unsigned int)descriptor->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_1D_ARRAY))) && (((unsigned int)descriptor->height) != ((unsigned int)1u))) {
-        bool __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "1D GPU texture '%.60s' must have height 1, not %u", label, ((unsigned int)descriptor->height))));
-        return __btrc_call_result_8;
+        BtrcGpuError* __btrc_call_operand_23;
+        int __btrc_call_operand_24;
+        char* __btrc_call_operand_25;
+        GpuErrorArg __btrc_call_operand_26;
+        GpuErrorArg __btrc_call_operand_27;
+        bool __btrc_call_result_28;
+        (void)((__btrc_call_operand_23 = error));
+        (void)((__btrc_call_operand_24 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_25 = "1D GPU texture '%.60s' must have height 1, not %u"));
+        (void)((__btrc_call_operand_26 = driver_string(label)));
+        (void)((__btrc_call_operand_27 = driver_number(descriptor->height)));
+        (void)((__btrc_call_result_28 = driver_error2(__btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27)));
+        return __btrc_call_result_28;
     }
     if (((((unsigned int)descriptor->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_CUBE)) || (((unsigned int)descriptor->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_CUBE_ARRAY))) && (descriptor->width != descriptor->height)) {
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "cube GPU texture '%.60s' must be square, not %u x %u", label, ((unsigned int)descriptor->width), ((unsigned int)descriptor->height))));
-        return __btrc_call_result_9;
+        BtrcGpuError* __btrc_call_operand_29;
+        int __btrc_call_operand_30;
+        char* __btrc_call_operand_31;
+        GpuErrorArg __btrc_call_operand_32;
+        GpuErrorArg __btrc_call_operand_33;
+        GpuErrorArg __btrc_call_operand_34;
+        bool __btrc_call_result_35;
+        (void)((__btrc_call_operand_29 = error));
+        (void)((__btrc_call_operand_30 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_31 = "cube GPU texture '%.60s' must be square, not %u x %u"));
+        (void)((__btrc_call_operand_32 = driver_string(label)));
+        (void)((__btrc_call_operand_33 = driver_number(descriptor->width)));
+        (void)((__btrc_call_operand_34 = driver_number(descriptor->height)));
+        (void)((__btrc_call_result_35 = driver_error3(__btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34)));
+        return __btrc_call_result_35;
     }
     if (
     (
@@ -1963,99 +2373,171 @@ static inline bool front_validate_texture(const BtrcGpuDeviceInfo* info, const B
     ||
     (((((unsigned int)descriptor->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_3D)) && (((unsigned int)limit) != ((unsigned int)0u))) && (descriptor->depthOrLayers > limit))
     ) {
-        bool __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU texture '%.60s' has %u layers or slices, which its dimension does not allow on this device", label, ((unsigned int)descriptor->depthOrLayers))));
-        return __btrc_call_result_10;
+        BtrcGpuError* __btrc_call_operand_36;
+        int __btrc_call_operand_37;
+        char* __btrc_call_operand_38;
+        GpuErrorArg __btrc_call_operand_39;
+        GpuErrorArg __btrc_call_operand_40;
+        bool __btrc_call_result_41;
+        (void)((__btrc_call_operand_36 = error));
+        (void)((__btrc_call_operand_37 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_38 = "GPU texture '%.60s' has %u layers or slices, which its dimension does not allow on this device"));
+        (void)((__btrc_call_operand_39 = driver_string(label)));
+        (void)((__btrc_call_operand_40 = driver_number(descriptor->depthOrLayers)));
+        (void)((__btrc_call_result_41 = driver_error2(__btrc_call_operand_36, __btrc_call_operand_37, __btrc_call_operand_38, __btrc_call_operand_39, __btrc_call_operand_40)));
+        return __btrc_call_result_41;
     }
-    uint32_t __btrc_call_operand_11;
-    uint32_t __btrc_call_operand_12;
-    bool __btrc_call_result_13;
-    bool __btrc_cond_value_22;
-    __btrc_cond_value_22 = (!(!(((unsigned int)descriptor->mipLevels) == ((unsigned int)0u))));
-    if (!__btrc_cond_value_22) {
-        (void)((__btrc_call_operand_11 = descriptor->mipLevels));
-        (void)((__btrc_call_operand_12 = front_full_mip_count(descriptor)));
-        (void)((__btrc_call_result_13 = (__btrc_call_operand_11 > __btrc_call_operand_12)));
-        __btrc_cond_value_22 = (!(!__btrc_call_result_13));
+    uint32_t __btrc_call_operand_42;
+    uint32_t __btrc_call_operand_43;
+    bool __btrc_call_result_44;
+    bool __btrc_cond_value_53;
+    __btrc_cond_value_53 = (!(!(((unsigned int)descriptor->mipLevels) == ((unsigned int)0u))));
+    if (!__btrc_cond_value_53) {
+        (void)((__btrc_call_operand_42 = descriptor->mipLevels));
+        (void)((__btrc_call_operand_43 = front_full_mip_count(descriptor)));
+        (void)((__btrc_call_result_44 = (__btrc_call_operand_42 > __btrc_call_operand_43)));
+        __btrc_cond_value_53 = (!(!__btrc_call_result_44));
     }
-    if (__btrc_cond_value_22) {
-        BtrcGpuError* __btrc_call_operand_14;
-        int __btrc_call_operand_15;
-        char* __btrc_call_operand_16;
-        const char* __btrc_call_operand_17;
-        unsigned int __btrc_call_operand_18;
-        unsigned int __btrc_call_operand_19;
-        bool __btrc_call_result_20;
-        (void)((__btrc_call_operand_14 = error));
-        (void)((__btrc_call_operand_15 = BTRC_GPU_INVALID_ARGUMENT));
-        (void)((__btrc_call_operand_16 = "GPU texture '%.60s' asks for %u mip levels; its size allows 1 to %u"));
-        (void)((__btrc_call_operand_17 = label));
-        (void)((__btrc_call_operand_18 = ((unsigned int)descriptor->mipLevels)));
-        uint32_t __btrc_call_result_21;
-        (void)((__btrc_call_result_21 = front_full_mip_count(descriptor)));
-        (void)((__btrc_call_operand_19 = ((unsigned int)__btrc_call_result_21)));
-        (void)((__btrc_call_result_20 = front_fail(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19)));
-        return __btrc_call_result_20;
+    if (__btrc_cond_value_53) {
+        BtrcGpuError* __btrc_call_operand_45;
+        int __btrc_call_operand_46;
+        char* __btrc_call_operand_47;
+        GpuErrorArg __btrc_call_operand_48;
+        GpuErrorArg __btrc_call_operand_49;
+        GpuErrorArg __btrc_call_operand_50;
+        bool __btrc_call_result_51;
+        (void)((__btrc_call_operand_45 = error));
+        (void)((__btrc_call_operand_46 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_47 = "GPU texture '%.60s' asks for %u mip levels; its size allows 1 to %u"));
+        (void)((__btrc_call_operand_48 = driver_string(label)));
+        (void)((__btrc_call_operand_49 = driver_number(descriptor->mipLevels)));
+        uint32_t __btrc_call_result_52;
+        (void)((__btrc_call_result_52 = front_full_mip_count(descriptor)));
+        (void)((__btrc_call_operand_50 = driver_number(__btrc_call_result_52)));
+        (void)((__btrc_call_result_51 = driver_error3(__btrc_call_operand_45, __btrc_call_operand_46, __btrc_call_operand_47, __btrc_call_operand_48, __btrc_call_operand_49, __btrc_call_operand_50)));
+        return __btrc_call_result_51;
     }
-    uint32_t __btrc_call_operand_23;
-    uint32_t __btrc_call_operand_24;
-    uint32_t __btrc_call_result_25;
-    bool __btrc_cond_value_27;
-    __btrc_cond_value_27 = (!(!(((unsigned int)descriptor->usage) == ((unsigned int)0u))));
-    if (!__btrc_cond_value_27) {
-        (void)((__btrc_call_operand_23 = descriptor->usage));
-        uint32_t __btrc_call_result_28;
-        (void)((__btrc_call_result_28 = front_texture_usage_mask()));
-        (void)((__btrc_call_operand_24 = (~__btrc_call_result_28)));
-        (void)((__btrc_call_result_25 = (__btrc_call_operand_23 & __btrc_call_operand_24)));
-        __btrc_cond_value_27 = (!(!(((unsigned int)__btrc_call_result_25) != ((unsigned int)0u))));
+    uint32_t __btrc_call_operand_54;
+    uint32_t __btrc_call_operand_55;
+    uint32_t __btrc_call_result_56;
+    bool __btrc_cond_value_63;
+    __btrc_cond_value_63 = (!(!(((unsigned int)descriptor->usage) == ((unsigned int)0u))));
+    if (!__btrc_cond_value_63) {
+        (void)((__btrc_call_operand_54 = descriptor->usage));
+        uint32_t __btrc_call_result_64;
+        (void)((__btrc_call_result_64 = front_texture_usage_mask()));
+        (void)((__btrc_call_operand_55 = (~__btrc_call_result_64)));
+        (void)((__btrc_call_result_56 = (__btrc_call_operand_54 & __btrc_call_operand_55)));
+        __btrc_cond_value_63 = (!(!(((unsigned int)__btrc_call_result_56) != ((unsigned int)0u))));
     }
-    if (__btrc_cond_value_27) {
-        bool __btrc_call_result_26;
-        (void)((__btrc_call_result_26 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU texture '%.60s' has usage 0x%x; at least one existing usage is required", label, ((unsigned int)descriptor->usage))));
-        return __btrc_call_result_26;
+    if (__btrc_cond_value_63) {
+        BtrcGpuError* __btrc_call_operand_57;
+        int __btrc_call_operand_58;
+        char* __btrc_call_operand_59;
+        GpuErrorArg __btrc_call_operand_60;
+        GpuErrorArg __btrc_call_operand_61;
+        bool __btrc_call_result_62;
+        (void)((__btrc_call_operand_57 = error));
+        (void)((__btrc_call_operand_58 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_59 = "GPU texture '%.60s' has usage 0x%x; at least one existing usage is required"));
+        (void)((__btrc_call_operand_60 = driver_string(label)));
+        (void)((__btrc_call_operand_61 = driver_number(descriptor->usage)));
+        (void)((__btrc_call_result_62 = driver_error2(__btrc_call_operand_57, __btrc_call_operand_58, __btrc_call_operand_59, __btrc_call_operand_60, __btrc_call_operand_61)));
+        return __btrc_call_result_62;
     }
-    bool __btrc_call_result_30;
-    (void)((__btrc_call_result_30 = front_sample_count_valid(descriptor->sampleCount)));
-    if ((!__btrc_call_result_30) || ((((unsigned int)info->maxSampleCount) != ((unsigned int)0u)) && (descriptor->sampleCount > info->maxSampleCount))) {
-        bool __btrc_call_result_29;
-        (void)((__btrc_call_result_29 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU texture '%.60s' asks for %u samples; the device allows 1, 2, 4 or 8 up to %u", label, ((unsigned int)descriptor->sampleCount), ((unsigned int)info->maxSampleCount))));
-        return __btrc_call_result_29;
+    bool __btrc_call_result_72;
+    (void)((__btrc_call_result_72 = front_sample_count_valid(descriptor->sampleCount)));
+    if ((!__btrc_call_result_72) || ((((unsigned int)info->maxSampleCount) != ((unsigned int)0u)) && (descriptor->sampleCount > info->maxSampleCount))) {
+        BtrcGpuError* __btrc_call_operand_65;
+        int __btrc_call_operand_66;
+        char* __btrc_call_operand_67;
+        GpuErrorArg __btrc_call_operand_68;
+        GpuErrorArg __btrc_call_operand_69;
+        GpuErrorArg __btrc_call_operand_70;
+        bool __btrc_call_result_71;
+        (void)((__btrc_call_operand_65 = error));
+        (void)((__btrc_call_operand_66 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_67 = "GPU texture '%.60s' asks for %u samples; the device allows 1, 2, 4 or 8 up to %u"));
+        (void)((__btrc_call_operand_68 = driver_string(label)));
+        (void)((__btrc_call_operand_69 = driver_number(descriptor->sampleCount)));
+        (void)((__btrc_call_operand_70 = driver_number(info->maxSampleCount)));
+        (void)((__btrc_call_result_71 = driver_error3(__btrc_call_operand_65, __btrc_call_operand_66, __btrc_call_operand_67, __btrc_call_operand_68, __btrc_call_operand_69, __btrc_call_operand_70)));
+        return __btrc_call_result_71;
     }
     if ((((unsigned int)descriptor->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_2D_MS)) && (((unsigned int)descriptor->sampleCount) <= ((unsigned int)1u))) {
-        bool __btrc_call_result_31;
-        (void)((__btrc_call_result_31 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "multisampled GPU texture '%.60s' needs sampleCount > 1 (2, 4 or 8)", label)));
-        return __btrc_call_result_31;
+        BtrcGpuError* __btrc_call_operand_73;
+        int __btrc_call_operand_74;
+        char* __btrc_call_operand_75;
+        GpuErrorArg __btrc_call_operand_76;
+        bool __btrc_call_result_77;
+        (void)((__btrc_call_operand_73 = error));
+        (void)((__btrc_call_operand_74 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_75 = "multisampled GPU texture '%.60s' needs sampleCount > 1 (2, 4 or 8)"));
+        (void)((__btrc_call_operand_76 = driver_string(label)));
+        (void)((__btrc_call_result_77 = driver_error1(__btrc_call_operand_73, __btrc_call_operand_74, __btrc_call_operand_75, __btrc_call_operand_76)));
+        return __btrc_call_result_77;
     }
     if ((((unsigned int)descriptor->sampleCount) > ((unsigned int)1u)) && (((((((unsigned int)descriptor->dimension) != ((unsigned int)BTRC_GPU_TEXTURE_2D)) && (((unsigned int)descriptor->dimension) != ((unsigned int)BTRC_GPU_TEXTURE_2D_MS))) || (((unsigned int)descriptor->mipLevels) != ((unsigned int)1u))) || (((unsigned int)(((unsigned int)descriptor->usage) & ((unsigned int)BTRC_GPU_TEXTURE_RENDER_TARGET))) == ((unsigned int)0u))) || (((unsigned int)(((unsigned int)descriptor->usage) & ((unsigned int)BTRC_GPU_TEXTURE_STORAGE))) != ((unsigned int)0u)))) {
-        bool __btrc_call_result_32;
-        (void)((__btrc_call_result_32 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "multisampled GPU texture '%.60s' must be a 2D render target with one mip level and no storage usage", label)));
-        return __btrc_call_result_32;
+        BtrcGpuError* __btrc_call_operand_78;
+        int __btrc_call_operand_79;
+        char* __btrc_call_operand_80;
+        GpuErrorArg __btrc_call_operand_81;
+        bool __btrc_call_result_82;
+        (void)((__btrc_call_operand_78 = error));
+        (void)((__btrc_call_operand_79 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_80 = "multisampled GPU texture '%.60s' must be a 2D render target with one mip level and no storage usage"));
+        (void)((__btrc_call_operand_81 = driver_string(label)));
+        (void)((__btrc_call_result_82 = driver_error1(__btrc_call_operand_78, __btrc_call_operand_79, __btrc_call_operand_80, __btrc_call_operand_81)));
+        return __btrc_call_result_82;
     }
-    bool __btrc_call_result_34;
-    (void)((__btrc_call_result_34 = front_format_is_depth(descriptor->format)));
-    if (__btrc_call_result_34 && ((((unsigned int)(((unsigned int)descriptor->usage) & ((unsigned int)BTRC_GPU_TEXTURE_STORAGE))) != ((unsigned int)0u)) || (((unsigned int)descriptor->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_3D)))) {
-        bool __btrc_call_result_33;
-        (void)((__btrc_call_result_33 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "depth GPU texture '%.60s' cannot be a storage texture or a 3D texture", label)));
-        return __btrc_call_result_33;
+    bool __btrc_call_result_88;
+    (void)((__btrc_call_result_88 = front_format_is_depth(descriptor->format)));
+    if (__btrc_call_result_88 && ((((unsigned int)(((unsigned int)descriptor->usage) & ((unsigned int)BTRC_GPU_TEXTURE_STORAGE))) != ((unsigned int)0u)) || (((unsigned int)descriptor->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_3D)))) {
+        BtrcGpuError* __btrc_call_operand_83;
+        int __btrc_call_operand_84;
+        char* __btrc_call_operand_85;
+        GpuErrorArg __btrc_call_operand_86;
+        bool __btrc_call_result_87;
+        (void)((__btrc_call_operand_83 = error));
+        (void)((__btrc_call_operand_84 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_85 = "depth GPU texture '%.60s' cannot be a storage texture or a 3D texture"));
+        (void)((__btrc_call_operand_86 = driver_string(label)));
+        (void)((__btrc_call_result_87 = driver_error1(__btrc_call_operand_83, __btrc_call_operand_84, __btrc_call_operand_85, __btrc_call_operand_86)));
+        return __btrc_call_result_87;
     }
     if (((unsigned int)(((unsigned int)descriptor->usage) & ((unsigned int)BTRC_GPU_TEXTURE_ATOMIC))) != ((unsigned int)0u)) {
-        bool __btrc_cond_value_36;
-        __btrc_cond_value_36 = (!(!((((unsigned int)(((unsigned int)descriptor->usage) & ((unsigned int)BTRC_GPU_TEXTURE_STORAGE))) == ((unsigned int)0u)) || (((unsigned int)descriptor->dimension) != ((unsigned int)BTRC_GPU_TEXTURE_2D)))));
-        if (!__btrc_cond_value_36) {
-            bool __btrc_call_result_37;
-            (void)((__btrc_call_result_37 = front_texture_atomic_format(descriptor->format)));
-            __btrc_cond_value_36 = (!(!(!__btrc_call_result_37)));
+        bool __btrc_cond_value_94;
+        __btrc_cond_value_94 = (!(!((((unsigned int)(((unsigned int)descriptor->usage) & ((unsigned int)BTRC_GPU_TEXTURE_STORAGE))) == ((unsigned int)0u)) || (((unsigned int)descriptor->dimension) != ((unsigned int)BTRC_GPU_TEXTURE_2D)))));
+        if (!__btrc_cond_value_94) {
+            bool __btrc_call_result_95;
+            (void)((__btrc_call_result_95 = front_texture_atomic_format(descriptor->format)));
+            __btrc_cond_value_94 = (!(!(!__btrc_call_result_95)));
         }
-        if (__btrc_cond_value_36) {
-            bool __btrc_call_result_35;
-            (void)((__btrc_call_result_35 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "atomic GPU texture '%.60s' needs 2D R32_UINT or R32_SINT storage", label)));
-            return __btrc_call_result_35;
+        if (__btrc_cond_value_94) {
+            BtrcGpuError* __btrc_call_operand_89;
+            int __btrc_call_operand_90;
+            char* __btrc_call_operand_91;
+            GpuErrorArg __btrc_call_operand_92;
+            bool __btrc_call_result_93;
+            (void)((__btrc_call_operand_89 = error));
+            (void)((__btrc_call_operand_90 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_91 = "atomic GPU texture '%.60s' needs 2D R32_UINT or R32_SINT storage"));
+            (void)((__btrc_call_operand_92 = driver_string(label)));
+            (void)((__btrc_call_result_93 = driver_error1(__btrc_call_operand_89, __btrc_call_operand_90, __btrc_call_operand_91, __btrc_call_operand_92)));
+            return __btrc_call_result_93;
         }
         if (((unsigned int)(((unsigned int)info->features) & ((unsigned int)BTRC_GPU_FEATURE_TEXTURE_ATOMIC))) == ((unsigned int)0u)) {
-            bool __btrc_call_result_38;
-            (void)((__btrc_call_result_38 = front_fail(error, BTRC_GPU_UNSUPPORTED, "GPU texture '%.60s' requires TEXTURE_ATOMIC", label)));
-            return __btrc_call_result_38;
+            BtrcGpuError* __btrc_call_operand_96;
+            int __btrc_call_operand_97;
+            char* __btrc_call_operand_98;
+            GpuErrorArg __btrc_call_operand_99;
+            bool __btrc_call_result_100;
+            (void)((__btrc_call_operand_96 = error));
+            (void)((__btrc_call_operand_97 = BTRC_GPU_UNSUPPORTED));
+            (void)((__btrc_call_operand_98 = "GPU texture '%.60s' requires TEXTURE_ATOMIC"));
+            (void)((__btrc_call_operand_99 = driver_string(label)));
+            (void)((__btrc_call_result_100 = driver_error1(__btrc_call_operand_96, __btrc_call_operand_97, __btrc_call_operand_98, __btrc_call_operand_99)));
+            return __btrc_call_result_100;
         }
     }
     return true;
@@ -2064,7 +2546,7 @@ static inline bool front_validate_texture(const BtrcGpuDeviceInfo* info, const B
 static inline bool front_validate_sampler(const BtrcGpuDeviceInfo* info, const BtrcGpuSamplerDescriptor* descriptor, BtrcGpuError* error) {
     if ((info == NULL) || (descriptor == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "creating a GPU sampler needs a device and a descriptor")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "creating a GPU sampler needs a device and a descriptor")));
         return __btrc_call_result_1;
     }
     bool __btrc_cond_value_3;
@@ -2085,7 +2567,7 @@ static inline bool front_validate_sampler(const BtrcGpuDeviceInfo* info, const B
     }
     if (__btrc_cond_value_3) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU sampler names a filter that does not exist")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "GPU sampler names a filter that does not exist")));
         return __btrc_call_result_2;
     }
     bool __btrc_cond_value_9;
@@ -2106,22 +2588,40 @@ static inline bool front_validate_sampler(const BtrcGpuDeviceInfo* info, const B
     }
     if (__btrc_cond_value_9) {
         bool __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU sampler names an address mode that does not exist")));
+        (void)((__btrc_call_result_8 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "GPU sampler names an address mode that does not exist")));
         return __btrc_call_result_8;
     }
-    bool __btrc_call_result_15;
-    (void)((__btrc_call_result_15 = front_in_range(descriptor->maxAnisotropy, 1u, 16u)));
-    if (!__btrc_call_result_15) {
-        bool __btrc_call_result_14;
-        (void)((__btrc_call_result_14 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU sampler asks for anisotropy %u; 1 to 16 is allowed", ((unsigned int)descriptor->maxAnisotropy))));
-        return __btrc_call_result_14;
+    bool __btrc_call_result_19;
+    (void)((__btrc_call_result_19 = front_in_range(descriptor->maxAnisotropy, 1u, 16u)));
+    if (!__btrc_call_result_19) {
+        BtrcGpuError* __btrc_call_operand_14;
+        int __btrc_call_operand_15;
+        char* __btrc_call_operand_16;
+        GpuErrorArg __btrc_call_operand_17;
+        bool __btrc_call_result_18;
+        (void)((__btrc_call_operand_14 = error));
+        (void)((__btrc_call_operand_15 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_16 = "GPU sampler asks for anisotropy %u; 1 to 16 is allowed"));
+        (void)((__btrc_call_operand_17 = driver_number(descriptor->maxAnisotropy)));
+        (void)((__btrc_call_result_18 = driver_error1(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+        return __btrc_call_result_18;
     }
     return true;
 }
 
 static inline uint32_t front_region_texel_size(uint32_t format, uint32_t aspect, BtrcGpuError* error) {
     if (((unsigned int)aspect) > ((unsigned int)BTRC_GPU_ASPECT_STENCIL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "texture copy aspect %u does not exist", ((unsigned int)aspect)));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "texture copy aspect %u does not exist"));
+        (void)((__btrc_call_operand_4 = driver_number(aspect)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return 0u;
     }
     if (((unsigned int)format) == ((unsigned int)BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8)) {
@@ -2129,18 +2629,18 @@ static inline uint32_t front_region_texel_size(uint32_t format, uint32_t aspect,
     }
     if (((unsigned int)format) == ((unsigned int)BTRC_GPU_FORMAT_DEPTH32_FLOAT)) {
         if (((unsigned int)aspect) == ((unsigned int)BTRC_GPU_ASPECT_STENCIL)) {
-            (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "depth-only texture has no stencil aspect"));
+            (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "depth-only texture has no stencil aspect"));
             return 0u;
         }
         return 4u;
     }
     if (((unsigned int)aspect) != ((unsigned int)BTRC_GPU_ASPECT_DEFAULT)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "color texture does not have a depth or stencil aspect"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "color texture does not have a depth or stencil aspect"));
         return 0u;
     }
-    uint32_t __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = front_texel_size(format)));
-    return __btrc_call_result_1;
+    uint32_t __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = front_texel_size(format)));
+    return __btrc_call_result_6;
 }
 
 static inline bool front_check_texel_layout(uint32_t format, const BtrcGpuTextureRegion* region, const BtrcGpuTexelLayout* layout, uint64_t capacity, BtrcGpuTexelLayout* resolved, BtrcGpuError* error) {
@@ -2150,7 +2650,7 @@ static inline bool front_check_texel_layout(uint32_t format, const BtrcGpuTextur
     uint64_t needed;
     if (layout == NULL) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a copy between a buffer and a texture needs the texel layout")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a copy between a buffer and a texture needs the texel layout")));
         return __btrc_call_result_1;
     }
     uint32_t __btrc_call_result_2;
@@ -2166,17 +2666,48 @@ static inline bool front_check_texel_layout(uint32_t format, const BtrcGpuTextur
     }
     (void)((rows = resolved->rowsPerImage));
     if ((((unsigned long long)layout->bytesPerRow) < ((unsigned long long)rowBytes)) || (((unsigned long long)rows) < ((unsigned long long)region->height))) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a texel layout of %u bytes per row and %u rows per image is too small for a %u x %u region of %llu-byte texels", ((unsigned int)layout->bytesPerRow), ((unsigned int)layout->rowsPerImage), ((unsigned int)region->width), ((unsigned int)region->height), ((unsigned long long)texel))));
-        return __btrc_call_result_3;
+        GpuErrorArg __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        (void)((__btrc_call_operand_3 = driver_number(layout->bytesPerRow)));
+        (void)((__btrc_call_operand_4 = driver_number(layout->rowsPerImage)));
+        (void)((__btrc_call_operand_5 = driver_number(region->width)));
+        (void)((__btrc_call_operand_6 = driver_number(region->height)));
+        (void)((__btrc_call_operand_7 = driver_number(texel)));
+        GpuErrorArg fields[5] = {__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7};
+        BtrcGpuError* __btrc_call_operand_8;
+        int __btrc_call_operand_9;
+        char* __btrc_call_operand_10;
+        btrc_Span_GpuErrorArg __btrc_call_operand_11;
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_operand_8 = error));
+        (void)((__btrc_call_operand_9 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_10 = "a texel layout of %u bytes per row and %u rows per image is too small for a %u x %u region of %llu-byte texels"));
+        (void)((__btrc_call_operand_11 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+        (void)((__btrc_call_result_12 = driver_error(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+        return __btrc_call_result_12;
     }
     (void)((needed = (((unsigned long long)((((unsigned long long)(((uint64_t)layout->bytesPerRow) * rows)) * ((unsigned long long)(((unsigned int)region->depth) - ((unsigned int)1u)))) + (((unsigned long long)((uint64_t)layout->bytesPerRow)) * ((unsigned long long)(((unsigned int)region->height) - ((unsigned int)1u)))))) + ((unsigned long long)rowBytes))));
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = front_range_fits(layout->offset, needed, capacity)));
-    if (!__btrc_call_result_5) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a texel copy needs %llu bytes at byte %llu of a buffer that holds %llu", ((unsigned long long)needed), ((unsigned long long)layout->offset), ((unsigned long long)capacity))));
-        return __btrc_call_result_4;
+    bool __btrc_call_result_20;
+    (void)((__btrc_call_result_20 = front_range_fits(layout->offset, needed, capacity)));
+    if (!__btrc_call_result_20) {
+        BtrcGpuError* __btrc_call_operand_13;
+        int __btrc_call_operand_14;
+        char* __btrc_call_operand_15;
+        GpuErrorArg __btrc_call_operand_16;
+        GpuErrorArg __btrc_call_operand_17;
+        GpuErrorArg __btrc_call_operand_18;
+        bool __btrc_call_result_19;
+        (void)((__btrc_call_operand_13 = error));
+        (void)((__btrc_call_operand_14 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_15 = "a texel copy needs %llu bytes at byte %llu of a buffer that holds %llu"));
+        (void)((__btrc_call_operand_16 = driver_number(needed)));
+        (void)((__btrc_call_operand_17 = driver_number(layout->offset)));
+        (void)((__btrc_call_operand_18 = driver_number(capacity)));
+        (void)((__btrc_call_result_19 = driver_error3(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
+        return __btrc_call_result_19;
     }
     return true;
 }
@@ -2201,31 +2732,85 @@ static inline bool front_describe_dma(const BtrcGpuDeviceInfo* info, const BtrcG
     (void)((descriptor->sampleCount = 1u));
     (void)((descriptor->usage = image->usage));
     if (((unsigned int)descriptor->format) == ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED)) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_UNSUPPORTED, "DMA-BUF '%.60s' has DRM format 0x%08x; XRGB8888, ARGB8888, XBGR8888 and ABGR8888 are imported", label, ((unsigned int)image->fourcc))));
-        return __btrc_call_result_4;
+        BtrcGpuError* __btrc_call_operand_4;
+        int __btrc_call_operand_5;
+        char* __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_operand_4 = error));
+        (void)((__btrc_call_operand_5 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_6 = "DMA-BUF '%.60s' has DRM format 0x%08x; XRGB8888, ARGB8888, XBGR8888 and ABGR8888 are imported"));
+        (void)((__btrc_call_operand_7 = driver_string(label)));
+        (void)((__btrc_call_operand_8 = driver_number(image->fourcc)));
+        (void)((__btrc_call_result_9 = driver_error2(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+        return __btrc_call_result_9;
     }
     (void)((limit = info->maxTextureDimension2D));
     if (((((unsigned int)image->width) == ((unsigned int)0u)) || (((unsigned int)image->height) == ((unsigned int)0u))) || ((((unsigned int)limit) != ((unsigned int)0u)) && ((image->width > limit) || (image->height > limit)))) {
-        bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "DMA-BUF '%.60s' is %u x %u texels; each edge must be between 1 and %u", label, ((unsigned int)image->width), ((unsigned int)image->height), ((unsigned int)limit))));
-        return __btrc_call_result_5;
+        BtrcGpuError* __btrc_call_operand_10;
+        int __btrc_call_operand_11;
+        char* __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        GpuErrorArg __btrc_call_operand_14;
+        GpuErrorArg __btrc_call_operand_15;
+        GpuErrorArg __btrc_call_operand_16;
+        bool __btrc_call_result_17;
+        (void)((__btrc_call_operand_10 = error));
+        (void)((__btrc_call_operand_11 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_12 = "DMA-BUF '%.60s' is %u x %u texels; each edge must be between 1 and %u"));
+        (void)((__btrc_call_operand_13 = driver_string(label)));
+        (void)((__btrc_call_operand_14 = driver_number(image->width)));
+        (void)((__btrc_call_operand_15 = driver_number(image->height)));
+        (void)((__btrc_call_operand_16 = driver_number(limit)));
+        (void)((__btrc_call_result_17 = driver_error4(__btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16)));
+        return __btrc_call_result_17;
     }
     if ((((unsigned int)image->usage) == ((unsigned int)0u)) || (((unsigned int)(image->usage & (~((uint32_t)(BTRC_GPU_TEXTURE_SAMPLED | BTRC_GPU_TEXTURE_COPY_SOURCE))))) != ((unsigned int)0u))) {
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "DMA-BUF '%.60s' has usage 0x%x; an imported image is sampled or copied from", label, ((unsigned int)image->usage))));
-        return __btrc_call_result_6;
+        BtrcGpuError* __btrc_call_operand_18;
+        int __btrc_call_operand_19;
+        char* __btrc_call_operand_20;
+        GpuErrorArg __btrc_call_operand_21;
+        GpuErrorArg __btrc_call_operand_22;
+        bool __btrc_call_result_23;
+        (void)((__btrc_call_operand_18 = error));
+        (void)((__btrc_call_operand_19 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_20 = "DMA-BUF '%.60s' has usage 0x%x; an imported image is sampled or copied from"));
+        (void)((__btrc_call_operand_21 = driver_string(label)));
+        (void)((__btrc_call_operand_22 = driver_number(image->usage)));
+        (void)((__btrc_call_result_23 = driver_error2(__btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22)));
+        return __btrc_call_result_23;
     }
     if ((((unsigned int)image->planeCount) == ((unsigned int)0u)) || (((unsigned int)image->planeCount) > ((unsigned int)4u))) {
-        bool __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "DMA-BUF '%.60s' has %u planes; 1 to 4 are allowed", label, ((unsigned int)image->planeCount))));
-        return __btrc_call_result_7;
+        BtrcGpuError* __btrc_call_operand_24;
+        int __btrc_call_operand_25;
+        char* __btrc_call_operand_26;
+        GpuErrorArg __btrc_call_operand_27;
+        GpuErrorArg __btrc_call_operand_28;
+        bool __btrc_call_result_29;
+        (void)((__btrc_call_operand_24 = error));
+        (void)((__btrc_call_operand_25 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_26 = "DMA-BUF '%.60s' has %u planes; 1 to 4 are allowed"));
+        (void)((__btrc_call_operand_27 = driver_string(label)));
+        (void)((__btrc_call_operand_28 = driver_number(image->planeCount)));
+        (void)((__btrc_call_result_29 = driver_error2(__btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28)));
+        return __btrc_call_result_29;
     }
     for ((void)((plane = 0u)); (plane < image->planeCount); ((void)(plane++))) {
         if ((((int)image->planes[plane].fd) < ((int)0)) || (((unsigned int)image->planes[plane].stride) == ((unsigned int)0u))) {
-            bool __btrc_call_result_8;
-            (void)((__btrc_call_result_8 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "plane %u of DMA-BUF '%.60s' needs a descriptor and a row stride", ((unsigned int)plane), label)));
-            return __btrc_call_result_8;
+            BtrcGpuError* __btrc_call_operand_30;
+            int __btrc_call_operand_31;
+            char* __btrc_call_operand_32;
+            GpuErrorArg __btrc_call_operand_33;
+            GpuErrorArg __btrc_call_operand_34;
+            bool __btrc_call_result_35;
+            (void)((__btrc_call_operand_30 = error));
+            (void)((__btrc_call_operand_31 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_32 = "plane %u of DMA-BUF '%.60s' needs a descriptor and a row stride"));
+            (void)((__btrc_call_operand_33 = driver_number(plane)));
+            (void)((__btrc_call_operand_34 = driver_string(label)));
+            (void)((__btrc_call_result_35 = driver_error2(__btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34)));
+            return __btrc_call_result_35;
         }
     }
     return true;
@@ -2235,57 +2820,113 @@ static inline bool front_validate_shared(const BtrcGpuDeviceInfo* info, const Bt
     const char* label = front_text(descriptor->label, "");
     uint32_t limit;
     if ((((unsigned int)descriptor->dimension) != ((unsigned int)BTRC_GPU_TEXTURE_2D)) || (((unsigned int)descriptor->depthOrLayers) != ((unsigned int)1u))) {
-        bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' must be a 2D texture with one layer", label)));
-        return __btrc_call_result_1;
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "shared GPU texture '%.60s' must be a 2D texture with one layer"));
+        (void)((__btrc_call_operand_4 = driver_string(label)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        return __btrc_call_result_5;
     }
     if ((((unsigned int)descriptor->mipLevels) != ((unsigned int)1u)) || (((unsigned int)descriptor->sampleCount) != ((unsigned int)1u))) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' must have one mip level and one sample", label)));
-        return __btrc_call_result_2;
+        BtrcGpuError* __btrc_call_operand_6;
+        int __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_operand_6 = error));
+        (void)((__btrc_call_operand_7 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_8 = "shared GPU texture '%.60s' must have one mip level and one sample"));
+        (void)((__btrc_call_operand_9 = driver_string(label)));
+        (void)((__btrc_call_result_10 = driver_error1(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        return __btrc_call_result_10;
     }
-    bool __btrc_cond_value_4;
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = front_format_valid(descriptor->format)));
-    __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
-    if (!__btrc_cond_value_4) {
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = front_format_is_depth(descriptor->format)));
-        __btrc_cond_value_4 = (!(!__btrc_call_result_6));
+    bool __btrc_cond_value_16;
+    bool __btrc_call_result_17;
+    (void)((__btrc_call_result_17 = front_format_valid(descriptor->format)));
+    __btrc_cond_value_16 = (!(!(!__btrc_call_result_17)));
+    if (!__btrc_cond_value_16) {
+        bool __btrc_call_result_18;
+        (void)((__btrc_call_result_18 = front_format_is_depth(descriptor->format)));
+        __btrc_cond_value_16 = (!(!__btrc_call_result_18));
     }
-    if (__btrc_cond_value_4) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' needs a color texture format", label)));
-        return __btrc_call_result_3;
+    if (__btrc_cond_value_16) {
+        BtrcGpuError* __btrc_call_operand_11;
+        int __btrc_call_operand_12;
+        char* __btrc_call_operand_13;
+        GpuErrorArg __btrc_call_operand_14;
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_operand_11 = error));
+        (void)((__btrc_call_operand_12 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_13 = "shared GPU texture '%.60s' needs a color texture format"));
+        (void)((__btrc_call_operand_14 = driver_string(label)));
+        (void)((__btrc_call_result_15 = driver_error1(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14)));
+        return __btrc_call_result_15;
     }
     (void)((limit = info->maxTextureDimension2D));
     if (((((unsigned int)descriptor->width) == ((unsigned int)0u)) || (((unsigned int)descriptor->height) == ((unsigned int)0u))) || ((((unsigned int)limit) != ((unsigned int)0u)) && ((descriptor->width > limit) || (descriptor->height > limit)))) {
-        bool __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' is %u x %u texels; each edge must be between 1 and %u", label, ((unsigned int)descriptor->width), ((unsigned int)descriptor->height), ((unsigned int)limit))));
-        return __btrc_call_result_7;
+        BtrcGpuError* __btrc_call_operand_19;
+        int __btrc_call_operand_20;
+        char* __btrc_call_operand_21;
+        GpuErrorArg __btrc_call_operand_22;
+        GpuErrorArg __btrc_call_operand_23;
+        GpuErrorArg __btrc_call_operand_24;
+        GpuErrorArg __btrc_call_operand_25;
+        bool __btrc_call_result_26;
+        (void)((__btrc_call_operand_19 = error));
+        (void)((__btrc_call_operand_20 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_21 = "shared GPU texture '%.60s' is %u x %u texels; each edge must be between 1 and %u"));
+        (void)((__btrc_call_operand_22 = driver_string(label)));
+        (void)((__btrc_call_operand_23 = driver_number(descriptor->width)));
+        (void)((__btrc_call_operand_24 = driver_number(descriptor->height)));
+        (void)((__btrc_call_operand_25 = driver_number(limit)));
+        (void)((__btrc_call_result_26 = driver_error4(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25)));
+        return __btrc_call_result_26;
     }
-    uint32_t __btrc_call_operand_8;
-    uint32_t __btrc_call_operand_9;
-    uint32_t __btrc_call_result_10;
-    bool __btrc_cond_value_12;
-    __btrc_cond_value_12 = (!(!(((unsigned int)descriptor->usage) == ((unsigned int)0u))));
-    if (!__btrc_cond_value_12) {
-        (void)((__btrc_call_operand_8 = descriptor->usage));
-        uint32_t __btrc_call_result_13;
-        (void)((__btrc_call_result_13 = front_texture_usage_mask()));
-        (void)((__btrc_call_operand_9 = (~__btrc_call_result_13)));
-        (void)((__btrc_call_result_10 = (__btrc_call_operand_8 & __btrc_call_operand_9)));
-        __btrc_cond_value_12 = (!(!(((unsigned int)__btrc_call_result_10) != ((unsigned int)0u))));
+    uint32_t __btrc_call_operand_27;
+    uint32_t __btrc_call_operand_28;
+    uint32_t __btrc_call_result_29;
+    bool __btrc_cond_value_36;
+    __btrc_cond_value_36 = (!(!(((unsigned int)descriptor->usage) == ((unsigned int)0u))));
+    if (!__btrc_cond_value_36) {
+        (void)((__btrc_call_operand_27 = descriptor->usage));
+        uint32_t __btrc_call_result_37;
+        (void)((__btrc_call_result_37 = front_texture_usage_mask()));
+        (void)((__btrc_call_operand_28 = (~__btrc_call_result_37)));
+        (void)((__btrc_call_result_29 = (__btrc_call_operand_27 & __btrc_call_operand_28)));
+        __btrc_cond_value_36 = (!(!(((unsigned int)__btrc_call_result_29) != ((unsigned int)0u))));
     }
-    if (__btrc_cond_value_12) {
-        bool __btrc_call_result_11;
-        (void)((__btrc_call_result_11 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shared GPU texture '%.60s' has usage 0x%x; at least one existing usage is required", label, ((unsigned int)descriptor->usage))));
-        return __btrc_call_result_11;
+    if (__btrc_cond_value_36) {
+        BtrcGpuError* __btrc_call_operand_30;
+        int __btrc_call_operand_31;
+        char* __btrc_call_operand_32;
+        GpuErrorArg __btrc_call_operand_33;
+        GpuErrorArg __btrc_call_operand_34;
+        bool __btrc_call_result_35;
+        (void)((__btrc_call_operand_30 = error));
+        (void)((__btrc_call_operand_31 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_32 = "shared GPU texture '%.60s' has usage 0x%x; at least one existing usage is required"));
+        (void)((__btrc_call_operand_33 = driver_string(label)));
+        (void)((__btrc_call_operand_34 = driver_number(descriptor->usage)));
+        (void)((__btrc_call_result_35 = driver_error2(__btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34)));
+        return __btrc_call_result_35;
     }
     if (((unsigned int)(((unsigned int)descriptor->usage) & ((unsigned int)BTRC_GPU_TEXTURE_ATOMIC))) != ((unsigned int)0u)) {
-        bool __btrc_call_result_14;
-        (void)((__btrc_call_result_14 = front_fail(error, BTRC_GPU_UNSUPPORTED, "shared GPU texture '%.60s' cannot be used for atomic operations", label)));
-        return __btrc_call_result_14;
+        BtrcGpuError* __btrc_call_operand_38;
+        int __btrc_call_operand_39;
+        char* __btrc_call_operand_40;
+        GpuErrorArg __btrc_call_operand_41;
+        bool __btrc_call_result_42;
+        (void)((__btrc_call_operand_38 = error));
+        (void)((__btrc_call_operand_39 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_40 = "shared GPU texture '%.60s' cannot be used for atomic operations"));
+        (void)((__btrc_call_operand_41 = driver_string(label)));
+        (void)((__btrc_call_result_42 = driver_error1(__btrc_call_operand_38, __btrc_call_operand_39, __btrc_call_operand_40, __btrc_call_operand_41)));
+        return __btrc_call_result_42;
     }
     return true;
 }
@@ -2294,9 +2935,17 @@ static inline bool front_build_fused_descriptor(uint32_t stageCount, const BtrcG
     uint32_t uOffset = BTRC_GPU_DISPATCH_HEADER_SIZE;
     uint32_t rSlot = 3u;
     if (((((unsigned int)stageCount) == ((unsigned int)0u)) || (((unsigned int)stageCount) > ((unsigned int)BTRC_GPU_MAX_FUSED_STAGES))) || (stages == NULL)) {
-        bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "fused stage chain requires 1..%u stages", ((unsigned int)BTRC_GPU_MAX_FUSED_STAGES))));
-        return __btrc_call_result_1;
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "fused stage chain requires 1..%u stages"));
+        (void)((__btrc_call_operand_4 = driver_number(BTRC_GPU_MAX_FUSED_STAGES)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        return __btrc_call_result_5;
     }
     (void)((out->stageCount = stageCount));
     (void)((out->stages = stages));
@@ -2307,40 +2956,56 @@ static inline bool front_build_fused_descriptor(uint32_t stageCount, const BtrcG
         for (; (i < stageCount); ((void)(i++))) {
             const BtrcGpuShaderDescriptor* st = stages[i];
             if ((st == NULL) || (((unsigned int)st->abi) != ((unsigned int)BTRC_GPU_DRIVER_ABI))) {
-                bool __btrc_call_result_2;
-                (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "stage %u has an invalid or mismatched shader descriptor", ((unsigned int)i))));
-                return __btrc_call_result_2;
+                BtrcGpuError* __btrc_call_operand_6;
+                int __btrc_call_operand_7;
+                char* __btrc_call_operand_8;
+                GpuErrorArg __btrc_call_operand_9;
+                bool __btrc_call_result_10;
+                (void)((__btrc_call_operand_6 = error));
+                (void)((__btrc_call_operand_7 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_8 = "stage %u has an invalid or mismatched shader descriptor"));
+                (void)((__btrc_call_operand_9 = driver_number(i)));
+                (void)((__btrc_call_result_10 = driver_error1(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+                return __btrc_call_result_10;
             }
-            uint32_t* __btrc_storage_receiver_3;
-            uint32_t __btrc_storage_index_4;
-            (void)(((__btrc_storage_receiver_3 = out->uniformOffsets), (__btrc_storage_index_4 = i), (__btrc_storage_receiver_3[__btrc_storage_index_4] = uOffset)));
+            uint32_t* __btrc_storage_receiver_11;
+            uint32_t __btrc_storage_index_12;
+            (void)(((__btrc_storage_receiver_11 = out->uniformOffsets), (__btrc_storage_index_12 = i), (__btrc_storage_receiver_11[__btrc_storage_index_12] = uOffset)));
             if (((unsigned int)st->uniformSize) > ((unsigned int)0u)) {
                 if (((unsigned int)st->uniformSize) > ((unsigned int)((((unsigned int)0xffffffffu) - ((unsigned int)uOffset)) - 15u))) {
-                    bool __btrc_call_result_5;
-                    (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "fused uniform size exceeds the descriptor range")));
-                    return __btrc_call_result_5;
+                    bool __btrc_call_result_13;
+                    (void)((__btrc_call_result_13 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "fused uniform size exceeds the descriptor range")));
+                    return __btrc_call_result_13;
                 }
-                uint32_t __btrc_update_old_6;
-                uint32_t __btrc_update_rhs_7;
-                uint32_t __btrc_update_new_8;
-                (void)((__btrc_update_old_6 = uOffset));
-                (void)((__btrc_update_rhs_7 = front_align16(st->uniformSize)));
-                (void)((__btrc_update_new_8 = (__btrc_update_old_6 + __btrc_update_rhs_7)));
-                (void)((uOffset = __btrc_update_new_8));
-                (void)(__btrc_update_new_8);
+                uint32_t __btrc_update_old_14;
+                uint32_t __btrc_update_rhs_15;
+                uint32_t __btrc_update_new_16;
+                (void)((__btrc_update_old_14 = uOffset));
+                (void)((__btrc_update_rhs_15 = front_align16(st->uniformSize)));
+                (void)((__btrc_update_new_16 = (__btrc_update_old_14 + __btrc_update_rhs_15)));
+                (void)((uOffset = __btrc_update_new_16));
+                (void)(__btrc_update_new_16);
             }
-            uint32_t* __btrc_storage_receiver_9;
-            uint32_t __btrc_storage_index_10;
-            (void)(((__btrc_storage_receiver_9 = out->resourceBases), (__btrc_storage_index_10 = i), (__btrc_storage_receiver_9[__btrc_storage_index_10] = rSlot)));
+            uint32_t* __btrc_storage_receiver_17;
+            uint32_t __btrc_storage_index_18;
+            (void)(((__btrc_storage_receiver_17 = out->resourceBases), (__btrc_storage_index_18 = i), (__btrc_storage_receiver_17[__btrc_storage_index_18] = rSlot)));
             if (((unsigned int)st->bindingCount) > ((unsigned int)(((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS) - ((unsigned int)rSlot)))) {
-                bool __btrc_call_result_11;
-                (void)((__btrc_call_result_11 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "fused segment exceeds %u GPU binding slots", ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS))));
-                return __btrc_call_result_11;
+                BtrcGpuError* __btrc_call_operand_19;
+                int __btrc_call_operand_20;
+                char* __btrc_call_operand_21;
+                GpuErrorArg __btrc_call_operand_22;
+                bool __btrc_call_result_23;
+                (void)((__btrc_call_operand_19 = error));
+                (void)((__btrc_call_operand_20 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_21 = "fused segment exceeds %u GPU binding slots"));
+                (void)((__btrc_call_operand_22 = driver_number(BTRC_GPU_MAX_BINDING_SLOTS)));
+                (void)((__btrc_call_result_23 = driver_error1(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22)));
+                return __btrc_call_result_23;
             }
-            uint32_t __btrc_update_old_12;
-            uint32_t __btrc_update_rhs_13;
-            uint32_t __btrc_update_new_14;
-            (void)(((__btrc_update_old_12 = rSlot), (__btrc_update_rhs_13 = st->bindingCount), (__btrc_update_new_14 = (__btrc_update_old_12 + __btrc_update_rhs_13)), (rSlot = __btrc_update_new_14), __btrc_update_new_14));
+            uint32_t __btrc_update_old_24;
+            uint32_t __btrc_update_rhs_25;
+            uint32_t __btrc_update_new_26;
+            (void)(((__btrc_update_old_24 = rSlot), (__btrc_update_rhs_25 = st->bindingCount), (__btrc_update_new_26 = (__btrc_update_old_24 + __btrc_update_rhs_25)), (rSlot = __btrc_update_new_26), __btrc_update_new_26));
         }
     }
     (void)((out->totalUniformSize = uOffset));
@@ -2467,66 +3132,139 @@ static inline FrontTexture* front_validate_region(const FrontDevice* device, con
     FrontTexture* texture;
     uint32_t depth;
     if ((region == NULL) || (region->texture == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a texture copy needs its %s region", role));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "a texture copy needs its %s region"));
+        (void)((__btrc_call_operand_4 = driver_string(role)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return NULL;
     }
     (void)((texture = ((FrontTexture*)((void*)region->texture))));
     if ((((const void*)texture->device) != ((const void*)device)) || texture->retired) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the %s texture of a copy belongs to another GPU device or is a surface frame that was already presented", role));
+        BtrcGpuError* __btrc_call_operand_6;
+        int __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_operand_6 = error));
+        (void)((__btrc_call_operand_7 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_8 = "the %s texture of a copy belongs to another GPU device or is a surface frame that was already presented"));
+        (void)((__btrc_call_operand_9 = driver_string(role)));
+        (void)((__btrc_call_result_10 = driver_error1(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        (void)(__btrc_call_result_10);
         return NULL;
     }
     if (((unsigned int)(texture->descriptor.usage & usage)) == ((unsigned int)0u)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the %s texture of a copy was not created with copy-%s usage", role, role));
+        BtrcGpuError* __btrc_call_operand_11;
+        int __btrc_call_operand_12;
+        char* __btrc_call_operand_13;
+        GpuErrorArg __btrc_call_operand_14;
+        GpuErrorArg __btrc_call_operand_15;
+        bool __btrc_call_result_16;
+        (void)((__btrc_call_operand_11 = error));
+        (void)((__btrc_call_operand_12 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_13 = "the %s texture of a copy was not created with copy-%s usage"));
+        (void)((__btrc_call_operand_14 = driver_string(role)));
+        (void)((__btrc_call_operand_15 = driver_string(role)));
+        (void)((__btrc_call_result_16 = driver_error2(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
+        (void)(__btrc_call_result_16);
         return NULL;
     }
     if ((((unsigned int)texture->descriptor.sampleCount) != ((unsigned int)1u)) || (region->mipLevel >= texture->descriptor.mipLevels)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the %s region of a texture copy names mip level %u of a texture with %u levels and %u samples", role, ((unsigned int)region->mipLevel), ((unsigned int)texture->descriptor.mipLevels), ((unsigned int)texture->descriptor.sampleCount)));
+        BtrcGpuError* __btrc_call_operand_17;
+        int __btrc_call_operand_18;
+        char* __btrc_call_operand_19;
+        GpuErrorArg __btrc_call_operand_20;
+        GpuErrorArg __btrc_call_operand_21;
+        GpuErrorArg __btrc_call_operand_22;
+        GpuErrorArg __btrc_call_operand_23;
+        bool __btrc_call_result_24;
+        (void)((__btrc_call_operand_17 = error));
+        (void)((__btrc_call_operand_18 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_19 = "the %s region of a texture copy names mip level %u of a texture with %u levels and %u samples"));
+        (void)((__btrc_call_operand_20 = driver_string(role)));
+        (void)((__btrc_call_operand_21 = driver_number(region->mipLevel)));
+        (void)((__btrc_call_operand_22 = driver_number(texture->descriptor.mipLevels)));
+        (void)((__btrc_call_operand_23 = driver_number(texture->descriptor.sampleCount)));
+        (void)((__btrc_call_result_24 = driver_error4(__btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23)));
+        (void)(__btrc_call_result_24);
         return NULL;
     }
-    uint32_t __btrc_cond_value_1;
+    uint32_t __btrc_cond_value_25;
     if (((unsigned int)texture->descriptor.dimension) == ((unsigned int)BTRC_GPU_TEXTURE_3D)) {
-        uint32_t __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_mip_extent(texture->descriptor.depthOrLayers, region->mipLevel)));
-        __btrc_cond_value_1 = __btrc_call_result_2;
+        uint32_t __btrc_call_result_26;
+        (void)((__btrc_call_result_26 = front_mip_extent(texture->descriptor.depthOrLayers, region->mipLevel)));
+        __btrc_cond_value_25 = __btrc_call_result_26;
     } else {
-        __btrc_cond_value_1 = texture->descriptor.depthOrLayers;
+        __btrc_cond_value_25 = texture->descriptor.depthOrLayers;
     }
-    (void)((depth = __btrc_cond_value_1));
-    uint32_t __btrc_call_operand_3;
-    uint32_t __btrc_call_operand_4;
-    uint32_t __btrc_call_operand_5;
-    bool __btrc_call_result_6;
-    uint32_t __btrc_call_operand_7;
-    uint32_t __btrc_call_operand_8;
-    uint32_t __btrc_call_operand_9;
-    bool __btrc_call_result_10;
-    bool __btrc_cond_value_11;
-    bool __btrc_cond_value_12;
-    bool __btrc_cond_value_13;
-    __btrc_cond_value_13 = (!(!(((((unsigned int)region->width) == ((unsigned int)0u)) || (((unsigned int)region->height) == ((unsigned int)0u))) || (((unsigned int)region->depth) == ((unsigned int)0u)))));
-    if (!__btrc_cond_value_13) {
-        (void)((__btrc_call_operand_3 = region->x));
-        (void)((__btrc_call_operand_4 = region->width));
-        (void)((__btrc_call_operand_5 = front_mip_extent(texture->descriptor.width, region->mipLevel)));
-        (void)((__btrc_call_result_6 = front_range_fits(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
-        __btrc_cond_value_13 = (!(!(!__btrc_call_result_6)));
+    (void)((depth = __btrc_cond_value_25));
+    uint32_t __btrc_call_operand_27;
+    uint32_t __btrc_call_operand_28;
+    uint32_t __btrc_call_operand_29;
+    bool __btrc_call_result_30;
+    uint32_t __btrc_call_operand_31;
+    uint32_t __btrc_call_operand_32;
+    uint32_t __btrc_call_operand_33;
+    bool __btrc_call_result_34;
+    bool __btrc_cond_value_47;
+    bool __btrc_cond_value_48;
+    bool __btrc_cond_value_49;
+    __btrc_cond_value_49 = (!(!(((((unsigned int)region->width) == ((unsigned int)0u)) || (((unsigned int)region->height) == ((unsigned int)0u))) || (((unsigned int)region->depth) == ((unsigned int)0u)))));
+    if (!__btrc_cond_value_49) {
+        (void)((__btrc_call_operand_27 = region->x));
+        (void)((__btrc_call_operand_28 = region->width));
+        (void)((__btrc_call_operand_29 = front_mip_extent(texture->descriptor.width, region->mipLevel)));
+        (void)((__btrc_call_result_30 = front_range_fits(__btrc_call_operand_27, __btrc_call_operand_28, __btrc_call_operand_29)));
+        __btrc_cond_value_49 = (!(!(!__btrc_call_result_30)));
     }
-    __btrc_cond_value_12 = (!(!__btrc_cond_value_13));
-    if (!__btrc_cond_value_12) {
-        (void)((__btrc_call_operand_7 = region->y));
-        (void)((__btrc_call_operand_8 = region->height));
-        (void)((__btrc_call_operand_9 = front_mip_extent(texture->descriptor.height, region->mipLevel)));
-        (void)((__btrc_call_result_10 = front_range_fits(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
-        __btrc_cond_value_12 = (!(!(!__btrc_call_result_10)));
+    __btrc_cond_value_48 = (!(!__btrc_cond_value_49));
+    if (!__btrc_cond_value_48) {
+        (void)((__btrc_call_operand_31 = region->y));
+        (void)((__btrc_call_operand_32 = region->height));
+        (void)((__btrc_call_operand_33 = front_mip_extent(texture->descriptor.height, region->mipLevel)));
+        (void)((__btrc_call_result_34 = front_range_fits(__btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33)));
+        __btrc_cond_value_48 = (!(!(!__btrc_call_result_34)));
     }
-    __btrc_cond_value_11 = (!(!__btrc_cond_value_12));
-    if (!__btrc_cond_value_11) {
-        bool __btrc_call_result_14;
-        (void)((__btrc_call_result_14 = front_range_fits(region->z, region->depth, depth)));
-        __btrc_cond_value_11 = (!(!(!__btrc_call_result_14)));
+    __btrc_cond_value_47 = (!(!__btrc_cond_value_48));
+    if (!__btrc_cond_value_47) {
+        bool __btrc_call_result_50;
+        (void)((__btrc_call_result_50 = front_range_fits(region->z, region->depth, depth)));
+        __btrc_cond_value_47 = (!(!(!__btrc_call_result_50)));
     }
-    if (__btrc_cond_value_11) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the %s region of a texture copy (%u, %u, %u; %u x %u x %u) lies outside its texture", role, ((unsigned int)region->x), ((unsigned int)region->y), ((unsigned int)region->z), ((unsigned int)region->width), ((unsigned int)region->height), ((unsigned int)region->depth)));
+    if (__btrc_cond_value_47) {
+        GpuErrorArg __btrc_call_operand_35;
+        GpuErrorArg __btrc_call_operand_36;
+        GpuErrorArg __btrc_call_operand_37;
+        GpuErrorArg __btrc_call_operand_38;
+        GpuErrorArg __btrc_call_operand_39;
+        GpuErrorArg __btrc_call_operand_40;
+        GpuErrorArg __btrc_call_operand_41;
+        (void)((__btrc_call_operand_35 = driver_string(role)));
+        (void)((__btrc_call_operand_36 = driver_number(region->x)));
+        (void)((__btrc_call_operand_37 = driver_number(region->y)));
+        (void)((__btrc_call_operand_38 = driver_number(region->z)));
+        (void)((__btrc_call_operand_39 = driver_number(region->width)));
+        (void)((__btrc_call_operand_40 = driver_number(region->height)));
+        (void)((__btrc_call_operand_41 = driver_number(region->depth)));
+        GpuErrorArg fields[7] = {__btrc_call_operand_35, __btrc_call_operand_36, __btrc_call_operand_37, __btrc_call_operand_38, __btrc_call_operand_39, __btrc_call_operand_40, __btrc_call_operand_41};
+        BtrcGpuError* __btrc_call_operand_42;
+        int __btrc_call_operand_43;
+        char* __btrc_call_operand_44;
+        btrc_Span_GpuErrorArg __btrc_call_operand_45;
+        bool __btrc_call_result_46;
+        (void)((__btrc_call_operand_42 = error));
+        (void)((__btrc_call_operand_43 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_44 = "the %s region of a texture copy (%u, %u, %u; %u x %u x %u) lies outside its texture"));
+        (void)((__btrc_call_operand_45 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)7)}));
+        (void)((__btrc_call_result_46 = driver_error(__btrc_call_operand_42, __btrc_call_operand_43, __btrc_call_operand_44, __btrc_call_operand_45)));
+        (void)(__btrc_call_result_46);
         return NULL;
     }
     return texture;
@@ -2536,43 +3274,101 @@ static inline FrontTexture* front_validate_attachment(const FrontDevice* device,
     FrontTexture* texture = ((FrontTexture*)((void*)handle));
     uint32_t layers;
     if (texture == NULL) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a render pass names a %s attachment without a texture", role));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "a render pass names a %s attachment without a texture"));
+        (void)((__btrc_call_operand_4 = driver_string(role)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return NULL;
     }
     if ((((const void*)texture->device) != ((const void*)device)) || texture->retired) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the %s attachment of a render pass belongs to another GPU device or is a surface frame that was already presented", role));
+        BtrcGpuError* __btrc_call_operand_6;
+        int __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_operand_6 = error));
+        (void)((__btrc_call_operand_7 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_8 = "the %s attachment of a render pass belongs to another GPU device or is a surface frame that was already presented"));
+        (void)((__btrc_call_operand_9 = driver_string(role)));
+        (void)((__btrc_call_result_10 = driver_error1(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        (void)(__btrc_call_result_10);
         return NULL;
     }
-    bool __btrc_call_operand_1;
-    bool __btrc_call_operand_2;
-    bool __btrc_call_result_3;
-    bool __btrc_cond_value_4;
-    __btrc_cond_value_4 = (!(!(((unsigned int)(((unsigned int)texture->descriptor.usage) & ((unsigned int)BTRC_GPU_TEXTURE_RENDER_TARGET))) == ((unsigned int)0u))));
-    if (!__btrc_cond_value_4) {
-        (void)((__btrc_call_operand_1 = front_format_is_depth(texture->descriptor.format)));
-        (void)((__btrc_call_operand_2 = depth));
-        (void)((__btrc_call_result_3 = (__btrc_call_operand_1 != __btrc_call_operand_2)));
-        __btrc_cond_value_4 = (!(!__btrc_call_result_3));
+    bool __btrc_call_operand_11;
+    bool __btrc_call_operand_12;
+    bool __btrc_call_result_13;
+    bool __btrc_cond_value_26;
+    __btrc_cond_value_26 = (!(!(((unsigned int)(((unsigned int)texture->descriptor.usage) & ((unsigned int)BTRC_GPU_TEXTURE_RENDER_TARGET))) == ((unsigned int)0u))));
+    if (!__btrc_cond_value_26) {
+        (void)((__btrc_call_operand_11 = front_format_is_depth(texture->descriptor.format)));
+        (void)((__btrc_call_operand_12 = depth));
+        (void)((__btrc_call_result_13 = (__btrc_call_operand_11 != __btrc_call_operand_12)));
+        __btrc_cond_value_26 = (!(!__btrc_call_result_13));
     }
-    if (__btrc_cond_value_4) {
+    if (__btrc_cond_value_26) {
         if (depth) {
-            (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the %s attachment of a render pass must be a render target with a depth format; its format is %u", role, ((unsigned int)texture->descriptor.format)));
+            BtrcGpuError* __btrc_call_operand_14;
+            int __btrc_call_operand_15;
+            char* __btrc_call_operand_16;
+            GpuErrorArg __btrc_call_operand_17;
+            GpuErrorArg __btrc_call_operand_18;
+            bool __btrc_call_result_19;
+            (void)((__btrc_call_operand_14 = error));
+            (void)((__btrc_call_operand_15 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_16 = "the %s attachment of a render pass must be a render target with a depth format; its format is %u"));
+            (void)((__btrc_call_operand_17 = driver_string(role)));
+            (void)((__btrc_call_operand_18 = driver_number(texture->descriptor.format)));
+            (void)((__btrc_call_result_19 = driver_error2(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
+            (void)(__btrc_call_result_19);
         } else {
-            (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the %s attachment of a render pass must be a render target with a color format; its format is %u", role, ((unsigned int)texture->descriptor.format)));
+            BtrcGpuError* __btrc_call_operand_20;
+            int __btrc_call_operand_21;
+            char* __btrc_call_operand_22;
+            GpuErrorArg __btrc_call_operand_23;
+            GpuErrorArg __btrc_call_operand_24;
+            bool __btrc_call_result_25;
+            (void)((__btrc_call_operand_20 = error));
+            (void)((__btrc_call_operand_21 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_22 = "the %s attachment of a render pass must be a render target with a color format; its format is %u"));
+            (void)((__btrc_call_operand_23 = driver_string(role)));
+            (void)((__btrc_call_operand_24 = driver_number(texture->descriptor.format)));
+            (void)((__btrc_call_result_25 = driver_error2(__btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24)));
+            (void)(__btrc_call_result_25);
         }
         return NULL;
     }
-    uint32_t __btrc_cond_value_5;
+    uint32_t __btrc_cond_value_27;
     if (((unsigned int)texture->descriptor.dimension) == ((unsigned int)BTRC_GPU_TEXTURE_3D)) {
-        uint32_t __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = front_mip_extent(texture->descriptor.depthOrLayers, mipLevel)));
-        __btrc_cond_value_5 = __btrc_call_result_6;
+        uint32_t __btrc_call_result_28;
+        (void)((__btrc_call_result_28 = front_mip_extent(texture->descriptor.depthOrLayers, mipLevel)));
+        __btrc_cond_value_27 = __btrc_call_result_28;
     } else {
-        __btrc_cond_value_5 = texture->descriptor.depthOrLayers;
+        __btrc_cond_value_27 = texture->descriptor.depthOrLayers;
     }
-    (void)((layers = __btrc_cond_value_5));
+    (void)((layers = __btrc_cond_value_27));
     if ((mipLevel >= texture->descriptor.mipLevels) || (layer >= layers)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the %s attachment of a render pass names layer %u of mip level %u, which its texture does not have", role, ((unsigned int)layer), ((unsigned int)mipLevel)));
+        BtrcGpuError* __btrc_call_operand_29;
+        int __btrc_call_operand_30;
+        char* __btrc_call_operand_31;
+        GpuErrorArg __btrc_call_operand_32;
+        GpuErrorArg __btrc_call_operand_33;
+        GpuErrorArg __btrc_call_operand_34;
+        bool __btrc_call_result_35;
+        (void)((__btrc_call_operand_29 = error));
+        (void)((__btrc_call_operand_30 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_31 = "the %s attachment of a render pass names layer %u of mip level %u, which its texture does not have"));
+        (void)((__btrc_call_operand_32 = driver_string(role)));
+        (void)((__btrc_call_operand_33 = driver_number(layer)));
+        (void)((__btrc_call_operand_34 = driver_number(mipLevel)));
+        (void)((__btrc_call_result_35 = driver_error3(__btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34)));
+        (void)(__btrc_call_result_35);
         return NULL;
     }
     return texture;
@@ -2586,21 +3382,46 @@ static inline bool front_copy_compatible(const FrontTexture* from, const FrontTe
     (void)((__btrc_call_operand_2 = front_format_linear(to->descriptor.format)));
     (void)((__btrc_call_result_3 = (__btrc_call_operand_1 != __btrc_call_operand_2)));
     if (((__btrc_call_result_3 || (source->width != destination->width)) || (source->height != destination->height)) || (source->depth != destination->depth)) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a texture copy needs two regions of one size and format; it has %u x %u x %u of format %u and %u x %u x %u of format %u", ((unsigned int)source->width), ((unsigned int)source->height), ((unsigned int)source->depth), ((unsigned int)from->descriptor.format), ((unsigned int)destination->width), ((unsigned int)destination->height), ((unsigned int)destination->depth), ((unsigned int)to->descriptor.format))));
-        return __btrc_call_result_4;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        GpuErrorArg __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        (void)((__btrc_call_operand_4 = driver_number(source->width)));
+        (void)((__btrc_call_operand_5 = driver_number(source->height)));
+        (void)((__btrc_call_operand_6 = driver_number(source->depth)));
+        (void)((__btrc_call_operand_7 = driver_number(from->descriptor.format)));
+        (void)((__btrc_call_operand_8 = driver_number(destination->width)));
+        (void)((__btrc_call_operand_9 = driver_number(destination->height)));
+        (void)((__btrc_call_operand_10 = driver_number(destination->depth)));
+        (void)((__btrc_call_operand_11 = driver_number(to->descriptor.format)));
+        GpuErrorArg fields[8] = {__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11};
+        BtrcGpuError* __btrc_call_operand_12;
+        int __btrc_call_operand_13;
+        char* __btrc_call_operand_14;
+        btrc_Span_GpuErrorArg __btrc_call_operand_15;
+        bool __btrc_call_result_16;
+        (void)((__btrc_call_operand_12 = error));
+        (void)((__btrc_call_operand_13 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_14 = "a texture copy needs two regions of one size and format; it has %u x %u x %u of format %u and %u x %u x %u of format %u"));
+        (void)((__btrc_call_operand_15 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)8)}));
+        (void)((__btrc_call_result_16 = driver_error(__btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
+        return __btrc_call_result_16;
     }
-    bool __btrc_cond_value_6;
-    __btrc_cond_value_6 = (!(!((((const void*)from) == ((const void*)to)) && (source->mipLevel == destination->mipLevel))));
-    if (__btrc_cond_value_6) {
-        bool __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = front_ranges_overlap(source->z, source->depth, destination->z, destination->depth)));
-        __btrc_cond_value_6 = (!(!__btrc_call_result_7));
+    bool __btrc_cond_value_18;
+    __btrc_cond_value_18 = (!(!((((const void*)from) == ((const void*)to)) && (source->mipLevel == destination->mipLevel))));
+    if (__btrc_cond_value_18) {
+        bool __btrc_call_result_19;
+        (void)((__btrc_call_result_19 = front_ranges_overlap(source->z, source->depth, destination->z, destination->depth)));
+        __btrc_cond_value_18 = (!(!__btrc_call_result_19));
     }
-    if (__btrc_cond_value_6) {
-        bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a texture copy within one texture names overlapping layers of one mip level")));
-        return __btrc_call_result_5;
+    if (__btrc_cond_value_18) {
+        bool __btrc_call_result_17;
+        (void)((__btrc_call_result_17 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a texture copy within one texture names overlapping layers of one mip level")));
+        return __btrc_call_result_17;
     }
     return true;
 }
@@ -2639,14 +3460,34 @@ static inline bool front_bind_image(const FrontDevice* device, const char* name,
     if (((unsigned int)binding->kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLER)) {
         FrontSampler* sampler = ((FrontSampler*)((void*)resource->sampler));
         if (((sampler == NULL) || (resource->buffer != NULL)) || (resource->texture != NULL)) {
-            bool __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' needs a sampler", name, parameter)));
-            return __btrc_call_result_1;
+            BtrcGpuError* __btrc_call_operand_1;
+            int __btrc_call_operand_2;
+            char* __btrc_call_operand_3;
+            GpuErrorArg __btrc_call_operand_4;
+            GpuErrorArg __btrc_call_operand_5;
+            bool __btrc_call_result_6;
+            (void)((__btrc_call_operand_1 = error));
+            (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_3 = "shader '%.80s': parameter '%.60s' needs a sampler"));
+            (void)((__btrc_call_operand_4 = driver_string(name)));
+            (void)((__btrc_call_operand_5 = driver_string(parameter)));
+            (void)((__btrc_call_result_6 = driver_error2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+            return __btrc_call_result_6;
         }
         if (((const void*)sampler->device) != ((const void*)device)) {
-            bool __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the sampler bound to '%.60s' belongs to another GPU device", name, parameter)));
-            return __btrc_call_result_2;
+            BtrcGpuError* __btrc_call_operand_7;
+            int __btrc_call_operand_8;
+            char* __btrc_call_operand_9;
+            GpuErrorArg __btrc_call_operand_10;
+            GpuErrorArg __btrc_call_operand_11;
+            bool __btrc_call_result_12;
+            (void)((__btrc_call_operand_7 = error));
+            (void)((__btrc_call_operand_8 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_9 = "shader '%.80s': the sampler bound to '%.60s' belongs to another GPU device"));
+            (void)((__btrc_call_operand_10 = driver_string(name)));
+            (void)((__btrc_call_operand_11 = driver_string(parameter)));
+            (void)((__btrc_call_result_12 = driver_error2(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+            return __btrc_call_result_12;
         }
         (void)((forwarded->sampler = sampler->backend));
         (void)(((*object) = NULL));
@@ -2656,96 +3497,198 @@ static inline bool front_bind_image(const FrontDevice* device, const char* name,
         FrontTexture* texture = ((FrontTexture*)((void*)resource->texture));
         uint32_t usage = ((((unsigned int)binding->kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE)) ? ((uint32_t)BTRC_GPU_TEXTURE_STORAGE) : ((uint32_t)BTRC_GPU_TEXTURE_SAMPLED));
         if ((texture == NULL) || (resource->buffer != NULL)) {
-            bool __btrc_call_result_3;
-            (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' needs a texture", name, parameter)));
-            return __btrc_call_result_3;
+            BtrcGpuError* __btrc_call_operand_13;
+            int __btrc_call_operand_14;
+            char* __btrc_call_operand_15;
+            GpuErrorArg __btrc_call_operand_16;
+            GpuErrorArg __btrc_call_operand_17;
+            bool __btrc_call_result_18;
+            (void)((__btrc_call_operand_13 = error));
+            (void)((__btrc_call_operand_14 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_15 = "shader '%.80s': parameter '%.60s' needs a texture"));
+            (void)((__btrc_call_operand_16 = driver_string(name)));
+            (void)((__btrc_call_operand_17 = driver_string(parameter)));
+            (void)((__btrc_call_result_18 = driver_error2(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+            return __btrc_call_result_18;
         }
         if (((const void*)texture->device) != ((const void*)device)) {
-            bool __btrc_call_result_4;
-            (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the texture bound to '%.60s' belongs to another GPU device", name, parameter)));
-            return __btrc_call_result_4;
+            BtrcGpuError* __btrc_call_operand_19;
+            int __btrc_call_operand_20;
+            char* __btrc_call_operand_21;
+            GpuErrorArg __btrc_call_operand_22;
+            GpuErrorArg __btrc_call_operand_23;
+            bool __btrc_call_result_24;
+            (void)((__btrc_call_operand_19 = error));
+            (void)((__btrc_call_operand_20 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_21 = "shader '%.80s': the texture bound to '%.60s' belongs to another GPU device"));
+            (void)((__btrc_call_operand_22 = driver_string(name)));
+            (void)((__btrc_call_operand_23 = driver_string(parameter)));
+            (void)((__btrc_call_result_24 = driver_error2(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23)));
+            return __btrc_call_result_24;
         }
         if (texture->retired) {
-            bool __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the surface frame bound to '%.60s' was already presented or discarded", name, parameter)));
-            return __btrc_call_result_5;
+            BtrcGpuError* __btrc_call_operand_25;
+            int __btrc_call_operand_26;
+            char* __btrc_call_operand_27;
+            GpuErrorArg __btrc_call_operand_28;
+            GpuErrorArg __btrc_call_operand_29;
+            bool __btrc_call_result_30;
+            (void)((__btrc_call_operand_25 = error));
+            (void)((__btrc_call_operand_26 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_27 = "shader '%.80s': the surface frame bound to '%.60s' was already presented or discarded"));
+            (void)((__btrc_call_operand_28 = driver_string(name)));
+            (void)((__btrc_call_operand_29 = driver_string(parameter)));
+            (void)((__btrc_call_result_30 = driver_error2(__btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28, __btrc_call_operand_29)));
+            return __btrc_call_result_30;
         }
         if (((unsigned int)(texture->descriptor.usage & usage)) == ((unsigned int)0u)) {
-            BtrcGpuError* __btrc_call_operand_6;
-            int __btrc_call_operand_7;
-            char* __btrc_call_operand_8;
-            const char* __btrc_call_operand_9;
-            const char* __btrc_call_operand_10;
-            const char* __btrc_call_operand_11;
-            bool __btrc_call_result_12;
-            (void)((__btrc_call_operand_6 = error));
-            (void)((__btrc_call_operand_7 = BTRC_GPU_INVALID_ARGUMENT));
-            (void)((__btrc_call_operand_8 = "shader '%.80s': the texture bound to '%.60s' was not created with %s usage"));
-            (void)((__btrc_call_operand_9 = name));
-            (void)((__btrc_call_operand_10 = parameter));
-            (void)((__btrc_call_operand_11 = front_usage_name(usage)));
-            (void)((__btrc_call_result_12 = front_fail(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
-            return __btrc_call_result_12;
+            BtrcGpuError* __btrc_call_operand_31;
+            int __btrc_call_operand_32;
+            char* __btrc_call_operand_33;
+            GpuErrorArg __btrc_call_operand_34;
+            GpuErrorArg __btrc_call_operand_35;
+            GpuErrorArg __btrc_call_operand_36;
+            bool __btrc_call_result_37;
+            (void)((__btrc_call_operand_31 = error));
+            (void)((__btrc_call_operand_32 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_33 = "shader '%.80s': the texture bound to '%.60s' was not created with %s usage"));
+            (void)((__btrc_call_operand_34 = driver_string(name)));
+            (void)((__btrc_call_operand_35 = driver_string(parameter)));
+            const char* __btrc_call_result_38;
+            (void)((__btrc_call_result_38 = front_usage_name(usage)));
+            (void)((__btrc_call_operand_36 = driver_string(__btrc_call_result_38)));
+            (void)((__btrc_call_result_37 = driver_error3(__btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34, __btrc_call_operand_35, __btrc_call_operand_36)));
+            return __btrc_call_result_37;
         }
         if ((((unsigned int)(((unsigned int)binding->flags) & ((unsigned int)BTRC_GPU_BINDING_ATOMIC))) != ((unsigned int)0u)) && (((unsigned int)(((unsigned int)texture->descriptor.usage) & ((unsigned int)BTRC_GPU_TEXTURE_ATOMIC))) == ((unsigned int)0u))) {
-            bool __btrc_call_result_13;
-            (void)((__btrc_call_result_13 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': texture '%.60s' needs atomic usage", name, parameter)));
-            return __btrc_call_result_13;
+            BtrcGpuError* __btrc_call_operand_39;
+            int __btrc_call_operand_40;
+            char* __btrc_call_operand_41;
+            GpuErrorArg __btrc_call_operand_42;
+            GpuErrorArg __btrc_call_operand_43;
+            bool __btrc_call_result_44;
+            (void)((__btrc_call_operand_39 = error));
+            (void)((__btrc_call_operand_40 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_41 = "shader '%.80s': texture '%.60s' needs atomic usage"));
+            (void)((__btrc_call_operand_42 = driver_string(name)));
+            (void)((__btrc_call_operand_43 = driver_string(parameter)));
+            (void)((__btrc_call_result_44 = driver_error2(__btrc_call_operand_39, __btrc_call_operand_40, __btrc_call_operand_41, __btrc_call_operand_42, __btrc_call_operand_43)));
+            return __btrc_call_result_44;
         }
         if (((unsigned int)binding->dimension) == ((unsigned int)BTRC_GPU_TEXTURE_2D_MS)) {
             bool validMs = ((((unsigned int)texture->descriptor.sampleCount) > ((unsigned int)1u)) && ((((unsigned int)texture->descriptor.dimension) == ((unsigned int)BTRC_GPU_TEXTURE_2D_MS)) || (((unsigned int)texture->descriptor.dimension) == ((unsigned int)BTRC_GPU_TEXTURE_2D))));
             if ((!validMs) || (((unsigned int)binding->kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE))) {
-                bool __btrc_call_result_14;
-                (void)((__btrc_call_result_14 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': '%.60s' takes a multisampled 2D texture; the bound texture has dimension %u and %u samples", name, parameter, ((unsigned int)texture->descriptor.dimension), ((unsigned int)texture->descriptor.sampleCount))));
-                return __btrc_call_result_14;
+                BtrcGpuError* __btrc_call_operand_45;
+                int __btrc_call_operand_46;
+                char* __btrc_call_operand_47;
+                GpuErrorArg __btrc_call_operand_48;
+                GpuErrorArg __btrc_call_operand_49;
+                GpuErrorArg __btrc_call_operand_50;
+                GpuErrorArg __btrc_call_operand_51;
+                bool __btrc_call_result_52;
+                (void)((__btrc_call_operand_45 = error));
+                (void)((__btrc_call_operand_46 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_47 = "shader '%.80s': '%.60s' takes a multisampled 2D texture; the bound texture has dimension %u and %u samples"));
+                (void)((__btrc_call_operand_48 = driver_string(name)));
+                (void)((__btrc_call_operand_49 = driver_string(parameter)));
+                (void)((__btrc_call_operand_50 = driver_number(texture->descriptor.dimension)));
+                (void)((__btrc_call_operand_51 = driver_number(texture->descriptor.sampleCount)));
+                (void)((__btrc_call_result_52 = driver_error4(__btrc_call_operand_45, __btrc_call_operand_46, __btrc_call_operand_47, __btrc_call_operand_48, __btrc_call_operand_49, __btrc_call_operand_50, __btrc_call_operand_51)));
+                return __btrc_call_result_52;
             }
         } else {
             if ((texture->descriptor.dimension != binding->dimension) || (((unsigned int)texture->descriptor.sampleCount) != ((unsigned int)1u))) {
-                bool __btrc_call_result_15;
-                (void)((__btrc_call_result_15 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': '%.60s' takes a single-sample texture of dimension %u; the bound texture has dimension %u and %u samples", name, parameter, ((unsigned int)binding->dimension), ((unsigned int)texture->descriptor.dimension), ((unsigned int)texture->descriptor.sampleCount))));
-                return __btrc_call_result_15;
+                GpuErrorArg __btrc_call_operand_53;
+                GpuErrorArg __btrc_call_operand_54;
+                GpuErrorArg __btrc_call_operand_55;
+                GpuErrorArg __btrc_call_operand_56;
+                GpuErrorArg __btrc_call_operand_57;
+                (void)((__btrc_call_operand_53 = driver_string(name)));
+                (void)((__btrc_call_operand_54 = driver_string(parameter)));
+                (void)((__btrc_call_operand_55 = driver_number(binding->dimension)));
+                (void)((__btrc_call_operand_56 = driver_number(texture->descriptor.dimension)));
+                (void)((__btrc_call_operand_57 = driver_number(texture->descriptor.sampleCount)));
+                GpuErrorArg fields[5] = {__btrc_call_operand_53, __btrc_call_operand_54, __btrc_call_operand_55, __btrc_call_operand_56, __btrc_call_operand_57};
+                BtrcGpuError* __btrc_call_operand_58;
+                int __btrc_call_operand_59;
+                char* __btrc_call_operand_60;
+                btrc_Span_GpuErrorArg __btrc_call_operand_61;
+                bool __btrc_call_result_62;
+                (void)((__btrc_call_operand_58 = error));
+                (void)((__btrc_call_operand_59 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_60 = "shader '%.80s': '%.60s' takes a single-sample texture of dimension %u; the bound texture has dimension %u and %u samples"));
+                (void)((__btrc_call_operand_61 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+                (void)((__btrc_call_result_62 = driver_error(__btrc_call_operand_58, __btrc_call_operand_59, __btrc_call_operand_60, __btrc_call_operand_61)));
+                return __btrc_call_result_62;
             }
         }
-        uint32_t __btrc_call_operand_16;
-        uint32_t __btrc_call_operand_17;
-        bool __btrc_call_result_18;
-        (void)((__btrc_call_operand_16 = front_format_sample_type(texture->descriptor.format)));
-        (void)((__btrc_call_operand_17 = binding->sampleType));
-        (void)((__btrc_call_result_18 = (__btrc_call_operand_16 != __btrc_call_operand_17)));
-        if (__btrc_call_result_18) {
-            BtrcGpuError* __btrc_call_operand_19;
-            int __btrc_call_operand_20;
-            char* __btrc_call_operand_21;
-            const char* __btrc_call_operand_22;
-            const char* __btrc_call_operand_23;
-            unsigned int __btrc_call_operand_24;
-            unsigned int __btrc_call_operand_25;
-            unsigned int __btrc_call_operand_26;
-            bool __btrc_call_result_27;
-            (void)((__btrc_call_operand_19 = error));
-            (void)((__btrc_call_operand_20 = BTRC_GPU_INVALID_ARGUMENT));
-            (void)((__btrc_call_operand_21 = "shader '%.80s': '%.60s' reads sample type %u; the bound texture's format %u has sample type %u"));
-            (void)((__btrc_call_operand_22 = name));
-            (void)((__btrc_call_operand_23 = parameter));
-            (void)((__btrc_call_operand_24 = ((unsigned int)binding->sampleType)));
-            (void)((__btrc_call_operand_25 = ((unsigned int)texture->descriptor.format)));
-            uint32_t __btrc_call_result_28;
-            (void)((__btrc_call_result_28 = front_format_sample_type(texture->descriptor.format)));
-            (void)((__btrc_call_operand_26 = ((unsigned int)__btrc_call_result_28)));
-            (void)((__btrc_call_result_27 = front_fail(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26)));
-            return __btrc_call_result_27;
+        uint32_t __btrc_call_operand_63;
+        uint32_t __btrc_call_operand_64;
+        bool __btrc_call_result_65;
+        (void)((__btrc_call_operand_63 = front_format_sample_type(texture->descriptor.format)));
+        (void)((__btrc_call_operand_64 = binding->sampleType));
+        (void)((__btrc_call_result_65 = (__btrc_call_operand_63 != __btrc_call_operand_64)));
+        if (__btrc_call_result_65) {
+            GpuErrorArg __btrc_call_operand_66;
+            GpuErrorArg __btrc_call_operand_67;
+            GpuErrorArg __btrc_call_operand_68;
+            GpuErrorArg __btrc_call_operand_69;
+            GpuErrorArg __btrc_call_operand_70;
+            (void)((__btrc_call_operand_66 = driver_string(name)));
+            (void)((__btrc_call_operand_67 = driver_string(parameter)));
+            (void)((__btrc_call_operand_68 = driver_number(binding->sampleType)));
+            (void)((__btrc_call_operand_69 = driver_number(texture->descriptor.format)));
+            uint32_t __btrc_call_result_71;
+            (void)((__btrc_call_result_71 = front_format_sample_type(texture->descriptor.format)));
+            (void)((__btrc_call_operand_70 = driver_number(__btrc_call_result_71)));
+            GpuErrorArg fields[5] = {__btrc_call_operand_66, __btrc_call_operand_67, __btrc_call_operand_68, __btrc_call_operand_69, __btrc_call_operand_70};
+            BtrcGpuError* __btrc_call_operand_72;
+            int __btrc_call_operand_73;
+            char* __btrc_call_operand_74;
+            btrc_Span_GpuErrorArg __btrc_call_operand_75;
+            bool __btrc_call_result_76;
+            (void)((__btrc_call_operand_72 = error));
+            (void)((__btrc_call_operand_73 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_74 = "shader '%.80s': '%.60s' reads sample type %u; the bound texture's format %u has sample type %u"));
+            (void)((__btrc_call_operand_75 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+            (void)((__btrc_call_result_76 = driver_error(__btrc_call_operand_72, __btrc_call_operand_73, __btrc_call_operand_74, __btrc_call_operand_75)));
+            return __btrc_call_result_76;
         }
         if (((((unsigned int)binding->kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE)) && (((unsigned int)binding->format) != ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))) && (binding->format != texture->descriptor.format)) {
-            bool __btrc_call_result_29;
-            (void)((__btrc_call_result_29 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': '%.60s' stores format %u; the bound texture has format %u", name, parameter, ((unsigned int)binding->format), ((unsigned int)texture->descriptor.format))));
-            return __btrc_call_result_29;
+            BtrcGpuError* __btrc_call_operand_77;
+            int __btrc_call_operand_78;
+            char* __btrc_call_operand_79;
+            GpuErrorArg __btrc_call_operand_80;
+            GpuErrorArg __btrc_call_operand_81;
+            GpuErrorArg __btrc_call_operand_82;
+            GpuErrorArg __btrc_call_operand_83;
+            bool __btrc_call_result_84;
+            (void)((__btrc_call_operand_77 = error));
+            (void)((__btrc_call_operand_78 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_79 = "shader '%.80s': '%.60s' stores format %u; the bound texture has format %u"));
+            (void)((__btrc_call_operand_80 = driver_string(name)));
+            (void)((__btrc_call_operand_81 = driver_string(parameter)));
+            (void)((__btrc_call_operand_82 = driver_number(binding->format)));
+            (void)((__btrc_call_operand_83 = driver_number(texture->descriptor.format)));
+            (void)((__btrc_call_result_84 = driver_error4(__btrc_call_operand_77, __btrc_call_operand_78, __btrc_call_operand_79, __btrc_call_operand_80, __btrc_call_operand_81, __btrc_call_operand_82, __btrc_call_operand_83)));
+            return __btrc_call_result_84;
         }
         if (resource->sampler != NULL) {
             FrontSampler* sampler = ((FrontSampler*)((void*)resource->sampler));
             if (((const void*)sampler->device) != ((const void*)device)) {
-                bool __btrc_call_result_30;
-                (void)((__btrc_call_result_30 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the sampler bound with '%.60s' belongs to another GPU device", name, parameter)));
-                return __btrc_call_result_30;
+                BtrcGpuError* __btrc_call_operand_85;
+                int __btrc_call_operand_86;
+                char* __btrc_call_operand_87;
+                GpuErrorArg __btrc_call_operand_88;
+                GpuErrorArg __btrc_call_operand_89;
+                bool __btrc_call_result_90;
+                (void)((__btrc_call_operand_85 = error));
+                (void)((__btrc_call_operand_86 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_87 = "shader '%.80s': the sampler bound with '%.60s' belongs to another GPU device"));
+                (void)((__btrc_call_operand_88 = driver_string(name)));
+                (void)((__btrc_call_operand_89 = driver_string(parameter)));
+                (void)((__btrc_call_result_90 = driver_error2(__btrc_call_operand_85, __btrc_call_operand_86, __btrc_call_operand_87, __btrc_call_operand_88, __btrc_call_operand_89)));
+                return __btrc_call_result_90;
             }
             (void)((forwarded->sampler = sampler->backend));
         }
@@ -2757,60 +3700,92 @@ static inline bool front_bind_image(const FrontDevice* device, const char* name,
 
 static inline bool front_validate_surface(const BtrcGpuSurfaceConfiguration* configuration, uint32_t limit, uint32_t backend, bool capabilities, BtrcGpuError* error) {
     if (((((unsigned int)configuration->width) == ((unsigned int)0u)) || (((unsigned int)configuration->height) == ((unsigned int)0u))) || ((((unsigned int)limit) != ((unsigned int)0u)) && ((configuration->width > limit) || (configuration->height > limit)))) {
-        bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU surface of %u x %u pixels cannot be configured; each edge must be between 1 and %u", ((unsigned int)configuration->width), ((unsigned int)configuration->height), ((unsigned int)limit))));
-        return __btrc_call_result_1;
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "a GPU surface of %u x %u pixels cannot be configured; each edge must be between 1 and %u"));
+        (void)((__btrc_call_operand_4 = driver_number(configuration->width)));
+        (void)((__btrc_call_operand_5 = driver_number(configuration->height)));
+        (void)((__btrc_call_operand_6 = driver_number(limit)));
+        (void)((__btrc_call_result_7 = driver_error3(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+        return __btrc_call_result_7;
     }
-    bool __btrc_cond_value_3;
-    bool __btrc_cond_value_4;
-    __btrc_cond_value_4 = (!(!(((unsigned int)configuration->format) != ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))));
-    if (__btrc_cond_value_4) {
-        bool __btrc_cond_value_5;
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = front_format_valid(configuration->format)));
-        __btrc_cond_value_5 = (!(!(!__btrc_call_result_6)));
-        if (!__btrc_cond_value_5) {
-            bool __btrc_call_result_7;
-            (void)((__btrc_call_result_7 = front_format_is_depth(configuration->format)));
-            __btrc_cond_value_5 = (!(!__btrc_call_result_7));
+    bool __btrc_cond_value_14;
+    bool __btrc_cond_value_15;
+    __btrc_cond_value_15 = (!(!(((unsigned int)configuration->format) != ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))));
+    if (__btrc_cond_value_15) {
+        bool __btrc_cond_value_16;
+        bool __btrc_call_result_17;
+        (void)((__btrc_call_result_17 = front_format_valid(configuration->format)));
+        __btrc_cond_value_16 = (!(!(!__btrc_call_result_17)));
+        if (!__btrc_cond_value_16) {
+            bool __btrc_call_result_18;
+            (void)((__btrc_call_result_18 = front_format_is_depth(configuration->format)));
+            __btrc_cond_value_16 = (!(!__btrc_call_result_18));
         }
-        __btrc_cond_value_4 = (!(!__btrc_cond_value_5));
+        __btrc_cond_value_15 = (!(!__btrc_cond_value_16));
     }
-    __btrc_cond_value_3 = (!(!__btrc_cond_value_4));
-    if (!__btrc_cond_value_3) {
-        bool __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = front_in_range(configuration->presentMode, BTRC_GPU_PRESENT_VSYNC, BTRC_GPU_PRESENT_MAILBOX)));
-        __btrc_cond_value_3 = (!(!(!__btrc_call_result_8)));
+    __btrc_cond_value_14 = (!(!__btrc_cond_value_15));
+    if (!__btrc_cond_value_14) {
+        bool __btrc_call_result_19;
+        (void)((__btrc_call_result_19 = front_in_range(configuration->presentMode, BTRC_GPU_PRESENT_VSYNC, BTRC_GPU_PRESENT_MAILBOX)));
+        __btrc_cond_value_14 = (!(!(!__btrc_call_result_19)));
     }
-    if (__btrc_cond_value_3) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU surface configuration names format %u and present mode %u, which are not a color format and a present mode", ((unsigned int)configuration->format), ((unsigned int)configuration->presentMode))));
-        return __btrc_call_result_2;
+    if (__btrc_cond_value_14) {
+        BtrcGpuError* __btrc_call_operand_8;
+        int __btrc_call_operand_9;
+        char* __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        GpuErrorArg __btrc_call_operand_12;
+        bool __btrc_call_result_13;
+        (void)((__btrc_call_operand_8 = error));
+        (void)((__btrc_call_operand_9 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_10 = "a GPU surface configuration names format %u and present mode %u, which are not a color format and a present mode"));
+        (void)((__btrc_call_operand_11 = driver_number(configuration->format)));
+        (void)((__btrc_call_operand_12 = driver_number(configuration->presentMode)));
+        (void)((__btrc_call_result_13 = driver_error2(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
+        return __btrc_call_result_13;
     }
     if (((unsigned int)configuration->colorSpace) > ((unsigned int)BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16)) {
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU surface configuration names color space %u, which does not exist", ((unsigned int)configuration->colorSpace))));
-        return __btrc_call_result_9;
+        BtrcGpuError* __btrc_call_operand_20;
+        int __btrc_call_operand_21;
+        char* __btrc_call_operand_22;
+        GpuErrorArg __btrc_call_operand_23;
+        bool __btrc_call_result_24;
+        (void)((__btrc_call_operand_20 = error));
+        (void)((__btrc_call_operand_21 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_22 = "a GPU surface configuration names color space %u, which does not exist"));
+        (void)((__btrc_call_operand_23 = driver_number(configuration->colorSpace)));
+        (void)((__btrc_call_result_24 = driver_error1(__btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23)));
+        return __btrc_call_result_24;
     }
     if ((((unsigned int)configuration->colorSpace) != ((unsigned int)BTRC_GPU_COLOR_SPACE_DEFAULT)) && configuration->extendedRange) {
-        bool __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU surface configuration names a color space and also sets extendedRange; the color space alone selects the range")));
-        return __btrc_call_result_10;
+        bool __btrc_call_result_25;
+        (void)((__btrc_call_result_25 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU surface configuration names a color space and also sets extendedRange; the color space alone selects the range")));
+        return __btrc_call_result_25;
     }
     if ((((unsigned int)configuration->colorSpace) > ((unsigned int)BTRC_GPU_COLOR_SPACE_SRGB)) && (!capabilities)) {
-        BtrcGpuError* __btrc_call_operand_11;
-        int __btrc_call_operand_12;
-        char* __btrc_call_operand_13;
-        const char* __btrc_call_operand_14;
-        unsigned int __btrc_call_operand_15;
-        bool __btrc_call_result_16;
-        (void)((__btrc_call_operand_11 = error));
-        (void)((__btrc_call_operand_12 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_13 = "the %s backend presents sRGB only; color space %u is unavailable"));
-        (void)((__btrc_call_operand_14 = front_backend_name(backend)));
-        (void)((__btrc_call_operand_15 = ((unsigned int)configuration->colorSpace)));
-        (void)((__btrc_call_result_16 = front_fail(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
-        return __btrc_call_result_16;
+        BtrcGpuError* __btrc_call_operand_26;
+        int __btrc_call_operand_27;
+        char* __btrc_call_operand_28;
+        GpuErrorArg __btrc_call_operand_29;
+        GpuErrorArg __btrc_call_operand_30;
+        bool __btrc_call_result_31;
+        (void)((__btrc_call_operand_26 = error));
+        (void)((__btrc_call_operand_27 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_28 = "the %s backend presents sRGB only; color space %u is unavailable"));
+        const char* __btrc_call_result_32;
+        (void)((__btrc_call_result_32 = front_backend_name(backend)));
+        (void)((__btrc_call_operand_29 = driver_string(__btrc_call_result_32)));
+        (void)((__btrc_call_operand_30 = driver_number(configuration->colorSpace)));
+        (void)((__btrc_call_result_31 = driver_error2(__btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28, __btrc_call_operand_29, __btrc_call_operand_30)));
+        return __btrc_call_result_31;
     }
     return true;
 }
@@ -2876,60 +3851,120 @@ static inline bool front_check_blas_operand(const FrontDevice* device, const Btr
     const FrontBuffer* buffer = ((const FrontBuffer*)((void*)operand->buffer));
     uint64_t matrix;
     if (((buffer == NULL) || (((const void*)buffer->device) != ((const void*)device))) || (((unsigned int)(((unsigned int)buffer->usage) & ((unsigned int)BTRC_GPU_BUFFER_STORAGE))) == ((unsigned int)0u))) {
-        bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "matrix %s of a GEMM needs a buffer of this GPU device with storage usage", role)));
-        return __btrc_call_result_1;
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "matrix %s of a GEMM needs a buffer of this GPU device with storage usage"));
+        (void)((__btrc_call_operand_4 = driver_string(role)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        return __btrc_call_result_5;
     }
     if (((((unsigned int)operand->rows) == ((unsigned int)0u)) || (((unsigned int)operand->columns) == ((unsigned int)0u))) || (operand->rowStride < operand->columns)) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "matrix %s of a GEMM is %u x %u with a row stride of %u elements, which is not a matrix", role, ((unsigned int)operand->rows), ((unsigned int)operand->columns), ((unsigned int)operand->rowStride))));
-        return __btrc_call_result_2;
+        BtrcGpuError* __btrc_call_operand_6;
+        int __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        GpuErrorArg __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        GpuErrorArg __btrc_call_operand_12;
+        bool __btrc_call_result_13;
+        (void)((__btrc_call_operand_6 = error));
+        (void)((__btrc_call_operand_7 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_8 = "matrix %s of a GEMM is %u x %u with a row stride of %u elements, which is not a matrix"));
+        (void)((__btrc_call_operand_9 = driver_string(role)));
+        (void)((__btrc_call_operand_10 = driver_number(operand->rows)));
+        (void)((__btrc_call_operand_11 = driver_number(operand->columns)));
+        (void)((__btrc_call_operand_12 = driver_number(operand->rowStride)));
+        (void)((__btrc_call_result_13 = driver_error4(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
+        return __btrc_call_result_13;
     }
     uint64_t cells = (((unsigned long long)(((unsigned long long)((uint64_t)(((unsigned int)operand->rows) - ((unsigned int)1u)))) * ((unsigned long long)operand->rowStride))) + ((unsigned long long)operand->columns));
     if (((unsigned long long)cells) > ((unsigned long long)((~((uint64_t)0)) >> ((((unsigned long long)elementSize) == ((unsigned long long)4u)) ? 2u : 1u)))) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "matrix %s has too many elements", role)));
-        return __btrc_call_result_3;
+        BtrcGpuError* __btrc_call_operand_14;
+        int __btrc_call_operand_15;
+        char* __btrc_call_operand_16;
+        GpuErrorArg __btrc_call_operand_17;
+        bool __btrc_call_result_18;
+        (void)((__btrc_call_operand_14 = error));
+        (void)((__btrc_call_operand_15 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_16 = "matrix %s has too many elements"));
+        (void)((__btrc_call_operand_17 = driver_string(role)));
+        (void)((__btrc_call_result_18 = driver_error1(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+        return __btrc_call_result_18;
     }
     (void)((matrix = (cells * elementSize)));
     if ((((unsigned int)batchCount) > ((unsigned int)1u)) && (operand->batchStride < matrix)) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "matrix %s of a batched GEMM has a batch stride smaller than one matrix", role)));
-        return __btrc_call_result_4;
+        BtrcGpuError* __btrc_call_operand_19;
+        int __btrc_call_operand_20;
+        char* __btrc_call_operand_21;
+        GpuErrorArg __btrc_call_operand_22;
+        bool __btrc_call_result_23;
+        (void)((__btrc_call_operand_19 = error));
+        (void)((__btrc_call_operand_20 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_21 = "matrix %s of a batched GEMM has a batch stride smaller than one matrix"));
+        (void)((__btrc_call_operand_22 = driver_string(role)));
+        (void)((__btrc_call_result_23 = driver_error1(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22)));
+        return __btrc_call_result_23;
     }
     uint64_t high = (((unsigned long long)((uint64_t)(((unsigned int)batchCount) - ((unsigned int)1u)))) * ((unsigned long long)(operand->batchStride >> 32u)));
     uint64_t low = (((unsigned long long)((uint64_t)(((unsigned int)batchCount) - ((unsigned int)1u)))) * ((unsigned long long)((uint32_t)operand->batchStride)));
-    bool __btrc_cond_value_6;
-    bool __btrc_cond_value_7;
-    __btrc_cond_value_7 = (!(!(((unsigned long long)high) > ((unsigned long long)0xffffffffu))));
-    if (!__btrc_cond_value_7) {
-        bool __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = front_range_fits((high << 32u), low, (~((uint64_t)0)))));
-        __btrc_cond_value_7 = (!(!(!__btrc_call_result_8)));
+    bool __btrc_cond_value_29;
+    bool __btrc_cond_value_30;
+    __btrc_cond_value_30 = (!(!(((unsigned long long)high) > ((unsigned long long)0xffffffffu))));
+    if (!__btrc_cond_value_30) {
+        bool __btrc_call_result_31;
+        (void)((__btrc_call_result_31 = front_range_fits((high << 32u), low, (~((uint64_t)0)))));
+        __btrc_cond_value_30 = (!(!(!__btrc_call_result_31)));
     }
-    __btrc_cond_value_6 = (!(!__btrc_cond_value_7));
-    if (!__btrc_cond_value_6) {
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = front_range_fits((((unsigned long long)(high << 32u)) + ((unsigned long long)low)), matrix, (~((uint64_t)0)))));
-        __btrc_cond_value_6 = (!(!(!__btrc_call_result_9)));
+    __btrc_cond_value_29 = (!(!__btrc_cond_value_30));
+    if (!__btrc_cond_value_29) {
+        bool __btrc_call_result_32;
+        (void)((__btrc_call_result_32 = front_range_fits((((unsigned long long)(high << 32u)) + ((unsigned long long)low)), matrix, (~((uint64_t)0)))));
+        __btrc_cond_value_29 = (!(!(!__btrc_call_result_32)));
     }
-    if (__btrc_cond_value_6) {
-        bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "batched matrix %s spans too many bytes", role)));
-        return __btrc_call_result_5;
+    if (__btrc_cond_value_29) {
+        BtrcGpuError* __btrc_call_operand_24;
+        int __btrc_call_operand_25;
+        char* __btrc_call_operand_26;
+        GpuErrorArg __btrc_call_operand_27;
+        bool __btrc_call_result_28;
+        (void)((__btrc_call_operand_24 = error));
+        (void)((__btrc_call_operand_25 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_26 = "batched matrix %s spans too many bytes"));
+        (void)((__btrc_call_operand_27 = driver_string(role)));
+        (void)((__btrc_call_result_28 = driver_error1(__btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27)));
+        return __btrc_call_result_28;
     }
     (void)(((*span) = (((unsigned long long)(((unsigned long long)(high << 32u)) + ((unsigned long long)low))) + ((unsigned long long)matrix))));
-    bool __btrc_cond_value_11;
-    __btrc_cond_value_11 = (!(!(((unsigned long long)(((unsigned long long)operand->offset) & ((unsigned long long)(((unsigned long long)elementSize) - ((unsigned long long)1u))))) != ((unsigned long long)0u))));
-    if (!__btrc_cond_value_11) {
-        bool __btrc_call_result_12;
-        (void)((__btrc_call_result_12 = front_range_fits(operand->offset, (*span), buffer->size)));
-        __btrc_cond_value_11 = (!(!(!__btrc_call_result_12)));
+    bool __btrc_cond_value_41;
+    __btrc_cond_value_41 = (!(!(((unsigned long long)(((unsigned long long)operand->offset) & ((unsigned long long)(((unsigned long long)elementSize) - ((unsigned long long)1u))))) != ((unsigned long long)0u))));
+    if (!__btrc_cond_value_41) {
+        bool __btrc_call_result_42;
+        (void)((__btrc_call_result_42 = front_range_fits(operand->offset, (*span), buffer->size)));
+        __btrc_cond_value_41 = (!(!(!__btrc_call_result_42)));
     }
-    if (__btrc_cond_value_11) {
-        bool __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "matrix %s of a GEMM spans %llu bytes at byte %llu of a buffer that holds %llu", role, ((unsigned long long)(*span)), ((unsigned long long)operand->offset), ((unsigned long long)buffer->size))));
-        return __btrc_call_result_10;
+    if (__btrc_cond_value_41) {
+        BtrcGpuError* __btrc_call_operand_33;
+        int __btrc_call_operand_34;
+        char* __btrc_call_operand_35;
+        GpuErrorArg __btrc_call_operand_36;
+        GpuErrorArg __btrc_call_operand_37;
+        GpuErrorArg __btrc_call_operand_38;
+        GpuErrorArg __btrc_call_operand_39;
+        bool __btrc_call_result_40;
+        (void)((__btrc_call_operand_33 = error));
+        (void)((__btrc_call_operand_34 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_35 = "matrix %s of a GEMM spans %llu bytes at byte %llu of a buffer that holds %llu"));
+        (void)((__btrc_call_operand_36 = driver_string(role)));
+        (void)((__btrc_call_operand_37 = driver_number((*span))));
+        (void)((__btrc_call_operand_38 = driver_number(operand->offset)));
+        (void)((__btrc_call_operand_39 = driver_number(buffer->size)));
+        (void)((__btrc_call_result_40 = driver_error4(__btrc_call_operand_33, __btrc_call_operand_34, __btrc_call_operand_35, __btrc_call_operand_36, __btrc_call_operand_37, __btrc_call_operand_38, __btrc_call_operand_39)));
+        return __btrc_call_result_40;
     }
     return true;
 }
@@ -2943,31 +3978,41 @@ static inline bool front_validate_gemm(const FrontDevice* device, const BtrcGpuB
     uint32_t columnsA;
     uint32_t rowsB;
     uint32_t columnsB;
-    bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = front_in_range(gemm->type, BTRC_GPU_BLAS_FLOAT, BTRC_GPU_BLAS_BFLOAT16)));
-    if ((!__btrc_call_result_2) || (((unsigned int)gemm->batchCount) == ((unsigned int)0u))) {
-        bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GEMM names element type %u and %u multiplications, which is not a multiplication", ((unsigned int)gemm->type), ((unsigned int)gemm->batchCount))));
-        return __btrc_call_result_1;
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = front_in_range(gemm->type, BTRC_GPU_BLAS_FLOAT, BTRC_GPU_BLAS_BFLOAT16)));
+    if ((!__btrc_call_result_7) || (((unsigned int)gemm->batchCount) == ((unsigned int)0u))) {
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "a GEMM names element type %u and %u multiplications, which is not a multiplication"));
+        (void)((__btrc_call_operand_4 = driver_number(gemm->type)));
+        (void)((__btrc_call_operand_5 = driver_number(gemm->batchCount)));
+        (void)((__btrc_call_result_6 = driver_error2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        return __btrc_call_result_6;
     }
     (void)((elementSize = ((((unsigned int)gemm->type) == ((unsigned int)BTRC_GPU_BLAS_FLOAT)) ? 4u : 2u)));
-    bool __btrc_cond_value_3;
-    bool __btrc_cond_value_4;
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = front_check_blas_operand(device, (&gemm->a), "a", elementSize, gemm->batchCount, (&spanA), error)));
-    __btrc_cond_value_4 = (!(!(!__btrc_call_result_5)));
-    if (!__btrc_cond_value_4) {
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = front_check_blas_operand(device, (&gemm->b), "b", elementSize, gemm->batchCount, (&spanB), error)));
-        __btrc_cond_value_4 = (!(!(!__btrc_call_result_6)));
+    bool __btrc_cond_value_8;
+    bool __btrc_cond_value_9;
+    bool __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = front_check_blas_operand(device, (&gemm->a), "a", elementSize, gemm->batchCount, (&spanA), error)));
+    __btrc_cond_value_9 = (!(!(!__btrc_call_result_10)));
+    if (!__btrc_cond_value_9) {
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = front_check_blas_operand(device, (&gemm->b), "b", elementSize, gemm->batchCount, (&spanB), error)));
+        __btrc_cond_value_9 = (!(!(!__btrc_call_result_11)));
     }
-    __btrc_cond_value_3 = (!(!__btrc_cond_value_4));
-    if (!__btrc_cond_value_3) {
-        bool __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = front_check_blas_operand(device, (&gemm->c), "c", elementSize, gemm->batchCount, (&spanC), error)));
-        __btrc_cond_value_3 = (!(!(!__btrc_call_result_7)));
+    __btrc_cond_value_8 = (!(!__btrc_cond_value_9));
+    if (!__btrc_cond_value_8) {
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = front_check_blas_operand(device, (&gemm->c), "c", elementSize, gemm->batchCount, (&spanC), error)));
+        __btrc_cond_value_8 = (!(!(!__btrc_call_result_12)));
     }
-    if (__btrc_cond_value_3) {
+    if (__btrc_cond_value_8) {
         return false;
     }
     (void)((rowsA = (gemm->a.transpose ? gemm->a.columns : gemm->a.rows)));
@@ -2975,38 +4020,59 @@ static inline bool front_validate_gemm(const FrontDevice* device, const BtrcGpuB
     (void)((rowsB = (gemm->b.transpose ? gemm->b.columns : gemm->b.rows)));
     (void)((columnsB = (gemm->b.transpose ? gemm->b.rows : gemm->b.columns)));
     if (((gemm->c.transpose || (columnsA != rowsB)) || (gemm->c.rows != rowsA)) || (gemm->c.columns != columnsB)) {
-        bool __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GEMM multiplies %u x %u by %u x %u into %u x %u, which does not conform", ((unsigned int)rowsA), ((unsigned int)columnsA), ((unsigned int)rowsB), ((unsigned int)columnsB), ((unsigned int)gemm->c.rows), ((unsigned int)gemm->c.columns))));
-        return __btrc_call_result_8;
+        GpuErrorArg __btrc_call_operand_13;
+        GpuErrorArg __btrc_call_operand_14;
+        GpuErrorArg __btrc_call_operand_15;
+        GpuErrorArg __btrc_call_operand_16;
+        GpuErrorArg __btrc_call_operand_17;
+        GpuErrorArg __btrc_call_operand_18;
+        (void)((__btrc_call_operand_13 = driver_number(rowsA)));
+        (void)((__btrc_call_operand_14 = driver_number(columnsA)));
+        (void)((__btrc_call_operand_15 = driver_number(rowsB)));
+        (void)((__btrc_call_operand_16 = driver_number(columnsB)));
+        (void)((__btrc_call_operand_17 = driver_number(gemm->c.rows)));
+        (void)((__btrc_call_operand_18 = driver_number(gemm->c.columns)));
+        GpuErrorArg fields[6] = {__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18};
+        BtrcGpuError* __btrc_call_operand_19;
+        int __btrc_call_operand_20;
+        char* __btrc_call_operand_21;
+        btrc_Span_GpuErrorArg __btrc_call_operand_22;
+        bool __btrc_call_result_23;
+        (void)((__btrc_call_operand_19 = error));
+        (void)((__btrc_call_operand_20 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_21 = "a GEMM multiplies %u x %u by %u x %u into %u x %u, which does not conform"));
+        (void)((__btrc_call_operand_22 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)6)}));
+        (void)((__btrc_call_result_23 = driver_error(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22)));
+        return __btrc_call_result_23;
     }
-    bool __btrc_cond_value_10;
-    bool __btrc_cond_value_11;
-    __btrc_cond_value_11 = (!(!((const FrontBuffer*)((void*)gemm->c.buffer))->readOnly));
-    if (!__btrc_cond_value_11) {
-        bool __btrc_cond_value_12;
-        __btrc_cond_value_12 = (!(!(((const void*)gemm->c.buffer) == ((const void*)gemm->a.buffer))));
-        if (__btrc_cond_value_12) {
-            bool __btrc_call_result_13;
-            (void)((__btrc_call_result_13 = front_ranges_overlap(gemm->c.offset, spanC, gemm->a.offset, spanA)));
-            __btrc_cond_value_12 = (!(!__btrc_call_result_13));
+    bool __btrc_cond_value_25;
+    bool __btrc_cond_value_26;
+    __btrc_cond_value_26 = (!(!((const FrontBuffer*)((void*)gemm->c.buffer))->readOnly));
+    if (!__btrc_cond_value_26) {
+        bool __btrc_cond_value_27;
+        __btrc_cond_value_27 = (!(!(((const void*)gemm->c.buffer) == ((const void*)gemm->a.buffer))));
+        if (__btrc_cond_value_27) {
+            bool __btrc_call_result_28;
+            (void)((__btrc_call_result_28 = front_ranges_overlap(gemm->c.offset, spanC, gemm->a.offset, spanA)));
+            __btrc_cond_value_27 = (!(!__btrc_call_result_28));
         }
-        __btrc_cond_value_11 = (!(!__btrc_cond_value_12));
+        __btrc_cond_value_26 = (!(!__btrc_cond_value_27));
     }
-    __btrc_cond_value_10 = (!(!__btrc_cond_value_11));
-    if (!__btrc_cond_value_10) {
-        bool __btrc_cond_value_14;
-        __btrc_cond_value_14 = (!(!(((const void*)gemm->c.buffer) == ((const void*)gemm->b.buffer))));
-        if (__btrc_cond_value_14) {
-            bool __btrc_call_result_15;
-            (void)((__btrc_call_result_15 = front_ranges_overlap(gemm->c.offset, spanC, gemm->b.offset, spanB)));
-            __btrc_cond_value_14 = (!(!__btrc_call_result_15));
+    __btrc_cond_value_25 = (!(!__btrc_cond_value_26));
+    if (!__btrc_cond_value_25) {
+        bool __btrc_cond_value_29;
+        __btrc_cond_value_29 = (!(!(((const void*)gemm->c.buffer) == ((const void*)gemm->b.buffer))));
+        if (__btrc_cond_value_29) {
+            bool __btrc_call_result_30;
+            (void)((__btrc_call_result_30 = front_ranges_overlap(gemm->c.offset, spanC, gemm->b.offset, spanB)));
+            __btrc_cond_value_29 = (!(!__btrc_call_result_30));
         }
-        __btrc_cond_value_10 = (!(!__btrc_cond_value_14));
+        __btrc_cond_value_25 = (!(!__btrc_cond_value_29));
     }
-    if (__btrc_cond_value_10) {
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the result of a GEMM overlaps one of its inputs or is a read-only mapped file")));
-        return __btrc_call_result_9;
+    if (__btrc_cond_value_25) {
+        bool __btrc_call_result_24;
+        (void)((__btrc_call_result_24 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the result of a GEMM overlaps one of its inputs or is a read-only mapped file")));
+        return __btrc_call_result_24;
     }
     return true;
 }
@@ -3049,61 +4115,174 @@ static inline bool front_bind_resource(FrontCall* call, const BtrcGpuShaderDescr
         uint64_t bound;
         uint64_t elements;
         if ((buffer == NULL) || (resource->texture != NULL)) {
-            bool __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': parameter '%.60s' needs a buffer", name, parameter)));
-            return __btrc_call_result_1;
+            BtrcGpuError* __btrc_call_operand_1;
+            int __btrc_call_operand_2;
+            char* __btrc_call_operand_3;
+            GpuErrorArg __btrc_call_operand_4;
+            GpuErrorArg __btrc_call_operand_5;
+            bool __btrc_call_result_6;
+            (void)((__btrc_call_operand_1 = error));
+            (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_3 = "shader '%.80s': parameter '%.60s' needs a buffer"));
+            (void)((__btrc_call_operand_4 = driver_string(name)));
+            (void)((__btrc_call_operand_5 = driver_string(parameter)));
+            (void)((__btrc_call_result_6 = driver_error2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+            return __btrc_call_result_6;
         }
         if (((const void*)buffer->device) != ((const void*)device)) {
-            bool __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the buffer bound to '%.60s' belongs to another GPU device", name, parameter)));
-            return __btrc_call_result_2;
+            BtrcGpuError* __btrc_call_operand_7;
+            int __btrc_call_operand_8;
+            char* __btrc_call_operand_9;
+            GpuErrorArg __btrc_call_operand_10;
+            GpuErrorArg __btrc_call_operand_11;
+            bool __btrc_call_result_12;
+            (void)((__btrc_call_operand_7 = error));
+            (void)((__btrc_call_operand_8 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_9 = "shader '%.80s': the buffer bound to '%.60s' belongs to another GPU device"));
+            (void)((__btrc_call_operand_10 = driver_string(name)));
+            (void)((__btrc_call_operand_11 = driver_string(parameter)));
+            (void)((__btrc_call_result_12 = driver_error2(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+            return __btrc_call_result_12;
         }
         if (((unsigned int)(((unsigned int)buffer->usage) & ((unsigned int)BTRC_GPU_BUFFER_STORAGE))) == ((unsigned int)0u)) {
-            bool __btrc_call_result_3;
-            (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the buffer bound to '%.60s' was not created with storage usage", name, parameter)));
-            return __btrc_call_result_3;
+            BtrcGpuError* __btrc_call_operand_13;
+            int __btrc_call_operand_14;
+            char* __btrc_call_operand_15;
+            GpuErrorArg __btrc_call_operand_16;
+            GpuErrorArg __btrc_call_operand_17;
+            bool __btrc_call_result_18;
+            (void)((__btrc_call_operand_13 = error));
+            (void)((__btrc_call_operand_14 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_15 = "shader '%.80s': the buffer bound to '%.60s' was not created with storage usage"));
+            (void)((__btrc_call_operand_16 = driver_string(name)));
+            (void)((__btrc_call_operand_17 = driver_string(parameter)));
+            (void)((__btrc_call_result_18 = driver_error2(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+            return __btrc_call_result_18;
         }
         if (writes && buffer->readOnly) {
-            bool __btrc_call_result_4;
-            (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': '%.60s' is written, but the bound buffer is a read-only mapped file", name, parameter)));
-            return __btrc_call_result_4;
+            BtrcGpuError* __btrc_call_operand_19;
+            int __btrc_call_operand_20;
+            char* __btrc_call_operand_21;
+            GpuErrorArg __btrc_call_operand_22;
+            GpuErrorArg __btrc_call_operand_23;
+            bool __btrc_call_result_24;
+            (void)((__btrc_call_operand_19 = error));
+            (void)((__btrc_call_operand_20 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_21 = "shader '%.80s': '%.60s' is written, but the bound buffer is a read-only mapped file"));
+            (void)((__btrc_call_operand_22 = driver_string(name)));
+            (void)((__btrc_call_operand_23 = driver_string(parameter)));
+            (void)((__btrc_call_result_24 = driver_error2(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23)));
+            return __btrc_call_result_24;
         }
-        bool __btrc_cond_value_6;
-        __btrc_cond_value_6 = (!(!(resource->offset > buffer->size)));
-        if (!__btrc_cond_value_6) {
-            bool __btrc_call_result_7;
-            (void)((__btrc_call_result_7 = front_range_fits(resource->offset, resource->size, buffer->size)));
-            __btrc_cond_value_6 = (!(!(!__btrc_call_result_7)));
+        bool __btrc_cond_value_35;
+        __btrc_cond_value_35 = (!(!(resource->offset > buffer->size)));
+        if (!__btrc_cond_value_35) {
+            bool __btrc_call_result_36;
+            (void)((__btrc_call_result_36 = front_range_fits(resource->offset, resource->size, buffer->size)));
+            __btrc_cond_value_35 = (!(!(!__btrc_call_result_36)));
         }
-        if (__btrc_cond_value_6) {
-            bool __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': bytes %llu to %llu bound to '%.60s' lie outside its buffer of %llu bytes", name, ((unsigned long long)resource->offset), ((unsigned long long)(resource->offset + resource->size)), parameter, ((unsigned long long)buffer->size))));
-            return __btrc_call_result_5;
+        if (__btrc_cond_value_35) {
+            GpuErrorArg __btrc_call_operand_25;
+            GpuErrorArg __btrc_call_operand_26;
+            GpuErrorArg __btrc_call_operand_27;
+            GpuErrorArg __btrc_call_operand_28;
+            GpuErrorArg __btrc_call_operand_29;
+            (void)((__btrc_call_operand_25 = driver_string(name)));
+            (void)((__btrc_call_operand_26 = driver_number(resource->offset)));
+            (void)((__btrc_call_operand_27 = driver_number((resource->offset + resource->size))));
+            (void)((__btrc_call_operand_28 = driver_string(parameter)));
+            (void)((__btrc_call_operand_29 = driver_number(buffer->size)));
+            GpuErrorArg fields[5] = {__btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28, __btrc_call_operand_29};
+            BtrcGpuError* __btrc_call_operand_30;
+            int __btrc_call_operand_31;
+            char* __btrc_call_operand_32;
+            btrc_Span_GpuErrorArg __btrc_call_operand_33;
+            bool __btrc_call_result_34;
+            (void)((__btrc_call_operand_30 = error));
+            (void)((__btrc_call_operand_31 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_32 = "shader '%.80s': bytes %llu to %llu bound to '%.60s' lie outside its buffer of %llu bytes"));
+            (void)((__btrc_call_operand_33 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+            (void)((__btrc_call_result_34 = driver_error(__btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33)));
+            return __btrc_call_result_34;
         }
         (void)((bound = ((((unsigned long long)resource->size) != ((unsigned long long)0u)) ? resource->size : (buffer->size - resource->offset))));
-        uint64_t __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = front_divide(bound, binding->elementSize)));
-        (void)((elements = __btrc_call_result_8));
+        uint64_t __btrc_call_result_37;
+        (void)((__btrc_call_result_37 = front_divide(bound, binding->elementSize)));
+        (void)((elements = __btrc_call_result_37));
         if ((((unsigned long long)bound) == ((unsigned long long)0u)) || ((elements * binding->elementSize) != bound)) {
-            bool __btrc_call_result_9;
-            (void)((__btrc_call_result_9 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': %llu bytes are bound to '%.60s', which is not a whole number of its %llu-byte elements", name, ((unsigned long long)bound), parameter, ((unsigned long long)binding->elementSize))));
-            return __btrc_call_result_9;
+            BtrcGpuError* __btrc_call_operand_38;
+            int __btrc_call_operand_39;
+            char* __btrc_call_operand_40;
+            GpuErrorArg __btrc_call_operand_41;
+            GpuErrorArg __btrc_call_operand_42;
+            GpuErrorArg __btrc_call_operand_43;
+            GpuErrorArg __btrc_call_operand_44;
+            bool __btrc_call_result_45;
+            (void)((__btrc_call_operand_38 = error));
+            (void)((__btrc_call_operand_39 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_40 = "shader '%.80s': %llu bytes are bound to '%.60s', which is not a whole number of its %llu-byte elements"));
+            (void)((__btrc_call_operand_41 = driver_string(name)));
+            (void)((__btrc_call_operand_42 = driver_number(bound)));
+            (void)((__btrc_call_operand_43 = driver_string(parameter)));
+            (void)((__btrc_call_operand_44 = driver_number(binding->elementSize)));
+            (void)((__btrc_call_result_45 = driver_error4(__btrc_call_operand_38, __btrc_call_operand_39, __btrc_call_operand_40, __btrc_call_operand_41, __btrc_call_operand_42, __btrc_call_operand_43, __btrc_call_operand_44)));
+            return __btrc_call_result_45;
         }
         if ((((unsigned long long)call->maxBufferBindingSize) != ((unsigned long long)0u)) && (bound > call->maxBufferBindingSize)) {
-            bool __btrc_call_result_10;
-            (void)((__btrc_call_result_10 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': %llu bytes are bound to '%.60s'; the device binds at most %llu", name, ((unsigned long long)bound), parameter, ((unsigned long long)call->maxBufferBindingSize))));
-            return __btrc_call_result_10;
+            BtrcGpuError* __btrc_call_operand_46;
+            int __btrc_call_operand_47;
+            char* __btrc_call_operand_48;
+            GpuErrorArg __btrc_call_operand_49;
+            GpuErrorArg __btrc_call_operand_50;
+            GpuErrorArg __btrc_call_operand_51;
+            GpuErrorArg __btrc_call_operand_52;
+            bool __btrc_call_result_53;
+            (void)((__btrc_call_operand_46 = error));
+            (void)((__btrc_call_operand_47 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_48 = "shader '%.80s': %llu bytes are bound to '%.60s'; the device binds at most %llu"));
+            (void)((__btrc_call_operand_49 = driver_string(name)));
+            (void)((__btrc_call_operand_50 = driver_number(bound)));
+            (void)((__btrc_call_operand_51 = driver_string(parameter)));
+            (void)((__btrc_call_operand_52 = driver_number(call->maxBufferBindingSize)));
+            (void)((__btrc_call_result_53 = driver_error4(__btrc_call_operand_46, __btrc_call_operand_47, __btrc_call_operand_48, __btrc_call_operand_49, __btrc_call_operand_50, __btrc_call_operand_51, __btrc_call_operand_52)));
+            return __btrc_call_result_53;
         }
         if ((((unsigned int)(((unsigned int)binding->flags) & ((unsigned int)BTRC_GPU_BINDING_ELEMENT_INDEXED))) != ((unsigned int)0u)) && (call->elementCount > elements)) {
-            bool __btrc_call_result_11;
-            (void)((__btrc_call_result_11 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the dispatch covers %llu elements, but the buffer bound to '%.60s' holds %llu", name, ((unsigned long long)call->elementCount), parameter, ((unsigned long long)elements))));
-            return __btrc_call_result_11;
+            BtrcGpuError* __btrc_call_operand_54;
+            int __btrc_call_operand_55;
+            char* __btrc_call_operand_56;
+            GpuErrorArg __btrc_call_operand_57;
+            GpuErrorArg __btrc_call_operand_58;
+            GpuErrorArg __btrc_call_operand_59;
+            GpuErrorArg __btrc_call_operand_60;
+            bool __btrc_call_result_61;
+            (void)((__btrc_call_operand_54 = error));
+            (void)((__btrc_call_operand_55 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_56 = "shader '%.80s': the dispatch covers %llu elements, but the buffer bound to '%.60s' holds %llu"));
+            (void)((__btrc_call_operand_57 = driver_string(name)));
+            (void)((__btrc_call_operand_58 = driver_number(call->elementCount)));
+            (void)((__btrc_call_operand_59 = driver_string(parameter)));
+            (void)((__btrc_call_operand_60 = driver_number(elements)));
+            (void)((__btrc_call_result_61 = driver_error4(__btrc_call_operand_54, __btrc_call_operand_55, __btrc_call_operand_56, __btrc_call_operand_57, __btrc_call_operand_58, __btrc_call_operand_59, __btrc_call_operand_60)));
+            return __btrc_call_result_61;
         }
         if (((unsigned int)binding->lengthOffset) != ((unsigned int)0xffffffffu)) {
             if (((unsigned long long)elements) > ((unsigned long long)0xffffffffu)) {
-                bool __btrc_call_result_12;
-                (void)((__btrc_call_result_12 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the buffer bound to '%.60s' holds %llu elements, more than a shader can count", name, parameter, ((unsigned long long)elements))));
-                return __btrc_call_result_12;
+                BtrcGpuError* __btrc_call_operand_62;
+                int __btrc_call_operand_63;
+                char* __btrc_call_operand_64;
+                GpuErrorArg __btrc_call_operand_65;
+                GpuErrorArg __btrc_call_operand_66;
+                GpuErrorArg __btrc_call_operand_67;
+                bool __btrc_call_result_68;
+                (void)((__btrc_call_operand_62 = error));
+                (void)((__btrc_call_operand_63 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_64 = "shader '%.80s': the buffer bound to '%.60s' holds %llu elements, more than a shader can count"));
+                (void)((__btrc_call_operand_65 = driver_string(name)));
+                (void)((__btrc_call_operand_66 = driver_string(parameter)));
+                (void)((__btrc_call_operand_67 = driver_number(elements)));
+                (void)((__btrc_call_result_68 = driver_error3(__btrc_call_operand_62, __btrc_call_operand_63, __btrc_call_operand_64, __btrc_call_operand_65, __btrc_call_operand_66, __btrc_call_operand_67)));
+                return __btrc_call_result_68;
             }
             (void)(front_store_word(((((unsigned int)stageIndex) == ((unsigned int)2u)) ? call->forwarded.uniforms : call->arguments->uniforms[stageIndex]), binding->lengthOffset, ((uint32_t)elements)));
         }
@@ -3112,9 +4291,9 @@ static inline bool front_bind_resource(FrontCall* call, const BtrcGpuShaderDescr
         (void)(((*object) = buffer));
         return true;
     }
-    bool __btrc_call_result_13;
-    (void)((__btrc_call_result_13 = front_bind_image(device, name, parameter, binding, resource, forwarded, object, error)));
-    return __btrc_call_result_13;
+    bool __btrc_call_result_69;
+    (void)((__btrc_call_result_69 = front_bind_image(device, name, parameter, binding, resource, forwarded, object, error)));
+    return __btrc_call_result_69;
 }
 
 static inline bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
@@ -3133,17 +4312,19 @@ static inline bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
         BtrcGpuError* __btrc_call_operand_4;
         int __btrc_call_operand_5;
         char* __btrc_call_operand_6;
-        const char* __btrc_call_operand_7;
-        unsigned int __btrc_call_operand_8;
-        unsigned int __btrc_call_operand_9;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
         bool __btrc_call_result_10;
         (void)((__btrc_call_operand_4 = error));
         (void)((__btrc_call_operand_5 = BTRC_GPU_INVALID_ARGUMENT));
         (void)((__btrc_call_operand_6 = "shader '%.80s': the call binds %u resources; at most %u exist"));
-        (void)((__btrc_call_operand_7 = front_shader_name(arguments->shaders[0])));
-        (void)((__btrc_call_operand_8 = ((unsigned int)arguments->resourceCount)));
-        (void)((__btrc_call_operand_9 = ((unsigned int)maxResources)));
-        (void)((__btrc_call_result_10 = front_fail(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        const char* __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = front_shader_name(arguments->shaders[0])));
+        (void)((__btrc_call_operand_7 = driver_string(__btrc_call_result_11)));
+        (void)((__btrc_call_operand_8 = driver_number(arguments->resourceCount)));
+        (void)((__btrc_call_operand_9 = driver_number(maxResources)));
+        (void)((__btrc_call_result_10 = driver_error3(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
         return __btrc_call_result_10;
     }
     {
@@ -3154,17 +4335,19 @@ static inline bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
                 continue;
             }
             if ((((unsigned int)shader->uniformSize) != ((unsigned int)0u)) && (((((unsigned int)stageIndex) == ((unsigned int)2u)) ? call->forwarded.uniforms : arguments->uniforms[stageIndex]) == NULL)) {
-                BtrcGpuError* __btrc_call_operand_11;
-                int __btrc_call_operand_12;
-                char* __btrc_call_operand_13;
-                const char* __btrc_call_operand_14;
-                bool __btrc_call_result_15;
-                (void)((__btrc_call_operand_11 = error));
-                (void)((__btrc_call_operand_12 = BTRC_GPU_INVALID_ARGUMENT));
-                (void)((__btrc_call_operand_13 = "shader '%.80s' has a uniform block, but the call carries none"));
-                (void)((__btrc_call_operand_14 = front_shader_name(shader)));
-                (void)((__btrc_call_result_15 = front_fail(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14)));
-                return __btrc_call_result_15;
+                BtrcGpuError* __btrc_call_operand_12;
+                int __btrc_call_operand_13;
+                char* __btrc_call_operand_14;
+                GpuErrorArg __btrc_call_operand_15;
+                bool __btrc_call_result_16;
+                (void)((__btrc_call_operand_12 = error));
+                (void)((__btrc_call_operand_13 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_14 = "shader '%.80s' has a uniform block, but the call carries none"));
+                const char* __btrc_call_result_17;
+                (void)((__btrc_call_result_17 = front_shader_name(shader)));
+                (void)((__btrc_call_operand_15 = driver_string(__btrc_call_result_17)));
+                (void)((__btrc_call_result_16 = driver_error1(__btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
+                return __btrc_call_result_16;
             }
         }
     }
@@ -3180,84 +4363,92 @@ static inline bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
                 (void)((stageIndex++));
             }
             if (stageIndex == call->stageCount) {
-                BtrcGpuError* __btrc_call_operand_16;
-                int __btrc_call_operand_17;
-                char* __btrc_call_operand_18;
-                const char* __btrc_call_operand_19;
-                unsigned int __btrc_call_operand_20;
-                bool __btrc_call_result_21;
-                (void)((__btrc_call_operand_16 = error));
-                (void)((__btrc_call_operand_17 = BTRC_GPU_INVALID_ARGUMENT));
-                (void)((__btrc_call_operand_18 = "shader '%.80s': a resource is bound to stage %u, which this call does not run"));
-                (void)((__btrc_call_operand_19 = front_shader_name(arguments->shaders[0])));
-                (void)((__btrc_call_operand_20 = ((unsigned int)resource->stage)));
-                (void)((__btrc_call_result_21 = front_fail(__btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20)));
-                return __btrc_call_result_21;
+                BtrcGpuError* __btrc_call_operand_18;
+                int __btrc_call_operand_19;
+                char* __btrc_call_operand_20;
+                GpuErrorArg __btrc_call_operand_21;
+                GpuErrorArg __btrc_call_operand_22;
+                bool __btrc_call_result_23;
+                (void)((__btrc_call_operand_18 = error));
+                (void)((__btrc_call_operand_19 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_20 = "shader '%.80s': a resource is bound to stage %u, which this call does not run"));
+                const char* __btrc_call_result_24;
+                (void)((__btrc_call_result_24 = front_shader_name(arguments->shaders[0])));
+                (void)((__btrc_call_operand_21 = driver_string(__btrc_call_result_24)));
+                (void)((__btrc_call_operand_22 = driver_number(resource->stage)));
+                (void)((__btrc_call_result_23 = driver_error2(__btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22)));
+                return __btrc_call_result_23;
             }
             (void)((shader = ((((unsigned int)stageIndex) == ((unsigned int)2u)) ? call->forwarded.extra : arguments->shaders[stageIndex])));
             if (shader == NULL) {
-                bool __btrc_call_result_22;
-                (void)((__btrc_call_result_22 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a resource targets an absent shader")));
-                return __btrc_call_result_22;
+                bool __btrc_call_result_25;
+                (void)((__btrc_call_result_25 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a resource targets an absent shader")));
+                return __btrc_call_result_25;
             }
-            const BtrcGpuBindingDescriptor* __btrc_cond_value_23;
+            const BtrcGpuBindingDescriptor* __btrc_cond_value_26;
             if (((unsigned int)resource->slot) < ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS)) {
-                const BtrcGpuBindingDescriptor* __btrc_call_result_24;
-                (void)((__btrc_call_result_24 = front_find_binding_for_resource(shader, resource, (&bindingIndex))));
-                __btrc_cond_value_23 = __btrc_call_result_24;
+                const BtrcGpuBindingDescriptor* __btrc_call_result_27;
+                (void)((__btrc_call_result_27 = front_find_binding_for_resource(shader, resource, (&bindingIndex))));
+                __btrc_cond_value_26 = __btrc_call_result_27;
             } else {
-                __btrc_cond_value_23 = NULL;
+                __btrc_cond_value_26 = NULL;
             }
-            (void)((binding = __btrc_cond_value_23));
+            (void)((binding = __btrc_cond_value_26));
             if ((binding == NULL) || (((unsigned int)binding->kind) == ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK))) {
-                BtrcGpuError* __btrc_call_operand_25;
-                int __btrc_call_operand_26;
-                char* __btrc_call_operand_27;
-                const char* __btrc_call_operand_28;
-                unsigned int __btrc_call_operand_29;
-                bool __btrc_call_result_30;
-                (void)((__btrc_call_operand_25 = error));
-                (void)((__btrc_call_operand_26 = BTRC_GPU_INVALID_ARGUMENT));
-                (void)((__btrc_call_operand_27 = "shader '%.80s': a resource is bound to slot %u, where the shader declares no resource parameter"));
-                (void)((__btrc_call_operand_28 = front_shader_name(shader)));
-                (void)((__btrc_call_operand_29 = ((unsigned int)resource->slot)));
-                (void)((__btrc_call_result_30 = front_fail(__btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27, __btrc_call_operand_28, __btrc_call_operand_29)));
-                return __btrc_call_result_30;
+                BtrcGpuError* __btrc_call_operand_28;
+                int __btrc_call_operand_29;
+                char* __btrc_call_operand_30;
+                GpuErrorArg __btrc_call_operand_31;
+                GpuErrorArg __btrc_call_operand_32;
+                bool __btrc_call_result_33;
+                (void)((__btrc_call_operand_28 = error));
+                (void)((__btrc_call_operand_29 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_30 = "shader '%.80s': a resource is bound to slot %u, where the shader declares no resource parameter"));
+                const char* __btrc_call_result_34;
+                (void)((__btrc_call_result_34 = front_shader_name(shader)));
+                (void)((__btrc_call_operand_31 = driver_string(__btrc_call_result_34)));
+                (void)((__btrc_call_operand_32 = driver_number(resource->slot)));
+                (void)((__btrc_call_result_33 = driver_error2(__btrc_call_operand_28, __btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32)));
+                return __btrc_call_result_33;
             }
             if (((unsigned long long)(((unsigned long long)seen[stageIndex]) & ((unsigned long long)(((uint64_t)1u) << bindingIndex)))) != ((unsigned long long)0u)) {
-                BtrcGpuError* __btrc_call_operand_31;
-                int __btrc_call_operand_32;
-                char* __btrc_call_operand_33;
-                const char* __btrc_call_operand_34;
-                const char* __btrc_call_operand_35;
-                bool __btrc_call_result_36;
-                (void)((__btrc_call_operand_31 = error));
-                (void)((__btrc_call_operand_32 = BTRC_GPU_INVALID_ARGUMENT));
-                (void)((__btrc_call_operand_33 = "shader '%.80s': parameter '%.60s' is bound twice"));
-                (void)((__btrc_call_operand_34 = front_shader_name(shader)));
-                (void)((__btrc_call_operand_35 = front_text(binding->name, "<unnamed>")));
-                (void)((__btrc_call_result_36 = front_fail(__btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34, __btrc_call_operand_35)));
-                return __btrc_call_result_36;
+                BtrcGpuError* __btrc_call_operand_35;
+                int __btrc_call_operand_36;
+                char* __btrc_call_operand_37;
+                GpuErrorArg __btrc_call_operand_38;
+                GpuErrorArg __btrc_call_operand_39;
+                bool __btrc_call_result_40;
+                (void)((__btrc_call_operand_35 = error));
+                (void)((__btrc_call_operand_36 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_37 = "shader '%.80s': parameter '%.60s' is bound twice"));
+                const char* __btrc_call_result_41;
+                (void)((__btrc_call_result_41 = front_shader_name(shader)));
+                (void)((__btrc_call_operand_38 = driver_string(__btrc_call_result_41)));
+                const char* __btrc_call_result_42;
+                (void)((__btrc_call_result_42 = front_text(binding->name, "<unnamed>")));
+                (void)((__btrc_call_operand_39 = driver_string(__btrc_call_result_42)));
+                (void)((__btrc_call_result_40 = driver_error2(__btrc_call_operand_35, __btrc_call_operand_36, __btrc_call_operand_37, __btrc_call_operand_38, __btrc_call_operand_39)));
+                return __btrc_call_result_40;
             }
-            uint32_t __btrc_storage_index_37;
-            uint64_t __btrc_update_old_38;
-            unsigned long long __btrc_update_rhs_39;
-            uint64_t __btrc_update_new_40;
-            (void)(((__btrc_storage_index_37 = stageIndex), (__btrc_update_old_38 = seen[__btrc_storage_index_37]), (__btrc_update_rhs_39 = (((uint64_t)1u) << bindingIndex)), (__btrc_update_new_40 = (((unsigned long long)__btrc_update_old_38) | ((unsigned long long)__btrc_update_rhs_39))), (seen[__btrc_storage_index_37] = __btrc_update_new_40), __btrc_update_new_40));
-            bool __btrc_call_result_41;
-            (void)((__btrc_call_result_41 = front_bind_resource(call, shader, stageIndex, binding, resource, (&call->resources[index]), (&slots[index].object), error)));
-            if (!__btrc_call_result_41) {
+            uint32_t __btrc_storage_index_43;
+            uint64_t __btrc_update_old_44;
+            unsigned long long __btrc_update_rhs_45;
+            uint64_t __btrc_update_new_46;
+            (void)(((__btrc_storage_index_43 = stageIndex), (__btrc_update_old_44 = seen[__btrc_storage_index_43]), (__btrc_update_rhs_45 = (((uint64_t)1u) << bindingIndex)), (__btrc_update_new_46 = (((unsigned long long)__btrc_update_old_44) | ((unsigned long long)__btrc_update_rhs_45))), (seen[__btrc_storage_index_43] = __btrc_update_new_46), __btrc_update_new_46));
+            bool __btrc_call_result_47;
+            (void)((__btrc_call_result_47 = front_bind_resource(call, shader, stageIndex, binding, resource, (&call->resources[index]), (&slots[index].object), error)));
+            if (!__btrc_call_result_47) {
                 return false;
             }
-            FrontBoundSlot* __btrc_call_operand_42;
-            uint32_t __btrc_call_operand_43;
-            const char* __btrc_call_result_44;
-            (void)((__btrc_call_operand_42 = slots));
-            (void)((__btrc_call_operand_43 = index));
-            const char* __btrc_call_result_45;
-            (void)((__btrc_call_result_45 = front_text(binding->name, "<unnamed>")));
-            (void)((__btrc_call_result_44 = (__btrc_call_operand_42[__btrc_call_operand_43].parameter = __btrc_call_result_45)));
-            (void)(__btrc_call_result_44);
+            FrontBoundSlot* __btrc_call_operand_48;
+            uint32_t __btrc_call_operand_49;
+            const char* __btrc_call_result_50;
+            (void)((__btrc_call_operand_48 = slots));
+            (void)((__btrc_call_operand_49 = index));
+            const char* __btrc_call_result_51;
+            (void)((__btrc_call_result_51 = front_text(binding->name, "<unnamed>")));
+            (void)((__btrc_call_result_50 = (__btrc_call_operand_48[__btrc_call_operand_49].parameter = __btrc_call_result_51)));
+            (void)(__btrc_call_result_50);
             (void)((slots[index].writes = (((unsigned int)binding->access) != ((unsigned int)BTRC_GPU_ACCESS_READ))));
             (void)((slots[index].kind = binding->kind));
             (void)((slots[index].stage = resource->stage));
@@ -3274,9 +4465,9 @@ static inline bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
                     }
                 }
                 if (!alreadyNoted) {
-                    FrontBuffer** __btrc_storage_receiver_46;
-                    uint32_t __btrc_storage_index_47;
-                    (void)(((__btrc_storage_receiver_46 = call->writtenBuffers), (__btrc_storage_index_47 = call->writtenBufferCount), (__btrc_storage_receiver_46[__btrc_storage_index_47] = written)));
+                    FrontBuffer** __btrc_storage_receiver_52;
+                    uint32_t __btrc_storage_index_53;
+                    (void)(((__btrc_storage_receiver_52 = call->writtenBuffers), (__btrc_storage_index_53 = call->writtenBufferCount), (__btrc_storage_receiver_52[__btrc_storage_index_53] = written)));
                     (void)((call->writtenBufferCount++));
                 }
             }
@@ -3287,21 +4478,23 @@ static inline bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
                         bool sameStorageKind = (((((unsigned int)slots[earlier].kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER)) && (((unsigned int)slots[index].kind) == ((unsigned int)BTRC_GPU_BINDING_BUFFER))) || ((((unsigned int)slots[earlier].kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE)) && (((unsigned int)slots[index].kind) == ((unsigned int)BTRC_GPU_BINDING_STORAGE_TEXTURE))));
                         bool crossStageStorage = (sameStorageKind && (slots[earlier].stage != slots[index].stage));
                         if (!crossStageStorage) {
-                            BtrcGpuError* __btrc_call_operand_48;
-                            int __btrc_call_operand_49;
-                            char* __btrc_call_operand_50;
-                            const char* __btrc_call_operand_51;
-                            const char* __btrc_call_operand_52;
-                            const char* __btrc_call_operand_53;
-                            bool __btrc_call_result_54;
-                            (void)((__btrc_call_operand_48 = error));
-                            (void)((__btrc_call_operand_49 = BTRC_GPU_INVALID_ARGUMENT));
-                            (void)((__btrc_call_operand_50 = "shader '%.80s': one object is bound to '%.60s' and to '%.60s', and one of them writes it"));
-                            (void)((__btrc_call_operand_51 = front_shader_name(shader)));
-                            (void)((__btrc_call_operand_52 = slots[earlier].parameter));
-                            (void)((__btrc_call_operand_53 = slots[index].parameter));
-                            (void)((__btrc_call_result_54 = front_fail(__btrc_call_operand_48, __btrc_call_operand_49, __btrc_call_operand_50, __btrc_call_operand_51, __btrc_call_operand_52, __btrc_call_operand_53)));
-                            return __btrc_call_result_54;
+                            BtrcGpuError* __btrc_call_operand_54;
+                            int __btrc_call_operand_55;
+                            char* __btrc_call_operand_56;
+                            GpuErrorArg __btrc_call_operand_57;
+                            GpuErrorArg __btrc_call_operand_58;
+                            GpuErrorArg __btrc_call_operand_59;
+                            bool __btrc_call_result_60;
+                            (void)((__btrc_call_operand_54 = error));
+                            (void)((__btrc_call_operand_55 = BTRC_GPU_INVALID_ARGUMENT));
+                            (void)((__btrc_call_operand_56 = "shader '%.80s': one object is bound to '%.60s' and to '%.60s', and one of them writes it"));
+                            const char* __btrc_call_result_61;
+                            (void)((__btrc_call_result_61 = front_shader_name(shader)));
+                            (void)((__btrc_call_operand_57 = driver_string(__btrc_call_result_61)));
+                            (void)((__btrc_call_operand_58 = driver_string(slots[earlier].parameter)));
+                            (void)((__btrc_call_operand_59 = driver_string(slots[index].parameter)));
+                            (void)((__btrc_call_result_60 = driver_error3(__btrc_call_operand_54, __btrc_call_operand_55, __btrc_call_operand_56, __btrc_call_operand_57, __btrc_call_operand_58, __btrc_call_operand_59)));
+                            return __btrc_call_result_60;
                         }
                     }
                 }
@@ -3320,19 +4513,23 @@ static inline bool front_bind_arguments(FrontCall* call, BtrcGpuError* error) {
                 for (; (index < shader->bindingCount); ((void)(index++))) {
                     const BtrcGpuBindingDescriptor* binding = (&shader->bindings[index]);
                     if ((((unsigned int)binding->kind) != ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK)) && (((unsigned long long)(((unsigned long long)seen[stageIndex]) & ((unsigned long long)(((uint64_t)1u) << index)))) == ((unsigned long long)0u))) {
-                        BtrcGpuError* __btrc_call_operand_55;
-                        int __btrc_call_operand_56;
-                        char* __btrc_call_operand_57;
-                        const char* __btrc_call_operand_58;
-                        const char* __btrc_call_operand_59;
-                        bool __btrc_call_result_60;
-                        (void)((__btrc_call_operand_55 = error));
-                        (void)((__btrc_call_operand_56 = BTRC_GPU_INVALID_ARGUMENT));
-                        (void)((__btrc_call_operand_57 = "shader '%.80s': nothing is bound to parameter '%.60s'"));
-                        (void)((__btrc_call_operand_58 = front_shader_name(shader)));
-                        (void)((__btrc_call_operand_59 = front_text(binding->name, "<unnamed>")));
-                        (void)((__btrc_call_result_60 = front_fail(__btrc_call_operand_55, __btrc_call_operand_56, __btrc_call_operand_57, __btrc_call_operand_58, __btrc_call_operand_59)));
-                        return __btrc_call_result_60;
+                        BtrcGpuError* __btrc_call_operand_62;
+                        int __btrc_call_operand_63;
+                        char* __btrc_call_operand_64;
+                        GpuErrorArg __btrc_call_operand_65;
+                        GpuErrorArg __btrc_call_operand_66;
+                        bool __btrc_call_result_67;
+                        (void)((__btrc_call_operand_62 = error));
+                        (void)((__btrc_call_operand_63 = BTRC_GPU_INVALID_ARGUMENT));
+                        (void)((__btrc_call_operand_64 = "shader '%.80s': nothing is bound to parameter '%.60s'"));
+                        const char* __btrc_call_result_68;
+                        (void)((__btrc_call_result_68 = front_shader_name(shader)));
+                        (void)((__btrc_call_operand_65 = driver_string(__btrc_call_result_68)));
+                        const char* __btrc_call_result_69;
+                        (void)((__btrc_call_result_69 = front_text(binding->name, "<unnamed>")));
+                        (void)((__btrc_call_operand_66 = driver_string(__btrc_call_result_69)));
+                        (void)((__btrc_call_result_67 = driver_error2(__btrc_call_operand_62, __btrc_call_operand_63, __btrc_call_operand_64, __btrc_call_operand_65, __btrc_call_operand_66)));
+                        return __btrc_call_result_67;
                     }
                 }
             }
@@ -3367,175 +4564,309 @@ static inline bool front_validate_render(const BtrcGpuDeviceInfo* info, uint32_t
         BtrcGpuError* __btrc_call_operand_4;
         int __btrc_call_operand_5;
         char* __btrc_call_operand_6;
-        const char* __btrc_call_operand_7;
-        const char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
         bool __btrc_call_result_9;
         (void)((__btrc_call_operand_4 = error));
         (void)((__btrc_call_operand_5 = BTRC_GPU_INVALID_ARGUMENT));
         (void)((__btrc_call_operand_6 = "geometry shader '%.80s' does not consume vertex shader '%.80s' output"));
-        (void)((__btrc_call_operand_7 = front_shader_name(extra)));
-        (void)((__btrc_call_operand_8 = front_shader_name(input)));
-        (void)((__btrc_call_result_9 = front_fail(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+        const char* __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = front_shader_name(extra)));
+        (void)((__btrc_call_operand_7 = driver_string(__btrc_call_result_10)));
+        const char* __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = front_shader_name(input)));
+        (void)((__btrc_call_operand_8 = driver_string(__btrc_call_result_11)));
+        (void)((__btrc_call_result_9 = driver_error2(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
         return __btrc_call_result_9;
     }
     const BtrcGpuShaderDescriptor* output = (((!mesh) && (extra != NULL)) ? extra : input);
     if (descriptor->pixel != NULL) {
-        bool __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = front_validate_shader(info, backend, descriptor->pixel, BTRC_GPU_STAGE_PIXEL, error)));
-        if (!__btrc_call_result_10) {
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = front_validate_shader(info, backend, descriptor->pixel, BTRC_GPU_STAGE_PIXEL, error)));
+        if (!__btrc_call_result_12) {
             return false;
         }
     } else {
         if ((((unsigned int)descriptor->colorTargetCount) != ((unsigned int)0u)) || (((unsigned int)descriptor->depthStencilFormat) == ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))) {
-            bool __btrc_call_result_11;
-            (void)((__btrc_call_result_11 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a render pipeline without a pixel shader must be depth-only (colorTargetCount == 0 and a depth format)")));
-            return __btrc_call_result_11;
+            bool __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a render pipeline without a pixel shader must be depth-only (colorTargetCount == 0 and a depth format)")));
+            return __btrc_call_result_13;
         }
     }
     const char* vertexName = front_shader_name(input);
     const char* pixelName = front_shader_name(descriptor->pixel);
     if ((((unsigned int)descriptor->colorTargetCount) > ((unsigned int)BTRC_GPU_MAX_COLOR_TARGETS)) || ((((unsigned int)descriptor->colorTargetCount) == ((unsigned int)0u)) && (((unsigned int)descriptor->depthStencilFormat) == ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED)))) {
-        bool __btrc_call_result_12;
-        (void)((__btrc_call_result_12 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s' needs at least one color target or a depth attachment (at most %u color targets)", vertexName, pixelName, ((unsigned int)BTRC_GPU_MAX_COLOR_TARGETS))));
-        return __btrc_call_result_12;
+        BtrcGpuError* __btrc_call_operand_14;
+        int __btrc_call_operand_15;
+        char* __btrc_call_operand_16;
+        GpuErrorArg __btrc_call_operand_17;
+        GpuErrorArg __btrc_call_operand_18;
+        GpuErrorArg __btrc_call_operand_19;
+        bool __btrc_call_result_20;
+        (void)((__btrc_call_operand_14 = error));
+        (void)((__btrc_call_operand_15 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_16 = "pipeline of '%.80s' and '%.80s' needs at least one color target or a depth attachment (at most %u color targets)"));
+        (void)((__btrc_call_operand_17 = driver_string(vertexName)));
+        (void)((__btrc_call_operand_18 = driver_string(pixelName)));
+        (void)((__btrc_call_operand_19 = driver_number(BTRC_GPU_MAX_COLOR_TARGETS)));
+        (void)((__btrc_call_result_20 = driver_error3(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19)));
+        return __btrc_call_result_20;
     }
     if (descriptor->pixel != NULL) {
         if (output->interfaceHash != descriptor->pixel->interfaceHash) {
-            BtrcGpuError* __btrc_call_operand_13;
-            int __btrc_call_operand_14;
-            char* __btrc_call_operand_15;
-            const char* __btrc_call_operand_16;
-            const char* __btrc_call_operand_17;
-            const char* __btrc_call_operand_18;
-            bool __btrc_call_result_19;
-            (void)((__btrc_call_operand_13 = error));
-            (void)((__btrc_call_operand_14 = BTRC_GPU_INVALID_ARGUMENT));
-            (void)((__btrc_call_operand_15 = "pixel shader '%.80s' does not take the interface struct %s shader '%.80s' returns"));
-            (void)((__btrc_call_operand_16 = pixelName));
-            (void)((__btrc_call_operand_17 = front_stage_name(output->stage)));
-            (void)((__btrc_call_operand_18 = front_shader_name(output)));
-            (void)((__btrc_call_result_19 = front_fail(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
-            return __btrc_call_result_19;
+            BtrcGpuError* __btrc_call_operand_21;
+            int __btrc_call_operand_22;
+            char* __btrc_call_operand_23;
+            GpuErrorArg __btrc_call_operand_24;
+            GpuErrorArg __btrc_call_operand_25;
+            GpuErrorArg __btrc_call_operand_26;
+            bool __btrc_call_result_27;
+            (void)((__btrc_call_operand_21 = error));
+            (void)((__btrc_call_operand_22 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_23 = "pixel shader '%.80s' does not take the interface struct %s shader '%.80s' returns"));
+            (void)((__btrc_call_operand_24 = driver_string(pixelName)));
+            const char* __btrc_call_result_28;
+            (void)((__btrc_call_result_28 = front_stage_name(output->stage)));
+            (void)((__btrc_call_operand_25 = driver_string(__btrc_call_result_28)));
+            const char* __btrc_call_result_29;
+            (void)((__btrc_call_result_29 = front_shader_name(output)));
+            (void)((__btrc_call_operand_26 = driver_string(__btrc_call_result_29)));
+            (void)((__btrc_call_result_27 = driver_error3(__btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26)));
+            return __btrc_call_result_27;
         }
         if (descriptor->colorTargetCount != descriptor->pixel->colorTargetCount) {
-            bool __btrc_call_result_20;
-            (void)((__btrc_call_result_20 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pixel shader '%.80s' writes %u color targets; the pipeline state declares %u", pixelName, ((unsigned int)descriptor->pixel->colorTargetCount), ((unsigned int)descriptor->colorTargetCount))));
-            return __btrc_call_result_20;
+            BtrcGpuError* __btrc_call_operand_30;
+            int __btrc_call_operand_31;
+            char* __btrc_call_operand_32;
+            GpuErrorArg __btrc_call_operand_33;
+            GpuErrorArg __btrc_call_operand_34;
+            GpuErrorArg __btrc_call_operand_35;
+            bool __btrc_call_result_36;
+            (void)((__btrc_call_operand_30 = error));
+            (void)((__btrc_call_operand_31 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_32 = "pixel shader '%.80s' writes %u color targets; the pipeline state declares %u"));
+            (void)((__btrc_call_operand_33 = driver_string(pixelName)));
+            (void)((__btrc_call_operand_34 = driver_number(descriptor->pixel->colorTargetCount)));
+            (void)((__btrc_call_operand_35 = driver_number(descriptor->colorTargetCount)));
+            (void)((__btrc_call_result_36 = driver_error3(__btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33, __btrc_call_operand_34, __btrc_call_operand_35)));
+            return __btrc_call_result_36;
         }
     }
     {
         uint32_t index = 0u;
         for (; (index < descriptor->colorTargetCount); ((void)(index++))) {
-            bool __btrc_cond_value_22;
-            bool __btrc_call_result_23;
-            (void)((__btrc_call_result_23 = front_format_valid(descriptor->colorFormats[index])));
-            __btrc_cond_value_22 = (!(!(!__btrc_call_result_23)));
-            if (!__btrc_cond_value_22) {
-                bool __btrc_call_result_24;
-                (void)((__btrc_call_result_24 = front_format_is_depth(descriptor->colorFormats[index])));
-                __btrc_cond_value_22 = (!(!__btrc_call_result_24));
+            bool __btrc_cond_value_45;
+            bool __btrc_call_result_46;
+            (void)((__btrc_call_result_46 = front_format_valid(descriptor->colorFormats[index])));
+            __btrc_cond_value_45 = (!(!(!__btrc_call_result_46)));
+            if (!__btrc_cond_value_45) {
+                bool __btrc_call_result_47;
+                (void)((__btrc_call_result_47 = front_format_is_depth(descriptor->colorFormats[index])));
+                __btrc_cond_value_45 = (!(!__btrc_call_result_47));
             }
-            if (__btrc_cond_value_22) {
-                bool __btrc_call_result_21;
-                (void)((__btrc_call_result_21 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s': color target %u has format %u, which is not a color format", vertexName, pixelName, ((unsigned int)index), ((unsigned int)descriptor->colorFormats[index]))));
-                return __btrc_call_result_21;
+            if (__btrc_cond_value_45) {
+                BtrcGpuError* __btrc_call_operand_37;
+                int __btrc_call_operand_38;
+                char* __btrc_call_operand_39;
+                GpuErrorArg __btrc_call_operand_40;
+                GpuErrorArg __btrc_call_operand_41;
+                GpuErrorArg __btrc_call_operand_42;
+                GpuErrorArg __btrc_call_operand_43;
+                bool __btrc_call_result_44;
+                (void)((__btrc_call_operand_37 = error));
+                (void)((__btrc_call_operand_38 = BTRC_GPU_INVALID_ARGUMENT));
+                (void)((__btrc_call_operand_39 = "pipeline of '%.80s' and '%.80s': color target %u has format %u, which is not a color format"));
+                (void)((__btrc_call_operand_40 = driver_string(vertexName)));
+                (void)((__btrc_call_operand_41 = driver_string(pixelName)));
+                (void)((__btrc_call_operand_42 = driver_number(index)));
+                (void)((__btrc_call_operand_43 = driver_number(descriptor->colorFormats[index])));
+                (void)((__btrc_call_result_44 = driver_error4(__btrc_call_operand_37, __btrc_call_operand_38, __btrc_call_operand_39, __btrc_call_operand_40, __btrc_call_operand_41, __btrc_call_operand_42, __btrc_call_operand_43)));
+                return __btrc_call_result_44;
             }
             if (descriptor->blendStates != NULL) {
-                bool __btrc_call_result_26;
-                (void)((__btrc_call_result_26 = front_check_blend_state((&descriptor->blendStates[index]))));
-                if (!__btrc_call_result_26) {
-                    bool __btrc_call_result_25;
-                    (void)((__btrc_call_result_25 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s': color target %u has an invalid general blend state or color write mask", vertexName, pixelName, ((unsigned int)index))));
-                    return __btrc_call_result_25;
+                bool __btrc_call_result_55;
+                (void)((__btrc_call_result_55 = front_check_blend_state((&descriptor->blendStates[index]))));
+                if (!__btrc_call_result_55) {
+                    BtrcGpuError* __btrc_call_operand_48;
+                    int __btrc_call_operand_49;
+                    char* __btrc_call_operand_50;
+                    GpuErrorArg __btrc_call_operand_51;
+                    GpuErrorArg __btrc_call_operand_52;
+                    GpuErrorArg __btrc_call_operand_53;
+                    bool __btrc_call_result_54;
+                    (void)((__btrc_call_operand_48 = error));
+                    (void)((__btrc_call_operand_49 = BTRC_GPU_INVALID_ARGUMENT));
+                    (void)((__btrc_call_operand_50 = "pipeline of '%.80s' and '%.80s': color target %u has an invalid general blend state or color write mask"));
+                    (void)((__btrc_call_operand_51 = driver_string(vertexName)));
+                    (void)((__btrc_call_operand_52 = driver_string(pixelName)));
+                    (void)((__btrc_call_operand_53 = driver_number(index)));
+                    (void)((__btrc_call_result_54 = driver_error3(__btrc_call_operand_48, __btrc_call_operand_49, __btrc_call_operand_50, __btrc_call_operand_51, __btrc_call_operand_52, __btrc_call_operand_53)));
+                    return __btrc_call_result_54;
                 }
             } else {
-                bool __btrc_call_result_28;
-                (void)((__btrc_call_result_28 = front_in_range(descriptor->blend[index], BTRC_GPU_BLEND_NONE, BTRC_GPU_BLEND_ADDITIVE)));
-                if (!__btrc_call_result_28) {
-                    bool __btrc_call_result_27;
-                    (void)((__btrc_call_result_27 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s': color target %u has format %u and blend %u, which are not a color format and a blend", vertexName, pixelName, ((unsigned int)index), ((unsigned int)descriptor->colorFormats[index]), ((unsigned int)descriptor->blend[index]))));
-                    return __btrc_call_result_27;
+                bool __btrc_call_result_66;
+                (void)((__btrc_call_result_66 = front_in_range(descriptor->blend[index], BTRC_GPU_BLEND_NONE, BTRC_GPU_BLEND_ADDITIVE)));
+                if (!__btrc_call_result_66) {
+                    GpuErrorArg __btrc_call_operand_56;
+                    GpuErrorArg __btrc_call_operand_57;
+                    GpuErrorArg __btrc_call_operand_58;
+                    GpuErrorArg __btrc_call_operand_59;
+                    GpuErrorArg __btrc_call_operand_60;
+                    (void)((__btrc_call_operand_56 = driver_string(vertexName)));
+                    (void)((__btrc_call_operand_57 = driver_string(pixelName)));
+                    (void)((__btrc_call_operand_58 = driver_number(index)));
+                    (void)((__btrc_call_operand_59 = driver_number(descriptor->colorFormats[index])));
+                    (void)((__btrc_call_operand_60 = driver_number(descriptor->blend[index])));
+                    GpuErrorArg fields[5] = {__btrc_call_operand_56, __btrc_call_operand_57, __btrc_call_operand_58, __btrc_call_operand_59, __btrc_call_operand_60};
+                    BtrcGpuError* __btrc_call_operand_61;
+                    int __btrc_call_operand_62;
+                    char* __btrc_call_operand_63;
+                    btrc_Span_GpuErrorArg __btrc_call_operand_64;
+                    bool __btrc_call_result_65;
+                    (void)((__btrc_call_operand_61 = error));
+                    (void)((__btrc_call_operand_62 = BTRC_GPU_INVALID_ARGUMENT));
+                    (void)((__btrc_call_operand_63 = "pipeline of '%.80s' and '%.80s': color target %u has format %u and blend %u, which are not a color format and a blend"));
+                    (void)((__btrc_call_operand_64 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+                    (void)((__btrc_call_result_65 = driver_error(__btrc_call_operand_61, __btrc_call_operand_62, __btrc_call_operand_63, __btrc_call_operand_64)));
+                    return __btrc_call_result_65;
                 }
             }
         }
     }
-    bool __btrc_cond_value_30;
-    __btrc_cond_value_30 = (!(!(((unsigned int)descriptor->depthStencilFormat) != ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))));
-    if (__btrc_cond_value_30) {
-        bool __btrc_cond_value_31;
-        bool __btrc_call_result_32;
-        (void)((__btrc_call_result_32 = front_format_is_depth(descriptor->depthStencilFormat)));
-        __btrc_cond_value_31 = (!(!(!__btrc_call_result_32)));
-        if (!__btrc_cond_value_31) {
-            bool __btrc_call_result_33;
-            (void)((__btrc_call_result_33 = front_in_range(descriptor->depthCompare, BTRC_GPU_COMPARE_NEVER, BTRC_GPU_COMPARE_ALWAYS)));
-            __btrc_cond_value_31 = (!(!(!__btrc_call_result_33)));
+    bool __btrc_cond_value_75;
+    __btrc_cond_value_75 = (!(!(((unsigned int)descriptor->depthStencilFormat) != ((unsigned int)BTRC_GPU_FORMAT_UNDEFINED))));
+    if (__btrc_cond_value_75) {
+        bool __btrc_cond_value_76;
+        bool __btrc_call_result_77;
+        (void)((__btrc_call_result_77 = front_format_is_depth(descriptor->depthStencilFormat)));
+        __btrc_cond_value_76 = (!(!(!__btrc_call_result_77)));
+        if (!__btrc_cond_value_76) {
+            bool __btrc_call_result_78;
+            (void)((__btrc_call_result_78 = front_in_range(descriptor->depthCompare, BTRC_GPU_COMPARE_NEVER, BTRC_GPU_COMPARE_ALWAYS)));
+            __btrc_cond_value_76 = (!(!(!__btrc_call_result_78)));
         }
-        __btrc_cond_value_30 = (!(!__btrc_cond_value_31));
+        __btrc_cond_value_75 = (!(!__btrc_cond_value_76));
     }
-    if (__btrc_cond_value_30) {
-        bool __btrc_call_result_29;
-        (void)((__btrc_call_result_29 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s': depth format %u with compare %u is not a depth state", vertexName, pixelName, ((unsigned int)descriptor->depthStencilFormat), ((unsigned int)descriptor->depthCompare))));
-        return __btrc_call_result_29;
+    if (__btrc_cond_value_75) {
+        BtrcGpuError* __btrc_call_operand_67;
+        int __btrc_call_operand_68;
+        char* __btrc_call_operand_69;
+        GpuErrorArg __btrc_call_operand_70;
+        GpuErrorArg __btrc_call_operand_71;
+        GpuErrorArg __btrc_call_operand_72;
+        GpuErrorArg __btrc_call_operand_73;
+        bool __btrc_call_result_74;
+        (void)((__btrc_call_operand_67 = error));
+        (void)((__btrc_call_operand_68 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_69 = "pipeline of '%.80s' and '%.80s': depth format %u with compare %u is not a depth state"));
+        (void)((__btrc_call_operand_70 = driver_string(vertexName)));
+        (void)((__btrc_call_operand_71 = driver_string(pixelName)));
+        (void)((__btrc_call_operand_72 = driver_number(descriptor->depthStencilFormat)));
+        (void)((__btrc_call_operand_73 = driver_number(descriptor->depthCompare)));
+        (void)((__btrc_call_result_74 = driver_error4(__btrc_call_operand_67, __btrc_call_operand_68, __btrc_call_operand_69, __btrc_call_operand_70, __btrc_call_operand_71, __btrc_call_operand_72, __btrc_call_operand_73)));
+        return __btrc_call_result_74;
     }
-    bool __btrc_cond_value_35;
-    __btrc_cond_value_35 = (!(!descriptor->stencilEnabled));
-    if (__btrc_cond_value_35) {
-        bool __btrc_cond_value_36;
-        bool __btrc_cond_value_37;
-        __btrc_cond_value_37 = (!(!(((unsigned int)descriptor->depthStencilFormat) != ((unsigned int)BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8))));
-        if (!__btrc_cond_value_37) {
-            bool __btrc_call_result_38;
-            (void)((__btrc_call_result_38 = front_check_stencil_face((&descriptor->stencilFront))));
-            __btrc_cond_value_37 = (!(!(!__btrc_call_result_38)));
+    bool __btrc_cond_value_85;
+    __btrc_cond_value_85 = (!(!descriptor->stencilEnabled));
+    if (__btrc_cond_value_85) {
+        bool __btrc_cond_value_86;
+        bool __btrc_cond_value_87;
+        __btrc_cond_value_87 = (!(!(((unsigned int)descriptor->depthStencilFormat) != ((unsigned int)BTRC_GPU_FORMAT_DEPTH32_FLOAT_STENCIL8))));
+        if (!__btrc_cond_value_87) {
+            bool __btrc_call_result_88;
+            (void)((__btrc_call_result_88 = front_check_stencil_face((&descriptor->stencilFront))));
+            __btrc_cond_value_87 = (!(!(!__btrc_call_result_88)));
         }
-        __btrc_cond_value_36 = (!(!__btrc_cond_value_37));
-        if (!__btrc_cond_value_36) {
-            bool __btrc_call_result_39;
-            (void)((__btrc_call_result_39 = front_check_stencil_face((&descriptor->stencilBack))));
-            __btrc_cond_value_36 = (!(!(!__btrc_call_result_39)));
+        __btrc_cond_value_86 = (!(!__btrc_cond_value_87));
+        if (!__btrc_cond_value_86) {
+            bool __btrc_call_result_89;
+            (void)((__btrc_call_result_89 = front_check_stencil_face((&descriptor->stencilBack))));
+            __btrc_cond_value_86 = (!(!(!__btrc_call_result_89)));
         }
-        __btrc_cond_value_35 = (!(!__btrc_cond_value_36));
+        __btrc_cond_value_85 = (!(!__btrc_cond_value_86));
     }
-    if (__btrc_cond_value_35) {
-        bool __btrc_call_result_34;
-        (void)((__btrc_call_result_34 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s': stencil needs a DEPTH32_FLOAT_STENCIL8 target and valid face operations", vertexName, pixelName)));
-        return __btrc_call_result_34;
+    if (__btrc_cond_value_85) {
+        BtrcGpuError* __btrc_call_operand_79;
+        int __btrc_call_operand_80;
+        char* __btrc_call_operand_81;
+        GpuErrorArg __btrc_call_operand_82;
+        GpuErrorArg __btrc_call_operand_83;
+        bool __btrc_call_result_84;
+        (void)((__btrc_call_operand_79 = error));
+        (void)((__btrc_call_operand_80 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_81 = "pipeline of '%.80s' and '%.80s': stencil needs a DEPTH32_FLOAT_STENCIL8 target and valid face operations"));
+        (void)((__btrc_call_operand_82 = driver_string(vertexName)));
+        (void)((__btrc_call_operand_83 = driver_string(pixelName)));
+        (void)((__btrc_call_result_84 = driver_error2(__btrc_call_operand_79, __btrc_call_operand_80, __btrc_call_operand_81, __btrc_call_operand_82, __btrc_call_operand_83)));
+        return __btrc_call_result_84;
     }
-    bool __btrc_cond_value_41;
-    bool __btrc_cond_value_42;
-    bool __btrc_call_result_43;
-    (void)((__btrc_call_result_43 = front_in_range(descriptor->topology, BTRC_GPU_TOPOLOGY_TRIANGLE_LIST, BTRC_GPU_TOPOLOGY_POINT_LIST)));
-    __btrc_cond_value_42 = (!(!(!__btrc_call_result_43)));
-    if (!__btrc_cond_value_42) {
-        bool __btrc_call_result_44;
-        (void)((__btrc_call_result_44 = front_in_range(descriptor->cullMode, BTRC_GPU_CULL_NONE, BTRC_GPU_CULL_BACK)));
-        __btrc_cond_value_42 = (!(!(!__btrc_call_result_44)));
+    bool __btrc_cond_value_100;
+    bool __btrc_cond_value_101;
+    bool __btrc_call_result_102;
+    (void)((__btrc_call_result_102 = front_in_range(descriptor->topology, BTRC_GPU_TOPOLOGY_TRIANGLE_LIST, BTRC_GPU_TOPOLOGY_POINT_LIST)));
+    __btrc_cond_value_101 = (!(!(!__btrc_call_result_102)));
+    if (!__btrc_cond_value_101) {
+        bool __btrc_call_result_103;
+        (void)((__btrc_call_result_103 = front_in_range(descriptor->cullMode, BTRC_GPU_CULL_NONE, BTRC_GPU_CULL_BACK)));
+        __btrc_cond_value_101 = (!(!(!__btrc_call_result_103)));
     }
-    __btrc_cond_value_41 = (!(!__btrc_cond_value_42));
-    if (!__btrc_cond_value_41) {
-        bool __btrc_call_result_45;
-        (void)((__btrc_call_result_45 = front_in_range(descriptor->frontFace, BTRC_GPU_FRONT_COUNTER_CLOCKWISE, BTRC_GPU_FRONT_CLOCKWISE)));
-        __btrc_cond_value_41 = (!(!(!__btrc_call_result_45)));
+    __btrc_cond_value_100 = (!(!__btrc_cond_value_101));
+    if (!__btrc_cond_value_100) {
+        bool __btrc_call_result_104;
+        (void)((__btrc_call_result_104 = front_in_range(descriptor->frontFace, BTRC_GPU_FRONT_COUNTER_CLOCKWISE, BTRC_GPU_FRONT_CLOCKWISE)));
+        __btrc_cond_value_100 = (!(!(!__btrc_call_result_104)));
     }
-    if (__btrc_cond_value_41) {
-        bool __btrc_call_result_40;
-        (void)((__btrc_call_result_40 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s': topology %u, cull mode %u or front face %u does not exist", vertexName, pixelName, ((unsigned int)descriptor->topology), ((unsigned int)descriptor->cullMode), ((unsigned int)descriptor->frontFace))));
-        return __btrc_call_result_40;
+    if (__btrc_cond_value_100) {
+        GpuErrorArg __btrc_call_operand_90;
+        GpuErrorArg __btrc_call_operand_91;
+        GpuErrorArg __btrc_call_operand_92;
+        GpuErrorArg __btrc_call_operand_93;
+        GpuErrorArg __btrc_call_operand_94;
+        (void)((__btrc_call_operand_90 = driver_string(vertexName)));
+        (void)((__btrc_call_operand_91 = driver_string(pixelName)));
+        (void)((__btrc_call_operand_92 = driver_number(descriptor->topology)));
+        (void)((__btrc_call_operand_93 = driver_number(descriptor->cullMode)));
+        (void)((__btrc_call_operand_94 = driver_number(descriptor->frontFace)));
+        GpuErrorArg fields[5] = {__btrc_call_operand_90, __btrc_call_operand_91, __btrc_call_operand_92, __btrc_call_operand_93, __btrc_call_operand_94};
+        BtrcGpuError* __btrc_call_operand_95;
+        int __btrc_call_operand_96;
+        char* __btrc_call_operand_97;
+        btrc_Span_GpuErrorArg __btrc_call_operand_98;
+        bool __btrc_call_result_99;
+        (void)((__btrc_call_operand_95 = error));
+        (void)((__btrc_call_operand_96 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_97 = "pipeline of '%.80s' and '%.80s': topology %u, cull mode %u or front face %u does not exist"));
+        (void)((__btrc_call_operand_98 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+        (void)((__btrc_call_result_99 = driver_error(__btrc_call_operand_95, __btrc_call_operand_96, __btrc_call_operand_97, __btrc_call_operand_98)));
+        return __btrc_call_result_99;
     }
-    bool __btrc_call_result_47;
-    (void)((__btrc_call_result_47 = front_sample_count_valid(descriptor->sampleCount)));
-    if ((!__btrc_call_result_47) || ((((unsigned int)info->maxSampleCount) != ((unsigned int)0u)) && (descriptor->sampleCount > info->maxSampleCount))) {
-        bool __btrc_call_result_46;
-        (void)((__btrc_call_result_46 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "pipeline of '%.80s' and '%.80s' asks for %u samples; the device allows 1, 2, 4 or 8 up to %u", vertexName, pixelName, ((unsigned int)descriptor->sampleCount), ((unsigned int)info->maxSampleCount))));
-        return __btrc_call_result_46;
+    bool __btrc_call_result_113;
+    (void)((__btrc_call_result_113 = front_sample_count_valid(descriptor->sampleCount)));
+    if ((!__btrc_call_result_113) || ((((unsigned int)info->maxSampleCount) != ((unsigned int)0u)) && (descriptor->sampleCount > info->maxSampleCount))) {
+        BtrcGpuError* __btrc_call_operand_105;
+        int __btrc_call_operand_106;
+        char* __btrc_call_operand_107;
+        GpuErrorArg __btrc_call_operand_108;
+        GpuErrorArg __btrc_call_operand_109;
+        GpuErrorArg __btrc_call_operand_110;
+        GpuErrorArg __btrc_call_operand_111;
+        bool __btrc_call_result_112;
+        (void)((__btrc_call_operand_105 = error));
+        (void)((__btrc_call_operand_106 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_107 = "pipeline of '%.80s' and '%.80s' asks for %u samples; the device allows 1, 2, 4 or 8 up to %u"));
+        (void)((__btrc_call_operand_108 = driver_string(vertexName)));
+        (void)((__btrc_call_operand_109 = driver_string(pixelName)));
+        (void)((__btrc_call_operand_110 = driver_number(descriptor->sampleCount)));
+        (void)((__btrc_call_operand_111 = driver_number(info->maxSampleCount)));
+        (void)((__btrc_call_result_112 = driver_error4(__btrc_call_operand_105, __btrc_call_operand_106, __btrc_call_operand_107, __btrc_call_operand_108, __btrc_call_operand_109, __btrc_call_operand_110, __btrc_call_operand_111)));
+        return __btrc_call_result_112;
     }
     return true;
 }
 
 static inline bool front_out_of_memory(BtrcGpuError* error) {
     bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_OUT_OF_MEMORY, "the GPU driver front is out of host memory")));
+    (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "the GPU driver front is out of host memory")));
     return __btrc_call_result_1;
 }
 
@@ -3649,7 +4980,7 @@ static inline FrontUploadPage* front_upload_page(FrontDevice* device, uint64_t s
     if (page->bytes == NULL) {
         if (page->buffer != NULL) {
             (void)(front_buffer_release(page->buffer));
-            (void)(front_fail(error, BTRC_GPU_INTERNAL, "the upload ring's page has no host address"));
+            (void)(driver_error_plain(error, BTRC_GPU_INTERNAL, "the upload ring's page has no host address"));
         }
         (void)(free(page));
         return NULL;
@@ -3665,31 +4996,41 @@ static inline FrontUploadPage* front_upload_page(FrontDevice* device, uint64_t s
 void* btrc_gpu_upload_reserve(BtrcGpuDevice* handle, uint64_t size, uint64_t alignment, BtrcGpuUploadSpan* span, BtrcGpuError* error) {
     FrontDevice* device = ((FrontDevice*)((void*)handle));
     if (((device == NULL) || (span == NULL)) || (((unsigned long long)size) == ((unsigned long long)0u))) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "reserving upload ring bytes needs a device, a span and a size"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "reserving upload ring bytes needs a device, a span and a size"));
         return NULL;
     }
     if (((unsigned long long)alignment) < ((unsigned long long)16u)) {
         (void)((alignment = 16u));
     }
     if ((((unsigned long long)(((unsigned long long)alignment) & ((unsigned long long)(((unsigned long long)alignment) - ((unsigned long long)1u))))) != ((unsigned long long)0u)) || (((unsigned long long)alignment) > ((unsigned long long)65536u))) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "upload ring alignment %llu is not a power of two up to 65536", ((unsigned long long)alignment)));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "upload ring alignment %llu is not a power of two up to 65536"));
+        (void)((__btrc_call_operand_4 = driver_number(alignment)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return NULL;
     }
-    _Atomic(bool)* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = front_upload_gate(device)));
-    (void)(front_lock(__btrc_call_result_1));
+    _Atomic(bool)* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = front_upload_gate(device)));
+    (void)(front_lock(__btrc_call_result_6));
     FrontUploadRing* ring = (&device->upload);
     (void)(front_upload_reclaim(device));
     FrontUploadPage* page = ring->current;
     uint64_t at = 0u;
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = front_upload_fit(page, size, alignment, ring->completed, (&at))));
-    if (!__btrc_call_result_3) {
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = front_upload_fit(page, size, alignment, ring->completed, (&at))));
+    if (!__btrc_call_result_8) {
         FrontUploadPage* next = front_upload_page(device, size, error);
         if (next == NULL) {
-            _Atomic(bool)* __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = front_upload_gate(device)));
-            (void)(front_unlock(__btrc_call_result_2));
+            _Atomic(bool)* __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = front_upload_gate(device)));
+            (void)(front_unlock(__btrc_call_result_7));
             return NULL;
         }
         if (page != NULL) {
@@ -3706,13 +5047,13 @@ void* btrc_gpu_upload_reserve(BtrcGpuDevice* handle, uint64_t size, uint64_t ali
     (void)((span->buffer = page->buffer));
     (void)((span->offset = at));
     (void)((span->size = size));
-    uint64_t __btrc_update_old_4;
-    uint64_t __btrc_update_rhs_5;
-    uint64_t __btrc_update_new_6;
-    (void)(((__btrc_update_old_4 = ring->statistics.bytes), (__btrc_update_rhs_5 = size), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (ring->statistics.bytes = __btrc_update_new_6), __btrc_update_new_6));
-    _Atomic(bool)* __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = front_upload_gate(device)));
-    (void)(front_unlock(__btrc_call_result_7));
+    uint64_t __btrc_update_old_9;
+    uint64_t __btrc_update_rhs_10;
+    uint64_t __btrc_update_new_11;
+    (void)(((__btrc_update_old_9 = ring->statistics.bytes), (__btrc_update_rhs_10 = size), (__btrc_update_new_11 = (__btrc_update_old_9 + __btrc_update_rhs_10)), (ring->statistics.bytes = __btrc_update_new_11), __btrc_update_new_11));
+    _Atomic(bool)* __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = front_upload_gate(device)));
+    (void)(front_unlock(__btrc_call_result_12));
     return span->bytes;
 }
 
@@ -3778,7 +5119,7 @@ static inline bool front_upload_span(FrontDevice* device, const BtrcGpuUploadSpa
     FrontUploadPage* page = __btrc_cond_value_1;
     if (((page == NULL) || (span->offset > page->size)) || ((page->size - span->offset) < span->size)) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the upload span is not one this device's upload ring reserved")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the upload span is not one this device's upload ring reserved")));
         return __btrc_call_result_3;
     }
     (void)(front_upload_close_span(page, span->offset, span->size));
@@ -3791,12 +5132,12 @@ bool btrc_gpu_upload_commit_buffer(BtrcGpuDevice* handle, const BtrcGpuUploadSpa
     FrontDevice* device = ((FrontDevice*)((void*)handle));
     if (device == NULL) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "committing an upload needs the device")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "committing an upload needs the device")));
         return __btrc_call_result_1;
     }
     if (destination == NULL) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "committing a buffer upload needs the destination")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "committing a buffer upload needs the destination")));
         return __btrc_call_result_2;
     }
     _Atomic(bool)* __btrc_call_result_3;
@@ -3833,12 +5174,12 @@ bool btrc_gpu_upload_commit_texture(BtrcGpuDevice* handle, const BtrcGpuUploadSp
     FrontDevice* device = ((FrontDevice*)((void*)handle));
     if ((device == NULL) || (layout == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "committing a texture upload needs the device and a layout")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "committing a texture upload needs the device and a layout")));
         return __btrc_call_result_1;
     }
     if ((destination == NULL) || (destination->texture == NULL)) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "committing a texture upload needs the destination")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "committing a texture upload needs the destination")));
         return __btrc_call_result_2;
     }
     _Atomic(bool)* __btrc_call_result_3;
@@ -3875,7 +5216,7 @@ bool btrc_gpu_upload_commit_texture(BtrcGpuDevice* handle, const BtrcGpuUploadSp
 
 void* btrc_gpu_upload_reserve_texture(BtrcGpuDevice* handle, const BtrcGpuTextureRegion* destination, BtrcGpuUploadSpan* span, BtrcGpuTexelLayout* layout, BtrcGpuError* error) {
     if (((((((handle == NULL) || (destination == NULL)) || (destination->texture == NULL)) || (layout == NULL)) || (((unsigned int)destination->width) == ((unsigned int)0u))) || (((unsigned int)destination->height) == ((unsigned int)0u))) || (((unsigned int)destination->depth) == ((unsigned int)0u))) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "reserving a texture upload needs the device, a non-empty region and a layout"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "reserving a texture upload needs the device, a non-empty region and a layout"));
         return NULL;
     }
     uint64_t texel = front_region_texel_size(((FrontTexture*)((void*)destination->texture))->descriptor.format, destination->aspect, error);
@@ -3900,7 +5241,7 @@ void* btrc_gpu_upload_reserve_texture(BtrcGpuDevice* handle, const BtrcGpuTextur
 bool btrc_gpu_upload_texture(BtrcGpuDevice* handle, const BtrcGpuTextureRegion* destination, const void* rows, uint64_t sourceBytesPerRow, uint64_t sourceBytesPerImage, BtrcGpuError* error) {
     if (rows == NULL) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a texture upload needs its rows")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a texture upload needs its rows")));
         return __btrc_call_result_1;
     }
     unsigned int __btrc_cond_value_2;
@@ -3917,9 +5258,19 @@ bool btrc_gpu_upload_texture(BtrcGpuDevice* handle, const BtrcGpuTextureRegion* 
     }
     uint64_t rowBytes = ((destination != NULL) ? (((unsigned long long)texel) * ((unsigned long long)destination->width)) : 0u);
     if ((destination != NULL) && ((sourceBytesPerRow < rowBytes) || ((((unsigned int)destination->depth) > ((unsigned int)1u)) && (((unsigned long long)sourceBytesPerImage) < ((unsigned long long)(((unsigned long long)sourceBytesPerRow) * ((unsigned long long)destination->height))))))) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "texture upload rows of %llu bytes do not hold %u texels", ((unsigned long long)sourceBytesPerRow), ((unsigned int)destination->width))));
-        return __btrc_call_result_4;
+        BtrcGpuError* __btrc_call_operand_4;
+        int __btrc_call_operand_5;
+        char* __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_operand_4 = error));
+        (void)((__btrc_call_operand_5 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_6 = "texture upload rows of %llu bytes do not hold %u texels"));
+        (void)((__btrc_call_operand_7 = driver_number(sourceBytesPerRow)));
+        (void)((__btrc_call_operand_8 = driver_number(destination->width)));
+        (void)((__btrc_call_result_9 = driver_error2(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+        return __btrc_call_result_9;
     }
     BtrcGpuUploadSpan span;
     BtrcGpuTexelLayout layout;
@@ -3940,9 +5291,9 @@ bool btrc_gpu_upload_texture(BtrcGpuDevice* handle, const BtrcGpuTextureRegion* 
             }
         }
     }
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = btrc_gpu_upload_commit_texture(handle, (&span), (&layout), destination, error)));
-    return __btrc_call_result_5;
+    bool __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = btrc_gpu_upload_commit_texture(handle, (&span), (&layout), destination, error)));
+    return __btrc_call_result_10;
 }
 
 void btrc_gpu_upload_cancel(BtrcGpuDevice* handle, const BtrcGpuUploadSpan* span) {
@@ -3968,7 +5319,7 @@ bool btrc_gpu_upload_flush(BtrcGpuDevice* handle, BtrcGpuError* error) {
     FrontDevice* device = ((FrontDevice*)((void*)handle));
     if (device == NULL) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "flushing uploads needs the device")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "flushing uploads needs the device")));
         return __btrc_call_result_1;
     }
     _Atomic(bool)* __btrc_call_result_2;
@@ -4127,12 +5478,12 @@ bool btrc_gpu_batch_render_begin(BtrcGpuBatch* handle, const BtrcGpuRenderPassDe
     (void)(memset(formats, 0, (((size_t)BTRC_GPU_MAX_COLOR_TARGETS) * sizeof(uint32_t))));
     if ((batch == NULL) || (descriptor == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "beginning a render pass needs a GPU batch and a descriptor")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "beginning a render pass needs a GPU batch and a descriptor")));
         return __btrc_call_result_1;
     }
     if (batch->inPass) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a render pass was begun while the batch's previous pass is still open")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a render pass was begun while the batch's previous pass is still open")));
         return __btrc_call_result_2;
     }
     const BtrcGpuDeviceInfo* info = (&batch->device->info);
@@ -4141,42 +5492,46 @@ bool btrc_gpu_batch_render_begin(BtrcGpuBatch* handle, const BtrcGpuRenderPassDe
         BtrcGpuError* __btrc_call_operand_3;
         int __btrc_call_operand_4;
         char* __btrc_call_operand_5;
-        const char* __btrc_call_operand_6;
-        const char* __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
         bool __btrc_call_result_8;
         (void)((__btrc_call_operand_3 = error));
         (void)((__btrc_call_operand_4 = BTRC_GPU_UNSUPPORTED));
         (void)((__btrc_call_operand_5 = "the %s device '%.60s' has no render passes"));
-        (void)((__btrc_call_operand_6 = front_backend_name(batch->device->driver->backend)));
-        (void)((__btrc_call_operand_7 = deviceName));
-        (void)((__btrc_call_result_8 = front_fail(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+        const char* __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = front_backend_name(batch->device->driver->backend)));
+        (void)((__btrc_call_operand_6 = driver_string(__btrc_call_result_9)));
+        (void)((__btrc_call_operand_7 = driver_string(deviceName)));
+        (void)((__btrc_call_result_8 = driver_error2(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
         return __btrc_call_result_8;
     }
     if ((((unsigned int)descriptor->colorCount) > ((unsigned int)BTRC_GPU_MAX_COLOR_TARGETS)) || ((((unsigned int)descriptor->colorCount) == ((unsigned int)0u)) && (descriptor->depthStencil.texture == NULL))) {
-        BtrcGpuError* __btrc_call_operand_9;
-        int __btrc_call_operand_10;
-        char* __btrc_call_operand_11;
-        unsigned int __btrc_call_operand_12;
-        const char* __btrc_call_operand_13;
-        unsigned int __btrc_call_operand_14;
-        bool __btrc_call_result_15;
-        (void)((__btrc_call_operand_9 = error));
-        (void)((__btrc_call_operand_10 = BTRC_GPU_INVALID_ARGUMENT));
-        (void)((__btrc_call_operand_11 = "a render pass has %u color targets and %s depth target; it needs at least one attachment and at most %u colors"));
-        (void)((__btrc_call_operand_12 = ((unsigned int)descriptor->colorCount)));
-        (void)((__btrc_call_operand_13 = front_depth_label((descriptor->depthStencil.texture != NULL))));
-        (void)((__btrc_call_operand_14 = ((unsigned int)BTRC_GPU_MAX_COLOR_TARGETS)));
-        (void)((__btrc_call_result_15 = front_fail(__btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14)));
-        return __btrc_call_result_15;
+        BtrcGpuError* __btrc_call_operand_10;
+        int __btrc_call_operand_11;
+        char* __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        GpuErrorArg __btrc_call_operand_14;
+        GpuErrorArg __btrc_call_operand_15;
+        bool __btrc_call_result_16;
+        (void)((__btrc_call_operand_10 = error));
+        (void)((__btrc_call_operand_11 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_12 = "a render pass has %u color targets and %s depth target; it needs at least one attachment and at most %u colors"));
+        (void)((__btrc_call_operand_13 = driver_number(descriptor->colorCount)));
+        const char* __btrc_call_result_17;
+        (void)((__btrc_call_result_17 = front_depth_label((descriptor->depthStencil.texture != NULL))));
+        (void)((__btrc_call_operand_14 = driver_string(__btrc_call_result_17)));
+        (void)((__btrc_call_operand_15 = driver_number(BTRC_GPU_MAX_COLOR_TARGETS)));
+        (void)((__btrc_call_result_16 = driver_error3(__btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
+        return __btrc_call_result_16;
     }
     (void)((forwarded = (*descriptor)));
     FrontOcclusionPool* occlusionPool = NULL;
     if (descriptor->occlusionPool != NULL) {
         (void)((occlusionPool = ((FrontOcclusionPool*)((void*)descriptor->occlusionPool))));
         if (((const void*)occlusionPool->device) != ((const void*)batch->device)) {
-            bool __btrc_call_result_16;
-            (void)((__btrc_call_result_16 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a render pass occlusion query pool belongs to another GPU device")));
-            return __btrc_call_result_16;
+            bool __btrc_call_result_18;
+            (void)((__btrc_call_result_18 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a render pass occlusion query pool belongs to another GPU device")));
+            return __btrc_call_result_18;
         }
         (void)((forwarded.occlusionPool = occlusionPool->backend));
     }
@@ -4190,75 +5545,83 @@ bool btrc_gpu_batch_render_begin(BtrcGpuBatch* handle, const BtrcGpuRenderPassDe
             if (depth && (descriptor->depthStencil.texture == NULL)) {
                 break;
             }
-            FrontDevice* __btrc_call_operand_17;
-            BtrcGpuTexture* __btrc_call_operand_18;
-            unsigned int __btrc_call_operand_19;
-            uint32_t __btrc_call_operand_20;
-            const char* __btrc_call_operand_21;
-            bool __btrc_call_operand_22;
-            BtrcGpuError* __btrc_call_operand_23;
-            FrontTexture* __btrc_call_result_24;
-            (void)((__btrc_call_operand_17 = batch->device));
-            (void)((__btrc_call_operand_18 = (depth ? descriptor->depthStencil.texture : color->texture)));
-            (void)((__btrc_call_operand_19 = (depth ? ((unsigned int)0u) : ((unsigned int)color->layer))));
-            (void)((__btrc_call_operand_20 = mipLevel));
-            (void)((__btrc_call_operand_21 = front_attachment_role(depth)));
-            (void)((__btrc_call_operand_22 = depth));
-            (void)((__btrc_call_operand_23 = error));
-            (void)((__btrc_call_result_24 = front_validate_attachment(__btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23)));
-            (void)((texture = __btrc_call_result_24));
+            FrontDevice* __btrc_call_operand_19;
+            BtrcGpuTexture* __btrc_call_operand_20;
+            unsigned int __btrc_call_operand_21;
+            uint32_t __btrc_call_operand_22;
+            const char* __btrc_call_operand_23;
+            bool __btrc_call_operand_24;
+            BtrcGpuError* __btrc_call_operand_25;
+            FrontTexture* __btrc_call_result_26;
+            (void)((__btrc_call_operand_19 = batch->device));
+            (void)((__btrc_call_operand_20 = (depth ? descriptor->depthStencil.texture : color->texture)));
+            (void)((__btrc_call_operand_21 = (depth ? ((unsigned int)0u) : ((unsigned int)color->layer))));
+            (void)((__btrc_call_operand_22 = mipLevel));
+            (void)((__btrc_call_operand_23 = front_attachment_role(depth)));
+            (void)((__btrc_call_operand_24 = depth));
+            (void)((__btrc_call_operand_25 = error));
+            (void)((__btrc_call_result_26 = front_validate_attachment(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25)));
+            (void)((texture = __btrc_call_result_26));
             if (texture == NULL) {
                 return false;
             }
             if (depth) {
                 const BtrcGpuDepthStencilAttachment* target = (&descriptor->depthStencil);
-                bool __btrc_cond_value_26;
-                bool __btrc_cond_value_27;
                 bool __btrc_cond_value_28;
-                bool __btrc_call_result_29;
-                (void)((__btrc_call_result_29 = front_in_range(target->depthLoad, BTRC_GPU_LOAD_CLEAR, BTRC_GPU_LOAD_DISCARD)));
-                __btrc_cond_value_28 = (!(!(!__btrc_call_result_29)));
-                if (!__btrc_cond_value_28) {
-                    bool __btrc_call_result_30;
-                    (void)((__btrc_call_result_30 = front_in_range(target->depthStore, BTRC_GPU_STORE_KEEP, BTRC_GPU_STORE_DISCARD)));
-                    __btrc_cond_value_28 = (!(!(!__btrc_call_result_30)));
-                }
-                __btrc_cond_value_27 = (!(!__btrc_cond_value_28));
-                if (!__btrc_cond_value_27) {
-                    bool __btrc_call_result_31;
-                    (void)((__btrc_call_result_31 = front_in_range(target->stencilLoad, BTRC_GPU_LOAD_CLEAR, BTRC_GPU_LOAD_DISCARD)));
-                    __btrc_cond_value_27 = (!(!(!__btrc_call_result_31)));
-                }
-                __btrc_cond_value_26 = (!(!__btrc_cond_value_27));
-                if (!__btrc_cond_value_26) {
+                bool __btrc_cond_value_29;
+                bool __btrc_cond_value_30;
+                bool __btrc_call_result_31;
+                (void)((__btrc_call_result_31 = front_in_range(target->depthLoad, BTRC_GPU_LOAD_CLEAR, BTRC_GPU_LOAD_DISCARD)));
+                __btrc_cond_value_30 = (!(!(!__btrc_call_result_31)));
+                if (!__btrc_cond_value_30) {
                     bool __btrc_call_result_32;
-                    (void)((__btrc_call_result_32 = front_in_range(target->stencilStore, BTRC_GPU_STORE_KEEP, BTRC_GPU_STORE_DISCARD)));
-                    __btrc_cond_value_26 = (!(!(!__btrc_call_result_32)));
+                    (void)((__btrc_call_result_32 = front_in_range(target->depthStore, BTRC_GPU_STORE_KEEP, BTRC_GPU_STORE_DISCARD)));
+                    __btrc_cond_value_30 = (!(!(!__btrc_call_result_32)));
                 }
-                if (__btrc_cond_value_26) {
-                    bool __btrc_call_result_25;
-                    (void)((__btrc_call_result_25 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the depth attachment of a render pass names a load or store action that does not exist")));
-                    return __btrc_call_result_25;
+                __btrc_cond_value_29 = (!(!__btrc_cond_value_30));
+                if (!__btrc_cond_value_29) {
+                    bool __btrc_call_result_33;
+                    (void)((__btrc_call_result_33 = front_in_range(target->stencilLoad, BTRC_GPU_LOAD_CLEAR, BTRC_GPU_LOAD_DISCARD)));
+                    __btrc_cond_value_29 = (!(!(!__btrc_call_result_33)));
+                }
+                __btrc_cond_value_28 = (!(!__btrc_cond_value_29));
+                if (!__btrc_cond_value_28) {
+                    bool __btrc_call_result_34;
+                    (void)((__btrc_call_result_34 = front_in_range(target->stencilStore, BTRC_GPU_STORE_KEEP, BTRC_GPU_STORE_DISCARD)));
+                    __btrc_cond_value_28 = (!(!(!__btrc_call_result_34)));
+                }
+                if (__btrc_cond_value_28) {
+                    bool __btrc_call_result_27;
+                    (void)((__btrc_call_result_27 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the depth attachment of a render pass names a load or store action that does not exist")));
+                    return __btrc_call_result_27;
                 }
                 (void)((depthFormat = texture->descriptor.format));
                 (void)((forwarded.depthStencil.texture = texture->backend));
             } else {
-                bool __btrc_cond_value_34;
-                bool __btrc_call_result_35;
-                (void)((__btrc_call_result_35 = front_in_range(color->load, BTRC_GPU_LOAD_CLEAR, BTRC_GPU_LOAD_DISCARD)));
-                __btrc_cond_value_34 = (!(!(!__btrc_call_result_35)));
-                if (!__btrc_cond_value_34) {
-                    bool __btrc_call_result_36;
-                    (void)((__btrc_call_result_36 = front_in_range(color->store, BTRC_GPU_STORE_KEEP, BTRC_GPU_STORE_DISCARD)));
-                    __btrc_cond_value_34 = (!(!(!__btrc_call_result_36)));
+                bool __btrc_cond_value_40;
+                bool __btrc_call_result_41;
+                (void)((__btrc_call_result_41 = front_in_range(color->load, BTRC_GPU_LOAD_CLEAR, BTRC_GPU_LOAD_DISCARD)));
+                __btrc_cond_value_40 = (!(!(!__btrc_call_result_41)));
+                if (!__btrc_cond_value_40) {
+                    bool __btrc_call_result_42;
+                    (void)((__btrc_call_result_42 = front_in_range(color->store, BTRC_GPU_STORE_KEEP, BTRC_GPU_STORE_DISCARD)));
+                    __btrc_cond_value_40 = (!(!(!__btrc_call_result_42)));
                 }
-                if (__btrc_cond_value_34) {
-                    bool __btrc_call_result_33;
-                    (void)((__btrc_call_result_33 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "color attachment %u of a render pass names a load or store action that does not exist", ((unsigned int)index))));
-                    return __btrc_call_result_33;
+                if (__btrc_cond_value_40) {
+                    BtrcGpuError* __btrc_call_operand_35;
+                    int __btrc_call_operand_36;
+                    char* __btrc_call_operand_37;
+                    GpuErrorArg __btrc_call_operand_38;
+                    bool __btrc_call_result_39;
+                    (void)((__btrc_call_operand_35 = error));
+                    (void)((__btrc_call_operand_36 = BTRC_GPU_INVALID_ARGUMENT));
+                    (void)((__btrc_call_operand_37 = "color attachment %u of a render pass names a load or store action that does not exist"));
+                    (void)((__btrc_call_operand_38 = driver_number(index)));
+                    (void)((__btrc_call_result_39 = driver_error1(__btrc_call_operand_35, __btrc_call_operand_36, __btrc_call_operand_37, __btrc_call_operand_38)));
+                    return __btrc_call_result_39;
                 }
-                uint32_t __btrc_storage_index_37;
-                (void)(((__btrc_storage_index_37 = index), (formats[__btrc_storage_index_37] = texture->descriptor.format)));
+                uint32_t __btrc_storage_index_43;
+                (void)(((__btrc_storage_index_43 = index), (formats[__btrc_storage_index_43] = texture->descriptor.format)));
                 (void)((forwarded.colors[index].texture = texture->backend));
                 (void)((forwarded.colors[index].resolve = NULL));
                 if (color->resolve != NULL) {
@@ -4266,32 +5629,40 @@ bool btrc_gpu_batch_render_begin(BtrcGpuBatch* handle, const BtrcGpuRenderPassDe
                     if (resolve == NULL) {
                         return false;
                     }
-                    uint32_t __btrc_call_operand_38;
-                    uint32_t __btrc_call_operand_39;
-                    bool __btrc_call_result_40;
-                    uint32_t __btrc_call_operand_41;
-                    uint32_t __btrc_call_operand_42;
-                    bool __btrc_call_result_43;
-                    bool __btrc_cond_value_45;
-                    bool __btrc_cond_value_46;
-                    __btrc_cond_value_46 = (!(!(((((unsigned int)texture->descriptor.sampleCount) == ((unsigned int)1u)) || (((unsigned int)resolve->descriptor.sampleCount) != ((unsigned int)1u))) || (resolve->descriptor.format != texture->descriptor.format))));
-                    if (!__btrc_cond_value_46) {
-                        (void)((__btrc_call_operand_38 = resolve->descriptor.width));
-                        (void)((__btrc_call_operand_39 = front_mip_extent(texture->descriptor.width, mipLevel)));
-                        (void)((__btrc_call_result_40 = (__btrc_call_operand_38 != __btrc_call_operand_39)));
-                        __btrc_cond_value_46 = (!(!__btrc_call_result_40));
+                    uint32_t __btrc_call_operand_44;
+                    uint32_t __btrc_call_operand_45;
+                    bool __btrc_call_result_46;
+                    uint32_t __btrc_call_operand_47;
+                    uint32_t __btrc_call_operand_48;
+                    bool __btrc_call_result_49;
+                    bool __btrc_cond_value_55;
+                    bool __btrc_cond_value_56;
+                    __btrc_cond_value_56 = (!(!(((((unsigned int)texture->descriptor.sampleCount) == ((unsigned int)1u)) || (((unsigned int)resolve->descriptor.sampleCount) != ((unsigned int)1u))) || (resolve->descriptor.format != texture->descriptor.format))));
+                    if (!__btrc_cond_value_56) {
+                        (void)((__btrc_call_operand_44 = resolve->descriptor.width));
+                        (void)((__btrc_call_operand_45 = front_mip_extent(texture->descriptor.width, mipLevel)));
+                        (void)((__btrc_call_result_46 = (__btrc_call_operand_44 != __btrc_call_operand_45)));
+                        __btrc_cond_value_56 = (!(!__btrc_call_result_46));
                     }
-                    __btrc_cond_value_45 = (!(!__btrc_cond_value_46));
-                    if (!__btrc_cond_value_45) {
-                        (void)((__btrc_call_operand_41 = resolve->descriptor.height));
-                        (void)((__btrc_call_operand_42 = front_mip_extent(texture->descriptor.height, mipLevel)));
-                        (void)((__btrc_call_result_43 = (__btrc_call_operand_41 != __btrc_call_operand_42)));
-                        __btrc_cond_value_45 = (!(!__btrc_call_result_43));
+                    __btrc_cond_value_55 = (!(!__btrc_cond_value_56));
+                    if (!__btrc_cond_value_55) {
+                        (void)((__btrc_call_operand_47 = resolve->descriptor.height));
+                        (void)((__btrc_call_operand_48 = front_mip_extent(texture->descriptor.height, mipLevel)));
+                        (void)((__btrc_call_result_49 = (__btrc_call_operand_47 != __btrc_call_operand_48)));
+                        __btrc_cond_value_55 = (!(!__btrc_call_result_49));
                     }
-                    if (__btrc_cond_value_45) {
-                        bool __btrc_call_result_44;
-                        (void)((__btrc_call_result_44 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "color attachment %u of a render pass resolves into a texture that is not its single-sample twin", ((unsigned int)index))));
-                        return __btrc_call_result_44;
+                    if (__btrc_cond_value_55) {
+                        BtrcGpuError* __btrc_call_operand_50;
+                        int __btrc_call_operand_51;
+                        char* __btrc_call_operand_52;
+                        GpuErrorArg __btrc_call_operand_53;
+                        bool __btrc_call_result_54;
+                        (void)((__btrc_call_operand_50 = error));
+                        (void)((__btrc_call_operand_51 = BTRC_GPU_INVALID_ARGUMENT));
+                        (void)((__btrc_call_operand_52 = "color attachment %u of a render pass resolves into a texture that is not its single-sample twin"));
+                        (void)((__btrc_call_operand_53 = driver_number(index)));
+                        (void)((__btrc_call_result_54 = driver_error1(__btrc_call_operand_50, __btrc_call_operand_51, __btrc_call_operand_52, __btrc_call_operand_53)));
+                        return __btrc_call_result_54;
                     }
                     (void)((forwarded.colors[index].resolve = resolve->backend));
                 }
@@ -4300,52 +5671,52 @@ bool btrc_gpu_batch_render_begin(BtrcGpuBatch* handle, const BtrcGpuRenderPassDe
                 uint32_t earlier = 0u;
                 for (; (earlier < attachedCount); ((void)(earlier++))) {
                     if (((const void*)attached[earlier]) == ((const void*)texture)) {
-                        bool __btrc_call_result_47;
-                        (void)((__btrc_call_result_47 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a render pass attaches one texture twice")));
-                        return __btrc_call_result_47;
+                        bool __btrc_call_result_57;
+                        (void)((__btrc_call_result_57 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a render pass attaches one texture twice")));
+                        return __btrc_call_result_57;
                     }
                 }
             }
-            uint32_t __btrc_storage_index_48;
-            (void)(((__btrc_storage_index_48 = attachedCount), (attached[__btrc_storage_index_48] = texture)));
+            uint32_t __btrc_storage_index_58;
+            (void)(((__btrc_storage_index_58 = attachedCount), (attached[__btrc_storage_index_58] = texture)));
             (void)((attachedCount++));
             if (((unsigned int)attachedCount) == ((unsigned int)1u)) {
-                uint32_t __btrc_call_result_49;
-                (void)((__btrc_call_result_49 = front_mip_extent(texture->descriptor.width, mipLevel)));
-                (void)((width = __btrc_call_result_49));
-                uint32_t __btrc_call_result_50;
-                (void)((__btrc_call_result_50 = front_mip_extent(texture->descriptor.height, mipLevel)));
-                (void)((height = __btrc_call_result_50));
+                uint32_t __btrc_call_result_59;
+                (void)((__btrc_call_result_59 = front_mip_extent(texture->descriptor.width, mipLevel)));
+                (void)((width = __btrc_call_result_59));
+                uint32_t __btrc_call_result_60;
+                (void)((__btrc_call_result_60 = front_mip_extent(texture->descriptor.height, mipLevel)));
+                (void)((height = __btrc_call_result_60));
                 (void)((samples = texture->descriptor.sampleCount));
             } else {
-                uint32_t __btrc_call_operand_51;
-                uint32_t __btrc_call_operand_52;
-                bool __btrc_call_result_53;
-                uint32_t __btrc_call_operand_54;
-                uint32_t __btrc_call_operand_55;
-                bool __btrc_call_result_56;
-                bool __btrc_cond_value_58;
-                (void)((__btrc_call_operand_51 = width));
-                (void)((__btrc_call_operand_52 = front_mip_extent(texture->descriptor.width, mipLevel)));
-                (void)((__btrc_call_result_53 = (__btrc_call_operand_51 != __btrc_call_operand_52)));
-                __btrc_cond_value_58 = (!(!__btrc_call_result_53));
-                if (!__btrc_cond_value_58) {
-                    (void)((__btrc_call_operand_54 = height));
-                    (void)((__btrc_call_operand_55 = front_mip_extent(texture->descriptor.height, mipLevel)));
-                    (void)((__btrc_call_result_56 = (__btrc_call_operand_54 != __btrc_call_operand_55)));
-                    __btrc_cond_value_58 = (!(!__btrc_call_result_56));
+                uint32_t __btrc_call_operand_61;
+                uint32_t __btrc_call_operand_62;
+                bool __btrc_call_result_63;
+                uint32_t __btrc_call_operand_64;
+                uint32_t __btrc_call_operand_65;
+                bool __btrc_call_result_66;
+                bool __btrc_cond_value_68;
+                (void)((__btrc_call_operand_61 = width));
+                (void)((__btrc_call_operand_62 = front_mip_extent(texture->descriptor.width, mipLevel)));
+                (void)((__btrc_call_result_63 = (__btrc_call_operand_61 != __btrc_call_operand_62)));
+                __btrc_cond_value_68 = (!(!__btrc_call_result_63));
+                if (!__btrc_cond_value_68) {
+                    (void)((__btrc_call_operand_64 = height));
+                    (void)((__btrc_call_operand_65 = front_mip_extent(texture->descriptor.height, mipLevel)));
+                    (void)((__btrc_call_result_66 = (__btrc_call_operand_64 != __btrc_call_operand_65)));
+                    __btrc_cond_value_68 = (!(!__btrc_call_result_66));
                 }
-                if (__btrc_cond_value_58 || (samples != texture->descriptor.sampleCount)) {
-                    bool __btrc_call_result_57;
-                    (void)((__btrc_call_result_57 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the attachments of a render pass differ in size or sample count")));
-                    return __btrc_call_result_57;
+                if (__btrc_cond_value_68 || (samples != texture->descriptor.sampleCount)) {
+                    bool __btrc_call_result_67;
+                    (void)((__btrc_call_result_67 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the attachments of a render pass differ in size or sample count")));
+                    return __btrc_call_result_67;
                 }
             }
         }
     }
-    bool __btrc_call_result_59;
-    (void)((__btrc_call_result_59 = (batch->device->driver->batch_render_begin)(batch->backend, (&forwarded), error)));
-    if (!__btrc_call_result_59) {
+    bool __btrc_call_result_69;
+    (void)((__btrc_call_result_69 = (batch->device->driver->batch_render_begin)(batch->backend, (&forwarded), error)));
+    if (!__btrc_call_result_69) {
         return false;
     }
     (void)((batch->inPass = true));
@@ -4386,43 +5757,57 @@ bool btrc_gpu_batch_occlusion_reset(BtrcGpuBatch* handle, BtrcGpuOcclusionPool* 
     FrontOcclusionPool* pool = ((FrontOcclusionPool*)((void*)poolHandle));
     if ((batch == NULL) || (pool == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "resetting occlusion queries on a batch needs a GPU batch and an occlusion pool")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "resetting occlusion queries on a batch needs a GPU batch and an occlusion pool")));
         return __btrc_call_result_1;
     }
     if (((const void*)pool->device) != ((const void*)batch->device)) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device")));
         return __btrc_call_result_2;
     }
     if (batch->inPass) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion queries must be reset outside an open render pass")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion queries must be reset outside an open render pass")));
         return __btrc_call_result_3;
     }
     if ((first > pool->count) || (count > (pool->count - first))) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion query range [%u, %u) lies outside the pool's %u slots", ((unsigned int)first), ((unsigned int)(first + count)), ((unsigned int)pool->count))));
-        return __btrc_call_result_4;
+        BtrcGpuError* __btrc_call_operand_4;
+        int __btrc_call_operand_5;
+        char* __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_operand_4 = error));
+        (void)((__btrc_call_operand_5 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_6 = "occlusion query range [%u, %u) lies outside the pool's %u slots"));
+        (void)((__btrc_call_operand_7 = driver_number(first)));
+        (void)((__btrc_call_operand_8 = driver_number((first + count))));
+        (void)((__btrc_call_operand_9 = driver_number(pool->count)));
+        (void)((__btrc_call_result_10 = driver_error3(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        return __btrc_call_result_10;
     }
     if (((unsigned int)count) == ((unsigned int)0u)) {
         return true;
     }
     if (batch->device->driver->batch_occlusion_reset == ((const BtrcGpuDriver_batch_occlusion_reset_fn)0)) {
-        BtrcGpuError* __btrc_call_operand_5;
-        int __btrc_call_operand_6;
-        char* __btrc_call_operand_7;
-        const char* __btrc_call_operand_8;
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_operand_5 = error));
-        (void)((__btrc_call_operand_6 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_7 = "the %s backend does not support batch occlusion query resets"));
-        (void)((__btrc_call_operand_8 = front_backend_name(batch->device->driver->backend)));
-        (void)((__btrc_call_result_9 = front_fail(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
-        return __btrc_call_result_9;
+        BtrcGpuError* __btrc_call_operand_11;
+        int __btrc_call_operand_12;
+        char* __btrc_call_operand_13;
+        GpuErrorArg __btrc_call_operand_14;
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_operand_11 = error));
+        (void)((__btrc_call_operand_12 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_13 = "the %s backend does not support batch occlusion query resets"));
+        const char* __btrc_call_result_16;
+        (void)((__btrc_call_result_16 = front_backend_name(batch->device->driver->backend)));
+        (void)((__btrc_call_operand_14 = driver_string(__btrc_call_result_16)));
+        (void)((__btrc_call_result_15 = driver_error1(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14)));
+        return __btrc_call_result_15;
     }
-    bool __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = (batch->device->driver->batch_occlusion_reset)(batch->backend, pool->backend, first, count, error)));
-    return __btrc_call_result_10;
+    bool __btrc_call_result_17;
+    (void)((__btrc_call_result_17 = (batch->device->driver->batch_occlusion_reset)(batch->backend, pool->backend, first, count, error)));
+    return __btrc_call_result_17;
 }
 
 bool btrc_gpu_batch_occlusion_begin(BtrcGpuBatch* handle, BtrcGpuOcclusionPool* poolHandle, uint32_t slot, bool precise, BtrcGpuError* error) {
@@ -4430,50 +5815,70 @@ bool btrc_gpu_batch_occlusion_begin(BtrcGpuBatch* handle, BtrcGpuOcclusionPool* 
     FrontOcclusionPool* pool = ((FrontOcclusionPool*)((void*)poolHandle));
     if ((batch == NULL) || (pool == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "beginning an occlusion query needs a GPU batch and an occlusion pool")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "beginning an occlusion query needs a GPU batch and an occlusion pool")));
         return __btrc_call_result_1;
     }
     if (((const void*)pool->device) != ((const void*)batch->device)) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device")));
         return __btrc_call_result_2;
     }
     if (!batch->inPass) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an occlusion query can only begin inside an open render pass")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "an occlusion query can only begin inside an open render pass")));
         return __btrc_call_result_3;
     }
     if (((const void*)batch->passOcclusionPool) != ((const void*)pool)) {
         bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "beginning an occlusion query requires attaching that occlusion pool to the render pass descriptor")));
+        (void)((__btrc_call_result_4 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "beginning an occlusion query requires attaching that occlusion pool to the render pass descriptor")));
         return __btrc_call_result_4;
     }
     if (slot >= pool->count) {
-        bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion query slot %u lies outside the pool's %u slots", ((unsigned int)slot), ((unsigned int)pool->count))));
-        return __btrc_call_result_5;
+        BtrcGpuError* __btrc_call_operand_5;
+        int __btrc_call_operand_6;
+        char* __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_operand_5 = error));
+        (void)((__btrc_call_operand_6 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_7 = "occlusion query slot %u lies outside the pool's %u slots"));
+        (void)((__btrc_call_operand_8 = driver_number(slot)));
+        (void)((__btrc_call_operand_9 = driver_number(pool->count)));
+        (void)((__btrc_call_result_10 = driver_error2(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        return __btrc_call_result_10;
     }
     if (batch->occlusionActive) {
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an occlusion query (slot %u) is already active in this render pass", ((unsigned int)batch->occlusionSlot))));
-        return __btrc_call_result_6;
+        BtrcGpuError* __btrc_call_operand_11;
+        int __btrc_call_operand_12;
+        char* __btrc_call_operand_13;
+        GpuErrorArg __btrc_call_operand_14;
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_operand_11 = error));
+        (void)((__btrc_call_operand_12 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_13 = "an occlusion query (slot %u) is already active in this render pass"));
+        (void)((__btrc_call_operand_14 = driver_number(batch->occlusionSlot)));
+        (void)((__btrc_call_result_15 = driver_error1(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14)));
+        return __btrc_call_result_15;
     }
     if (batch->device->driver->batch_occlusion_begin == ((const BtrcGpuDriver_batch_occlusion_begin_fn)0)) {
-        BtrcGpuError* __btrc_call_operand_7;
-        int __btrc_call_operand_8;
-        char* __btrc_call_operand_9;
-        const char* __btrc_call_operand_10;
-        bool __btrc_call_result_11;
-        (void)((__btrc_call_operand_7 = error));
-        (void)((__btrc_call_operand_8 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_9 = "the %s backend does not support occlusion queries"));
-        (void)((__btrc_call_operand_10 = front_backend_name(batch->device->driver->backend)));
-        (void)((__btrc_call_result_11 = front_fail(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10)));
-        return __btrc_call_result_11;
+        BtrcGpuError* __btrc_call_operand_16;
+        int __btrc_call_operand_17;
+        char* __btrc_call_operand_18;
+        GpuErrorArg __btrc_call_operand_19;
+        bool __btrc_call_result_20;
+        (void)((__btrc_call_operand_16 = error));
+        (void)((__btrc_call_operand_17 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_18 = "the %s backend does not support occlusion queries"));
+        const char* __btrc_call_result_21;
+        (void)((__btrc_call_result_21 = front_backend_name(batch->device->driver->backend)));
+        (void)((__btrc_call_operand_19 = driver_string(__btrc_call_result_21)));
+        (void)((__btrc_call_result_20 = driver_error1(__btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19)));
+        return __btrc_call_result_20;
     }
-    bool __btrc_call_result_12;
-    (void)((__btrc_call_result_12 = (batch->device->driver->batch_occlusion_begin)(batch->backend, pool->backend, slot, precise, error)));
-    if (!__btrc_call_result_12) {
+    bool __btrc_call_result_22;
+    (void)((__btrc_call_result_22 = (batch->device->driver->batch_occlusion_begin)(batch->backend, pool->backend, slot, precise, error)));
+    if (!__btrc_call_result_22) {
         return false;
     }
     (void)((batch->occlusionActive = true));
@@ -4486,42 +5891,54 @@ bool btrc_gpu_batch_occlusion_end(BtrcGpuBatch* handle, BtrcGpuOcclusionPool* po
     FrontOcclusionPool* pool = ((FrontOcclusionPool*)((void*)poolHandle));
     if ((batch == NULL) || (pool == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "ending an occlusion query needs a GPU batch and an occlusion pool")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "ending an occlusion query needs a GPU batch and an occlusion pool")));
         return __btrc_call_result_1;
     }
     if (((const void*)pool->device) != ((const void*)batch->device)) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device")));
         return __btrc_call_result_2;
     }
     if ((!batch->inPass) || (!batch->occlusionActive)) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "no occlusion query is active in this render pass")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "no occlusion query is active in this render pass")));
         return __btrc_call_result_3;
     }
     if ((((const void*)batch->passOcclusionPool) != ((const void*)pool)) || (batch->occlusionSlot != slot)) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "ending occlusion query slot %u does not match active slot %u", ((unsigned int)slot), ((unsigned int)batch->occlusionSlot))));
-        return __btrc_call_result_4;
+        BtrcGpuError* __btrc_call_operand_4;
+        int __btrc_call_operand_5;
+        char* __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_operand_4 = error));
+        (void)((__btrc_call_operand_5 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_6 = "ending occlusion query slot %u does not match active slot %u"));
+        (void)((__btrc_call_operand_7 = driver_number(slot)));
+        (void)((__btrc_call_operand_8 = driver_number(batch->occlusionSlot)));
+        (void)((__btrc_call_result_9 = driver_error2(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+        return __btrc_call_result_9;
     }
     if (batch->device->driver->batch_occlusion_end == ((const BtrcGpuDriver_batch_occlusion_end_fn)0)) {
-        BtrcGpuError* __btrc_call_operand_5;
-        int __btrc_call_operand_6;
-        char* __btrc_call_operand_7;
-        const char* __btrc_call_operand_8;
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_operand_5 = error));
-        (void)((__btrc_call_operand_6 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_7 = "the %s backend does not support occlusion queries"));
-        (void)((__btrc_call_operand_8 = front_backend_name(batch->device->driver->backend)));
-        (void)((__btrc_call_result_9 = front_fail(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
-        return __btrc_call_result_9;
+        BtrcGpuError* __btrc_call_operand_10;
+        int __btrc_call_operand_11;
+        char* __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_operand_10 = error));
+        (void)((__btrc_call_operand_11 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_12 = "the %s backend does not support occlusion queries"));
+        const char* __btrc_call_result_15;
+        (void)((__btrc_call_result_15 = front_backend_name(batch->device->driver->backend)));
+        (void)((__btrc_call_operand_13 = driver_string(__btrc_call_result_15)));
+        (void)((__btrc_call_result_14 = driver_error1(__btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+        return __btrc_call_result_14;
     }
     (void)((batch->occlusionActive = false));
     (void)((batch->occlusionSlot = 0u));
-    bool __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = (batch->device->driver->batch_occlusion_end)(batch->backend, pool->backend, slot, error)));
-    return __btrc_call_result_10;
+    bool __btrc_call_result_16;
+    (void)((__btrc_call_result_16 = (batch->device->driver->batch_occlusion_end)(batch->backend, pool->backend, slot, error)));
+    return __btrc_call_result_16;
 }
 
 static inline BtrcGpuError* front_deferred(FrontBatch* batch) {
@@ -4540,54 +5957,57 @@ void btrc_gpu_batch_set_viewport(BtrcGpuBatch* handle, float x, float y, float w
     if (!batch->inPass) {
         BtrcGpuError* __btrc_call_result_1;
         (void)((__btrc_call_result_1 = front_deferred(batch)));
-        (void)(front_fail(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "a viewport was set outside a render pass"));
+        (void)(driver_error_plain(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "a viewport was set outside a render pass"));
         return;
     }
-    bool __btrc_cond_value_12;
     bool __btrc_cond_value_13;
     bool __btrc_cond_value_14;
-    bool __btrc_call_result_15;
-    (void)((__btrc_call_result_15 = isfinite(x)));
-    __btrc_cond_value_14 = (!(!__btrc_call_result_15));
+    bool __btrc_cond_value_15;
+    bool __btrc_call_result_16;
+    (void)((__btrc_call_result_16 = isfinite(x)));
+    __btrc_cond_value_15 = (!(!__btrc_call_result_16));
+    if (__btrc_cond_value_15) {
+        bool __btrc_call_result_17;
+        (void)((__btrc_call_result_17 = isfinite(y)));
+        __btrc_cond_value_15 = (!(!__btrc_call_result_17));
+    }
+    __btrc_cond_value_14 = (!(!__btrc_cond_value_15));
     if (__btrc_cond_value_14) {
-        bool __btrc_call_result_16;
-        (void)((__btrc_call_result_16 = isfinite(y)));
-        __btrc_cond_value_14 = (!(!__btrc_call_result_16));
+        bool __btrc_call_result_18;
+        (void)((__btrc_call_result_18 = isfinite(width)));
+        __btrc_cond_value_14 = (!(!__btrc_call_result_18));
     }
     __btrc_cond_value_13 = (!(!__btrc_cond_value_14));
     if (__btrc_cond_value_13) {
-        bool __btrc_call_result_17;
-        (void)((__btrc_call_result_17 = isfinite(width)));
-        __btrc_cond_value_13 = (!(!__btrc_call_result_17));
+        bool __btrc_call_result_19;
+        (void)((__btrc_call_result_19 = isfinite(height)));
+        __btrc_cond_value_13 = (!(!__btrc_call_result_19));
     }
-    __btrc_cond_value_12 = (!(!__btrc_cond_value_13));
-    if (__btrc_cond_value_12) {
-        bool __btrc_call_result_18;
-        (void)((__btrc_call_result_18 = isfinite(height)));
-        __btrc_cond_value_12 = (!(!__btrc_call_result_18));
-    }
-    if (!(((((__btrc_cond_value_12 && (width >= 0.0f)) && (minDepth >= 0.0f)) && (minDepth <= 1.0f)) && (maxDepth >= 0.0f)) && (maxDepth <= 1.0f))) {
-        BtrcGpuError* __btrc_call_operand_2;
-        int __btrc_call_operand_3;
-        char* __btrc_call_operand_4;
-        double __btrc_call_operand_5;
-        double __btrc_call_operand_6;
-        double __btrc_call_operand_7;
-        double __btrc_call_operand_8;
-        double __btrc_call_operand_9;
-        double __btrc_call_operand_10;
-        bool __btrc_call_result_11;
-        (void)((__btrc_call_operand_2 = front_deferred(batch)));
-        (void)((__btrc_call_operand_3 = BTRC_GPU_INVALID_ARGUMENT));
-        (void)((__btrc_call_operand_4 = "a viewport of %g x %g at (%g, %g) with depth %g to %g is invalid"));
-        (void)((__btrc_call_operand_5 = ((double)width)));
-        (void)((__btrc_call_operand_6 = ((double)height)));
-        (void)((__btrc_call_operand_7 = ((double)x)));
-        (void)((__btrc_call_operand_8 = ((double)y)));
-        (void)((__btrc_call_operand_9 = ((double)minDepth)));
-        (void)((__btrc_call_operand_10 = ((double)maxDepth)));
-        (void)((__btrc_call_result_11 = front_fail(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10)));
-        (void)(__btrc_call_result_11);
+    if (!(((((__btrc_cond_value_13 && (width >= 0.0f)) && (minDepth >= 0.0f)) && (minDepth <= 1.0f)) && (maxDepth >= 0.0f)) && (maxDepth <= 1.0f))) {
+        GpuErrorArg __btrc_call_operand_2;
+        GpuErrorArg __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        (void)((__btrc_call_operand_2 = driver_real(width)));
+        (void)((__btrc_call_operand_3 = driver_real(height)));
+        (void)((__btrc_call_operand_4 = driver_real(x)));
+        (void)((__btrc_call_operand_5 = driver_real(y)));
+        (void)((__btrc_call_operand_6 = driver_real(minDepth)));
+        (void)((__btrc_call_operand_7 = driver_real(maxDepth)));
+        GpuErrorArg fields[6] = {__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7};
+        BtrcGpuError* __btrc_call_operand_8;
+        int __btrc_call_operand_9;
+        char* __btrc_call_operand_10;
+        btrc_Span_GpuErrorArg __btrc_call_operand_11;
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_operand_8 = front_deferred(batch)));
+        (void)((__btrc_call_operand_9 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_10 = "a viewport of %g x %g at (%g, %g) with depth %g to %g is invalid"));
+        (void)((__btrc_call_operand_11 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)6)}));
+        (void)((__btrc_call_result_12 = driver_error(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+        (void)(__btrc_call_result_12);
         return;
     }
     (void)((batch->device->driver->batch_set_viewport)(batch->backend, x, y, width, height, minDepth, maxDepth));
@@ -4602,7 +6022,7 @@ void btrc_gpu_batch_set_scissor(BtrcGpuBatch* handle, uint32_t x, uint32_t y, ui
     if (!batch->inPass) {
         BtrcGpuError* __btrc_call_result_1;
         (void)((__btrc_call_result_1 = front_deferred(batch)));
-        (void)(front_fail(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "a scissor rectangle was set outside a render pass"));
+        (void)(driver_error_plain(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "a scissor rectangle was set outside a render pass"));
         return;
     }
     (void)(front_clamp_scissor((&x), (&y), (&width), (&height), batch->passWidth, batch->passHeight));
@@ -4618,7 +6038,7 @@ void btrc_gpu_batch_set_stencil_reference(BtrcGpuBatch* handle, uint32_t referen
     if (!batch->inPass) {
         BtrcGpuError* __btrc_call_result_1;
         (void)((__btrc_call_result_1 = front_deferred(batch)));
-        (void)(front_fail(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "a stencil reference was set outside a render pass"));
+        (void)(driver_error_plain(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "a stencil reference was set outside a render pass"));
         return;
     }
     (void)((batch->device->driver->batch_set_stencil_reference)(batch->backend, reference));
@@ -4633,7 +6053,7 @@ void btrc_gpu_batch_set_stencil_reference_separate(BtrcGpuBatch* handle, uint32_
     if (!batch->inPass) {
         BtrcGpuError* __btrc_call_result_1;
         (void)((__btrc_call_result_1 = front_deferred(batch)));
-        (void)(front_fail(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "a stencil reference was set outside a render pass"));
+        (void)(driver_error_plain(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "a stencil reference was set outside a render pass"));
         return;
     }
     if (batch->device->driver->batch_set_stencil_reference_separate != ((const BtrcGpuDriver_batch_set_stencil_reference_separate_fn)0)) {
@@ -4652,7 +6072,7 @@ void btrc_gpu_batch_set_blend_constants(BtrcGpuBatch* handle, float r, float g, 
     if (!batch->inPass) {
         BtrcGpuError* __btrc_call_result_1;
         (void)((__btrc_call_result_1 = front_deferred(batch)));
-        (void)(front_fail(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "blend constants were set outside a render pass"));
+        (void)(driver_error_plain(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "blend constants were set outside a render pass"));
         return;
     }
     if (batch->device->driver->batch_set_blend_constants != ((const BtrcGpuDriver_batch_set_blend_constants_fn)0)) {
@@ -4670,20 +6090,20 @@ void btrc_gpu_batch_set_vertex_buffer(BtrcGpuBatch* handle, uint32_t index, Btrc
     if (!batch->inPass) {
         BtrcGpuError* __btrc_call_result_1;
         (void)((__btrc_call_result_1 = front_deferred(batch)));
-        (void)(front_fail(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "a vertex buffer was set outside a render pass"));
+        (void)(driver_error_plain(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "a vertex buffer was set outside a render pass"));
         return;
     }
     if (((((((unsigned int)index) >= ((unsigned int)BTRC_GPU_MAX_VERTEX_BUFFERS)) || (buffer == NULL)) || (((const void*)buffer->device) != ((const void*)batch->device))) || (((unsigned int)(((unsigned int)buffer->usage) & ((unsigned int)BTRC_GPU_BUFFER_VERTEX))) == ((unsigned int)0u))) || (offset >= buffer->size)) {
         BtrcGpuError* __btrc_call_operand_2;
         int __btrc_call_operand_3;
         char* __btrc_call_operand_4;
-        unsigned int __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_5;
         bool __btrc_call_result_6;
         (void)((__btrc_call_operand_2 = front_deferred(batch)));
         (void)((__btrc_call_operand_3 = BTRC_GPU_INVALID_ARGUMENT));
         (void)((__btrc_call_operand_4 = "vertex buffer %u must be a buffer of this device with vertex usage, bound at an offset inside it"));
-        (void)((__btrc_call_operand_5 = ((unsigned int)index)));
-        (void)((__btrc_call_result_6 = front_fail(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        (void)((__btrc_call_operand_5 = driver_number(index)));
+        (void)((__btrc_call_result_6 = driver_error1(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
         (void)(__btrc_call_result_6);
         return;
     }
@@ -4704,7 +6124,7 @@ void btrc_gpu_batch_set_index_buffer(BtrcGpuBatch* handle, BtrcGpuBuffer* buffer
     if (!batch->inPass) {
         BtrcGpuError* __btrc_call_result_1;
         (void)((__btrc_call_result_1 = front_deferred(batch)));
-        (void)(front_fail(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "an index buffer was set outside a render pass"));
+        (void)(driver_error_plain(__btrc_call_result_1, BTRC_GPU_INVALID_ARGUMENT, "an index buffer was set outside a render pass"));
         return;
     }
     bool __btrc_cond_value_3;
@@ -4717,7 +6137,7 @@ void btrc_gpu_batch_set_index_buffer(BtrcGpuBatch* handle, BtrcGpuBuffer* buffer
     if ((__btrc_cond_value_3 || (offset >= buffer->size)) || (((unsigned long long)(((unsigned long long)offset) & ((unsigned long long)((((unsigned int)format) == ((unsigned int)BTRC_GPU_INDEX_UINT16)) ? 1u : 3u)))) != ((unsigned long long)0u))) {
         BtrcGpuError* __btrc_call_result_2;
         (void)((__btrc_call_result_2 = front_deferred(batch)));
-        (void)(front_fail(__btrc_call_result_2, BTRC_GPU_INVALID_ARGUMENT, "the index buffer must be a buffer of this device with index usage, a 16-bit or 32-bit format and an aligned offset inside it"));
+        (void)(driver_error_plain(__btrc_call_result_2, BTRC_GPU_INVALID_ARGUMENT, "the index buffer must be a buffer of this device with index usage, a 16-bit or 32-bit format and an aligned offset inside it"));
         return;
     }
     (void)((batch->indexBufferSet = true));
@@ -4729,7 +6149,7 @@ static inline bool front_prepare_draw(FrontBatch* batch, FrontPipeline* pipeline
     uint32_t needed;
     if (batch == NULL) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw needs a GPU batch")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a draw needs a GPU batch")));
         return __btrc_call_result_1;
     }
     if (batch->hasDeferred) {
@@ -4740,22 +6160,22 @@ static inline bool front_prepare_draw(FrontBatch* batch, FrontPipeline* pipeline
     }
     if (!batch->inPass) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw was recorded outside a render pass")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a draw was recorded outside a render pass")));
         return __btrc_call_result_2;
     }
     if ((pipeline == NULL) || (arguments == NULL)) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw needs a render pipeline and its arguments")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a draw needs a render pipeline and its arguments")));
         return __btrc_call_result_3;
     }
     if (((const void*)pipeline->device) != ((const void*)batch->device)) {
         bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw names a render pipeline of another GPU device")));
+        (void)((__btrc_call_result_4 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a draw names a render pipeline of another GPU device")));
         return __btrc_call_result_4;
     }
     if (mesh != (pipeline->stages.mesh != NULL)) {
         bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "mesh pipelines require mesh draws and vertex pipelines require vertex draws")));
+        (void)((__btrc_call_result_5 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "mesh pipelines require mesh draws and vertex pipelines require vertex draws")));
         return __btrc_call_result_5;
     }
     const BtrcGpuShaderDescriptor* input = (mesh ? pipeline->stages.mesh : pipeline->descriptor.vertex);
@@ -4766,96 +6186,145 @@ static inline bool front_prepare_draw(FrontBatch* batch, FrontPipeline* pipeline
         BtrcGpuError* __btrc_call_operand_6;
         int __btrc_call_operand_7;
         char* __btrc_call_operand_8;
-        const char* __btrc_call_operand_9;
-        const char* __btrc_call_operand_10;
-        const char* __btrc_call_operand_11;
-        const char* __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_9;
+        GpuErrorArg __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        GpuErrorArg __btrc_call_operand_12;
         bool __btrc_call_result_13;
         (void)((__btrc_call_operand_6 = error));
         (void)((__btrc_call_operand_7 = BTRC_GPU_INVALID_ARGUMENT));
         (void)((__btrc_call_operand_8 = "a draw's arguments were packed for shaders '%.60s' and '%.60s'; its pipeline runs '%.60s' and '%.60s'"));
-        (void)((__btrc_call_operand_9 = front_shader_name(arguments->shaders[0])));
-        (void)((__btrc_call_operand_10 = front_shader_name(arguments->shaders[1])));
-        (void)((__btrc_call_operand_11 = vertexName));
-        (void)((__btrc_call_operand_12 = pixelName));
-        (void)((__btrc_call_result_13 = front_fail(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
+        const char* __btrc_call_result_14;
+        (void)((__btrc_call_result_14 = front_shader_name(arguments->shaders[0])));
+        (void)((__btrc_call_operand_9 = driver_string(__btrc_call_result_14)));
+        const char* __btrc_call_result_15;
+        (void)((__btrc_call_result_15 = front_shader_name(arguments->shaders[1])));
+        (void)((__btrc_call_operand_10 = driver_string(__btrc_call_result_15)));
+        (void)((__btrc_call_operand_11 = driver_string(vertexName)));
+        (void)((__btrc_call_operand_12 = driver_string(pixelName)));
+        (void)((__btrc_call_result_13 = driver_error4(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
         return __btrc_call_result_13;
     }
     if ((((pipeline->descriptor.colorTargetCount != batch->passColorCount) || (pipeline->descriptor.depthStencilFormat != batch->passDepthStencilFormat)) || (pipeline->descriptor.sampleCount != batch->passSampleCount)) || ((((unsigned int)pipeline->descriptor.colorTargetCount) > ((unsigned int)0u)) && (memcmp(pipeline->descriptor.colorFormats, batch->passColorFormats, (((size_t)pipeline->descriptor.colorTargetCount) * sizeof(uint32_t))) != 0))) {
-        bool __btrc_call_result_14;
-        (void)((__btrc_call_result_14 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the pipeline of '%.60s' and '%.60s' was created for %u color targets, depth format %u and %u samples; the render pass has %u, %u and %u, or other color formats", vertexName, pixelName, ((unsigned int)pipeline->descriptor.colorTargetCount), ((unsigned int)pipeline->descriptor.depthStencilFormat), ((unsigned int)pipeline->descriptor.sampleCount), ((unsigned int)batch->passColorCount), ((unsigned int)batch->passDepthStencilFormat), ((unsigned int)batch->passSampleCount))));
-        return __btrc_call_result_14;
+        GpuErrorArg __btrc_call_operand_16;
+        GpuErrorArg __btrc_call_operand_17;
+        GpuErrorArg __btrc_call_operand_18;
+        GpuErrorArg __btrc_call_operand_19;
+        GpuErrorArg __btrc_call_operand_20;
+        GpuErrorArg __btrc_call_operand_21;
+        GpuErrorArg __btrc_call_operand_22;
+        GpuErrorArg __btrc_call_operand_23;
+        (void)((__btrc_call_operand_16 = driver_string(vertexName)));
+        (void)((__btrc_call_operand_17 = driver_string(pixelName)));
+        (void)((__btrc_call_operand_18 = driver_number(pipeline->descriptor.colorTargetCount)));
+        (void)((__btrc_call_operand_19 = driver_number(pipeline->descriptor.depthStencilFormat)));
+        (void)((__btrc_call_operand_20 = driver_number(pipeline->descriptor.sampleCount)));
+        (void)((__btrc_call_operand_21 = driver_number(batch->passColorCount)));
+        (void)((__btrc_call_operand_22 = driver_number(batch->passDepthStencilFormat)));
+        (void)((__btrc_call_operand_23 = driver_number(batch->passSampleCount)));
+        GpuErrorArg fields[8] = {__btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23};
+        BtrcGpuError* __btrc_call_operand_24;
+        int __btrc_call_operand_25;
+        char* __btrc_call_operand_26;
+        btrc_Span_GpuErrorArg __btrc_call_operand_27;
+        bool __btrc_call_result_28;
+        (void)((__btrc_call_operand_24 = error));
+        (void)((__btrc_call_operand_25 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_26 = "the pipeline of '%.60s' and '%.60s' was created for %u color targets, depth format %u and %u samples; the render pass has %u, %u and %u, or other color formats"));
+        (void)((__btrc_call_operand_27 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)8)}));
+        (void)((__btrc_call_result_28 = driver_error(__btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27)));
+        return __btrc_call_result_28;
     }
     (void)((needed = ((((unsigned int)input->vertexBufferCount) == ((unsigned int)0u)) ? 0u : ((1u << input->vertexBufferCount) - 1u))));
     if ((batch->vertexBufferMask & needed) != needed) {
-        bool __btrc_call_result_15;
-        (void)((__btrc_call_result_15 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "vertex shader '%.80s' reads %u vertex buffers; not all of them are set", vertexName, ((unsigned int)input->vertexBufferCount))));
-        return __btrc_call_result_15;
+        BtrcGpuError* __btrc_call_operand_29;
+        int __btrc_call_operand_30;
+        char* __btrc_call_operand_31;
+        GpuErrorArg __btrc_call_operand_32;
+        GpuErrorArg __btrc_call_operand_33;
+        bool __btrc_call_result_34;
+        (void)((__btrc_call_operand_29 = error));
+        (void)((__btrc_call_operand_30 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_31 = "vertex shader '%.80s' reads %u vertex buffers; not all of them are set"));
+        (void)((__btrc_call_operand_32 = driver_string(vertexName)));
+        (void)((__btrc_call_operand_33 = driver_number(input->vertexBufferCount)));
+        (void)((__btrc_call_result_34 = driver_error2(__btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33)));
+        return __btrc_call_result_34;
     }
     if (indexed && (!batch->indexBufferSet)) {
-        bool __btrc_call_result_16;
-        (void)((__btrc_call_result_16 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an indexed draw of '%.80s' was recorded without an index buffer", vertexName)));
-        return __btrc_call_result_16;
+        BtrcGpuError* __btrc_call_operand_35;
+        int __btrc_call_operand_36;
+        char* __btrc_call_operand_37;
+        GpuErrorArg __btrc_call_operand_38;
+        bool __btrc_call_result_39;
+        (void)((__btrc_call_operand_35 = error));
+        (void)((__btrc_call_operand_36 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_37 = "an indexed draw of '%.80s' was recorded without an index buffer"));
+        (void)((__btrc_call_operand_38 = driver_string(vertexName)));
+        (void)((__btrc_call_result_39 = driver_error1(__btrc_call_operand_35, __btrc_call_operand_36, __btrc_call_operand_37, __btrc_call_operand_38)));
+        return __btrc_call_result_39;
     }
     (void)((call->device = batch->device));
     (void)((call->maxBufferBindingSize = batch->device->info.maxBufferBindingSize));
     (void)((call->arguments = arguments));
-    bool __btrc_call_result_17;
-    (void)((__btrc_call_result_17 = front_check_specialization(arguments, 0u, error)));
-    if (!__btrc_call_result_17) {
+    bool __btrc_call_result_40;
+    (void)((__btrc_call_result_40 = front_check_specialization(arguments, 0u, error)));
+    if (!__btrc_call_result_40) {
         return false;
     }
-    bool __btrc_cond_value_18;
-    __btrc_cond_value_18 = (!(!(pipeline->descriptor.pixel != NULL)));
-    if (__btrc_cond_value_18) {
-        bool __btrc_call_result_19;
-        (void)((__btrc_call_result_19 = front_check_specialization(arguments, 1u, error)));
-        __btrc_cond_value_18 = (!(!(!__btrc_call_result_19)));
+    bool __btrc_cond_value_41;
+    __btrc_cond_value_41 = (!(!(pipeline->descriptor.pixel != NULL)));
+    if (__btrc_cond_value_41) {
+        bool __btrc_call_result_42;
+        (void)((__btrc_call_result_42 = front_check_specialization(arguments, 1u, error)));
+        __btrc_cond_value_41 = (!(!(!__btrc_call_result_42)));
     }
-    if (__btrc_cond_value_18) {
+    if (__btrc_cond_value_41) {
         return false;
     }
     (void)((call->stageCount = ((pipeline->descriptor.pixel != NULL) ? 2u : 1u)));
-    uint32_t* __btrc_storage_receiver_20;
-    int __btrc_storage_index_21;
-    (void)(((__btrc_storage_receiver_20 = call->stages), (__btrc_storage_index_21 = 0), (__btrc_storage_receiver_20[__btrc_storage_index_21] = input->stage)));
-    uint32_t* __btrc_storage_receiver_22;
-    int __btrc_storage_index_23;
-    (void)(((__btrc_storage_receiver_22 = call->stages), (__btrc_storage_index_23 = 1), (__btrc_storage_receiver_22[__btrc_storage_index_23] = BTRC_GPU_STAGE_PIXEL)));
+    uint32_t* __btrc_storage_receiver_43;
+    int __btrc_storage_index_44;
+    (void)(((__btrc_storage_receiver_43 = call->stages), (__btrc_storage_index_44 = 0), (__btrc_storage_receiver_43[__btrc_storage_index_44] = input->stage)));
+    uint32_t* __btrc_storage_receiver_45;
+    int __btrc_storage_index_46;
+    (void)(((__btrc_storage_receiver_45 = call->stages), (__btrc_storage_index_46 = 1), (__btrc_storage_receiver_45[__btrc_storage_index_46] = BTRC_GPU_STAGE_PIXEL)));
     if (extra != NULL) {
         if (((size_t)arguments->reserved) != sizeof(BtrcGpuRenderStageArguments)) {
-            BtrcGpuError* __btrc_call_operand_24;
-            int __btrc_call_operand_25;
-            char* __btrc_call_operand_26;
-            const char* __btrc_call_operand_27;
-            bool __btrc_call_result_28;
-            (void)((__btrc_call_operand_24 = error));
-            (void)((__btrc_call_operand_25 = BTRC_GPU_INVALID_ARGUMENT));
-            (void)((__btrc_call_operand_26 = "the %s stage requires a sized render stage argument pack"));
-            (void)((__btrc_call_operand_27 = front_stage_name(extra->stage)));
-            (void)((__btrc_call_result_28 = front_fail(__btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27)));
-            return __btrc_call_result_28;
+            BtrcGpuError* __btrc_call_operand_47;
+            int __btrc_call_operand_48;
+            char* __btrc_call_operand_49;
+            GpuErrorArg __btrc_call_operand_50;
+            bool __btrc_call_result_51;
+            (void)((__btrc_call_operand_47 = error));
+            (void)((__btrc_call_operand_48 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_49 = "the %s stage requires a sized render stage argument pack"));
+            const char* __btrc_call_result_52;
+            (void)((__btrc_call_result_52 = front_stage_name(extra->stage)));
+            (void)((__btrc_call_operand_50 = driver_string(__btrc_call_result_52)));
+            (void)((__btrc_call_result_51 = driver_error1(__btrc_call_operand_47, __btrc_call_operand_48, __btrc_call_operand_49, __btrc_call_operand_50)));
+            return __btrc_call_result_51;
         }
         (void)((call->forwarded = (*((const BtrcGpuRenderStageArguments*)((const void*)arguments)))));
         if (((const void*)call->forwarded.extra) != ((const void*)extra)) {
-            bool __btrc_call_result_29;
-            (void)((__btrc_call_result_29 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a draw's extra stage differs from its pipeline")));
-            return __btrc_call_result_29;
+            bool __btrc_call_result_53;
+            (void)((__btrc_call_result_53 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a draw's extra stage differs from its pipeline")));
+            return __btrc_call_result_53;
         }
-        bool __btrc_call_result_30;
-        (void)((__btrc_call_result_30 = front_check_values(extra, call->forwarded.specializationValues, call->forwarded.specializationCount, error)));
-        if (!__btrc_call_result_30) {
+        bool __btrc_call_result_54;
+        (void)((__btrc_call_result_54 = front_check_values(extra, call->forwarded.specializationValues, call->forwarded.specializationCount, error)));
+        if (!__btrc_call_result_54) {
             return false;
         }
         (void)((call->stageCount = 3u));
-        uint32_t* __btrc_storage_receiver_31;
-        int __btrc_storage_index_32;
-        (void)(((__btrc_storage_receiver_31 = call->stages), (__btrc_storage_index_32 = 2), (__btrc_storage_receiver_31[__btrc_storage_index_32] = extra->stage)));
+        uint32_t* __btrc_storage_receiver_55;
+        int __btrc_storage_index_56;
+        (void)(((__btrc_storage_receiver_55 = call->stages), (__btrc_storage_index_56 = 2), (__btrc_storage_receiver_55[__btrc_storage_index_56] = extra->stage)));
     }
     (void)((call->elementCount = 0u));
-    bool __btrc_call_result_33;
-    (void)((__btrc_call_result_33 = front_bind_arguments(call, error)));
-    return __btrc_call_result_33;
+    bool __btrc_call_result_57;
+    (void)((__btrc_call_result_57 = front_bind_arguments(call, error)));
+    return __btrc_call_result_57;
 }
 
 static inline bool front_indirect_draw_records(FrontBatch* batch, FrontBuffer* indirect, uint64_t offset, uint32_t drawCount, uint32_t stride, uint32_t record, BtrcGpuError* error) {
@@ -4864,33 +6333,54 @@ static inline bool front_indirect_draw_records(FrontBatch* batch, FrontBuffer* i
         BtrcGpuError* __btrc_call_operand_1;
         int __btrc_call_operand_2;
         char* __btrc_call_operand_3;
-        const char* __btrc_call_operand_4;
-        const char* __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
         bool __btrc_call_result_6;
         (void)((__btrc_call_operand_1 = error));
         (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
         (void)((__btrc_call_operand_3 = "the %s device '%.60s' has no indirect draws"));
-        (void)((__btrc_call_operand_4 = front_backend_name(batch->device->driver->backend)));
-        (void)((__btrc_call_operand_5 = deviceName));
-        (void)((__btrc_call_result_6 = front_fail(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        const char* __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = front_backend_name(batch->device->driver->backend)));
+        (void)((__btrc_call_operand_4 = driver_string(__btrc_call_result_7)));
+        (void)((__btrc_call_operand_5 = driver_string(deviceName)));
+        (void)((__btrc_call_result_6 = driver_error2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
         return __btrc_call_result_6;
     }
     if (((indirect == NULL) || (((const void*)indirect->device) != ((const void*)batch->device))) || (((unsigned int)(((unsigned int)indirect->usage) & ((unsigned int)BTRC_GPU_BUFFER_INDIRECT))) == ((unsigned int)0u))) {
-        bool __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an indirect draw needs a buffer of this GPU device with indirect usage")));
-        return __btrc_call_result_7;
-    }
-    bool __btrc_cond_value_9;
-    __btrc_cond_value_9 = (!(!((((((unsigned int)drawCount) == ((unsigned int)0u)) || (stride < record)) || (((unsigned int)(((unsigned int)stride) % ((unsigned int)4u))) != ((unsigned int)0u))) || (((unsigned long long)(((unsigned long long)offset) % ((unsigned long long)4u))) != ((unsigned long long)0u)))));
-    if (!__btrc_cond_value_9) {
-        bool __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = front_range_fits(offset, (((unsigned long long)(((unsigned long long)((uint64_t)(((unsigned int)drawCount) - ((unsigned int)1u)))) * ((unsigned long long)stride))) + ((unsigned long long)record)), indirect->size)));
-        __btrc_cond_value_9 = (!(!(!__btrc_call_result_10)));
-    }
-    if (__btrc_cond_value_9) {
         bool __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "%u indirect draws of %u bytes, %u apart, at byte %llu do not fit a buffer of %llu bytes", ((unsigned int)drawCount), ((unsigned int)record), ((unsigned int)stride), ((unsigned long long)offset), ((unsigned long long)indirect->size))));
+        (void)((__btrc_call_result_8 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "an indirect draw needs a buffer of this GPU device with indirect usage")));
         return __btrc_call_result_8;
+    }
+    bool __btrc_cond_value_19;
+    __btrc_cond_value_19 = (!(!((((((unsigned int)drawCount) == ((unsigned int)0u)) || (stride < record)) || (((unsigned int)(((unsigned int)stride) % ((unsigned int)4u))) != ((unsigned int)0u))) || (((unsigned long long)(((unsigned long long)offset) % ((unsigned long long)4u))) != ((unsigned long long)0u)))));
+    if (!__btrc_cond_value_19) {
+        bool __btrc_call_result_20;
+        (void)((__btrc_call_result_20 = front_range_fits(offset, (((unsigned long long)(((unsigned long long)((uint64_t)(((unsigned int)drawCount) - ((unsigned int)1u)))) * ((unsigned long long)stride))) + ((unsigned long long)record)), indirect->size)));
+        __btrc_cond_value_19 = (!(!(!__btrc_call_result_20)));
+    }
+    if (__btrc_cond_value_19) {
+        GpuErrorArg __btrc_call_operand_9;
+        GpuErrorArg __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        GpuErrorArg __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        (void)((__btrc_call_operand_9 = driver_number(drawCount)));
+        (void)((__btrc_call_operand_10 = driver_number(record)));
+        (void)((__btrc_call_operand_11 = driver_number(stride)));
+        (void)((__btrc_call_operand_12 = driver_number(offset)));
+        (void)((__btrc_call_operand_13 = driver_number(indirect->size)));
+        GpuErrorArg fields[5] = {__btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13};
+        BtrcGpuError* __btrc_call_operand_14;
+        int __btrc_call_operand_15;
+        char* __btrc_call_operand_16;
+        btrc_Span_GpuErrorArg __btrc_call_operand_17;
+        bool __btrc_call_result_18;
+        (void)((__btrc_call_operand_14 = error));
+        (void)((__btrc_call_operand_15 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_16 = "%u indirect draws of %u bytes, %u apart, at byte %llu do not fit a buffer of %llu bytes"));
+        (void)((__btrc_call_operand_17 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+        (void)((__btrc_call_result_18 = driver_error(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17)));
+        return __btrc_call_result_18;
     }
     return true;
 }
@@ -5032,12 +6522,12 @@ bool btrc_gpu_device_prepare(BtrcGpuDevice* handle, const BtrcGpuShaderDescripto
     FrontDevice* device = ((FrontDevice*)((void*)handle));
     if (device == NULL) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "preparing a shader needs a GPU device")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "preparing a shader needs a GPU device")));
         return __btrc_call_result_1;
     }
     if (shader == NULL) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a compute shader descriptor is required")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a compute shader descriptor is required")));
         return __btrc_call_result_2;
     }
     bool __btrc_call_result_3;
@@ -5054,12 +6544,12 @@ bool btrc_gpu_device_prepare_async(BtrcGpuDevice* handle, const BtrcGpuShaderDes
     FrontDevice* device = ((FrontDevice*)((void*)handle));
     if (device == NULL) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "preparing a shader needs a GPU device")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "preparing a shader needs a GPU device")));
         return __btrc_call_result_1;
     }
     if (shader == NULL) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a compute shader descriptor is required")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a compute shader descriptor is required")));
         return __btrc_call_result_2;
     }
     bool __btrc_call_result_3;
@@ -5133,7 +6623,7 @@ bool btrc_gpu_device_prepare_async(BtrcGpuDevice* handle, const BtrcGpuShaderDes
             (void)((cache->prepareCount--));
             (void)(front_compute_unlock(device));
             bool __btrc_call_result_8;
-            (void)((__btrc_call_result_8 = front_fail(error, BTRC_GPU_INTERNAL, "cannot start the background GPU shader preparation thread")));
+            (void)((__btrc_call_result_8 = driver_error_plain(error, BTRC_GPU_INTERNAL, "cannot start the background GPU shader preparation thread")));
             return __btrc_call_result_8;
         }
         (void)((cache->prepareThreadStarted = true));
@@ -5265,99 +6755,115 @@ static inline const BtrcGpuDriver* front_select(const BtrcGpuDeviceDescriptor* d
             const char* __btrc_call_result_2;
             (void)((__btrc_call_result_2 = front_read_env("BTRC_GPU_BACKEND", scratch, sizeof(scratch))));
             const char* value = front_text(__btrc_call_result_2, "");
-            (void)(front_fail(error, BTRC_GPU_UNAVAILABLE, "BTRC_GPU_BACKEND is '%.60s'; the accepted values are metal, vulkan, cuda, webgpu and d3d12", value));
+            BtrcGpuError* __btrc_call_operand_3;
+            int __btrc_call_operand_4;
+            char* __btrc_call_operand_5;
+            GpuErrorArg __btrc_call_operand_6;
+            bool __btrc_call_result_7;
+            (void)((__btrc_call_operand_3 = error));
+            (void)((__btrc_call_operand_4 = BTRC_GPU_UNAVAILABLE));
+            (void)((__btrc_call_operand_5 = "BTRC_GPU_BACKEND is '%.60s'; the accepted values are metal, vulkan, cuda, webgpu and d3d12"));
+            (void)((__btrc_call_operand_6 = driver_string(value)));
+            (void)((__btrc_call_result_7 = driver_error1(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+            (void)(__btrc_call_result_7);
             return NULL;
         }
     }
     if (((unsigned int)requested) != ((unsigned int)BTRC_GPU_BACKEND_AUTO)) {
         const BtrcGpuDriver* driver = front_find_backend(requested, count);
         if (driver == NULL) {
-            BtrcGpuError* __btrc_call_operand_3;
-            int __btrc_call_operand_4;
-            char* __btrc_call_operand_5;
-            const char* __btrc_call_operand_6;
-            bool __btrc_call_result_7;
-            (void)((__btrc_call_operand_3 = error));
-            (void)((__btrc_call_operand_4 = BTRC_GPU_UNAVAILABLE));
-            (void)((__btrc_call_operand_5 = "the %s GPU backend is not part of this build"));
-            (void)((__btrc_call_operand_6 = front_backend_name(requested)));
-            (void)((__btrc_call_result_7 = front_fail(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
-            (void)(__btrc_call_result_7);
-            return NULL;
-        }
-        if (((unsigned int)driver->abi) != ((unsigned int)BTRC_GPU_DRIVER_ABI)) {
             BtrcGpuError* __btrc_call_operand_8;
             int __btrc_call_operand_9;
             char* __btrc_call_operand_10;
-            const char* __btrc_call_operand_11;
-            unsigned int __btrc_call_operand_12;
-            unsigned int __btrc_call_operand_13;
-            bool __btrc_call_result_14;
+            GpuErrorArg __btrc_call_operand_11;
+            bool __btrc_call_result_12;
             (void)((__btrc_call_operand_8 = error));
             (void)((__btrc_call_operand_9 = BTRC_GPU_UNAVAILABLE));
-            (void)((__btrc_call_operand_10 = "the %s GPU backend implements driver ABI %u; this runtime implements %u"));
-            (void)((__btrc_call_operand_11 = front_backend_name(requested)));
-            (void)((__btrc_call_operand_12 = ((unsigned int)driver->abi)));
-            (void)((__btrc_call_operand_13 = ((unsigned int)BTRC_GPU_DRIVER_ABI)));
-            (void)((__btrc_call_result_14 = front_fail(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
-            (void)(__btrc_call_result_14);
+            (void)((__btrc_call_operand_10 = "the %s GPU backend is not part of this build"));
+            const char* __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = front_backend_name(requested)));
+            (void)((__btrc_call_operand_11 = driver_string(__btrc_call_result_13)));
+            (void)((__btrc_call_result_12 = driver_error1(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+            (void)(__btrc_call_result_12);
             return NULL;
         }
-        bool __btrc_cond_value_20;
-        bool __btrc_call_result_21;
-        (void)((__btrc_call_result_21 = front_driver_usable(driver)));
-        __btrc_cond_value_20 = (!(!(!__btrc_call_result_21)));
-        if (!__btrc_cond_value_20) {
-            bool __btrc_call_result_22;
-            (void)((__btrc_call_result_22 = (driver->available)()));
-            __btrc_cond_value_20 = (!(!(!__btrc_call_result_22)));
+        if (((unsigned int)driver->abi) != ((unsigned int)BTRC_GPU_DRIVER_ABI)) {
+            BtrcGpuError* __btrc_call_operand_14;
+            int __btrc_call_operand_15;
+            char* __btrc_call_operand_16;
+            GpuErrorArg __btrc_call_operand_17;
+            GpuErrorArg __btrc_call_operand_18;
+            GpuErrorArg __btrc_call_operand_19;
+            bool __btrc_call_result_20;
+            (void)((__btrc_call_operand_14 = error));
+            (void)((__btrc_call_operand_15 = BTRC_GPU_UNAVAILABLE));
+            (void)((__btrc_call_operand_16 = "the %s GPU backend implements driver ABI %u; this runtime implements %u"));
+            const char* __btrc_call_result_21;
+            (void)((__btrc_call_result_21 = front_backend_name(requested)));
+            (void)((__btrc_call_operand_17 = driver_string(__btrc_call_result_21)));
+            (void)((__btrc_call_operand_18 = driver_number(driver->abi)));
+            (void)((__btrc_call_operand_19 = driver_number(BTRC_GPU_DRIVER_ABI)));
+            (void)((__btrc_call_result_20 = driver_error3(__btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19)));
+            (void)(__btrc_call_result_20);
+            return NULL;
         }
-        if (__btrc_cond_value_20) {
-            BtrcGpuError* __btrc_call_operand_15;
-            int __btrc_call_operand_16;
-            char* __btrc_call_operand_17;
-            const char* __btrc_call_operand_18;
-            bool __btrc_call_result_19;
-            (void)((__btrc_call_operand_15 = error));
-            (void)((__btrc_call_operand_16 = BTRC_GPU_UNAVAILABLE));
-            (void)((__btrc_call_operand_17 = "the %s GPU backend cannot open a device on this machine"));
-            (void)((__btrc_call_operand_18 = front_backend_name(requested)));
-            (void)((__btrc_call_result_19 = front_fail(__btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
-            (void)(__btrc_call_result_19);
+        bool __btrc_cond_value_28;
+        bool __btrc_call_result_29;
+        (void)((__btrc_call_result_29 = front_driver_usable(driver)));
+        __btrc_cond_value_28 = (!(!(!__btrc_call_result_29)));
+        if (!__btrc_cond_value_28) {
+            bool __btrc_call_result_30;
+            (void)((__btrc_call_result_30 = (driver->available)()));
+            __btrc_cond_value_28 = (!(!(!__btrc_call_result_30)));
+        }
+        if (__btrc_cond_value_28) {
+            BtrcGpuError* __btrc_call_operand_22;
+            int __btrc_call_operand_23;
+            char* __btrc_call_operand_24;
+            GpuErrorArg __btrc_call_operand_25;
+            bool __btrc_call_result_26;
+            (void)((__btrc_call_operand_22 = error));
+            (void)((__btrc_call_operand_23 = BTRC_GPU_UNAVAILABLE));
+            (void)((__btrc_call_operand_24 = "the %s GPU backend cannot open a device on this machine"));
+            const char* __btrc_call_result_27;
+            (void)((__btrc_call_result_27 = front_backend_name(requested)));
+            (void)((__btrc_call_operand_25 = driver_string(__btrc_call_result_27)));
+            (void)((__btrc_call_result_26 = driver_error1(__btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25)));
+            (void)(__btrc_call_result_26);
             return NULL;
         }
         return driver;
     }
     if (descriptor->preferCompute && (descriptor->compatibleSurface == NULL)) {
         const BtrcGpuDriver* cuda = front_find_backend(BTRC_GPU_BACKEND_CUDA, count);
-        bool __btrc_cond_value_23;
-        bool __btrc_call_result_24;
-        (void)((__btrc_call_result_24 = front_driver_usable(cuda)));
-        __btrc_cond_value_23 = (!(!__btrc_call_result_24));
-        if (__btrc_cond_value_23) {
-            bool __btrc_call_result_25;
-            (void)((__btrc_call_result_25 = (cuda->available)()));
-            __btrc_cond_value_23 = (!(!__btrc_call_result_25));
+        bool __btrc_cond_value_31;
+        bool __btrc_call_result_32;
+        (void)((__btrc_call_result_32 = front_driver_usable(cuda)));
+        __btrc_cond_value_31 = (!(!__btrc_call_result_32));
+        if (__btrc_cond_value_31) {
+            bool __btrc_call_result_33;
+            (void)((__btrc_call_result_33 = (cuda->available)()));
+            __btrc_cond_value_31 = (!(!__btrc_call_result_33));
         }
-        if (__btrc_cond_value_23) {
+        if (__btrc_cond_value_31) {
             return cuda;
         }
     }
-    FrontBackendOrder* __btrc_call_result_26;
-    (void)((__btrc_call_result_26 = front_backend_order()));
-    uint32_t defaultBackend = __btrc_call_result_26->preferred;
+    FrontBackendOrder* __btrc_call_result_34;
+    (void)((__btrc_call_result_34 = front_backend_order()));
+    uint32_t defaultBackend = __btrc_call_result_34->preferred;
     if ((((unsigned int)defaultBackend) != ((unsigned int)BTRC_GPU_BACKEND_AUTO)) && (((unsigned int)defaultBackend) != ((unsigned int)BTRC_GPU_BACKEND_CUDA))) {
         const BtrcGpuDriver* preferred = front_find_backend(defaultBackend, count);
-        bool __btrc_cond_value_27;
-        bool __btrc_call_result_28;
-        (void)((__btrc_call_result_28 = front_driver_usable(preferred)));
-        __btrc_cond_value_27 = (!(!__btrc_call_result_28));
-        if (__btrc_cond_value_27) {
-            bool __btrc_call_result_29;
-            (void)((__btrc_call_result_29 = (preferred->available)()));
-            __btrc_cond_value_27 = (!(!__btrc_call_result_29));
+        bool __btrc_cond_value_35;
+        bool __btrc_call_result_36;
+        (void)((__btrc_call_result_36 = front_driver_usable(preferred)));
+        __btrc_cond_value_35 = (!(!__btrc_call_result_36));
+        if (__btrc_cond_value_35) {
+            bool __btrc_call_result_37;
+            (void)((__btrc_call_result_37 = (preferred->available)()));
+            __btrc_cond_value_35 = (!(!__btrc_call_result_37));
         }
-        if (__btrc_cond_value_27) {
+        if (__btrc_cond_value_35) {
             return preferred;
         }
     }
@@ -5365,22 +6871,22 @@ static inline const BtrcGpuDriver* front_select(const BtrcGpuDeviceDescriptor* d
         uint32_t index = 0u;
         for (; (index < count); ((void)(index++))) {
             const BtrcGpuDriver* driver = front_backend_at(index);
-            bool __btrc_call_result_30;
-            (void)((__btrc_call_result_30 = front_driver_usable(driver)));
-            if ((!__btrc_call_result_30) || (((unsigned int)driver->backend) == ((unsigned int)BTRC_GPU_BACKEND_CUDA))) {
+            bool __btrc_call_result_38;
+            (void)((__btrc_call_result_38 = front_driver_usable(driver)));
+            if ((!__btrc_call_result_38) || (((unsigned int)driver->backend) == ((unsigned int)BTRC_GPU_BACKEND_CUDA))) {
                 continue;
             }
-            bool __btrc_call_result_31;
-            (void)((__btrc_call_result_31 = (driver->available)()));
-            if (__btrc_call_result_31) {
+            bool __btrc_call_result_39;
+            (void)((__btrc_call_result_39 = (driver->available)()));
+            if (__btrc_call_result_39) {
                 return driver;
             }
         }
     }
     if (((unsigned int)count) == ((unsigned int)0u)) {
-        (void)(front_fail(error, BTRC_GPU_UNAVAILABLE, "this build links no GPU backend"));
+        (void)(driver_error_plain(error, BTRC_GPU_UNAVAILABLE, "this build links no GPU backend"));
     } else {
-        (void)(front_fail(error, BTRC_GPU_UNAVAILABLE, "no GPU backend can open a device on this machine"));
+        (void)(driver_error_plain(error, BTRC_GPU_UNAVAILABLE, "no GPU backend can open a device on this machine"));
     }
     return NULL;
 }
@@ -5437,50 +6943,80 @@ BtrcGpuDevice* btrc_gpu_device_open(const BtrcGpuDeviceDescriptor* descriptor, B
     BtrcGpuDevice* handle;
     uint32_t missing;
     if (descriptor == NULL) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "opening a GPU device needs a descriptor"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "opening a GPU device needs a descriptor"));
         return NULL;
     }
     if (((unsigned int)descriptor->backend) > ((unsigned int)BTRC_GPU_BACKEND_D3D12)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU device descriptor names backend %u, which does not exist", ((unsigned int)descriptor->backend)));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "GPU device descriptor names backend %u, which does not exist"));
+        (void)((__btrc_call_operand_4 = driver_number(descriptor->backend)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return NULL;
     }
     uint32_t validFeatures = ((((uint32_t)BTRC_GPU_FEATURE_RENDER_PREPARATION) << 1) - 1u);
     if (((unsigned int)(descriptor->requiredFeatures & (~validFeatures))) != ((unsigned int)0u)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU device descriptor requires feature bits 0x%x, which do not exist", ((unsigned int)(descriptor->requiredFeatures & (~validFeatures)))));
+        BtrcGpuError* __btrc_call_operand_6;
+        int __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_operand_6 = error));
+        (void)((__btrc_call_operand_7 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_8 = "GPU device descriptor requires feature bits 0x%x, which do not exist"));
+        (void)((__btrc_call_operand_9 = driver_number((descriptor->requiredFeatures & (~validFeatures)))));
+        (void)((__btrc_call_result_10 = driver_error1(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        (void)(__btrc_call_result_10);
         return NULL;
     }
     if (((int)descriptor->deviceIndex) < ((int)(-1))) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU device index %d is invalid; use -1 for the default adapter", ((int)descriptor->deviceIndex)));
+        BtrcGpuError* __btrc_call_operand_11;
+        int __btrc_call_operand_12;
+        char* __btrc_call_operand_13;
+        GpuErrorArg __btrc_call_operand_14;
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_operand_11 = error));
+        (void)((__btrc_call_operand_12 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_13 = "GPU device index %d is invalid; use -1 for the default adapter"));
+        (void)((__btrc_call_operand_14 = driver_signed(descriptor->deviceIndex)));
+        (void)((__btrc_call_result_15 = driver_error1(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14)));
+        (void)(__btrc_call_result_15);
         return NULL;
     }
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(descriptor->compatibleSurface != NULL)));
-    if (__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_in_range(descriptor->compatibleSurface->kind, BTRC_GPU_SURFACE_METAL_LAYER, BTRC_GPU_SURFACE_WIN32)));
-        __btrc_cond_value_1 = (!(!(((!__btrc_call_result_2) && (((unsigned int)descriptor->compatibleSurface->kind) != ((unsigned int)BTRC_GPU_SURFACE_COMPOSITION))) || (descriptor->compatibleSurface->first == NULL))));
+    bool __btrc_cond_value_16;
+    __btrc_cond_value_16 = (!(!(descriptor->compatibleSurface != NULL)));
+    if (__btrc_cond_value_16) {
+        bool __btrc_call_result_17;
+        (void)((__btrc_call_result_17 = front_in_range(descriptor->compatibleSurface->kind, BTRC_GPU_SURFACE_METAL_LAYER, BTRC_GPU_SURFACE_WIN32)));
+        __btrc_cond_value_16 = (!(!(((!__btrc_call_result_17) && (((unsigned int)descriptor->compatibleSurface->kind) != ((unsigned int)BTRC_GPU_SURFACE_COMPOSITION))) || (descriptor->compatibleSurface->first == NULL))));
     }
-    if (__btrc_cond_value_1) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "GPU device descriptor carries an invalid compatible surface source"));
+    if (__btrc_cond_value_16) {
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "GPU device descriptor carries an invalid compatible surface source"));
         return NULL;
     }
-    const BtrcGpuDriver* __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = front_select(descriptor, error)));
-    (void)((driver = __btrc_call_result_3));
+    const BtrcGpuDriver* __btrc_call_result_18;
+    (void)((__btrc_call_result_18 = front_select(descriptor, error)));
+    (void)((driver = __btrc_call_result_18));
     if (driver == NULL) {
         return NULL;
     }
     (void)((forwarded = (*descriptor)));
     (void)((forwarded.backend = driver->backend));
-    BtrcGpuDevice* __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = (driver->device_open)((&forwarded), error)));
-    (void)((backend = __btrc_call_result_4));
+    BtrcGpuDevice* __btrc_call_result_19;
+    (void)((__btrc_call_result_19 = (driver->device_open)((&forwarded), error)));
+    (void)((backend = __btrc_call_result_19));
     if (backend == NULL) {
         return NULL;
     }
-    BtrcGpuDevice* __btrc_call_result_5;
-    (void)((__btrc_call_result_5 = btrc_gpu_device_adopt(driver, backend, error)));
-    (void)((handle = __btrc_call_result_5));
+    BtrcGpuDevice* __btrc_call_result_20;
+    (void)((__btrc_call_result_20 = btrc_gpu_device_adopt(driver, backend, error)));
+    (void)((handle = __btrc_call_result_20));
     if (handle == NULL) {
         return NULL;
     }
@@ -5488,21 +7024,25 @@ BtrcGpuDevice* btrc_gpu_device_open(const BtrcGpuDeviceDescriptor* descriptor, B
     (void)((missing = (descriptor->requiredFeatures & (~info->features))));
     if (((unsigned int)missing) != ((unsigned int)0u)) {
         const char* deviceName = info->name;
-        BtrcGpuError* __btrc_call_operand_6;
-        int __btrc_call_operand_7;
-        char* __btrc_call_operand_8;
-        const char* __btrc_call_operand_9;
-        const char* __btrc_call_operand_10;
-        const char* __btrc_call_operand_11;
-        bool __btrc_call_result_12;
-        (void)((__btrc_call_operand_6 = error));
-        (void)((__btrc_call_operand_7 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_8 = "the %s GPU device '%.80s' does not offer the required feature %s"));
-        (void)((__btrc_call_operand_9 = front_backend_name(driver->backend)));
-        (void)((__btrc_call_operand_10 = deviceName));
-        (void)((__btrc_call_operand_11 = front_first_feature(missing)));
-        (void)((__btrc_call_result_12 = front_fail(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
-        (void)(__btrc_call_result_12);
+        BtrcGpuError* __btrc_call_operand_21;
+        int __btrc_call_operand_22;
+        char* __btrc_call_operand_23;
+        GpuErrorArg __btrc_call_operand_24;
+        GpuErrorArg __btrc_call_operand_25;
+        GpuErrorArg __btrc_call_operand_26;
+        bool __btrc_call_result_27;
+        (void)((__btrc_call_operand_21 = error));
+        (void)((__btrc_call_operand_22 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_23 = "the %s GPU device '%.80s' does not offer the required feature %s"));
+        const char* __btrc_call_result_28;
+        (void)((__btrc_call_result_28 = front_backend_name(driver->backend)));
+        (void)((__btrc_call_operand_24 = driver_string(__btrc_call_result_28)));
+        (void)((__btrc_call_operand_25 = driver_string(deviceName)));
+        const char* __btrc_call_result_29;
+        (void)((__btrc_call_result_29 = front_first_feature(missing)));
+        (void)((__btrc_call_operand_26 = driver_string(__btrc_call_result_29)));
+        (void)((__btrc_call_result_27 = driver_error3(__btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26)));
+        (void)(__btrc_call_result_27);
         (void)(btrc_gpu_device_close(handle));
         return NULL;
     }
@@ -5576,14 +7116,30 @@ static inline void front_batch_clear_writes(FrontBatch* batch) {
 
 static inline bool front_check_outside_pass(const FrontBatch* batch, const char* command, BtrcGpuError* error) {
     if (batch == NULL) {
-        bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "%s needs a GPU batch", command)));
-        return __btrc_call_result_1;
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "%s needs a GPU batch"));
+        (void)((__btrc_call_operand_4 = driver_string(command)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        return __btrc_call_result_5;
     }
     if (batch->inPass) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "%s was recorded inside a render pass; end the pass first", command)));
-        return __btrc_call_result_2;
+        BtrcGpuError* __btrc_call_operand_6;
+        int __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_operand_6 = error));
+        (void)((__btrc_call_operand_7 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_8 = "%s was recorded inside a render pass; end the pass first"));
+        (void)((__btrc_call_operand_9 = driver_string(command)));
+        (void)((__btrc_call_result_10 = driver_error1(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        return __btrc_call_result_10;
     }
     return true;
 }
@@ -5613,13 +7169,13 @@ static inline bool front_dispatch(BtrcGpuBatch* handle, const BtrcGpuArguments* 
     const BtrcGpuDeviceInfo* info = (&batch->device->info);
     if (arguments == NULL) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a compute dispatch needs its arguments")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a compute dispatch needs its arguments")));
         return __btrc_call_result_2;
     }
     (void)((shader = arguments->shaders[0]));
     if (shader == NULL) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a compute shader descriptor is required")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a compute shader descriptor is required")));
         return __btrc_call_result_3;
     }
     if (((unsigned int)shader->abi) != ((unsigned int)BTRC_GPU_DRIVER_ABI)) {
@@ -5659,138 +7215,199 @@ static inline bool front_dispatch(BtrcGpuBatch* handle, const BtrcGpuArguments* 
         BtrcGpuError* __btrc_call_operand_11;
         int __btrc_call_operand_12;
         char* __btrc_call_operand_13;
-        const char* __btrc_call_operand_14;
-        const char* __btrc_call_operand_15;
-        const char* __btrc_call_operand_16;
+        GpuErrorArg __btrc_call_operand_14;
+        GpuErrorArg __btrc_call_operand_15;
+        GpuErrorArg __btrc_call_operand_16;
         bool __btrc_call_result_17;
         (void)((__btrc_call_operand_11 = error));
         (void)((__btrc_call_operand_12 = BTRC_GPU_INVALID_ARGUMENT));
         (void)((__btrc_call_operand_13 = "shader '%.80s' is dispatched with %s; this call gives %s"));
-        (void)((__btrc_call_operand_14 = name));
-        (void)((__btrc_call_operand_15 = front_shape_call(shader->dispatchShape)));
-        (void)((__btrc_call_operand_16 = front_dispatch_kind(indirect, shape)));
-        (void)((__btrc_call_result_17 = front_fail(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16)));
+        (void)((__btrc_call_operand_14 = driver_string(name)));
+        const char* __btrc_call_result_18;
+        (void)((__btrc_call_result_18 = front_shape_call(shader->dispatchShape)));
+        (void)((__btrc_call_operand_15 = driver_string(__btrc_call_result_18)));
+        const char* __btrc_call_result_19;
+        (void)((__btrc_call_result_19 = front_dispatch_kind(indirect, shape)));
+        (void)((__btrc_call_operand_16 = driver_string(__btrc_call_result_19)));
+        (void)((__btrc_call_result_17 = driver_error3(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16)));
         return __btrc_call_result_17;
     }
     if (indirect == NULL) {
         if (((((unsigned long long)extents[0]) == ((unsigned long long)0u)) || (((unsigned long long)extents[1]) == ((unsigned long long)0u))) || (((unsigned long long)extents[2]) == ((unsigned long long)0u))) {
-            bool __btrc_call_result_18;
-            (void)((__btrc_call_result_18 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' was dispatched over %llu x %llu x %llu; every extent must be at least 1", name, ((unsigned long long)extents[0]), ((unsigned long long)extents[1]), ((unsigned long long)extents[2]))));
-            return __btrc_call_result_18;
+            BtrcGpuError* __btrc_call_operand_20;
+            int __btrc_call_operand_21;
+            char* __btrc_call_operand_22;
+            GpuErrorArg __btrc_call_operand_23;
+            GpuErrorArg __btrc_call_operand_24;
+            GpuErrorArg __btrc_call_operand_25;
+            GpuErrorArg __btrc_call_operand_26;
+            bool __btrc_call_result_27;
+            (void)((__btrc_call_operand_20 = error));
+            (void)((__btrc_call_operand_21 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_22 = "shader '%.80s' was dispatched over %llu x %llu x %llu; every extent must be at least 1"));
+            (void)((__btrc_call_operand_23 = driver_string(name)));
+            (void)((__btrc_call_operand_24 = driver_number(extents[0])));
+            (void)((__btrc_call_operand_25 = driver_number(extents[1])));
+            (void)((__btrc_call_operand_26 = driver_number(extents[2])));
+            (void)((__btrc_call_result_27 = driver_error4(__btrc_call_operand_20, __btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26)));
+            return __btrc_call_result_27;
         }
         if (((((unsigned long long)extents[0]) > ((unsigned long long)0xffffffffu)) || (((unsigned long long)extents[1]) > ((unsigned long long)0xffffffffu))) || (((unsigned long long)extents[2]) > ((unsigned long long)0xffffffffu))) {
-            bool __btrc_call_result_19;
-            (void)((__btrc_call_result_19 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' was dispatched over %llu elements; one dispatch covers at most %u", name, ((unsigned long long)extents[0]), ((unsigned int)0xffffffffu))));
-            return __btrc_call_result_19;
+            BtrcGpuError* __btrc_call_operand_28;
+            int __btrc_call_operand_29;
+            char* __btrc_call_operand_30;
+            GpuErrorArg __btrc_call_operand_31;
+            GpuErrorArg __btrc_call_operand_32;
+            GpuErrorArg __btrc_call_operand_33;
+            bool __btrc_call_result_34;
+            (void)((__btrc_call_operand_28 = error));
+            (void)((__btrc_call_operand_29 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_30 = "shader '%.80s' was dispatched over %llu elements; one dispatch covers at most %u"));
+            (void)((__btrc_call_operand_31 = driver_string(name)));
+            (void)((__btrc_call_operand_32 = driver_number(extents[0])));
+            (void)((__btrc_call_operand_33 = driver_number(0xffffffffu)));
+            (void)((__btrc_call_result_34 = driver_error3(__btrc_call_operand_28, __btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32, __btrc_call_operand_33)));
+            return __btrc_call_result_34;
         }
         if (((unsigned int)shape) == ((unsigned int)BTRC_GPU_DISPATCH_GROUPS)) {
             (void)(memcpy(groups, extents, (((size_t)3) * sizeof(uint64_t))));
         } else {
-            uint64_t* __btrc_call_operand_20;
-            int __btrc_call_operand_21;
-            uint64_t __btrc_call_result_24;
-            uint64_t* __btrc_storage_receiver_22;
-            int __btrc_storage_index_23;
-            (void)((__btrc_call_operand_20 = groups));
-            (void)((__btrc_call_operand_21 = 0));
-            (void)((__btrc_storage_receiver_22 = __btrc_call_operand_20));
-            (void)((__btrc_storage_index_23 = __btrc_call_operand_21));
-            uint64_t __btrc_call_result_25;
-            (void)((__btrc_call_result_25 = front_groups_for(extents[0], shader->workgroupSize[0])));
-            (void)((__btrc_call_result_24 = (__btrc_storage_receiver_22[__btrc_storage_index_23] = __btrc_call_result_25)));
-            (void)(__btrc_call_result_24);
-            uint64_t* __btrc_call_operand_26;
-            int __btrc_call_operand_27;
-            uint64_t __btrc_call_result_30;
-            uint64_t* __btrc_storage_receiver_28;
-            int __btrc_storage_index_29;
-            (void)((__btrc_call_operand_26 = groups));
-            (void)((__btrc_call_operand_27 = 1));
-            (void)((__btrc_storage_receiver_28 = __btrc_call_operand_26));
-            (void)((__btrc_storage_index_29 = __btrc_call_operand_27));
-            unsigned long long __btrc_cond_value_31;
+            uint64_t* __btrc_call_operand_35;
+            int __btrc_call_operand_36;
+            uint64_t __btrc_call_result_39;
+            uint64_t* __btrc_storage_receiver_37;
+            int __btrc_storage_index_38;
+            (void)((__btrc_call_operand_35 = groups));
+            (void)((__btrc_call_operand_36 = 0));
+            (void)((__btrc_storage_receiver_37 = __btrc_call_operand_35));
+            (void)((__btrc_storage_index_38 = __btrc_call_operand_36));
+            uint64_t __btrc_call_result_40;
+            (void)((__btrc_call_result_40 = front_groups_for(extents[0], shader->workgroupSize[0])));
+            (void)((__btrc_call_result_39 = (__btrc_storage_receiver_37[__btrc_storage_index_38] = __btrc_call_result_40)));
+            (void)(__btrc_call_result_39);
+            uint64_t* __btrc_call_operand_41;
+            int __btrc_call_operand_42;
+            uint64_t __btrc_call_result_45;
+            uint64_t* __btrc_storage_receiver_43;
+            int __btrc_storage_index_44;
+            (void)((__btrc_call_operand_41 = groups));
+            (void)((__btrc_call_operand_42 = 1));
+            (void)((__btrc_storage_receiver_43 = __btrc_call_operand_41));
+            (void)((__btrc_storage_index_44 = __btrc_call_operand_42));
+            unsigned long long __btrc_cond_value_46;
             if (((unsigned int)shape) == ((unsigned int)BTRC_GPU_DISPATCH_PIXELS)) {
-                uint64_t __btrc_call_result_32;
-                (void)((__btrc_call_result_32 = front_groups_for(extents[1], shader->workgroupSize[1])));
-                __btrc_cond_value_31 = ((unsigned long long)__btrc_call_result_32);
+                uint64_t __btrc_call_result_47;
+                (void)((__btrc_call_result_47 = front_groups_for(extents[1], shader->workgroupSize[1])));
+                __btrc_cond_value_46 = ((unsigned long long)__btrc_call_result_47);
             } else {
-                __btrc_cond_value_31 = ((unsigned long long)1u);
+                __btrc_cond_value_46 = ((unsigned long long)1u);
             }
-            (void)((__btrc_call_result_30 = (__btrc_storage_receiver_28[__btrc_storage_index_29] = __btrc_cond_value_31)));
-            (void)(__btrc_call_result_30);
-            int __btrc_storage_index_33;
-            (void)(((__btrc_storage_index_33 = 2), (groups[__btrc_storage_index_33] = 1u)));
+            (void)((__btrc_call_result_45 = (__btrc_storage_receiver_43[__btrc_storage_index_44] = __btrc_cond_value_46)));
+            (void)(__btrc_call_result_45);
+            int __btrc_storage_index_48;
+            (void)(((__btrc_storage_index_48 = 2), (groups[__btrc_storage_index_48] = 1u)));
         }
         if ((((unsigned int)info->maxWorkgroupsPerDimension) != ((unsigned int)0u)) && (((((unsigned long long)groups[0]) > ((unsigned long long)info->maxWorkgroupsPerDimension)) || (((unsigned long long)groups[1]) > ((unsigned long long)info->maxWorkgroupsPerDimension))) || (((unsigned long long)groups[2]) > ((unsigned long long)info->maxWorkgroupsPerDimension)))) {
-            bool __btrc_call_result_34;
-            (void)((__btrc_call_result_34 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s' needs %llu x %llu x %llu workgroups; the device runs at most %u along one dimension", name, ((unsigned long long)groups[0]), ((unsigned long long)groups[1]), ((unsigned long long)groups[2]), ((unsigned int)info->maxWorkgroupsPerDimension))));
-            return __btrc_call_result_34;
+            GpuErrorArg __btrc_call_operand_49;
+            GpuErrorArg __btrc_call_operand_50;
+            GpuErrorArg __btrc_call_operand_51;
+            GpuErrorArg __btrc_call_operand_52;
+            GpuErrorArg __btrc_call_operand_53;
+            (void)((__btrc_call_operand_49 = driver_string(name)));
+            (void)((__btrc_call_operand_50 = driver_number(groups[0])));
+            (void)((__btrc_call_operand_51 = driver_number(groups[1])));
+            (void)((__btrc_call_operand_52 = driver_number(groups[2])));
+            (void)((__btrc_call_operand_53 = driver_number(info->maxWorkgroupsPerDimension)));
+            GpuErrorArg fields[5] = {__btrc_call_operand_49, __btrc_call_operand_50, __btrc_call_operand_51, __btrc_call_operand_52, __btrc_call_operand_53};
+            BtrcGpuError* __btrc_call_operand_54;
+            int __btrc_call_operand_55;
+            char* __btrc_call_operand_56;
+            btrc_Span_GpuErrorArg __btrc_call_operand_57;
+            bool __btrc_call_result_58;
+            (void)((__btrc_call_operand_54 = error));
+            (void)((__btrc_call_operand_55 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_56 = "shader '%.80s' needs %llu x %llu x %llu workgroups; the device runs at most %u along one dimension"));
+            (void)((__btrc_call_operand_57 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+            (void)((__btrc_call_result_58 = driver_error(__btrc_call_operand_54, __btrc_call_operand_55, __btrc_call_operand_56, __btrc_call_operand_57)));
+            return __btrc_call_result_58;
         }
     } else {
         FrontBuffer* buffer = ((FrontBuffer*)((void*)indirect));
         if (((unsigned int)(((unsigned int)info->features) & ((unsigned int)BTRC_GPU_FEATURE_INDIRECT))) == ((unsigned int)0u)) {
             const char* deviceName = info->name;
-            BtrcGpuError* __btrc_call_operand_35;
-            int __btrc_call_operand_36;
-            char* __btrc_call_operand_37;
-            const char* __btrc_call_operand_38;
-            const char* __btrc_call_operand_39;
-            const char* __btrc_call_operand_40;
-            bool __btrc_call_result_41;
-            (void)((__btrc_call_operand_35 = error));
-            (void)((__btrc_call_operand_36 = BTRC_GPU_UNSUPPORTED));
-            (void)((__btrc_call_operand_37 = "shader '%.80s': the %s device '%.60s' has no indirect dispatch"));
-            (void)((__btrc_call_operand_38 = name));
-            (void)((__btrc_call_operand_39 = front_backend_name(batch->device->driver->backend)));
-            (void)((__btrc_call_operand_40 = deviceName));
-            (void)((__btrc_call_result_41 = front_fail(__btrc_call_operand_35, __btrc_call_operand_36, __btrc_call_operand_37, __btrc_call_operand_38, __btrc_call_operand_39, __btrc_call_operand_40)));
-            return __btrc_call_result_41;
+            BtrcGpuError* __btrc_call_operand_59;
+            int __btrc_call_operand_60;
+            char* __btrc_call_operand_61;
+            GpuErrorArg __btrc_call_operand_62;
+            GpuErrorArg __btrc_call_operand_63;
+            GpuErrorArg __btrc_call_operand_64;
+            bool __btrc_call_result_65;
+            (void)((__btrc_call_operand_59 = error));
+            (void)((__btrc_call_operand_60 = BTRC_GPU_UNSUPPORTED));
+            (void)((__btrc_call_operand_61 = "shader '%.80s': the %s device '%.60s' has no indirect dispatch"));
+            (void)((__btrc_call_operand_62 = driver_string(name)));
+            const char* __btrc_call_result_66;
+            (void)((__btrc_call_result_66 = front_backend_name(batch->device->driver->backend)));
+            (void)((__btrc_call_operand_63 = driver_string(__btrc_call_result_66)));
+            (void)((__btrc_call_operand_64 = driver_string(deviceName)));
+            (void)((__btrc_call_result_65 = driver_error3(__btrc_call_operand_59, __btrc_call_operand_60, __btrc_call_operand_61, __btrc_call_operand_62, __btrc_call_operand_63, __btrc_call_operand_64)));
+            return __btrc_call_result_65;
         }
-        bool __btrc_cond_value_43;
-        __btrc_cond_value_43 = (!(!(((((const void*)buffer->device) != ((const void*)batch->device)) || (((unsigned int)(((unsigned int)buffer->usage) & ((unsigned int)BTRC_GPU_BUFFER_INDIRECT))) == ((unsigned int)0u))) || (((unsigned long long)(((unsigned long long)indirectOffset) % ((unsigned long long)4u))) != ((unsigned long long)0u)))));
-        if (!__btrc_cond_value_43) {
-            bool __btrc_call_result_44;
-            (void)((__btrc_call_result_44 = front_range_fits(indirectOffset, 12u, buffer->size)));
-            __btrc_cond_value_43 = (!(!(!__btrc_call_result_44)));
+        bool __btrc_cond_value_73;
+        __btrc_cond_value_73 = (!(!(((((const void*)buffer->device) != ((const void*)batch->device)) || (((unsigned int)(((unsigned int)buffer->usage) & ((unsigned int)BTRC_GPU_BUFFER_INDIRECT))) == ((unsigned int)0u))) || (((unsigned long long)(((unsigned long long)indirectOffset) % ((unsigned long long)4u))) != ((unsigned long long)0u)))));
+        if (!__btrc_cond_value_73) {
+            bool __btrc_call_result_74;
+            (void)((__btrc_call_result_74 = front_range_fits(indirectOffset, 12u, buffer->size)));
+            __btrc_cond_value_73 = (!(!(!__btrc_call_result_74)));
         }
-        if (__btrc_cond_value_43) {
-            bool __btrc_call_result_42;
-            (void)((__btrc_call_result_42 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "shader '%.80s': the indirect buffer must belong to the device, have indirect usage and hold three aligned words at byte %llu", name, ((unsigned long long)indirectOffset))));
-            return __btrc_call_result_42;
+        if (__btrc_cond_value_73) {
+            BtrcGpuError* __btrc_call_operand_67;
+            int __btrc_call_operand_68;
+            char* __btrc_call_operand_69;
+            GpuErrorArg __btrc_call_operand_70;
+            GpuErrorArg __btrc_call_operand_71;
+            bool __btrc_call_result_72;
+            (void)((__btrc_call_operand_67 = error));
+            (void)((__btrc_call_operand_68 = BTRC_GPU_INVALID_ARGUMENT));
+            (void)((__btrc_call_operand_69 = "shader '%.80s': the indirect buffer must belong to the device, have indirect usage and hold three aligned words at byte %llu"));
+            (void)((__btrc_call_operand_70 = driver_string(name)));
+            (void)((__btrc_call_operand_71 = driver_number(indirectOffset)));
+            (void)((__btrc_call_result_72 = driver_error2(__btrc_call_operand_67, __btrc_call_operand_68, __btrc_call_operand_69, __btrc_call_operand_70, __btrc_call_operand_71)));
+            return __btrc_call_result_72;
         }
-        uint64_t* __btrc_call_operand_45;
-        int __btrc_call_operand_46;
-        uint64_t __btrc_call_result_55;
-        uint64_t* __btrc_storage_receiver_47;
-        int __btrc_storage_index_48;
-        uint64_t* __btrc_call_operand_49;
-        int __btrc_call_operand_50;
-        uint64_t __btrc_call_result_54;
-        uint64_t* __btrc_storage_receiver_51;
-        int __btrc_storage_index_52;
-        int __btrc_storage_index_53;
-        (void)(((__btrc_call_operand_45 = groups), (__btrc_call_operand_46 = 0), (__btrc_call_result_55 = ((__btrc_storage_receiver_47 = __btrc_call_operand_45), (__btrc_storage_index_48 = __btrc_call_operand_46), (__btrc_storage_receiver_47[__btrc_storage_index_48] = ((__btrc_call_operand_49 = groups), (__btrc_call_operand_50 = 1), (__btrc_call_result_54 = ((__btrc_storage_receiver_51 = __btrc_call_operand_49), (__btrc_storage_index_52 = __btrc_call_operand_50), (__btrc_storage_receiver_51[__btrc_storage_index_52] = ((__btrc_storage_index_53 = 2), (groups[__btrc_storage_index_53] = 0u))))), __btrc_call_result_54)))), __btrc_call_result_55));
+        uint64_t* __btrc_call_operand_75;
+        int __btrc_call_operand_76;
+        uint64_t __btrc_call_result_85;
+        uint64_t* __btrc_storage_receiver_77;
+        int __btrc_storage_index_78;
+        uint64_t* __btrc_call_operand_79;
+        int __btrc_call_operand_80;
+        uint64_t __btrc_call_result_84;
+        uint64_t* __btrc_storage_receiver_81;
+        int __btrc_storage_index_82;
+        int __btrc_storage_index_83;
+        (void)(((__btrc_call_operand_75 = groups), (__btrc_call_operand_76 = 0), (__btrc_call_result_85 = ((__btrc_storage_receiver_77 = __btrc_call_operand_75), (__btrc_storage_index_78 = __btrc_call_operand_76), (__btrc_storage_receiver_77[__btrc_storage_index_78] = ((__btrc_call_operand_79 = groups), (__btrc_call_operand_80 = 1), (__btrc_call_result_84 = ((__btrc_storage_receiver_81 = __btrc_call_operand_79), (__btrc_storage_index_82 = __btrc_call_operand_80), (__btrc_storage_receiver_81[__btrc_storage_index_82] = ((__btrc_storage_index_83 = 2), (groups[__btrc_storage_index_83] = 0u))))), __btrc_call_result_84)))), __btrc_call_result_85));
     }
     (void)((call.device = batch->device));
     (void)((call.maxBufferBindingSize = info->maxBufferBindingSize));
     (void)((call.arguments = arguments));
     (void)((call.stageCount = 1u));
-    uint32_t* __btrc_storage_receiver_56;
-    int __btrc_storage_index_57;
-    (void)(((__btrc_storage_receiver_56 = call.stages), (__btrc_storage_index_57 = 0), (__btrc_storage_receiver_56[__btrc_storage_index_57] = BTRC_GPU_STAGE_COMPUTE)));
-    uint32_t* __btrc_storage_receiver_58;
-    int __btrc_storage_index_59;
-    (void)(((__btrc_storage_receiver_58 = call.stages), (__btrc_storage_index_59 = 1), (__btrc_storage_receiver_58[__btrc_storage_index_59] = 0u)));
+    uint32_t* __btrc_storage_receiver_86;
+    int __btrc_storage_index_87;
+    (void)(((__btrc_storage_receiver_86 = call.stages), (__btrc_storage_index_87 = 0), (__btrc_storage_receiver_86[__btrc_storage_index_87] = BTRC_GPU_STAGE_COMPUTE)));
+    uint32_t* __btrc_storage_receiver_88;
+    int __btrc_storage_index_89;
+    (void)(((__btrc_storage_receiver_88 = call.stages), (__btrc_storage_index_89 = 1), (__btrc_storage_receiver_88[__btrc_storage_index_89] = 0u)));
     (void)((call.elementCount = ((((unsigned int)shape) == ((unsigned int)BTRC_GPU_DISPATCH_ELEMENTS)) ? ((unsigned long long)extents[0]) : ((unsigned long long)0u))));
-    bool __btrc_call_result_60;
-    (void)((__btrc_call_result_60 = front_bind_arguments((&call), error)));
-    if (!__btrc_call_result_60) {
+    bool __btrc_call_result_90;
+    (void)((__btrc_call_result_90 = front_bind_arguments((&call), error)));
+    if (!__btrc_call_result_90) {
         return false;
     }
     if (pipeline == NULL) {
-        BtrcGpuPipeline* __btrc_call_result_61;
-        (void)((__btrc_call_result_61 = front_create_compute_pipeline(batch->device, shader, arguments->specializationValues[0], error)));
-        (void)((pipeline = __btrc_call_result_61));
+        BtrcGpuPipeline* __btrc_call_result_91;
+        (void)((__btrc_call_result_91 = front_create_compute_pipeline(batch->device, shader, arguments->specializationValues[0], error)));
+        (void)((pipeline = __btrc_call_result_91));
         if (pipeline == NULL) {
             return false;
         }
@@ -5801,17 +7418,17 @@ static inline bool front_dispatch(BtrcGpuBatch* handle, const BtrcGpuArguments* 
         (void)(front_store_word(arguments->uniforms[0], 8u, ((uint32_t)extents[2])));
         (void)(front_store_word(arguments->uniforms[0], 12u, 0u));
     }
-    bool __btrc_cond_value_62;
+    bool __btrc_cond_value_92;
     if (indirect != NULL) {
-        bool __btrc_call_result_63;
-        (void)((__btrc_call_result_63 = (batch->device->driver->batch_dispatch_indirect)(batch->backend, pipeline, (&call.forwarded.base), ((FrontBuffer*)((void*)indirect))->backend, indirectOffset, error)));
-        __btrc_cond_value_62 = __btrc_call_result_63;
+        bool __btrc_call_result_93;
+        (void)((__btrc_call_result_93 = (batch->device->driver->batch_dispatch_indirect)(batch->backend, pipeline, (&call.forwarded.base), ((FrontBuffer*)((void*)indirect))->backend, indirectOffset, error)));
+        __btrc_cond_value_92 = __btrc_call_result_93;
     } else {
-        bool __btrc_call_result_64;
-        (void)((__btrc_call_result_64 = (batch->device->driver->batch_dispatch)(batch->backend, pipeline, (&call.forwarded.base), ((uint32_t)groups[0]), ((uint32_t)groups[1]), ((uint32_t)groups[2]), error)));
-        __btrc_cond_value_62 = __btrc_call_result_64;
+        bool __btrc_call_result_94;
+        (void)((__btrc_call_result_94 = (batch->device->driver->batch_dispatch)(batch->backend, pipeline, (&call.forwarded.base), ((uint32_t)groups[0]), ((uint32_t)groups[1]), ((uint32_t)groups[2]), error)));
+        __btrc_cond_value_92 = __btrc_call_result_94;
     }
-    bool dispatched = __btrc_cond_value_62;
+    bool dispatched = __btrc_cond_value_92;
     if (dispatched) {
         (void)(front_batch_note_call_writes(batch, (&call)));
     }
@@ -5843,7 +7460,7 @@ bool btrc_gpu_batch_dispatch_indirect(BtrcGpuBatch* batch, const BtrcGpuArgument
     uint64_t extents[3] = {0u, 0u, 0u};
     if (indirect == NULL) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an indirect compute dispatch needs its indirect buffer")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "an indirect compute dispatch needs its indirect buffer")));
         return __btrc_call_result_1;
     }
     bool __btrc_call_result_2;
@@ -5862,54 +7479,73 @@ bool btrc_gpu_batch_copy_buffer(BtrcGpuBatch* handle, BtrcGpuBuffer* sourceHandl
     }
     if ((source == NULL) || (destination == NULL)) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a buffer copy needs a source and a destination buffer")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a buffer copy needs a source and a destination buffer")));
         return __btrc_call_result_2;
     }
     if ((((const void*)source->device) != ((const void*)batch->device)) || (((const void*)destination->device) != ((const void*)batch->device))) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a buffer copy names a buffer of another GPU device")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a buffer copy names a buffer of another GPU device")));
         return __btrc_call_result_3;
     }
     if (((unsigned int)(((unsigned int)source->usage) & ((unsigned int)BTRC_GPU_BUFFER_COPY_SOURCE))) == ((unsigned int)0u)) {
         bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the source of a buffer copy was not created with copy-source usage")));
+        (void)((__btrc_call_result_4 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the source of a buffer copy was not created with copy-source usage")));
         return __btrc_call_result_4;
     }
     if ((((unsigned int)(((unsigned int)destination->usage) & ((unsigned int)BTRC_GPU_BUFFER_COPY_DESTINATION))) == ((unsigned int)0u)) || destination->readOnly) {
         bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the destination of a buffer copy was not created with copy-destination usage")));
+        (void)((__btrc_call_result_5 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the destination of a buffer copy was not created with copy-destination usage")));
         return __btrc_call_result_5;
     }
-    bool __btrc_cond_value_7;
-    bool __btrc_cond_value_8;
-    __btrc_cond_value_8 = (!(!(((unsigned long long)size) == ((unsigned long long)0u))));
-    if (!__btrc_cond_value_8) {
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = front_range_fits(sourceOffset, size, source->size)));
-        __btrc_cond_value_8 = (!(!(!__btrc_call_result_9)));
+    bool __btrc_cond_value_16;
+    bool __btrc_cond_value_17;
+    __btrc_cond_value_17 = (!(!(((unsigned long long)size) == ((unsigned long long)0u))));
+    if (!__btrc_cond_value_17) {
+        bool __btrc_call_result_18;
+        (void)((__btrc_call_result_18 = front_range_fits(sourceOffset, size, source->size)));
+        __btrc_cond_value_17 = (!(!(!__btrc_call_result_18)));
     }
-    __btrc_cond_value_7 = (!(!__btrc_cond_value_8));
-    if (!__btrc_cond_value_7) {
-        bool __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = front_range_fits(destinationOffset, size, destination->size)));
-        __btrc_cond_value_7 = (!(!(!__btrc_call_result_10)));
+    __btrc_cond_value_16 = (!(!__btrc_cond_value_17));
+    if (!__btrc_cond_value_16) {
+        bool __btrc_call_result_19;
+        (void)((__btrc_call_result_19 = front_range_fits(destinationOffset, size, destination->size)));
+        __btrc_cond_value_16 = (!(!(!__btrc_call_result_19)));
     }
-    if (__btrc_cond_value_7) {
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a buffer copy of %llu bytes from byte %llu of %llu to byte %llu of %llu does not fit", ((unsigned long long)size), ((unsigned long long)sourceOffset), ((unsigned long long)source->size), ((unsigned long long)destinationOffset), ((unsigned long long)destination->size))));
-        return __btrc_call_result_6;
+    if (__btrc_cond_value_16) {
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        GpuErrorArg __btrc_call_operand_10;
+        (void)((__btrc_call_operand_6 = driver_number(size)));
+        (void)((__btrc_call_operand_7 = driver_number(sourceOffset)));
+        (void)((__btrc_call_operand_8 = driver_number(source->size)));
+        (void)((__btrc_call_operand_9 = driver_number(destinationOffset)));
+        (void)((__btrc_call_operand_10 = driver_number(destination->size)));
+        GpuErrorArg fields[5] = {__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10};
+        BtrcGpuError* __btrc_call_operand_11;
+        int __btrc_call_operand_12;
+        char* __btrc_call_operand_13;
+        btrc_Span_GpuErrorArg __btrc_call_operand_14;
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_operand_11 = error));
+        (void)((__btrc_call_operand_12 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_13 = "a buffer copy of %llu bytes from byte %llu of %llu to byte %llu of %llu does not fit"));
+        (void)((__btrc_call_operand_14 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)5)}));
+        (void)((__btrc_call_result_15 = driver_error(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14)));
+        return __btrc_call_result_15;
     }
-    bool __btrc_cond_value_12;
-    __btrc_cond_value_12 = (!(!(((const void*)source) == ((const void*)destination))));
-    if (__btrc_cond_value_12) {
-        bool __btrc_call_result_13;
-        (void)((__btrc_call_result_13 = front_ranges_overlap(sourceOffset, size, destinationOffset, size)));
-        __btrc_cond_value_12 = (!(!__btrc_call_result_13));
+    bool __btrc_cond_value_21;
+    __btrc_cond_value_21 = (!(!(((const void*)source) == ((const void*)destination))));
+    if (__btrc_cond_value_21) {
+        bool __btrc_call_result_22;
+        (void)((__btrc_call_result_22 = front_ranges_overlap(sourceOffset, size, destinationOffset, size)));
+        __btrc_cond_value_21 = (!(!__btrc_call_result_22));
     }
-    if (__btrc_cond_value_12) {
-        bool __btrc_call_result_11;
-        (void)((__btrc_call_result_11 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a buffer copy within one buffer overlaps itself")));
-        return __btrc_call_result_11;
+    if (__btrc_cond_value_21) {
+        bool __btrc_call_result_20;
+        (void)((__btrc_call_result_20 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a buffer copy within one buffer overlaps itself")));
+        return __btrc_call_result_20;
     }
     bool copied = (batch->device->driver->batch_copy_buffer)(batch->backend, source->backend, sourceOffset, destination->backend, destinationOffset, size, error);
     if (copied) {
@@ -5977,7 +7613,7 @@ bool btrc_gpu_batch_copy_buffer_to_texture(BtrcGpuBatch* handle, BtrcGpuBuffer* 
     }
     if (((source == NULL) || (((const void*)source->device) != ((const void*)batch->device))) || (((unsigned int)(((unsigned int)source->usage) & ((unsigned int)BTRC_GPU_BUFFER_COPY_SOURCE))) == ((unsigned int)0u))) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the source of a buffer-to-texture copy must be a buffer of this device with copy-source usage")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the source of a buffer-to-texture copy must be a buffer of this device with copy-source usage")));
         return __btrc_call_result_2;
     }
     FrontTexture* __btrc_call_result_3;
@@ -6013,7 +7649,7 @@ bool btrc_gpu_batch_copy_texture_to_buffer(BtrcGpuBatch* handle, const BtrcGpuTe
     }
     if ((((destination == NULL) || (((const void*)destination->device) != ((const void*)batch->device))) || (((unsigned int)(((unsigned int)destination->usage) & ((unsigned int)BTRC_GPU_BUFFER_COPY_DESTINATION))) == ((unsigned int)0u))) || destination->readOnly) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the destination of a texture-to-buffer copy must be a buffer of this device with copy-destination usage")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the destination of a texture-to-buffer copy must be a buffer of this device with copy-destination usage")));
         return __btrc_call_result_2;
     }
     FrontTexture* __btrc_call_result_3;
@@ -6048,34 +7684,44 @@ bool btrc_gpu_batch_generate_mipmaps(BtrcGpuBatch* handle, BtrcGpuTexture* textu
     }
     if (((texture == NULL) || (((const void*)texture->device) != ((const void*)batch->device))) || texture->retired) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "mipmap generation needs a texture of this GPU device")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "mipmap generation needs a texture of this GPU device")));
         return __btrc_call_result_2;
     }
-    bool __btrc_cond_value_4;
-    bool __btrc_cond_value_5;
-    __btrc_cond_value_5 = (!(!(((unsigned int)texture->descriptor.sampleCount) != ((unsigned int)1u))));
-    if (!__btrc_cond_value_5) {
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = front_format_is_depth(texture->descriptor.format)));
-        __btrc_cond_value_5 = (!(!__btrc_call_result_6));
+    bool __btrc_cond_value_9;
+    bool __btrc_cond_value_10;
+    __btrc_cond_value_10 = (!(!(((unsigned int)texture->descriptor.sampleCount) != ((unsigned int)1u))));
+    if (!__btrc_cond_value_10) {
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = front_format_is_depth(texture->descriptor.format)));
+        __btrc_cond_value_10 = (!(!__btrc_call_result_11));
     }
-    __btrc_cond_value_4 = (!(!__btrc_cond_value_5));
-    if (!__btrc_cond_value_4) {
-        uint32_t __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = front_format_sample_type(texture->descriptor.format)));
-        __btrc_cond_value_4 = (!(!(((unsigned int)__btrc_call_result_7) != ((unsigned int)BTRC_GPU_SAMPLE_FLOAT))));
+    __btrc_cond_value_9 = (!(!__btrc_cond_value_10));
+    if (!__btrc_cond_value_9) {
+        uint32_t __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = front_format_sample_type(texture->descriptor.format)));
+        __btrc_cond_value_9 = (!(!(((unsigned int)__btrc_call_result_12) != ((unsigned int)BTRC_GPU_SAMPLE_FLOAT))));
     }
-    if (__btrc_cond_value_4) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "mipmaps are generated by linear filtering, which format %u with %u samples does not support", ((unsigned int)texture->descriptor.format), ((unsigned int)texture->descriptor.sampleCount))));
-        return __btrc_call_result_3;
+    if (__btrc_cond_value_9) {
+        BtrcGpuError* __btrc_call_operand_3;
+        int __btrc_call_operand_4;
+        char* __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_operand_3 = error));
+        (void)((__btrc_call_operand_4 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_5 = "mipmaps are generated by linear filtering, which format %u with %u samples does not support"));
+        (void)((__btrc_call_operand_6 = driver_number(texture->descriptor.format)));
+        (void)((__btrc_call_operand_7 = driver_number(texture->descriptor.sampleCount)));
+        (void)((__btrc_call_result_8 = driver_error2(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+        return __btrc_call_result_8;
     }
     if (((unsigned int)texture->descriptor.mipLevels) == ((unsigned int)1u)) {
         return true;
     }
-    bool __btrc_call_result_8;
-    (void)((__btrc_call_result_8 = (batch->device->driver->batch_generate_mipmaps)(batch->backend, texture->backend, error)));
-    return __btrc_call_result_8;
+    bool __btrc_call_result_13;
+    (void)((__btrc_call_result_13 = (batch->device->driver->batch_generate_mipmaps)(batch->backend, texture->backend, error)));
+    return __btrc_call_result_13;
 }
 
 bool btrc_gpu_batch_texture_share(BtrcGpuBatch* handle, BtrcGpuTexture* textureHandle, bool releasing, BtrcGpuError* error) {
@@ -6088,17 +7734,17 @@ bool btrc_gpu_batch_texture_share(BtrcGpuBatch* handle, BtrcGpuTexture* textureH
     }
     if (texture == NULL) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a shared texture transition needs a texture")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a shared texture transition needs a texture")));
         return __btrc_call_result_2;
     }
     if ((((const void*)texture->device) != ((const void*)batch->device)) || texture->retired) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the texture of a shared transition belongs to another GPU device or is retired")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the texture of a shared transition belongs to another GPU device or is retired")));
         return __btrc_call_result_3;
     }
     if (!texture->shared) {
         bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a shared texture transition requires a texture created with btrc_gpu_texture_create_shared")));
+        (void)((__btrc_call_result_4 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a shared texture transition requires a texture created with btrc_gpu_texture_create_shared")));
         return __btrc_call_result_4;
     }
     if (batch->device->driver->batch_texture_share == ((const BtrcGpuDriver_batch_texture_share_fn)0)) {
@@ -6113,7 +7759,7 @@ BtrcGpuSurface* btrc_gpu_surface_adopt(BtrcGpuDevice* handle, BtrcGpuSurface* ba
     FrontDevice* device = ((FrontDevice*)((void*)handle));
     FrontSurface* surface;
     if ((device == NULL) || (backendSurface == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "adopting a GPU surface needs a device and a backend surface"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "adopting a GPU surface needs a device and a backend surface"));
         return NULL;
     }
     (void)((surface = ((FrontSurface*)calloc(1u, sizeof(FrontSurface)))));
@@ -6131,41 +7777,53 @@ BtrcGpuSurface* btrc_gpu_surface_create(BtrcGpuDevice* handle, const BtrcGpuSurf
     FrontDevice* device = ((FrontDevice*)((void*)handle));
     BtrcGpuSurface* backend;
     if ((device == NULL) || (source == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "creating a GPU surface needs a device and a surface source"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "creating a GPU surface needs a device and a surface source"));
         return NULL;
     }
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = front_in_range(source->kind, BTRC_GPU_SURFACE_METAL_LAYER, BTRC_GPU_SURFACE_COMPOSITION)));
-    if ((!__btrc_call_result_1) || (source->first == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU surface source of kind %u without its native object cannot be presented to", ((unsigned int)source->kind)));
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = front_in_range(source->kind, BTRC_GPU_SURFACE_METAL_LAYER, BTRC_GPU_SURFACE_COMPOSITION)));
+    if ((!__btrc_call_result_6) || (source->first == NULL)) {
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "a GPU surface source of kind %u without its native object cannot be presented to"));
+        (void)((__btrc_call_operand_4 = driver_number(source->kind)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return NULL;
     }
     if (((unsigned int)(((unsigned int)device->info.features) & ((unsigned int)BTRC_GPU_FEATURE_RENDER))) == ((unsigned int)0u)) {
         const char* deviceName = device->info.name;
-        BtrcGpuError* __btrc_call_operand_2;
-        int __btrc_call_operand_3;
-        char* __btrc_call_operand_4;
-        const char* __btrc_call_operand_5;
-        const char* __btrc_call_operand_6;
-        bool __btrc_call_result_7;
-        (void)((__btrc_call_operand_2 = error));
-        (void)((__btrc_call_operand_3 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_4 = "the %s device '%.60s' cannot present to a surface"));
-        (void)((__btrc_call_operand_5 = front_backend_name(device->driver->backend)));
-        (void)((__btrc_call_operand_6 = deviceName));
-        (void)((__btrc_call_result_7 = front_fail(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
-        (void)(__btrc_call_result_7);
+        BtrcGpuError* __btrc_call_operand_7;
+        int __btrc_call_operand_8;
+        char* __btrc_call_operand_9;
+        GpuErrorArg __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_operand_7 = error));
+        (void)((__btrc_call_operand_8 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_9 = "the %s device '%.60s' cannot present to a surface"));
+        const char* __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = front_backend_name(device->driver->backend)));
+        (void)((__btrc_call_operand_10 = driver_string(__btrc_call_result_13)));
+        (void)((__btrc_call_operand_11 = driver_string(deviceName)));
+        (void)((__btrc_call_result_12 = driver_error2(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+        (void)(__btrc_call_result_12);
         return NULL;
     }
-    BtrcGpuSurface* __btrc_call_result_8;
-    (void)((__btrc_call_result_8 = (device->driver->surface_create)(device->backend, source, error)));
-    (void)((backend = __btrc_call_result_8));
+    BtrcGpuSurface* __btrc_call_result_14;
+    (void)((__btrc_call_result_14 = (device->driver->surface_create)(device->backend, source, error)));
+    (void)((backend = __btrc_call_result_14));
     if (backend == NULL) {
         return NULL;
     }
-    BtrcGpuSurface* __btrc_call_result_9;
-    (void)((__btrc_call_result_9 = btrc_gpu_surface_adopt(handle, backend, error)));
-    return __btrc_call_result_9;
+    BtrcGpuSurface* __btrc_call_result_15;
+    (void)((__btrc_call_result_15 = btrc_gpu_surface_adopt(handle, backend, error)));
+    return __btrc_call_result_15;
 }
 
 static inline void front_retire_frame(FrontSurface* surface, bool discard) {
@@ -6183,7 +7841,7 @@ bool btrc_gpu_surface_configure(BtrcGpuSurface* handle, const BtrcGpuSurfaceConf
     FrontSurface* surface = ((FrontSurface*)((void*)handle));
     if ((surface == NULL) || (configuration == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "configuring a GPU surface needs the surface and a configuration")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "configuring a GPU surface needs the surface and a configuration")));
         return __btrc_call_result_1;
     }
     bool __btrc_call_result_2;
@@ -6194,31 +7852,33 @@ bool btrc_gpu_surface_configure(BtrcGpuSurface* handle, const BtrcGpuSurfaceConf
     if (configuration->transparent) {
         BtrcGpuSurfaceCapabilities capabilities;
         (void)(memset((&capabilities), 0, sizeof(BtrcGpuSurfaceCapabilities)));
-        bool __btrc_cond_value_8;
-        __btrc_cond_value_8 = (!(!(surface->device->driver->surface_capabilities == ((const BtrcGpuDriver_surface_capabilities_fn)0))));
-        if (!__btrc_cond_value_8) {
-            bool __btrc_call_result_9;
-            (void)((__btrc_call_result_9 = (surface->device->driver->surface_capabilities)(surface->backend, (&capabilities), error)));
-            __btrc_cond_value_8 = (!(!(!__btrc_call_result_9)));
+        bool __btrc_cond_value_9;
+        __btrc_cond_value_9 = (!(!(surface->device->driver->surface_capabilities == ((const BtrcGpuDriver_surface_capabilities_fn)0))));
+        if (!__btrc_cond_value_9) {
+            bool __btrc_call_result_10;
+            (void)((__btrc_call_result_10 = (surface->device->driver->surface_capabilities)(surface->backend, (&capabilities), error)));
+            __btrc_cond_value_9 = (!(!(!__btrc_call_result_10)));
         }
-        if (__btrc_cond_value_8 || (((unsigned int)capabilities.transparent) == ((unsigned int)0u))) {
+        if (__btrc_cond_value_9 || (((unsigned int)capabilities.transparent) == ((unsigned int)0u))) {
             BtrcGpuError* __btrc_call_operand_3;
             int __btrc_call_operand_4;
             char* __btrc_call_operand_5;
-            const char* __btrc_call_operand_6;
+            GpuErrorArg __btrc_call_operand_6;
             bool __btrc_call_result_7;
             (void)((__btrc_call_operand_3 = error));
             (void)((__btrc_call_operand_4 = BTRC_GPU_UNSUPPORTED));
             (void)((__btrc_call_operand_5 = "the %s backend's surface here presents opaque frames only"));
-            (void)((__btrc_call_operand_6 = front_backend_name(surface->device->driver->backend)));
-            (void)((__btrc_call_result_7 = front_fail(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+            const char* __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = front_backend_name(surface->device->driver->backend)));
+            (void)((__btrc_call_operand_6 = driver_string(__btrc_call_result_8)));
+            (void)((__btrc_call_result_7 = driver_error1(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
             return __btrc_call_result_7;
         }
     }
     (void)(front_retire_frame(surface, true));
-    bool __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = (surface->device->driver->surface_configure)(surface->backend, configuration, error)));
-    if (!__btrc_call_result_10) {
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = (surface->device->driver->surface_configure)(surface->backend, configuration, error)));
+    if (!__btrc_call_result_11) {
         (void)((surface->configured = false));
         return false;
     }
@@ -6233,17 +7893,17 @@ bool btrc_gpu_surface_acquire(BtrcGpuSurface* handle, BtrcGpuSurfaceFrame* frame
     FrontTexture* texture;
     if ((surface == NULL) || (frame == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "acquiring a GPU frame needs the surface and a frame record")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "acquiring a GPU frame needs the surface and a frame record")));
         return __btrc_call_result_1;
     }
     if (!surface->configured) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU frame was acquired from a surface that is not configured")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU frame was acquired from a surface that is not configured")));
         return __btrc_call_result_2;
     }
     if (surface->frameLive) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU frame was acquired while the previous one is neither presented nor discarded")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU frame was acquired while the previous one is neither presented nor discarded")));
         return __btrc_call_result_3;
     }
     (void)(memset((&acquired), 0, sizeof(BtrcGpuSurfaceFrame)));
@@ -6252,25 +7912,27 @@ bool btrc_gpu_surface_acquire(BtrcGpuSurface* handle, BtrcGpuSurfaceFrame* frame
     if (!__btrc_call_result_4) {
         return false;
     }
-    bool __btrc_cond_value_10;
-    __btrc_cond_value_10 = (!(!(((acquired.texture == NULL) || (((unsigned int)acquired.width) == ((unsigned int)0u))) || (((unsigned int)acquired.height) == ((unsigned int)0u)))));
-    if (!__btrc_cond_value_10) {
-        bool __btrc_call_result_11;
-        (void)((__btrc_call_result_11 = front_format_valid(acquired.format)));
-        __btrc_cond_value_10 = (!(!(!__btrc_call_result_11)));
+    bool __btrc_cond_value_11;
+    __btrc_cond_value_11 = (!(!(((acquired.texture == NULL) || (((unsigned int)acquired.width) == ((unsigned int)0u))) || (((unsigned int)acquired.height) == ((unsigned int)0u)))));
+    if (!__btrc_cond_value_11) {
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_result_12 = front_format_valid(acquired.format)));
+        __btrc_cond_value_11 = (!(!(!__btrc_call_result_12)));
     }
-    if (__btrc_cond_value_10) {
+    if (__btrc_cond_value_11) {
         (void)((surface->device->driver->surface_discard)(surface->backend));
         BtrcGpuError* __btrc_call_operand_5;
         int __btrc_call_operand_6;
         char* __btrc_call_operand_7;
-        const char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_8;
         bool __btrc_call_result_9;
         (void)((__btrc_call_operand_5 = error));
         (void)((__btrc_call_operand_6 = BTRC_GPU_INTERNAL));
         (void)((__btrc_call_operand_7 = "the %s backend acquired a frame without a texture, a size or a format"));
-        (void)((__btrc_call_operand_8 = front_backend_name(surface->device->driver->backend)));
-        (void)((__btrc_call_result_9 = front_fail(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+        const char* __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = front_backend_name(surface->device->driver->backend)));
+        (void)((__btrc_call_operand_8 = driver_string(__btrc_call_result_10)));
+        (void)((__btrc_call_result_9 = driver_error1(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
         return __btrc_call_result_9;
     }
     (void)((texture = (&surface->frames[surface->nextFrame])));
@@ -6299,7 +7961,7 @@ bool btrc_gpu_surface_capabilities(BtrcGpuSurface* handle, BtrcGpuSurfaceCapabil
     const uint32_t always = ((1u << BTRC_GPU_COLOR_SPACE_DEFAULT) | (1u << BTRC_GPU_COLOR_SPACE_SRGB));
     if ((surface == NULL) || (capabilities == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "reading a GPU surface's capabilities needs the surface and a record")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "reading a GPU surface's capabilities needs the surface and a record")));
         return __btrc_call_result_1;
     }
     (void)(memset(capabilities, 0, sizeof(BtrcGpuSurfaceCapabilities)));
@@ -6365,17 +8027,17 @@ bool btrc_gpu_batch_present_damaged(BtrcGpuBatch* handle, BtrcGpuSurface* surfac
     }
     if ((surface == NULL) || (((const void*)surface->device) != ((const void*)batch->device))) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a present needs a surface of this GPU device")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a present needs a surface of this GPU device")));
         return __btrc_call_result_2;
     }
     if (!surface->frameLive) {
         bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a present was recorded for a surface with no acquired frame")));
+        (void)((__btrc_call_result_3 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a present was recorded for a surface with no acquired frame")));
         return __btrc_call_result_3;
     }
     if ((((unsigned int)rectCount) > ((unsigned int)0u)) && (rects == NULL)) {
         bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a damaged present needs its damage rectangle array")));
+        (void)((__btrc_call_result_4 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a damaged present needs its damage rectangle array")));
         return __btrc_call_result_4;
     }
     if ((((unsigned int)rectCount) == ((unsigned int)0u)) || (batch->device->driver->batch_present_damaged == ((const BtrcGpuDriver_batch_present_damaged_fn)0))) {
@@ -6419,7 +8081,7 @@ bool btrc_gpu_blas_gemm(BtrcGpuBatch* handle, const BtrcGpuBlasGemm* gemm, BtrcG
     }
     if (gemm == NULL) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GEMM needs its operands")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a GEMM needs its operands")));
         return __btrc_call_result_2;
     }
     if ((batch->device->driver->blas_gemm == ((const BtrcGpuDriver_blas_gemm_fn)0)) || (((unsigned int)(((unsigned int)batch->device->info.features) & ((unsigned int)BTRC_GPU_FEATURE_BLAS))) == ((unsigned int)0u))) {
@@ -6427,20 +8089,22 @@ bool btrc_gpu_blas_gemm(BtrcGpuBatch* handle, const BtrcGpuBlasGemm* gemm, BtrcG
         BtrcGpuError* __btrc_call_operand_3;
         int __btrc_call_operand_4;
         char* __btrc_call_operand_5;
-        const char* __btrc_call_operand_6;
-        const char* __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
         bool __btrc_call_result_8;
         (void)((__btrc_call_operand_3 = error));
         (void)((__btrc_call_operand_4 = BTRC_GPU_UNSUPPORTED));
         (void)((__btrc_call_operand_5 = "the %s device '%.60s' has no vendor GEMM"));
-        (void)((__btrc_call_operand_6 = front_backend_name(batch->device->driver->backend)));
-        (void)((__btrc_call_operand_7 = deviceName));
-        (void)((__btrc_call_result_8 = front_fail(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+        const char* __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = front_backend_name(batch->device->driver->backend)));
+        (void)((__btrc_call_operand_6 = driver_string(__btrc_call_result_9)));
+        (void)((__btrc_call_operand_7 = driver_string(deviceName)));
+        (void)((__btrc_call_result_8 = driver_error2(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
         return __btrc_call_result_8;
     }
-    bool __btrc_call_result_9;
-    (void)((__btrc_call_result_9 = front_validate_gemm(batch->device, gemm, error)));
-    if (!__btrc_call_result_9) {
+    bool __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = front_validate_gemm(batch->device, gemm, error)));
+    if (!__btrc_call_result_10) {
         return false;
     }
     (void)((forwarded = (*gemm)));
@@ -6461,7 +8125,17 @@ static inline FrontFusedEntry* front_fused_cache_get_or_create(FrontDevice* devi
         return found;
     }
     if (device->driver->fused_pipeline_create == ((const BtrcGpuDriver_fused_pipeline_create_fn)0)) {
-        (void)(front_fail(error, BTRC_GPU_UNSUPPORTED, "GPU backend '%s' does not implement fused stage pipelines", device->driver->name));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_3 = "GPU backend '%s' does not implement fused stage pipelines"));
+        (void)((__btrc_call_operand_4 = driver_string(device->driver->name)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return NULL;
     }
     BtrcGpuPipeline* pipe = (device->driver->fused_pipeline_create)(device->backend, desc, error);
@@ -6493,7 +8167,7 @@ static inline FrontFusedEntry* front_fused_cache_get_or_create(FrontDevice* devi
 bool btrc_gpu_batch_dispatch_fused(BtrcGpuBatch* batchHandle, uint32_t stageCount, const BtrcGpuShaderDescriptor** stages, const BtrcGpuArguments* stageArgs, BtrcGpuTexture* sourceTex, BtrcGpuTexture* destTex, BtrcGpuBuffer* sourceBuf, BtrcGpuBuffer* destBuf, uint32_t widthOrCount, uint32_t height, uint32_t elementByteSize, BtrcGpuError* error) {
     FrontBatch* batch = ((FrontBatch*)batchHandle);
     if ((batch == NULL) || (batch->device == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "fused dispatch requires a live GPU command batch"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "fused dispatch requires a live GPU command batch"));
         return false;
     }
     uint32_t shape = (((sourceTex != NULL) || (destTex != NULL)) ? BTRC_GPU_DISPATCH_PIXELS : BTRC_GPU_DISPATCH_ELEMENTS);
@@ -6510,7 +8184,7 @@ bool btrc_gpu_batch_dispatch_fused(BtrcGpuBatch* batchHandle, uint32_t stageCoun
     }
     uint8_t* uniforms = ((uint8_t*)calloc(1u, desc.totalUniformSize));
     if (uniforms == NULL) {
-        (void)(front_fail(error, BTRC_GPU_OUT_OF_MEMORY, "out of memory allocating fused stage uniform block"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of memory allocating fused stage uniform block"));
         return false;
     }
     uint32_t header[4] = {widthOrCount, ((((unsigned int)shape) == ((unsigned int)BTRC_GPU_DISPATCH_PIXELS)) ? ((unsigned int)height) : ((unsigned int)1u)), 1u, 0u};
@@ -6648,25 +8322,33 @@ static inline bool front_cpu_chain(uint32_t stageCount, const BtrcGpuShaderDescr
         uint32_t i = 0u;
         for (; (i < stageCount); ((void)(i++))) {
             if (((stages == NULL) || (stages[i] == NULL)) || (stages[i]->cpuEval == ((const BtrcGpuCpuStageFn)0))) {
-                bool __btrc_call_result_1;
-                (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_UNSUPPORTED, "stage %u does not provide a CPU evaluator", ((unsigned int)i))));
-                return __btrc_call_result_1;
+                BtrcGpuError* __btrc_call_operand_1;
+                int __btrc_call_operand_2;
+                char* __btrc_call_operand_3;
+                GpuErrorArg __btrc_call_operand_4;
+                bool __btrc_call_result_5;
+                (void)((__btrc_call_operand_1 = error));
+                (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
+                (void)((__btrc_call_operand_3 = "stage %u does not provide a CPU evaluator"));
+                (void)((__btrc_call_operand_4 = driver_number(i)));
+                (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+                return __btrc_call_result_5;
             }
         }
     }
     if ((((unsigned int)width) == ((unsigned int)0u)) || (((unsigned int)height) == ((unsigned int)0u))) {
         return true;
     }
-    uint64_t __btrc_call_operand_2;
-    uint64_t __btrc_call_operand_3;
-    bool __btrc_call_result_4;
-    (void)((__btrc_call_operand_2 = (((uint64_t)width) * ((uint64_t)height))));
-    (void)((__btrc_call_operand_3 = front_divide(((uint64_t)(~((size_t)0))), stride)));
-    (void)((__btrc_call_result_4 = (__btrc_call_operand_2 > __btrc_call_operand_3)));
-    if (__btrc_call_result_4) {
-        bool __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "CPU stage chain exceeds the addressable buffer size")));
-        return __btrc_call_result_5;
+    uint64_t __btrc_call_operand_6;
+    uint64_t __btrc_call_operand_7;
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_operand_6 = (((uint64_t)width) * ((uint64_t)height))));
+    (void)((__btrc_call_operand_7 = front_divide(((uint64_t)(~((size_t)0))), stride)));
+    (void)((__btrc_call_result_8 = (__btrc_call_operand_6 > __btrc_call_operand_7)));
+    if (__btrc_call_result_8) {
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CPU stage chain exceeds the addressable buffer size")));
+        return __btrc_call_result_9;
     }
     uint32_t cached = ((((unsigned int)stageCount) < ((unsigned int)BTRC_GPU_MAX_FUSED_STAGES)) ? ((unsigned int)stageCount) : ((unsigned int)BTRC_GPU_MAX_FUSED_STAGES));
     {
@@ -6697,10 +8379,10 @@ static inline bool front_cpu_chain(uint32_t stageCount, const BtrcGpuShaderDescr
                         }
                     }
                     (void)(memcpy((((uint8_t*)destination) + offset), item, stride));
-                    size_t __btrc_update_old_6;
-                    size_t __btrc_update_rhs_7;
-                    size_t __btrc_update_new_8;
-                    (void)(((__btrc_update_old_6 = offset), (__btrc_update_rhs_7 = ((size_t)stride)), (__btrc_update_new_8 = (__btrc_update_old_6 + __btrc_update_rhs_7)), (offset = __btrc_update_new_8), __btrc_update_new_8));
+                    size_t __btrc_update_old_10;
+                    size_t __btrc_update_rhs_11;
+                    size_t __btrc_update_new_12;
+                    (void)(((__btrc_update_old_10 = offset), (__btrc_update_rhs_11 = ((size_t)stride)), (__btrc_update_new_12 = (__btrc_update_old_10 + __btrc_update_rhs_11)), (offset = __btrc_update_new_12), __btrc_update_new_12));
                 }
             }
         }
@@ -6710,7 +8392,7 @@ static inline bool front_cpu_chain(uint32_t stageCount, const BtrcGpuShaderDescr
 
 bool btrc_gpu_stage_chain_execute_cpu_float4(uint32_t stageCount, const BtrcGpuShaderDescriptor** stages, const BtrcGpuArguments* stageArgs, const float* srcPixels, float* dstPixels, uint32_t width, uint32_t height, BtrcGpuError* error) {
     if ((srcPixels == NULL) || (dstPixels == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "CPU stage chain requires non-null source and destination pixel arrays"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CPU stage chain requires non-null source and destination pixel arrays"));
         return false;
     }
     float pixel[4];
@@ -6721,7 +8403,7 @@ bool btrc_gpu_stage_chain_execute_cpu_float4(uint32_t stageCount, const BtrcGpuS
 
 bool btrc_gpu_stage_chain_execute_cpu_elements(uint32_t stageCount, const BtrcGpuShaderDescriptor** stages, const BtrcGpuArguments* stageArgs, const void* srcData, void* dstData, uint32_t count, uint32_t elementByteSize, BtrcGpuError* error) {
     if ((((srcData == NULL) || (dstData == NULL)) || (((unsigned int)elementByteSize) == ((unsigned int)0u))) || (((unsigned int)elementByteSize) > ((unsigned int)256u))) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "CPU element stage chain requires valid buffers and 1..256 byte elements"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "CPU element stage chain requires valid buffers and 1..256 byte elements"));
         return false;
     }
     uint64_t element[32];
@@ -6795,31 +8477,33 @@ BtrcGpuTexture* btrc_gpu_texture_import_dmabuf(BtrcGpuDevice* handle, const Btrc
     BtrcGpuTextureDescriptor descriptor;
     BtrcGpuTexture* backend;
     if ((device == NULL) || (image == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "importing a DMA-BUF needs a device and a descriptor"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "importing a DMA-BUF needs a device and a descriptor"));
         return NULL;
     }
     if (device->driver->texture_import_dmabuf == ((const BtrcGpuDriver_texture_import_dmabuf_fn)0)) {
         BtrcGpuError* __btrc_call_operand_1;
         int __btrc_call_operand_2;
         char* __btrc_call_operand_3;
-        const char* __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_4;
         bool __btrc_call_result_5;
         (void)((__btrc_call_operand_1 = error));
         (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
         (void)((__btrc_call_operand_3 = "the %s GPU backend imports no DMA-BUF"));
-        (void)((__btrc_call_operand_4 = front_text(device->driver->name, "unnamed")));
-        (void)((__btrc_call_result_5 = front_fail(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        const char* __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = front_text(device->driver->name, "unnamed")));
+        (void)((__btrc_call_operand_4 = driver_string(__btrc_call_result_6)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
         (void)(__btrc_call_result_5);
         return NULL;
     }
-    bool __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = front_describe_dma((&device->info), image, (&descriptor), error)));
-    if (!__btrc_call_result_6) {
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = front_describe_dma((&device->info), image, (&descriptor), error)));
+    if (!__btrc_call_result_7) {
         return NULL;
     }
-    BtrcGpuTexture* __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = (device->driver->texture_import_dmabuf)(device->backend, (&descriptor), image, error)));
-    (void)((backend = __btrc_call_result_7));
+    BtrcGpuTexture* __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = (device->driver->texture_import_dmabuf)(device->backend, (&descriptor), image, error)));
+    (void)((backend = __btrc_call_result_8));
     BtrcGpuTexture* result = front_wrap_texture(device, backend, (&descriptor), false, error);
     return result;
 }
@@ -6831,31 +8515,33 @@ BtrcGpuTexture* btrc_gpu_texture_create_shared(BtrcGpuDevice* handle, const Btrc
         (void)(front_clear_shared(shared));
     }
     if (((device == NULL) || (descriptor == NULL)) || (shared == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "creating a shared GPU texture needs a device, a descriptor and a shared handle"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "creating a shared GPU texture needs a device, a descriptor and a shared handle"));
         return NULL;
     }
     if ((((unsigned int)(((unsigned int)device->info.features) & ((unsigned int)BTRC_GPU_FEATURE_SHARED_TEXTURE))) == ((unsigned int)0u)) || (device->driver->texture_create_shared == ((const BtrcGpuDriver_texture_create_shared_fn)0))) {
         BtrcGpuError* __btrc_call_operand_1;
         int __btrc_call_operand_2;
         char* __btrc_call_operand_3;
-        const char* __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_4;
         bool __btrc_call_result_5;
         (void)((__btrc_call_operand_1 = error));
         (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
         (void)((__btrc_call_operand_3 = "the %s GPU backend creates no shared textures"));
-        (void)((__btrc_call_operand_4 = front_text(device->driver->name, "unnamed")));
-        (void)((__btrc_call_result_5 = front_fail(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        const char* __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = front_text(device->driver->name, "unnamed")));
+        (void)((__btrc_call_operand_4 = driver_string(__btrc_call_result_6)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
         (void)(__btrc_call_result_5);
         return NULL;
     }
-    bool __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = front_validate_shared((&device->info), descriptor, error)));
-    if (!__btrc_call_result_6) {
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = front_validate_shared((&device->info), descriptor, error)));
+    if (!__btrc_call_result_7) {
         return NULL;
     }
-    BtrcGpuTexture* __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = (device->driver->texture_create_shared)(device->backend, descriptor, shared, error)));
-    (void)((backend = __btrc_call_result_7));
+    BtrcGpuTexture* __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = (device->driver->texture_create_shared)(device->backend, descriptor, shared, error)));
+    (void)((backend = __btrc_call_result_8));
     BtrcGpuTexture* result = front_wrap_texture(device, backend, descriptor, true, error);
     if (result == NULL) {
         (void)(front_clear_shared(shared));
@@ -6914,33 +8600,47 @@ BtrcGpuOcclusionPool* btrc_gpu_occlusion_pool_create(BtrcGpuDevice* deviceHandle
     BtrcGpuOcclusionPool* backend;
     FrontOcclusionPool* pool;
     if (device == NULL) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "creating an occlusion query pool needs a GPU device"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "creating an occlusion query pool needs a GPU device"));
         return NULL;
     }
     if ((((unsigned int)count) == ((unsigned int)0u)) || (((unsigned int)count) > ((unsigned int)FRONT_MAX_OCCLUSION_QUERIES))) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "an occlusion query pool needs 1 to %u slots, not %u", ((unsigned int)FRONT_MAX_OCCLUSION_QUERIES), ((unsigned int)count)));
+        BtrcGpuError* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_3 = "an occlusion query pool needs 1 to %u slots, not %u"));
+        (void)((__btrc_call_operand_4 = driver_number(FRONT_MAX_OCCLUSION_QUERIES)));
+        (void)((__btrc_call_operand_5 = driver_number(count)));
+        (void)((__btrc_call_result_6 = driver_error2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        (void)(__btrc_call_result_6);
         return NULL;
     }
     if ((((((unsigned int)(((unsigned int)device->info.features) & ((unsigned int)BTRC_GPU_FEATURE_RENDER))) == ((unsigned int)0u)) || (device->driver->occlusion_pool_create == ((const BtrcGpuDriver_occlusion_pool_create_fn)0))) || (device->driver->occlusion_pool_destroy == ((const BtrcGpuDriver_occlusion_pool_destroy_fn)0))) || (device->driver->occlusion_pool_read == ((const BtrcGpuDriver_occlusion_pool_read_fn)0))) {
         const char* deviceName = device->info.name;
-        BtrcGpuError* __btrc_call_operand_1;
-        int __btrc_call_operand_2;
-        char* __btrc_call_operand_3;
-        const char* __btrc_call_operand_4;
-        const char* __btrc_call_operand_5;
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_operand_1 = error));
-        (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_3 = "the %s device '%.60s' does not support occlusion query pools"));
-        (void)((__btrc_call_operand_4 = front_backend_name(device->driver->backend)));
-        (void)((__btrc_call_operand_5 = deviceName));
-        (void)((__btrc_call_result_6 = front_fail(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
-        (void)(__btrc_call_result_6);
+        BtrcGpuError* __btrc_call_operand_7;
+        int __btrc_call_operand_8;
+        char* __btrc_call_operand_9;
+        GpuErrorArg __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_operand_7 = error));
+        (void)((__btrc_call_operand_8 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_9 = "the %s device '%.60s' does not support occlusion query pools"));
+        const char* __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = front_backend_name(device->driver->backend)));
+        (void)((__btrc_call_operand_10 = driver_string(__btrc_call_result_13)));
+        (void)((__btrc_call_operand_11 = driver_string(deviceName)));
+        (void)((__btrc_call_result_12 = driver_error2(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+        (void)(__btrc_call_result_12);
         return NULL;
     }
-    BtrcGpuOcclusionPool* __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = (device->driver->occlusion_pool_create)(device->backend, count, error)));
-    (void)((backend = __btrc_call_result_7));
+    BtrcGpuOcclusionPool* __btrc_call_result_14;
+    (void)((__btrc_call_result_14 = (device->driver->occlusion_pool_create)(device->backend, count, error)));
+    (void)((backend = __btrc_call_result_14));
     if (backend == NULL) {
         return NULL;
     }
@@ -6971,38 +8671,52 @@ bool btrc_gpu_occlusion_pool_reset(BtrcGpuDevice* deviceHandle, BtrcGpuOcclusion
     FrontOcclusionPool* pool = ((FrontOcclusionPool*)((void*)poolHandle));
     if ((device == NULL) || (pool == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "resetting an occlusion query pool needs a GPU device and a pool")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "resetting an occlusion query pool needs a GPU device and a pool")));
         return __btrc_call_result_1;
     }
     if (((const void*)pool->device) != ((const void*)device)) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device")));
         return __btrc_call_result_2;
     }
     if ((first > pool->count) || (count > (pool->count - first))) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion query range [%u, %u) lies outside the pool's %u slots", ((unsigned int)first), ((unsigned int)(first + count)), ((unsigned int)pool->count))));
-        return __btrc_call_result_3;
+        BtrcGpuError* __btrc_call_operand_3;
+        int __btrc_call_operand_4;
+        char* __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_operand_3 = error));
+        (void)((__btrc_call_operand_4 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_5 = "occlusion query range [%u, %u) lies outside the pool's %u slots"));
+        (void)((__btrc_call_operand_6 = driver_number(first)));
+        (void)((__btrc_call_operand_7 = driver_number((first + count))));
+        (void)((__btrc_call_operand_8 = driver_number(pool->count)));
+        (void)((__btrc_call_result_9 = driver_error3(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+        return __btrc_call_result_9;
     }
     if (((unsigned int)count) == ((unsigned int)0u)) {
         return true;
     }
     if (device->driver->occlusion_pool_reset == ((const BtrcGpuDriver_occlusion_pool_reset_fn)0)) {
-        BtrcGpuError* __btrc_call_operand_4;
-        int __btrc_call_operand_5;
-        char* __btrc_call_operand_6;
-        const char* __btrc_call_operand_7;
-        bool __btrc_call_result_8;
-        (void)((__btrc_call_operand_4 = error));
-        (void)((__btrc_call_operand_5 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_6 = "the %s backend does not support resetting occlusion query pools"));
-        (void)((__btrc_call_operand_7 = front_backend_name(device->driver->backend)));
-        (void)((__btrc_call_result_8 = front_fail(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
-        return __btrc_call_result_8;
+        BtrcGpuError* __btrc_call_operand_10;
+        int __btrc_call_operand_11;
+        char* __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_operand_10 = error));
+        (void)((__btrc_call_operand_11 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_12 = "the %s backend does not support resetting occlusion query pools"));
+        const char* __btrc_call_result_15;
+        (void)((__btrc_call_result_15 = front_backend_name(device->driver->backend)));
+        (void)((__btrc_call_operand_13 = driver_string(__btrc_call_result_15)));
+        (void)((__btrc_call_result_14 = driver_error1(__btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+        return __btrc_call_result_14;
     }
-    bool __btrc_call_result_9;
-    (void)((__btrc_call_result_9 = (device->driver->occlusion_pool_reset)(device->backend, pool->backend, first, count, error)));
-    return __btrc_call_result_9;
+    bool __btrc_call_result_16;
+    (void)((__btrc_call_result_16 = (device->driver->occlusion_pool_reset)(device->backend, pool->backend, first, count, error)));
+    return __btrc_call_result_16;
 }
 
 bool btrc_gpu_occlusion_pool_read(BtrcGpuDevice* deviceHandle, BtrcGpuOcclusionPool* poolHandle, uint32_t first, uint32_t count, uint64_t* outSamples, BtrcGpuError* error) {
@@ -7010,43 +8724,65 @@ bool btrc_gpu_occlusion_pool_read(BtrcGpuDevice* deviceHandle, BtrcGpuOcclusionP
     FrontOcclusionPool* pool = ((FrontOcclusionPool*)((void*)poolHandle));
     if ((device == NULL) || (pool == NULL)) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "reading an occlusion query pool needs a GPU device and a pool")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "reading an occlusion query pool needs a GPU device and a pool")));
         return __btrc_call_result_1;
     }
     if (((const void*)pool->device) != ((const void*)device)) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device")));
+        (void)((__btrc_call_result_2 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the occlusion query pool belongs to another GPU device")));
         return __btrc_call_result_2;
     }
     if ((first > pool->count) || (count > (pool->count - first))) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "occlusion query range [%u, %u) lies outside the pool's %u slots", ((unsigned int)first), ((unsigned int)(first + count)), ((unsigned int)pool->count))));
-        return __btrc_call_result_3;
+        BtrcGpuError* __btrc_call_operand_3;
+        int __btrc_call_operand_4;
+        char* __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
+        bool __btrc_call_result_9;
+        (void)((__btrc_call_operand_3 = error));
+        (void)((__btrc_call_operand_4 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_5 = "occlusion query range [%u, %u) lies outside the pool's %u slots"));
+        (void)((__btrc_call_operand_6 = driver_number(first)));
+        (void)((__btrc_call_operand_7 = driver_number((first + count))));
+        (void)((__btrc_call_operand_8 = driver_number(pool->count)));
+        (void)((__btrc_call_result_9 = driver_error3(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+        return __btrc_call_result_9;
     }
     if (((unsigned int)count) == ((unsigned int)0u)) {
         return true;
     }
     if (outSamples == NULL) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "reading %u occlusion queries needs an output sample array", ((unsigned int)count))));
-        return __btrc_call_result_4;
+        BtrcGpuError* __btrc_call_operand_10;
+        int __btrc_call_operand_11;
+        char* __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_operand_10 = error));
+        (void)((__btrc_call_operand_11 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_12 = "reading %u occlusion queries needs an output sample array"));
+        (void)((__btrc_call_operand_13 = driver_number(count)));
+        (void)((__btrc_call_result_14 = driver_error1(__btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+        return __btrc_call_result_14;
     }
     if (device->driver->occlusion_pool_read == ((const BtrcGpuDriver_occlusion_pool_read_fn)0)) {
-        BtrcGpuError* __btrc_call_operand_5;
-        int __btrc_call_operand_6;
-        char* __btrc_call_operand_7;
-        const char* __btrc_call_operand_8;
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_operand_5 = error));
-        (void)((__btrc_call_operand_6 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_7 = "the %s backend does not support reading occlusion query pools"));
-        (void)((__btrc_call_operand_8 = front_backend_name(device->driver->backend)));
-        (void)((__btrc_call_result_9 = front_fail(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
-        return __btrc_call_result_9;
+        BtrcGpuError* __btrc_call_operand_15;
+        int __btrc_call_operand_16;
+        char* __btrc_call_operand_17;
+        GpuErrorArg __btrc_call_operand_18;
+        bool __btrc_call_result_19;
+        (void)((__btrc_call_operand_15 = error));
+        (void)((__btrc_call_operand_16 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_17 = "the %s backend does not support reading occlusion query pools"));
+        const char* __btrc_call_result_20;
+        (void)((__btrc_call_result_20 = front_backend_name(device->driver->backend)));
+        (void)((__btrc_call_operand_18 = driver_string(__btrc_call_result_20)));
+        (void)((__btrc_call_result_19 = driver_error1(__btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
+        return __btrc_call_result_19;
     }
-    bool __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = (device->driver->occlusion_pool_read)(device->backend, pool->backend, first, count, outSamples, error)));
-    return __btrc_call_result_10;
+    bool __btrc_call_result_21;
+    (void)((__btrc_call_result_21 = (device->driver->occlusion_pool_read)(device->backend, pool->backend, first, count, outSamples, error)));
+    return __btrc_call_result_21;
 }
 
 static inline const BtrcGpuRenderStageDriver* front_stage_driver(FrontDevice* device, bool mesh) {
@@ -7209,7 +8945,7 @@ static inline BtrcGpuPipeline* front_create_render(BtrcGpuDevice* handle, const 
     FrontPipeline* pipeline;
     size_t labelSize;
     if ((device == NULL) || (descriptor == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "creating a GPU render pipeline needs a device and a descriptor"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "creating a GPU render pipeline needs a device and a descriptor"));
         return NULL;
     }
     const char* deviceName = device->info.name;
@@ -7217,15 +8953,17 @@ static inline BtrcGpuPipeline* front_create_render(BtrcGpuDevice* handle, const 
         BtrcGpuError* __btrc_call_operand_1;
         int __btrc_call_operand_2;
         char* __btrc_call_operand_3;
-        const char* __btrc_call_operand_4;
-        const char* __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
         bool __btrc_call_result_6;
         (void)((__btrc_call_operand_1 = error));
         (void)((__btrc_call_operand_2 = BTRC_GPU_UNSUPPORTED));
         (void)((__btrc_call_operand_3 = "the %s device '%.60s' has no vertex and pixel stages"));
-        (void)((__btrc_call_operand_4 = front_backend_name(device->driver->backend)));
-        (void)((__btrc_call_operand_5 = deviceName));
-        (void)((__btrc_call_result_6 = front_fail(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        const char* __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = front_backend_name(device->driver->backend)));
+        (void)((__btrc_call_operand_4 = driver_string(__btrc_call_result_7)));
+        (void)((__btrc_call_operand_5 = driver_string(deviceName)));
+        (void)((__btrc_call_result_6 = driver_error2(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
         (void)(__btrc_call_result_6);
         return NULL;
     }
@@ -7235,45 +8973,49 @@ static inline BtrcGpuPipeline* front_create_render(BtrcGpuDevice* handle, const 
     bool mesh = ((stages != NULL) && (stages->mesh != NULL));
     if (stages != NULL) {
         if ((mesh && (((input != NULL) || (stages->geometry != NULL)) || (((unsigned long long)stages->geometryInputHash) != ((unsigned long long)0u)))) || ((!mesh) && (((input == NULL) || (stages->geometry == NULL)) || (stages->object != NULL)))) {
-            (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a staged pipeline requires vertex + geometry or mesh with an optional object stage"));
+            (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a staged pipeline requires vertex + geometry or mesh with an optional object stage"));
             return NULL;
         }
         uint32_t feature = (mesh ? BTRC_GPU_FEATURE_MESH : BTRC_GPU_FEATURE_GEOMETRY);
         if (((unsigned int)(device->info.features & feature)) == ((unsigned int)0u)) {
-            BtrcGpuError* __btrc_call_operand_7;
-            int __btrc_call_operand_8;
-            char* __btrc_call_operand_9;
-            const char* __btrc_call_operand_10;
-            const char* __btrc_call_operand_11;
-            const char* __btrc_call_operand_12;
-            bool __btrc_call_result_13;
-            (void)((__btrc_call_operand_7 = error));
-            (void)((__btrc_call_operand_8 = BTRC_GPU_UNSUPPORTED));
-            (void)((__btrc_call_operand_9 = "the %s device '%.60s' does not offer %s shaders"));
-            (void)((__btrc_call_operand_10 = front_backend_name(device->driver->backend)));
-            (void)((__btrc_call_operand_11 = deviceName));
-            (void)((__btrc_call_operand_12 = front_feature_name(feature)));
-            (void)((__btrc_call_result_13 = front_fail(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
-            (void)(__btrc_call_result_13);
+            BtrcGpuError* __btrc_call_operand_8;
+            int __btrc_call_operand_9;
+            char* __btrc_call_operand_10;
+            GpuErrorArg __btrc_call_operand_11;
+            GpuErrorArg __btrc_call_operand_12;
+            GpuErrorArg __btrc_call_operand_13;
+            bool __btrc_call_result_14;
+            (void)((__btrc_call_operand_8 = error));
+            (void)((__btrc_call_operand_9 = BTRC_GPU_UNSUPPORTED));
+            (void)((__btrc_call_operand_10 = "the %s device '%.60s' does not offer %s shaders"));
+            const char* __btrc_call_result_15;
+            (void)((__btrc_call_result_15 = front_backend_name(device->driver->backend)));
+            (void)((__btrc_call_operand_11 = driver_string(__btrc_call_result_15)));
+            (void)((__btrc_call_operand_12 = driver_string(deviceName)));
+            const char* __btrc_call_result_16;
+            (void)((__btrc_call_result_16 = front_feature_name(feature)));
+            (void)((__btrc_call_operand_13 = driver_string(__btrc_call_result_16)));
+            (void)((__btrc_call_result_14 = driver_error3(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+            (void)(__btrc_call_result_14);
             return NULL;
         }
-        const BtrcGpuRenderStageDriver* __btrc_call_result_14;
-        (void)((__btrc_call_result_14 = front_stage_driver(device, mesh)));
-        (void)((stageDriver = __btrc_call_result_14));
+        const BtrcGpuRenderStageDriver* __btrc_call_result_17;
+        (void)((__btrc_call_result_17 = front_stage_driver(device, mesh)));
+        (void)((stageDriver = __btrc_call_result_17));
         if (stageDriver == NULL) {
-            (void)(front_fail(error, BTRC_GPU_UNSUPPORTED, "the GPU driver lacks a compatible render stages extension"));
+            (void)(driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "the GPU driver lacks a compatible render stages extension"));
             return NULL;
         }
         if (mesh) {
             (void)((input = stages->mesh));
         }
-        const BtrcGpuShaderDescriptor* __btrc_call_result_15;
-        (void)((__btrc_call_result_15 = front_extra_stage(stages)));
-        (void)((extra = __btrc_call_result_15));
+        const BtrcGpuShaderDescriptor* __btrc_call_result_18;
+        (void)((__btrc_call_result_18 = front_extra_stage(stages)));
+        (void)((extra = __btrc_call_result_18));
     }
-    bool __btrc_call_result_16;
-    (void)((__btrc_call_result_16 = front_validate_render((&device->info), device->driver->backend, descriptor, stages, input, extra, mesh, error)));
-    if (!__btrc_call_result_16) {
+    bool __btrc_call_result_19;
+    (void)((__btrc_call_result_19 = front_validate_render((&device->info), device->driver->backend, descriptor, stages, input, extra, mesh, error)));
+    if (!__btrc_call_result_19) {
         return NULL;
     }
     (void)((labelSize = ((descriptor->label == NULL) ? ((size_t)0) : (strlen(descriptor->label) + ((size_t)1)))));
@@ -7305,14 +9047,14 @@ static inline BtrcGpuPipeline* front_create_render(BtrcGpuDevice* handle, const 
         (void)(memcpy(label, descriptor->label, labelSize));
         (void)((pipeline->descriptor.label = label));
     }
-    bool __btrc_cond_value_17;
-    __btrc_cond_value_17 = (!(!(((((unsigned int)input->specializationCount) == ((unsigned int)0u)) && ((extra == NULL) || (((unsigned int)extra->specializationCount) == ((unsigned int)0u)))) && ((descriptor->pixel == NULL) || (((unsigned int)descriptor->pixel->specializationCount) == ((unsigned int)0u))))));
-    if (__btrc_cond_value_17) {
-        BtrcGpuPipeline* __btrc_call_result_18;
-        (void)((__btrc_call_result_18 = front_render_variant(pipeline, NULL, error)));
-        __btrc_cond_value_17 = (!(!(__btrc_call_result_18 == NULL)));
+    bool __btrc_cond_value_20;
+    __btrc_cond_value_20 = (!(!(((((unsigned int)input->specializationCount) == ((unsigned int)0u)) && ((extra == NULL) || (((unsigned int)extra->specializationCount) == ((unsigned int)0u)))) && ((descriptor->pixel == NULL) || (((unsigned int)descriptor->pixel->specializationCount) == ((unsigned int)0u))))));
+    if (__btrc_cond_value_20) {
+        BtrcGpuPipeline* __btrc_call_result_21;
+        (void)((__btrc_call_result_21 = front_render_variant(pipeline, NULL, error)));
+        __btrc_cond_value_20 = (!(!(__btrc_call_result_21 == NULL)));
     }
-    if (__btrc_cond_value_17) {
+    if (__btrc_cond_value_20) {
         (void)(free(pipeline));
         return NULL;
     }
@@ -7327,7 +9069,7 @@ BtrcGpuPipeline* btrc_gpu_render_pipeline_create(BtrcGpuDevice* handle, const Bt
 
 BtrcGpuPipeline* btrc_gpu_render_pipeline_create_stages(BtrcGpuDevice* handle, const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuRenderStages* stages, BtrcGpuError* error) {
     if (((stages == NULL) || (((unsigned int)stages->version) != ((unsigned int)BTRC_GPU_RENDER_STAGES_API))) || (((size_t)stages->size) < sizeof(BtrcGpuRenderStages))) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "missing or incompatible GPU render stages record"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "missing or incompatible GPU render stages record"));
         return NULL;
     }
     BtrcGpuPipeline* __btrc_call_result_1;
@@ -7391,19 +9133,27 @@ bool btrc_gpu_batch_draw_mesh(BtrcGpuBatch* handle, BtrcGpuPipeline* pipelineHan
     }
     uint32_t limit = batch->device->info.maxWorkgroupsPerDimension;
     if ((((unsigned int)limit) != ((unsigned int)0u)) && (((x > limit) || (y > limit)) || (z > limit))) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a mesh grid exceeds the device limit of %u groups per dimension", ((unsigned int)limit))));
-        return __btrc_call_result_2;
+        BtrcGpuError* __btrc_call_operand_2;
+        int __btrc_call_operand_3;
+        char* __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_operand_2 = error));
+        (void)((__btrc_call_operand_3 = BTRC_GPU_INVALID_ARGUMENT));
+        (void)((__btrc_call_operand_4 = "a mesh grid exceeds the device limit of %u groups per dimension"));
+        (void)((__btrc_call_operand_5 = driver_number(limit)));
+        (void)((__btrc_call_result_6 = driver_error1(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        return __btrc_call_result_6;
     }
     BtrcGpuPipeline* variant = front_render_variant(pipeline, (&call.forwarded), error);
-    bool __btrc_cond_value_3;
-    __btrc_cond_value_3 = (!(!(variant != NULL)));
-    if (__btrc_cond_value_3) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = (pipeline->stageDriver->draw_mesh)(batch->backend, variant, (&call.forwarded.base), x, y, z, error)));
-        __btrc_cond_value_3 = (!(!__btrc_call_result_4));
+    bool __btrc_cond_value_7;
+    __btrc_cond_value_7 = (!(!(variant != NULL)));
+    if (__btrc_cond_value_7) {
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = (pipeline->stageDriver->draw_mesh)(batch->backend, variant, (&call.forwarded.base), x, y, z, error)));
+        __btrc_cond_value_7 = (!(!__btrc_call_result_8));
     }
-    bool drawn = __btrc_cond_value_3;
+    bool drawn = __btrc_cond_value_7;
     if (drawn) {
         (void)(front_batch_note_call_writes(batch, (&call)));
     }
@@ -7448,43 +9198,45 @@ bool btrc_gpu_batch_draw_mesh_indirect(BtrcGpuBatch* handle, BtrcGpuPipeline* pi
         return false;
     }
     const BtrcGpuRenderStageDriver* driver = pipeline->stageDriver;
-    bool __btrc_cond_value_8;
-    __btrc_cond_value_8 = (!(!(((unsigned int)(((unsigned int)batch->device->info.features) & ((unsigned int)BTRC_GPU_FEATURE_MESH_INDIRECT))) == ((unsigned int)0u))));
-    if (!__btrc_cond_value_8) {
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = front_has_draw_mesh_indirect(driver)));
-        __btrc_cond_value_8 = (!(!(!__btrc_call_result_9)));
+    bool __btrc_cond_value_9;
+    __btrc_cond_value_9 = (!(!(((unsigned int)(((unsigned int)batch->device->info.features) & ((unsigned int)BTRC_GPU_FEATURE_MESH_INDIRECT))) == ((unsigned int)0u))));
+    if (!__btrc_cond_value_9) {
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = front_has_draw_mesh_indirect(driver)));
+        __btrc_cond_value_9 = (!(!(!__btrc_call_result_10)));
     }
-    if (__btrc_cond_value_8) {
+    if (__btrc_cond_value_9) {
         const char* deviceName = batch->device->info.name;
         BtrcGpuError* __btrc_call_operand_2;
         int __btrc_call_operand_3;
         char* __btrc_call_operand_4;
-        const char* __btrc_call_operand_5;
-        const char* __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
         bool __btrc_call_result_7;
         (void)((__btrc_call_operand_2 = error));
         (void)((__btrc_call_operand_3 = BTRC_GPU_UNSUPPORTED));
         (void)((__btrc_call_operand_4 = "the %s device '%.60s' has no indirect mesh draws"));
-        (void)((__btrc_call_operand_5 = front_backend_name(batch->device->driver->backend)));
-        (void)((__btrc_call_operand_6 = deviceName));
-        (void)((__btrc_call_result_7 = front_fail(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+        const char* __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = front_backend_name(batch->device->driver->backend)));
+        (void)((__btrc_call_operand_5 = driver_string(__btrc_call_result_8)));
+        (void)((__btrc_call_operand_6 = driver_string(deviceName)));
+        (void)((__btrc_call_result_7 = driver_error2(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
         return __btrc_call_result_7;
     }
-    bool __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = front_indirect_draw_records(batch, indirect, offset, drawCount, stride, 12u, error)));
-    if (!__btrc_call_result_10) {
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = front_indirect_draw_records(batch, indirect, offset, drawCount, stride, 12u, error)));
+    if (!__btrc_call_result_11) {
         return false;
     }
     BtrcGpuPipeline* variant = front_render_variant(pipeline, (&call.forwarded), error);
-    bool __btrc_cond_value_11;
-    __btrc_cond_value_11 = (!(!(variant != NULL)));
-    if (__btrc_cond_value_11) {
-        bool __btrc_call_result_12;
-        (void)((__btrc_call_result_12 = (driver->draw_mesh_indirect)(batch->backend, variant, (&call.forwarded.base), indirect->backend, offset, drawCount, stride, error)));
-        __btrc_cond_value_11 = (!(!__btrc_call_result_12));
+    bool __btrc_cond_value_12;
+    __btrc_cond_value_12 = (!(!(variant != NULL)));
+    if (__btrc_cond_value_12) {
+        bool __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = (driver->draw_mesh_indirect)(batch->backend, variant, (&call.forwarded.base), indirect->backend, offset, drawCount, stride, error)));
+        __btrc_cond_value_12 = (!(!__btrc_call_result_13));
     }
-    bool drawn = __btrc_cond_value_11;
+    bool drawn = __btrc_cond_value_12;
     if (drawn) {
         (void)(front_batch_note_call_writes(batch, (&call)));
     }
@@ -7578,41 +9330,43 @@ static inline void front_load_device_info(FrontDevice* device) {
 BtrcGpuDevice* btrc_gpu_device_adopt(const BtrcGpuDriver* driver, BtrcGpuDevice* backendDevice, BtrcGpuError* error) {
     FrontDevice* device;
     if ((driver == NULL) || (backendDevice == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "adopting a GPU device needs a driver table and a backend device"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "adopting a GPU device needs a driver table and a backend device"));
         return NULL;
     }
     if (((unsigned int)driver->abi) != ((unsigned int)BTRC_GPU_DRIVER_ABI)) {
         BtrcGpuError* __btrc_call_operand_1;
         int __btrc_call_operand_2;
         char* __btrc_call_operand_3;
-        const char* __btrc_call_operand_4;
-        unsigned int __btrc_call_operand_5;
-        unsigned int __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
         bool __btrc_call_result_7;
         (void)((__btrc_call_operand_1 = error));
         (void)((__btrc_call_operand_2 = BTRC_GPU_UNAVAILABLE));
         (void)((__btrc_call_operand_3 = "the %s GPU backend implements driver ABI %u; this runtime implements %u"));
-        (void)((__btrc_call_operand_4 = front_text(driver->name, "unnamed")));
-        (void)((__btrc_call_operand_5 = ((unsigned int)driver->abi)));
-        (void)((__btrc_call_operand_6 = ((unsigned int)BTRC_GPU_DRIVER_ABI)));
-        (void)((__btrc_call_result_7 = front_fail(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+        const char* __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = front_text(driver->name, "unnamed")));
+        (void)((__btrc_call_operand_4 = driver_string(__btrc_call_result_8)));
+        (void)((__btrc_call_operand_5 = driver_number(driver->abi)));
+        (void)((__btrc_call_operand_6 = driver_number(BTRC_GPU_DRIVER_ABI)));
+        (void)((__btrc_call_result_7 = driver_error3(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
         (void)(__btrc_call_result_7);
         return NULL;
     }
-    FrontDevice* __btrc_call_result_8;
-    (void)((__btrc_call_result_8 = front_init_device()));
-    (void)((device = __btrc_call_result_8));
+    FrontDevice* __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = front_init_device()));
+    (void)((device = __btrc_call_result_9));
     if (device == NULL) {
         (void)((driver->device_close)(backendDevice));
         (void)(front_out_of_memory(error));
         return NULL;
     }
-    _Atomic(unsigned int)* __btrc_call_result_9;
-    (void)((__btrc_call_result_9 = front_device_refs(device)));
-    (void)(atomic_init((&__btrc_call_result_9[0]), 1u));
-    _Atomic(bool)* __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = front_upload_gate(device)));
-    (void)(atomic_init((&__btrc_call_result_10[0]), false));
+    _Atomic(unsigned int)* __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = front_device_refs(device)));
+    (void)(atomic_init((&__btrc_call_result_10[0]), 1u));
+    _Atomic(bool)* __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = front_upload_gate(device)));
+    (void)(atomic_init((&__btrc_call_result_11[0]), false));
     (void)((device->driver = driver));
     (void)((device->backend = backendDevice));
     (void)((device->upload.nextFlush = 1u));
@@ -7706,7 +9460,7 @@ bool btrc_gpu_device_wait_idle(BtrcGpuDevice* handle, uint64_t timeoutNanosecond
     FrontDevice* device = ((FrontDevice*)((void*)handle));
     if (device == NULL) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "waiting for a GPU device needs the device")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "waiting for a GPU device needs the device")));
         return __btrc_call_result_1;
     }
     bool __btrc_call_result_2;
@@ -7776,7 +9530,7 @@ enum BtrcGpuFenceState btrc_gpu_fence_state(BtrcGpuFence* handle) {
 
 enum BtrcGpuFenceState btrc_gpu_fence_wait(BtrcGpuFence* handle, uint64_t timeout, BtrcGpuError* error) {
     if (handle == NULL) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "waiting for GPU work needs its fence"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "waiting for GPU work needs its fence"));
         return BTRC_GPU_FENCE_FAILED;
     }
     FrontFence* fence = ((FrontFence*)((void*)handle));
@@ -7828,7 +9582,7 @@ BtrcGpuBatch* btrc_gpu_batch_begin(BtrcGpuDevice* handle, BtrcGpuError* error) {
     FrontBatch* batch;
     BtrcGpuBatch* backend;
     if (device == NULL) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "beginning a GPU batch needs a device"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "beginning a GPU batch needs a device"));
         return NULL;
     }
     BtrcGpuBatch* __btrc_call_result_1;
@@ -7867,7 +9621,7 @@ void btrc_gpu_batch_discard(BtrcGpuBatch* handle) {
 BtrcGpuFence* btrc_gpu_batch_submit(BtrcGpuBatch* handle, BtrcGpuError* error) {
     FrontBatch* batch = ((FrontBatch*)((void*)handle));
     if (batch == NULL) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "submitting a GPU batch needs the batch"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "submitting a GPU batch needs the batch"));
         return NULL;
     }
     bool __btrc_call_result_1;
@@ -7889,7 +9643,7 @@ static inline BtrcGpuFence* front_batch_submit(BtrcGpuBatch* handle, BtrcGpuErro
                 (void)(((*error) = batch->deferred));
             }
         } else {
-            (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU batch was submitted with its render pass still open"));
+            (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a GPU batch was submitted with its render pass still open"));
         }
         (void)(btrc_gpu_batch_discard(handle));
         return NULL;
@@ -8180,6 +9934,67 @@ static inline const char* front_path_tail(const char* path) {
     return ((length > ((size_t)120)) ? (path + (length - ((size_t)120))) : path);
 }
 
+static inline void front_file_failure(BtrcGpuError* error, bool reading, const char* path, const char* detail, uint32_t code) {
+    GpuErrorArg __btrc_cond_value_1;
+    if (reading) {
+        GpuErrorArg __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = driver_string("read")));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    } else {
+        GpuErrorArg __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = driver_string("open")));
+        __btrc_cond_value_1 = __btrc_call_result_3;
+    }
+    GpuErrorArg operation = __btrc_cond_value_1;
+    uint32_t status = (reading ? BTRC_GPU_INTERNAL : BTRC_GPU_INVALID_ARGUMENT);
+    GpuErrorArg __btrc_cond_value_4;
+    if (detail != NULL) {
+        GpuErrorArg __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = driver_string(detail)));
+        __btrc_cond_value_4 = __btrc_call_result_5;
+    } else {
+        GpuErrorArg __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = driver_number(code)));
+        __btrc_cond_value_4 = __btrc_call_result_6;
+    }
+    GpuErrorArg cause = __btrc_cond_value_4;
+    GpuErrorArg __btrc_call_operand_7;
+    GpuErrorArg __btrc_call_operand_8;
+    GpuErrorArg __btrc_call_operand_9;
+    (void)((__btrc_call_operand_7 = operation));
+    const char* __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = front_path_tail(path)));
+    (void)((__btrc_call_operand_8 = driver_string(__btrc_call_result_10)));
+    (void)((__btrc_call_operand_9 = cause));
+    GpuErrorArg fields[3] = {__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9};
+    if (detail != NULL) {
+        BtrcGpuError* __btrc_call_operand_11;
+        uint32_t __btrc_call_operand_12;
+        char* __btrc_call_operand_13;
+        btrc_Span_GpuErrorArg __btrc_call_operand_14;
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_operand_11 = error));
+        (void)((__btrc_call_operand_12 = status));
+        (void)((__btrc_call_operand_13 = "cannot %s '%.120s': %.60s"));
+        (void)((__btrc_call_operand_14 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)3)}));
+        (void)((__btrc_call_result_15 = driver_error(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14)));
+        (void)(__btrc_call_result_15);
+    } else {
+        BtrcGpuError* __btrc_call_operand_16;
+        uint32_t __btrc_call_operand_17;
+        char* __btrc_call_operand_18;
+        btrc_Span_GpuErrorArg __btrc_call_operand_19;
+        bool __btrc_call_result_20;
+        (void)((__btrc_call_operand_16 = error));
+        (void)((__btrc_call_operand_17 = status));
+        (void)((__btrc_call_operand_18 = "cannot %s '%.120s': Win32 error %u"));
+        (void)((__btrc_call_operand_19 = (btrc_Span_GpuErrorArg){.data = fields, .length = ((size_t)3)}));
+        (void)((__btrc_call_result_20 = driver_error(__btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19)));
+        (void)(__btrc_call_result_20);
+    }
+    return;
+}
+
 static inline bool front_read_source(FrontFile* source, const char* path, uint64_t offset, btrc_Span_char destination, BtrcGpuError* error) {
     size_t done = 0;
     while (done < destination.length) {
@@ -8197,26 +10012,28 @@ static inline bool front_read_source(FrontFile* source, const char* path, uint64
             BtrcGpuError* __btrc_call_operand_1;
             int __btrc_call_operand_2;
             char* __btrc_call_operand_3;
-            const char* __btrc_call_operand_4;
+            GpuErrorArg __btrc_call_operand_4;
             bool __btrc_call_result_5;
             (void)((__btrc_call_operand_1 = error));
             (void)((__btrc_call_operand_2 = BTRC_GPU_INTERNAL));
             (void)((__btrc_call_operand_3 = "cannot read '%.120s': the file ended early"));
-            (void)((__btrc_call_operand_4 = front_path_tail(path)));
-            (void)((__btrc_call_result_5 = front_fail(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+            const char* __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = front_path_tail(path)));
+            (void)((__btrc_call_operand_4 = driver_string(__btrc_call_result_6)));
+            (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
             return __btrc_call_result_5;
         }
-        size_t __btrc_update_old_6;
-        size_t __btrc_update_rhs_7;
-        size_t __btrc_update_new_8;
-        (void)(((__btrc_update_old_6 = done), (__btrc_update_rhs_7 = ((size_t)count)), (__btrc_update_new_8 = (__btrc_update_old_6 + __btrc_update_rhs_7)), (done = __btrc_update_new_8), __btrc_update_new_8));
+        size_t __btrc_update_old_7;
+        size_t __btrc_update_rhs_8;
+        size_t __btrc_update_new_9;
+        (void)(((__btrc_update_old_7 = done), (__btrc_update_rhs_8 = ((size_t)count)), (__btrc_update_new_9 = (__btrc_update_old_7 + __btrc_update_rhs_8)), (done = __btrc_update_new_9), __btrc_update_new_9));
     }
     return true;
 }
 
 static inline BtrcGpuBuffer* front_upload_file(BtrcGpuDevice* handle, const char* path, uint64_t size, uint32_t usage, FrontFile* source, uint64_t offset, BtrcGpuError* error) {
     if (((uint64_t)((size_t)size)) != size) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "the GPU upload does not fit in host address space"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "the GPU upload does not fit in host address space"));
         return NULL;
     }
     BtrcGpuBufferDescriptor target = (BtrcGpuBufferDescriptor){.size = size, .usage = (((unsigned int)usage) | ((unsigned int)BTRC_GPU_BUFFER_COPY_DESTINATION)), .storage = BTRC_GPU_STORAGE_DEVICE, .label = path};
@@ -8244,7 +10061,7 @@ static inline BtrcGpuBuffer* front_upload_file(BtrcGpuDevice* handle, const char
     unsigned char* bytes = __btrc_cond_value_3;
     bool done = false;
     if ((upload != NULL) && (bytes == NULL)) {
-        (void)(front_fail(error, BTRC_GPU_INTERNAL, "the GPU backend exposes no host address for an UPLOAD buffer"));
+        (void)(driver_error_plain(error, BTRC_GPU_INTERNAL, "the GPU backend exposes no host address for an UPLOAD buffer"));
     }
     FrontFile* __btrc_call_operand_5;
     const char* __btrc_call_operand_6;
@@ -8369,7 +10186,7 @@ static inline BtrcGpuBuffer* front_map_source(FrontDevice* device, FrontFile* fi
 BtrcGpuBuffer* btrc_gpu_buffer_map_file(BtrcGpuDevice* handle, const char* path, uint64_t offset, uint64_t size, uint32_t usage, BtrcGpuError* error) {
     FrontDevice* device = ((FrontDevice*)((void*)handle));
     if (path == NULL) {
-        (void)(front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "mapping a file into a GPU buffer needs a path"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "mapping a file into a GPU buffer needs a path"));
         return NULL;
     }
     BtrcGpuBufferDescriptor descriptor = (BtrcGpuBufferDescriptor){.size = size, .usage = usage, .storage = BTRC_GPU_STORAGE_SHARED, .label = path};
@@ -8385,34 +10202,36 @@ BtrcGpuBuffer* btrc_gpu_buffer_map_file(BtrcGpuDevice* handle, const char* path,
         return NULL;
     }
     BtrcGpuBuffer* result = NULL;
-    bool __btrc_call_result_12;
-    (void)((__btrc_call_result_12 = front_range_fits(offset, size, file.length)));
-    if (!__btrc_call_result_12) {
+    bool __btrc_call_result_13;
+    (void)((__btrc_call_result_13 = front_range_fits(offset, size, file.length)));
+    if (!__btrc_call_result_13) {
         BtrcGpuError* __btrc_call_operand_3;
         int __btrc_call_operand_4;
         char* __btrc_call_operand_5;
-        unsigned long long __btrc_call_operand_6;
-        unsigned long long __btrc_call_operand_7;
-        const char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_6;
+        GpuErrorArg __btrc_call_operand_7;
+        GpuErrorArg __btrc_call_operand_8;
         bool __btrc_call_result_9;
         (void)((__btrc_call_operand_3 = error));
         (void)((__btrc_call_operand_4 = BTRC_GPU_INVALID_ARGUMENT));
         (void)((__btrc_call_operand_5 = "bytes %llu to %llu lie outside '%.120s'"));
-        (void)((__btrc_call_operand_6 = ((unsigned long long)offset)));
-        (void)((__btrc_call_operand_7 = ((unsigned long long)(offset + size))));
-        (void)((__btrc_call_operand_8 = front_path_tail(path)));
-        (void)((__btrc_call_result_9 = front_fail(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+        (void)((__btrc_call_operand_6 = driver_number(offset)));
+        (void)((__btrc_call_operand_7 = driver_number((offset + size))));
+        const char* __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = front_path_tail(path)));
+        (void)((__btrc_call_operand_8 = driver_string(__btrc_call_result_10)));
+        (void)((__btrc_call_result_9 = driver_error3(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
         (void)(__btrc_call_result_9);
     } else {
         BtrcGpuBuffer* backend = front_map_source(device, (&file), (&descriptor), offset);
         if (backend == NULL) {
-            BtrcGpuBuffer* __btrc_call_result_10;
-            (void)((__btrc_call_result_10 = front_upload_file(handle, path, size, usage, (&file), offset, error)));
-            (void)((result = __btrc_call_result_10));
-        } else {
             BtrcGpuBuffer* __btrc_call_result_11;
-            (void)((__btrc_call_result_11 = front_wrap_buffer(device, backend, (&descriptor), error)));
+            (void)((__btrc_call_result_11 = front_upload_file(handle, path, size, usage, (&file), offset, error)));
             (void)((result = __btrc_call_result_11));
+        } else {
+            BtrcGpuBuffer* __btrc_call_result_12;
+            (void)((__btrc_call_result_12 = front_wrap_buffer(device, backend, (&descriptor), error)));
+            (void)((result = __btrc_call_result_12));
             if (result != NULL) {
                 (void)((((FrontBuffer*)((void*)result))->readOnly = true));
             }
@@ -8434,48 +10253,52 @@ BtrcGpuBuffer* btrc_gpu_buffer_wrap_host(BtrcGpuDevice* handle, const BtrcGpuBuf
         BtrcGpuError* __btrc_call_operand_2;
         int __btrc_call_operand_3;
         char* __btrc_call_operand_4;
-        const char* __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_5;
         bool __btrc_call_result_6;
         (void)((__btrc_call_operand_2 = error));
         (void)((__btrc_call_operand_3 = BTRC_GPU_INVALID_ARGUMENT));
         (void)((__btrc_call_operand_4 = "wrapping host memory in GPU buffer '%.60s' needs the memory"));
-        (void)((__btrc_call_operand_5 = front_text(descriptor->label, "")));
-        (void)((__btrc_call_result_6 = front_fail(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+        const char* __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = front_text(descriptor->label, "")));
+        (void)((__btrc_call_operand_5 = driver_string(__btrc_call_result_7)));
+        (void)((__btrc_call_result_6 = driver_error1(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
         (void)(__btrc_call_result_6);
         return NULL;
     }
     if (((unsigned int)(((unsigned int)info->features) & ((unsigned int)BTRC_GPU_FEATURE_HOST_NO_COPY))) == ((unsigned int)0u)) {
         const char* name = info->name;
-        BtrcGpuError* __btrc_call_operand_7;
-        int __btrc_call_operand_8;
-        char* __btrc_call_operand_9;
-        const char* __btrc_call_operand_10;
-        const char* __btrc_call_operand_11;
-        bool __btrc_call_result_12;
-        (void)((__btrc_call_operand_7 = error));
-        (void)((__btrc_call_operand_8 = BTRC_GPU_UNSUPPORTED));
-        (void)((__btrc_call_operand_9 = "the %s device '%.60s' cannot share host memory with the GPU without a copy"));
-        (void)((__btrc_call_operand_10 = front_backend_name(device->driver->backend)));
-        (void)((__btrc_call_operand_11 = name));
-        (void)((__btrc_call_result_12 = front_fail(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
-        (void)(__btrc_call_result_12);
+        BtrcGpuError* __btrc_call_operand_8;
+        int __btrc_call_operand_9;
+        char* __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        GpuErrorArg __btrc_call_operand_12;
+        bool __btrc_call_result_13;
+        (void)((__btrc_call_operand_8 = error));
+        (void)((__btrc_call_operand_9 = BTRC_GPU_UNSUPPORTED));
+        (void)((__btrc_call_operand_10 = "the %s device '%.60s' cannot share host memory with the GPU without a copy"));
+        const char* __btrc_call_result_14;
+        (void)((__btrc_call_result_14 = front_backend_name(device->driver->backend)));
+        (void)((__btrc_call_operand_11 = driver_string(__btrc_call_result_14)));
+        (void)((__btrc_call_operand_12 = driver_string(name)));
+        (void)((__btrc_call_result_13 = driver_error2(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
+        (void)(__btrc_call_result_13);
         return NULL;
     }
     BtrcGpuBufferDescriptor forwarded = (*descriptor);
-    uint32_t __btrc_call_result_13;
-    (void)((__btrc_call_result_13 = front_effective_buffer_usage(descriptor)));
-    (void)((forwarded.usage = __btrc_call_result_13));
+    uint32_t __btrc_call_result_15;
+    (void)((__btrc_call_result_15 = front_effective_buffer_usage(descriptor)));
+    (void)((forwarded.usage = __btrc_call_result_15));
     BtrcGpuBuffer* backend = (device->driver->buffer_wrap_host)(device->backend, (&forwarded), bytes, onRelease, context, error);
-    BtrcGpuBuffer* __btrc_call_result_14;
-    (void)((__btrc_call_result_14 = front_wrap_buffer(device, backend, (&forwarded), error)));
-    return __btrc_call_result_14;
+    BtrcGpuBuffer* __btrc_call_result_16;
+    (void)((__btrc_call_result_16 = front_wrap_buffer(device, backend, (&forwarded), error)));
+    return __btrc_call_result_16;
 }
 
 bool btrc_gpu_buffer_wait(BtrcGpuBuffer* handle, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
     FrontBuffer* buffer = ((FrontBuffer*)((void*)handle));
     if (buffer == NULL) {
         bool __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "waiting for a GPU buffer needs the buffer")));
+        (void)((__btrc_call_result_1 = driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "waiting for a GPU buffer needs the buffer")));
         return __btrc_call_result_1;
     }
     if (((unsigned int)buffer->storage) == ((unsigned int)BTRC_GPU_STORAGE_UPLOAD)) {
@@ -8527,7 +10350,7 @@ bool btrc_gpu_buffer_wait(BtrcGpuBuffer* handle, uint64_t timeoutNanoseconds, Bt
     (void)(front_fence_unref(fence));
     if (state == BTRC_GPU_FENCE_PENDING) {
         bool __btrc_call_result_10;
-        (void)((__btrc_call_result_10 = front_fail(error, BTRC_GPU_TIMEOUT, "waiting for GPU writes to complete timed out")));
+        (void)((__btrc_call_result_10 = driver_error_plain(error, BTRC_GPU_TIMEOUT, "waiting for GPU writes to complete timed out")));
         return __btrc_call_result_10;
     }
     return (state == BTRC_GPU_FENCE_SIGNALED);

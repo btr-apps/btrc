@@ -5,13 +5,14 @@
 @noThrow struct WosFailure wosArgument(uint32_t stage);
 @noThrow struct WosFailure wosRefusal(uint32_t stage, uint32_t code);
 
+@noThrow void bootstrapClear(struct windows_launch_error_t* error);
 @noThrow void* malloc(size_t bytes);
 @noThrow void free(void* address);
 @noThrow unsigned long long GetTickCount64();
 @noThrow unsigned int wos_wait_ms(unsigned long long now, unsigned long long deadline);
 @noThrow unsigned long long wos_remaining(unsigned long long now, unsigned long long deadline, unsigned long long limit);
 @noThrow void bootstrapWipe(void* bytes, size_t length);
-@noThrow int bootstrapError(void* error, int reason, uint32_t ownership, const void* frame);
+@noThrow unsigned int GetLastError();
 @noThrow int bootstrapPost(void* endpoint, bool reading, unsigned char* bytes, unsigned int length, unsigned int* transferred);
 @noThrow int bootstrapPoll(void* endpoint, unsigned int* transferred);
 @noThrow int bootstrapWait(void* endpoint, unsigned int timeout);
@@ -19,13 +20,13 @@
 @noThrow int CloseHandle(void* handle);
 @noThrow void** bootstrapEventSlot(void* endpoint);
 @noThrow size_t daemonMaximumBytes();
-@noThrow void daemonBoundInit(void* startup, uint64_t remaining);
-@noThrow int daemonDecode(const unsigned char* bytes, size_t size, void* frame);
+@noThrow void daemonBoundInit(struct DaemonInit* startup, uint64_t remaining);
+@noThrow int daemonDecode(const unsigned char* bytes, size_t size, struct DaemonFrame* frame);
 @noThrow int daemonHeader(const unsigned char* data, size_t size, uint16_t* type, uint32_t* payload);
-@noThrow int daemonEncodeInit(const void* startup, unsigned char* bytes, size_t capacity, size_t* size);
-@noThrow int daemonEncodeSignal(const void* frame, unsigned char* bytes, size_t capacity, size_t* size);
+@noThrow int daemonEncodeInit(const struct DaemonInit* startup, unsigned char* bytes, size_t capacity, size_t* size);
+@noThrow int daemonEncodeSignal(const struct DaemonFrame* frame, unsigned char* bytes, size_t capacity, size_t* size);
 @noThrow int daemonHandshakeFail(void* state);
-@noThrow int daemonHandshakeMessage(void* state, const void* frame, int sending);
+@noThrow int daemonHandshakeMessage(struct DaemonHandshake* state, const struct DaemonFrame* frame, int sending);
 
 enum {
 	BOOT_INVALID, BOOT_REJECTED, BOOT_PEER_ERROR, BOOT_NO_MEMORY, BOOT_POISONED,
@@ -61,6 +62,16 @@ struct WosFailure bootstrapDiagnostic(int reason, uint32_t code) {
 	}
 }
 
+@noThrow
+int bootstrapError(struct windows_launch_error_t* error, int reason, uint32_t ownership,
+		const struct DaemonFrame* peer) {
+	struct WosFailure failure = reason == BOOT_PEER_ERROR
+		? wosFailure(peer->stage, peer->domain, peer->native_code)
+		: bootstrapDiagnostic(reason, GetLastError());
+	wosOwnership(error, ownership);
+	return wosPublish(error, failure);
+}
+
 struct WosBootstrap {
 	void* endpoint;
 	void* handle;
@@ -74,7 +85,7 @@ struct WosBootstrap {
 };
 
 @noThrow
-int bootstrapFailure(struct WosBootstrap* pipe, void* error, int reason, const void* frame) {
+int bootstrapFailure(struct WosBootstrap* pipe, struct windows_launch_error_t* error, int reason, const struct DaemonFrame* frame) {
 	uint32_t ownership = 0U;
 	if (pipe != null) {
 		pipe->failed = true;
@@ -84,8 +95,8 @@ int bootstrapFailure(struct WosBootstrap* pipe, void* error, int reason, const v
 }
 
 @noThrow
-int bootstrapTransportError(struct WosBootstrap* pipe, void* error, int reason) {
-	return bootstrapFailure(pipe, error, reason, (const void*)0);
+int bootstrapTransportError(struct WosBootstrap* pipe, struct windows_launch_error_t* error, int reason) {
+	return bootstrapFailure(pipe, error, reason, null);
 }
 
 @noThrow
@@ -102,7 +113,7 @@ void bootstrapDiscard(struct WosBootstrap* pipe) {
 // reference, whereas an indeterminate handle cannot prove that it did.
 @noThrow
 int bootstrapComplete(struct WosBootstrap* pipe, uint64_t deadline, unsigned int* transferred,
-	bool draining, void* error) {
+	bool draining, struct windows_launch_error_t* error) {
 	while (true) {
 		int result = bootstrapPoll(pipe->endpoint, transferred);
 		if (result == 1) {
@@ -137,7 +148,7 @@ bool bootstrapReleaseHandle(void** slot) {
 }
 
 @noThrow
-int bootstrapClose(struct WosBootstrap* pipe, uint64_t deadline, void* error) {
+int bootstrapClose(struct WosBootstrap* pipe, uint64_t deadline, struct windows_launch_error_t* error) {
 	if (pipe->poisoned) { return bootstrapTransportError(pipe, error, BOOT_POISONED); }
 	if (pipe->pending) {
 		if (!pipe->cancelled) { pipe->cancelled = bootstrapCancel(pipe->endpoint); }
@@ -155,7 +166,7 @@ int bootstrapClose(struct WosBootstrap* pipe, uint64_t deadline, void* error) {
 
 @noThrow
 int bootstrapTransfer(struct WosBootstrap* pipe, unsigned char* destination, const unsigned char* source,
-	size_t size, uint64_t deadline, bool reading, void* error) {
+	size_t size, uint64_t deadline, bool reading, struct windows_launch_error_t* error) {
 	if (pipe == null || pipe->reading != reading ||
 		(size != (size_t)0 && destination == null && source == null) ||
 		size > daemonMaximumBytes() || deadline == 0ULL) {
@@ -197,7 +208,7 @@ int bootstrapTransfer(struct WosBootstrap* pipe, unsigned char* destination, con
 }
 
 @noThrow
-int bootstrapReject(struct WosBootstrap* pipe, void* state, void* error, int reason) {
+int bootstrapReject(struct WosBootstrap* pipe, struct DaemonHandshake* state, struct windows_launch_error_t* error, int reason) {
 	if (state != null) { daemonHandshakeFail(state); }
 	return bootstrapTransportError(pipe, error, reason);
 }
@@ -205,8 +216,8 @@ int bootstrapReject(struct WosBootstrap* pipe, void* state, void* error, int rea
 // Record COMMIT before entering the write path. A failed write from that
 // point leaves the launcher outcome indeterminate.
 @noThrow
-int bootstrapSend(struct WosBootstrap* pipe, void* state, void* frame, const unsigned char* bytes,
-	size_t size, uint64_t deadline, void* error) {
+int bootstrapSend(struct WosBootstrap* pipe, struct DaemonHandshake* state, struct DaemonFrame* frame, const unsigned char* bytes,
+	size_t size, uint64_t deadline, struct windows_launch_error_t* error) {
 	if (daemonDecode(bytes, size, frame) != 0 || daemonHandshakeMessage(state, frame, 1) != 0) {
 		return bootstrapReject(pipe, state, error, BOOT_REJECTED);
 	}
@@ -216,8 +227,9 @@ int bootstrapSend(struct WosBootstrap* pipe, void* state, void* frame, const uns
 }
 
 @noThrow
-int bootstrapInit(struct WosBootstrap* pipe, void* state, void* startup, void* frame,
-	uint64_t deadline, void* error) {
+int bootstrapInit(struct WosBootstrap* pipe, struct DaemonHandshake* state,
+	struct DaemonInit* startup, struct DaemonFrame* frame,
+	uint64_t deadline, struct windows_launch_error_t* error) {
 	if (pipe == null || state == null || startup == null) { return bootstrapReject(pipe, state, error, BOOT_INVALID); }
 	unsigned long long remaining = wos_remaining(GetTickCount64(), (unsigned long long)deadline, ~0ULL);
 	if (remaining == 0ULL) { return bootstrapReject(pipe, state, error, BOOT_TIMEOUT); }
@@ -238,24 +250,62 @@ int bootstrapInit(struct WosBootstrap* pipe, void* state, void* startup, void* f
 }
 
 @noThrow
-int bootstrapSignal(struct WosBootstrap* pipe, void* state, const void* signal, void* frame,
-	unsigned char* bytes, size_t capacity, uint64_t deadline, void* error) {
+int host_wos_bootstrap_send_init(struct host_wos_bootstrap_pipe* endpoint,
+		struct DaemonHandshake* state, const struct DaemonInit* startup,
+		uint64_t deadline, struct windows_launch_error_t* error) {
+	bootstrapClear(error);
+	struct WosBootstrap* pipe = bootstrapFlow(endpoint);
+	if (startup == null) { return bootstrapReject(pipe, state, error, BOOT_INVALID); }
+	struct DaemonInit bounded = *startup;
+	struct DaemonFrame frame = {};
+	int status = bootstrapInit(pipe, state, &bounded, &frame, deadline, error);
+	bootstrapWipe(&frame, sizeof(struct DaemonFrame));
+	bootstrapWipe(&bounded, sizeof(struct DaemonInit));
+	return status;
+}
+
+@noThrow
+int host_wos_bootstrap_send_signal(struct host_wos_bootstrap_pipe* endpoint,
+		struct DaemonHandshake* state, const struct DaemonFrame* signal,
+		uint64_t deadline, struct windows_launch_error_t* error) {
+	bootstrapClear(error);
+	struct WosBootstrap* pipe = bootstrapFlow(endpoint);
+	// ACK is the largest signal. Its token is followed by two 32-bit words.
+	unsigned char bytes[BTRC_DAEMON_HEADER_BYTES + 16 + 4 + 4];
+	struct DaemonFrame decoded = {};
 	size_t size = 0;
-	if (pipe == null || state == null || daemonEncodeSignal(signal, bytes, capacity, &size) != 0) {
-		return bootstrapReject(pipe, state, error, BOOT_INVALID);
+	int status = 0;
+	if (pipe == null || state == null || daemonEncodeSignal(signal, bytes, sizeof(bytes), &size) != 0) {
+		status = bootstrapReject(pipe, state, error, BOOT_INVALID);
+	} else {
+		status = bootstrapSend(pipe, state, &decoded, bytes, size, deadline, error);
 	}
-	return bootstrapSend(pipe, state, frame, bytes, size, deadline, error);
+	bootstrapWipe(&decoded, sizeof(struct DaemonFrame));
+	bootstrapWipe(bytes, sizeof(bytes));
+	return status;
+}
+
+@noThrow
+void host_wos_bootstrap_message_release(struct DaemonMessage* message) {
+	if (message == null) { return; }
+	if (message->bytes != null) {
+		bootstrapWipe(message->bytes, message->size);
+		free(message->bytes);
+	}
+	bootstrapWipe(message, sizeof(struct DaemonMessage));
 }
 
 // The frame's views borrow the complete message. The caller releases the
 // buffer on every failure, including a peer's pre-COMMIT error.
 @noThrow
-int bootstrapReceive(struct WosBootstrap* pipe, void* state, bool failed, void* frame,
-	unsigned char* header, size_t headerSize, unsigned char** bytes, size_t* size,
-	uint64_t deadline, void* error) {
-	if (pipe == null || state == null || frame == null || failed) {
+int bootstrapReceive(struct WosBootstrap* pipe, struct DaemonHandshake* state,
+		struct DaemonMessage* message, uint64_t deadline, struct windows_launch_error_t* error) {
+	if (pipe == null || state == null || state->failed != 0) {
 		return bootstrapReject(pipe, state, error, BOOT_INVALID);
 	}
+	unsigned char header[BTRC_DAEMON_HEADER_BYTES];
+	size_t headerSize = sizeof(header);
+	struct DaemonFrame* frame = &message->frame;
 	if (bootstrapTransfer(pipe, header, (const unsigned char*)0, headerSize, deadline, true, error) != 0) {
 		return daemonHandshakeFail(state);
 	}
@@ -267,8 +317,8 @@ int bootstrapReceive(struct WosBootstrap* pipe, void* state, bool failed, void* 
 	size_t total = headerSize + (size_t)payload;
 	unsigned char* storage = (unsigned char*)malloc(total);
 	if (storage == null) { return bootstrapReject(pipe, state, error, BOOT_NO_MEMORY); }
-	*size = total;
-	*bytes = storage;
+	message->size = total;
+	message->bytes = storage;
 	if (!Span(storage, total).copyFrom(Span(header, headerSize))) {
 		return bootstrapReject(pipe, state, error, BOOT_INVALID);
 	}
@@ -283,6 +333,20 @@ int bootstrapReceive(struct WosBootstrap* pipe, void* state, bool failed, void* 
 		return bootstrapFailure(pipe, error, BOOT_PEER_ERROR, frame);
 	}
 	return bootstrapReject(pipe, state, error, BOOT_REJECTED);
+}
+
+@noThrow
+int host_wos_bootstrap_receive(struct host_wos_bootstrap_pipe* endpoint,
+		struct DaemonHandshake* state, struct DaemonMessage* message,
+		uint64_t deadline, struct windows_launch_error_t* error) {
+	bootstrapClear(error);
+	struct WosBootstrap* pipe = bootstrapFlow(endpoint);
+	if (message == null) { return bootstrapReject(pipe, state, error, BOOT_INVALID); }
+	struct DaemonMessage empty = {};
+	*message = empty;
+	int status = bootstrapReceive(pipe, state, message, deadline, error);
+	if (status != 0) { host_wos_bootstrap_message_release(message); }
+	return status;
 }
 
 // A command grants two authenticated pipe handles and three distinct character
@@ -314,18 +378,18 @@ struct BootstrapEndpoints {
 @noThrow unsigned int bootstrapClientPid(void* server);
 @noThrow int btrcWinCheckPrivate(void* handle, int pipe);
 @noThrow struct WosFailure wosFailure(uint32_t stage, uint32_t domain, uint32_t code);
-@noThrow int wosPublish(void* error, struct WosFailure failure);
+@noThrow int wosPublish(struct windows_launch_error_t* error, struct WosFailure failure);
 
 enum { BOOT_SERVER = 1, BOOT_MESSAGE = 4, BOOT_READ = 1, BOOT_WRITE = 2, BOOT_SYNC = 48 };
 enum { BOOT_BAD_MODE = 87, BOOT_NO_QUERY = 127 };
 
 @noThrow
-int bootstrapSecurityError(void* error, int code) {
+int bootstrapSecurityError(struct windows_launch_error_t* error, int code) {
 	return wosPublish(error, wosNative(BTRC_WOS_STAGE_PIPE, (uint32_t)code));
 }
 
 @noThrow
-int bootstrapPipeField(void* handle, bool access, uint32_t* value, void* error) {
+int bootstrapPipeField(void* handle, bool access, uint32_t* value, struct windows_launch_error_t* error) {
 	uint32_t status = 0U;
 	if (!bootstrapPipeQuery(handle, access, &status, value)) { return bootstrapSecurityError(error, BOOT_NO_QUERY); }
 	if (status == 0U) { return 0; }
@@ -335,7 +399,7 @@ int bootstrapPipeField(void* handle, bool access, uint32_t* value, void* error) 
 // Reject the wrong endpoint before querying its mode. Bootstrap requires
 // one-way byte streams whose reads and writes can be cancelled at a deadline.
 @noThrow
-int bootstrapPipeKind(void* handle, bool reading, void* error) {
+int bootstrapPipeKind(void* handle, bool reading, struct windows_launch_error_t* error) {
 	uint32_t flags = 0U;
 	if (!bootstrapPipeFlags(handle, &flags) || (flags & BOOT_MESSAGE) != 0U ||
 		((flags & BOOT_SERVER) != 0U) != reading) {
@@ -357,8 +421,8 @@ int bootstrapPipeKind(void* handle, bool reading, void* error) {
 }
 
 @noThrow
-int bootstrapRefuse(void* error, int reason) {
-	return bootstrapError(error, reason, 0U, (const void*)0);
+int bootstrapRefuse(struct windows_launch_error_t* error, int reason) {
+	return bootstrapError(error, reason, 0U, null);
 }
 
 // The operation and its flow live in a single allocation. Windows may
@@ -381,16 +445,16 @@ void bootstrapAttach(void* endpoint, void* handle) {
 }
 
 @noThrow
-void* bootstrapAbandon(void* endpoint, void* error) {
+void* bootstrapAbandon(void* endpoint, struct windows_launch_error_t* error) {
 	struct WosBootstrap* pipe = bootstrapFlow(endpoint);
 	if (bootstrapClose(pipe, 0ULL, null) == 0) { return null; }
 	// Keep the original construction diagnostic and report retained ownership.
-	storageOwnership(error, pipe->poisoned ? 2U : 1U);
+	wosOwnership(error, pipe->poisoned ? 2U : 1U);
 	return endpoint;
 }
 
 @noThrow
-int bootstrapAllocate(struct BootstrapEndpoints* endpoints, void* error) {
+int bootstrapAllocate(struct BootstrapEndpoints* endpoints, struct windows_launch_error_t* error) {
 	void* reader = bootstrapEndpoint(true);
 	void* writer = bootstrapEndpoint(false);
 	if (reader == null || writer == null) {
@@ -404,7 +468,7 @@ int bootstrapAllocate(struct BootstrapEndpoints* endpoints, void* error) {
 }
 
 @noThrow
-int bootstrapFinish(struct BootstrapEndpoints* endpoints, int status, void* error) {
+int bootstrapFinish(struct BootstrapEndpoints* endpoints, int status, struct windows_launch_error_t* error) {
 	if (status == 0) {
 		if (!bootstrapEvent(endpoints->reader) || !bootstrapEvent(endpoints->writer)) {
 			status = bootstrapRefuse(error, BOOT_PIPE_ERROR);
@@ -418,7 +482,9 @@ int bootstrapFinish(struct BootstrapEndpoints* endpoints, int status, void* erro
 }
 
 @noThrow
-int bootstrapAdmit(struct BootstrapEndpoints* endpoints, unsigned short* image, unsigned int capacity, void* error) {
+int bootstrapAdmit(struct BootstrapEndpoints* endpoints, struct windows_launch_error_t* error) {
+	unsigned short image[BTRC_WOS_COMMAND_LINE_UNITS];
+	unsigned int capacity = BTRC_WOS_COMMAND_LINE_UNITS;
 	const unsigned short* command = GetCommandLineW();
 	size_t units = 0;
 	while (units < (size_t)capacity && command[units] != 0) { units++; }
@@ -464,7 +530,7 @@ const char* bootstrapPrefix() {
 
 @noThrow
 int bootstrapConnect(struct BootstrapEndpoints* endpoints, const unsigned char* nonce,
-	void* descriptor, void* error) {
+	void* descriptor, struct windows_launch_error_t* error) {
 	unsigned short name[96];
 	const char* prefix = bootstrapPrefix();
 	unsigned int pid = GetCurrentProcessId();
@@ -484,7 +550,7 @@ int bootstrapConnect(struct BootstrapEndpoints* endpoints, const unsigned char* 
 }
 
 @noThrow
-int bootstrapPair(struct BootstrapEndpoints* endpoints, const unsigned char* nonce, void* error) {
+int bootstrapPair(struct BootstrapEndpoints* endpoints, const unsigned char* nonce, struct windows_launch_error_t* error) {
 	if (nonce == null) { return bootstrapRefuse(error, BOOT_INVALID); }
 	if (bootstrapAllocate(endpoints, error) != 0) { return -1; }
 	void* descriptor = null;
@@ -496,43 +562,106 @@ int bootstrapPair(struct BootstrapEndpoints* endpoints, const unsigned char* non
 	return status;
 }
 
+// Failed cleanup can leave either endpoint live. Publish both slots even
+// on failure, so the caller can finish closing any retained pipe.
+@noThrow
+int bootstrapEndpoints(struct host_wos_bootstrap_pipe** reader, struct host_wos_bootstrap_pipe** writer,
+		const unsigned char* nonce, bool inherited, struct windows_launch_error_t* error) {
+	bootstrapClear(error);
+	if (reader != null) { *reader = null; }
+	if (writer != null) { *writer = null; }
+	if (reader == null || writer == null || reader == writer) { return bootstrapRefuse(error, BOOT_INVALID); }
+	struct BootstrapEndpoints pair = {};
+	int status = inherited ? bootstrapAdmit(&pair, error) : bootstrapPair(&pair, nonce, error);
+	*reader = pair.reader;
+	*writer = pair.writer;
+	return status;
+}
+
+@noThrow
+int host_wos_bootstrap_admit(struct host_wos_bootstrap_pipe** request,
+		struct host_wos_bootstrap_pipe** reply, struct windows_launch_error_t* error) {
+	return bootstrapEndpoints(request, reply, null, true, error);
+}
+
+@noThrow
+int host_wos_bootstrap_pair(const unsigned char nonce[16], struct host_wos_bootstrap_pipe** reader,
+		struct host_wos_bootstrap_pipe** writer, struct windows_launch_error_t* error) {
+	return bootstrapEndpoints(reader, writer, nonce, false, error);
+}
+
+@noThrow
+int host_wos_bootstrap_read(struct host_wos_bootstrap_pipe* pipe, unsigned char* buffer,
+		size_t size, uint64_t deadline, struct windows_launch_error_t* error) {
+	bootstrapClear(error);
+	return bootstrapTransfer(bootstrapFlow(pipe), buffer, null, size, deadline, true, error);
+}
+
+@noThrow
+int host_wos_bootstrap_write(struct host_wos_bootstrap_pipe* pipe, const unsigned char* buffer,
+		size_t size, uint64_t deadline, struct windows_launch_error_t* error) {
+	bootstrapClear(error);
+	return bootstrapTransfer(bootstrapFlow(pipe), null, buffer, size, deadline, false, error);
+}
+
+@noThrow
+int host_wos_bootstrap_close(struct host_wos_bootstrap_pipe** slot, uint64_t deadline,
+		struct windows_launch_error_t* error) {
+	bootstrapClear(error);
+	if (slot == null || *slot == null) { return 0; }
+	if (bootstrapClose(bootstrapFlow(*slot), deadline, error) != 0) { return -1; }
+	*slot = null;
+	return 0;
+}
+
 // Freeze a command once. During conversion only the environment entries are
 // owned. Never interpret borrowed argv or rebound frame views as allocations.
-struct BootstrapSnapshot {
-	void* arguments;
-	void* environment;
+struct host_wos_startup_snapshot {
+	struct DaemonInit init;
+	struct DaemonText* arguments;
+	struct DaemonText* environment;
 	unsigned char* bytes;
 	size_t size;
 };
 
 @noThrow void* calloc(size_t count, size_t width);
-@noThrow size_t daemonTextBytes();
-@noThrow void daemonSetEntry(void* values, size_t index, const char* text);
-@noThrow const unsigned char* daemonEntryAt(const void* values, size_t index);
-@noThrow bool daemonCommandView(void* init, const char* cwd, const char* executable, char** argv,
-	size_t count, void* arguments, void* environment, size_t entries);
-@noThrow void daemonBindStartup(void* startup, const void* frame, void* arguments, void* environment);
+@noThrow void daemonSetEntry(struct DaemonText* values, size_t index, const char* text);
+@noThrow const unsigned char* daemonEntryAt(const struct DaemonText* values, size_t index);
+@noThrow bool daemonCommandView(struct DaemonInit* init, const char* cwd, const char* executable, char** argv,
+	size_t count, struct DaemonText* arguments, struct DaemonText* environment, size_t entries);
+@noThrow void daemonBindStartup(struct DaemonInit* startup, const struct DaemonFrame* frame,
+	struct DaemonText* arguments, struct DaemonText* environment);
 @noThrow size_t wos_wide_length(const unsigned short* text);
-@noThrow int bootstrapValidate(const void* options, void* error);
-@noThrow int bootstrapEnvironment(const void* options, unsigned short** block, size_t* units, size_t* count, void* error);
-@noThrow unsigned short* bootstrapDirectory(const char* path, void* error);
-@noThrow char* bootstrapUtf8(const unsigned short* wide, void* error);
+@noThrow int bootstrapValidate(const void* options, struct windows_launch_error_t* error);
+@noThrow int bootstrapEnvironment(const struct windows_launch_options_t* options, unsigned short** block, size_t* units, size_t* count, struct windows_launch_error_t* error);
+@noThrow unsigned short* bootstrapDirectory(const char* path, struct windows_launch_error_t* error);
+@noThrow char* bootstrapUtf8(const unsigned short* wide, struct windows_launch_error_t* error);
 @noThrow void bootstrapDropText(char* text);
 @noThrow void bootstrapDropWide(unsigned short** text);
 
 @noThrow
-void bootstrapDestroySnapshot(struct BootstrapSnapshot* snapshot) {
+void host_wos_startup_snapshot_close(struct host_wos_startup_snapshot** slot) {
+	if (slot == null || *slot == null) { return; }
+	struct host_wos_startup_snapshot* snapshot = *slot;
 	if (snapshot->bytes != null) {
 		bootstrapWipe(snapshot->bytes, snapshot->size);
 		free(snapshot->bytes);
 	}
 	free(snapshot->arguments);
 	free(snapshot->environment);
+	bootstrapWipe(snapshot, sizeof(struct host_wos_startup_snapshot));
+	free(snapshot);
+	*slot = null;
 }
 
 @noThrow
-int bootstrapEncodeSnapshot(struct BootstrapSnapshot* snapshot, void* init, void* frame,
-	const unsigned short* block, size_t entries, size_t* converted, void* error) {
+const struct DaemonInit* host_wos_startup_snapshot_get(const struct host_wos_startup_snapshot* snapshot) {
+	return snapshot == null ? null : &snapshot->init;
+}
+
+@noThrow
+int bootstrapEncodeSnapshot(struct host_wos_startup_snapshot* snapshot, struct DaemonFrame* frame,
+	const unsigned short* block, size_t entries, size_t* converted, struct windows_launch_error_t* error) {
 	const unsigned short* cursor = block;
 	for (size_t index = 0; index < entries; index++) {
 		char* text = bootstrapUtf8(cursor, error);
@@ -542,50 +671,51 @@ int bootstrapEncodeSnapshot(struct BootstrapSnapshot* snapshot, void* init, void
 		cursor = cursor + wos_wide_length(cursor) + (size_t)1;
 	}
 	size_t capacity = 0;
-	if (daemonEncodeInit(init, (unsigned char*)0, (size_t)0, &capacity) != 0) {
+	if (daemonEncodeInit(&snapshot->init, (unsigned char*)0, (size_t)0, &capacity) != 0) {
 		return bootstrapRefuse(error, BOOT_INVALID);
 	}
 	snapshot->bytes = (unsigned char*)malloc(capacity);
 	if (snapshot->bytes == null) { return bootstrapRefuse(error, BOOT_NO_MEMORY); }
 	snapshot->size = capacity;
 	size_t written = 0;
-	if (daemonEncodeInit(init, snapshot->bytes, capacity, &written) != 0 ||
+	if (daemonEncodeInit(&snapshot->init, snapshot->bytes, capacity, &written) != 0 ||
 		daemonDecode(snapshot->bytes, written, frame) != 0) { return bootstrapRefuse(error, BOOT_INVALID); }
 	return 0;
 }
 
 @noThrow
-int bootstrapCapture(struct BootstrapSnapshot* snapshot, void* init, void* frame, const char* cwd,
-	const char* executable, char** argv, size_t count, const unsigned short* block, size_t entries, void* error) {
-	size_t width = daemonTextBytes();
+int bootstrapCapture(struct host_wos_startup_snapshot* snapshot, struct DaemonFrame* frame, const char* cwd,
+	const char* executable, char** argv, size_t count, const unsigned short* block, size_t entries, struct windows_launch_error_t* error) {
+	size_t width = sizeof(struct DaemonText);
 	snapshot->arguments = calloc(count, width);
 	snapshot->environment = calloc(entries == (size_t)0 ? (size_t)1 : entries, width);
 	if (snapshot->arguments == null || snapshot->environment == null) { return bootstrapRefuse(error, BOOT_NO_MEMORY); }
-	if (!daemonCommandView(init, cwd, executable, argv, count, snapshot->arguments, snapshot->environment, entries)) {
+	if (!daemonCommandView(&snapshot->init, cwd, executable, argv, count, snapshot->arguments, snapshot->environment, entries)) {
 		return bootstrapRefuse(error, BOOT_INVALID);
 	}
 	size_t converted = 0;
-	int status = bootstrapEncodeSnapshot(snapshot, init, frame, block, entries, &converted, error);
+	int status = bootstrapEncodeSnapshot(snapshot, frame, block, entries, &converted, error);
 	for (size_t index = 0; index < converted; index++) {
 		bootstrapDropText((char*)daemonEntryAt(snapshot->environment, index));
 	}
-	if (status == 0) { daemonBindStartup(init, frame, snapshot->arguments, snapshot->environment); }
+	if (status == 0) { daemonBindStartup(&snapshot->init, frame, snapshot->arguments, snapshot->environment); }
 	return status;
 }
 
 @noThrow
-int bootstrapSnapshot(struct BootstrapSnapshot* snapshot, void* init, void* frame, const void* options,
-	const char* path, const char* executable, char** argv, size_t count, size_t maxItems, void* error) {
+int bootstrapSnapshot(struct host_wos_startup_snapshot* snapshot, struct DaemonFrame* frame,
+		const struct windows_launch_options_t* options, struct windows_launch_error_t* error) {
 	size_t entries = 0;
 	size_t units = 0;
 	unsigned short* block = null;
 	int status = bootstrapEnvironment(options, &block, &units, &entries, error);
 	if (status == 0) {
-		unsigned short* directory = bootstrapDirectory(path, error);
+		unsigned short* directory = bootstrapDirectory(options->cwd_utf8, error);
 		char* cwd = directory == null ? (char*)0 : bootstrapUtf8(directory, error);
 		if (cwd == null) { status = -1; }
-		else if (entries > maxItems) { status = bootstrapRefuse(error, BOOT_INVALID); }
-		else { status = bootstrapCapture(snapshot, init, frame, cwd, executable, argv, count, block, entries, error); }
+		else if (entries > (size_t)BTRC_DAEMON_MAX_ITEMS) { status = bootstrapRefuse(error, BOOT_INVALID); }
+		else { status = bootstrapCapture(snapshot, frame, cwd, options->executable_utf8,
+			options->argv_utf8, options->argc, block, entries, error); }
 		bootstrapDropText(cwd);
 		bootstrapDropWide(&directory);
 	}
@@ -597,51 +727,110 @@ int bootstrapSnapshot(struct BootstrapSnapshot* snapshot, void* init, void* fram
 }
 
 @noThrow
-int bootstrapCheckCommand(const void* command, size_t count, size_t overrides, size_t unsets, size_t maxItems, void* error) {
-	if (count > maxItems || overrides > maxItems || unsets > maxItems) { return bootstrapRefuse(error, BOOT_INVALID); }
-	return bootstrapValidate(command, error);
+int host_wos_startup_snapshot_open(const struct windows_launch_options_t* command,
+		const struct DaemonInit* startup, struct host_wos_startup_snapshot** out,
+		struct windows_launch_error_t* error) {
+	bootstrapClear(error);
+	if (out != null) { *out = null; }
+	size_t limit = (size_t)BTRC_DAEMON_MAX_ITEMS;
+	if (out == null || command == null || startup == null || command->argc > limit ||
+			command->override_count > limit || command->unset_count > limit) {
+		return bootstrapRefuse(error, BOOT_INVALID);
+	}
+	if (bootstrapValidate(command, error) != 0) { return -1; }
+	struct host_wos_startup_snapshot* owner = calloc(1U, sizeof(struct host_wos_startup_snapshot));
+	if (owner == null) { return bootstrapRefuse(error, BOOT_NO_MEMORY); }
+	owner->init = *startup;
+	struct DaemonFrame frame = {};
+	int status = bootstrapSnapshot(owner, &frame, command, error);
+	bootstrapWipe(&frame, sizeof(struct DaemonFrame));
+	if (status != 0) { host_wos_startup_snapshot_close(&owner); }
+	*out = owner;
+	return status;
 }
 
-// Lost ACK delivery does not rescind COMMIT. We can release the verified
-// record only after both pipe closes have been attempted. Uncertain cleanup
-// permanently prevents this owner from running a process.
-@noThrow bool daemonCanAck(const void* state);
-@noThrow void daemonBuildReply(const void* state, void* frame, bool ack);
-@noThrow int daemonHandshakeRecordVerified(void* state);
-@noThrow int daemonHandshakeBootstrapClosed(void* state);
-@noThrow int bootstrapOpenRecord(void* owner, void* error);
-@noThrow int bootstrapReply(void* owner, const void* frame, void* error);
-@noThrow int bootstrapCloseRecord(void* owner, void* error);
-@noThrow void bootstrapForget(void* owner);
-@noThrow void bootstrapClear(void* error);
-@noThrow void storageOwnership(void* error, uint32_t ownership);
+@noThrow bool daemonCanAck(const struct DaemonHandshake* state);
+@noThrow void daemonBuildReply(const struct DaemonHandshake* state, struct DaemonFrame* frame, bool ack);
+@noThrow int daemonHandshakeRecordVerified(struct DaemonHandshake* state);
+@noThrow int daemonHandshakeBootstrapClosed(struct DaemonHandshake* state);
+@noThrow void wosOwnership(struct windows_launch_error_t* error, uint32_t ownership);
+@noThrow int windows_daemon_record_open(const unsigned char* path, size_t size, const unsigned char* token,
+	uint32_t pid, struct windows_daemon_file_owner** out, struct windows_launch_error_t* error);
+@noThrow int windows_daemon_file_close(struct windows_daemon_file_owner** slot, struct windows_launch_error_t* error);
+@noThrow int launchManagedClose(struct WosManaged* child, struct windows_supervisor_owner* owner,
+	unsigned long long deadline, struct windows_launch_error_t* error);
+@noThrow int launchManagedResult(struct windows_supervisor_owner* owner, int status, struct windows_launch_error_t* error);
+@noThrow int launchReleaseService(struct windows_supervisor_owner* owner, struct windows_launch_error_t* error);
+@noThrow bool daemonStartupReady(const struct DaemonHandshake* state, bool prepared);
+@noThrow void daemonHandshakeClear(struct DaemonHandshake* state);
+@noThrow int daemonHandshakeStart(struct DaemonHandshake* state, uint32_t role, uint32_t pid, uint32_t lifetime,
+	const unsigned char* token);
+@noThrow void launchDiagnosticsInit(struct LaunchDiagnostics* streams);
+@noThrow unsigned long long wos_deadline(unsigned long long now, unsigned long long timeout);
 
 @noThrow
-int bootstrapAck(void* owner, void* state, bool closing, int* poisoned, uint64_t deadline,
-	void* frame, size_t frameBytes, uint32_t* delivered, void* error, void* cleanup) {
-	if (delivered == null || closing || *poisoned != 0 || !daemonCanAck(state)) {
-		return bootstrapError(error, BOOT_INVALID, *poisoned != 0 ? 2U : 1U, (const void*)0);
+void bootstrapForget(struct windows_supervisor_owner* owner) {
+	host_wos_bootstrap_message_release(&owner->startup);
+	bootstrapWipe(owner->handshake.token, sizeof(owner->handshake.token));
+}
+
+// Keep the first diagnostic and the strongest ownership requirement, even
+// if the caller has no error output. Drain both directions on every attempt.
+@noThrow
+void bootstrapRetained(uint32_t* retained, struct windows_launch_error_t* error,
+		const struct windows_launch_error_t* failure) {
+	if (*retained == 0U && error != null) { *error = *failure; }
+	uint32_t ownership = failure->ownership_state == 2U ? 2U : 1U;
+	if (ownership > *retained) { *retained = ownership; }
+}
+
+@noThrow
+uint32_t bootstrapClosePipes(struct windows_supervisor_owner* owner, uint64_t deadline,
+		struct windows_launch_error_t* error) {
+	uint32_t retained = 0U;
+	struct windows_launch_error_t cleanup = {};
+	if (host_wos_bootstrap_close(&owner->request, deadline, &cleanup) != 0) {
+		bootstrapRetained(&retained, error, &cleanup);
 	}
-	int opened = bootstrapOpenRecord(owner, error);
-	if (opened != 0) {
+	if (host_wos_bootstrap_close(&owner->reply, deadline, &cleanup) != 0) {
+		bootstrapRetained(&retained, error, &cleanup);
+	}
+	return retained;
+}
+
+// A failed ACK write does not rescind COMMIT. Release the verified record
+// only after attempting both pipe closes. An uncertain release is terminal.
+@noThrow
+int windows_supervisor_ack(struct windows_supervisor_owner* owner,
+		uint32_t* delivered, struct windows_launch_error_t* error) {
+	bootstrapClear(error);
+	if (delivered != null) { *delivered = 0U; }
+	if (owner == null) { return bootstrapRefuse(error, BOOT_INVALID); }
+	struct DaemonHandshake* state = &owner->handshake;
+	if (delivered == null || owner->closing != 0 || owner->poisoned != 0 || !daemonCanAck(state)) {
+		return bootstrapError(error, BOOT_INVALID, owner->poisoned != 0 ? 2U : 1U, null);
+	}
+	struct DaemonText path = owner->startup.frame.control_path;
+	if (windows_daemon_record_open(path.data, path.size, state->token,
+			state->supervisor_pid, &owner->record, error) != 0) {
 		daemonHandshakeFail(state);
-		if (opened == 2) { *poisoned = 1; }
-		storageOwnership(error, *poisoned != 0 ? 2U : 1U);
+		if (owner->record != null) { owner->poisoned = 1; }
+		wosOwnership(error, owner->poisoned != 0 ? 2U : 1U);
 		return -1;
 	}
 	daemonHandshakeRecordVerified(state);
-	daemonBuildReply(state, frame, true);
-	bool sent = bootstrapReply(owner, frame, error) == 0;
-	bootstrapWipe(frame, frameBytes);
+	struct DaemonFrame ack = {};
+	daemonBuildReply(state, &ack, true);
+	bool sent = host_wos_bootstrap_send_signal(owner->reply, state, &ack, owner->deadline, error) == 0;
+	bootstrapWipe(&ack, sizeof(ack));
 	bootstrapClear(error);
-	struct BootstrapDrain drained = bootstrapClosePipes(owner, deadline, error, cleanup);
-	int status = drained.status;
-	if (bootstrapCloseRecord(owner, status == 0 ? error : (void*)0) != 0) { status = -1; }
+	uint32_t retained = bootstrapClosePipes(owner, owner->deadline, error);
+	int closed = windows_daemon_file_close(&owner->record, retained == 0U ? error : null);
 	bootstrapForget(owner);
-	if (status != 0) {
-		*poisoned = 1;
+	if (retained != 0U || closed != 0) {
+		owner->poisoned = 1;
 		daemonHandshakeFail(state);
-		storageOwnership(error, 2U);
+		wosOwnership(error, 2U);
 		return -1;
 	}
 	daemonHandshakeBootstrapClosed(state);
@@ -650,160 +839,126 @@ int bootstrapAck(void* owner, void* state, bool closing, int* poisoned, uint64_t
 	return 0;
 }
 
-@noThrow int bootstrapDropPipe(void* owner, bool reply, uint64_t deadline, void* cleanup);
-@noThrow uint32_t bootstrapHeld(const void* cleanup);
-@noThrow void launchPreferError(void* error, const void* cleanup);
-@noThrow int bootstrapStopService(void* owner, uint64_t deadline, void* cleanup);
-@noThrow int bootstrapReleaseService(void* owner, void* cleanup);
-@noThrow bool daemonStartupReady(const void* state, bool prepared);
-@noThrow void daemonHandshakeClear(void* state);
-@noThrow int daemonHandshakeStart(void* state, uint32_t role, uint32_t pid, uint32_t lifetime, const unsigned char* token);
-@noThrow int bootstrapAdmission(void* owner, void* error);
-@noThrow int bootstrapMessage(void* owner, void* message, void* error);
-@noThrow void bootstrapReleaseMessage(void* message);
-
-struct BootstrapDrain {
-	int status;
-	uint32_t ownership;
-};
-
-// Keep the first diagnostic and the strongest ownership requirement, even if
-// no error output was requested. A later successful cleanup cannot undo it.
 @noThrow
-void bootstrapRetained(struct BootstrapDrain* drain, void* error, const void* failure) {
-	if (drain->status == 0) { launchPreferError(error, failure); }
-	drain->status = -1;
-	uint32_t ownership = bootstrapHeld(failure);
-	if (ownership > drain->ownership) { drain->ownership = ownership; }
-}
-
-@noThrow
-struct BootstrapDrain bootstrapClosePipes(void* owner, uint64_t deadline, void* error, void* cleanup) {
-	struct BootstrapDrain result = {};
-	if (bootstrapDropPipe(owner, false, deadline, cleanup) != 0) { bootstrapRetained(&result, error, cleanup); }
-	if (bootstrapDropPipe(owner, true, deadline, cleanup) != 0) { bootstrapRetained(&result, error, cleanup); }
-	return result;
-}
-
-// Borrow the ABI owner's embedded protocol records. The supervisor retains
-// the entire allocation until every pending operation has released it.
-struct BootstrapSupervisor {
-	void* state;
-	void* startup;
-	uint64_t* deadline;
-	const uint64_t* budget;
-	int* closing;
-	int* poisoned;
-};
-
-@noThrow struct BootstrapSupervisor bootstrapView(void* owner);
-@noThrow unsigned long long wos_deadline(unsigned long long now, unsigned long long timeout);
-
-@noThrow
-int bootstrapShutdown(void* owner, struct BootstrapSupervisor session, size_t width,
-	uint64_t deadline, void* error, void* cleanup) {
-	*session.closing = 1;
-	if (*session.poisoned != 0) { return bootstrapError(error, BOOT_RELEASE, 2U, (const void*)0); }
-	struct BootstrapDrain result = bootstrapClosePipes(owner, deadline, error, cleanup);
-	bootstrapClear(cleanup);
-	if (bootstrapStopService(owner, deadline, cleanup) != 0 || bootstrapReleaseService(owner, cleanup) != 0) {
-		bootstrapRetained(&result, error, cleanup);
+int bootstrapShutdown(struct windows_supervisor_owner* owner,
+		uint64_t deadline, struct windows_launch_error_t* error) {
+	owner->closing = 1;
+	if (owner->poisoned != 0) { return bootstrapError(error, BOOT_RELEASE, 2U, null); }
+	uint32_t retained = bootstrapClosePipes(owner, deadline, error);
+	struct windows_launch_error_t cleanup = {};
+	int stopped = launchManagedClose(&owner->managed, owner, deadline, &cleanup);
+	if (launchManagedResult(owner, stopped, &cleanup) != 0 || launchReleaseService(owner, &cleanup) != 0) {
+		if (owner->poisoned != 0) { cleanup.ownership_state = 2U; }
+		bootstrapRetained(&retained, error, &cleanup);
 	}
-	// Pending IO only references its own independent buffers.
+	// Pending operations borrow only their own endpoint buffers.
 	bootstrapForget(owner);
-	daemonHandshakeClear(session.state);
-	if (result.status != 0) {
-		*session.poisoned = result.ownership == 2U ? 1 : 0;
-		storageOwnership(error, result.ownership);
+	daemonHandshakeClear(&owner->handshake);
+	if (retained != 0U) {
+		owner->poisoned = retained == 2U ? 1 : 0;
+		wosOwnership(error, retained);
 		return -1;
 	}
-	bootstrapWipe(owner, width);
+	bootstrapWipe(owner, sizeof(struct windows_supervisor_owner));
 	free(owner);
 	return 0;
 }
 
 @noThrow
-int bootstrapAccept(void* owner, struct BootstrapSupervisor session, uint32_t role, void* error) {
-	if (bootstrapAdmission(owner, error) != 0) { return -1; }
-	if (daemonHandshakeStart(session.state, role, GetCurrentProcessId(), 0U, (const unsigned char*)0) != 0) {
+int bootstrapAccept(struct windows_supervisor_owner* owner, struct windows_launch_error_t* error) {
+	launchDiagnosticsInit(&owner->diagnostics);
+	if (host_wos_bootstrap_admit(&owner->request, &owner->reply, error) != 0) { return -1; }
+	if (daemonHandshakeStart(&owner->handshake, BTRC_DAEMON_SUPERVISOR, GetCurrentProcessId(), 0U, null) != 0) {
 		return bootstrapRefuse(error, BOOT_BAD_START);
 	}
-	if (bootstrapMessage(owner, session.startup, error) != 0) { return -1; }
+	if (host_wos_bootstrap_receive(owner->request, &owner->handshake, &owner->startup,
+			owner->deadline, error) != 0) { return -1; }
 	uint64_t now = GetTickCount64();
-	if (now >= *session.deadline) { return bootstrapRefuse(error, BOOT_LATE); }
-	*session.deadline = now + wos_remaining(now, *session.deadline, *session.budget);
+	if (now >= owner->deadline) { return bootstrapRefuse(error, BOOT_LATE); }
+	owner->deadline = now + wos_remaining(now, owner->deadline, owner->startup.frame.remaining_startup_ms);
 	return 0;
 }
 
 @noThrow
-int bootstrapOpenSupervisor(void** output, size_t width, uint32_t role, uint64_t timeout,
-	void* error, void* rollback, void* cleanup) {
+int windows_supervisor_accept(uint64_t timeout, struct windows_supervisor_owner** output,
+		struct windows_launch_error_t* error) {
 	bootstrapClear(error);
 	if (output == null) { return bootstrapRefuse(error, BOOT_INVALID); }
 	*output = null;
 	uint64_t deadline = wos_deadline(GetTickCount64(), timeout);
 	if (deadline == 0ULL) { return bootstrapRefuse(error, BOOT_INVALID); }
-	void* owner = calloc((size_t)1, width);
+	struct windows_supervisor_owner* owner = calloc(1U, sizeof(struct windows_supervisor_owner));
 	if (owner == null) { return bootstrapRefuse(error, BOOT_NO_MEMORY); }
-	struct BootstrapSupervisor session = bootstrapView(owner);
-	*session.deadline = deadline;
-	int status = bootstrapAccept(owner, session, role, error);
+	owner->deadline = deadline;
+	int status = bootstrapAccept(owner, error);
 	if (status != 0) {
-		// Preserve the admission error even if cleanup also fails. Return an
-		// owner only when an outstanding operation still needs its storage.
-		if (bootstrapShutdown(owner, session, width, deadline, rollback, cleanup) == 0) { return status; }
-		storageOwnership(error, bootstrapHeld(rollback));
+		// Return the original admission error and only retain storage still in use.
+		struct windows_launch_error_t rollback = {};
+		if (bootstrapShutdown(owner, deadline, &rollback) == 0) { return status; }
+		wosOwnership(error, rollback.ownership_state);
 	}
 	*output = owner;
 	return status;
 }
 
 @noThrow
-int bootstrapCloseSupervisor(void* owner, size_t width, uint64_t timeout, void* error, void* cleanup) {
+int windows_supervisor_close(struct windows_supervisor_owner** slot, uint64_t timeout,
+		struct windows_launch_error_t* error) {
 	bootstrapClear(error);
-	if (owner == null) { return 0; }
-	struct BootstrapSupervisor session = bootstrapView(owner);
+	if (slot == null || *slot == null) { return 0; }
+	struct windows_supervisor_owner* owner = *slot;
 	uint64_t deadline = wos_deadline(GetTickCount64(), timeout);
 	if (deadline == 0ULL) {
-		return bootstrapError(error, BOOT_INVALID, *session.poisoned != 0 ? 2U : 1U, (const void*)0);
+		return bootstrapError(error, BOOT_INVALID, owner->poisoned != 0 ? 2U : 1U, null);
 	}
-	return bootstrapShutdown(owner, session, width, deadline, error, cleanup);
+	if (bootstrapShutdown(owner, deadline, error) != 0) { return -1; }
+	*slot = null;
+	return 0;
 }
 
 @noThrow
-int bootstrapReady(void* owner, void* state, bool closing, int* poisoned, void* ready, void* commit,
-	void* error, void* cleanup) {
-	if (closing || *poisoned != 0 || !daemonStartupReady(state, true)) {
-		return bootstrapError(error, BOOT_INVALID, *poisoned != 0 ? 2U : 1U, (const void*)0);
+int windows_supervisor_ready_wait_commit(struct windows_supervisor_owner* owner,
+		struct windows_launch_error_t* error) {
+	bootstrapClear(error);
+	if (owner == null) { return bootstrapRefuse(error, BOOT_INVALID); }
+	struct DaemonHandshake* state = &owner->handshake;
+	if (owner->closing != 0 || owner->poisoned != 0 || !daemonStartupReady(state, true)) {
+		return bootstrapError(error, BOOT_INVALID, owner->poisoned != 0 ? 2U : 1U, null);
 	}
-	daemonBuildReply(state, ready, false);
-	int status = bootstrapReply(owner, ready, error);
+	struct DaemonFrame ready = {};
+	daemonBuildReply(state, &ready, false);
+	int status = host_wos_bootstrap_send_signal(owner->reply, state, &ready, owner->deadline, error);
+	bootstrapWipe(&ready, sizeof(ready));
 	if (status == 0) {
-		status = bootstrapMessage(owner, commit, error);
-		bootstrapReleaseMessage(commit);
+		struct DaemonMessage commit = {};
+		status = host_wos_bootstrap_receive(owner->request, state, &commit, owner->deadline, error);
+		host_wos_bootstrap_message_release(&commit);
 	}
 	if (status != 0) {
 		daemonHandshakeFail(state);
-		// No process can exist before COMMIT. Restore diagnostics and retire
-		// the empty job, preserving any failure that prevents release.
-		if (bootstrapReleaseService(owner, cleanup) != 0) { launchPreferError(error, cleanup); }
-		storageOwnership(error, *poisoned != 0 ? 2U : 1U);
+		// Before COMMIT there is no child. Restore diagnostics and drop the job.
+		struct windows_launch_error_t cleanup = {};
+		if (launchReleaseService(owner, &cleanup) != 0 && error != null) { *error = cleanup; }
+		wosOwnership(error, owner->poisoned != 0 ? 2U : 1U);
 	}
 	return status;
 }
 
 @noThrow
-int bootstrapCopyStartup(bool available, bool poisoned, const unsigned char* bytes, size_t size, size_t header,
-	unsigned char* buffer, size_t capacity, size_t* required, void* error) {
+int windows_supervisor_copy_startup(struct windows_supervisor_owner* owner,
+		unsigned char* buffer, size_t capacity, size_t* required, struct windows_launch_error_t* error) {
+	bootstrapClear(error);
 	if (required != null) { *required = 0; }
-	if (!available || poisoned || required == null || bytes == null || size < header ||
-		(buffer == null && capacity != (size_t)0)) {
-		return bootstrapError(error, BOOT_INVALID, poisoned ? 2U : 1U, (const void*)0);
+	if (owner == null) { return bootstrapRefuse(error, BOOT_INVALID); }
+	size_t header = (size_t)BTRC_DAEMON_HEADER_BYTES;
+	if (owner->closing != 0 || owner->handshake.failed != 0 || owner->poisoned != 0 || required == null ||
+			owner->startup.bytes == null || owner->startup.size < header || (buffer == null && capacity != (size_t)0)) {
+		return bootstrapError(error, BOOT_INVALID, owner->poisoned != 0 ? 2U : 1U, null);
 	}
-	*required = size - header;
+	*required = owner->startup.size - header;
 	if (buffer == null) { return 0; }
-	if (!Span(buffer, capacity).copyFrom(Span(bytes + header, *required))) {
-		return bootstrapError(error, BOOT_SMALL, 1U, (const void*)0);
+	if (!Span(buffer, capacity).copyFrom(Span(owner->startup.bytes + header, *required))) {
+		return bootstrapError(error, BOOT_SMALL, 1U, null);
 	}
 	return 0;
 }

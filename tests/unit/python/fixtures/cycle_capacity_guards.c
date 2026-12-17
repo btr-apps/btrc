@@ -15,7 +15,7 @@ static int run_success_paths(void) {
     if (failures) return failures;
 
     __btrc_cycle_context context = {0};
-    __btrc_cycle_reset_context(&context);
+    __btrc_cycle_reset_context(&context.graph, &context.cursor, &context.objects, &context.locations);
     int ids[300];
     for (int i = 0; i < 300; i++) {
         if (__btrc_cycle_insert(&context.objects, &ids[i], i) != -1

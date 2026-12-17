@@ -1,30 +1,5 @@
-//! Views of VulkanDriver.c and VulkanBatch.h records used by the batch
-//! provider. The generated functions use the host types and their native
-//! strides. Command payloads are alternative members of one C union.
-
-struct BvkObject {
-	uint32_t kind;
-	uint32_t uses;
-	uint64_t id;
-	bool destroyed;
-};
-
-struct BvkUse {
-	uint32_t writeStages;
-	uint32_t writeAccess;
-	uint32_t waitStages;
-	uint32_t visibleStages;
-	uint32_t visibleAccess;
-};
-
-struct BvkImageUse {
-	uint32_t layout;
-	uint32_t syncStages;
-	uint32_t writeAccess;
-	uint32_t waitStages;
-	uint32_t visibleStages;
-	uint32_t visibleAccess;
-};
+//! Fields of native records accessed by this provider. Shared records
+//! without native handles or unions live in VulkanTypes.btrc.
 
 struct BtrcGpuBuffer {
 	struct BvkObject object;
@@ -216,12 +191,6 @@ struct BvkArenaBlock {
 	size_t used;
 };
 
-struct BvkReadbackHint {
-	struct BtrcGpuBuffer* buffer;
-	uint64_t offset;
-	uint64_t size;
-};
-
 struct BvkChunk {
 	struct BvkChunk* next;
 	uint64_t id;
@@ -282,14 +251,6 @@ struct BtrcGpuBatch {
 	bool exhausted;
 };
 
-struct BvkDescriptorBindingKey {
-	uint32_t slot;
-	uint32_t kind;
-	uint64_t primary;
-	uint64_t secondary;
-	uint64_t range;
-};
-
 struct BvkDescriptorRequest {
 	struct BvkDescriptorBindingKey keys[BTRC_GPU_MAX_BINDING_SLOTS];
 	uint64_t layoutId;
@@ -305,31 +266,6 @@ struct BvkDescriptorEntry {
 	struct BvkDescriptorBindingKey bindings[BTRC_GPU_MAX_BINDING_SLOTS];
 	uint64_t lastValue;
 	bool used;
-};
-
-struct BvkPendingBuffer {
-	struct BtrcGpuBuffer* buffer;
-	uint32_t writeStages;
-	uint32_t writeAccess;
-	uint32_t readStages;
-	uint32_t readAccess;
-};
-
-struct BvkPendingImage {
-	struct BtrcGpuTexture* texture;
-	uint32_t level;
-	uint32_t slice;
-	uint32_t layout;
-	uint32_t writeStages;
-	uint32_t writeAccess;
-	uint32_t readStages;
-	uint32_t readAccess;
-};
-
-struct BvkPresentRequest {
-	struct BtrcGpuSurface* surface;
-	uint32_t damageCount;
-	struct BtrcGpuDamageRect damage[BTRC_GPU_MAX_DAMAGE_RECTS];
 };
 
 struct BvkEncoder {
@@ -407,20 +343,6 @@ struct BtrcGpuDevice {
 	uint64_t timestampMask;
 	double timestampPeriod;
 	uint64_t encodings;
-};
-
-struct BvkPassKey {
-	uint32_t colorCount;
-	uint32_t samples;
-	uint32_t colors[BTRC_GPU_MAX_COLOR_TARGETS];
-	uint32_t depth;
-	uint8_t colorLoad[BTRC_GPU_MAX_COLOR_TARGETS];
-	uint8_t colorStore[BTRC_GPU_MAX_COLOR_TARGETS];
-	uint8_t resolve[BTRC_GPU_MAX_COLOR_TARGETS];
-	uint8_t depthLoad;
-	uint8_t depthStore;
-	uint8_t stencilLoad;
-	uint8_t stencilStore;
 };
 
 struct VkClearColorValue {

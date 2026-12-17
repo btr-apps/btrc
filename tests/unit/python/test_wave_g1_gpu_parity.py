@@ -1156,7 +1156,9 @@ def test_metal_c11_telemetry_bridge_and_no_double_counting(tmp_path: Path) -> No
     assert "btrcGpuTelemetryEmitAcquire" in metal_src
     assert "btrcGpuTelemetryEmitPresent" in metal_src
     assert "btrcGpuTelemetryEmitExecution" in metal_src
-    assert "btrcGpuTelemetryEmitError" in metal_src
+    policy = METAL_DRIVER.with_name("MetalPolicy.btrc").read_text(encoding="utf-8")
+    assert "btrcGpuTelemetryEmitError(" in policy
+    assert "metalReportError(" in metal_src
     assert "btrcGpuTelemetryEmitMemory" in metal_src
     assert "BtrcTelemetryMetalBridge" in metal_src
 

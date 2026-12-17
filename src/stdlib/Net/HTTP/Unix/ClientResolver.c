@@ -8,19 +8,9 @@
 #include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <time.h>
 
-#include <stdbool.h>
-static void resolverEnter(void);
-static void resolverLeave(void);
-static void resolverNotify(void);
-static int resolverWait(long long deadline);
-static bool resolverStart(void *lookup);
-static long long resolverNow(void);
-static int resolverNumeric(const char *host, char *output);
-static int resolverAddress(void **cursor, char *output);
-static int resolverBegin(void **cursor, int *descriptor);
-static int resolverPoll(int descriptor, int milliseconds);
 #include "ClientResolverPolicy.generated.h"
 
 static pthread_mutex_t resolverLock = PTHREAD_MUTEX_INITIALIZER;

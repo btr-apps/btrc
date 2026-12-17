@@ -45,6 +45,19 @@ struct WinMidiBatch {
     unsigned int* length;
 };
 
+static inline int winComplete(void* device);
+static inline unsigned int winCount(int input);
+static inline int winLong(void* device, unsigned int length);
+static inline int winName(unsigned int index, int input, char* name);
+static inline int winOpen(void* owner, int input, unsigned int index, void* device);
+static inline void winPause(void);
+static inline int winPrepare(void* device, int buffer);
+static inline void winRelease(void* device, int input);
+static inline void winReset(void* device);
+static inline int winRetire(void* device, int buffer);
+static inline int winShort(void* device, unsigned int packed);
+static inline int winStart(void* device);
+static inline void winStop(void* device);
 static inline int midiPortNumber(const char* id, int* at, int limit);
 static inline bool midiPortPrefix(const char* id, int* at, const char* prefix);
 static inline int midiPortAppend(void* inventory, const BtrcMidiDeviceRow* row);

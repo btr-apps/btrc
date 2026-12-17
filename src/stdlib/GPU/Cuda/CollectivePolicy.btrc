@@ -40,10 +40,6 @@ struct BtrcCudaCollective {
 @noThrow bool collectiveEnsureLibrary();
 @noThrow int collectiveLibraryVersion();
 @noThrow uint64_t collectiveNow();
-@noThrow int collectiveMessage(char* out, size_t size, const char* format, const char* text);
-@noThrow int collectiveIndex(char* out, size_t size, const char* format, int index);
-@noThrow int collectiveError(char* out, size_t size, const char* format, int index, const char* text);
-@noThrow int collectiveSize(char* out, size_t size, const char* format, int index, long long count);
 @noThrow bool collectiveIsDevice(const struct BtrcGpuDevice* device);
 @noThrow bool collectiveOwnsBuffer(struct BtrcGpuDevice* device, const struct BtrcGpuBuffer* buffer);
 @noThrow int collectiveOrdinal(struct BtrcGpuDevice* device);
@@ -121,7 +117,7 @@ struct BtrcCudaCollective {
     int status = collectiveConnect(group->communicators, group->count, ordinals);
     free(ordinals);
     if (status != 0) {
-        collectiveMessage(group->message, COLLECTIVE_MESSAGE_SIZE, "ncclCommInitAll: %s", collectiveErrorString(status));
+        driver_format1(group->message, COLLECTIVE_MESSAGE_SIZE, "ncclCommInitAll: %s", driver_string(collectiveErrorString(status)));
         return false;
     }
     group->connected = true;
@@ -139,12 +135,12 @@ struct BtrcCudaCollective {
 }
 
 @noThrow int collectiveFail(struct BtrcCudaCollective* group, const char* reason) {
-    collectiveMessage(group->message, COLLECTIVE_MESSAGE_SIZE, "%s", reason);
+    driver_format1(group->message, COLLECTIVE_MESSAGE_SIZE, "%s", driver_string(reason));
     return COLLECTIVE_FAILED;
 }
 
 @noThrow void collectiveDeviceError(struct BtrcCudaCollective* group, int index, const struct BtrcGpuError* error) {
-    collectiveError(group->message, COLLECTIVE_MESSAGE_SIZE, "device %d: %.200s", index, error->message);
+    driver_format2(group->message, COLLECTIVE_MESSAGE_SIZE, "device %d: %.200s", driver_signed(index), driver_string(error->message));
 }
 
 // Always end an NCCL group, keeping the first error from the enqueue.
@@ -161,7 +157,7 @@ struct BtrcCudaCollective {
     int ended = collectiveGroupEnd();
     if (status == 0) { status = ended; }
     if (status == 0) { return true; }
-    collectiveMessage(group->message, COLLECTIVE_MESSAGE_SIZE, "NCCL: %s", collectiveErrorString(status));
+    driver_format1(group->message, COLLECTIVE_MESSAGE_SIZE, "NCCL: %s", driver_string(collectiveErrorString(status)));
     return false;
 }
 
@@ -201,7 +197,7 @@ struct BtrcCudaCollective {
         return collectiveFail(group, "this NCCL has no BFloat16 type; version 2.10 added it");
     }
     if (type != BTRC_GPU_BLAS_FLOAT && type != BTRC_GPU_BLAS_FLOAT16 && type != BTRC_GPU_BLAS_BFLOAT16) {
-        collectiveIndex(group->message, COLLECTIVE_MESSAGE_SIZE, "unknown element type %d", type);
+        driver_format1(group->message, COLLECTIVE_MESSAGE_SIZE, "unknown element type %d", driver_signed(type));
         return COLLECTIVE_FAILED;
     }
     uint32_t shift = type == BTRC_GPU_BLAS_FLOAT ? 2u : 1u;
@@ -210,7 +206,7 @@ struct BtrcCudaCollective {
     }
     for (int i = 0; i < group->count; i++) {
         if (group->ranks[i].buffer == null) {
-            collectiveIndex(group->message, COLLECTIVE_MESSAGE_SIZE, "device %d has no buffer for this operation", i);
+            driver_format1(group->message, COLLECTIVE_MESSAGE_SIZE, "device %d has no buffer for this operation", driver_signed(i));
             return COLLECTIVE_FAILED;
         }
     }
@@ -233,7 +229,7 @@ struct BtrcCudaCollective {
         }
         begun++;
         if (bytes > size) {
-            collectiveSize(group->message, COLLECTIVE_MESSAGE_SIZE, "device %d: %lld elements do not fit its buffer", i, count);
+            driver_format2(group->message, COLLECTIVE_MESSAGE_SIZE, "device %d: %lld elements do not fit its buffer", driver_signed(i), driver_number(count));
             issued = false;
             break;
         }

@@ -89,8 +89,6 @@
 #include "../../../runtime/gpu/btrc_gpu_driver.h"
 
 #include <emscripten.h>
-#include <stdarg.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1268,45 +1266,10 @@ EM_JS(void, btrcWgReadback, (int batchId, int bufferId, double offset, double be
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-#if defined(__GNUC__) || defined(__clang__)
-static bool wg_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) __attribute__((format(printf, 3, 4)));
-#endif
-
-static bool wg_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) {
-    if (error != NULL) {
-        va_list arguments;
-        error->status = status;
-        va_start(arguments, format);
-        vsnprintf(error->message, sizeof error->message, format, arguments);
-        va_end(arguments);
-    }
-    return false;
-}
-
-/* Every variadic call in the policy has a fixed, checked signature. */
+#include "../../../runtime/gpu/DriverDiagnostics.generated.h"
 #define wg_format_texel_size btrc_gpu_format_texel_size
-#define wg_fail_d wg_fail
-#define wg_fail_lll wg_fail
-#define wg_fail_l wg_fail
-#define wg_fail_s wg_fail
-#define wg_fail_ss wg_fail
-#define wg_fail_su wg_fail
-#define wg_fail_suu wg_fail
-#define wg_fail_u wg_fail
-#define wg_fail_uuu wg_fail
-#define wg_fail_uu wg_fail
 #include "WebGPUPolicy.generated.h"
 _Static_assert(sizeof(struct WgWrite) == 4 * sizeof(uint32_t), "WebGPU write interval packet");
-#undef wg_fail_d
-#undef wg_fail_l
-#undef wg_fail_lll
-#undef wg_fail_s
-#undef wg_fail_ss
-#undef wg_fail_su
-#undef wg_fail_suu
-#undef wg_fail_u
-#undef wg_fail_uu
-#undef wg_fail_uuu
 #undef wg_format_texel_size
 
 static bool wg_available(void) {

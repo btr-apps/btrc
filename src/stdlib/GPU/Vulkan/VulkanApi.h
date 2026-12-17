@@ -48,6 +48,9 @@ struct wl_surface;
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../../runtime/gpu/btrc_gpu_driver.h"
+#include "../../../runtime/gpu/DriverDiagnostics.generated.h"
+
 /* Entry points that need no instance. */
 #define BVK_GLOBAL_FUNCTIONS(X) \
     X(EnumerateInstanceExtensionProperties) \
@@ -223,16 +226,6 @@ typedef struct BvkInstance {
 
 static BvkInstance bvk;
 
-#if !defined(_WIN32)
-/* A function pointer from a symbol address. ISO C has no conversion between
- * the two, so the bytes are copied. */
-static PFN_vkGetInstanceProcAddr bvk_entry_point(void* symbol) {
-    PFN_vkGetInstanceProcAddr entry = NULL;
-    if (symbol != NULL) { memcpy(&entry, &symbol, sizeof entry); }
-    return entry;
-}
-#endif
-
 static bool bvk_env_copy(const char* name, char* out, size_t size) {
 #if defined(_WIN32)
     DWORD len = GetEnvironmentVariableA(name, out, (DWORD)size);
@@ -247,62 +240,45 @@ static bool bvk_env_copy(const char* name, char* out, size_t size) {
 #endif
 }
 
-static bool bvk_env_enabled(const char* name) {
-    char value[16];
-    return bvk_env_copy(name, value, sizeof value) && value[0] == '1';
+/* The selected library owns the function table for the process lifetime.
+ * A failed lookup must release its reference before trying the next name. */
+static bool bvk_try_loader(const char* path, bool explicitPath) {
+#if defined(_WIN32)
+    HMODULE library = explicitPath ? LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH) : LoadLibraryA(path);
+    if (library == NULL) { return false; }
+    FARPROC symbol = GetProcAddress(library, "vkGetInstanceProcAddr");
+    if (symbol == NULL) { FreeLibrary(library); return false; }
+#else
+    (void)explicitPath;
+    void* library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (library == NULL) { return false; }
+    void* symbol = dlsym(library, "vkGetInstanceProcAddr");
+    if (symbol == NULL) { dlclose(library); return false; }
+#endif
+    /* ISO C has no cast from an object address to a function pointer. */
+    _Static_assert(sizeof symbol == sizeof bvk.GetInstanceProcAddr, "Vulkan loader address width");
+    memcpy(&bvk.GetInstanceProcAddr, &symbol, sizeof symbol);
+    return true;
 }
 
-/* Opens the loader. `BTRC_VULKAN_LOADER` names a directory to look in first,
- * which is how a Nix shell points at its own loader. */
-static PFN_vkGetInstanceProcAddr bvk_open_loader(void) {
+static inline bool bvk_env_enabled(const char* name);
+static inline bool bvk_has_extension(const VkExtensionProperties* extensions, uint32_t count, const char* name);
+static inline bool bvk_find_loader(const char** names, size_t count, const char* pattern);
+
+static bool bvk_open_loader(void) {
 #if defined(_WIN32)
-    static const char* const names[] = {"vulkan-1.dll"};
-#elif defined(__ANDROID__)
-    static const char* const names[] = {"libvulkan.so"};
+    const char* names[] = {"vulkan-1.dll"};
+    return bvk_find_loader(names, sizeof names / sizeof names[0], "%s\\%s");
+#else
+#if defined(__ANDROID__)
+    const char* names[] = {"libvulkan.so"};
 #elif defined(__APPLE__)
-    static const char* const names[] = {"libvulkan.1.dylib", "libvulkan.dylib", "libMoltenVK.dylib"};
+    const char* names[] = {"libvulkan.1.dylib", "libvulkan.dylib", "libMoltenVK.dylib"};
 #else
-    static const char* const names[] = {"libvulkan.so.1", "libvulkan.so"};
+    const char* names[] = {"libvulkan.so.1", "libvulkan.so"};
 #endif
-    char directory[1024];
-    bool hasDirectory = bvk_env_copy("BTRC_VULKAN_LOADER", directory, sizeof directory);
-    for (int pass = hasDirectory ? 0 : 1; pass < 2; pass++) {
-        for (size_t index = 0; index < sizeof names / sizeof names[0]; index++) {
-            char path[1024];
-            if (pass == 0) {
-#if defined(_WIN32)
-                int written = snprintf(path, sizeof path, "%s\\%s", directory, names[index]);
-#else
-                int written = snprintf(path, sizeof path, "%s/%s", directory, names[index]);
+    return bvk_find_loader(names, sizeof names / sizeof names[0], "%s/%s");
 #endif
-                if (written < 0 || (size_t)written >= sizeof path) { continue; }
-            } else {
-                snprintf(path, sizeof path, "%s", names[index]);
-            }
-#if defined(_WIN32)
-            HMODULE library = pass == 0
-                ? LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH)
-                : LoadLibraryA(path);
-            if (library == NULL) { continue; }
-            FARPROC symbol = GetProcAddress(library, "vkGetInstanceProcAddr");
-            PFN_vkGetInstanceProcAddr entry = NULL;
-            if (symbol != NULL) { memcpy(&entry, &symbol, sizeof entry); }
-#else
-            void* library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-            if (library == NULL) { continue; }
-            PFN_vkGetInstanceProcAddr entry = bvk_entry_point(dlsym(library, "vkGetInstanceProcAddr"));
-#endif
-            if (entry != NULL) { return entry; }
-        }
-    }
-    return NULL;
-}
-
-static bool bvk_has_extension(const VkExtensionProperties* extensions, uint32_t count, const char* name) {
-    for (uint32_t index = 0; index < count; index++) {
-        if (strcmp(extensions[index].extensionName, name) == 0) { return true; }
-    }
-    return false;
 }
 
 /* The validation layer's reports go to stderr with a fixed prefix, so a test
@@ -315,12 +291,11 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL bvk_debug_report(VkDebugUtilsMessageSeveri
     return VK_FALSE;
 }
 
-static void bvk_instance_fail(const char* reason) { snprintf(bvk.failure, sizeof bvk.failure, "%s", reason); }
+static void bvk_instance_fail(const char* reason) { driver_format1(bvk.failure, sizeof bvk.failure, "%s", driver_string(reason)); }
 
 /* Creates the instance and lists the physical devices. Runs once. */
 static void bvk_instance_create(void) {
-    bvk.GetInstanceProcAddr = bvk_open_loader();
-    if (bvk.GetInstanceProcAddr == NULL) {
+    if (!bvk_open_loader()) {
         bvk_instance_fail("the Vulkan loader could not be opened");
         return;
     }
@@ -460,9 +435,7 @@ static void bvk_instance_create(void) {
         result = bvk.CreateInstance(&create, NULL, &bvk.instance);
     }
     if (result != VK_SUCCESS) {
-        char message[96];
-        snprintf(message, sizeof message, "vkCreateInstance failed (VkResult %d)", (int)result);
-        bvk_instance_fail(message);
+        driver_format1(bvk.failure, sizeof bvk.failure, "vkCreateInstance failed (VkResult %d)", driver_signed((int)result));
         return;
     }
     bvk.apiVersion = requested;

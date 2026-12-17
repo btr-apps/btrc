@@ -1,0 +1,73 @@
+//! Common launch entry points. Quoting and bootstrap parsing work on
+//! every host, including hosts that cannot start a Windows process.
+
+@noThrow
+const char* wosBootstrapSuffix() { return "\" --btrc-daemon-bootstrap-v1 "; }
+
+@noThrow int wos_bootstrap(const unsigned short* command, size_t units, size_t* imageUnits,
+	uintptr_t* request, uintptr_t* reply, size_t limit, const char* suffix);
+@noThrow int wos_quote(char** arguments, size_t count, unsigned short* output,
+	size_t capacity, size_t* required, size_t limit);
+@noThrow struct WosFailure wosQuoteDiagnostic(int reason, size_t required);
+
+@noThrow
+int host_wos_bootstrap_invocation(const unsigned short* command, size_t units,
+		size_t* imageUnits, uintptr_t* request, uintptr_t* reply) {
+	return wos_bootstrap(command, units, imageUnits, request, reply, BTRC_WOS_COMMAND_LINE_UNITS, wosBootstrapSuffix());
+}
+
+@noThrow
+void host_wos_clear(struct windows_launch_error_t* error) {
+	if (error != null) {
+		struct windows_launch_error_t empty = {};
+		*error = empty;
+	}
+}
+
+// Cleanup can report another failure. Keep the first diagnostic and
+// let the owner update its retention state separately.
+@noThrow
+int host_wos_fail(struct windows_launch_error_t* error, uint32_t stage, uint32_t domain, uint32_t code) {
+	if (error != null && error->stage == BTRC_WOS_STAGE_NONE) {
+		error->stage = stage;
+		error->domain = domain;
+		error->native_code = code;
+	}
+	return -1;
+}
+
+@noThrow
+void wosOwnership(struct windows_launch_error_t* error, uint32_t ownership) {
+	if (error != null) { error->ownership_state = ownership; }
+}
+
+@noThrow
+int wosPublish(struct windows_launch_error_t* error, struct WosFailure failure) {
+	return host_wos_fail(error, failure.stage, failure.domain, failure.code);
+}
+
+@noThrow
+int windows_quote_argv_utf8(char** argv, size_t argc, unsigned short* buffer, size_t capacity,
+		size_t* required, struct windows_launch_error_t* error) {
+	host_wos_clear(error);
+	int reason = wos_quote(argv, argc, buffer, capacity, required, BTRC_WOS_COMMAND_LINE_UNITS);
+	if (reason == 0) { return 0; }
+	return wosPublish(error, wosQuoteDiagnostic(reason, required != null ? *required : (size_t)0));
+}
+
+@noThrow int wos_validate_options(const char* executable, char** arguments, size_t count,
+	unsigned int inputMode, unsigned int outputMode, unsigned int errorMode,
+	const unsigned char* input, size_t inputBytes, char** overrides, size_t overrideCount,
+	char** unsets, size_t unsetCount);
+
+// The supervisor and direct process APIs share validation and reason codes.
+@noThrow
+int host_wos_validate_options(const struct windows_launch_options_t* options,
+		struct windows_launch_error_t* error) {
+	int reason = wos_validate_options(options->executable_utf8, options->argv_utf8, options->argc,
+		options->stdin_mode, options->stdout_mode, options->stderr_mode,
+		options->stdin_bytes, options->stdin_size, options->environment_overrides_utf8,
+		options->override_count, options->environment_unsets_utf8, options->unset_count);
+	if (reason == 0) { return 0; }
+	return host_wos_fail(error, BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_DOMAIN_VALIDATION, (uint32_t)reason);
+}

@@ -62,42 +62,7 @@ static inline int wos_ordinal(const unsigned short *left, size_t left_length,
 #endif
 }
 
-/* The longest command line CreateProcessW accepts, its NUL included. */
-#define BTRC_WOS_COMMAND_LINE_UNITS 32767u
-#define BTRC_WOS_BOOTSTRAP_SUFFIX "\" --btrc-daemon-bootstrap-v1 "
-
-int btrc_wos_bootstrap_invocation(const uint16_t *command, size_t units,
-        size_t *image_units, uintptr_t *request, uintptr_t *reply) {
-    return wos_bootstrap(command, units, image_units, request, reply, BTRC_WOS_COMMAND_LINE_UNITS,
-        BTRC_WOS_BOOTSTRAP_SUFFIX);
-}
-
-static void btrc_wos_clear(__btrc_windows_launch_error_t *error) {
-    if (error != NULL) memset(error, 0, sizeof(*error));
-}
-
-static int btrc_wos_fail(__btrc_windows_launch_error_t *error, uint32_t stage,
-        uint32_t domain, uint32_t code) {
-    if (error != NULL && error->stage == BTRC_WOS_STAGE_NONE) {
-        error->stage = stage;
-        error->domain = domain;
-        error->native_code = code;
-    }
-    return -1;
-}
-
-static int wosPublish(__btrc_windows_launch_error_t *error, WosFailure failure) {
-    return btrc_wos_fail(error, failure.stage, failure.domain, failure.code);
-}
-
-int __btrc_windows_quote_argv_utf8(char **argv, size_t argc,
-        uint16_t *buffer, size_t capacity_units, size_t *required_units,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    int reason = wos_quote(argv, argc, buffer, capacity_units, required_units, BTRC_WOS_COMMAND_LINE_UNITS);
-    if (reason == 0) return 0;
-    return wosPublish(error, wosQuoteDiagnostic(reason, required_units != NULL ? *required_units : 0));
-}
+#include "WindowsLaunchAbi.generated.h"
 
 #if defined(_WIN32)
 
@@ -110,6 +75,8 @@ WOS_VERIFY_CODE(ERROR_NOT_ENOUGH_MEMORY);
 WOS_VERIFY_CODE(ERROR_INVALID_DATA);
 WOS_VERIFY_CODE(ERROR_WRITE_FAULT);
 WOS_VERIFY_CODE(ERROR_NOT_SUPPORTED);
+WOS_VERIFY_CODE(ERROR_INVALID_FUNCTION);
+WOS_VERIFY_CODE(ERROR_INVALID_PARAMETER);
 WOS_VERIFY_CODE(ERROR_BROKEN_PIPE);
 WOS_VERIFY_CODE(ERROR_OPEN_FAILED);
 WOS_VERIFY_CODE(ERROR_BUFFER_OVERFLOW);
@@ -146,145 +113,51 @@ static void btrc_wos_close(HANDLE *handle) {
     *handle = NULL;
 }
 
-/* The owner keeps fixed addresses for all three OVERLAPPED records through
- * cancellation and completion. The policy only borrows those records. */
-struct WosLaunch;
-struct WosTransfer;
-static int transferFault(void *error, int reason, uint32_t code, uint32_t ownership);
-static bool transferCommitJob(void *job);
-static int transferClosePipe(void *owner, int index, uint64_t deadline, void *error);
-static bool transferInherit(void *handle, void **output);
-static int transferSpawn(struct WosTransfer *state, const unsigned short *image, unsigned short *command,
-    size_t capacity, bool breakaway, uint32_t *pid, void *error);
-static int transferInJob(void *process);
-static HANDLE transferObserve(HANDLE process, wchar_t *path, size_t capacity);
-static inline int storageMatchImage(void *verified, void *observed, void *error);
-struct WosPlan;
-static int launchFail(void *error, int reason);
-static int launchSpawn(struct WosLaunch *owner, struct WosPlan *plan, bool set_directory, void *error);
-static int launchEnvironment(const void *options, unsigned short **block, const unsigned short **path, void *error);
-static HANDLE launchStandard(int index, bool inherit);
-static HANDLE launchEvent(OVERLAPPED *operation);
-static HANDLE launchJob(void *error);
-static int launchEndJob(HANDLE job, void *error);
-static int launchPoll(HANDLE process, DWORD duration);
-static bool launchExitCode(HANDLE process, unsigned int *code);
-static int launchWaitAny(HANDLE *handles, int count, DWORD duration);
-static void launchCancel(HANDLE server, OVERLAPPED *operation);
-static int launchIssue(HANDLE server, OVERLAPPED *operation, bool reading, unsigned char *bytes, DWORD size);
-static int launchTransferred(HANDLE server, OVERLAPPED *operation);
-static char *launchNextText(btrc_daemon_reader *reader, void *error);
-static int launchPackEnvironment(void *owner, unsigned short **entries, size_t count, const unsigned short **path, void *error);
-struct WosManaged;
-static void storageOwnership(void *error, uint32_t ownership);
-struct LaunchSupervisor;
-static struct LaunchSupervisor launchSupervisorView(void *owner);
-static int launchAssignProcess(struct WosManaged *child, PROCESS_INFORMATION *info, void *error);
-static void launchPreferError(void *error, const void *cleanup);
-static HANDLE launchLogHandle(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error);
-static int launchJobActive(HANDLE job);
-static HANDLE launchImageOpen(const wchar_t *path, bool inspect_link);
-static int launchImageAlias(HANDLE link);
-static long long launchImageBytes(HANDLE file);
-static int launchReadImage(HANDLE file, uint64_t offset, unsigned char *buffer, DWORD count);
-static unsigned int launchSerial(void);
-static HANDLE launchPipeServer(const wchar_t *name, bool reading);
-static HANDLE launchPipeClient(const wchar_t *name, bool reading);
-static unsigned int bootstrapClientPid(HANDLE server);
+/* Only these signatures need SDK types or a later provider. */
+static inline int storageMatchImage(void *verified, void *observed, __btrc_windows_launch_error_t *error);
 static inline int storageRoot(char *path, size_t size);
-static void bootstrapWipe(void *bytes, size_t length);
-static bool launchPrivateFd(int fd);
-static bool launchFlush(void);
-static bool launchSyncStdio(void);
-static bool launchDuplicateLog(HANDLE log, HANDLE *copy);
-static int launchOpenLog(HANDLE copy);
-static int launchReleaseFile(__btrc_windows_supervisor_owner *owner, bool record, void *error);
-
-static struct WosTransfer *transferAllocate(void **slot);
-static void *transferAbort(void *owner, uint64_t deadline, __btrc_windows_launch_error_t *error);
-static HANDLE transferChannel(btrc_wos_transfer *owner, const unsigned char *nonce, bool request,
-    __btrc_windows_launch_error_t *error);
-static int launchJobLimits(HANDLE job, bool kill_on_close, void *error);
-static bool launchListHandles(void *list, HANDLE *handles, size_t count);
-static bool launchCreate(const wchar_t *application, wchar_t *command, wchar_t *block,
-    const wchar_t *directory, void *attributes, HANDLE input, HANDLE output, HANDLE errors,
-    unsigned int flags, bool hide_console, PROCESS_INFORMATION *process);
+static HANDLE launchEvent(OVERLAPPED *operation);
+static void launchCancel(HANDLE server, OVERLAPPED *operation);
+static bool launchIssue(HANDLE server, OVERLAPPED *operation, bool reading, unsigned char *bytes, DWORD size);
+static int launchTransferred(HANDLE server, OVERLAPPED *operation);
 
 #define launchLock() AcquireSRWLockExclusive(&btrc_wos_spawn_lock)
 #define launchUnlock() ReleaseSRWLockExclusive(&btrc_wos_spawn_lock)
 #define launchCloseHandle btrc_wos_close
 #define launchQuote __btrc_windows_quote_argv_utf8
-#define launchWipe bootstrapWipe
 #define launchDup _dup
 #define launchDupTo _dup2
 #define launchCloseFd _close
 #define launchClear btrc_wos_clear
 #include "WindowsLaunchPolicy.generated.h"
 #undef launchClear
+_Static_assert(WAIT_OBJECT_0 == 0 && WL_HANDLE_EOF == ERROR_HANDLE_EOF &&
+    WL_NO_DATA == ERROR_NO_DATA && WL_IO_INCOMPLETE == ERROR_IO_INCOMPLETE &&
+    WL_IO_QUEUED == ERROR_IO_PENDING, "Windows launch completion codes");
 _Static_assert(WL_ATTR_DIRECTORY == FILE_ATTRIBUTE_DIRECTORY &&
     WL_ATTR_LINK == FILE_ATTRIBUTE_REPARSE_POINT, "Windows file attributes");
 #undef launchLock
 #undef launchUnlock
 #undef launchCloseHandle
 #undef launchQuote
-#undef launchWipe
 #undef launchDup
 #undef launchDupTo
 #undef launchCloseFd
 
+/* OVERLAPPED records keep fixed addresses through cancellation and completion. */
 struct __btrc_windows_launch_owner_t {
     WosLaunch launch;
     OVERLAPPED operations[WL_STREAMS];
 };
 
-static int launchFail(void *error, int reason) {
-    WosFailure failure = launchDiagnostic(reason, GetLastError());
-    if (reason == WL_RESTORE) storageOwnership(error, 2);
-    return wosPublish(error, failure);
-}
-
 /* ---- Bounded daemon bootstrap transport -------------------------------- */
 
 /* The native endpoint gives OVERLAPPED a stable address. The policy owns
  * its handles and keeps it alive through cancellation and completion. */
-static int bootstrapError(void *error, int reason, uint32_t ownership, const void *frame);
-static int bootstrapPost(void *endpoint, bool reading, unsigned char *bytes, unsigned int length,
-    unsigned int *transferred);
-static int bootstrapPoll(void *endpoint, unsigned int *transferred);
-static int bootstrapWait(void *endpoint, unsigned int timeout);
-static bool bootstrapCancel(void *endpoint);
-static HANDLE *bootstrapEventSlot(void *endpoint);
 static void bootstrapWipe(void *bytes, size_t length) { SecureZeroMemory(bytes, length); }
 struct WosBootstrap;
 static struct WosBootstrap *bootstrapFlow(btrc_wos_bootstrap_pipe *pipe);
-static size_t bootstrapEndpointBytes(void);
-static HANDLE bootstrapStandard(int index);
-static bool bootstrapInherited(HANDLE handle);
-static bool bootstrapCharacter(HANDLE handle);
-static bool bootstrapUninherit(HANDLE handle);
-static bool bootstrapPipeFlags(HANDLE handle, uint32_t *flags);
-static bool bootstrapPipeQuery(HANDLE handle, bool access, uint32_t *status, uint32_t *value);
 static bool bootstrapEvent(btrc_wos_bootstrap_pipe *pipe);
-static HANDLE bootstrapServer(const wchar_t *name, void *descriptor);
-static HANDLE bootstrapClient(const wchar_t *name);
-static int btrc_wos_validate_options(const __btrc_windows_launch_options_t *options, __btrc_windows_launch_error_t *error);
-static int bootstrapEnvironment(const void *options, unsigned short **block, size_t *units, size_t *count, void *error);
-static char *bootstrapUtf8(const wchar_t *wide, __btrc_windows_launch_error_t *error);
-static int bootstrapOpenRecord(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error);
-static int bootstrapReply(__btrc_windows_supervisor_owner *owner, const btrc_daemon_frame *frame,
-    __btrc_windows_launch_error_t *error);
-static int bootstrapDropPipe(__btrc_windows_supervisor_owner *owner, bool reply, uint64_t deadline, void *cleanup);
-static uint32_t bootstrapHeld(const __btrc_windows_launch_error_t *error);
-static int bootstrapStopService(__btrc_windows_supervisor_owner *owner, uint64_t deadline, __btrc_windows_launch_error_t *error);
-static int bootstrapReleaseService(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error);
-struct BootstrapSupervisor;
-static struct BootstrapSupervisor bootstrapView(void *owner);
-static int bootstrapAdmission(__btrc_windows_supervisor_owner *owner, void *error);
-static int bootstrapMessage(__btrc_windows_supervisor_owner *owner, btrc_wos_bootstrap_message *message, void *error);
-static int bootstrapCloseRecord(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error);
-static void bootstrapForget(__btrc_windows_supervisor_owner *owner);
-
-#define bootstrapReleaseMessage btrc_wos_bootstrap_message_release
 #define bootstrapClear btrc_wos_clear
 #define bootstrapValidate btrc_wos_validate_options
 #define bootstrapDirectory launchDirectory
@@ -298,7 +171,6 @@ static void bootstrapForget(__btrc_windows_supervisor_owner *owner);
 #undef bootstrapDirectory
 #undef bootstrapValidate
 #undef bootstrapClear
-#undef bootstrapReleaseMessage
 
 struct btrc_wos_bootstrap_pipe {
     OVERLAPPED operation;
@@ -309,15 +181,6 @@ static size_t bootstrapEndpointBytes(void) { return sizeof(btrc_wos_bootstrap_pi
 
 static WosBootstrap *bootstrapFlow(btrc_wos_bootstrap_pipe *pipe) {
     return pipe == NULL ? NULL : &pipe->flow;
-}
-
-static int bootstrapError(void *raw, int reason, uint32_t ownership, const void *frame) {
-    const btrc_daemon_frame *peer = frame;
-    WosFailure failure = reason == BOOT_PEER_ERROR
-        ? wosFailure(peer->stage, peer->domain, peer->native_code)
-        : bootstrapDiagnostic(reason, GetLastError());
-    storageOwnership(raw, ownership);
-    return wosPublish(raw, failure);
 }
 
 static int bootstrapPost(void *endpoint, bool reading, unsigned char *bytes, unsigned int length,
@@ -359,15 +222,6 @@ static HANDLE *bootstrapEventSlot(void *endpoint) {
     return &pipe->operation.hEvent;
 }
 
-int btrc_wos_bootstrap_close(btrc_wos_bootstrap_pipe **slot, uint64_t deadline,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (slot == NULL || *slot == NULL) return 0;
-    if (bootstrapClose(&(*slot)->flow, deadline, error) != 0) return -1;
-    *slot = NULL;
-    return 0;
-}
-
 _Static_assert(BOOT_SERVER == PIPE_SERVER_END && BOOT_MESSAGE == PIPE_TYPE_MESSAGE &&
     BOOT_READ == FILE_READ_DATA && BOOT_WRITE == FILE_WRITE_DATA &&
     BOOT_SYNC == (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT) &&
@@ -403,8 +257,9 @@ static bool bootstrapPipeQuery(HANDLE handle, bool access, uint32_t *status, uin
 }
 
 static HANDLE bootstrapStandard(int index) {
-    static const DWORD streams[3] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
-    return GetStdHandle(streams[index]);
+    static const DWORD streams[WL_STREAMS] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
+    HANDLE handle = GetStdHandle(streams[index]);
+    return handle == INVALID_HANDLE_VALUE ? NULL : handle;
 }
 
 static bool bootstrapInherited(HANDLE handle) {
@@ -439,174 +294,8 @@ static unsigned int bootstrapClientPid(HANDLE server) {
     return GetNamedPipeClientProcessId(server, &pid) ? pid : 0;
 }
 
-int btrc_wos_bootstrap_admit(btrc_wos_bootstrap_pipe **request,
-        btrc_wos_bootstrap_pipe **reply, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (request != NULL) *request = NULL;
-    if (reply != NULL) *reply = NULL;
-    if (request == NULL || reply == NULL || request == reply) return bootstrapRefuse(error, BOOT_INVALID);
-    BootstrapEndpoints pair = {0};
-    wchar_t image[BTRC_WOS_COMMAND_LINE_UNITS];
-    int status = bootstrapAdmit(&pair, image, BTRC_WOS_COMMAND_LINE_UNITS, error);
-    *request = pair.reader;
-    *reply = pair.writer;
-    return status;
-}
-
-int btrc_wos_bootstrap_pair(const unsigned char nonce[16],
-        btrc_wos_bootstrap_pipe **reader, btrc_wos_bootstrap_pipe **writer,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (reader != NULL) *reader = NULL;
-    if (writer != NULL) *writer = NULL;
-    if (reader == NULL || writer == NULL || reader == writer) return bootstrapRefuse(error, BOOT_INVALID);
-    BootstrapEndpoints pair = {0};
-    int status = bootstrapPair(&pair, nonce, error);
-    *reader = pair.reader;
-    *writer = pair.writer;
-    return status;
-}
-
-int btrc_wos_bootstrap_read(btrc_wos_bootstrap_pipe *pipe, unsigned char *buffer,
-        size_t size, uint64_t deadline, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    return bootstrapTransfer(bootstrapFlow(pipe), buffer, NULL, size, deadline, true, error);
-}
-
-int btrc_wos_bootstrap_write(btrc_wos_bootstrap_pipe *pipe, const unsigned char *buffer,
-        size_t size, uint64_t deadline, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    return bootstrapTransfer(bootstrapFlow(pipe), NULL, buffer, size, deadline, false, error);
-}
-
-/* ---- Framed bootstrap exchange ----------------------------------------- */
-
-void btrc_wos_bootstrap_message_release(btrc_wos_bootstrap_message *message) {
-    if (message == NULL) return;
-    if (message->bytes != NULL) {
-        SecureZeroMemory(message->bytes, message->size);
-        free(message->bytes);
-    }
-    SecureZeroMemory(message, sizeof(*message));
-}
-
-int btrc_wos_bootstrap_send_init(btrc_wos_bootstrap_pipe *pipe,
-        btrc_daemon_handshake *state, const btrc_daemon_init *startup,
-        uint64_t deadline, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    btrc_daemon_init bounded = {0};
-    if (startup != NULL) bounded = *startup;
-    btrc_daemon_frame frame;
-    int status = bootstrapInit(bootstrapFlow(pipe), state, startup == NULL ? NULL : &bounded,
-        &frame, deadline, error);
-    SecureZeroMemory(&frame, sizeof(frame));
-    SecureZeroMemory(&bounded, sizeof(bounded));
-    return status;
-}
-
-int btrc_wos_bootstrap_send_signal(btrc_wos_bootstrap_pipe *pipe,
-        btrc_daemon_handshake *state, const btrc_daemon_frame *frame,
-        uint64_t deadline, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    unsigned char bytes[BTRC_DAEMON_HEADER_BYTES + 24];
-    btrc_daemon_frame decoded;
-    int status = bootstrapSignal(bootstrapFlow(pipe), state, frame, &decoded, bytes, sizeof(bytes), deadline, error);
-    SecureZeroMemory(&decoded, sizeof(decoded));
-    SecureZeroMemory(bytes, sizeof(bytes));
-    return status;
-}
-
-int btrc_wos_bootstrap_receive(btrc_wos_bootstrap_pipe *pipe,
-        btrc_daemon_handshake *state, btrc_wos_bootstrap_message *message,
-        uint64_t deadline, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (message == NULL) return bootstrapReject(bootstrapFlow(pipe), state, error, BOOT_INVALID);
-    memset(message, 0, sizeof(*message));
-    unsigned char header[BTRC_DAEMON_HEADER_BYTES];
-    int status = bootstrapReceive(bootstrapFlow(pipe), state, state != NULL && state->failed,
-        &message->frame, header, sizeof(header), &message->bytes, &message->size, deadline, error);
-    if (status != 0) btrc_wos_bootstrap_message_release(message);
-    return status;
-}
-
-/* ---- Supervisor startup ownership -------------------------------------- */
-
-struct __btrc_windows_supervisor_owner {
-    btrc_wos_bootstrap_pipe *request, *reply;
-    btrc_wos_bootstrap_message startup;
-    btrc_daemon_handshake handshake;
-    uint64_t deadline;
-    WosManaged managed;
-    HANDLE inherited[3];
-    __btrc_windows_daemon_file_owner *log, *record;
-    LaunchCommand command;
-    LaunchDiagnostics diagnostics;
-    int closing, poisoned;
-};
-
-static BootstrapSupervisor bootstrapView(void *raw) {
-    __btrc_windows_supervisor_owner *owner = raw;
-    return (BootstrapSupervisor){&owner->handshake, &owner->startup, &owner->deadline,
-        &owner->startup.frame.remaining_startup_ms, &owner->closing, &owner->poisoned};
-}
-
-static int bootstrapDropPipe(__btrc_windows_supervisor_owner *owner, bool reply,
-        uint64_t deadline, void *cleanup) {
-    return btrc_wos_bootstrap_close(reply ? &owner->reply : &owner->request, deadline, cleanup);
-}
-
-static uint32_t bootstrapHeld(const __btrc_windows_launch_error_t *error) { return error->ownership_state; }
-
-static int bootstrapAdmission(__btrc_windows_supervisor_owner *owner, void *error) {
-    launchDiagnosticsInit(&owner->diagnostics);
-    return btrc_wos_bootstrap_admit(&owner->request, &owner->reply, error);
-}
-
-static int bootstrapMessage(__btrc_windows_supervisor_owner *owner, btrc_wos_bootstrap_message *message, void *error) {
-    return btrc_wos_bootstrap_receive(owner->request, &owner->handshake, message, owner->deadline, error);
-}
-
-int __btrc_windows_supervisor_accept(uint64_t startup_timeout_ms,
-        __btrc_windows_supervisor_owner **out, __btrc_windows_launch_error_t *error) {
-    __btrc_windows_launch_error_t rollback = {0}, cleanup = {0};
-    void *owner = NULL;
-    int status = bootstrapOpenSupervisor(out == NULL ? NULL : &owner, sizeof(**out),
-        BTRC_DAEMON_SUPERVISOR, startup_timeout_ms, error, &rollback, &cleanup);
-    if (out != NULL) *out = owner;
-    return status;
-}
-
-int __btrc_windows_supervisor_copy_startup(__btrc_windows_supervisor_owner *owner,
-        unsigned char *buffer, size_t capacity, size_t *required_bytes,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (owner == NULL) {
-        if (required_bytes != NULL) *required_bytes = 0;
-        return launchFail(error, WL_BAD_ARGUMENT);
-    }
-    return bootstrapCopyStartup(!owner->closing && !owner->handshake.failed, owner->poisoned != 0,
-        owner->startup.bytes, owner->startup.size, BTRC_DAEMON_HEADER_BYTES, buffer, capacity, required_bytes, error);
-}
-
-int __btrc_windows_supervisor_close(__btrc_windows_supervisor_owner **owner,
-        uint64_t timeout_ms, __btrc_windows_launch_error_t *error) {
-    __btrc_windows_launch_error_t cleanup = {0};
-    int status = bootstrapCloseSupervisor(owner == NULL ? NULL : *owner,
-        sizeof(**owner), timeout_ms, error, &cleanup);
-    if (status == 0 && owner != NULL) *owner = NULL;
-    return status;
-}
-
 /* ---- Held daemon log and control files --------------------------------- */
 
-static int storageError(void *error, int reason, int status, uint32_t ownership);
-static bool storageDeleteRefused(int status);
-static bool storageSurrogate(long long tag);
-struct WosOpenMode;
-static int storageNativeOpen(void *parent, const char *name, struct WosOpenMode plan,
-    void *descriptor, void **output, void *error);
-static int storageCloneHandle(void *source, void **output, void *error);
-static int storageNativeIdentity(void *handle, uint64_t *volume, unsigned char *id, void *error);
 #include "WindowsStoragePolicy.generated.h"
 
 _Static_assert(WS_FIELDS == BTRC_WIN_FIELD_COUNT && WS_KIND == BTRC_WIN_FIELD_KIND &&
@@ -617,44 +306,17 @@ _Static_assert(WS_FIELDS == BTRC_WIN_FIELD_COUNT && WS_KIND == BTRC_WIN_FIELD_KI
     BTRC_WIN_KIND_REGULAR == 0 && BTRC_WIN_KIND_DIRECTORY == 1, "Windows file snapshot ABI");
 _Static_assert((int)WS_READ == (int)BTRC_WOS_CONTROL_READ && (int)WS_CREATE == (int)BTRC_WOS_CONTROL_CREATE &&
     (int)WS_REMOVE == (int)BTRC_WOS_CONTROL_REMOVE, "Windows control access ABI");
-_Static_assert(sizeof(WosEntry) == sizeof(__btrc_windows_daemon_directory_entry) &&
-    offsetof(WosEntry, id) == offsetof(__btrc_windows_daemon_directory_entry, file_id), "Windows directory entry ABI");
-
-/* The public file type is opaque. The provider allocates and owns its storage. */
-static WosStorage *storageOwner(__btrc_windows_daemon_file_owner *file) {
-    return (WosStorage *)file;
-}
+_Static_assert(WS_READONLY == FILE_ATTRIBUTE_READONLY, "Windows read-only file attribute");
 
 static int btrc_wos_daemon_file_error(__btrc_windows_launch_error_t *error, int status, NTSTATUS native) {
     return wosPublish(error, storageStatus(status, (uint32_t)native));
-}
-
-static void storageOwnership(void *raw, uint32_t ownership) {
-    __btrc_windows_launch_error_t *error = raw;
-    if (error != NULL) error->ownership_state = ownership;
-}
-
-static int storageError(void *error, int reason, int status, uint32_t ownership) {
-    WosFailure failure = storageDiagnostic(reason, status, GetLastError());
-    storageOwnership(error, ownership);
-    return wosPublish(error, failure);
 }
 
 static bool storageSurrogate(long long tag) {
     return IsReparseTagNameSurrogate((DWORD)tag);
 }
 
-static bool storageDeleteRefused(int status) {
-    return status == ERROR_INVALID_PARAMETER || status == ERROR_NOT_SUPPORTED || status == ERROR_INVALID_FUNCTION;
-}
-
-static int storageCloneHandle(void *source, void **output, void *error) {
-    if (!DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), output, 0, FALSE, DUPLICATE_SAME_ACCESS))
-        return btrc_wos_win32(error, BTRC_WOS_STAGE_DIRECTORY);
-    return 0;
-}
-
-static int storageNativeIdentity(void *handle, uint64_t *volume, unsigned char *id, void *error) {
+static int storageNativeIdentity(void *handle, uint64_t *volume, unsigned char *id, __btrc_windows_launch_error_t *error) {
     FILE_ID_INFO native;
     if (!GetFileInformationByHandleEx(handle, FileIdInfo, &native, sizeof(native)))
         return btrc_wos_win32(error, BTRC_WOS_STAGE_DIRECTORY);
@@ -672,7 +334,7 @@ _Static_assert(WS_OPEN_EXISTING == FILE_OPEN && WS_CREATE_NEW == FILE_CREATE &&
     "daemon open disposition ABI");
 
 static int storageNativeOpen(void *parent, const char *name, WosOpenMode plan,
-        void *descriptor, void **output, void *error) {
+        void *descriptor, void **output, __btrc_windows_launch_error_t *error) {
     BtrcWinFileOpen policy = {
         FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE | (ACCESS_MASK)plan.rights,
         FILE_SHARE_READ | (plan.shareWrites ? FILE_SHARE_WRITE : 0),
@@ -682,114 +344,6 @@ static int storageNativeOpen(void *parent, const char *name, WosOpenMode plan,
     int opened = parent == NULL ? btrcWinOpenPathOptions(name, &policy, output)
         : btrcWinOpenAtOptions(parent, name, &policy, output, &native);
     return opened == 0 ? 0 : btrc_wos_daemon_file_error(error, opened, native);
-}
-
-int __btrc_windows_daemon_file_close(__btrc_windows_daemon_file_owner **slot,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (slot == NULL) return 0;
-    int status = storageRelease(storageOwner(*slot), error);
-    if (status == 0) *slot = NULL;
-    return status;
-}
-
-static int storageRequestABI(int kind, __btrc_windows_daemon_file_owner *directory,
-        const unsigned char *path, size_t size, uint32_t access, const WosEntry *expected,
-        __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    WosStorage *result = NULL;
-    int status = storageRequest(kind, storageOwner(directory), path, size, access, expected,
-        out == NULL ? NULL : &result, error);
-    if (out != NULL) *out = (__btrc_windows_daemon_file_owner *)result;
-    return status;
-}
-
-int __btrc_windows_daemon_log_open(const unsigned char *path, size_t size,
-        __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    return storageRequestABI(WS_LOG_PATH, NULL, path, size, 0, NULL, out, error);
-}
-
-int __btrc_windows_daemon_control_open(const unsigned char *path, size_t size, uint32_t access,
-        __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    return storageRequestABI(WS_CONTROL_PATH, NULL, path, size, access, NULL, out, error);
-}
-
-int __btrc_windows_daemon_control_open_at(__btrc_windows_daemon_file_owner *directory,
-        const unsigned char *name, size_t size, uint32_t access,
-        const __btrc_windows_daemon_directory_entry *expected,
-        __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    WosEntry match;
-    if (expected != NULL) memcpy(&match, expected, sizeof(match));
-    return storageRequestABI(WS_CONTROL_CHILD, directory, name, size, access,
-        expected == NULL ? NULL : &match, out, error);
-}
-
-int __btrc_windows_daemon_directory_open(const unsigned char *path, size_t size, uint32_t create,
-        __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    return storageRequestABI(WS_DIRECTORY_PATH, NULL, path, size, create, NULL, out, error);
-}
-
-int __btrc_windows_daemon_directory_path(__btrc_windows_daemon_file_owner *directory,
-        unsigned char *buffer, size_t capacity, size_t *required_bytes,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    return storagePath(storageOwner(directory), buffer, capacity, required_bytes, error);
-}
-
-int __btrc_windows_daemon_directory_next(__btrc_windows_daemon_file_owner *directory, uint32_t restart,
-        unsigned char *buffer, size_t capacity, size_t *required_bytes,
-        __btrc_windows_daemon_directory_entry *entry, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    WosEntry found = {0};
-    int status = storageNext(storageOwner(directory), restart, buffer, capacity, required_bytes,
-        entry == NULL ? NULL : &found, error);
-    if (entry != NULL) memcpy(entry, &found, sizeof(found));
-    return status;
-}
-
-int __btrc_windows_daemon_file_identity(__btrc_windows_daemon_file_owner *file,
-        __btrc_windows_daemon_directory_entry *identity, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    WosEntry found = {0};
-    int status = storageIdentity(storageOwner(file), identity == NULL ? NULL : &found, error);
-    if (identity != NULL) memcpy(identity, &found, sizeof(found));
-    return status;
-}
-
-int __btrc_windows_daemon_file_read(__btrc_windows_daemon_file_owner *file, uint64_t offset,
-        unsigned char *buffer, size_t capacity, size_t *transferred,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    return storageTransfer(storageOwner(file), offset, buffer, NULL, capacity, transferred, false, error);
-}
-
-int __btrc_windows_daemon_file_write(__btrc_windows_daemon_file_owner *file, uint64_t offset,
-        const unsigned char *buffer, size_t size, size_t *transferred,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    return storageTransfer(storageOwner(file), offset, NULL, buffer, size, transferred, true, error);
-}
-
-int __btrc_windows_daemon_file_flush(__btrc_windows_daemon_file_owner *file,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    return storageFlush(storageOwner(file), error);
-}
-
-int __btrc_windows_daemon_file_dispose(__btrc_windows_daemon_file_owner *file, uint32_t *state,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    return storageDispose(storageOwner(file), state, FILE_ATTRIBUTE_READONLY, error);
-}
-
-int __btrc_windows_daemon_record_open(const unsigned char *path, size_t size,
-        const unsigned char token[16], uint32_t supervisor_pid,
-        __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    WosStorage *result = NULL;
-    int status = storageOpenRecord(path, size, token, supervisor_pid, out == NULL ? NULL : &result, error);
-    if (out != NULL) *out = (__btrc_windows_daemon_file_owner *)result;
-    return status;
 }
 
 /* ---- Wide strings ------------------------------------------------------ */
@@ -820,7 +374,7 @@ static int btrc_wos_environment_build(const __btrc_windows_launch_options_t *opt
 
 /* ---- Executable resolution and image validation ------------------------- */
 
-static int launchReadImage(HANDLE file, uint64_t offset, unsigned char *buffer, DWORD count) {
+static int launchReadImage(HANDLE file, uint64_t offset, unsigned char *buffer, unsigned int count) {
     OVERLAPPED position;
     memset(&position, 0, sizeof(position));
     position.Offset = (DWORD)(offset & 0xFFFFFFFFu);
@@ -870,36 +424,13 @@ static HANDLE launchPipeClient(const wchar_t *name, bool reading) {
 }
 
 /* Opens a NUL device handle the launch owns, readable or writable. */
-static HANDLE btrc_wos_null(int writable) {
-    return CreateFileW(L"NUL", writable ? GENERIC_WRITE : GENERIC_READ,
+static HANDLE launchNullStream(bool writable) {
+    HANDLE handle = CreateFileW(L"NUL", writable ? GENERIC_WRITE : GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-}
-
-/* A launch-owned copy of one of the parent's standard handles, or a NUL
- * handle when the parent has none (a GUI-subsystem process) or it is
- * invalid. The parent's handle and its inheritance flag are never changed. */
-static HANDLE btrc_wos_parent_stream(DWORD which, int writable) {
-    HANDLE parent = GetStdHandle(which);
-    HANDLE copy = NULL;
-    if (parent != NULL && parent != INVALID_HANDLE_VALUE
-            && DuplicateHandle(GetCurrentProcess(), parent, GetCurrentProcess(), &copy, 0, FALSE,
-                DUPLICATE_SAME_ACCESS))
-        return copy;
-    return btrc_wos_null(writable);
+    return handle == INVALID_HANDLE_VALUE ? NULL : handle;
 }
 
 /* ---- Launch ------------------------------------------------------------- */
-
-static int btrc_wos_validate_options(const __btrc_windows_launch_options_t *options,
-        __btrc_windows_launch_error_t *error) {
-    int reason = wos_validate_options(options->executable_utf8, options->argv_utf8, options->argc,
-        options->stdin_mode, options->stdout_mode, options->stderr_mode,
-        options->stdin_bytes, options->stdin_size,
-        options->environment_overrides_utf8, options->override_count,
-        options->environment_unsets_utf8, options->unset_count);
-    return reason == 0 ? 0 : btrc_wos_fail(error, BTRC_WOS_STAGE_VALIDATION,
-        BTRC_WOS_DOMAIN_VALIDATION, (uint32_t)reason);
-}
 
 static bool launchListHandles(void *list, HANDLE *handles, size_t count) {
     return UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
@@ -908,7 +439,7 @@ static bool launchListHandles(void *list, HANDLE *handles, size_t count) {
 
 static bool launchCreate(const wchar_t *application, wchar_t *command, wchar_t *block,
         const wchar_t *directory, void *attributes, HANDLE input, HANDLE output, HANDLE errors,
-        unsigned int flags, bool hide_console, PROCESS_INFORMATION *process) {
+        bool detached, bool breakaway, bool hide_console, WosProcess *process) {
     STARTUPINFOEXW startup = {0};
     startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -916,29 +447,21 @@ static bool launchCreate(const wchar_t *application, wchar_t *command, wchar_t *
     startup.StartupInfo.hStdOutput = output;
     startup.StartupInfo.hStdError = errors;
     startup.lpAttributeList = attributes;
-    flags |= EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
+    DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
+    if (detached) flags |= DETACHED_PROCESS;
+    if (breakaway) flags |= CREATE_BREAKAWAY_FROM_JOB;
     if (hide_console) flags |= CREATE_NO_WINDOW;
-    return CreateProcessW(application, command, NULL, NULL, TRUE, flags, block, directory,
-        &startup.StartupInfo, process) != 0;
+    PROCESS_INFORMATION result = {0};
+    if (!CreateProcessW(application, command, NULL, NULL, TRUE, flags, block, directory,
+            &startup.StartupInfo, &result)) return false;
+    process->process = result.hProcess;
+    process->thread = result.hThread;
+    process->pid = result.dwProcessId;
+    return true;
 }
 
-/* Callers hold the spawn lock and lend their inheritable copies. */
-static int btrc_wos_create_suspended(const wchar_t *application, wchar_t *command_line,
-        wchar_t *block, const wchar_t *directory, HANDLE *inherited, size_t inherited_count,
-        DWORD creation_flags, PROCESS_INFORMATION *process, __btrc_windows_launch_error_t *error) {
-    return launchSuspended(application, command_line, block, directory, inherited, inherited_count,
-        creation_flags, (creation_flags & DETACHED_PROCESS) != 0, process, error);
-}
-
-static int btrc_wos_spawn(const wchar_t *application, wchar_t *command_line, wchar_t *block,
-        const wchar_t *directory, HANDLE child_input, HANDLE child_output, HANDLE child_errors,
-        PROCESS_INFORMATION *process, __btrc_windows_launch_error_t *error) {
-    return launchProcess(application, command_line, block, directory,
-        child_input, child_output, child_errors, process, error);
-}
-
-static int launchEnvironment(const void *options, unsigned short **block,
-        const unsigned short **path, void *error) {
+static int launchEnvironment(const __btrc_windows_launch_options_t *options, unsigned short **block,
+        const unsigned short **path, __btrc_windows_launch_error_t *error) {
     struct BtrcWindowsEnvironment snapshot = {0};
     if (btrc_wos_environment_build(options, &snapshot, error) != 0) return -1;
     *block = snapshot.block;
@@ -946,49 +469,16 @@ static int launchEnvironment(const void *options, unsigned short **block,
     return 0;
 }
 
-static HANDLE launchStandard(int index, bool inherit) {
-    static const DWORD streams[WL_STREAMS] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
-    HANDLE handle = inherit ? btrc_wos_parent_stream(streams[index], index != WL_INPUT)
-        : btrc_wos_null(index != WL_INPUT);
-    return handle == INVALID_HANDLE_VALUE ? NULL : handle;
-}
-
 static HANDLE launchEvent(OVERLAPPED *operation) {
     operation->hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     return operation->hEvent;
 }
 
-static int launchJobLimits(HANDLE job, bool kill_on_close, void *error) {
+static int launchJobLimits(HANDLE job, bool kill_on_close, __btrc_windows_launch_error_t *error) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
     if (kill_on_close) limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     return SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))
         ? 0 : launchFail(error, WL_JOB);
-}
-
-static HANDLE launchJob(void *error) {
-    HANDLE job = CreateJobObjectW(NULL, NULL);
-    if (job == NULL) launchFail(error, WL_JOB);
-    else if (launchJobLimits(job, true, error) != 0) btrc_wos_close(&job);
-    return job;
-}
-
-static int launchEndJob(HANDLE job, void *error) {
-    return launchJobLimits(job, false, error);
-}
-
-static int launchSpawn(WosLaunch *owner, WosPlan *plan, bool set_directory, void *error) {
-    PROCESS_INFORMATION process = {0};
-    if (btrc_wos_spawn(plan->application, plan->command, plan->environment,
-            set_directory ? plan->directory : NULL, plan->handles[WL_INPUT],
-            plan->handles[WL_OUTPUT], plan->handles[WL_ERRORS], &process, error) != 0) return -1;
-    owner->process = process.hProcess;
-    plan->thread = process.hThread;
-    return 0;
-}
-
-static int launchPoll(HANDLE process, DWORD duration) {
-    DWORD state = WaitForSingleObject(process, duration);
-    return state == WAIT_OBJECT_0 ? 1 : state == WAIT_TIMEOUT ? 0 : -1;
 }
 
 static bool launchExitCode(HANDLE process, unsigned int *code) {
@@ -998,114 +488,40 @@ static bool launchExitCode(HANDLE process, unsigned int *code) {
     return true;
 }
 
-static int launchWaitAny(HANDLE *handles, int count, DWORD duration) {
-    DWORD result = WaitForMultipleObjects((DWORD)count, handles, FALSE, duration);
-    if (result == WAIT_TIMEOUT) return -1;
-    return result < WAIT_OBJECT_0 + (DWORD)count ? (int)(result - WAIT_OBJECT_0) : -2;
-}
-
 static void launchCancel(HANDLE server, OVERLAPPED *operation) {
     DWORD transferred = 0;
     CancelIoEx(server, operation);
     GetOverlappedResult(server, operation, &transferred, TRUE);
 }
 
-static bool launchPipeEnd(DWORD failure) {
-    return failure == ERROR_BROKEN_PIPE || failure == ERROR_NO_DATA || failure == ERROR_HANDLE_EOF;
-}
-
-static int launchIssue(HANDLE server, OVERLAPPED *operation, bool reading, unsigned char *bytes, DWORD size) {
+static bool launchIssue(HANDLE server, OVERLAPPED *operation, bool reading, unsigned char *bytes, DWORD size) {
     ResetEvent(operation->hEvent);
     DWORD transferred = 0;
-    BOOL done = reading ? ReadFile(server, bytes, size, &transferred, operation)
-                        : WriteFile(server, bytes, size, &transferred, operation);
-    if (done) return 1;
-    DWORD failure = GetLastError();
-    if (failure == ERROR_IO_PENDING) return 1;
-    return launchPipeEnd(failure) ? 0 : -1;
+    return reading ? ReadFile(server, bytes, size, &transferred, operation) != 0
+                   : WriteFile(server, bytes, size, &transferred, operation) != 0;
 }
 
 static int launchTransferred(HANDLE server, OVERLAPPED *operation) {
     DWORD transferred = 0;
-    if (GetOverlappedResult(server, operation, &transferred, FALSE)) return (int)transferred;
-    DWORD failure = GetLastError();
-    if (failure == ERROR_IO_INCOMPLETE) return WL_IO_PENDING;
-    return launchPipeEnd(failure) ? WL_IO_EOF : WL_IO_FAILED;
+    return GetOverlappedResult(server, operation, &transferred, FALSE) ? (int)transferred : -1;
 }
 
-int __btrc_windows_launch(const __btrc_windows_launch_options_t *options,
-        __btrc_windows_launch_owner_t **out, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (out != NULL) *out = NULL;
-    if (options == NULL || out == NULL) return launchFail(error, WL_BAD_ARGUMENT);
-    if (btrc_wos_validate_options(options, error) != 0) return -1;
+static __btrc_windows_launch_owner_t *launchNativeOwner(void) {
     __btrc_windows_launch_owner_t *owner = calloc(1, sizeof(*owner));
-    if (owner == NULL) return launchFail(error, WL_ALLOCATION);
-    for (int i = 0; i < WL_STREAMS; ++i) owner->launch.streams[i].operation = &owner->operations[i];
-    int status = launchStart(&owner->launch, options, options->executable_utf8,
-        options->argv_utf8, options->argc, options->cwd_utf8, options->stdin_mode, options->stdout_mode,
-        options->stderr_mode, options->stdin_bytes, options->stdin_size, options->stdout_limit, options->stderr_limit, error);
-    if (status == 0) *out = owner;
-    else free(owner);
-    return status;
-}
-
-int __btrc_windows_launch_wait(__btrc_windows_launch_owner_t *owner,
-        uint32_t wait_mode, uint64_t timeout_ms, __btrc_windows_launch_result_t *result,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (owner == NULL || result == NULL || !launchWaitValid(wait_mode, timeout_ms))
-        return launchFail(error, WL_BAD_ARGUMENT);
-    LaunchOutcome outcome = launchAwait(&owner->launch, wait_mode, timeout_ms, error);
-    *result = (__btrc_windows_launch_result_t) {
-        .state = outcome.state, .native_exit_code = outcome.exitCode, .has_exit_code = outcome.hasExit,
-        .timed_out = outcome.timedOut, .capture_exceeded = outcome.exceeded, .capture_failed = outcome.failed,
-        .stdout_bytes_seen = outcome.outputSeen, .stderr_bytes_seen = outcome.errorsSeen,
-        .stdout_bytes_retained = outcome.outputSize, .stderr_bytes_retained = outcome.errorsSize
-    };
-    return outcome.status;
-}
-
-int __btrc_windows_launch_copy_output(__btrc_windows_launch_owner_t *owner,
-        uint32_t stream, unsigned char *buffer, size_t capacity, size_t *written) {
-    return launchCopy(owner == NULL ? NULL : &owner->launch, stream, buffer, capacity, written);
-}
-
-int __btrc_windows_launch_terminate(__btrc_windows_launch_owner_t *owner,
-        uint32_t exit_code, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (owner == NULL) return launchFail(error, WL_BAD_ARGUMENT);
-    return launchTerminate(&owner->launch, exit_code, error);
-}
-
-int __btrc_windows_launch_close(__btrc_windows_launch_owner_t **slot,
-        uint64_t timeout_ms, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (slot == NULL || *slot == NULL) return 0;
-    __btrc_windows_launch_owner_t *owner = *slot;
-    if (launchClose(&owner->launch, timeout_ms, error) != 0) {
-        if (error != NULL) error->ownership_state = 1;
-        return -1;
+    if (owner != NULL) {
+        for (int i = 0; i < WL_STREAMS; ++i) owner->launch.streams[i].operation = &owner->operations[i];
     }
-    free(owner);
-    *slot = NULL;
-    return 0;
+    return owner;
+}
+
+static WosLaunch *launchNativeState(__btrc_windows_launch_owner_t *owner) {
+    return &owner->launch;
 }
 
 /* ---- Supervisor preparation -------------------------------------------- */
 
-static LaunchWord launchWord(btrc_daemon_text view) {
-    LaunchWord word = { view.data, view.size };
-    return word;
-}
-
-static char *launchNextText(btrc_daemon_reader *reader, void *error) {
-    return launchCopyText(launchWord(btrc_daemon_read_text(reader)), error);
-}
-
-static int launchPackEnvironment(void *raw, unsigned short **entries, size_t count,
-        const unsigned short **path, void *error) {
-    LaunchCommand *command = raw;
+static int launchPackEnvironment(LaunchCommand *command, unsigned short **entries, size_t count,
+        const unsigned short **path, __btrc_windows_launch_error_t *error) {
     struct BtrcWindowsEnvironment environment = {0};
     int reason = wos_snapshot_environment(entries, count, L"PATH", &environment);
     if (btrc_wos_environment_result(reason, BTRC_WOS_STAGE_ENVIRONMENT, error) != 0) return -1;
@@ -1113,22 +529,6 @@ static int launchPackEnvironment(void *raw, unsigned short **entries, size_t cou
     command->units = environment.units;
     *path = environment.path;
     return 0;
-}
-
-int __btrc_windows_supervisor_prepare(__btrc_windows_supervisor_owner *owner,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (owner == NULL) return launchFail(error, WL_BAD_ARGUMENT);
-    const btrc_daemon_frame *frame = &owner->startup.frame;
-    btrc_daemon_reader environment = {frame->environment.encoded.data, frame->environment.encoded.size, 1};
-    btrc_daemon_reader arguments = {frame->arguments.encoded.data, frame->arguments.encoded.size, 1};
-    LaunchService service = {
-        launchWord(frame->name), launchWord(frame->control_path), launchWord(frame->log_path),
-        launchWord(frame->cwd), launchWord(frame->executable), &arguments, frame->arguments.count,
-        &environment, frame->environment.count
-    };
-    return launchPrepared(owner, &owner->command, &service, &owner->managed, &owner->diagnostics,
-        &owner->handshake, owner->deadline, owner->closing != 0, &owner->poisoned, error);
 }
 
 static bool launchPrivateFd(int fd) {
@@ -1144,44 +544,16 @@ static bool launchSyncStdio(void) {
         && SetStdHandle(STD_OUTPUT_HANDLE, output) && SetStdHandle(STD_ERROR_HANDLE, errors);
 }
 
-static bool launchDuplicateLog(HANDLE log, HANDLE *copy) {
-    return DuplicateHandle(GetCurrentProcess(), log, GetCurrentProcess(), copy, 0, FALSE, DUPLICATE_SAME_ACCESS) != 0;
+static bool launchDuplicateHandle(HANDLE source, HANDLE *copy) {
+    return DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), copy, 0, FALSE, DUPLICATE_SAME_ACCESS) != 0;
 }
 
 static int launchOpenLog(HANDLE copy) {
     return _open_osfhandle((intptr_t)copy, _O_APPEND | _O_BINARY);
 }
 
-static int launchReleaseFile(__btrc_windows_supervisor_owner *owner, bool record, void *error) {
-    return __btrc_windows_daemon_file_close(record ? &owner->record : &owner->log, error);
-}
-
-static int bootstrapReleaseService(__btrc_windows_supervisor_owner *owner,
-        __btrc_windows_launch_error_t *error) {
-    return launchReleaseService(owner, &owner->diagnostics, &owner->managed, &owner->command,
-        &owner->poisoned, error);
-}
-
-static LaunchSupervisor launchSupervisorView(void *raw) {
-    __btrc_windows_supervisor_owner *owner = raw;
-    return (LaunchSupervisor){&owner->managed, &owner->handshake, &owner->poisoned,
-        owner->closing != 0, owner->log != NULL};
-}
-
-static void launchPreferError(void *error, const void *cleanup) {
-    if (error != NULL) *(__btrc_windows_launch_error_t *)error = *(const __btrc_windows_launch_error_t *)cleanup;
-}
-
-static int launchAssignProcess(WosManaged *child, PROCESS_INFORMATION *info, void *error) {
-    return launchManagedAssign(child, info->hProcess, info->hThread, error);
-}
-
-static HANDLE launchLogHandle(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error) {
-    btrc_daemon_text path = owner->startup.frame.log_path;
-    if (__btrc_windows_daemon_log_open(path.data, path.size, &owner->log, error) == 0)
-        return storageOwner(owner->log)->handle;
-    if (owner->log != NULL || (error != NULL && error->ownership_state == 2)) owner->poisoned = 1;
-    return NULL;
+static HANDLE launchFileHandle(__btrc_windows_daemon_file_owner *file) {
+    return file->handle;
 }
 
 static int launchJobActive(HANDLE job) {
@@ -1191,98 +563,7 @@ static int launchJobActive(HANDLE job) {
     return accounting.ActiveProcesses != 0;
 }
 
-static int bootstrapStopService(__btrc_windows_supervisor_owner *owner,
-        uint64_t deadline, __btrc_windows_launch_error_t *error) {
-    int status = launchManagedClose(&owner->managed, owner, deadline, error);
-    return launchManagedResult(owner, status, error);
-}
-
-int __btrc_windows_supervisor_spawn_managed(__btrc_windows_supervisor_owner *owner,
-        __btrc_windows_launch_error_t *error) {
-    if (launchManagedAccess(owner, error) == NULL) return -1;
-    __btrc_windows_launch_error_t termination = {0};
-    PROCESS_INFORMATION process = {0};
-    int status = launchRestart(owner, &owner->managed, &owner->command, GetStdHandle(STD_INPUT_HANDLE),
-        storageOwner(owner->log)->handle, owner->inherited, &process, &owner->poisoned, error, &termination);
-    return launchManagedResult(owner, status, error);
-}
-
-int __btrc_windows_supervisor_poll_managed(__btrc_windows_supervisor_owner *owner,
-        uint32_t *running, uint32_t *native_exit_code, __btrc_windows_launch_error_t *error) {
-    return launchManagedPoll(owner, running, native_exit_code, error);
-}
-
-int __btrc_windows_supervisor_terminate_managed(__btrc_windows_supervisor_owner *owner,
-        uint32_t exit_code, __btrc_windows_launch_error_t *error) {
-    return launchManagedTerminate(owner, exit_code, error);
-}
-
-int __btrc_windows_supervisor_ready_wait_commit(__btrc_windows_supervisor_owner *owner,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (owner == NULL) return launchFail(error, WL_BAD_ARGUMENT);
-    btrc_daemon_frame ready;
-    btrc_wos_bootstrap_message commit = {0};
-    __btrc_windows_launch_error_t cleanup = {0};
-    return bootstrapReady(owner, &owner->handshake, owner->closing != 0, &owner->poisoned,
-        &ready, &commit, error, &cleanup);
-}
-
-static int bootstrapOpenRecord(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error) {
-    if (__btrc_windows_daemon_record_open(owner->startup.frame.control_path.data,
-            owner->startup.frame.control_path.size, owner->handshake.token,
-            owner->handshake.supervisor_pid, &owner->record, error) == 0) return 0;
-    /* A retained record signals ambiguous cleanup even without diagnostics. */
-    return owner->record == NULL ? 1 : 2;
-}
-
-static int bootstrapReply(__btrc_windows_supervisor_owner *owner, const btrc_daemon_frame *frame,
-        __btrc_windows_launch_error_t *error) {
-    return btrc_wos_bootstrap_send_signal(owner->reply, &owner->handshake, frame, owner->deadline, error);
-}
-
-static int bootstrapCloseRecord(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error) {
-    return __btrc_windows_daemon_file_close(&owner->record, error);
-}
-
-static void bootstrapForget(__btrc_windows_supervisor_owner *owner) {
-    btrc_wos_bootstrap_message_release(&owner->startup);
-    SecureZeroMemory(owner->handshake.token, sizeof(owner->handshake.token));
-}
-
-int __btrc_windows_supervisor_ack(__btrc_windows_supervisor_owner *owner,
-        uint32_t *ack_delivered, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (ack_delivered != NULL) *ack_delivered = 0;
-    if (owner == NULL) return bootstrapRefuse(error, BOOT_INVALID);
-    btrc_daemon_frame ack;
-    __btrc_windows_launch_error_t cleanup = {0};
-    return bootstrapAck(owner, &owner->handshake, owner->closing != 0, &owner->poisoned, owner->deadline,
-        &ack, sizeof(ack), ack_delivered, error, &cleanup);
-}
-
 /* ---- Launcher process and temporary containment ownership -------------- */
-
-/* Keep one canonical INIT buffer as the owner of all caller strings. The
- * exposed init views can be copied to bind the child's lifetime after launch;
- * neither that copy nor later mutations of the caller can alter the snapshot. */
-struct btrc_wos_startup_snapshot {
-    BootstrapSnapshot source;
-    btrc_daemon_init init;
-};
-
-void btrc_wos_startup_snapshot_close(btrc_wos_startup_snapshot **slot) {
-    if (slot == NULL || *slot == NULL) return;
-    btrc_wos_startup_snapshot *owner = *slot;
-    bootstrapDestroySnapshot(&owner->source);
-    SecureZeroMemory(owner, sizeof(*owner));
-    free(owner);
-    *slot = NULL;
-}
-
-const btrc_daemon_init *btrc_wos_startup_snapshot_get(const btrc_wos_startup_snapshot *owner) {
-    return owner == NULL ? NULL : &owner->init;
-}
 
 static char *bootstrapUtf8(const wchar_t *wide, __btrc_windows_launch_error_t *error) {
     int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1, NULL, 0, NULL, NULL);
@@ -1299,8 +580,8 @@ static char *bootstrapUtf8(const wchar_t *wide, __btrc_windows_launch_error_t *e
     return text;
 }
 
-static int bootstrapEnvironment(const void *options, unsigned short **block, size_t *units,
-        size_t *count, void *error) {
+static int bootstrapEnvironment(const __btrc_windows_launch_options_t *options, unsigned short **block, size_t *units,
+        size_t *count, __btrc_windows_launch_error_t *error) {
     struct BtrcWindowsEnvironment snapshot = {0};
     int status = btrc_wos_environment_build(options, &snapshot, error);
     *block = snapshot.block;
@@ -1309,35 +590,8 @@ static int bootstrapEnvironment(const void *options, unsigned short **block, siz
     return status;
 }
 
-int btrc_wos_startup_snapshot_open(const __btrc_windows_launch_options_t *command,
-        const btrc_daemon_init *startup, btrc_wos_startup_snapshot **out,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (out != NULL) *out = NULL;
-    if (out == NULL || command == NULL || startup == NULL) return bootstrapRefuse(error, BOOT_INVALID);
-    if (bootstrapCheckCommand(command, command->argc, command->override_count, command->unset_count,
-            BTRC_DAEMON_MAX_ITEMS, error) != 0) return -1;
-    btrc_wos_startup_snapshot *owner = calloc(1, sizeof(*owner));
-    if (owner == NULL) return bootstrapRefuse(error, BOOT_NO_MEMORY);
-    owner->init = *startup;
-    btrc_daemon_frame frame;
-    int status = bootstrapSnapshot(&owner->source, &owner->init, &frame, command, command->cwd_utf8,
-        command->executable_utf8, command->argv_utf8, command->argc, BTRC_DAEMON_MAX_ITEMS, error);
-    SecureZeroMemory(&frame, sizeof(frame));
-    if (status != 0) btrc_wos_startup_snapshot_close(&owner);
-    *out = owner;
-    return status;
-}
-
-struct btrc_wos_transfer {
-    WosTransfer state;
-    btrc_wos_bootstrap_pipe *request, *reply, *child_request, *child_reply;
-};
-
-static int transferFault(void *error, int reason, uint32_t code, uint32_t ownership) {
-    if (reason == WT_CLOSE) btrc_wos_clear(error);
-    storageOwnership(error, ownership);
-    return wosPublish(error, transferDiagnostic(reason, code));
+static HANDLE transferPipeHandle(btrc_wos_bootstrap_pipe *pipe) {
+    return pipe->flow.handle;
 }
 
 static bool transferCommitJob(void *job) {
@@ -1346,15 +600,6 @@ static bool transferCommitJob(void *job) {
         return false;
     limits.BasicLimitInformation.LimitFlags &= ~JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     return SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) != 0;
-}
-
-static int transferClosePipe(void *raw, int index, uint64_t deadline, void *error) {
-    btrc_wos_transfer *owner = raw;
-    btrc_wos_bootstrap_pipe **pipes[] = { &owner->child_request, &owner->child_reply, &owner->request, &owner->reply };
-    __btrc_windows_launch_error_t cleanup;
-    if (btrc_wos_bootstrap_close(pipes[index], deadline, &cleanup) == 0) return 0;
-    if (error != NULL) *(__btrc_windows_launch_error_t *)error = cleanup;
-    return cleanup.ownership_state == 2 ? 2 : 1;
 }
 
 static bool transferInherit(void *handle, void **output) {
@@ -1367,40 +612,6 @@ static int transferInJob(void *process) {
     return inherited != FALSE;
 }
 
-static int transferSpawn(WosTransfer *state, const unsigned short *image, unsigned short *command,
-        size_t capacity, bool breakaway, uint32_t *pid, void *raw) {
-    __btrc_windows_launch_error_t *error = raw;
-    if (!wos_bootstrap_command(command, capacity, image, BTRC_WOS_BOOTSTRAP_SUFFIX,
-            (uintptr_t)state->inherited[WT_REQUEST], (uintptr_t)state->inherited[WT_REPLY]))
-        return transferInvalid(state, error);
-    PROCESS_INFORMATION process = {0};
-    int status = btrc_wos_create_suspended(image, command, NULL, NULL, state->inherited, WT_INHERITED,
-        DETACHED_PROCESS | (breakaway ? CREATE_BREAKAWAY_FROM_JOB : 0), &process, error);
-    state->process = process.hProcess;
-    state->thread = process.hThread;
-    *pid = process.dwProcessId;
-    if (status != 0 && breakaway && state->process == NULL && state->thread == NULL
-            && error->domain == BTRC_WOS_DOMAIN_WIN32 && error->native_code == ERROR_ACCESS_DENIED) {
-        btrc_wos_clear(error);
-        return 1;
-    }
-    return status;
-}
-
-int btrc_wos_transfer_close(btrc_wos_transfer **slot, uint64_t deadline,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (slot == NULL || *slot == NULL) return 0;
-    btrc_wos_transfer *owner = *slot;
-    if (transferClose(&owner->state, owner, deadline, error) != 0) {
-        storageOwnership(error, owner->state.poisoned ? 2 : 1);
-        return -1;
-    }
-    free(owner);
-    *slot = NULL;
-    return 0;
-}
-
 static HANDLE transferObserve(HANDLE process, wchar_t *path, size_t capacity) {
     DWORD units = (DWORD)capacity;
     if (!QueryFullProcessImageNameW(process, 0, path, &units)) return NULL;
@@ -1409,348 +620,8 @@ static HANDLE transferObserve(HANDLE process, wchar_t *path, size_t capacity) {
     return file == INVALID_HANDLE_VALUE ? NULL : file;
 }
 
-static WosTransfer *transferAllocate(void **slot) {
-    btrc_wos_transfer *owner = calloc(1, sizeof(*owner));
-    *slot = owner;
-    return owner == NULL ? NULL : &owner->state;
-}
-
-static void *transferAbort(void *raw, uint64_t deadline, __btrc_windows_launch_error_t *error) {
-    btrc_wos_transfer *owner = raw;
-    __btrc_windows_launch_error_t cleanup;
-    if (btrc_wos_transfer_close(&owner, deadline, &cleanup) != 0)
-        error->ownership_state = cleanup.ownership_state;
-    return owner;
-}
-
-static HANDLE transferChannel(btrc_wos_transfer *owner, const unsigned char *nonce, bool request,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_bootstrap_pipe **reader = request ? &owner->child_request : &owner->reply;
-    btrc_wos_bootstrap_pipe **writer = request ? &owner->request : &owner->child_reply;
-    if (btrc_wos_bootstrap_pair(nonce, reader, writer, error) != 0) return NULL;
-    return (request ? *reader : *writer)->flow.handle;
-}
-
-int btrc_wos_transfer_open(const uint16_t *image_path, void *verified_image,
-        const unsigned char nonces[32], uint64_t deadline, btrc_wos_transfer **out,
-        uint32_t *pid, uint32_t *lifetime, __btrc_windows_launch_error_t *error) {
-    __btrc_windows_launch_error_t local_error;
-    if (error == NULL) error = &local_error;
-    btrc_wos_clear(error);
-    void *owner = NULL;
-    int status = transferOpen(image_path, BTRC_WOS_COMMAND_LINE_UNITS,
-        verified_image == INVALID_HANDLE_VALUE ? NULL : verified_image,
-        nonces, deadline, out == NULL ? NULL : &owner, pid, lifetime, error);
-    if (out != NULL) *out = owner;
-    return status;
-}
-
-int btrc_wos_transfer_resume(btrc_wos_transfer *owner, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    return transferResume(owner == NULL ? NULL : &owner->state,
-        owner != NULL && owner->child_request == NULL && owner->child_reply == NULL, error);
-}
-
-btrc_wos_bootstrap_pipe *btrc_wos_transfer_request(btrc_wos_transfer *owner) {
-    return owner == NULL || owner->state.poisoned ? NULL : owner->request;
-}
-
-btrc_wos_bootstrap_pipe *btrc_wos_transfer_reply(btrc_wos_transfer *owner) {
-    return owner == NULL || owner->state.poisoned ? NULL : owner->reply;
-}
-
-int btrc_wos_transfer_begin_commit(btrc_wos_transfer *owner, uint64_t deadline,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    return transferCommit(owner == NULL ? NULL : &owner->state, deadline, error);
-}
-
 #else
-
-static int btrc_wos_daemon_unsupported(const __btrc_windows_daemon_file_owner *owner,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (error != NULL && owner != NULL) error->ownership_state = 1;
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_daemon_directory_open(const unsigned char *path, size_t size,
-        uint32_t create, __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    (void)path; (void)size; (void)create;
-    if (out != NULL) *out = NULL;
-    return btrc_wos_daemon_unsupported(NULL, error);
-}
-
-int __btrc_windows_daemon_directory_path(__btrc_windows_daemon_file_owner *directory,
-        unsigned char *buffer, size_t capacity, size_t *required_bytes,
-        __btrc_windows_launch_error_t *error) {
-    (void)buffer; (void)capacity;
-    if (required_bytes != NULL) *required_bytes = 0;
-    return btrc_wos_daemon_unsupported(directory, error);
-}
-
-int __btrc_windows_daemon_directory_next(__btrc_windows_daemon_file_owner *directory, uint32_t restart,
-        unsigned char *buffer, size_t capacity, size_t *required_bytes,
-        __btrc_windows_daemon_directory_entry *entry, __btrc_windows_launch_error_t *error) {
-    (void)restart; (void)buffer; (void)capacity;
-    if (required_bytes != NULL) *required_bytes = 0;
-    if (entry != NULL) memset(entry, 0, sizeof(*entry));
-    return btrc_wos_daemon_unsupported(directory, error);
-}
-
-int __btrc_windows_daemon_control_open(const unsigned char *path, size_t size, uint32_t access,
-        __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    (void)path; (void)size; (void)access;
-    if (out != NULL) *out = NULL;
-    return btrc_wos_daemon_unsupported(NULL, error);
-}
-
-int __btrc_windows_daemon_control_open_at(__btrc_windows_daemon_file_owner *directory,
-        const unsigned char *name, size_t size, uint32_t access,
-        const __btrc_windows_daemon_directory_entry *expected,
-        __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    (void)directory; (void)name; (void)size; (void)access; (void)expected;
-    if (out != NULL) *out = NULL;
-    return btrc_wos_daemon_unsupported(NULL, error);
-}
-
-int __btrc_windows_daemon_file_read(__btrc_windows_daemon_file_owner *file, uint64_t offset,
-        unsigned char *buffer, size_t capacity, size_t *transferred,
-        __btrc_windows_launch_error_t *error) {
-    (void)offset; (void)buffer; (void)capacity;
-    if (transferred != NULL) *transferred = 0;
-    return btrc_wos_daemon_unsupported(file, error);
-}
-
-int __btrc_windows_daemon_file_identity(__btrc_windows_daemon_file_owner *file,
-        __btrc_windows_daemon_directory_entry *identity, __btrc_windows_launch_error_t *error) {
-    if (identity != NULL) memset(identity, 0, sizeof(*identity));
-    return btrc_wos_daemon_unsupported(file, error);
-}
-
-int __btrc_windows_daemon_file_write(__btrc_windows_daemon_file_owner *file, uint64_t offset,
-        const unsigned char *buffer, size_t size, size_t *transferred,
-        __btrc_windows_launch_error_t *error) {
-    (void)offset; (void)buffer; (void)size;
-    if (transferred != NULL) *transferred = 0;
-    return btrc_wos_daemon_unsupported(file, error);
-}
-
-int __btrc_windows_daemon_file_flush(__btrc_windows_daemon_file_owner *file,
-        __btrc_windows_launch_error_t *error) {
-    return btrc_wos_daemon_unsupported(file, error);
-}
-
-int __btrc_windows_daemon_file_dispose(__btrc_windows_daemon_file_owner *file, uint32_t *state,
-        __btrc_windows_launch_error_t *error) {
-    if (state != NULL) *state = 0;
-    return btrc_wos_daemon_unsupported(file, error);
-}
-
-int __btrc_windows_daemon_log_open(const unsigned char *path, size_t size,
-        __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    (void)path; (void)size;
-    if (out != NULL) *out = NULL;
-    return btrc_wos_daemon_unsupported(NULL, error);
-}
-
-int __btrc_windows_daemon_record_open(const unsigned char *path, size_t size,
-        const unsigned char token[16], uint32_t supervisor_pid,
-        __btrc_windows_daemon_file_owner **out, __btrc_windows_launch_error_t *error) {
-    (void)path; (void)size; (void)token; (void)supervisor_pid;
-    if (out != NULL) *out = NULL;
-    return btrc_wos_daemon_unsupported(NULL, error);
-}
-
-int __btrc_windows_daemon_file_close(__btrc_windows_daemon_file_owner **file,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (file == NULL || *file == NULL) return 0;
-    return btrc_wos_daemon_unsupported(*file, error);
-}
-
-int btrc_wos_startup_snapshot_open(const __btrc_windows_launch_options_t *command,
-        const btrc_daemon_init *startup, btrc_wos_startup_snapshot **out,
-        __btrc_windows_launch_error_t *error) {
-    (void)command; (void)startup;
-    btrc_wos_clear(error);
-    if (out != NULL) *out = NULL;
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-const btrc_daemon_init *btrc_wos_startup_snapshot_get(const btrc_wos_startup_snapshot *owner) {
-    (void)owner;
-    return NULL;
-}
-
-void btrc_wos_startup_snapshot_close(btrc_wos_startup_snapshot **owner) {
-    if (owner != NULL) *owner = NULL;
-}
-
-int btrc_wos_transfer_open(const uint16_t *image_path, void *verified_image,
-        const unsigned char nonces[32], uint64_t deadline, btrc_wos_transfer **out,
-        uint32_t *pid, uint32_t *lifetime, __btrc_windows_launch_error_t *error) {
-    (void)image_path; (void)verified_image; (void)nonces; (void)deadline;
-    btrc_wos_clear(error);
-    if (out != NULL) *out = NULL;
-    if (pid != NULL) *pid = 0;
-    if (lifetime != NULL) *lifetime = 0;
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int btrc_wos_transfer_resume(btrc_wos_transfer *owner, __btrc_windows_launch_error_t *error) {
-    (void)owner;
-    btrc_wos_clear(error);
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-btrc_wos_bootstrap_pipe *btrc_wos_transfer_request(btrc_wos_transfer *owner) {
-    (void)owner;
-    return NULL;
-}
-
-btrc_wos_bootstrap_pipe *btrc_wos_transfer_reply(btrc_wos_transfer *owner) {
-    (void)owner;
-    return NULL;
-}
-
-int btrc_wos_transfer_begin_commit(btrc_wos_transfer *owner, uint64_t deadline,
-        __btrc_windows_launch_error_t *error) {
-    (void)owner; (void)deadline;
-    btrc_wos_clear(error);
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int btrc_wos_transfer_close(btrc_wos_transfer **owner, uint64_t deadline,
-        __btrc_windows_launch_error_t *error) {
-    (void)deadline;
-    btrc_wos_clear(error);
-    if (owner != NULL) *owner = NULL;
-    return 0;
-}
-
-int __btrc_windows_supervisor_spawn_managed(__btrc_windows_supervisor_owner *owner,
-        __btrc_windows_launch_error_t *error) {
-    (void)owner;
-    btrc_wos_clear(error);
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_supervisor_poll_managed(__btrc_windows_supervisor_owner *owner,
-        uint32_t *running, uint32_t *native_exit_code, __btrc_windows_launch_error_t *error) {
-    (void)owner;
-    if (running != NULL) *running = 0;
-    if (native_exit_code != NULL) *native_exit_code = 0;
-    btrc_wos_clear(error);
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_supervisor_terminate_managed(__btrc_windows_supervisor_owner *owner,
-        uint32_t exit_code, __btrc_windows_launch_error_t *error) {
-    (void)owner; (void)exit_code;
-    btrc_wos_clear(error);
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_supervisor_ready_wait_commit(__btrc_windows_supervisor_owner *owner,
-        __btrc_windows_launch_error_t *error) {
-    (void)owner;
-    btrc_wos_clear(error);
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_supervisor_ack(__btrc_windows_supervisor_owner *owner,
-        uint32_t *ack_delivered, __btrc_windows_launch_error_t *error) {
-    (void)owner;
-    if (ack_delivered != NULL) *ack_delivered = 0;
-    btrc_wos_clear(error);
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_supervisor_prepare(__btrc_windows_supervisor_owner *owner,
-        __btrc_windows_launch_error_t *error) {
-    (void)owner;
-    btrc_wos_clear(error);
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_supervisor_accept(uint64_t startup_timeout_ms,
-        __btrc_windows_supervisor_owner **out, __btrc_windows_launch_error_t *error) {
-    (void)startup_timeout_ms;
-    btrc_wos_clear(error);
-    if (out != NULL) *out = NULL;
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_supervisor_copy_startup(__btrc_windows_supervisor_owner *owner,
-        unsigned char *buffer, size_t capacity, size_t *required_bytes,
-        __btrc_windows_launch_error_t *error) {
-    (void)owner; (void)buffer; (void)capacity;
-    btrc_wos_clear(error);
-    if (required_bytes != NULL) *required_bytes = 0;
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_supervisor_close(__btrc_windows_supervisor_owner **owner,
-        uint64_t timeout_ms, __btrc_windows_launch_error_t *error) {
-    (void)timeout_ms;
-    btrc_wos_clear(error);
-    if (owner != NULL) *owner = NULL;
-    return 0;
-}
-
-/* Off Windows the launch seam exists only so a retained helper still links;
- * every entry reports an unsupported host. */
-struct __btrc_windows_launch_owner_t {
-    int unused;
-};
-
-int __btrc_windows_launch(const __btrc_windows_launch_options_t *options,
-        __btrc_windows_launch_owner_t **out, __btrc_windows_launch_error_t *error) {
-    (void)options;
-    btrc_wos_clear(error);
-    if (out != NULL) *out = NULL;
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_launch_wait(__btrc_windows_launch_owner_t *launch,
-        uint32_t wait_mode, uint64_t timeout_ms,
-        __btrc_windows_launch_result_t *result,
-        __btrc_windows_launch_error_t *error) {
-    (void)launch;
-    (void)wait_mode;
-    (void)timeout_ms;
-    btrc_wos_clear(error);
-    if (result != NULL) memset(result, 0, sizeof(*result));
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_launch_copy_output(__btrc_windows_launch_owner_t *launch,
-        uint32_t stream, unsigned char *buffer, size_t capacity, size_t *written) {
-    (void)launch;
-    (void)stream;
-    (void)buffer;
-    (void)capacity;
-    if (written != NULL) *written = 0;
-    return -1;
-}
-
-int __btrc_windows_launch_terminate(__btrc_windows_launch_owner_t *launch,
-        uint32_t exit_code, __btrc_windows_launch_error_t *error) {
-    (void)launch;
-    (void)exit_code;
-    btrc_wos_clear(error);
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_UNSUPPORTED, BTRC_WOS_DOMAIN_REFUSAL, 0);
-}
-
-int __btrc_windows_launch_close(__btrc_windows_launch_owner_t **launch,
-        uint64_t timeout_ms, __btrc_windows_launch_error_t *error) {
-    (void)timeout_ms;
-    btrc_wos_clear(error);
-    if (launch != NULL) *launch = NULL;
-    return 0;
-}
-
+#include "WindowsUnavailable.generated.h"
 #endif
 
 #include "windows_os_services.h"

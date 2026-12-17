@@ -58,101 +58,12 @@
 #include "D3D12Shaders.h"
 
 #include "../../../runtime/gpu/btrc_gpu_cache.h"
-#include "../../../runtime/gpu/btrc_gpu_driver.h"
 #include "../../../runtime/gpu/gpu_telemetry_bridge.h"
 
-static void bdx_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...);
-struct BdxFormat;
-static const struct BdxFormat* bdx_format(uint32_t format);
-static bool bdx_buffer_allocate(BtrcGpuBuffer* buffer, uint64_t size, BtrcGpuError* error);
-static bool bdx_texture_allocate(BtrcGpuTexture* texture, BtrcGpuError* error);
-static bool bdx_texture_views(BtrcGpuTexture* texture, BtrcGpuError* error);
-static bool bdx_allocate_targets(BtrcGpuTexture* texture, BtrcGpuError* error);
-static size_t bdx_target_address(BtrcGpuTexture* texture, uint32_t slot);
-static void bdx_write_target(BtrcGpuTexture* texture, uint32_t layer, uint32_t mip, size_t address);
-struct BdxSamplerPlan;
-static ID3D12DescriptorHeap* bdx_make_sampler(BtrcGpuDevice* device, struct BdxSamplerPlan plan, BtrcGpuError* error);
-struct BdxQueryStorage;
-static struct BdxQueryStorage bdx_query_storage(BtrcGpuDevice* device, uint32_t count, bool timestamps, BtrcGpuError* error);
-static void bdx_unmap(ID3D12Resource* resource, bool readOnly);
-struct BdxDeviceMetadata;
-struct BdxAdapter;
-static BtrcGpuDevice* bdx_allocate_device(void);
-static struct BdxDeviceMetadata* bdx_metadata(BtrcGpuDevice* device);
-static bool bdx_create_factory(BtrcGpuDevice* device, BtrcGpuError* error);
-static bool bdx_create_queue(BtrcGpuDevice* device, BtrcGpuError* error);
-static struct BdxAdapter bdx_describe_adapter(BtrcGpuDevice* device, BtrcGpuDeviceInfo* info);
-static bool bdx_has_fence(BtrcGpuDevice* device);
-static void bdx_release_device(BtrcGpuDevice* device);
-static void bdx_dispose_device(BtrcGpuDevice* device);
-static bool bdx_try_adapter(BtrcGpuDevice* device, IDXGIAdapter1* adapter);
-static IDXGIFactory6* bdx_ordered_factory(BtrcGpuDevice* device);
-static IDXGIAdapter1* bdx_next_adapter(BtrcGpuDevice* device, IDXGIFactory6* ordered, uint32_t index, bool lowPower);
-static bool bdx_is_hardware(IDXGIAdapter1* adapter);
-static IDXGIAdapter1* bdx_warp_adapter(BtrcGpuDevice* device, BtrcGpuError* error);
-static bool bdx_supports_samples(BtrcGpuDevice* device, uint32_t format, uint32_t count);
-struct BdxEvents;
-static struct BdxEvents* bdx_lock_events(BtrcGpuDevice* device);
-static void bdx_unlock_events(BtrcGpuDevice* device);
-static uint64_t bdx_fence_value(BtrcGpuDevice* device);
-static bool bdx_removed(BtrcGpuDevice* device);
 static BtrcGpuFenceState bdx_lost(BtrcGpuDevice* device, BtrcGpuError* error);
-static void* bdx_create_event(BtrcGpuError* error);
-static bool bdx_signal_event(BtrcGpuDevice* device, uint64_t value, void* event, BtrcGpuError* error);
-static uint32_t bdx_wait_event(void* event, uint32_t milliseconds, BtrcGpuError* error);
-struct BdxRootPlan;
-struct BdxRasterPlan;
-static bool bdx_create_root(BtrcGpuPipeline* pipeline, const struct BdxRootPlan* plan, BtrcGpuError* error);
-static bool bdx_compute_state(BtrcGpuPipeline* pipeline, const BtrcGpuShaderDescriptor* shader, const BtrcGpuShaderPayload* payload, const void* bytes, size_t size, BtrcGpuError* error);
-static void bdx_save_state(BtrcGpuPipeline* pipeline, const char* path, size_t limit);
 static uint64_t bdx_cache_seed(void) { return BTRC_GPU_CACHE_FNV_OFFSET; }
-struct BdxMipCache;
-static struct BdxMipCache* bdx_mip_cache(BtrcGpuDevice* device);
-static ID3D12PipelineState* bdx_mip_state(BtrcGpuDevice* device, uint32_t format, uint32_t variant, BtrcGpuError* error);
-static bool bdx_render_state(BtrcGpuPipeline* pipeline, const BtrcGpuRenderPipelineDescriptor* descriptor,
-    const BtrcGpuShaderPayload* vertexPayload, const BtrcGpuShaderPayload* pixelPayload, const struct BdxRasterPlan* plan, BtrcGpuError* error);
-
-static bool bdx_valid_target(const void* target);
-static bool bdx_tearable(BtrcGpuDevice* device);
-static bool bdx_surface_make(BtrcGpuSurface* surface, uint32_t format, BtrcGpuError* error);
-static bool bdx_surface_resize(BtrcGpuSurface* surface, uint32_t format, BtrcGpuError* error);
-static bool bdx_surface_buffer(BtrcGpuTexture* texture, uint32_t index, BtrcGpuError* error);
-static void bdx_surface_attach(BtrcGpuSurface* surface, bool attach);
-static bool bdx_surface_supports(BtrcGpuSurface* surface, uint32_t format);
-static bool bdx_surface_set_space(BtrcGpuSurface* surface, uint32_t format, BtrcGpuError* error);
-static bool bdx_surface_hdr(BtrcGpuSurface* surface);
-static uint32_t bdx_surface_poll(BtrcGpuSurface* surface, BtrcGpuError* error);
-static uint32_t bdx_present(BtrcGpuSurface* surface, uint32_t interval, bool tearing, const BtrcGpuDamageRect* rects, uint32_t count);
-
-struct BdxPage;
-struct BdxChunk;
-struct BdxBatchPool;
-static struct BdxBatchPool* bdx_batch_pool(BtrcGpuDevice* device);
-static struct BdxChunk* bdx_chunk_allocate(BtrcGpuDevice* device, uint64_t size, BtrcGpuError* error);
-static bool bdx_prepare_view(BtrcGpuTexture* texture, uint32_t slice, uint32_t mip, BtrcGpuError* error);
-static ID3D12CommandSignature* bdx_create_draw_signature(BtrcGpuPipeline* pipeline, bool indexed, BtrcGpuError* error);
-static bool bdx_page_heap(BtrcGpuDevice* device, struct BdxPage* page, bool samplers, BtrcGpuError* error);
 struct BdxEncoder;
-static uint64_t bdx_encoding(const struct BdxEncoder* encoder);
 static void bdx_transition(struct BdxEncoder* encoder, ID3D12Resource* resource, UINT subresource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
-static void bdx_uav_barrier(struct BdxEncoder* encoder, ID3D12Resource* resource);
-struct BdxFenceInfo;
-struct BdxCommands;
-static inline _Atomic(uint64_t)* bdx_allocation_word(BtrcGpuDevice* owner);
-static inline _Atomic(uint64_t)* bdx_submission_word(BtrcGpuDevice* owner);
-static inline _Atomic(bool)* bdx_loss_word(BtrcGpuDevice* owner);
-static inline _Atomic(bool)* bdx_fence_guard(BtrcGpuDevice* owner);
-static inline _Atomic(uint64_t)* bdx_query_word(BtrcGpuDevice* owner, uint32_t slot);
-static inline _Atomic(uint32_t)* bdx_fence_refs(BtrcGpuFence* owner);
-static inline _Atomic(bool)* bdx_fence_report(BtrcGpuFence* owner);
-static inline _Atomic(uint64_t)* bdx_fence_time(BtrcGpuFence* owner);
-static inline _Atomic(uint64_t)* bdx_fence_previous(BtrcGpuFence* owner);
-static struct BdxFenceInfo* bdx_fence_info(BtrcGpuFence* fence);
-static BtrcGpuFence* bdx_new_fence(void);
-static struct BdxCommands* bdx_commands_take(BtrcGpuDevice* device, BtrcGpuError* error);
-static bool bdx_record_list(BtrcGpuBatch* batch, struct BdxFenceInfo* info, BtrcGpuError* error);
-static void bdx_execute_list(BtrcGpuBatch* batch);
-static bool bdx_signal_queue(BtrcGpuDevice* device, uint64_t value, BtrcGpuError* error);
 
 #define bdx_read_mask() (D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER \
     | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE \
@@ -161,18 +72,12 @@ static bool bdx_signal_queue(BtrcGpuDevice* device, uint64_t value, BtrcGpuError
 #define bdx_shader_read() (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
 #define bdx_unordered() D3D12_RESOURCE_STATE_UNORDERED_ACCESS
 #define bdx_load_error() bdx.failure
-#define bdx_fail_name bdx_fail
-#define bdx_fail_named_value bdx_fail
-#define bdx_fail_index bdx_fail
-#define bdx_fail_value bdx_fail
-#define bdx_fail_pair bdx_fail
 #define bdx_cache_limit gpu_cache_max_bytes
 #define bdx_cache_read gpu_cache_read_file
 #define bdx_cache_remove gpu_cache_remove
 #define bdx_cache_root gpu_cache_resolve_dir
 #define bdx_cache_mkdir gpu_cache_mkdir_p
 #define bdx_cache_app gpu_cache_app_key
-#define bdx_cache_path snprintf
 #define bdx_hash gpu_cache_fnv1a64
 #include "D3D12Policy.generated.h"
 #undef bdx_cache_limit
@@ -181,17 +86,11 @@ static bool bdx_signal_queue(BtrcGpuDevice* device, uint64_t value, BtrcGpuError
 #undef bdx_cache_root
 #undef bdx_cache_mkdir
 #undef bdx_cache_app
-#undef bdx_cache_path
 #undef bdx_hash
 #undef bdx_read_mask
 #undef bdx_shader_read
 #undef bdx_unordered
 #undef bdx_load_error
-#undef bdx_fail_name
-#undef bdx_fail_named_value
-#undef bdx_fail_index
-#undef bdx_fail_value
-#undef bdx_fail_pair
 
 /* ------------------------------------------------------------------ */
 /* Records                                                             */
@@ -264,15 +163,6 @@ static inline _Atomic(uint64_t)* bdx_fence_previous(BtrcGpuFence* owner) { retur
 /* Errors and small helpers                                            */
 /* ------------------------------------------------------------------ */
 
-static void bdx_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) {
-    if (error == NULL) { return; }
-    error->status = status;
-    va_list arguments;
-    va_start(arguments, format);
-    vsnprintf(error->message, sizeof error->message, format, arguments);
-    va_end(arguments);
-}
-
 /* Reports a failed Direct3D or DXGI call by name and HRESULT. A removed
  * device is remembered, so every fence of the device reports the failure. */
 static bool bdx_check(BtrcGpuDevice* device, HRESULT result, const char* what, BtrcGpuError* error) {
@@ -281,7 +171,7 @@ static bool bdx_check(BtrcGpuDevice* device, HRESULT result, const char* what, B
     BtrcGpuStatus status = (BtrcGpuStatus)failure.status;
     if (device != NULL && status == BTRC_GPU_DEVICE_LOST) { bdx_mark_lost(device); }
     if (status != BTRC_GPU_TIMEOUT) { btrcGpuTelemetryEmitError((int32_t)status); }
-    bdx_fail(error, status, "Direct3D 12: %s failed: HRESULT 0x%08X (%s)", what, (unsigned)result, failure.name);
+    driver_error3(error, status, "Direct3D 12: %s failed: HRESULT 0x%08X (%s)", driver_string(what), driver_number((unsigned)result), driver_string(failure.name));
     return false;
 }
 
@@ -356,7 +246,7 @@ static const BdxFormat* bdx_format(uint32_t format) {
 /* The adapter's description as UTF-8. */
 static void bdx_adapter_name(const DXGI_ADAPTER_DESC1* description, char* name, size_t size) {
     int written = WideCharToMultiByte(CP_UTF8, 0, description->Description, -1, name, (int)size, NULL, NULL);
-    if (written <= 0) { snprintf(name, size, "Direct3D 12 adapter %04x:%04x", (unsigned)description->VendorId, (unsigned)description->DeviceId); }
+    if (written <= 0) { driver_format2(name, size, "Direct3D 12 adapter %04x:%04x", driver_number((unsigned)description->VendorId), driver_number((unsigned)description->DeviceId)); }
     name[size - 1] = '\0';
 }
 
@@ -520,14 +410,14 @@ static bool bdx_removed(BtrcGpuDevice* device) { return FAILED(ID3D12Device_GetD
 static BtrcGpuFenceState bdx_lost(BtrcGpuDevice* device, BtrcGpuError* error) {
     HRESULT reason = ID3D12Device_GetDeviceRemovedReason(device->device);
     btrcGpuTelemetryEmitError((int32_t)BTRC_GPU_DEVICE_LOST);
-    bdx_fail(error, BTRC_GPU_DEVICE_LOST, "Direct3D 12: the device was removed: HRESULT 0x%08X (%s)", (unsigned)reason, bdx_hresult((uint32_t)reason).name);
+    driver_error2(error, BTRC_GPU_DEVICE_LOST, "Direct3D 12: the device was removed: HRESULT 0x%08X (%s)", driver_number((unsigned)reason), driver_string(bdx_hresult((uint32_t)reason).name));
     return BTRC_GPU_FENCE_FAILED;
 }
 
 /* Auto-reset events return to the pool only after one successful wait. */
 static void* bdx_create_event(BtrcGpuError* error) {
     HANDLE event = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (event == NULL) { bdx_fail(error, BTRC_GPU_INTERNAL, "Direct3D 12: CreateEventW failed (error %lu)", (unsigned long)GetLastError()); }
+    if (event == NULL) { driver_error1(error, BTRC_GPU_INTERNAL, "Direct3D 12: CreateEventW failed (error %lu)", driver_number((unsigned long)GetLastError())); }
     return event;
 }
 
@@ -540,7 +430,7 @@ static uint32_t bdx_wait_event(void* event, uint32_t milliseconds, BtrcGpuError*
     DWORD result = WaitForSingleObject(event, milliseconds);
     if (result == WAIT_OBJECT_0) { return BTRC_GPU_FENCE_SIGNALED; }
     if (result == WAIT_TIMEOUT) { return BTRC_GPU_FENCE_PENDING; }
-    bdx_fail(error, BTRC_GPU_INTERNAL, "Direct3D 12: WaitForSingleObject failed (error %lu)", (unsigned long)GetLastError());
+    driver_error1(error, BTRC_GPU_INTERNAL, "Direct3D 12: WaitForSingleObject failed (error %lu)", driver_number((unsigned long)GetLastError()));
     return BTRC_GPU_FENCE_FAILED;
 }
 
@@ -607,7 +497,7 @@ static BtrcGpuBuffer* bdx_buffer_wrap_host(BtrcGpuDevice* device, const BtrcGpuB
     (void)bytes;
     (void)release;
     (void)context;
-    bdx_fail(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: device '%s' cannot share host memory without a copy", device->metadata.info.name);
+    driver_error1(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: device '%s' cannot share host memory without a copy", driver_string(device->metadata.info.name));
     return NULL;
 }
 
@@ -877,7 +767,7 @@ static bool bdx_root_signature(BtrcGpuDevice* device, const BdxRootPlan* plan, D
     if (FAILED(result)) {
         const char* text = message != NULL ? (const char*)ID3D10Blob_GetBufferPointer(message) : "";
         BdxFailure failure = bdx_hresult((uint32_t)result);
-        bdx_fail(error, failure.status == BTRC_GPU_INTERNAL ? BTRC_GPU_UNSUPPORTED : (BtrcGpuStatus)failure.status, "Direct3D 12: D3D12SerializeRootSignature failed: HRESULT 0x%08X (%s) %.120s", (unsigned)result, failure.name, text);
+        driver_error3(error, failure.status == BTRC_GPU_INTERNAL ? BTRC_GPU_UNSUPPORTED : (BtrcGpuStatus)failure.status, "Direct3D 12: D3D12SerializeRootSignature failed: HRESULT 0x%08X (%s) %.120s", driver_number((unsigned)result), driver_string(failure.name), driver_string(text));
         if (message != NULL) { ID3D10Blob_Release(message); }
         if (blob != NULL) { ID3D10Blob_Release(blob); }
         return false;
@@ -894,7 +784,7 @@ static bool bdx_check_pipeline(BtrcGpuDevice* device, HRESULT result, const char
     if (SUCCEEDED(result)) { return true; }
     if (result != E_INVALIDARG) { return bdx_check(device, result, what, error); }
     btrcGpuTelemetryEmitError((int32_t)BTRC_GPU_SHADER_REJECTED);
-    bdx_fail(error, BTRC_GPU_SHADER_REJECTED, "Direct3D 12: %s refused the DXBC of %s: HRESULT 0x%08X (E_INVALIDARG)", what, names, (unsigned)result);
+    driver_error3(error, BTRC_GPU_SHADER_REJECTED, "Direct3D 12: %s refused the DXBC of %s: HRESULT 0x%08X (E_INVALIDARG)", driver_string(what), driver_string(names), driver_number((unsigned)result));
     return false;
 }
 
@@ -915,7 +805,7 @@ static bool bdx_compute_state(BtrcGpuPipeline* pipeline, const BtrcGpuShaderDesc
     if (SUCCEEDED(result)) { return true; }
     if (bytes != NULL) { return false; }
     char names[160];
-    snprintf(names, sizeof names, "compute shader '%.100s'", shader->name != NULL ? shader->name : "");
+    driver_format1(names, sizeof names, "compute shader '%.100s'", driver_string(shader->name != NULL ? shader->name : ""));
     return bdx_check_pipeline(pipeline->device, result, "ID3D12Device::CreateComputePipelineState", names, error);
 }
 
@@ -1063,7 +953,7 @@ static bool bdx_render_state(BtrcGpuPipeline* pipeline, const BtrcGpuRenderPipel
     desc.SampleDesc.Quality = 0;
     HRESULT result = ID3D12Device_CreateGraphicsPipelineState(device->device, &desc, &bdx_IID_ID3D12PipelineState, (void**)&pipeline->state);
     char names[200];
-    snprintf(names, sizeof names, "vertex shader '%.80s' and pixel shader '%.80s'", vertex->name != NULL ? vertex->name : "", descriptor->pixel != NULL && descriptor->pixel->name != NULL ? descriptor->pixel->name : "<none>");
+    driver_format2(names, sizeof names, "vertex shader '%.80s' and pixel shader '%.80s'", driver_string(vertex->name != NULL ? vertex->name : ""), driver_string(descriptor->pixel != NULL && descriptor->pixel->name != NULL ? descriptor->pixel->name : "<none>"));
     return bdx_check_pipeline(device, result, "ID3D12Device::CreateGraphicsPipelineState", names, error);
 }
 
@@ -1090,7 +980,7 @@ static bool bdx_mip_root(BtrcGpuDevice* device, BtrcGpuError* error) {
     if (device->mipRoot != NULL) { return true; }
     BdxRootPlan plan = {0};
     if (!bdx_mip_plan(&plan)) {
-        bdx_fail(error, BTRC_GPU_INTERNAL, "Direct3D 12: mipmap root signature exceeds the device limit");
+        driver_error_plain(error, BTRC_GPU_INTERNAL, "Direct3D 12: mipmap root signature exceeds the device limit");
         return false;
     }
     D3D12_STATIC_SAMPLER_DESC sampler = {

@@ -25,6 +25,8 @@ class RuntimeReferenceCollector {
 		self.scannedTypes = {};
 		self.definedRecords = {};
 		for record in module.structDefs { self.definedRecords.put(record.name, true); }
+		// Forward declarations own opaque names without importing their layouts.
+		for record in module.structForwards { self.definedRecords.put(record.name, true); }
 
 		int functionIndex = 0;
 		while (functionIndex < module.functions.length) {

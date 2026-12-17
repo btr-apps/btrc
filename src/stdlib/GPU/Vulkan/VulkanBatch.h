@@ -130,12 +130,6 @@ typedef struct BvkArenaBlock {
  * first. Larger lists stay with their record across subsequent uses. */
 #define BVK_INLINE_REFERENCES 16u
 
-typedef struct BvkReadbackHint {
-    BtrcGpuBuffer* buffer;
-    uint64_t offset;
-    uint64_t size;
-} BvkReadbackHint;
-
 struct BtrcGpuBatch {
     BtrcGpuDevice* device;
     BtrcGpuBatch* next;
@@ -172,36 +166,6 @@ struct BtrcGpuBatch {
 };
 
 #define BVK_INLINE_SEMAPHORES 9u /* Four waits, four presents and the timeline. */
-
-/* One buffer's combined accesses gathered for the next command before
- * `bvk_flush`. Keeping writes and reads separate lets a command that uses one
- * buffer in multiple roles (such as a storage binding and an indirect argument
- * buffer) emit one barrier from the buffer's prior committed state without a
- * read role hiding the command's writes from later commands. */
-typedef struct BvkPendingBuffer {
-    BtrcGpuBuffer* buffer;
-    VkPipelineStageFlags writeStages;
-    VkAccessFlags writeAccess;
-    VkPipelineStageFlags readStages;
-    VkAccessFlags readAccess;
-} BvkPendingBuffer;
-
-typedef struct BvkPendingImage {
-    BtrcGpuTexture* texture;
-    uint32_t level;
-    uint32_t slice;
-    VkImageLayout layout;
-    VkPipelineStageFlags writeStages;
-    VkAccessFlags writeAccess;
-    VkPipelineStageFlags readStages;
-    VkAccessFlags readAccess;
-} BvkPendingImage;
-
-typedef struct BvkPresentRequest {
-    BtrcGpuSurface* surface;
-    uint32_t damageCount;
-    BtrcGpuDamageRect damage[BTRC_GPU_MAX_DAMAGE_RECTS];
-} BvkPresentRequest;
 
 typedef struct BvkEncoder {
     BtrcGpuBatch* batch;
@@ -709,9 +673,7 @@ static void bvk_bind_stage(BvkEncoder* encoder, BtrcGpuPipeline* pipeline, BvkDe
                                               &request->set, count, count ? offsets : NULL);
 }
 
-#define bvk_batch_error bvk_fail
 #include "VulkanBatchPolicy.generated.h"
-#undef bvk_batch_error
 
 static bool bvk_bind(BvkEncoder* encoder, const BvkBindings* bindings, BtrcGpuError* error) {
     BtrcGpuDevice* device = encoder->device;

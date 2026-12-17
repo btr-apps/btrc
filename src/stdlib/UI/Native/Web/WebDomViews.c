@@ -12,48 +12,7 @@
 #include <emscripten.h>
 char* btrcWebDomJsScratchPtr(void);
 
-/* The page calls these provider entry points directly. */
-struct PopupPosition;
-EMSCRIPTEN_KEEPALIVE int btrcWebDomViewFocus(int element, int at, int key);
-EMSCRIPTEN_KEEPALIVE int btrcWebDomSplitAdjust(int split, int pane, double width, double delta, int key);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomSplitDismiss(int split);
-EMSCRIPTEN_KEEPALIVE const struct PopupPosition* btrcWebDomPopoverPosition(int popover, double x, double y, double width, double height, double viewportWidth, double viewportHeight, int edge, int rtl);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomTabsDrop(int tabs, int tab, double x, int rtl);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomHostResized(int element, double width, double height);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomToolbarActivated(int toolbar, int element);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomToolbarMenuFromPage(int toolbar, int element, double x, double y);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomSplitResized(int split, double width);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomSplitDragged(int split, int pane, double width);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomSplitToggled(int split, int pane, bool collapsed);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomSplitChose(int split, int item);
-struct TableFrame;
-EMSCRIPTEN_KEEPALIVE int btrcWebDomTableRowHeight(int coarse);
-EMSCRIPTEN_KEEPALIVE const struct TableFrame* btrcWebDomTableFrame(int table, double top, int height, int rowHeight, int editing);
-EMSCRIPTEN_KEEPALIVE double btrcWebDomTableRevealTop(int row, int rowHeight, int height, double scroll);
-EMSCRIPTEN_KEEPALIVE int btrcWebDomTableKey(int table, int key, int modifiers);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomTableClicked(int table, int row, int column, int modifiers, int clicks);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomTableToggled(int table, int row, int column);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomTableExpandAsked(int table, int row);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomTableHeaderClicked(int table, int column);
-EMSCRIPTEN_KEEPALIVE const char* btrcWebDomTableCellText(int table, int row, int column);
-EMSCRIPTEN_KEEPALIVE const char* btrcWebDomTableCellSymbol(int table, int row, int column);
-EMSCRIPTEN_KEEPALIVE const char* btrcWebDomTableCellSymbolDrawing(int table, int row, int column);
-EMSCRIPTEN_KEEPALIVE bool btrcWebDomTableCellChecked(int table, int row, int column);
-EMSCRIPTEN_KEEPALIVE bool btrcWebDomTableRowSelected(int table, int row);
-EMSCRIPTEN_KEEPALIVE int btrcWebDomTableAnchor(int table);
-EMSCRIPTEN_KEEPALIVE int btrcWebDomTableRowOutline(int table, int row);
-EMSCRIPTEN_KEEPALIVE const char* btrcWebDomSymbolDrawing(const char* name);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomPopoverClosedFromPage(int popover);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomDialogAnswered(int dialog, int button);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomTabsChose(int tabs, int tab);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomTabsCloseAsked(int tabs, int tab);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomTabsMoved(int tabs, int tab, int index);
-EMSCRIPTEN_KEEPALIVE void btrcWebDomTabsAddAsked(int tabs);
-#endif
-
-/* ---- The page ------------------------------------------------------- */
-
-#ifdef __EMSCRIPTEN__
+#define BTRC_WEB_KEEPALIVE EMSCRIPTEN_KEEPALIVE
 
 /* Each EM_JS body becomes one C string. Keep the style groups and table
  * helpers separately below C11's guaranteed 4095-character limit. */
@@ -939,59 +898,15 @@ EM_JS(void, btrcJsViewForget, (int view), {
 
 #else
 
+#define BTRC_WEB_KEEPALIVE
 static int btrcJsViewHelpers(void) { return 0; }
-static void btrcJsNavigationStyles(void) {}
-static void btrcJsDataStyles(void) {}
-static void btrcJsDialogStyles(void) {}
 static double btrcJsElementSize(int element, int which) { (void)element; (void)which; return 0.0; }
-static void btrcJsToolbarCreate(int toolbar) { (void)toolbar; }
-static void btrcJsToolbarAdd(int toolbar, int kind, int item, const char* label, const char* svg, const char* extra, int flag) {
-	(void)toolbar; (void)kind; (void)item; (void)label; (void)svg; (void)extra; (void)flag;
-}
-static void btrcJsToolbarSet(int toolbar, int item, int what, int flag, const char* label) { (void)toolbar; (void)item; (void)what; (void)flag; (void)label; }
-static void btrcJsSplitCreate(int split, int panes, int h0, int h1, int h2, double top) { (void)split; (void)panes; (void)h0; (void)h1; (void)h2; (void)top; }
-static void btrcJsSplitApply(int split, int overlay, const void* frames, int count, int scrim) {
-	(void)split; (void)overlay; (void)frames; (void)count; (void)scrim;
-}
-static void btrcJsSplitGroup(int host, int item) { (void)host; (void)item; }
-static void btrcJsSplitItem(int split, int host, int item, int parent, const char* label, const char* svg, int selected) {
-	(void)split; (void)host; (void)item; (void)parent; (void)label; (void)svg; (void)selected;
-}
-static void btrcJsSplitSelect(int host, int previous, int item) { (void)host; (void)previous; (void)item; }
-static void btrcJsTableBuild(int table, int outline) { (void)table; (void)outline; }
-static void btrcJsTableActions(int table) { (void)table; }
-static void btrcJsTableCells(int table, const char* chevron) { (void)table; (void)chevron; }
-static void btrcJsTableFrames(int table) { (void)table; }
-static void btrcJsTableColumn(int table, int column, const char* title, double width, int editable, int checkbox, double total, const char* order) {
-	(void)table; (void)column; (void)title; (void)width; (void)editable; (void)checkbox; (void)total; (void)order;
-}
-static void btrcJsTableSort(int table, int index, const char* order) { (void)table; (void)index; (void)order; }
-static void btrcJsTableRows(int table, int rows) { (void)table; (void)rows; }
-static void btrcJsTableInvalidate(int table) { (void)table; }
-static void btrcJsTableReveal(int table, int row) { (void)table; (void)row; }
-static void btrcJsPopoverCreate(int popover) { (void)popover; }
 static int btrcJsPopoverShow(int popover, int anchor, int win, double x, double y, double width, double height, double popW, double popH, int edge) {
 	(void)popover; (void)x; (void)y; (void)width; (void)height; (void)popW; (void)popH; (void)edge;
 	return anchor > 0 || win > 0;
 }
-static void btrcJsPopoverHide(int popover) { (void)popover; }
-static void btrcJsDialogCreate(int dialog, int content, const char* title) { (void)dialog; (void)content; (void)title; }
-static void btrcJsDialogButtons(int dialog, const char* primary, const char* secondary, const char* close, int preferred) {
-	(void)dialog; (void)primary; (void)secondary; (void)close; (void)preferred;
-}
 static int btrcJsDialogShow(int dialog, int win) { (void)dialog; return win > 0; }
-static void btrcJsDialogHide(int dialog) { (void)dialog; }
-static void btrcJsTabsCreate(int tabs, int reorderable, const char* addSvg) { (void)tabs; (void)reorderable; (void)addSvg; }
-static void btrcJsTabsInsert(int tabs, int index, int tab, int host, const char* label, const char* svg, const char* closeSvg, int closable, int draggable) {
-	(void)tabs; (void)index; (void)tab; (void)host; (void)label; (void)svg; (void)closeSvg; (void)closable; (void)draggable;
-}
-static void btrcJsTabsRemove(int tabs, int index) { (void)tabs; (void)index; }
 static double btrcJsTabMidpoint(int tabs, int index) { (void)tabs; (void)index; return 0.0; }
-static void btrcJsTabsMove(int tabs, int from, int before) { (void)tabs; (void)from; (void)before; }
-static void btrcJsTabsSelect(int tabs, int index, int host, int selected) { (void)tabs; (void)index; (void)host; (void)selected; }
-static void btrcJsTabsLabel(int tabs, int index, const char* label) { (void)tabs; (void)index; (void)label; }
-static void btrcJsTabsAddButton(int tabs, int shown) { (void)tabs; (void)shown; }
-static void btrcJsViewForget(int view) { (void)view; }
 
 #endif
 
@@ -1030,9 +945,6 @@ static WebRegistry* webRegistry(void) {
 	static WebRegistry registry;
 	return &registry;
 }
-
-_Static_assert((int)BTRC_WEB_DOM_VIEW_HOST_RESIZED == (int)VIEW_HOST_RESIZED &&
-	(int)BTRC_WEB_DOM_VIEW_TAB_ADD_REQUESTED == (int)VIEW_TAB_ADD_REQUESTED, "the event numbers of ../Shim/Shim.h");
 
 #ifdef __EMSCRIPTEN__
 EMSCRIPTEN_KEEPALIVE void btrcWebDomToolbarSearchedFromPage(int toolbar, int element) {

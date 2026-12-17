@@ -64,7 +64,6 @@
 #include "VulkanApi.h"
 
 #include <float.h>
-#include <stdarg.h>
 #include <stdatomic.h>
 #if !defined(_WIN32)
 #include <time.h>
@@ -76,7 +75,6 @@
 #endif
 
 #include "../../../runtime/gpu/btrc_gpu_cache.h"
-#include "../../../runtime/gpu/btrc_gpu_driver.h"
 #include "../../../runtime/gpu/btrc_gpu_spirv_fuse.h"
 #include "../../../runtime/gpu/gpu_telemetry_bridge.h"
 #if defined(_WIN32)
@@ -126,37 +124,6 @@ _Static_assert(_Alignof(BtrcGpuShaderDescriptor) >= _Alignof(BtrcGpuBindingDescr
 #define BVK_DESCRIPTOR_WAYS 4u
 #define BVK_DESCRIPTOR_CACHE (BVK_DESCRIPTOR_BUCKETS * BVK_DESCRIPTOR_WAYS)
 
-/* Committed synchronization state of a buffer, and of one texture subresource.
- *
- * A prior write stays in `writeStages` / `writeAccess` across read-only
- * commands until a later write supersedes it, so every distinct consumer stage
- * and access (for example COMPUTE_SHADER and DRAW_INDIRECT, or VERTEX_INPUT
- * attribute and index reads) gets a RAW dependency and visibility. `waitStages`
- * accumulates every stage since the previous barrier that a future write (or
- * layout transition) must wait for. `visibleStages` / `visibleAccess` record
- * read (stage, access) pairs already synchronized with the current write; every
- * read access bit used by this driver either belongs to one stage or is the
- * sole read access bit of its stages, so the pair of bitmasks is exact. */
-typedef struct BvkUse {
-    VkPipelineStageFlags writeStages;
-    VkAccessFlags writeAccess;
-    VkPipelineStageFlags waitStages;
-    VkPipelineStageFlags visibleStages;
-    VkAccessFlags visibleAccess;
-} BvkUse;
-
-typedef struct BvkImageUse {
-    VkImageLayout layout;
-    /* Stage(s) and write access of the last write or read-only layout
-     * transition; writeAccess is 0 after a read-only layout transition whose
-     * writes are already available once syncStages begins. */
-    VkPipelineStageFlags syncStages;
-    VkAccessFlags writeAccess;
-    VkPipelineStageFlags waitStages;
-    VkPipelineStageFlags visibleStages;
-    VkAccessFlags visibleAccess;
-} BvkImageUse;
-
 typedef struct BvkChunk {
     struct BvkChunk* next;
     uint64_t id;
@@ -195,14 +162,6 @@ typedef struct BvkCommandSet {
 } BvkCommandSet;
 
 struct BvkEncoder;
-
-typedef struct BvkDescriptorBindingKey {
-    uint32_t slot;
-    uint32_t kind;
-    uint64_t primary;   /* object or chunk id */
-    uint64_t secondary; /* sampler id, or buffer offset when non-dynamic */
-    uint64_t range;     /* buffer byte range, or 0 for image/sampler */
-} BvkDescriptorBindingKey;
 
 typedef struct BvkDescriptorEntry {
     uint64_t hash;
@@ -488,15 +447,6 @@ struct BtrcGpuSurface {
 /* Errors and small helpers                                            */
 /* ------------------------------------------------------------------ */
 
-static void bvk_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) {
-    if (error == NULL) { return; }
-    error->status = status;
-    va_list arguments;
-    va_start(arguments, format);
-    vsnprintf(error->message, sizeof error->message, format, arguments);
-    va_end(arguments);
-}
-
 static uint64_t bvk_now_ns(void) {
 #if defined(_WIN32)
     return winPerformanceNow();
@@ -559,7 +509,7 @@ static bool bvk_available(void) { return bvk_instance_ready(); }
 /* Creates the VkSurfaceKHR of a window system object. */
 static bool bvk_create_window_surface(const BtrcGpuSurfaceSource* source, VkSurfaceKHR* surface, BtrcGpuError* error) {
     if (!bvk.surfaces) {
-        bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the instance has no surface extension for this window system");
+        driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "Vulkan: the instance has no surface extension for this window system");
         return false;
     }
     VkResult result = VK_ERROR_EXTENSION_NOT_PRESENT;
@@ -608,7 +558,7 @@ static bool bvk_create_window_surface(const BtrcGpuSurfaceSource* source, VkSurf
     }
 #endif
     if (result == VK_ERROR_EXTENSION_NOT_PRESENT) {
-        bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: surface kind %u is not this platform's window system", (unsigned)source->kind);
+        driver_error1(error, BTRC_GPU_UNSUPPORTED, "Vulkan: surface kind %u is not this platform's window system", driver_number(source->kind));
         return false;
     }
     return bvk_check(NULL, result, "creating the window surface", error);
@@ -617,7 +567,7 @@ static bool bvk_create_window_surface(const BtrcGpuSurfaceSource* source, VkSurf
 static bool bvk_create_window_surface(const BtrcGpuSurfaceSource* source, VkSurfaceKHR* surface, BtrcGpuError* error) {
     (void)source;
     (void)surface;
-    bvk_fail(error, BTRC_GPU_UNSUPPORTED, "Vulkan: this platform has no window surface");
+    driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "Vulkan: this platform has no window surface");
     return false;
 }
 #endif
@@ -812,10 +762,6 @@ static uint64_t bvk_import_alignment(BtrcGpuDevice* device) {
     VkPhysicalDeviceProperties2 query = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &host};
     bvk.GetPhysicalDeviceProperties2(device->physical, &query);
     return host.minImportedHostPointerAlignment;
-}
-
-static int bvk_cache_filename(char* path, size_t capacity, const char* folder, uint32_t vendor, uint32_t device, uint64_t key) {
-    return snprintf(path, capacity, "%s/vk-%08x-%08x-%016llx.bin", folder, (unsigned)vendor, (unsigned)device, (unsigned long long)key);
 }
 
 static int bvk_create_cache(BtrcGpuDevice* device, const void* data, size_t size) {
@@ -1013,14 +959,7 @@ static bool bvk_create_timestamp_pool(BtrcGpuDevice* device, uint32_t count);
 static inline _Atomic(uint64_t)* bvk_query_word(BtrcGpuDevice* device, uint32_t slot);
 static uint32_t bvk_query_capacity(void);
 
-#define bvk_fail_features bvk_fail
-#define bvk_fail_format bvk_fail
-#define bvk_fail_modifier bvk_fail
-#define bvk_fail_export bvk_fail
 #define bvk_spirv_fuse btrc_gpu_spirv_fuse
-#define bvk_fail_reason bvk_fail
-#define bvk_fail_alignment bvk_fail
-#define bvk_fail_name bvk_fail
 #define bvk_cache_app_key gpu_cache_app_key
 #define bvk_cache_resolve_dir gpu_cache_resolve_dir
 #define bvk_cache_read_file gpu_cache_read_file
@@ -1034,14 +973,7 @@ static uint32_t bvk_query_capacity(void);
 #undef bvk_cache_read_file
 #undef bvk_cache_resolve_dir
 #undef bvk_cache_app_key
-#undef bvk_fail_name
-#undef bvk_fail_alignment
-#undef bvk_fail_reason
 #undef bvk_spirv_fuse
-#undef bvk_fail_export
-#undef bvk_fail_modifier
-#undef bvk_fail_format
-#undef bvk_fail_features
 
 static bool bvk_choose(const BtrcGpuDeviceDescriptor* descriptor, BvkDeviceChoice* chosen, BtrcGpuError* error) {
     VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -1054,7 +986,7 @@ static bool bvk_choose(const BtrcGpuDeviceDescriptor* descriptor, BvkDeviceChoic
 
 static BtrcGpuDevice* bvk_device_open(const BtrcGpuDeviceDescriptor* descriptor, BtrcGpuError* error) {
     if (!bvk_instance_ready()) {
-        bvk_fail(error, BTRC_GPU_UNAVAILABLE, "Vulkan: %s", bvk.failure);
+        driver_error1(error, BTRC_GPU_UNAVAILABLE, "Vulkan: %s", driver_string(bvk.failure));
         return NULL;
     }
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -1182,7 +1114,7 @@ static bool bvk_activate_device(BtrcGpuDevice* device, const BvkDeviceChoice* ch
     if (!complete) {
         if (device->vk.DestroyDevice != NULL) { device->vk.DestroyDevice(device->device, NULL); }
         device->device = VK_NULL_HANDLE;
-        bvk_fail(error, BTRC_GPU_UNAVAILABLE, "Vulkan: the device lacks a Vulkan 1.1 entry point");
+        driver_error_plain(error, BTRC_GPU_UNAVAILABLE, "Vulkan: the device lacks a Vulkan 1.1 entry point");
         return false;
     }
     if (plan->timeline) {

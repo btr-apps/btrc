@@ -18,6 +18,10 @@ typedef struct btrc_Span_BtrcGpuDamageRect btrc_Span_BtrcGpuDamageRect;
 #define BTRC_FWD_btrc_Span_BvkDescriptorBindingKey
 typedef struct btrc_Span_BvkDescriptorBindingKey btrc_Span_BvkDescriptorBindingKey;
 #endif
+#ifndef BTRC_FWD_btrc_Span_GpuErrorArg
+#define BTRC_FWD_btrc_Span_GpuErrorArg
+typedef struct btrc_Span_GpuErrorArg btrc_Span_GpuErrorArg;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t26_b10_666c6f6174p0n0o0a0q1k0;
@@ -90,6 +94,14 @@ struct btrc_Span_BtrcGpuDamageRect {
 #define BTRC_DECL_btrc_Span_BvkDescriptorBindingKey
 struct btrc_Span_BvkDescriptorBindingKey {
     BvkDescriptorBindingKey* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_GpuErrorArg
+#define BTRC_DECL_btrc_Span_GpuErrorArg
+struct btrc_Span_GpuErrorArg {
+    GpuErrorArg* data;
     size_t length;
 };
 #endif
@@ -273,7 +285,7 @@ static inline BtrcGpuBatch* bvk_batch_begin(BtrcGpuDevice* device, BtrcGpuError*
     } else {
         (void)((batch = ((BtrcGpuBatch*)calloc(1, sizeof(BtrcGpuBatch)))));
         if (batch == NULL) {
-            (void)(bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory beginning a batch"));
+            (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory beginning a batch"));
             return NULL;
         }
         (void)((batch->objects = batch->inlineObjects));
@@ -479,7 +491,7 @@ static inline BvkCommand* bvk_batch_push(BtrcGpuBatch* batch, uint32_t kind) {
 
 static inline bool bvk_record_failed(BtrcGpuBatch* batch, BtrcGpuError* error) {
     (void)((batch->exhausted = true));
-    (void)(bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory recording a command"));
+    (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory recording a command"));
     return false;
 }
 
@@ -794,7 +806,7 @@ static inline bool bvk_batch_generate_mipmaps(BtrcGpuBatch* batch, BtrcGpuTextur
 
 static inline bool bvk_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error) {
     if (((unsigned int)descriptor->colorCount) > ((unsigned int)BTRC_GPU_MAX_COLOR_TARGETS)) {
-        (void)(bvk_batch_error(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: too many color attachments"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: too many color attachments"));
         return false;
     }
     BvkCommand* command = bvk_batch_push(batch, BVK_RENDER_BEGIN);
@@ -1114,7 +1126,7 @@ static inline uint32_t bvk_copy_damage(btrc_Span_BtrcGpuDamageRect target, btrc_
 
 static inline bool bvk_batch_present_damaged(BtrcGpuBatch* batch, BtrcGpuSurface* surface, const BtrcGpuDamageRect* rects, uint32_t rectCount, BtrcGpuError* error) {
     if (!surface->holding) {
-        (void)(bvk_batch_error(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: the surface has no acquired frame to present"));
+        (void)(driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "Vulkan: the surface has no acquired frame to present"));
         return false;
     }
     BvkCommand* command = bvk_batch_push(batch, BVK_PRESENT);
@@ -2610,7 +2622,7 @@ static inline bool bvk_encode_command(BvkEncoder* encoder, uint32_t position, Bt
                 BvkPresentRequest* grown = ((BvkPresentRequest*)bvk_grow(encoder->presents, (&encoder->presentCapacity), (((unsigned int)encoder->presentCount) + ((unsigned int)1)), sizeof(BvkPresentRequest)));
                 if (grown == NULL) {
                     (void)((encoder->exhausted = true));
-                    (void)(bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory tracking present surfaces"));
+                    (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory tracking present surfaces"));
                     return false;
                 }
                 (void)((encoder->presents = grown));
@@ -2633,7 +2645,7 @@ static inline bool bvk_encode_command(BvkEncoder* encoder, uint32_t position, Bt
         }
         default:
         {
-            (void)(bvk_batch_error(error, BTRC_GPU_INTERNAL, "Vulkan: a batch holds an unknown command"));
+            (void)(driver_error_plain(error, BTRC_GPU_INTERNAL, "Vulkan: a batch holds an unknown command"));
             return false;
         }
     }
@@ -3066,7 +3078,7 @@ static inline bool bvk_encode(BvkEncoder* encoder, BtrcGpuError* error) {
         (void)(bvk_end_stamp(encoder, batch->querySlot));
     }
     if (encoder->exhausted) {
-        (void)(bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory encoding a batch"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory encoding a batch"));
         return false;
     }
     bool __btrc_call_result_13;
@@ -3232,7 +3244,7 @@ static inline BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* 
     }
     BvkEncoder* encoder = __btrc_cond_value_3;
     if (encoder == NULL) {
-        (void)(bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory submitting a batch"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory submitting a batch"));
         BtrcGpuFence* __btrc_call_result_5;
         (void)((__btrc_call_result_5 = bvk_cancel_submit(batch, fence)));
         return __btrc_call_result_5;
@@ -3250,7 +3262,7 @@ static inline BtrcGpuFence* bvk_batch_submit(BtrcGpuBatch* batch, BtrcGpuError* 
     bool __btrc_call_result_10;
     (void)((__btrc_call_result_10 = bvk_reserve_semaphores(encoder)));
     if (!__btrc_call_result_10) {
-        (void)(bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory allocating submission semaphores"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory allocating submission semaphores"));
         BtrcGpuFence* __btrc_call_result_9;
         (void)((__btrc_call_result_9 = bvk_cancel_submit(batch, fence)));
         return __btrc_call_result_9;
@@ -3457,7 +3469,7 @@ static inline BvkFramebuffer* bvk_framebuffer(BvkEncoder* encoder, BvkFramebuffe
     void* grown = __btrc_call_result_23;
     if (grown == NULL) {
         (void)(bvk_drop_framebuffer(device, frame));
-        (void)(bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a framebuffer"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a framebuffer"));
         return NULL;
     }
     (void)((batch->framebuffers = grown));
@@ -3686,7 +3698,7 @@ static inline bool bvk_descriptor_set(BvkEncoder* encoder, BvkDescriptorRequest*
     (void)((__btrc_call_result_7 = bvk_grow(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
     void* grown = __btrc_call_result_7;
     if (grown == NULL) {
-        (void)(bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory taking a descriptor pool"));
+        (void)(driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory taking a descriptor pool"));
         return false;
     }
     (void)((batch->descriptorPools = grown));

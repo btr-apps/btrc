@@ -18,6 +18,18 @@ struct BtrcProcessLaunch {
 	int inheritError;
 };
 
+// Read the open descriptor once. Neither validation path resolves a
+// pathname or borrows a native stat buffer across the provider boundary.
+struct BtrcDescriptorObservation {
+	int error;
+	int regular;
+	int directory;
+	int denied;
+	int notDirectory;
+};
+
+@noThrow
+struct BtrcDescriptorObservation process_descriptor_observe(int descriptor);
 @noThrow
 int process_spawn_directory(void* actions, const char* directory);
 @noThrow
@@ -458,4 +470,20 @@ int process_spawn_linux(const struct BtrcProcessLaunch* launch, void* previous,
 	}
 	process_set_group(child);
 	return child;
+}
+
+// Retain the operating system's error on a failed probe. On a successful
+// probe a type mismatch has a different error for each launch role.
+@noThrow
+int validate_executable_descriptor(int descriptor) {
+	struct BtrcDescriptorObservation file = process_descriptor_observe(descriptor);
+	if (file.error != 0) { return process_restore_error(file.error); }
+	return file.regular != 0 ? 0 : process_restore_error(file.denied);
+}
+
+@noThrow
+int validate_working_directory_descriptor(int descriptor) {
+	struct BtrcDescriptorObservation file = process_descriptor_observe(descriptor);
+	if (file.error != 0) { return process_restore_error(file.error); }
+	return file.directory != 0 ? 0 : process_restore_error(file.notDirectory);
 }

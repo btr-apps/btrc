@@ -35,13 +35,14 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 
-#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "../../../runtime/gpu/btrc_gpu_driver.h"
+#include "../../../runtime/gpu/DriverDiagnostics.generated.h"
 
 /* ------------------------------------------------------------------ */
 /* Interface identifiers                                               */
@@ -120,9 +121,10 @@ static BOOL CALLBACK bdx_load(PINIT_ONCE once, PVOID parameter, PVOID* context) 
     (void)parameter;
     (void)context;
     bdx.d3d12 = LoadLibraryW(L"d3d12.dll");
+    DWORD loadError = bdx.d3d12 == NULL ? GetLastError() : 0;
     bdx.dxgi = LoadLibraryW(L"dxgi.dll");
     if (bdx.d3d12 == NULL || bdx.dxgi == NULL) {
-        snprintf(bdx.failure, sizeof bdx.failure, "LoadLibraryW could not load %s (error %lu)", bdx.d3d12 == NULL ? "d3d12.dll" : "dxgi.dll", (unsigned long)GetLastError());
+        driver_format2(bdx.failure, sizeof bdx.failure, "LoadLibraryW could not load %s (error %lu)", driver_string(bdx.d3d12 == NULL ? "d3d12.dll" : "dxgi.dll"), driver_number(bdx.d3d12 == NULL ? loadError : GetLastError()));
         return TRUE;
     }
     bdx.CreateDevice = BDX_PROC(bdx.d3d12, PFN_D3D12_CREATE_DEVICE, "D3D12CreateDevice");
@@ -135,7 +137,7 @@ static BOOL CALLBACK bdx_load(PINIT_ONCE once, PVOID parameter, PVOID* context) 
         bdx.MonitorFromWindow = BDX_PROC(bdx.user32, BdxMonitorFromWindow, "MonitorFromWindow");
     }
     if (bdx.CreateDevice == NULL || bdx.SerializeRootSignature == NULL || bdx.CreateFactory2 == NULL) {
-        snprintf(bdx.failure, sizeof bdx.failure, "d3d12.dll or dxgi.dll lacks D3D12CreateDevice, D3D12SerializeRootSignature or CreateDXGIFactory2");
+        driver_format1(bdx.failure, sizeof bdx.failure, "%s", driver_string("d3d12.dll or dxgi.dll lacks D3D12CreateDevice, D3D12SerializeRootSignature or CreateDXGIFactory2"));
         return TRUE;
     }
     bdx.loaded = true;
@@ -151,7 +153,7 @@ static BOOL CALLBACK bdx_load(PINIT_ONCE once, PVOID parameter, PVOID* context) 
     IDXGIFactory4* factory = NULL;
     HRESULT result = bdx.CreateFactory2(0, &bdx_IID_IDXGIFactory4, (void**)&factory);
     if (FAILED(result) || factory == NULL) {
-        snprintf(bdx.failure, sizeof bdx.failure, "CreateDXGIFactory2 failed: HRESULT 0x%08X", (unsigned)result);
+        driver_format1(bdx.failure, sizeof bdx.failure, "CreateDXGIFactory2 failed: HRESULT 0x%08X", driver_number((unsigned)result));
         return TRUE;
     }
     for (UINT index = 0; !bdx.available; index++) {
@@ -171,7 +173,7 @@ static BOOL CALLBACK bdx_load(PINIT_ONCE once, PVOID parameter, PVOID* context) 
         }
     }
     IDXGIFactory4_Release(factory);
-    if (!bdx.available) { snprintf(bdx.failure, sizeof bdx.failure, "no hardware adapter and no WARP adapter creates a feature level 11.0 device"); }
+    if (!bdx.available) { driver_format1(bdx.failure, sizeof bdx.failure, "%s", driver_string("no hardware adapter and no WARP adapter creates a feature level 11.0 device")); }
     return TRUE;
 }
 

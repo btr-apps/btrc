@@ -84,6 +84,10 @@ typedef struct MetalSource MetalSource;
 #define BTRC_FWD_MetalStage
 typedef struct MetalStage MetalStage;
 #endif
+#ifndef BTRC_FWD_btrc_Span_GpuErrorArg
+#define BTRC_FWD_btrc_Span_GpuErrorArg
+typedef struct btrc_Span_GpuErrorArg btrc_Span_GpuErrorArg;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0;
@@ -137,6 +141,14 @@ enum {
 enum {
     METAL_DRAWABLE_COUNT = 3
 };
+
+#ifndef BTRC_DECL_btrc_Span_GpuErrorArg
+#define BTRC_DECL_btrc_Span_GpuErrorArg
+struct btrc_Span_GpuErrorArg {
+    GpuErrorArg* data;
+    size_t length;
+};
+#endif
 
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
@@ -339,6 +351,41 @@ struct MetalStage {
     const char* entry;
 };
 
+static inline void btrcMetalApplyColor(void* pass, uint32_t index, const BtrcGpuColorAttachment* color, bool preserve);
+static inline void btrcMetalApplyDepth(void* pass, const BtrcGpuDepthStencilAttachment* depth, bool stencil);
+static inline void btrcMetalClearColor(void* pass, uint32_t index);
+static inline void btrcMetalCloseBatch(uint64_t serial);
+static inline void btrcMetalCompleteDevice(BtrcGpuDevice* device);
+static inline void btrcMetalCompletePresent(BtrcGpuSurface* surface);
+static inline BtrcGpuPipeline* btrcMetalComputePipelineCreate(BtrcGpuDevice* device, const BtrcGpuShaderDescriptor* shader, BtrcGpuError* error);
+static inline bool btrcMetalConstant(void* constants, uint32_t index, uint32_t type, uint64_t bits);
+static inline void btrcMetalCopyPlane(void* encoder, const BtrcGpuTextureRegion* source, const BtrcGpuTextureRegion* destination, const MetalCopy* copy);
+static inline void* btrcMetalDefaultSampler(BtrcGpuBatch* batch);
+static inline void btrcMetalDeviceRelease(BtrcGpuDevice* device);
+static inline void btrcMetalFenceRelease(BtrcGpuFence* fence);
+static inline void btrcMetalFinishEncoder(void* encoder);
+static inline bool btrcMetalGpuEndAdvance(BtrcGpuDevice* device, uint64_t* expected, uint64_t end);
+static inline uint64_t btrcMetalGpuEndLoad(BtrcGpuDevice* device);
+static inline bool btrcMetalHasIOSurface(void);
+static inline uint64_t btrcMetalNow(void);
+static inline void* btrcMetalOpenShared(const BtrcGpuTextureDescriptor* descriptor, uint32_t fourcc, uint32_t bytes, uint64_t stride, uint64_t size);
+static inline void btrcMetalPublishFence(BtrcGpuFence* fence, int state, uint64_t gpuNs);
+static inline bool btrcMetalRecycleBatch(BtrcGpuBatch* batch);
+static inline void btrcMetalReportExecution(BtrcGpuDevice* device, uint64_t gpuNs, bool failed);
+static inline void btrcMetalRetire(void* object, uint64_t serial);
+static inline void btrcMetalSetAttachment(void* attachments, uint32_t index, uint32_t format, const BtrcGpuBlendState* blend);
+static inline void btrcMetalSetAttribute(void* layout, const BtrcGpuVertexAttribute* attribute, uint32_t slot);
+static inline void btrcMetalSetBuffer(BtrcGpuBatch* batch, int target, void* buffer, uint64_t offset, uint32_t index);
+static inline void btrcMetalSetBytes(BtrcGpuBatch* batch, int target, const void* bytes, uint32_t size, uint32_t index);
+static inline void btrcMetalSetSampler(BtrcGpuBatch* batch, int target, void* sampler, uint32_t index);
+static inline void btrcMetalSetStream(void* layout, uint32_t slot, uint32_t stride, bool instance);
+static inline void btrcMetalSetTexture(BtrcGpuBatch* batch, int target, void* texture, uint32_t index);
+static inline size_t btrcMetalSharedPitch(void* surface, size_t fallback);
+static inline void* btrcMetalStartEncoder(void* commands, bool compute);
+static inline void btrcMetalTransferPlane(void* encoder, void* buffer, const BtrcGpuTextureRegion* region, const MetalTransfer* transfer, bool upload);
+static inline void btrcMetalUnhold(void* object);
+static inline void* btrcMetalWrapShared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, void* surface);
+static inline uint32_t metalReportError(uint32_t status);
 static inline bool metalArchiveAccepts(const MetalArchive* archive);
 static inline void metalArchiveAdded(MetalArchive* archive);
 static inline bool metalArchiveFits(size_t bytes, size_t budget);
@@ -411,6 +458,13 @@ static inline void metalFixedBinding(BtrcGpuBindingDescriptor* bindings, uint32_
 static inline BtrcGpuPipeline* metalCompose(BtrcGpuDevice* device, MetalSource* source, const BtrcGpuFusedDescriptor* desc, BtrcGpuError* error);
 static inline BtrcGpuPipeline* btrcMetalFusedPipelineCreate(BtrcGpuDevice* device, const BtrcGpuFusedDescriptor* desc, BtrcGpuError* error);
 
+static inline uint32_t metalReportError(uint32_t status) {
+    if ((((unsigned int)status) != ((unsigned int)BTRC_GPU_OK)) && (((unsigned int)status) != ((unsigned int)BTRC_GPU_TIMEOUT))) {
+        (void)(btrcGpuTelemetryEmitError(((int32_t)status)));
+    }
+    return status;
+}
+
 static inline bool metalArchiveAccepts(const MetalArchive* archive) {
     return (((unsigned int)archive->additions) < ((unsigned int)METAL_ARCHIVE_MAX_ADDS));
 }
@@ -466,7 +520,15 @@ static inline bool metalHasIndices(const BtrcGpuBatch* batch, BtrcGpuError* erro
     if (batch->indexBuffer != NULL) {
         return true;
     }
-    (void)(btrcMetalFailPlain(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: an indexed draw needs an index buffer"));
+    BtrcGpuError* __btrc_call_operand_1;
+    uint32_t __btrc_call_operand_2;
+    char* __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = error));
+    (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_INVALID_ARGUMENT)));
+    (void)((__btrc_call_operand_3 = "Metal: an indexed draw needs an index buffer"));
+    (void)((__btrc_call_result_4 = driver_error_plain(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    (void)(__btrc_call_result_4);
     return false;
 }
 
@@ -757,21 +819,59 @@ static inline bool metalLayerPlan(const BtrcGpuSurfaceConfiguration* config, con
     bool named = (((unsigned int)config->colorSpace) != ((unsigned int)BTRC_GPU_COLOR_SPACE_DEFAULT));
     bool extended = (((unsigned int)config->colorSpace) == ((unsigned int)BTRC_GPU_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16));
     if (named && (!knownSpace)) {
-        (void)(btrcMetalFailIndex(error, BTRC_GPU_UNSUPPORTED, "Metal: a layer on this platform cannot present color space %u", config->colorSpace));
+        BtrcGpuError* __btrc_call_operand_1;
+        uint32_t __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_3 = "Metal: a layer on this platform cannot present color space %u"));
+        (void)((__btrc_call_operand_4 = driver_number(config->colorSpace)));
+        (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+        (void)(__btrc_call_result_5);
         return false;
     }
     if (extended && (((unsigned int)format) != ((unsigned int)BTRC_GPU_FORMAT_RGBA16_FLOAT))) {
-        (void)(btrcMetalFailIndex(error, BTRC_GPU_UNSUPPORTED, "Metal: extended linear frames are RGBA16_FLOAT, not format %u", format));
+        BtrcGpuError* __btrc_call_operand_6;
+        uint32_t __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        GpuErrorArg __btrc_call_operand_9;
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_operand_6 = error));
+        (void)((__btrc_call_operand_7 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_8 = "Metal: extended linear frames are RGBA16_FLOAT, not format %u"));
+        (void)((__btrc_call_operand_9 = driver_number(format)));
+        (void)((__btrc_call_result_10 = driver_error1(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        (void)(__btrc_call_result_10);
         return false;
     }
     if (extended && (!extendedLayers)) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: extended range layers need iOS 16"));
+        BtrcGpuError* __btrc_call_operand_11;
+        uint32_t __btrc_call_operand_12;
+        char* __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_operand_11 = error));
+        (void)((__btrc_call_operand_12 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_13 = "Metal: extended range layers need iOS 16"));
+        (void)((__btrc_call_result_14 = driver_error_plain(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+        (void)(__btrc_call_result_14);
         return false;
     }
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = btrcMetalIsLayerFormat(format)));
-    if (!__btrc_call_result_1) {
-        (void)(btrcMetalFailIndex(error, BTRC_GPU_UNSUPPORTED, "Metal: a layer cannot present format %u", format));
+    bool __btrc_call_result_20;
+    (void)((__btrc_call_result_20 = btrcMetalIsLayerFormat(format)));
+    if (!__btrc_call_result_20) {
+        BtrcGpuError* __btrc_call_operand_15;
+        uint32_t __btrc_call_operand_16;
+        char* __btrc_call_operand_17;
+        GpuErrorArg __btrc_call_operand_18;
+        bool __btrc_call_result_19;
+        (void)((__btrc_call_operand_15 = error));
+        (void)((__btrc_call_operand_16 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_17 = "Metal: a layer cannot present format %u"));
+        (void)((__btrc_call_operand_18 = driver_number(format)));
+        (void)((__btrc_call_result_19 = driver_error1(__btrc_call_operand_15, __btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
+        (void)(__btrc_call_result_19);
         return false;
     }
     (void)((plan->config = (*config)));
@@ -804,11 +904,27 @@ static inline void metalFrame(BtrcGpuSurfaceFrame* frame, BtrcGpuTexture* textur
 static inline uint64_t metalWrapLength(uint64_t address, uint64_t size, uint64_t page, BtrcGpuError* error) {
     uint64_t mask = (((unsigned long long)page) - ((unsigned long long)1u));
     if (((unsigned long long)(address & mask)) != ((unsigned long long)0u)) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: host memory must be page-aligned to be wrapped without a copy"));
+        BtrcGpuError* __btrc_call_operand_1;
+        uint32_t __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_3 = "Metal: host memory must be page-aligned to be wrapped without a copy"));
+        (void)((__btrc_call_result_4 = driver_error_plain(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        (void)(__btrc_call_result_4);
         return 0u;
     }
     if ((((unsigned long long)size) == ((unsigned long long)0u)) || (size > (((uint64_t)(~((size_t)0))) - mask))) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: wrapped buffer exceeds address space"));
+        BtrcGpuError* __btrc_call_operand_5;
+        uint32_t __btrc_call_operand_6;
+        char* __btrc_call_operand_7;
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_operand_5 = error));
+        (void)((__btrc_call_operand_6 = metalReportError(BTRC_GPU_OUT_OF_MEMORY)));
+        (void)((__btrc_call_operand_7 = "Metal: wrapped buffer exceeds address space"));
+        (void)((__btrc_call_result_8 = driver_error_plain(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+        (void)(__btrc_call_result_8);
         return 0u;
     }
     return ((size + mask) & (~mask));
@@ -819,15 +935,39 @@ static inline bool metalTextureLayout(const BtrcGpuTextureDescriptor* descriptor
     bool linear = ((((unsigned int)dimension) == ((unsigned int)BTRC_GPU_TEXTURE_1D)) || (((unsigned int)dimension) == ((unsigned int)BTRC_GPU_TEXTURE_1D_ARRAY)));
     if (linear && (((unsigned int)descriptor->mipLevels) > ((unsigned int)1u))) {
         if (((unsigned int)dimension) == ((unsigned int)BTRC_GPU_TEXTURE_1D)) {
-            (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: 1D textures support 1 mip level only"));
+            BtrcGpuError* __btrc_call_operand_1;
+            uint32_t __btrc_call_operand_2;
+            char* __btrc_call_operand_3;
+            bool __btrc_call_result_4;
+            (void)((__btrc_call_operand_1 = error));
+            (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+            (void)((__btrc_call_operand_3 = "Metal: 1D textures support 1 mip level only"));
+            (void)((__btrc_call_result_4 = driver_error_plain(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+            (void)(__btrc_call_result_4);
         } else {
-            (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: 1D array textures support 1 mip level only"));
+            BtrcGpuError* __btrc_call_operand_5;
+            uint32_t __btrc_call_operand_6;
+            char* __btrc_call_operand_7;
+            bool __btrc_call_result_8;
+            (void)((__btrc_call_operand_5 = error));
+            (void)((__btrc_call_operand_6 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+            (void)((__btrc_call_operand_7 = "Metal: 1D array textures support 1 mip level only"));
+            (void)((__btrc_call_result_8 = driver_error_plain(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+            (void)(__btrc_call_result_8);
         }
         return false;
     }
     (void)((layout->atomicAccess = (((unsigned int)(((unsigned int)descriptor->usage) & ((unsigned int)BTRC_GPU_TEXTURE_ATOMIC))) != ((unsigned int)0u))));
     if (layout->atomicAccess && (((unsigned int)(((unsigned int)features) & ((unsigned int)BTRC_GPU_FEATURE_TEXTURE_ATOMIC))) == ((unsigned int)0u))) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: texture atomics require Apple6 and Metal 3.1"));
+        BtrcGpuError* __btrc_call_operand_9;
+        uint32_t __btrc_call_operand_10;
+        char* __btrc_call_operand_11;
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_operand_9 = error));
+        (void)((__btrc_call_operand_10 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_11 = "Metal: texture atomics require Apple6 and Metal 3.1"));
+        (void)((__btrc_call_result_12 = driver_error_plain(__btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+        (void)(__btrc_call_result_12);
         return false;
     }
     (void)((layout->height = (linear ? ((unsigned int)1u) : ((unsigned int)descriptor->height))));
@@ -889,21 +1029,47 @@ static inline uint64_t metalSharedStride(uint32_t width, uint32_t bytes) {
 
 static inline BtrcGpuTexture* metalCreateShared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuSharedTexture* shared, BtrcGpuError* error) {
     if (((unsigned int)(((unsigned int)descriptor->usage) & ((unsigned int)BTRC_GPU_TEXTURE_ATOMIC))) != ((unsigned int)0u)) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: IOSurface textures cannot be used for atomic operations"));
+        BtrcGpuError* __btrc_call_operand_1;
+        uint32_t __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_3 = "Metal: IOSurface textures cannot be used for atomic operations"));
+        (void)((__btrc_call_result_4 = driver_error_plain(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        (void)(__btrc_call_result_4);
         return ((BtrcGpuTexture*)0);
     }
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = btrcMetalHasIOSurface()));
-    if (!__btrc_call_result_1) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: IOSurfaceCreate is unavailable in this process"));
+    bool __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = btrcMetalHasIOSurface()));
+    if (!__btrc_call_result_9) {
+        BtrcGpuError* __btrc_call_operand_5;
+        uint32_t __btrc_call_operand_6;
+        char* __btrc_call_operand_7;
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_operand_5 = error));
+        (void)((__btrc_call_operand_6 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_7 = "Metal: IOSurfaceCreate is unavailable in this process"));
+        (void)((__btrc_call_result_8 = driver_error_plain(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+        (void)(__btrc_call_result_8);
         return ((BtrcGpuTexture*)0);
     }
     uint32_t fourcc = 0u;
     uint32_t bytes = 0u;
-    bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = btrcMetalSharedFormat(descriptor->format, (&fourcc), (&bytes))));
-    if (!__btrc_call_result_2) {
-        (void)(btrcMetalFailIndex(error, BTRC_GPU_UNSUPPORTED, "Metal: shared IOSurface textures do not support format %u", descriptor->format));
+    bool __btrc_call_result_15;
+    (void)((__btrc_call_result_15 = btrcMetalSharedFormat(descriptor->format, (&fourcc), (&bytes))));
+    if (!__btrc_call_result_15) {
+        BtrcGpuError* __btrc_call_operand_10;
+        uint32_t __btrc_call_operand_11;
+        char* __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_operand_10 = error));
+        (void)((__btrc_call_operand_11 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_12 = "Metal: shared IOSurface textures do not support format %u"));
+        (void)((__btrc_call_operand_13 = driver_number(descriptor->format)));
+        (void)((__btrc_call_result_14 = driver_error1(__btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+        (void)(__btrc_call_result_14);
         return ((BtrcGpuTexture*)0);
     }
     uint32_t width = descriptor->width;
@@ -911,34 +1077,84 @@ static inline BtrcGpuTexture* metalCreateShared(BtrcGpuDevice* device, const Btr
     uint64_t stride = metalSharedStride(width, bytes);
     uint64_t size = (stride * ((uint64_t)height));
     if ((((unsigned long long)stride) == ((unsigned long long)0u)) || (size > ((uint64_t)(~((size_t)0))))) {
-        (void)(btrcMetalFailSize(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: shared IOSurface %ux%u overflows allocation size", width, height));
+        BtrcGpuError* __btrc_call_operand_16;
+        uint32_t __btrc_call_operand_17;
+        char* __btrc_call_operand_18;
+        GpuErrorArg __btrc_call_operand_19;
+        GpuErrorArg __btrc_call_operand_20;
+        bool __btrc_call_result_21;
+        (void)((__btrc_call_operand_16 = error));
+        (void)((__btrc_call_operand_17 = metalReportError(BTRC_GPU_OUT_OF_MEMORY)));
+        (void)((__btrc_call_operand_18 = "Metal: shared IOSurface %ux%u overflows allocation size"));
+        (void)((__btrc_call_operand_19 = driver_number(width)));
+        (void)((__btrc_call_operand_20 = driver_number(height)));
+        (void)((__btrc_call_result_21 = driver_error2(__btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20)));
+        (void)(__btrc_call_result_21);
         return ((BtrcGpuTexture*)0);
     }
     void* surface = btrcMetalOpenShared(descriptor, fourcc, bytes, stride, size);
     if (surface == NULL) {
-        (void)(btrcMetalFailSize(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot allocate an IOSurface of %ux%u", width, height));
+        BtrcGpuError* __btrc_call_operand_22;
+        uint32_t __btrc_call_operand_23;
+        char* __btrc_call_operand_24;
+        GpuErrorArg __btrc_call_operand_25;
+        GpuErrorArg __btrc_call_operand_26;
+        bool __btrc_call_result_27;
+        (void)((__btrc_call_operand_22 = error));
+        (void)((__btrc_call_operand_23 = metalReportError(BTRC_GPU_OUT_OF_MEMORY)));
+        (void)((__btrc_call_operand_24 = "Metal: cannot allocate an IOSurface of %ux%u"));
+        (void)((__btrc_call_operand_25 = driver_number(width)));
+        (void)((__btrc_call_operand_26 = driver_number(height)));
+        (void)((__btrc_call_result_27 = driver_error2(__btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26)));
+        (void)(__btrc_call_result_27);
         return ((BtrcGpuTexture*)0);
     }
     size_t pitch = btrcMetalSharedPitch(surface, ((size_t)stride));
     if ((pitch > ((size_t)(~0u))) || (((unsigned long long)((uint64_t)pitch)) < ((unsigned long long)(((unsigned long long)((uint64_t)width)) * ((unsigned long long)bytes))))) {
         (void)(btrcMetalUnhold(surface));
-        (void)(btrcMetalFailSize(error, BTRC_GPU_UNSUPPORTED, "Metal: unsupported row stride for %ux%u IOSurface", width, height));
+        BtrcGpuError* __btrc_call_operand_28;
+        uint32_t __btrc_call_operand_29;
+        char* __btrc_call_operand_30;
+        GpuErrorArg __btrc_call_operand_31;
+        GpuErrorArg __btrc_call_operand_32;
+        bool __btrc_call_result_33;
+        (void)((__btrc_call_operand_28 = error));
+        (void)((__btrc_call_operand_29 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_30 = "Metal: unsupported row stride for %ux%u IOSurface"));
+        (void)((__btrc_call_operand_31 = driver_number(width)));
+        (void)((__btrc_call_operand_32 = driver_number(height)));
+        (void)((__btrc_call_result_33 = driver_error2(__btrc_call_operand_28, __btrc_call_operand_29, __btrc_call_operand_30, __btrc_call_operand_31, __btrc_call_operand_32)));
+        (void)(__btrc_call_result_33);
         return ((BtrcGpuTexture*)0);
     }
     BtrcGpuTexture* record = ((BtrcGpuTexture*)calloc(((size_t)1), sizeof(BtrcGpuTexture)));
     if (record != NULL) {
-        BtrcGpuTexture* __btrc_call_operand_3;
-        void* __btrc_call_result_4;
-        (void)((__btrc_call_operand_3 = record));
-        void* __btrc_call_result_5;
-        (void)((__btrc_call_result_5 = btrcMetalWrapShared(device, descriptor, surface)));
-        (void)((__btrc_call_result_4 = (__btrc_call_operand_3->texture = __btrc_call_result_5)));
-        (void)(__btrc_call_result_4);
+        BtrcGpuTexture* __btrc_call_operand_34;
+        void* __btrc_call_result_35;
+        (void)((__btrc_call_operand_34 = record));
+        void* __btrc_call_result_36;
+        (void)((__btrc_call_result_36 = btrcMetalWrapShared(device, descriptor, surface)));
+        (void)((__btrc_call_result_35 = (__btrc_call_operand_34->texture = __btrc_call_result_36)));
+        (void)(__btrc_call_result_35);
     }
     if ((record == NULL) || (record->texture == NULL)) {
         (void)(free(record));
         (void)(btrcMetalUnhold(surface));
-        (void)(btrcMetalFailTexture(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot wrap a %ux%u IOSurface of format %u", width, height, descriptor->format));
+        BtrcGpuError* __btrc_call_operand_37;
+        uint32_t __btrc_call_operand_38;
+        char* __btrc_call_operand_39;
+        GpuErrorArg __btrc_call_operand_40;
+        GpuErrorArg __btrc_call_operand_41;
+        GpuErrorArg __btrc_call_operand_42;
+        bool __btrc_call_result_43;
+        (void)((__btrc_call_operand_37 = error));
+        (void)((__btrc_call_operand_38 = metalReportError(BTRC_GPU_OUT_OF_MEMORY)));
+        (void)((__btrc_call_operand_39 = "Metal: cannot wrap a %ux%u IOSurface of format %u"));
+        (void)((__btrc_call_operand_40 = driver_number(width)));
+        (void)((__btrc_call_operand_41 = driver_number(height)));
+        (void)((__btrc_call_operand_42 = driver_number(descriptor->format)));
+        (void)((__btrc_call_result_43 = driver_error3(__btrc_call_operand_37, __btrc_call_operand_38, __btrc_call_operand_39, __btrc_call_operand_40, __btrc_call_operand_41, __btrc_call_operand_42)));
+        (void)(__btrc_call_result_43);
         return ((BtrcGpuTexture*)0);
     }
     (void)((record->ioSurface = surface));
@@ -1028,9 +1244,37 @@ static inline bool metalGroupFits(const BtrcGpuShaderDescriptor* shader, uint64_
         return true;
     }
     if (((unsigned int)shader->stage) == ((unsigned int)BTRC_GPU_STAGE_COMPUTE)) {
-        (void)(btrcMetalFailGroup(error, BTRC_GPU_UNSUPPORTED, "Metal: '%s' has a workgroup of %llu threads and this kernel allows %lu", shader->name, threads, maximum));
+        BtrcGpuError* __btrc_call_operand_1;
+        uint32_t __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        GpuErrorArg __btrc_call_operand_4;
+        GpuErrorArg __btrc_call_operand_5;
+        GpuErrorArg __btrc_call_operand_6;
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_3 = "Metal: '%s' has a workgroup of %llu threads and this kernel allows %lu"));
+        (void)((__btrc_call_operand_4 = driver_string(shader->name)));
+        (void)((__btrc_call_operand_5 = driver_number(threads)));
+        (void)((__btrc_call_operand_6 = driver_number(maximum)));
+        (void)((__btrc_call_result_7 = driver_error3(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
+        (void)(__btrc_call_result_7);
     } else {
-        (void)(btrcMetalFailGroup(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: '%s' needs %llu threads per group, the pipeline allows %lu", shader->name, threads, maximum));
+        BtrcGpuError* __btrc_call_operand_8;
+        uint32_t __btrc_call_operand_9;
+        char* __btrc_call_operand_10;
+        GpuErrorArg __btrc_call_operand_11;
+        GpuErrorArg __btrc_call_operand_12;
+        GpuErrorArg __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_operand_8 = error));
+        (void)((__btrc_call_operand_9 = metalReportError(BTRC_GPU_INVALID_ARGUMENT)));
+        (void)((__btrc_call_operand_10 = "Metal: '%s' needs %llu threads per group, the pipeline allows %lu"));
+        (void)((__btrc_call_operand_11 = driver_string(shader->name)));
+        (void)((__btrc_call_operand_12 = driver_number(threads)));
+        (void)((__btrc_call_operand_13 = driver_number(maximum)));
+        (void)((__btrc_call_result_14 = driver_error3(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13)));
+        (void)(__btrc_call_result_14);
     }
     return false;
 }
@@ -1086,7 +1330,15 @@ static inline MetalTarget metalConfigurePass(BtrcGpuBatch* batch, const BtrcGpuR
 
 static inline bool metalRenderEncoder(BtrcGpuBatch* batch, void* encoder, uint32_t width, uint32_t height, uint32_t level, BtrcGpuError* error) {
     if (encoder == NULL) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_INTERNAL, "Metal: cannot begin the render pass"));
+        BtrcGpuError* __btrc_call_operand_1;
+        uint32_t __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_INTERNAL)));
+        (void)((__btrc_call_operand_3 = "Metal: cannot begin the render pass"));
+        (void)((__btrc_call_result_4 = driver_error_plain(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        (void)(__btrc_call_result_4);
         return false;
     }
     (void)((batch->encoder = encoder));
@@ -1094,20 +1346,20 @@ static inline bool metalRenderEncoder(BtrcGpuBatch* batch, void* encoder, uint32
     (void)((batch->indexBuffer = NULL));
     (void)((batch->indexOffset = 0u));
     (void)((batch->indexStride = 4u));
-    BtrcGpuBatch* __btrc_call_operand_1;
-    uint32_t __btrc_call_result_2;
-    (void)((__btrc_call_operand_1 = batch));
-    uint32_t __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = metalMipExtent(width, level)));
-    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->passWidth = __btrc_call_result_3)));
-    (void)(__btrc_call_result_2);
-    BtrcGpuBatch* __btrc_call_operand_4;
-    uint32_t __btrc_call_result_5;
-    (void)((__btrc_call_operand_4 = batch));
+    BtrcGpuBatch* __btrc_call_operand_5;
     uint32_t __btrc_call_result_6;
-    (void)((__btrc_call_result_6 = metalMipExtent(height, level)));
-    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->passHeight = __btrc_call_result_6)));
-    (void)(__btrc_call_result_5);
+    (void)((__btrc_call_operand_5 = batch));
+    uint32_t __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = metalMipExtent(width, level)));
+    (void)((__btrc_call_result_6 = (__btrc_call_operand_5->passWidth = __btrc_call_result_7)));
+    (void)(__btrc_call_result_6);
+    BtrcGpuBatch* __btrc_call_operand_8;
+    uint32_t __btrc_call_result_9;
+    (void)((__btrc_call_operand_8 = batch));
+    uint32_t __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = metalMipExtent(height, level)));
+    (void)((__btrc_call_result_9 = (__btrc_call_operand_8->passHeight = __btrc_call_result_10)));
+    (void)(__btrc_call_result_9);
     return true;
 }
 
@@ -1205,15 +1457,39 @@ static inline void metalTextureCopy(void* encoder, const BtrcGpuTextureRegion* s
 
 static inline bool metalGemm(uint32_t features, const BtrcGpuBlasGemm* gemm, BtrcGpuError* error) {
     if (((unsigned int)(((unsigned int)features) & ((unsigned int)BTRC_GPU_FEATURE_BLAS))) == ((unsigned int)0u)) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: MetalPerformanceShaders does not support this device"));
+        BtrcGpuError* __btrc_call_operand_1;
+        uint32_t __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_3 = "Metal: MetalPerformanceShaders does not support this device"));
+        (void)((__btrc_call_result_4 = driver_error_plain(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        (void)(__btrc_call_result_4);
         return false;
     }
     if (((unsigned int)gemm->type) != ((unsigned int)BTRC_GPU_BLAS_FLOAT)) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: MetalPerformanceShaders multiplies float matrices only"));
+        BtrcGpuError* __btrc_call_operand_5;
+        uint32_t __btrc_call_operand_6;
+        char* __btrc_call_operand_7;
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_operand_5 = error));
+        (void)((__btrc_call_operand_6 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_7 = "Metal: MetalPerformanceShaders multiplies float matrices only"));
+        (void)((__btrc_call_result_8 = driver_error_plain(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+        (void)(__btrc_call_result_8);
         return false;
     }
     if (gemm->c.transpose) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: MetalPerformanceShaders cannot write a transposed result"));
+        BtrcGpuError* __btrc_call_operand_9;
+        uint32_t __btrc_call_operand_10;
+        char* __btrc_call_operand_11;
+        bool __btrc_call_result_12;
+        (void)((__btrc_call_operand_9 = error));
+        (void)((__btrc_call_operand_10 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_11 = "Metal: MetalPerformanceShaders cannot write a transposed result"));
+        (void)((__btrc_call_result_12 = driver_error_plain(__btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+        (void)(__btrc_call_result_12);
         return false;
     }
     return true;
@@ -1251,7 +1527,19 @@ static inline bool metalSpecialize(void* constants, const BtrcGpuShaderDescripto
         (void)((__btrc_call_operand_9 = ((__btrc_span_6 = values), (__btrc_span_index_7 = index), (__btrc_span_fallback_8 = ((uint64_t)0)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8))));
         (void)((__btrc_call_result_10 = btrcMetalConstant(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_9)));
         if (!__btrc_call_result_10) {
-            (void)(btrcMetalFailConstant(error, BTRC_GPU_UNSUPPORTED, "Metal: shader '%s' uses an unsupported function constant type at index %u", shader->name, index));
+            BtrcGpuError* __btrc_call_operand_11;
+            uint32_t __btrc_call_operand_12;
+            char* __btrc_call_operand_13;
+            GpuErrorArg __btrc_call_operand_14;
+            GpuErrorArg __btrc_call_operand_15;
+            bool __btrc_call_result_16;
+            (void)((__btrc_call_operand_11 = error));
+            (void)((__btrc_call_operand_12 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+            (void)((__btrc_call_operand_13 = "Metal: shader '%s' uses an unsupported function constant type at index %u"));
+            (void)((__btrc_call_operand_14 = driver_string(shader->name)));
+            (void)((__btrc_call_operand_15 = driver_number(index)));
+            (void)((__btrc_call_result_16 = driver_error2(__btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
+            (void)(__btrc_call_result_16);
             return false;
         }
         (void)((index++));
@@ -1440,11 +1728,27 @@ static inline void metalVertexLayout(const BtrcGpuShaderDescriptor* shader, void
 
 static inline bool metalMeshSupported(uint32_t features, const BtrcGpuRenderPipelineDescriptor* descriptor, const BtrcGpuRenderStages* stages, BtrcGpuError* error) {
     if ((((unsigned int)(((unsigned int)features) & ((unsigned int)BTRC_GPU_FEATURE_MESH))) == ((unsigned int)0u)) || (stages->mesh == NULL)) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: this device does not offer the requested render stages"));
+        BtrcGpuError* __btrc_call_operand_1;
+        uint32_t __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_3 = "Metal: this device does not offer the requested render stages"));
+        (void)((__btrc_call_result_4 = driver_error_plain(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        (void)(__btrc_call_result_4);
         return false;
     }
     if (descriptor->pixel == NULL) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: rasterizing a mesh requires a fragment function"));
+        BtrcGpuError* __btrc_call_operand_5;
+        uint32_t __btrc_call_operand_6;
+        char* __btrc_call_operand_7;
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_operand_5 = error));
+        (void)((__btrc_call_operand_6 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+        (void)((__btrc_call_operand_7 = "Metal: rasterizing a mesh requires a fragment function"));
+        (void)((__btrc_call_result_8 = driver_error_plain(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+        (void)(__btrc_call_result_8);
         return false;
     }
     return true;
@@ -1682,12 +1986,32 @@ static inline BtrcGpuPipeline* metalCompose(BtrcGpuDevice* device, MetalSource* 
             const BtrcGpuShaderDescriptor* stage = desc->stages[i];
             const BtrcGpuShaderPayload* image = metalPayload(stage, true);
             if (image == NULL) {
-                (void)(btrcMetalFailIndex(error, BTRC_GPU_UNSUPPORTED, "Metal: stage %u has no MSL payload", i));
+                BtrcGpuError* __btrc_call_operand_1;
+                uint32_t __btrc_call_operand_2;
+                char* __btrc_call_operand_3;
+                GpuErrorArg __btrc_call_operand_4;
+                bool __btrc_call_result_5;
+                (void)((__btrc_call_operand_1 = error));
+                (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+                (void)((__btrc_call_operand_3 = "Metal: stage %u has no MSL payload"));
+                (void)((__btrc_call_operand_4 = driver_number(i)));
+                (void)((__btrc_call_result_5 = driver_error1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+                (void)(__btrc_call_result_5);
                 return ((BtrcGpuPipeline*)0);
             }
             (void)((stages[i].entry = (((image->entry != NULL) && (image->entry[0] != ((char)0))) ? image->entry : stage->name)));
             if (stages[i].entry == NULL) {
-                (void)(btrcMetalFailIndex(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: stage %u has no entry point", i));
+                BtrcGpuError* __btrc_call_operand_6;
+                uint32_t __btrc_call_operand_7;
+                char* __btrc_call_operand_8;
+                GpuErrorArg __btrc_call_operand_9;
+                bool __btrc_call_result_10;
+                (void)((__btrc_call_operand_6 = error));
+                (void)((__btrc_call_operand_7 = metalReportError(BTRC_GPU_INVALID_ARGUMENT)));
+                (void)((__btrc_call_operand_8 = "Metal: stage %u has no entry point"));
+                (void)((__btrc_call_operand_9 = driver_number(i)));
+                (void)((__btrc_call_result_10 = driver_error1(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+                (void)(__btrc_call_result_10);
                 return ((BtrcGpuPipeline*)0);
             }
             (void)(metalStageBody(source, image));
@@ -1718,24 +2042,32 @@ static inline BtrcGpuPipeline* metalCompose(BtrcGpuDevice* device, MetalSource* 
             btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 parameters = (btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0){.data = stage->bindings, .length = stage->bindingCount};
             uint32_t slot = desc->resourceBases[i];
             uint32_t index = 0u;
-            btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 __span_1 = parameters;
-            for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
-                const BtrcGpuBindingDescriptor parameter = __span_1.data[__i_2];
+            btrc_ZQgb8_5370616ek1t64_b48_4274726347707542696e64696e6744657363726970746f72p0n0o0a0q1k0 __span_11 = parameters;
+            for (size_t __i_12 = 0; (__i_12 < __span_11.length); (__i_12++)) {
+                const BtrcGpuBindingDescriptor parameter = __span_11.data[__i_12];
                 (void)(parameter);
                 if (((unsigned int)parameter.kind) != ((unsigned int)BTRC_GPU_BINDING_UNIFORM_BLOCK)) {
                     uint32_t width = ((((unsigned int)parameter.kind) == ((unsigned int)BTRC_GPU_BINDING_SAMPLED_TEXTURE)) ? 2u : 1u);
                     if ((((unsigned int)count) >= ((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS)) || (((unsigned int)slot) > ((unsigned int)(((unsigned int)BTRC_GPU_MAX_BINDING_SLOTS) - ((unsigned int)width))))) {
-                        (void)(btrcMetalFailPlain(error, BTRC_GPU_UNSUPPORTED, "Metal: fused stage chain exceeds binding slots"));
+                        BtrcGpuError* __btrc_call_operand_13;
+                        uint32_t __btrc_call_operand_14;
+                        char* __btrc_call_operand_15;
+                        bool __btrc_call_result_16;
+                        (void)((__btrc_call_operand_13 = error));
+                        (void)((__btrc_call_operand_14 = metalReportError(BTRC_GPU_UNSUPPORTED)));
+                        (void)((__btrc_call_operand_15 = "Metal: fused stage chain exceeds binding slots"));
+                        (void)((__btrc_call_result_16 = driver_error_plain(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
+                        (void)(__btrc_call_result_16);
                         return ((BtrcGpuPipeline*)0);
                     }
-                    uint32_t __btrc_storage_index_3;
-                    (void)(((__btrc_storage_index_3 = count), (bindings[__btrc_storage_index_3] = parameter)));
+                    uint32_t __btrc_storage_index_17;
+                    (void)(((__btrc_storage_index_17 = count), (bindings[__btrc_storage_index_17] = parameter)));
                     (void)((bindings[count].slot = slot));
                     (void)(metalParameter(source, i, index, (&bindings[count])));
-                    uint32_t __btrc_update_old_4;
-                    uint32_t __btrc_update_rhs_5;
-                    uint32_t __btrc_update_new_6;
-                    (void)(((__btrc_update_old_4 = slot), (__btrc_update_rhs_5 = width), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (slot = __btrc_update_new_6), __btrc_update_new_6));
+                    uint32_t __btrc_update_old_18;
+                    uint32_t __btrc_update_rhs_19;
+                    uint32_t __btrc_update_new_20;
+                    (void)(((__btrc_update_old_18 = slot), (__btrc_update_rhs_19 = width), (__btrc_update_new_20 = (__btrc_update_old_18 + __btrc_update_rhs_19)), (slot = __btrc_update_new_20), __btrc_update_new_20));
                     (void)((count++));
                 }
                 (void)((index++));
@@ -1759,7 +2091,15 @@ static inline BtrcGpuPipeline* metalCompose(BtrcGpuDevice* device, MetalSource* 
         (void)(metalText(source, "  _dst[_gid] = _val;\n}\n"));
     }
     if (source->failed) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_OUT_OF_MEMORY, "Metal: cannot encode fused shader source"));
+        BtrcGpuError* __btrc_call_operand_21;
+        uint32_t __btrc_call_operand_22;
+        char* __btrc_call_operand_23;
+        bool __btrc_call_result_24;
+        (void)((__btrc_call_operand_21 = error));
+        (void)((__btrc_call_operand_22 = metalReportError(BTRC_GPU_OUT_OF_MEMORY)));
+        (void)((__btrc_call_operand_23 = "Metal: cannot encode fused shader source"));
+        (void)((__btrc_call_result_24 = driver_error_plain(__btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23)));
+        (void)(__btrc_call_result_24);
         return ((BtrcGpuPipeline*)0);
     }
     BtrcGpuShaderPayload payload;
@@ -1779,23 +2119,31 @@ static inline BtrcGpuPipeline* metalCompose(BtrcGpuDevice* device, MetalSource* 
     (void)((shader.bindingCount = count));
     (void)((shader.uniformSize = desc->totalUniformSize));
     (void)((shader.dispatchShape = desc->dispatchShape));
-    uint32_t* __btrc_storage_receiver_7;
-    int __btrc_storage_index_8;
-    (void)(((__btrc_storage_receiver_7 = shader.workgroupSize), (__btrc_storage_index_8 = 0), (__btrc_storage_receiver_7[__btrc_storage_index_8] = (pixels ? 8u : 64u))));
-    uint32_t* __btrc_storage_receiver_9;
-    int __btrc_storage_index_10;
-    (void)(((__btrc_storage_receiver_9 = shader.workgroupSize), (__btrc_storage_index_10 = 1), (__btrc_storage_receiver_9[__btrc_storage_index_10] = (pixels ? 8u : 1u))));
-    uint32_t* __btrc_storage_receiver_11;
-    int __btrc_storage_index_12;
-    (void)(((__btrc_storage_receiver_11 = shader.workgroupSize), (__btrc_storage_index_12 = 2), (__btrc_storage_receiver_11[__btrc_storage_index_12] = 1u)));
-    BtrcGpuPipeline* __btrc_call_result_13;
-    (void)((__btrc_call_result_13 = btrcMetalComputePipelineCreate(device, (&shader), error)));
-    return __btrc_call_result_13;
+    uint32_t* __btrc_storage_receiver_25;
+    int __btrc_storage_index_26;
+    (void)(((__btrc_storage_receiver_25 = shader.workgroupSize), (__btrc_storage_index_26 = 0), (__btrc_storage_receiver_25[__btrc_storage_index_26] = (pixels ? 8u : 64u))));
+    uint32_t* __btrc_storage_receiver_27;
+    int __btrc_storage_index_28;
+    (void)(((__btrc_storage_receiver_27 = shader.workgroupSize), (__btrc_storage_index_28 = 1), (__btrc_storage_receiver_27[__btrc_storage_index_28] = (pixels ? 8u : 1u))));
+    uint32_t* __btrc_storage_receiver_29;
+    int __btrc_storage_index_30;
+    (void)(((__btrc_storage_receiver_29 = shader.workgroupSize), (__btrc_storage_index_30 = 2), (__btrc_storage_receiver_29[__btrc_storage_index_30] = 1u)));
+    BtrcGpuPipeline* __btrc_call_result_31;
+    (void)((__btrc_call_result_31 = btrcMetalComputePipelineCreate(device, (&shader), error)));
+    return __btrc_call_result_31;
 }
 
 static inline BtrcGpuPipeline* btrcMetalFusedPipelineCreate(BtrcGpuDevice* device, const BtrcGpuFusedDescriptor* desc, BtrcGpuError* error) {
     if ((((desc == NULL) || (desc->stages == NULL)) || (((unsigned int)desc->stageCount) == ((unsigned int)0u))) || (((unsigned int)desc->stageCount) > ((unsigned int)BTRC_GPU_MAX_FUSED_STAGES))) {
-        (void)(btrcMetalFailPlain(error, BTRC_GPU_INVALID_ARGUMENT, "Metal: invalid fused stage descriptor"));
+        BtrcGpuError* __btrc_call_operand_1;
+        uint32_t __btrc_call_operand_2;
+        char* __btrc_call_operand_3;
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = metalReportError(BTRC_GPU_INVALID_ARGUMENT)));
+        (void)((__btrc_call_operand_3 = "Metal: invalid fused stage descriptor"));
+        (void)((__btrc_call_result_4 = driver_error_plain(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        (void)(__btrc_call_result_4);
         return ((BtrcGpuPipeline*)0);
     }
     MetalSource source;

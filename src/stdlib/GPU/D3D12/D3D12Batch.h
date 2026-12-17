@@ -24,7 +24,7 @@ static BdxBatchPool* bdx_batch_pool(BtrcGpuDevice* device) { return &device->bat
 static BdxChunk* bdx_chunk_allocate(BtrcGpuDevice* device, uint64_t size, BtrcGpuError* error) {
     BdxChunk* chunk = calloc(1, sizeof *chunk);
     if (chunk == NULL) {
-        bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory growing the upload ring");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory growing the upload ring");
         return NULL;
     }
     chunk->size = size;
@@ -113,7 +113,7 @@ static ID3D12Resource* bdx_scratch(BdxEncoder* encoder, uint64_t size, BtrcGpuEr
     BtrcGpuBatch* batch = encoder->batch;
     ID3D12Resource** grown = bdx_grow(batch->scratch, &batch->scratchCapacity, batch->scratchCount + 1, sizeof *batch->scratch);
     if (grown == NULL) {
-        bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory encoding a copy");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory encoding a copy");
         return NULL;
     }
     batch->scratch = grown;
@@ -652,7 +652,7 @@ static BdxCommands* bdx_commands_take(BtrcGpuDevice* device, BtrcGpuError* error
     }
     commands = calloc(1, sizeof *commands);
     if (commands == NULL) {
-        bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a command list");
+        driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory creating a command list");
         return NULL;
     }
     HRESULT result = ID3D12Device_CreateCommandAllocator(device->device, D3D12_COMMAND_LIST_TYPE_DIRECT, &bdx_IID_ID3D12CommandAllocator, (void**)&commands->allocator);

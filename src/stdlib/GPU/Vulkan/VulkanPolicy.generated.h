@@ -4,24 +4,124 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_BvkObject
+#define BTRC_FWD_BvkObject
 typedef struct BvkObject BvkObject;
+#endif
+#ifndef BTRC_FWD_BvkExtensions
+#define BTRC_FWD_BvkExtensions
 typedef struct BvkExtensions BvkExtensions;
-typedef struct BvkFormat BvkFormat;
-typedef struct BvkViewKey BvkViewKey;
-typedef struct BvkPassKey BvkPassKey;
-typedef struct BvkShaderPlan BvkShaderPlan;
-typedef struct BvkFusedSource BvkFusedSource;
+#endif
+#ifndef BTRC_FWD_BvkCapabilities
+#define BTRC_FWD_BvkCapabilities
 typedef struct BvkCapabilities BvkCapabilities;
+#endif
+#ifndef BTRC_FWD_BvkFormat
+#define BTRC_FWD_BvkFormat
+typedef struct BvkFormat BvkFormat;
+#endif
+#ifndef BTRC_FWD_BvkViewKey
+#define BTRC_FWD_BvkViewKey
+typedef struct BvkViewKey BvkViewKey;
+#endif
+#ifndef BTRC_FWD_BvkPassKey
+#define BTRC_FWD_BvkPassKey
+typedef struct BvkPassKey BvkPassKey;
+#endif
+#ifndef BTRC_FWD_BvkBufferPlan
+#define BTRC_FWD_BvkBufferPlan
 typedef struct BvkBufferPlan BvkBufferPlan;
+#endif
+#ifndef BTRC_FWD_BvkImagePlan
+#define BTRC_FWD_BvkImagePlan
 typedef struct BvkImagePlan BvkImagePlan;
+#endif
+#ifndef BTRC_FWD_BvkUse
+#define BTRC_FWD_BvkUse
+typedef struct BvkUse BvkUse;
+#endif
+#ifndef BTRC_FWD_BvkImageUse
+#define BTRC_FWD_BvkImageUse
+typedef struct BvkImageUse BvkImageUse;
+#endif
+#ifndef BTRC_FWD_BvkDescriptorBindingKey
+#define BTRC_FWD_BvkDescriptorBindingKey
+typedef struct BvkDescriptorBindingKey BvkDescriptorBindingKey;
+#endif
+#ifndef BTRC_FWD_BvkReadbackHint
+#define BTRC_FWD_BvkReadbackHint
+typedef struct BvkReadbackHint BvkReadbackHint;
+#endif
+#ifndef BTRC_FWD_BvkPendingBuffer
+#define BTRC_FWD_BvkPendingBuffer
+typedef struct BvkPendingBuffer BvkPendingBuffer;
+#endif
+#ifndef BTRC_FWD_BvkPendingImage
+#define BTRC_FWD_BvkPendingImage
+typedef struct BvkPendingImage BvkPendingImage;
+#endif
+#ifndef BTRC_FWD_BvkPresentRequest
+#define BTRC_FWD_BvkPresentRequest
+typedef struct BvkPresentRequest BvkPresentRequest;
+#endif
+#ifndef BTRC_FWD_BvkShaderPlan
+#define BTRC_FWD_BvkShaderPlan
+typedef struct BvkShaderPlan BvkShaderPlan;
+#endif
+#ifndef BTRC_FWD_BvkFusedSource
+#define BTRC_FWD_BvkFusedSource
+typedef struct BvkFusedSource BvkFusedSource;
+#endif
+#ifndef BTRC_FWD_BvkSampling
+#define BTRC_FWD_BvkSampling
 typedef struct BvkSampling BvkSampling;
+#endif
+#ifndef BTRC_FWD_BvkRaster
+#define BTRC_FWD_BvkRaster
 typedef struct BvkRaster BvkRaster;
+#endif
+#ifndef BTRC_FWD_btrc_Span_GpuErrorArg
+#define BTRC_FWD_btrc_Span_GpuErrorArg
+typedef struct btrc_Span_GpuErrorArg btrc_Span_GpuErrorArg;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t58_b42_566b457874656e73696f6e50726f70657274696573p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t58_b42_566b457874656e73696f6e50726f70657274696573p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t58_b42_566b457874656e73696f6e50726f70657274696573p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t58_b42_566b457874656e73696f6e50726f70657274696573p0n0o0a0q1k0;
+#endif
 
 typedef enum BvkIdFacts {
     BvkIdFacts_BVK_IO = 1,
     BvkIdFacts_BVK_INT32 = 2,
     BvkIdFacts_BVK_CONSTANT = 4
 } BvkIdFacts;
+
+#ifndef BTRC_DECL_btrc_Span_GpuErrorArg
+#define BTRC_DECL_btrc_Span_GpuErrorArg
+struct btrc_Span_GpuErrorArg {
+    GpuErrorArg* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0 {
+    const char** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t58_b42_566b457874656e73696f6e50726f70657274696573p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t58_b42_566b457874656e73696f6e50726f70657274696573p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t58_b42_566b457874656e73696f6e50726f70657274696573p0n0o0a0q1k0 {
+    const VkExtensionProperties* data;
+    size_t length;
+};
+#endif
 
 struct BvkObject {
     uint32_t kind;
@@ -43,6 +143,20 @@ struct BvkExtensions {
     bool dmabufExport;
     bool drmModifiers;
     bool foreignQueue;
+};
+
+struct BvkCapabilities {
+    bool geometry;
+    bool arithmetic16;
+    bool floating16;
+    bool storage16;
+    bool arithmetic8;
+    bool storage8;
+    bool arithmetic64;
+    bool formatless;
+    bool hostImport;
+    bool unified;
+    bool sharedImages;
 };
 
 struct BvkFormat {
@@ -71,6 +185,79 @@ struct BvkPassKey {
     uint8_t stencilStore;
 };
 
+struct BvkBufferPlan {
+    bool local;
+    bool mirror;
+    uint32_t required;
+    uint32_t preferred;
+};
+
+struct BvkImagePlan {
+    uint32_t usage;
+    uint32_t features;
+    uint32_t height;
+    uint32_t depth;
+    uint32_t layers;
+    uint32_t flags;
+    uint32_t type;
+};
+
+struct BvkUse {
+    uint32_t writeStages;
+    uint32_t writeAccess;
+    uint32_t waitStages;
+    uint32_t visibleStages;
+    uint32_t visibleAccess;
+};
+
+struct BvkImageUse {
+    uint32_t layout;
+    uint32_t syncStages;
+    uint32_t writeAccess;
+    uint32_t waitStages;
+    uint32_t visibleStages;
+    uint32_t visibleAccess;
+};
+
+struct BvkDescriptorBindingKey {
+    uint32_t slot;
+    uint32_t kind;
+    uint64_t primary;
+    uint64_t secondary;
+    uint64_t range;
+};
+
+struct BvkReadbackHint {
+    BtrcGpuBuffer* buffer;
+    uint64_t offset;
+    uint64_t size;
+};
+
+struct BvkPendingBuffer {
+    BtrcGpuBuffer* buffer;
+    uint32_t writeStages;
+    uint32_t writeAccess;
+    uint32_t readStages;
+    uint32_t readAccess;
+};
+
+struct BvkPendingImage {
+    BtrcGpuTexture* texture;
+    uint32_t level;
+    uint32_t slice;
+    uint32_t layout;
+    uint32_t writeStages;
+    uint32_t writeAccess;
+    uint32_t readStages;
+    uint32_t readAccess;
+};
+
+struct BvkPresentRequest {
+    BtrcGpuSurface* surface;
+    uint32_t damageCount;
+    BtrcGpuDamageRect damage[16];
+};
+
 struct BvkShaderPlan {
     bool downgrade;
     bool preserve;
@@ -95,37 +282,6 @@ struct BvkFusedSource {
     size_t length;
 };
 
-struct BvkCapabilities {
-    bool geometry;
-    bool arithmetic16;
-    bool floating16;
-    bool storage16;
-    bool arithmetic8;
-    bool storage8;
-    bool arithmetic64;
-    bool formatless;
-    bool hostImport;
-    bool unified;
-    bool sharedImages;
-};
-
-struct BvkBufferPlan {
-    bool local;
-    bool mirror;
-    uint32_t required;
-    uint32_t preferred;
-};
-
-struct BvkImagePlan {
-    uint32_t usage;
-    uint32_t features;
-    uint32_t height;
-    uint32_t depth;
-    uint32_t layers;
-    uint32_t flags;
-    uint32_t type;
-};
-
 struct BvkSampling {
     uint32_t mag;
     uint32_t min;
@@ -145,6 +301,9 @@ struct BvkRaster {
 };
 
 static inline const char* BvkIdFacts_toString(BvkIdFacts val);
+static inline bool bvk_env_enabled(const char* name);
+static inline bool bvk_find_loader(const char** names, size_t count, const char* pattern);
+static inline bool bvk_has_extension(const VkExtensionProperties* extensions, uint32_t count, const char* name);
 static inline const char* bvk_result_name(int result);
 static inline uint32_t bvk_status(int result);
 static inline void bvk_object_init(BvkObject* object, uint32_t kind, uint64_t* lastId);
@@ -154,8 +313,8 @@ static inline void* bvk_grow(void* items, uint32_t* capacity, uint32_t needed, s
 static inline int bvk_rank(uint32_t type, bool lowPower);
 static inline bool bvk_mirror_shared(uint32_t type);
 static inline void bvk_enable(BvkExtensions* plan, const char* name);
-static inline bool bvk_optional(BvkExtensions* plan, const void* offered, uint32_t count, const char* name);
-static inline void bvk_extensions(BvkExtensions* plan, void* physical, const void* offered, uint32_t count, bool surfaces, bool supports12, bool linuxDmaBuf, bool formatProperties);
+static inline bool bvk_optional(BvkExtensions* plan, const VkExtensionProperties* offered, uint32_t count, const char* name);
+static inline void bvk_extensions(BvkExtensions* plan, void* physical, const VkExtensionProperties* offered, uint32_t count, bool surfaces, bool supports12, bool linuxDmaBuf, bool formatProperties);
 static inline void bvk_select_features(BvkExtensions* plan, bool timeline, bool preserve);
 static inline uint32_t bvk_shader_status(int result);
 static inline uint64_t bvk_cache_key(uint64_t seed, uint64_t app, uint32_t vendor, uint32_t device, uint32_t version, const uint8_t* uuid, size_t bytes);
@@ -232,6 +391,75 @@ static inline const char* BvkIdFacts_toString(BvkIdFacts val) {
         return "BVK_CONSTANT";
     }
     return "unknown";
+}
+
+static inline bool bvk_env_enabled(const char* name) {
+    char value[16];
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = bvk_env_copy(name, value, sizeof(value))));
+    return (__btrc_call_result_1 && (value[0] == '1'));
+}
+
+static inline bool bvk_find_loader(const char** names, size_t count, const char* pattern) {
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0 candidates = (btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0){.data = names, .length = count};
+    char directory[1024];
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = bvk_env_copy("BTRC_VULKAN_LOADER", directory, sizeof(directory))));
+    if (__btrc_call_result_11) {
+        char path[1024];
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0 __span_1 = candidates;
+        for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+            const char* name = __span_1.data[__i_2];
+            (void)(name);
+            char* __btrc_call_operand_3;
+            size_t __btrc_call_operand_4;
+            const char* __btrc_call_operand_5;
+            GpuErrorArg __btrc_call_operand_6;
+            GpuErrorArg __btrc_call_operand_7;
+            int __btrc_call_result_8;
+            (void)((__btrc_call_operand_3 = path));
+            (void)((__btrc_call_operand_4 = sizeof(path)));
+            (void)((__btrc_call_operand_5 = pattern));
+            (void)((__btrc_call_operand_6 = driver_string(directory)));
+            (void)((__btrc_call_operand_7 = driver_string(name)));
+            (void)((__btrc_call_result_8 = driver_format2(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+            int length = __btrc_call_result_8;
+            bool __btrc_cond_value_9;
+            __btrc_cond_value_9 = (!(!((length > 0) && (((size_t)length) < sizeof(path)))));
+            if (__btrc_cond_value_9) {
+                bool __btrc_call_result_10;
+                (void)((__btrc_call_result_10 = bvk_try_loader(path, true)));
+                __btrc_cond_value_9 = (!(!__btrc_call_result_10));
+            }
+            if (__btrc_cond_value_9) {
+                return true;
+            }
+        }
+    }
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p1n0o0a0q1k0 __span_12 = candidates;
+    for (size_t __i_13 = 0; (__i_13 < __span_12.length); (__i_13++)) {
+        const char* name = __span_12.data[__i_13];
+        (void)(name);
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_result_14 = bvk_try_loader(name, false)));
+        if (__btrc_call_result_14) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline bool bvk_has_extension(const VkExtensionProperties* extensions, uint32_t count, const char* name) {
+    btrc_ZQgb8_5370616ek1t58_b42_566b457874656e73696f6e50726f70657274696573p0n0o0a0q1k0 offered = (btrc_ZQgb8_5370616ek1t58_b42_566b457874656e73696f6e50726f70657274696573p0n0o0a0q1k0){.data = extensions, .length = count};
+    btrc_ZQgb8_5370616ek1t58_b42_566b457874656e73696f6e50726f70657274696573p0n0o0a0q1k0 __span_1 = offered;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const VkExtensionProperties extension = __span_1.data[__i_2];
+        (void)(extension);
+        if (strcmp(extension.extensionName, name) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static inline const char* bvk_result_name(int result) {
@@ -469,7 +697,7 @@ static inline void bvk_enable(BvkExtensions* plan, const char* name) {
     (void)((plan->count++));
 }
 
-static inline bool bvk_optional(BvkExtensions* plan, const void* offered, uint32_t count, const char* name) {
+static inline bool bvk_optional(BvkExtensions* plan, const VkExtensionProperties* offered, uint32_t count, const char* name) {
     bool __btrc_call_result_1;
     (void)((__btrc_call_result_1 = bvk_has_extension(offered, count, name)));
     if (!__btrc_call_result_1) {
@@ -479,7 +707,7 @@ static inline bool bvk_optional(BvkExtensions* plan, const void* offered, uint32
     return true;
 }
 
-static inline void bvk_extensions(BvkExtensions* plan, void* physical, const void* offered, uint32_t count, bool surfaces, bool supports12, bool linuxDmaBuf, bool formatProperties) {
+static inline void bvk_extensions(BvkExtensions* plan, void* physical, const VkExtensionProperties* offered, uint32_t count, bool surfaces, bool supports12, bool linuxDmaBuf, bool formatProperties) {
     BvkExtensions* __btrc_call_operand_1;
     bool __btrc_call_result_2;
     (void)((__btrc_call_operand_1 = plan));

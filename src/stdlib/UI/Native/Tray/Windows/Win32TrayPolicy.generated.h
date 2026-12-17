@@ -230,6 +230,24 @@ struct TrayLevel {
     int count;
 };
 
+static inline bool trayAppendNative(void* handle, void* submenu, int command, const unsigned short* label, bool enabled, bool checked);
+static inline void trayCancel(void* host);
+static inline void trayDeleteMenu(void* handle);
+static inline int trayDispatch(void);
+static inline void trayFreeHost(void* host);
+static inline void* trayLoadIcon(const unsigned short* path);
+static inline int trayMenuSize(void* handle);
+static inline bool trayNativeIcon(void* host, void* icon, bool shown);
+static inline bool trayNativeTip(void* host, const unsigned short* text, size_t length, bool shown);
+static inline void* trayNewHost(void* owner, bool simple);
+static inline void* trayNewMenu(void);
+static inline bool trayNotify(void* host, bool show);
+static inline void trayPerform(void* host, int command);
+static inline void* trayPixelIcon(const unsigned char* source, int width, int height, bool symbol);
+static inline int trayPopup(void* host, void* handle);
+static inline bool trayRead(void* handle, int position, bool title, TrayNativeRow* row);
+static inline bool trayReadTitle(void* handle, int position, unsigned short* title, unsigned int capacity);
+static inline void trayWait(int milliseconds);
 static inline TrayText trayWide(const char* text);
 static inline char* trayNarrow(const unsigned short* text);
 static inline bool trayAppend(void* handle, void* submenu, int command, const char* label, bool enabled, bool checked);

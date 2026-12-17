@@ -279,9 +279,9 @@ int winPrepare(struct WinLaunch* launch, const char* executable, char** argv, in
 	int result = winResolve(launch, executable, cwd, overrides, count, unsets, unsetCount);
 	if (result != 0) { return result; }
 	size_t size = 0;
-	if (argc <= 0 || wos_quote(argv, (size_t)argc, (unsigned short*)0, (size_t)0, &size, (size_t)32767) != 0) { return 3; }
+	if (argc <= 0 || wos_quote(argv, (size_t)argc, (unsigned short*)0, (size_t)0, &size, (size_t)BTRC_WOS_COMMAND_LINE_UNITS) != 0) { return 3; }
 	launch->command = (unsigned short*)calloc(size, sizeof(unsigned short));
-	if (launch->command == null || wos_quote(argv, (size_t)argc, launch->command, size, &size, (size_t)32767) != 0) { return 3; }
+	if (launch->command == null || wos_quote(argv, (size_t)argc, launch->command, size, &size, (size_t)BTRC_WOS_COMMAND_LINE_UNITS) != 0) { return 3; }
 	return 0;
 }
 
@@ -312,7 +312,8 @@ struct WinPipe {
 @noThrow void* launchStandard(int stream, bool inherit);
 @noThrow bool winMakePipe(void** reader, void** writer);
 @noThrow void* winErrorLog(const unsigned short* path);
-@noThrow bool winCreateSuspended(struct WinLaunch* launch, struct WinStreams* streams, struct WinChild* child, void** thread);
+@noThrow int launchProcess(const unsigned short* application, unsigned short* command, unsigned short* block,
+	const unsigned short* directory, void* input, void* output, void* errors, struct WosProcess* process, void* error);
 @noThrow void* launchJob(void* error);
 @noThrow void* CreateJobObjectW(void* security, const unsigned short* name);
 @noThrow int AssignProcessToJobObject(void* job, void* process);
@@ -346,8 +347,12 @@ void winCloseChild(struct WinChild* child) {
 // Job membership is best effort. Never publish a suspended child.
 @noThrow
 bool winSpawn(struct WinLaunch* launch, struct WinStreams* streams, bool killOnDrop, struct WinChild* child) {
-	void* thread = null;
-	if (!winCreateSuspended(launch, streams, child, &thread)) { return false; }
+	struct WosProcess process = {};
+	if (launchProcess(launch->image, launch->command, launch->environment, launch->directory,
+			streams->input, streams->output, streams->errors, &process, null) != 0) { return false; }
+	child->pid = (int)process.pid;
+	child->process = process.process;
+	void* thread = process.thread;
 	child->job = killOnDrop ? launchJob((void*)0) : CreateJobObjectW((void*)0, (const unsigned short*)0);
 	if (child->job != null && AssignProcessToJobObject(child->job, child->process) == 0) { winClose(&child->job); }
 	if (ResumeThread(thread) == ~0U) {

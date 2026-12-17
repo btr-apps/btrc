@@ -1,0 +1,158 @@
+//! Vulkan records shared by resource creation and command submission.
+//! VulkanPolicy emits the definitions once for the native driver. Device
+//! and batch operations use the same field types and array bounds.
+
+// Each object keeps its identity until the last referencing batch retires.
+// Destruction only defers release when that batch is still in flight.
+struct BvkObject {
+	uint32_t kind;
+	uint32_t uses;
+	uint64_t id;
+	bool destroyed;
+};
+
+// Extension names must outlive the adapter's enumeration buffer. Only store
+// literals. The feature query decides whether to enable the two 1.1 fallbacks.
+struct BvkExtensions {
+	const char* names[16];
+	uint32_t count;
+	bool vulkan12;
+	bool swapchains;
+	bool incrementalPresent;
+	bool hostPointers;
+	bool pushDescriptors;
+	bool timeline;
+	bool floatControls;
+	bool dmabufExport;
+	bool drmModifiers;
+	bool foreignQueue;
+};
+
+// Native feature bits alone are insufficient. For example, 8-bit shader
+// arithmetic still needs an 8-bit storage path to expose byte buffers.
+struct BvkCapabilities {
+	bool geometry;
+	bool arithmetic16;
+	bool floating16;
+	bool storage16;
+	bool arithmetic8;
+	bool storage8;
+	bool arithmetic64;
+	bool formatless;
+	bool hostImport;
+	bool unified;
+	bool sharedImages;
+};
+
+// Textures, passes and swapchains use the same value description.
+struct BvkFormat {
+	uint32_t format;
+	uint32_t texelSize;
+	uint32_t aspect;
+	uint32_t numeric;
+};
+
+struct BvkViewKey {
+	uint32_t layer;
+	uint32_t mip;
+};
+
+struct BvkPassKey {
+	uint32_t colorCount;
+	uint32_t samples;
+	uint32_t colors[BTRC_GPU_MAX_COLOR_TARGETS];
+	uint32_t depth;
+	uint8_t colorLoad[BTRC_GPU_MAX_COLOR_TARGETS];
+	uint8_t colorStore[BTRC_GPU_MAX_COLOR_TARGETS];
+	uint8_t resolve[BTRC_GPU_MAX_COLOR_TARGETS];
+	uint8_t depthLoad;
+	uint8_t depthStore;
+	uint8_t stencilLoad;
+	uint8_t stencilStore;
+};
+
+struct BvkBufferPlan {
+	bool local;
+	bool mirror;
+	uint32_t required;
+	uint32_t preferred;
+};
+
+struct BvkImagePlan {
+	uint32_t usage;
+	uint32_t features;
+	uint32_t height;
+	uint32_t depth;
+	uint32_t layers;
+	uint32_t flags;
+	uint32_t type;
+};
+
+// Keep the last write until the next write supersedes it. Each reader
+// needs visibility at its own stage. A later write waits on every stage
+// used since the previous barrier.
+struct BvkUse {
+	uint32_t writeStages;
+	uint32_t writeAccess;
+	uint32_t waitStages;
+	uint32_t visibleStages;
+	uint32_t visibleAccess;
+};
+
+// A layout transition also establishes a synchronization point. For a
+// read-only transition the prior writes are available at syncStages and
+// writeAccess is zero.
+struct BvkImageUse {
+	uint32_t layout;
+	uint32_t syncStages;
+	uint32_t writeAccess;
+	uint32_t waitStages;
+	uint32_t visibleStages;
+	uint32_t visibleAccess;
+};
+
+// The primary ID names an object or a staging chunk. The secondary value
+// names a sampler or the static byte offset. Images have no byte range.
+struct BvkDescriptorBindingKey {
+	uint32_t slot;
+	uint32_t kind;
+	uint64_t primary;
+	uint64_t secondary;
+	uint64_t range;
+};
+
+// Read back only the requested range of a shared buffer.
+struct BvkReadbackHint {
+	struct BtrcGpuBuffer* buffer;
+	uint64_t offset;
+	uint64_t size;
+};
+
+// Combine all uses of a buffer before emitting its barrier. Keep reads
+// and writes separate so an indirect read cannot hide a storage write.
+struct BvkPendingBuffer {
+	struct BtrcGpuBuffer* buffer;
+	uint32_t writeStages;
+	uint32_t writeAccess;
+	uint32_t readStages;
+	uint32_t readAccess;
+};
+
+// Accumulate accesses per mip and array slice.
+struct BvkPendingImage {
+	struct BtrcGpuTexture* texture;
+	uint32_t level;
+	uint32_t slice;
+	uint32_t layout;
+	uint32_t writeStages;
+	uint32_t writeAccess;
+	uint32_t readStages;
+	uint32_t readAccess;
+};
+
+// Keep damage rectangles with the surface until presentation.
+struct BvkPresentRequest {
+	struct BtrcGpuSurface* surface;
+	uint32_t damageCount;
+	struct BtrcGpuDamageRect damage[BTRC_GPU_MAX_DAMAGE_RECTS];
+};

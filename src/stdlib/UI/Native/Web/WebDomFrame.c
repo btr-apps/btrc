@@ -120,9 +120,7 @@ static bool webHasPage(void) { return true; }
 static bool webHasPage(void) { return false; }
 static int btrcJsFrameInstall(void) { return 0; }
 static int btrcJsFrameRandomHex(char* output) { (void)output; return 0; }
-static void btrcJsFrameDrop(int elementId, int clearPicture) { (void)elementId; (void)clearPicture; }
 static int btrcJsFramePresent(int elementId) { (void)elementId; return 0; }
-static void btrcJsFrameWakeLater(int elementId) { (void)elementId; }
 
 #endif
 

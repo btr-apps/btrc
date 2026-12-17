@@ -735,7 +735,10 @@ void arc_validate(void* object);
 @noThrow
 void* cycle_witness(void* object);
 @noThrow
-int cycle_witness_state(void* object);
+int cycle_witness_state(void* object) {
+	if (cycle_retain_state(object) != 1) { return -1; }
+	return cycle_suspect_external(object);
+}
 @noThrow
 struct BtrcCycleIncoming* cycle_incoming(void* object);
 @noThrow
@@ -1849,17 +1852,45 @@ void cycle_snapshot_leave() {
 @noThrow
 void arc_record_walk(int hops);
 @noThrow
-int arc_sample_candidate(void* object, int recheck);
-@noThrow
 int arc_reverse_proves_live(void* object);
 @noThrow
 int cycle_gate_try();
 @noThrow
 void cycle_publish_step();
 @noThrow
-int cycle_release_root(void* owner);
+int cycle_walk_references(void* object);
+
+// The initial walk takes the lock and transfers it to the caller. A
+// recheck already owns the object lock or the closed snapshot gate.
 @noThrow
-int cycle_release_cached(void* object, void* owner);
+int arc_sample_candidate(void* object, int recheck) {
+	if (recheck == 0) { cycle_object_lock(object); }
+	int live = cycle_retain_state(object) == 1 ? 1 : 0;
+	int references = cycle_edge_references(object);
+	int edges = cycle_drop_edges(object);
+	return cycle_release_candidate(object, live, references, edges, recheck) ? 1 : 0;
+}
+
+// Load strong references before edges, both sequentially consistent.
+// An unlocked owner with edges also needs a concrete field visitor.
+@noThrow
+int cycle_walk_external(void* object, int requireVisitor) {
+	int references = cycle_walk_references(object);
+	int edges = cycle_fast_edges(object);
+	if (references <= edges) { return 0; }
+	if (requireVisitor != 0 && edges != 0 && cycle_visits_edges(object) == 0) { return 0; }
+	return cycle_retain_state(object) == 1 ? 1 : 0;
+}
+
+// The dependent is locked. Acquire a remote witness before confirming
+// its epoch again so a concurrent invalidation cannot prove liveness.
+@noThrow
+int cycle_release_cached(void* object, void* owner) {
+	unsigned long long epoch = cycle_locked_epoch();
+	if (cycle_walk_epoch(object, 0) == epoch) { return 1; }
+	if (owner == null || cycle_walk_epoch(owner, 1) != epoch) { return 0; }
+	return cycle_locked_epoch() == epoch ? 1 : 0;
+}
 
 // A contender must drop its stripe before taking the gate. Publish the
 // snapshot before checking topology so an entering editor cannot slip by.
@@ -1888,7 +1919,7 @@ int cycle_release_freeze(size_t stripe) {
 bool cycle_release_probe(void* object) {
 	void* owner = cycle_edge_witness(object);
 	if (owner == object) { owner = null; }
-	if ((owner != null && cycle_release_root(owner) != 0) || cycle_release_cached(object, owner) != 0) {
+	if ((owner != null && cycle_walk_external(owner, cycle_locked_threaded()) != 0) || cycle_release_cached(object, owner) != 0) {
 		arc_record_walk(2);
 		return false;
 	}
@@ -2397,10 +2428,15 @@ int cycle_keep_bias(void* object, unsigned int tag, int edge, int visiting) {
 	return cycle_bias_drop_live(object, references);
 }
 
-// Suspects are published only after the dense row, callback pair, and
-// optional owner link all refer to the same object.
+// A private owner may hold references outside the shared count. Only
+// unclaimed and shared objects can be decided by the two acquire loads.
+// Read the strong count before reading the subset held by incoming edges.
 @noThrow
-int cycle_suspect_external(void* object);
+int cycle_suspect_external(void* object) {
+	if (cycle_ref_bias_state(object) != 0U) { return 1; }
+	int references = cycle_edge_references(object);
+	return references > cycle_drop_edges(object) ? 1 : 0;
+}
 @noThrow
 const void* cycle_trace_descriptor(void* object, const void* fallback, int requireVisit);
 @noThrow
@@ -2408,6 +2444,8 @@ void cycle_suspect_store(int row, const void* descriptor, void* owner);
 @noThrow
 void cycle_publish_membership(void* object, int member, int count);
 
+// Publish a suspect only after its dense row, callback pair and optional
+// owner link all refer to the same object.
 @noThrow
 void cycle_nominate(struct BtrcCycleSuspects* table, struct BtrcCycleIndex* index,
 		void* object, const void* fallback, void* owner, size_t callbackWidth, size_t linkWidth) {
@@ -2447,22 +2485,20 @@ void cycle_submit(void* object, const void* fallback, const int* depth) {
 @noThrow
 void cycle_suspect_unlink(int index, int last);
 @noThrow
-void cycle_suspect_move(int index, int last);
+void cycle_suspect_move(void* storage, int index, int last);
 
 @noThrow
-void cycle_remove_suspect(struct BtrcCycleIndex* index, void** objects, void* object) {
-	int row = cycle_forget(index, objects, object);
+void cycle_remove_suspect(struct BtrcCycleIndex* index, struct BtrcCycleSuspects* table, void* object) {
+	int row = cycle_forget(index, table->objects, object);
 	if (row < 0) { return; }
 	int last = index->count;
 	cycle_suspect_unlink(row, last);
 	cycle_publish_membership(object, 0, last);
-	if (row != last) { cycle_suspect_move(row, last); }
+	if (row != last) { cycle_suspect_move(table->callbacks, row, last); }
 }
 
 // Publish the dependency before rechecking the root. Losing the last
 // outside reference during publication makes the walk inconclusive.
-@noThrow
-int cycle_walk_external(void* object);
 @noThrow
 int cycle_walk_protect(void* object);
 @noThrow
@@ -2470,7 +2506,7 @@ unsigned long long cycle_walk_epoch(void* object, int acquire);
 
 @noThrow
 int cycle_observe_root(void* object, unsigned long long epoch, int cacheable, int threaded) {
-	if (cycle_walk_external(object) != 0) {
+	if (cycle_walk_external(object, 0) != 0) {
 		if (cacheable != 0 && cycle_walk_protect(object) == 0) { return -1; }
 		return 1;
 	}
@@ -2510,9 +2546,10 @@ void* cycle_partial_clear(void* graph, int slot, void* object);
 @noThrow
 int cycle_relaxed_edges(void* object);
 @noThrow
-int cycle_partial_owner(void* object);
-@noThrow
-int cycle_drop_refs(void* object);
+int cycle_partial_owner(void* object) {
+	unsigned int owner = cycle_bias_load(object);
+	return owner == 0xFFFFFFFEU ? -1 : (int)(owner >> 2);
+}
 @noThrow
 int cycle_release_counts(void* object, int edges, int remaining, int suppress);
 @noThrow
@@ -2539,7 +2576,7 @@ void* cycle_drop_partial(void* graph, int slot, void* owner, void* object, int s
 		if (before - 1 <= edges) { return cycle_partial_merge(object, ownerId, 1); }
 		return null;
 	}
-	int references = cycle_drop_refs(object);
+	int references = cycle_edge_references(object);
 	if (references <= 0 || (suppress != 0 && references == 1)) {
 		if (slot >= 0) { abandon_fail("partial-construction edge underflow"); }
 		else { abandon_fail("partial-construction root underflow"); }
@@ -2557,7 +2594,7 @@ void cycle_publish_witness(void* object, int live) {
 		cycle_store_witness(object, null);
 		return;
 	}
-	int references = cycle_drop_refs(object);
+	int references = cycle_edge_references(object);
 	if (references == cycle_drop_edges(object) && cycle_witness(object) == null) {
 		cycle_store_witness(object, object);
 	}
@@ -2567,7 +2604,7 @@ void cycle_publish_witness(void* object, int live) {
 // both counts before validating any references still held by other fields.
 @noThrow
 void cycle_detach_counts(void* object) {
-	int references = cycle_drop_refs(object);
+	int references = cycle_edge_references(object);
 	int edges = cycle_drop_edges(object);
 	if (references <= 0 || edges <= 0) {
 		runtime_fatal("btrc: managed edge count underflow");
@@ -2582,7 +2619,7 @@ void forget_suspect(void* object);
 
 @noThrow
 void cycle_queue_dead(void* object) {
-	if (cycle_drop_refs(object) != 0 || cycle_drop_edges(object) != 0) {
+	if (cycle_edge_references(object) != 0 || cycle_drop_edges(object) != 0) {
 		runtime_fatal("btrc: dead cycle retained an owned reference");
 		return;
 	}
@@ -2592,23 +2629,6 @@ void cycle_queue_dead(void* object) {
 	}
 	forget_suspect(object);
 	cycle_queue_terminal(object);
-}
-
-// A field may appear through more than one path. Index the address
-// before admitting its target, and leave leaf fields with the destructor.
-@noThrow
-int cycle_capture_target(void* context, void* object, const void* descriptor);
-@noThrow
-int cycle_capture_link(void* graph, int target, const void* slot, bool construction);
-
-@noThrow
-void cycle_capture_edge(void* context, void* graph, struct BtrcCycleIndex* locations, int next,
-		void* object, const void* descriptor, int leaf, const void* address, const void* slot) {
-	if (object == null || leaf != 0 || cycle_insert(locations, address, next) >= 0) { return; }
-	int target = cycle_capture_target(context, object, descriptor);
-	if (cycle_capture_link(graph, target, slot, false) == 0) {
-		runtime_fatal("btrc: cycle incoming-edge overflow");
-	}
 }
 
 @noThrow
@@ -2633,18 +2653,18 @@ void cycle_selection_complete(struct BtrcCycleIndex* index, int selected) {
 @noThrow
 void cycle_watch_candidates();
 @noThrow
-void cycle_detach_visitor(void* context);
+void cycle_detach_visitor(void* graph);
 
 // Publish the observer on the frozen object index before reacquiring the
 // gate. Reuse the field index only after its snapshot has been discarded.
 @noThrow
-void cycle_prepare_reclaim(void* context, struct BtrcCycleIndex* locations, int suspend, int detach) {
+void cycle_prepare_reclaim(void* graph, struct BtrcCycleIndex* locations, int suspend, int detach) {
 	if (suspend != 0) {
 		cycle_reset_index(locations);
 		cycle_watch_candidates();
 	}
 	cycle_gate_lock();
-	if (detach != 0) { cycle_detach_visitor(context); }
+	if (detach != 0) { cycle_detach_visitor(graph); }
 }
 
 // An owned edge disappears before its strong reference. A leaf may
@@ -2792,23 +2812,40 @@ void cycle_locked_merge(void* object) {
 @noThrow
 const void* cycle_locked_apply(void* object, const void* fallback, int edge, void** exited);
 
-// The caller sampled bias before its speculative decrement or on entry
-// to the stripe. Use that observation to choose the leaf path.
+// A suspect remains pinned through the witness walk. An exited owner
+// may only be drained once the caller has released its mutator stripe.
+struct BtrcCycleRelease {
+	const void* suspect;
+	void* exited;
+	int poll;
+};
+
+// Slot replacement already holds its locks. A direct release acquires
+// the object lock first. Both must sample the queue before dropping.
+@noThrow
+struct BtrcCycleRelease arc_release_impl(void* object, const void* fallback, int edge, int locked) {
+	struct BtrcCycleRelease result;
+	result.suspect = null;
+	result.exited = null;
+	result.poll = 0;
+	if (locked == 0) {
+		cycle_locked_leaf(object, edge, 0);
+		return result;
+	}
+	if (cycle_locked_queued(object) != 0 && (cycle_locked_tag() & 1U) != 0U) { result.poll = 1; }
+	result.suspect = cycle_locked_apply(object, fallback, edge, &result.exited);
+	return result;
+}
+
+// Use the bias observed before the speculative decrement or on entry.
 @noThrow
 int cycle_locked_stripe(void* object, const void* fallback, size_t stripe, int edge, int leaf) {
-	void* exited = (void*)0;
-	bool poll = false;
-	if (leaf != 0) {
-		cycle_locked_leaf(object, edge, 0);
-	} else {
-		cycle_object_lock(object);
-		poll = cycle_locked_queued(object) != 0 && (cycle_locked_tag() & 1U) != 0U;
-		const void* suspect = cycle_locked_apply(object, fallback, edge, &exited);
-		cycle_locked_unlock(object, suspect, stripe);
-	}
+	if (leaf == 0) { cycle_object_lock(object); }
+	struct BtrcCycleRelease result = arc_release_impl(object, fallback, edge, leaf == 0 ? 1 : 0);
+	if (leaf == 0) { cycle_locked_unlock(object, result.suspect, stripe); }
 	cycle_leave_stripe(stripe);
-	if (exited != null) { cycle_drain_adoption(exited); }
-	if (poll) { cycle_poll_merges(); }
+	if (result.exited != null) { cycle_drain_adoption(result.exited); }
+	if (result.poll != 0) { cycle_poll_merges(); }
 	cycle_locked_drain();
 	return 0;
 }
@@ -3177,12 +3214,17 @@ void* cycle_host_queue(void* object, unsigned int tid, unsigned int limit,
 	return null;
 }
 
+// The shared sentinel ends in the same two bits as a merging owner.
+// Exclude it before decoding the low bits.
+@noThrow
+unsigned int cycle_ref_bias_state(void* object) {
+	unsigned int owner = cycle_bias_load(object);
+	return owner == 0xFFFFFFFEU ? 0U : owner & 3U;
+}
+
 // A live object can change its incoming list during an unlocked check.
 // Inspect that list only when the lock protects a non-live header. Read
 // the queue link and hook flag only in the states where they are stable.
-@noThrow
-unsigned int cycle_ref_bias_state(void* object);
-
 @noThrow
 void cycle_ref_validate(void* object, bool locked, bool live, bool queued, bool destroying,
 		void** next, const unsigned char* suppressHook,
@@ -3539,18 +3581,6 @@ int cycle_dispose_delete(void* slot, void* owner, const void* fallback) {
 		return 0;
 	}
 	return cycle_delete_result(result);
-}
-
-// Abandonment records even leaf fields. Every distinct slot contributes
-// one reference to the unfinished graph, regardless of external roots.
-@noThrow
-void cycle_dispose_capture(void* context, void* graph, struct BtrcCycleIndex* locations, int next,
-		void* object, const void* descriptor, const void* address, const void* slot) {
-	if (object == null || cycle_insert(locations, address, next) >= 0) { return; }
-	int target = cycle_capture_target(context, object, descriptor);
-	if (cycle_capture_link(graph, target, slot, true) == 0) {
-		abandon_fail("partial-construction edge overflow");
-	}
 }
 
 // Claim a stripe only once a drain has work. Hold the original error

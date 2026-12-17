@@ -55,33 +55,6 @@
 #endif
 #include <stdbool.h>
 
-static inline bool pxMobile(void);
-static inline int *pxThreadIds(BtrcRealtimePlatform *platform);
-struct PosixHints;
-static inline struct PosixHints *pxHints(BtrcRealtimePlatform *platform);
-static inline void *pxOpenHints(BtrcRealtimePlatform *platform, int workers);
-static inline int pxSetFifo(int priority);
-static inline int pxAllowed(void);
-struct WorkerPriority;
-static inline struct WorkerPriority pxGetNice(int tid);
-static inline int pxSetNice(int tid, int priority);
-static inline int pxGrant(int* ids, int count, int priority, int* promoted);
-static inline long long pxFrequency(int cpu);
-static inline int pxNap(int nanoseconds);
-static inline int pxRealtime(void);
-
-struct WorkerLayout;
-struct WorkerThreads;
-static inline struct WorkerLayout wtLayout(void);
-static inline struct WorkerThreads *wtRoster(BtrcRealtimePlatform *platform);
-static inline int wtPrepare(BtrcRealtimePlatform *platform);
-static inline void wtDispose(BtrcRealtimePlatform *platform);
-struct WorkerSleep;
-static inline struct WorkerSleep wtNap(struct WorkerSleep duration);
-static inline int wtCreate(BtrcRealtimePlatform *platform, int slot, void *(*entry)(void *), void *argument);
-static inline void wtJoin(BtrcRealtimePlatform *platform, int slot);
-static inline void wtWake(BtrcRealtimePlatform *platform, void *word, int count);
-
 #include "WorkerThreadsPolicy.generated.h"
 
 _Static_assert(WORKER_THREADS == BTRC_REALTIME_MAX_WORKERS, "worker slot capacity");

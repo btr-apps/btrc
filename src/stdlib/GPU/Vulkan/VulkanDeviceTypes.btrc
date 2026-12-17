@@ -1,72 +1,10 @@
-//! Fields accessed by the device provider. C owns the actual records,
-//! including Vulkan handles, atomics and platform locks.
+//! Fields of native records accessed by this provider. Shared records
+//! without native handles or unions live in VulkanTypes.btrc.
 
-struct BvkObject {
-	uint32_t kind;
-	uint32_t uses;
-	uint64_t id;
-	bool destroyed;
-};
-
-struct BvkFormat {
-	uint32_t format;
-	uint32_t texelSize;
-	uint32_t aspect;
-	uint32_t numeric;
-};
-
-struct BvkCapabilities {
-	bool geometry;
-	bool arithmetic16;
-	bool floating16;
-	bool storage16;
-	bool arithmetic8;
-	bool storage8;
-	bool arithmetic64;
-	bool formatless;
-	bool hostImport;
-	bool unified;
-	bool sharedImages;
-};
-
-struct BvkExtensions {
-	const char* names[16];
-	uint32_t count;
-	bool vulkan12;
-	bool swapchains;
-	bool incrementalPresent;
-	bool hostPointers;
-	bool pushDescriptors;
-	bool timeline;
-	bool floatControls;
-	bool dmabufExport;
-	bool drmModifiers;
-	bool foreignQueue;
-};
-
-// Native buffer and memory handles stay opaque while the binding is prepared.
 struct BvkStorage {
 	uint64_t bytes;
 	void* contents;
 	uint32_t types;
-};
-
-struct BvkBufferPlan {
-	bool local;
-	bool mirror;
-	uint32_t required;
-	uint32_t preferred;
-};
-
-struct BvkImagePlan {
-	uint32_t usage;
-	uint32_t features;
-	uint32_t layers;
-};
-
-struct BvkViewKey {
-	uint32_t layer;
-	uint32_t mip;
 };
 
 struct BvkView {
@@ -80,11 +18,6 @@ struct BvkCommandSet {
 
 struct BvkFramebuffer {
 	uint32_t viewCount;
-};
-
-struct BvkPassKey {
-	uint32_t colorCount;
-	uint32_t depth;
 };
 
 struct BvkPass {
@@ -104,10 +37,6 @@ struct BvkChunk {
 struct BvkDescriptorEntry {
 	bool used;
 	uint64_t layoutId;
-};
-
-struct BvkImageUse {
-	uint32_t layout;
 };
 
 // The array bounds are VK_MAX_MEMORY_TYPES and VK_MAX_MEMORY_HEAPS.
@@ -151,11 +80,6 @@ struct BvkDeviceChoice {
 	uint32_t queueFamily;
 	uint32_t apiVersion;
 	uint32_t timestampBits;
-};
-
-struct VkExtensionProperties {
-	char extensionName[256];
-	uint32_t specVersion;
 };
 
 struct VkPhysicalDeviceProperties {

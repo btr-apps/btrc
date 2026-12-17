@@ -39,8 +39,6 @@
 #include "CudaBackend.h"
 #include "../../../runtime/gpu/gpu_telemetry_bridge.h"
 
-#include <stdarg.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -121,15 +119,6 @@ static bool cudaResolve(void* library, const char* name, void* api, size_t offse
 
 /* Only platform and ABI operations cross this boundary. The generated
  * policy owns the memory pool, replay, dependencies and fence lifetime. */
-static void cudaFail(BtrcGpuError* error, BtrcGpuStatus status, const char* format, ...) {
-    if (error == NULL) { return; }
-    va_list arguments;
-    va_start(arguments, format);
-    error->status = status;
-    vsnprintf(error->message, sizeof error->message, format, arguments);
-    va_end(arguments);
-}
-
 static BtrcCudaApi cuda;
 static BtrcCublasApi cublas;
 static CudaMutex cudaGlobalMutex = CUDA_MUTEX_INITIALIZER;
@@ -159,37 +148,7 @@ static BtrcGpuDevice** cudaLockDevices(void) {
 
 static void cudaUnlockDevices(void) { cudaMutexUnlock(&cudaGlobalMutex); }
 
-struct CudaState;
-struct CudaLimits;
-struct CudaLibraries;
-struct CudaDimensions;
-
-static inline struct CudaState* cudaState(BtrcGpuDevice* device);
-static inline struct CudaLimits* cudaLimits(BtrcGpuDevice* device);
-static inline void cudaLock(BtrcGpuDevice* device);
-static inline void cudaUnlock(BtrcGpuDevice* device);
-static BtrcGpuDevice* cudaNewDevice(void);
-static void cudaDeleteDevice(BtrcGpuDevice* device);
-static const struct CudaLibraries* cudaDriverLibraries(void);
-static bool cudaEnsureBlasLibrary(void);
-static int cudaSgemm(cublasHandle_t blas, const struct CudaDimensions* dims);
-static int cudaSgemmBatched(cublasHandle_t blas, const struct CudaDimensions* dims);
-static int cudaGemmEx(cublasHandle_t blas, const struct CudaDimensions* dims);
-static int cudaGemmBatchedEx(cublasHandle_t blas, const struct CudaDimensions* dims);
-
-/* Fixed signatures for variadic functions and dynamically loaded entry points. */
-#define cudaFailName cudaFail
-#define cudaFailIndex cudaFail
-#define cudaFailBinding cudaFail
-#define cudaFailGrid cudaFail
-#define cudaFailTimeout cudaFail
-#define cudaFailPair cudaFail
-#define cudaFailShader cudaFail
-#define cudaFailOrdinal cudaFail
-#define cudaFailCapability cudaFail
-#define cudaSpecPrefix snprintf
-#define cudaFormatName snprintf
-#define cudaFormatCode snprintf
+/* Fixed signatures for dynamically loaded entry points. */
 #define cudaReportError btrcGpuTelemetryEmitError
 #define cudaReportExecution btrcGpuTelemetryEmitExecution
 #define cudaReportMemory btrcGpuTelemetryEmitMemory
@@ -224,19 +183,8 @@ static int cudaGemmBatchedEx(cublasHandle_t blas, const struct CudaDimensions* d
 #define cudaNewBlas cublas.cublasCreate
 #define cudaBlasStream cublas.cublasSetStream
 #define cudaDestroyBlas cublas.cublasDestroy
+#include "../../../runtime/gpu/DriverDiagnostics.generated.h"
 #include "CudaPolicy.generated.h"
-#undef cudaFailName
-#undef cudaFailIndex
-#undef cudaFailBinding
-#undef cudaFailGrid
-#undef cudaFailTimeout
-#undef cudaFailPair
-#undef cudaFailShader
-#undef cudaFailOrdinal
-#undef cudaFailCapability
-#undef cudaSpecPrefix
-#undef cudaFormatName
-#undef cudaFormatCode
 #undef cudaReportError
 #undef cudaReportExecution
 #undef cudaReportMemory
