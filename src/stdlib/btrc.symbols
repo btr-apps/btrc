@@ -1,4 +1,4 @@
-btrc-symbols 1 e3a9c134-10628408-634
+btrc-symbols 1 6d118e1c-10583783-631
 ACCESSIBLE_ACTION_CANCEL	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_DECREMENT	UI/Native/AccessibilityTree.btrc
 ACCESSIBLE_ACTION_FOCUS	UI/Native/AccessibilityTree.btrc
@@ -2486,6 +2486,7 @@ LocalSessionMessage	Net/IPC/LocalSession.btrc
 LocalSessionMessageKind	Net/IPC/LocalSession.btrc
 LocalSessionPair	Net/IPC/LocalSession.btrc
 LocalSessionServer	Net/IPC/LocalSession.btrc
+LocalSessionSink	System/Telemetry/SessionStore.btrc
 LocalSessionStatus	Net/IPC/LocalSession.btrc
 LogCellText	UI/Prefabs/LogViewerPrefab.btrc
 LogSearchCommitHandler	UI/Prefabs/LogViewerPrefab.btrc
@@ -3548,49 +3549,6 @@ SPSC_QUEUE_OUT_OF_MEMORY	Media/Realtime/SPSC.btrc
 SPSC_QUEUE_READ_CURSOR	Media/Realtime/SPSC.btrc
 SPSC_QUEUE_SIZE_OVERFLOW	Media/Realtime/SPSC.btrc
 SPSC_QUEUE_WRITE_CURSOR	Media/Realtime/SPSC.btrc
-SQLITE_BOUND_ATTACHED	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_COLUMNS	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_COMPOUND_SELECT	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_EXPRESSION_DEPTH	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_FUNCTION_ARGUMENTS	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_PARAMETER_NUMBER	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_PATTERN_LENGTH	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_PROGRAM_LENGTH	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_SQL_LENGTH	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_TRIGGER_DEPTH	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_VALUE_LENGTH	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_BOUND_WORKER_THREADS	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_BUSY	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_CANNOT_OPEN	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_CONSTRAINT	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_CORRUPT	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_ERROR	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_LOCKED	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_MISUSE	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_NOT_A_DATABASE	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_OK	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_RANGE	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_CODE_READ_ONLY	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_LOCKING_DEFERRED	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_LOCKING_EXCLUSIVE	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_LOCKING_IMMEDIATE	Data/SQLite/SQLiteDatabase.btrc
-SQLITE_TYPE_BLOB	Data/SQLite/SQLiteRow.btrc
-SQLITE_TYPE_INTEGER	Data/SQLite/SQLiteRow.btrc
-SQLITE_TYPE_NULL	Data/SQLite/SQLiteRow.btrc
-SQLITE_TYPE_REAL	Data/SQLite/SQLiteRow.btrc
-SQLITE_TYPE_TEXT	Data/SQLite/SQLiteRow.btrc
-SQLite	Data/SQLite/SQLiteDatabase.btrc
-SQLiteBound	Data/SQLite/SQLiteDatabase.btrc
-SQLiteCode	Data/SQLite/SQLiteDatabase.btrc
-SQLiteDatabase	Data/SQLite/SQLiteDatabase.btrc
-SQLiteLocking	Data/SQLite/SQLiteDatabase.btrc
-SQLiteRow	Data/SQLite/SQLiteRow.btrc
-SQLiteRows	Data/SQLite/SQLiteRow.btrc
-SQLiteSessionSink	System/Telemetry/SessionStore.btrc
-SQLiteStatement	Data/SQLite/SQLiteDatabase.btrc
-SQLiteTransaction	Data/SQLite/SQLiteDatabase.btrc
-SQLiteType	Data/SQLite/SQLiteRow.btrc
-SQLiteValue	Data/SQLite/SQLiteRow.btrc
 SSHWire	Crypto/Keys/SigningKey.btrc
 STACK_ALIGN_CENTER	UI/Native/IStack.btrc
 STACK_ALIGN_END	UI/Native/IStack.btrc
@@ -3781,6 +3739,7 @@ SelectTypography	UI/Native/ISelect.btrc
 SelectedPosition	UI/Native/FilmstripScrubber.btrc
 SelectedText	UI/Fonts/SelectedText.btrc
 SelectionControlEvent	UI/Native/ControlEvents.btrc
+SessionIndex	System/Telemetry/SessionStore.btrc
 SessionKind	System/Telemetry/SessionStore.btrc
 SessionKinds	System/Telemetry/SessionStore.btrc
 SessionOptions	System/Telemetry/SessionRecorder.btrc
@@ -3884,6 +3843,7 @@ StereoMixView	Media/DSP/StereoMixer.btrc
 StereoMixer	Media/DSP/StereoMixer.btrc
 StereoMixers	Media/DSP/StereoMixer.btrc
 StopRequest	System/Process/ChildProcess.btrc
+StoredSession	System/Telemetry/SessionStore.btrc
 StreamingBlockRange	Media/Transport/StreamingPlanner.btrc
 StreamingCache	Media/Transport/StreamingCache.btrc
 StreamingCacheOpenResult	Media/Transport/StreamingCache.btrc
@@ -4267,6 +4227,7 @@ TelemetryEventKind	System/Telemetry/SessionStore.btrc
 TelemetryEventKinds	System/Telemetry/SessionStore.btrc
 TelemetryExportQuery	Testing/Goals/GoalsMCP.btrc
 TelemetryInspectQuery	Testing/Goals/GoalsMCP.btrc
+TelemetryJournal	System/Telemetry/SessionStore.btrc
 TelemetryOpenFolderAction	UI/Prefabs/TelemetrySettingsRow.btrc
 TelemetrySessionsQuery	Testing/Goals/GoalsMCP.btrc
 TelemetrySettingsController	UI/Prefabs/TelemetrySettingsRow.btrc

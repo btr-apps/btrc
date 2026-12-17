@@ -37,7 +37,7 @@ class GoalSession {
 		opts.commitSha = commitSha;
 		opts.useAsyncScheduler = false;
 		ISessionSink? sink = null;
-		if (store != null) { sink = SQLiteSessionSink(store, false); }
+		if (store != null) { sink = LocalSessionSink(store, false); }
 		var recorder = SessionRecorder.open(opts, sink);
 		return GoalSession(manifest, recorder);
 	}

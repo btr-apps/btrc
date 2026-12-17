@@ -5,6 +5,10 @@
 #include <limits.h>
 #include <string.h>
 
+#ifndef BTRC_FWD_BtrcWaylandEventQueue
+#define BTRC_FWD_BtrcWaylandEventQueue
+typedef struct BtrcWaylandEventQueue BtrcWaylandEventQueue;
+#endif
 #ifndef BTRC_FWD_BtrcWaylandPopup
 #define BTRC_FWD_BtrcWaylandPopup
 typedef struct BtrcWaylandPopup BtrcWaylandPopup;
@@ -53,6 +57,10 @@ typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 btrc_ZQ
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0;
 #endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0;
@@ -89,7 +97,8 @@ enum {
     WINDOW_IMAGE_DESCRIPTION,
     WINDOW_IMAGE_INFO,
     WINDOW_BUFFER,
-    WINDOW_BUFFER_POOL
+    WINDOW_BUFFER_POOL,
+    WINDOW_REGISTRY
 };
 
 enum {
@@ -99,6 +108,10 @@ enum {
     GLOBAL_SHELL,
     GLOBAL_COLOR,
     GLOBAL_EFFECT
+};
+
+enum {
+    WINDOW_EVENT_CAPACITY = 65536
 };
 
 #ifndef BTRC_DECL_btrc_Span_int
@@ -133,6 +146,14 @@ struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0 {
+    const BtrcShimEvent* data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0
 struct btrc_ZQgb8_5370616ek1t56_b40_427472635761796c616e64506978656c52656374p0n0o0a0q1k0 {
@@ -150,6 +171,11 @@ struct BtrcFullscreenUpdate {
 struct BtrcWindowRing {
     int head;
     int count;
+};
+
+struct BtrcWaylandEventQueue {
+    BtrcWindowRing ring;
+    BtrcShimEvent events[65536];
 };
 
 struct BtrcWaylandGPUView {
@@ -255,15 +281,23 @@ static inline int windowConfiguredExtent(int configured, int requested, int inse
 static inline BtrcFullscreenUpdate windowFullscreenUpdate(bool current, bool configured, bool asked, bool wanted, bool syncing, bool settling);
 static inline bool windowMenuPixels(int width, int height, int scale, int anchorWidth, int anchorHeight, size_t count);
 static inline void windowPopupAxis(int* position, int* extent, int parent, int inset);
+static inline BtrcWaylandEventQueue* newEventQueue(void);
 static inline int windowEventLimit(bool direct);
 static inline int windowEventIndex(const BtrcWindowRing* queue, int offset);
 static inline int windowEventReserve(BtrcWindowRing* queue, bool direct);
 static inline int windowEventTake(BtrcWindowRing* queue);
 static inline bool windowMergeMotion(bool absolute, bool relative, float* x, float* y, float nextX, float nextY);
 static inline bool windowCoalesce(BtrcShimEvent* last, const BtrcShimEvent* event);
+static inline int windowCountRun(btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0 events, unsigned int first, unsigned int last);
 static inline int windowCountEvents(const BtrcWindowRing* ring, const BtrcShimEvent* events, unsigned int first, unsigned int last);
 static inline bool windowRouteInput(const BtrcShimEvent* event);
 static inline bool windowDeliveredValue(const BtrcShimEvent* event);
+static inline bool appendEvent(BtrcWaylandDisplay* d, BtrcShimEvent event, const char* text, bool direct);
+bool btrcWaylandQueueEvent(BtrcWaylandDisplay* d, BtrcShimEvent event);
+bool btrcWaylandDisplayPushDirect(BtrcWaylandDisplay* d, const BtrcShimEvent* event, const char* text);
+int btrcWaylandDisplayQueued(BtrcWaylandDisplay* d, unsigned int firstType, unsigned int lastType);
+void btrcWaylandDisplayFlush(BtrcWaylandDisplay* d);
+bool btrcWaylandDisplayPop(BtrcWaylandDisplay* d, BtrcShimEvent* event);
 static inline bool windowMenuBarSize(const BtrcWaylandWindow* w, int height, bool painter);
 static inline bool windowUpdateMenuBar(BtrcWaylandWindow* w, int height);
 static inline bool windowEvent(BtrcWaylandWindow* w, unsigned int type, int a, int b);
@@ -381,6 +415,12 @@ double btrcWaylandWindowPotentialEdrHeadroom(const BtrcWaylandWindow* w);
 double btrcWaylandWindowCurrentEdrHeadroom(const BtrcWaylandWindow* w);
 static inline void windowDetach(BtrcWaylandWindow* w);
 static inline void windowReleaseSurface(BtrcWaylandWindow* w);
+void btrcWaylandWindowDestroy(BtrcWaylandWindow* w);
+void btrcWaylandDisplayClose(BtrcWaylandDisplay* d);
+BtrcWaylandDisplay* btrcWaylandDisplayOpen(void);
+int btrcWaylandDisplayPoll(BtrcWaylandDisplay* d, int timeout);
+bool btrcWaylandDisplayWake(BtrcWaylandDisplay* d);
+const char* btrcWaylandDisplayError(BtrcWaylandDisplay* d);
 static inline bool WindowPolicy___btrc_span_copy_from_btrc_Span_int(btrc_Span_int dst, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 src);
 static inline bool WindowPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 src);
 
@@ -959,8 +999,17 @@ static inline void windowPopupAxis(int* position, int* extent, int parent, int i
     return;
 }
 
+static inline BtrcWaylandEventQueue* newEventQueue(void) {
+    BtrcWaylandEventQueue* queue = ((BtrcWaylandEventQueue*)malloc(sizeof(BtrcWaylandEventQueue)));
+    if (queue != NULL) {
+        (void)((queue->ring.head = 0));
+        (void)((queue->ring.count = 0));
+    }
+    return queue;
+}
+
 static inline int windowEventLimit(bool direct) {
-    return (direct ? 16384 : 65536);
+    return (direct ? 16384 : WINDOW_EVENT_CAPACITY);
 }
 
 static inline int windowEventIndex(const BtrcWindowRing* queue, int offset) {
@@ -1031,24 +1080,47 @@ static inline bool windowCoalesce(BtrcShimEvent* last, const BtrcShimEvent* even
     return true;
 }
 
-static inline int windowCountEvents(const BtrcWindowRing* ring, const BtrcShimEvent* events, unsigned int first, unsigned int last) {
+static inline int windowCountRun(btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0 events, unsigned int first, unsigned int last) {
     int count = 0;
-    {
-        int i = 0;
-        for (; (i < ring->count); ((void)(i++))) {
-            const BtrcShimEvent* __btrc_call_operand_1;
-            int __btrc_call_operand_2;
-            BtrcShimEvent __btrc_call_result_3;
-            (void)((__btrc_call_operand_1 = events));
-            (void)((__btrc_call_operand_2 = windowEventIndex(ring, i)));
-            (void)((__btrc_call_result_3 = __btrc_call_operand_1[__btrc_call_operand_2]));
-            unsigned int type = __btrc_call_result_3.type;
-            if ((type >= first) && (type <= last)) {
-                (void)((count++));
-            }
+    btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0 __span_1 = events;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const BtrcShimEvent event = __span_1.data[__i_2];
+        (void)(event);
+        if ((event.type >= first) && (event.type <= last)) {
+            (void)((count++));
         }
     }
     return count;
+}
+
+static inline int windowCountEvents(const BtrcWindowRing* ring, const BtrcShimEvent* events, unsigned int first, unsigned int last) {
+    int length = (WINDOW_EVENT_CAPACITY - ring->head);
+    if (length > ring->count) {
+        (void)((length = ring->count));
+    }
+    int __btrc_call_operand_5;
+    int __btrc_call_operand_10;
+    int __btrc_call_result_11;
+    btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0 __btrc_call_operand_1;
+    unsigned int __btrc_call_operand_2;
+    unsigned int __btrc_call_operand_3;
+    int __btrc_call_result_4;
+    btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0 __btrc_call_operand_6;
+    unsigned int __btrc_call_operand_7;
+    unsigned int __btrc_call_operand_8;
+    int __btrc_call_result_9;
+    (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0){.data = (events + ring->head), .length = ((size_t)length)}));
+    (void)((__btrc_call_operand_2 = first));
+    (void)((__btrc_call_operand_3 = last));
+    (void)((__btrc_call_result_4 = windowCountRun(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    (void)((__btrc_call_operand_5 = __btrc_call_result_4));
+    (void)((__btrc_call_operand_6 = (btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0){.data = events, .length = ((size_t)(ring->count - length))}));
+    (void)((__btrc_call_operand_7 = first));
+    (void)((__btrc_call_operand_8 = last));
+    (void)((__btrc_call_result_9 = windowCountRun(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+    (void)((__btrc_call_operand_10 = __btrc_call_result_9));
+    (void)((__btrc_call_result_11 = (__btrc_call_operand_5 + __btrc_call_operand_10)));
+    return __btrc_call_result_11;
 }
 
 static inline bool windowRouteInput(const BtrcShimEvent* event) {
@@ -1057,6 +1129,197 @@ static inline bool windowRouteInput(const BtrcShimEvent* event) {
 
 static inline bool windowDeliveredValue(const BtrcShimEvent* event) {
     return ((event->data2 == 1) && ((((unsigned int)event->type) == ((unsigned int)BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED)) || ((((unsigned int)event->type) == ((unsigned int)BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED)) && (event->data1 == BTRC_SHIM_SLIDER_ASSISTIVE_VALUE))));
+}
+
+static inline bool appendEvent(BtrcWaylandDisplay* d, BtrcShimEvent event, const char* text, bool direct) {
+    char* copy = ((text != NULL) ? strdup(text) : NULL);
+    if ((text != NULL) && (copy == NULL)) {
+        return false;
+    }
+    (void)(windowQueueLock(d));
+    if (d->queue == NULL) {
+        BtrcWaylandDisplay* __btrc_call_operand_1;
+        BtrcWaylandEventQueue* __btrc_call_result_2;
+        (void)((__btrc_call_operand_1 = d));
+        BtrcWaylandEventQueue* __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = newEventQueue()));
+        (void)((__btrc_call_result_2 = (__btrc_call_operand_1->queue = __btrc_call_result_3)));
+        (void)(__btrc_call_result_2);
+    }
+    BtrcWaylandEventQueue* queue = d->queue;
+    bool merged = false;
+    if (((queue != NULL) && (!direct)) && (queue->ring.count > 0)) {
+        int last = windowEventIndex((&queue->ring), (queue->ring.count - 1));
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = windowCoalesce((&queue->events[last]), (&event))));
+        (void)((merged = __btrc_call_result_4));
+    }
+    int __btrc_cond_value_5;
+    if ((queue != NULL) && (!merged)) {
+        int __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = windowEventReserve((&queue->ring), direct)));
+        __btrc_cond_value_5 = __btrc_call_result_6;
+    } else {
+        __btrc_cond_value_5 = (-1);
+    }
+    int index = __btrc_cond_value_5;
+    if (index >= 0) {
+        if (event.timestampNs == 0ULL) {
+            unsigned long long __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = monotonicTicksNS()));
+            (void)((event.timestampNs = __btrc_call_result_7));
+        }
+        (void)((event.text = copy));
+        BtrcShimEvent* __btrc_storage_receiver_8;
+        int __btrc_storage_index_9;
+        (void)(((__btrc_storage_receiver_8 = queue->events), (__btrc_storage_index_9 = index), (__btrc_storage_receiver_8[__btrc_storage_index_9] = event)));
+    }
+    (void)(windowQueueUnlock(d));
+    if (index < 0) {
+        (void)(free(copy));
+    }
+    return (merged || (index >= 0));
+}
+
+bool btrcWaylandQueueEvent(BtrcWaylandDisplay* d, BtrcShimEvent event) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = acceptsEvent(d, (&event))));
+    if (!__btrc_call_result_1) {
+        return true;
+    }
+    if (((unsigned int)event.type) == ((unsigned int)BTRC_SHIM_EVENT_CONTROL_TEXT_CHANGED)) {
+        (void)(windowAccessibilityChanged(d));
+    }
+    if ((((unsigned int)event.type) != ((unsigned int)BTRC_SHIM_EVENT_USER)) && (((unsigned int)event.type) != ((unsigned int)BTRC_SHIM_EVENT_WINDOW_EXPOSED))) {
+        (void)((d->arrivals++));
+    }
+    bool consumed = false;
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = windowFilterModal(d, (&event), (&consumed))));
+    if (!__btrc_call_result_2) {
+        (void)((d->failed = true));
+        return false;
+    }
+    if (consumed) {
+        return true;
+    }
+    bool __btrc_cond_value_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = windowRouteInput((&event))));
+    __btrc_cond_value_3 = (!(!__btrc_call_result_4));
+    if (__btrc_cond_value_3) {
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = windowDispatchInput(d, (&event), (&consumed))));
+        __btrc_cond_value_3 = (!(!(!__btrc_call_result_5)));
+    }
+    if (__btrc_cond_value_3) {
+        (void)((d->failed = true));
+        return false;
+    }
+    bool __btrc_cond_value_6;
+    __btrc_cond_value_6 = (!(!consumed));
+    if (!__btrc_cond_value_6) {
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = appendEvent(d, event, event.text, false)));
+        __btrc_cond_value_6 = (!(!__btrc_call_result_7));
+    }
+    if (__btrc_cond_value_6) {
+        return true;
+    }
+    (void)((d->failed = true));
+    return false;
+}
+
+bool btrcWaylandDisplayPushDirect(BtrcWaylandDisplay* d, const BtrcShimEvent* event, const char* text) {
+    bool __btrc_cond_value_1;
+    bool __btrc_cond_value_2;
+    __btrc_cond_value_2 = (!(!((d == NULL) || (event == NULL))));
+    if (!__btrc_cond_value_2) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = acceptsEvent(d, event)));
+        __btrc_cond_value_2 = (!(!(!__btrc_call_result_3)));
+    }
+    __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = appendEvent(d, (*event), text, true)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_4)));
+    }
+    if (__btrc_cond_value_1) {
+        return false;
+    }
+    (void)(btrcWaylandDisplayWake(d));
+    return true;
+}
+
+int btrcWaylandDisplayQueued(BtrcWaylandDisplay* d, unsigned int firstType, unsigned int lastType) {
+    if (d == NULL) {
+        return 0;
+    }
+    (void)(windowQueueLock(d));
+    const BtrcWaylandEventQueue* queue = d->queue;
+    int __btrc_cond_value_1;
+    if (queue != NULL) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = windowCountEvents((&queue->ring), queue->events, firstType, lastType)));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    } else {
+        __btrc_cond_value_1 = 0;
+    }
+    int count = __btrc_cond_value_1;
+    (void)(windowQueueUnlock(d));
+    return count;
+}
+
+void btrcWaylandDisplayFlush(BtrcWaylandDisplay* d) {
+    if (d == NULL) {
+        return;
+    }
+    (void)(windowQueueLock(d));
+    BtrcWaylandEventQueue* queue = d->queue;
+    (void)((d->queue = NULL));
+    (void)(windowQueueUnlock(d));
+    if (queue == NULL) {
+        return;
+    }
+    while (queue->ring.count > 0) {
+        int index = windowEventTake((&queue->ring));
+        (void)(free(((char*)queue->events[index].text)));
+    }
+    (void)(free(queue));
+    return;
+}
+
+bool btrcWaylandDisplayPop(BtrcWaylandDisplay* d, BtrcShimEvent* event) {
+    if (event == NULL) {
+        return false;
+    }
+    (void)(windowQueueLock(d));
+    BtrcWaylandEventQueue* queue = d->queue;
+    int __btrc_cond_value_1;
+    if (queue != NULL) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = windowEventTake((&queue->ring))));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    } else {
+        __btrc_cond_value_1 = (-1);
+    }
+    int index = __btrc_cond_value_1;
+    if (index >= 0) {
+        (void)(((*event) = queue->events[index]));
+    }
+    (void)(windowQueueUnlock(d));
+    if (index < 0) {
+        return false;
+    }
+    (void)(free(d->lastText));
+    (void)((d->lastText = ((char*)event->text)));
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = windowDeliveredValue(event)));
+    if (__btrc_call_result_3) {
+        (void)((d->accessibilityValuePending = false));
+    }
+    return true;
 }
 
 static inline bool windowMenuBarSize(const BtrcWaylandWindow* w, int height, bool painter) {
@@ -4558,6 +4821,178 @@ static inline void windowReleaseSurface(BtrcWaylandWindow* w) {
     (void)(free(w->title));
     (void)(free(w));
     return;
+}
+
+void btrcWaylandWindowDestroy(BtrcWaylandWindow* w) {
+    if (w == NULL) {
+        return;
+    }
+    (void)(windowDetach(w));
+    (void)(btrcWaylandSeatForget(w->display, w));
+    (void)((w->displayFrameActive = false));
+    (void)(windowCancelFrames(w));
+    (void)(windowReleaseCursor(w));
+    (void)(windowReleaseSurface(w));
+    return;
+}
+
+void btrcWaylandDisplayClose(BtrcWaylandDisplay* d) {
+    if (d == NULL) {
+        return;
+    }
+    while (d->windows != NULL) {
+        (void)(btrcWaylandWindowDestroy(d->windows));
+    }
+    while (d->outputs != NULL) {
+        (void)(removeOutput(d, d->outputs->name));
+    }
+    (void)(destroyRequest(d->wire, d->colorManager, 0));
+    (void)(destroyRequest(d->wire, d->effectManager, 0));
+    (void)(btrcWaylandRetire(d->wire, d->blurManager));
+    (void)(destroyRequest(d->wire, d->fractionalScaleManager, 0));
+    (void)(destroyRequest(d->wire, d->viewporter, 0));
+    (void)(btrcWaylandSeatsClose(d));
+    (void)(destroyRequest(d->wire, d->pointerConstraints, 0));
+    (void)(destroyRequest(d->wire, d->relativePointerManager, 0));
+    (void)(destroyRequest(d->wire, d->shortcutsInhibitManager, 0));
+    (void)(btrcWaylandClipboardStop(d));
+    (void)(btrcWaylandDisplayFlush(d));
+    (void)(free(d->lastText));
+    (void)(btrcWaylandDisconnect(d->wire));
+    (void)(windowDestroyLock(d));
+    (void)(free(d));
+    return;
+}
+
+BtrcWaylandDisplay* btrcWaylandDisplayOpen(void) {
+    BtrcWaylandDisplay* d = windowAllocateDisplay();
+    if (d == NULL) {
+        return NULL;
+    }
+    BtrcWaylandDisplay* __btrc_call_operand_1;
+    BtrcWaylandWire* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = d));
+    BtrcWaylandWire* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = btrcWaylandConnect()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->wire = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    if (d->wire == NULL) {
+        (void)(windowDestroyLock(d));
+        (void)(free(d));
+        return NULL;
+    }
+    BtrcWaylandDisplay* __btrc_call_operand_4;
+    BtrcWaylandEventQueue* __btrc_call_result_5;
+    (void)((__btrc_call_operand_4 = d));
+    BtrcWaylandEventQueue* __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = newEventQueue()));
+    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->queue = __btrc_call_result_6)));
+    (void)(__btrc_call_result_5);
+    if (d->queue == NULL) {
+        (void)(btrcWaylandDisconnect(d->wire));
+        (void)(windowDestroyLock(d));
+        (void)(free(d));
+        return NULL;
+    }
+    BtrcWaylandDisplay* __btrc_call_operand_7;
+    uint32_t __btrc_call_result_8;
+    (void)((__btrc_call_operand_7 = d));
+    uint32_t __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = windowObject(d->wire, d, WINDOW_REGISTRY)));
+    (void)((__btrc_call_result_8 = (__btrc_call_operand_7->registry = __btrc_call_result_9)));
+    (void)(__btrc_call_result_8);
+    bool __btrc_cond_value_10;
+    bool __btrc_cond_value_11;
+    bool __btrc_cond_value_12;
+    bool __btrc_cond_value_13;
+    __btrc_cond_value_13 = (!(!(((unsigned int)d->registry) == ((unsigned int)0U))));
+    if (!__btrc_cond_value_13) {
+        bool __btrc_call_result_14;
+        (void)((__btrc_call_result_14 = windowSendId(d->wire, 1U, 1U, d->registry)));
+        __btrc_cond_value_13 = (!(!(!__btrc_call_result_14)));
+    }
+    __btrc_cond_value_12 = (!(!__btrc_cond_value_13));
+    if (!__btrc_cond_value_12) {
+        bool __btrc_call_result_15;
+        (void)((__btrc_call_result_15 = btrcWaylandRoundtrip(d->wire, 5000)));
+        __btrc_cond_value_12 = (!(!(!__btrc_call_result_15)));
+    }
+    __btrc_cond_value_11 = (!(!(((__btrc_cond_value_12 || (((unsigned int)d->compositor) == ((unsigned int)0U))) || (((unsigned int)d->shm) == ((unsigned int)0U))) || (((unsigned int)d->shell) == ((unsigned int)0U)))));
+    if (!__btrc_cond_value_11) {
+        bool __btrc_call_result_16;
+        (void)((__btrc_call_result_16 = btrcWaylandRoundtrip(d->wire, 5000)));
+        __btrc_cond_value_11 = (!(!(!__btrc_call_result_16)));
+    }
+    __btrc_cond_value_10 = (!(!__btrc_cond_value_11));
+    if (!__btrc_cond_value_10) {
+        bool __btrc_cond_value_17;
+        __btrc_cond_value_17 = (!(!(((unsigned int)d->colorManager) != ((unsigned int)0U))));
+        if (__btrc_cond_value_17) {
+            bool __btrc_call_result_18;
+            (void)((__btrc_call_result_18 = btrcWaylandRoundtrip(d->wire, 5000)));
+            __btrc_cond_value_17 = (!(!(!__btrc_call_result_18)));
+        }
+        __btrc_cond_value_10 = (!(!__btrc_cond_value_17));
+    }
+    if (__btrc_cond_value_10) {
+        (void)(btrcWaylandDisplayClose(d));
+        (void)(windowProtocolError());
+        return NULL;
+    }
+    return d;
+}
+
+int btrcWaylandDisplayPoll(BtrcWaylandDisplay* d, int timeout) {
+    if (d->failed) {
+        return (-1);
+    }
+    int dispatched = windowServiceAccessibility(d, (&timeout));
+    BtrcWaylandWire* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = d->wire));
+    (void)((__btrc_call_operand_2 = btrcWaylandRepeatTimeout(d, ((dispatched != 0) ? 0 : timeout))));
+    (void)((__btrc_call_result_3 = btrcWaylandPoll(__btrc_call_operand_1, __btrc_call_operand_2)));
+    int result = __btrc_call_result_3;
+    if (result < 0) {
+        return (-1);
+    }
+    if (result == 2) {
+        BtrcShimEvent wake = (BtrcShimEvent){0};
+        (void)((wake.type = BTRC_SHIM_EVENT_USER));
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = btrcWaylandQueueEvent(d, wake)));
+        if (!__btrc_call_result_4) {
+            return (-1);
+        }
+    }
+    (void)(btrcWaylandClipboardTransfers(d));
+    int repeated = btrcWaylandSendRepeats(d);
+    if (repeated < 0) {
+        return repeated;
+    }
+    if (result != 0) {
+        return result;
+    }
+    return ((repeated != 0) ? repeated : dispatched);
+}
+
+bool btrcWaylandDisplayWake(BtrcWaylandDisplay* d) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcWaylandWake(d->wire)));
+    return __btrc_call_result_1;
+}
+
+const char* btrcWaylandDisplayError(BtrcWaylandDisplay* d) {
+    const char* __btrc_cond_value_1;
+    if (d->failed) {
+        __btrc_cond_value_1 = "Wayland window or event allocation failed";
+    } else {
+        const char* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcWaylandError(d->wire)));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    }
+    return __btrc_cond_value_1;
 }
 
 static inline bool WindowPolicy___btrc_span_copy_from_btrc_Span_int(btrc_Span_int dst, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 src) {

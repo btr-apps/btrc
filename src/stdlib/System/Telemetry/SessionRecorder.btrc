@@ -4,7 +4,7 @@
 //! allocations, zero locks, and zero I/O. When enabled, events enter lock-safe
 //! bounded queues (`ConcurrentQueue`) and flush in batches on the shared I/O
 //! lane via a single process-wide `TelemetryAsyncWorker`, so UI and audio
-//! threads never open, write, or close SQLite synchronously.
+//! threads never open, write, or close the store synchronously.
 
 import Library.Core.Collections.Vector;
 import Library.Core.Commands.Command;
@@ -42,6 +42,12 @@ class TelemetryAsyncWorker implements ITaskHandler {
 		var created = TelemetryAsyncWorker();
 		TelemetryAsyncWorker._shared = created;
 		return created;
+	}
+
+	/// Whether any recorder has a queued or in-flight background write.
+	class bool hasPending() {
+		var worker = TelemetryAsyncWorker._shared;
+		return worker != null && (worker._inFlight.load(MemoryOrder.ACQUIRE) || worker._queue.length > 0);
 	}
 
 	private void ensureRegistered() {
@@ -252,28 +258,28 @@ class SessionRecorder implements ICommandObserver {
 		return SessionRecorder(false, record, null, false, 32, 16, false, false, "", 0LL);
 	}
 
-	/// Opens an active recorder writing into `sink`, or a local `SQLiteSessionSink` when `sink` is null.
+	/// Opens an active recorder writing into `sink`, or a local `LocalSessionSink` when `sink` is null.
 	///
 	/// @param options session metadata and buffering options
-	/// @param sink optional custom sink; null opens a local SQLite WAL store
+	/// @param sink optional custom sink; null opens a local event store
 	/// @returns an open active recorder
 	class SessionRecorder open(SessionOptions options, ISessionSink? sink = null) {
 		var record = SessionRecorder.buildRecord(options);
 		if (sink != null) {
 			return SessionRecorder(true, record, sink, false, options.batchSize, options.queueCapacity, options.useAsyncScheduler, false, "", options.maxBytes);
 		}
-		ISessionSink owned = SQLiteSessionSink.open(options.databasePath, options.maxBytes);
+		ISessionSink owned = LocalSessionSink.open(options.databasePath, options.maxBytes);
 		return SessionRecorder(true, record, owned, true, options.batchSize, options.queueCapacity, options.useAsyncScheduler, false, options.databasePath, options.maxBytes);
 	}
 
-	/// Opens an active recorder whose local SQLite WAL store is opened and written
+	/// Opens an active recorder whose local event store is opened and written
 	/// asynchronously on `TaskScheduler.shared()`'s I/O lane.
 	///
-	/// Non-blocking and `@ui`-safe: never touches SQLite or the filesystem on the
+	/// Non-blocking and `@ui`-safe: never touches the filesystem on the
 	/// calling thread.
 	///
 	/// @param options session metadata and buffering options
-	/// @returns an active recorder backed by deferred background SQLite I/O
+	/// @returns an active recorder backed by deferred background disk I/O
 	class SessionRecorder openAsync(SessionOptions options) {
 		var record = SessionRecorder.buildRecord(options);
 		return SessionRecorder(true, record, null, true, options.batchSize, options.queueCapacity, true, true, options.databasePath, options.maxBytes);
@@ -307,7 +313,7 @@ class SessionRecorder implements ICommandObserver {
 
 	private void ensureSinkOpened() {
 		if (!self._pendingOpen || self._sink != null) { return; }
-		ISessionSink opened = SQLiteSessionSink.open(self._pendingDbPath, self._pendingMaxBytes);
+		ISessionSink opened = LocalSessionSink.open(self._pendingDbPath, self._pendingMaxBytes);
 		opened.writeSession(self._session);
 		self._sink = opened;
 		self._ownsSink = true;

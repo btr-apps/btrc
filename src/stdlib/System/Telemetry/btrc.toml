@@ -6,7 +6,6 @@ exports = ["SessionRecorder", "SessionStore", "Telemetry"]
 
 [dependencies]
 Core = { path = "../../Core" }
-Data_SQLite = { path = "../../Data/SQLite" }
 System_Concurrency = { path = "../Concurrency" }
 System_FileSystem = { path = "../FileSystem" }
 System_Platform = { path = "../Platform" }

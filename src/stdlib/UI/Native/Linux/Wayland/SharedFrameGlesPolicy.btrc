@@ -10,6 +10,14 @@ struct Device {
 	bool modifiers;
 };
 
+// Library availability survives device replacement. The application
+// thread resolves the symbols only when it first needs a capture.
+enum { GLES_UNTRIED, GLES_UNAVAILABLE, GLES_READY };
+struct GlesCapture {
+	int libraries;
+	struct Device device;
+};
+
 struct Previous {
 	void* display;
 	void* draw;
@@ -28,21 +36,24 @@ struct FrameConversion {
 };
 
 @noThrow size_t strlen(const char* text);
-@noThrow bool load();
+@noThrow bool loadAll();
 @noThrow int queryDevices(void** handles, int capacity);
 @noThrow void* malloc(size_t bytes);
 @noThrow void free(void* memory);
-@noThrow struct Device* captureDevice();
-@noThrow void* openDisplay(void* handle);
+@noThrow struct GlesCapture* captureState();
+@noThrow bool hasRenderNode(void* handle);
+@noThrow void* deviceDisplay(void* handle);
+@noThrow bool initializeDisplay(void* display);
+@noThrow bool bindGles();
 @noThrow const char* displayExtensions(void* display);
 @noThrow void* openContext(void* display);
 @noThrow void closeContext(void* display, void* context);
 @noThrow void closeDisplay(void* display);
-@noThrow bool activate(const struct Device* device, struct Previous* previous);
-@noThrow void restore(const struct Previous* previous, void* display);
+@noThrow void currentBinding(struct Previous* previous);
+@noThrow bool makeCurrent(void* display, void* draw, void* read, void* context);
 @noThrow const char* textureExtensions(int* limit);
-@noThrow unsigned int vertexShader();
-@noThrow unsigned int fragmentShader(bool conversion);
+@noThrow unsigned int createShader(bool vertex);
+@noThrow bool compileShader(unsigned int shader, bool vertex, bool conversion);
 @noThrow void deleteShader(unsigned int shader);
 @noThrow unsigned int createProgram();
 @noThrow bool linkProgram(unsigned int program, unsigned int vertex, unsigned int fragment);
@@ -76,10 +87,19 @@ bool listed(const char* extensions, const char* name) {
 }
 
 @noThrow
+unsigned int buildShader(bool vertex, bool conversion) {
+	var shader = createShader(vertex);
+	if (shader == 0U) { return 0U; }
+	if (compileShader(shader, vertex, conversion)) { return shader; }
+	deleteShader(shader);
+	return 0U;
+}
+
+@noThrow
 unsigned int buildProgram(bool conversion) {
-	var vertex = vertexShader();
+	var vertex = buildShader(true, false);
 	if (vertex == 0U) { return 0U; }
-	var fragment = fragmentShader(conversion);
+	var fragment = buildShader(false, conversion);
 	if (fragment == 0U) { deleteShader(vertex); return 0U; }
 	var program = createProgram();
 	bool linked = program != 0U && linkProgram(program, vertex, fragment);
@@ -115,6 +135,21 @@ enum {
 };
 
 @noThrow
+bool activate(const struct Device* device, struct Previous* previous) {
+	currentBinding(previous);
+	return makeCurrent(device->display, null, null, device->context);
+}
+
+@noThrow
+void restore(const struct Previous* previous, void* display) {
+	if (previous->display) {
+		makeCurrent(previous->display, previous->draw, previous->read, previous->context);
+	} else {
+		makeCurrent(display, null, null, null);
+	}
+}
+
+@noThrow
 void closeDevice(struct Device* device) {
 	if (device->context) { closeContext(device->display, device->context); }
 	if (device->display) { closeDisplay(device->display); }
@@ -127,7 +162,7 @@ void closeDevice(struct Device* device) {
 @noThrow
 bool prepareDevice(struct Device* device) {
 	const char* extensions = displayExtensions(device->display);
-	if (!supportsDmaBuf(extensions)) { return false; }
+	if (!supportsDmaBuf(extensions) || !bindGles()) { return false; }
 	device->modifiers = listed(extensions, "EGL_EXT_image_dma_buf_import_modifiers");
 	device->context = openContext(device->display);
 	struct Previous previous;
@@ -143,10 +178,11 @@ bool prepareDevice(struct Device* device) {
 
 @noThrow
 bool openDevice(void* handle, struct Device* device) {
+	if (!hasRenderNode(handle)) { return false; }
 	struct Device opening = {};
 	opening.handle = handle;
-	opening.display = openDisplay(handle);
-	if (!opening.display) { return false; }
+	opening.display = deviceDisplay(handle);
+	if (!opening.display || !initializeDisplay(opening.display)) { return false; }
 	if (!prepareDevice(&opening)) { closeDevice(&opening); return false; }
 	*device = opening;
 	return true;
@@ -197,6 +233,13 @@ int32_t frameLow(uint64_t value) {
 	return bits <= 0x7fffffffU ? (int32_t)bits : (int32_t)((long long)bits - 4294967296LL);
 }
 
+// Keep a failed append at the end so the terminator check rejects it.
+@noThrow
+size_t frameAttribute(Span<int32_t> fields, size_t at, int32_t key, int32_t value) {
+	if (!fields.trySet(at, key) || !fields.trySet(at + (size_t)1, value)) { return fields.length; }
+	return at + (size_t)2;
+}
+
 // A single plane is always plane zero in its EGLImage. The fourth
 // descriptor and the modifier pairs were added by the modifier extension.
 @noThrow
@@ -208,38 +251,32 @@ void* importPlanes(const struct Device* device, const struct BtrcDmaBufFrame* fr
 	if (modifier && header->modifier != 0 && !device->modifiers) { return null; }
 	// Three image pairs, five pairs per plane, two color hints and a terminator.
 	int32_t attributes[6 + 4 * 10 + 4 + 1];
-	int n = 0;
-	attributes[n++] = EGL_WIDTH;
-	attributes[n++] = (int32_t)width;
-	attributes[n++] = EGL_HEIGHT;
-	attributes[n++] = (int32_t)height;
-	attributes[n++] = EGL_LINUX_DRM_FOURCC_EXT;
-	attributes[n++] = frameLow(fourcc);
-	for (uint32_t i = 0U; i < count && first + i < header->planes && i < 4U; i++) {
+	Span<int32_t> fields = Span(attributes);
+	size_t n = frameAttribute(fields, (size_t)0, EGL_WIDTH, (int32_t)width);
+	n = frameAttribute(fields, n, EGL_HEIGHT, (int32_t)height);
+	n = frameAttribute(fields, n, EGL_LINUX_DRM_FOURCC_EXT, frameLow(fourcc));
+	if (header->planes > 4U || first >= header->planes || count == 0U || count > header->planes - first) { return null; }
+	for (uint32_t i = 0U; i < count; i++) {
 		uint32_t plane = first + i;
 		int base = i == 3U ? 0x3440 : 0x3272 + (int)i * 3;
-		attributes[n++] = base;
-		attributes[n++] = frame->fd[plane];
-		attributes[n++] = base + 1;
-		attributes[n++] = frameLow(header->plane[plane].offset);
-		attributes[n++] = base + 2;
-		attributes[n++] = frameLow(header->plane[plane].stride);
+		n = frameAttribute(fields, n, base, frame->fd[plane]);
+		n = frameAttribute(fields, n, base + 1, frameLow(header->plane[plane].offset));
+		n = frameAttribute(fields, n, base + 2, frameLow(header->plane[plane].stride));
 		if (modifier && device->modifiers) {
-			attributes[n++] = 0x3443 + (int)i * 2;
-			attributes[n++] = frameLow(header->modifier);
-			attributes[n++] = 0x3444 + (int)i * 2;
-			attributes[n++] = frameLow(header->modifier >> 32);
+			int key = 0x3443 + (int)i * 2;
+			n = frameAttribute(fields, n, key, frameLow(header->modifier));
+			n = frameAttribute(fields, n, key + 1, frameLow(header->modifier >> 32));
 		}
 	}
 	if (hinted) {
 		uint32_t encoding = frame->extension.encoding;
-		attributes[n++] = EGL_YUV_COLOR_SPACE_HINT_EXT;
-		attributes[n++] = encoding == FRAME_BT601 ? EGL_ITU_REC601_EXT :
+		int space = encoding == FRAME_BT601 ? EGL_ITU_REC601_EXT :
 			encoding == FRAME_BT2020 ? EGL_ITU_REC2020_EXT : EGL_ITU_REC709_EXT;
-		attributes[n++] = EGL_SAMPLE_RANGE_HINT_EXT;
-		attributes[n++] = frame->extension.range == FRAME_FULL ? EGL_YUV_FULL_RANGE_EXT : EGL_YUV_NARROW_RANGE_EXT;
+		int range = frame->extension.range == FRAME_FULL ? EGL_YUV_FULL_RANGE_EXT : EGL_YUV_NARROW_RANGE_EXT;
+		n = frameAttribute(fields, n, EGL_YUV_COLOR_SPACE_HINT_EXT, space);
+		n = frameAttribute(fields, n, EGL_SAMPLE_RANGE_HINT_EXT, range);
 	}
-	attributes[n] = EGL_NONE;
+	if (!fields.trySet(n, EGL_NONE)) { return null; }
 	return createImage(device->display, attributes);
 }
 
@@ -300,13 +337,19 @@ unsigned char* readOn(const struct Device* device, const struct BtrcDmaBufFrame*
 
 @noThrow
 unsigned char* btrcLinuxFrameReadGles(const struct BtrcDmaBufFrame* frame, bool* planes) {
-	struct Device* device = captureDevice();
 	*planes = false;
 	uint32_t fourcc = frame->header.fourcc;
 	bool yuv = fourcc == FRAME_NV12 || fourcc == FRAME_P010;
 	if (!yuv && !frameEightBit(fourcc) && !frameHasAlpha(fourcc) &&
 		fourcc != FRAME_XRGB2101010 && fourcc != FRAME_XBGR2101010) { return null; }
-	if (frame->header.planes < 1U || frame->header.planes > 4U || !load()) { return null; }
+	if (frame->header.planes < 1U || frame->header.planes > 4U) { return null; }
+	var capture = captureState();
+	if (capture->libraries == GLES_UNTRIED) {
+		capture->libraries = GLES_UNAVAILABLE;
+		if (loadAll()) { capture->libraries = GLES_READY; }
+	}
+	if (capture->libraries != GLES_READY) { return null; }
+	var device = &capture->device;
 	if (device->display != null) {
 		unsigned char* current = readOn(device, frame, yuv, planes);
 		if (current != null) { return current; }

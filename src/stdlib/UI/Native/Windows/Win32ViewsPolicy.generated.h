@@ -53,6 +53,10 @@ typedef struct Pane Pane;
 #define BTRC_FWD_SplitItem
 typedef struct SplitItem SplitItem;
 #endif
+#ifndef BTRC_FWD_WinDivider
+#define BTRC_FWD_WinDivider
+typedef struct WinDivider WinDivider;
+#endif
 #ifndef BTRC_FWD_WinSplit
 #define BTRC_FWD_WinSplit
 typedef struct WinSplit WinSplit;
@@ -169,6 +173,10 @@ typedef struct btrc_Span_Tab btrc_Span_Tab;
 #define BTRC_FWD_btrc_Span_ToolItem
 typedef struct btrc_Span_ToolItem btrc_Span_ToolItem;
 #endif
+#ifndef BTRC_FWD_btrc_Span_WinDivider
+#define BTRC_FWD_btrc_Span_WinDivider
+typedef struct btrc_Span_WinDivider btrc_Span_WinDivider;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t34_b18_57696e53796d626f6cp0n0o0a0q1k0;
@@ -228,6 +236,20 @@ enum {
 };
 
 enum {
+    WIN_KEY_TAB = 9,
+    WIN_KEY_RETURN = 13,
+    WIN_KEY_ESCAPE = 27,
+    WIN_KEY_LEFT = 37,
+    WIN_KEY_RIGHT = 39
+};
+
+enum {
+    WIN_EDIT_OPEN,
+    WIN_EDIT_SAVE,
+    WIN_EDIT_CANCEL
+};
+
+enum {
     WIN_BOTTOM,
     WIN_TOP,
     WIN_LEADING,
@@ -247,12 +269,6 @@ enum {
 
 enum {
     WIN_TAB_DOCUMENTS = 0
-};
-
-enum {
-    WIN_KEY_TAB = 9,
-    WIN_KEY_RETURN = 13,
-    WIN_KEY_ESCAPE = 27
 };
 
 #ifndef BTRC_DECL_btrc_Span_BtrcWinHole
@@ -283,6 +299,14 @@ struct btrc_Span_Tab {
 #define BTRC_DECL_btrc_Span_ToolItem
 struct btrc_Span_ToolItem {
     ToolItem* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_WinDivider
+#define BTRC_DECL_btrc_Span_WinDivider
+struct btrc_Span_WinDivider {
+    WinDivider* data;
     size_t length;
 };
 #endif
@@ -409,6 +433,13 @@ struct SplitItem {
     void* node;
 };
 
+struct WinDivider {
+    int pane;
+    int left;
+    int right;
+    int line;
+};
+
 struct WinSplit {
     int panes;
     Pane pane[3];
@@ -416,7 +447,7 @@ struct WinSplit {
     int itemCount;
     int itemCapacity;
     int dragging;
-    int divider[3];
+    WinDivider dividers[2];
 };
 
 struct WinPaneLayout {
@@ -495,6 +526,8 @@ struct Table {
     void* editor;
     int editRow;
     int editColumn;
+    unsigned int editGeneration;
+    int editDecision;
 };
 
 struct WinCellDisplay {
@@ -638,6 +671,7 @@ static inline int toolbarIndex(const WinTools* tools, int item);
 static inline void winFreeToolText(btrc_Span_ToolItem items);
 static inline void winFreeTools(WinTools* tools);
 static inline WinBarLayout winArrangeBar(WinTools* tools, void* bar, int width, int barHeight, double scale);
+static inline WinDivider winDivider(int pane, int left, int gap);
 static inline double clampWidth(const Pane* pane, double width);
 static inline Pane* winPane(WinSplit* split, int pane);
 static inline bool winPaneCollapse(WinSplit* split, int pane, bool collapsed);
@@ -649,8 +683,10 @@ static inline void* winTreeNode(const WinSplit* split, int item);
 static inline bool winPrepareTreeNode(WinSplit* split, int item);
 static inline void winInsertTreeNode(WinSplit* split, int item, void* node);
 static inline int winDividerWidth(double scale);
-static inline int winDividerAt(const WinSplit* split, int x, int gap);
-static inline bool winGrabDivider(WinSplit* split, void* handle, int x, int gap);
+static inline void winPaintDividers(WinSplit* split, void* drawing, int height);
+static inline int winDividerAt(WinSplit* split, int x);
+static inline bool winDividerCursor(WinSplit* split, int x);
+static inline bool winGrabDivider(WinSplit* split, void* handle, int x);
 static inline bool winReleaseDivider(WinSplit* split, bool mouseUp);
 static inline bool winDragPane(Split* split, void* handle, int x);
 static inline void winTreeSelection(Split* split, bool userAction, void* node, int item);
@@ -660,6 +696,7 @@ static inline void winClearRow(Row* row, int columns);
 static inline void winTrimOutline(WinRows* table, int limit);
 static inline void winFreeRows(WinRows* table);
 static inline bool winReserveRows(WinRows* table, int visible, int columns);
+static inline Column winColumnAt(const WinRows* table, int index);
 static inline int columnIndex(const WinRows* table, int column);
 static inline bool winPrepareColumn(WinRows* table, int column, unsigned int flags);
 static inline void winRowCount(WinRows* table, int count);
@@ -675,9 +712,13 @@ static inline int winRowImage(const WinRows* table, WinOutline outline, const Ce
 static inline void tableRequest(Table* table, WinRange range);
 static inline void tableAskShown(Table* table);
 static inline WinCellDisplay winDisplayCell(Table* table, int number, int index, bool image, bool indent, int noImage);
+static inline void winQueueEdit(Table* table, void* editor, int decision);
+static inline bool winEditorKey(Table* table, void* editor, int key, bool pressed);
 static inline void tableEditEnd(Table* table, bool save);
+static inline void winEditPosted(Table* table, unsigned int generation);
 static inline void tableEditBegin(Table* table, int row, int index, int column);
 static inline void tableToggleExpanded(Table* table, int number, int direction);
+static inline void winTableKey(Table* table, int key);
 static inline bool winClick(Table* table, int number, int index, bool twice, bool icon);
 static inline void winActivateRow(Table* table, int row);
 static inline bool winFixedColumn(const WinRows* table, int index);
@@ -1388,6 +1429,11 @@ static inline WinBarLayout winArrangeBar(WinTools* tools, void* bar, int width, 
     return layout;
 }
 
+static inline WinDivider winDivider(int pane, int left, int gap) {
+    WinDivider divider = (WinDivider){.pane = pane, .left = left, .right = (left + gap), .line = (left + (gap / 2))};
+    return divider;
+}
+
 static inline double clampWidth(const Pane* pane, double width) {
     if (width > pane->maximum) {
         (void)((width = pane->maximum));
@@ -1438,9 +1484,6 @@ static inline void winSplitInit(WinSplit* split, int panes) {
     {
         int pane = 0;
         for (; (pane < panes); ((void)(pane++))) {
-            int* __btrc_storage_receiver_1;
-            int __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = split->divider), (__btrc_storage_index_2 = pane), (__btrc_storage_receiver_1[__btrc_storage_index_2] = (-1))));
             (void)(winPaneWidths(split, pane, 160.0, 240.0, 400.0));
         }
     }
@@ -1478,37 +1521,57 @@ static inline WinPaneLayout winPaneLayout(WinSplit* split, int width, double sca
     if (inspector > (available - sidebar)) {
         (void)((inspector = (available - sidebar)));
     }
-    int* __btrc_storage_receiver_5;
-    int __btrc_storage_index_6;
-    (void)(((__btrc_storage_receiver_5 = split->divider), (__btrc_storage_index_6 = 0), (__btrc_storage_receiver_5[__btrc_storage_index_6] = ((sidebar > 0) ? sidebar : (-1)))));
-    int* __btrc_storage_receiver_7;
+    WinSplit* __btrc_call_operand_5;
+    int __btrc_call_operand_6;
+    WinDivider __btrc_call_result_9;
+    WinDivider* __btrc_storage_receiver_7;
     int __btrc_storage_index_8;
-    (void)(((__btrc_storage_receiver_7 = split->divider), (__btrc_storage_index_8 = 2), (__btrc_storage_receiver_7[__btrc_storage_index_8] = ((inspector > 0) ? ((width - inspector) - gap) : (-1)))));
-    WinPaneLayout layout = (WinPaneLayout){0};
-    int* __btrc_storage_receiver_9;
-    int __btrc_storage_index_10;
-    (void)(((__btrc_storage_receiver_9 = layout.x), (__btrc_storage_index_10 = 1), (__btrc_storage_receiver_9[__btrc_storage_index_10] = (sidebar + sidebarGap))));
-    int* __btrc_storage_receiver_11;
-    int __btrc_storage_index_12;
-    (void)(((__btrc_storage_receiver_11 = layout.x), (__btrc_storage_index_12 = 2), (__btrc_storage_receiver_11[__btrc_storage_index_12] = (width - inspector))));
-    int* __btrc_storage_receiver_13;
+    (void)((__btrc_call_operand_5 = split));
+    (void)((__btrc_call_operand_6 = 0));
+    (void)((__btrc_storage_receiver_7 = __btrc_call_operand_5->dividers));
+    (void)((__btrc_storage_index_8 = __btrc_call_operand_6));
+    WinDivider __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = winDivider(0, sidebar, ((sidebar > 0) ? sidebarGap : 0))));
+    (void)((__btrc_call_result_9 = (__btrc_storage_receiver_7[__btrc_storage_index_8] = __btrc_call_result_10)));
+    (void)(__btrc_call_result_9);
+    WinSplit* __btrc_call_operand_11;
+    int __btrc_call_operand_12;
+    WinDivider __btrc_call_result_15;
+    WinDivider* __btrc_storage_receiver_13;
     int __btrc_storage_index_14;
-    (void)(((__btrc_storage_receiver_13 = layout.width), (__btrc_storage_index_14 = 0), (__btrc_storage_receiver_13[__btrc_storage_index_14] = sidebar)));
-    int* __btrc_storage_receiver_15;
-    int __btrc_storage_index_16;
-    (void)(((__btrc_storage_receiver_15 = layout.width), (__btrc_storage_index_16 = 1), (__btrc_storage_receiver_15[__btrc_storage_index_16] = ((available - sidebar) - inspector))));
+    (void)((__btrc_call_operand_11 = split));
+    (void)((__btrc_call_operand_12 = 1));
+    (void)((__btrc_storage_receiver_13 = __btrc_call_operand_11->dividers));
+    (void)((__btrc_storage_index_14 = __btrc_call_operand_12));
+    WinDivider __btrc_call_result_16;
+    (void)((__btrc_call_result_16 = winDivider(2, ((width - inspector) - inspectorGap), ((inspector > 0) ? inspectorGap : 0))));
+    (void)((__btrc_call_result_15 = (__btrc_storage_receiver_13[__btrc_storage_index_14] = __btrc_call_result_16)));
+    (void)(__btrc_call_result_15);
+    WinPaneLayout layout = (WinPaneLayout){0};
     int* __btrc_storage_receiver_17;
     int __btrc_storage_index_18;
-    (void)(((__btrc_storage_receiver_17 = layout.width), (__btrc_storage_index_18 = 2), (__btrc_storage_receiver_17[__btrc_storage_index_18] = inspector)));
-    bool* __btrc_storage_receiver_19;
+    (void)(((__btrc_storage_receiver_17 = layout.x), (__btrc_storage_index_18 = 1), (__btrc_storage_receiver_17[__btrc_storage_index_18] = (sidebar + sidebarGap))));
+    int* __btrc_storage_receiver_19;
     int __btrc_storage_index_20;
-    (void)(((__btrc_storage_receiver_19 = layout.shown), (__btrc_storage_index_20 = 0), (__btrc_storage_receiver_19[__btrc_storage_index_20] = ((sidebar > 0) && (!navigation)))));
-    bool* __btrc_storage_receiver_21;
+    (void)(((__btrc_storage_receiver_19 = layout.x), (__btrc_storage_index_20 = 2), (__btrc_storage_receiver_19[__btrc_storage_index_20] = (width - inspector))));
+    int* __btrc_storage_receiver_21;
     int __btrc_storage_index_22;
-    (void)(((__btrc_storage_receiver_21 = layout.shown), (__btrc_storage_index_22 = 1), (__btrc_storage_receiver_21[__btrc_storage_index_22] = (layout.width[1] > 0))));
-    bool* __btrc_storage_receiver_23;
+    (void)(((__btrc_storage_receiver_21 = layout.width), (__btrc_storage_index_22 = 0), (__btrc_storage_receiver_21[__btrc_storage_index_22] = sidebar)));
+    int* __btrc_storage_receiver_23;
     int __btrc_storage_index_24;
-    (void)(((__btrc_storage_receiver_23 = layout.shown), (__btrc_storage_index_24 = 2), (__btrc_storage_receiver_23[__btrc_storage_index_24] = (inspector > 0))));
+    (void)(((__btrc_storage_receiver_23 = layout.width), (__btrc_storage_index_24 = 1), (__btrc_storage_receiver_23[__btrc_storage_index_24] = ((available - sidebar) - inspector))));
+    int* __btrc_storage_receiver_25;
+    int __btrc_storage_index_26;
+    (void)(((__btrc_storage_receiver_25 = layout.width), (__btrc_storage_index_26 = 2), (__btrc_storage_receiver_25[__btrc_storage_index_26] = inspector)));
+    bool* __btrc_storage_receiver_27;
+    int __btrc_storage_index_28;
+    (void)(((__btrc_storage_receiver_27 = layout.shown), (__btrc_storage_index_28 = 0), (__btrc_storage_receiver_27[__btrc_storage_index_28] = ((sidebar > 0) && (!navigation)))));
+    bool* __btrc_storage_receiver_29;
+    int __btrc_storage_index_30;
+    (void)(((__btrc_storage_receiver_29 = layout.shown), (__btrc_storage_index_30 = 1), (__btrc_storage_receiver_29[__btrc_storage_index_30] = (layout.width[1] > 0))));
+    bool* __btrc_storage_receiver_31;
+    int __btrc_storage_index_32;
+    (void)(((__btrc_storage_receiver_31 = layout.shown), (__btrc_storage_index_32 = 2), (__btrc_storage_receiver_31[__btrc_storage_index_32] = (inspector > 0))));
     return layout;
 }
 
@@ -1579,23 +1642,63 @@ static inline int winDividerWidth(double scale) {
     return __btrc_call_result_1;
 }
 
-static inline int winDividerAt(const WinSplit* split, int x, int gap) {
-    {
-        int pane = 0;
-        int __btrc_update_old_1;
-        int __btrc_update_rhs_2;
-        int __btrc_update_new_3;
-        for (; (pane < 3); ((void)((__btrc_update_old_1 = pane), (__btrc_update_rhs_2 = 2), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (pane = __btrc_update_new_3), __btrc_update_new_3))) {
-            if (((split->divider[pane] >= 0) && (x >= split->divider[pane])) && (x < (split->divider[pane] + gap))) {
-                return pane;
+static inline void winPaintDividers(WinSplit* split, void* drawing, int height) {
+    if ((drawing == NULL) || (height <= 0)) {
+        return;
+    }
+    btrc_Span_WinDivider dividers = (btrc_Span_WinDivider){.data = split->dividers, .length = ((size_t)2)};
+    void* brush = NULL;
+    btrc_Span_WinDivider __span_1 = dividers;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        WinDivider divider = __span_1.data[__i_2];
+        (void)(divider);
+        if (divider.left >= divider.right) {
+            continue;
+        }
+        if (brush == NULL) {
+            unsigned int __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = lineColour()));
+            void* __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = CreateSolidBrush(__btrc_call_result_3)));
+            (void)((brush = __btrc_call_result_4));
+            if (brush == NULL) {
+                return;
             }
+        }
+        (void)(winFillDivider(drawing, brush, divider.line, height));
+    }
+    if (brush != NULL) {
+        (void)(DeleteObject(brush));
+    }
+    return;
+}
+
+static inline int winDividerAt(WinSplit* split, int x) {
+    btrc_Span_WinDivider dividers = (btrc_Span_WinDivider){.data = split->dividers, .length = ((size_t)2)};
+    btrc_Span_WinDivider __span_1 = dividers;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        WinDivider divider = __span_1.data[__i_2];
+        (void)(divider);
+        if ((x >= divider.left) && (x < divider.right)) {
+            return divider.pane;
         }
     }
     return (-1);
 }
 
-static inline bool winGrabDivider(WinSplit* split, void* handle, int x, int gap) {
-    int pane = winDividerAt(split, x, gap);
+static inline bool winDividerCursor(WinSplit* split, int x) {
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(split->dragging >= 0)));
+    if (!__btrc_cond_value_1) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = winDividerAt(split, x)));
+        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 >= 0)));
+    }
+    return __btrc_cond_value_1;
+}
+
+static inline bool winGrabDivider(WinSplit* split, void* handle, int x) {
+    int pane = winDividerAt(split, x);
     if (pane < 0) {
         return false;
     }
@@ -1804,6 +1907,15 @@ static inline bool winReserveRows(WinRows* table, int visible, int columns) {
     (void)((table->slots = slots));
     (void)((table->stride = stride));
     return true;
+}
+
+static inline Column winColumnAt(const WinRows* table, int index) {
+    btrc_Span_Column columns = (btrc_Span_Column){.data = table->columns, .length = ((size_t)table->columnCount)};
+    Column empty = (Column){0};
+    btrc_Span_Column __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    Column __btrc_span_fallback_3;
+    return ((__btrc_span_1 = columns), (__btrc_span_index_2 = ((size_t)index)), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
 }
 
 static inline int columnIndex(const WinRows* table, int column) {
@@ -2025,7 +2137,9 @@ static inline int winRowImage(const WinRows* table, WinOutline outline, const Ce
         (void)((__btrc_call_result_1 = glyphAdd(glyphs, (outline.expanded ? GLYPH_EXPANDED : GLYPH_COLLAPSED))));
         return __btrc_call_result_1;
     }
-    if (((index >= 0) && (index < table->columnCount)) && (((unsigned int)(table->columns[index].flags & WIN_CHECK_BOX)) != ((unsigned int)0U))) {
+    Column __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = winColumnAt(table, index)));
+    if (((unsigned int)(__btrc_call_result_3.flags & WIN_CHECK_BOX)) != ((unsigned int)0U)) {
         int __btrc_call_result_2;
         (void)((__btrc_call_result_2 = glyphAdd(glyphs, (((cell != NULL) && cell->checked) ? GLYPH_CHECKED : GLYPH_CHECKBOX))));
         return __btrc_call_result_2;
@@ -2085,19 +2199,57 @@ static inline WinCellDisplay winDisplayCell(Table* table, int number, int index,
     return display;
 }
 
+static inline void winQueueEdit(Table* table, void* editor, int decision) {
+    if ((((const void*)editor) != ((const void*)table->editor)) || (table->editDecision != WIN_EDIT_OPEN)) {
+        return;
+    }
+    void* __btrc_call_operand_1;
+    bool __btrc_call_operand_2;
+    unsigned int __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = controlHandle(table->head.control)));
+    (void)((__btrc_call_operand_2 = true));
+    (void)((__btrc_call_operand_3 = table->editGeneration));
+    (void)((__btrc_call_result_4 = winPostTable(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    if (__btrc_call_result_4) {
+        (void)((table->editDecision = decision));
+    }
+    return;
+}
+
+static inline bool winEditorKey(Table* table, void* editor, int key, bool pressed) {
+    if ((key != WIN_KEY_RETURN) && (key != WIN_KEY_ESCAPE)) {
+        return false;
+    }
+    if (pressed) {
+        (void)(winQueueEdit(table, editor, ((key == WIN_KEY_RETURN) ? WIN_EDIT_SAVE : WIN_EDIT_CANCEL)));
+    }
+    return true;
+}
+
 static inline void tableEditEnd(Table* table, bool save) {
     void* editor = table->editor;
     if (editor == NULL) {
         return;
     }
+    bool commit = (save && (table->editDecision != WIN_EDIT_CANCEL));
     (void)((table->editor = NULL));
-    if (save) {
+    (void)((table->editDecision = WIN_EDIT_OPEN));
+    if (commit) {
         BtrcShimWindow* window = btrcWinControlWindow(table->head.control);
         unsigned int id = btrcWinControlId(table->head.control);
         (void)(pushEditorText(editor, window, id, BTRC_SHIM_EVENT_TABLE_EDITED, table->editRow, table->editColumn));
     }
     (void)(DestroyWindow(editor));
     (void)(SetFocus(table->list));
+    return;
+}
+
+static inline void winEditPosted(Table* table, unsigned int generation) {
+    if ((generation != table->editGeneration) || (table->editDecision == WIN_EDIT_OPEN)) {
+        return;
+    }
+    (void)(tableEditEnd(table, (table->editDecision == WIN_EDIT_SAVE)));
     return;
 }
 
@@ -2129,6 +2281,7 @@ static inline void tableEditBegin(Table* table, int row, int index, int column) 
     if (editor == NULL) {
         return;
     }
+    (void)((table->editGeneration++));
     (void)((table->editor = editor));
     (void)((table->editRow = row));
     (void)((table->editColumn = column));
@@ -2145,14 +2298,26 @@ static inline void tableToggleExpanded(Table* table, int number, int direction) 
     return;
 }
 
+static inline void winTableKey(Table* table, int key) {
+    if ((!table->model.outline) || ((key != WIN_KEY_RIGHT) && (key != WIN_KEY_LEFT))) {
+        return;
+    }
+    int focused = winNextRow(table->list, (-1), true);
+    if (focused >= 0) {
+        (void)(tableToggleExpanded(table, focused, ((key == WIN_KEY_RIGHT) ? 1 : (-1))));
+    }
+    return;
+}
+
 static inline bool winClick(Table* table, int number, int index, bool twice, bool icon) {
     WinRows* rows = (&table->model);
     (void)((rows->editing = false));
     if ((((number < 0) || (number >= rows->rowCount)) || (index < 0)) || (index >= rows->columnCount)) {
         return false;
     }
-    unsigned int flags = rows->columns[index].flags;
-    int column = rows->columns[index].column;
+    Column item = winColumnAt(rows, index);
+    unsigned int flags = item.flags;
+    int column = item.column;
     if ((!twice) && (((unsigned int)(flags & WIN_CHECK_BOX)) != ((unsigned int)0U))) {
         WinRows* __btrc_call_operand_1;
         Row* __btrc_call_operand_2;
@@ -2188,7 +2353,14 @@ static inline void winActivateRow(Table* table, int row) {
 }
 
 static inline bool winFixedColumn(const WinRows* table, int index) {
-    return (((index >= 0) && (index < table->columnCount)) && (((unsigned int)(table->columns[index].flags & WIN_RESIZABLE)) == ((unsigned int)0U)));
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!((index >= 0) && (index < table->columnCount))));
+    if (__btrc_cond_value_1) {
+        Column __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = winColumnAt(table, index)));
+        __btrc_cond_value_1 = (!(!(((unsigned int)(__btrc_call_result_2.flags & WIN_RESIZABLE)) == ((unsigned int)0U))));
+    }
+    return __btrc_cond_value_1;
 }
 
 static inline void winSelectChanged(Table* table) {
@@ -2200,9 +2372,11 @@ static inline void winSelectChanged(Table* table) {
     WinRows* __btrc_call_operand_1;
     bool __btrc_call_result_2;
     (void)((__btrc_call_operand_1 = rows));
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = winPostSelection(table->head.control)));
-    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->selectionPosted = __btrc_call_result_3)));
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = controlHandle(table->head.control)));
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = winPostTable(__btrc_call_result_3, false, 0U)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->selectionPosted = __btrc_call_result_4)));
     (void)(__btrc_call_result_2);
     return;
 }
@@ -2241,7 +2415,7 @@ static inline int winSelected(WinRows* table, void* list, int index) {
     int row = ((table->selectedIndex == 0) ? (-1) : table->selectedRow);
     while (table->selectedIndex <= index) {
         int __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = winNextSelected(list, row)));
+        (void)((__btrc_call_result_1 = winNextRow(list, row, false)));
         (void)((row = __btrc_call_result_1));
         if (row < 0) {
             return (-1);
@@ -2269,11 +2443,12 @@ static inline WinSortChange winSortColumn(WinRows* table, int column, bool ascen
 
 static inline bool winSortRequest(Table* table, int index) {
     WinRows* rows = (&table->model);
-    if (((index < 0) || (index >= rows->columnCount)) || (((unsigned int)(rows->columns[index].flags & WIN_SORTABLE)) == ((unsigned int)0U))) {
+    Column item = winColumnAt(rows, index);
+    if (((unsigned int)(item.flags & WIN_SORTABLE)) == ((unsigned int)0U)) {
         return false;
     }
     int order = (((rows->sortIndex == index) && rows->ascending) ? 0 : 1);
-    (void)(winViewEvent((&table->head), BTRC_SHIM_EVENT_TABLE_SORT, rows->columns[index].column, order, 0));
+    (void)(winViewEvent((&table->head), BTRC_SHIM_EVENT_TABLE_SORT, item.column, order, 0));
     return true;
 }
 

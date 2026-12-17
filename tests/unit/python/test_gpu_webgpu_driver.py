@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python.application.compiler import Compiler, CompilerOptions
+from tests.harness.gpu import driver_callback_members
 from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, TOOL_TIMEOUT
 from tests.harness.webgpu_browser import MAIN, WebProgram, WebReport, WebToolchain, run_script
@@ -140,10 +141,7 @@ def test_webgpu_driver_javascript_fits_c11_string_literals() -> None:
 
 def test_webgpu_driver_fills_the_whole_table_but_the_optional_members() -> None:
     """Every member of BtrcGpuDriver is set; only the optional ones are NULL."""
-    header = (REPO / "src/runtime/gpu/btrc_gpu_driver.h").read_text(encoding="utf-8")
-    table = header[header.index("struct BtrcGpuDriver {") :]
-    table = table[: table.index("\n} BtrcGpuDriver;")]
-    members = set(re.findall(r"\(\*(\w+)\)\(", table))
+    members = driver_callback_members()
     assert len(members) > 40
     source = DRIVER.read_text(encoding="utf-8")
     initializer = source[source.index("static const BtrcGpuDriver wg_driver = {") :]

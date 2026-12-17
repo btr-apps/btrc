@@ -8,7 +8,7 @@
 //! `"Mark Goal"` / `"Flag Gap"` buttons, an optional embedded
 //! `TelemetrySettingsRow`, and a recent local `Session` trace viewer.
 //!
-//! All SQLite reads, `goals.toml` writes, and `GoalSandbox` fixture copies run
+//! All session reads, `goals.toml` writes, and `GoalSandbox` fixture copies run
 //! off `@ui` via `GUI.dispatchBackground`; when playback is idle, the
 //! display-frame hook exits on a single boolean check with zero allocations.
 //!
@@ -88,7 +88,7 @@ class GoalsIntEqualsProvider implements IBoolProvider {
 	public bool get() { return self._cell.get() == self._expected; }
 }
 
-/// Background worker loading latest checks and recent sessions from SQLite off `@ui`.
+/// Background worker loading latest checks and recent sessions off `@ui`.
 ///
 /// Retains only thread-safe query inputs and outputs so worker teardown never
 /// drops `GoalsDrawerController` or its UI-thread `CallbackScope` off-thread.
@@ -100,7 +100,7 @@ class GoalsStoreRefreshWork implements IBackgroundWork {
 	private Vector<SessionRecord> _sessions = [];
 	private string _error = "";
 
-	/// Creates a background SQLite refresh task for `app`.
+	/// Creates a background session refresh task for `app`.
 	public GoalsStoreRefreshWork(SessionStore? sharedStore, string dbPath, string app) {
 		self._sharedStore = sharedStore;
 		self._dbPath = dbPath;
@@ -157,7 +157,7 @@ class GoalsStoreRefreshCompletion implements IBackgroundCompletion {
 	/// Publishes loaded check and session snapshots onto `@ui`.
 	public void onComplete() { self._controller.applyStoreSnapshot(self._work.loadedChecks(), self._work.loadedSessions(), self._work.workerError()); }
 
-	/// Reports a SQLite refresh error onto `@ui`.
+	/// Reports a session refresh error onto `@ui`.
 	public void onError(string error) { self._controller.applyStoreSnapshot([], [], error); }
 }
 
@@ -180,7 +180,7 @@ class GoalsSessionEventsWork implements IBackgroundWork {
 		self._events = [];
 	}
 
-	/// Reads ordered session events from SQLite on a worker thread.
+	/// Reads ordered session events on a worker thread.
 	public void run() {
 		try {
 			var shared = self._sharedStore;
@@ -952,12 +952,12 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 	/// Ordered events loaded for the currently selected session.
 	public Vector<TelemetryEvent> selectedEvents() { return self._selectedEvents; }
 
-	/// Configured local SQLite database path used for session inspection.
+	/// Configured local event file path used for session inspection.
 	public string databasePath() { return self._databasePath; }
 
-	/// Overrides the local SQLite database path read by `refreshFromStore` and `loadSessionEvents`.
+	/// Overrides the local event file path read by `refreshFromStore` and `loadSessionEvents`.
 	///
-	/// @param path path to the SQLite telemetry database
+	/// @param path path to the local event file
 	public void setDatabasePath(string path) { self._databasePath = path; }
 
 	private class string badgeChar(CheckStatus status) {
@@ -1506,7 +1506,7 @@ class GoalsDrawerController implements IGoalPlayObserver, IWindowDisplayFrameHan
 		GUI.dispatchBackground(work, completion, self._windowScope);
 	}
 
-	/// Internal completion callback receiving SQLite check and session snapshots on `@ui`.
+	/// Internal completion callback receiving check and session snapshots on `@ui`.
 	///
 	/// @param checks latest check receipts
 	/// @param sessions recent telemetry sessions

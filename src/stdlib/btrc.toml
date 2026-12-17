@@ -6,4 +6,4 @@ exports = []
 
 # Each domain owns its immediate packages. Compilation follows imports
 # and each package's own dependencies.
-children = ["Core", "Crypto", "Data", "GPU", "Game", "Hardware", "Interop", "ML", "Media", "Net", "Scripting", "System", "Testing", "UI"]
+children = ["Core", "Crypto", "GPU", "Game", "Hardware", "Interop", "ML", "Media", "Net", "Scripting", "System", "Testing", "UI"]

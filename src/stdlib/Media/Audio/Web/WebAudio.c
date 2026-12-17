@@ -19,41 +19,16 @@
 
 #include <stdbool.h>
 
-/* The session and the callback gate are one allocation. Only this boundary
- * touches atomics, calls the C function pointer or enters the browser. */
-typedef struct {
-    BtrcWebAudioCallback callback;
-    atomic_int running, active, fault;
-    atomic_ullong frame;
-} WebGate;
-
 static atomic_ullong nextEpoch = 1;
-static unsigned long long webEpochLoad(void) { return atomic_load_explicit(&nextEpoch, memory_order_relaxed); }
-static bool webEpochClaim(unsigned long long *value) {
-    return atomic_compare_exchange_weak_explicit(&nextEpoch, value, *value + 1, memory_order_relaxed, memory_order_relaxed);
-}
-static bool webBound(WebGate *gate) { return gate->callback.process != NULL; }
+static atomic_ullong *webEpochCounter(void) { return &nextEpoch; }
+static bool webBound(BtrcWebAudioCallback *callback) { return callback->process != NULL; }
 static unsigned webCallbackSize(void) { return (unsigned)sizeof(BtrcWebAudioCallback); }
-static void webInstall(WebGate *gate, const void *data) { memcpy(&gate->callback, data, sizeof(gate->callback)); }
-static bool webAdmit(WebGate *gate) {
-    int idle = 0;
-    return atomic_compare_exchange_strong_explicit(&gate->running, &idle, 1, memory_order_acq_rel, memory_order_acquire);
-}
-static bool webRunning(WebGate *gate) { return atomic_load_explicit(&gate->running, memory_order_acquire) != 0; }
-static void webSuspend(WebGate *gate) { atomic_store_explicit(&gate->running, 0, memory_order_release); }
-static void webEnter(WebGate *gate) { atomic_fetch_add_explicit(&gate->active, 1, memory_order_acq_rel); }
-static void webLeave(WebGate *gate) { atomic_fetch_sub_explicit(&gate->active, 1, memory_order_release); }
-static bool webBusy(WebGate *gate) { return atomic_load_explicit(&gate->active, memory_order_acquire) != 0; }
-static int webFault(WebGate *gate) { return atomic_load_explicit(&gate->fault, memory_order_acquire); }
-static void webSetFault(WebGate *gate, int code) { atomic_store_explicit(&gate->fault, code, memory_order_release); }
-static unsigned long long webAdvance(WebGate *gate, int frames) {
-    return atomic_fetch_add_explicit(&gate->frame, (unsigned long long)frames, memory_order_relaxed);
-}
-static void webProcess(WebGate *gate, const float *input, float *output, int frames, int inputs, int outputs,
+static void webInstall(BtrcWebAudioCallback *callback, const void *data) { memcpy(callback, data, sizeof(*callback)); }
+static void webProcess(BtrcWebAudioCallback *callback, const float *input, float *output, int frames, int inputs, int outputs,
                        unsigned flags, unsigned long long inputFrame, unsigned long long outputFrame,
                        unsigned long long host) {
     BtrcWebAudioPeriod period = {input, output, frames, inputs, outputs, flags, inputFrame, outputFrame, host};
-    gate->callback.process(gate->callback.context, &period);
+    callback->process(callback->context, &period);
 }
 static BtrcWebAudioSessionRef webAllocate(void);
 static double webMetric(int field);
@@ -67,13 +42,19 @@ static void webStopWorklet(int);
 static WebRegistry registry;
 static WebRegistry *webRegistry(void) { return &registry; }
 static BtrcWebAudioSessionRef webAllocate(void) {
-    struct { BtrcWebAudioSession session; WebGate gate; } *owner = calloc(1, sizeof(*owner));
+    /* Stable atomic storage and the callback ABI share the session lifetime. */
+    struct {
+        BtrcWebAudioSession session;
+        BtrcWebAudioCallback callback;
+        atomic_int running, active, fault;
+        atomic_ullong frame;
+    } *owner = calloc(1, sizeof(*owner));
     if (!owner) return NULL;
-    atomic_init(&owner->gate.running, 0);
-    atomic_init(&owner->gate.active, 0);
-    atomic_init(&owner->gate.fault, WEB_OK);
-    atomic_init(&owner->gate.frame, 0);
-    owner->session.gate = &owner->gate;
+    owner->session.callback = &owner->callback;
+    owner->session.running = &owner->running;
+    owner->session.active = &owner->active;
+    owner->session.fault = &owner->fault;
+    owner->session.frame = &owner->frame;
     return &owner->session;
 }
 
@@ -321,6 +302,24 @@ EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int r
             });
         }
 
+        /* The ring and port buffers live outside Wasm memory. Cache one view at
+         * setup and use bounded runs for wrap, partial input or a changed heap. */
+        var inBase = inPtr >>> 2, outBase = outPtr >>> 2;
+        var outSamples = blockFrames * outputs;
+        var outputBlock = HEAPF32.subarray(outBase, outBase + outSamples);
+        var copyRun = function(dst, offset, src, start, count) {
+            for (var i = 0; i < count; i++) dst[offset + i] = src[start + i];
+        };
+        var copyOutput = function(dst, offset) {
+            var first = Math.min(outSamples, dst.length - offset);
+            if (first === outSamples && outputBlock.buffer === HEAPF32.buffer) {
+                dst.set(outputBlock, offset);
+                return;
+            }
+            copyRun(dst, offset, HEAPF32, outBase, first);
+            if (first < outSamples) copyRun(dst, 0, HEAPF32, outBase + first, outSamples - first);
+        };
+
         var pumpOnce = function() {
             if (!state.active || !state.node)
                 return;
@@ -330,7 +329,6 @@ EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int r
             var mask = ringFrames - 1;
             var w = ctrl ? Atomics.load(ctrl, 0) : 0;
             var blocks = ctrl ? Module._btrcWebAudioRefillForJs(slot, w, Atomics.load(ctrl, 1)) : state.pool.length;
-            var inBase = inPtr >>> 2, outBase = outPtr >>> 2;
             while (blocks-- > 0 && state.active) {
                 var underruns = ctrl ? Atomics.exchange(ctrl, 2, 0) : state.underruns;
                 state.underruns = 0;
@@ -339,26 +337,23 @@ EM_JS(int, btrcWebAudioJsStartSession, (int slot, int inputs, int outputs, int r
                     var inW = Atomics.load(ctrl, 4), inR = Atomics.load(ctrl, 5);
                     overruns = Atomics.exchange(ctrl, 6, 0);
                     copied = Math.min(blockFrames, (inW - inR) & mask);
-                    for (var f = 0; f < copied; f++) {
-                        var src = ((inR + f) & mask) * inputs;
-                        for (var c = 0; c < inputs; c++)
-                            HEAPF32[inBase + f * inputs + c] = state.inRing[src + c];
+                    if (copied) {
+                        var first = Math.min(copied, ringFrames - inR) * inputs;
+                        copyRun(HEAPF32, inBase, state.inRing, inR * inputs, first);
+                        if (first < copied * inputs)
+                            copyRun(HEAPF32, inBase + first, state.inRing, 0, copied * inputs - first);
+                        Atomics.store(ctrl, 5, (inR + copied) & mask);
                     }
-                    if (copied) Atomics.store(ctrl, 5, (inR + copied) & mask);
                 }
                 if (!Module._btrcWebAudioRenderForJs(slot, ctx.currentTime || 0, copied, overruns, underruns) || !state.active)
                     break;
                 if (ctrl) {
-                    for (var frame = 0; frame < blockFrames; frame++) {
-                        var dst = ((w + frame) & mask) * outputs;
-                        for (var ch = 0; ch < outputs; ch++)
-                            state.outRing[dst + ch] = HEAPF32[outBase + frame * outputs + ch];
-                    }
+                    copyOutput(state.outRing, w * outputs);
                     w = (w + blockFrames) & mask;
                     Atomics.store(ctrl, 0, w);
                 } else {
                     var chunk = state.pool.pop();
-                    for (var i = 0; i < chunk.length; i++) chunk[i] = HEAPF32[outBase + i];
+                    copyOutput(chunk, 0);
                     state.post.pcm = chunk;
                     state.transfer[0] = chunk.buffer;
                     state.node.port.postMessage(state.post, state.transfer);

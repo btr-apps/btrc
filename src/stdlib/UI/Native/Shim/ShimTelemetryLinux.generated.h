@@ -5,10 +5,54 @@
 #include <limits.h>
 #include <stdatomic.h>
 
+#ifndef BTRC_FWD_BtrcTelemetryImage
+#define BTRC_FWD_BtrcTelemetryImage
 typedef struct BtrcTelemetryImage BtrcTelemetryImage;
+#endif
+#ifndef BTRC_FWD_BtrcLoadSegment
+#define BTRC_FWD_BtrcLoadSegment
+typedef struct BtrcLoadSegment BtrcLoadSegment;
+#endif
+#ifndef BTRC_FWD_BtrcDebugSearch
+#define BTRC_FWD_BtrcDebugSearch
 typedef struct BtrcDebugSearch BtrcDebugSearch;
-typedef struct BtrcShimElfFile BtrcShimElfFile;
+#endif
+#ifndef BTRC_FWD_BtrcElfHeader
+#define BTRC_FWD_BtrcElfHeader
+typedef struct BtrcElfHeader BtrcElfHeader;
+#endif
+#ifndef BTRC_FWD_BtrcElfSection
+#define BTRC_FWD_BtrcElfSection
 typedef struct BtrcElfSection BtrcElfSection;
+#endif
+#ifndef BTRC_FWD_BtrcElfSymbol32
+#define BTRC_FWD_BtrcElfSymbol32
+typedef struct BtrcElfSymbol32 BtrcElfSymbol32;
+#endif
+#ifndef BTRC_FWD_BtrcElfSymbol64
+#define BTRC_FWD_BtrcElfSymbol64
+typedef struct BtrcElfSymbol64 BtrcElfSymbol64;
+#endif
+#ifndef BTRC_FWD_BtrcShimElfFile
+#define BTRC_FWD_BtrcShimElfFile
+typedef struct BtrcShimElfFile BtrcShimElfFile;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BtrcElfSection
+#define BTRC_FWD_btrc_Span_BtrcElfSection
+typedef struct btrc_Span_BtrcElfSection btrc_Span_BtrcElfSection;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BtrcShimElfSymbol
+#define BTRC_FWD_btrc_Span_BtrcShimElfSymbol
+typedef struct btrc_Span_BtrcShimElfSymbol btrc_Span_BtrcShimElfSymbol;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3332p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3332p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3332p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3332p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3634p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3634p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3634p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3634p0n0o0a0q1k0;
+#endif
 
 enum {
     ShimTelemetryLinux___btrc_atomic_lock_free_btrc_Atomic_int = (1 / (ATOMIC_INT_LOCK_FREE == 2))
@@ -29,10 +73,47 @@ enum {
     ELF_MAX_TABLE_BYTES = 268435456
 };
 
+#ifndef BTRC_DECL_btrc_Span_BtrcElfSection
+#define BTRC_DECL_btrc_Span_BtrcElfSection
+struct btrc_Span_BtrcElfSection {
+    BtrcElfSection* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_BtrcShimElfSymbol
+#define BTRC_DECL_btrc_Span_BtrcShimElfSymbol
+struct btrc_Span_BtrcShimElfSymbol {
+    BtrcShimElfSymbol* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3332p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3332p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3332p0n0o0a0q1k0 {
+    const BtrcElfSymbol32* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3634p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3634p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3634p0n0o0a0q1k0 {
+    const BtrcElfSymbol64* data;
+    size_t length;
+};
+#endif
+
 struct BtrcTelemetryImage {
     uintptr_t pc;
     uintptr_t bias;
     char path[512];
+};
+
+struct BtrcLoadSegment {
+    uintptr_t address;
+    uintptr_t size;
 };
 
 struct BtrcDebugSearch {
@@ -42,53 +123,91 @@ struct BtrcDebugSearch {
     char path[768];
 };
 
-struct BtrcShimElfFile {
-    int fd;
-    unsigned int count;
-    unsigned int namesIndex;
-    uint64_t offset;
-    size_t stride;
-    void* sections;
-    char* sectionNames;
-    size_t nameBytes;
+struct BtrcElfHeader {
+    unsigned char ident[16];
+    uint16_t kind;
+    uint16_t machine;
+    uint32_t version;
+    uintptr_t entry;
+    uintptr_t programs;
+    uintptr_t sections;
+    uint32_t flags;
+    uint16_t headerSize;
+    uint16_t programSize;
+    uint16_t programCount;
+    uint16_t sectionSize;
+    uint16_t sectionCount;
+    uint16_t namesIndex;
 };
 
 struct BtrcElfSection {
-    uint64_t offset;
+    uint32_t name;
+    uint32_t type;
+    uintptr_t flags;
+    uintptr_t address;
+    uintptr_t offset;
+    uintptr_t size;
+    uint32_t link;
+    uint32_t info;
+    uintptr_t alignment;
+    uintptr_t entrySize;
+};
+
+struct BtrcElfSymbol32 {
+    uint32_t name;
+    uint32_t value;
+    uint32_t size;
+    unsigned char info;
+    unsigned char other;
+    uint16_t section;
+};
+
+struct BtrcElfSymbol64 {
+    uint32_t name;
+    unsigned char info;
+    unsigned char other;
+    uint16_t section;
+    uint64_t value;
     uint64_t size;
-    unsigned int name;
-    unsigned int type;
-    unsigned int link;
-    bool symbolLayout;
-    size_t symbolCount;
+};
+
+struct BtrcShimElfFile {
+    int fd;
+    unsigned int count;
+    BtrcElfSection* sections;
+    char* sectionNames;
+    size_t nameBytes;
 };
 
 static inline void telLinuxClose(int fd);
 static inline void telLinuxCopyTrace(void* trace);
 static inline bool telLinuxFindImage(BtrcTelemetryImage* image);
-static inline bool telLinuxHeader(BtrcShimElfFile* file);
 static inline BtrcShimElfCache* telLinuxLockCache(void);
 static inline int telLinuxOpen(const char* path);
 static inline int telLinuxRead(int fd, uint64_t offset, void* out, size_t bytes);
 static inline int telLinuxReadLink(const char* path, char* exe, size_t capacity);
 static inline _Atomic(int)* telLinuxSample(void);
-static inline BtrcElfSection telLinuxSection(const void* sections, unsigned int index);
+static inline BtrcLoadSegment telLinuxSegment(const void* headers, size_t index);
 static inline bool telLinuxSignal(const void* thread);
 static inline void telLinuxSleepMs(void);
 static inline void telLinuxSort(BtrcShimElfSymbol* symbols, size_t count);
-static inline int telLinuxSymbol(const void* table, size_t index, BtrcShimElfSymbol* symbol);
 static inline void telLinuxUnlockCache(void);
 static inline bool sampleLinuxClaim(void);
 static inline void sampleLinuxReady(void);
 static inline void sampleLinuxThread(const void* thread, void* trace, unsigned int waitMs);
 static inline bool telemetrySelectImage(BtrcTelemetryImage* image, const char* path, uintptr_t bias, uintptr_t address, uintptr_t size);
+static inline int telemetryMatchImage(BtrcTelemetryImage* image, const char* path, uintptr_t bias, const void* headers, size_t count);
 static inline bool telemetryDebugRoot(BtrcDebugSearch* search, const char* id);
 static inline bool telemetryDebugLink(BtrcDebugSearch* search, const char* binary, const char* link);
 static inline bool btrcShimElfRead(int fd, uint64_t offset, void* out, size_t size);
 static inline char* telemetryElfBytes(int fd, uint64_t offset, uint64_t length);
 static inline void btrcShimElfClose(BtrcShimElfFile* file);
+static inline bool telemetryElfHeader(int fd, BtrcElfHeader* header);
+static inline BtrcElfSection telemetryElfSection(const BtrcShimElfFile* file, unsigned int index);
 static inline bool btrcShimElfOpen(const char* path, BtrcShimElfFile* file);
 static inline char* telemetryElfNamedBytes(const BtrcShimElfFile* file, const char* name, size_t* length);
+static inline size_t telemetryCollectSymbols(const char* raw, size_t count, size_t nameBytes, btrc_Span_BtrcShimElfSymbol symbols);
+static inline size_t telemetrySymbolCount(BtrcElfSection table);
 static inline bool btrcShimElfLoadTable(const BtrcShimElfFile* file, unsigned int type, BtrcShimElfModule* module);
 static inline bool btrcShimElfTryDebug(const char* path, BtrcShimElfModule* module);
 static inline const char* btrcShimElfPath(const char* path, char* exe, size_t capacity);
@@ -148,6 +267,24 @@ static inline bool telemetrySelectImage(BtrcTelemetryImage* image, const char* p
     (void)(memcpy(image->path, path, (length + ((size_t)1))));
     (void)((image->bias = bias));
     return true;
+}
+
+static inline int telemetryMatchImage(BtrcTelemetryImage* image, const char* path, uintptr_t bias, const void* headers, size_t count) {
+    if (image->pc < bias) {
+        return 0;
+    }
+    {
+        size_t i = ((size_t)0);
+        for (; (i < count); ((void)(i++))) {
+            BtrcLoadSegment segment = telLinuxSegment(headers, i);
+            bool __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = telemetrySelectImage(image, path, bias, segment.address, segment.size)));
+            if (__btrc_call_result_1) {
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 static inline bool telemetryDebugRoot(BtrcDebugSearch* search, const char* id) {
@@ -272,6 +409,25 @@ static inline void btrcShimElfClose(BtrcShimElfFile* file) {
     return;
 }
 
+static inline bool telemetryElfHeader(int fd, BtrcElfHeader* header) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcShimElfRead(fd, ((uint64_t)0), header, sizeof(BtrcElfHeader))));
+    if (!__btrc_call_result_1) {
+        return false;
+    }
+    unsigned int width = ((sizeof(uintptr_t) == ((size_t)8)) ? 2U : 1U);
+    return ((((((((((int)header->ident[0]) == ((int)127)) && (((int)header->ident[1]) == ((int)'E'))) && (((int)header->ident[2]) == ((int)'L'))) && (((int)header->ident[3]) == ((int)'F'))) && (((unsigned int)header->ident[4]) == width)) && (((size_t)header->headerSize) == sizeof(BtrcElfHeader))) && (((size_t)header->sectionSize) == sizeof(BtrcElfSection))) && (header->namesIndex < header->sectionCount));
+}
+
+static inline BtrcElfSection telemetryElfSection(const BtrcShimElfFile* file, unsigned int index) {
+    BtrcElfSection empty = (BtrcElfSection){0};
+    btrc_Span_BtrcElfSection sections = (btrc_Span_BtrcElfSection){.data = file->sections, .length = ((size_t)file->count)};
+    btrc_Span_BtrcElfSection __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    BtrcElfSection __btrc_span_fallback_3;
+    return ((__btrc_span_1 = sections), (__btrc_span_index_2 = ((size_t)index)), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+}
+
 static inline bool btrcShimElfOpen(const char* path, BtrcShimElfFile* file) {
     (void)(memset(file, 0, sizeof(BtrcShimElfFile)));
     BtrcShimElfFile* __btrc_call_operand_1;
@@ -284,19 +440,21 @@ static inline bool btrcShimElfOpen(const char* path, BtrcShimElfFile* file) {
     if (file->fd < 0) {
         return false;
     }
+    BtrcElfHeader header;
     bool __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = telLinuxHeader(file)));
-    if (__btrc_call_result_10 && (file->namesIndex < file->count)) {
-        uint64_t bytes = (((uint64_t)file->count) * ((uint64_t)file->stride));
+    (void)((__btrc_call_result_10 = telemetryElfHeader(file->fd, (&header))));
+    if (__btrc_call_result_10) {
+        (void)((file->count = ((unsigned int)header.sectionCount)));
+        uint64_t bytes = (((uint64_t)file->count) * ((uint64_t)sizeof(BtrcElfSection)));
         BtrcShimElfFile* __btrc_call_operand_4;
-        void* __btrc_call_result_5;
+        BtrcElfSection* __btrc_call_result_5;
         (void)((__btrc_call_operand_4 = file));
         char* __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = telemetryElfBytes(file->fd, file->offset, bytes)));
-        (void)((__btrc_call_result_5 = (__btrc_call_operand_4->sections = __btrc_call_result_6)));
+        (void)((__btrc_call_result_6 = telemetryElfBytes(file->fd, ((uint64_t)header.sections), bytes)));
+        (void)((__btrc_call_result_5 = (__btrc_call_operand_4->sections = ((BtrcElfSection*)__btrc_call_result_6))));
         (void)(__btrc_call_result_5);
-        if (((const void*)file->sections) != ((const void*)((void*)0))) {
-            BtrcElfSection names = telLinuxSection(file->sections, file->namesIndex);
+        if (file->sections != NULL) {
+            BtrcElfSection names = telemetryElfSection(file, ((unsigned int)header.namesIndex));
             BtrcShimElfFile* __btrc_call_operand_7;
             char* __btrc_call_result_8;
             (void)((__btrc_call_operand_7 = file));
@@ -319,7 +477,7 @@ static inline char* telemetryElfNamedBytes(const BtrcShimElfFile* file, const ch
     {
         unsigned int i = 0U;
         for (; (i < file->count); ((void)(i++))) {
-            BtrcElfSection section = telLinuxSection(file->sections, i);
+            BtrcElfSection section = telemetryElfSection(file, i);
             if ((((size_t)section.name) >= file->nameBytes) || (strcmp((file->sectionNames + section.name), name) != 0)) {
                 continue;
             }
@@ -333,41 +491,104 @@ static inline char* telemetryElfNamedBytes(const BtrcShimElfFile* file, const ch
     return ((char*)0);
 }
 
+static inline size_t telemetryCollectSymbols(const char* raw, size_t count, size_t nameBytes, btrc_Span_BtrcShimElfSymbol symbols) {
+    size_t used = ((size_t)0);
+    {
+        size_t i = ((size_t)0);
+        for (; (i < count); ((void)(i++))) {
+            BtrcShimElfSymbol symbol = (BtrcShimElfSymbol){0};
+            unsigned int kind;
+            if (sizeof(uintptr_t) == ((size_t)8)) {
+                BtrcElfSymbol64 empty = (BtrcElfSymbol64){0};
+                btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3634p0n0o0a0q1k0 rows = (btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3634p0n0o0a0q1k0){.data = ((const BtrcElfSymbol64*)raw), .length = count};
+                btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3634p0n0o0a0q1k0 __btrc_span_1;
+                uint64_t __btrc_span_index_2;
+                BtrcElfSymbol64 __btrc_span_fallback_3;
+                BtrcElfSymbol64 row = ((__btrc_span_1 = rows), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+                if (((unsigned int)row.section) == ((unsigned int)0)) {
+                    continue;
+                }
+                (void)((symbol.start = ((uintptr_t)row.value)));
+                (void)((symbol.size = ((uintptr_t)row.size)));
+                (void)((symbol.name = row.name));
+                (void)((kind = (((unsigned int)row.info) & 15U)));
+            } else {
+                BtrcElfSymbol32 empty = (BtrcElfSymbol32){0};
+                btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3332p0n0o0a0q1k0 rows = (btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3332p0n0o0a0q1k0){.data = ((const BtrcElfSymbol32*)raw), .length = count};
+                btrc_ZQgb8_5370616ek1t46_b30_42747263456c6653796d626f6c3332p0n0o0a0q1k0 __btrc_span_4;
+                uint64_t __btrc_span_index_5;
+                BtrcElfSymbol32 __btrc_span_fallback_6;
+                BtrcElfSymbol32 row = ((__btrc_span_4 = rows), (__btrc_span_index_5 = i), (__btrc_span_fallback_6 = empty), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6));
+                if (((unsigned int)row.section) == ((unsigned int)0)) {
+                    continue;
+                }
+                (void)((symbol.start = ((uintptr_t)row.value)));
+                (void)((symbol.size = ((uintptr_t)row.size)));
+                (void)((symbol.name = row.name));
+                (void)((kind = (((unsigned int)row.info) & 15U)));
+            }
+            btrc_Span_BtrcShimElfSymbol __btrc_span_7;
+            size_t __btrc_span_index_8;
+            if ((((((((unsigned int)kind) == ((unsigned int)ELF_FUNCTION)) || (((unsigned int)kind) == ((unsigned int)ELF_INDIRECT_FUNCTION))) && (symbol.start != ((uintptr_t)0))) && (symbol.name != 0U)) && (((size_t)symbol.name) < nameBytes)) && ((__btrc_span_7 = symbols), (__btrc_span_index_8 = used), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = symbol), true) : false))) {
+                (void)((used++));
+            }
+        }
+    }
+    return used;
+}
+
+static inline size_t telemetrySymbolCount(BtrcElfSection table) {
+    uint64_t stride = ((sizeof(uintptr_t) == ((size_t)8)) ? ((uint64_t)sizeof(BtrcElfSymbol64)) : ((uint64_t)sizeof(BtrcElfSymbol32)));
+    if (stride == ((uint64_t)0)) {
+        return ((size_t)0);
+    }
+    if (((uint64_t)table.entrySize) != stride) {
+        return ((size_t)0);
+    }
+    uint64_t bytes = ((uint64_t)table.size);
+    uint64_t rows = (bytes / stride);
+    return (((rows * stride) == ((uint64_t)table.size)) ? ((size_t)rows) : ((size_t)0));
+}
+
 static inline bool btrcShimElfLoadTable(const BtrcShimElfFile* file, unsigned int type, BtrcShimElfModule* module) {
     {
         unsigned int i = 0U;
         for (; (i < file->count); ((void)(i++))) {
-            BtrcElfSection table = telLinuxSection(file->sections, i);
-            if ((((table.type != type) || (!table.symbolLayout)) || (table.link >= file->count)) || (table.symbolCount == ((size_t)0))) {
+            BtrcElfSection table = telemetryElfSection(file, i);
+            if ((((unsigned int)table.type) != ((unsigned int)type)) || (((unsigned int)table.link) >= ((unsigned int)file->count))) {
+                continue;
+            }
+            size_t rows = telemetrySymbolCount(table);
+            if (rows == ((size_t)0)) {
                 continue;
             }
             char* raw = telemetryElfBytes(file->fd, table.offset, table.size);
             if (((const void*)raw) == ((const void*)((char*)0))) {
                 return false;
             }
-            BtrcElfSection strings = telLinuxSection(file->sections, table.link);
+            BtrcElfSection strings = telemetryElfSection(file, table.link);
             char* names = telemetryElfBytes(file->fd, strings.offset, strings.size);
             if (((const void*)names) == ((const void*)((char*)0))) {
                 (void)(free(raw));
                 return false;
             }
-            BtrcShimElfSymbol* symbols = ((BtrcShimElfSymbol*)malloc((table.symbolCount * sizeof(BtrcShimElfSymbol))));
+            BtrcShimElfSymbol* symbols = ((BtrcShimElfSymbol*)malloc((rows * sizeof(BtrcShimElfSymbol))));
             if (((const void*)symbols) == ((const void*)((BtrcShimElfSymbol*)0))) {
                 (void)(free(names));
                 (void)(free(raw));
                 return false;
             }
-            size_t count = ((size_t)0);
-            {
-                size_t s = ((size_t)0);
-                for (; (s < table.symbolCount); ((void)(s++))) {
-                    BtrcShimElfSymbol* symbol = (&symbols[count]);
-                    int kind = telLinuxSymbol(raw, s, symbol);
-                    if (((((kind == ELF_FUNCTION) || (kind == ELF_INDIRECT_FUNCTION)) && (symbol->start != ((uintptr_t)0))) && (symbol->name != 0U)) && (((uint64_t)symbol->name) < strings.size)) {
-                        (void)((count++));
-                    }
-                }
-            }
+            char* __btrc_call_operand_1;
+            size_t __btrc_call_operand_2;
+            size_t __btrc_call_operand_3;
+            btrc_Span_BtrcShimElfSymbol __btrc_call_operand_4;
+            size_t __btrc_call_result_5;
+            (void)((__btrc_call_operand_1 = raw));
+            (void)((__btrc_call_operand_2 = rows));
+            (void)((__btrc_call_operand_3 = ((size_t)strings.size)));
+            (void)((__btrc_call_operand_4 = (btrc_Span_BtrcShimElfSymbol){.data = symbols, .length = rows}));
+            (void)((__btrc_call_result_5 = telemetryCollectSymbols(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+            size_t count = __btrc_call_result_5;
             (void)(free(raw));
             if (count == ((size_t)0)) {
                 (void)(free(names));
@@ -491,7 +712,7 @@ static inline bool btrcShimElfSymbolize(uintptr_t pc, char* out, size_t capacity
     if (!__btrc_call_result_1) {
         return false;
     }
-    bool added;
+    bool added = false;
     BtrcShimElfCache* __btrc_call_operand_2;
     char* __btrc_call_operand_3;
     uintptr_t __btrc_call_operand_4;

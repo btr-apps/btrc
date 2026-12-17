@@ -44,25 +44,6 @@ bool clipAccept(long long revision, long long current, int format, int formats, 
 		revision >= 0 && revision == current && (format & formats) != 0;
 }
 
-// Advance a pipe by at most one chunk per wakeup. Files use the same
-// bounded writes, but their worker can continue until the transfer ends.
-@noThrow
-bool clipTransfer(int fd, const char* bytes, size_t size, size_t* offset, bool pipe) {
-	while (*offset < size) {
-		size_t remaining = size - *offset;
-		size_t chunk = remaining < (size_t)65536 ? remaining : (size_t)65536;
-		long long count = clipWrite(fd, bytes + *offset, chunk, pipe);
-		if (count == CLIP_INTERRUPTED) {
-			if (pipe) { return true; }
-			continue;
-		}
-		if (count <= 0) { return pipe && count == CLIP_AGAIN; }
-		*offset += (size_t)count;
-		if (pipe) { return *offset < size; }
-	}
-	return false;
-}
-
 @noThrow
 int clipRemaining(long long count, long long deadline) {
 	if (count == CLIP_FAILED) { return 0; }
@@ -142,7 +123,7 @@ struct BtrcClipboardRead {
 };
 
 @noThrow void* calloc(size_t count, size_t bytes);
-@noThrow void* memcpy(void* target, const void* source, size_t size);
+@noThrow size_t strlen(const char* text);
 @noThrow char* strdup(const char* text);
 @noThrow int close(int fd);
 @noThrow void clipDropText(struct BtrcClipboardText* text);
@@ -154,9 +135,8 @@ struct BtrcClipboardRead {
 @noThrow const char* btrcWaylandString(struct BtrcWaylandEvent* event);
 @noThrow int btrcWaylandFd(struct BtrcWaylandEvent* event);
 @noThrow void destroy(struct BtrcWaylandWire* wire, uint32_t id, unsigned int opcode);
-@noThrow void sendText(struct BtrcClipboardSource* source, int fd);
 @noThrow struct BtrcWaylandClipboard* currentClipboard();
-@noThrow struct BtrcClipboardText* clipText(const char* text);
+@noThrow struct BtrcClipboardText* clipAllocateText(size_t size);
 @noThrow void clipRetain(struct BtrcClipboardText* text);
 @noThrow bool clipOffer(struct BtrcWaylandWire* wire, uint32_t device, uint32_t id, struct BtrcClipboardOffer* offer);
 @noThrow uint32_t clipSource(struct BtrcWaylandWire* wire, struct BtrcClipboardSource* source);
@@ -164,7 +144,136 @@ struct BtrcClipboardRead {
 @noThrow bool clipBind(struct BtrcWaylandDisplay* display, uint32_t device, uint32_t seat);
 @noThrow bool clipAdvertise(struct BtrcWaylandWire* wire, uint32_t source, const char* mime);
 @noThrow bool clipPublish(struct BtrcWaylandClipboard* clip, uint32_t source);
-@noThrow int clipSocket(struct BtrcWaylandDisplay* display, uint32_t id, const char* mime, bool synchronous);
+@noThrow bool clipSocketPair(int* fds);
+@noThrow bool clipWatchReader(struct BtrcWaylandDisplay* display, int fd);
+@noThrow bool clipSendReader(struct BtrcWaylandWire* wire, uint32_t id, const char* mime, int fd);
+
+@noThrow
+int clipSocket(struct BtrcWaylandDisplay* display, uint32_t id, const char* mime, bool synchronous) {
+	int fds[2];
+	if (!clipSocketPair(fds)) { return -1; }
+	bool sent = (!synchronous || clipWatchReader(display, fds[0])) &&
+		clipSendReader(display->wire, id, mime, fds[1]);
+	close(fds[1]);
+	if (!sent) { close(fds[0]); return -1; }
+	return fds[0];
+}
+
+enum { CLIP_READY_BATCH = 16, CLIP_WATCHED = 1, CLIP_FILE = 2 };
+
+// A watched transfer remembers its incoming link so completion is O(1)
+// even when many other clients are still draining their pipes.
+struct BtrcClipboardTransfer {
+	struct BtrcClipboardTransfer* next;
+	struct BtrcClipboardTransfer** link;
+	struct BtrcClipboardText* text;
+	size_t offset;
+	int fd;
+};
+
+@noThrow struct BtrcClipboardTransfer** clipTransfers(struct BtrcWaylandDisplay* display);
+@noThrow int clipReady(struct BtrcWaylandDisplay* display, struct BtrcClipboardTransfer** ready, int capacity);
+@noThrow bool clipNonblocking(int fd);
+@noThrow int clipWatchTransfer(struct BtrcWaylandDisplay* display, struct BtrcClipboardTransfer* transfer);
+@noThrow bool clipStartWorker(struct BtrcClipboardTransfer* transfer);
+
+@noThrow
+struct BtrcClipboardText* clipText(const char* text) {
+	size_t size = strlen(text);
+	struct BtrcClipboardText* value = clipAllocateText(size);
+	if (value == null) { return null; }
+	size_t length = size + (size_t)1;
+	if (!Span(value->bytes, length).copyFrom(Span(text, length))) {
+		clipDropText(value);
+		return null;
+	}
+	return value;
+}
+
+@noThrow
+void freeTransfer(struct BtrcClipboardTransfer* transfer) {
+	if (transfer->link != null) {
+		*transfer->link = transfer->next;
+		if (transfer->next != null) { transfer->next->link = transfer->link; }
+	}
+	close(transfer->fd);
+	clipDropText(transfer->text);
+	free(transfer);
+}
+
+// Advance a pipe by at most one chunk per wakeup. Files use the same
+// bounded writes, but their worker can continue until the transfer ends.
+@noThrow
+bool clipTransfer(struct BtrcClipboardTransfer* transfer, bool pipe) {
+	const struct BtrcClipboardText* text = transfer->text;
+	while (transfer->offset < text->size) {
+		size_t remaining = text->size - transfer->offset;
+		size_t chunk = remaining < (size_t)65536 ? remaining : (size_t)65536;
+		long long count = clipWrite(transfer->fd, text->bytes + transfer->offset, chunk, pipe);
+		if (count == CLIP_INTERRUPTED) {
+			if (pipe) { return true; }
+			continue;
+		}
+		if (count <= 0) { return pipe && count == CLIP_AGAIN; }
+		transfer->offset += (size_t)count;
+		if (pipe) { return transfer->offset < text->size; }
+	}
+	return false;
+}
+
+// A remote-mounted regular file can block even in nonblocking mode.
+// The worker owns only the descriptor and a reference to immutable text.
+@noThrow
+void* writeFile(void* context) {
+	struct BtrcClipboardTransfer* transfer = (struct BtrcClipboardTransfer*)context;
+	clipTransfer(transfer, false);
+	freeTransfer(transfer);
+	return null;
+}
+
+@noThrow
+void sendText(struct BtrcClipboardSource* source, int fd) {
+	if (!clipNonblocking(fd)) { close(fd); return; }
+	struct BtrcClipboardTransfer* transfer = (struct BtrcClipboardTransfer*)calloc(1, sizeof(struct BtrcClipboardTransfer));
+	if (transfer == null) { close(fd); return; }
+	transfer->fd = fd;
+	transfer->text = source->text;
+	clipRetain(transfer->text);
+	struct BtrcWaylandDisplay* display = source->clip->display;
+	int target = clipWatchTransfer(display, transfer);
+	if (target == CLIP_WATCHED) {
+		struct BtrcClipboardTransfer** head = clipTransfers(display);
+		transfer->link = head;
+		transfer->next = *head;
+		if (transfer->next != null) { transfer->next->link = &transfer->next; }
+		*head = transfer;
+		return;
+	}
+	if (target == CLIP_FILE && clipStartWorker(transfer)) { return; }
+	freeTransfer(transfer);
+}
+
+@noThrow
+void btrcWaylandClipboardTransfers(struct BtrcWaylandDisplay* display) {
+	struct BtrcClipboardTransfer** head = clipTransfers(display);
+	if (*head == null) { return; }
+	struct BtrcClipboardTransfer* ready[CLIP_READY_BATCH];
+	int count = clipReady(display, ready, CLIP_READY_BATCH);
+	if (count <= 0) { return; }
+	Span<struct BtrcClipboardTransfer*> batch = Span(ready).sliceOrEmpty((size_t)0, (size_t)count);
+	for transfer in batch {
+		if (transfer == null) { continue; }
+		if (!clipTransfer(transfer, true)) {
+			freeTransfer(transfer);
+		}
+	}
+}
+
+@noThrow
+void btrcWaylandClipboardStop(struct BtrcWaylandDisplay* display) {
+	struct BtrcClipboardTransfer** head = clipTransfers(display);
+	while (*head != null) { freeTransfer(*head); }
+}
 
 @noThrow
 void freeSource(struct BtrcClipboardSource* s) {
@@ -409,8 +518,10 @@ struct BtrcClipboardRead* btrcClipboardRequest(long long revision, int format, i
 int btrcClipboardConsume(struct BtrcClipboardRead* request, char* bytes, int capacity) {
 	if (!request || capacity < request->limit || (capacity != 0 && !bytes)) { return -1; }
 	if (request->local) {
-		if (request->local->size) { memcpy(bytes, request->local->bytes, request->local->size); }
-		return (int)request->local->size;
+		size_t size = request->local->size;
+		if (size == (size_t)0) { return 0; }
+		Span<char> destination = Span(bytes, (size_t)capacity).sliceOrEmpty((size_t)0, size);
+		return destination.copyFrom(Span(request->local->bytes, size)) ? (int)size : -1;
 	}
 	return clipReadBytes(request->descriptor, bytes, request->limit);
 }

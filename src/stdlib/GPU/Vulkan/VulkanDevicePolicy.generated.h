@@ -29,6 +29,30 @@ typedef struct btrc_Span_VkMemoryType btrc_Span_VkMemoryType;
 #define BTRC_FWD_btrc_Span_VkQueueFamilyProperties
 typedef struct btrc_Span_VkQueueFamilyProperties btrc_Span_VkQueueFamilyProperties;
 #endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t30_b14_42766b50617373p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t30_b14_42766b50617373p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t30_b14_42766b50617373p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t30_b14_42766b50617373p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t30_b14_42766b56696577p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t30_b14_42766b56696577p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t30_b14_42766b56696577p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t30_b14_42766b56696577p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_42766b436f6d6d616e64536574p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_42766b436f6d6d616e64536574p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_42766b436f6d6d616e64536574p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_42766b436f6d6d616e64536574p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_42766b4672616d65627566666572p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_42766b4672616d65627566666572p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_42766b4672616d65627566666572p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t44_b28_42766b4672616d65627566666572p0n0o0a0q1k0;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t52_b36_42747263477075446d61427566506c616e65p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t52_b36_42747263477075446d61427566506c616e65p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t52_b36_42747263477075446d61427566506c616e65p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t52_b36_42747263477075446d61427566506c616e65p0n0o0a0q1k0;
@@ -88,6 +112,54 @@ struct btrc_Span_VkQueueFamilyProperties {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t30_b14_42766b50617373p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t30_b14_42766b50617373p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t30_b14_42766b50617373p0n0o0a0q1k0 {
+    const BvkPass* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t30_b14_42766b56696577p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t30_b14_42766b56696577p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t30_b14_42766b56696577p0n0o0a0q1k0 {
+    const BvkView* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 {
+    uint32_t* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0 {
+    const BvkVariant* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_42766b436f6d6d616e64536574p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_42766b436f6d6d616e64536574p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_42766b436f6d6d616e64536574p0n0o0a0q1k0 {
+    const BvkCommandSet* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_42766b4672616d65627566666572p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_42766b4672616d65627566666572p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t44_b28_42766b4672616d65627566666572p0n0o0a0q1k0 {
+    const BvkFramebuffer* data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t52_b36_42747263477075446d61427566506c616e65p0n0o0a0q1k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t52_b36_42747263477075446d61427566506c616e65p0n0o0a0q1k0
 struct btrc_ZQgb8_5370616ek1t52_b36_42747263477075446d61427566506c616e65p0n0o0a0q1k0 {
@@ -137,14 +209,17 @@ static inline uint32_t bvk_wait_result(BtrcGpuDevice* device, int result, BtrcGp
 static inline uint32_t bvk_wait_value(BtrcGpuDevice* device, uint64_t value, uint64_t timeout, BtrcGpuError* error);
 static inline uint32_t bvk_wait_sync(BtrcGpuDevice* device, BvkSync* sync, uint64_t timeout, BtrcGpuError* error);
 static inline bool bvk_device_wait_idle(BtrcGpuDevice* device, uint64_t timeout, BtrcGpuError* error);
+static inline void bvk_destroy_pools(BtrcGpuDevice* device);
 static inline void bvk_device_close(BtrcGpuDevice* device);
+static inline void bvk_seed_queries(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 slots, uint32_t count);
+static inline void bvk_timestamp_queries(BtrcGpuDevice* device);
 static inline bool bvk_find_queue(BvkDeviceChoice* candidate, const void* surface);
 static inline bool bvk_select_adapter(const BtrcGpuDeviceDescriptor* descriptor, BvkDeviceChoice* chosen, uint32_t count, uint32_t minimumVersion, const void* surface, BtrcGpuError* error);
 static inline bool bvk_ready_device(BtrcGpuDevice* device, const BtrcGpuDeviceDescriptor* descriptor, const VkPhysicalDeviceProperties* adapter, uint64_t seed, BtrcGpuError* error);
 static inline BtrcGpuDevice* bvk_open_adapter(const BtrcGpuDeviceDescriptor* descriptor, BtrcGpuError* error, bool surfaces, bool instance12, uint32_t version12, bool linuxDmaBuf, bool formatProperties);
 static inline void bvk_device_info(BtrcGpuDevice* device, BtrcGpuDeviceInfo* info);
 static inline BtrcGpuTexture* bvk_texture_record(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BvkFormat format, uint32_t layers, uint32_t ownership, BtrcGpuError* error);
-static inline void bvk_forget_views(BtrcGpuTexture* texture);
+static inline void bvk_release_attachments(BtrcGpuTexture* texture);
 static inline void bvk_texture_free(BtrcGpuTexture* texture);
 static inline bool bvk_texture_finish(BtrcGpuTexture* texture, BtrcGpuError* error);
 static inline BtrcGpuTexture* bvk_texture_commit(BtrcGpuTexture* texture, bool bound, BtrcGpuError* error);
@@ -172,6 +247,7 @@ static inline BvkView* bvk_cached_view(BtrcGpuTexture* texture, uint32_t layer, 
 static inline BtrcGpuTexture* bvk_import_record(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, const BtrcGpuDmaBufDescriptor* image, BvkDmaImport* out, BtrcGpuError* error);
 static inline BtrcGpuTexture* bvk_export_record(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BvkDmaExport* out, BtrcGpuError* error);
 static inline uint32_t bvk_plane_aspect(uint32_t index);
+static inline bool bvk_import_plane(BtrcGpuTexture* texture, int fd, uint32_t index, uint32_t aspect, BtrcGpuError* error);
 static inline bool bvk_import_storage(BtrcGpuTexture* texture, const BtrcGpuDmaBufDescriptor* image, BvkDmaImport plan, BtrcGpuError* error);
 static inline BtrcGpuTexture* bvk_texture_import_dmabuf(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, const BtrcGpuDmaBufDescriptor* image, BtrcGpuError* error);
 static inline BtrcGpuTexture* bvk_texture_create_shared(BtrcGpuDevice* device, const BtrcGpuTextureDescriptor* descriptor, BtrcGpuSharedTexture* shared, BtrcGpuError* error);
@@ -184,6 +260,7 @@ static inline bool bvk_occlusion_pool_reset(BtrcGpuDevice* device, BtrcGpuOcclus
 static inline bool bvk_occlusion_pool_read(BtrcGpuDevice* device, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, uint64_t* samples, BtrcGpuError* error);
 static inline bool bvk_specializations(const BtrcGpuShaderDescriptor* shader, VkSpecializationInfo* info, BtrcGpuError* error);
 static inline bool bvk_stage_module(BtrcGpuPipeline* pipeline, uint32_t stage, BtrcGpuError* error);
+static inline void bvk_drop_variants(BtrcGpuDevice* device, btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0 variants);
 static inline void bvk_pipeline_free(BtrcGpuPipeline* pipeline);
 static inline BvkPass* bvk_cached_pass(BtrcGpuDevice* device, const BvkPassKey* key, BtrcGpuError* error);
 static inline BtrcGpuPipeline* bvk_fused_pipeline_create(BtrcGpuDevice* device, const BtrcGpuFusedDescriptor* descriptor, BtrcGpuError* error);
@@ -193,6 +270,7 @@ static inline void bvk_texture_destroy(BtrcGpuTexture* texture);
 static inline void bvk_sampler_destroy(BtrcGpuSampler* sampler);
 static inline void bvk_pipeline_destroy(BtrcGpuPipeline* pipeline);
 static inline void bvk_occlusion_pool_destroy(BtrcGpuOcclusionPool* pool);
+static inline void VulkanDevicePolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t index, uint32_t value);
 
 static inline void bvk_request_features(BtrcGpuDevice* device, const VkPhysicalDeviceFeatures* offered, VkPhysicalDeviceFeatures* wanted, BvkCapabilities* support) {
     (void)((wanted->independentBlend = offered->independentBlend));
@@ -536,9 +614,9 @@ static inline void bvk_save_cache(BtrcGpuDevice* device) {
     bool __btrc_cond_value_1;
     __btrc_cond_value_1 = (!(!(((int)device->pipelineCachePath[0]) == ((int)0))));
     if (!__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = bvk_cache_dirty(device)));
-        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+        _Atomic(bool)* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = bvk_word_cache_dirty(device)));
+        __btrc_cond_value_1 = (!(!(!atomic_load_explicit((&__btrc_call_result_2[0]), memory_order_acquire))));
     }
     if (__btrc_cond_value_1) {
         return;
@@ -810,6 +888,38 @@ static inline bool bvk_device_wait_idle(BtrcGpuDevice* device, uint64_t timeout,
     return (((unsigned int)state) == ((unsigned int)BTRC_GPU_FENCE_SIGNALED));
 }
 
+static inline void bvk_destroy_pools(BtrcGpuDevice* device) {
+    btrc_ZQgb8_5370616ek1t42_b26_42766b436f6d6d616e64536574p0n0o0a0q1k0 commands = (btrc_ZQgb8_5370616ek1t42_b26_42766b436f6d6d616e64536574p0n0o0a0q1k0){.data = device->freeCommandSets, .length = device->freeCommandSetCount};
+    btrc_ZQgb8_5370616ek1t42_b26_42766b436f6d6d616e64536574p0n0o0a0q1k0 __span_1 = commands;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const BvkCommandSet set = __span_1.data[__i_2];
+        (void)(set);
+        (void)(bvk_drop_commands(device, (&set)));
+    }
+    {
+        uint32_t i = 0U;
+        for (; (i < device->freeDescriptorPoolCount); ((void)(i++))) {
+            (void)(bvk_drop_descriptor_pool(device, i));
+        }
+    }
+    btrc_ZQgb8_5370616ek1t44_b28_42766b4672616d65627566666572p0n0o0a0q1k0 framebuffers = (btrc_ZQgb8_5370616ek1t44_b28_42766b4672616d65627566666572p0n0o0a0q1k0){.data = device->framebuffers, .length = device->framebufferCount};
+    btrc_ZQgb8_5370616ek1t44_b28_42766b4672616d65627566666572p0n0o0a0q1k0 __span_3 = framebuffers;
+    for (size_t __i_4 = 0; (__i_4 < __span_3.length); (__i_4++)) {
+        const BvkFramebuffer entry = __span_3.data[__i_4];
+        (void)(entry);
+        (void)(bvk_drop_framebuffer(device, (&entry)));
+    }
+    (void)((device->framebufferCount = 0U));
+    btrc_ZQgb8_5370616ek1t30_b14_42766b50617373p0n0o0a0q1k0 passes = (btrc_ZQgb8_5370616ek1t30_b14_42766b50617373p0n0o0a0q1k0){.data = device->passes, .length = device->passCount};
+    btrc_ZQgb8_5370616ek1t30_b14_42766b50617373p0n0o0a0q1k0 __span_5 = passes;
+    for (size_t __i_6 = 0; (__i_6 < __span_5.length); (__i_6++)) {
+        const BvkPass pass = __span_5.data[__i_6];
+        (void)(pass);
+        (void)(bvk_drop_pass(device, (&pass)));
+    }
+    return;
+}
+
 static inline void bvk_device_close(BtrcGpuDevice* device) {
     if (device == NULL) {
         return;
@@ -857,6 +967,46 @@ static inline void bvk_device_close(BtrcGpuDevice* device) {
     (void)(free(device->freeCommandSets));
     (void)(free(device->passes));
     (void)(free(device));
+    return;
+}
+
+static inline void bvk_seed_queries(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 slots, uint32_t count) {
+    {
+        uint32_t i = 0U;
+        for (; (i < count); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_storage_receiver_1;
+            size_t __btrc_storage_index_2;
+            uint32_t __btrc_store_value_3;
+            (void)(((__btrc_storage_receiver_1 = slots), (__btrc_storage_index_2 = ((size_t)i)), ((__btrc_store_value_3 = (((unsigned int)(count - i)) - ((unsigned int)1U))), VulkanDevicePolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(__btrc_storage_receiver_1, __btrc_storage_index_2, __btrc_store_value_3), __btrc_store_value_3)));
+        }
+    }
+}
+
+static inline void bvk_timestamp_queries(BtrcGpuDevice* device) {
+    (void)((device->queryFreeCount = 0U));
+    if ((((unsigned long long)device->timestampMask) == ((unsigned long long)0ULL)) || (!(device->timestampPeriod > 0.0))) {
+        return;
+    }
+    uint32_t capacity = bvk_query_capacity();
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = bvk_create_timestamp_pool(device, (((unsigned int)2U) * ((unsigned int)capacity)))));
+    if (!__btrc_call_result_1) {
+        return;
+    }
+    {
+        uint32_t slot = 0U;
+        for (; (slot < capacity); ((void)(slot++))) {
+            _Atomic(uint64_t)* __btrc_call_result_2;
+            (void)((__btrc_call_result_2 = bvk_query_word(device, slot)));
+            (void)(atomic_init((&__btrc_call_result_2[0]), ((uint64_t)0)));
+        }
+    }
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_3;
+    uint32_t __btrc_call_operand_4;
+    (void)((__btrc_call_operand_3 = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = device->queryFree, .length = ((size_t)256)}));
+    (void)((__btrc_call_operand_4 = capacity));
+    (void)(bvk_seed_queries(__btrc_call_operand_3, __btrc_call_operand_4));
+    (void)((device->queryFreeCount = capacity));
     return;
 }
 
@@ -964,7 +1114,7 @@ static inline bool bvk_ready_device(BtrcGpuDevice* device, const BtrcGpuDeviceDe
     if (__btrc_cond_value_3) {
         return false;
     }
-    (void)(bvk_timestamp_queries(device, ((((unsigned long long)device->timestampMask) != ((unsigned long long)0ULL)) && (device->timestampPeriod > 0.0))));
+    (void)(bvk_timestamp_queries(device));
     return true;
 }
 
@@ -1059,37 +1209,48 @@ static inline BtrcGpuTexture* bvk_texture_record(BtrcGpuDevice* device, const Bt
     return texture;
 }
 
-static inline void bvk_forget_views(BtrcGpuTexture* texture) {
+static inline void bvk_release_attachments(BtrcGpuTexture* texture) {
     BtrcGpuDevice* device = texture->device;
     if (device->device == NULL) {
         return;
     }
-    {
-        uint32_t view = 0U;
-        for (; (view < texture->viewCount); ((void)(view++))) {
-            uint32_t index = 0U;
-            while (index < device->framebufferCount) {
-                BvkFramebuffer* entry = (&device->framebuffers[index]);
-                bool __btrc_call_result_1;
-                (void)((__btrc_call_result_1 = bvk_view_attached(entry, (&texture->views[view]))));
-                if (!__btrc_call_result_1) {
-                    (void)((index++));
-                    continue;
-                }
-                (void)(bvk_drop_framebuffer(device, entry));
-                (void)((device->framebufferCount--));
-                (void)(((*entry) = device->framebuffers[device->framebufferCount]));
+    btrc_ZQgb8_5370616ek1t30_b14_42766b56696577p0n0o0a0q1k0 views = (btrc_ZQgb8_5370616ek1t30_b14_42766b56696577p0n0o0a0q1k0){.data = texture->views, .length = texture->viewCount};
+    btrc_ZQgb8_5370616ek1t30_b14_42766b56696577p0n0o0a0q1k0 __span_1 = views;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const BvkView view = __span_1.data[__i_2];
+        (void)(view);
+        uint32_t index = 0U;
+        while (index < device->framebufferCount) {
+            BvkFramebuffer* entry = (&device->framebuffers[index]);
+            bool __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = bvk_view_attached(entry, (&view))));
+            if (!__btrc_call_result_3) {
+                (void)((index++));
+                continue;
             }
+            (void)(bvk_drop_framebuffer(device, entry));
+            (void)((device->framebufferCount--));
+            (void)(((*entry) = device->framebuffers[device->framebufferCount]));
         }
+        (void)(bvk_destroy_attachment(device, (&view)));
     }
     return;
 }
 
 static inline void bvk_texture_free(BtrcGpuTexture* texture) {
-    (void)(bvk_forget_views(texture));
+    (void)(bvk_release_attachments(texture));
     (void)(bvk_destroy_views(texture));
     if (texture->surface == NULL) {
         (void)(bvk_destroy_image(texture));
+        {
+            uint32_t plane = 0U;
+            for (; (plane < texture->planeMemoryCount); ((void)(plane++))) {
+                (void)(bvk_free_plane(texture, plane));
+            }
+        }
+        if (texture->hasExportedFd && (texture->exportedFd >= 0)) {
+            (void)(bvk_close_fd(texture->exportedFd));
+        }
     }
     (void)(free(texture->views));
     (void)(free(texture->uses));
@@ -1251,16 +1412,19 @@ static inline BtrcGpuPipeline* bvk_compute_pipeline_create(BtrcGpuDevice* device
         return NULL;
     }
     (void)((pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE));
-    bool __btrc_cond_value_1;
-    bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = bvk_stage_module(pipeline, 0U, error)));
-    __btrc_cond_value_1 = (!(!__btrc_call_result_2));
-    if (__btrc_cond_value_1) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = bvk_compute_build(pipeline, error)));
-        __btrc_cond_value_1 = (!(!__btrc_call_result_3));
+    bool __btrc_cond_value_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = bvk_stage_module(pipeline, 0U, error)));
+    __btrc_cond_value_2 = (!(!__btrc_call_result_3));
+    if (__btrc_cond_value_2) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = bvk_compute_build(pipeline, error)));
+        __btrc_cond_value_2 = (!(!__btrc_call_result_4));
     }
-    if (__btrc_cond_value_1) {
+    if (__btrc_cond_value_2) {
+        _Atomic(bool)* __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = bvk_word_cache_dirty(device)));
+        (void)(atomic_store_explicit((&__btrc_call_result_1[0]), true, memory_order_release));
         return pipeline;
     }
     (void)(bvk_pipeline_free(pipeline));
@@ -1293,6 +1457,9 @@ static inline BvkVariant* bvk_variant(BtrcGpuPipeline* pipeline, uint32_t resolv
     if (!__btrc_call_result_1) {
         return NULL;
     }
+    _Atomic(bool)* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = bvk_word_cache_dirty(pipeline->device)));
+    (void)(atomic_store_explicit((&__btrc_call_result_2[0]), true, memory_order_release));
     (void)((pipeline->variantCount++));
     return slot;
 }
@@ -1729,6 +1896,38 @@ static inline uint32_t bvk_plane_aspect(uint32_t index) {
     return (((uint32_t)VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT) << index);
 }
 
+static inline bool bvk_import_plane(BtrcGpuTexture* texture, int fd, uint32_t index, uint32_t aspect, BtrcGpuError* error) {
+    BtrcGpuDevice* device = texture->device;
+    uint32_t fdTypes = 0U;
+    uint32_t imageTypes = 0U;
+    uint64_t bytes = 0;
+    int result = bvk_plane_requirements(texture, fd, aspect, (&fdTypes), (&imageTypes), (&bytes));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = bvk_check(device, result, "reading a DMA-BUF's memory types", error)));
+    if (!__btrc_call_result_1) {
+        return false;
+    }
+    uint32_t type = bvk_memory_type(device, (fdTypes & imageTypes), 0U, 0U);
+    if (((unsigned int)type) == ((unsigned int)(~0U))) {
+        (void)(bvk_fail_name(error, BTRC_GPU_UNSUPPORTED, "Vulkan: no memory type of device '%s' holds this DMA-BUF", device->info.name));
+        return false;
+    }
+    int copy = bvk_duplicate_fd(fd);
+    if (copy < 0) {
+        (void)(bvk_fail(error, BTRC_GPU_INTERNAL, "Vulkan: cannot duplicate a DMA-BUF descriptor"));
+        return false;
+    }
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = bvk_allocate_plane(texture, copy, index, (((unsigned int)aspect) == ((unsigned int)0U)), type, bytes)));
+    (void)((result = __btrc_call_result_2));
+    if (result != VK_SUCCESS) {
+        (void)(bvk_close_fd(copy));
+    }
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = bvk_check(device, result, "importing a DMA-BUF", error)));
+    return __btrc_call_result_3;
+}
+
 static inline bool bvk_import_storage(BtrcGpuTexture* texture, const BtrcGpuDmaBufDescriptor* image, BvkDmaImport plan, BtrcGpuError* error) {
     uint32_t flags = (plan.disjoint ? ((unsigned int)((uint32_t)VK_IMAGE_CREATE_DISJOINT_BIT)) : ((unsigned int)0U));
     int result = bvk_external_image(texture, image, NULL, 0U, flags, VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, plan.usage);
@@ -1995,10 +2194,39 @@ static inline bool bvk_stage_module(BtrcGpuPipeline* pipeline, uint32_t stage, B
     return true;
 }
 
+static inline void bvk_drop_variants(BtrcGpuDevice* device, btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0 variants) {
+    btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0 __span_1 = variants;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const BvkVariant variant = __span_1.data[__i_2];
+        (void)(variant);
+        (void)(bvk_drop_variant(device, (&variant)));
+    }
+    return;
+}
+
 static inline void bvk_pipeline_free(BtrcGpuPipeline* pipeline) {
-    uint32_t slots = bvk_release_program(pipeline);
-    if (((unsigned int)slots) > ((unsigned int)0U)) {
-        (void)(bvk_forget_descriptors(pipeline->device, slots, pipeline->object.id));
+    BtrcGpuDevice* device = pipeline->device;
+    BtrcGpuDevice* __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0 __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = device));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t36_b20_42766b56617269616e74p0n0o0a0q1k0){.data = pipeline->variants, .length = pipeline->variantCount}));
+    (void)(bvk_drop_variants(__btrc_call_operand_1, __btrc_call_operand_2));
+    (void)(bvk_release_program(pipeline));
+    bool __btrc_cond_value_6;
+    __btrc_cond_value_6 = (!(!(device->descriptorCache != NULL)));
+    if (__btrc_cond_value_6) {
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = bvk_has_cache_pool(device)));
+        __btrc_cond_value_6 = (!(!__btrc_call_result_7));
+    }
+    if (__btrc_cond_value_6) {
+        BtrcGpuDevice* __btrc_call_operand_3;
+        uint32_t __btrc_call_operand_4;
+        uint64_t __btrc_call_operand_5;
+        (void)((__btrc_call_operand_3 = device));
+        (void)((__btrc_call_operand_4 = bvk_descriptor_capacity()));
+        (void)((__btrc_call_operand_5 = pipeline->object.id));
+        (void)(bvk_forget_descriptors(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5));
     }
     {
         uint32_t stage = 0U;
@@ -2176,4 +2404,11 @@ static inline void bvk_occlusion_pool_destroy(BtrcGpuOcclusionPool* pool) {
         (void)(bvk_occlusion_pool_free(pool));
     }
     return;
+}
+
+static inline void VulkanDevicePolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t index, uint32_t value) {
+    if ((span.data == NULL) || (index >= span.length)) {
+        (void)(__builtin_trap());
+    }
+    (void)((span.data[index] = value));
 }

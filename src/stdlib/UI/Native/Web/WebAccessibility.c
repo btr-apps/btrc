@@ -138,56 +138,49 @@ EM_JS(int, btrcJsAriaOpen, (int elementId), {
 	});
 	canvas.parentNode.insertBefore(root, canvas.nextSibling);
 	var id = a.next++;
-	a.mirrors[id] = {id: id, element: canvas, root: root, polite: polite, assertive: assertive, nodes: Object.create(null), order: [], serial: 0, syncing: false};
+	a.mirrors[id] = {id: id, element: canvas, root: root, polite: polite, assertive: assertive, order: [], pending: [], syncing: false};
 	a.place(a.mirrors[id]);
 	return id;
 });
 
 /* Keep elements in place when document order is unchanged. Live regions
  * precede all mirror children and stay in the tree across commits. */
-EM_JS(void, btrcJsAriaCommit, (int mirror, const void *nodes, int count, const char *pool, int focus), {
+EM_JS(void, btrcJsAriaCommit, (int mirror, const void *nodes, int count, const char *pool, int focus, const int *removed, int removedCount), {
 	var a = window.__btrcAria;
 	var m = a && a.mirrors[mirror];
 	if (!m) return;
 	a.place(m);
 	m.syncing = true;
 	try {
-		var serial = ++m.serial;
-		m.root.btrcLast = m.assertive;
+		var old = m.order, order = m.pending;
 		for (var i = 0; i < count; i++) {
-			var ptr = nodes + i * 112, w = ptr >>> 2, d = ptr >>> 3;
-			var lo = HEAP32[w], hi = HEAP32[w + 1], key = a.keyOf(lo, hi);
-			var el = m.nodes[key];
+			var ptr = nodes + i * 120, w = ptr >>> 2, d = ptr >>> 3;
+			var previous = HEAP32[w + 27], sibling = HEAP32[w + 28], changes = HEAP32[w + 29];
+			var el = previous < 0 ? null : old[previous];
 			if (!el) {
 				el = document.createElement("div");
-				el.dataset.btrcKey = key;
-				el.btrcLo = lo;
-				el.btrcHi = hi;
+				el.btrcLo = HEAP32[w];
+				el.btrcHi = HEAP32[w + 1];
+				el.dataset.btrcKey = a.keyOf(el.btrcLo, el.btrcHi);
 				el.style.cssText = "position:absolute;box-sizing:border-box;overflow:hidden;white-space:nowrap;color:transparent";
 				a.bind(m, el);
-				m.nodes[key] = el;
 			}
-			el.btrcSerial = serial;
-			el.btrcLast = null;
-			m.order[i] = el;
+			order[i] = el;
 			var parentIndex = HEAP32[w + 16];
-			var parent = parentIndex < 0 ? m.root : m.order[parentIndex];
-			var next = parent.btrcLast ? parent.btrcLast.nextElementSibling : parent.firstElementChild;
+			var parent = parentIndex < 0 ? m.root : order[parentIndex];
+			var preceding = sibling < 0 ? (parentIndex < 0 ? m.assertive : null) : order[sibling];
+			var next = preceding ? preceding.nextElementSibling : parent.firstElementChild;
 			if (next !== el) parent.insertBefore(el, next);
-			parent.btrcLast = el;
-			var x = HEAPF64[d + 1], y = HEAPF64[d + 2], width = HEAPF64[d + 3], height = HEAPF64[d + 4];
-			if (el.btrcX !== x) { el.btrcX = x; el.style.left = x + "px"; }
-			if (el.btrcY !== y) { el.btrcY = y; el.style.top = y + "px"; }
-			if (el.btrcWidth !== width) { el.btrcWidth = width; el.style.width = width + "px"; }
-			if (el.btrcHeight !== height) { el.btrcHeight = height; el.style.height = height + "px"; }
+			if (changes & 1) el.style.left = HEAPF64[d + 1] + "px";
+			if (changes & 2) el.style.top = HEAPF64[d + 2] + "px";
+			if (changes & 4) el.style.width = HEAPF64[d + 3] + "px";
+			if (changes & 8) el.style.height = HEAPF64[d + 4] + "px";
 			a.attributes(el, ptr, pool);
 		}
-		m.order.length = count;
-		for (var stale in m.nodes) {
-			if (m.nodes[stale].btrcSerial === serial) continue;
-			m.nodes[stale].remove();
-			delete m.nodes[stale];
-		}
+		for (var j = 0; j < removedCount; j++) old[HEAP32[(removed >>> 2) + j]].remove();
+		m.order = order;
+		m.pending = old;
+		old.length = 0;
 		var active = document.activeElement, focused = m.order[focus];
 		var mine = !active || active === document.body || active === m.element || m.root.contains(active);
 		if (focused && mine && active !== focused) focused.focus({preventScroll: true});
@@ -460,8 +453,8 @@ static int btrcJsAriaOpen(int elementId) { (void)elementId; return 0; }
 static void btrcJsBindKey(const char *key, int action, const char *plain, const char *word, const char *shift, const char *both, const char *shortcut) {
 	(void)key; (void)action; (void)plain; (void)word; (void)shift; (void)both; (void)shortcut;
 }
-static void btrcJsAriaCommit(int mirror, const void *nodes, int count, const char *pool, int focus) {
-	(void)mirror; (void)nodes; (void)count; (void)pool; (void)focus;
+static void btrcJsAriaCommit(int mirror, const void *nodes, int count, const char *pool, int focus, const int *removed, int removedCount) {
+	(void)mirror; (void)nodes; (void)count; (void)pool; (void)focus; (void)removed; (void)removedCount;
 }
 static void btrcJsAriaAnnounce(int mirror, const char *text, int assertive) { (void)mirror; (void)text; (void)assertive; }
 static void btrcJsAriaClose(int mirror) { (void)mirror; }
@@ -487,8 +480,9 @@ static struct AriaPage* ariaPage(void);
 #include "WebAccessibilityPolicy.generated.h"
 
 #ifdef __EMSCRIPTEN__
-_Static_assert(sizeof(AriaNode) == 112 && offsetof(AriaNode, x) == 8 && offsetof(AriaNode, parent) == 64 &&
-	offsetof(AriaNode, roleName) == 72 && offsetof(AriaNode, disabled) == 100 && offsetof(AriaNode, numeric) == 107,
+_Static_assert(sizeof(AriaNode) == 120 && offsetof(AriaNode, x) == 8 && offsetof(AriaNode, parent) == 64 &&
+	offsetof(AriaNode, roleName) == 72 && offsetof(AriaNode, disabled) == 100 && offsetof(AriaNode, numeric) == 107 &&
+	offsetof(AriaNode, previous) == 108 && offsetof(AriaNode, sibling) == 112 && offsetof(AriaNode, changes) == 116,
 	"ARIA node layout must match btrcJsAriaCommit and btrcJsAriaInstallAttributes");
 _Static_assert(sizeof(AriaReading) == 56 && offsetof(AriaReading, depth) == 32 && offsetof(AriaReading, role) == 44,
 	"ARIA reading layout must match btrcJsAriaRead");

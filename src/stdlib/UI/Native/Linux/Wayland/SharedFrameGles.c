@@ -56,7 +56,6 @@ enum {
 };
 
 static struct {
-    bool loaded, missing;
     void *egl, *gles;
     Proc (*GetProcAddress)(const char *);
     EGLBoolean (*QueryDevices)(EGLint, EGLDeviceEXT *, EGLint *);
@@ -188,14 +187,6 @@ static bool loadAll(void) {
     return true;
 }
 
-static bool load(void) {
-    if (!api.loaded) {
-        api.loaded = true;
-        api.missing = !loadAll();
-    }
-    return !api.missing;
-}
-
 static int queryDevices(void **handles, int capacity) {
     EGLint count = 0;
     return api.QueryDevices(capacity, handles, &count) ? count : 0;
@@ -206,17 +197,6 @@ static void *createImage(void *display, const int32_t *attributes) {
 }
 
 static void destroyImage(void *display, void *image) { api.DestroyImage(display, image); }
-
-static GLuint compile(GLenum kind, const char *source) {
-    GLuint shader = api.CreateShader(kind);
-    if (!shader) { return 0; }
-    GLint done = 0;
-    api.ShaderSource(shader, 1, &source, NULL);
-    api.CompileShader(shader);
-    api.GetShaderiv(shader, GL_COMPILE_STATUS, &done);
-    if (!done) { api.DeleteShader(shader); return 0; }
-    return shader;
-}
 
 /* Both programs cover the framebuffer: framebuffer row 0, the first row
  * glReadPixels returns, samples the image's top row. */
@@ -258,8 +238,15 @@ static const char *CONVERT =
     "  gl_FragColor = vec4(clamp(vec3(r, g, b), 0.0, 1.0), 1.0);\n"
     "}\n";
 
-static GLuint vertexShader(void) { return compile(GL_VERTEX_SHADER, VERTEX); }
-static GLuint fragmentShader(bool conversion) { return compile(GL_FRAGMENT_SHADER, conversion ? CONVERT : SAMPLE); }
+static GLuint createShader(bool vertex) { return api.CreateShader(vertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER); }
+static bool compileShader(GLuint shader, bool vertex, bool conversion) {
+    const char *source = vertex ? VERTEX : (conversion ? CONVERT : SAMPLE);
+    GLint done = 0;
+    api.ShaderSource(shader, 1, &source, NULL);
+    api.CompileShader(shader);
+    api.GetShaderiv(shader, GL_COMPILE_STATUS, &done);
+    return done != 0;
+}
 static void deleteShader(GLuint shader) { api.DeleteShader(shader); }
 static GLuint createProgram(void) { return api.CreateProgram(); }
 static void deleteProgram(GLuint program) { api.DeleteProgram(program); }
@@ -336,16 +323,26 @@ static void releaseTarget(GLuint framebuffer, int count, const GLuint *textures)
     api.ActiveTexture(GL_TEXTURE0);
 }
 
-typedef struct Device Device;
+typedef struct GlesCapture GlesCapture;
 typedef struct Previous Previous;
-static Device *captureDevice(void);
-static void *openDisplay(void *handle);
+static GlesCapture *captureState(void);
+static void currentBinding(Previous *previous);
+static bool makeCurrent(EGLDisplay display, EGLSurface draw, EGLSurface read, EGLContext context) {
+    return api.MakeCurrent(display, draw, read, context);
+}
+
+static bool hasRenderNode(void *handle) { return api.QueryDeviceString(handle, EGL_DRM_RENDER_NODE_FILE_EXT) != NULL; }
+static void *deviceDisplay(void *handle) { return api.GetPlatformDisplay(EGL_PLATFORM_DEVICE_EXT, handle, NULL); }
+static bool initializeDisplay(EGLDisplay display) {
+    EGLint major = 0, minor = 0;
+    return api.Initialize(display, &major, &minor);
+}
+
+static bool bindGles(void) { return api.BindAPI(EGL_OPENGL_ES_API); }
 static const char *displayExtensions(void *display) { return api.QueryString(display, EGL_EXTENSIONS); }
 static void *openContext(void *display);
 static void closeContext(void *display, void *context) { api.DestroyContext(display, context); }
 static void closeDisplay(void *display) { api.Terminate(display); }
-static bool activate(const Device *device, Previous *previous);
-static void restore(const Previous *previous, EGLDisplay ours);
 static const char *textureExtensions(int *limit);
 
 #include "SharedFrameGlesPolicy.generated.h"
@@ -354,34 +351,20 @@ _Static_assert((int)FRAME_BT601 == (int)BTRC_DMABUF_BT601 &&
                (int)FRAME_BT2020 == (int)BTRC_DMABUF_BT2020 &&
                (int)FRAME_FULL == (int)BTRC_DMABUF_FULL, "DMA-BUF color codes");
 
-static Device *captureDevice(void) {
-    static Device device;
-    return &device;
+static GlesCapture *captureState(void) {
+    static GlesCapture capture;
+    return &capture;
 }
 
-static bool activate(const Device *device, Previous *previous) {
+static void currentBinding(Previous *previous) {
     previous->display = api.GetCurrentDisplay();
     previous->draw = api.GetCurrentSurface(EGL_DRAW);
     previous->read = api.GetCurrentSurface(EGL_READ);
     previous->context = api.GetCurrentContext();
-    return api.MakeCurrent(device->display, NULL, NULL, device->context);
-}
-
-static void restore(const Previous *previous, EGLDisplay ours) {
-    if (previous->display) { api.MakeCurrent(previous->display, previous->draw, previous->read, previous->context); }
-    else { api.MakeCurrent(ours, NULL, NULL, NULL); }
-}
-
-static void *openDisplay(void *handle) {
-    if (!api.QueryDeviceString(handle, EGL_DRM_RENDER_NODE_FILE_EXT)) { return NULL; }
-    EGLDisplay display = api.GetPlatformDisplay(EGL_PLATFORM_DEVICE_EXT, handle, NULL);
-    EGLint major = 0, minor = 0;
-    return display && api.Initialize(display, &major, &minor) ? display : NULL;
 }
 
 static void *openContext(void *display) {
     const EGLint attributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
-    if (!api.BindAPI(EGL_OPENGL_ES_API)) { return NULL; }
     return api.CreateContext(display, NULL, NULL, attributes);
 }
 

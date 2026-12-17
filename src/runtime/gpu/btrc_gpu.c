@@ -60,8 +60,8 @@ static bool front_fail(BtrcGpuError* error, BtrcGpuStatus status, const char* fo
 
 #include "DriverPolicy.generated.h"
 
-/* Each native allocation starts with the corresponding provider record.
- * Synchronization lives in the same allocation, private to this adapter. */
+/* Atomic owners cannot be fields of a shallow-copyable btrc record.
+ * Keep them beside the provider prefix at a stable address until release. */
 typedef struct {
     FrontDevice device;
     atomic_uint refs;
@@ -169,18 +169,11 @@ static const BtrcGpuDriver* const* front_override_drivers = NULL;
 static FrontBackendOrder front_order = {0u, (uint32_t)BTRC_GPU_DEFAULT_BACKEND};
 static atomic_uint front_environment = 0u;
 
-static uint32_t front_backend_count(void) {
-    const size_t rows = sizeof btrc_gpu_platform_backends / sizeof btrc_gpu_platform_backends[0];
-    return front_order.overrideCount ? front_order.overrideCount : (uint32_t)(rows - 1u);
-}
+static FrontBackendOrder* front_backend_order(void) { return &front_order; }
+static uint32_t front_platform_count(void) { return ((uint32_t)(sizeof btrc_gpu_platform_backends / sizeof btrc_gpu_platform_backends[0] - 1u)); }
+static const BtrcGpuDriver* front_platform_at(uint32_t index) { return btrc_gpu_platform_backends[(index)](); }
+static const BtrcGpuDriver* front_override_at(uint32_t index) { return front_override_drivers[(index)]; }
 
-/* The table at an index, or NULL when the row has none. */
-static const BtrcGpuDriver* front_backend_at(uint32_t index) {
-    if (front_order.overrideCount != 0u) { return front_override_drivers[index]; }
-    return btrc_gpu_platform_backends[index]();
-}
-
-static uint32_t front_default_kind(void) { return front_order.preferred; }
 static atomic_uint* front_environment_word(void) { return &front_environment; }
 
 static const char* front_read_env(const char* name, char* scratch, size_t capacity) {
@@ -206,25 +199,23 @@ void btrc_gpu_override_default_backend(uint32_t backend) { front_order.preferred
 /* Devices                                                             */
 /* ------------------------------------------------------------------ */
 
-static FrontDevice* front_init_device(void) {
-    FrontNativeDevice* native = (FrontNativeDevice*)calloc(1u, sizeof *native);
-    if (native == NULL) { return NULL; }
+static size_t front_device_size(void) { return sizeof(FrontNativeDevice); }
 #if defined(BTRC_GPU_THREADS_WIN32)
-    InitializeCriticalSection(&native->computeLock);
-    InitializeConditionVariable(&native->computeCond);
+static bool front_mutex_init(FrontDevice* d) { InitializeCriticalSection(&front_native_device(d)->computeLock); return true; }
+static bool front_condition_init(FrontDevice* d) { InitializeConditionVariable(&front_native_device(d)->computeCond); return true; }
+static void front_mutex_destroy(FrontDevice* d) { DeleteCriticalSection(&front_native_device(d)->computeLock); }
+static void front_condition_destroy(FrontDevice* d) { (void)d; }
 #elif defined(BTRC_GPU_THREADS_POSIX)
-    if (pthread_mutex_init(&native->computeLock, NULL) != 0) {
-        free(native);
-        return NULL;
-    }
-    if (pthread_cond_init(&native->computeCond, NULL) != 0) {
-        pthread_mutex_destroy(&native->computeLock);
-        free(native);
-        return NULL;
-    }
+static bool front_mutex_init(FrontDevice* d) { return (pthread_mutex_init(&front_native_device(d)->computeLock, NULL) == 0); }
+static bool front_condition_init(FrontDevice* d) { return (pthread_cond_init(&front_native_device(d)->computeCond, NULL) == 0); }
+static void front_mutex_destroy(FrontDevice* d) { pthread_mutex_destroy(&front_native_device(d)->computeLock); }
+static void front_condition_destroy(FrontDevice* d) { pthread_cond_destroy(&front_native_device(d)->computeCond); }
+#else
+static bool front_mutex_init(FrontDevice* d) { (void)d; return true; }
+static bool front_condition_init(FrontDevice* d) { (void)d; return true; }
+static void front_mutex_destroy(FrontDevice* d) { (void)d; }
+static void front_condition_destroy(FrontDevice* d) { (void)d; }
 #endif
-    return &native->device;
-}
 
 static void front_join_worker(FrontDevice* device) {
 #if defined(BTRC_GPU_THREADS_WIN32)
@@ -236,17 +227,6 @@ static void front_join_worker(FrontDevice* device) {
     (void)device;
 #endif
 }
-static void front_fini_device(FrontDevice* device) {
-#if defined(BTRC_GPU_THREADS_WIN32)
-    DeleteCriticalSection(&front_native_device(device)->computeLock);
-#elif defined(BTRC_GPU_THREADS_POSIX)
-    pthread_cond_destroy(&front_native_device(device)->computeCond);
-    pthread_mutex_destroy(&front_native_device(device)->computeLock);
-#else
-    (void)device;
-#endif
-}
-
 static void front_compute_lock(FrontDevice* device) {
 #if defined(BTRC_GPU_THREADS_WIN32)
     EnterCriticalSection(&front_native_device(device)->computeLock);
@@ -325,31 +305,24 @@ static bool front_start_worker(FrontDevice* device) {
 }
 
 /* ---- Mapped files -------------------------------------------------- */
-#if defined(_WIN32)
-/* Opens `path`, UTF-8, for reading; the file may be read, written or
- * deleted by others while it is open, as an open file descriptor allows. */
-static HANDLE front_open_file(const char* path) {
-    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
-    wchar_t* wide = units > 0 ? (wchar_t*)malloc((size_t)units * sizeof(wchar_t)) : NULL;
-    HANDLE file = INVALID_HANDLE_VALUE;
-    if (wide != NULL && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, units) == units) {
-        file = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    }
-    free(wide);
-    return file;
-}
-
-#endif
 static void front_release_mapping(void* bytes, uint64_t size, void* context) {
     (void)bytes;
     (void)size;
     front_file_unmap((FrontMapping*)context);
 }
-static bool front_file_open(FrontFile* file, const char* path, BtrcGpuError* error) {
+static int front_file_acquire(FrontFile* file, const char* path, btrc_Span_char scratch, BtrcGpuError* error) {
 #if defined(_WIN32)
-    HANDLE handle = front_open_file(path);
+    wchar_t* wide = (wchar_t*)scratch.data;
+    int capacity = (int)(scratch.length / sizeof(*wide));
+    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, capacity);
+    if (units > 0 && !capacity) return units;
+    HANDLE handle = units > 0 ? CreateFileW(wide, GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
+        : INVALID_HANDLE_VALUE;
     if (handle == INVALID_HANDLE_VALUE) {
-        return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "cannot open '%.120s': Win32 error %lu", front_path_tail(path), (unsigned long)GetLastError());
+        DWORD code = GetLastError();
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "cannot open '%.120s': Win32 error %lu", front_path_tail(path), (unsigned long)code);
+        return FRONT_FILE_FAILED;
     }
     SYSTEM_INFO system;
     LARGE_INTEGER bytes;
@@ -359,15 +332,20 @@ static bool front_file_open(FrontFile* file, const char* path, BtrcGpuError* err
     file->alignment = system.dwAllocationGranularity;
     file->length = GetFileType(handle) == FILE_TYPE_DISK && GetFileSizeEx(handle, &bytes) && bytes.QuadPart >= 0 ? (uint64_t)bytes.QuadPart : 0u;
 #else
+    (void)scratch;
     int fd = open(path, O_RDONLY);
-    if (fd < 0) { return front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "cannot open '%.120s': %.60s", front_path_tail(path), strerror(errno)); }
+    if (fd < 0) {
+        int code = errno;
+        front_fail(error, BTRC_GPU_INVALID_ARGUMENT, "cannot open '%.120s': %.60s", front_path_tail(path), strerror(code));
+        return FRONT_FILE_FAILED;
+    }
     struct stat status;
     long page = sysconf(_SC_PAGESIZE);
     file->handle = (uintptr_t)fd;
     file->page = file->alignment = page > 0 ? (uint64_t)page : 0u;
     file->length = fstat(fd, &status) == 0 && status.st_size >= 0 ? (uint64_t)status.st_size : 0u;
 #endif
-    return true;
+    return FRONT_FILE_OPENED;
 }
 static void front_file_close(FrontFile* file) {
 #if defined(_WIN32)
@@ -405,12 +383,12 @@ static int front_file_read(FrontFile* file, uint64_t offset, btrc_Span_char byte
     if (SetFilePointerEx((HANDLE)file->handle, start, NULL, FILE_BEGIN) && ReadFile((HANDLE)file->handle, bytes.data, (DWORD)bytes.length, &got, NULL)) { return (int)got; }
     front_fail(error, BTRC_GPU_INTERNAL, "cannot read '%.120s': Win32 error %lu", path, (unsigned long)GetLastError());
 #else
-    ssize_t got;
-    do { got = pread((int)file->handle, bytes.data, bytes.length, (off_t)offset); } while (got < 0 && errno == EINTR);
-    if (got >= 0) { return (int)got; }
+    ssize_t got = pread((int)file->handle, bytes.data, bytes.length, (off_t)offset);
+    if (got >= 0) return (int)got;
+    if (errno == EINTR) return FRONT_FILE_INTERRUPTED;
     front_fail(error, BTRC_GPU_INTERNAL, "cannot read '%.120s': %.60s", path, strerror(errno));
 #endif
-    return -1;
+    return FRONT_FILE_FAILED;
 }
 static BtrcGpuBuffer* front_file_import(FrontDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes, FrontMapping* owner) {
     return device->driver->buffer_wrap_host(device->backend, descriptor, bytes, front_release_mapping, owner, NULL);
@@ -420,15 +398,4 @@ static BtrcGpuBuffer* front_file_import(FrontDevice* device, const BtrcGpuBuffer
 
 static size_t front_indirect_offset(void) {
     return offsetof(BtrcGpuRenderStageDriver, draw_mesh_indirect);
-}
-
-/* ------------------------------------------------------------------ */
-/* Fences                                                              */
-/* ------------------------------------------------------------------ */
-
-BtrcGpuFenceState btrc_gpu_fence_state(BtrcGpuFence* handle) {
-    return (BtrcGpuFenceState)front_fence_state(handle);
-}
-BtrcGpuFenceState btrc_gpu_fence_wait(BtrcGpuFence* handle, uint64_t timeoutNanoseconds, BtrcGpuError* error) {
-    return (BtrcGpuFenceState)front_fence_wait(handle, timeoutNanoseconds, error);
 }

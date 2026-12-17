@@ -1,0 +1,116 @@
+//! Windows POSIX paths. The caller owns each returned buffer unless it
+//! supplied the destination to getcwd. Never write an unbounded realpath.
+
+@noThrow void win_path_error(unsigned int error);
+@noThrow void win_path_range();
+@noThrow void* win_open_directory(const unsigned short* path);
+@noThrow int CloseHandle(void* file);
+@noThrow size_t strlen(const char* text);
+@noThrow size_t wcslen(const unsigned short* text);
+@noThrow unsigned short* win_current_directory();
+@noThrow const unsigned short* GetCommandLineW();
+@noThrow unsigned int GetModuleFileNameW(void* module, unsigned short* path, unsigned int capacity);
+
+@noThrow
+unsigned short* win_path_to_wide(const char* path) {
+	unsigned short* result = null;
+	int status = win_path_wide(path, &result);
+	if (status != 0) { win_path_error((unsigned int)status); }
+	return result;
+}
+
+@noThrow
+char* win_path_to_utf8(const unsigned short* path) {
+	char* result = null;
+	int status = win_path_narrow(path, -1, &result);
+	if (status != 0) { win_path_error((unsigned int)status); }
+	return result;
+}
+
+@noThrow
+char* win_realpath(const char* path, char* resolved) {
+	if (path == null || resolved != null) { win_path_error(win_path_invalid); return null; }
+	unsigned short* input = win_path_to_wide(path);
+	if (input == null) { return null; }
+	void* file = win_open_directory(input);
+	int status = file == null ? win_path_status() : 0;
+	free(input);
+	if (file == null) { win_path_error((unsigned int)status); return null; }
+	char* result = null;
+	status = win_path_final(file, &result);
+	if (CloseHandle(file) == 0 && status == 0) { status = win_path_status(); }
+	if (status != 0) {
+		free(result);
+		win_path_error((unsigned int)status);
+		return null;
+	}
+	return result;
+}
+
+@noThrow
+char* win_getcwd(char* buffer, size_t capacity) {
+	if (buffer != null && capacity == (size_t)0) { win_path_error(win_path_invalid); return null; }
+	unsigned short* wide = win_current_directory();
+	if (wide == null) { return null; }
+	char* path = null;
+	int status = win_path_narrow(wide, -1, &path);
+	free(wide);
+	if (status != 0) { win_path_error((unsigned int)status); return null; }
+	size_t length = strlen(path) + (size_t)1;
+	if (capacity != (size_t)0 && capacity < length) {
+		free(path);
+		win_path_range();
+		return null;
+	}
+	if (buffer != null) {
+		Span(buffer, capacity).copyFrom(Span((const char*)path, length));
+		free(path);
+		return buffer;
+	}
+	if (capacity <= length) { return path; }
+	char* grown = (char*)realloc(path, capacity);
+	if (grown == null) { free(path); win_path_error(win_path_memory); }
+	return grown;
+}
+
+// argv[0] treats quotes as grouping and backslashes as literal characters.
+@noThrow
+size_t win_program_token(Span<const unsigned short> command, Span<unsigned short> name) {
+	bool quoted = false;
+	size_t length = 0;
+	for unit in command {
+		if (unit == '"') { quoted = !quoted; continue; }
+		if (!quoted && (unit == ' ' || unit == '\t')) { break; }
+		name.trySet(length, unit);
+		length++;
+	}
+	return length;
+}
+
+@noThrow
+char* win_program_name() {
+	const unsigned short* command = GetCommandLineW();
+	if (command != null && *command != 0) {
+		size_t count = wcslen(command);
+		unsigned short* name = (unsigned short*)malloc((count + (size_t)1) * sizeof(unsigned short));
+		if (name == null) { return null; }
+		size_t used = win_program_token(Span(command, count), Span(name, count));
+		Span(name, count + (size_t)1).trySet(used, (unsigned short)0);
+		char* text = win_path_to_utf8(name);
+		free(name);
+		return text;
+	}
+	for (unsigned int capacity = 260U; capacity <= 65536U; capacity *= 2U) {
+		unsigned short* wide = (unsigned short*)malloc((size_t)capacity * sizeof(unsigned short));
+		if (wide == null) { return null; }
+		unsigned int length = GetModuleFileNameW(null, wide, capacity);
+		if (length != 0U && length < capacity) {
+			char* result = win_path_to_utf8(wide);
+			free(wide);
+			return result;
+		}
+		free(wide);
+		if (length == 0U) { return null; }
+	}
+	return null;
+}

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "status": "final",
-  "note": "PLAN.md D10's warm test batch: ten of BTRGuitar's 178 integration programs (chosen at BTRGuitar adb3276f), one per subsystem: library, player visuals, UI routing, tablature, commands and transport, agent surface, settings and durable state, practice, catalog persistence, and audio and tone. Of the 41,568 lines in the union of their BTRGuitar-owned closures, 65% are used by two or more entries. CatalogSongPagingParity is the only one that links a native package (sqlite through pkg-config sqlite3). Each entry: name (the executable), source (relative to the BTRGuitar workspace), and optional arguments and environment for the test run; none needs either.",
+  "note": "Ten BTRGuitar integration programs exercise shared compilation across the library, player, UI, transport, settings, practice, catalog and audio. The catalog entry compares the file-backed and in-memory readers.",
   "entries": [
     {
       "name": "UiLibraryScan",

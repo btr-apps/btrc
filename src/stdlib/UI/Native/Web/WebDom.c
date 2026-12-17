@@ -104,7 +104,11 @@ EM_JS(void, btrcJsDomInitState, (void), {
 		openTopMenu: null,
 		contextMenuEl: null,
 		contextMenuId: 0,
-		clipboard: "",
+		writeClipboard: function(text) {
+			if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(text).catch(function() {});
+			}
+		},
 		modifiers: 0,
 		uploadSeq: 0,
 		downloadSeq: 0,
@@ -141,6 +145,25 @@ EM_JS(void, btrcJsDomInitState, (void), {
 				useText = 1;
 			}
 			Module._btrcWebDomPushEventFromJs(kind, id, x || 0, y || 0, dx || 0, dy || 0, btn || 0, key || 0, mods || 0, val || 0, iData || 0, useText);
+		},
+		applyAppearance: function(el, appearance) {
+			if (!el) return;
+			var theme = appearance === 2 ? "dark" : (appearance === 1 ? "light" : "system");
+			el.dataset.btrcTheme = theme;
+			el.style.colorScheme = theme === "system" ? "light dark" : theme;
+		},
+		selectSegment: function(el, index) {
+			var previous = el.children[el.selectedIndex], next = el.children[index];
+			if (previous === next) return;
+			if (previous) {
+				previous.setAttribute("aria-checked", "false");
+				previous.classList.remove("btrc-segment-selected");
+			}
+			if (next) {
+				next.setAttribute("aria-checked", "true");
+				next.classList.add("btrc-segment-selected");
+			}
+			el.selectedIndex = next ? index : -1;
 		},
 		updateSliderTrack: function(el) {
 			var accent = el.dataset.btrcSliderAccent || "";
@@ -485,12 +508,10 @@ EM_JS(void, btrcJsInstallMenuNavigation, (void), {
 			ev.stopPropagation();
 			if (action !== -1) ev.preventDefault();
 			if (action > 0) (rows[action - 1] || box).focus();
-			else if (action === -1) w.closeAllPopups(true);
+			else if (action === -1 || action === -5) w.closeAllPopups(true);
 			else if (action === -2) {
-				if (opener) {
-					opener.parentNode.closeChild();
-					opener.focus();
-				} else w.closeAllPopups(true);
+				opener.parentNode.closeChild();
+				opener.focus();
 			} else if (action === -3) row.click();
 		});
 	};
@@ -500,7 +521,7 @@ EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
 	if (typeof window === "undefined" || !window.__btrcWebDom) return;
 	var w = window.__btrcWebDom;
 	if (w.buildMenuPopup) return;
-	w.buildMenuPopup = function(menuId, items, parentRow, isContext, opener) {
+	w.buildMenuPopup = function(menuId, items, isContext, opener) {
 		var box = document.createElement("div");
 		box.setAttribute("role", "menu");
 		box.className = isContext ? "btrc-context-menu" : "btrc-menu-popup";
@@ -514,81 +535,77 @@ EM_JS(void, btrcJsInstallMenuPopupBuilder, (void), {
 			if (childPopup.parentNode) childPopup.parentNode.removeChild(childPopup);
 			childPopup = null;
 		};
-		for (var i = 0; i < items.length; i++) {
-			var it = items[i];
-			if (it.parentRow !== parentRow) continue;
-			if (it.kind === 1) {
+		for (const item of items) {
+			if (item.kind === 1) {
 				var sep = document.createElement("div");
 				sep.setAttribute("role", "separator");
 				sep.className = "btrc-menu-sep";
 				box.appendChild(sep);
 				continue;
 			}
-			(function(item, rowIndex) {
-				var row = document.createElement("div");
-				row.setAttribute("role", item.checked ? "menuitemcheckbox" : "menuitem");
-				row.className = "btrc-menu-item";
-				row.setAttribute("aria-label", item.title);
-				if (!item.enabled) row.setAttribute("aria-disabled", "true");
-				else {
-					row.tabIndex = -1;
-					row.menuIndex = rows.length;
-					rows.push(row);
-					row.addEventListener("focus", function() {
-						if (childPopup && childPopup.opener !== row) box.closeChild();
-					});
-					row.addEventListener("mousemove", function() {
-						if (document.activeElement !== row) row.focus();
-					});
-				}
-				if (item.checked) row.setAttribute("aria-checked", "true");
-				var chk = document.createElement("span");
-				chk.className = "btrc-menu-check";
-				chk.textContent = item.checked ? String.fromCharCode(0x2713) : "";
-				var lbl = document.createElement("span");
-				lbl.textContent = item.title;
-				row.appendChild(chk);
-				row.appendChild(lbl);
-				if (item.kind === 2) {
-					var arr = document.createElement("span");
-					arr.className = "btrc-menu-shortcut";
-					arr.textContent = String.fromCharCode(0x25B8);
-					row.appendChild(arr);
-					row.setAttribute("aria-haspopup", "menu");
-					row.setAttribute("aria-expanded", "false");
-					function openChild(ev) {
-						if (!item.enabled || !box.isConnected) return;
-						if (!childPopup || childPopup.opener !== row) {
-							box.closeChild();
-							childPopup = w.buildMenuPopup(menuId, items, rowIndex + 1, false, row);
-							row.setAttribute("aria-expanded", "true");
-							document.body.appendChild(childPopup);
-							var r = row.getBoundingClientRect();
-							w.clampPopup(childPopup, r.right - 2, r.top);
-						}
-						if (ev.type === "click") childPopup.focusItem();
+			const row = document.createElement("div");
+			row.setAttribute("role", item.checked ? "menuitemcheckbox" : "menuitem");
+			row.className = "btrc-menu-item";
+			row.setAttribute("aria-label", item.title);
+			if (!item.enabled) row.setAttribute("aria-disabled", "true");
+			else {
+				row.tabIndex = -1;
+				row.menuIndex = rows.length;
+				rows.push(row);
+				row.addEventListener("focus", function() {
+					if (childPopup && childPopup.opener !== row) box.closeChild();
+				});
+				row.addEventListener("mousemove", function() {
+					if (document.activeElement !== row) row.focus();
+				});
+			}
+			if (item.checked) row.setAttribute("aria-checked", "true");
+			var chk = document.createElement("span");
+			chk.className = "btrc-menu-check";
+			chk.textContent = item.checked ? String.fromCharCode(0x2713) : "";
+			var lbl = document.createElement("span");
+			lbl.textContent = item.title;
+			row.appendChild(chk);
+			row.appendChild(lbl);
+			if (item.children) {
+				var arr = document.createElement("span");
+				arr.className = "btrc-menu-shortcut";
+				arr.textContent = String.fromCharCode(0x25B8);
+				row.appendChild(arr);
+				row.setAttribute("aria-haspopup", "menu");
+				row.setAttribute("aria-expanded", "false");
+				function openChild(ev) {
+					if (!item.enabled || !box.isConnected) return;
+					if (!childPopup || childPopup.opener !== row) {
+						box.closeChild();
+						childPopup = w.buildMenuPopup(menuId, item.children, false, row);
+						row.setAttribute("aria-expanded", "true");
+						document.body.appendChild(childPopup);
+						var r = row.getBoundingClientRect();
+						w.clampPopup(childPopup, r.right - 2, r.top);
 					}
-					row.addEventListener("mouseenter", openChild);
-					row.addEventListener("click", openChild);
-				} else {
-					if (item.shortcut) {
-						var sc = document.createElement("span");
-						sc.className = "btrc-menu-shortcut";
-						sc.textContent = item.shortcut;
-						row.appendChild(sc);
-					}
-					row.addEventListener("mouseenter", box.closeChild);
-					row.addEventListener("click", function(ev) {
-						ev.stopPropagation();
-						if (!item.enabled || !box.isConnected) return;
-						w.closeAllPopups(false);
-						if (typeof Module !== "undefined" && Module._btrcWebDomMenuActivatedFromJs) {
-							Module._btrcWebDomMenuActivatedFromJs(menuId, rowIndex);
-						}
-					});
+					if (ev.type === "click") childPopup.focusItem();
 				}
-				box.appendChild(row);
-			})(it, i);
+				row.addEventListener("mouseenter", openChild);
+				row.addEventListener("click", openChild);
+			} else {
+				if (item.shortcut) {
+					var sc = document.createElement("span");
+					sc.className = "btrc-menu-shortcut";
+					sc.textContent = item.shortcut;
+					row.appendChild(sc);
+				}
+				row.addEventListener("mouseenter", box.closeChild);
+				row.addEventListener("click", function(ev) {
+					ev.stopPropagation();
+					if (!item.enabled || !box.isConnected) return;
+					w.closeAllPopups(false);
+					if (typeof Module !== "undefined" && Module._btrcWebDomMenuActivatedFromJs) {
+						Module._btrcWebDomMenuActivatedFromJs(menuId, item.index);
+					}
+				});
+			}
+			box.appendChild(row);
 		}
 		return box;
 	};
@@ -606,49 +623,45 @@ EM_JS(void, btrcJsInstallMenuPresenters, (void), {
 		var nav = document.createElement("nav");
 		nav.setAttribute("role", "menubar");
 		nav.className = "btrc-menubar";
-		for (var i = 0; i < model.items.length; i++) {
-			var it = model.items[i];
-			if (it.parentRow !== 0) continue;
-			(function(item, rowIndex) {
-				var btn = document.createElement("div");
-				btn.setAttribute("role", "menuitem");
-				btn.setAttribute("aria-haspopup", "true");
-				btn.setAttribute("aria-expanded", "false");
-				btn.className = "btrc-menubar-btn";
-				btn.textContent = item.title;
-				if (!item.enabled) btn.setAttribute("aria-disabled", "true");
-				else btn.tabIndex = 0;
-				function openDrop(last) {
-					if (!item.enabled) return;
-					w.closeAllPopups(true);
-					w.menuReturnFocus = document.activeElement === document.body ? btn : document.activeElement;
-					w.openTopMenu = btn;
-					btn.setAttribute("aria-expanded", "true");
-					var popup = w.buildMenuPopup(menuId, model.items, rowIndex + 1, false);
-					document.body.appendChild(popup);
-					var r = btn.getBoundingClientRect();
-					w.clampPopup(popup, r.left, r.bottom + 1);
-					popup.focusItem(last);
-				}
-				/* Mouse-opened Edit commands must return to the active editor. */
-				btn.addEventListener("mousedown", function(ev) { ev.preventDefault(); });
-				btn.addEventListener("keydown", function(ev) {
-					var direction = Module._btrcWebDomMenuBarKeyFromJs(w.keyCodeFromEvent(ev, true));
-					if (!direction) return;
-					ev.preventDefault();
-					ev.stopPropagation();
-					openDrop(direction < 0);
-				});
-				btn.addEventListener("click", function(ev) {
-					ev.stopPropagation();
-					if (w.openTopMenu === btn) w.closeAllPopups(false);
-					else openDrop();
-				});
-				btn.addEventListener("mouseenter", function() {
-					if (w.openTopMenu && w.openTopMenu !== btn) openDrop();
-				});
-				nav.appendChild(btn);
-			})(it, i);
+		for (const item of model.roots) {
+			const btn = document.createElement("div");
+			btn.setAttribute("role", "menuitem");
+			btn.setAttribute("aria-haspopup", "true");
+			btn.setAttribute("aria-expanded", "false");
+			btn.className = "btrc-menubar-btn";
+			btn.textContent = item.title;
+			if (!item.enabled) btn.setAttribute("aria-disabled", "true");
+			else btn.tabIndex = 0;
+			const openDrop = function(last) {
+				if (!item.enabled) return;
+				w.closeAllPopups(true);
+				w.menuReturnFocus = document.activeElement === document.body ? btn : document.activeElement;
+				w.openTopMenu = btn;
+				btn.setAttribute("aria-expanded", "true");
+				var popup = w.buildMenuPopup(menuId, item.children, false);
+				document.body.appendChild(popup);
+				var r = btn.getBoundingClientRect();
+				w.clampPopup(popup, r.left, r.bottom + 1);
+				popup.focusItem(last);
+			};
+			/* Mouse-opened Edit commands must return to the active editor. */
+			btn.addEventListener("mousedown", function(ev) { ev.preventDefault(); });
+			btn.addEventListener("keydown", function(ev) {
+				var direction = Module._btrcWebDomMenuBarKeyFromJs(w.keyCodeFromEvent(ev, true));
+				if (!direction) return;
+				ev.preventDefault();
+				ev.stopPropagation();
+				openDrop(direction < 0);
+			});
+			btn.addEventListener("click", function(ev) {
+				ev.stopPropagation();
+				if (w.openTopMenu === btn) w.closeAllPopups(false);
+				else openDrop();
+			});
+			btn.addEventListener("mouseenter", function() {
+				if (w.openTopMenu && w.openTopMenu !== btn) openDrop();
+			});
+			nav.appendChild(btn);
 		}
 		document.body.insertBefore(nav, document.body.firstChild);
 		w.menuBarEl = nav;
@@ -665,7 +678,7 @@ EM_JS(void, btrcJsInstallMenuPresenters, (void), {
 			ox = r.left;
 			oy = r.top;
 		}
-		var box = w.buildMenuPopup(menuId, model.items, 0, true);
+		var box = w.buildMenuPopup(menuId, model.roots, true);
 		document.body.appendChild(box);
 		w.clampPopup(box, ox + x, oy + y);
 		w.contextMenuEl = box;
@@ -1129,6 +1142,7 @@ EM_JS(void, btrcJsElementCreate, (int elementId, int kind, const char* textPtr, 
 	} else if (kind === 14) {
 		el.setAttribute("role", "radiogroup");
 		el.className = "btrc-segmented";
+		el.selectedIndex = -1;
 		el.style.display = "flex";
 		el.style.alignItems = "stretch";
 		el.style.minHeight = "44px";
@@ -1202,7 +1216,7 @@ EM_JS(void, btrcJsElementMountRoot, (int elementId, int visible), {
 	}
 });
 
-EM_JS(void, btrcJsWindowPresentSheet, (int windowId, int parentWindowId), {
+EM_JS(void, btrcJsWindowPresentSheet, (int windowId, int parentWindowId, int appearance), {
 	if (typeof document === "undefined" || !window.__btrcWebDom || !document.body) {
 		return;
 	}
@@ -1222,11 +1236,8 @@ EM_JS(void, btrcJsWindowPresentSheet, (int windowId, int parentWindowId), {
 		w.dialogs[windowId] = dlg;
 	}
 	dlg.dataset.btrcSheetFor = String(parentWindowId);
-	if (el.dataset.btrcTheme === "system" && parentEl.dataset && parentEl.dataset.btrcTheme) {
-		dlg.dataset.btrcTheme = parentEl.dataset.btrcTheme;
-	} else if (el.dataset.btrcTheme) {
-		dlg.dataset.btrcTheme = el.dataset.btrcTheme;
-	}
+	w.applyAppearance(el, appearance);
+	w.applyAppearance(dlg, appearance);
 	if (el.parentNode !== dlg) {
 		dlg.appendChild(el);
 	}
@@ -1253,24 +1264,12 @@ EM_JS(void, btrcJsWindowDismissSheet, (int windowId), {
 	}
 });
 
-EM_JS(void, btrcJsWindowSetAppearance, (int elementId, int appearance), {
+EM_JS(void, btrcJsWindowSetAppearance, (int elementId, int appearance, int local), {
 	if (typeof window === "undefined" || !window.__btrcWebDom) return;
-	var el = window.__btrcWebDom.nodes[elementId];
-	var theme = appearance === 2 ? "dark" : (appearance === 1 ? "light" : "system");
-	var scheme = appearance === 2 ? "dark" : (appearance === 1 ? "light" : "light dark");
-	if (el) {
-		el.dataset.btrcTheme = theme;
-		el.style.colorScheme = scheme;
-	}
-	var dlg = window.__btrcWebDom.dialogs[elementId];
-	if (dlg) {
-		dlg.dataset.btrcTheme = theme;
-		dlg.style.colorScheme = scheme;
-	}
-	if (typeof document !== "undefined" && document.documentElement) {
-		document.documentElement.dataset.btrcTheme = theme;
-		document.documentElement.style.colorScheme = scheme;
-	}
+	var w = window.__btrcWebDom;
+	w.applyAppearance(w.nodes[elementId], appearance);
+	w.applyAppearance(w.dialogs[elementId], appearance);
+	if (!local && typeof document !== "undefined") w.applyAppearance(document.documentElement, appearance);
 });
 
 EM_JS(void, btrcJsWindowSetDisplayFrameActive, (int windowId, int active), {
@@ -1734,19 +1733,12 @@ EM_JS(void, btrcJsElementSetPanelStyle, (int elementId, int r, int g, int b, int
 	else delete el.dataset.btrcTheme;
 });
 
-EM_JS(void, btrcJsElementSetGridLayout, (int elementId, int cols, int rows, double colGap, double rowGap), {
-	if (typeof window === "undefined" || !window.__btrcWebDom) {
-		return;
-	}
-	var el = window.__btrcWebDom.nodes[elementId];
-	if (!el) {
-		return;
-	}
-	el.style.display = "grid";
-	el.style.gridTemplateColumns = "repeat(" + cols + ", auto)";
-	el.style.gridTemplateRows = "repeat(" + rows + ", auto)";
-	el.style.columnGap = colGap + "px";
-	el.style.rowGap = rowGap + "px";
+EM_JS(void, btrcJsGridSpacing, (int elementId, double columns, double rows), {
+	var w = typeof window !== "undefined" && window.__btrcWebDom;
+	var el = w && w.nodes[elementId];
+	if (!el) return;
+	el.style.columnGap = columns + "px";
+	el.style.rowGap = rows + "px";
 });
 
 EM_JS(void, btrcJsElementSetGridTracks, (int elementId, const char* colsPtr, const char* rowsPtr), {
@@ -1823,6 +1815,7 @@ EM_JS(void, btrcJsElementClearOptions, (int elementId), {
 	}
 	var el = window.__btrcWebDom.nodes[elementId];
 	if (el) {
+		el.selectedIndex = -1;
 		el.innerHTML = "";
 	}
 });
@@ -1849,15 +1842,10 @@ EM_JS(void, btrcJsElementAddOption, (int elementId, const char* keyPtr, const ch
 		seg.dataset.btrcSegmentLabel = UTF8ToString(titlePtr);
 		seg.textContent = seg.dataset.btrcSegmentLabel;
 		seg.addEventListener("click", function() {
-			if (seg.disabled || el.getAttribute("aria-disabled") === "true") return;
-			var chosen = parseInt(seg.dataset.btrcSegmentIndex || "0", 10);
-			for (var i = 0; i < el.children.length; i++) {
-				var ch = el.children[i];
-				var active = i === chosen;
-				ch.setAttribute("aria-checked", active ? "true" : "false");
-				ch.classList.toggle("btrc-segment-selected", active);
-			}
-			window.__btrcWebDom.pushEvent(18, elementId, 0, 0, 0, 0, 0, 0, window.__btrcWebDom.modifiers, chosen, chosen, "");
+			if (seg.disabled || el.getAttribute("aria-disabled") === "true" || el.children[segIndex] !== seg) return;
+			var w = window.__btrcWebDom;
+			w.selectSegment(el, segIndex);
+			w.pushEvent(18, elementId, 0, 0, 0, 0, 0, 0, w.modifiers, 0, segIndex, "");
 		});
 		el.appendChild(seg);
 		return;
@@ -1878,12 +1866,7 @@ EM_JS(void, btrcJsElementSetSelectedIndex, (int elementId, int index), {
 		return;
 	}
 	if (el.getAttribute("role") === "radiogroup") {
-		for (var i = 0; i < el.children.length; i++) {
-			var ch = el.children[i];
-			var active = i === index;
-			ch.setAttribute("aria-checked", active ? "true" : "false");
-			ch.classList.toggle("btrc-segment-selected", active);
-		}
+		window.__btrcWebDom.selectSegment(el, index);
 		return;
 	}
 	el.selectedIndex = index;
@@ -2049,13 +2032,7 @@ EM_JS(void, btrcJsScheduleWakeAt, (double delayMs), {
 });
 
 EM_JS(void, btrcJsClipboardWrite, (const char* textPtr), {
-	var text = UTF8ToString(textPtr);
-	if (typeof window !== "undefined" && window.__btrcWebDom) {
-		window.__btrcWebDom.clipboard = text;
-	}
-	if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-		navigator.clipboard.writeText(text).catch(function() {});
-	}
+	if (typeof window !== "undefined" && window.__btrcWebDom) window.__btrcWebDom.writeClipboard(UTF8ToString(textPtr));
 });
 
 EM_JS(void, btrcJsAlert, (const char* titlePtr, const char* msgPtr), {
@@ -2144,25 +2121,23 @@ EM_ASYNC_JS(int, btrcJsDialog, (const char* titlePtr, const char* msgPtr, const 
 	});
 });
 
-EM_JS(void, btrcJsMenuCreate, (int menuId, int isBar), {
+EM_JS(void, btrcJsMenuCreate, (int menuId), {
 	if (typeof window === "undefined" || !window.__btrcWebDom) return;
-	window.__btrcWebDom.menus[menuId] = { isBar: !!isBar, items: [] };
+	window.__btrcWebDom.menus[menuId] = { roots: [], items: [] };
 });
 
-EM_JS(void, btrcJsMenuAddItem, (int menuId, int parentRow, int kind, int actionId, const char* titlePtr, int enabled, int checked, const char* shortcutPtr, int standardAction), {
+EM_JS(void, btrcJsMenuAddItem, (int menuId, int parentRow, int kind, int leaf, const char* titlePtr, int enabled, int checked, const char* shortcutPtr), {
 	if (typeof window === "undefined" || !window.__btrcWebDom) return;
 	var m = window.__btrcWebDom.menus[menuId];
 	if (!m) return;
-	m.items.push({
-		parentRow: parentRow,
-		kind: kind,
-		actionId: actionId,
-		title: UTF8ToString(titlePtr),
-		enabled: !!enabled,
-		checked: !!checked,
-		shortcut: UTF8ToString(shortcutPtr),
-		standardAction: standardAction
-	});
+	var siblings = parentRow ? m.items[parentRow - 1].children : m.roots;
+	var item = {
+		index: m.items.length, kind: kind, enabled: !!enabled, checked: !!checked,
+		title: UTF8ToString(titlePtr), shortcut: UTF8ToString(shortcutPtr),
+		children: leaf ? null : []
+	};
+	m.items.push(item);
+	siblings.push(item);
 });
 
 EM_JS(void, btrcJsMenuInstallBar, (int menuId), {
@@ -2196,42 +2171,40 @@ EM_JS(void, btrcJsMenuDestroy, (int menuId), {
 	delete window.__btrcWebDom.menus[menuId];
 });
 
-EM_JS(int, btrcJsPerformStandardEdit, (int action), {
-	if (typeof document === "undefined") return 0;
-	var el = document.activeElement;
-	var isEditable = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA");
-	if (action === 4) {
-		if (isEditable && typeof el.select === "function") { el.select(); return 1; }
-		if (typeof document.execCommand === "function") return document.execCommand("selectAll") ? 1 : 0;
-		return 0;
+EM_JS(int, btrcJsExecEdit, (const char* command), {
+	return typeof document !== "undefined" && document.execCommand && document.execCommand(UTF8ToString(command)) ? 1 : 0;
+});
+
+EM_JS(int, btrcJsSelectText, (void), {
+	var el = typeof document !== "undefined" && document.activeElement;
+	if (!el || !el.select) return 0;
+	el.select();
+	return 1;
+});
+
+EM_JS(int, btrcJsPasteText, (void), {
+	var el = typeof document !== "undefined" && document.activeElement;
+	if (!el || el.selectionStart == null || !el.setRangeText || typeof navigator === "undefined" || !navigator.clipboard || !navigator.clipboard.readText) return 0;
+	navigator.clipboard.readText().then(function(text) {
+		if (!el.isConnected || document.activeElement !== el) return;
+		el.setRangeText(text, el.selectionStart, el.selectionEnd, "end");
+		el.dispatchEvent(new Event("input", { bubbles: true }));
+	}).catch(function() {});
+	return 1;
+});
+
+EM_JS(int, btrcJsCopySelection, (int cut), {
+	var el = typeof document !== "undefined" && document.activeElement;
+	var w = typeof window !== "undefined" && window.__btrcWebDom;
+	if (!w || !el || el.selectionStart == null || !el.setRangeText) return 0;
+	var start = el.selectionStart, end = el.selectionEnd, text = el.value.slice(start, end);
+	w.writeClipboard(text);
+	if (cut && end > start) {
+		el.setRangeText("", start, end, "start");
+		el.dispatchEvent(new Event("input", { bubbles: true }));
 	}
-	var cmd = action === 1 ? "cut" : (action === 2 ? "copy" : (action === 3 ? "paste" : ""));
-	if (!cmd) return 0;
-	if (action === 3 && isEditable && typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.readText) {
-		navigator.clipboard.readText().then(function(txt) {
-			var s = el.selectionStart || 0, e = el.selectionEnd || 0;
-			el.value = el.value.slice(0, s) + txt + el.value.slice(e);
-			el.selectionStart = el.selectionEnd = s + txt.length;
-			el.dispatchEvent(new Event("input", { bubbles: true }));
-		}).catch(function() {});
-		return 1;
-	}
-	if (typeof document.execCommand === "function" && document.execCommand(cmd)) return 1;
-	if ((action === 1 || action === 2) && isEditable) {
-		var start = el.selectionStart || 0, end = el.selectionEnd || 0;
-		var slice = el.value.slice(start, end);
-		if (window.__btrcWebDom) window.__btrcWebDom.clipboard = slice;
-		if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-			navigator.clipboard.writeText(slice).catch(function() {});
-		}
-		if (action === 1 && end > start) {
-			el.value = el.value.slice(0, start) + el.value.slice(end);
-			el.selectionStart = el.selectionEnd = start;
-			el.dispatchEvent(new Event("input", { bubbles: true }));
-		}
-		return 1;
-	}
-	return 0;
+	w.writeScratch(text, false);
+	return 1;
 });
 
 EM_ASYNC_JS(int, btrcJsChooseFileSync, (int requestId, int mode, const char* defaultNamePtr, const char* filtersPtr), {
@@ -2609,15 +2582,15 @@ static int btrcJsModifierState(void) { return 0; }
 static void btrcJsElementCreate(int elementId, int kind, const char* textPtr, const char* selectorPtr) { (void)elementId; (void)kind; (void)textPtr; (void)selectorPtr; }
 static void btrcJsElementDestroy(int elementId) { (void)elementId; }
 static void btrcJsElementMountRoot(int elementId, int visible) { (void)elementId; (void)visible; }
-static void btrcJsWindowPresentSheet(int windowId, int parentWindowId) { (void)windowId; (void)parentWindowId; }
+static void btrcJsWindowPresentSheet(int windowId, int parentWindowId, int appearance) { (void)windowId; (void)parentWindowId; (void)appearance; }
 static void btrcJsWindowDismissSheet(int windowId) { (void)windowId; }
-static void btrcJsWindowSetAppearance(int elementId, int appearance) { (void)elementId; (void)appearance; }
+static void btrcJsWindowSetAppearance(int elementId, int appearance, int local) { (void)elementId; (void)appearance; (void)local; }
 static void btrcJsWindowSetDisplayFrameActive(int windowId, int active) { (void)windowId; (void)active; }
 static void btrcJsElementInsertChild(int parentId, int childId, int index) { (void)parentId; (void)childId; (void)index; }
 static void btrcJsElementRemoveChild(int parentId, int childId) { (void)parentId; (void)childId; }
 static int btrcJsButtonSize(int elementId, int* outW, int* outH) { (void)elementId; (void)outW; (void)outH; return 0; }
 static void btrcJsElementFocus(int elementId) { (void)elementId; }
-static void btrcJsElementSetGridLayout(int elementId, int cols, int rows, double colGap, double rowGap) { (void)elementId; (void)cols; (void)rows; (void)colGap; (void)rowGap; }
+static void btrcJsGridSpacing(int id, double columns, double rows) { (void)id; (void)columns; (void)rows; }
 static int btrcJsWaitForEvents(double timeoutMs) { (void)timeoutMs; return 0; }
 static void btrcJsWakeWaiter(void) {}
 static void btrcJsScheduleWakeAt(double delayMs) { (void)delayMs; }
@@ -2627,13 +2600,16 @@ static void btrcJsWindowSetBatchActive(int windowId, int active) { (void)windowI
 static int btrcJsDialog(const char* titlePtr, const char* msgPtr, const char* labelsPtr, int count, const char* cancelPtr, const char* defPtr, const char* phPtr) {
 	(void)titlePtr; (void)msgPtr; (void)labelsPtr; (void)count; (void)cancelPtr; (void)defPtr; (void)phPtr; return -1;
 }
-static void btrcJsMenuCreate(int menuId, int isBar) { (void)menuId; (void)isBar; }
-static void btrcJsMenuAddItem(int menuId, int parentRow, int kind, int actionId, const char* titlePtr, int enabled, int checked, const char* shortcutPtr, int standardAction) { (void)menuId; (void)parentRow; (void)kind; (void)actionId; (void)titlePtr; (void)enabled; (void)checked; (void)shortcutPtr; (void)standardAction; }
+static void btrcJsMenuCreate(int menuId) { (void)menuId; }
+static void btrcJsMenuAddItem(int menuId, int parentRow, int kind, int leaf, const char* titlePtr, int enabled, int checked, const char* shortcutPtr) { (void)menuId; (void)parentRow; (void)kind; (void)leaf; (void)titlePtr; (void)enabled; (void)checked; (void)shortcutPtr; }
 static void btrcJsMenuInstallBar(int menuId) { (void)menuId; }
 static void btrcJsMenuShowContext(int menuId, int anchorId, double x, double y) { (void)menuId; (void)anchorId; (void)x; (void)y; }
 static void btrcJsMenuDismiss(int menuId) { (void)menuId; }
 static void btrcJsMenuDestroy(int menuId) { (void)menuId; }
-static int btrcJsPerformStandardEdit(int action) { (void)action; return 0; }
+static int btrcJsExecEdit(const char* command) { (void)command; return 0; }
+static int btrcJsSelectText(void) { return 0; }
+static int btrcJsPasteText(void) { return 0; }
+static int btrcJsCopySelection(int cut) { (void)cut; return 0; }
 static int btrcJsChooseFileSync(int requestId, int mode, const char* defaultNamePtr, const char* filtersPtr) { (void)requestId; (void)mode; (void)defaultNamePtr; (void)filtersPtr; return 0; }
 static int btrcJsChooseFileAsync(int requestId, int mode, const char* defaultNamePtr, const char* filtersPtr) { (void)requestId; (void)mode; (void)defaultNamePtr; (void)filtersPtr; return 0; }
 static int btrcJsDownloadFile(const char* pathPtr) { (void)pathPtr; return 0; }
@@ -2696,6 +2672,7 @@ WEB_EVENT(COMMIT, COMMIT);
 WEB_EVENT(CANCEL, CANCEL);
 WEB_EVENT(SLIDER_INPUT, SLIDER_INPUT);
 WEB_EVENT(SLIDER_COMMIT, SLIDER_COMMIT);
+WEB_EVENT(SELECT_CHANGE, SELECT_CHANGE);
 WEB_EVENT(SLIDER_RESET, SLIDER_RESET);
 WEB_EVENT(LIVE_RESIZE_START, LIVE_RESIZE_START);
 WEB_EVENT(LIVE_RESIZE_END, LIVE_RESIZE_END);
@@ -2818,8 +2795,7 @@ BTRC_WEB_KEEPALIVE void btrcWebDomPushEventFromJs(
 	int intData,
 	int useScratchText
 ) {
-	const char* text = useScratchText ? gWebDomJsScratch : "";
-	(void)btrcWebDomPushEvent(kind, targetId, x, y, deltaX, deltaY, button, keyCode, modifiers, value, intData, text);
+	webBrowserEvent(kind, targetId, x, y, deltaX, deltaY, button, keyCode, modifiers, value, intData, useScratchText != 0);
 }
 
 BTRC_WEB_KEEPALIVE void btrcWebDomPickerFinishFromJs(int requestId, int isDirectory, int notify, int state) {
@@ -2870,10 +2846,6 @@ uint64_t btrcWebDomMonotonicNowNs(void) {
 	}
 	return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 #endif
-}
-
-int btrcWebDomConfirm(const char* title, const char* message) {
-	return btrcWebDomConfirmButtons(title, message, "OK\x1f" "Cancel", 2);
 }
 
 static WebTelemetry* webTelemetry(void) {

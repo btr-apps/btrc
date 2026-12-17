@@ -81,10 +81,15 @@ bool btrcShimWindowModeActive(BtrcShimWindow* window, int mode);
 void btrcShimWindowRequestMode(BtrcShimWindow* window, int mode, bool on);
 static inline void shortcutsChanged(BtrcShimWindow* window, bool inhibited, bool focused);
 static inline void observeLocalPointer(BtrcShimWindow* window, double x, double y);
+static inline unsigned int frameSubscription(BtrcShimWindow* window, unsigned int current, bool active, bool momentum);
+static inline void setMomentumClock(BtrcShimWindow* window, bool active);
+static inline void setDisplayClock(BtrcShimWindow* window, bool active);
+static inline double frameSeconds(void* clock);
+static inline bool momentumTick(BtrcShimWindow* window, BtrcKineticScroll* kinetic, void* clock);
 static inline void scrollBegin(BtrcShimWindow* window, BtrcKineticScroll* kinetic, bool precise);
 static inline void scrollChange(BtrcShimWindow* window, BtrcKineticScroll* kinetic, double dx, double dy, bool precise);
 static inline void scrollEnd(BtrcShimWindow* window);
-static inline void scrollLift(BtrcShimWindow* window, BtrcKineticScroll* kinetic, double frameTime, double velocityX, double velocityY);
+static inline void scrollLift(BtrcShimWindow* window, BtrcKineticScroll* kinetic, double velocityX, double velocityY);
 static inline void touchpadGesture(BtrcShimWindow* window, unsigned int kind, unsigned int phase, unsigned int fingers, unsigned int modifiers, double dx, double dy, double scale, double rotation);
 static inline int windowProbeSize(int requested, int minimum);
 static inline void windowChrome(int width, int height, int contentWidth, int contentHeight, int* horizontal, int* vertical);
@@ -112,6 +117,7 @@ static inline void* monitorOf(BtrcShimWindow* window);
 int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window);
 long long btrcShimWindowDisplayId(BtrcShimWindow* window);
 void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active);
+static inline void awaitContext(int milliseconds);
 static inline bool pushGtkEvent(GtkEventInbox* inbox, const BtrcShimEvent* event, const char* text);
 static inline int popGtkEvent(GtkEventInbox* inbox, BtrcShimEvent* out);
 int btrcShimPollEvent(BtrcShimEvent* out);
@@ -220,6 +226,63 @@ static inline void observeLocalPointer(BtrcShimWindow* window, double x, double 
     return;
 }
 
+static inline unsigned int frameSubscription(BtrcShimWindow* window, unsigned int current, bool active, bool momentum) {
+    if (active == (current != 0U)) {
+        return current;
+    }
+    if (active) {
+        unsigned int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = startFrameTick(window, momentum)));
+        return __btrc_call_result_1;
+    }
+    (void)(gtk_widget_remove_tick_callback(window->content, current));
+    return 0U;
+}
+
+static inline void setMomentumClock(BtrcShimWindow* window, bool active) {
+    BtrcShimWindow* __btrc_call_operand_1;
+    unsigned int __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = window));
+    unsigned int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = frameSubscription(window, window->kineticTick, active, true)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->kineticTick = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    return;
+}
+
+static inline void setDisplayClock(BtrcShimWindow* window, bool active) {
+    BtrcShimWindow* __btrc_call_operand_1;
+    unsigned int __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = window));
+    unsigned int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = frameSubscription(window, window->tick, active, false)));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->tick = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    return;
+}
+
+static inline double frameSeconds(void* clock) {
+    long long __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = gdk_frame_clock_get_frame_time(clock)));
+    return (((double)__btrc_call_result_1) / 1000000.0);
+}
+
+static inline bool momentumTick(BtrcShimWindow* window, BtrcKineticScroll* kinetic, void* clock) {
+    BtrcShimWindow* __btrc_call_operand_1;
+    BtrcKineticScroll* __btrc_call_operand_2;
+    double __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = window));
+    (void)((__btrc_call_operand_2 = kinetic));
+    (void)((__btrc_call_operand_3 = frameSeconds(clock)));
+    (void)((__btrc_call_result_4 = advanceMomentum(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    if (__btrc_call_result_4) {
+        return true;
+    }
+    (void)((window->kineticTick = 0U));
+    return false;
+}
+
 static inline void scrollBegin(BtrcShimWindow* window, BtrcKineticScroll* kinetic, bool precise) {
     (void)(stopMomentum(window, kinetic));
     if (!precise) {
@@ -250,14 +313,28 @@ static inline void scrollEnd(BtrcShimWindow* window) {
     return;
 }
 
-static inline void scrollLift(BtrcShimWindow* window, BtrcKineticScroll* kinetic, double frameTime, double velocityX, double velocityY) {
+static inline void scrollLift(BtrcShimWindow* window, BtrcKineticScroll* kinetic, double velocityX, double velocityY) {
     if ((!window->scrolling) && (!window->lifted)) {
         return;
     }
+    void* clock = gtk_widget_get_frame_clock(window->content);
+    if (clock == NULL) {
+        return;
+    }
     (void)((window->lifted = false));
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = btrcKineticRelease(kinetic, frameTime, true, velocityX, (-velocityY))));
-    if (__btrc_call_result_1) {
+    BtrcKineticScroll* __btrc_call_operand_1;
+    double __btrc_call_operand_2;
+    bool __btrc_call_operand_3;
+    double __btrc_call_operand_4;
+    double __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_operand_1 = kinetic));
+    (void)((__btrc_call_operand_2 = frameSeconds(clock)));
+    (void)((__btrc_call_operand_3 = true));
+    (void)((__btrc_call_operand_4 = velocityX));
+    (void)((__btrc_call_operand_5 = (-velocityY)));
+    (void)((__btrc_call_result_6 = btrcKineticRelease(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    if (__btrc_call_result_6) {
         (void)(setMomentumClock(window, true));
     }
     return;
@@ -732,6 +809,24 @@ void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active) {
     return;
 }
 
+static inline void awaitContext(int milliseconds) {
+    bool elapsed = false;
+    unsigned int __btrc_cond_value_1;
+    if (milliseconds < 0) {
+        __btrc_cond_value_1 = 0U;
+    } else {
+        unsigned int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = scheduleWake(((unsigned int)milliseconds), (&elapsed))));
+        __btrc_cond_value_1 = __btrc_call_result_2;
+    }
+    unsigned int timer = __btrc_cond_value_1;
+    (void)(g_main_context_iteration(NULL, true));
+    if ((timer != 0U) && (!elapsed)) {
+        (void)(g_source_remove(timer));
+    }
+    return;
+}
+
 static inline bool pushGtkEvent(GtkEventInbox* inbox, const BtrcShimEvent* event, const char* text) {
     char* __btrc_cond_value_1;
     if (text == NULL) {
@@ -900,13 +995,8 @@ void btrcShimWindowDestroy(BtrcShimWindow* window) {
     (void)(unregisterWindow(window));
     (void)(btrcGtkForgetWindowMenus(window));
     (void)((window->linked = false));
-    if (window->tick != 0U) {
-        (void)(gtk_widget_remove_tick_callback(window->content, window->tick));
-    }
-    (void)((window->tick = 0U));
-    if (window->kineticTick != 0U) {
-        (void)(gtk_widget_remove_tick_callback(window->content, window->kineticTick));
-    }
+    (void)(setDisplayClock(window, false));
+    (void)(setMomentumClock(window, false));
     (void)(g_signal_handlers_disconnect_by_data(window->window, window));
     (void)(g_signal_handlers_disconnect_by_data(window->content, window));
     (void)(g_signal_handlers_disconnect_by_data(window->input, window));

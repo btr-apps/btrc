@@ -86,7 +86,7 @@ static BtrcColumnTable *tableNew(size_t pathBytes) {
 
 static ColumnState *tableState(BtrcColumnTable *table) { return &table->state; }
 static char *tablePath(BtrcColumnTable *table) { return table->path; }
-static TableHeader *tableHeader(BtrcColumnTable *table) { return (TableHeader *)(void *)table->state.base; }
+static atomic_int *tableReferences(BtrcColumnTable *table) { return &table->references; }
 
 static _Thread_local ColumnFailure failure;
 static ColumnFailure *tableStatus(void) { return &failure; }
@@ -189,6 +189,10 @@ static bool tableMapView(ColumnState *state) {
 	TableHeader *header = (TableHeader *)(void *)state->base;
 	state->data = &header->data;
 	state->format = &header->format;
+	state->published = (ColumnPublication){
+		.rows = &header->rows, .replaced = &header->replaced,
+		.generation = &header->generation, .blobUsed = &header->blobUsed
+	};
 	return true;
 }
 
@@ -264,30 +268,6 @@ static uint32_t tableProcess(void) {
 #else
 	return (uint32_t)getpid();
 #endif
-}
-
-void btrcColumnTableRetain(BtrcColumnTableRef table) {
-	if (table != NULL) { atomic_fetch_add_explicit(&table->references, 1, memory_order_relaxed); }
-}
-
-static bool tableLastReference(BtrcColumnTable *table) {
-	return atomic_fetch_sub_explicit(&table->references, 1, memory_order_acq_rel) == 1;
-}
-
-static void tableMarkReplaced(BtrcColumnTable *table) { atomic_store(&tableHeader(table)->replaced, 1u); }
-static uint32_t tablePublishedRows(BtrcColumnTable *table) { return atomic_load(&tableHeader(table)->rows); }
-static uint64_t tablePublishedBlob(BtrcColumnTable *table) { return atomic_load(&tableHeader(table)->blobUsed); }
-static uint64_t tableGeneration(BtrcColumnTable *table) { return atomic_load(&tableHeader(table)->generation); }
-static int tableReplaced(BtrcColumnTable *table) { return atomic_load(&tableHeader(table)->replaced) != 0u; }
-
-static void tableStoreBlob(BtrcColumnTable *table, uint64_t bytes) {
-	atomic_store_explicit(&tableHeader(table)->blobUsed, bytes, memory_order_release);
-}
-static void tableStoreRows(BtrcColumnTable *table, uint32_t rows) {
-	atomic_store_explicit(&tableHeader(table)->rows, rows, memory_order_release);
-}
-static void tableStoreGeneration(BtrcColumnTable *table, uint64_t generation) {
-	atomic_store_explicit(&tableHeader(table)->generation, generation, memory_order_release);
 }
 
 static bool tableMapsCopy(void) {

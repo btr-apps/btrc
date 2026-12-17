@@ -841,15 +841,6 @@ void bvk_device_limits(struct BtrcGpuDeviceInfo* info, const char* name, const s
 	info->maxWorkgroupsPerDimension = groupLimit;
 }
 
-// Timestamps are optional. Reverse the initial free list so the first
-// batch starts with pair zero and subsequent batches progress in order.
-@noThrow
-uint32_t bvk_query_slots(uint32_t* slots, uint32_t capacity, bool enabled) {
-	if (!enabled) { return 0U; }
-	for (uint32_t i = 0U; i < capacity; i++) { slots[i] = capacity - 1U - i; }
-	return capacity;
-}
-
 @noThrow
 uint64_t bvk_timestamp_mask(uint32_t bits) {
 	if (bits >= 64U) { return ~(uint64_t)0; }

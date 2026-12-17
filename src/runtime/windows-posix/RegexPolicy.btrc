@@ -1,6 +1,9 @@
 //! POSIX ERE and BRE bytecode compiler and matcher for the Windows overlay.
 //! Offsets count bytes in the C locale. The three entry points belong to regex.h.
 
+@noThrow size_t strlen(const char* text);
+@noThrow size_t strcspn(const char* text, const char* reject);
+@noThrow int strncmp(const char* a, const char* b, size_t length);
 @noThrow void* malloc(size_t bytes);
 @noThrow void* calloc(size_t count, size_t width);
 @noThrow void* realloc(void* memory, size_t bytes);
@@ -84,6 +87,15 @@ struct win_rx_program {
 	int tag_count;
 	int* group_tags;
 	unsigned char* maximize;
+	size_t* links;
+	char* literal;
+	size_t length;
+	struct win_byte_set bytes;
+	int minimum;
+	int maximum;
+	bool run;
+	bool at_start;
+	bool at_end;
 };
 
 struct win_rx_parser {
@@ -611,11 +623,94 @@ void win_rx_compile_nodes(struct win_rx_parser* p, int root) {
 @noThrow
 void win_rx_free(struct win_rx_program* rx) {
 	if (!rx) return;
+	free(rx->links);
 	free(rx->group_tags);
 	free(rx->maximize);
 	free(rx->code);
 	free(rx->nodes);
 	free(rx);
+}
+
+// An unanchored literal needs one failure link per byte. Keep the links
+// and bytes together, and skip the table entirely for anchored matches.
+@noThrow
+size_t win_rx_advance(Span<const char> literal, Span<const size_t> links,
+		size_t common, char byte) {
+	while (common != (size_t)0 && literal.getOr(common, (char)0) != byte) {
+		common = links.getOr(common - (size_t)1, (size_t)0);
+	}
+	if (literal.getOr(common, (char)0) == byte) { common++; }
+	return common;
+}
+
+@noThrow
+bool win_rx_literal_plan(struct win_rx_program* rx, const char* pattern) {
+	bool start = *pattern == '^';
+	if (start) { pattern++; }
+	size_t length = strcspn(pattern, "\\.^$[](){}+*?|");
+	const char* tail = pattern + length;
+	bool end = *tail == '$';
+	if (*tail != 0 && (!end || tail[1] != 0)) { return false; }
+	if (length < (size_t)2 && !start && !end) { return false; }
+	size_t entries = start || end ? (size_t)0 : length;
+	if (entries > ((~(size_t)0) - length) / sizeof(size_t)) { return false; }
+	size_t bytes = length + entries * sizeof(size_t);
+	size_t* storage = (size_t*)malloc(bytes == (size_t)0 ? (size_t)1 : bytes);
+	if (storage == null) { return false; }
+	char* data = (char*)(storage + entries);
+	Span(data, length).copyFrom(Span(pattern, length));
+	if (entries != (size_t)0) {
+		Span<size_t> links = Span(storage, entries);
+		Span<const size_t> previous = Span((const size_t*)storage, entries);
+		Span<const char> literal = Span(pattern, length);
+		links.trySet((size_t)0, (size_t)0);
+		size_t common = 0;
+		for (size_t i = 1; i < length; i++) {
+			common = win_rx_advance(literal, previous, common, literal.getOr(i, (char)0));
+			links.trySet(i, common);
+		}
+	}
+	rx->links = storage;
+	rx->literal = data;
+	rx->length = length;
+	rx->at_start = start;
+	rx->at_end = end;
+	return true;
+}
+
+// Reuse the parsed byte set, anchors and repeat bounds. No second parser
+// needs to agree on malformed lists, escaped bytes or interval limits.
+@noThrow
+bool win_rx_run_plan(struct win_rx_program* rx, int root, int count) {
+	if (!root) { return false; }
+	// Node zero terminates a chain. Only nodes 1 through count are initialized.
+	Span<const struct win_rx_node> nodes = Span((const struct win_rx_node*)rx->nodes, (size_t)(count + 1));
+	struct win_rx_node invalid = {};
+	invalid.op = -1;
+	struct win_rx_node term = nodes.getOr((size_t)root, invalid);
+	bool start = term.op == win_rx_assert && term.arg == win_rx_bol;
+	if (start) {
+		if (!term.next) { return false; }
+		term = nodes.getOr((size_t)term.next, invalid);
+	}
+	if (term.next) {
+		struct win_rx_node last = nodes.getOr((size_t)term.next, invalid);
+		if (last.op != win_rx_assert || last.arg != win_rx_eol || last.next != 0) { return false; }
+	}
+	bool repeat = term.op == win_rx_repeat;
+	struct win_rx_node atom = term;
+	if (repeat) {
+		if (!term.child) { return false; }
+		atom = nodes.getOr((size_t)term.child, invalid);
+	}
+	if (atom.op != win_rx_byte) { return false; }
+	rx->minimum = repeat ? term.min : 1;
+	rx->maximum = repeat ? term.max : 1;
+	rx->bytes = atom.bytes;
+	rx->at_start = start;
+	rx->at_end = term.next != 0;
+	rx->run = true;
+	return true;
 }
 
 @noThrow
@@ -626,10 +721,21 @@ int win_rx_compile(struct win_rx_program** result, size_t* nsub, const char* pat
 	struct win_rx_program* rx = (struct win_rx_program*)calloc(1, sizeof(struct win_rx_program));
 	if (!rx) return win_REG_ESPACE;
 	rx->flags = flags;
+	bool simple = (flags & ~win_REG_NOSUB) == win_REG_EXTENDED;
+	if (simple && win_rx_literal_plan(rx, pattern)) {
+		*result = rx;
+		return 0;
+	}
 	struct win_rx_parser parser = {rx, (const unsigned char*)pattern, 0, 0, 0, 0, 0};
 	int root = win_rx_parse(&parser);
 	if (!parser.error && *parser.p != 0) parser.error = win_REG_BADPAT;
 	if (!parser.error) {
+		if (simple && win_rx_run_plan(rx, root, parser.nodes)) {
+			free(rx->nodes);
+			rx->nodes = null;
+			*result = rx;
+			return 0;
+		}
 		rx->root = root;
 		rx->node_count = parser.nodes;
 		rx->capture_count = parser.groups;
@@ -1491,11 +1597,85 @@ int win_rx_exec_tagged(const struct win_rx_program* rx, const unsigned char* s, 
 }
 
 @noThrow
+int win_rx_report(struct win_regmatch_t* matches, size_t count, int64_t start, int64_t end) {
+	if (!count) { return 0; }
+	Span<struct win_regmatch_t> groups = Span(matches, count);
+	groups.trySet((size_t)0, win_rx_match(start, end));
+	for (size_t i = 1; i < count; i++) { groups.trySet(i, win_rx_match(-1, -1)); }
+	return 0;
+}
+
+@noThrow
+int win_rx_find_literal(const struct win_rx_program* rx, const char* text,
+		size_t count, struct win_regmatch_t* matches) {
+	size_t n = rx->length;
+	if (rx->at_start || rx->at_end) {
+		size_t start = 0;
+		if (rx->at_end) {
+			size_t length = strlen(text);
+			if (length < n || (rx->at_start && length != n)) { return win_REG_NOMATCH; }
+			start = length - n;
+		}
+		if (strncmp(text + start, rx->literal, n) != 0) { return win_REG_NOMATCH; }
+		return win_rx_report(matches, count, (int64_t)start, (int64_t)(start + n));
+	}
+	Span<const char> literal = Span((const char*)rx->literal, n);
+	Span<const size_t> links = Span((const size_t*)rx->links, n);
+	size_t common = 0;
+	size_t end = 0;
+	for byte in Span(text, strlen(text)) {
+		common = win_rx_advance(literal, links, common, byte);
+		end++;
+		if (common == n) {
+			return win_rx_report(matches, count, (int64_t)(end - n), (int64_t)end);
+		}
+	}
+	return win_REG_NOMATCH;
+}
+
+@noThrow
+int win_rx_find_run(const struct win_rx_program* rx, Span<const unsigned char> text,
+		size_t count, struct win_regmatch_t* matches) {
+	size_t minimum = (size_t)rx->minimum;
+	size_t limit = rx->maximum < 0 ? text.length : (size_t)rx->maximum;
+	if (rx->at_end) {
+		size_t start = text.length;
+		while (start > (size_t)0 && text.length - start < limit &&
+				win_set_has(&rx->bytes, text.getOr(start - (size_t)1, (unsigned char)0))) { start--; }
+		if (text.length - start < minimum || (rx->at_start && start != (size_t)0)) {
+			return win_REG_NOMATCH;
+		}
+		return win_rx_report(matches, count, (int64_t)start, (int64_t)text.length);
+	}
+	if (!count) { limit = minimum; }
+	size_t start = 0;
+	while (start <= text.length) {
+		size_t end = start;
+		while (end < text.length && end - start < limit &&
+				win_set_has(&rx->bytes, text.getOr(end, (unsigned char)0))) { end++; }
+		if (end - start >= minimum) {
+			return win_rx_report(matches, count, (int64_t)start, (int64_t)end);
+		}
+		if (rx->at_start || end == text.length) { break; }
+		// Every suffix of this run is shorter than the required minimum.
+		start = end + (size_t)1;
+	}
+	return win_REG_NOMATCH;
+}
+
+@noThrow
 int win_rx_exec(const struct win_rx_program* rx, const char* text, size_t nmatch,
 		struct win_regmatch_t* matches, int eflags) {
 	if (!rx || !text) return win_REG_BADPAT;
 	if (rx->flags & win_REG_NOSUB) nmatch = 0;
 	const unsigned char* s = (const unsigned char*)text;
+	if (rx->run || rx->literal != null) {
+		if ((rx->at_start && (eflags & win_REG_NOTBOL) != 0) || (rx->at_end && (eflags & win_REG_NOTEOL) != 0)) {
+			return win_REG_NOMATCH;
+		}
+		if (rx->run) { return win_rx_find_run(rx, Span(s, strlen(text)), nmatch, matches); }
+		return win_rx_find_literal(rx, text, nmatch, matches);
+	}
 	if (rx->references) return win_rx_exec_tagged(rx, s, nmatch, matches, eflags);
 
 	int64_t first = -1;
@@ -1504,9 +1684,7 @@ int win_rx_exec(const struct win_rx_program* rx, const char* text, size_t nmatch
 	if (status) return status;
 	if (!nmatch) return 0;
 	if (nmatch == (size_t)1 || rx->capture_count == 0) {
-		matches[0] = win_rx_match(first, last);
-		for (size_t g = 1; g < nmatch; ++g) matches[g] = win_rx_match(-1, -1);
-		return 0;
+		return win_rx_report(matches, nmatch, first, last);
 	}
 	status = win_rx_extract_submatches(rx, s, eflags, first, last, nmatch, matches);
 	if (status == win_REG_ESPACE) return win_rx_exec_tagged(rx, s, nmatch, matches, eflags);

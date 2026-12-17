@@ -58,6 +58,19 @@ enum {
     BOOT_SMALL
 };
 
+enum {
+    BOOT_SERVER = 1,
+    BOOT_MESSAGE = 4,
+    BOOT_READ = 1,
+    BOOT_WRITE = 2,
+    BOOT_SYNC = 48
+};
+
+enum {
+    BOOT_BAD_MODE = 87,
+    BOOT_NO_QUERY = 127
+};
+
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
@@ -76,6 +89,7 @@ struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
 
 struct WosBootstrap {
     void* endpoint;
+    void* handle;
     unsigned char* buffer;
     size_t size;
     bool reading;
@@ -116,6 +130,7 @@ static inline int bootstrapFailure(WosBootstrap* pipe, void* error, int reason, 
 static inline int bootstrapTransportError(WosBootstrap* pipe, void* error, int reason);
 static inline void bootstrapDiscard(WosBootstrap* pipe);
 static inline int bootstrapComplete(WosBootstrap* pipe, uint64_t deadline, unsigned int* transferred, bool draining, void* error);
+static inline bool bootstrapReleaseHandle(void** slot);
 static inline int bootstrapClose(WosBootstrap* pipe, uint64_t deadline, void* error);
 static inline int bootstrapTransfer(WosBootstrap* pipe, unsigned char* destination, const unsigned char* source, size_t size, uint64_t deadline, bool reading, void* error);
 static inline int bootstrapReject(WosBootstrap* pipe, void* state, void* error, int reason);
@@ -123,7 +138,13 @@ static inline int bootstrapSend(WosBootstrap* pipe, void* state, void* frame, co
 static inline int bootstrapInit(WosBootstrap* pipe, void* state, void* startup, void* frame, uint64_t deadline, void* error);
 static inline int bootstrapSignal(WosBootstrap* pipe, void* state, const void* signal, void* frame, unsigned char* bytes, size_t capacity, uint64_t deadline, void* error);
 static inline int bootstrapReceive(WosBootstrap* pipe, void* state, bool failed, void* frame, unsigned char* header, size_t headerSize, unsigned char** bytes, size_t* size, uint64_t deadline, void* error);
+static inline int bootstrapSecurityError(void* error, int code);
+static inline int bootstrapPipeField(void* handle, bool access, uint32_t* value, void* error);
+static inline int bootstrapPipeKind(void* handle, bool reading, void* error);
 static inline int bootstrapRefuse(void* error, int reason);
+static inline void* bootstrapEndpoint(bool reading);
+static inline void bootstrapAttach(void* endpoint, void* handle);
+static inline void* bootstrapAbandon(void* endpoint, void* error);
 static inline int bootstrapAllocate(BootstrapEndpoints* endpoints, void* error);
 static inline int bootstrapFinish(BootstrapEndpoints* endpoints, int status, void* error);
 static inline int bootstrapAdmit(BootstrapEndpoints* endpoints, unsigned short* image, unsigned int capacity, void* error);
@@ -341,6 +362,19 @@ static inline int bootstrapComplete(WosBootstrap* pipe, uint64_t deadline, unsig
     return 0;
 }
 
+static inline bool bootstrapReleaseHandle(void** slot) {
+    if ((*slot) == NULL) {
+        return true;
+    }
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = CloseHandle((*slot))));
+    if (__btrc_call_result_1 == 0) {
+        return false;
+    }
+    (void)(((*slot) = NULL));
+    return true;
+}
+
 static inline int bootstrapClose(WosBootstrap* pipe, uint64_t deadline, void* error) {
     if (pipe->poisoned) {
         int __btrc_call_result_1;
@@ -364,15 +398,25 @@ static inline int bootstrapClose(WosBootstrap* pipe, uint64_t deadline, void* er
             return (-1);
         }
     }
-    bool __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = bootstrapReleaseHandles(pipe->endpoint)));
-    if (!__btrc_call_result_7) {
+    bool __btrc_cond_value_7;
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = bootstrapReleaseHandle((&pipe->handle))));
+    __btrc_cond_value_7 = (!(!(!__btrc_call_result_8)));
+    if (!__btrc_cond_value_7) {
+        void** __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = bootstrapEventSlot(pipe->endpoint)));
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = bootstrapReleaseHandle(__btrc_call_result_9)));
+        __btrc_cond_value_7 = (!(!(!__btrc_call_result_10)));
+    }
+    if (__btrc_cond_value_7) {
         (void)((pipe->poisoned = true));
         int __btrc_call_result_6;
         (void)((__btrc_call_result_6 = bootstrapTransportError(pipe, error, BOOT_PIPE_ERROR)));
         return __btrc_call_result_6;
     }
     (void)(bootstrapDiscard(pipe));
+    (void)(free(pipe->endpoint));
     return 0;
 }
 
@@ -657,10 +701,126 @@ static inline int bootstrapReceive(WosBootstrap* pipe, void* state, bool failed,
     return __btrc_call_result_16;
 }
 
+static inline int bootstrapSecurityError(void* error, int code) {
+    void* __btrc_call_operand_1;
+    WosFailure __btrc_call_operand_2;
+    int __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = error));
+    (void)((__btrc_call_operand_2 = wosNative(BTRC_WOS_STAGE_PIPE, ((uint32_t)code))));
+    (void)((__btrc_call_result_3 = wosPublish(__btrc_call_operand_1, __btrc_call_operand_2)));
+    return __btrc_call_result_3;
+}
+
+static inline int bootstrapPipeField(void* handle, bool access, uint32_t* value, void* error) {
+    uint32_t status = 0U;
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = bootstrapPipeQuery(handle, access, (&status), value)));
+    if (!__btrc_call_result_2) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = bootstrapSecurityError(error, BOOT_NO_QUERY)));
+        return __btrc_call_result_1;
+    }
+    if (((unsigned int)status) == ((unsigned int)0U)) {
+        return 0;
+    }
+    void* __btrc_call_operand_3;
+    WosFailure __btrc_call_operand_4;
+    int __btrc_call_result_5;
+    (void)((__btrc_call_operand_3 = error));
+    (void)((__btrc_call_operand_4 = wosFailure(BTRC_WOS_STAGE_PIPE, BTRC_WOS_DOMAIN_NTSTATUS, status)));
+    (void)((__btrc_call_result_5 = wosPublish(__btrc_call_operand_3, __btrc_call_operand_4)));
+    return __btrc_call_result_5;
+}
+
+static inline int bootstrapPipeKind(void* handle, bool reading, void* error) {
+    uint32_t flags = 0U;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = bootstrapPipeFlags(handle, (&flags))));
+    if (((!__btrc_call_result_4) || (((unsigned int)(((unsigned int)flags) & ((unsigned int)BOOT_MESSAGE))) != ((unsigned int)0U))) || ((((unsigned int)(((unsigned int)flags) & ((unsigned int)BOOT_SERVER))) != ((unsigned int)0U)) != reading)) {
+        void* __btrc_call_operand_1;
+        WosFailure __btrc_call_operand_2;
+        int __btrc_call_result_3;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = wosRefusal(BTRC_WOS_STAGE_PIPE, BTRC_WOS_ERROR_INVALID_HANDLE)));
+        (void)((__btrc_call_result_3 = wosPublish(__btrc_call_operand_1, __btrc_call_operand_2)));
+        return __btrc_call_result_3;
+    }
+    uint32_t access = 0U;
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = bootstrapPipeField(handle, true, (&access), error)));
+    if (__btrc_call_result_5 != 0) {
+        return (-1);
+    }
+    uint32_t required = (reading ? BOOT_READ : BOOT_WRITE);
+    if (((unsigned int)(((unsigned int)access) & ((unsigned int)(BOOT_READ | BOOT_WRITE)))) != ((unsigned int)required)) {
+        void* __btrc_call_operand_6;
+        WosFailure __btrc_call_operand_7;
+        int __btrc_call_result_8;
+        (void)((__btrc_call_operand_6 = error));
+        (void)((__btrc_call_operand_7 = wosRefusal(BTRC_WOS_STAGE_PIPE, BTRC_WOS_ERROR_ACCESS_DENIED)));
+        (void)((__btrc_call_result_8 = wosPublish(__btrc_call_operand_6, __btrc_call_operand_7)));
+        return __btrc_call_result_8;
+    }
+    uint32_t mode = 0U;
+    int __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = bootstrapPipeField(handle, false, (&mode), error)));
+    if (__btrc_call_result_9 != 0) {
+        return (-1);
+    }
+    if (((unsigned int)(((unsigned int)mode) & ((unsigned int)BOOT_SYNC))) != ((unsigned int)0U)) {
+        void* __btrc_call_operand_10;
+        WosFailure __btrc_call_operand_11;
+        int __btrc_call_result_12;
+        (void)((__btrc_call_operand_10 = error));
+        (void)((__btrc_call_operand_11 = wosRefusal(BTRC_WOS_STAGE_PIPE, BOOT_BAD_MODE)));
+        (void)((__btrc_call_result_12 = wosPublish(__btrc_call_operand_10, __btrc_call_operand_11)));
+        return __btrc_call_result_12;
+    }
+    int security = btrcWinCheckPrivate(handle, 1);
+    int __btrc_cond_value_13;
+    if (security == 0) {
+        __btrc_cond_value_13 = 0;
+    } else {
+        int __btrc_call_result_14;
+        (void)((__btrc_call_result_14 = bootstrapSecurityError(error, security)));
+        __btrc_cond_value_13 = __btrc_call_result_14;
+    }
+    return __btrc_cond_value_13;
+}
+
 static inline int bootstrapRefuse(void* error, int reason) {
     int __btrc_call_result_1;
     (void)((__btrc_call_result_1 = bootstrapError(error, reason, 0U, ((const void*)0))));
     return __btrc_call_result_1;
+}
+
+static inline void* bootstrapEndpoint(bool reading) {
+    size_t __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = bootstrapEndpointBytes()));
+    void* endpoint = calloc(((size_t)1), __btrc_call_result_1);
+    if (endpoint != NULL) {
+        WosBootstrap* pipe = bootstrapFlow(endpoint);
+        (void)((pipe->endpoint = endpoint));
+        (void)((pipe->reading = reading));
+    }
+    return endpoint;
+}
+
+static inline void bootstrapAttach(void* endpoint, void* handle) {
+    WosBootstrap* pipe = bootstrapFlow(endpoint);
+    (void)((pipe->handle = handle));
+    return;
+}
+
+static inline void* bootstrapAbandon(void* endpoint, void* error) {
+    WosBootstrap* pipe = bootstrapFlow(endpoint);
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = bootstrapClose(pipe, 0ULL, NULL)));
+    if (__btrc_call_result_1 == 0) {
+        return NULL;
+    }
+    (void)(storageOwnership(error, (pipe->poisoned ? 2U : 1U)));
+    return endpoint;
 }
 
 static inline int bootstrapAllocate(BootstrapEndpoints* endpoints, void* error) {
@@ -680,29 +840,36 @@ static inline int bootstrapAllocate(BootstrapEndpoints* endpoints, void* error) 
 
 static inline int bootstrapFinish(BootstrapEndpoints* endpoints, int status, void* error) {
     if (status == 0) {
-        bool input = bootstrapEvent(endpoints->reader);
-        bool output = bootstrapEvent(endpoints->writer);
-        if ((!input) || (!output)) {
+        bool __btrc_cond_value_2;
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = bootstrapEvent(endpoints->reader)));
+        __btrc_cond_value_2 = (!(!(!__btrc_call_result_3)));
+        if (!__btrc_cond_value_2) {
+            bool __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = bootstrapEvent(endpoints->writer)));
+            __btrc_cond_value_2 = (!(!(!__btrc_call_result_4)));
+        }
+        if (__btrc_cond_value_2) {
             int __btrc_call_result_1;
             (void)((__btrc_call_result_1 = bootstrapRefuse(error, BOOT_PIPE_ERROR)));
             (void)((status = __btrc_call_result_1));
         }
     }
     if (status != 0) {
-        BootstrapEndpoints* __btrc_call_operand_2;
-        void* __btrc_call_result_3;
-        (void)((__btrc_call_operand_2 = endpoints));
-        void* __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = bootstrapAbandon(endpoints->reader, error)));
-        (void)((__btrc_call_result_3 = (__btrc_call_operand_2->reader = __btrc_call_result_4)));
-        (void)(__btrc_call_result_3);
         BootstrapEndpoints* __btrc_call_operand_5;
         void* __btrc_call_result_6;
         (void)((__btrc_call_operand_5 = endpoints));
         void* __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = bootstrapAbandon(endpoints->writer, error)));
-        (void)((__btrc_call_result_6 = (__btrc_call_operand_5->writer = __btrc_call_result_7)));
+        (void)((__btrc_call_result_7 = bootstrapAbandon(endpoints->reader, error)));
+        (void)((__btrc_call_result_6 = (__btrc_call_operand_5->reader = __btrc_call_result_7)));
         (void)(__btrc_call_result_6);
+        BootstrapEndpoints* __btrc_call_operand_8;
+        void* __btrc_call_result_9;
+        (void)((__btrc_call_operand_8 = endpoints));
+        void* __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = bootstrapAbandon(endpoints->writer, error)));
+        (void)((__btrc_call_result_9 = (__btrc_call_operand_8->writer = __btrc_call_result_10)));
+        (void)(__btrc_call_result_9);
     }
     return status;
 }
@@ -796,11 +963,11 @@ static inline int bootstrapAdmit(BootstrapEndpoints* endpoints, unsigned short* 
     bool __btrc_cond_value_20;
     bool __btrc_cond_value_21;
     int __btrc_call_result_22;
-    (void)((__btrc_call_result_22 = bootstrapPipeKind(handles[0], 1, error)));
+    (void)((__btrc_call_result_22 = bootstrapPipeKind(handles[0], true, error)));
     __btrc_cond_value_21 = (!(!(__btrc_call_result_22 != 0)));
     if (!__btrc_cond_value_21) {
         int __btrc_call_result_23;
-        (void)((__btrc_call_result_23 = bootstrapPipeKind(handles[1], 0, error)));
+        (void)((__btrc_call_result_23 = bootstrapPipeKind(handles[1], false, error)));
         __btrc_cond_value_21 = (!(!(__btrc_call_result_23 != 0)));
     }
     __btrc_cond_value_20 = (!(!__btrc_cond_value_21));

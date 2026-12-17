@@ -6989,7 +6989,7 @@ doc = "All five check kinds in canonical matrix order."
 [[members]]
 type = "CheckKinds"
 name = "name"
-doc = "Canonical wire/database name for `kind`."
+doc = "Canonical wire name for `kind`."
 
 [[members]]
 type = "CheckKinds"
@@ -7044,7 +7044,7 @@ doc = "Scenario variant name (such as `\"default\"` or `\"50k\"`)."
 [[members]]
 type = "CheckStatuses"
 name = "name"
-doc = "Canonical wire/database name for `status`."
+doc = "Canonical wire name for `status`."
 
 [[members]]
 type = "CheckStatuses"
@@ -21889,7 +21889,7 @@ doc = "Internal completion callback receiving ordered trace events on `@ui`."
 [[members]]
 type = "GoalsDrawerController"
 name = "applyStoreSnapshot"
-doc = "Internal completion callback receiving SQLite check and session snapshots on `@ui`."
+doc = "Internal completion callback receiving check and session snapshots on `@ui`."
 
 [[members]]
 type = "GoalsDrawerController"
@@ -21909,7 +21909,7 @@ doc = "Cycles through watchable playback speeds (`350ms -> 150ms -> 600ms -> Max
 [[members]]
 type = "GoalsDrawerController"
 name = "databasePath"
-doc = "Configured local SQLite database path used for session inspection."
+doc = "Configured local event file path used for session inspection."
 
 [[members]]
 type = "GoalsDrawerController"
@@ -22139,7 +22139,7 @@ doc = "Most recently loaded local telemetry sessions."
 [[members]]
 type = "GoalsDrawerController"
 name = "setDatabasePath"
-doc = "Overrides the local SQLite database path read by `refreshFromStore` and `loadSessionEvents`."
+doc = "Overrides the local event file path read by `refreshFromStore` and `loadSessionEvents`."
 
 [[members]]
 type = "GoalsDrawerController"
@@ -22464,7 +22464,7 @@ doc = "Ordered session events loaded on the worker thread."
 [[members]]
 type = "GoalsSessionEventsWork"
 name = "run"
-doc = "Reads ordered session events from SQLite on a worker thread."
+doc = "Reads ordered session events on a worker thread."
 
 [[members]]
 type = "GoalsSessionEventsWork"
@@ -22504,17 +22504,17 @@ doc = "Builds the `telemetry.inspect` JSON payload for `sessionId`."
 [[members]]
 type = "GoalsStoreAccess"
 name = "latestChecks"
-doc = "Loads the latest check results for `app` from the explicit store or lazy read-only DB."
+doc = "Loads the latest check results for `app` from the explicit store or read-only event file."
 
 [[members]]
 type = "GoalsStoreAccess"
 name = "recentSessions"
-doc = "Lists recent sessions from the explicit store or lazy read-only DB."
+doc = "Lists recent sessions from the explicit store or read-only event file."
 
 [[members]]
 type = "GoalsStoreAccess"
 name = "resolvePath"
-doc = "Resolves the database path used for lazy read-only queries."
+doc = "Resolves the event file path used for lazy read-only queries."
 
 [[members]]
 type = "GoalsStoreRefreshCompletion"
@@ -22524,7 +22524,7 @@ doc = "Publishes loaded check and session snapshots onto `@ui`."
 [[members]]
 type = "GoalsStoreRefreshCompletion"
 name = "onError"
-doc = "Reports a SQLite refresh error onto `@ui`."
+doc = "Reports a session refresh error onto `@ui`."
 
 [[members]]
 type = "GoalsStoreRefreshWork"
@@ -29332,6 +29332,41 @@ name = "wake"
 doc = "Wakes a thread waiting in `next`, which returns `LOCAL_SESSION_WOKEN`; from any thread. A wake with no thread waiting ends the next wait at once."
 
 [[members]]
+type = "LocalSessionSink"
+name = "close"
+doc = "Closes the backing `SessionStore` when owned by this sink."
+
+[[members]]
+type = "LocalSessionSink"
+name = "finishSession"
+doc = "Marks `sessionId` finished and prunes the store to `maxBytes` when configured."
+
+[[members]]
+type = "LocalSessionSink"
+name = "open"
+doc = "Opens and owns a local `SessionStore` at `path`."
+
+[[members]]
+type = "LocalSessionSink"
+name = "store"
+doc = "The underlying `SessionStore`."
+
+[[members]]
+type = "LocalSessionSink"
+name = "writeChecks"
+doc = "Appends `checks` in one batch."
+
+[[members]]
+type = "LocalSessionSink"
+name = "writeEvents"
+doc = "Appends `events` in one batch and periodically prunes to `maxBytes`."
+
+[[members]]
+type = "LocalSessionSink"
+name = "writeSession"
+doc = "Persists a new session metadata row into the backing `SessionStore`."
+
+[[members]]
 type = "LogCellText"
 name = "get"
 doc = "Returns the current text stored in the bound cell."
@@ -31874,7 +31909,7 @@ doc = "Releases a mutex previously acquired by the calling thread."
 [[members]]
 type = "NativeChoice"
 name = "fit"
-doc = "Place the child inside the row and return the row's natural height."
+doc = "Keep keyboard focus with the same choice when switching presentations. A different editor, including one with marked text, keeps its focus."
 
 [[members]]
 type = "NativeChoice"
@@ -42672,566 +42707,6 @@ name = "tryPushBorrowed"
 doc = "Copies one value into the queue, from the producer thread."
 
 [[members]]
-type = "SQLite"
-name = "isBundled"
-doc = "Whether the library is the copy the package carries."
-
-[[members]]
-type = "SQLite"
-name = "libraryVersion"
-doc = "The version of the library, such as \"3.53.3\"."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "begin"
-doc = "Starts a transaction. It ends at `commit` or `rollback`, and rolls back when the returned object is released first."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "changes"
-doc = "The rows the latest INSERT, UPDATE or DELETE on this connection changed. Rows changed by triggers and foreign-key actions are not counted."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "close"
-doc = "Closes the connection and every statement prepared on it. A transaction left open is rolled back. Calling it again does nothing."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "create"
-doc = "Opens a database for reading and writing, and creates the file when it does not exist."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "execute"
-doc = "Runs SQL that needs no parameters and whose rows nobody reads. The text may hold several statements separated by `;`. They run in order and stop at the first failure; statements before it stay done unless a transaction is rolled back."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "inMemory"
-doc = "Opens a new, empty database held in memory. It is private to this connection and is gone when the connection closes."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "inTransaction"
-doc = "Whether a transaction is open on the connection."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "isOpen"
-doc = "Whether the connection is open."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "isReadOnly"
-doc = "Whether the connection can only read."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "lastErrorCode"
-doc = "The extended result code of the latest failure on this connection, such as 2067 for a unique constraint."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "lastErrorMessage"
-doc = "SQLite's message for the latest failure."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "lastInsertRowId"
-doc = "The row id of the latest successful INSERT on this connection."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "lastPrimaryErrorCode"
-doc = "The primary result code of the latest failure: the low byte of `lastErrorCode`, to compare with a `SQLiteCode`."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "openImmutable"
-doc = "Opens a file that nothing will change while it is open, for reading only."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "openReadOnly"
-doc = "Opens an existing database for reading only."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "openReadWrite"
-doc = "Opens an existing database for reading and writing."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "path"
-doc = "The path the database was opened with."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "prepare"
-doc = "Compiles one statement."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "query"
-doc = "Runs one statement and returns every row."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "run"
-doc = "Runs one statement for its effect."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "setBusyTimeout"
-doc = "Sets how long a statement waits for another connection's lock."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "setDefensive"
-doc = "Turns defensive mode on or off. In defensive mode SQL cannot write to the schema table or to shadow tables, or otherwise damage the file on purpose."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "setLimit"
-doc = "Lowers or reads one of the connection's limits."
-
-[[members]]
-type = "SQLiteDatabase"
-name = "totalChanges"
-doc = "The rows changed since the connection opened."
-
-[[members]]
-type = "SQLiteRow"
-name = "bytesOrNull"
-doc = "A column as bytes, or null for NULL."
-
-[[members]]
-type = "SQLiteRow"
-name = "columnIndex"
-doc = "The first column with this name."
-
-[[members]]
-type = "SQLiteRow"
-name = "columnName"
-doc = "The name of a column: its `AS` name, or what SQLite derives from the expression."
-
-[[members]]
-type = "SQLiteRow"
-name = "doubleOr"
-doc = "A column as a number, with a fallback for NULL."
-
-[[members]]
-type = "SQLiteRow"
-name = "getBool"
-doc = "A column as a flag."
-
-[[members]]
-type = "SQLiteRow"
-name = "getBytes"
-doc = "A column as bytes."
-
-[[members]]
-type = "SQLiteRow"
-name = "getDouble"
-doc = "A column as a number, converted as `SQLiteValue.asDouble` converts."
-
-[[members]]
-type = "SQLiteRow"
-name = "getInt"
-doc = "A column as an integer, converted as `SQLiteValue.asInt` converts."
-
-[[members]]
-type = "SQLiteRow"
-name = "getText"
-doc = "A column as text."
-
-[[members]]
-type = "SQLiteRow"
-name = "intOr"
-doc = "A column as an integer, with a fallback for NULL."
-
-[[members]]
-type = "SQLiteRow"
-name = "isNull"
-doc = "Whether a column holds NULL."
-
-[[members]]
-type = "SQLiteRow"
-name = "length"
-doc = "The number of columns."
-
-[[members]]
-type = "SQLiteRow"
-name = "named"
-doc = "The value in the first column with this name."
-
-[[members]]
-type = "SQLiteRow"
-name = "textOrNull"
-doc = "A column as text, or null for NULL."
-
-[[members]]
-type = "SQLiteRow"
-name = "type"
-doc = "The storage class of a column's value."
-
-[[members]]
-type = "SQLiteRow"
-name = "value"
-doc = "The value in a column."
-
-[[members]]
-type = "SQLiteRows"
-name = "add"
-doc = "Adds a row with one value for each column."
-
-[[members]]
-type = "SQLiteRows"
-name = "columnCount"
-doc = "The number of columns, which an empty result has too."
-
-[[members]]
-type = "SQLiteRows"
-name = "columnName"
-doc = "The name of a column."
-
-[[members]]
-type = "SQLiteRows"
-name = "first"
-doc = "The first row, or null for an empty result."
-
-[[members]]
-type = "SQLiteRows"
-name = "get"
-doc = "A row."
-
-[[members]]
-type = "SQLiteRows"
-name = "isEmpty"
-doc = "Whether the result has no rows."
-
-[[members]]
-type = "SQLiteRows"
-name = "iterGet"
-doc = "The for-in protocol: a row."
-
-[[members]]
-type = "SQLiteRows"
-name = "iterLen"
-doc = "The for-in protocol: the number of rows."
-
-[[members]]
-type = "SQLiteRows"
-name = "length"
-doc = "The number of rows."
-
-[[members]]
-type = "SQLiteSessionSink"
-name = "close"
-doc = "Closes the backing `SessionStore` when owned by this sink."
-
-[[members]]
-type = "SQLiteSessionSink"
-name = "finishSession"
-doc = "Marks `sessionId` finished and prunes the store to `maxBytes` when configured."
-
-[[members]]
-type = "SQLiteSessionSink"
-name = "open"
-doc = "Opens and owns a local `SessionStore` at `path`."
-
-[[members]]
-type = "SQLiteSessionSink"
-name = "store"
-doc = "The underlying `SessionStore`."
-
-[[members]]
-type = "SQLiteSessionSink"
-name = "writeChecks"
-doc = "Appends `checks` in one immediate transaction."
-
-[[members]]
-type = "SQLiteSessionSink"
-name = "writeEvents"
-doc = "Appends `events` in one immediate transaction and periodically prunes to `maxBytes`."
-
-[[members]]
-type = "SQLiteSessionSink"
-name = "writeSession"
-doc = "Persists a new session metadata row into the backing `SessionStore`."
-
-[[members]]
-type = "SQLiteStatement"
-name = "adopt"
-doc = "Wraps a statement the database just compiled. `SQLiteDatabase.prepare` is the way to get a statement."
-
-[[members]]
-type = "SQLiteStatement"
-name = "bind"
-doc = "Binds a value by its storage class."
-
-[[members]]
-type = "SQLiteStatement"
-name = "bindAll"
-doc = "Binds parameters 1, 2, 3 and so on."
-
-[[members]]
-type = "SQLiteStatement"
-name = "bindBool"
-doc = "Binds a flag as the integer 1 or 0."
-
-[[members]]
-type = "SQLiteStatement"
-name = "bindBytes"
-doc = "Binds a byte string. SQLite copies it. An empty `Bytes` binds an empty byte string, not NULL."
-
-[[members]]
-type = "SQLiteStatement"
-name = "bindDouble"
-doc = "Binds a floating-point number."
-
-[[members]]
-type = "SQLiteStatement"
-name = "bindInt"
-doc = "Binds an integer."
-
-[[members]]
-type = "SQLiteStatement"
-name = "bindNamed"
-doc = "Binds a value to a named parameter."
-
-[[members]]
-type = "SQLiteStatement"
-name = "bindNull"
-doc = "Binds NULL."
-
-[[members]]
-type = "SQLiteStatement"
-name = "bindText"
-doc = "Binds text. SQLite copies it."
-
-[[members]]
-type = "SQLiteStatement"
-name = "clearBindings"
-doc = "Sets every parameter back to NULL."
-
-[[members]]
-type = "SQLiteStatement"
-name = "close"
-doc = "Closes the statement and frees what SQLite holds for it. Calling it again does nothing."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnBool"
-doc = "A column of the current row as a flag."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnBytes"
-doc = "A column of the current row as bytes."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnBytesOrNull"
-doc = "A column of the current row as bytes, or null for NULL."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnCount"
-doc = "The number of columns in a row of the result."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnDouble"
-doc = "A column of the current row as a floating-point number, converted as SQLite converts: text gives its leading number or 0.0, NULL gives 0.0."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnDoubleOr"
-doc = "A column of the current row as a number, with a fallback for NULL."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnInt"
-doc = "A column of the current row as an integer, converted as SQLite converts: a number is truncated toward zero, text gives its leading integer or 0, NULL gives 0."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnIntOr"
-doc = "A column of the current row as an integer, with a fallback for NULL."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnIsNull"
-doc = "Whether a column of the current row holds NULL."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnName"
-doc = "The name of a result column: its `AS` name, or what SQLite derives from the expression."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnText"
-doc = "A column of the current row as text."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnTextOrNull"
-doc = "A column of the current row as text, or null for NULL."
-
-[[members]]
-type = "SQLiteStatement"
-name = "columnType"
-doc = "The storage class of a column in the current row."
-
-[[members]]
-type = "SQLiteStatement"
-name = "isOpen"
-doc = "Whether the statement can still be used."
-
-[[members]]
-type = "SQLiteStatement"
-name = "isReadOnly"
-doc = "Whether the statement leaves the database file unchanged."
-
-[[members]]
-type = "SQLiteStatement"
-name = "parameterCount"
-doc = "The highest parameter number in the statement."
-
-[[members]]
-type = "SQLiteStatement"
-name = "parameterIndex"
-doc = "The number of a named parameter."
-
-[[members]]
-type = "SQLiteStatement"
-name = "reset"
-doc = "Abandons the rows not yet read, so the statement can run again. The bound values stay."
-
-[[members]]
-type = "SQLiteStatement"
-name = "row"
-doc = "A copy of the current row."
-
-[[members]]
-type = "SQLiteStatement"
-name = "rows"
-doc = "Steps the statement to its end and returns every remaining row."
-
-[[members]]
-type = "SQLiteStatement"
-name = "run"
-doc = "Runs the statement to its end and ignores any rows."
-
-[[members]]
-type = "SQLiteStatement"
-name = "sql"
-doc = "The SQL the statement was compiled from."
-
-[[members]]
-type = "SQLiteStatement"
-name = "step"
-doc = "Moves to the next row."
-
-[[members]]
-type = "SQLiteTransaction"
-name = "commit"
-doc = "Makes the changes permanent."
-
-[[members]]
-type = "SQLiteTransaction"
-name = "isActive"
-doc = "Whether the transaction is still open."
-
-[[members]]
-type = "SQLiteTransaction"
-name = "rollback"
-doc = "Undoes the changes. Does nothing when the transaction has ended."
-
-[[members]]
-type = "SQLiteValue"
-name = "asBool"
-doc = "The value as a flag."
-
-[[members]]
-type = "SQLiteValue"
-name = "asBytes"
-doc = "The value as bytes."
-
-[[members]]
-type = "SQLiteValue"
-name = "asDouble"
-doc = "The value as a floating-point number."
-
-[[members]]
-type = "SQLiteValue"
-name = "asInt"
-doc = "The value as an integer."
-
-[[members]]
-type = "SQLiteValue"
-name = "asText"
-doc = "The value as text."
-
-[[members]]
-type = "SQLiteValue"
-name = "bytesOrNull"
-doc = "The value as bytes, or null for NULL."
-
-[[members]]
-type = "SQLiteValue"
-name = "isNull"
-doc = "Whether the value is NULL."
-
-[[members]]
-type = "SQLiteValue"
-name = "ofBool"
-doc = "A true or false, stored as the integer 1 or 0."
-
-[[members]]
-type = "SQLiteValue"
-name = "ofBytes"
-doc = "A byte string. The bytes are copied."
-
-[[members]]
-type = "SQLiteValue"
-name = "ofDouble"
-doc = "A floating-point number."
-
-[[members]]
-type = "SQLiteValue"
-name = "ofInt"
-doc = "An integer."
-
-[[members]]
-type = "SQLiteValue"
-name = "ofNull"
-doc = "A NULL."
-
-[[members]]
-type = "SQLiteValue"
-name = "ofStored"
-doc = "A value with its conversions already made, as a statement reads a cell."
-
-[[members]]
-type = "SQLiteValue"
-name = "ofText"
-doc = "Text."
-
-[[members]]
-type = "SQLiteValue"
-name = "textOrNull"
-doc = "The value as text, or null for NULL."
-
-[[members]]
-type = "SQLiteValue"
-name = "type"
-doc = "The storage class."
-
-[[members]]
 type = "SSHWire"
 name = "field"
 doc = "Reads the field that starts at `offset`."
@@ -46179,7 +45654,7 @@ doc = "Option selected before this interaction."
 [[members]]
 type = "SessionKinds"
 name = "name"
-doc = "Canonical wire/database name for `kind`."
+doc = "Canonical wire name for `kind`."
 
 [[members]]
 type = "SessionKinds"
@@ -46245,36 +45720,6 @@ doc = "Optional user goal text."
 type = "SessionOptions"
 name = "version"
 doc = "Application version string."
-
-[[members]]
-type = "SessionQuery"
-name = "latestChecks"
-doc = "Returns the most recent check result per `(node_id, variant, check_kind)`."
-
-[[members]]
-type = "SessionQuery"
-name = "pruneToBytes"
-doc = "Prunes oldest sessions until the store fits within `maxBytes`."
-
-[[members]]
-type = "SessionQuery"
-name = "recentSessions"
-doc = "Returns recent sessions ordered newest-first."
-
-[[members]]
-type = "SessionQuery"
-name = "session"
-doc = "Looks up a single session by identifier."
-
-[[members]]
-type = "SessionQuery"
-name = "sessionChecks"
-doc = "Returns all check results recorded inside one session."
-
-[[members]]
-type = "SessionQuery"
-name = "sessionEvents"
-doc = "Returns ordered events for one session."
 
 [[members]]
 type = "SessionRecord"
@@ -46384,12 +45829,12 @@ doc = "Marks the active user goal for this session and logs a marker event."
 [[members]]
 type = "SessionRecorder"
 name = "open"
-doc = "Opens an active recorder writing into `sink`, or a local `SQLiteSessionSink` when `sink` is null."
+doc = "Opens an active recorder writing into `sink`, or a local `LocalSessionSink` when `sink` is null."
 
 [[members]]
 type = "SessionRecorder"
 name = "openAsync"
-doc = "Opens an active recorder whose local SQLite WAL store is opened and written asynchronously on `TaskScheduler.shared()`'s I/O lane."
+doc = "Opens an active recorder whose local event store is opened and written asynchronously on `TaskScheduler.shared()`'s I/O lane."
 
 [[members]]
 type = "SessionRecorder"
@@ -46438,83 +45883,38 @@ doc = "The session identifier, or `\"\"` when disabled."
 
 [[members]]
 type = "SessionStore"
-name = "appendChecks"
-doc = "Appends a batch of check results inside one immediate transaction."
-
-[[members]]
-type = "SessionStore"
-name = "appendEvents"
-doc = "Appends a batch of events inside one immediate transaction."
-
-[[members]]
-type = "SessionStore"
-name = "close"
-doc = "Closes the underlying SQLite database. Idempotent."
-
-[[members]]
-type = "SessionStore"
-name = "database"
-doc = "The underlying SQLite database handle for `SessionQuery`."
-
-[[members]]
-type = "SessionStore"
-name = "databaseSizeBytes"
-doc = "Approximate active database size in bytes (used pages plus WAL on disk)."
+name = "clear"
+doc = "Erases all session records in a single atomic replacement."
 
 [[members]]
 type = "SessionStore"
 name = "defaultPath"
-doc = "Resolves the default local telemetry database path."
-
-[[members]]
-type = "SessionStore"
-name = "endSession"
-doc = "Marks a session finished with its end timestamp and optional goal marker."
+doc = "Resolves the local journal path. Existing installations keep their old storage untouched unless an explicit override names a valid journal."
 
 [[members]]
 type = "SessionStore"
 name = "inMemory"
-doc = "Opens a private in-memory `SessionStore` for isolated tests."
+doc = "Opens a private in-memory journal for isolated recording."
 
 [[members]]
 type = "SessionStore"
 name = "insertSession"
-doc = "Inserts or replaces a session metadata row."
-
-[[members]]
-type = "SessionStore"
-name = "isOpen"
-doc = "Whether the store connection is still open."
-
-[[members]]
-type = "SessionStore"
-name = "maxBytes"
-doc = "The configured byte cap for ring pruning."
+doc = "Replacing a session also discards its old events and checks."
 
 [[members]]
 type = "SessionStore"
 name = "open"
-doc = "Opens or creates a local WAL-mode `SessionStore` at `path`."
+doc = "Opens an existing journal or privately creates a new one without replacing any file."
 
 [[members]]
 type = "SessionStore"
 name = "openReadOnly"
-doc = "Opens an existing `SessionStore` read-only."
-
-[[members]]
-type = "SessionStore"
-name = "path"
-doc = "The database file path, or `\":memory:\"`."
+doc = "Opens a journal without creating, repairing or modifying any files."
 
 [[members]]
 type = "SessionStore"
 name = "pruneToBytes"
-doc = "Deletes oldest sessions until the store fits within `maxBytes`, keeping the newest session intact when possible."
-
-[[members]]
-type = "SessionStore"
-name = "query"
-doc = "Creates a read/query helper bound to this store."
+doc = "Removes the oldest sessions first and always retains the newest."
 
 [[members]]
 type = "Set"
@@ -53164,12 +52564,12 @@ doc = "Starts a new session recorder synchronously."
 [[members]]
 type = "Telemetry"
 name = "status"
-doc = "Returns an in-memory status snapshot for UI settings rows and MCP queries. Never touches SQLite and is `@ui`-safe."
+doc = "Returns an in-memory status snapshot for UI settings rows and MCP queries. Never touches disk and is `@ui`-safe."
 
 [[members]]
 type = "Telemetry"
 name = "statusJSON"
-doc = "Returns `Telemetry.status().toJSON()`. `@ui`-safe and never touches SQLite."
+doc = "Returns `Telemetry.status().toJSON()`. `@ui`-safe and never touches disk."
 
 [[members]]
 type = "Telemetry"
@@ -53184,7 +52584,7 @@ doc = "Flips opt-in user telemetry on or off without blocking `@ui`."
 [[members]]
 type = "Telemetry"
 name = "waitForPendingAsync"
-doc = "Waits for all queued async opens, flushes, and closes to reach SQLite."
+doc = "Waits for all queued async opens, flushes, and closes to reach disk."
 
 [[members]]
 type = "TelemetryAsyncWorker"
@@ -53195,6 +52595,11 @@ doc = "Waits until all queued and in-flight background telemetry I/O completes."
 type = "TelemetryAsyncWorker"
 name = "drainShared"
 doc = "Drains the process-wide async worker if it has been started."
+
+[[members]]
+type = "TelemetryAsyncWorker"
+name = "hasPending"
+doc = "Whether any recorder has a queued or in-flight background write."
 
 [[members]]
 type = "TelemetryAsyncWorker"
@@ -53229,7 +52634,7 @@ doc = "Application identifier (for example `\"btrphoto\"` or `\"btrdaw\"`)."
 [[members]]
 type = "TelemetryAttachOptions"
 name = "databasePath"
-doc = "Local SQLite database path, or `\"\"` for `SessionStore.defaultPath()`."
+doc = "Local event file path, or `\"\"` for `SessionStore.defaultPath()`."
 
 [[members]]
 type = "TelemetryAttachOptions"
@@ -53254,7 +52659,7 @@ doc = "Returns the current string stored in the bound cell."
 [[members]]
 type = "TelemetryClearCompletion"
 name = "onComplete"
-doc = "Publishes the post-clear database size onto the UI thread."
+doc = "Publishes the post-clear file size onto the UI thread."
 
 [[members]]
 type = "TelemetryClearCompletion"
@@ -53264,17 +52669,17 @@ doc = "Reports a background clear failure onto the UI thread."
 [[members]]
 type = "TelemetryClearDataAction"
 name = "invoke"
-doc = "Dispatches asynchronous database clearing on `@ui`."
+doc = "Dispatches asynchronous clearing on `@ui`."
 
 [[members]]
 type = "TelemetryClearWork"
 name = "bytesAfter"
-doc = "Database size in bytes measured after clearing."
+doc = "File size in bytes measured after clearing."
 
 [[members]]
 type = "TelemetryClearWork"
 name = "run"
-doc = "Deletes recorded telemetry sessions and vacuums the local database on a worker thread."
+doc = "Deletes recorded telemetry sessions on a worker thread."
 
 [[members]]
 type = "TelemetryClearWork"
@@ -53344,7 +52749,7 @@ doc = "Event timestamp in Unix epoch milliseconds."
 [[members]]
 type = "TelemetryEventKinds"
 name = "name"
-doc = "Canonical wire/database name for `kind`."
+doc = "Canonical wire name for `kind`."
 
 [[members]]
 type = "TelemetryEventKinds"
@@ -53379,7 +52784,7 @@ doc = "Internal completion callback invoked on `@ui` after clearing local teleme
 [[members]]
 type = "TelemetrySettingsController"
 name = "applyStatsResult"
-doc = "Internal completion callback receiving background database size stats on `@ui`."
+doc = "Internal completion callback receiving background file size stats on `@ui`."
 
 [[members]]
 type = "TelemetrySettingsController"
@@ -53389,7 +52794,7 @@ doc = "True while a background clear or stats operation is running."
 [[members]]
 type = "TelemetrySettingsController"
 name = "clearData"
-doc = "Synchronously clears all local telemetry sessions from SQLite (for headless tests)."
+doc = "Synchronously clears all local telemetry sessions (for headless tests)."
 
 [[members]]
 type = "TelemetrySettingsController"
@@ -53399,12 +52804,12 @@ doc = "Clears all local telemetry sessions off the UI thread via `GUI.dispatchBa
 [[members]]
 type = "TelemetrySettingsController"
 name = "clearDatabaseFile"
-doc = "Synchronously clears all recorded sessions from the SQLite store at `dbPath`."
+doc = "Synchronously clears all recorded sessions from the session store at `dbPath`."
 
 [[members]]
 type = "TelemetrySettingsController"
 name = "databasePath"
-doc = "Resolved path to the local SQLite database file."
+doc = "Resolved path to the local event file."
 
 [[members]]
 type = "TelemetrySettingsController"
@@ -53414,7 +52819,7 @@ doc = "Reactive switch value driving the native `ISwitch`."
 [[members]]
 type = "TelemetrySettingsController"
 name = "folderPath"
-doc = "Parent directory holding the local SQLite database file."
+doc = "Parent directory holding the local event file."
 
 [[members]]
 type = "TelemetrySettingsController"
@@ -53434,7 +52839,7 @@ doc = "Invokes the configured folder-reveal handler or surfaces the folder path 
 [[members]]
 type = "TelemetrySettingsController"
 name = "pathText"
-doc = "Local database path shown to the user."
+doc = "Local event file path shown to the user."
 
 [[members]]
 type = "TelemetrySettingsController"
@@ -53464,12 +52869,12 @@ doc = "Installs an optional platform handler invoked when the user presses `\"Op
 [[members]]
 type = "TelemetrySettingsController"
 name = "sizeBytes"
-doc = "Last measured local SQLite database size in bytes."
+doc = "Last measured local event file size in bytes."
 
 [[members]]
 type = "TelemetrySettingsController"
 name = "statusText"
-doc = "Concise status line describing recording state, DB size, and location."
+doc = "Concise status line describing recording state, file size, and location."
 
 [[members]]
 type = "TelemetrySettingsController"
@@ -53514,7 +52919,7 @@ doc = "Returns the themed GPU-drawn renderer for `TelemetrySettingsRow`."
 [[members]]
 type = "TelemetryStatsCompletion"
 name = "onComplete"
-doc = "Publishes the measured database size back onto the UI thread."
+doc = "Publishes the measured file size back onto the UI thread."
 
 [[members]]
 type = "TelemetryStatsCompletion"
@@ -53524,17 +52929,17 @@ doc = "Reports a background stat error onto the UI thread."
 [[members]]
 type = "TelemetryStatsWork"
 name = "fileExists"
-doc = "Reports whether the database or WAL file existed on disk."
+doc = "Reports whether the event file existed on disk."
 
 [[members]]
 type = "TelemetryStatsWork"
 name = "measuredBytes"
-doc = "Total database plus WAL byte size measured on the worker thread."
+doc = "Event file size in bytes measured on the worker thread."
 
 [[members]]
 type = "TelemetryStatsWork"
 name = "run"
-doc = "Reads the SQLite main file and WAL byte sizes on a worker thread."
+doc = "Reads the size of the local event file on a worker thread."
 
 [[members]]
 type = "TelemetryStatsWork"
@@ -53554,7 +52959,7 @@ doc = "Attached or active application identifier."
 [[members]]
 type = "TelemetryStatus"
 name = "databasePath"
-doc = "Configured local SQLite database path."
+doc = "Configured local event journal path."
 
 [[members]]
 type = "TelemetryStatus"
@@ -53584,7 +52989,7 @@ doc = "Serializes this status snapshot to JSON."
 [[members]]
 type = "TelemetryStatusQuery"
 name = "read"
-doc = "Returns live in-memory local telemetry status without touching SQLite."
+doc = "Returns live in-memory local telemetry status without reading the event file."
 
 [[members]]
 type = "TelemetrySwitchAction"
@@ -65194,7 +64599,7 @@ doc = "Detaches listeners and flushes/closes any active session synchronously (f
 [[members]]
 type = "UITelemetryBridge"
 name = "databasePath"
-doc = "Resolved local SQLite database path configured for this bridge."
+doc = "Resolved event file path for this bridge."
 
 [[members]]
 type = "UITelemetryBridge"
@@ -65274,7 +64679,7 @@ doc = "Observes native window focus and visibility changes. Zero work when off."
 [[members]]
 type = "UITelemetryBridge"
 name = "status"
-doc = "Live in-memory telemetry status snapshot (never touches SQLite). `@ui`-safe."
+doc = "Live in-memory telemetry status snapshot (never reads or writes the event file). `@ui`-safe."
 
 [[members]]
 type = "UITelemetryBridge"

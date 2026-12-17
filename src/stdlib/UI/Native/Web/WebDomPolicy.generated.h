@@ -105,6 +105,10 @@ typedef struct WebDestroyItem WebDestroyItem;
 #define BTRC_FWD_WebDestroyQueue
 typedef struct WebDestroyQueue WebDestroyQueue;
 #endif
+#ifndef BTRC_FWD_btrc_Span_BtrcWebDomNode
+#define BTRC_FWD_btrc_Span_BtrcWebDomNode
+typedef struct btrc_Span_BtrcWebDomNode btrc_Span_BtrcWebDomNode;
+#endif
 #ifndef BTRC_FWD_btrc_Span_WebContact
 #define BTRC_FWD_btrc_Span_WebContact
 typedef struct btrc_Span_WebContact btrc_Span_WebContact;
@@ -197,6 +201,7 @@ enum {
     WEB_CANCEL = 15,
     WEB_SLIDER_INPUT = 16,
     WEB_SLIDER_COMMIT = 17,
+    WEB_SELECT_CHANGE = 18,
     WEB_SLIDER_RESET = 32,
     WEB_LIVE_RESIZE_START = 33,
     WEB_LIVE_RESIZE_END = 34,
@@ -232,9 +237,10 @@ enum {
 typedef enum WebMenuKeyAction {
     WebMenuKeyAction_WEB_MENU_PASS = 0,
     WebMenuKeyAction_WEB_MENU_TAB = (-1),
-    WebMenuKeyAction_WEB_MENU_CLOSE = (-2),
+    WebMenuKeyAction_WEB_MENU_CLOSE_CHILD = (-2),
     WebMenuKeyAction_WEB_MENU_ACTIVATE = (-3),
-    WebMenuKeyAction_WEB_MENU_CONSUME = (-4)
+    WebMenuKeyAction_WEB_MENU_CONSUME = (-4),
+    WebMenuKeyAction_WEB_MENU_DISMISS = (-5)
 } WebMenuKeyAction;
 
 enum {
@@ -249,6 +255,14 @@ typedef void (*__btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0
 #ifndef BTRC_DECL___btrc_fn_void
 #define BTRC_DECL___btrc_fn_void
 typedef void (*__btrc_fn_void)(void);
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_BtrcWebDomNode
+#define BTRC_DECL_btrc_Span_BtrcWebDomNode
+struct btrc_Span_BtrcWebDomNode {
+    BtrcWebDomNode* data;
+    size_t length;
+};
 #endif
 
 #ifndef BTRC_DECL_btrc_Span_WebContact
@@ -448,7 +462,6 @@ struct BtrcWebEventQueue {
 };
 
 struct BtrcWebDomMenuItem {
-    int parentRow;
     int kind;
     int actionId;
     bool enabled;
@@ -670,7 +683,6 @@ static inline bool btrcWebDequeue(BtrcWebEventQueue* queue, BtrcWebDomEventRecor
 static inline int btrcWebMenuSlot(BtrcWebDomMenu* menus, int capacity, int* next);
 static inline int btrcWebMenuCapacity(BtrcWebDomMenu* menu, int parentRow, int submenuKind);
 static inline void btrcWebAppendMenuRow(BtrcWebDomMenu* menu, int parentRow, int kind, int actionId, const char* title, bool enabled, bool checked, const char* key, int modifiers, const char* shortcut, int standardAction);
-static inline bool webMenuRowEffectivelyEnabled(const BtrcWebDomMenu* menu, int index);
 static inline int btrcWebShortcutRow(const BtrcWebDomMenu* menu, int keyCode, int modifiers, int actionKind, int editKind);
 bool btrcWebDriverIsRunning(void);
 bool btrcWebDriverStart(__btrc_fn_void handler);
@@ -712,6 +724,7 @@ static inline WebCaptureExtent webCaptureSize(BtrcWebDomNode* nodes, int rootId)
 static inline double webValueFraction(BtrcWebDomNode* node, double fallback);
 static inline void webPaintControl(unsigned char* dst, int dstW, int dstH, BtrcWebDomNode* node, int rx, int ry, int rw, int rh, double scale);
 static inline bool webPaintNode(unsigned char* pixels, int width, int height, BtrcWebDomNode* node, WebCaptureLayers* layers, double x, double y, double scale, bool root, bool dark);
+static inline int webAncestorAppearance(btrc_Span_BtrcWebDomNode nodes, int parent, int child);
 static inline void webComposite(BtrcWebDomNode* nodes, int root, WebCaptureLayers* layers, unsigned char* pixels, int width, int height, double scale);
 static inline bool webCursorAxis(WebCursorAxis* axis, int pixels, int hot, double scale);
 static inline BtrcWebDomNode* btrcWebDomNodeLookup(int elementId);
@@ -726,6 +739,7 @@ static inline const char* btrcWebDomCursorCss(int cursorKind);
 static inline void webLiveResize(bool active, double width, double height, int modifiers);
 static inline bool webWheel(int id, double x, double y, double dx, double dy, int modifiers, bool precise, bool zoom);
 static inline void webGesture(int id, int phase, double x, double y, double scale, int modifiers);
+static inline void webBrowserEvent(int kind, int id, double x, double y, double dx, double dy, int button, int keyCode, int modifiers, double value, int data, bool hasText);
 static inline bool webSliderEvent(int id, int kind, double value, bool start, int modifiers);
 static inline bool webTextAction(int id, int key, bool search, bool composing, int modifiers, const char* text);
 static inline void webNotifyResize(double width, double height, double dpr);
@@ -811,11 +825,13 @@ bool btrcWebDomElementSetPixelCursor(int elementId, const unsigned char* rgba, i
 void btrcWebDomElementFocus(int elementId);
 bool btrcWebDomElementButtonSize(int elementId, int* width, int* height);
 void btrcWebDomElementSetGridLayout(int elementId, int columns, int rows, double columnSpacing, double rowSpacing);
+static inline void webRememberClipboard(const char* text);
 bool btrcWebDomClipboardWrite(const char* text);
 const char* btrcWebDomClipboardRead(void);
 bool btrcWebDomClipboardHasText(void);
 void btrcWebDomAlert(const char* title, const char* message);
 static inline int webButtonCount(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 labels, int count);
+int btrcWebDomConfirm(const char* title, const char* message);
 int btrcWebDomConfirmButtons(const char* title, const char* message, const char* packedButtons, int count);
 char* btrcWebDomPrompt(const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel);
 void btrcWebDomFreeString(char* text);
@@ -835,6 +851,7 @@ bool btrcWebDomMenuIsActive(int menuId);
 int btrcWebDomMenuActiveBarId(void);
 int btrcWebDomMenuActiveContextId(void);
 bool btrcWebDomMenuTriggerShortcut(int keyCode, int modifiers);
+static inline bool webPageEdit(int action);
 bool btrcWebDomPerformStandardEdit(int standardAction);
 static inline void webRecordPickerRequest(int mode, const char* title, const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories);
 static inline void webPickerFinish(int requestId, bool isDirectory, bool notify, int state, const char* packedPaths, const char* error);
@@ -945,6 +962,7 @@ int btrcWebUiDrainDestructors(int maxItems);
 int btrcWebUiPendingDestructorCount(void);
 static inline bool WebDomPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
 static inline bool WebDomPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
+static inline BtrcWebDomNode WebDomPolicy___btrc_span_rt_get_btrc_Span_BtrcWebDomNode(btrc_Span_BtrcWebDomNode span, size_t index);
 static inline WebContact WebDomPolicy___btrc_span_rt_get_btrc_Span_WebContact(btrc_Span_WebContact span, size_t index);
 static inline char WebDomPolicy___btrc_span_rt_get_btrc_Span_char(btrc_Span_char span, size_t index);
 static inline double WebDomPolicy___btrc_span_rt_get_btrc_Span_double(btrc_Span_double span, size_t index);
@@ -961,14 +979,17 @@ static inline const char* WebMenuKeyAction_toString(WebMenuKeyAction val) {
     if (val == WebMenuKeyAction_WEB_MENU_TAB) {
         return "WEB_MENU_TAB";
     }
-    if (val == WebMenuKeyAction_WEB_MENU_CLOSE) {
-        return "WEB_MENU_CLOSE";
+    if (val == WebMenuKeyAction_WEB_MENU_CLOSE_CHILD) {
+        return "WEB_MENU_CLOSE_CHILD";
     }
     if (val == WebMenuKeyAction_WEB_MENU_ACTIVATE) {
         return "WEB_MENU_ACTIVATE";
     }
     if (val == WebMenuKeyAction_WEB_MENU_CONSUME) {
         return "WEB_MENU_CONSUME";
+    }
+    if (val == WebMenuKeyAction_WEB_MENU_DISMISS) {
+        return "WEB_MENU_DISMISS";
     }
     return "unknown";
 }
@@ -2216,10 +2237,9 @@ static inline int btrcWebMenuCapacity(BtrcWebDomMenu* menu, int parentRow, int s
 
 static inline void btrcWebAppendMenuRow(BtrcWebDomMenu* menu, int parentRow, int kind, int actionId, const char* title, bool enabled, bool checked, const char* key, int modifiers, const char* shortcut, int standardAction) {
     BtrcWebDomMenuItem* row = (&menu->items[menu->itemCount]);
-    (void)((row->parentRow = parentRow));
     (void)((row->kind = kind));
     (void)((row->actionId = actionId));
-    (void)((row->enabled = enabled));
+    (void)((row->enabled = (enabled && ((parentRow == 0) || menu->items[(parentRow - 1)].enabled))));
     (void)((row->checked = checked));
     (void)((row->modifiers = modifiers));
     BtrcWebDomMenuItem* __btrc_call_operand_1;
@@ -2237,20 +2257,6 @@ static inline void btrcWebAppendMenuRow(BtrcWebDomMenu* menu, int parentRow, int
     return;
 }
 
-static inline bool webMenuRowEffectivelyEnabled(const BtrcWebDomMenu* menu, int index) {
-    if (((((const void*)menu) == ((const void*)((const BtrcWebDomMenu*)0))) || (index < 0)) || (index >= menu->itemCount)) {
-        return false;
-    }
-    while (index >= 0) {
-        const BtrcWebDomMenuItem* row = (&menu->items[index]);
-        if (((!row->enabled) || (row->parentRow < 0)) || (row->parentRow > index)) {
-            return false;
-        }
-        (void)((index = (row->parentRow - 1)));
-    }
-    return true;
-}
-
 static inline int btrcWebShortcutRow(const BtrcWebDomMenu* menu, int keyCode, int modifiers, int actionKind, int editKind) {
     if (((((const void*)menu) == ((const void*)((const BtrcWebDomMenu*)0))) || (!menu->presented)) || (keyCode <= 0)) {
         return (-1);
@@ -2265,9 +2271,7 @@ static inline int btrcWebShortcutRow(const BtrcWebDomMenu* menu, int keyCode, in
             if ((item->kind != editKind) && ((item->kind != actionKind) || (item->actionId <= 0))) {
                 continue;
             }
-            bool __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = webMenuRowEffectivelyEnabled(menu, i)));
-            if (__btrc_call_result_1) {
+            if (item->enabled) {
                 return i;
             }
         }
@@ -3502,20 +3506,41 @@ static inline bool webPaintNode(unsigned char* pixels, int width, int height, Bt
     return true;
 }
 
-static inline void webComposite(BtrcWebDomNode* nodes, int root, WebCaptureLayers* layers, unsigned char* pixels, int width, int height, double scale) {
-    bool inheritedDark = false;
+static inline int webAncestorAppearance(btrc_Span_BtrcWebDomNode nodes, int parent, int child) {
+    int appearance = WEB_APPEARANCE_SYSTEM;
     {
-        int parent = nodes[root].parentId;
-        for (; (parent > 0); ((void)(parent = nodes[parent].parentId))) {
-            if (nodes[parent].appearance == WEB_LIGHT) {
-                break;
+        size_t depth = 0;
+        for (; (depth < nodes.length); ((void)(depth++))) {
+            if (parent == 0) {
+                return appearance;
             }
-            if (nodes[parent].appearance == WEB_DARK) {
-                (void)((inheritedDark = true));
-                break;
+            if (((parent == child) || (parent < 0)) || (((size_t)parent) >= nodes.length)) {
+                return (-1);
             }
+            size_t index = ((size_t)parent);
+            if (!WebDomPolicy___btrc_span_rt_get_btrc_Span_BtrcWebDomNode(nodes, index).active) {
+                return (-1);
+            }
+            if (appearance == WEB_APPEARANCE_SYSTEM) {
+                (void)((appearance = WebDomPolicy___btrc_span_rt_get_btrc_Span_BtrcWebDomNode(nodes, index).appearance));
+            }
+            (void)((parent = (WebDomPolicy___btrc_span_rt_get_btrc_Span_BtrcWebDomNode(nodes, index).isSheet ? WebDomPolicy___btrc_span_rt_get_btrc_Span_BtrcWebDomNode(nodes, index).sheetParentId : WebDomPolicy___btrc_span_rt_get_btrc_Span_BtrcWebDomNode(nodes, index).parentId)));
         }
     }
+    return (-1);
+}
+
+static inline void webComposite(BtrcWebDomNode* nodes, int root, WebCaptureLayers* layers, unsigned char* pixels, int width, int height, double scale) {
+    int parent = (nodes[root].isSheet ? nodes[root].sheetParentId : nodes[root].parentId);
+    btrc_Span_BtrcWebDomNode __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    int __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = (btrc_Span_BtrcWebDomNode){.data = nodes, .length = ((size_t)WEB_DOM_MAX_ELEMENTS)}));
+    (void)((__btrc_call_operand_2 = parent));
+    (void)((__btrc_call_operand_3 = root));
+    (void)((__btrc_call_result_4 = webAncestorAppearance(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    bool inheritedDark = (__btrc_call_result_4 == WEB_DARK);
     double x = 0.0;
     double y = 0.0;
     int id = root;
@@ -3523,9 +3548,9 @@ static inline void webComposite(BtrcWebDomNode* nodes, int root, WebCaptureLayer
         BtrcWebDomNode* node = (nodes + id);
         bool dark = ((id == root) ? inheritedDark : nodes[node->parentId].compositeDark);
         bool descend = webPaintNode(pixels, width, height, node, layers, x, y, scale, (id == root), dark);
-        int __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = webNext(nodes, root, id, descend, (&x), (&y))));
-        (void)((id = __btrc_call_result_1));
+        int __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = webNext(nodes, root, id, descend, (&x), (&y))));
+        (void)((id = __btrc_call_result_5));
     }
     return;
 }
@@ -3824,6 +3849,57 @@ static inline void webGesture(int id, int phase, double x, double y, double scal
     return;
 }
 
+static inline void webBrowserEvent(int kind, int id, double x, double y, double dx, double dy, int button, int keyCode, int modifiers, double value, int data, bool hasText) {
+    if (kind == WEB_SELECT_CHANGE) {
+        BtrcWebDomNode* node = btrcWebDomNodeLookup(id);
+        if ((node == NULL) || ((node->kind != WEB_SEGMENTED) && (node->kind != WEB_SELECT))) {
+            return;
+        }
+        bool segmented = (node->kind == WEB_SEGMENTED);
+        if ((data < (segmented ? 0 : (-1))) || (data >= node->optionCount)) {
+            return;
+        }
+        (void)((node->selectedIndex = data));
+        (void)((value = (segmented ? ((double)data) : 0.0)));
+    }
+    int __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    double __btrc_call_operand_3;
+    double __btrc_call_operand_4;
+    double __btrc_call_operand_5;
+    double __btrc_call_operand_6;
+    int __btrc_call_operand_7;
+    int __btrc_call_operand_8;
+    int __btrc_call_operand_9;
+    double __btrc_call_operand_10;
+    int __btrc_call_operand_11;
+    const char* __btrc_call_operand_12;
+    bool __btrc_call_result_13;
+    (void)((__btrc_call_operand_1 = kind));
+    (void)((__btrc_call_operand_2 = id));
+    (void)((__btrc_call_operand_3 = x));
+    (void)((__btrc_call_operand_4 = y));
+    (void)((__btrc_call_operand_5 = dx));
+    (void)((__btrc_call_operand_6 = dy));
+    (void)((__btrc_call_operand_7 = button));
+    (void)((__btrc_call_operand_8 = keyCode));
+    (void)((__btrc_call_operand_9 = modifiers));
+    (void)((__btrc_call_operand_10 = value));
+    (void)((__btrc_call_operand_11 = data));
+    const char* __btrc_cond_value_14;
+    if (hasText) {
+        const char* __btrc_call_result_15;
+        (void)((__btrc_call_result_15 = webScratch()));
+        __btrc_cond_value_14 = __btrc_call_result_15;
+    } else {
+        __btrc_cond_value_14 = "";
+    }
+    (void)((__btrc_call_operand_12 = __btrc_cond_value_14));
+    (void)((__btrc_call_result_13 = btrcWebDomPushEvent(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12)));
+    (void)(__btrc_call_result_13);
+    return;
+}
+
 static inline bool webSliderEvent(int id, int kind, double value, bool start, int modifiers) {
     BtrcWebDomNode* node = btrcWebDomNodeLookup(id);
     if ((node == NULL) || (node->kind != WEB_SLIDER)) {
@@ -3912,11 +3988,11 @@ static inline int webMenuKey(int key, int index, int count, bool child, bool sub
         }
         case 27:
         {
-            return WebMenuKeyAction_WEB_MENU_CLOSE;
+            return (child ? WebMenuKeyAction_WEB_MENU_CLOSE_CHILD : WebMenuKeyAction_WEB_MENU_DISMISS);
         }
         case 37:
         {
-            return (child ? WebMenuKeyAction_WEB_MENU_CLOSE : WebMenuKeyAction_WEB_MENU_PASS);
+            return (child ? WebMenuKeyAction_WEB_MENU_CLOSE_CHILD : WebMenuKeyAction_WEB_MENU_PASS);
         }
         case 36:
         {
@@ -3950,9 +4026,7 @@ static inline int webMenuBarKey(int key) {
 
 static inline void webMenuActivatedFromJs(int menuId, int rowIndex) {
     BtrcWebDomMenu* menu = webMenuLookup(menuId);
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = webMenuRowEffectivelyEnabled(menu, rowIndex)));
-    if (__btrc_call_result_1) {
+    if (((((menu != NULL) && menu->presented) && (rowIndex >= 0)) && (rowIndex < menu->itemCount)) && menu->items[rowIndex].enabled) {
         (void)(webActivateItem(menu, rowIndex, 0, 0));
     }
     return;
@@ -5076,14 +5150,28 @@ void btrcWebDomElementMountRoot(int elementId, bool visible) {
 
 bool btrcWebDomWindowPresentSheet(int windowId, int parentWindowId) {
     BtrcWebDomNode* sheet = btrcWebDomNodeLookup(windowId);
-    BtrcWebDomNode* parent = btrcWebDomNodeLookup(parentWindowId);
-    if (((sheet == NULL) || (parent == NULL)) || (windowId == parentWindowId)) {
+    if ((sheet == NULL) || (parentWindowId <= 0)) {
         return false;
     }
+    btrc_Span_BtrcWebDomNode __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    int __btrc_call_result_4;
+    BtrcWebDomState* __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = webState()));
+    (void)((__btrc_call_operand_1 = (btrc_Span_BtrcWebDomNode){.data = __btrc_call_result_5->nodes, .length = ((size_t)WEB_DOM_MAX_ELEMENTS)}));
+    (void)((__btrc_call_operand_2 = parentWindowId));
+    (void)((__btrc_call_operand_3 = windowId));
+    (void)((__btrc_call_result_4 = webAncestorAppearance(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    int inherited = __btrc_call_result_4;
+    if (inherited < 0) {
+        return false;
+    }
+    int appearance = ((sheet->appearance == WEB_APPEARANCE_SYSTEM) ? inherited : sheet->appearance);
     (void)((sheet->isSheet = true));
     (void)((sheet->sheetParentId = parentWindowId));
     (void)((sheet->visible = true));
-    (void)(btrcJsWindowPresentSheet(windowId, parentWindowId));
+    (void)(btrcJsWindowPresentSheet(windowId, parentWindowId, appearance));
     return true;
 }
 
@@ -5117,7 +5205,23 @@ void btrcWebDomWindowSetAppearance(int elementId, int appearance) {
         (void)((appearance = WEB_APPEARANCE_SYSTEM));
     }
     (void)((node->appearance = appearance));
-    (void)(btrcJsWindowSetAppearance(elementId, appearance));
+    if (node->isSheet && (appearance == WEB_APPEARANCE_SYSTEM)) {
+        btrc_Span_BtrcWebDomNode __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        int __btrc_call_operand_3;
+        int __btrc_call_result_4;
+        BtrcWebDomState* __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = webState()));
+        (void)((__btrc_call_operand_1 = (btrc_Span_BtrcWebDomNode){.data = __btrc_call_result_5->nodes, .length = ((size_t)WEB_DOM_MAX_ELEMENTS)}));
+        (void)((__btrc_call_operand_2 = node->sheetParentId));
+        (void)((__btrc_call_operand_3 = elementId));
+        (void)((__btrc_call_result_4 = webAncestorAppearance(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        int inherited = __btrc_call_result_4;
+        if (inherited >= 0) {
+            (void)((appearance = inherited));
+        }
+    }
+    (void)(btrcJsWindowSetAppearance(elementId, appearance, (node->isSheet ? 1 : 0)));
     return;
 }
 
@@ -5376,25 +5480,34 @@ bool btrcWebDomElementButtonSize(int elementId, int* width, int* height) {
 }
 
 void btrcWebDomElementSetGridLayout(int elementId, int columns, int rows, double columnSpacing, double rowSpacing) {
-    BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
-    if (node == NULL) {
+    BtrcWebDomNode* __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcWebDomNodeLookup(elementId)));
+    if (__btrc_call_result_1 == NULL) {
         return;
     }
-    if ((node->gridColumns[0] == '\0') && (columns > 0)) {
-        (void)(snprintf(node->gridColumns, sizeof(node->gridColumns), "repeat(%d, auto)", columns));
+    char cols[32] = {0};
+    char lines[32] = {0};
+    if (columns > 0) {
+        (void)(snprintf(cols, sizeof(cols), "repeat(%d, auto)", columns));
     }
-    if ((node->gridRows[0] == '\0') && (rows > 0)) {
-        (void)(snprintf(node->gridRows, sizeof(node->gridRows), "repeat(%d, auto)", rows));
+    if (rows > 0) {
+        (void)(snprintf(lines, sizeof(lines), "repeat(%d, auto)", rows));
     }
-    (void)(btrcJsElementSetGridLayout(elementId, columns, rows, columnSpacing, rowSpacing));
+    (void)(btrcWebDomElementSetGridTracks(elementId, cols, lines));
+    (void)(btrcJsGridSpacing(elementId, columnSpacing, rowSpacing));
+    return;
+}
+
+static inline void webRememberClipboard(const char* text) {
+    BtrcWebDomState* dom = webState();
+    (void)(btrcWebDomCopyString(dom->clipboard, sizeof(dom->clipboard), text));
+    (void)((dom->clipboardHasText = true));
     return;
 }
 
 bool btrcWebDomClipboardWrite(const char* text) {
-    BtrcWebDomState* dom = webState();
-    (void)(btrcWebDomCopyString(dom->clipboard, sizeof(dom->clipboard), text));
-    (void)((dom->clipboardHasText = true));
-    (void)(btrcJsClipboardWrite(dom->clipboard));
+    (void)(webRememberClipboard(text));
+    (void)(btrcJsClipboardWrite(((text != NULL) ? text : "")));
     return true;
 }
 
@@ -5442,32 +5555,44 @@ static inline int webButtonCount(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k
     return available;
 }
 
+int btrcWebDomConfirm(const char* title, const char* message) {
+    char labels[10] = {'O', 'K', 31, 'C', 'a', 'n', 'c', 'e', 'l', 0};
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcWebDomConfirmButtons(title, message, labels, 2)));
+    return __btrc_call_result_1;
+}
+
 int btrcWebDomConfirmButtons(const char* title, const char* message, const char* packedButtons, int count) {
     BtrcWebDomState* dom = webState();
     (void)((dom->mock.lastConfirmButtonCount = count));
     (void)(btrcWebDomCopyString(dom->mock.lastConfirmButtons, sizeof(dom->mock.lastConfirmButtons), ((packedButtons != NULL) ? packedButtons : "")));
-    bool __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = webHasPage()));
-    if (__btrc_call_result_7) {
-        const char* labels = (((packedButtons != NULL) && (((int)packedButtons[0]) != ((int)0))) ? packedButtons : "OK");
-        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_4;
-        int __btrc_call_operand_5;
-        int __btrc_call_result_6;
-        const char* __btrc_call_operand_1;
-        size_t __btrc_call_operand_2;
-        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
-        (void)((__btrc_call_operand_4 = ((__btrc_call_operand_1 = labels), (__btrc_call_operand_2 = strlen(labels)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3)));
-        (void)((__btrc_call_operand_5 = count));
-        (void)((__btrc_call_result_6 = webButtonCount(__btrc_call_operand_4, __btrc_call_operand_5)));
-        int available = __btrc_call_result_6;
-        int index = btrcJsDialog(((title != NULL) ? title : ""), ((message != NULL) ? message : ""), labels, available, NULL, NULL, NULL);
-        return (((index >= 0) && (index < available)) ? index : (-1));
+    if (count <= 0) {
+        return (-1);
     }
-    if (dom->mock.dialogConfigured) {
-        int idx = dom->mock.confirmIndex;
-        return (((idx >= 0) && (idx < count)) ? idx : (-1));
+    const char* labels = (((packedButtons != NULL) && (((int)packedButtons[0]) != ((int)0))) ? packedButtons : "OK");
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_4;
+    int __btrc_call_operand_5;
+    int __btrc_call_result_6;
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    (void)((__btrc_call_operand_4 = ((__btrc_call_operand_1 = labels), (__btrc_call_operand_2 = strlen(labels)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3)));
+    (void)((__btrc_call_operand_5 = count));
+    (void)((__btrc_call_result_6 = webButtonCount(__btrc_call_operand_4, __btrc_call_operand_5)));
+    int available = __btrc_call_result_6;
+    int index = 0;
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = webHasPage()));
+    if (__btrc_call_result_8) {
+        int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = btrcJsDialog(((title != NULL) ? title : ""), ((message != NULL) ? message : ""), labels, available, NULL, NULL, NULL)));
+        (void)((index = __btrc_call_result_7));
+    } else {
+        if (dom->mock.dialogConfigured) {
+            (void)((index = dom->mock.confirmIndex));
+        }
     }
-    return ((count > 0) ? 0 : (-1));
+    return (((index >= 0) && (index < available)) ? index : (-1));
 }
 
 char* btrcWebDomPrompt(const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel) {
@@ -5565,7 +5690,7 @@ int btrcWebDomMenuCreate(int token, bool isBar) {
     (void)((menu->active = true));
     (void)((menu->isBar = isBar));
     (void)((menu->token = token));
-    (void)(btrcJsMenuCreate(id, (isBar ? 1 : 0)));
+    (void)(btrcJsMenuCreate(id));
     return id;
 }
 
@@ -5588,7 +5713,8 @@ int btrcWebDomMenuAddItem(int menuId, int parentRow, int kind, int actionId, con
     }
     (void)(btrcWebAppendMenuRow(menu, parentRow, kind, actionId, title, enabled, checked, key, modifiers, shortcut, standardAction));
     const BtrcWebDomMenuItem* row = (&menu->items[(menu->itemCount - 1)]);
-    (void)(btrcJsMenuAddItem(menuId, parentRow, kind, actionId, row->title, (enabled ? 1 : 0), (checked ? 1 : 0), row->shortcut, standardAction));
+    bool branch = ((kind == WEB_MENU_ITEM_SUBMENU) || (menu->isBar && (parentRow == 0)));
+    (void)(btrcJsMenuAddItem(menuId, parentRow, kind, (branch ? 0 : 1), row->title, (row->enabled ? 1 : 0), (row->checked ? 1 : 0), row->shortcut));
     return menu->itemCount;
 }
 
@@ -5697,6 +5823,56 @@ bool btrcWebDomMenuTriggerShortcut(int keyCode, int modifiers) {
     return __btrc_cond_value_2;
 }
 
+static inline bool webPageEdit(int action) {
+    if (action == WEB_STANDARD_EDIT_SELECT_ALL) {
+        bool __btrc_cond_value_1;
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcJsSelectText()));
+        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 != 0)));
+        if (!__btrc_cond_value_1) {
+            int __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = btrcJsExecEdit("selectAll")));
+            __btrc_cond_value_1 = (!(!(__btrc_call_result_3 != 0)));
+        }
+        return __btrc_cond_value_1;
+    }
+    if (action == WEB_STANDARD_EDIT_PASTE) {
+        bool __btrc_cond_value_4;
+        int __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = btrcJsPasteText()));
+        __btrc_cond_value_4 = (!(!(__btrc_call_result_5 != 0)));
+        if (!__btrc_cond_value_4) {
+            int __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = btrcJsExecEdit("paste")));
+            __btrc_cond_value_4 = (!(!(__btrc_call_result_6 != 0)));
+        }
+        return __btrc_cond_value_4;
+    }
+    bool cut = (action == WEB_STANDARD_EDIT_CUT);
+    int __btrc_cond_value_7;
+    if (cut) {
+        int __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = btrcJsExecEdit("cut")));
+        __btrc_cond_value_7 = __btrc_call_result_8;
+    } else {
+        int __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = btrcJsExecEdit("copy")));
+        __btrc_cond_value_7 = __btrc_call_result_9;
+    }
+    if (__btrc_cond_value_7 != 0) {
+        return true;
+    }
+    int __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = btrcJsCopySelection((cut ? 1 : 0))));
+    if (__btrc_call_result_10 == 0) {
+        return false;
+    }
+    const char* __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = webScratch()));
+    (void)(webRememberClipboard(__btrc_call_result_11));
+    return true;
+}
+
 bool btrcWebDomPerformStandardEdit(int standardAction) {
     BtrcWebDomState* dom = webState();
     if ((standardAction < WEB_STANDARD_EDIT_CUT) || (standardAction > WEB_STANDARD_EDIT_SELECT_ALL)) {
@@ -5706,24 +5882,23 @@ bool btrcWebDomPerformStandardEdit(int standardAction) {
     bool __btrc_call_result_2;
     (void)((__btrc_call_result_2 = webHasPage()));
     if (__btrc_call_result_2) {
-        int __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = btrcJsPerformStandardEdit(standardAction)));
-        return (__btrc_call_result_1 != 0);
+        bool __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = webPageEdit(standardAction)));
+        return __btrc_call_result_1;
     }
     BtrcWebDomNode* focused = btrcWebDomNodeLookup(dom->focusedElementId);
-    if ((focused != NULL) && (focused->kind == WEB_TEXT_INPUT)) {
-        if (standardAction == WEB_STANDARD_EDIT_COPY) {
-            (void)(btrcWebDomCopyString(dom->clipboard, sizeof(dom->clipboard), focused->text));
-        } else {
+    if ((focused == NULL) || (focused->kind != WEB_TEXT_INPUT)) {
+        return true;
+    }
+    if (standardAction == WEB_STANDARD_EDIT_PASTE) {
+        (void)(btrcWebDomCopyString(focused->text, sizeof(focused->text), dom->clipboard));
+    } else {
+        if ((standardAction == WEB_STANDARD_EDIT_COPY) || (standardAction == WEB_STANDARD_EDIT_CUT)) {
+            (void)(webRememberClipboard(focused->text));
             if (standardAction == WEB_STANDARD_EDIT_CUT) {
-                (void)(btrcWebDomCopyString(dom->clipboard, sizeof(dom->clipboard), focused->text));
                 char* __btrc_storage_receiver_3;
                 int __btrc_storage_index_4;
                 (void)(((__btrc_storage_receiver_3 = focused->text), (__btrc_storage_index_4 = 0), (__btrc_storage_receiver_3[__btrc_storage_index_4] = '\0')));
-            } else {
-                if (standardAction == WEB_STANDARD_EDIT_PASTE) {
-                    (void)(btrcWebDomCopyString(focused->text, sizeof(focused->text), dom->clipboard));
-                }
             }
         }
     }
@@ -7255,6 +7430,13 @@ static inline bool WebDomPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b
     }
     (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
     return true;
+}
+
+static inline BtrcWebDomNode WebDomPolicy___btrc_span_rt_get_btrc_Span_BtrcWebDomNode(btrc_Span_BtrcWebDomNode span, size_t index) {
+    if ((span.data == NULL) || (index >= span.length)) {
+        (void)(__builtin_trap());
+    }
+    return span.data[index];
 }
 
 static inline WebContact WebDomPolicy___btrc_span_rt_get_btrc_Span_WebContact(btrc_Span_WebContact span, size_t index) {

@@ -34,6 +34,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, RUN_TIMEOUT, TOOL_TIMEOUT, TRANSPILE_TIMEOUT
+from tests.unit.python.telemetry_samples import telemetry_samples as telemetry_samples
 
 REPO = Path(__file__).resolve().parents[3]
 BUILD_PKG_DIR = REPO / "src" / "tools" / "build"
@@ -1683,111 +1684,6 @@ finally:
         assert refreshed_app_hash == new_expected_hash
 
 
-def _seed_telemetry_db(db_path: Path) -> None:
-    """Create a realistic SessionStore SQLite WAL database matching Library.System.Telemetry schema."""
-    import sqlite3
-
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.executescript(
-            """
-            PRAGMA journal_mode=WAL;
-            PRAGMA foreign_keys=ON;
-            CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                app TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                version TEXT NOT NULL,
-                commit_sha TEXT NOT NULL,
-                machine TEXT NOT NULL,
-                display_hz INTEGER NOT NULL,
-                started_ms INTEGER NOT NULL,
-                ended_ms INTEGER NOT NULL,
-                user_goal TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS events (
-                session_id TEXT NOT NULL,
-                seq INTEGER NOT NULL,
-                ts_ms INTEGER NOT NULL,
-                kind TEXT NOT NULL,
-                name TEXT NOT NULL,
-                source TEXT NOT NULL,
-                duration_us INTEGER NOT NULL,
-                ok INTEGER NOT NULL,
-                detail_json TEXT NOT NULL,
-                PRIMARY KEY(session_id, seq),
-                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS check_results (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                node_id TEXT NOT NULL,
-                variant TEXT NOT NULL,
-                check_kind TEXT NOT NULL,
-                status TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                metrics_json TEXT NOT NULL,
-                artifact_path TEXT NOT NULL,
-                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
-            );
-            """
-        )
-        conn.executemany(
-            "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
-            [
-                (
-                    "sess-eval-1",
-                    "demoapp",
-                    "eval",
-                    "0.1.0",
-                    "abc123",
-                    "mac-studio",
-                    120,
-                    1000,
-                    1500,
-                    "journey:rate-flow",
-                ),
-                ("sess-user-1", "demoapp", "user", "0.1.0", "abc123", "mac-studio", 120, 2000, 2900, "cull library"),
-                ("sess-other-1", "otherapp", "ci", "0.2.0", "def456", "linux-ci", 60, 3000, 3400, ""),
-            ],
-        )
-        conn.executemany(
-            "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
-            [
-                ("sess-eval-1", 1, 1010, "action", "photo.rate", "SCRIPT", 120, 1, '{"stars":5}'),
-                ("sess-eval-1", 2, 1100, "metric", "frame_ms", "INTERNAL", 0, 1, '{"value":6.2}'),
-                ("sess-user-1", 1, 2050, "nav", "library.grid", "UI", 50, 1, "{}"),
-                ("sess-user-1", 2, 2120, "action", "photo.rate", "MENU", 180, 1, '{"stars":4}'),
-                ("sess-user-1", 3, 2240, "action", "photo.export", "MENU", 900, 1, "{}"),
-                ("sess-user-1", 4, 2360, "action", "photo.secret_shortcut", "KEY", 40, 1, "{}"),
-                ("sess-user-1", 5, 2480, "metric", "frame_ms", "INTERNAL", 0, 1, '{"value":24.5}'),
-                ("sess-user-1", 6, 2600, "error", "export.disk_full", "INTERNAL", 0, 0, '{"code":"ENOSPC"}'),
-                ("sess-user-1", 7, 2700, "marker", "goal.done", "UI", 0, 1, "{}"),
-            ],
-        )
-        conn.executemany(
-            "INSERT INTO check_results(session_id, node_id, variant, check_kind, status, summary, metrics_json, artifact_path) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
-            [
-                ("sess-eval-1", "rate-flow", "default", "truth", "pass", "rating persisted", '{"steps":2}', ""),
-                ("sess-eval-1", "rate-flow", "default", "parity", "pass", "menu == mcp", "{}", ""),
-                ("sess-eval-1", "rate-flow", "default", "undo", "pass", "undo/redo ok", "{}", ""),
-                ("sess-eval-1", "rate-flow", "default", "craft", "pass", "diff ok", "{}", "artifacts/rate.png"),
-                ("sess-eval-1", "rate-flow", "default", "budget", "pass", "6.2ms <= 8.33ms", '{"frame_ms":6.2}', ""),
-                ("sess-eval-1", "photo.rate", "default", "truth", "pass", "ok", "{}", ""),
-                ("sess-eval-1", "photo.rate", "default", "parity", "pass", "ok", "{}", ""),
-                ("sess-eval-1", "photo.rate", "default", "undo", "pass", "ok", "{}", ""),
-                ("sess-eval-1", "photo.rate", "default", "craft", "pass", "ok", "{}", ""),
-                ("sess-eval-1", "photo.rate", "default", "budget", "pass", "ok", "{}", ""),
-                ("sess-eval-1", "photo.export", "default", "truth", "fail", "missing ICC profile", "{}", ""),
-            ],
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
 DEMO_GOALS_TOML = """schema = 1
 app = "demoapp"
 version = "0.1.0"
@@ -1838,14 +1734,16 @@ undoable = false
 class TestGoalsAndTelemetryCLI:
     """End-to-end tests for `btrc-build goals` and `btrc-build telemetry` (#301)."""
 
-    def test_goals_check_and_report_with_db_and_receipts(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+    def test_goals_check_and_report_with_db_and_receipts(
+        self, btrc_build_bin: Path, tmp_path: Path, telemetry_samples: Path
+    ) -> None:
         import json
 
         ws = tmp_path / "demoapp"
         goals_path = ws / "goals.toml"
-        db_path = tmp_path / "telemetry.db"
+        db_path = tmp_path / "telemetry.btrc-events"
         _write_text(goals_path, DEMO_GOALS_TOML)
-        _seed_telemetry_db(db_path)
+        shutil.copyfile(telemetry_samples / "demo.btrc-events", db_path)
 
         # Help and missing-subcommand behavior.
         help_goals = _run_cli(btrc_build_bin, ["goals", "--help"], cwd=tmp_path)
@@ -1905,7 +1803,7 @@ class TestGoalsAndTelemetryCLI:
                 }
             ),
         )
-        empty_db = tmp_path / "empty.db"
+        empty_db = tmp_path / "empty.btrc-events"
         chk_ok = _run_cli(
             btrc_build_bin,
             ["goals", "check", "--manifest", str(goals_path), "--db", str(empty_db)],
@@ -1913,7 +1811,7 @@ class TestGoalsAndTelemetryCLI:
         )
         assert chk_ok.returncode == 0, chk_ok.stderr
         assert "Goals check PASSED" in chk_ok.stdout
-        assert not empty_db.exists()  # read-only check never creates a stray DB file
+        assert not empty_db.exists()  # A read-only check must leave the store absent.
 
         chk_strict = _run_cli(
             btrc_build_bin,
@@ -1950,7 +1848,7 @@ class TestGoalsAndTelemetryCLI:
     def test_goals_run_play_and_ui(self, btrc_build_bin: Path, tmp_path: Path) -> None:
         ws = tmp_path / "ws"
         goals_path = ws / "goals.toml"
-        db_path = tmp_path / "telemetry.db"
+        db_path = tmp_path / "telemetry.btrc-events"
         _write_text(goals_path, DEMO_GOALS_TOML)
         _write_text(
             ws / "btrc.toml",
@@ -2026,14 +1924,16 @@ cmd = ["{sys.executable}", "-c", "import os, sys; print('PLAY', os.environ.get('
             assert ui_run.returncode == 0, ui_run.stderr
             assert "UI_ARGS" in ui_run.stdout and str(ws.resolve()) in ui_run.stdout
 
-    def test_telemetry_sessions_inspect_gaps_and_prune(self, btrc_build_bin: Path, tmp_path: Path) -> None:
+    def test_telemetry_sessions_inspect_gaps_and_prune(
+        self, btrc_build_bin: Path, tmp_path: Path, telemetry_samples: Path
+    ) -> None:
         import json
 
         ws = tmp_path / "demoapp"
         goals_path = ws / "goals.toml"
-        db_path = tmp_path / "telemetry.db"
+        db_path = tmp_path / "telemetry.btrc-events"
         _write_text(goals_path, DEMO_GOALS_TOML)
-        _seed_telemetry_db(db_path)
+        shutil.copyfile(telemetry_samples / "demo.btrc-events", db_path)
 
         # telemetry sessions filters by app & kind.
         sess_res = _run_cli(
@@ -2106,10 +2006,10 @@ cmd = ["{sys.executable}", "-c", "import os, sys; print('PLAY', os.environ.get('
         assert gaps["userNotInEval"] == ["photo.export", "photo.secret_shortcut"]
         assert gaps["userNotInManifest"] == ["photo.secret_shortcut"]
 
-        # telemetry prune shrinks older sessions when cap is below current DB size, keeping newest.
+        # Even a budget smaller than one session must retain the newest trace.
         prune_res = _run_cli(
             btrc_build_bin,
-            ["telemetry", "prune", "--max-bytes", "1024", "--db", str(db_path), "--json"],
+            ["telemetry", "prune", "--max-bytes", "1", "--db", str(db_path), "--json"],
             cwd=tmp_path,
         )
         assert prune_res.returncode == 0, prune_res.stderr

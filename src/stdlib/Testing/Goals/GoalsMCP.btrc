@@ -33,20 +33,19 @@ import Library.Testing.Goals.GoalPlayer;
 /// Shared read accessor used by `goals.*` and `telemetry.*` MCP queries.
 ///
 /// When an explicit `SessionStore` is attached, queries read from it directly.
-/// When `store` is null, no SQLite connection is opened at startup; queries
-/// lazily open the local telemetry database read-only on demand if the file
-/// exists, returning empty results without creating files while telemetry is off.
+/// Without a store, queries open the event file read-only on demand.
+/// A missing file returns an empty result without creating a store.
 class GoalsStoreAccess {
 	private SessionStore? _store;
 	private string _databasePath;
 
-	/// Builds a store accessor from an optional open store and fallback DB path.
+	/// Builds a store accessor from an optional open store and fallback event file path.
 	public GoalsStoreAccess(SessionStore? store = null, string databasePath = "") {
 		self._store = store;
 		self._databasePath = databasePath;
 	}
 
-	/// Resolves the database path used for lazy read-only queries.
+	/// Resolves the event file path used for lazy read-only queries.
 	public string resolvePath() {
 		var s = self._store;
 		if (s != null) { return s.path(); }
@@ -56,7 +55,7 @@ class GoalsStoreAccess {
 		return SessionStore.defaultPath();
 	}
 
-	/// Loads the latest check results for `app` from the explicit store or lazy read-only DB.
+	/// Loads the latest check results for `app` from the explicit store or read-only event file.
 	public Vector<CheckResultRecord> latestChecks(string app) {
 		var s = self._store;
 		if (s != null) { return s.query().latestChecks(app); }
@@ -73,7 +72,7 @@ class GoalsStoreAccess {
 		}
 	}
 
-	/// Lists recent sessions from the explicit store or lazy read-only DB.
+	/// Lists recent sessions from the explicit store or read-only event file.
 	public Vector<SessionRecord> recentSessions(string app, string kind, int limit) {
 		var s = self._store;
 		if (s != null) { return s.query().recentSessions(app, kind, limit); }
@@ -489,7 +488,7 @@ class TelemetryStatusQuery implements IQuery {
 	/// Creates a `telemetry.status` query handler.
 	public TelemetryStatusQuery() {}
 
-	/// Returns live in-memory local telemetry status without touching SQLite.
+	/// Returns live in-memory local telemetry status without reading the event file.
 	public JSONValue read(CommandArguments args) { return Telemetry.statusJSON(); }
 }
 
@@ -582,15 +581,14 @@ class GoalsMCP {
 	/// `telemetry.toggle`, `telemetry.sessions`, `telemetry.inspect`, and
 	/// `telemetry.export` on `commands.registry`.
 	///
-	/// Pass `store = null` to avoid opening SQLite at startup while telemetry is
-	/// off; queries lazily open the local database read-only when present.
+	/// Pass `store = null` to read the event file only when a query needs it.
 	///
 	/// @param commands application command dispatcher exposed through `MCPServer` / `MCPSessionServer`
 	/// @param manifest application `goals.toml` manifest
 	/// @param player deterministic journey player
 	/// @param store optional open `SessionStore` (null for lazy read-only open on demand)
 	/// @param fixtureRoot optional base directory for resolving relative fixtures
-	/// @param databasePath optional explicit telemetry database path used when `store` is null
+	/// @param databasePath optional explicit event file path used when `store` is null
 	class void attach(Commands commands, GoalManifest manifest, GoalPlayer player, SessionStore? store = null, string fixtureRoot = "", string databasePath = "") {
 		commands.registry.addQuery(CommandSpec.query("goals.list", "List Goals & Journeys").describe("Lists all goals, journeys, variants, fixtures, and actions declared in goals.toml."), GoalsListQuery(manifest));
 		commands.registry.addQuery(CommandSpec.query("goals.tree", "Goals Coverage Tree").describe("Returns the full Goal -> Journey -> Action -> 5-Check coverage tree and summary."), GoalsTreeQuery(commands, manifest, store, databasePath));
@@ -599,7 +597,7 @@ class GoalsMCP {
 		commands.registry.add(CommandSpec.action("goals.play", "Play Goal Journey").describe("Deterministically plays a journey through Core.Commands (paceMs=0 immediate, >0 watched).").argument(ArgumentSpec.text("journey")).argument(ArgumentSpec.text("variant").optional()).argument(ArgumentSpec.integer("paceMs").atLeast(0LL).optional()), GoalsPlayCommand(manifest, player, fixtureRoot));
 		commands.registry.add(CommandSpec.action("goals.run", "Run Goal Journeys").describe("Runs one journey or all journeys in goals.toml and returns results with refreshed coverage.").argument(ArgumentSpec.text("journey").optional()).argument(ArgumentSpec.text("variant").optional()), GoalsRunCommand(commands, manifest, player, store, fixtureRoot, databasePath));
 		commands.registry.add(CommandSpec.action("goals.stop", "Stop Goal Playback").describe("Stops active paced goal playback and destroys its sandbox."), GoalsStopCommand(player));
-		commands.registry.addQuery(CommandSpec.query("telemetry.status", "Telemetry Status").describe("Returns live in-memory local telemetry status without blocking on SQLite."), TelemetryStatusQuery());
+		commands.registry.addQuery(CommandSpec.query("telemetry.status", "Telemetry Status").describe("Returns live in-memory local telemetry status without reading the event file."), TelemetryStatusQuery());
 		commands.registry.add(CommandSpec.action("telemetry.toggle", "Toggle Local Telemetry").describe("Toggles or explicitly sets opt-in local user telemetry without blocking the UI thread.").argument(ArgumentSpec.flag("enabled").optional()), TelemetryToggleCommand());
 		commands.registry.addQuery(CommandSpec.query("telemetry.sessions", "List Telemetry Sessions").describe("Lists recent local telemetry sessions from SessionStore.").argument(ArgumentSpec.text("app").optional()).argument(ArgumentSpec.text("kind").optional()).argument(ArgumentSpec.integer("limit").atLeast(1LL).optional()), TelemetrySessionsQuery(store, manifest.app, databasePath));
 		commands.registry.addQuery(CommandSpec.query("telemetry.inspect", "Inspect Telemetry Session").describe("Returns session metadata, ordered events, and check results for one session.").argument(ArgumentSpec.text("session")).argument(ArgumentSpec.integer("limit").atLeast(1LL).optional()), TelemetryInspectQuery(store, databasePath));
@@ -610,15 +608,14 @@ class GoalsMCP {
 	/// `GoalPlayer`, and registers all 12 `goals.*` and `telemetry.*` MCP tools
 	/// on `commands` so any `MCPServer` or `MCPSessionServer` exposes them automatically.
 	///
-	/// Passing `store = null` (the default) avoids opening SQLite at startup while
-	/// telemetry is off; queries lazily open the local database read-only once present.
+	/// By default, queries open the event file read-only on demand.
 	///
 	/// @param commands application command dispatcher
 	/// @param manifest parsed `goals.toml` manifest
 	/// @param store optional open `SessionStore` (default null for lazy startup)
 	/// @param fixtureRoot optional base directory for relative fixtures
 	/// @param displayHz active display refresh rate in Hertz
-	/// @param databasePath optional explicit telemetry database path used when `store` is null
+	/// @param databasePath optional explicit event file path used when `store` is null
 	/// @returns the created `GoalPlayer` (for registering `IGoalPlaybook`s, lifecycle hooks, or driving `tick()`)
 	class GoalPlayer attachApp(Commands commands, GoalManifest manifest, SessionStore? store = null, string fixtureRoot = "", int displayHz = 60, string databasePath = "") {
 		string dbPath = databasePath;

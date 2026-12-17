@@ -2083,9 +2083,10 @@ return that same result without retrying native destruction. Calling this
 status-returning close on a null owner aborts rather than inventing a success
 status. Automatic cleanup explicitly discards the status; this is not evidence
 that the preceding operation succeeded. Use this policy only when the SDK
-always consumes the resource and nonzero reports a prior operation, as with
-SQLite statement finalization. Missing or conflicting policies, policies on
-void destructors, and still-live/on-success consumption are rejected.
+always consumes the resource and a nonzero result reports a prior operation,
+such as a failed buffered write during stream closure. Missing or conflicting
+policies, policies on void destructors, and still-live/on-success consumption
+are rejected.
 
 For an SDK that guarantees consumption on zero but leaves nonzero consumption
 indeterminate, use `release-consumption = "success-or-indeterminate"` with
@@ -2180,8 +2181,8 @@ An integral/enum-status function that writes one unique resource through a
 mutable SDK output slot may declare a named owning result:
 
 ```toml
-[native.bindings.owned-outputs."sqlite3_open_v2.ppDb"]
-result = "SQLiteOpenResult"
+[native.bindings.owned-outputs."WidgetAcquire.output"]
+result = "WidgetAcquireResult"
 ```
 
 The selected header must declare that parameter as a mutable pointer to the
@@ -2204,9 +2205,12 @@ record/output shapes and stored/completion callback combinations remain rejected
 An owning output may also project a bounded tail pointer into an integer offset:
 
 ```toml
-[native.bindings.output-offsets."sqlite3_prepare_v3.pzTail"]
-input = "zSql"
-length = "nByte"
+[native.bindings.owned-outputs."WidgetCapture.stream"]
+result = "WidgetCaptureResult"
+
+[native.bindings.output-offsets."WidgetCapture.tail"]
+input = "input"
+length = "length"
 field = "tailOffset"
 ```
 
@@ -2222,19 +2226,19 @@ colliding parameters, and wider lengths are rejected by this bounded mapping.
 Borrowed SDK pointer results can instead be copied into ordinary owned values:
 
 ```toml
-[native.bindings.copied-results.sqlite3_errmsg]
+[native.bindings.copied-results.WidgetText]
 kind = "string"
-owner = "argument0"
+owner = "widget"
 
-[native.bindings.copied-results.sqlite3_errstr]
+[native.bindings.copied-results.StaticText]
 kind = "string"
 lifetime = "static"
 
-[native.bindings.copied-results.sqlite3_column_blob]
+[native.bindings.copied-results.WidgetBytes]
 kind = "bytes"
-owner = "argument0"
-length-function = "sqlite3_column_bytes"
-length-arguments = ["argument0", "iCol"]
+owner = "widget"
+length-function = "WidgetLength"
+length-arguments = ["widget", "mode"]
 length-preserves-result = true
 ```
 
@@ -2903,12 +2907,12 @@ integral selector parameter to a selected read-only SDK constant and declare the
 otherwise-untyped tail:
 
 ```toml
-[native.bindings.variadic-calls."sqlite3_db_config.op"]
-value = "sqliteNativeDefensiveOption"
+[native.bindings.variadic-calls."WidgetConfigure.option"]
+value = "WidgetStrictMode"
 arguments = ["int", "int*"]
 ```
 
-Here BTRC calls `sqlite3_db_config(database, enabled, &current)`. The generated
+Here BTRC calls `WidgetConfigure(widget, enabled, &current)`. The generated
 adapter inserts the SDK constant and holds ordinary resource leases across the
 call. Function values expose the same fixed signature. The included header
 remains authoritative for the fixed parameters, result, calling convention and

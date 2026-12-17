@@ -1274,103 +1274,90 @@ def test_unique_owned_output_offset_rejects_invalid_contract(unique_project, nat
     assert diagnostic in str(compiled.failure) + str(compiled.diagnostics)
 
 
-@pytest.mark.parametrize("prepare_offset", [False, True])
-def test_unique_owned_output_actual_sqlite_open(native_project, native_compile, prepare_offset):
-    try:
-        configured = subprocess.run(["pkg-config", "--exists", "sqlite3"], capture_output=True, timeout=10)
-    except FileNotFoundError:
-        pytest.skip("actual SQLite SDK proof requires pkg-config")
-    if configured.returncode:
-        pytest.skip("actual SQLite SDK proof requires sqlite3.pc in PKG_CONFIG_PATH")
-    source, _, _ = native_project
+@pytest.mark.parametrize("capture_offset", [False, True])
+def test_unique_owned_outputs_through_link_plan(unique_project, native_compile, capture_offset):
+    source, _, _ = unique_project
     root = source.parent.parent
-    (source.parent / "Foundation.btrc").write_text("// Actual SQLite API.\n")
-    (root / "Foundation.h").write_text(
-        "#include <sqlite3.h>\nenum { SQLiteReadWrite = SQLITE_OPEN_READWRITE, SQLiteCreate = SQLITE_OPEN_CREATE };\n"
-    )
-    (root / "btrc.toml").write_text("""manifest-version = 1
-[package]
-name = "ownedSQLite"
-[[native.pkg-config]]
-name = "sqlite3"
-[[native.bindings]]
-module = "Foundation"
-header = "Foundation.h"
-language = "c"
-standard = "c11"
-symbols = ["sqlite3", "sqlite3_open_v2", "sqlite3_close_v2", "sqlite3_errcode", "SQLiteReadWrite", "SQLiteCreate"]
-borrowed-parameters = ["sqlite3_errcode.db"]
-read-only-borrows = ["sqlite3_open_v2.filename", "sqlite3_open_v2.zVfs"]
-[native.bindings.resources.sqlite3]
-ownership = "unique"
-release = "sqlite3_close_v2"
-release-consumption = "always"
-cleanup-status = "discard"
-[native.bindings.owned-outputs."sqlite3_open_v2.ppDb"]
-result = "SQLiteOpenResult"
-""")
-    source.write_text("""import ./Foundation.btrc;
-int main() {
-    int flags = SQLiteReadWrite | SQLiteCreate;
-    var opened = sqlite3_open_v2(":memory:", flags, null);
-    assert(opened.status == 0 && opened.value != null && opened.value.isOpen());
-    var database = opened.value;
-    if (database == null) { return 1; }
-    release opened;
-    assert(sqlite3_errcode(database) == 0);
-    assert(database.close() == 0 && database.close() == 0 && !database.isOpen());
-    release database;
-    var failed = sqlite3_open_v2(":memory:", flags, "BTRC_missing_vfs");
-    if (failed.status == 0 || failed.value == null) { return 1; }
-    sqlite3 failedDatabase = failed.value;
-    assert(failedDatabase.isOpen());
-    assert(sqlite3_errcode(failedDatabase) != 0);
-    assert(failedDatabase.close() == 0);
-    release failedDatabase;
-    release failed;
-    sqlite3_open_v2(":memory:", flags, null);
-    sqlite3_open_v2(":memory:", flags, "BTRC_missing_vfs");
-    return 0;
+    header, manifest = configure_owned_output(source)
+    capture = ""
+    if capture_offset:
+        # Acquire a real stdio resource while borrowing the first owner.
+        header.write_text(
+            header.read_text()
+            + """
+#include <stdio.h>
+static inline int WidgetCapture(WidgetRef* widget, const char* input, int length, FILE** stream, const char** tail) {
+    assert(widget && input && length >= 0 && stream && !*stream && tail && !*tail);
+    int end = 0;
+    while (end < length && input[end] != ',') ++end;
+    *tail = input + end;
+    if (length == 0 || input[0] == '#') return 0;
+    if (end == 0) return -1;
+    *stream = tmpfile();
+    return *stream && fwrite(input, 1, (size_t)end, *stream) == (size_t)end ? 0 : -1;
 }
-""")
-    if prepare_offset:
-        manifest = root / "btrc.toml"
+"""
+        )
         manifest.write_text(
             manifest.read_text()
-            .replace("symbols = [", 'symbols = ["sqlite3_stmt", "sqlite3_finalize", "sqlite3_prepare_v3", ')
-            .replace("borrowed-parameters = [", 'borrowed-parameters = ["sqlite3_prepare_v3.db", ')
-            .replace("read-only-borrows = [", 'read-only-borrows = ["sqlite3_prepare_v3.zSql", ')
+            .replace("symbols = [", 'symbols = ["FILE", "fclose", "WidgetCapture", ')
+            .replace("borrowed-parameters = [", 'borrowed-parameters = ["WidgetCapture.widget", ')
+            .replace("symbols = [", 'read-only-borrows = ["WidgetCapture.input"]\nsymbols = [')
             + """
-[native.bindings.resources.sqlite3_stmt]
+[native.bindings.resources.FILE]
 ownership = "unique"
-release = "sqlite3_finalize"
+release = "fclose"
 release-consumption = "always"
 cleanup-status = "discard"
-[native.bindings.owned-outputs."sqlite3_prepare_v3.ppStmt"]
-result = "SQLitePrepareResult"
-[native.bindings.output-offsets."sqlite3_prepare_v3.pzTail"]
-input = "zSql"
-length = "nByte"
+[native.bindings.owned-outputs."WidgetCapture.stream"]
+result = "WidgetCaptureResult"
+[native.bindings.output-offsets."WidgetCapture.tail"]
+input = "input"
+length = "length"
 field = "tailOffset"
 """
         )
-        source.write_text(
-            source.read_text().replace(
-                "    assert(database.close() == 0",
-                """
-    var prepared = sqlite3_prepare_v3(database, "SELECT 1; SELECT 2", 18, 0U);
-    if (prepared.status != 0 || prepared.value == null) { return 1; }
-    sqlite3_stmt statement = prepared.value;
-    assert(prepared.tailOffset == 9);
-    assert(statement.close() == 0);
-    release statement;
-    var failedPrepare = sqlite3_prepare_v3(database, "SELECT FROM", 11, 0U);
-    assert(failedPrepare.status != 0 && failedPrepare.value == null);
-    var comment = sqlite3_prepare_v3(database, " --comment", 10, 0U);
-    assert(comment.status == 0 && comment.value == null && comment.tailOffset == 10);
-    assert(database.close() == 0""",
-            )
-        )
+        capture = """
+    var captured = WidgetCapture(widget, "first,second", 12);
+    if (captured.status != 0 || captured.value == null) { return 1; }
+    FILE stream = captured.value;
+    assert(captured.tailOffset == 5);
+    release captured;
+    assert(stream.close() == 0);
+    release stream;
+    var invalid = WidgetCapture(widget, ",second", 7);
+    assert(invalid.status != 0 && invalid.value == null && invalid.tailOffset == 0);
+    var skipped = WidgetCapture(widget, "#skip", 5);
+    assert(skipped.status == 0 && skipped.value == null && skipped.tailOffset == 5);
+"""
+    source.write_text(
+        """import ./Foundation.btrc;
+int main() {
+    var opened = WidgetAcquire(0);
+    assert(opened.status == 0 && opened.value != null && opened.value.isOpen());
+    var widget = opened.value;
+    if (widget == null) { return 1; }
+    release opened;
+    assert(WidgetRead(widget) == 0);
+"""
+        + capture
+        + """
+    assert(widget.close() == 37 && widget.close() == 37 && !widget.isOpen());
+    release widget;
+    var failed = WidgetAcquire(1);
+    if (failed.status == 0 || failed.value == null) { return 1; }
+    WidgetRef failedWidget = failed.value;
+    assert(failedWidget.isOpen() && WidgetRead(failedWidget) == 1);
+    assert(failedWidget.close() == 37);
+    release failedWidget;
+    release failed;
+    WidgetAcquire(0);
+    WidgetAcquire(1);
+    assert(WidgetDestroyed() == 4 && WidgetLive() == 0);
+    return 0;
+}
+"""
+    )
     plan = root / "Program.link.json"
     compiled = native_compile(source, plan_path=plan)
     assert compiled.successful, str(compiled.failure) + str(compiled.diagnostics)

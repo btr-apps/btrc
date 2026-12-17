@@ -87,7 +87,7 @@ class EnumSource:
 
 
 def _driver_enums() -> dict[str, dict[str, int]]:
-    return EnumSource.parse((GPU / "btrc_gpu_driver.h").read_text(encoding="utf-8"))
+    return EnumSource.parse((GPU / "DriverTypes.generated.h").read_text(encoding="utf-8"))
 
 
 def _library_text() -> str:

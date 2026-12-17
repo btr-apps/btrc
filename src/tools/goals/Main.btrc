@@ -22,7 +22,7 @@ class BtrcGoalsApp {
 
 	public BtrcGoalsApp() {
 		self.spec = CLISpec("btrc-goals", "Native BTRC Goals & Local Telemetry Dashboard");
-		self.spec.option("--db", "PATH", "Path to local telemetry SQLite database");
+		self.spec.option("--db", "PATH", "Path to the local event file");
 		self.spec.flag("--headless-verify", "Run automated discovery, undo/redo edit round-trip, MCP, session trace, and responsive layout verification without opening a blocking window");
 		self.spec.flag("--save-roundtrip", "During --headless-verify, verify atomic canonical save round-trip onto disk (use on temp fixtures only)");
 		self.spec.flag("--json", "Emit JSON output during --headless-verify");

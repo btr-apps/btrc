@@ -1,0 +1,362 @@
+//! POSIX directory expansion for Windows. Each component consumes one
+//! frontier of owned paths. An error frees both frontiers and leaves
+//! previously appended results untouched.
+
+struct win_glob_host;
+
+struct win_glob_result {
+	size_t gl_pathc;
+	char** gl_pathv;
+	size_t gl_offs;
+	int reserved;
+	void* extra[5];
+};
+
+struct win_path_list {
+	char** items;
+	size_t count;
+	size_t capacity;
+};
+
+@noThrow size_t strlen(const char* text);
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow void* malloc(size_t size);
+@noThrow void* realloc(void* memory, size_t size);
+@noThrow void free(void* memory);
+@noThrow unsigned int win_fold(unsigned int b);
+@noThrow size_t win_shell_list(const char* pattern, size_t start, struct win_byte_set* set, int fold);
+@noThrow bool win_shell_matches(const char* part, const char* name, bool noEscape);
+@noThrow int win_glob_kind(const char* path, int* kind);
+@noThrow int win_glob_open(struct win_glob_host* host, const char* query);
+@noThrow int win_glob_next(struct win_glob_host* host);
+@noThrow char* win_glob_name(struct win_glob_host* host, int* error);
+@noThrow void win_glob_close(struct win_glob_host* host);
+@noThrow int win_glob_report(struct win_glob_host* host, const char* path, int error);
+
+@noThrow
+void win_paths_clear(struct win_path_list* list) {
+	for path in Span(list->items, list->count) { free(path); }
+	free(list->items);
+	list->items = null;
+	list->count = 0;
+	list->capacity = 0;
+}
+
+// Handle both 32-bit and 64-bit pointer tables without overflowing a
+// byte count. The new buffer takes ownership only after growth succeeds.
+@noThrow
+size_t win_path_limit() {
+	return (~(size_t)0) / sizeof(char*);
+}
+
+@noThrow
+int win_paths_push(struct win_path_list* list, char* path) {
+	if (path == null) { return win_GLOB_NOSPACE; }
+	if (list->count == list->capacity) {
+		if (list->capacity > (win_path_limit() >> (size_t)1)) {
+			free(path);
+			return win_GLOB_NOSPACE;
+		}
+		size_t size = list->capacity == (size_t)0 ? (size_t)8 : list->capacity * (size_t)2;
+		char** grown = (char**)realloc(list->items, size * sizeof(char*));
+		if (grown == null) { free(path); return win_GLOB_NOSPACE; }
+		list->items = grown;
+		list->capacity = size;
+	}
+	if (!Span(list->items, list->capacity).trySet(list->count, path)) {
+		free(path);
+		return win_GLOB_NOSPACE;
+	}
+	list->count++;
+	return 0;
+}
+
+@noThrow
+char* win_glob_join(Span<const char> prefix, Span<const char> name) {
+	if (name.length >= (~(size_t)0) - prefix.length) { return null; }
+	size_t length = prefix.length + name.length;
+	char* path = (char*)malloc(length + (size_t)1);
+	if (path == null) { return null; }
+	Span<char> output = Span(path, length + (size_t)1);
+	output.copyFrom(prefix);
+	output.sliceFromOrEmpty(prefix.length).copyFrom(name);
+	output.trySet(length, (char)0);
+	return path;
+}
+
+@noThrow
+int win_glob_error(struct win_glob_host* host, const char* path, int flags, int error) {
+	if (error == 0) { return 0; }
+	int status = win_glob_report(host, path, error);
+	if (status < 0) { return 0; }
+	if (status != 0) { return status; }
+	return (flags & win_GLOB_ERR) != 0 ? win_GLOB_ABORTED : 0;
+}
+
+// A trailing slash requests a real directory even when GLOB_MARK is off.
+@noThrow
+int win_glob_path(struct win_glob_host* host, struct win_path_list* paths,
+		const char* prefix, const char* name, size_t slashes, int flags) {
+	size_t base = strlen(prefix);
+	size_t length = strlen(name);
+	char* path = win_glob_join(Span(prefix, base), Span(name, length));
+	if (path == null) { return win_GLOB_NOSPACE; }
+	int kind = 0;
+	int error = win_glob_kind(path, &kind);
+	if (error != 0 || kind == 0 || (kind != 2 && slashes != (size_t)0)) {
+		int code = win_glob_error(host, path, flags, error);
+		free(path);
+		return code;
+	}
+	size_t used = base + length;
+	if (kind == 2 && slashes == (size_t)0 && (flags & win_GLOB_MARK) != 0 && used > (size_t)0
+			&& Span(path, used).getOr(used - (size_t)1, (char)0) != '/') { slashes = 1; }
+	if (slashes == (size_t)0) { return win_paths_push(paths, path); }
+	if (slashes >= (~(size_t)0) - used) { free(path); return win_GLOB_NOSPACE; }
+	size_t capacity = used + slashes + (size_t)1;
+	char* marked = (char*)realloc(path, capacity);
+	if (marked == null) { free(path); return win_GLOB_NOSPACE; }
+	Span<char> output = Span(marked, capacity);
+	for (size_t i = 0; i < slashes; i++) { output.trySet(used + i, '/'); }
+	output.trySet(used + slashes, (char)0);
+	return win_paths_push(paths, marked);
+}
+
+@noThrow
+int win_glob_candidate(struct win_glob_host* host, struct win_path_list* paths,
+		const char* prefix, const char* part, const char* name, size_t slashes, int flags) {
+	if (!win_shell_matches(part, name, (flags & win_GLOB_NOESCAPE) != 0)) { return 0; }
+	return win_glob_path(host, paths, prefix, name, slashes, flags);
+}
+
+@noThrow
+int win_glob_scan(struct win_glob_host* host, struct win_path_list* paths,
+		const char* prefix, const char* part, size_t slashes, int flags) {
+	char wildcard[1] = {'*'};
+	char* query = win_glob_join(Span(prefix, strlen(prefix)), Span(wildcard));
+	if (query == null) { return win_GLOB_NOSPACE; }
+	int status = win_glob_open(host, query);
+	free(query);
+	if (status > 0) { return win_glob_error(host, prefix, flags, status); }
+	int result = 0;
+	// Windows omits these two entries at some roots. Offer them once.
+	if (Span(part, strlen(part)).getOr((size_t)0, (char)0) == '.') {
+		result = win_glob_candidate(host, paths, prefix, part, ".", slashes, flags);
+		if (result == 0) { result = win_glob_candidate(host, paths, prefix, part, "..", slashes, flags); }
+	}
+	if (status < 0) { return result; }
+	while (result == 0) {
+		int error = 0;
+		char* name = win_glob_name(host, &error);
+		if (name != null) {
+			if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0) {
+				result = win_glob_candidate(host, paths, prefix, part, name, slashes, flags);
+			}
+			free(name);
+		} else if (error != 0) { result = win_glob_error(host, prefix, flags, error); }
+		if (result != 0) { break; }
+		status = win_glob_next(host);
+		if (status < 0) { break; }
+		if (status > 0) { result = win_glob_error(host, prefix, flags, status); break; }
+	}
+	win_glob_close(host);
+	return result;
+}
+
+@noThrow
+size_t win_glob_end(Span<const char> pattern, size_t start) {
+	while (start < pattern.length && pattern.getOr(start, (char)0) != '/') { start++; }
+	return start;
+}
+
+@noThrow
+size_t win_glob_skip(Span<const char> pattern, size_t start) {
+	while (pattern.getOr(start, (char)0) == '/') { start++; }
+	return start;
+}
+
+// Preserve drive-relative paths and skip the server/share pair for UNC.
+// A server name alone is not a filesystem object on Windows.
+@noThrow
+size_t win_glob_root(Span<const char> pattern) {
+	size_t start = 0;
+	unsigned int first = win_fold((unsigned char)pattern.getOr((size_t)0, (char)0));
+	char second = pattern.getOr((size_t)1, (char)0);
+	if (first >= 'a' && first <= 'z' && second == ':') { start = 2; }
+	else if (first == '/' && second == '/' && pattern.length > (size_t)2 && pattern.getOr((size_t)2, (char)0) != '/') {
+		size_t server = win_glob_end(pattern, (size_t)2);
+		if (server < pattern.length && server + (size_t)1 < pattern.length
+				&& pattern.getOr(server + (size_t)1, (char)0) != '/') {
+			start = win_glob_end(pattern, server + (size_t)1);
+		}
+	}
+	return win_glob_skip(pattern, start);
+}
+
+// An escaped separator terminates the component. An unmatched final
+// escape cannot match any filename. Keep escapes in wildcard patterns.
+@noThrow
+int win_glob_classify(char* part, size_t length, bool separator, bool noEscape) {
+	Span<char> bytes = Span(part, length + (size_t)1);
+	bool magic = false;
+	for (size_t i = 0; i < length; i++) {
+		char c = bytes.getOr(i, (char)0);
+		if (!noEscape && c == '\\') {
+			if (i + (size_t)1 < length) { i++; }
+			else if (separator) {
+				bytes.trySet(i, (char)0);
+				length = i;
+			} else { return -1; }
+		} else if (c == '*' || c == '?') { magic = true; }
+		else if (c == '[') {
+			struct win_byte_set set = {};
+			size_t after = win_shell_list(part, i + (size_t)1, &set, 0);
+			if (after > (size_t)0) {
+				magic = true;
+				i = after - (size_t)1;
+			}
+		}
+	}
+	if (magic) { return 1; }
+	if (!noEscape) {
+		size_t used = 0;
+		for (size_t i = 0; i < length; i++) {
+			if (bytes.getOr(i, (char)0) == '\\' && i + (size_t)1 < length) { i++; }
+			bytes.trySet(used, bytes.getOr(i, (char)0));
+			used++;
+		}
+		bytes.trySet(used, (char)0);
+	}
+	return 0;
+}
+
+@noThrow
+int win_glob_expand(struct win_glob_host* host, struct win_path_list* paths,
+		Span<const char> component, size_t slashes, int flags) {
+	char* part = win_glob_join(component.sliceOrEmpty((size_t)0, (size_t)0), component);
+	if (part == null) { return win_GLOB_NOSPACE; }
+	int kind = win_glob_classify(part, component.length, slashes != (size_t)0, (flags & win_GLOB_NOESCAPE) != 0);
+	int result = 0;
+	struct win_path_list expanded = {};
+	if (kind >= 0) {
+		for prefix in Span(paths->items, paths->count) {
+			if (kind == 1) { result = win_glob_scan(host, &expanded, prefix, part, slashes, flags); }
+			else { result = win_glob_path(host, &expanded, prefix, part, slashes, flags); }
+			if (result != 0) { break; }
+		}
+	}
+	free(part);
+	win_paths_clear(paths);
+	*paths = expanded;
+	return result;
+}
+
+// Sort the newly expanded names in place. The heap holds only pointers
+// to owned strings. No recursion, callback ABI or scratch allocation.
+@noThrow
+void win_glob_sink(Span<char*> names, size_t root, size_t count) {
+	char* value = names.getOr(root, null);
+	while (root < (count >> (size_t)1)) {
+		size_t child = root * (size_t)2 + (size_t)1;
+		char* largest = names.getOr(child, null);
+		if (child + (size_t)1 < count) {
+			char* right = names.getOr(child + (size_t)1, null);
+			if (strcmp(largest, right) < 0) { largest = right; child++; }
+		}
+		if (strcmp(value, largest) >= 0) { break; }
+		names.trySet(root, largest);
+		root = child;
+	}
+	names.trySet(root, value);
+}
+
+@noThrow
+void win_glob_sort(Span<char*> names) {
+	size_t count = names.length;
+	size_t parent = count >> (size_t)1;
+	while (parent != (size_t)0) {
+		parent--;
+		win_glob_sink(names, parent, count);
+	}
+	while (count > (size_t)1) {
+		count--;
+		char* largest = names.getOr((size_t)0, null);
+		names.trySet((size_t)0, names.getOr(count, null));
+		names.trySet(count, largest);
+		win_glob_sink(names, (size_t)0, count);
+	}
+}
+
+// Sort only this call's results. Reserve the full vector, including the
+// leading null slots and sentinel, before transferring any ownership.
+@noThrow
+int win_glob_publish(struct win_glob_result* found, struct win_path_list* paths, int flags) {
+	size_t limit = win_path_limit();
+	size_t offset = found->gl_offs;
+	if (offset >= limit || found->gl_pathc >= limit - offset) { return win_GLOB_NOSPACE; }
+	size_t start = offset + found->gl_pathc;
+	if (paths->count >= limit - start) { return win_GLOB_NOSPACE; }
+	size_t size = start + paths->count + (size_t)1;
+	bool first = found->gl_pathv == null;
+	char** items = (char**)realloc(found->gl_pathv, size * sizeof(char*));
+	if (items == null) { return win_GLOB_NOSPACE; }
+	Span<char*> target = Span(items, size);
+	if (first) {
+		for (size_t i = 0; i < start; i++) { target.trySet(i, null); }
+	}
+	if ((flags & win_GLOB_NOSORT) == 0 && paths->count > (size_t)1) {
+		win_glob_sort(Span(paths->items, paths->count));
+	}
+	for item in Span(paths->items, paths->count) {
+		target.trySet(start, item);
+		start++;
+	}
+	target.trySet(start, null);
+	found->gl_pathv = items;
+	found->gl_pathc += paths->count;
+	paths->count = 0;
+	return 0;
+}
+
+@noThrow
+int win_glob_walk(const char* pattern, int flags, struct win_glob_host* host, struct win_glob_result* found) {
+	if ((flags & win_GLOB_APPEND) == 0) {
+		found->gl_pathv = null;
+		found->gl_pathc = 0;
+		if ((flags & win_GLOB_DOOFFS) == 0) { found->gl_offs = 0; }
+	}
+	struct win_path_list paths = {};
+	Span<const char> rule = Span(pattern, strlen(pattern));
+	Span<const char> empty = rule.sliceOrEmpty((size_t)0, (size_t)0);
+	size_t pos = win_glob_root(rule);
+	int result = 0;
+	if (pos == rule.length) {
+		if (pos != (size_t)0) { result = win_glob_path(host, &paths, "", pattern, (size_t)0, flags); }
+	} else {
+		result = win_paths_push(&paths, win_glob_join(empty, rule.sliceOrEmpty((size_t)0, pos)));
+	}
+	while (pos < rule.length && paths.count != (size_t)0 && result == 0) {
+		size_t end = win_glob_end(rule, pos);
+		size_t next = win_glob_skip(rule, end);
+		int options = next < rule.length ? flags & ~win_GLOB_MARK : flags;
+		result = win_glob_expand(host, &paths, rule.sliceOrEmpty(pos, end - pos), next - end, options);
+		pos = next;
+	}
+	if (result == 0 && paths.count == (size_t)0) {
+		if ((flags & win_GLOB_NOCHECK) != 0) { result = win_paths_push(&paths, win_glob_join(empty, rule)); }
+		else { result = win_GLOB_NOMATCH; }
+	}
+	if (result == 0) { result = win_glob_publish(found, &paths, flags); }
+	win_paths_clear(&paths);
+	return result;
+}
+
+@noThrow
+void win_globfree(struct win_glob_result* found) {
+	if (found->gl_pathv == null) { return; }
+	size_t count = found->gl_offs + found->gl_pathc;
+	for path in Span(found->gl_pathv, count).sliceFromOrEmpty(found->gl_offs) { free(path); }
+	free(found->gl_pathv);
+	found->gl_pathv = null;
+	found->gl_pathc = 0;
+}

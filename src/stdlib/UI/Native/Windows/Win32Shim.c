@@ -33,8 +33,6 @@ static void btrcWinGrabBegin(BtrcShimWindow* window);
 static void btrcWinGrabEnd(bool report, int reason);
 static bool btrcWinPumpOne(void);
 static int btrcWinPop(BtrcShimEvent* out);
-void btrcWinPushPointer(BtrcShimWindow* window, HWND source, unsigned int type, LPARAM position, unsigned int button, int clicks);
-void btrcWinPushWheel(BtrcShimWindow* window, LPARAM position, double deltaX, double deltaY);
 static void btrcWinModesPlaced(BtrcShimWindow* window);
 static void btrcWinLockMotion(BtrcShimWindow* window, HRAWINPUT input);
 static HCURSOR btrcWinResolveCursor(const BtrcShimWindow* window);
@@ -45,6 +43,9 @@ static HCURSOR btrcWinResolveCursor(const BtrcShimWindow* window);
 _Static_assert(WIN_SHOW == SW_SHOW && WIN_RESTORE == SW_RESTORE && WIN_HIDE == SW_HIDE, "window visibility");
 _Static_assert(WIN_SWP_NOSIZE == SWP_NOSIZE && WIN_SWP_NOMOVE == SWP_NOMOVE &&
 	WIN_SWP_NOZORDER == SWP_NOZORDER && WIN_SWP_NOACTIVATE == SWP_NOACTIVATE, "window positioning");
+_Static_assert(WIN_MOVE_ABSOLUTE == MOUSE_MOVE_ABSOLUTE && WIN_VIRTUAL_DESKTOP == MOUSE_VIRTUAL_DESKTOP, "raw mouse flags");
+_Static_assert(WIN_CXSCREEN == SM_CXSCREEN && WIN_CYSCREEN == SM_CYSCREEN &&
+	WIN_CXVIRTUALSCREEN == SM_CXVIRTUALSCREEN && WIN_CYVIRTUALSCREEN == SM_CYVIRTUALSCREEN, "mouse coordinate scales");
 _Static_assert(WIN_TIMEOUT == WAIT_TIMEOUT, "display timeout");
 _Static_assert(WIN_CP_UTF8 == CP_UTF8, "UTF-8 code page");
 _Static_assert(WIN_VK_LWIN == VK_LWIN && WIN_VK_RWIN == VK_RWIN && WIN_VK_PAUSE == VK_PAUSE &&
@@ -291,34 +292,20 @@ void btrcWinPushCharacter(BtrcShimWindow* window, WPARAM unit) {
 	winTextEvent(window, (unsigned int)unit);
 }
 
-/* A pointer position in a window's content, in logical points. `source` is
- * the window the message was for: the top-level window or a control. */
-void btrcWinPushPointer(BtrcShimWindow* window, HWND source, unsigned int type, LPARAM position, unsigned int button, int clicks) {
-	POINT point = {GET_X_LPARAM(position), GET_Y_LPARAM(position)};
-	if (source != window->handle) { MapWindowPoints(source, window->handle, &point, 1); }
-	double scale = btrcWinScale(window->handle);
-	LPARAM extra = GetMessageExtraInfo();
-	bool direct = ((unsigned long)extra & 0xFFFFFF00UL) == 0xFF515700UL;
-	winPointerEvent(window, type, point.x, point.y, scale, button, clicks, direct);
+static WinPoint winToClient(void* source, void* handle, WinPoint point) {
+	POINT mapped = {point.x, point.y};
+	if (source != NULL) { MapWindowPoints(source, handle, &mapped, 1); }
+	else if (!ScreenToClient(handle, &mapped)) { return (WinPoint){0}; }
+	return (WinPoint){mapped.x, mapped.y, true};
 }
 
-/* A wheel message says where the pointer is, in screen pixels. */
-void btrcWinPushWheel(BtrcShimWindow* window, LPARAM position, double deltaX, double deltaY) {
-	POINT point = {GET_X_LPARAM(position), GET_Y_LPARAM(position)};
-	double scale = btrcWinScale(window->handle);
-	ScreenToClient(window->handle, &point);
-	winWheelEvent(window, point.x, point.y, scale, deltaX, deltaY);
+static void* winWindowUnder(WinPoint point) {
+	return WindowFromPoint((POINT){point.x, point.y});
 }
 
 static bool winTrackLeave(void* source) {
 	TRACKMOUSEEVENT track = {sizeof track, TME_LEAVE, source, 0};
 	return TrackMouseEvent(&track) != 0;
-}
-
-static bool winPointerInside(void* handle) {
-	POINT cursor;
-	HWND under = GetCursorPos(&cursor) ? WindowFromPoint(cursor) : NULL;
-	return under && (under == handle || IsChild(handle, under));
 }
 
 bool btrcWinObserve(BtrcShimWindow* window, HWND source, UINT message, WPARAM wide, LPARAM value) {
@@ -437,11 +424,7 @@ static void btrcWinLockMotion(BtrcShimWindow* window, HRAWINPUT input) {
 	UINT size = sizeof raw;
 	if (GetRawInputData(input, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) == (UINT)-1 || raw.header.dwType != RIM_TYPEMOUSE) { return; }
 	const RAWMOUSE* mouse = &raw.data.mouse;
-	bool absolute = (mouse->usFlags & MOUSE_MOVE_ABSOLUTE) != 0;
-	bool everywhere = (mouse->usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
-	winRawMotion(&btrcWinLock, window, mouse->lLastX, mouse->lLastY, absolute,
-		absolute ? GetSystemMetrics(everywhere ? SM_CXVIRTUALSCREEN : SM_CXSCREEN) : 0,
-		absolute ? GetSystemMetrics(everywhere ? SM_CYVIRTUALSCREEN : SM_CYSCREEN) : 0);
+	winRawMotion(&btrcWinLock, window, mouse->lLastX, mouse->lLastY, mouse->usFlags);
 }
 
 /* Only the foreground window can take a key. A negative hook code must
@@ -993,18 +976,6 @@ static DWORD WINAPI btrcWinFileDialogThread(LPVOID param) {
 
 static void* winStartPicker(BtrcShimFileDialog* dialog) {
 	return CreateThread(NULL, 0, btrcWinFileDialogThread, dialog, 0, NULL);
-}
-
-/* Asked of the system and not remembered from messages: over a web view
- * the pointer's messages go to the engine's own window. */
-static WinPoint winClientPointer(void* handle) {
-	POINT cursor;
-	RECT client;
-	if (!GetCursorPos(&cursor)) { return (WinPoint){0}; }
-	HWND under = WindowFromPoint(cursor);
-	if (!under || GetAncestor(under, GA_ROOT) != handle || !ScreenToClient(handle, &cursor) ||
-		!GetClientRect(handle, &client) || !PtInRect(&client, cursor)) { return (WinPoint){0}; }
-	return (WinPoint){cursor.x, cursor.y, true};
 }
 
 static bool winIsTextEdit(void* focus) {

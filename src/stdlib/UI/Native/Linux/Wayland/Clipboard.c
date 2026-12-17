@@ -26,12 +26,6 @@ struct BtrcClipboardText {
     size_t size;
     char bytes[];
 };
-struct BtrcClipboardTransfer {
-    BtrcClipboardTransfer *next;
-    BtrcClipboardText *text;
-    size_t offset;
-    int fd;
-};
 
 static void clipDropText(BtrcClipboardText *text) {
     if (text && atomic_fetch_sub(&text->refs, 1) == 1) { free(text); }
@@ -41,9 +35,18 @@ static long long clipReceive(int fd, char *bytes, size_t size);
 static bool clipWait(int fd, int timeout);
 static long long clipWrite(int fd, const char *bytes, size_t size, bool pipe);
 static void destroy(BtrcWaylandWire *wire, uint32_t id, unsigned opcode);
-static void sendText(BtrcClipboardSource *source, int fd);
+static BtrcClipboardTransfer **clipTransfers(BtrcWaylandDisplay *display) { return &display->transfers; }
+
+static bool clipNonblocking(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0;
+}
+
+static int clipWatchTransfer(BtrcWaylandDisplay *display, BtrcClipboardTransfer *transfer);
+static bool clipStartWorker(BtrcClipboardTransfer *transfer);
+static int clipReady(BtrcWaylandDisplay *display, BtrcClipboardTransfer **ready, int capacity);
 static BtrcWaylandClipboard *currentClipboard(void);
-static BtrcClipboardText *clipText(const char *text);
+static BtrcClipboardText *clipAllocateText(size_t size);
 static void clipRetain(BtrcClipboardText *text);
 static bool clipOffer(BtrcWaylandWire *wire, uint32_t device, uint32_t id, BtrcClipboardOffer *offer);
 static uint32_t clipSource(BtrcWaylandWire *wire, BtrcClipboardSource *source);
@@ -51,7 +54,9 @@ static uint32_t clipDevice(BtrcWaylandDisplay *display, BtrcWaylandClipboard *cl
 static bool clipBind(BtrcWaylandDisplay *display, uint32_t device, uint32_t seat);
 static bool clipAdvertise(BtrcWaylandWire *wire, uint32_t source, const char *mime);
 static bool clipPublish(BtrcWaylandClipboard *clip, uint32_t source);
-static int clipSocket(BtrcWaylandDisplay *display, uint32_t id, const char *mime, bool synchronous);
+static bool clipSocketPair(int *fds) { return socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0; }
+static bool clipWatchReader(BtrcWaylandDisplay *display, int fd);
+static bool clipSendReader(BtrcWaylandWire *wire, uint32_t id, const char *mime, int fd);
 
 #include "ClipboardPolicy.generated.h"
 
@@ -64,15 +69,6 @@ static bool watch(BtrcWaylandDisplay *display, int fd, uint32_t events, void *ow
     if (wire->auxiliary < 0) { wire->auxiliary = epoll_create1(EPOLL_CLOEXEC); }
     struct epoll_event event = {.events = events, .data.ptr = owner};
     return wire->auxiliary >= 0 && epoll_ctl(wire->auxiliary, EPOLL_CTL_ADD, fd, &event) == 0;
-}
-
-static void freeTransfer(BtrcWaylandDisplay *d, BtrcClipboardTransfer *t) {
-    BtrcClipboardTransfer **where = &d->transfers;
-    while (*where && *where != t) { where = &(*where)->next; }
-    if (*where) { *where = t->next; }
-    close(t->fd);
-    clipDropText(t->text);
-    free(t);
 }
 
 /* A receiver can close its pipe at any time. Keep the process's SIGPIPE
@@ -115,55 +111,28 @@ static bool clipWait(int fd, int timeout) {
     return ready > 0 || (ready < 0 && errno == EINTR);
 }
 
-void btrcWaylandClipboardTransfers(BtrcWaylandDisplay *d) {
-    if (!d->transfers || d->wire->auxiliary < 0) { return; }
-    struct epoll_event events[16];
-    int ready = epoll_wait(d->wire->auxiliary, events, 16, 0);
-    for (int i = 0; i < ready; ++i) {
-        BtrcClipboardTransfer *t = events[i].data.ptr;
-        if (!t) { continue; } /* the synchronous reader has its own descriptor */
-        if (!clipTransfer(t->fd, t->text->bytes, t->text->size, &t->offset, true)) {
-            freeTransfer(d, t);
-        }
-    }
+/* Decode packed epoll events here, including the synchronous reader's null tag. */
+static int clipReady(BtrcWaylandDisplay *display, BtrcClipboardTransfer **ready, int capacity) {
+    int poller = display->wire->auxiliary;
+    if (poller < 0 || capacity > CLIP_READY_BATCH) { return 0; }
+    struct epoll_event events[CLIP_READY_BATCH];
+    int count = epoll_wait(poller, events, capacity, 0);
+    for (int i = 0; i < count; ++i) { ready[i] = events[i].data.ptr; }
+    return count;
 }
 
-void btrcWaylandClipboardStop(BtrcWaylandDisplay *d) { while (d->transfers) { freeTransfer(d, d->transfers); } }
-
-/* epoll cannot watch regular files. A recipient may supply one directly,
- * including a remote-mounted file. Do its writes away from the GUI thread.
- * The worker owns only its descriptor and an immutable text reference. */
-static void *writeFile(void *context) {
-    BtrcClipboardTransfer *transfer = context;
-    clipTransfer(transfer->fd, transfer->text->bytes, transfer->text->size, &transfer->offset, false);
-    close(transfer->fd);
-    clipDropText(transfer->text);
-    free(transfer);
-    return NULL;
-}
-
-static void sendText(BtrcClipboardSource *source, int fd) {
-    int flags = fcntl(fd, F_GETFL);
-    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) { close(fd); return; }
-    BtrcClipboardTransfer *transfer = calloc(1, sizeof(*transfer));
-    if (!transfer) { close(fd); return; }
-    transfer->fd = fd;
-    transfer->text = source->text;
-    clipRetain(transfer->text);
-    BtrcWaylandDisplay *display = source->clip->display;
-    if (watch(display, fd, EPOLLOUT, transfer)) {
-        transfer->next = display->transfers;
-        display->transfers = transfer;
-        return;
-    }
+static int clipWatchTransfer(BtrcWaylandDisplay *display, BtrcClipboardTransfer *transfer) {
+    if (watch(display, transfer->fd, EPOLLOUT, transfer)) { return CLIP_WATCHED; }
     struct stat info;
-    if (errno == EPERM && !fstat(fd, &info) && S_ISREG(info.st_mode)) {
-        pthread_t worker;
-        if (!pthread_create(&worker, NULL, writeFile, transfer)) { pthread_detach(worker); return; }
-    }
-    close(fd);
-    clipDropText(transfer->text);
-    free(transfer);
+    if (errno == EPERM && !fstat(transfer->fd, &info) && S_ISREG(info.st_mode)) { return CLIP_FILE; }
+    return CLIP_FAILED;
+}
+
+static bool clipStartWorker(BtrcClipboardTransfer *transfer) {
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, writeFile, transfer)) { return false; }
+    pthread_detach(worker);
+    return true;
 }
 
 static BtrcWaylandClipboard *(*currentClipboardProvider)(void);
@@ -182,14 +151,12 @@ void btrcWaylandClipboardChanged(BtrcWaylandClipboard *clip) {
     clip->revision = next;
 }
 
-static BtrcClipboardText *clipText(const char *text) {
-    size_t size = strlen(text);
+static BtrcClipboardText *clipAllocateText(size_t size) {
     if (size > SIZE_MAX - sizeof(BtrcClipboardText) - 1) { return NULL; }
     BtrcClipboardText *value = malloc(sizeof(*value) + size + 1);
     if (!value) { return NULL; }
     value->refs = 1;
     value->size = size;
-    memcpy(value->bytes, text, size + 1);
     return value;
 }
 
@@ -224,12 +191,10 @@ static bool clipPublish(BtrcWaylandClipboard *clip, uint32_t source) {
     return btrcWaylandSend(clip->display->wire, clip->device, 1, "uu", source, clip->serial);
 }
 
-static int clipSocket(BtrcWaylandDisplay *display, uint32_t id, const char *mime, bool synchronous) {
-    int fds[2];
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds)) { return -1; }
-    bool sent = (!synchronous || watch(display, fds[0], EPOLLIN, NULL)) &&
-        btrcWaylandSend(display->wire, id, 1, "sh", mime, fds[1]);
-    close(fds[1]);
-    if (!sent) { close(fds[0]); return -1; }
-    return fds[0];
+static bool clipWatchReader(BtrcWaylandDisplay *display, int fd) {
+    return watch(display, fd, EPOLLIN, NULL);
+}
+
+static bool clipSendReader(BtrcWaylandWire *wire, uint32_t id, const char *mime, int fd) {
+    return btrcWaylandSend(wire, id, 1, "sh", mime, fd);
 }

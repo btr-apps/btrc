@@ -78,6 +78,7 @@ class GpuLibraryProgram:
                 *ProviderSources.fixture(FAKE, None, "Recording.btrc").sources,
                 FAKE / "fake_driver.h",
                 GPU_RUNTIME / "btrc_gpu_driver.h",
+                GPU_RUNTIME / "DriverTypes.generated.h",
                 GPU_RUNTIME / "btrc_gpu_backend_access.h",
             ):
                 shutil.copyfile(path, root / path.name)

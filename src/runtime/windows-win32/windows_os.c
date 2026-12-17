@@ -177,7 +177,8 @@ static char *launchNextText(btrc_daemon_reader *reader, void *error);
 static int launchPackEnvironment(void *owner, unsigned short **entries, size_t count, const unsigned short **path, void *error);
 struct WosManaged;
 static void storageOwnership(void *error, uint32_t ownership);
-static int launchManagedRelease(void *owner, HANDLE *handle, int reason, void *error);
+struct LaunchSupervisor;
+static struct LaunchSupervisor launchSupervisorView(void *owner);
 static int launchAssignProcess(struct WosManaged *child, PROCESS_INFORMATION *info, void *error);
 static void launchPreferError(void *error, const void *cleanup);
 static HANDLE launchLogHandle(__btrc_windows_supervisor_owner *owner, __btrc_windows_launch_error_t *error);
@@ -217,7 +218,9 @@ static bool launchCreate(const wchar_t *application, wchar_t *command, wchar_t *
 #define launchDup _dup
 #define launchDupTo _dup2
 #define launchCloseFd _close
+#define launchClear btrc_wos_clear
 #include "WindowsLaunchPolicy.generated.h"
+#undef launchClear
 _Static_assert(WL_ATTR_DIRECTORY == FILE_ATTRIBUTE_DIRECTORY &&
     WL_ATTR_LINK == FILE_ATTRIBUTE_REPARSE_POINT, "Windows file attributes");
 #undef launchLock
@@ -242,28 +245,28 @@ static int launchFail(void *error, int reason) {
 
 /* ---- Bounded daemon bootstrap transport -------------------------------- */
 
-/* Only native code owns OVERLAPPED and HANDLE. The policy gets completion
- * status and the exact number of bytes Windows transferred. */
+/* The native endpoint gives OVERLAPPED a stable address. The policy owns
+ * its handles and keeps it alive through cancellation and completion. */
 static int bootstrapError(void *error, int reason, uint32_t ownership, const void *frame);
 static int bootstrapPost(void *endpoint, bool reading, unsigned char *bytes, unsigned int length,
     unsigned int *transferred);
 static int bootstrapPoll(void *endpoint, unsigned int *transferred);
 static int bootstrapWait(void *endpoint, unsigned int timeout);
 static bool bootstrapCancel(void *endpoint);
-static bool bootstrapReleaseHandles(void *endpoint);
+static HANDLE *bootstrapEventSlot(void *endpoint);
 static void bootstrapWipe(void *bytes, size_t length) { SecureZeroMemory(bytes, length); }
-static btrc_wos_bootstrap_pipe *bootstrapEndpoint(bool reading);
+struct WosBootstrap;
+static struct WosBootstrap *bootstrapFlow(btrc_wos_bootstrap_pipe *pipe);
+static size_t bootstrapEndpointBytes(void);
 static HANDLE bootstrapStandard(int index);
 static bool bootstrapInherited(HANDLE handle);
 static bool bootstrapCharacter(HANDLE handle);
 static bool bootstrapUninherit(HANDLE handle);
-static int bootstrapPipeKind(HANDLE handle, int reading, __btrc_windows_launch_error_t *error);
-static void bootstrapAttach(btrc_wos_bootstrap_pipe *pipe, HANDLE handle);
+static bool bootstrapPipeFlags(HANDLE handle, uint32_t *flags);
+static bool bootstrapPipeQuery(HANDLE handle, bool access, uint32_t *status, uint32_t *value);
 static bool bootstrapEvent(btrc_wos_bootstrap_pipe *pipe);
-static btrc_wos_bootstrap_pipe *bootstrapAbandon(btrc_wos_bootstrap_pipe *pipe, __btrc_windows_launch_error_t *error);
 static HANDLE bootstrapServer(const wchar_t *name, void *descriptor);
 static HANDLE bootstrapClient(const wchar_t *name);
-static int bootstrapSecurityError(void *error, int code);
 static int btrc_wos_validate_options(const __btrc_windows_launch_options_t *options, __btrc_windows_launch_error_t *error);
 static int bootstrapEnvironment(const void *options, unsigned short **block, size_t *units, size_t *count, void *error);
 static char *bootstrapUtf8(const wchar_t *wide, __btrc_windows_launch_error_t *error);
@@ -298,19 +301,11 @@ static void bootstrapForget(__btrc_windows_supervisor_owner *owner);
 #undef bootstrapReleaseMessage
 
 struct btrc_wos_bootstrap_pipe {
-    HANDLE handle;
     OVERLAPPED operation;
     WosBootstrap flow;
 };
 
-static btrc_wos_bootstrap_pipe *bootstrapEndpoint(bool reading) {
-    btrc_wos_bootstrap_pipe *pipe = calloc(1, sizeof(*pipe));
-    if (pipe != NULL) {
-        pipe->flow.endpoint = pipe;
-        pipe->flow.reading = reading;
-    }
-    return pipe;
-}
+static size_t bootstrapEndpointBytes(void) { return sizeof(btrc_wos_bootstrap_pipe); }
 
 static WosBootstrap *bootstrapFlow(btrc_wos_bootstrap_pipe *pipe) {
     return pipe == NULL ? NULL : &pipe->flow;
@@ -330,8 +325,8 @@ static int bootstrapPost(void *endpoint, bool reading, unsigned char *bytes, uns
     btrc_wos_bootstrap_pipe *pipe = endpoint;
     if (!ResetEvent(pipe->operation.hEvent)) return -1;
     DWORD count = 0;
-    BOOL done = reading ? ReadFile(pipe->handle, bytes, length, &count, &pipe->operation)
-                        : WriteFile(pipe->handle, bytes, length, &count, &pipe->operation);
+    BOOL done = reading ? ReadFile(pipe->flow.handle, bytes, length, &count, &pipe->operation)
+                        : WriteFile(pipe->flow.handle, bytes, length, &count, &pipe->operation);
     if (!done) return GetLastError() == ERROR_IO_PENDING ? 0 : -1;
     *transferred = (unsigned int)count;
     return 1;
@@ -340,7 +335,7 @@ static int bootstrapPost(void *endpoint, bool reading, unsigned char *bytes, uns
 static int bootstrapPoll(void *endpoint, unsigned int *transferred) {
     btrc_wos_bootstrap_pipe *pipe = endpoint;
     DWORD count = 0;
-    if (!GetOverlappedResult(pipe->handle, &pipe->operation, &count, FALSE)) {
+    if (!GetOverlappedResult(pipe->flow.handle, &pipe->operation, &count, FALSE)) {
         DWORD failure = GetLastError();
         if (failure == ERROR_IO_INCOMPLETE) return 0;
         return failure == ERROR_INVALID_HANDLE ? -2 : -1;
@@ -356,18 +351,12 @@ static int bootstrapWait(void *endpoint, unsigned int timeout) {
 
 static bool bootstrapCancel(void *endpoint) {
     btrc_wos_bootstrap_pipe *pipe = endpoint;
-    return CancelIoEx(pipe->handle, &pipe->operation) || GetLastError() == ERROR_NOT_FOUND;
+    return CancelIoEx(pipe->flow.handle, &pipe->operation) || GetLastError() == ERROR_NOT_FOUND;
 }
 
-static bool bootstrapReleaseHandles(void *endpoint) {
+static HANDLE *bootstrapEventSlot(void *endpoint) {
     btrc_wos_bootstrap_pipe *pipe = endpoint;
-    HANDLE *handles[] = { &pipe->handle, &pipe->operation.hEvent };
-    for (size_t index = 0; index < sizeof(handles) / sizeof(handles[0]); index++) {
-        if (*handles[index] == NULL || *handles[index] == INVALID_HANDLE_VALUE) continue;
-        if (!CloseHandle(*handles[index])) return false;
-        *handles[index] = NULL;
-    }
-    return true;
+    return &pipe->operation.hEvent;
 }
 
 int btrc_wos_bootstrap_close(btrc_wos_bootstrap_pipe **slot, uint64_t deadline,
@@ -375,51 +364,42 @@ int btrc_wos_bootstrap_close(btrc_wos_bootstrap_pipe **slot, uint64_t deadline,
     btrc_wos_clear(error);
     if (slot == NULL || *slot == NULL) return 0;
     if (bootstrapClose(&(*slot)->flow, deadline, error) != 0) return -1;
-    free(*slot);
     *slot = NULL;
     return 0;
 }
 
-/* ObjectBasicInformation exposes granted access; FileModeInformation exposes
- * synchronous flags. Query these metadata classes only on local pipe handles,
- * before any read can block. ntdll exports are resolved without adding a second
- * native handle owner or introducing a dependency from runtime to stdlib. */
-static int bootstrapPipeKind(HANDLE handle, int reading,
-        __btrc_windows_launch_error_t *error) {
-    DWORD flags = 0;
-    if (GetFileType(handle) != FILE_TYPE_PIPE
-            || !GetNamedPipeInfo(handle, &flags, NULL, NULL, NULL)
-            || (flags & PIPE_TYPE_MESSAGE) != 0
-            || ((flags & PIPE_SERVER_END) != 0) != reading)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_PIPE, BTRC_WOS_DOMAIN_REFUSAL, ERROR_INVALID_HANDLE);
-    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-    typedef NTSTATUS (NTAPI *query_object_fn)(HANDLE, OBJECT_INFORMATION_CLASS, PVOID, ULONG, PULONG);
-    typedef NTSTATUS (NTAPI *query_file_fn)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
-    query_object_fn query_object = ntdll == NULL ? NULL
-        : (query_object_fn)(void (*)(void))GetProcAddress(ntdll, "NtQueryObject");
-    query_file_fn query_file = ntdll == NULL ? NULL
-        : (query_file_fn)(void (*)(void))GetProcAddress(ntdll, "NtQueryInformationFile");
-    if (query_object == NULL || query_file == NULL)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_PIPE, BTRC_WOS_DOMAIN_WIN32, ERROR_PROC_NOT_FOUND);
-    PUBLIC_OBJECT_BASIC_INFORMATION basic;
-    NTSTATUS status = query_object(handle, ObjectBasicInformation, &basic, sizeof(basic), NULL);
-    if (status != 0)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_PIPE, BTRC_WOS_DOMAIN_NTSTATUS, (uint32_t)status);
-    ACCESS_MASK expected = reading ? FILE_READ_DATA : FILE_WRITE_DATA;
-    if ((basic.GrantedAccess & (FILE_READ_DATA | FILE_WRITE_DATA)) != expected)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_PIPE, BTRC_WOS_DOMAIN_REFUSAL, ERROR_ACCESS_DENIED);
-    struct { ULONG mode; } information = { 0 };
-    IO_STATUS_BLOCK io;
-    memset(&io, 0, sizeof(io));
-    status = query_file(handle, &io, &information, sizeof(information), FileModeInformation);
-    if (status != 0)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_PIPE, BTRC_WOS_DOMAIN_NTSTATUS, (uint32_t)status);
-    if ((information.mode & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT)) != 0)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_PIPE, BTRC_WOS_DOMAIN_REFUSAL, ERROR_INVALID_PARAMETER);
-    int security = btrcWinCheckPrivate(handle, 1);
-    if (security != 0)
-        return btrc_wos_fail(error, BTRC_WOS_STAGE_PIPE, BTRC_WOS_DOMAIN_WIN32, (uint32_t)security);
-    return 0;
+_Static_assert(BOOT_SERVER == PIPE_SERVER_END && BOOT_MESSAGE == PIPE_TYPE_MESSAGE &&
+    BOOT_READ == FILE_READ_DATA && BOOT_WRITE == FILE_WRITE_DATA &&
+    BOOT_SYNC == (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT) &&
+    BOOT_BAD_MODE == ERROR_INVALID_PARAMETER && BOOT_NO_QUERY == ERROR_PROC_NOT_FOUND,
+    "Windows bootstrap pipe ABI");
+
+static bool bootstrapPipeFlags(HANDLE handle, uint32_t *flags) {
+    DWORD value = 0;
+    if (GetFileType(handle) != FILE_TYPE_PIPE || !GetNamedPipeInfo(handle, &value, NULL, NULL, NULL)) return false;
+    *flags = value;
+    return true;
+}
+
+/* Keep the NT calling conventions and record layouts at the ABI boundary. */
+static bool bootstrapPipeQuery(HANDLE handle, bool access, uint32_t *status, uint32_t *value) {
+    if (access) {
+        typedef NTSTATUS (NTAPI *query_fn)(HANDLE, OBJECT_INFORMATION_CLASS, PVOID, ULONG, PULONG);
+        query_fn query = (query_fn)btrcWinExport(L"ntdll.dll", "NtQueryObject");
+        if (!query) return false;
+        PUBLIC_OBJECT_BASIC_INFORMATION info = {0};
+        *status = (uint32_t)query(handle, ObjectBasicInformation, &info, sizeof(info), NULL);
+        *value = info.GrantedAccess;
+    } else {
+        typedef NTSTATUS (NTAPI *query_fn)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, FILE_INFORMATION_CLASS);
+        query_fn query = (query_fn)btrcWinExport(L"ntdll.dll", "NtQueryInformationFile");
+        if (!query) return false;
+        struct { ULONG mode; } info = {0};
+        IO_STATUS_BLOCK io = {0};
+        *status = (uint32_t)query(handle, &io, &info, sizeof(info), FileModeInformation);
+        *value = info.mode;
+    }
+    return true;
 }
 
 static HANDLE bootstrapStandard(int index) {
@@ -435,20 +415,7 @@ static bool bootstrapInherited(HANDLE handle) {
 
 static bool bootstrapCharacter(HANDLE handle) { return GetFileType(handle) == FILE_TYPE_CHAR; }
 static bool bootstrapUninherit(HANDLE handle) { return SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) != 0; }
-static void bootstrapAttach(btrc_wos_bootstrap_pipe *pipe, HANDLE handle) { pipe->handle = handle; }
 static bool bootstrapEvent(btrc_wos_bootstrap_pipe *pipe) { return launchEvent(&pipe->operation) != NULL; }
-
-static btrc_wos_bootstrap_pipe *bootstrapAbandon(btrc_wos_bootstrap_pipe *pipe,
-        __btrc_windows_launch_error_t *error) {
-    __btrc_windows_launch_error_t cleanup;
-    if (btrc_wos_bootstrap_close(&pipe, 0, &cleanup) != 0 && error != NULL)
-        error->ownership_state = cleanup.ownership_state;
-    return pipe;
-}
-
-static int bootstrapSecurityError(void *error, int code) {
-    return btrc_wos_fail(error, BTRC_WOS_STAGE_PIPE, BTRC_WOS_DOMAIN_WIN32, (uint32_t)code);
-}
 
 static HANDLE bootstrapServer(const wchar_t *name, void *descriptor) {
     SECURITY_ATTRIBUTES attributes = { sizeof(attributes), descriptor, FALSE };
@@ -1195,28 +1162,14 @@ static int bootstrapReleaseService(__btrc_windows_supervisor_owner *owner,
         &owner->poisoned, error);
 }
 
-static int btrc_wos_supervisor_invalid(__btrc_windows_supervisor_owner *owner,
-        __btrc_windows_launch_error_t *error) {
-    btrc_wos_fail(error, BTRC_WOS_STAGE_VALIDATION, BTRC_WOS_DOMAIN_VALIDATION, BTRC_WOS_REASON_ARGUMENT);
-    if (error != NULL && owner != NULL) error->ownership_state = owner->poisoned ? 2 : 1;
-    return -1;
+static LaunchSupervisor launchSupervisorView(void *raw) {
+    __btrc_windows_supervisor_owner *owner = raw;
+    return (LaunchSupervisor){&owner->managed, &owner->handshake, &owner->poisoned,
+        owner->closing != 0, owner->log != NULL};
 }
 
 static void launchPreferError(void *error, const void *cleanup) {
     if (error != NULL) *(__btrc_windows_launch_error_t *)error = *(const __btrc_windows_launch_error_t *)cleanup;
-}
-
-static int launchManagedRelease(void *raw, HANDLE *handle, int reason, void *error) {
-    if (*handle == NULL) return 0;
-    if (!CloseHandle(*handle)) {
-        DWORD code = GetLastError();
-        ((__btrc_windows_supervisor_owner *)raw)->poisoned = 1;
-        btrc_wos_clear(error);
-        storageOwnership(error, 2);
-        return btrc_wos_fail(error, launchStage(reason), BTRC_WOS_DOMAIN_WIN32, code);
-    }
-    *handle = NULL;
-    return 0;
 }
 
 static int launchAssignProcess(WosManaged *child, PROCESS_INFORMATION *info, void *error) {
@@ -1241,49 +1194,27 @@ static int launchJobActive(HANDLE job) {
 static int bootstrapStopService(__btrc_windows_supervisor_owner *owner,
         uint64_t deadline, __btrc_windows_launch_error_t *error) {
     int status = launchManagedClose(&owner->managed, owner, deadline, error);
-    if (status != 0 && error != NULL) error->ownership_state = owner->poisoned ? 2 : 1;
-    return status;
-}
-
-static int btrc_wos_supervisor_can_manage(__btrc_windows_supervisor_owner *owner) {
-    return owner != NULL && !owner->closing && !owner->poisoned
-        && btrc_daemon_handshake_can_run(&owner->handshake) && owner->log != NULL;
+    return launchManagedResult(owner, status, error);
 }
 
 int __btrc_windows_supervisor_spawn_managed(__btrc_windows_supervisor_owner *owner,
         __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (!btrc_wos_supervisor_can_manage(owner)) return btrc_wos_supervisor_invalid(owner, error);
+    if (launchManagedAccess(owner, error) == NULL) return -1;
     __btrc_windows_launch_error_t termination = {0};
     PROCESS_INFORMATION process = {0};
     int status = launchRestart(owner, &owner->managed, &owner->command, GetStdHandle(STD_INPUT_HANDLE),
         storageOwner(owner->log)->handle, owner->inherited, &process, &owner->poisoned, error, &termination);
-    if (status != 0) storageOwnership(error, owner->poisoned ? 2 : 1);
-    return status;
+    return launchManagedResult(owner, status, error);
 }
 
 int __btrc_windows_supervisor_poll_managed(__btrc_windows_supervisor_owner *owner,
         uint32_t *running, uint32_t *native_exit_code, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (running != NULL) *running = 0;
-    if (native_exit_code != NULL) *native_exit_code = 0;
-    if (!btrc_wos_supervisor_can_manage(owner) || running == NULL || native_exit_code == NULL
-            || !owner->managed.started) return btrc_wos_supervisor_invalid(owner, error);
-    if (launchManagedReap(&owner->managed, owner, running, error) != 0) {
-        if (error != NULL) error->ownership_state = owner->poisoned ? 2 : 1;
-        return -1;
-    }
-    if (!*running) *native_exit_code = owner->managed.exitCode;
-    return 0;
+    return launchManagedPoll(owner, running, native_exit_code, error);
 }
 
 int __btrc_windows_supervisor_terminate_managed(__btrc_windows_supervisor_owner *owner,
         uint32_t exit_code, __btrc_windows_launch_error_t *error) {
-    btrc_wos_clear(error);
-    if (!btrc_wos_supervisor_can_manage(owner)) return btrc_wos_supervisor_invalid(owner, error);
-    int status = launchManagedStop(&owner->managed, exit_code, error);
-    if (status != 0 && error != NULL) error->ownership_state = owner->poisoned ? 2 : 1;
-    return status;
+    return launchManagedTerminate(owner, exit_code, error);
 }
 
 int __btrc_windows_supervisor_ready_wait_commit(__btrc_windows_supervisor_owner *owner,
@@ -1497,7 +1428,7 @@ static HANDLE transferChannel(btrc_wos_transfer *owner, const unsigned char *non
     btrc_wos_bootstrap_pipe **reader = request ? &owner->child_request : &owner->reply;
     btrc_wos_bootstrap_pipe **writer = request ? &owner->request : &owner->child_reply;
     if (btrc_wos_bootstrap_pair(nonce, reader, writer, error) != 0) return NULL;
-    return (request ? *reader : *writer)->handle;
+    return (request ? *reader : *writer)->flow.handle;
 }
 
 int btrc_wos_transfer_open(const uint16_t *image_path, void *verified_image,

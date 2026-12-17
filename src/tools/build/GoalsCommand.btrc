@@ -24,7 +24,7 @@ import ./WorkspaceManifest.btrc;
 
 /// Shared helpers for `btrc-build goals` and `btrc-build telemetry`.
 class GoalsSupport {
-	/// Resolves the telemetry SQLite path from an explicit `--db` flag or default.
+	/// Resolves the event file path from an explicit `--db` flag or default.
 	class string resolveDbPath(string explicitDb) {
 		string trimmed = explicitDb.trim();
 		if (trimmed.isEmpty()) { return SessionStore.defaultPath(); }
@@ -300,17 +300,17 @@ class GoalsCommand {
 		CLISpec goalsCmd = CLISpec("goals", "Validate goals.toml, inspect 5-check coverage, run goal suites, play journeys, or launch btrc-goals");
 		CLISpec checkCmd = CLISpec("check", "Validate goals.toml schema, command/action coverage, orphan actions, and check receipts");
 		checkCmd.option("--manifest", "PATH", "Path to goals.toml (default: discover upward)", "-m");
-		checkCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		checkCmd.option("--db", "PATH", "Path to the local event file");
 		checkCmd.option("--commands", "FILE", "Optional file listing registered Core.Commands names (JSON array or newline-separated)");
 		checkCmd.flag("--strict", "Exit non-zero if any check cell is GAP (in addition to validation errors and FAIL cells)");
 		checkCmd.flag("--json", "Emit JSON output");
 		CLISpec reportCmd = CLISpec("report", "Print per-Goal, Journey, and Action 5-check rollup and coverage percentages");
 		reportCmd.option("--manifest", "PATH", "Path to goals.toml (default: discover upward)", "-m");
-		reportCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		reportCmd.option("--db", "PATH", "Path to the local event file");
 		reportCmd.flag("--json", "Emit JSON output");
 		CLISpec runCmd = CLISpec("run", "Run declared test suites or [task.goals-run] for all goals or a specific Goal/Journey/Action ID");
 		runCmd.option("--manifest", "PATH", "Path to goals.toml (default: discover upward)", "-m");
-		runCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		runCmd.option("--db", "PATH", "Path to the local event file");
 		runCmd.option("--target", "TRIPLE", "Compilation target triple");
 		runCmd.option("--jobs", "N", "Maximum parallel test jobs", "-j");
 		runCmd.flag("--dry-run", "Print planned execution commands without running them");
@@ -318,7 +318,7 @@ class GoalsCommand {
 		runCmd.positional("id", "Optional Goal, Journey, or Action ID to run", false);
 		CLISpec playCmd = CLISpec("play", "Invoke deterministic non-destructive sandbox playback for a Goal, Journey, or Action");
 		playCmd.option("--manifest", "PATH", "Path to goals.toml (default: discover upward)", "-m");
-		playCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		playCmd.option("--db", "PATH", "Path to the local event file");
 		playCmd.option("--variant", "NAME", "Scenario variant to play (default: default)", "", "default");
 		playCmd.flag("--live", "Run visible paced live playback instead of background CI playback");
 		playCmd.option("--pace-ms", "MS", "Delay between playback steps in milliseconds (default: 0 headless, 350 with --live)");
@@ -326,7 +326,7 @@ class GoalsCommand {
 		playCmd.flag("--verbose", "Print commands as they execute", "-v");
 		playCmd.positional("id", "Goal, Journey, or Action ID to play", true);
 		CLISpec uiCmd = CLISpec("ui", "Launch the standalone btrc-goals native dashboard");
-		uiCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		uiCmd.option("--db", "PATH", "Path to the local event file");
 		uiCmd.flag("--dry-run", "Print the btrc-goals launch command without executing it");
 		uiCmd.flag("--verbose", "Print launch command before executing", "-v");
 		uiCmd.positional("dir", "Workspace or multi-repo root directory (default: current directory)", false);

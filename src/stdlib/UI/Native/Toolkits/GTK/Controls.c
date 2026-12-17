@@ -35,6 +35,7 @@ struct BtrcShimControl {
 	double fontSize;
 	bool fontBold;
 	bool tabularDigits;
+	char* colorRule;
 	bool colored;
 	GdkRGBA color;
 	/* A slider's colours. */
@@ -58,27 +59,22 @@ struct BtrcShimControl {
 	PictureCrop crop;
 };
 
-/* Colours BTRC gives one control are rules for that control's own class
- * in one style sheet for the display: per-widget style providers are gone
- * from GTK 4's API. */
-static GtkCssProvider* colors;
-static GHashTable* colorRules;
+static GPtrArray* controlRules(void) {
+	static GPtrArray* rules;
+	if (rules == NULL) { rules = g_ptr_array_new_with_free_func(g_free); }
+	return rules;
+}
 
-static void restyle(BtrcShimControl* control, char* rule) {
-	if (colorRules == NULL) { colorRules = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free); }
+static void** ruleItems(GPtrArray* rules) { return rules->pdata; }
+static unsigned int ruleCount(GPtrArray* rules) { return rules->len; }
+
+static void applyControlSheet(GString* sheet) {
+	static GtkCssProvider* colors;
 	if (colors == NULL) {
 		colors = gtk_css_provider_new();
 		gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(colors), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
 	}
-	if (rule == NULL) { g_hash_table_remove(colorRules, control); }
-	else { g_hash_table_replace(colorRules, control, rule); }
-	GString* sheet = g_string_new(NULL);
-	GHashTableIter rules;
-	gpointer value = NULL;
-	g_hash_table_iter_init(&rules, colorRules);
-	while (g_hash_table_iter_next(&rules, NULL, &value)) { g_string_append(sheet, value); }
 	gtk_css_provider_load_from_string(colors, sheet->str);
-	g_string_free(sheet, TRUE);
 }
 
 static char* className(BtrcShimControl* control) { return g_strdup_printf("btrc-control-%p", (void*)control); }
@@ -91,12 +87,7 @@ static void releaseState(BtrcShimControl* control) {
 	}
 }
 
-static void removeRule(BtrcShimControl* control) {
-	if (colorRules != NULL && g_hash_table_contains(colorRules, control)) { restyle(control, NULL); }
-}
-
 static void reportFocus(BtrcShimControl* control);
-static void restyleSlider(BtrcShimControl* slider);
 static void watchSelectRow(GtkWidget* row, GtkWidget* list);
 static void connectText(BtrcShimControl* control);
 static void connectSwitch(BtrcShimControl* control);
@@ -251,13 +242,6 @@ static void justifyLabel(GtkWidget* label, int alignment) {
 	gtk_label_set_justify(GTK_LABEL(label), justifications[alignment]);
 }
 
-void btrcShimSpinnerSetColor(BtrcShimControl* spinner, bool custom, int red, int green, int blue, int alpha) {
-	char* name = className(spinner);
-	gtk_widget_add_css_class(spinner->widget, name);
-	restyle(spinner, custom ? g_strdup_printf(".%s { color: rgba(%d, %d, %d, %.4f); }", name, colorChannel(red), colorChannel(green), colorChannel(blue), (double)colorChannel(alpha) / 255.0) : NULL);
-	g_free(name);
-}
-
 static GtkWidget* newLevel(void) {
 	GtkWidget* level = gtk_level_bar_new_for_interval(0.0, 1.0);
 	gtk_level_bar_remove_offset_value(GTK_LEVEL_BAR(level), GTK_LEVEL_BAR_OFFSET_LOW);
@@ -315,27 +299,6 @@ static void connectSlider(BtrcShimControl* control) {
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(onSliderKey), control);
 	gtk_widget_add_controller(scale, keys);
-}
-
-static void restyleSlider(BtrcShimControl* slider) {
-	char* name = className(slider);
-	gtk_widget_add_css_class(slider->widget, name);
-	GString* rule = g_string_new(NULL);
-	if (slider->accented) {
-		char* color = gdk_rgba_to_string(&slider->accent);
-		g_string_append_printf(rule, "scale.%s highlight { background-color: %s; } scale.%s slider { background-color: %s; }", name, color, name, color);
-		g_free(color);
-	}
-	if (slider->tracked) {
-		char* color = gdk_rgba_to_string(&slider->track);
-		g_string_append_printf(rule, "scale.%s trough { background-color: %s; }", name, color);
-		g_free(color);
-	}
-	bool empty = rule->len == 0;
-	char* text = g_string_free(rule, FALSE);
-	if (empty) { g_clear_pointer(&text, g_free); }
-	restyle(slider, text);
-	g_free(name);
 }
 
 /* A select: a button that shows the chosen item and opens a list of them.

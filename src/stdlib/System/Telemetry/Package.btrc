@@ -1,4 +1,4 @@
-//! Opt-in local session telemetry stored in a ring-pruned SQLite WAL database.
+//! Opt-in local session telemetry stored in a bounded event journal.
 //!
 //! Telemetry is off by default: recording methods check one boolean and return
 //! immediately when disabled. Enabling it (`Telemetry.setEnabled(true)` or

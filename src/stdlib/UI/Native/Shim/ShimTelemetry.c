@@ -384,16 +384,20 @@ static BtrcShimElfCache* telLinuxLockCache(void) {
 }
 static void telLinuxUnlockCache(void) { pthread_mutex_unlock(&gElfLock); }
 
+_Static_assert(sizeof(BtrcElfHeader) == sizeof(ElfW(Ehdr)), "native ELF header size");
+_Static_assert(sizeof(BtrcElfSection) == sizeof(ElfW(Shdr)), "native ELF section size");
+_Static_assert(sizeof(BtrcElfSymbol32) == sizeof(Elf32_Sym), "ELF32 symbol size");
+_Static_assert(sizeof(BtrcElfSymbol64) == sizeof(Elf64_Sym), "ELF64 symbol size");
+
+static BtrcLoadSegment telLinuxSegment(const void* headers, size_t index) {
+	const ElfW(Phdr)* header = &((const ElfW(Phdr)*)headers)[index];
+	if (header->p_type != PT_LOAD) { return (BtrcLoadSegment){0}; }
+	return (BtrcLoadSegment){header->p_vaddr, header->p_memsz};
+}
+
 static int btrcShimElfFindModule(struct dl_phdr_info* info, size_t size, void* data) {
 	(void)size;
-	for (ElfW(Half) i = 0; i < info->dlpi_phnum; i++) {
-		const ElfW(Phdr)* ph = &info->dlpi_phdr[i];
-		if (ph->p_type == PT_LOAD && telemetrySelectImage(data, info->dlpi_name,
-				(uintptr_t)info->dlpi_addr, (uintptr_t)ph->p_vaddr, (uintptr_t)ph->p_memsz)) {
-			return 1;
-		}
-	}
-	return 0;
+	return telemetryMatchImage(data, info->dlpi_name, info->dlpi_addr, info->dlpi_phdr, info->dlpi_phnum);
 }
 
 static bool telLinuxFindImage(BtrcTelemetryImage* image) {
@@ -407,36 +411,6 @@ static int telLinuxRead(int fd, uint64_t offset, void* out, size_t bytes) {
 	if ((off_t)offset < 0 || (uint64_t)(off_t)offset != offset) { return 0; }
 	ssize_t n = pread(fd, out, bytes, (off_t)offset);
 	return n < 0 ? (errno == EINTR ? -1 : 0) : (int)n;
-}
-
-static bool telLinuxHeader(BtrcShimElfFile* file) {
-	ElfW(Ehdr) h;
-	if (!btrcShimElfRead(file->fd, 0, &h, sizeof(h)) || memcmp(h.e_ident, ELFMAG, SELFMAG) != 0 ||
-		h.e_ident[EI_CLASS] != (sizeof(void*) == 8 ? ELFCLASS64 : ELFCLASS32) ||
-		h.e_shentsize != sizeof(ElfW(Shdr))) { return false; }
-	file->offset = h.e_shoff;
-	file->count = h.e_shnum;
-	file->namesIndex = h.e_shstrndx;
-	file->stride = sizeof(ElfW(Shdr));
-	return true;
-}
-
-static BtrcElfSection telLinuxSection(const void* sections, unsigned int index) {
-	const ElfW(Shdr)* section = &((const ElfW(Shdr)*)sections)[index];
-	return (BtrcElfSection){
-		.offset = section->sh_offset, .size = section->sh_size, .name = section->sh_name,
-		.type = section->sh_type, .link = section->sh_link,
-		.symbolLayout = section->sh_entsize == sizeof(ElfW(Sym)),
-		.symbolCount = (size_t)(section->sh_size / sizeof(ElfW(Sym))),
-	};
-}
-
-static int telLinuxSymbol(const void* table, size_t index, BtrcShimElfSymbol* symbol) {
-	const ElfW(Sym)* entry = &((const ElfW(Sym)*)table)[index];
-	symbol->start = (uintptr_t)entry->st_value;
-	symbol->size = (uintptr_t)entry->st_size;
-	symbol->name = entry->st_name;
-	return entry->st_shndx == SHN_UNDEF ? -1 : ELF64_ST_TYPE(entry->st_info);
 }
 
 static void telLinuxSort(BtrcShimElfSymbol* symbols, size_t count) {

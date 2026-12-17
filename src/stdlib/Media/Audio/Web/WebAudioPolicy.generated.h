@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <stdatomic.h>
 
 #ifndef BTRC_FWD_BtrcDuplexInput
 #define BTRC_FWD_BtrcDuplexInput
@@ -40,6 +41,14 @@ typedef struct WebWorklet WebWorklet;
 #define BTRC_FWD_btrc_Span_float
 typedef struct btrc_Span_float btrc_Span_float;
 #endif
+
+enum {
+    WebAudioPolicy___btrc_atomic_lock_free_btrc_Atomic_int = (1 / (ATOMIC_INT_LOCK_FREE == 2))
+};
+
+enum {
+    WebAudioPolicy___btrc_atomic_lock_free_btrc_ZQgb12_41746f6d6963k1t52_b36_756e7369676e6564206c6f6e67206c6f6e67p0n0o0a0q0k0 = (1 / (ATOMIC_LLONG_LOCK_FREE == 2))
+};
 
 enum {
     WEB_OK = 0,
@@ -117,7 +126,11 @@ struct BtrcDuplexAttempt {
 };
 
 struct BtrcWebAudioSession {
-    void* gate;
+    struct BtrcWebAudioCallback* callback;
+    _Atomic(int)* running;
+    _Atomic(int)* active;
+    _Atomic(int)* fault;
+    _Atomic(unsigned long long)* frame;
     int slot;
     int inputs;
     int outputs;
@@ -944,6 +957,10 @@ int btrcWebAudioOpen(int inputs, int outputs, int rate, int frames, int exclusiv
     if (session == NULL) {
         return WEB_FAILED;
     }
+    (void)(atomic_init((&session->running[0]), 0));
+    (void)(atomic_init((&session->active[0]), 0));
+    (void)(atomic_init((&session->fault[0]), WEB_OK));
+    (void)(atomic_init((&session->frame[0]), 0ULL));
     (void)((session->slot = slot));
     (void)((session->inputs = inputs));
     (void)((session->outputs = outputs));
@@ -977,29 +994,18 @@ int btrcWebAudioOpen(int inputs, int outputs, int rate, int frames, int exclusiv
         (void)(webDestroy(session));
         return WEB_FAILED;
     }
-    unsigned long long next = webEpochLoad();
-    while (1) {
-        bool __btrc_cond_value_17;
-        __btrc_cond_value_17 = (!(!(next != 0ULL)));
-        if (__btrc_cond_value_17) {
-            bool __btrc_call_result_18;
-            (void)((__btrc_call_result_18 = webEpochClaim((&next))));
-            __btrc_cond_value_17 = (!(!(!__btrc_call_result_18)));
-        }
-        if (!__btrc_cond_value_17) {
-            break;
-        }
-        {
-        }
+    _Atomic(unsigned long long)* epochs = webEpochCounter();
+    unsigned long long next = atomic_load_explicit((&epochs[0]), memory_order_relaxed);
+    while ((next != 0ULL) && (!atomic_compare_exchange_weak_explicit((&epochs[0]), (&next), (next + 1ULL), memory_order_relaxed, memory_order_relaxed))) {
     }
     if (next == 0ULL) {
         (void)(webDestroy(session));
         return WEB_FAILED;
     }
     (void)((session->epoch = next));
-    BtrcWebAudioSession** __btrc_storage_receiver_19;
-    int __btrc_storage_index_20;
-    (void)(((__btrc_storage_receiver_19 = registry->slots), (__btrc_storage_index_20 = slot), (__btrc_storage_receiver_19[__btrc_storage_index_20] = session)));
+    BtrcWebAudioSession** __btrc_storage_receiver_17;
+    int __btrc_storage_index_18;
+    (void)(((__btrc_storage_receiver_17 = registry->slots), (__btrc_storage_index_18 = slot), (__btrc_storage_receiver_17[__btrc_storage_index_18] = session)));
     (void)(((*epoch) = next));
     (void)(((*result) = session));
     return WEB_OK;
@@ -1021,13 +1027,13 @@ int btrcWebAudioSetCallback(BtrcWebAudioSession* session, const void* data, unsi
     __btrc_cond_value_4 = (!(!__btrc_cond_value_5));
     if (!__btrc_cond_value_4) {
         bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = webBound(session->gate)));
+        (void)((__btrc_call_result_6 = webBound(session->callback)));
         __btrc_cond_value_4 = (!(!__btrc_call_result_6));
     }
     if (__btrc_cond_value_4) {
         return WEB_INVALID;
     }
-    (void)(webInstall(session->gate, data));
+    (void)(webInstall(session->callback, data));
     return WEB_OK;
 }
 
@@ -1052,21 +1058,15 @@ static inline WebWorklet webPlan(const BtrcWebAudioSession* session) {
 }
 
 int btrcWebAudioStart(BtrcWebAudioSession* session) {
+    int idle = 0;
     bool __btrc_cond_value_1;
-    bool __btrc_cond_value_2;
-    __btrc_cond_value_2 = (!(!(session == NULL)));
-    if (!__btrc_cond_value_2) {
-        bool __btrc_call_result_3;
-        (void)((__btrc_call_result_3 = webBound(session->gate)));
-        __btrc_cond_value_2 = (!(!(!__btrc_call_result_3)));
-    }
-    __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
+    __btrc_cond_value_1 = (!(!(session == NULL)));
     if (!__btrc_cond_value_1) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = webAdmit(session->gate)));
-        __btrc_cond_value_1 = (!(!(!__btrc_call_result_4)));
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = webBound(session->callback)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
     }
-    if (__btrc_cond_value_1) {
+    if (__btrc_cond_value_1 || (!atomic_compare_exchange_strong_explicit((&session->running[0]), (&idle), 1, memory_order_acq_rel, memory_order_acquire))) {
         return WEB_WRONG_STATE;
     }
     WebWorklet plan = webPlan(session);
@@ -1080,15 +1080,7 @@ int btrcWebAudioStart(BtrcWebAudioSession* session) {
 }
 
 int btrcWebAudioFault(BtrcWebAudioSession* session) {
-    int __btrc_cond_value_1;
-    if (session == NULL) {
-        __btrc_cond_value_1 = WEB_INVALID;
-    } else {
-        int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = webFault(session->gate)));
-        __btrc_cond_value_1 = __btrc_call_result_2;
-    }
-    return __btrc_cond_value_1;
+    return ((session == NULL) ? WEB_INVALID : atomic_load_explicit((&session->fault[0]), memory_order_acquire));
 }
 
 unsigned long long btrcWebAudioEpoch(BtrcWebAudioSession* session) {
@@ -1107,7 +1099,7 @@ int btrcWebAudioStop(BtrcWebAudioSession* session) {
     if (session == NULL) {
         return WEB_INVALID;
     }
-    (void)(webSuspend(session->gate));
+    (void)(atomic_store_explicit((&session->running[0]), 0, memory_order_release));
     (void)(webStopWorklet(session->slot));
     return WEB_OK;
 }
@@ -1116,27 +1108,23 @@ int btrcWebAudioClose(BtrcWebAudioSession* session) {
     if (session == NULL) {
         return WEB_OK;
     }
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = webRunning(session->gate)));
-    if (__btrc_call_result_1) {
+    if (atomic_load_explicit((&session->running[0]), memory_order_acquire) != 0) {
         (void)(btrcWebAudioStop(session));
     }
-    bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = webBusy(session->gate)));
-    if (__btrc_call_result_2) {
+    if (atomic_load_explicit((&session->active[0]), memory_order_acquire) != 0) {
         return WEB_BUSY;
     }
     WebRegistry* registry = webRegistry();
-    BtrcWebAudioSession* __btrc_call_operand_3;
-    BtrcWebAudioSession* __btrc_call_operand_4;
-    bool __btrc_call_result_5;
-    (void)((__btrc_call_operand_3 = webLookup(registry, session->slot)));
-    (void)((__btrc_call_operand_4 = session));
-    (void)((__btrc_call_result_5 = (((const void*)__btrc_call_operand_3) == ((const void*)__btrc_call_operand_4))));
-    if (__btrc_call_result_5) {
-        BtrcWebAudioSession** __btrc_storage_receiver_6;
-        int __btrc_storage_index_7;
-        (void)(((__btrc_storage_receiver_6 = registry->slots), (__btrc_storage_index_7 = session->slot), (__btrc_storage_receiver_6[__btrc_storage_index_7] = NULL)));
+    BtrcWebAudioSession* __btrc_call_operand_1;
+    BtrcWebAudioSession* __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = webLookup(registry, session->slot)));
+    (void)((__btrc_call_operand_2 = session));
+    (void)((__btrc_call_result_3 = (((const void*)__btrc_call_operand_1) == ((const void*)__btrc_call_operand_2))));
+    if (__btrc_call_result_3) {
+        BtrcWebAudioSession** __btrc_storage_receiver_4;
+        int __btrc_storage_index_5;
+        (void)(((__btrc_storage_receiver_4 = registry->slots), (__btrc_storage_index_5 = session->slot), (__btrc_storage_receiver_4[__btrc_storage_index_5] = NULL)));
     }
     (void)(webDestroy(session));
     return WEB_OK;
@@ -1162,36 +1150,32 @@ static inline int webRefillBlocks(const BtrcWebAudioSession* session, int write,
 
 static inline void webReport(BtrcWebAudioSession* session, int status) {
     if ((session != NULL) && (status > WEB_OK)) {
-        (void)(webSetFault(session->gate, status));
+        (void)(atomic_store_explicit((&session->fault[0]), status, memory_order_release));
     }
-    return;
 }
 
 int btrcWebAudioDriveQuantum(BtrcWebAudioSession* session, const float* input, float* output, int frames, double seconds, unsigned int flags) {
     if (((session == NULL) || (output == NULL)) || (frames <= 0)) {
         return 0;
     }
-    void* gate = session->gate;
-    (void)(webEnter(gate));
+    (void)(atomic_fetch_add_explicit((&session->active[0]), 1, memory_order_acq_rel));
     int inputs = session->inputs;
     int outputs = session->outputs;
     (void)(WebAudioPolicy___btrc_span_fill_btrc_Span_float((btrc_Span_float){.data = output, .length = (((size_t)frames) * ((size_t)outputs))}, 0.0f));
     int offset = 0;
     bool __btrc_cond_value_8;
     bool __btrc_cond_value_9;
-    bool __btrc_call_result_10;
-    (void)((__btrc_call_result_10 = webRunning(gate)));
-    __btrc_cond_value_9 = (!(!__btrc_call_result_10));
+    __btrc_cond_value_9 = (!(!(atomic_load_explicit((&session->running[0]), memory_order_acquire) != 0)));
     if (__btrc_cond_value_9) {
-        bool __btrc_call_result_11;
-        (void)((__btrc_call_result_11 = webBound(gate)));
-        __btrc_cond_value_9 = (!(!__btrc_call_result_11));
+        bool __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = webBound(session->callback)));
+        __btrc_cond_value_9 = (!(!__btrc_call_result_10));
     }
     __btrc_cond_value_8 = (!(!__btrc_cond_value_9));
     if (__btrc_cond_value_8) {
-        int __btrc_call_result_12;
-        (void)((__btrc_call_result_12 = webFault(gate)));
-        __btrc_cond_value_8 = (!(!(__btrc_call_result_12 == WEB_OK)));
+        int __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = btrcWebAudioFault(session)));
+        __btrc_cond_value_8 = (!(!(__btrc_call_result_11 == WEB_OK)));
     }
     if (__btrc_cond_value_8) {
         double ns = (seconds * 1000000000.0);
@@ -1201,7 +1185,7 @@ int btrcWebAudioDriveQuantum(BtrcWebAudioSession* session, const float* input, f
             if (count > session->frames) {
                 (void)((count = session->frames));
             }
-            unsigned long long position = webAdvance(gate, count);
+            unsigned long long position = atomic_fetch_add_explicit((&session->frame[0]), ((unsigned long long)count), memory_order_relaxed);
             const float* samples = NULL;
             if ((inputs > 0) && (input != NULL)) {
                 (void)((samples = (input + (((size_t)offset) * ((size_t)inputs)))));
@@ -1215,14 +1199,14 @@ int btrcWebAudioDriveQuantum(BtrcWebAudioSession* session, const float* input, f
             (void)((__btrc_call_operand_2 = ((unsigned long long)__btrc_call_result_4)));
             (void)((__btrc_call_result_3 = (__btrc_call_operand_1 + __btrc_call_operand_2)));
             unsigned long long host = __btrc_call_result_3;
-            (void)(webProcess(gate, samples, (output + (((size_t)offset) * ((size_t)outputs))), count, inputs, outputs, ((offset == 0) ? flags : 0U), ((inputs > 0) ? position : 0ULL), position, host));
+            (void)(webProcess(session->callback, samples, (output + (((size_t)offset) * ((size_t)outputs))), count, inputs, outputs, ((offset == 0) ? flags : 0U), ((inputs > 0) ? position : 0ULL), position, host));
             int __btrc_update_old_5;
             int __btrc_update_rhs_6;
             int __btrc_update_new_7;
             (void)(((__btrc_update_old_5 = offset), (__btrc_update_rhs_6 = count), (__btrc_update_new_7 = (__btrc_update_old_5 + __btrc_update_rhs_6)), (offset = __btrc_update_new_7), __btrc_update_new_7));
         }
     }
-    (void)(webLeave(gate));
+    (void)(atomic_fetch_sub_explicit((&session->active[0]), 1, memory_order_release));
     return offset;
 }
 

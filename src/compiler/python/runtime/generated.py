@@ -3475,21 +3475,24 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         realtime_effect='unknown',
     ),
     GeneratedRuntimeHelperRow(
-        category='string',
-        name='__btrc_charToString',
+        category='cycles',
+        name='__btrc_cycle_require_unowned',
         c_source=(
-            'static inline char* __btrc_charToString(char value) {\n    char* result ='
-            ' __btrc_string_alloc(1);\n    char* __btrc_storage_receiver_1;\n    int __'
-            'btrc_storage_index_2;\n    (void)(((__btrc_storage_receiver_1 = result), '
-            '(__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_'
-            'index_2] = value)));\n    return result;\n}'
+            'static inline void __btrc_cycle_require_unowned(int live, int references'
+            ', int edges, const void* incoming, const void* next) {\n    if (((((live '
+            '== 0) || (references != 0)) || (edges != 0)) || (incoming != NULL)) || ('
+            'next != NULL)) {\n        (void)(__btrc_runtime_fatal("btrc: invalid ARC '
+            'enqueue"));\n    }\n    return;\n}'
         ),
-        depends_on=('__btrc_string_alloc',),
-        required_headers=(),
+        depends_on=('__btrc_runtime_fatal',),
+        required_headers=('stddef.h',),
         provided_types=(),
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
     ),
     GeneratedRuntimeHelperRow(
         category='alloc',
@@ -3767,37 +3770,36 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'C_UNLIKELY(__btrc_x) __builtin_expect(!!(__btrc_x), 0)\n#else\n#define __B'
             'TRC_ARC_BIAS_UNUSED\n#define __BTRC_ARC_BIAS_COLD\n#define __BTRC_ARC_NOIN'
             'LINE\n#define __BTRC_ARC_LIKELY(__btrc_x) (__btrc_x)\n#define __BTRC_ARC_U'
-            'NLIKELY(__btrc_x) (__btrc_x)\n#endif\ntypedef struct __btrc_arc_type __btr'
-            'c_arc_type;\ntypedef BtrcCycleIncoming __btrc_arc_incoming;\ntypedef enum '
-            '{\n    __BTRC_ARC_LIVE = 1,\n    __BTRC_ARC_QUEUED = 2,\n    __BTRC_ARC_DES'
-            'TROYING = 3\n} __btrc_arc_state;\ntypedef struct __btrc_arc_header {\n    _'
-            '_btrc_arc_count rc;\n    __btrc_arc_count edge_rc;\n    /* One current inc'
-            'oming-edge owner, or self as a full-snapshot sentinel. */\n    __BTRC_ARC'
-            '_AT(void*) live_witness;\n    const __btrc_arc_type* type;\n    __btrc_arc'
-            '_incoming* incoming;\n    void* deferred_next;\n    unsigned char suppress'
-            '_hook;\n    __BTRC_ARC_AT(unsigned char) in_suspects;\n    /* Bit 15: per-'
-            'object edge spinlock; bits 0..14: active witness-walk pins. */\n    __BTR'
-            'C_ARC_AT(unsigned short) pin_lock;\n    __BTRC_ARC_AT(int) state;\n    __B'
-            'TRC_ARC_AT(unsigned char) witness_root;\n    /* Guarded by obj_lock: 1 wh'
-            "ile object holds a +1 pin in owner's merge queue. */\n    unsigned char b"
-            'ias_queued;\n    /* Owner-thread biased strong reference delta (relaxed R'
-            '/W by live owner). */\n    __BTRC_ARC_AT(unsigned short) biased_rc;\n    /'
-            '* 0=UNCLAIMED, (tid<<2)|1=OWNED, (tid<<2)|2=MERGING, (tid<<2)|3=CLAIMING'
-            ', ~0u=SHARED. */\n    __BTRC_ARC_AT(unsigned int) bias_owner;\n    __BTRC_'
-            'ARC_AT(unsigned long long) live_epoch;\n} __btrc_arc_header;\ntypedef void'
-            ' (*__btrc_destroy_fn)(void*);\ntypedef void* (*__btrc_arc_slot_access_fn)'
-            '(\n    volatile void*, void*, void*, int);\ntypedef void (*__btrc_field_vi'
-            'sit_fn)(\n    volatile void*, __btrc_arc_slot_access_fn,\n    const __btrc'
-            '_arc_type*, void*);\ntypedef void (*__btrc_visit_fn)(\n    void*, __btrc_f'
-            'ield_visit_fn, void*);\ntypedef struct {\n    __btrc_visit_fn visit;\n    _'
-            '_btrc_destroy_fn destroy;\n} __btrc_cycle_callbacks;\ntypedef void (*__btr'
-            'c_hook_fn)(void*);\ntypedef int (*__btrc_hook_guard_fn)(\n    __btrc_hook_'
-            'fn, void*, char*, size_t);\ntypedef void (*__btrc_raise_fn)(const char*);'
-            '\ntypedef BtrcInterfaceEntry __btrc_interface_entry;\nstruct __btrc_arc_ty'
-            'pe {\n    __btrc_visit_fn visit;\n    __btrc_destroy_fn destroy;\n    __btr'
-            'c_hook_fn hook;\n    __btrc_hook_guard_fn guard;\n    __btrc_raise_fn rais'
-            'e;\n    const __btrc_interface_entry* interfaces;\n    size_t interface_co'
-            'unt;\n};'
+            'NLIKELY(__btrc_x) (__btrc_x)\n#endif\ntypedef struct BtrcArcType __btrc_ar'
+            'c_type;\ntypedef BtrcCycleIncoming __btrc_arc_incoming;\ntypedef enum {\n  '
+            '  __BTRC_ARC_LIVE = 1,\n    __BTRC_ARC_QUEUED = 2,\n    __BTRC_ARC_DESTROY'
+            'ING = 3\n} __btrc_arc_state;\ntypedef struct __btrc_arc_header {\n    __btr'
+            'c_arc_count rc;\n    __btrc_arc_count edge_rc;\n    /* One current incomin'
+            'g-edge owner, or self as a full-snapshot sentinel. */\n    __BTRC_ARC_AT('
+            'void*) live_witness;\n    const __btrc_arc_type* type;\n    __btrc_arc_inc'
+            'oming* incoming;\n    void* deferred_next;\n    unsigned char suppress_hoo'
+            'k;\n    __BTRC_ARC_AT(unsigned char) in_suspects;\n    /* Bit 15: per-obje'
+            'ct edge spinlock; bits 0..14: active witness-walk pins. */\n    __BTRC_AR'
+            'C_AT(unsigned short) pin_lock;\n    __BTRC_ARC_AT(int) state;\n    __BTRC_'
+            'ARC_AT(unsigned char) witness_root;\n    /* Guarded by obj_lock: 1 while '
+            "object holds a +1 pin in owner's merge queue. */\n    unsigned char bias_"
+            'queued;\n    /* Owner-thread biased strong reference delta (relaxed R/W b'
+            'y live owner). */\n    __BTRC_ARC_AT(unsigned short) biased_rc;\n    /* 0='
+            'UNCLAIMED, (tid<<2)|1=OWNED, (tid<<2)|2=MERGING, (tid<<2)|3=CLAIMING, ~0'
+            'u=SHARED. */\n    __BTRC_ARC_AT(unsigned int) bias_owner;\n    __BTRC_ARC_'
+            'AT(unsigned long long) live_epoch;\n} __btrc_arc_header;\ntypedef void (*_'
+            '_btrc_destroy_fn)(void*);\ntypedef void* (*__btrc_arc_slot_access_fn)(\n  '
+            '  volatile void*, void*, void*, int);\ntypedef void (*__btrc_field_visit_'
+            'fn)(\n    volatile void*, __btrc_arc_slot_access_fn,\n    const __btrc_arc'
+            '_type*, void*);\ntypedef void (*__btrc_visit_fn)(\n    void*, __btrc_field'
+            '_visit_fn, void*);\ntypedef struct {\n    __btrc_visit_fn visit;\n    __btr'
+            'c_destroy_fn destroy;\n} __btrc_cycle_callbacks;\ntypedef void (*__btrc_ho'
+            'ok_fn)(void*);\ntypedef int (*__btrc_hook_guard_fn)(\n    __btrc_hook_fn, '
+            'void*, char*, size_t);\ntypedef void (*__btrc_raise_fn)(const char*);\ntyp'
+            'edef BtrcInterfaceEntry __btrc_interface_entry;\nstruct BtrcArcType {\n   '
+            ' __btrc_visit_fn visit;\n    __btrc_destroy_fn destroy;\n    __btrc_hook_f'
+            'n hook;\n    __btrc_hook_guard_fn guard;\n    __btrc_raise_fn raise;\n    c'
+            'onst __btrc_interface_entry* interfaces;\n    size_t interface_count;\n};'
         ),
         depends_on=('__btrc_ArcMetadata_types', '__btrc_CyclePolicy_types'),
         required_headers=('stdatomic.h',),
@@ -3819,37 +3821,37 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'fine __BTRC_ARC_UNLIKELY(__btrc_x) __builtin_expect(!!(__btrc_x), 0)\n#el'
             'se\n#define __BTRC_ARC_BIAS_UNUSED\n#define __BTRC_ARC_BIAS_COLD\n#define _'
             '_BTRC_ARC_NOINLINE\n#define __BTRC_ARC_LIKELY(__btrc_x) (__btrc_x)\n#defin'
-            'e __BTRC_ARC_UNLIKELY(__btrc_x) (__btrc_x)\n#endif\ntypedef struct __btrc_'
-            'arc_type __btrc_arc_type;\ntypedef BtrcCycleIncoming __btrc_arc_incoming;'
-            '\ntypedef enum {\n    __BTRC_ARC_LIVE = 1,\n    __BTRC_ARC_QUEUED = 2,\n    '
-            '__BTRC_ARC_DESTROYING = 3\n} __btrc_arc_state;\ntypedef struct __btrc_arc_'
-            'header {\n    __btrc_arc_count rc;\n    __btrc_arc_count edge_rc;\n    /* O'
-            'ne current incoming-edge owner, or self as a full-snapshot sentinel. */\n'
-            '    __BTRC_ARC_AT(void*) live_witness;\n    const __btrc_arc_type* type;\n'
-            '    __btrc_arc_incoming* incoming;\n    void* deferred_next;\n    unsigned'
-            ' char suppress_hook;\n    __BTRC_ARC_AT(unsigned char) in_suspects;\n    /'
-            '* Bit 15: per-object edge spinlock; bits 0..14: active witness-walk pins'
-            '. */\n    __BTRC_ARC_AT(unsigned short) pin_lock;\n    __BTRC_ARC_AT(int) '
-            'state;\n    __BTRC_ARC_AT(unsigned char) witness_root;\n    /* Guarded by '
-            "obj_lock: 1 while object holds a +1 pin in owner's merge queue. */\n    u"
-            'nsigned char bias_queued;\n    /* Owner-thread biased strong reference de'
-            'lta (relaxed R/W by live owner). */\n    __BTRC_ARC_AT(unsigned short) bi'
-            'ased_rc;\n    /* 0=UNCLAIMED, (tid<<2)|1=OWNED, (tid<<2)|2=MERGING, (tid<'
-            '<2)|3=CLAIMING, ~0u=SHARED. */\n    __BTRC_ARC_AT(unsigned int) bias_owne'
-            'r;\n    __BTRC_ARC_AT(unsigned long long) live_epoch;\n} __btrc_arc_header'
-            ';\ntypedef void (*__btrc_destroy_fn)(void*);\ntypedef void* (*__btrc_arc_s'
-            'lot_access_fn)(\n    volatile void*, void*, void*, int);\ntypedef void (*_'
-            '_btrc_field_visit_fn)(\n    volatile void*, __btrc_arc_slot_access_fn,\n  '
-            '  const __btrc_arc_type*, void*);\ntypedef void (*__btrc_visit_fn)(\n    v'
-            'oid*, __btrc_field_visit_fn, void*);\ntypedef struct {\n    __btrc_visit_f'
-            'n visit;\n    __btrc_destroy_fn destroy;\n} __btrc_cycle_callbacks;\ntypede'
-            'f void (*__btrc_hook_fn)(void*);\ntypedef int (*__btrc_hook_guard_fn)(\n  '
-            '  __btrc_hook_fn, void*, char*, size_t);\ntypedef void (*__btrc_raise_fn)'
-            '(const char*);\ntypedef BtrcInterfaceEntry __btrc_interface_entry;\nstruct'
-            ' __btrc_arc_type {\n    __btrc_visit_fn visit;\n    __btrc_destroy_fn dest'
-            'roy;\n    __btrc_hook_fn hook;\n    __btrc_hook_guard_fn guard;\n    __btrc'
-            '_raise_fn raise;\n    const __btrc_interface_entry* interfaces;\n    size_'
-            't interface_count;\n};'
+            'e __BTRC_ARC_UNLIKELY(__btrc_x) (__btrc_x)\n#endif\ntypedef struct BtrcArc'
+            'Type __btrc_arc_type;\ntypedef BtrcCycleIncoming __btrc_arc_incoming;\ntyp'
+            'edef enum {\n    __BTRC_ARC_LIVE = 1,\n    __BTRC_ARC_QUEUED = 2,\n    __BT'
+            'RC_ARC_DESTROYING = 3\n} __btrc_arc_state;\ntypedef struct __btrc_arc_head'
+            'er {\n    __btrc_arc_count rc;\n    __btrc_arc_count edge_rc;\n    /* One c'
+            'urrent incoming-edge owner, or self as a full-snapshot sentinel. */\n    '
+            '__BTRC_ARC_AT(void*) live_witness;\n    const __btrc_arc_type* type;\n    '
+            '__btrc_arc_incoming* incoming;\n    void* deferred_next;\n    unsigned cha'
+            'r suppress_hook;\n    __BTRC_ARC_AT(unsigned char) in_suspects;\n    /* Bi'
+            't 15: per-object edge spinlock; bits 0..14: active witness-walk pins. */'
+            '\n    __BTRC_ARC_AT(unsigned short) pin_lock;\n    __BTRC_ARC_AT(int) stat'
+            'e;\n    __BTRC_ARC_AT(unsigned char) witness_root;\n    /* Guarded by obj_'
+            "lock: 1 while object holds a +1 pin in owner's merge queue. */\n    unsig"
+            'ned char bias_queued;\n    /* Owner-thread biased strong reference delta '
+            '(relaxed R/W by live owner). */\n    __BTRC_ARC_AT(unsigned short) biased'
+            '_rc;\n    /* 0=UNCLAIMED, (tid<<2)|1=OWNED, (tid<<2)|2=MERGING, (tid<<2)|'
+            '3=CLAIMING, ~0u=SHARED. */\n    __BTRC_ARC_AT(unsigned int) bias_owner;\n '
+            '   __BTRC_ARC_AT(unsigned long long) live_epoch;\n} __btrc_arc_header;\nty'
+            'pedef void (*__btrc_destroy_fn)(void*);\ntypedef void* (*__btrc_arc_slot_'
+            'access_fn)(\n    volatile void*, void*, void*, int);\ntypedef void (*__btr'
+            'c_field_visit_fn)(\n    volatile void*, __btrc_arc_slot_access_fn,\n    co'
+            'nst __btrc_arc_type*, void*);\ntypedef void (*__btrc_visit_fn)(\n    void*'
+            ', __btrc_field_visit_fn, void*);\ntypedef struct {\n    __btrc_visit_fn vi'
+            'sit;\n    __btrc_destroy_fn destroy;\n} __btrc_cycle_callbacks;\ntypedef vo'
+            'id (*__btrc_hook_fn)(void*);\ntypedef int (*__btrc_hook_guard_fn)(\n    __'
+            'btrc_hook_fn, void*, char*, size_t);\ntypedef void (*__btrc_raise_fn)(con'
+            'st char*);\ntypedef BtrcInterfaceEntry __btrc_interface_entry;\nstruct Btr'
+            'cArcType {\n    __btrc_visit_fn visit;\n    __btrc_destroy_fn destroy;\n   '
+            ' __btrc_hook_fn hook;\n    __btrc_hook_guard_fn guard;\n    __btrc_raise_f'
+            'n raise;\n    const __btrc_interface_entry* interfaces;\n    size_t interf'
+            'ace_count;\n};'
         ),
         single_threaded_c_source=(
             '/* Type-erased ARC metadata shared by ownership paths. Macro parameters '
@@ -3865,37 +3867,37 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'fine __BTRC_ARC_UNLIKELY(__btrc_x) __builtin_expect(!!(__btrc_x), 0)\n#el'
             'se\n#define __BTRC_ARC_BIAS_UNUSED\n#define __BTRC_ARC_BIAS_COLD\n#define _'
             '_BTRC_ARC_NOINLINE\n#define __BTRC_ARC_LIKELY(__btrc_x) (__btrc_x)\n#defin'
-            'e __BTRC_ARC_UNLIKELY(__btrc_x) (__btrc_x)\n#endif\ntypedef struct __btrc_'
-            'arc_type __btrc_arc_type;\ntypedef BtrcCycleIncoming __btrc_arc_incoming;'
-            '\ntypedef enum {\n    __BTRC_ARC_LIVE = 1,\n    __BTRC_ARC_QUEUED = 2,\n    '
-            '__BTRC_ARC_DESTROYING = 3\n} __btrc_arc_state;\ntypedef struct __btrc_arc_'
-            'header {\n    __btrc_arc_count rc;\n    __btrc_arc_count edge_rc;\n    /* O'
-            'ne current incoming-edge owner, or self as a full-snapshot sentinel. */\n'
-            '    __BTRC_ARC_AT(void*) live_witness;\n    const __btrc_arc_type* type;\n'
-            '    __btrc_arc_incoming* incoming;\n    void* deferred_next;\n    unsigned'
-            ' char suppress_hook;\n    __BTRC_ARC_AT(unsigned char) in_suspects;\n    /'
-            '* Bit 15: per-object edge spinlock; bits 0..14: active witness-walk pins'
-            '. */\n    __BTRC_ARC_AT(unsigned short) pin_lock;\n    __BTRC_ARC_AT(int) '
-            'state;\n    __BTRC_ARC_AT(unsigned char) witness_root;\n    /* Guarded by '
-            "obj_lock: 1 while object holds a +1 pin in owner's merge queue. */\n    u"
-            'nsigned char bias_queued;\n    /* Owner-thread biased strong reference de'
-            'lta (relaxed R/W by live owner). */\n    __BTRC_ARC_AT(unsigned short) bi'
-            'ased_rc;\n    /* 0=UNCLAIMED, (tid<<2)|1=OWNED, (tid<<2)|2=MERGING, (tid<'
-            '<2)|3=CLAIMING, ~0u=SHARED. */\n    __BTRC_ARC_AT(unsigned int) bias_owne'
-            'r;\n    __BTRC_ARC_AT(unsigned long long) live_epoch;\n} __btrc_arc_header'
-            ';\ntypedef void (*__btrc_destroy_fn)(void*);\ntypedef void* (*__btrc_arc_s'
-            'lot_access_fn)(\n    volatile void*, void*, void*, int);\ntypedef void (*_'
-            '_btrc_field_visit_fn)(\n    volatile void*, __btrc_arc_slot_access_fn,\n  '
-            '  const __btrc_arc_type*, void*);\ntypedef void (*__btrc_visit_fn)(\n    v'
-            'oid*, __btrc_field_visit_fn, void*);\ntypedef struct {\n    __btrc_visit_f'
-            'n visit;\n    __btrc_destroy_fn destroy;\n} __btrc_cycle_callbacks;\ntypede'
-            'f void (*__btrc_hook_fn)(void*);\ntypedef int (*__btrc_hook_guard_fn)(\n  '
-            '  __btrc_hook_fn, void*, char*, size_t);\ntypedef void (*__btrc_raise_fn)'
-            '(const char*);\ntypedef BtrcInterfaceEntry __btrc_interface_entry;\nstruct'
-            ' __btrc_arc_type {\n    __btrc_visit_fn visit;\n    __btrc_destroy_fn dest'
-            'roy;\n    __btrc_hook_fn hook;\n    __btrc_hook_guard_fn guard;\n    __btrc'
-            '_raise_fn raise;\n    const __btrc_interface_entry* interfaces;\n    size_'
-            't interface_count;\n};'
+            'e __BTRC_ARC_UNLIKELY(__btrc_x) (__btrc_x)\n#endif\ntypedef struct BtrcArc'
+            'Type __btrc_arc_type;\ntypedef BtrcCycleIncoming __btrc_arc_incoming;\ntyp'
+            'edef enum {\n    __BTRC_ARC_LIVE = 1,\n    __BTRC_ARC_QUEUED = 2,\n    __BT'
+            'RC_ARC_DESTROYING = 3\n} __btrc_arc_state;\ntypedef struct __btrc_arc_head'
+            'er {\n    __btrc_arc_count rc;\n    __btrc_arc_count edge_rc;\n    /* One c'
+            'urrent incoming-edge owner, or self as a full-snapshot sentinel. */\n    '
+            '__BTRC_ARC_AT(void*) live_witness;\n    const __btrc_arc_type* type;\n    '
+            '__btrc_arc_incoming* incoming;\n    void* deferred_next;\n    unsigned cha'
+            'r suppress_hook;\n    __BTRC_ARC_AT(unsigned char) in_suspects;\n    /* Bi'
+            't 15: per-object edge spinlock; bits 0..14: active witness-walk pins. */'
+            '\n    __BTRC_ARC_AT(unsigned short) pin_lock;\n    __BTRC_ARC_AT(int) stat'
+            'e;\n    __BTRC_ARC_AT(unsigned char) witness_root;\n    /* Guarded by obj_'
+            "lock: 1 while object holds a +1 pin in owner's merge queue. */\n    unsig"
+            'ned char bias_queued;\n    /* Owner-thread biased strong reference delta '
+            '(relaxed R/W by live owner). */\n    __BTRC_ARC_AT(unsigned short) biased'
+            '_rc;\n    /* 0=UNCLAIMED, (tid<<2)|1=OWNED, (tid<<2)|2=MERGING, (tid<<2)|'
+            '3=CLAIMING, ~0u=SHARED. */\n    __BTRC_ARC_AT(unsigned int) bias_owner;\n '
+            '   __BTRC_ARC_AT(unsigned long long) live_epoch;\n} __btrc_arc_header;\nty'
+            'pedef void (*__btrc_destroy_fn)(void*);\ntypedef void* (*__btrc_arc_slot_'
+            'access_fn)(\n    volatile void*, void*, void*, int);\ntypedef void (*__btr'
+            'c_field_visit_fn)(\n    volatile void*, __btrc_arc_slot_access_fn,\n    co'
+            'nst __btrc_arc_type*, void*);\ntypedef void (*__btrc_visit_fn)(\n    void*'
+            ', __btrc_field_visit_fn, void*);\ntypedef struct {\n    __btrc_visit_fn vi'
+            'sit;\n    __btrc_destroy_fn destroy;\n} __btrc_cycle_callbacks;\ntypedef vo'
+            'id (*__btrc_hook_fn)(void*);\ntypedef int (*__btrc_hook_guard_fn)(\n    __'
+            'btrc_hook_fn, void*, char*, size_t);\ntypedef void (*__btrc_raise_fn)(con'
+            'st char*);\ntypedef BtrcInterfaceEntry __btrc_interface_entry;\nstruct Btr'
+            'cArcType {\n    __btrc_visit_fn visit;\n    __btrc_destroy_fn destroy;\n   '
+            ' __btrc_hook_fn hook;\n    __btrc_hook_guard_fn guard;\n    __btrc_raise_f'
+            'n raise;\n    const __btrc_interface_entry* interfaces;\n    size_t interf'
+            'ace_count;\n};'
         ),
     ),
     GeneratedRuntimeHelperRow(
@@ -3940,18 +3942,17 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '  (void)type;\n    fprintf(stderr, "Unhandled exception: %s\\n", message);'
             '\n    exit(1);\n}\n\nstatic inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_en'
             'queue_locked(void* object) {\n    __btrc_arc_header* header = __btrc_arc_'
-            'header_of(object);\n    if (__BTRC_AL(&header->state, memory_order_acquir'
-            'e) != __BTRC_ARC_LIVE\n            || __BTRC_AL(&header->rc, memory_order'
-            '_acquire) != 0\n            || __BTRC_AL(&header->edge_rc, memory_order_a'
-            'cquire) != 0\n            || header->incoming != NULL || header->deferred'
-            '_next != NULL) {\n        fprintf(stderr, "btrc: invalid ARC enqueue\\n");'
-            '\n        exit(1);\n    }\n    __BTRC_AS(&header->live_witness, NULL, memor'
-            'y_order_relaxed);\n    __BTRC_AS(&header->state, __BTRC_ARC_QUEUED, memor'
-            'y_order_release);\n    void* previous = __btrc_cycle_enqueue(&__btrc_tls.'
-            'arc_deferred, object);\n    if (previous) __btrc_arc_header_of(previous)-'
-            '>deferred_next = object;\n}'
+            'header_of(object);\n    int live = __BTRC_AL(&header->state, memory_order'
+            '_acquire) == __BTRC_ARC_LIVE;\n    int refs = __BTRC_AL(&header->rc, memo'
+            'ry_order_acquire);\n    int edges = __BTRC_AL(&header->edge_rc, memory_or'
+            'der_acquire);\n    __btrc_cycle_require_unowned(live, refs, edges, header'
+            '->incoming, header->deferred_next);\n    __BTRC_AS(&header->live_witness,'
+            ' NULL, memory_order_relaxed);\n    __BTRC_AS(&header->state, __BTRC_ARC_Q'
+            'UEUED, memory_order_release);\n    void* previous = __btrc_cycle_enqueue('
+            '&__btrc_tls.arc_deferred, object);\n    if (previous) __btrc_arc_header_o'
+            'f(previous)->deferred_next = object;\n}'
         ),
-        depends_on=('__btrc_tls_state', '__btrc_arc_callback_types', '__btrc_arc_header_of', '__btrc_cycle_enqueue'),
+        depends_on=('__btrc_tls_state', '__btrc_arc_callback_types', '__btrc_arc_header_of', '__btrc_cycle_require_unowned', '__btrc_cycle_enqueue'),
         required_headers=('stdio.h', 'stdlib.h'),
         provided_types=(),
         provided_objects=(),
@@ -4854,6 +4855,67 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
+        name='__btrc_cycle_host_create_key',
+        c_source=(
+            '#ifdef __BTRC_ARC_BIASED\n#if defined(PTHREAD_ONCE_INIT)\nstatic __BTRC_AR'
+            'C_BIAS_COLD void __btrc_arc_bias_pthread_exit(void* raw) {\n    __btrc_ar'
+            'c_bias_ctx* ctx = (__btrc_arc_bias_ctx*)raw;\n    if (!ctx) return;\n    _'
+            '_btrc_tls_record* tls = &__btrc_tls;\n    if (tls->arc_bias_ctx == (void*'
+            ')ctx) {\n        tls->arc_bias_ctx = NULL;\n        tls->arc_bias_tag = __'
+            'BTRC_BIAS_SHARED;\n    }\n    __BTRC_AS(&ctx->exited, 1, memory_order_seq_'
+            'cst);\n    __btrc_cycle_host_drain(ctx, 0);\n    if (tls->arc_retire_clean'
+            'up) tls->arc_retire_cleanup(1, 0, 1);\n}\n#define __btrc_cycle_host_create'
+            '_key() pthread_key_create(&__btrc_arc_shared.bias_exit_key, __btrc_arc_b'
+            'ias_pthread_exit)\n#else\n#define __btrc_cycle_host_create_key() (-1)\n#end'
+            'if\n#endif'
+        ),
+        depends_on=('__btrc_cycle_host_state', '__btrc_tls_state', '__btrc_cycle_host_drain'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_CyclePolicy_atomics',
+        c_source=(
+            '#ifdef __BTRC_ARC_BIASED\nenum {\n    __btrc_CyclePolicy_atomic_lock_free_'
+            'btrc_Atomic_int = (1 / (ATOMIC_INT_LOCK_FREE == 2))\n};\n#endif'
+        ),
+        depends_on=(),
+        required_headers=('stdatomic.h',),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_host_key_ready',
+        c_source=(
+            '#ifdef __BTRC_ARC_BIASED\nstatic inline int __btrc_cycle_host_key_ready(_'
+            'Atomic(int)* state) {\n    int observed = atomic_load_explicit((&state[0]'
+            '), memory_order_acquire);\n    if ((observed == 0) && atomic_compare_exch'
+            'ange_strong_explicit((&state[0]), (&observed), 1, memory_order_acq_rel, '
+            'memory_order_acquire)) {\n        int __btrc_call_result_1;\n        (void'
+            ')((__btrc_call_result_1 = __btrc_cycle_host_create_key()));\n        (voi'
+            'd)((observed = ((__btrc_call_result_1 == 0) ? 2 : (-1))));\n        (void'
+            ')(atomic_store_explicit((&state[0]), observed, memory_order_release));\n '
+            '   }\n    unsigned int spins = 0U;\n    while (observed == 1) {\n        (v'
+            'oid)(__btrc_cycle_lock_wait((&spins)));\n        (void)((observed = atomi'
+            'c_load_explicit((&state[0]), memory_order_acquire)));\n    }\n    return ('
+            '(observed == 2) ? 1 : 0);\n}\n#endif'
+        ),
+        depends_on=('__btrc_CyclePolicy_atomics', '__btrc_cycle_host_create_key', '__btrc_cycle_lock_wait'),
+        required_headers=('stdatomic.h',),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
         name='__btrc_arc_lock_state',
         c_source=(
             '#define __btrc_arc_lock_relax() __btrc_cycle_pause()\n#define __btrc_arc_'
@@ -4890,36 +4952,17 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '_BTRC_ARC_BIASED\n\nstatic __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_drain'
             '_ctx(__btrc_arc_bias_ctx* ctx) {\n    __btrc_cycle_host_drain(ctx, 0);\n}\n'
             '\nstatic __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_poll_drain(__btrc_tls_'
-            'record* tls) {\n    __btrc_cycle_host_drain(tls->arc_bias_ctx, 1);\n}\n\n#if'
-            ' defined(PTHREAD_ONCE_INIT)\nstatic __BTRC_ARC_BIAS_COLD void __btrc_arc_'
-            'bias_pthread_exit(void* raw) {\n    __btrc_arc_bias_ctx* ctx = (__btrc_ar'
-            'c_bias_ctx*)raw;\n    if (!ctx) return;\n    __btrc_tls_record* tls = &__b'
-            'trc_tls;\n    if (tls->arc_bias_ctx == (void*)ctx) {\n        tls->arc_bia'
-            's_ctx = NULL;\n        tls->arc_bias_tag = __BTRC_BIAS_SHARED;\n    }\n    '
-            '__BTRC_AS(&ctx->exited, 1, memory_order_seq_cst);\n    __btrc_arc_bias_dr'
-            'ain_ctx(ctx);\n    if (tls->arc_retire_cleanup) tls->arc_retire_cleanup(1'
-            ', 0, 1);\n}\n\nstatic __BTRC_ARC_BIAS_COLD void __btrc_arc_bias_ensure_pthr'
-            'ead_key(void) {\n    int st = __BTRC_AL(&__btrc_arc_shared.bias_key_state'
-            ', memory_order_acquire);\n    if (st == 2 || st == -1) return;\n    int ex'
-            'pected = 0;\n    if (__BTRC_ACASS(\n            &__btrc_arc_shared.bias_ke'
-            'y_state, &expected, 1,\n            memory_order_acq_rel, memory_order_ac'
-            'quire)) {\n        int rc = pthread_key_create(\n            &__btrc_arc_s'
-            'hared.bias_exit_key, __btrc_arc_bias_pthread_exit);\n        __BTRC_AS(\n '
-            '           &__btrc_arc_shared.bias_key_state, rc == 0 ? 2 : -1, memory_o'
-            'rder_release);\n        return;\n    }\n    for (unsigned int spins = 0u;\n '
-            '           __BTRC_AL(&__btrc_arc_shared.bias_key_state, memory_order_acq'
-            'uire) == 1;)\n        __btrc_arc_lock_backoff(&spins);\n}\n#endif\n\nstatic _'
-            '_BTRC_ARC_BIAS_COLD unsigned int __btrc_arc_bias_init_thread(__btrc_tls_'
-            'record* tls) {\n    unsigned int tid = __BTRC_AFA(\n        &__btrc_arc_sh'
-            'ared.bias_next_tid, 1u, memory_order_acq_rel) + 1u;\n    unsigned int tag'
-            ' = __btrc_cycle_host_register(tid, __BTRC_ARC_BIAS_MAX_TIDS,\n        __B'
-            'TRC_ARC_BIAS_INLINE_SLOTS, __btrc_arc_shared.bias_block0,\n        sizeof'
-            '(__btrc_arc_bias_ctx_slot), sizeof(__btrc_arc_bias_ctx), &tls->arc_bias_'
-            'ctx,\n        __BTRC_BIAS_SHARED);\n    tls->arc_bias_tag = tag;\n#if defin'
-            'ed(PTHREAD_ONCE_INIT)\n    if (tag != __BTRC_BIAS_SHARED) {\n        __btr'
-            'c_arc_bias_ensure_pthread_key();\n        if (__BTRC_AL(&__btrc_arc_share'
-            'd.bias_key_state, memory_order_acquire) == 2)\n            (void)pthread_'
-            'setspecific(__btrc_arc_shared.bias_exit_key, tls->arc_bias_ctx);\n    }\n#'
+            'record* tls) {\n    __btrc_cycle_host_drain(tls->arc_bias_ctx, 1);\n}\n\nsta'
+            'tic __BTRC_ARC_BIAS_COLD unsigned int __btrc_arc_bias_init_thread(__btrc'
+            '_tls_record* tls) {\n    unsigned int tid = __BTRC_AFA(\n        &__btrc_a'
+            'rc_shared.bias_next_tid, 1u, memory_order_acq_rel) + 1u;\n    unsigned in'
+            't tag = __btrc_cycle_host_register(tid, __BTRC_ARC_BIAS_MAX_TIDS,\n      '
+            '  __BTRC_ARC_BIAS_INLINE_SLOTS, __btrc_arc_shared.bias_block0,\n        s'
+            'izeof(__btrc_arc_bias_ctx_slot), sizeof(__btrc_arc_bias_ctx), &tls->arc_'
+            'bias_ctx,\n        __BTRC_BIAS_SHARED);\n    tls->arc_bias_tag = tag;\n#if '
+            'defined(PTHREAD_ONCE_INIT)\n    if (tag != __BTRC_BIAS_SHARED && __btrc_c'
+            'ycle_host_key_ready(&__btrc_arc_shared.bias_key_state))\n        (void)pt'
+            'hread_setspecific(__btrc_arc_shared.bias_exit_key, tls->arc_bias_ctx);\n#'
             'endif\n    return tag;\n}\n\nstatic inline __BTRC_ARC_BIAS_UNUSED BtrcCycleO'
             'wner* __btrc_arc_suspect_owner_self(void) {\n    __btrc_tls_record* tls ='
             ' &__btrc_tls;\n    if (!tls->arc_bias_ctx && tls->arc_bias_tag != __BTRC_'
@@ -4939,7 +4982,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             '  return __btrc_cycle_host_queue(object, owner_tid, __BTRC_ARC_BIAS_MAX_'
             'TIDS, &drop,\n        sizeof(__btrc_arc_bias_node));\n}\n#endif'
         ),
-        depends_on=('__btrc_cycle_host_state', '__btrc_cycle_pause', '__btrc_cycle_lock_wait', '__btrc_cycle_slot_hash', '__btrc_cycle_host_acquire', '__btrc_cycle_host_stripe', '__btrc_cycle_host_sweep', '__btrc_cycle_host_register', '__btrc_cycle_host_drain', '__btrc_cycle_host_merge', '__btrc_cycle_host_queue', '__btrc_tls_state', '__btrc_arc_header_of', '__btrc_CycleOwners_types'),
+        depends_on=('__btrc_cycle_host_state', '__btrc_cycle_pause', '__btrc_cycle_lock_wait', '__btrc_cycle_slot_hash', '__btrc_cycle_host_acquire', '__btrc_cycle_host_stripe', '__btrc_cycle_host_sweep', '__btrc_cycle_host_register', '__btrc_cycle_host_key_ready', '__btrc_cycle_host_drain', '__btrc_cycle_host_merge', '__btrc_cycle_host_queue', '__btrc_tls_state', '__btrc_arc_header_of', '__btrc_CycleOwners_types'),
         required_headers=('stdatomic.h', 'stddef.h', 'stdint.h'),
         provided_types=(),
         provided_objects=(),
@@ -4951,7 +4994,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         single_threaded_c_source=(
             ""
         ),
-        single_threaded_depends_on=('__btrc_cycle_host_state', '__btrc_cycle_host_acquire', '__btrc_cycle_host_stripe', '__btrc_cycle_host_sweep', '__btrc_cycle_host_register', '__btrc_cycle_host_drain', '__btrc_cycle_host_merge', '__btrc_cycle_host_queue'),
+        single_threaded_depends_on=('__btrc_cycle_host_state', '__btrc_cycle_host_acquire', '__btrc_cycle_host_stripe', '__btrc_cycle_host_sweep', '__btrc_cycle_host_register', '__btrc_cycle_host_key_ready', '__btrc_cycle_host_drain', '__btrc_cycle_host_merge', '__btrc_cycle_host_queue'),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -5090,42 +5133,70 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         c_source=(
             'typedef struct BtrcCycleVertex BtrcCycleVertex;\ntypedef struct BtrcCycle'
             'Edge BtrcCycleEdge;\ntypedef struct BtrcCycleSlot BtrcCycleSlot;\ntypedef '
-            'struct BtrcCycleGraph BtrcCycleGraph;\ntypedef struct BtrcCycleCursor Btr'
-            'cCycleCursor;\ntypedef struct BtrcCycleCounts BtrcCycleCounts;\ntypedef st'
-            'ruct BtrcCycleSnapshot BtrcCycleSnapshot;\ntypedef struct BtrcCycleExits '
-            'BtrcCycleExits;\ntypedef struct __btrc_CycleGraph_btrc_Span_BtrcCycleVert'
-            'ex __btrc_CycleGraph_btrc_Span_BtrcCycleVertex;\ntypedef struct __btrc_Cy'
-            'cleGraph_btrc_Span_int __btrc_CycleGraph_btrc_Span_int;\ntypedef struct _'
-            '_btrc_CycleGraph_btrc_Span_void_p1 __btrc_CycleGraph_btrc_Span_void_p1;\n'
-            '\ntypedef void* (*__btrc_fn_ZQfk5t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f69'
-            '64p1n0o0a0q8k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_'
-            'b6_696e74p0n0o0a0q0k0)(volatile void*, void*, void*, int);\n\nstruct __btr'
-            'c_CycleGraph_btrc_Span_BtrcCycleVertex {\n    BtrcCycleVertex* data;\n    '
-            'size_t length;\n};\n\nstruct __btrc_CycleGraph_btrc_Span_int {\n    int* dat'
-            'a;\n    size_t length;\n};\n\nstruct __btrc_CycleGraph_btrc_Span_void_p1 {\n '
-            '   void** data;\n    size_t length;\n};\n\nstruct BtrcCycleVertex {\n    void'
-            '* object;\n    int internal;\n    int first_edge;\n    unsigned char live;\n'
-            '    unsigned char state;\n    unsigned char root;\n};\n\nstruct BtrcCycleEdg'
-            'e {\n    int source;\n    int target;\n    int next;\n};\n\nstruct BtrcCycleSl'
-            'ot {\n    volatile void* storage;\n    __btrc_fn_ZQfk5t23_b8_766f6964p1n0o'
-            '0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f'
-            '6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0 access;\n};\n\nstruct BtrcCycleGr'
-            'aph {\n    BtrcCycleVertex* vertices;\n    BtrcCycleEdge* edges;\n    BtrcC'
-            'ycleSlot* slots;\n    void* callbacks;\n    int* queue;\n    int vertex_cap'
-            ';\n    int edge_cap;\n    int vertex_count;\n    int edge_count;\n    int qu'
-            'eue_count;\n    int scan;\n    int source;\n    int seed_count;\n};\n\nstruct '
-            'BtrcCycleCursor {\n    int phase;\n    int index;\n    int head;\n    int ta'
-            'il;\n    int edge;\n    int work;\n    int recheck;\n    int slot_start;\n   '
-            ' int unreachable;\n    int dead;\n    int first_detach;\n};\n\nstruct BtrcCyc'
-            'leCounts {\n    int references;\n    int edges;\n    int biased;\n    int tr'
-            'aced;\n};\n\nstruct BtrcCycleSnapshot {\n    BtrcCycleGraph* graph;\n    Btrc'
-            'CycleCursor* cursor;\n    void* context;\n    int pending;\n    int resume;'
-            '\n};\n\nstruct BtrcCycleExits {\n    void** contexts;\n    int count;\n    int'
-            ' capacity;\n};'
+            'struct BtrcArcType BtrcArcType;\ntypedef struct BtrcCycleCallbacks BtrcCy'
+            'cleCallbacks;\ntypedef struct BtrcCycleGraph BtrcCycleGraph;\ntypedef stru'
+            'ct BtrcCycleCursor BtrcCycleCursor;\ntypedef struct BtrcCycleCounts BtrcC'
+            'ycleCounts;\ntypedef struct BtrcCycleSnapshot BtrcCycleSnapshot;\ntypedef '
+            'struct BtrcCycleExits BtrcCycleExits;\ntypedef struct __btrc_CycleGraph_b'
+            'trc_Span_BtrcCycleVertex __btrc_CycleGraph_btrc_Span_BtrcCycleVertex;\nty'
+            'pedef struct __btrc_CycleGraph_btrc_Span_int __btrc_CycleGraph_btrc_Span'
+            '_int;\ntypedef struct __btrc_CycleGraph_btrc_Span_void_p1 __btrc_CycleGra'
+            'ph_btrc_Span_void_p1;\n\ntypedef void (*__btrc_fn_ZQfk2t23_b8_766f6964p0n0'
+            'o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0)(void*);\n\ntypedef void* (*__btrc_fn_'
+            'ZQfk5t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t23_b8_766f69'
+            '64p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0)(vola'
+            'tile void*, void*, void*, int);\n\nstruct __btrc_CycleGraph_btrc_Span_Btrc'
+            'CycleVertex {\n    BtrcCycleVertex* data;\n    size_t length;\n};\n\nstruct _'
+            '_btrc_CycleGraph_btrc_Span_int {\n    int* data;\n    size_t length;\n};\n\ns'
+            'truct __btrc_CycleGraph_btrc_Span_void_p1 {\n    void** data;\n    size_t '
+            'length;\n};\n\nstruct BtrcCycleVertex {\n    void* object;\n    int internal;'
+            '\n    int first_edge;\n    unsigned char live;\n    unsigned char state;\n  '
+            '  unsigned char root;\n};\n\nstruct BtrcCycleEdge {\n    int source;\n    int'
+            ' target;\n    int next;\n};\n\nstruct BtrcCycleSlot {\n    volatile void* sto'
+            'rage;\n    __btrc_fn_ZQfk5t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o'
+            '0a0q8k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e'
+            '74p0n0o0a0q0k0 access;\n};\n\nstruct BtrcCycleGraph {\n    BtrcCycleVertex* '
+            'vertices;\n    BtrcCycleEdge* edges;\n    BtrcCycleSlot* slots;\n    BtrcCy'
+            'cleCallbacks* callbacks;\n    int* queue;\n    int vertex_cap;\n    int edg'
+            'e_cap;\n    int vertex_count;\n    int edge_count;\n    int queue_count;\n  '
+            '  int scan;\n    int source;\n    int seed_count;\n};\n\nstruct BtrcCycleCurs'
+            'or {\n    int phase;\n    int index;\n    int head;\n    int tail;\n    int e'
+            'dge;\n    int work;\n    int recheck;\n    int slot_start;\n    int unreacha'
+            'ble;\n    int dead;\n    int first_detach;\n};\n\nstruct BtrcCycleCounts {\n  '
+            '  int references;\n    int edges;\n    int biased;\n    int traced;\n};\n\nstr'
+            'uct BtrcCycleSnapshot {\n    BtrcCycleGraph* graph;\n    BtrcCycleCursor* '
+            'cursor;\n    void* context;\n    int pending;\n    int resume;\n};\n\nstruct B'
+            'trcCycleExits {\n    void** contexts;\n    int count;\n    int capacity;\n};'
+            '\n\ntypedef void (*__btrc_fn_ZQfk5t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f69'
+            '64p1n0o0a0q8k0t165_b16_5f5f666e5f707472p0n0o0a0q0k5t23_b8_766f6964p1n0o0'
+            'a0q0k0t23_b8_766f6964p1n0o0a0q8k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6'
+            '964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t38_b22_4274726341726354797065p1'
+            'n0o0a0q1k0t23_b8_766f6964p1n0o0a0q0k0)(volatile void*, __btrc_fn_ZQfk5t2'
+            '3_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t23_b8_766f6964p1n0o'
+            '0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0, const BtrcA'
+            'rcType*, void*);\n\ntypedef void (*__btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q'
+            '0k0t23_b8_766f6964p1n0o0a0q0k0t325_b16_5f5f666e5f707472p0n0o0a0q0k5t23_b'
+            '8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t165_b16_5f5f666e5f7074'
+            '72p0n0o0a0q0k5t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t23_'
+            'b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q'
+            '0k0t38_b22_4274726341726354797065p1n0o0a0q1k0t23_b8_766f6964p1n0o0a0q0k0'
+            't23_b8_766f6964p1n0o0a0q0k0)(void*, __btrc_fn_ZQfk5t23_b8_766f6964p0n0o0'
+            'a0q0k0t23_b8_766f6964p1n0o0a0q8k0t165_b16_5f5f666e5f707472p0n0o0a0q0k5t2'
+            '3_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t23_b8_766f6964p1n0o'
+            '0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t38_b22_42747'
+            '26341726354797065p1n0o0a0q1k0t23_b8_766f6964p1n0o0a0q0k0, void*);\n\nstruc'
+            't BtrcCycleCallbacks {\n    __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23'
+            '_b8_766f6964p1n0o0a0q0k0t325_b16_5f5f666e5f707472p0n0o0a0q0k5t23_b8_766f'
+            '6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t165_b16_5f5f666e5f707472p0n0'
+            'o0a0q0k5t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t23_b8_766'
+            'f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t38'
+            '_b22_4274726341726354797065p1n0o0a0q1k0t23_b8_766f6964p1n0o0a0q0k0t23_b8'
+            '_766f6964p1n0o0a0q0k0 visit;\n    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o0a0q'
+            '0k0t23_b8_766f6964p1n0o0a0q0k0 destroy;\n};'
         ),
         depends_on=(),
         required_headers=('stddef.h',),
-        provided_types=('BtrcCycleVertex', 'BtrcCycleEdge', 'BtrcCycleSlot', 'BtrcCycleGraph', 'BtrcCycleCursor', 'BtrcCycleCounts', 'BtrcCycleExits'),
+        provided_types=('BtrcCycleCallbacks', 'BtrcCycleVertex', 'BtrcCycleEdge', 'BtrcCycleSlot', 'BtrcCycleGraph', 'BtrcCycleCursor', 'BtrcCycleCounts', 'BtrcCycleExits'),
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
@@ -5348,13 +5419,24 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
-        name='__btrc_cycle_claim_destroy',
+        name='__btrc_cycle_mark_destroy',
         c_source=(
-            'static inline void __btrc_cycle_claim_destroy(void* raw) {\n    __btrc_ar'
-            'c_header* header = (__btrc_arc_header*)raw;\n    __BTRC_AS(&header->state'
-            ', __BTRC_ARC_DESTROYING, memory_order_release);\n    for (unsigned int sp'
-            'ins = 0u; __BTRC_AL(&header->pin_lock, memory_order_acquire) != 0u;)\n   '
-            '     __btrc_arc_lock_backoff(&spins);\n}'
+            '#define __btrc_cycle_mark_destroy(raw) __BTRC_AS(&((__btrc_arc_header*)('
+            'raw))->state, __BTRC_ARC_DESTROYING, memory_order_release)'
+        ),
+        depends_on=('__btrc_arc_lock_state',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_destroy_pinned',
+        c_source=(
+            '#define __btrc_cycle_destroy_pinned(raw) __BTRC_AL(&((__btrc_arc_header*'
+            ')(raw))->pin_lock, memory_order_acquire)'
         ),
         depends_on=('__btrc_arc_lock_state',),
         required_headers=(),
@@ -5363,15 +5445,42 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         source_visible=False,
         realtime_effect='unknown',
         batch_c_source=(
-            'static inline void __btrc_cycle_claim_destroy(void* raw) {\n    __btrc_ar'
-            'c_header* header = (__btrc_arc_header*)raw;\n    __BTRC_AS(&header->state'
-            ', __BTRC_ARC_DESTROYING, memory_order_release);\n}'
+            '#define __btrc_cycle_destroy_pinned(raw) ((void)(raw), 0)'
         ),
         single_threaded_c_source=(
-            'static inline void __btrc_cycle_claim_destroy(void* raw) {\n    __btrc_ar'
-            'c_header* header = (__btrc_arc_header*)raw;\n    __BTRC_AS(&header->state'
-            ', __BTRC_ARC_DESTROYING, memory_order_release);\n}'
+            '#define __btrc_cycle_destroy_pinned(raw) ((void)(raw), 0)'
         ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_backoff',
+        c_source=(
+            '#define __btrc_cycle_backoff(spins) __btrc_arc_lock_backoff(spins)'
+        ),
+        depends_on=('__btrc_arc_lock_state',),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_claim_destroy',
+        c_source=(
+            'static inline void __btrc_cycle_claim_destroy(void* header) {\n    (void)'
+            '(__btrc_cycle_mark_destroy(header));\n    unsigned int spins = 0U;\n    wh'
+            'ile (1) {\n        int __btrc_call_result_1;\n        (void)((__btrc_call_'
+            'result_1 = __btrc_cycle_destroy_pinned(header)));\n        if (!(__btrc_c'
+            'all_result_1 != 0)) {\n            break;\n        }\n        {\n           '
+            ' (void)(__btrc_cycle_backoff((&spins)));\n        }\n    }\n    return;\n}'
+        ),
+        depends_on=('__btrc_cycle_mark_destroy', '__btrc_cycle_destroy_pinned', '__btrc_cycle_backoff'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -6947,33 +7056,33 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         name='__btrc_cycle_grow_vertices',
         c_source=(
             'static inline void __btrc_cycle_grow_vertices(BtrcCycleGraph* graph, int'
-            ' additional, size_t width) {\n    int cap = __btrc_cycle_reserve_capacity'
-            '(graph->vertex_cap, graph->vertex_count, additional, "btrc: cycle vertex'
-            ' overflow");\n    if (cap == graph->vertex_cap) {\n        return;\n    }\n '
-            '   size_t bytes = __btrc_cycle_capacity_bytes(cap, sizeof(BtrcCycleVerte'
-            'x), "btrc: cycle vertex size overflow");\n    BtrcCycleGraph* __btrc_call'
-            '_operand_1;\n    BtrcCycleVertex* __btrc_call_result_2;\n    (void)((__btr'
-            'c_call_operand_1 = graph));\n    void* __btrc_call_result_3;\n    (void)(('
-            '__btrc_call_result_3 = __btrc_safe_realloc(graph->vertices, bytes)));\n  '
-            '  (void)((__btrc_call_result_2 = (__btrc_call_operand_1->vertices = ((Bt'
-            'rcCycleVertex*)__btrc_call_result_3))));\n    (void)(__btrc_call_result_2'
-            ');\n    size_t __btrc_call_result_4;\n    (void)((__btrc_call_result_4 = _'
-            '_btrc_cycle_capacity_bytes(cap, width, "btrc: cycle callbacks size overf'
-            'low")));\n    (void)((bytes = __btrc_call_result_4));\n    BtrcCycleGraph*'
-            ' __btrc_call_operand_5;\n    void* __btrc_call_result_6;\n    (void)((__bt'
-            'rc_call_operand_5 = graph));\n    void* __btrc_call_result_7;\n    (void)('
-            '(__btrc_call_result_7 = __btrc_safe_realloc(graph->callbacks, bytes)));\n'
-            '    (void)((__btrc_call_result_6 = (__btrc_call_operand_5->callbacks = _'
-            '_btrc_call_result_7)));\n    (void)(__btrc_call_result_6);\n    size_t __b'
-            'trc_call_result_8;\n    (void)((__btrc_call_result_8 = __btrc_cycle_capac'
-            'ity_bytes(cap, sizeof(int), "btrc: cycle queue size overflow")));\n    (v'
-            'oid)((bytes = __btrc_call_result_8));\n    BtrcCycleGraph* __btrc_call_op'
-            'erand_9;\n    int* __btrc_call_result_10;\n    (void)((__btrc_call_operand'
-            '_9 = graph));\n    void* __btrc_call_result_11;\n    (void)((__btrc_call_r'
-            'esult_11 = __btrc_safe_realloc(graph->queue, bytes)));\n    (void)((__btr'
-            'c_call_result_10 = (__btrc_call_operand_9->queue = ((int*)__btrc_call_re'
-            'sult_11))));\n    (void)(__btrc_call_result_10);\n    (void)((graph->verte'
-            'x_cap = cap));\n    return;\n}'
+            ' additional) {\n    int cap = __btrc_cycle_reserve_capacity(graph->vertex'
+            '_cap, graph->vertex_count, additional, "btrc: cycle vertex overflow");\n '
+            '   if (cap == graph->vertex_cap) {\n        return;\n    }\n    size_t byte'
+            's = __btrc_cycle_capacity_bytes(cap, sizeof(BtrcCycleVertex), "btrc: cyc'
+            'le vertex size overflow");\n    BtrcCycleGraph* __btrc_call_operand_1;\n  '
+            '  BtrcCycleVertex* __btrc_call_result_2;\n    (void)((__btrc_call_operand'
+            '_1 = graph));\n    void* __btrc_call_result_3;\n    (void)((__btrc_call_re'
+            'sult_3 = __btrc_safe_realloc(graph->vertices, bytes)));\n    (void)((__bt'
+            'rc_call_result_2 = (__btrc_call_operand_1->vertices = ((BtrcCycleVertex*'
+            ')__btrc_call_result_3))));\n    (void)(__btrc_call_result_2);\n    size_t '
+            '__btrc_call_result_4;\n    (void)((__btrc_call_result_4 = __btrc_cycle_ca'
+            'pacity_bytes(cap, sizeof(BtrcCycleCallbacks), "btrc: cycle callbacks siz'
+            'e overflow")));\n    (void)((bytes = __btrc_call_result_4));\n    BtrcCycl'
+            'eGraph* __btrc_call_operand_5;\n    BtrcCycleCallbacks* __btrc_call_resul'
+            't_6;\n    (void)((__btrc_call_operand_5 = graph));\n    void* __btrc_call_'
+            'result_7;\n    (void)((__btrc_call_result_7 = __btrc_safe_realloc(graph->'
+            'callbacks, bytes)));\n    (void)((__btrc_call_result_6 = (__btrc_call_ope'
+            'rand_5->callbacks = ((BtrcCycleCallbacks*)__btrc_call_result_7))));\n    '
+            '(void)(__btrc_call_result_6);\n    size_t __btrc_call_result_8;\n    (void'
+            ')((__btrc_call_result_8 = __btrc_cycle_capacity_bytes(cap, sizeof(int), '
+            '"btrc: cycle queue size overflow")));\n    (void)((bytes = __btrc_call_re'
+            'sult_8));\n    BtrcCycleGraph* __btrc_call_operand_9;\n    int* __btrc_cal'
+            'l_result_10;\n    (void)((__btrc_call_operand_9 = graph));\n    void* __bt'
+            'rc_call_result_11;\n    (void)((__btrc_call_result_11 = __btrc_safe_reall'
+            'oc(graph->queue, bytes)));\n    (void)((__btrc_call_result_10 = (__btrc_c'
+            'all_operand_9->queue = ((int*)__btrc_call_result_11))));\n    (void)(__bt'
+            'rc_call_result_10);\n    (void)((graph->vertex_cap = cap));\n    return;\n}'
         ),
         depends_on=('__btrc_CycleGraph_types', '__btrc_cycle_reserve_capacity', '__btrc_cycle_capacity_bytes', '__btrc_safe_realloc'),
         required_headers=('stddef.h',),
@@ -7041,18 +7150,14 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
-        name='__btrc_cycle_vertex',
+        name='__btrc_cycle_callbacks_for',
         c_source=(
-            'static inline int __btrc_cycle_vertex(BtrcCycleGraph* graph, void* objec'
-            't) {\n    int index = graph->vertex_count;\n    BtrcCycleVertex* vertex = '
-            '(&graph->vertices[index]);\n    (void)((vertex->object = object));\n    (v'
-            'oid)((vertex->internal = 0));\n    (void)((vertex->first_edge = (-1)));\n '
-            '   (void)((vertex->live = 0));\n    (void)((vertex->state = 0));\n    (voi'
-            'd)((vertex->root = 0));\n    (void)((graph->vertex_count++));\n    return '
-            'index;\n}'
+            'static inline BtrcCycleCallbacks __btrc_cycle_callbacks_for(const void* '
+            'descriptor) {\n    const __btrc_arc_type* type = descriptor;\n    return ('
+            'BtrcCycleCallbacks){type->visit, type->destroy};\n}'
         ),
-        depends_on=('__btrc_CycleGraph_types',),
-        required_headers=('stdbool.h',),
+        depends_on=('__btrc_arc_callback_types', '__btrc_CycleGraph_types'),
+        required_headers=(),
         provided_types=(),
         provided_objects=(),
         source_visible=False,
@@ -7612,22 +7717,6 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
-        name='__btrc_cycle_backoff',
-        c_source=(
-            '#define __btrc_cycle_backoff(spins) __btrc_arc_lock_backoff(spins)'
-        ),
-        depends_on=('__btrc_arc_lock_state',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-        batch_c_source=(
-            ""
-        ),
-    ),
-    GeneratedRuntimeHelperRow(
-        category='cycles',
         name='__btrc_suspect_locked',
         c_source=(
             'static __BTRC_ARC_BIAS_COLD void __btrc_suspect_locked_owned(void* obj, '
@@ -7768,14 +7857,33 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='cycles',
         name='__btrc_cycle_same_callbacks',
         c_source=(
-            'static inline int __btrc_cycle_same_callbacks(void* opaque, int row, con'
-            'st void* descriptor) {\n    const __btrc_cycle_context* context = opaque;'
-            '\n    const __btrc_arc_type* type = descriptor;\n    const __btrc_cycle_ca'
-            'llbacks* callbacks = context->graph.callbacks;\n    return callbacks[row]'
-            '.visit == type->visit && callbacks[row].destroy == type->destroy;\n}'
+            'static inline int __btrc_cycle_same_callbacks(void* rawGraph, int row, c'
+            'onst void* descriptor) {\n    BtrcCycleGraph* graph = ((BtrcCycleGraph*)r'
+            'awGraph);\n    if ((row < 0) || (row >= graph->vertex_count)) {\n        r'
+            'eturn 0;\n    }\n    BtrcCycleCallbacks saved = graph->callbacks[row];\n   '
+            ' BtrcCycleCallbacks current = __btrc_cycle_callbacks_for(descriptor);\n  '
+            '  __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t'
+            '325_b16_5f5f666e5f707472p0n0o0a0q0k5t23_b8_766f6964p0n0o0a0q0k0t23_b8_76'
+            '6f6964p1n0o0a0q8k0t165_b16_5f5f666e5f707472p0n0o0a0q0k5t23_b8_766f6964p1'
+            'n0o0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_7'
+            '66f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t38_b22_42747263417263547970'
+            '65p1n0o0a0q1k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 __b'
+            'trc_fn_left_1;\n    __btrc_fn_ZQfk4t23_b8_766f6964p0n0o0a0q0k0t23_b8_766f'
+            '6964p1n0o0a0q0k0t325_b16_5f5f666e5f707472p0n0o0a0q0k5t23_b8_766f6964p0n0'
+            'o0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t165_b16_5f5f666e5f707472p0n0o0a0q0k5'
+            't23_b8_766f6964p1n0o0a0q0k0t23_b8_766f6964p1n0o0a0q8k0t23_b8_766f6964p1n'
+            '0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0t21_b6_696e74p0n0o0a0q0k0t38_b22_427'
+            '4726341726354797065p1n0o0a0q1k0t23_b8_766f6964p1n0o0a0q0k0t23_b8_766f696'
+            '4p1n0o0a0q0k0 __btrc_fn_right_2;\n    __btrc_fn_ZQfk2t23_b8_766f6964p0n0o'
+            '0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 __btrc_fn_left_3;\n    __btrc_fn_ZQfk2'
+            't23_b8_766f6964p0n0o0a0q0k0t23_b8_766f6964p1n0o0a0q0k0 __btrc_fn_right_4'
+            ';\n    return ((((__btrc_fn_left_1 = saved.visit), (__btrc_fn_right_2 = c'
+            'urrent.visit), (__btrc_fn_left_1 == __btrc_fn_right_2)) && ((__btrc_fn_l'
+            'eft_3 = saved.destroy), (__btrc_fn_right_4 = current.destroy), (__btrc_f'
+            'n_left_3 == __btrc_fn_right_4))) ? 1 : 0);\n}'
         ),
-        depends_on=('__btrc_cycle_collector_state',),
-        required_headers=(),
+        depends_on=('__btrc_CycleGraph_types', '__btrc_cycle_callbacks_for'),
+        required_headers=('stddef.h',),
         provided_types=(),
         provided_objects=(),
         source_visible=False,
@@ -7863,16 +7971,33 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='cycles',
         name='__btrc_cycle_append_vertex',
         c_source=(
-            'static inline int __btrc_cycle_append_vertex(void* opaque, void* object,'
-            ' const void* descriptor) {\n    __btrc_cycle_context* context = opaque;\n '
-            '   const __btrc_arc_type* type = descriptor;\n    __btrc_cycle_grow_verti'
-            'ces(&context->graph, 1, sizeof(__btrc_cycle_callbacks));\n    int index ='
-            ' __btrc_cycle_vertex(&context->graph, object);\n    __btrc_cycle_callback'
-            's* callbacks = context->graph.callbacks;\n    callbacks[index] = (__btrc_'
-            'cycle_callbacks){type->visit, type->destroy};\n    return index;\n}'
+            'static inline int __btrc_cycle_append_vertex(void* rawGraph, void* objec'
+            't, const void* descriptor) {\n    BtrcCycleGraph* graph = ((BtrcCycleGrap'
+            'h*)rawGraph);\n    (void)(__btrc_cycle_grow_vertices(graph, 1));\n    int '
+            'index = graph->vertex_count;\n    size_t capacity = ((size_t)graph->verte'
+            'x_cap);\n    BtrcCycleVertex vertex = (BtrcCycleVertex){0};\n    (void)((v'
+            'ertex.object = object));\n    (void)((vertex.first_edge = (-1)));\n    Btr'
+            'cCycleCallbacks pair = __btrc_cycle_callbacks_for(descriptor);\n    __btr'
+            'c_CycleGraph_btrc_Span_BtrcCycleVertex __btrc_call_operand_1;\n    size_t'
+            ' __btrc_call_operand_2;\n    BtrcCycleVertex __btrc_call_operand_3;\n    b'
+            'ool __btrc_call_result_6;\n    __btrc_CycleGraph_btrc_Span_BtrcCycleVerte'
+            'x __btrc_span_4;\n    size_t __btrc_span_index_5;\n    if (!((__btrc_call_'
+            'operand_1 = (__btrc_CycleGraph_btrc_Span_BtrcCycleVertex){.data = graph-'
+            '>vertices, .length = capacity}), (__btrc_call_operand_2 = ((size_t)index'
+            ')), (__btrc_call_operand_3 = vertex), (__btrc_call_result_6 = ((__btrc_s'
+            'pan_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_opera'
+            'nd_2), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_s'
+            'pan_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = __btrc_call'
+            '_operand_3), true) : false))), __btrc_call_result_6)) {\n        (void)(_'
+            '_btrc_runtime_fatal("btrc: invalid cycle vertex capacity"));\n        ret'
+            'urn (-1);\n    }\n    BtrcCycleCallbacks* __btrc_storage_receiver_7;\n    i'
+            'nt __btrc_storage_index_8;\n    (void)(((__btrc_storage_receiver_7 = grap'
+            'h->callbacks), (__btrc_storage_index_8 = index), (__btrc_storage_receive'
+            'r_7[__btrc_storage_index_8] = pair)));\n    (void)((graph->vertex_count++'
+            '));\n    return index;\n}'
         ),
-        depends_on=('__btrc_cycle_collector_state', '__btrc_cycle_grow_vertices', '__btrc_cycle_vertex'),
-        required_headers=(),
+        depends_on=('__btrc_CycleGraph_types', '__btrc_cycle_grow_vertices', '__btrc_cycle_callbacks_for', '__btrc_runtime_fatal'),
+        required_headers=('stddef.h', 'stdbool.h'),
         provided_types=(),
         provided_objects=(),
         source_visible=False,
@@ -7962,21 +8087,21 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='cycles',
         name='__btrc_cycle_index_object',
         c_source=(
-            'static inline int __btrc_cycle_index_object(void* context, BtrcCycleInde'
-            'x* objects, int next, void* object, const void* fallback) {\n    if (obje'
-            'ct == NULL) {\n        (void)(__btrc_runtime_fatal("btrc: null managed cy'
-            'cle edge"));\n        return (-1);\n    }\n    (void)(__btrc_arc_validate(o'
-            'bject));\n    const void* descriptor = __btrc_cycle_trace_descriptor(obje'
-            'ct, fallback, 0);\n    if (descriptor == NULL) {\n        (void)(__btrc_ru'
-            'ntime_fatal("btrc: untyped managed cycle edge"));\n        return (-1);\n '
-            '   }\n    int row = __btrc_cycle_insert(objects, object, next);\n    if (r'
-            'ow < 0) {\n        int __btrc_call_result_1;\n        (void)((__btrc_call_'
-            'result_1 = __btrc_cycle_append_vertex(context, object, descriptor)));\n  '
-            '      return __btrc_call_result_1;\n    }\n    int __btrc_call_result_2;\n '
-            '   (void)((__btrc_call_result_2 = __btrc_cycle_same_callbacks(context, r'
-            'ow, descriptor)));\n    if (__btrc_call_result_2 == 0) {\n        (void)(_'
-            '_btrc_runtime_fatal("btrc: conflicting runtime types for cycle object"))'
-            ';\n    }\n    return row;\n}'
+            'static inline int __btrc_cycle_index_object(void* graph, BtrcCycleIndex*'
+            ' objects, int next, void* object, const void* fallback) {\n    if (object'
+            ' == NULL) {\n        (void)(__btrc_runtime_fatal("btrc: null managed cycl'
+            'e edge"));\n        return (-1);\n    }\n    (void)(__btrc_arc_validate(obj'
+            'ect));\n    const void* descriptor = __btrc_cycle_trace_descriptor(object'
+            ', fallback, 0);\n    if (descriptor == NULL) {\n        (void)(__btrc_runt'
+            'ime_fatal("btrc: untyped managed cycle edge"));\n        return (-1);\n   '
+            ' }\n    int row = __btrc_cycle_insert(objects, object, next);\n    if (row'
+            ' < 0) {\n        int __btrc_call_result_1;\n        (void)((__btrc_call_re'
+            'sult_1 = __btrc_cycle_append_vertex(graph, object, descriptor)));\n      '
+            '  return __btrc_call_result_1;\n    }\n    int __btrc_call_result_2;\n    ('
+            'void)((__btrc_call_result_2 = __btrc_cycle_same_callbacks(graph, row, de'
+            'scriptor)));\n    if (__btrc_call_result_2 == 0) {\n        (void)(__btrc_'
+            'runtime_fatal("btrc: conflicting runtime types for cycle object"));\n    '
+            '}\n    return row;\n}'
         ),
         depends_on=('__btrc_CyclePolicy_types', '__btrc_runtime_fatal', '__btrc_arc_validate', '__btrc_cycle_trace_descriptor', '__btrc_cycle_insert', '__btrc_cycle_append_vertex', '__btrc_cycle_same_callbacks'),
         required_headers=('stddef.h',),
@@ -8071,16 +8196,17 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
-        name='__btrc_arc_graph_primitives',
+        name='__btrc_cycle_capture_target',
         c_source=(
-            '\nstatic __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_add_object(__btrc_cycle_'
-            'context* context,\n        void* object, const __btrc_arc_type* fallback)'
-            ' {\n    return __btrc_cycle_index_object(context, &context->objects, cont'
-            'ext->graph.vertex_count, object, fallback);\n}\nstatic __BTRC_ARC_BIAS_UNU'
-            'SED void __btrc_cycle_reset_context(__btrc_cycle_context* context) {\n   '
-            ' context->cursor = (BtrcCycleCursor){0};\n    __btrc_cycle_graph_reset(&c'
-            'ontext->graph);\n    __btrc_cycle_reset_index(&context->objects);\n    __b'
-            'trc_cycle_reset_index(&context->locations);\n}\n'
+            '\nstatic __BTRC_ARC_BIAS_UNUSED int __btrc_cycle_capture_target(void* opa'
+            'que,\n        void* object, const void* fallback) {\n    __btrc_cycle_cont'
+            'ext* context = opaque;\n    return __btrc_cycle_index_object(&context->gr'
+            'aph, &context->objects, context->graph.vertex_count, object, fallback);\n'
+            '}\nstatic __BTRC_ARC_BIAS_UNUSED void __btrc_cycle_reset_context(__btrc_c'
+            'ycle_context* context) {\n    context->cursor = (BtrcCycleCursor){0};\n   '
+            ' __btrc_cycle_graph_reset(&context->graph);\n    __btrc_cycle_reset_index'
+            '(&context->objects);\n    __btrc_cycle_reset_index(&context->locations);\n'
+            '}\n'
         ),
         depends_on=('__btrc_cycle_index_object', '__btrc_runtime_fatal', '__btrc_cycle_collector_state', '__btrc_cycle_insert', '__btrc_arc_type_of', '__btrc_arc_validate', '__btrc_cycle_reset_index', '__btrc_cycle_graph_reset'),
         required_headers=(),
@@ -8097,10 +8223,10 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         name='__btrc_cycle_visit_fields',
         c_source=(
             'static inline void __btrc_cycle_visit_fields(void* opaque, int index) {\n'
-            '    __btrc_cycle_context* context = (__btrc_cycle_context*)opaque;\n    c'
-            'onst __btrc_cycle_callbacks* callbacks = context->graph.callbacks;\n    _'
-            '_btrc_visit_fn visit = callbacks[index].visit;\n    if (visit) visit(cont'
-            'ext->graph.vertices[index].object, context->visitor, context);\n}'
+            '    __btrc_cycle_context* context = (__btrc_cycle_context*)opaque;\n    _'
+            '_btrc_visit_fn visit = context->graph.callbacks[index].visit;\n    if (vi'
+            'sit) visit(context->graph.vertices[index].object, context->visitor, cont'
+            'ext);\n}'
         ),
         depends_on=('__btrc_cycle_collector_state',),
         required_headers=(),
@@ -8114,21 +8240,17 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
-        name='__btrc_cycle_seed_row',
+        name='__btrc_cycle_seed',
         c_source=(
-            'static inline int __btrc_cycle_seed_row(void* opaque, int row, int full)'
-            ' {\n    __btrc_cycle_context* context = (__btrc_cycle_context*)opaque;\n  '
-            '  void* object = __btrc_suspects.objects[row];\n    if (full) __BTRC_AS(&'
-            '__btrc_arc_header_of(object)->in_suspects, 0, memory_order_release);\n   '
-            ' if (__btrc_cycle_externally_owned(object)) return 0;\n    const __btrc_c'
-            'ycle_callbacks* callbacks = (const __btrc_cycle_callbacks*)__btrc_suspec'
-            'ts.callbacks;\n    __btrc_arc_type fallback = {.visit = callbacks[row].vi'
-            'sit, .destroy = callbacks[row].destroy};\n    int before = context->graph'
-            '.vertex_count;\n    int root = __btrc_cycle_add_object(context, object, &'
-            'fallback);\n    __btrc_cycle_discover(&context->graph, root, false);\n    '
-            'return context->graph.vertex_count != before;\n}'
+            'static inline int __btrc_cycle_seed(BtrcCycleGraph* graph, void* context'
+            ', void* object, const void* descriptor) {\n    bool __btrc_call_result_1;'
+            '\n    (void)((__btrc_call_result_1 = __btrc_cycle_externally_owned(object'
+            ')));\n    if (__btrc_call_result_1) {\n        return 0;\n    }\n    int bef'
+            'ore = graph->vertex_count;\n    int root = __btrc_cycle_capture_target(co'
+            'ntext, object, descriptor);\n    (void)(__btrc_cycle_discover(graph, root'
+            ', false));\n    return ((graph->vertex_count != before) ? 1 : 0);\n}'
         ),
-        depends_on=('__btrc_arc_graph_primitives', '__btrc_suspect_state', '__btrc_cycle_externally_owned', '__btrc_cycle_discover'),
+        depends_on=('__btrc_CycleGraph_types', '__btrc_cycle_capture_target', '__btrc_cycle_externally_owned', '__btrc_cycle_discover'),
         required_headers=('stdbool.h',),
         provided_types=(),
         provided_objects=(),
@@ -8585,50 +8707,6 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
-        name='__btrc_cycle_capture_target',
-        c_source=(
-            'static inline int __btrc_cycle_capture_target(void* opaque, void* object'
-            ', const void* descriptor, int* unseen) {\n    __btrc_cycle_context* conte'
-            'xt = opaque;\n    int target = __btrc_cycle_add_object(context, object, d'
-            'escriptor);\n    *unseen = context->graph.vertices[target].state == 0;\n  '
-            '  return target;\n}'
-        ),
-        depends_on=('__btrc_arc_graph_primitives',),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-        batch_c_source=(
-            ""
-        ),
-    ),
-    GeneratedRuntimeHelperRow(
-        category='cycles',
-        name='__btrc_cycle_capture_link',
-        c_source=(
-            'static inline int __btrc_cycle_capture_link(void* rawGraph, int target, '
-            'const void* rawSlot, int live) {\n    BtrcCycleGraph* graph = ((BtrcCycle'
-            'Graph*)rawGraph);\n    const BtrcCycleSlot* slot = ((const BtrcCycleSlot*'
-            ')rawSlot);\n    (void)(__btrc_cycle_grow_edges(graph, 1));\n    int edge ='
-            ' __btrc_cycle_connect(graph, target, (live != 0));\n    if (edge < 0) {\n '
-            '       return 0;\n    }\n    BtrcCycleSlot* __btrc_storage_receiver_1;\n   '
-            ' int __btrc_storage_index_2;\n    (void)(((__btrc_storage_receiver_1 = gr'
-            'aph->slots), (__btrc_storage_index_2 = edge), (__btrc_storage_receiver_1'
-            '[__btrc_storage_index_2] = (*slot))));\n    return 1;\n}'
-        ),
-        depends_on=('__btrc_CycleGraph_types', '__btrc_cycle_grow_edges', '__btrc_cycle_connect'),
-        required_headers=(),
-        provided_types=(),
-        provided_objects=(),
-        source_visible=False,
-        realtime_effect='unknown',
-        batch_c_source=(
-            ""
-        ),
-    ),
-    GeneratedRuntimeHelperRow(
-        category='cycles',
         name='__btrc_cycle_witness_live',
         c_source=(
             'static inline bool __btrc_cycle_witness_live(void* object) {\n    void* s'
@@ -8649,6 +8727,74 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         ),
         depends_on=('__btrc_cycle_witness', '__btrc_cycle_witness_state', '__btrc_cycle_seen'),
         required_headers=('stdbool.h',),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_seed_row',
+        c_source=(
+            'static inline int __btrc_cycle_seed_row(void* opaque, int row, int full)'
+            ' {\n    __btrc_cycle_context* context = (__btrc_cycle_context*)opaque;\n  '
+            '  void* object = __btrc_suspects.objects[row];\n    if (full) __BTRC_AS(&'
+            '__btrc_arc_header_of(object)->in_suspects, 0, memory_order_release);\n   '
+            ' const __btrc_cycle_callbacks* callbacks = (const __btrc_cycle_callbacks'
+            '*)__btrc_suspects.callbacks;\n    __btrc_arc_type fallback = {.visit = ca'
+            'llbacks[row].visit, .destroy = callbacks[row].destroy};\n    return __btr'
+            'c_cycle_seed(&context->graph, context, object, &fallback);\n}'
+        ),
+        depends_on=('__btrc_cycle_seed', '__btrc_suspect_state'),
+        required_headers=(),
+        provided_types=(),
+        provided_objects=(),
+        source_visible=False,
+        realtime_effect='unknown',
+        batch_c_source=(
+            ""
+        ),
+    ),
+    GeneratedRuntimeHelperRow(
+        category='cycles',
+        name='__btrc_cycle_capture_link',
+        c_source=(
+            'static inline int __btrc_cycle_capture_link(void* rawGraph, int target, '
+            'const void* rawSlot, bool construction) {\n    BtrcCycleGraph* graph = (('
+            'BtrcCycleGraph*)rawGraph);\n    const BtrcCycleSlot* slot = ((const BtrcC'
+            'ycleSlot*)rawSlot);\n    __btrc_CycleGraph_btrc_Span_BtrcCycleVertex vert'
+            'ices = (__btrc_CycleGraph_btrc_Span_BtrcCycleVertex){.data = graph->vert'
+            'ices, .length = ((size_t)graph->vertex_count)};\n    BtrcCycleVertex empt'
+            'y = (BtrcCycleVertex){0};\n    __btrc_CycleGraph_btrc_Span_BtrcCycleVerte'
+            'x __btrc_span_1;\n    uint64_t __btrc_span_index_2;\n    BtrcCycleVertex _'
+            '_btrc_span_fallback_3;\n    BtrcCycleVertex vertex = ((__btrc_span_1 = ve'
+            'rtices), (__btrc_span_index_2 = ((size_t)target)), (__btrc_span_fallback'
+            '_3 = empty), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __'
+            'btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_'
+            'span_fallback_3));\n    if (vertex.object == NULL) {\n        (void)(__btr'
+            'c_runtime_fatal("btrc: missing cycle target"));\n        return 0;\n    }\n'
+            '    bool __btrc_cond_value_4;\n    __btrc_cond_value_4 = (!(!((!construct'
+            'ion) && (((int)vertex.state) == ((int)0)))));\n    if (__btrc_cond_value_'
+            '4) {\n        bool __btrc_cond_value_5;\n        bool __btrc_call_result_6'
+            ';\n        (void)((__btrc_call_result_6 = __btrc_cycle_externally_owned(v'
+            'ertex.object)));\n        __btrc_cond_value_5 = (!(!__btrc_call_result_6)'
+            ');\n        if (!__btrc_cond_value_5) {\n            bool __btrc_call_resu'
+            'lt_7;\n            (void)((__btrc_call_result_7 = __btrc_cycle_witness_li'
+            've(vertex.object)));\n            __btrc_cond_value_5 = (!(!__btrc_call_r'
+            'esult_7));\n        }\n        __btrc_cond_value_4 = (!(!__btrc_cond_value'
+            '_5));\n    }\n    bool live = __btrc_cond_value_4;\n    (void)(__btrc_cycle'
+            '_grow_edges(graph, 1));\n    int edge = __btrc_cycle_connect(graph, targe'
+            't, live);\n    if (edge < 0) {\n        return 0;\n    }\n    BtrcCycleSlot*'
+            ' __btrc_storage_receiver_8;\n    int __btrc_storage_index_9;\n    (void)(('
+            '(__btrc_storage_receiver_8 = graph->slots), (__btrc_storage_index_9 = ed'
+            'ge), (__btrc_storage_receiver_8[__btrc_storage_index_9] = (*slot))));\n  '
+            '  return 1;\n}'
+        ),
+        depends_on=('__btrc_CycleGraph_types', '__btrc_cycle_grow_edges', '__btrc_cycle_connect', '__btrc_cycle_externally_owned', '__btrc_cycle_witness_live', '__btrc_runtime_fatal'),
+        required_headers=('stddef.h', 'stdbool.h'),
         provided_types=(),
         provided_objects=(),
         source_visible=False,
@@ -8746,23 +8892,13 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             ';\n        (void)((__btrc_call_result_2 = __btrc_cycle_insert(locations, '
             'address, next)));\n        __btrc_cond_value_1 = (!(!(__btrc_call_result_'
             '2 >= 0)));\n    }\n    if (__btrc_cond_value_1) {\n        return;\n    }\n  '
-            '  int unseen = 0;\n    int target = __btrc_cycle_capture_target(context, '
-            'object, descriptor, (&unseen));\n    bool __btrc_cond_value_3;\n    __btrc'
-            '_cond_value_3 = (!(!(unseen != 0)));\n    if (__btrc_cond_value_3) {\n    '
-            '    bool __btrc_cond_value_4;\n        bool __btrc_call_result_5;\n       '
-            ' (void)((__btrc_call_result_5 = __btrc_cycle_externally_owned(object)));'
-            '\n        __btrc_cond_value_4 = (!(!__btrc_call_result_5));\n        if (!'
-            '__btrc_cond_value_4) {\n            bool __btrc_call_result_6;\n          '
-            '  (void)((__btrc_call_result_6 = __btrc_cycle_witness_live(object)));\n  '
-            '          __btrc_cond_value_4 = (!(!__btrc_call_result_6));\n        }\n  '
-            '      __btrc_cond_value_3 = (!(!__btrc_cond_value_4));\n    }\n    bool li'
-            've = __btrc_cond_value_3;\n    int __btrc_call_result_7;\n    (void)((__bt'
-            'rc_call_result_7 = __btrc_cycle_capture_link(graph, target, slot, (live '
-            '? 1 : 0))));\n    if (__btrc_call_result_7 == 0) {\n        (void)(__btrc_'
-            'runtime_fatal("btrc: cycle incoming-edge overflow"));\n    }\n    return;\n'
-            '}'
+            '  int target = __btrc_cycle_capture_target(context, object, descriptor);'
+            '\n    int __btrc_call_result_3;\n    (void)((__btrc_call_result_3 = __btrc'
+            '_cycle_capture_link(graph, target, slot, false)));\n    if (__btrc_call_r'
+            'esult_3 == 0) {\n        (void)(__btrc_runtime_fatal("btrc: cycle incomin'
+            'g-edge overflow"));\n    }\n    return;\n}'
         ),
-        depends_on=('__btrc_CyclePolicy_types', '__btrc_cycle_insert', '__btrc_cycle_capture_target', '__btrc_cycle_externally_owned', '__btrc_cycle_witness_live', '__btrc_cycle_capture_link', '__btrc_runtime_fatal'),
+        depends_on=('__btrc_CyclePolicy_types', '__btrc_cycle_insert', '__btrc_cycle_capture_target', '__btrc_cycle_capture_link', '__btrc_runtime_fatal'),
         required_headers=('stddef.h', 'stdbool.h'),
         provided_types=(),
         provided_objects=(),
@@ -8960,7 +9096,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'eed_count, budgeted != 0);\n    __btrc_cycle_selection_complete(&__btrc_s'
             'uspect_index, selected);\n}'
         ),
-        depends_on=('__btrc_cycle_capture_edge', '__btrc_cycle_selection_complete', '__btrc_cycle_select', '__btrc_cycle_reset_index', '__btrc_cycle_additions', '__btrc_cycle_witness_live', '__btrc_cycle_externally_owned', '__btrc_arc_graph_primitives', '__btrc_suspect_state', '__btrc_arc_lock_state', '__btrc_runtime_fatal'),
+        depends_on=('__btrc_cycle_capture_edge', '__btrc_cycle_selection_complete', '__btrc_cycle_select', '__btrc_cycle_reset_index', '__btrc_cycle_additions', '__btrc_cycle_capture_target', '__btrc_suspect_state', '__btrc_arc_lock_state', '__btrc_runtime_fatal'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -9761,8 +9897,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='cycles',
         name='__btrc_arc_abandon_callback_state',
         c_source=(
-            'typedef void (*__btrc_abandon_drain_fn)(void);\n/* __btrc_tls.abandon_dra'
-            'in_callback lives in the thread-local record __btrc_tls. */'
+            'typedef void (*__btrc_abandon_drain_fn)(void);'
         ),
         depends_on=('__btrc_tls_state',),
         required_headers=(),
@@ -9775,11 +9910,13 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='cycles',
         name='__btrc_arc_abandon_queue_drain',
         c_source=(
-            'static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_drain_pending_aband'
-            'ons(void) {\n    __btrc_abandon_drain_fn callback =\n        __btrc_tls.ab'
-            'andon_drain_callback;\n    if (callback) callback();\n}'
+            '/* The bootstrap ABI can install a thread-local callback without\n * requ'
+            'iring the graph collector in programs with no constructors. */\nstatic in'
+            'line __BTRC_ARC_BIAS_UNUSED void __btrc_arc_abandon_queue_drain(void) {\n'
+            '    __btrc_abandon_drain_fn drain = __btrc_tls.abandon_drain_callback;\n '
+            '   if (drain) drain();\n}'
         ),
-        depends_on=('__btrc_arc_abandon_callback_state',),
+        depends_on=('__btrc_tls_state', '__btrc_arc_abandon_callback_state'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -9790,10 +9927,10 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         category='cycles',
         name='__btrc_arc_topology_cleanup',
         c_source=(
-            'static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_topology_cleanup(vo'
-            'id* token) {\n    int should_flush = __btrc_arc_topology_leave(token);\n  '
-            '  __btrc_arc_drain_pending_abandons();\n    if (should_flush == 1) (void)'
-            '__btrc_flush_cycles();\n    __btrc_arc_drain_deferred(0);\n}'
+            'static inline void __btrc_arc_topology_cleanup(void* token) {\n    int ac'
+            'tion = __btrc_arc_topology_leave(token);\n    (void)(__btrc_arc_abandon_q'
+            'ueue_drain());\n    if (action == 1) {\n        (void)(__btrc_flush_cycles'
+            '());\n    }\n    (void)(__btrc_arc_drain(0, 0, 0));\n    return;\n}'
         ),
         depends_on=('__btrc_arc_topology_leave', '__btrc_arc_abandon_queue_drain', '__btrc_flush_cycles', '__btrc_arc_drain'),
         required_headers=(),
@@ -14859,10 +14996,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         name='__btrc_cycle_construction_add',
         c_source=(
             'static inline int __btrc_cycle_construction_add(void* opaque, void* root'
-            ') {\n    return __btrc_cycle_add_object((__btrc_cycle_context*)opaque, ro'
-            'ot, NULL);\n}'
+            ') {\n    return __btrc_cycle_capture_target(opaque, root, NULL);\n}'
         ),
-        depends_on=('__btrc_arc_graph_primitives',),
+        depends_on=('__btrc_cycle_capture_target',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -15314,12 +15450,12 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'cond_value_1) {\n        int __btrc_call_result_2;\n        (void)((__btrc'
             '_call_result_2 = __btrc_cycle_insert(locations, address, next)));\n      '
             '  __btrc_cond_value_1 = (!(!(__btrc_call_result_2 >= 0)));\n    }\n    if '
-            '(__btrc_cond_value_1) {\n        return;\n    }\n    int unseen = 0;\n    in'
-            't target = __btrc_cycle_capture_target(context, object, descriptor, (&un'
-            'seen));\n    int __btrc_call_result_3;\n    (void)((__btrc_call_result_3 ='
-            ' __btrc_cycle_capture_link(graph, target, slot, 0)));\n    if (__btrc_cal'
-            'l_result_3 == 0) {\n        (void)(__btrc_abandon_fail("partial-construct'
-            'ion edge overflow"));\n    }\n    return;\n}'
+            '(__btrc_cond_value_1) {\n        return;\n    }\n    int target = __btrc_cy'
+            'cle_capture_target(context, object, descriptor);\n    int __btrc_call_res'
+            'ult_3;\n    (void)((__btrc_call_result_3 = __btrc_cycle_capture_link(grap'
+            'h, target, slot, true)));\n    if (__btrc_call_result_3 == 0) {\n        ('
+            'void)(__btrc_abandon_fail("partial-construction edge overflow"));\n    }\n'
+            '    return;\n}'
         ),
         depends_on=('__btrc_CyclePolicy_types', '__btrc_cycle_insert', '__btrc_cycle_capture_target', '__btrc_cycle_capture_link', '__btrc_abandon_fail'),
         required_headers=(),
@@ -15347,10 +15483,10 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'aque;\n    /* The scratch graph can be borrowed. Unfinished seeds are sti'
             'll queued. */\n    __btrc_arc_shared.candidate_changed = NULL;\n    __btrc'
             '_cycle_reset_context(context);\n    __btrc_cycle_grow_vertices(&context->'
-            'graph, root_count, sizeof(__btrc_cycle_callbacks));\n    context->visitor'
-            ' = __btrc_abandon_snapshot_edge;\n}'
+            'graph, root_count);\n    context->visitor = __btrc_abandon_snapshot_edge;'
+            '\n}'
         ),
-        depends_on=('__btrc_arc_graph_primitives', '__btrc_arc_lock_state', '__btrc_cycle_dispose_capture', '__btrc_cycle_grow_vertices'),
+        depends_on=('__btrc_cycle_capture_target', '__btrc_arc_lock_state', '__btrc_cycle_dispose_capture', '__btrc_cycle_grow_vertices'),
         required_headers=('stddef.h',),
         provided_types=(),
         provided_objects=(),
@@ -15418,7 +15554,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
             'd) {\n    __btrc_tls_record* tls = &__btrc_tls;\n    tls->abandon_drain_ca'
             'llback = NULL;\n    return __btrc_cycle_take_roots(&tls->abandon);\n}'
         ),
-        depends_on=('__btrc_tls_state', '__btrc_arc_abandon_callback_state', '__btrc_cycle_take_roots', '__btrc_arc_callback_types'),
+        depends_on=('__btrc_tls_state', '__btrc_cycle_take_roots', '__btrc_arc_callback_types'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -15656,20 +15792,21 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         ),
     ),
     GeneratedRuntimeHelperRow(
-        category='cycles',
-        name='__btrc_cycle_abandons',
+        category='string',
+        name='__btrc_charToString',
         c_source=(
-            '#define __btrc_cycle_abandons() __btrc_arc_drain_pending_abandons()'
+            'static inline char* __btrc_charToString(char value) {\n    char* result ='
+            ' __btrc_string_alloc(1);\n    char* __btrc_storage_receiver_1;\n    int __'
+            'btrc_storage_index_2;\n    (void)(((__btrc_storage_receiver_1 = result), '
+            '(__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_'
+            'index_2] = value)));\n    return result;\n}'
         ),
-        depends_on=('__btrc_arc_abandon_queue_drain',),
+        depends_on=('__btrc_string_alloc',),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
         source_visible=False,
         realtime_effect='unknown',
-        batch_c_source=(
-            ""
-        ),
     ),
     GeneratedRuntimeHelperRow(
         category='cycles',
@@ -15733,15 +15870,15 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         c_source=(
             'static inline void __btrc_cycle_release_thread(BtrcCycleQueue* deferred,'
             ' BtrcCycleQueue* retired, BtrcCycleBatch* batch, void** owner) {\n    whi'
-            'le (true) {\n        (void)(__btrc_cycle_abandons());\n        (void)(__bt'
-            'rc_arc_drain(1, 0, 1));\n        int __btrc_call_result_1;\n        (void)'
-            '((__btrc_call_result_1 = __btrc_cycle_exit_owner()));\n        if (__btrc'
-            '_call_result_1 == 0) {\n            break;\n        }\n        if ((((defer'
-            'red->head == NULL) && (retired->head == NULL)) && (batch->roots == NULL)'
-            ') && ((*owner) == NULL)) {\n            break;\n        }\n    }\n    return'
-            ';\n}'
+            'le (true) {\n        (void)(__btrc_arc_abandon_queue_drain());\n        (v'
+            'oid)(__btrc_arc_drain(1, 0, 1));\n        int __btrc_call_result_1;\n     '
+            '   (void)((__btrc_call_result_1 = __btrc_cycle_exit_owner()));\n        i'
+            'f (__btrc_call_result_1 == 0) {\n            break;\n        }\n        if '
+            '((((deferred->head == NULL) && (retired->head == NULL)) && (batch->roots'
+            ' == NULL)) && ((*owner) == NULL)) {\n            break;\n        }\n    }\n '
+            '   return;\n}'
         ),
-        depends_on=('__btrc_CyclePolicy_types', '__btrc_cycle_abandons', '__btrc_arc_drain', '__btrc_cycle_exit_owner'),
+        depends_on=('__btrc_CyclePolicy_types', '__btrc_arc_abandon_queue_drain', '__btrc_arc_drain', '__btrc_cycle_exit_owner'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -15757,7 +15894,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         c_source=(
             ""
         ),
-        depends_on=('__btrc_arc_drain', '__btrc_cycle_abandon_take', '__btrc_storage_free'),
+        depends_on=('__btrc_arc_abandon_queue_drain', '__btrc_arc_drain', '__btrc_cycle_abandon_take', '__btrc_storage_free'),
         required_headers=(),
         provided_types=(),
         provided_objects=(),
@@ -15765,9 +15902,9 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         realtime_effect='unknown',
         batch_c_source=(
             'static inline void __btrc_cycle_final_batch(void) {\n    (void)(__btrc_ar'
-            'c_drain(0, 0, 0));\n    int count = 0;\n    void** roots = __btrc_cycle_ab'
-            'andon_take((&count));\n    (void)(__btrc_storage_free(roots));\n    return'
-            ';\n}'
+            'c_abandon_queue_drain());\n    (void)(__btrc_arc_drain(0, 0, 0));\n    int'
+            ' count = 0;\n    void** roots = __btrc_cycle_abandon_take((&count));\n    '
+            '(void)(__btrc_storage_free(roots));\n    return;\n}'
         ),
     ),
     GeneratedRuntimeHelperRow(
@@ -15965,8 +16102,7 @@ RUNTIME_HELPER_ROWS: tuple[GeneratedRuntimeHelperRow, ...] = (
         realtime_effect='unknown',
         batch_c_source=(
             'static inline __BTRC_ARC_BIAS_UNUSED void __btrc_arc_thread_state_cleanu'
-            'p(void) {\n    __btrc_arc_drain_pending_abandons();\n    __btrc_cycle_fina'
-            'l_batch();\n}'
+            'p(void) {\n    __btrc_cycle_final_batch();\n}'
         ),
     ),
     GeneratedRuntimeHelperRow(

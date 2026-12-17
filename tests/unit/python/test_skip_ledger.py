@@ -181,7 +181,7 @@ def test_the_macos_manifest_explains_the_recorded_skips_and_names_their_coverage
         )
         is None
     )
-    # The Darwin dev shells carry pugixml, sqlite3 and the native compiler
+    # The Darwin dev shells carry pugixml and the native compiler
     # provider (stage4/tools-ci, 88a5c36), so those skips are unexpected again.
     for nodeid, reason in (
         (
@@ -191,10 +191,6 @@ def test_the_macos_manifest_explains_the_recorded_skips_and_names_their_coverage
         (
             "tests/unit/python/test_native_preprocess_consumer.py::test_x",
             "configure the packaged receipt provider and its C/C++ toolchain",
-        ),
-        (
-            "tests/unit/python/test_native_unique_resources.py::test_x",
-            "actual SQLite SDK proof requires sqlite3.pc in PKG_CONFIG_PATH",
         ),
         (
             "tests/unit/python/test_native_cxx_owners.py::test_x",
@@ -800,7 +796,7 @@ def test_the_linux_manifest_names_coverage_for_every_tool_the_mac_alone_has():
     assert rules["windows-junctions"].covered_by == ("windows",)
     # Only a display and a session bus are missing everywhere, and only the
     # acceptance Mac's pinned Xcode runs the Apple macro oracle (MAC-P1-05);
-    # the pugixml, SQLite, lldb and native-provider cases Linux skips run on
+    # the pugixml, lldb and native-provider cases Linux skips run on
     # macOS. No CI runner has the NDK, a Windows SDK row toolchain or a
     # Stage 25 executor yet, so the target ABI fixture's rows that need them
     # are uncovered until those lanes exist. The Android JNI round trip runs
@@ -867,11 +863,10 @@ def test_the_linux_manifest_names_coverage_for_every_tool_the_mac_alone_has():
         )
         is None
     )
-    # The macOS-only C++ owner and SQLite proofs are covered by macOS like any other.
+    # The macOS-only C++ owner proofs are covered by macOS like any other.
     for nodeid in (
         "tests/unit/python/test_native_cxx_owners.py::test_x",
         "tests/unit/python/test_module_units.py::test_x[cxx_units_project]",
-        "tests/unit/python/test_native_unique_resources.py::test_unique_owned_output_actual_sqlite_open[x]",
     ):
         rule = manifest.classify(nodeid, "requires macOS and the explicitly built native header reader")
         assert rule.id == "native-reader-macos-only" and rule.covered_by == ("macos-hosted",), nodeid

@@ -3,10 +3,36 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_BtrcClipboardOffer
+#define BTRC_FWD_BtrcClipboardOffer
 typedef struct BtrcClipboardOffer BtrcClipboardOffer;
+#endif
+#ifndef BTRC_FWD_BtrcClipboardSource
+#define BTRC_FWD_BtrcClipboardSource
 typedef struct BtrcClipboardSource BtrcClipboardSource;
+#endif
+#ifndef BTRC_FWD_BtrcClipboardRead
+#define BTRC_FWD_BtrcClipboardRead
 typedef struct BtrcClipboardRead BtrcClipboardRead;
+#endif
+#ifndef BTRC_FWD_BtrcClipboardTransfer
+#define BTRC_FWD_BtrcClipboardTransfer
+typedef struct BtrcClipboardTransfer BtrcClipboardTransfer;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BtrcClipboardTransfer_p1
+#define BTRC_FWD_btrc_Span_BtrcClipboardTransfer_p1
+typedef struct btrc_Span_BtrcClipboardTransfer_p1 btrc_Span_BtrcClipboardTransfer_p1;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
 
 enum {
     CLIP_FAILED = (-1),
@@ -20,6 +46,36 @@ enum {
     CLIP_READ_LIMIT = 16777216,
     CLIP_TIMEOUT_MS = 1000
 };
+
+enum {
+    CLIP_READY_BATCH = 16,
+    CLIP_WATCHED = 1,
+    CLIP_FILE = 2
+};
+
+#ifndef BTRC_DECL_btrc_Span_BtrcClipboardTransfer_p1
+#define BTRC_DECL_btrc_Span_BtrcClipboardTransfer_p1
+struct btrc_Span_BtrcClipboardTransfer_p1 {
+    BtrcClipboardTransfer** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
 
 struct BtrcClipboardOffer {
     BtrcWaylandClipboard* clip;
@@ -43,15 +99,30 @@ struct BtrcClipboardRead {
     int limit;
 };
 
+struct BtrcClipboardTransfer {
+    BtrcClipboardTransfer* next;
+    BtrcClipboardTransfer** link;
+    BtrcClipboardText* text;
+    size_t offset;
+    int fd;
+};
+
 static inline uint32_t mimeRank(const char* mime);
 static inline long long clipNextRevision(long long previous);
 static inline long long clipRevision(long long revision, bool local, bool lostFocus);
 static inline int clipFormats(bool local, bool lostFocus, bool text, bool png);
 static inline bool clipAccept(long long revision, long long current, int format, int formats, int maximumBytes);
-static inline bool clipTransfer(int fd, const char* bytes, size_t size, size_t* offset, bool pipe);
 static inline int clipRemaining(long long count, long long deadline);
 static inline char* clipReadText(void* display, int fd);
 static inline int clipReadBytes(int fd, char* bytes, int limit);
+static inline int clipSocket(BtrcWaylandDisplay* display, uint32_t id, const char* mime, bool synchronous);
+static inline BtrcClipboardText* clipText(const char* text);
+static inline void freeTransfer(BtrcClipboardTransfer* transfer);
+static inline bool clipTransfer(BtrcClipboardTransfer* transfer, bool pipe);
+static inline void* writeFile(void* context);
+static inline void sendText(BtrcClipboardSource* source, int fd);
+void btrcWaylandClipboardTransfers(BtrcWaylandDisplay* display);
+void btrcWaylandClipboardStop(BtrcWaylandDisplay* display);
 static inline void freeSource(BtrcClipboardSource* s);
 static inline bool sourceEvent(void* owner, uint32_t object, unsigned int opcode, BtrcWaylandEvent* e);
 static inline bool publish(BtrcWaylandClipboard* c);
@@ -72,6 +143,9 @@ int btrcClipboardFormats(void);
 BtrcClipboardRead* btrcClipboardRequest(long long revision, int format, int maximumBytes);
 int btrcClipboardConsume(BtrcClipboardRead* request, char* bytes, int capacity);
 void btrcClipboardRelease(BtrcClipboardRead* request);
+static inline bool ClipboardPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline btrc_Span_BtrcClipboardTransfer_p1 ClipboardPolicy___btrc_span_try_slice_btrc_Span_BtrcClipboardTransfer_p1(btrc_Span_BtrcClipboardTransfer_p1 span, size_t offset, size_t count, bool* ok);
+static inline btrc_Span_char ClipboardPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
 
 static inline uint32_t mimeRank(const char* mime) {
     int __btrc_call_result_1;
@@ -107,31 +181,6 @@ static inline int clipFormats(bool local, bool lostFocus, bool text, bool png) {
 
 static inline bool clipAccept(long long revision, long long current, int format, int formats, int maximumBytes) {
     return (((((((format == CLIP_TEXT) || (format == CLIP_PNG)) && (maximumBytes >= 0)) && (maximumBytes <= CLIP_READ_LIMIT)) && (((long long)revision) >= ((long long)0))) && (revision == current)) && ((format & formats) != 0));
-}
-
-static inline bool clipTransfer(int fd, const char* bytes, size_t size, size_t* offset, bool pipe) {
-    while ((*offset) < size) {
-        size_t remaining = (size - (*offset));
-        size_t chunk = ((remaining < ((size_t)65536)) ? remaining : ((size_t)65536));
-        long long count = clipWrite(fd, (bytes + (*offset)), chunk, pipe);
-        if (((long long)count) == ((long long)CLIP_INTERRUPTED)) {
-            if (pipe) {
-                return true;
-            }
-            continue;
-        }
-        if (((long long)count) <= ((long long)0)) {
-            return (pipe && (((long long)count) == ((long long)CLIP_AGAIN)));
-        }
-        size_t __btrc_update_old_1;
-        size_t __btrc_update_rhs_2;
-        size_t __btrc_update_new_3;
-        (void)(((__btrc_update_old_1 = (*offset)), (__btrc_update_rhs_2 = ((size_t)count)), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), ((*offset) = __btrc_update_new_3), __btrc_update_new_3));
-        if (pipe) {
-            return ((*offset) < size);
-        }
-    }
-    return false;
 }
 
 static inline int clipRemaining(long long count, long long deadline) {
@@ -242,6 +291,186 @@ static inline int clipReadBytes(int fd, char* bytes, int limit) {
         }
     }
     return 0;
+}
+
+static inline int clipSocket(BtrcWaylandDisplay* display, uint32_t id, const char* mime, bool synchronous) {
+    int fds[2];
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = clipSocketPair(fds)));
+    if (!__btrc_call_result_1) {
+        return (-1);
+    }
+    bool __btrc_cond_value_2;
+    bool __btrc_cond_value_3;
+    __btrc_cond_value_3 = (!(!(!synchronous)));
+    if (!__btrc_cond_value_3) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = clipWatchReader(display, fds[0])));
+        __btrc_cond_value_3 = (!(!__btrc_call_result_4));
+    }
+    __btrc_cond_value_2 = (!(!__btrc_cond_value_3));
+    if (__btrc_cond_value_2) {
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = clipSendReader(display->wire, id, mime, fds[1])));
+        __btrc_cond_value_2 = (!(!__btrc_call_result_5));
+    }
+    bool sent = __btrc_cond_value_2;
+    (void)(close(fds[1]));
+    if (!sent) {
+        (void)(close(fds[0]));
+        return (-1);
+    }
+    return fds[0];
+}
+
+static inline BtrcClipboardText* clipText(const char* text) {
+    size_t size = strlen(text);
+    BtrcClipboardText* value = clipAllocateText(size);
+    if (value == NULL) {
+        return NULL;
+    }
+    size_t length = (size + ((size_t)1));
+    btrc_Span_char __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = value->bytes, .length = length}));
+    (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = text, .length = length}));
+    (void)((__btrc_call_result_3 = ClipboardPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+    if (!__btrc_call_result_3) {
+        (void)(clipDropText(value));
+        return NULL;
+    }
+    return value;
+}
+
+static inline void freeTransfer(BtrcClipboardTransfer* transfer) {
+    if (transfer->link != NULL) {
+        (void)(((*transfer->link) = transfer->next));
+        if (transfer->next != NULL) {
+            (void)((transfer->next->link = transfer->link));
+        }
+    }
+    (void)(close(transfer->fd));
+    (void)(clipDropText(transfer->text));
+    (void)(free(transfer));
+    return;
+}
+
+static inline bool clipTransfer(BtrcClipboardTransfer* transfer, bool pipe) {
+    const BtrcClipboardText* text = transfer->text;
+    while (transfer->offset < text->size) {
+        size_t remaining = (text->size - transfer->offset);
+        size_t chunk = ((remaining < ((size_t)65536)) ? remaining : ((size_t)65536));
+        long long count = clipWrite(transfer->fd, (text->bytes + transfer->offset), chunk, pipe);
+        if (((long long)count) == ((long long)CLIP_INTERRUPTED)) {
+            if (pipe) {
+                return true;
+            }
+            continue;
+        }
+        if (((long long)count) <= ((long long)0)) {
+            return (pipe && (((long long)count) == ((long long)CLIP_AGAIN)));
+        }
+        size_t __btrc_update_old_1;
+        size_t __btrc_update_rhs_2;
+        size_t __btrc_update_new_3;
+        (void)(((__btrc_update_old_1 = transfer->offset), (__btrc_update_rhs_2 = ((size_t)count)), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (transfer->offset = __btrc_update_new_3), __btrc_update_new_3));
+        if (pipe) {
+            return (transfer->offset < text->size);
+        }
+    }
+    return false;
+}
+
+static inline void* writeFile(void* context) {
+    BtrcClipboardTransfer* transfer = ((BtrcClipboardTransfer*)context);
+    (void)(clipTransfer(transfer, false));
+    (void)(freeTransfer(transfer));
+    return NULL;
+}
+
+static inline void sendText(BtrcClipboardSource* source, int fd) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = clipNonblocking(fd)));
+    if (!__btrc_call_result_1) {
+        (void)(close(fd));
+        return;
+    }
+    BtrcClipboardTransfer* transfer = ((BtrcClipboardTransfer*)calloc(1, sizeof(BtrcClipboardTransfer)));
+    if (transfer == NULL) {
+        (void)(close(fd));
+        return;
+    }
+    (void)((transfer->fd = fd));
+    (void)((transfer->text = source->text));
+    (void)(clipRetain(transfer->text));
+    BtrcWaylandDisplay* display = source->clip->display;
+    int target = clipWatchTransfer(display, transfer);
+    if (target == CLIP_WATCHED) {
+        BtrcClipboardTransfer** head = clipTransfers(display);
+        (void)((transfer->link = head));
+        (void)((transfer->next = (*head)));
+        if (transfer->next != NULL) {
+            (void)((transfer->next->link = (&transfer->next)));
+        }
+        (void)(((*head) = transfer));
+        return;
+    }
+    bool __btrc_cond_value_2;
+    __btrc_cond_value_2 = (!(!(target == CLIP_FILE)));
+    if (__btrc_cond_value_2) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = clipStartWorker(transfer)));
+        __btrc_cond_value_2 = (!(!__btrc_call_result_3));
+    }
+    if (__btrc_cond_value_2) {
+        return;
+    }
+    (void)(freeTransfer(transfer));
+    return;
+}
+
+void btrcWaylandClipboardTransfers(BtrcWaylandDisplay* display) {
+    BtrcClipboardTransfer** head = clipTransfers(display);
+    if ((*head) == NULL) {
+        return;
+    }
+    BtrcClipboardTransfer* ready[16];
+    int count = clipReady(display, ready, CLIP_READY_BATCH);
+    if (count <= 0) {
+        return;
+    }
+    btrc_Span_BtrcClipboardTransfer_p1 __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    size_t __btrc_call_operand_3;
+    btrc_Span_BtrcClipboardTransfer_p1 __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = (btrc_Span_BtrcClipboardTransfer_p1){.data = ready, .length = ((size_t)16)}));
+    (void)((__btrc_call_operand_2 = ((size_t)0)));
+    (void)((__btrc_call_operand_3 = ((size_t)count)));
+    (void)((__btrc_call_result_4 = ClipboardPolicy___btrc_span_try_slice_btrc_Span_BtrcClipboardTransfer_p1(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, NULL)));
+    btrc_Span_BtrcClipboardTransfer_p1 batch = __btrc_call_result_4;
+    btrc_Span_BtrcClipboardTransfer_p1 __span_5 = batch;
+    for (size_t __i_6 = 0; (__i_6 < __span_5.length); (__i_6++)) {
+        BtrcClipboardTransfer* transfer = __span_5.data[__i_6];
+        (void)(transfer);
+        if (transfer == NULL) {
+            continue;
+        }
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = clipTransfer(transfer, true)));
+        if (!__btrc_call_result_7) {
+            (void)(freeTransfer(transfer));
+        }
+    }
+    return;
+}
+
+void btrcWaylandClipboardStop(BtrcWaylandDisplay* display) {
+    BtrcClipboardTransfer** head = clipTransfers(display);
+    while ((*head) != NULL) {
+        (void)(freeTransfer((*head)));
+    }
+    return;
 }
 
 static inline void freeSource(BtrcClipboardSource* s) {
@@ -690,14 +919,30 @@ int btrcClipboardConsume(BtrcClipboardRead* request, char* bytes, int capacity) 
         return (-1);
     }
     if (request->local) {
-        if (request->local->size) {
-            (void)(memcpy(bytes, request->local->bytes, request->local->size));
+        size_t size = request->local->size;
+        if (size == ((size_t)0)) {
+            return 0;
         }
-        return ((int)request->local->size);
+        btrc_Span_char __btrc_call_operand_1;
+        size_t __btrc_call_operand_2;
+        size_t __btrc_call_operand_3;
+        btrc_Span_char __btrc_call_result_4;
+        (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = bytes, .length = ((size_t)capacity)}));
+        (void)((__btrc_call_operand_2 = ((size_t)0)));
+        (void)((__btrc_call_operand_3 = size));
+        (void)((__btrc_call_result_4 = ClipboardPolicy___btrc_span_try_slice_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, NULL)));
+        btrc_Span_char destination = __btrc_call_result_4;
+        btrc_Span_char __btrc_call_operand_5;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_6;
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_operand_5 = destination));
+        (void)((__btrc_call_operand_6 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = request->local->bytes, .length = size}));
+        (void)((__btrc_call_result_7 = ClipboardPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_5, __btrc_call_operand_6)));
+        return (__btrc_call_result_7 ? ((int)size) : (-1));
     }
-    int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = clipReadBytes(request->descriptor, bytes, request->limit)));
-    return __btrc_call_result_1;
+    int __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = clipReadBytes(request->descriptor, bytes, request->limit)));
+    return __btrc_call_result_8;
 }
 
 void btrcClipboardRelease(BtrcClipboardRead* request) {
@@ -712,4 +957,44 @@ void btrcClipboardRelease(BtrcClipboardRead* request) {
     }
     (void)(free(request));
     return;
+}
+
+static inline bool ClipboardPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline btrc_Span_BtrcClipboardTransfer_p1 ClipboardPolicy___btrc_span_try_slice_btrc_Span_BtrcClipboardTransfer_p1(btrc_Span_BtrcClipboardTransfer_p1 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_BtrcClipboardTransfer_p1){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_BtrcClipboardTransfer_p1){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_Span_char ClipboardPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

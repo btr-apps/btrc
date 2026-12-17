@@ -950,7 +950,8 @@ def test_public_gpu_renderer_attaches_to_an_existing_software_window(frontend, i
     source = NativeBindingPackage.write(
         NATIVE / "WaylandGPUPresentation.btrc", tmp_path / "package", NATIVE / "WaylandGPUPresentation.h", symbols
     )
-    shutil.copyfile(ROOT / "src/runtime/gpu/btrc_gpu_driver.h", tmp_path / "package" / "btrc_gpu_driver.h")
+    for name in ("btrc_gpu_driver.h", "DriverTypes.generated.h"):
+        shutil.copyfile(ROOT / "src/runtime/gpu" / name, tmp_path / "package" / name)
     generated, plan, binary = (tmp_path / name for name in ("program.c", "program.json", "program"))
     transpile_provider_program(source, generated, plan, frontend, request)
     native = []

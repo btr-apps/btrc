@@ -9,7 +9,6 @@
 @noThrow void* g_malloc(size_t bytes);
 @noThrow void* g_malloc0(size_t bytes);
 @noThrow size_t strlen(const char* text);
-@noThrow void* memmove(void* destination, const void* source, size_t bytes);
 @noThrow const char* btrcToolkitSymbolNames(const char* symbol);
 @noThrow void* gdk_display_get_default();
 @noThrow void* gtk_icon_theme_get_for_display(void* display);
@@ -137,8 +136,27 @@ struct Host {
 	struct ViewFrame frame;
 };
 
-@noThrow struct Host* hostNew(void* view, int index);
-@noThrow void reportHostFrame(struct Host* host);
+@noThrow void* btrcGtkCanvasNew();
+@noThrow unsigned int btrcGtkControlId(void* control);
+@noThrow void watchHost(struct Host* host);
+@noThrow bool hostOrigin(void* canvas, void* reference, double* x, double* y);
+@noThrow bool gtk_widget_get_mapped(void* widget);
+
+@noThrow
+struct Host* hostNew(void* view, int index) {
+	struct Host* host = (struct Host*)g_malloc0(sizeof(struct Host));
+	host->kind = KIND_HOST;
+	host->view = view;
+	host->index = index;
+	host->canvas = btrcGtkCanvasNew();
+	host->control = btrcGtkControlNewPart(btrcGtkControlId(view), host->canvas);
+	if (host->control == null) {
+		g_free(host);
+		return null;
+	}
+	watchHost(host);
+	return host;
+}
 
 @noThrow
 void hostFree(struct Host* host) {
@@ -468,16 +486,97 @@ void reportSplitHosts(struct Split* split, struct Host* exceptHost) {
 }
 
 @noThrow
-void onSplitHostResized(struct Host* host) {
-	struct Split* split = splitOf(host->view);
-	if (split != null) { splitResized(split->control, host->index, host->frame.width); }
-}
-
-@noThrow
 void* sidebarOf(struct Split* split, int pane) {
 	if (split == null) { return null; }
 	if (pane == 0) { return split->outer; }
 	return pane == 2 ? split->inner : null;
+}
+
+@noThrow void* g_ptr_array_sized_new(unsigned int count);
+@noThrow void g_ptr_array_add(void* array, void* item);
+@noThrow void g_ptr_array_unref(void* array);
+@noThrow void g_array_unref(void* array);
+@noThrow void* splitViewNew(bool trailing);
+@noThrow void watchSplit(struct Split* split);
+@noThrow void watchSidebar(void* sidebar, struct BtrcShimControl* control);
+@noThrow void adw_overlay_split_view_set_enable_show_gesture(void* view, bool enabled);
+@noThrow void adw_overlay_split_view_set_enable_hide_gesture(void* view, bool enabled);
+@noThrow void adw_overlay_split_view_set_sidebar(void* view, void* child);
+@noThrow void adw_overlay_split_view_set_content(void* view, void* child);
+@noThrow void btrcGtkCanvasSetBase(void* canvas, void* base, void* children);
+
+@noThrow
+void sidebarChanged(struct Split* split, void* sidebar) {
+	if (split == null) { return; }
+	reportSplitHosts(split, null);
+	if (split->silent) { return; }
+	int pane = sidebar == split->outer ? 0 : 2;
+	bool collapsed = adw_overlay_split_view_get_show_sidebar(sidebar) == 0;
+	viewToggle(split->control, BTRC_SHIM_EVENT_SPLIT_COLLAPSED, pane, collapsed);
+}
+
+@noThrow
+void freeSplit(struct Split* split) {
+	for host in Span(split->hosts) { hostFree(host); }
+	g_ptr_array_unref(split->canvases);
+	if (split->items != null) { g_array_unref(split->items); }
+	g_free(split);
+}
+
+@noThrow
+void releaseSplit(void* state) {
+	struct Split* split = (struct Split*)state;
+	if (windowAlive(split->window)) { btrcGtkCanvasSetBase(ownerContent(split->window), null, null); }
+	freeSplit(split);
+}
+
+@noThrow
+void assembleSidebar(struct Split* split, void* view, struct Host* sidebar, void* content) {
+	adw_overlay_split_view_set_enable_show_gesture(view, false);
+	adw_overlay_split_view_set_enable_hide_gesture(view, false);
+	adw_overlay_split_view_set_sidebar(view, sidebar->canvas);
+	adw_overlay_split_view_set_content(view, content);
+	watchSidebar(view, split->control);
+}
+
+// Build every host before replacing the window's base. A failed host
+// allocation must leave the previous content attached.
+@noThrow
+struct BtrcShimControl* btrcShimSplitCreate(struct BtrcShimWindow* window, unsigned int id, int panes) {
+	if (!windowAlive(window) || panes < 2 || panes > 3) { return null; }
+	struct Split* split = (struct Split*)g_malloc0(sizeof(struct Split));
+	split->kind = KIND_SPLIT;
+	split->window = window;
+	split->panes = panes;
+	split->canvases = g_ptr_array_sized_new((unsigned int)panes);
+	split->outer = splitViewNew(false);
+	split->control = btrcGtkControlNewPart(id, split->outer);
+	if (split->control == null) {
+		freeSplit(split);
+		return null;
+	}
+	btrcGtkControlSetWindow(split->control, window);
+	Span<struct Host*> hosts = Span(split->hosts);
+	for (int pane = 0; pane < panes; pane++) {
+		struct Host* host = hostNew(split->control, pane);
+		if (host == null || !hosts.trySet((size_t)pane, host)) {
+			hostFree(host);
+			btrcShimControlDestroy(split->control);
+			freeSplit(split);
+			return null;
+		}
+		g_ptr_array_add(split->canvases, host->canvas);
+	}
+	watchSplit(split);
+	void* content = splitHost(split, 1)->canvas;
+	if (panes == 3) {
+		split->inner = splitViewNew(true);
+		assembleSidebar(split, split->inner, splitHost(split, 2), content);
+		content = split->inner;
+	}
+	assembleSidebar(split, split->outer, splitHost(split, 0), content);
+	btrcGtkCanvasSetBase(ownerContent(window), split->outer, split->canvases);
+	return split->control;
 }
 
 @noThrow
@@ -1300,6 +1399,13 @@ int tabIndex(struct Tabs* tabs, int number) {
 }
 
 @noThrow
+struct Tab* tabAt(struct Tabs* tabs, int index) {
+	if (tabs == null || index < 0) { return null; }
+	Span<struct Tab*> entries = Span(tabs->entries, (size_t)tabs->count);
+	return entries.getOr((size_t)index, null);
+}
+
+@noThrow
 struct Tab* tabOfHost(struct Tabs* tabs, void* canvas) {
 	if (tabs == null || canvas == null) { return null; }
 	Span<struct Tab*> entries = Span(tabs->entries, (size_t)tabs->count);
@@ -1326,19 +1432,26 @@ void freeTabs(struct Tabs* tabs) {
 	g_free(tabs);
 }
 
+// The source and destination overlap when a tab moves through the list.
+@noThrow
+void shiftTabs(Span<struct Tab*> entries, size_t from, size_t to, size_t count) {
+	entries.sliceOrEmpty(to, count).copyFrom(entries.sliceOrEmpty(from, count));
+}
+
 @noThrow
 struct Tab* moveTab(struct Tabs* tabs, void* canvas, int position) {
 	if (tabs == null || position < 0 || position >= tabs->count) { return null; }
-	for (int at = 0; at < tabs->count; at++) {
-		struct Tab* tab = tabs->entries[at];
-		if (tab->host->canvas != canvas) { continue; }
-		if (at < position) {
-			memmove(tabs->entries + at, tabs->entries + at + 1, (size_t)(position - at) * sizeof(struct Tab*));
-		} else if (at > position) {
-			memmove(tabs->entries + position + 1, tabs->entries + position, (size_t)(at - position) * sizeof(struct Tab*));
+	Span<struct Tab*> entries = Span(tabs->entries, (size_t)tabs->count);
+	size_t target = (size_t)position;
+	size_t at = 0;
+	for tab in entries {
+		if (tab->host->canvas == canvas) {
+			if (at < target) { shiftTabs(entries, at + (size_t)1, at, target - at); }
+			if (at > target) { shiftTabs(entries, target, target + (size_t)1, at - target); }
+			entries.trySet(target, tab);
+			return tab;
 		}
-		tabs->entries[position] = tab;
-		return tab;
+		at++;
 	}
 	return null;
 }
@@ -1352,14 +1465,15 @@ void addPage(struct Tabs* tabs, struct Tab* tab) {
 @noThrow
 void insertPage(struct Tabs* tabs, struct Tab* tab, int position) {
 	// Every detached canvas must stay alive until its page has been recreated.
-	for (int at = position; at < tabs->count; at++) {
-		void* child = tabs->entries[at]->host->canvas;
+	Span<struct Tab*> entries = Span(tabs->entries, (size_t)tabs->count);
+	Span<struct Tab*> tail = entries.sliceFromOrEmpty((size_t)position);
+	for later in tail {
+		void* child = later->host->canvas;
 		g_object_ref(child);
 		adw_view_stack_remove(tabs->view, child);
 	}
 	addPage(tabs, tab);
-	for (int at = position; at < tabs->count; at++) {
-		struct Tab* later = tabs->entries[at];
+	for later in tail {
 		addPage(tabs, later);
 		g_object_unref(later->host->canvas);
 	}
@@ -1395,10 +1509,11 @@ void* insertTab(struct Tabs* tabs, int index, int number, const char* label, con
 		tabs->capacity = tabs->capacity == 0u ? 4u : tabs->capacity * 2u;
 		tabs->entries = (struct Tab**)g_realloc_n(tabs->entries, (size_t)tabs->capacity, sizeof(struct Tab*));
 	}
+	Span<struct Tab*> entries = Span(tabs->entries, (size_t)tabs->count + (size_t)1);
 	if (position < tabs->count) {
-		memmove(tabs->entries + position + 1, tabs->entries + position, (size_t)(tabs->count - position) * sizeof(struct Tab*));
+		shiftTabs(entries, (size_t)position, (size_t)(position + 1), (size_t)(tabs->count - position));
 	}
-	tabs->entries[position] = tab;
+	entries.trySet((size_t)position, tab);
 	tabs->count++;
 	tabs->silent = false;
 	reportTabs(tabs, null);
@@ -1408,8 +1523,8 @@ void* insertTab(struct Tabs* tabs, int index, int number, const char* label, con
 @noThrow
 bool removeTab(struct Tabs* tabs, int number) {
 	int at = tabIndex(tabs, number);
-	if (at < 0) { return false; }
-	struct Tab* tab = tabs->entries[at];
+	struct Tab* tab = tabAt(tabs, at);
+	if (tab == null) { return false; }
 	tabs->silent = true;
 	if (tabs->documents) {
 		void* page = adw_tab_view_get_page(tabs->view, tab->host->canvas);
@@ -1419,11 +1534,12 @@ bool removeTab(struct Tabs* tabs, int number) {
 	} else {
 		adw_view_stack_remove(tabs->view, tab->host->canvas);
 	}
+	Span<struct Tab*> entries = Span(tabs->entries, (size_t)tabs->count);
 	tabs->count--;
 	if (at < tabs->count) {
-		memmove(tabs->entries + at, tabs->entries + at + 1, (size_t)(tabs->count - at) * sizeof(struct Tab*));
+		shiftTabs(entries, (size_t)(at + 1), (size_t)at, (size_t)(tabs->count - at));
 	}
-	tabs->entries[tabs->count] = null;
+	entries.trySet((size_t)tabs->count, null);
 	freeTab(tab);
 	tabs->silent = false;
 	reportTabs(tabs, null);
@@ -1432,9 +1548,9 @@ bool removeTab(struct Tabs* tabs, int number) {
 
 @noThrow
 bool selectTab(struct Tabs* tabs, int number) {
-	int at = tabIndex(tabs, number);
-	if (at < 0) { return false; }
-	void* child = tabs->entries[at]->host->canvas;
+	struct Tab* tab = tabAt(tabs, tabIndex(tabs, number));
+	if (tab == null) { return false; }
+	void* child = tab->host->canvas;
 	tabs->silent = true;
 	if (tabs->documents) { adw_tab_view_set_selected_page(tabs->view, adw_tab_view_get_page(tabs->view, child)); }
 	else { adw_view_stack_set_visible_child(tabs->view, child); }
@@ -1444,9 +1560,8 @@ bool selectTab(struct Tabs* tabs, int number) {
 
 @noThrow
 void labelTab(struct Tabs* tabs, int number, const char* label) {
-	int at = tabIndex(tabs, number);
-	if (at < 0) { return; }
-	struct Tab* tab = tabs->entries[at];
+	struct Tab* tab = tabAt(tabs, tabIndex(tabs, number));
+	if (tab == null) { return; }
 	char* replacement = g_strdup(textOf(label));
 	g_free(tab->title);
 	tab->title = replacement;
@@ -1496,4 +1611,76 @@ void btrcShimTabsSelect(struct BtrcShimControl* control, int number) {
 @noThrow
 void btrcShimTabsSetLabel(struct BtrcShimControl* control, int number, const char* label) {
 	labelTab(tabsOf(control), number, label);
+}
+
+// Split panes use window coordinates, tabs use their container, and
+// standalone hosts report only their size. An unmapped child has no origin.
+@noThrow
+void reportHostFrameSize(struct Host* host, int width, int height) {
+	if (host == null || host->canvas == null || host->view == null || btrcGtkControlWindow(host->view) == null) { return; }
+	struct Split* split = splitOf(host->view);
+	void* reference = null;
+	int exposed = 0;
+	if (split != null) {
+		if (windowAlive(split->window)) { reference = ownerContent(split->window); }
+		void* sidebar = sidebarOf(split, host->index);
+		bool shown = sidebar == null || adw_overlay_split_view_get_show_sidebar(sidebar) != 0;
+		exposed = viewExposure(shown && gtk_widget_get_mapped(host->canvas), width, height);
+	} else {
+		struct Tabs* tabs = tabsOf(host->view);
+		if (tabs != null) {
+			reference = tabs->box;
+			bool selected = selectedCanvas(tabs) == host->canvas;
+			exposed = viewExposure(selected && gtk_widget_get_mapped(host->canvas), width, height);
+		}
+	}
+	double x = 0.0;
+	double y = 0.0;
+	if (exposed == 1 && reference != null && !hostOrigin(host->canvas, reference, &x, &y)) { exposed = -1; }
+	if (reportViewFrame(host->view, host->index, &host->frame, width, height, x, y, exposed, false) && split != null) {
+		splitResized(split->control, host->index, width);
+	}
+}
+
+@noThrow
+void reportHostFrame(struct Host* host) {
+	if (host == null || host->canvas == null) { return; }
+	reportHostFrameSize(host, gtk_widget_get_width(host->canvas), gtk_widget_get_height(host->canvas));
+}
+
+@noThrow
+void hostChanged(struct Host* host, int width, int height) {
+	reportHostFrameSize(host, width, height);
+	struct Split* split = splitOf(host->view);
+	if (split != null) { reportSplitHosts(split, host); }
+	else { reportTabs(tabsOf(host->view), host); }
+}
+
+@noThrow void adw_tab_view_close_page_finish(void* view, void* page, bool confirm);
+
+@noThrow
+void tabSelected(struct Tabs* tabs) {
+	if (tabs == null) { return; }
+	reportTabs(tabs, null);
+	if (tabs->silent) { return; }
+	struct Tab* tab = tabOfHost(tabs, selectedCanvas(tabs));
+	if (tab != null) { viewAction(tabs->control, BTRC_SHIM_EVENT_TAB_SELECTED, tab->tab); }
+}
+
+// Only a removal initiated by the application may close a page directly.
+@noThrow
+void closePage(struct Tabs* tabs, void* view, void* page) {
+	if (tabs == null || tabs->removing) {
+		adw_tab_view_close_page_finish(view, page, true);
+		return;
+	}
+	struct Tab* tab = tabOfHost(tabs, adw_tab_page_get_child(page));
+	adw_tab_view_close_page_finish(view, page, false);
+	if (tab != null && tab->closable) { viewAction(tabs->control, BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED, tab->tab); }
+}
+
+@noThrow
+void pageReordered(struct Tabs* tabs, void* page, int position) {
+	struct Tab* tab = moveTab(tabs, adw_tab_page_get_child(page), position);
+	if (tab != null) { tabMoved(tabs->control, tab->tab, position); }
 }

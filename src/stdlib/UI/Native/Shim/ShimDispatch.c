@@ -44,8 +44,13 @@ static inline void dispatchChoose(const BtrcShimToolkit* toolkit) { atomic_store
 static inline unsigned int dispatchAbi(void) { return BTRC_SHIM_TOOLKIT_ABI; }
 static inline unsigned int dispatchMinimumSize(void) { return BTRC_SHIM_TOOLKIT_FIRST_SIZE; }
 
-static bool executableDirectory(char* directory, size_t size);
-static const BtrcShimToolkit* dispatchLoad(const char* path, bool* tried);
+static size_t dispatchExecutable(char* directory, size_t capacity);
+static void* dispatchOpen(const char* path);
+static bool dispatchResolve(void* module, BtrcShimModule* target);
+static inline unsigned int dispatchConnectSize(void) {
+	return (unsigned int)(offsetof(BtrcShimToolkit, connect) + sizeof(((BtrcShimToolkit*)0)->connect));
+}
+static inline const BtrcShimHostServices* dispatchServices(void) { return &btrcShimHostServices; }
 static const BtrcShimToolkit* dispatchAdopt(const BtrcShimToolkit* toolkit);
 static const char* dispatchFamilyName(int index);
 static bool dispatchPresent(const BtrcShimToolkit* toolkit, int index);
@@ -54,48 +59,20 @@ static const char* dispatchMissing(const BtrcShimToolkit* toolkit, int index);
 
 #if defined(_WIN32)
 #define dispatchWindows() true
+#define dispatchClose(module) FreeLibrary((HMODULE)(module))
 #else
 #define dispatchWindows() false
+#define dispatchClose(module) dlclose(module)
 #endif
 #define dispatchFormat snprintf
 #include "ShimDispatchPolicy.generated.h"
 #undef dispatchFormat
 #undef dispatchWindows
-
-/* One typed mapping for family queries and validation. ShimToolkit.h
- * supplies the exact member signatures and declaration order. */
-#define SHIM_FAMILIES(X) \
-	X(CORE, Core, core, "core") \
-	X(CONTROLS, Controls, controls, "controls") \
-	X(SURFACE, Surface, surface, "surface") \
-	X(CANVAS, Canvas, canvas, "canvas") \
-	X(MATERIAL, Material, material, "material") \
-	X(SHARED_FRAME, SharedFrame, sharedFrame, "sharedFrame") \
-	X(ACCESSIBILITY, Accessibility, accessibility, "accessibility") \
-	X(EXTERNAL, External, external, "external") \
-	X(PORTAL, Portal, portal, "portal") \
-	X(HOST, Host, host, "host") \
-	X(TOOLBAR, Toolbar, toolbar, "toolbar") \
-	X(TOOLBAR_SEARCH, ToolbarSearch, toolbarSearch, "toolbarSearch") \
-	X(TOOLBAR_FOCUS, ToolbarFocus, toolbarFocus, "toolbarFocus") \
-	X(SPLIT, Split, split, "split") \
-	X(TABLE, Table, table, "table") \
-	X(POPOVER, Popover, popover, "popover") \
-	X(DIALOG, Dialog, dialog, "dialog") \
-	X(TABS, Tabs, tabs, "tabs") \
-	X(BACKDROP, Backdrop, backdrop, "backdrop") \
-	X(ACCESSIBILITY_HOOKS, AccessibilityHooks, accessibilityHooks, "accessibilityHooks") \
-	X(WEB, Web, web, "web") \
-	X(COLOR, Color, color, "color") \
-	X(LIST, List, list, "list") \
-	X(CHILD_SURFACE, ChildSurface, childSurface, "childSurface") \
-	X(SWITCH, Switch, switches, "switch") \
-	X(PICTURE_CROP, PictureCrop, pictureCrop, "pictureCrop") \
-	X(SEGMENTED, Segmented, segmented, "segmented")
+#undef dispatchClose
 
 #define FAMILY_NAME(key, Type, field, label) [DISPATCH_##key] = label,
 static const char* dispatchFamilyName(int index) {
-	static const char* const names[] = { SHIM_FAMILIES(FAMILY_NAME) };
+	static const char* const names[] = { BTRC_SHIM_FAMILIES(FAMILY_NAME) };
 	_Static_assert(sizeof names / sizeof names[0] == DISPATCH_COUNT, "toolkit families");
 	return names[index];
 }
@@ -104,7 +81,7 @@ static const char* dispatchFamilyName(int index) {
 #define FAMILY_PRESENT(key, Type, field, label) case DISPATCH_##key: return toolkit->field != NULL;
 static bool dispatchPresent(const BtrcShimToolkit* toolkit, int index) {
 	switch (index) {
-		SHIM_FAMILIES(FAMILY_PRESENT)
+		BTRC_SHIM_FAMILIES(FAMILY_PRESENT)
 		default: return false;
 	}
 }
@@ -114,7 +91,7 @@ static bool dispatchPresent(const BtrcShimToolkit* toolkit, int index) {
 	case DISPATCH_##key: *required = sizeof(BtrcShim##Type##Family); return toolkit->field->size;
 static size_t dispatchFamilySize(const BtrcShimToolkit* toolkit, int index, size_t* required) {
 	switch (index) {
-		SHIM_FAMILIES(FAMILY_SIZE)
+		BTRC_SHIM_FAMILIES(FAMILY_SIZE)
 		default: return 0;
 	}
 }
@@ -130,7 +107,7 @@ static size_t dispatchFamilySize(const BtrcShimToolkit* toolkit, int index, size
 	}
 static const char* dispatchMissing(const BtrcShimToolkit* toolkit, int index) {
 	switch (index) {
-		SHIM_FAMILIES(FAMILY_MISSING)
+		BTRC_SHIM_FAMILIES(FAMILY_MISSING)
 		default: return NULL;
 	}
 }
@@ -140,18 +117,14 @@ static const char* dispatchMissing(const BtrcShimToolkit* toolkit, int index) {
 
 #if defined(_WIN32)
 
-static bool executableDirectory(char* directory, size_t size) {
+static size_t dispatchExecutable(char* directory, size_t capacity) {
 	wchar_t wide[MAX_PATH];
 	DWORD length = GetModuleFileNameW(NULL, wide, MAX_PATH);
-	if (length == 0 || length >= MAX_PATH) { return false; }
-	while (length > 0 && wide[length - 1] != L'\\' && wide[length - 1] != L'/') { length--; }
-	if (length == 0) { return false; }
-	wide[length - 1] = L'\0';
-	return WideCharToMultiByte(CP_UTF8, 0, wide, -1, directory, (int)size, NULL, NULL) > 0;
+	if (length == 0 || length >= MAX_PATH) { return 0; }
+	return (size_t)WideCharToMultiByte(CP_UTF8, 0, wide, (int)length, directory, (int)capacity, NULL, NULL);
 }
 
-/* The entry of the module at `path`, or null with the reason recorded. */
-static BtrcShimToolkitEntryFn openModule(const char* path) {
+static void* dispatchOpen(const char* path) {
 	wchar_t wide[MAX_PATH];
 	if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, MAX_PATH) <= 0) { (void)dispatchFail("cannot convert the path %s%s", path, ""); return NULL; }
 	if (GetFileAttributesW(wide) == INVALID_FILE_ATTRIBUTES) { return NULL; }
@@ -162,29 +135,15 @@ static BtrcShimToolkitEntryFn openModule(const char* path) {
 		(void)dispatchFail("cannot load %s: error %s", path, code);
 		return NULL;
 	}
-	FARPROC entry = GetProcAddress(module, "btrcShimToolkitEntry");
-	if (entry == NULL) {
-		FreeLibrary(module);
-		(void)dispatchFail("%s does not export btrcShimToolkitEntry%s", path, "");
-		return NULL;
-	}
-	BtrcShimToolkitEntryFn function;
-	memcpy(&function, &entry, sizeof function);
-	return function;
+	return module;
 }
 #else
-
-static bool executableDirectory(char* directory, size_t size) {
-	ssize_t length = readlink("/proc/self/exe", directory, size - 1);
-	if (length <= 0 || (size_t)length >= size - 1) { return false; }
-	directory[length] = '\0';
-	char* slash = strrchr(directory, '/');
-	if (slash == NULL || slash == directory) { return false; }
-	*slash = '\0';
-	return true;
+static size_t dispatchExecutable(char* directory, size_t capacity) {
+	ssize_t length = readlink("/proc/self/exe", directory, capacity);
+	return length > 0 ? (size_t)length : 0;
 }
 
-static BtrcShimToolkitEntryFn openModule(const char* path) {
+static void* dispatchOpen(const char* path) {
 	if (access(path, F_OK) != 0) { return NULL; }
 	void* module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
 	if (module == NULL) {
@@ -192,31 +151,20 @@ static BtrcShimToolkitEntryFn openModule(const char* path) {
 		(void)dispatchFail("cannot load %s: %s", path, reason == NULL ? "unknown error" : reason);
 		return NULL;
 	}
-	void* entry = dlsym(module, "btrcShimToolkitEntry");
-	if (entry == NULL) {
-		dlclose(module);
-		(void)dispatchFail("%s does not export btrcShimToolkitEntry%s", path, "");
-		return NULL;
-	}
-	BtrcShimToolkitEntryFn function;
-	memcpy(&function, &entry, sizeof function);
-	return function;
+	return module;
 }
 #endif
 
-static const BtrcShimToolkit* dispatchLoad(const char* path, bool* tried) {
-	BtrcShimToolkitEntryFn entry = openModule(path);
-	*tried = entry != NULL || lastError[0] != '\0';
-	if (entry == NULL) { return NULL; }
-	const BtrcShimToolkit* toolkit = entry(BTRC_SHIM_TOOLKIT_ABI);
-	if (toolkit == NULL) {
-		dispatchFail("%s cannot serve this program's ABI%s", path, "");
-		return NULL;
-	}
-	if (toolkit->size >= offsetof(BtrcShimToolkit, connect) + sizeof toolkit->connect && toolkit->connect != NULL) {
-		toolkit->connect(&btrcShimHostServices);
-	}
-	return toolkit;
+static bool dispatchResolve(void* module, BtrcShimModule* target) {
+#if defined(_WIN32)
+	FARPROC entry = GetProcAddress((HMODULE)module, "btrcShimToolkitEntry");
+#else
+	void* entry = dlsym(module, "btrcShimToolkitEntry");
+#endif
+	if (entry == NULL) { return false; }
+	_Static_assert(sizeof entry == sizeof target->entry, "toolkit entry pointer size");
+	memcpy(&target->entry, &entry, sizeof entry);
+	return true;
 }
 
 /* A short ABI 1 table has no trailing families. Copy only complete
@@ -231,11 +179,10 @@ static const BtrcShimToolkit* dispatchAdopt(const BtrcShimToolkit* toolkit) {
 		.name = toolkit->name,
 		.probe = toolkit->probe,
 	};
-	SHIM_FAMILIES(FAMILY_COPY)
+	BTRC_SHIM_FAMILIES(FAMILY_COPY)
 	return &adopted;
 }
 #undef FAMILY_COPY
-#undef SHIM_FAMILIES
 
 const BtrcShimWebFamily* btrcShimSelectedWeb(const BtrcShimWebFamily* builtin) {
 	return dispatchSelectedWeb(builtin);

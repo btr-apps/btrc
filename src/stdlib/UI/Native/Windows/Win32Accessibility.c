@@ -75,9 +75,39 @@ static void uiaRaiseName(BtrcUiaNode *node, const char *before, const char *afte
 static bool uiaPerformPattern(BtrcUiaNode *node, int operation, double target);
 
 static int uiaControlType(BtrcUiaNode *node);
-static void uiaStringProperty(BtrcUiaNode *node, bool localized, char *target, size_t size);
-static bool uiaBoolProperty(BtrcUiaNode *node, bool focus);
-static bool uiaPatternValue(BtrcUiaNode *node, int id, char *target, size_t size);
+static BSTR uiaStringProperty(BtrcUiaNode *node, PROPERTYID property);
+static bool uiaBoolProperty(BtrcUiaNode *node, PROPERTYID property);
+
+static IUnknown *uiaProvider(BtrcUiaNode *node, PATTERNID id) {
+	IRawElementProviderSimple *simple = &node->simple;
+	IUnknown *pattern = NULL;
+	return SUCCEEDED(simple->lpVtbl->GetPatternProvider(simple, id, &pattern)) ? pattern : NULL;
+}
+
+static double uiaReadRange(IUnknown *provider) {
+	IRangeValueProvider *range = (IRangeValueProvider *)provider;
+	double value = 0.0;
+	range->lpVtbl->get_Value(range, &value);
+	range->lpVtbl->Release(range);
+	return value;
+}
+
+static int uiaReadToggle(IUnknown *provider) {
+	IToggleProvider *toggle = (IToggleProvider *)provider;
+	enum ToggleState state = ToggleState_Off;
+	toggle->lpVtbl->get_ToggleState(toggle, &state);
+	toggle->lpVtbl->Release(toggle);
+	return (int)state;
+}
+
+static BSTR uiaReadField(IUnknown *provider) {
+	IValueProvider *field = (IValueProvider *)provider;
+	BSTR text = NULL;
+	HRESULT result = field->lpVtbl->get_Value(field, &text);
+	field->lpVtbl->Release(field);
+	return SUCCEEDED(result) ? text : NULL;
+}
+
 struct UiaBox;
 static bool uiaNativeBounds(BtrcUiaNode *node, struct UiaBox *box);
 static bool uiaHitAt(BtrcUiaNode *root, double x, double y, unsigned int *view, long long *key);
@@ -102,11 +132,21 @@ static void imeKey(HWND handle, bool down, UINT key, UINT flags) {
 }
 static void imeUnit(HWND handle, wchar_t unit, UINT flags) { SendMessageW(handle, WM_CHAR, (WPARAM)unit, (LPARAM)flags); }
 
+#define uiaRangePattern() BTRC_UIA_RANGE_VALUE_PATTERN
+#define uiaTogglePattern() BTRC_UIA_TOGGLE_PATTERN
+#define uiaValuePattern() BTRC_UIA_VALUE_PATTERN
+#define uiaWriteRange(output, size, number) snprintf(output, size, "%g", number)
+#define uiaWriteToggle(output, size, state) snprintf(output, size, "%d", state)
 #define uiaIsRoot(node) (((BtrcUiaNode *)(node))->root)
 #define imeRead(context, result, output, bytes) ImmGetCompositionStringW(context, (result) ? GCS_RESULTSTR : GCS_COMPSTR, output, bytes)
 #define imeNarrow(text, output, capacity) WideCharToMultiByte(CP_UTF8, 0, text, -1, output, capacity, NULL, NULL)
 #define imeCursor(context) ImmGetCompositionStringW(context, GCS_CURSORPOS, NULL, 0)
 #include "Win32AccessibilityPolicy.generated.h"
+#undef uiaRangePattern
+#undef uiaTogglePattern
+#undef uiaValuePattern
+#undef uiaWriteRange
+#undef uiaWriteToggle
 #undef uiaIsRoot
 #undef imeRead
 #undef imeCursor
@@ -448,10 +488,6 @@ static void uiaRaiseName(BtrcUiaNode *node, const char *old, const char *now) {
 	VariantClear(&after);
 }
 
-void btrcShimAccessibilityPublished(BtrcShimWindow *window, BtrcShimAccessibleView *view, bool removed) {
-	uia_publish(window, view, removed, BTRC_UIA_TOGGLE_PATTERN, BTRC_UIA_RANGE_VALUE_PATTERN);
-}
-
 static void uiaNotify(BtrcUiaNode *root, const char *text, bool assertive) {
 	wchar_t *wide = btrcWinWide(text);
 	BSTR spoken = SysAllocString(wide != NULL ? wide : L"");
@@ -464,8 +500,6 @@ static void uiaNotify(BtrcUiaNode *root, const char *text, bool assertive) {
 	free(wide);
 }
 
-const char *btrcShimAccessibilityPlatformName(void) { return "UI Automation"; }
-
 static int uiaControlType(BtrcUiaNode *node) {
 	IRawElementProviderSimple *simple = &node->simple;
 	VARIANT value;
@@ -473,55 +507,19 @@ static int uiaControlType(BtrcUiaNode *node) {
 		value.vt == VT_I4 ? (int)value.lVal : -1;
 }
 
-static void uiaStringProperty(BtrcUiaNode *node, bool localized, char *target, size_t size) {
+static BSTR uiaStringProperty(BtrcUiaNode *node, PROPERTYID property) {
 	IRawElementProviderSimple *simple = &node->simple;
-	PROPERTYID property = localized ? UIA_LocalizedControlTypePropertyId : UIA_NamePropertyId;
 	VARIANT value;
-	if (SUCCEEDED(simple->lpVtbl->GetPropertyValue(simple, property, &value)) && value.vt == VT_BSTR) {
-		char *narrow = btrcWinNarrow(value.bstrVal);
-		btrcShimAccessibleCopy(target, size, narrow != NULL ? narrow : "");
-		free(narrow);
-		VariantClear(&value);
-	}
+	/* Transfer the BSTR to the reader. */
+	return SUCCEEDED(simple->lpVtbl->GetPropertyValue(simple, property, &value)) &&
+		value.vt == VT_BSTR ? value.bstrVal : NULL;
 }
 
-static bool uiaBoolProperty(BtrcUiaNode *node, bool focus) {
+static bool uiaBoolProperty(BtrcUiaNode *node, PROPERTYID property) {
 	IRawElementProviderSimple *simple = &node->simple;
-	PROPERTYID property = focus ? UIA_HasKeyboardFocusPropertyId : UIA_IsEnabledPropertyId;
 	VARIANT value;
 	return SUCCEEDED(simple->lpVtbl->GetPropertyValue(simple, property, &value)) &&
 		value.vt == VT_BOOL && value.boolVal == VARIANT_TRUE;
-}
-
-static bool uiaPatternValue(BtrcUiaNode *node, int id, char *target, size_t size) {
-	IRawElementProviderSimple *simple = &node->simple;
-	IUnknown *pattern = NULL;
-	if (id != UIA_RangeValuePatternId && id != UIA_TogglePatternId && id != UIA_ValuePatternId) { return false; }
-	if (FAILED(simple->lpVtbl->GetPatternProvider(simple, id, &pattern)) || pattern == NULL) { return false; }
-	if (id == UIA_RangeValuePatternId) {
-		IRangeValueProvider *range = (IRangeValueProvider *)pattern;
-		double current = 0.0;
-		range->lpVtbl->get_Value(range, &current);
-		snprintf(target, size, "%g", current);
-		range->lpVtbl->Release(range);
-	} else if (id == UIA_TogglePatternId) {
-		IToggleProvider *toggle = (IToggleProvider *)pattern;
-		enum ToggleState state = ToggleState_Off;
-		toggle->lpVtbl->get_ToggleState(toggle, &state);
-		snprintf(target, size, "%d", (int)state);
-		toggle->lpVtbl->Release(toggle);
-	} else {
-		IValueProvider *field = (IValueProvider *)pattern;
-		BSTR text = NULL;
-		if (SUCCEEDED(field->lpVtbl->get_Value(field, &text)) && text != NULL) {
-			char *narrow = btrcWinNarrow(text);
-			btrcShimAccessibleCopy(target, size, narrow != NULL ? narrow : "");
-			free(narrow);
-			SysFreeString(text);
-		}
-		field->lpVtbl->Release(field);
-	}
-	return true;
 }
 
 static bool uiaNativeBounds(BtrcUiaNode *node, UiaBox *box) {
@@ -559,8 +557,6 @@ static bool uiaHitAt(BtrcUiaNode *root, double x, double y, unsigned int *view, 
 }
 
 /* Text input through IMM32. */
-const char *btrcShimTextInputPlatformName(void) { return "IMM32"; }
-
 static void imePosition(HIMC context, BtrcShimWindow *window) {
 	RECT area = window->textArea;
 	COMPOSITIONFORM composition = {CFS_POINT, {area.left, area.top}, {0, 0, 0, 0}};

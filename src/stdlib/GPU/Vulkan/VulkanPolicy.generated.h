@@ -187,7 +187,6 @@ static inline uint32_t* bvk_shader_words(const uint32_t* words, size_t* codeSize
 static inline uint32_t bvk_fused_shader(const BtrcGpuFusedDescriptor* chain, BtrcGpuShaderDescriptor** result);
 static inline uint32_t bvk_features(const BvkCapabilities* support);
 static inline void bvk_device_limits(BtrcGpuDeviceInfo* info, const char* name, const BvkCapabilities* support, const uint32_t* groups, uint32_t samples, uint64_t allocationLimit, uint64_t storageRange);
-static inline uint32_t bvk_query_slots(uint32_t* slots, uint32_t capacity, bool enabled);
 static inline uint64_t bvk_timestamp_mask(uint32_t bits);
 static inline uint32_t bvk_buffer_usage(uint32_t usage);
 static inline BvkBufferPlan bvk_plan_buffer(const BtrcGpuBufferDescriptor* descriptor, bool mirrorShared);
@@ -1703,21 +1702,6 @@ static inline void bvk_device_limits(BtrcGpuDeviceInfo* info, const char* name, 
     }
     (void)((info->maxWorkgroupsPerDimension = groupLimit));
     return;
-}
-
-static inline uint32_t bvk_query_slots(uint32_t* slots, uint32_t capacity, bool enabled) {
-    if (!enabled) {
-        return 0U;
-    }
-    {
-        uint32_t i = 0U;
-        for (; (i < capacity); ((void)(i++))) {
-            uint32_t* __btrc_storage_receiver_1;
-            uint32_t __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = slots), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storage_index_2] = (((unsigned int)(((unsigned int)capacity) - ((unsigned int)1U))) - ((unsigned int)i)))));
-        }
-    }
-    return capacity;
 }
 
 static inline uint64_t bvk_timestamp_mask(uint32_t bits) {

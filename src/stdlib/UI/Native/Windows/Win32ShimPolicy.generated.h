@@ -25,6 +25,10 @@ typedef struct WinScreenRect WinScreenRect;
 #define BTRC_FWD_WinExtent
 typedef struct WinExtent WinExtent;
 #endif
+#ifndef BTRC_FWD_WinPoint
+#define BTRC_FWD_WinPoint
+typedef struct WinPoint WinPoint;
+#endif
 #ifndef BTRC_FWD_WinAbsolutePointer
 #define BTRC_FWD_WinAbsolutePointer
 typedef struct WinAbsolutePointer WinAbsolutePointer;
@@ -52,10 +56,6 @@ typedef struct WinDisplay WinDisplay;
 #ifndef BTRC_FWD_BtrcShimFileDialog
 #define BTRC_FWD_BtrcShimFileDialog
 typedef struct BtrcShimFileDialog BtrcShimFileDialog;
-#endif
-#ifndef BTRC_FWD_WinPoint
-#define BTRC_FWD_WinPoint
-typedef struct WinPoint WinPoint;
 #endif
 #ifndef BTRC_FWD_WinFullScreen
 #define BTRC_FWD_WinFullScreen
@@ -234,6 +234,15 @@ enum {
     WIN_RESTORE = 9
 };
 
+enum {
+    WIN_MOVE_ABSOLUTE = 1,
+    WIN_VIRTUAL_DESKTOP = 2,
+    WIN_CXSCREEN = 0,
+    WIN_CYSCREEN = 1,
+    WIN_CXVIRTUALSCREEN = 78,
+    WIN_CYVIRTUALSCREEN = 79
+};
+
 #ifndef BTRC_DECL_btrc_Span_char
 #define BTRC_DECL_btrc_Span_char
 struct btrc_Span_char {
@@ -340,6 +349,12 @@ struct WinExtent {
     int height;
 };
 
+struct WinPoint {
+    int x;
+    int y;
+    bool valid;
+};
+
 struct WinAbsolutePointer {
     bool placed;
     double x;
@@ -387,12 +402,6 @@ struct BtrcShimFileDialog {
     WinFileSelection file;
 };
 
-struct WinPoint {
-    int x;
-    int y;
-    bool valid;
-};
-
 struct WinFullScreen {
     bool active;
     bool fitting;
@@ -409,7 +418,6 @@ struct WinPointerLock {
 static inline bool winActivateControls(void);
 static inline WinExtent winAdjustFrame(void* handle, unsigned int dpi, int width, int height, bool initial, bool minimum);
 static inline void winApplyFrame(void* handle, intptr_t frame);
-static inline WinPoint winClientPointer(void* handle);
 static inline WinScreenRect winClientScreen(void* handle);
 static inline WinScreenRect winClipArea(void);
 static inline bool winClipPoint(int x, int y);
@@ -451,7 +459,6 @@ static inline unsigned short* winPickerPath(void* picker, void* items, unsigned 
 static inline void* winPickerResults(void* picker);
 static inline int winPickerShow(void* picker);
 static inline void winPickerTitle(void* picker, const unsigned short* title);
-static inline bool winPointerInside(void* handle);
 static inline bool winPrepareDpi(void);
 static inline bool winPrintClient(void* handle, void* dc, bool full);
 static inline void winPromptHint(void* edit, const unsigned short* placeholder);
@@ -479,9 +486,11 @@ static inline bool winTaskDialog(void* owner, const unsigned short* title, const
 static inline void winTextDraw(void* dc, const unsigned short* text, int length, int top);
 static inline void* winTextFont(int pixels, bool bold);
 static inline void winTextMeasure(void* dc, const unsigned short* text, int length, int* width, int* height);
+static inline WinPoint winToClient(void* source, void* handle, WinPoint point);
 static inline bool winTrackLeave(void* source);
 static inline void winValidatePaint(void* handle);
 static inline void winWaitMessages(bool wake, int timeout);
+static inline void* winWindowUnder(WinPoint point);
 static inline char* winCopyRange(const char* text, size_t length);
 static inline char* winCopy(const char* text);
 static inline unsigned short* winWide(const char* text);
@@ -539,8 +548,11 @@ static inline unsigned int winModifiers(bool shift, bool control, bool alt, bool
 static inline unsigned int winGrabFlags(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 taken, unsigned int key, unsigned int scan, bool down, bool capture, bool extended, bool alt);
 static inline void winKeyEvent(BtrcShimWindow* window, bool down, unsigned int key, unsigned int scancode, unsigned int flags, bool pauseKey);
 static inline void winTextEvent(BtrcShimWindow* window, unsigned int unit);
-static inline void winPointerEvent(BtrcShimWindow* window, unsigned int type, int x, int y, double scale, unsigned int button, int clicks, bool direct);
-static inline void winWheelEvent(BtrcShimWindow* window, int x, int y, double scale, double deltaX, double deltaY);
+static inline WinPoint winMessagePoint(void* handle, void* source, intptr_t position);
+static inline bool winPointerInside(void* handle, WinPoint cursor);
+static inline bool winContainsPixel(WinScreenRect rect, WinPoint point);
+static inline void winPointerEvent(BtrcShimWindow* window, void* source, unsigned int type, intptr_t position, unsigned int button, int clicks);
+static inline void winWheelEvent(BtrcShimWindow* window, intptr_t position, double deltaX, double deltaY);
 static inline void winAbsoluteMotion(WinAbsolutePointer* pointer, double* dx, double* dy, int width, int height);
 static inline void winRelativeEvent(BtrcShimWindow* window, double dx, double dy, double scale);
 static inline double winHeadroom(double headroom, double luminance);
@@ -619,7 +631,7 @@ static inline bool winConfined(const WinPointerLock* lock);
 static inline void winEndLock(WinPointerLock* lock, bool report, int reason);
 static inline bool winTryLock(WinPointerLock* lock, BtrcShimWindow* window);
 static inline void winBeginLock(WinPointerLock* lock, BtrcShimWindow* window);
-static inline void winRawMotion(WinPointerLock* lock, BtrcShimWindow* window, double dx, double dy, bool absolute, int width, int height);
+static inline void winRawMotion(WinPointerLock* lock, BtrcShimWindow* window, double dx, double dy, unsigned int flags);
 static inline void* winResolveCursor(const BtrcShimWindow* window, const WinPointerLock* lock);
 char* btrcShimWindowPrompt(BtrcShimWindow* window, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel);
 void btrcShimWindowShowMessage(BtrcShimWindow* window, const char* title, const char* message);
@@ -1847,21 +1859,66 @@ static inline void winTextEvent(BtrcShimWindow* window, unsigned int unit) {
     return;
 }
 
-static inline void winPointerEvent(BtrcShimWindow* window, unsigned int type, int x, int y, double scale, unsigned int button, int clicks, bool direct) {
+static inline WinPoint winMessagePoint(void* handle, void* source, intptr_t position) {
+    WinPoint point = (WinPoint){0};
+    (void)((point.x = ((int)((short)(((unsigned int)position) & 0xffffU)))));
+    (void)((point.y = ((int)((short)(((unsigned int)position) >> 16)))));
+    (void)((point.valid = true));
+    if (((const void*)source) == ((const void*)handle)) {
+        return point;
+    }
+    WinPoint __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winToClient(source, handle, point)));
+    return __btrc_call_result_1;
+}
+
+static inline bool winPointerInside(void* handle, WinPoint cursor) {
+    if (!cursor.valid) {
+        return false;
+    }
+    void* under = winWindowUnder(cursor);
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(under != NULL)));
+    if (__btrc_cond_value_1) {
+        bool __btrc_cond_value_2;
+        __btrc_cond_value_2 = (!(!(((const void*)under) == ((const void*)handle))));
+        if (!__btrc_cond_value_2) {
+            int __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = IsChild(handle, under)));
+            __btrc_cond_value_2 = (!(!(__btrc_call_result_3 != 0)));
+        }
+        __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
+    }
+    return __btrc_cond_value_1;
+}
+
+static inline bool winContainsPixel(WinScreenRect rect, WinPoint point) {
+    return ((((point.x >= rect.left) && (point.x < rect.right)) && (point.y >= rect.top)) && (point.y < rect.bottom));
+}
+
+static inline void winPointerEvent(BtrcShimWindow* window, void* source, unsigned int type, intptr_t position, unsigned int button, int clicks) {
+    WinPoint point = winMessagePoint(window->handle, source, position);
+    if (!point.valid) {
+        return;
+    }
+    double scale = btrcWinScale(window->handle);
+    intptr_t __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = GetMessageExtraInfo()));
+    bool direct = (((unsigned int)(((unsigned int)__btrc_call_result_1) & 0xffffff00U)) == ((unsigned int)0xff515700U));
     BtrcShimEvent event = (BtrcShimEvent){0};
     (void)((event.type = type));
     (void)((event.window = window->id));
-    (void)((event.x = ((float)(((double)x) / scale))));
-    (void)((event.y = ((float)(((double)y) / scale))));
+    (void)((event.x = ((float)(((double)point.x) / scale))));
+    (void)((event.y = ((float)(((double)point.y) / scale))));
     (void)((event.button = button));
     (void)((event.clicks = ((unsigned int)clicks)));
-    unsigned int __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = btrcShimModState()));
-    (void)((event.modifiers = __btrc_call_result_1));
+    unsigned int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = btrcShimModState()));
+    (void)((event.modifiers = __btrc_call_result_2));
     (void)((event.down = ((((unsigned int)type) == ((unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN)) ? 1 : 0)));
-    unsigned long long __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = btrcShimTicksNS()));
-    (void)((event.timestampNs = __btrc_call_result_2));
+    unsigned long long __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = btrcShimTicksNS()));
+    (void)((event.timestampNs = __btrc_call_result_3));
     (void)((event.pointerDirectTouch = (direct ? 1U : 0U)));
     (void)((window->pointerX = event.x));
     (void)((window->pointerY = event.y));
@@ -1869,12 +1926,17 @@ static inline void winPointerEvent(BtrcShimWindow* window, unsigned int type, in
     return;
 }
 
-static inline void winWheelEvent(BtrcShimWindow* window, int x, int y, double scale, double deltaX, double deltaY) {
+static inline void winWheelEvent(BtrcShimWindow* window, intptr_t position, double deltaX, double deltaY) {
+    WinPoint point = winMessagePoint(window->handle, NULL, position);
+    if (!point.valid) {
+        return;
+    }
+    double scale = btrcWinScale(window->handle);
     BtrcShimEvent event = (BtrcShimEvent){0};
     (void)((event.type = BTRC_SHIM_EVENT_MOUSE_WHEEL));
     (void)((event.window = window->id));
-    (void)((event.x = ((float)(((double)x) / scale))));
-    (void)((event.y = ((float)(((double)y) / scale))));
+    (void)((event.x = ((float)(((double)point.x) / scale))));
+    (void)((event.y = ((float)(((double)point.y) / scale))));
     (void)((event.wheelX = ((float)deltaX)));
     (void)((event.wheelY = ((float)deltaY)));
     unsigned int __btrc_call_result_1;
@@ -2355,17 +2417,23 @@ static inline bool winObserve(BtrcShimWindow* window, void* source, unsigned int
                 (void)((window->tracked = source));
                 (void)(winEnter(window));
             }
-            (void)(btrcWinPushPointer(window, source, BTRC_SHIM_EVENT_MOUSE_MOTION, value, 0U, 0));
+            (void)(winPointerEvent(window, source, BTRC_SHIM_EVENT_MOUSE_MOTION, value, 0U, 0));
             return true;
         }
         case WIN_WM_MOUSELEAVE:
         {
             (void)((window->tracking = false));
             BtrcShimWindow* __btrc_call_operand_4;
-            bool __btrc_call_operand_5;
+            bool __btrc_call_operand_8;
+            void* __btrc_call_operand_5;
+            WinPoint __btrc_call_operand_6;
+            bool __btrc_call_result_7;
             (void)((__btrc_call_operand_4 = window));
-            (void)((__btrc_call_operand_5 = winPointerInside(window->handle)));
-            (void)(winLeave(__btrc_call_operand_4, __btrc_call_operand_5));
+            (void)((__btrc_call_operand_5 = window->handle));
+            (void)((__btrc_call_operand_6 = winCursorPoint()));
+            (void)((__btrc_call_result_7 = winPointerInside(__btrc_call_operand_5, __btrc_call_operand_6)));
+            (void)((__btrc_call_operand_8 = __btrc_call_result_7));
+            (void)(winLeave(__btrc_call_operand_4, __btrc_call_operand_8));
             return true;
         }
         case WIN_WM_LBUTTONDOWN:
@@ -2398,7 +2466,7 @@ static inline bool winObserve(BtrcShimWindow* window, void* source, unsigned int
                 unsigned int button = ((((unsigned int)message) <= ((unsigned int)WIN_WM_LBUTTONDBLCLK)) ? 1U : ((((unsigned int)message) <= ((unsigned int)WIN_WM_RBUTTONUP)) ? 3U : 2U));
                 bool up = (((((unsigned int)message) == ((unsigned int)WIN_WM_LBUTTONUP)) || (((unsigned int)message) == ((unsigned int)WIN_WM_RBUTTONUP))) || (((unsigned int)message) == ((unsigned int)WIN_WM_MBUTTONUP)));
                 unsigned int type = (up ? BTRC_SHIM_EVENT_MOUSE_BUTTON_UP : BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN);
-                (void)(btrcWinPushPointer(window, source, type, value, button, ((((unsigned int)message) == ((unsigned int)WIN_WM_LBUTTONDBLCLK)) ? 2 : 1)));
+                (void)(winPointerEvent(window, source, type, value, button, ((((unsigned int)message) == ((unsigned int)WIN_WM_LBUTTONDBLCLK)) ? 2 : 1)));
                 return true;
             }
         }
@@ -2411,14 +2479,14 @@ static inline bool winObserve(BtrcShimWindow* window, void* source, unsigned int
             {
                 bool horizontal = (((unsigned int)message) == ((unsigned int)WIN_WM_MOUSEHWHEEL));
                 double notches = (((double)((short)(((unsigned int)wide) >> 16))) / ((double)WIN_WHEEL_DELTA));
-                double __btrc_call_operand_6;
-                double __btrc_call_operand_7;
-                double __btrc_call_result_8;
-                (void)((__btrc_call_operand_6 = notches));
-                (void)((__btrc_call_operand_7 = btrcWinWheelNotch(horizontal)));
-                (void)((__btrc_call_result_8 = (__btrc_call_operand_6 * __btrc_call_operand_7)));
-                double delta = __btrc_call_result_8;
-                (void)(btrcWinPushWheel(window, value, (horizontal ? delta : 0.0), (horizontal ? 0.0 : delta)));
+                double __btrc_call_operand_9;
+                double __btrc_call_operand_10;
+                double __btrc_call_result_11;
+                (void)((__btrc_call_operand_9 = notches));
+                (void)((__btrc_call_operand_10 = btrcWinWheelNotch(horizontal)));
+                (void)((__btrc_call_result_11 = (__btrc_call_operand_9 * __btrc_call_operand_10)));
+                double delta = __btrc_call_result_11;
+                (void)(winWheelEvent(window, value, (horizontal ? delta : 0.0), (horizontal ? 0.0 : delta)));
                 return true;
             }
         }
@@ -3964,13 +4032,15 @@ static inline bool winConfine(WinPointerLock* lock, WinPoint wanted) {
     if ((area.right <= area.left) || (area.bottom <= area.top)) {
         return false;
     }
-    if ((((wanted.x < area.left) || (wanted.x >= area.right)) || (wanted.y < area.top)) || (wanted.y >= area.bottom)) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = winContainsPixel(area, wanted)));
+    if (!__btrc_call_result_1) {
         (void)((wanted.x = ((int)((((long long)area.left) + ((long long)area.right)) / 2LL))));
         (void)((wanted.y = ((int)((((long long)area.top) + ((long long)area.bottom)) / 2LL))));
     }
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = winClipPoint(wanted.x, wanted.y)));
-    if (!__btrc_call_result_1) {
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = winClipPoint(wanted.x, wanted.y)));
+    if (!__btrc_call_result_2) {
         return false;
     }
     (void)((lock->held = wanted));
@@ -4053,8 +4123,11 @@ static inline void winBeginLock(WinPointerLock* lock, BtrcShimWindow* window) {
     return;
 }
 
-static inline void winRawMotion(WinPointerLock* lock, BtrcShimWindow* window, double dx, double dy, bool absolute, int width, int height) {
-    if (absolute) {
+static inline void winRawMotion(WinPointerLock* lock, BtrcShimWindow* window, double dx, double dy, unsigned int flags) {
+    if (((unsigned int)(flags & WIN_MOVE_ABSOLUTE)) != ((unsigned int)0U)) {
+        bool desktop = (((unsigned int)(flags & WIN_VIRTUAL_DESKTOP)) != ((unsigned int)0U));
+        int width = GetSystemMetrics((desktop ? WIN_CXVIRTUALSCREEN : WIN_CXSCREEN));
+        int height = GetSystemMetrics((desktop ? WIN_CYVIRTUALSCREEN : WIN_CYSCREEN));
         (void)(winAbsoluteMotion((&lock->absolute), (&dx), (&dy), width, height));
     }
     bool __btrc_call_result_1;
@@ -4394,8 +4467,29 @@ int btrcShimAutomationPointer(unsigned int id, double* x, double* y) {
     if (((window == NULL) || (x == NULL)) || (y == NULL)) {
         return 0;
     }
-    WinPoint point = winClientPointer(window->handle);
-    if (!point.valid) {
+    WinPoint cursor = winCursorPoint();
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = winPointerInside(window->handle, cursor)));
+    if (!__btrc_call_result_4) {
+        return 0;
+    }
+    WinPoint point = winToClient(NULL, window->handle, cursor);
+    WinScreenRect client = (WinScreenRect){0};
+    bool __btrc_cond_value_5;
+    bool __btrc_cond_value_6;
+    __btrc_cond_value_6 = (!(!(!point.valid)));
+    if (!__btrc_cond_value_6) {
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = winReadBounds(window->handle, true, (&client))));
+        __btrc_cond_value_6 = (!(!(!__btrc_call_result_7)));
+    }
+    __btrc_cond_value_5 = (!(!__btrc_cond_value_6));
+    if (!__btrc_cond_value_5) {
+        bool __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = winContainsPixel(client, point)));
+        __btrc_cond_value_5 = (!(!(!__btrc_call_result_8)));
+    }
+    if (__btrc_cond_value_5) {
         return 0;
     }
     double scale = btrcWinScale(window->handle);

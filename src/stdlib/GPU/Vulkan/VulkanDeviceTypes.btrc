@@ -73,6 +73,11 @@ struct BvkView {
 	struct BvkViewKey key;
 };
 
+struct BvkCommandSet {
+	void* pool;
+	void* buffer;
+};
+
 struct BvkFramebuffer {
 	uint32_t viewCount;
 };
@@ -234,9 +239,13 @@ struct BtrcGpuDevice {
 	struct BvkChunk* freeChunks;
 	struct BvkDescriptorEntry* descriptorCache;
 	void* freeDescriptorPools;
-	void* freeCommandSets;
+	uint32_t freeDescriptorPoolCount;
+	struct BvkCommandSet* freeCommandSets;
+	uint32_t freeCommandSetCount;
 	double timestampPeriod;
 	uint64_t timestampMask;
+	uint32_t queryFree[256];
+	uint32_t queryFreeCount;
 	struct BtrcGpuBatch* pendingHead;
 };
 

@@ -1,0 +1,225 @@
+//! Shared disk cache for Metal archives, Vulkan caches and D3D12 pipelines.
+//! Missing, unreadable or oversized entries are cache misses. Never publish
+//! a partially written file or transfer ownership of a short read.
+@noThrow size_t strlen(const char* text);
+@noThrow int strcmp(const char* left, const char* right);
+@noThrow void* malloc(size_t bytes);
+@noThrow void free(void* memory);
+@noThrow bool gpuCacheAvailable();
+@noThrow bool gpuCacheWindows();
+@noThrow bool gpuCacheApple();
+@noThrow bool gpuCacheEnvironment(const char* name, char* dest, size_t capacity);
+@noThrow bool gpuCacheCreateDirectory(const char* path);
+@noThrow size_t gpuCacheExecutable(char* dest, size_t capacity);
+@noThrow uint64_t gpuCacheSeed();
+@noThrow bool gpu_cache_temp_path(const char* path, char* dest, size_t capacity);
+@noThrow void gpu_cache_remove(const char* path);
+@noThrow void* gpuCacheOpen(const char* path, bool write);
+@noThrow bool gpuCacheSize(void* file, uint64_t* size);
+@noThrow size_t gpuCacheRead(void* file, void* bytes, size_t offset, size_t count);
+@noThrow size_t gpuCacheWrite(void* file, const void* bytes, size_t offset, size_t count);
+@noThrow bool gpuCacheFlush(void* file);
+@noThrow bool gpuCacheClose(void* file);
+@noThrow bool gpuCacheReplace(const char* temporary, const char* destination);
+
+@noThrow
+uint64_t gpu_cache_fnv1a64(uint64_t hash, const void* data, size_t size) {
+    for byte in Span((const unsigned char*)data, size) {
+        hash = (hash ^ (uint64_t)byte) * (uint64_t)1099511628211ULL;
+    }
+    return hash;
+}
+
+@noThrow
+uint64_t gpu_cache_fnv1a64_str(uint64_t hash, const char* text) {
+    if (text == null) { return hash; }
+    return gpu_cache_fnv1a64(hash, text, strlen(text) + (size_t)1);
+}
+
+// Keep the exact byte sequence used by existing archives. The executable
+// path includes its terminator on Apple. The environment key always does.
+@noThrow
+uint64_t gpu_cache_app_key() {
+    char path[1024] = {};
+    uint64_t seed = gpuCacheSeed();
+    if (gpuCacheEnvironment("BTRC_GPU_PIPELINE_CACHE_KEY", path, sizeof(path)) && path[0] != 0) {
+        return gpu_cache_fnv1a64_str(gpu_cache_fnv1a64_str(seed, "env-key"), path);
+    }
+    size_t length = gpuCacheExecutable(path, sizeof(path));
+    uint64_t hash = gpu_cache_fnv1a64_str(seed, "exe");
+    if (length > (size_t)0 && length <= sizeof(path)) {
+        return gpu_cache_fnv1a64(hash, path, length);
+    }
+    if (length > sizeof(path) && length <= (size_t)65536) {
+        char* extended = (char*)malloc(length);
+        if (extended != null) {
+            size_t used = gpuCacheExecutable(extended, length);
+            if (used > (size_t)0 && used <= length) {
+                hash = gpu_cache_fnv1a64(hash, extended, used);
+                free(extended);
+                return hash;
+            }
+            free(extended);
+        }
+    }
+    return gpu_cache_fnv1a64_str(seed, "default-app");
+}
+
+@noThrow
+size_t gpu_cache_max_bytes() {
+    size_t fallback = (size_t)(16u * 1024u * 1024u);
+    size_t limit = (size_t)(256u * 1024u * 1024u);
+    char value[64] = {};
+    if (!gpuCacheEnvironment("BTRC_GPU_PIPELINE_CACHE_MAX_BYTES", value, sizeof(value))) { return fallback; }
+    size_t bytes = (size_t)0;
+    bool digits = false;
+    for c in Span(value) {
+        if (c == 0) { break; }
+        if (c < '0' || c > '9') { return fallback; }
+        digits = true;
+        // Saturate before parsing more digits. Even a 32-bit target can
+        // hold ten times the cap, and any trailing junk is still rejected.
+        if (bytes < limit) {
+            bytes = bytes * (size_t)10 + (size_t)(c - '0');
+            if (bytes > limit) { bytes = limit; }
+        }
+    }
+    return digits ? bytes : fallback;
+}
+
+@noThrow
+bool gpuCacheSeparator(char c) {
+    return c == '/' || c == '\\';
+}
+
+@noThrow
+size_t gpuCacheRootLength(Span<const char> path) {
+    return gpuCacheWindows() && path.getOr((size_t)1, (char)0) == ':' ? (size_t)3 : (size_t)1;
+}
+
+@noThrow
+size_t gpuCacheTrim(Span<const char> path) {
+    size_t root = gpuCacheRootLength(path);
+    size_t length = path.length;
+    while (length > root && gpuCacheSeparator(path.getOr(length - (size_t)1, (char)0))) { length--; }
+    return length;
+}
+
+@noThrow
+bool gpu_cache_mkdir_p(const char* path) {
+    if (path == null || !gpuCacheAvailable()) { return false; }
+    char work[1024] = {};
+    size_t length = strlen(path);
+    if (length == (size_t)0 || length >= sizeof(work)) { return false; }
+    Span<const char> source = Span(path, length);
+    length = gpuCacheTrim(source);
+    Span<char> buffer = Span(work);
+    if (!buffer.copyFrom(source.sliceOrEmpty((size_t)0, length))) { return false; }
+    size_t start = gpuCacheRootLength(source);
+    for (size_t i = start; i < length; i++) {
+        char saved = buffer.getOr(i, (char)0);
+        if (!gpuCacheSeparator(saved)) { continue; }
+        if (!buffer.trySet(i, (char)0) || !gpuCacheCreateDirectory(work)) { return false; }
+        if (!buffer.trySet(i, saved)) { return false; }
+    }
+    return gpuCacheCreateDirectory(work);
+}
+
+@noThrow
+bool gpuCacheDirectory(const char* variable, const char* suffix, char* out, size_t capacity) {
+    char root[768] = {};
+    if (!gpuCacheEnvironment(variable, root, sizeof(root)) || root[0] == 0) { return false; }
+    Span<const char> base = Span((const char*)root, strlen(root));
+    size_t used = gpuCacheTrim(base);
+    Span<const char> component = Span(suffix, strlen(suffix) + (size_t)1);
+    // A drive or filesystem root still has its trailing separator.
+    bool separated = used > (size_t)0 && gpuCacheSeparator(base.getOr(used - (size_t)1, (char)0));
+    Span<const char> tail = component.sliceFromOrEmpty(separated ? (size_t)1 : (size_t)0);
+    Span<char> dest = Span(out, capacity);
+    if (used >= capacity || tail.length > capacity - used) { return false; }
+    if (!dest.copyFrom(base.sliceOrEmpty((size_t)0, used)) || !dest.sliceFromOrEmpty(used).copyFrom(tail)) { return false; }
+    return gpu_cache_mkdir_p(out);
+}
+
+@noThrow
+bool gpu_cache_resolve_dir(char* out, size_t capacity) {
+    if (out == null || capacity < (size_t)32) { return false; }
+    Span<char> dest = Span(out, capacity);
+    dest.trySet((size_t)0, (char)0);
+    if (!gpuCacheAvailable()) { return false; }
+    char value[768] = {};
+    if (gpuCacheEnvironment("BTRC_GPU_PIPELINE_CACHE", value, sizeof(value))) {
+        if (strcmp(value, "0") == 0 || strcmp(value, "off") == 0 || strcmp(value, "false") == 0) { return false; }
+    }
+    if (gpuCacheEnvironment("BTRC_GPU_PIPELINE_CACHE_DIR", value, sizeof(value))) {
+        if (value[0] == 0 || !dest.copyFrom(Span(value, strlen(value) + (size_t)1))) { return false; }
+        return gpu_cache_mkdir_p(out);
+    }
+    bool created = false;
+    if (gpuCacheWindows()) {
+        // The application state root under LOCALAPPDATA is private.
+        created = gpuCacheDirectory("LOCALAPPDATA", "\\Cache\\btrc\\gpu-pipelines", out, capacity)
+            || gpuCacheDirectory("TEMP", "\\btrc-gpu-pipelines", out, capacity);
+    } else if (gpuCacheApple()) {
+        created = gpuCacheDirectory("HOME", "/Library/Caches/btrc/gpu-pipelines", out, capacity)
+            || gpuCacheDirectory("TMPDIR", "/btrc-gpu-pipelines", out, capacity);
+    } else {
+        created = gpuCacheDirectory("XDG_CACHE_HOME", "/btrc/gpu-pipelines", out, capacity)
+            || gpuCacheDirectory("HOME", "/.cache/btrc/gpu-pipelines", out, capacity);
+    }
+    if (!created) { dest.trySet((size_t)0, (char)0); }
+    return created;
+}
+
+@noThrow
+bool gpu_cache_read_file(const char* path, void** outBytes, size_t* outSize, size_t maxBytes) {
+    if (outBytes != null) { *outBytes = null; }
+    if (outSize != null) { *outSize = (size_t)0; }
+    if (outBytes == null || outSize == null || path == null || maxBytes == (size_t)0 || !gpuCacheAvailable()) { return false; }
+    void* file = gpuCacheOpen(path, false);
+    if (file == null) { return false; }
+    uint64_t length = (size_t)0;
+    if (!gpuCacheSize(file, &length)) {
+        gpuCacheClose(file);
+        return false;
+    }
+    if (length == (uint64_t)0 || length > (uint64_t)maxBytes) {
+        gpuCacheClose(file);
+        gpu_cache_remove(path);
+        return false;
+    }
+    size_t size = (size_t)length;
+    void* memory = malloc(size);
+    size_t offset = (size_t)0;
+    while (memory != null && offset < size) {
+        size_t got = gpuCacheRead(file, memory, offset, size - offset);
+        if (got == (size_t)0 || got > size - offset) { break; }
+        offset += got;
+    }
+    gpuCacheClose(file);
+    if (offset != size) { free(memory); return false; }
+    *outBytes = memory;
+    *outSize = size;
+    return true;
+}
+
+@noThrow
+bool gpu_cache_write_atomic(const char* path, const void* bytes, size_t size) {
+    if (path == null || bytes == null || size == (size_t)0 || !gpuCacheAvailable()) { return false; }
+    if (size > gpu_cache_max_bytes()) { return false; }
+    char temporary[1280] = {};
+    if (!gpu_cache_temp_path(path, temporary, sizeof(temporary))) { return false; }
+    void* file = gpuCacheOpen(temporary, true);
+    if (file == null) { return false; }
+    size_t offset = (size_t)0;
+    while (offset < size) {
+        size_t wrote = gpuCacheWrite(file, bytes, offset, size - offset);
+        if (wrote == (size_t)0 || wrote > size - offset) { break; }
+        offset += wrote;
+    }
+    bool ok = offset == size && gpuCacheFlush(file);
+    if (!gpuCacheClose(file)) { ok = false; }
+    if (ok && gpuCacheReplace(temporary, path)) { return true; }
+    gpu_cache_remove(temporary);
+    return false;
+}

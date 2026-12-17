@@ -70,11 +70,9 @@ paths. It sorts matches bytewise unless the caller requests `GLOB_NOSORT`.
 
 ## Regular expressions
 
-`regex.h` and its helper headers (`btrc_win_match_bytes.h`,
-`btrc_win_regex_atom.h`, `btrc_win_regex_literal.h`,
-`btrc_win_regex_compile.h`, `btrc_win_regex_exec.h`) implement POSIX ERE and
-BRE matching (`regcomp`, `regexec`, `regerror`, `regfree`) in first-party C11
-with internal linkage and zero third-party source:
+`RegexPolicy.btrc` and `MatchBytesPolicy.btrc` implement POSIX ERE and
+BRE matching. The `regex.h` overlay exposes `regcomp`, `regexec`, `regerror`
+and `regfree` with internal linkage.
 
 * Fast-path zero-allocation matchers handle plain literal searches (KMP) and
   single-atom expressions under `REG_EXTENDED` (with optional `^`/`$` anchors

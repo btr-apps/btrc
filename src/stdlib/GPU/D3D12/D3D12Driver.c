@@ -124,15 +124,14 @@ static bool bdx_surface_hdr(BtrcGpuSurface* surface);
 static uint32_t bdx_surface_poll(BtrcGpuSurface* surface, BtrcGpuError* error);
 static uint32_t bdx_present(BtrcGpuSurface* surface, uint32_t interval, bool tearing, const BtrcGpuDamageRect* rects, uint32_t count);
 
-struct BdxPass;
+struct BdxPage;
 struct BdxChunk;
 struct BdxBatchPool;
 static struct BdxBatchPool* bdx_batch_pool(BtrcGpuDevice* device);
 static struct BdxChunk* bdx_chunk_allocate(BtrcGpuDevice* device, uint64_t size, BtrcGpuError* error);
 static bool bdx_prepare_view(BtrcGpuTexture* texture, uint32_t slice, uint32_t mip, BtrcGpuError* error);
 static ID3D12CommandSignature* bdx_create_draw_signature(BtrcGpuPipeline* pipeline, bool indexed, BtrcGpuError* error);
-static struct BdxPass* bdx_pass_views(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error);
-static void bdx_batch_native_release(BtrcGpuBatch* batch);
+static bool bdx_page_heap(BtrcGpuDevice* device, struct BdxPage* page, bool samplers, BtrcGpuError* error);
 struct BdxEncoder;
 static uint64_t bdx_encoding(const struct BdxEncoder* encoder);
 static void bdx_transition(struct BdxEncoder* encoder, ID3D12Resource* resource, UINT subresource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
@@ -167,14 +166,14 @@ static bool bdx_signal_queue(BtrcGpuDevice* device, uint64_t value, BtrcGpuError
 #define bdx_fail_index bdx_fail
 #define bdx_fail_value bdx_fail
 #define bdx_fail_pair bdx_fail
-#define bdx_cache_limit btrc_gpu_cache_max_bytes
-#define bdx_cache_read btrc_gpu_cache_read_file
-#define bdx_cache_remove btrc_gpu_cache_remove
-#define bdx_cache_root btrc_gpu_cache_resolve_dir
-#define bdx_cache_mkdir btrc_gpu_cache_mkdir_p
-#define bdx_cache_app btrc_gpu_cache_app_key
+#define bdx_cache_limit gpu_cache_max_bytes
+#define bdx_cache_read gpu_cache_read_file
+#define bdx_cache_remove gpu_cache_remove
+#define bdx_cache_root gpu_cache_resolve_dir
+#define bdx_cache_mkdir gpu_cache_mkdir_p
+#define bdx_cache_app gpu_cache_app_key
 #define bdx_cache_path snprintf
-#define bdx_hash btrc_gpu_cache_fnv1a64
+#define bdx_hash gpu_cache_fnv1a64
 #include "D3D12Policy.generated.h"
 #undef bdx_cache_limit
 #undef bdx_cache_read
@@ -198,31 +197,11 @@ static bool bdx_signal_queue(BtrcGpuDevice* device, uint64_t value, BtrcGpuError
 /* Records                                                             */
 /* ------------------------------------------------------------------ */
 
-/* Descriptors in one shader-visible heap page. */
-#define BDX_VIEW_PAGE 4096u
-#define BDX_SAMPLER_PAGE 512u
 /* A root signature holds at most 64 DWORDs. */
 #define BDX_ROOT_DWORDS ((unsigned)BdxLimits_BDX_ROOT_DWORDS)
 /* Placement rules of CopyTextureRegion's buffer footprints. */
 #define BDX_PITCH_ALIGNMENT 256u
 #define BDX_PLACEMENT_ALIGNMENT 512u
-
-/* One shader-visible descriptor heap of a batch. */
-typedef struct BdxPage {
-    struct BdxPage* next;
-    ID3D12DescriptorHeap* heap;
-    D3D12_CPU_DESCRIPTOR_HANDLE cpu;
-    D3D12_GPU_DESCRIPTOR_HANDLE gpu;
-    uint32_t capacity;
-    uint32_t used;
-} BdxPage;
-
-/* A command allocator and the command list recorded with it. */
-typedef struct BdxCommands {
-    struct BdxCommands* next;
-    ID3D12CommandAllocator* allocator;
-    ID3D12GraphicsCommandList* list;
-} BdxCommands;
 
 struct BtrcGpuFence {
     BdxFenceInfo info;
@@ -256,9 +235,6 @@ struct BtrcGpuDevice {
     CRITICAL_SECTION eventLock;
     BdxEvents events;
     BdxBatchPool batches;
-    BdxPage* freeViewPages;
-    BdxPage* freeSamplerPages;
-    BdxCommands* freeCommands;
     /* Counts batch encodings; a resource remembers the last one that touched
      * it, which tells the encoder a buffer starts this batch in COMMON. */
     uint64_t encodings;
@@ -519,27 +495,9 @@ static BdxEvents* bdx_lock_events(BtrcGpuDevice* device) {
 
 static void bdx_unlock_events(BtrcGpuDevice* device) { LeaveCriticalSection(&device->eventLock); }
 
-static void bdx_pages_free(BdxPage* page) {
-    while (page != NULL) {
-        BdxPage* next = page->next;
-        ID3D12DescriptorHeap_Release(page->heap);
-        free(page);
-        page = next;
-    }
-}
-
 static bool bdx_has_fence(BtrcGpuDevice* device) { return device->fence != NULL; }
 
 static void bdx_release_device(BtrcGpuDevice* device) {
-    bdx_pages_free(device->freeViewPages);
-    bdx_pages_free(device->freeSamplerPages);
-    while (device->freeCommands != NULL) {
-        BdxCommands* commands = device->freeCommands;
-        device->freeCommands = commands->next;
-        ID3D12GraphicsCommandList_Release(commands->list);
-        ID3D12CommandAllocator_Release(commands->allocator);
-        free(commands);
-    }
     if (device->dispatchSignature != NULL) { ID3D12CommandSignature_Release(device->dispatchSignature); }
     bdx_release_queries(device->timestamps, device->timestampReadback, device->batches.timestampValues);
     if (device->mipRoot != NULL) { ID3D12RootSignature_Release(device->mipRoot); }
@@ -966,7 +924,7 @@ static void bdx_save_state(BtrcGpuPipeline* pipeline, const char* path, size_t l
     if (SUCCEEDED(ID3D12PipelineState_GetCachedBlob(pipeline->state, &blob)) && blob != NULL) {
         size_t size = (size_t)ID3D10Blob_GetBufferSize(blob);
         if (size > 0u && size <= limit) {
-            (void)btrc_gpu_cache_write_atomic(path, ID3D10Blob_GetBufferPointer(blob), size);
+            (void)gpu_cache_write_atomic(path, ID3D10Blob_GetBufferPointer(blob), size);
         }
         ID3D10Blob_Release(blob);
     }
@@ -1118,9 +1076,9 @@ static ID3D12CommandSignature* bdx_create_draw_signature(BtrcGpuPipeline* pipeli
     arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
     arguments[0].Constant.RootParameterIndex = pipeline->stages[0].constantParam;
     arguments[0].Constant.DestOffsetIn32BitValues = 0;
-    arguments[0].Constant.Num32BitValuesToSet = 2;
+    arguments[0].Constant.Num32BitValuesToSet = BDX_DRAW_CONSTANTS;
     arguments[1].Type = indexed ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
-    D3D12_COMMAND_SIGNATURE_DESC desc = {.ByteStride = indexed ? 28u : 24u, .NumArgumentDescs = 2, .pArgumentDescs = arguments};
+    D3D12_COMMAND_SIGNATURE_DESC desc = {.ByteStride = bdx_indirect_layout(indexed).stride, .NumArgumentDescs = 2, .pArgumentDescs = arguments};
     HRESULT result = ID3D12Device_CreateCommandSignature(pipeline->device->device, &desc, pipeline->root, &bdx_IID_ID3D12CommandSignature, (void**)&signature);
     return bdx_check(pipeline->device, result, "ID3D12Device::CreateCommandSignature (draw)", error) ? signature : NULL;
 }

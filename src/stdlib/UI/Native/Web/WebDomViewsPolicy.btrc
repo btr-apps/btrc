@@ -91,7 +91,6 @@ struct Tab {
 	int id;
 	int host;
 	bool closable;
-	double midpoint;
 };
 
 struct PopupPosition {
@@ -219,8 +218,9 @@ struct View {
 	char* buttons[3];
 	int defaultButton;
 	/* Tabs. */
-	int style;
+	bool reorderable;
 	struct Tab* tabs;
+	int tabCapacity;
 	int tabCount;
 	int selectedTab;
 	bool addButton;
@@ -269,7 +269,6 @@ struct WebRegistry {
 @noThrow void* calloc(size_t count, size_t size);
 @noThrow void free(void* storage);
 @noThrow void* memset(void* slot, int value, size_t bytes);
-@noThrow void* memmove(void* slot, const void* source, size_t bytes);
 @noThrow size_t strlen(const char* text);
 @noThrow int strcmp(const char* left, const char* right);
 @noThrow int webCreateContainer();
@@ -308,12 +307,13 @@ struct WebRegistry {
 @noThrow void btrcJsDialogButtons(int dialog, const char* primary, const char* secondary, const char* close, int preferred);
 @noThrow int btrcJsDialogShow(int dialog, int win);
 @noThrow void btrcJsDialogHide(int dialog);
-@noThrow void btrcJsTabsCreate(int tabs, int style, const char* addSvg);
+@noThrow void btrcJsTabsCreate(int tabs, int reorderable, const char* addSvg);
 @noThrow void btrcJsTabsInsert(int tabs, int index, int tab, int host, const char* label, const char* svg, const char* closeSvg, int closable, int draggable);
-@noThrow void btrcJsTabsRemove(int tabs, int tab);
-@noThrow void btrcJsTabsMove(int tabs, int tab, int before);
-@noThrow void btrcJsTabsSelect(int tabs, int tab, int host);
-@noThrow void btrcJsTabsLabel(int tabs, int tab, const char* label);
+@noThrow void btrcJsTabsRemove(int tabs, int index);
+@noThrow void btrcJsTabsMove(int tabs, int from, int before);
+@noThrow double btrcJsTabMidpoint(int tabs, int index);
+@noThrow void btrcJsTabsSelect(int tabs, int index, int host, int selected);
+@noThrow void btrcJsTabsLabel(int tabs, int index, const char* label);
 @noThrow void btrcJsTabsAddButton(int tabs, int shown);
 @noThrow void btrcJsViewForget(int view);
 
@@ -494,8 +494,10 @@ int btrcWebDomViewFocus(int element, int at, int key) {
 	bool toolbar = view->kind == KIND_TOOLBAR;
 	int count = toolbar ? view->itemCount : view->tabCount;
 	if (!toolbar && (at < 0 || at >= count)) { return -1; }
-	if (!toolbar && key == KEY_DELETE && view->tabs[at].closable) {
-		btrcWebDomTabsCloseAsked(element, view->tabs[at].id);
+	if (!toolbar && key == KEY_DELETE) {
+		struct Tab current = tabAt(view, at);
+		if (!current.closable) { return -1; }
+		push(view, VIEW_TAB_CLOSE_REQUESTED, current.id, 0, 0.0, 0.0, 0, null);
 		return -2;
 	}
 	int step = horizontalStep(key);
@@ -504,7 +506,11 @@ int btrcWebDomViewFocus(int element, int at, int key) {
 	if (step == 0) { return -1; }
 	int next = at + step;
 	while (next >= 0 && next < count) {
-		if (!toolbar || view->items[next].enabled) { return next; }
+		if (!toolbar) {
+			showTab(view, next, true);
+			return next;
+		}
+		if (view->items[next].enabled) { return next; }
 		next += step;
 	}
 	return -1;
@@ -1745,11 +1751,39 @@ void btrcWebDomDialogAnswered(int dialog, int button) {
 /* ---- Tabs ----------------------------------------------------------- */
 
 @noThrow
-struct Tab* tabOf(struct View* view, int tab) {
-	for (int index = 0; view != null && index < view->tabCount; index++) {
-		if (view->tabs[index].id == tab) { return &view->tabs[index]; }
+int tabIndex(struct View* view, int tab) {
+	if (view == null) { return -1; }
+	Span<struct Tab> entries = Span(view->tabs, (size_t)view->tabCount);
+	int index = 0;
+	for entry in entries {
+		if (entry.id == tab) { return index; }
+		index++;
 	}
-	return null;
+	return -1;
+}
+
+@noThrow
+struct Tab tabAt(struct View* view, int index) {
+	struct Tab missing = {-1, 0, false};
+	return Span(view->tabs, (size_t)view->tabCount).getOr((size_t)index, missing);
+}
+
+// Insertion rotates the new last entry into place. Removal rotates the old
+// entry to the end. A drag uses the same rotation and keeps its page intact.
+@noThrow
+void rotateTab(struct View* view, int from, int to) {
+	if (from == to) { return; }
+	Span<struct Tab> entries = Span(view->tabs, (size_t)view->tabCount);
+	struct Tab moving = tabAt(view, from);
+	int step = from < to ? 1 : -1;
+	for (int index = from; index != to; index += step) {
+		entries.trySet((size_t)index, entries.getOr((size_t)(index + step), moving));
+	}
+	entries.trySet((size_t)to, moving);
+	int active = view->selectedTab;
+	if (active == from) { view->selectedTab = to; }
+	else if (active > from && active <= to) { view->selectedTab--; }
+	else if (active < from && active >= to) { view->selectedTab++; }
 }
 
 @noThrow
@@ -1757,64 +1791,82 @@ int btrcWebDomTabsCreate(int style) {
 	installViews();
 	struct View* view = viewNew(KIND_TABS);
 	if (view == null) { return 0; }
-	view->style = style == 1 ? 1 : 0;
-	btrcJsTabsCreate(view->element, view->style, btrcSymbolDrawing("add"));
+	view->reorderable = style != 1;
+	btrcJsTabsCreate(view->element, view->reorderable ? 1 : 0, btrcSymbolDrawing("add"));
 	return view->element;
 }
 
 @noThrow
-void tabsShow(struct View* view, int tab) {
-	struct Tab* found = tabOf(view, tab);
-	if (found == null || view->selectedTab == tab) { return; }
-	view->selectedTab = tab;
-	btrcJsTabsSelect(view->element, tab, found->host);
+void showTab(struct View* view, int index, bool notify) {
+	if (view == null || index < 0 || index >= view->tabCount || index == view->selectedTab) { return; }
+	int previous = view->selectedTab;
+	struct Tab next = tabAt(view, index);
+	view->selectedTab = index;
+	if (previous >= 0) {
+		struct Tab old = tabAt(view, previous);
+		btrcJsTabsSelect(view->element, previous, old.host, 0);
+	}
+	btrcJsTabsSelect(view->element, index, next.host, 1);
+	if (notify) { push(view, VIEW_TAB_SELECTED, next.id, 0, 0.0, 0.0, 0, null); }
 }
 
 @noThrow
 int btrcWebDomTabsInsert(int tabs, int index, int tab, const char* label, const char* symbol, bool closable) {
 	struct View* view = viewOf(tabs, KIND_TABS);
 	if (view == null) { return 0; }
-	struct Tab* existing = tabOf(view, tab);
-	if (existing != null) { return existing->host; }
-	struct Tab* grown = (struct Tab*)growRecords(view->tabs, (long long)view->tabCount + 1LL, sizeof(struct Tab));
-	if (grown == null) { return 0; }
-	view->tabs = grown;
+	int existing = tabIndex(view, tab);
+	if (existing >= 0) {
+		struct Tab found = tabAt(view, existing);
+		return found.host;
+	}
+	int last = view->tabCount;
+	if (last == HOST_LIMIT) { return 0; }
+	if (last == view->tabCapacity) {
+		int capacity = last == 0 ? 4 : last > HOST_LIMIT / 2 ? HOST_LIMIT : last * 2;
+		struct Tab* grown = (struct Tab*)growRecords(view->tabs, (long long)capacity, sizeof(struct Tab));
+		if (grown == null) { return 0; }
+		view->tabs = grown;
+		view->tabCapacity = capacity;
+	}
 	int host = hostNew(view, tab);
 	if (host == 0) { return 0; }
-	int at = index < 0 ? 0 : index > view->tabCount ? view->tabCount : index;
-	memmove(&grown[at + 1], &grown[at], (size_t)(view->tabCount - at) * sizeof(struct Tab));
-	struct Tab entry = {tab, host, closable && view->style == 0, 0.0};
-	grown[at] = entry;
+	int at = index < 0 ? 0 : index > last ? last : index;
+	struct Tab entry = {tab, host, closable && view->reorderable};
+	Span(view->tabs, (size_t)view->tabCapacity).trySet((size_t)last, entry);
 	view->tabCount++;
+	rotateTab(view, last, at);
 	btrcWebDomElementAppendChild(tabs, host);
-	btrcJsTabsInsert(tabs, at, tab, host, webViewText(label), btrcSymbolDrawing(symbol), btrcSymbolDrawing("close"), entry.closable ? 1 : 0, view->style == 0 ? 1 : 0);
-	if (view->selectedTab < 0) { tabsShow(view, tab); }
+	btrcJsTabsInsert(tabs, at, tab, host, webViewText(label), btrcSymbolDrawing(symbol), btrcSymbolDrawing("close"), entry.closable ? 1 : 0, view->reorderable ? 1 : 0);
+	if (view->selectedTab < 0) { showTab(view, at, false); }
 	return host;
 }
 
 @noThrow
 void btrcWebDomTabsRemove(int tabs, int tab) {
 	struct View* view = viewOf(tabs, KIND_TABS);
-	struct Tab* found = tabOf(view, tab);
-	if (found == null) { return; }
-	int at = (int)(found - view->tabs);
-	int host = found->host;
-	memmove(&view->tabs[at], &view->tabs[at + 1], (size_t)(view->tabCount - at - 1) * sizeof(struct Tab));
+	int at = tabIndex(view, tab);
+	if (at < 0) { return; }
+	struct Tab removed = tabAt(view, at);
+	rotateTab(view, at, view->tabCount - 1);
 	view->tabCount--;
-	btrcJsTabsRemove(tabs, tab);
-	hostDrop(host);
-	if (view->selectedTab == tab) {
+	btrcJsTabsRemove(tabs, at);
+	hostDrop(removed.host);
+	if (view->selectedTab == view->tabCount) {
 		view->selectedTab = -1;
-		if (view->tabCount > 0) { tabsShow(view, view->tabs[at < view->tabCount ? at : view->tabCount - 1].id); }
+		showTab(view, at < view->tabCount ? at : at - 1, false);
 	}
 }
 
 @noThrow
-void btrcWebDomTabsSelect(int tabs, int tab) { tabsShow(viewOf(tabs, KIND_TABS), tab); }
+void btrcWebDomTabsSelect(int tabs, int tab) {
+	struct View* view = viewOf(tabs, KIND_TABS);
+	showTab(view, tabIndex(view, tab), false);
+}
 
 @noThrow
 void btrcWebDomTabsSetLabel(int tabs, int tab, const char* label) {
-	if (tabOf(viewOf(tabs, KIND_TABS), tab) != null) { btrcJsTabsLabel(tabs, tab, webViewText(label)); }
+	int index = tabIndex(viewOf(tabs, KIND_TABS), tab);
+	if (index >= 0) { btrcJsTabsLabel(tabs, index, webViewText(label)); }
 }
 
 @noThrow
@@ -1828,56 +1880,45 @@ void btrcWebDomTabsSetAddButton(int tabs, bool shown) {
 @noThrow
 void btrcWebDomTabsChose(int tabs, int tab) {
 	struct View* view = viewOf(tabs, KIND_TABS);
-	if (view == null || tabOf(view, tab) == null || view->selectedTab == tab) { return; }
-	tabsShow(view, tab);
-	push(view, VIEW_TAB_SELECTED, tab, 0, 0.0, 0.0, 0, null);
+	showTab(view, tabIndex(view, tab), true);
 }
 
 @noThrow
 void btrcWebDomTabsCloseAsked(int tabs, int tab) {
 	struct View* view = viewOf(tabs, KIND_TABS);
-	struct Tab* found = tabOf(view, tab);
-	if (found != null && found->closable) { push(view, VIEW_TAB_CLOSE_REQUESTED, tab, 0, 0.0, 0.0, 0, null); }
+	if (view == null) { return; }
+	struct Tab found = tabAt(view, tabIndex(view, tab));
+	if (found.closable) { push(view, VIEW_TAB_CLOSE_REQUESTED, tab, 0, 0.0, 0.0, 0, null); }
 }
 
 @noThrow
 void btrcWebDomTabsMoved(int tabs, int tab, int index) {
 	struct View* view = viewOf(tabs, KIND_TABS);
-	if (view == null || view->style != 0 || index < 0 || index >= view->tabCount) { return; }
-	struct Tab* found = tabOf(view, tab);
-	if (found == null) { return; }
-	int at = (int)(found - view->tabs);
-	if (at == index) { return; }
-	struct Tab moved = *found;
-	if (at < index) {
-		memmove(found, found + 1, (size_t)(index - at) * sizeof(struct Tab));
-	} else {
-		memmove(&view->tabs[index + 1], &view->tabs[index], (size_t)(at - index) * sizeof(struct Tab));
-	}
-	view->tabs[index] = moved;
-	btrcJsTabsMove(tabs, tab, index + 1 < view->tabCount ? view->tabs[index + 1].id : -1);
+	if (view == null || !view->reorderable || index < 0 || index >= view->tabCount) { return; }
+	int at = tabIndex(view, tab);
+	if (at < 0 || at == index) { return; }
+	rotateTab(view, at, index);
+	btrcJsTabsMove(tabs, at, at < index ? index + 1 : index);
 	push(view, VIEW_TAB_MOVED, tab, index, 0.0, 0.0, 0, null);
 }
 
-// DOM measurements are written directly into the existing tab records.
-@noThrow
-struct Tab* btrcWebDomTabsMeasure(int tabs, int count) {
-	struct View* view = viewOf(tabs, KIND_TABS);
-	return view == null || view->tabCount != count ? null : view->tabs;
-}
-
+// The single flex row is monotonic in reading order. Find the gap before
+// removing the dragged tab, then convert the gap to a final tab index.
 @noThrow
 void btrcWebDomTabsDrop(int tabs, int tab, double x, int rtl) {
 	struct View* view = viewOf(tabs, KIND_TABS);
-	if (view == null) { return; }
-	int index = 0;
-	Span<struct Tab> entries = Span(view->tabs, (size_t)view->tabCount);
-	for entry in entries {
-		if (entry.id == tab) { continue; }
-		if (rtl != 0 ? x > entry.midpoint : x < entry.midpoint) { break; }
-		index++;
+	if (view == null || !view->reorderable) { return; }
+	int at = tabIndex(view, tab);
+	if (at < 0) { return; }
+	int low = 0;
+	int high = view->tabCount;
+	while (low < high) {
+		int middle = low + (high - low) / 2;
+		double midpoint = btrcJsTabMidpoint(tabs, middle);
+		if (rtl != 0 ? x > midpoint : x < midpoint) { high = middle; }
+		else { low = middle + 1; }
 	}
-	btrcWebDomTabsMoved(tabs, tab, index);
+	btrcWebDomTabsMoved(tabs, tab, low > at ? low - 1 : low);
 }
 
 @noThrow
@@ -1906,6 +1947,11 @@ bool btrcWebDomWindowSetBackdrop(int window, int kind) {
 const char* btrcWebDomBackdropLimitation() { return webViewText(webRegistry()->limitation); }
 
 @noThrow
+void dropPages(Span<struct Tab> pages) {
+	for page in pages { hostDrop(page.host); }
+}
+
+@noThrow
 void btrcWebDomViewDestroy(int element) {
 	struct View* view = viewOf(element, 0);
 	if (view == null) { return; }
@@ -1920,7 +1966,7 @@ void btrcWebDomViewDestroy(int element) {
 	free(view->frame.cells.data);
 	free(view->selection);
 	for (int index = 0; index < 3; index++) { free(view->buttons[index]); }
-	for (int index = 0; index < view->tabCount; index++) { hostDrop(view->tabs[index].host); }
+	dropPages(Span(view->tabs, (size_t)view->tabCount));
 	free(view->tabs);
 	for (int pane = 0; pane < view->panes; pane++) { hostDrop(view->hosts[pane]); }
 	hostDrop(view->content);

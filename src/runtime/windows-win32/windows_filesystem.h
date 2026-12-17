@@ -95,12 +95,9 @@ static inline void btrcWinFree(void* pointer) { free(pointer); }
  * retries. These adapters expose the native records and access masks. */
 static inline int btrcWinOpenPath(const char* path, int purpose, int disposition, void* descriptor, void** handle);
 
-static inline int fsWide(const char* text, unsigned short* target, int capacity) {
-    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, target, capacity);
-}
-
-static inline int fsNarrow(const unsigned short* text, int units, char* target, int capacity) {
-    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, units, target, capacity, NULL, NULL);
+static inline int win_path_status(void) {
+    DWORD error = GetLastError();
+    return error ? (int)error : ERROR_INVALID_PARAMETER;
 }
 
 static inline bool fsSame(const unsigned short* left, const unsigned short* right) {
@@ -109,10 +106,6 @@ static inline bool fsSame(const unsigned short* left, const unsigned short* righ
 
 static inline unsigned int fsAbsolute(const unsigned short* path, unsigned short* target, unsigned int capacity) {
     return GetFullPathNameW(path, capacity, target, NULL);
-}
-
-static inline unsigned int fsFinal(void* handle, unsigned short* target, unsigned int capacity) {
-    return GetFinalPathNameByHandleW(handle, target, capacity, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
 }
 
 static inline int fsOpenRoot(const char* path, bool privateAccess, void** handle) {

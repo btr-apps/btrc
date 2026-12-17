@@ -38,6 +38,15 @@
 @noThrow void bvk_release_descriptor(struct BtrcGpuDevice* device, struct BvkDescriptorEntry* entry);
 @noThrow bool bvk_has_cache_pool(const struct BtrcGpuDevice* device);
 
+@noThrow bool bvk_stage_push(const struct BtrcGpuPipeline* pipeline, uint32_t stage);
+@noThrow bool bvk_stage_dynamic(const struct BtrcGpuPipeline* pipeline, uint32_t stage);
+@noThrow bool bvk_stage_uniform(const struct BvkBindings* bindings, uint32_t stage);
+@noThrow void bvk_descriptor_row(struct BvkDescriptorRequest* request, const struct BvkBindings* bindings,
+		const struct BtrcGpuBoundResource* resource, bool dynamic);
+@noThrow void bvk_push_stage(struct BvkEncoder* encoder, struct BtrcGpuPipeline* pipeline, struct BvkDescriptorRequest* request);
+@noThrow void bvk_request_set_layout(struct BvkDescriptorRequest* request, const struct BtrcGpuPipeline* pipeline);
+@noThrow void bvk_bind_stage(struct BvkEncoder* encoder, struct BtrcGpuPipeline* pipeline, struct BvkDescriptorRequest* request,
+		uint32_t count, const uint32_t* offsets);
 @noThrow bool bvk_bind(struct BvkEncoder* encoder, const struct BvkBindings* bindings, struct BtrcGpuError* error);
 @noThrow uint32_t bvk_texel_width(uint32_t format);
 @noThrow float bvk_min_width();
@@ -100,7 +109,14 @@
 
 @noThrow uint32_t bvk_color_numeric(uint32_t format);
 @noThrow bool bvk_attach_view(struct BvkRenderTargets* targets, uint32_t index, struct BtrcGpuTexture* texture, uint32_t layer, uint32_t level, struct BtrcGpuError* error);
-@noThrow bool bvk_emit_render_begin(struct BvkEncoder* encoder, const struct BvkRenderTargets* targets, uint32_t count, uint32_t width, uint32_t height, struct BtrcGpuError* error);
+@noThrow bool bvk_load_pass(struct BtrcGpuDevice* device, struct BvkRenderTargets* targets, struct BtrcGpuError* error);
+@noThrow bool bvk_same_attachments(const struct BvkFramebuffer* entry, const struct BvkFramebuffer* frame);
+@noThrow bool bvk_create_framebuffer(struct BtrcGpuDevice* device, struct BvkFramebuffer* frame, struct BtrcGpuError* error);
+@noThrow void bvk_drop_framebuffer(struct BtrcGpuDevice* device, const struct BvkFramebuffer* frame);
+@noThrow uint32_t bvk_framebuffer_capacity();
+@noThrow size_t bvk_framebuffer_width();
+@noThrow void bvk_keep_framebuffer(struct BtrcGpuBatch* batch, const struct BvkFramebuffer* frame);
+@noThrow void bvk_emit_render_begin(struct BvkEncoder* encoder, const struct BvkRenderTargets* targets, const struct BvkFramebuffer* frame);
 
 @noThrow size_t bvk_descriptor_pool_width();
 @noThrow bool bvk_recycle_descriptor_pool(struct BtrcGpuBatch* batch, uint32_t index, bool recycle);
@@ -955,6 +971,81 @@ const struct BtrcGpuBoundResource* bvk_bound(const struct BvkBindings* bindings,
 	return null;
 }
 
+@noThrow
+uint32_t bvk_binding_rows(const struct BtrcGpuShaderDescriptor* shader) {
+	return shader->bindingCount < BTRC_GPU_MAX_BINDING_SLOTS ? shader->bindingCount : BTRC_GPU_MAX_BINDING_SLOTS;
+}
+
+@noThrow
+uint64_t bvk_bound_range(const struct BtrcGpuBoundResource* resource) {
+	if (resource->size != 0U) { return resource->size; }
+	return resource->offset < resource->buffer->size ? resource->buffer->size - resource->offset : (uint64_t)0;
+}
+
+// Dynamic offsets travel with the bind command. Exclude them from the key
+// so two draws using different slices of the same uniform buffer share a set.
+@noThrow
+bool bvk_bind_stages(struct BvkEncoder* encoder, const struct BvkBindings* bindings,
+		struct BvkDescriptorRequest* request, uint32_t buckets, uint32_t ways, struct BtrcGpuError* error) {
+	struct BtrcGpuPipeline* pipeline = bindings->pipeline;
+	uint32_t offsets[BTRC_GPU_MAX_BINDING_SLOTS];
+	for (uint32_t stage = 0U; stage < pipeline->stageCount; stage++) {
+		const struct BtrcGpuShaderDescriptor* shader = pipeline->shaders[stage];
+		if (shader->bindingCount == 0U) { continue; }
+		bool push = bvk_stage_push(pipeline, stage);
+		bool dynamic = !push && bvk_stage_dynamic(pipeline, stage);
+		uint32_t offsetCount = 0U;
+		request->stage = stage;
+		request->layoutId = pipeline->object.id;
+		request->count = 0U;
+		Span<const struct BtrcGpuBindingDescriptor> rows = Span(shader->bindings, bvk_binding_rows(shader));
+		for binding in rows {
+			struct BvkDescriptorBindingKey key = {};
+			key.kind = binding.kind;
+			key.slot = binding.slot;
+			const struct BtrcGpuBoundResource* resource = null;
+			bool uniform = binding.kind == BTRC_GPU_BINDING_UNIFORM_BLOCK;
+			if (uniform) {
+				if (!bvk_stage_uniform(bindings, stage)) { continue; }
+				key.primary = bindings->uniformBufferId[stage];
+				key.range = shader->uniformSize;
+				if (dynamic) {
+					offsets[offsetCount] = (uint32_t)bindings->uniformOffset[stage];
+					offsetCount++;
+				} else {
+					key.secondary = bindings->uniformOffset[stage];
+				}
+			} else {
+				resource = bvk_bound(bindings, shader->stage, binding.slot);
+				if (resource == null) { continue; }
+				if (binding.kind == BTRC_GPU_BINDING_BUFFER) {
+					key.primary = resource->buffer->object.id;
+					key.secondary = resource->offset;
+					key.range = bvk_bound_range(resource);
+				} else if (binding.kind == BTRC_GPU_BINDING_SAMPLER) {
+					key.primary = resource->sampler->object.id;
+				} else {
+					key.primary = resource->texture->object.id;
+					if (binding.kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE && resource->sampler != null) {
+						key.secondary = resource->sampler->object.id;
+					}
+				}
+			}
+			request->keys[request->count] = key;
+			bvk_descriptor_row(request, bindings, resource, uniform && dynamic);
+			request->count++;
+		}
+		if (push) {
+			bvk_push_stage(encoder, pipeline, request);
+		} else {
+			bvk_request_set_layout(request, pipeline);
+			if (!bvk_descriptor_cache_acquire(encoder, request, buckets, ways, error)) { return false; }
+			bvk_bind_stage(encoder, pipeline, request, offsetCount, offsets);
+		}
+	}
+	return true;
+}
+
 // Declares every use an argument pack's shaders make of its resources: the
 // access of each binding is the one its descriptor row states.
 @noThrow
@@ -962,20 +1053,20 @@ void bvk_use_bindings(struct BvkEncoder* encoder, const struct BvkBindings* bind
 	for (uint32_t index = 0; index < bindings->pipeline->stageCount; index++) {
 		const struct BtrcGpuShaderDescriptor* shader = bindings->pipeline->shaders[index];
 		uint32_t stages = bvk_pipeline_stage(shader->stage);
-		for (uint32_t row = 0; row < shader->bindingCount; row++) {
-			const struct BtrcGpuBindingDescriptor* binding = &shader->bindings[row];
-			const struct BtrcGpuBoundResource* resource = bvk_bound(bindings, shader->stage, binding->slot);
+		Span<const struct BtrcGpuBindingDescriptor> rows = Span(shader->bindings, bvk_binding_rows(shader));
+		for binding in rows {
+			const struct BtrcGpuBoundResource* resource = bvk_bound(bindings, shader->stage, binding.slot);
 			if (resource == null) { continue; }
 			uint32_t access = VK_ACCESS_SHADER_READ_BIT;
-			if (binding->access == BTRC_GPU_ACCESS_WRITE) { access = VK_ACCESS_SHADER_WRITE_BIT; }
-			if (binding->access == BTRC_GPU_ACCESS_READ_WRITE) { access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT; }
-			if (binding->kind == BTRC_GPU_BINDING_BUFFER && resource->buffer != null) {
-				uint64_t span = resource->size != 0U ? resource->size : (resource->offset < resource->buffer->size ? resource->buffer->size - resource->offset : 0U);
+			if (binding.access == BTRC_GPU_ACCESS_WRITE) { access = VK_ACCESS_SHADER_WRITE_BIT; }
+			if (binding.access == BTRC_GPU_ACCESS_READ_WRITE) { access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT; }
+			if (binding.kind == BTRC_GPU_BINDING_BUFFER && resource->buffer != null) {
+				uint64_t span = bvk_bound_range(resource);
 				bvk_use_buffer_range(encoder, resource->buffer, stages, access, resource->offset, span);
-			} else if ((binding->kind == BTRC_GPU_BINDING_TEXTURE || binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) && resource->texture != null) {
+			} else if ((binding.kind == BTRC_GPU_BINDING_TEXTURE || binding.kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) && resource->texture != null) {
 				struct BtrcGpuTexture* texture = resource->texture;
 				bvk_use_image(encoder, texture, 0, texture->mips, 0, texture->layers, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, stages, VK_ACCESS_SHADER_READ_BIT);
-			} else if (binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE && resource->texture != null) {
+			} else if (binding.kind == BTRC_GPU_BINDING_STORAGE_TEXTURE && resource->texture != null) {
 				struct BtrcGpuTexture* texture = resource->texture;
 				bvk_use_image(encoder, texture, 0, 1, 0, texture->layers, VK_IMAGE_LAYOUT_GENERAL, stages, access);
 			}
@@ -1914,6 +2005,54 @@ void bvk_clear_color(struct VkClearColorValue* clear, Span<const float> channels
 	}
 }
 
+// Check every live key before asking the driver about completion. A cache
+// hit needs neither a new allocation nor a fence query.
+@noThrow
+struct BvkFramebuffer* bvk_framebuffer(struct BvkEncoder* encoder, struct BvkFramebuffer* frame, struct BtrcGpuError* error) {
+	struct BtrcGpuDevice* device = encoder->device;
+	frame->lastValue = bvk_submitted(device) + (uint64_t)1;
+	Span<const struct BvkFramebuffer> entries = Span(device->framebuffers, device->framebufferCount);
+	uint32_t index = 0U;
+	for entry in entries {
+		if (entry.viewCount == frame->viewCount && entry.width == frame->width && entry.height == frame->height
+				&& bvk_same_attachments(&entry, frame)) {
+			device->framebuffers[index].lastValue = frame->lastValue;
+			return &device->framebuffers[index];
+		}
+		index++;
+	}
+
+	// Leave the old slot intact if the driver cannot create its replacement.
+	if (!bvk_create_framebuffer(device, frame, error)) { return null; }
+	if (device->framebufferCount < bvk_framebuffer_capacity()) {
+		device->framebuffers[device->framebufferCount] = *frame;
+		device->framebufferCount++;
+		return frame;
+	}
+	index = 0U;
+	for candidate in entries {
+		if (bvk_submission_complete(device, candidate.lastValue)) {
+			bvk_drop_framebuffer(device, &candidate);
+			device->framebuffers[index] = *frame;
+			return frame;
+		}
+		index++;
+	}
+
+	// All slots are in flight. Give ownership to this batch until retirement.
+	struct BtrcGpuBatch* batch = encoder->batch;
+	void* grown = bvk_grow(batch->framebuffers, &batch->framebufferCapacity, batch->framebufferCount + 1U, bvk_framebuffer_width());
+	if (grown == null) {
+		bvk_drop_framebuffer(device, frame);
+		bvk_batch_error(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a framebuffer");
+		return null;
+	}
+	batch->framebuffers = grown;
+	bvk_keep_framebuffer(batch, frame);
+	batch->framebufferCount++;
+	return frame;
+}
+
 // The attachment order must match the render pass key. All color targets
 // precede the resolve images, followed by the optional depth attachment.
 @noThrow
@@ -1923,8 +2062,7 @@ bool bvk_encode_render_begin(struct BvkEncoder* encoder, uint32_t position, stru
 	const struct BtrcGpuDepthStencilAttachment* depth = &descriptor->depthStencil;
 
 	struct BvkRenderTargets targets;
-	memset(&targets.key, 0, sizeof(struct BvkPassKey));
-	memset(targets.clears, 0, sizeof(targets.clears));
+	memset(&targets, 0, sizeof(struct BvkRenderTargets));
 	targets.key.colorCount = descriptor->colorCount;
 	targets.key.samples = 1;
 	uint32_t count = 0;
@@ -1981,7 +2119,13 @@ bool bvk_encode_render_begin(struct BvkEncoder* encoder, uint32_t position, stru
 	bvk_pass_uses(encoder, position);
 	bvk_flush(encoder);
 
-	if (!bvk_emit_render_begin(encoder, &targets, count, width, height, error)) { return false; }
+	targets.frame.viewCount = count;
+	targets.frame.width = width;
+	targets.frame.height = height;
+	if (!bvk_load_pass(encoder->device, &targets, error)) { return false; }
+	const struct BvkFramebuffer* frame = bvk_framebuffer(encoder, &targets.frame, error);
+	if (frame == null) { return false; }
+	bvk_emit_render_begin(encoder, &targets, frame);
 	encoder->width = width;
 	encoder->height = height;
 	encoder->resolveMask = resolveMask;

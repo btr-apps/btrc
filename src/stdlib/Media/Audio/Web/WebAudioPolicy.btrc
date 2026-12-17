@@ -16,7 +16,11 @@ enum {
 };
 
 struct BtrcWebAudioSession {
-	void* gate;
+	struct BtrcWebAudioCallback* callback;
+	Atomic<int>* running;
+	Atomic<int>* active;
+	Atomic<int>* fault;
+	Atomic<unsigned long long>* frame;
 	int slot;
 	int inputs;
 	int outputs;
@@ -51,21 +55,11 @@ struct WebWorklet {
 
 @noThrow struct WebRegistry* webRegistry();
 @noThrow struct BtrcWebAudioSession* webAllocate();
-@noThrow unsigned long long webEpochLoad();
-@noThrow bool webEpochClaim(unsigned long long* expected);
-@noThrow bool webBound(void* gate);
+@noThrow Atomic<unsigned long long>* webEpochCounter();
+@noThrow bool webBound(struct BtrcWebAudioCallback* callback);
 @noThrow unsigned int webCallbackSize();
-@noThrow void webInstall(void* gate, const void* data);
-@noThrow bool webAdmit(void* gate);
-@noThrow bool webRunning(void* gate);
-@noThrow void webSuspend(void* gate);
-@noThrow void webEnter(void* gate);
-@noThrow void webLeave(void* gate);
-@noThrow bool webBusy(void* gate);
-@noThrow int webFault(void* gate);
-@noThrow void webSetFault(void* gate, int code);
-@noThrow unsigned long long webAdvance(void* gate, int frames);
-@noThrow void webProcess(void* gate, const float* input, float* output, int frames, int inputs, int outputs,
+@noThrow void webInstall(struct BtrcWebAudioCallback* callback, const void* data);
+@noThrow void webProcess(struct BtrcWebAudioCallback* callback, const float* input, float* output, int frames, int inputs, int outputs,
 	unsigned int flags, unsigned long long inputFrame, unsigned long long outputFrame, unsigned long long host);
 @noThrow double webMetric(int field);
 @noThrow int webStartWorklet(const struct BtrcWebAudioSession* session, const struct WebWorklet* worklet);
@@ -147,6 +141,10 @@ int btrcWebAudioOpen(int inputs, int outputs, int rate, int frames, int exclusiv
 	if (slot == WEB_SLOTS) { return WEB_BUSY; }
 	struct BtrcWebAudioSession* session = webAllocate();
 	if (session == null) { return WEB_FAILED; }
+	session->running[0].init(0);
+	session->active[0].init(0);
+	session->fault[0].init(WEB_OK);
+	session->frame[0].init(0ULL);
 	session->slot = slot;
 	session->inputs = inputs;
 	session->outputs = outputs;
@@ -162,8 +160,10 @@ int btrcWebAudioOpen(int inputs, int outputs, int rate, int frames, int exclusiv
 		webDestroy(session);
 		return WEB_FAILED;
 	}
-	unsigned long long next = webEpochLoad();
-	while (next != 0ULL && !webEpochClaim(&next)) {}
+	Atomic<unsigned long long>* epochs = webEpochCounter();
+	unsigned long long next = epochs[0].load(MemoryOrder.RELAXED);
+	while (next != 0ULL && !epochs[0].compareExchangeWeak(&next, next + 1ULL,
+		MemoryOrder.RELAXED, MemoryOrder.RELAXED)) {}
 	if (next == 0ULL) {
 		webDestroy(session);
 		return WEB_FAILED;
@@ -177,10 +177,10 @@ int btrcWebAudioOpen(int inputs, int outputs, int rate, int frames, int exclusiv
 
 @noThrow
 int btrcWebAudioSetCallback(struct BtrcWebAudioSession* session, const void* data, unsigned int bytes) {
-	if (session == null || data == null || bytes != webCallbackSize() || webBound(session->gate)) {
+	if (session == null || data == null || bytes != webCallbackSize() || webBound(session->callback)) {
 		return WEB_INVALID;
 	}
-	webInstall(session->gate, data);
+	webInstall(session->callback, data);
 	return WEB_OK;
 }
 
@@ -202,7 +202,11 @@ struct WebWorklet webPlan(const struct BtrcWebAudioSession* session) {
 
 @noThrow
 int btrcWebAudioStart(struct BtrcWebAudioSession* session) {
-	if (session == null || !webBound(session->gate) || !webAdmit(session->gate)) { return WEB_WRONG_STATE; }
+	int idle = 0;
+	if (session == null || !webBound(session->callback) ||
+		!session->running[0].compareExchangeStrong(&idle, 1, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) {
+		return WEB_WRONG_STATE;
+	}
 	struct WebWorklet plan = webPlan(session);
 	session->ringMask = plan.ringFrames - 1;
 	session->targetLead = session->frames * 2 < 512 ? 512 : session->frames * 2;
@@ -213,7 +217,7 @@ int btrcWebAudioStart(struct BtrcWebAudioSession* session) {
 
 @noThrow
 int btrcWebAudioFault(struct BtrcWebAudioSession* session) {
-	return session == null ? WEB_INVALID : webFault(session->gate);
+	return session == null ? WEB_INVALID : session->fault[0].load(MemoryOrder.ACQUIRE);
 }
 
 @noThrow
@@ -234,7 +238,7 @@ int btrcWebAudioOutputLatencyFrames(struct BtrcWebAudioSession* session) {
 @noThrow
 int btrcWebAudioStop(struct BtrcWebAudioSession* session) {
 	if (session == null) { return WEB_INVALID; }
-	webSuspend(session->gate);
+	session->running[0].store(0, MemoryOrder.RELEASE);
 	webStopWorklet(session->slot);
 	return WEB_OK;
 }
@@ -242,8 +246,8 @@ int btrcWebAudioStop(struct BtrcWebAudioSession* session) {
 @noThrow
 int btrcWebAudioClose(struct BtrcWebAudioSession* session) {
 	if (session == null) { return WEB_OK; }
-	if (webRunning(session->gate)) { btrcWebAudioStop(session); }
-	if (webBusy(session->gate)) { return WEB_BUSY; }
+	if (session->running[0].load(MemoryOrder.ACQUIRE) != 0) { btrcWebAudioStop(session); }
+	if (session->active[0].load(MemoryOrder.ACQUIRE) != 0) { return WEB_BUSY; }
 	struct WebRegistry* registry = webRegistry();
 	if (webLookup(registry, session->slot) == session) { registry->slots[session->slot] = null; }
 	webDestroy(session);
@@ -268,7 +272,7 @@ int webRefillBlocks(const struct BtrcWebAudioSession* session, int write, int re
 
 @noThrow
 void webReport(struct BtrcWebAudioSession* session, int status) {
-	if (session != null && status > WEB_OK) { webSetFault(session->gate, status); }
+	if (session != null && status > WEB_OK) { session->fault[0].store(status, MemoryOrder.RELEASE); }
 }
 
 // Input and output share the quantum clock even when a microphone packet
@@ -277,28 +281,28 @@ void webReport(struct BtrcWebAudioSession* session, int status) {
 int btrcWebAudioDriveQuantum(struct BtrcWebAudioSession* session, const float* input, float* output, int frames,
 	double seconds, unsigned int flags) {
 	if (session == null || output == null || frames <= 0) { return 0; }
-	void* gate = session->gate;
-	webEnter(gate);
+	session->active[0].fetchAdd(1, MemoryOrder.ACQ_REL);
 	int inputs = session->inputs;
 	int outputs = session->outputs;
 	Span(output, (size_t)frames * (size_t)outputs).fill(0.0f);
 	int offset = 0;
-	if (webRunning(gate) && webBound(gate) && webFault(gate) == WEB_OK) {
+	if (session->running[0].load(MemoryOrder.ACQUIRE) != 0 && webBound(session->callback) &&
+		btrcWebAudioFault(session) == WEB_OK) {
 		double ns = seconds * 1000000000.0;
 		unsigned long long base = ns > 0.0 && ns < 18446744073709551616.0 ? (unsigned long long)ns : 0ULL;
 		while (offset < frames) {
 			int count = frames - offset;
 			if (count > session->frames) { count = session->frames; }
-			unsigned long long position = webAdvance(gate, count);
+			unsigned long long position = session->frame[0].fetchAdd((unsigned long long)count, MemoryOrder.RELAXED);
 			const float* samples = null;
 			if (inputs > 0 && input != null) { samples = input + (size_t)offset * (size_t)inputs; }
 			unsigned long long host = base + (unsigned long long)duplexScaleTime((uint64_t)offset, (uint64_t)session->rate, (uint64_t)1000000000);
-			webProcess(gate, samples, output + (size_t)offset * (size_t)outputs, count, inputs, outputs,
+			webProcess(session->callback, samples, output + (size_t)offset * (size_t)outputs, count, inputs, outputs,
 				offset == 0 ? flags : 0U, inputs > 0 ? position : 0ULL, position, host);
 			offset += count;
 		}
 	}
-	webLeave(gate);
+	session->active[0].fetchSub(1, MemoryOrder.RELEASE);
 	return offset;
 }
 

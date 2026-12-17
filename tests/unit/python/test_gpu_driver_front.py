@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from src.compiler.python.backend.gpu_shaders import GpuShaderEmitters
+from tests.harness.gpu import driver_callback_members
 from tests.harness.native import ProviderSources
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, RUN_TIMEOUT
 
@@ -143,7 +144,7 @@ def test_front_defines_every_declared_function() -> None:
         "btrc_gpu_d3d12_driver",
     }
     declared: set[str] = set()
-    for header in ("btrc_gpu_driver.h", "btrc_gpu_backend_access.h"):
+    for header in ("btrc_gpu_driver.h", "DriverTypes.generated.h", "btrc_gpu_backend_access.h"):
         text = (GPU / header).read_text(encoding="utf-8")
         declared.update(
             re.findall(r"^(?!static\s+inline\b)[A-Za-z][^\n(;]*?\b(btrc_gpu_[a-z0-9_]+)\(", text, re.MULTILINE)
@@ -214,10 +215,7 @@ def test_only_the_front_includes_the_backend_table() -> None:
 @pytest.mark.parametrize(("backend", "relative"), sorted(BACKEND_SOURCES.items()))
 def test_every_backend_driver_table_names_every_member(backend: str, relative: str) -> None:
     """Each production driver table explicitly initializes every BtrcGpuDriver function member."""
-    header = (GPU / "btrc_gpu_driver.h").read_text(encoding="utf-8")
-    table = header[header.index("struct BtrcGpuDriver {") :]
-    table = table[: table.index("\n} BtrcGpuDriver;")]
-    members = set(re.findall(r"\(\*(\w+)\)\(", table))
+    members = driver_callback_members()
     source = (STDLIB_GPU / relative).read_text(encoding="utf-8")
     if backend in {"METAL", "VULKAN"}:
         wrapped = re.search(

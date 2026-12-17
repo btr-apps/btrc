@@ -426,7 +426,7 @@ class GoalPlayer {
 		SessionRecorder recorder = SessionRecorder.disabled(self._manifest.app, options.sessionKind);
 		var store = self._store;
 		if (store != null) {
-			recorder = SessionRecorder.open(sessionOpts, SQLiteSessionSink(store, false));
+			recorder = SessionRecorder.open(sessionOpts, LocalSessionSink(store, false));
 			Commands? commands = self._commands;
 			if (commands != null) { recorder.attachCommands(commands); }
 		}
@@ -648,7 +648,7 @@ class GoalPlayer {
 				var store = self._store;
 				Commands? commands = self._commands;
 				if (store != null) {
-					recorder = SessionRecorder.open(sessionOpts, SQLiteSessionSink(store, false));
+					recorder = SessionRecorder.open(sessionOpts, LocalSessionSink(store, false));
 					if (commands != null) { recorder.attachCommands(commands); }
 				}
 				self._journeyId = journeyId;

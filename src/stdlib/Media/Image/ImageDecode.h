@@ -142,6 +142,11 @@ BTRC_IMG_API_ void btrcImageFreePixels(unsigned char *pixels);
 
 #if !defined(BTRC_IMAGE_DECODE_DECLARATIONS_ONLY)
 
+static inline void *btrcImgOpen_(const char *path) { return fopen(path, "rb"); }
+static inline bool btrcImgSeek_(FILE *file, bool end) { return fseek(file, 0, end ? SEEK_END : SEEK_SET) == 0; }
+static inline int btrcImgNative_(const unsigned char *data, size_t length, const BtrcImageDecodeOptions *options,
+	unsigned char *dst, size_t capacity, BtrcDecodedImage *image);
+
 /* Only implementation units need the freestanding btrc codec. */
 #include "ImageDecodePolicy.generated.h"
 
@@ -209,24 +214,13 @@ static inline BtrcImageDecodeStatus btrcImgAppleDecodeRGBA8_(
 	CFRelease(cfData);
 	if (image == NULL) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
 
-	if (CGImageGetWidth(image) > opt->maxWidth || CGImageGetHeight(image) > opt->maxHeight) {
-		CGImageRelease(image);
-		return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED;
-	}
-	uint32_t outW = (uint32_t)CGImageGetWidth(image);
-	uint32_t outH = (uint32_t)CGImageGetHeight(image);
-	if (origW == 0u) { origW = outW; }
-	if (origH == 0u) { origH = outH; }
-	if (!btrcImgCheckDimensions_(outW, outH, opt)) {
-		CGImageRelease(image);
-		return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED;
-	}
-	BtrcImageDecodeStatus status = (BtrcImageDecodeStatus)btrcImgPrepareOutput_(
-		outImage, outW, outH, origW, origH, dst, dstBytes, NULL);
+	BtrcImageDecodeStatus status = (BtrcImageDecodeStatus)btrcImgSystemOutput_(
+		outImage, CGImageGetWidth(image), CGImageGetHeight(image), origW, origH, opt, dst, dstBytes);
 	if (status != BTRC_IMAGE_DECODE_OK) {
 		CGImageRelease(image);
 		return status;
 	}
+	uint32_t outW = outImage->width, outH = outImage->height;
 	unsigned char *rgba = outImage->pixels;
 	size_t stride = outImage->stride;
 	memset(rgba, 0, stride * outH);
@@ -302,8 +296,8 @@ static inline BtrcImageDecodeStatus btrcImgWicDecodeRGBA8_(
 						WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom);
 				}
 				if (SUCCEEDED(hr) && converter != NULL) {
-					status = (BtrcImageDecodeStatus)btrcImgPrepareOutput_(
-						outImage, targetW, targetH, origW, origH, dst, dstBytes, NULL);
+					status = (BtrcImageDecodeStatus)btrcImgSystemOutput_(
+						outImage, targetW, targetH, origW, origH, opt, dst, dstBytes);
 					if (status == BTRC_IMAGE_DECODE_OK) {
 						UINT stride = (UINT)outImage->stride;
 						hr = IWICFormatConverter_CopyPixels(converter, NULL, stride, stride * targetH, outImage->pixels);
@@ -346,69 +340,26 @@ BTRC_IMG_API_ BtrcImageDecodeStatus btrcImageProbeMemory(const unsigned char *da
 	return (BtrcImageDecodeStatus)btrcImgProbe_(data, len, outInfo);
 }
 
-static inline BtrcImageDecodeStatus btrcImgReadWholeFile_(const char *path, unsigned char **outData, size_t *outLen) {
-	if (path == NULL || path[0] == '\0') { return BTRC_IMAGE_DECODE_INVALID_ARGUMENT; }
-	FILE *f = fopen(path, "rb");
-	if (f == NULL) { return BTRC_IMAGE_DECODE_IO_ERROR; }
-	if (fseek(f, 0, SEEK_END) != 0) {
-		fclose(f);
-		return BTRC_IMAGE_DECODE_IO_ERROR;
-	}
-	long fsize = ftell(f);
-	if (fsize <= 0 || (uint64_t)fsize > BTRC_IMAGE_DECODE_MAX_FILE_BYTES) {
-		fclose(f);
-		return fsize <= 0 ? BTRC_IMAGE_DECODE_CORRUPT_DATA : BTRC_IMAGE_DECODE_LIMIT_EXCEEDED;
-	}
-	if (fseek(f, 0, SEEK_SET) != 0) {
-		fclose(f);
-		return BTRC_IMAGE_DECODE_IO_ERROR;
-	}
-	size_t n = (size_t)fsize;
-	unsigned char *buf = (unsigned char *)malloc(n);
-	if (buf == NULL) {
-		fclose(f);
-		return BTRC_IMAGE_DECODE_OUT_OF_MEMORY;
-	}
-	size_t got = fread(buf, 1u, n, f);
-	fclose(f);
-	if (got != n) {
-		free(buf);
-		return BTRC_IMAGE_DECODE_IO_ERROR;
-	}
-	*outData = buf;
-	*outLen = n;
-	return BTRC_IMAGE_DECODE_OK;
+BTRC_IMG_API_ BtrcImageDecodeStatus btrcImageProbeFile(const char *path, BtrcImageInfo *outInfo) {
+	return (BtrcImageDecodeStatus)btrcImgFile_(path, BTRC_IMAGE_DECODE_MAX_FILE_BYTES, outInfo, NULL, NULL, 0u, NULL);
 }
 
-BTRC_IMG_API_ BtrcImageDecodeStatus btrcImageProbeFile(const char *path, BtrcImageInfo *outInfo) {
-	if (path == NULL || path[0] == '\0' || outInfo == NULL) { return BTRC_IMAGE_DECODE_INVALID_ARGUMENT; }
-	unsigned char *buf = NULL;
-	size_t len = 0u;
-	BtrcImageDecodeStatus st = btrcImgReadWholeFile_(path, &buf, &len);
-	if (st != BTRC_IMAGE_DECODE_OK) { return st; }
-	st = btrcImageProbeMemory(buf, len, outInfo);
-	free(buf);
-	return st;
+static inline int btrcImgNative_(const unsigned char *data, size_t length, const BtrcImageDecodeOptions *options,
+	unsigned char *dst, size_t capacity, BtrcDecodedImage *image) {
+#if BTRC_IMG_HAVE_APPLE_IMAGEIO_
+	return btrcImgAppleDecodeRGBA8_(data, length, options, dst, capacity, image);
+#elif BTRC_IMG_HAVE_WIC_
+	return btrcImgWicDecodeRGBA8_(data, length, options, dst, capacity, image);
+#else
+	(void)data; (void)length; (void)options; (void)dst; (void)capacity; (void)image;
+	return BTRC_IMAGE_DECODE_UNSUPPORTED_FORMAT;
+#endif
 }
 
 BTRC_IMG_API_ BtrcImageDecodeStatus btrcImageDecodeMemoryIntoRGBA8(
 	const unsigned char *data, size_t len, const BtrcImageDecodeOptions *options,
 	unsigned char *dst, size_t dstBytes, BtrcDecodedImage *outImage) {
-	if (outImage == NULL) { return BTRC_IMAGE_DECODE_INVALID_ARGUMENT; }
-	memset(outImage, 0, sizeof *outImage);
-	if (data == NULL || len == 0u) {
-		outImage->status = BTRC_IMAGE_DECODE_INVALID_ARGUMENT;
-		return outImage->status;
-	}
-	BtrcImageDecodeOptions opt = btrcImgResolveOptions_(options);
-	BtrcImageFormat format = btrcImageSniffFormat(data, len);
-	BtrcImageDecodeStatus status = BTRC_IMAGE_DECODE_UNSUPPORTED_FORMAT;
-#if BTRC_IMG_HAVE_APPLE_IMAGEIO_
-	status = btrcImgAppleDecodeRGBA8_(data, len, &opt, dst, dstBytes, outImage);
-#elif BTRC_IMG_HAVE_WIC_
-	status = btrcImgWicDecodeRGBA8_(data, len, &opt, dst, dstBytes, outImage);
-#endif
-	return (BtrcImageDecodeStatus)btrcImgFinish_(status, format, data, len, &opt, dst, dstBytes, outImage);
+	return (BtrcImageDecodeStatus)btrcImgDecode_(data, len, options, dst, dstBytes, outImage);
 }
 
 BTRC_IMG_API_ BtrcImageDecodeStatus btrcImageDecodeMemoryRGBA8(
@@ -419,18 +370,8 @@ BTRC_IMG_API_ BtrcImageDecodeStatus btrcImageDecodeMemoryRGBA8(
 BTRC_IMG_API_ BtrcImageDecodeStatus btrcImageDecodeFileIntoRGBA8(
 	const char *path, const BtrcImageDecodeOptions *options,
 	unsigned char *dst, size_t dstBytes, BtrcDecodedImage *outImage) {
-	if (outImage == NULL) { return BTRC_IMAGE_DECODE_INVALID_ARGUMENT; }
-	memset(outImage, 0, sizeof *outImage);
-	unsigned char *buf = NULL;
-	size_t len = 0u;
-	BtrcImageDecodeStatus st = btrcImgReadWholeFile_(path, &buf, &len);
-	if (st != BTRC_IMAGE_DECODE_OK) {
-		outImage->status = st;
-		return st;
-	}
-	st = btrcImageDecodeMemoryIntoRGBA8(buf, len, options, dst, dstBytes, outImage);
-	free(buf);
-	return st;
+	return (BtrcImageDecodeStatus)btrcImgFile_(
+		path, BTRC_IMAGE_DECODE_MAX_FILE_BYTES, NULL, options, dst, dstBytes, outImage);
 }
 
 BTRC_IMG_API_ BtrcImageDecodeStatus btrcImageDecodeFileRGBA8(

@@ -283,9 +283,9 @@ def test_pipeline_cache_default_dir_and_corpus_isolation(tmp_path: Path) -> None
     """Windows default cache path lives under Cache\\btrc\\gpu-pipelines (never stateRoot) and corpus runs isolate cache."""
     from tests.harness.runner import TargetCorpusRunner
 
-    header = (GPU / "btrc_gpu_cache.h").read_text(encoding="utf-8")
-    assert r'"%s\\Cache\\btrc\\gpu-pipelines"' in header
-    assert r'"%s\\btrc\\gpu-pipelines"' not in header
+    policy = (GPU / "PipelineCachePolicy.btrc").read_text(encoding="utf-8")
+    assert r'"\\Cache\\btrc\\gpu-pipelines"' in policy
+    assert r'"\\btrc\\gpu-pipelines"' not in policy
 
     request = TargetCorpusRunner.request_for("reference-gpu-GpuSmoke")
     assert request.env.get("BTRC_GPU_PIPELINE_CACHE") == "0"
@@ -307,7 +307,7 @@ def test_pipeline_cache_default_dir_and_corpus_isolation(tmp_path: Path) -> None
 
 int main(void) {
     char dir[1024];
-    bool ok = btrc_gpu_cache_resolve_dir(dir, sizeof dir);
+    bool ok = gpu_cache_resolve_dir(dir, sizeof dir);
     printf("%d|%s\\n", ok ? 1 : 0, dir);
     return 0;
 }

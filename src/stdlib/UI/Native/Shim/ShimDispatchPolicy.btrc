@@ -23,8 +23,12 @@ enum {
 @noThrow const struct BtrcShimToolkit* dispatchBuiltin();
 @noThrow void dispatchChoose(const struct BtrcShimToolkit* toolkit);
 @noThrow bool dispatchWindows();
-@noThrow bool executableDirectory(char* directory, size_t size);
-@noThrow const struct BtrcShimToolkit* dispatchLoad(const char* path, bool* tried);
+@noThrow size_t dispatchExecutable(char* directory, size_t capacity);
+@noThrow void* dispatchOpen(const char* path);
+@noThrow bool dispatchResolve(void* module, struct BtrcShimModule* target);
+@noThrow void dispatchClose(void* module);
+@noThrow unsigned int dispatchConnectSize();
+@noThrow const struct BtrcShimHostServices* dispatchServices();
 @noThrow unsigned int dispatchAbi();
 @noThrow unsigned int dispatchMinimumSize();
 @noThrow const struct BtrcShimToolkit* dispatchAdopt(const struct BtrcShimToolkit* toolkit);
@@ -51,14 +55,7 @@ enum {
 	return toolkit->web;
 }
 
-@noThrow bool dispatchValidName(const char* name) {
-	if (name == null || name[0] == '\0') { return false; }
-	for (int i = 0; name[i] != '\0'; i++) {
-		char c = name[i];
-		if (i == 32 || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) { return false; }
-	}
-	return true;
-}
+@noThrow bool btrcShimValidToolkitName(const char* name);
 
 // Check a family's extent before reading any of its function pointers.
 @noThrow bool dispatchValidTable(const struct BtrcShimToolkit* toolkit, const char* name) {
@@ -90,8 +87,50 @@ enum {
 	return true;
 }
 
-// A missing file permits the search to continue. A broken module is a
-// configuration error, so its diagnostic must survive the search.
+// The native reader returns UTF-8 bytes without a terminator. Reject a
+// full buffer because readlink cannot distinguish that from truncation.
+@noThrow bool executableDirectory(char* directory, size_t capacity) {
+	size_t length = dispatchExecutable(directory, capacity);
+	if (length == (size_t)0 || length >= capacity) { return false; }
+	Span<char> path = Span(directory, length);
+	bool windows = dispatchWindows();
+	while (length > (size_t)0) {
+		length--;
+		char c = path.getOr(length, '\0');
+		if (c == '/' || (windows && c == '\\')) {
+			return length > (size_t)0 && path.trySet(length, '\0');
+		}
+	}
+	return false;
+}
+
+// Only an absent file permits the search to continue. A module that has
+// supplied a table must remain resident while callbacks may refer to it.
+@noThrow const struct BtrcShimToolkit* dispatchLoad(const char* path, bool* tried) {
+	void* module = dispatchOpen(path);
+	*tried = module != null || dispatchError()[0] != '\0';
+	if (module == null) { return null; }
+	struct BtrcShimModule target;
+	if (!dispatchResolve(module, &target)) {
+		dispatchClose(module);
+		dispatchFail("%s does not export btrcShimToolkitEntry%s", path, "");
+		return null;
+	}
+	unsigned int abi = dispatchAbi();
+	const struct BtrcShimToolkit* toolkit = target.entry(abi);
+	if (toolkit == null) {
+		dispatchClose(module);
+		dispatchFail("%s cannot serve this program's ABI%s", path, "");
+		return null;
+	}
+	if (toolkit->size >= dispatchConnectSize() &&
+		toolkit->connect != (CFunction<void, const struct BtrcShimHostServices*>)null) {
+		const struct BtrcShimHostServices* services = dispatchServices();
+		toolkit->connect(services);
+	}
+	return toolkit;
+}
+
 @noThrow const struct BtrcShimToolkit* dispatchModuleIn(const char* directory, const char* name, bool* tried) {
 	char path[4096];
 	int count = 0;
@@ -156,7 +195,7 @@ enum {
 	const struct BtrcShimToolkit* chosen = dispatchChosen();
 	if (chosen != null) { return dispatchFail("the %s toolkit is already chosen%s", chosen->name, ""); }
 	if (name == null) { return dispatchFail("'%s' is not a toolkit name%s", "", ""); }
-	if (!dispatchValidName(name)) { return dispatchFail("'%s' is not a toolkit name%s", name, ""); }
+	if (!btrcShimValidToolkitName(name)) { return dispatchFail("'%s' is not a toolkit name%s", name, ""); }
 	const struct BtrcShimToolkit* toolkit = dispatchBuiltin();
 	if (strcmp(name, toolkit->name) != 0) {
 		toolkit = dispatchFindModule(name);

@@ -575,7 +575,35 @@ struct WosManaged {
 	bool done;
 };
 
-@noThrow int launchManagedRelease(void* supervisor, void** handle, int reason, void* error);
+struct LaunchSupervisor {
+	struct WosManaged* child;
+	const void* handshake;
+	int* poisoned;
+	bool closing;
+	bool hasLog;
+};
+
+@noThrow struct LaunchSupervisor launchSupervisorView(void* owner);
+@noThrow int daemonHandshakeCanRun(const void* handshake);
+@noThrow void launchClear(void* error);
+
+// A handle whose close failed may no longer be valid. Never retry it or
+// allow a restart on this supervisor. Preserve the native close diagnostic.
+@noThrow
+int launchManagedRelease(void* owner, void** handle, int reason, void* error) {
+	if (*handle == null) { return 0; }
+	if (CloseHandle(*handle) == 0) {
+		unsigned int code = GetLastError();
+		struct LaunchSupervisor session = launchSupervisorView(owner);
+		*session.poisoned = 1;
+		launchClear(error);
+		storageOwnership(error, 2U);
+		return wosPublish(error, launchDiagnostic(reason, code));
+	}
+	*handle = null;
+	return 0;
+}
+
 @noThrow int launchJobActive(void* job);
 
 // A failed assignment leaves a live suspended root outside the job.
@@ -650,6 +678,54 @@ int launchManagedClose(struct WosManaged* child, void* supervisor, unsigned long
 		// Job accounting does not expose a waitable empty-tree event.
 		Sleep(remaining < 10U ? remaining : 10U);
 	}
+}
+
+// Spawn, poll and terminate all require a committed, live supervisor.
+// Shutdown has a separate path that also works before COMMIT.
+@noThrow
+struct WosManaged* launchManagedAccess(void* owner, void* error) {
+	launchClear(error);
+	if (owner == null) {
+		launchFail(error, WL_BAD_ARGUMENT);
+		return null;
+	}
+	struct LaunchSupervisor session = launchSupervisorView(owner);
+	if (session.closing || *session.poisoned != 0 || !session.hasLog || daemonHandshakeCanRun(session.handshake) == 0) {
+		launchFail(error, WL_BAD_ARGUMENT);
+		storageOwnership(error, *session.poisoned != 0 ? 2U : 1U);
+		return null;
+	}
+	return session.child;
+}
+
+@noThrow
+int launchManagedResult(void* owner, int status, void* error) {
+	if (status != 0) {
+		struct LaunchSupervisor session = launchSupervisorView(owner);
+		storageOwnership(error, *session.poisoned != 0 ? 2U : 1U);
+	}
+	return status;
+}
+
+@noThrow
+int launchManagedPoll(void* owner, unsigned int* running, unsigned int* exitCode, void* error) {
+	if (running != null) { *running = 0U; }
+	if (exitCode != null) { *exitCode = 0U; }
+	struct WosManaged* child = launchManagedAccess(owner, error);
+	if (child == null) { return -1; }
+	if (running == null || exitCode == null || !child->started) {
+		return launchManagedResult(owner, launchFail(error, WL_BAD_ARGUMENT), error);
+	}
+	int status = launchManagedReap(child, owner, running, error);
+	if (status == 0 && *running == 0U) { *exitCode = child->exitCode; }
+	return launchManagedResult(owner, status, error);
+}
+
+@noThrow
+int launchManagedTerminate(void* owner, uint32_t code, void* error) {
+	struct WosManaged* child = launchManagedAccess(owner, error);
+	if (child == null) { return -1; }
+	return launchManagedResult(owner, launchManagedStop(child, code, error), error);
 }
 
 // A launcher owns its suspended supervisor and job until COMMIT. The

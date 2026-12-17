@@ -2,6 +2,7 @@
 //! the records and owns their layout, including callback and lock fields.
 struct BtrcWaylandWire;
 struct BtrcWaylandDisplay;
+struct BtrcWaylandEventQueue;
 struct BtrcWaylandWindow;
 struct BtrcWaylandPopup;
 struct BtrcWaylandEntered;
@@ -49,6 +50,11 @@ struct BtrcShimEvent {
 };
 
 struct BtrcWaylandDisplay {
+	struct BtrcWaylandEventQueue* queue;
+	char* lastText;
+	size_t arrivals;
+	bool accessibilityValuePending;
+	uint32_t registry;
 	struct BtrcWaylandWire* wire;
 	struct BtrcWaylandWindow* windows;
 	struct BtrcWaylandOutput* outputs;

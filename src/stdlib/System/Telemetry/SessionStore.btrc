@@ -1,13 +1,17 @@
-//! Local SQLite WAL session store, records, sink interface, and query layer.
-//!
-//! Stores user, eval, CI, and playback sessions in a single local SQLite
-//! database (`sessions`, `events`, and `check_results` tables) with WAL mode
-//! for concurrent readers/writers and automatic ring pruning to a byte budget.
-//! Nothing runs as a daemon and nothing leaves the local machine.
+//! Local, bounded event journals for telemetry and goal checks.
+//! A reader reuses its index until another writer publishes a new revision.
 
+import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.Core.Data.JSON;
-import Library.Data.SQLite;
+import Library.Core.Bytes;
+import Library.Core.Text.StringBuilder;
+import Library.Core.Text.Strings;
+import Library.Core.Time.Timer;
+import Library.System.Concurrency.ConcurrentQueue;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
 import Library.System.FileSystem;
 import Library.System.FileSystem.ApplicationDirectories;
 import Library.System.Platform;
@@ -26,7 +30,7 @@ enum SessionKind {
 
 /// String conversions for `SessionKind`.
 class SessionKinds {
-	/// Canonical wire/database name for `kind`.
+	/// Canonical wire name for `kind`.
 	///
 	/// @param kind the session kind
 	/// @returns `"user"`, `"eval"`, `"ci"`, or `"playback"`
@@ -65,7 +69,7 @@ enum TelemetryEventKind {
 
 /// String conversions for `TelemetryEventKind`.
 class TelemetryEventKinds {
-	/// Canonical wire/database name for `kind`.
+	/// Canonical wire name for `kind`.
 	///
 	/// @param kind the event kind
 	/// @returns `"action"`, `"nav"`, `"error"`, `"metric"`, or `"marker"`
@@ -106,7 +110,7 @@ enum CheckKind {
 
 /// String conversions and enumeration for `CheckKind`.
 class CheckKinds {
-	/// Canonical wire/database name for `kind`.
+	/// Canonical wire name for `kind`.
 	///
 	/// @param kind the check kind
 	/// @returns `"truth"`, `"parity"`, `"undo"`, `"craft"`, or `"budget"`
@@ -148,7 +152,7 @@ enum CheckStatus {
 
 /// String conversions for `CheckStatus`.
 class CheckStatuses {
-	/// Canonical wire/database name for `status`.
+	/// Canonical wire name for `status`.
 	///
 	/// @param status the check status
 	/// @returns `"pass"`, `"fail"`, or `"gap"`
@@ -343,265 +347,602 @@ interface ISessionSink {
 	void close();
 }
 
-/// Local SQLite WAL telemetry database storing sessions, events, and check results.
-///
-/// The store creates its schema idempotently, enables WAL mode for concurrent
-/// readers and writers, and supports ring-pruning oldest sessions to stay within
-/// a configurable byte cap.
-class SessionStore {
-	private SQLiteDatabase _db;
-	private string _path;
-	private long long _maxBytes;
-	private bool _closed = false;
+// One newline terminates one committed batch. Wire integers use decimal text
+// so a 64-bit sequence number never passes through a floating-point value.
+class TelemetryJournal {
+	class string header() { return "BTRC-EVENTS 1\n"; }
 
-	private SessionStore(SQLiteDatabase db, string path, long long maxBytes) {
-		self._db = db;
-		self._path = path;
-		self._maxBytes = maxBytes;
+	class string line(string operation, JSONValue payload) {
+		var batch = JSONValue.makeObject();
+		batch.set(operation, payload);
+		return batch.stringify() + "\n";
 	}
 
-	/// Resolves the default local telemetry database path.
-	///
-	/// Honors `BTRC_TELEMETRY_DB` when set, otherwise places `telemetry.db`
-	/// under `ApplicationDirectories.resolveStandard().value().stateRoot()/btrc`,
-	/// falling back to `$HOME/.local/state/btrc/telemetry.db`.
-	///
-	/// @returns absolute database path
+	class JSONValue metadata(SessionRecord session) {
+		var row = session.toJSON();
+		row.set("startedMs", JSONValue.makeString(f"{session.startedMs}"));
+		row.set("endedMs", JSONValue.makeString(f"{session.endedMs}"));
+		return row;
+	}
+
+	class JSONValue event(TelemetryEvent record) {
+		var row = JSONValue.makeObject();
+		row.set("sessionId", JSONValue.makeString(record.sessionId));
+		row.set("seq", JSONValue.makeString(f"{record.seq}"));
+		row.set("tsMs", JSONValue.makeString(f"{record.tsMs}"));
+		row.set("kind", JSONValue.makeString(TelemetryEventKinds.name(record.kind)));
+		row.set("name", JSONValue.makeString(record.name));
+		row.set("source", JSONValue.makeString(record.source));
+		row.set("durationUs", JSONValue.makeString(f"{record.durationUs}"));
+		row.set("ok", JSONValue.makeBool(record.ok));
+		row.set("detailJson", JSONValue.makeString(record.detailJson));
+		return row;
+	}
+
+	class JSONValue check(CheckResultRecord record) {
+		var row = JSONValue.makeObject();
+		row.set("sessionId", JSONValue.makeString(record.sessionId));
+		row.set("nodeId", JSONValue.makeString(record.nodeId));
+		row.set("variant", JSONValue.makeString(record.variant));
+		row.set("checkKind", JSONValue.makeString(CheckKinds.name(record.checkKind)));
+		row.set("status", JSONValue.makeString(CheckStatuses.name(record.status)));
+		row.set("summary", JSONValue.makeString(record.summary));
+		row.set("metricsJson", JSONValue.makeString(record.metricsJson));
+		row.set("artifactPath", JSONValue.makeString(record.artifactPath));
+		return row;
+	}
+
+	class string text(JSONValue row, string field) {
+		var value = row.get(field);
+		if (!value.isString()) { throw "Invalid telemetry field " + field; }
+		return value.asString();
+	}
+
+	class long long number(JSONValue row, string field) {
+		var parsed = Strings.parseInt64(TelemetryJournal.text(row, field));
+		if (!parsed.ok) { throw "Invalid telemetry integer " + field; }
+		return parsed.value;
+	}
+
+	class SessionRecord readSession(JSONValue row) {
+		string kind = TelemetryJournal.text(row, "kind");
+		if (row.length != 10 || !row.get("displayHz").isInt() || SessionKinds.name(SessionKinds.parse(kind)) != kind) {
+			throw "Invalid telemetry session";
+		}
+		return SessionRecord(TelemetryJournal.text(row, "id"), TelemetryJournal.text(row, "app"),
+			SessionKinds.parse(kind), TelemetryJournal.text(row, "version"), TelemetryJournal.text(row, "commitSha"),
+			TelemetryJournal.text(row, "machine"), row.get("displayHz").asInt(),
+			TelemetryJournal.number(row, "startedMs"), TelemetryJournal.number(row, "endedMs"), TelemetryJournal.text(row, "userGoal"));
+	}
+
+	class TelemetryEvent readEvent(JSONValue row) {
+		string kind = TelemetryJournal.text(row, "kind");
+		if (row.length != 9 || !row.get("ok").isBool() || TelemetryEventKinds.name(TelemetryEventKinds.parse(kind)) != kind) {
+			throw "Invalid telemetry event";
+		}
+		return TelemetryEvent(TelemetryJournal.text(row, "sessionId"), TelemetryJournal.number(row, "seq"),
+			TelemetryJournal.number(row, "tsMs"), TelemetryEventKinds.parse(kind), TelemetryJournal.text(row, "name"),
+			TelemetryJournal.text(row, "source"), TelemetryJournal.number(row, "durationUs"), row.get("ok").asBool(),
+			TelemetryJournal.text(row, "detailJson"));
+	}
+
+	class CheckResultRecord readCheck(JSONValue row) {
+		string kind = TelemetryJournal.text(row, "checkKind");
+		string status = TelemetryJournal.text(row, "status");
+		if (row.length != 8 || CheckKinds.name(CheckKinds.parse(kind)) != kind || CheckStatuses.name(CheckStatuses.parse(status)) != status) {
+			throw "Invalid telemetry check";
+		}
+		return CheckResultRecord(TelemetryJournal.text(row, "sessionId"), TelemetryJournal.text(row, "nodeId"),
+			TelemetryJournal.text(row, "variant"), CheckKinds.parse(kind), CheckStatuses.parse(status),
+			TelemetryJournal.text(row, "summary"), TelemetryJournal.text(row, "metricsJson"), TelemetryJournal.text(row, "artifactPath"));
+	}
+}
+
+class StoredSession {
+	public SessionRecord record;
+	public Vector<TelemetryEvent> events = [];
+	public Vector<CheckResultRecord> checks = [];
+
+	public StoredSession(SessionRecord record) { self.record = record; }
+
+	// The normal recorder path is append-only. Replayed or late events may
+	// replace a sequence number or insert before an already delivered event.
+	public void put(TelemetryEvent event) {
+		int high = self.events.length;
+		if (high == 0 || self.events.get(high - 1).seq < event.seq) {
+			self.events.push(event);
+			return;
+		}
+		int low = 0;
+		while (low < high) {
+			int mid = low + (high - low) / 2;
+			if (self.events.get(mid).seq < event.seq) { low = mid + 1; }
+			else { high = mid; }
+		}
+		if (self.events.get(low).seq == event.seq) { self.events.set(low, event); }
+		else { self.events.insert(low, event); }
+	}
+
+	public string compact() {
+		string line = TelemetryJournal.line("session", TelemetryJournal.metadata(self.record));
+		if (self.events.isEmpty()) { return line; }
+		var batch = JSONValue.makeArray();
+		for event in self.events { batch.push(TelemetryJournal.event(event)); }
+		return line + TelemetryJournal.line("events", batch);
+	}
+}
+
+// A store owns its records. Callers receive detached values so an edit to a
+// query result cannot change a later read or the next compaction.
+class SessionIndex {
+	public Map<string, StoredSession> sessions = {};
+	public Vector<StoredSession> oldestFirst = [];
+	public Vector<CheckResultRecord> checks = [];
+
+	public void insert(SessionRecord record) {
+		if (self.sessions.has(record.id)) {
+			for (int i = 0; i < self.oldestFirst.length; i++) {
+				if (self.oldestFirst.get(i).record.id == record.id) { self.oldestFirst.remove(i); break; }
+			}
+			Vector<CheckResultRecord> retainedChecks = [];
+			for item in self.checks { if (item.sessionId != record.id) { retainedChecks.push(item); } }
+			self.checks = retainedChecks;
+		}
+		var stored = StoredSession(record);
+		int at = self.oldestFirst.length;
+		while (at > 0 && self.oldestFirst.get(at - 1).record.startedMs > record.startedMs) { at--; }
+		self.oldestFirst.insert(at, stored);
+		self.sessions.put(record.id, stored);
+	}
+
+	public void apply(JSONValue batch) {
+		if (!batch.isObject() || batch.length != 1) { throw "Invalid telemetry batch"; }
+		if (batch.has("session")) {
+			self.insert(TelemetryJournal.readSession(batch.get("session")));
+		} else if (batch.has("end")) {
+			var row = batch.get("end");
+			string id = TelemetryJournal.text(row, "id");
+			string goal = TelemetryJournal.text(row, "userGoal");
+			long long ended = TelemetryJournal.number(row, "endedMs");
+			if (row.length != 3 || !self.sessions.has(id)) { throw "Invalid telemetry session end"; }
+			var record = self.sessions.get(id).record;
+			record.endedMs = ended;
+			if (!goal.isEmpty()) { record.userGoal = goal; }
+		} else {
+			bool events = batch.has("events");
+			var records = batch.get(events ? "events" : "checks");
+			if (!records.isArray()) { throw "Unknown telemetry batch"; }
+			for (int i = 0; i < records.length; i++) {
+				var row = records.at(i);
+				string id = TelemetryJournal.text(row, "sessionId");
+				if (!self.sessions.has(id)) { throw "Unknown telemetry session"; }
+				var stored = self.sessions.get(id);
+				if (events) { stored.put(TelemetryJournal.readEvent(row)); }
+				else {
+					var check = TelemetryJournal.readCheck(row);
+					stored.checks.push(check);
+					self.checks.push(check);
+				}
+			}
+		}
+	}
+
+	class SessionIndex read(string text) {
+		if (!text.startsWith(TelemetryJournal.header()) || !text.endsWith("\n")) { throw "Unrecognized or incomplete telemetry journal"; }
+		var index = SessionIndex();
+		var lines = Strings.split(text, "\n");
+		for (int i = 1; i < lines.length - 1; i++) { index.apply(JSONValue.parse(lines.get(i))); }
+		return index;
+	}
+
+	public SessionRecord copySession(SessionRecord r) {
+		return SessionRecord(r.id, r.app, r.kind, r.version, r.commitSha, r.machine, r.displayHz, r.startedMs, r.endedMs, r.userGoal);
+	}
+
+	public CheckResultRecord copyCheck(CheckResultRecord r) {
+		return CheckResultRecord(r.sessionId, r.nodeId, r.variant, r.checkKind, r.status, r.summary, r.metricsJson, r.artifactPath);
+	}
+
+	// A check's insertion order breaks ties between sessions with the same
+	// start time. Keep that order across compaction as well as normal writes.
+	public Vector<CheckResultRecord> latest(string app, string node) {
+		Map<string, CheckResultRecord> selected = {};
+		for item in self.checks {
+			var owner = self.sessions.get(item.sessionId).record;
+			if (!app.isEmpty() && owner.app != app) { continue; }
+			if (!node.isEmpty() && item.nodeId != node) { continue; }
+			string key = f"{item.nodeId.length}:{item.nodeId}{item.variant.length}:{item.variant}{CheckKinds.name(item.checkKind)}";
+			if (selected.has(key) && self.sessions.get(selected.get(key).sessionId).record.startedMs > owner.startedMs) { continue; }
+			selected.put(key, item);
+		}
+		Vector<CheckResultRecord> result = [];
+		for key in selected.keys() { result.push(self.copyCheck(selected.get(key))); }
+		result.sortBy((CheckResultRecord a, CheckResultRecord b) => SessionIndex.precedes(a, b));
+		return result;
+	}
+
+	private class bool precedes(CheckResultRecord a, CheckResultRecord b) {
+		if (a.nodeId != b.nodeId) { return Strings.lessThan(a.nodeId, b.nodeId); }
+		if (a.variant != b.variant) { return Strings.lessThan(a.variant, b.variant); }
+		return Strings.lessThan(CheckKinds.name(a.checkKind), CheckKinds.name(b.checkKind));
+	}
+}
+
+/// A private memory journal or a file shared by independent recorders.
+/// File writers serialize on a stable sidecar, including during compaction.
+/// Each append uses the validated handle, never a reopened path.
+class SessionStore {
+	private string _path;
+	private long long _maxBytes;
+	private int _timeout;
+	private bool _readOnly;
+	private bool _closed = false;
+	private MutexLock guard = MutexLock();
+	private SessionIndex index = SessionIndex();
+	private FileSnapshot? revision = null;
+	private long long bytes = 0LL;
+
+	private SessionStore(string path, long long maxBytes, int timeout, bool readOnly) {
+		self._path = path;
+		self._maxBytes = maxBytes;
+		self._timeout = timeout;
+		self._readOnly = readOnly;
+		self.bytes = (long long)TelemetryJournal.header().length;
+	}
+
+	/// Resolves the local journal path. Existing installations keep their
+	/// old storage untouched unless an explicit override names a valid journal.
 	class string defaultPath() {
 		string overridePath = Environment.get("BTRC_TELEMETRY_DB", "");
 		if (!overridePath.isEmpty()) { return overridePath; }
 		var resolved = ApplicationDirectories.resolveStandard();
-		if (resolved.ok()) {
-			string stateDir = PathTools.join(resolved.value().stateRoot(), "btrc");
-			return PathTools.join(stateDir, "telemetry.db");
-		}
-		string home = Environment.get("HOME", ".");
-		return PathTools.join(PathTools.join(PathTools.join(home, ".local"), "state"), PathTools.join("btrc", "telemetry.db"));
+		string root = resolved.ok() ? resolved.value().stateRoot()
+			: PathTools.join(PathTools.join(Environment.get("HOME", "."), ".local"), "state");
+		return PathTools.join(PathTools.join(root, "btrc"), "telemetry.btrc-events");
 	}
 
-	private class void configureSchema(SQLiteDatabase db, bool isMemory) {
-		if (!isMemory) {
-			db.execute("PRAGMA journal_mode=WAL;");
-			db.execute("PRAGMA synchronous=NORMAL;");
-		}
-		db.execute("PRAGMA foreign_keys=ON;");
-		db.execute("CREATE TABLE IF NOT EXISTS sessions (" + "id TEXT PRIMARY KEY, " + "app TEXT NOT NULL, " + "kind TEXT NOT NULL, " + "version TEXT NOT NULL, " + "commit_sha TEXT NOT NULL, " + "machine TEXT NOT NULL, " + "display_hz INTEGER NOT NULL, " + "started_ms INTEGER NOT NULL, " + "ended_ms INTEGER NOT NULL, " + "user_goal TEXT NOT NULL" + ");");
-		db.execute("CREATE TABLE IF NOT EXISTS events (" + "session_id TEXT NOT NULL, " + "seq INTEGER NOT NULL, " + "ts_ms INTEGER NOT NULL, " + "kind TEXT NOT NULL, " + "name TEXT NOT NULL, " + "source TEXT NOT NULL, " + "duration_us INTEGER NOT NULL, " + "ok INTEGER NOT NULL, " + "detail_json TEXT NOT NULL, " + "PRIMARY KEY(session_id, seq), " + "FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE" + ");");
-		db.execute("CREATE TABLE IF NOT EXISTS check_results (" + "id INTEGER PRIMARY KEY AUTOINCREMENT, " + "session_id TEXT NOT NULL, " + "node_id TEXT NOT NULL, " + "variant TEXT NOT NULL, " + "check_kind TEXT NOT NULL, " + "status TEXT NOT NULL, " + "summary TEXT NOT NULL, " + "metrics_json TEXT NOT NULL, " + "artifact_path TEXT NOT NULL, " + "FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE" + ");");
-		db.execute("CREATE INDEX IF NOT EXISTS idx_sessions_app_started ON sessions(app, started_ms DESC);");
-		db.execute("CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);");
-		db.execute("CREATE INDEX IF NOT EXISTS idx_checks_node ON check_results(node_id, variant, check_kind);");
-		db.execute("CREATE INDEX IF NOT EXISTS idx_checks_session ON check_results(session_id);");
-	}
-
-	/// Opens or creates a local WAL-mode `SessionStore` at `path`.
-	///
-	/// @param path database path, or `""` for `SessionStore.defaultPath()`
-	/// @param maxBytes soft size cap in bytes used by automatic pruning (default 64 MiB)
-	/// @param busyTimeoutMs SQLite lock wait timeout in milliseconds (default 5000)
-	/// @returns the open store
+	/// Opens an existing journal or privately creates a new one without replacing any file.
 	class SessionStore open(string path = "", long long maxBytes = 67108864LL, int busyTimeoutMs = 5000) {
-		string resolved = path.isEmpty() ? SessionStore.defaultPath() : path;
-		string parent = PathTools.dirname(resolved);
-		if (!parent.isEmpty() && !FileSystem.exists(parent)) {
-			FileSystem.mkdirp(parent, 0o700);
-		}
-		var db = SQLiteDatabase.create(resolved, busyTimeoutMs);
-		SessionStore.configureSchema(db, false);
-		return SessionStore(db, resolved, maxBytes);
+		string file = path.isEmpty() ? SessionStore.defaultPath() : path;
+		if (file == ":memory:") { return SessionStore.inMemory(maxBytes); }
+		string parent = PathTools.dirname(file);
+		if (!parent.isEmpty() && FileSystem.mkdirp(parent, 0o700) != 0) { throw "Cannot create telemetry directory"; }
+		var store = SessionStore(file, maxBytes, busyTimeoutMs, false);
+		// An existing foreign file must not even acquire a new sidecar.
+		if (!FileSystem.stat(file).isMissing()) { store.refresh(); return store; }
+		var lock = store.acquire();
+		try {
+			if (FileSystem.stat(file).isMissing()) {
+				var candidate = FileSystem.stageText(file, TelemetryJournal.header(), 0o600);
+				if (candidate == null) { throw "Cannot create telemetry journal"; }
+				try { store.revision = candidate.publishNewVersion(); }
+				finally { candidate.discard(); }
+			} else { store.refresh(); }
+		} finally { lock.close(); }
+		return store;
 	}
 
-	/// Opens an existing `SessionStore` read-only.
-	///
-	/// @param path database path, or `""` for `SessionStore.defaultPath()`
-	/// @param busyTimeoutMs SQLite lock wait timeout in milliseconds
-	/// @returns the read-only store
+	/// Opens a journal without creating, repairing or modifying any files.
 	class SessionStore openReadOnly(string path = "", int busyTimeoutMs = 5000) {
-		string resolved = path.isEmpty() ? SessionStore.defaultPath() : path;
-		var db = SQLiteDatabase.openReadOnly(resolved, busyTimeoutMs);
-		return SessionStore(db, resolved, 0LL);
+		var store = SessionStore(path.isEmpty() ? SessionStore.defaultPath() : path, 0LL, busyTimeoutMs, true);
+		store.refresh();
+		return store;
 	}
 
-	/// Opens a private in-memory `SessionStore` for isolated tests.
-	///
-	/// @param maxBytes soft byte cap used by pruning
-	/// @returns the in-memory store
+	/// Opens a private in-memory journal for isolated recording.
 	class SessionStore inMemory(long long maxBytes = 67108864LL) {
-		var db = SQLiteDatabase.inMemory();
-		SessionStore.configureSchema(db, true);
-		return SessionStore(db, ":memory:", maxBytes);
+		return SessionStore(":memory:", maxBytes, 0, false);
 	}
 
-	/// The database file path, or `":memory:"`.
 	public string path() { return self._path; }
-
-	/// The configured byte cap for ring pruning.
 	public long long maxBytes() { return self._maxBytes; }
-
-	/// Whether the store connection is still open.
-	public bool isOpen() { return !self._closed && self._db.isOpen(); }
-
-	/// The underlying SQLite database handle for `SessionQuery`.
-	public SQLiteDatabase database() { return self._db; }
-
-	/// Inserts or replaces a session metadata row.
-	///
-	/// @param session the session metadata
-	public void insertSession(SessionRecord session) {
-		if (!self.isOpen()) { return; }
-		SQLiteTransaction tx = self._db.begin(SQLITE_LOCKING_IMMEDIATE);
-		SQLiteStatement stmt = self._db.prepare("INSERT OR REPLACE INTO sessions(id, app, kind, version, commit_sha, machine, display_hz, started_ms, ended_ms, user_goal) " + "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);");
-		stmt.bindText(1, session.id);
-		stmt.bindText(2, session.app);
-		stmt.bindText(3, SessionKinds.name(session.kind));
-		stmt.bindText(4, session.version);
-		stmt.bindText(5, session.commitSha);
-		stmt.bindText(6, session.machine);
-		stmt.bindInt(7, (long long)session.displayHz);
-		stmt.bindInt(8, session.startedMs);
-		stmt.bindInt(9, session.endedMs);
-		stmt.bindText(10, session.userGoal);
-		stmt.run();
-		stmt.close();
-		tx.commit();
-	}
-
-	/// Marks a session finished with its end timestamp and optional goal marker.
-	///
-	/// @param sessionId the session identifier
-	/// @param endedMs Unix epoch end timestamp in milliseconds
-	/// @param userGoal final goal text, or `""` to preserve the existing value
-	public void endSession(string sessionId, long long endedMs, string userGoal = "") {
-		if (!self.isOpen()) { return; }
-		SQLiteTransaction tx = self._db.begin(SQLITE_LOCKING_IMMEDIATE);
-		if (userGoal.isEmpty()) {
-			self._db.run("UPDATE sessions SET ended_ms = ?1 WHERE id = ?2;", [SQLiteValue.ofInt(endedMs), SQLiteValue.ofText(sessionId)]);
-		} else {
-			self._db.run("UPDATE sessions SET ended_ms = ?1, user_goal = ?2 WHERE id = ?3;", [SQLiteValue.ofInt(endedMs), SQLiteValue.ofText(userGoal), SQLiteValue.ofText(sessionId)]);
-		}
-		tx.commit();
-	}
-
-	/// Appends a batch of events inside one immediate transaction.
-	///
-	/// @param events ordered events to insert
-	public void appendEvents(Vector<TelemetryEvent> events) {
-		if (!self.isOpen() || events.isEmpty()) { return; }
-		SQLiteTransaction tx = self._db.begin(SQLITE_LOCKING_IMMEDIATE);
-		SQLiteStatement stmt = self._db.prepare("INSERT OR REPLACE INTO events(session_id, seq, ts_ms, kind, name, source, duration_us, ok, detail_json) " + "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);");
-		for ev in events {
-			stmt.reset();
-			stmt.clearBindings();
-			stmt.bindText(1, ev.sessionId);
-			stmt.bindInt(2, ev.seq);
-			stmt.bindInt(3, ev.tsMs);
-			stmt.bindText(4, TelemetryEventKinds.name(ev.kind));
-			stmt.bindText(5, ev.name);
-			stmt.bindText(6, ev.source);
-			stmt.bindInt(7, ev.durationUs);
-			stmt.bindBool(8, ev.ok);
-			stmt.bindText(9, ev.detailJson);
-			stmt.run();
-		}
-		stmt.close();
-		tx.commit();
-	}
-
-	/// Appends a batch of check results inside one immediate transaction.
-	///
-	/// @param checks check results to insert
-	public void appendChecks(Vector<CheckResultRecord> checks) {
-		if (!self.isOpen() || checks.isEmpty()) { return; }
-		SQLiteTransaction tx = self._db.begin(SQLITE_LOCKING_IMMEDIATE);
-		SQLiteStatement stmt = self._db.prepare("INSERT INTO check_results(session_id, node_id, variant, check_kind, status, summary, metrics_json, artifact_path) " + "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);");
-		for item in checks {
-			stmt.reset();
-			stmt.clearBindings();
-			stmt.bindText(1, item.sessionId);
-			stmt.bindText(2, item.nodeId);
-			stmt.bindText(3, item.variant);
-			stmt.bindText(4, CheckKinds.name(item.checkKind));
-			stmt.bindText(5, CheckStatuses.name(item.status));
-			stmt.bindText(6, item.summary);
-			stmt.bindText(7, item.metricsJson);
-			stmt.bindText(8, item.artifactPath);
-			stmt.run();
-		}
-		stmt.close();
-		tx.commit();
-	}
-
-	/// Approximate active database size in bytes (used pages plus WAL on disk).
-	///
-	/// @returns total bytes currently occupied by the store
-	public long long databaseSizeBytes() {
-		if (!self.isOpen()) { return 0LL; }
-		SQLiteRows pages = self._db.query("PRAGMA page_count;");
-		SQLiteRows pageSize = self._db.query("PRAGMA page_size;");
-		SQLiteRows freePages = self._db.query("PRAGMA freelist_count;");
-		long long totalPages = pages.isEmpty() ? 0LL : pages.get(0).getInt(0);
-		long long sizeEach = pageSize.isEmpty() ? 4096LL : pageSize.get(0).getInt(0);
-		long long unused = freePages.isEmpty() ? 0LL : freePages.get(0).getInt(0);
-		long long liveBytes = (totalPages - unused) * sizeEach;
-		if (self._path != ":memory:") {
-			var walStat = FileSystem.stat(f"{self._path}-wal");
-			if (walStat.exists() && walStat.size > 0LL) {
-				liveBytes += walStat.size;
-			}
-		}
-		return liveBytes;
-	}
-
-	/// Deletes oldest sessions until the store fits within `maxBytes`, keeping
-	/// the newest session intact when possible.
-	///
-	/// @param maxBytes target maximum size in bytes; values <= 0 do nothing
-	/// @returns how many sessions were deleted
-	public int pruneToBytes(long long maxBytes) {
-		if (!self.isOpen() || maxBytes <= 0LL) { return 0; }
-		if (self.databaseSizeBytes() <= maxBytes) { return 0; }
-		int deleted = 0;
-		while (self.databaseSizeBytes() > maxBytes) {
-			SQLiteRows countRows = self._db.query("SELECT count(*) FROM sessions;");
-			long long totalSessions = countRows.isEmpty() ? 0LL : countRows.get(0).getInt(0);
-			if (totalSessions <= 1LL) { break; }
-			SQLiteRows oldest = self._db.query("SELECT id FROM sessions ORDER BY started_ms ASC, rowid ASC LIMIT 1;");
-			if (oldest.isEmpty()) { break; }
-			string victim = oldest.get(0).getText(0);
-			SQLiteTransaction tx = self._db.begin(SQLITE_LOCKING_IMMEDIATE);
-			self._db.run("DELETE FROM sessions WHERE id = ?1;", [SQLiteValue.ofText(victim)]);
-			tx.commit();
-			deleted++;
-			if (self._path != ":memory:") {
-				try { self._db.execute("PRAGMA wal_checkpoint(TRUNCATE);"); } catch (string ignored) {}
-			}
-		}
-		if (deleted > 0 && self._path != ":memory:" && self.databaseSizeBytes() > maxBytes) {
-			try {
-				self._db.execute("VACUUM;");
-				self._db.execute("PRAGMA wal_checkpoint(TRUNCATE);");
-			} catch (string ignored) {}
-		}
-		return deleted;
-	}
-
-	/// Creates a read/query helper bound to this store.
-	///
-	/// @returns a `SessionQuery` view over this store
+	public bool isOpen() { return !self._closed; }
 	public SessionQuery query() { return SessionQuery(self); }
 
-	/// Closes the underlying SQLite database. Idempotent.
-	public void close() {
-		if (self._closed) { return; }
-		self._closed = true;
-		self._db.close();
+	private AdvisoryFileLock acquire() {
+		long long deadline = MonotonicClock.deadlineAfter((long long)self._timeout);
+		while (true) {
+			var acquired = AdvisoryFileLock.acquire(self._path + ".lock");
+			if (acquired.ok()) { return acquired.value(); }
+			if (acquired.error().kind() != FS_RESOURCE_EXHAUSTED || !MonotonicClock.before(deadline)) {
+				throw acquired.error().message();
+			}
+			Timer.sleepMillis(1);
+		}
 	}
 
-	public void __del__() { self.close(); }
+	// Keep reads independent of the writer lock. A concurrent append may
+	// invalidate an exact read, in which case reopen the new revision.
+	private void refresh() {
+		if (self._path == ":memory:") { return; }
+		long long deadline = MonotonicClock.deadlineAfter((long long)self._timeout);
+		while (true) {
+			var opened = FileSystem.openRegularFileSnapshot(self._path, 2147483646LL);
+			if (!opened.ok()) { throw opened.error().message(); }
+			var file = opened.value();
+			try {
+				var current = self.revision;
+				if (current != null && current.sameStatusVersion(file.revision())) { return; }
+				string header = TelemetryJournal.header();
+				if (file.size() < (long long)header.length) { throw "Unrecognized telemetry journal"; }
+				var prefix = file.readExactAt(0LL, header.length);
+				if (!prefix.ok()) {
+					if (prefix.error().kind() == FS_CHANGED && MonotonicClock.before(deadline)) { continue; }
+					throw prefix.error().message();
+				}
+				if (prefix.value().toString() != header) { throw "Unrecognized telemetry journal"; }
+				var content = file.readExactAt(0LL, (int)file.size());
+				if (content.ok()) {
+					string text = content.value().toString();
+					if ((long long)text.length != file.size()) { throw "Invalid telemetry journal bytes"; }
+					if (text.endsWith("\n") || !text.startsWith(TelemetryJournal.header()) || !MonotonicClock.before(deadline)) {
+						self.index = SessionIndex.read(text);
+						self.revision = file.revision();
+						self.bytes = file.size();
+						return;
+					}
+				} else if (content.error().kind() != FS_CHANGED || !MonotonicClock.before(deadline)) {
+					throw content.error().message();
+				}
+			} finally { file.close(); }
+			Timer.sleepMillis(1);
+		}
+	}
+
+	private void append(string line) {
+		if (self._path == ":memory:") {
+			self.bytes += (long long)line.length;
+			return;
+		}
+		var file = FileHandle.openExact(self._path, true).value();
+		var previous = self.revision;
+		self.revision = null;
+		try {
+			if (previous == null || !previous.sameStatusVersion(file.openedSnapshot())) { throw "Telemetry journal changed before append"; }
+			var failure = file.writeAt(self.bytes, Bytes.fromString(line));
+			if (failure != null) {
+				file.resize(self.bytes);
+				throw failure.message();
+			}
+			var after = file.snapshot().value();
+			if (after.size() != self.bytes + (long long)line.length) { throw "Incomplete telemetry append"; }
+			self.revision = after;
+			self.bytes = after.size();
+		} finally { file.close(); }
+	}
+
+	// Decode the submitted values into owned records before making the
+	// transaction visible. Failed writes invalidate the cached disk revision.
+	private void commit(string operation, JSONValue payload) {
+		self.guard.lock();
+		AdvisoryFileLock? lock = null;
+		try {
+			if (self._closed) { return; }
+			if (self._readOnly) { throw "Read-only telemetry journal"; }
+			if (self._path != ":memory:") { lock = self.acquire(); }
+			self.refresh();
+			if (operation == "end" && !self.index.sessions.has(payload.get("id").asString())) { return; }
+			if (payload.isArray()) {
+				for (int i = 0; i < payload.length; i++) {
+					if (!self.index.sessions.has(payload.at(i).get("sessionId").asString())) { throw "Unknown telemetry session"; }
+				}
+			}
+			var batch = JSONValue.makeObject();
+			batch.set(operation, payload);
+			string line = batch.stringify() + "\n";
+			self.index.apply(batch);
+			self.append(line);
+		} catch (string error) {
+			self.revision = null;
+			throw error;
+		} finally {
+			if (lock != null) { lock.close(); }
+			self.guard.unlock();
+		}
+	}
+
+	/// Replacing a session also discards its old events and checks.
+	public void insertSession(SessionRecord session) { self.commit("session", TelemetryJournal.metadata(session)); }
+
+	public void endSession(string sessionId, long long endedMs, string userGoal = "") {
+		var end = JSONValue.makeObject();
+		end.set("id", JSONValue.makeString(sessionId));
+		end.set("endedMs", JSONValue.makeString(f"{endedMs}"));
+		end.set("userGoal", JSONValue.makeString(userGoal));
+		self.commit("end", end);
+	}
+
+	public void appendEvents(Vector<TelemetryEvent> events) {
+		if (events.isEmpty()) { return; }
+		var rows = JSONValue.makeArray();
+		for event in events { rows.push(TelemetryJournal.event(event)); }
+		self.commit("events", rows);
+	}
+
+	public void appendChecks(Vector<CheckResultRecord> checks) {
+		if (checks.isEmpty()) { return; }
+		var rows = JSONValue.makeArray();
+		for check in checks { rows.push(TelemetryJournal.check(check)); }
+		self.commit("checks", rows);
+	}
+
+	public long long databaseSizeBytes() {
+		self.guard.lock();
+		try {
+			if (self._closed) { return 0LL; }
+			self.refresh();
+			return self.bytes;
+		} finally { self.guard.unlock(); }
+	}
+
+	private void replace(string text) {
+		var replacement = SessionIndex.read(text);
+		if (self._path != ":memory:") {
+			var candidate = FileSystem.stageText(self._path, text, 0o600);
+			if (candidate == null) { throw "Cannot stage telemetry journal"; }
+			try {
+				var expected = self.revision;
+				if (expected == null || !expected.sameStatusVersion(FileSystem.inspectExact(self._path).value())) {
+					throw "Telemetry journal changed before compaction";
+				}
+				self.revision = candidate.publishVersion();
+			} finally { candidate.discard(); }
+		}
+		self.index = replacement;
+		self.bytes = (long long)text.length;
+	}
+
+	private int compact(long long budget, bool clearAll) {
+		self.guard.lock();
+		AdvisoryFileLock? lock = null;
+		try {
+			if (self._closed) { return 0; }
+			if (self._readOnly) { throw "Read-only telemetry journal"; }
+			if (self._path != ":memory:") { lock = self.acquire(); }
+			self.refresh();
+			int count = self.index.oldestFirst.length;
+			if (clearAll) { self.replace(TelemetryJournal.header()); return count; }
+			if (self.bytes <= budget) { return 0; }
+			// Compute the exact retained cost once. Compact in one replacement
+			// rather than rewriting the journal after every deleted session.
+			Vector<string> bodies = [];
+			Map<string, long long> costs = {};
+			for item in self.index.oldestFirst {
+				string body = item.compact();
+				bodies.push(body);
+				costs.put(item.record.id, (long long)body.length);
+			}
+			Vector<string> checks = [];
+			for check in self.index.checks {
+				var batch = JSONValue.makeArray();
+				batch.push(TelemetryJournal.check(check));
+				string line = TelemetryJournal.line("checks", batch);
+				checks.push(line);
+				costs.put(check.sessionId, costs.get(check.sessionId) + (long long)line.length);
+			}
+			int first = count;
+			long long retained = (long long)TelemetryJournal.header().length;
+			while (first > 0) {
+				long long cost = costs.get(self.index.oldestFirst.get(first - 1).record.id);
+				if (first != count && retained + cost > budget) { break; }
+				retained += cost;
+				first--;
+			}
+			if (first == 0 && retained >= self.bytes) { return 0; }
+			var out = StringBuilder();
+			out.append(TelemetryJournal.header());
+			for (int i = 0; i < first; i++) { costs.remove(self.index.oldestFirst.get(i).record.id); }
+			for (int i = first; i < count; i++) { out.append(bodies.get(i)); }
+			for (int i = 0; i < checks.length; i++) {
+				if (costs.has(self.index.checks.get(i).sessionId)) { out.append(checks.get(i)); }
+			}
+			self.replace(out.toString());
+			return first;
+		} finally {
+			if (lock != null) { lock.close(); }
+			self.guard.unlock();
+		}
+	}
+
+	/// Removes the oldest sessions first and always retains the newest.
+	public int pruneToBytes(long long maxBytes) { return maxBytes > 0LL ? self.compact(maxBytes, false) : 0; }
+
+	/// Erases all session records in a single atomic replacement.
+	public void clear() { self.compact(0LL, true); }
+
+	public void close() {
+		self.guard.lock();
+		try {
+			if (self._closed) { return; }
+			self._closed = true;
+			self.revision = null;
+			self.index = SessionIndex();
+		} finally { self.guard.unlock(); }
+	}
+
+	public Vector<SessionRecord> recentSessions(string app, string kind, int limit) {
+		Vector<SessionRecord> out = [];
+		self.guard.lock();
+		try {
+			if (self._closed || limit <= 0) { return out; }
+			self.refresh();
+			for (int i = self.index.oldestFirst.length - 1; i >= 0 && out.length < limit; i--) {
+				var record = self.index.oldestFirst.get(i).record;
+				if (!app.isEmpty() && app != record.app) { continue; }
+				if (!kind.isEmpty() && kind != SessionKinds.name(record.kind)) { continue; }
+				out.push(self.index.copySession(record));
+			}
+			return out;
+		} finally { self.guard.unlock(); }
+	}
+
+	public SessionRecord? session(string sessionId) {
+		self.guard.lock();
+		try {
+			if (self._closed || sessionId.isEmpty()) { return null; }
+			self.refresh();
+			if (!self.index.sessions.has(sessionId)) { return null; }
+			return self.index.copySession(self.index.sessions.get(sessionId).record);
+		} finally { self.guard.unlock(); }
+	}
+
+	public Vector<TelemetryEvent> sessionEvents(string sessionId, int limit, int offset) {
+		Vector<TelemetryEvent> out = [];
+		self.guard.lock();
+		try {
+			if (self._closed || sessionId.isEmpty() || limit <= 0) { return out; }
+			self.refresh();
+			if (!self.index.sessions.has(sessionId)) { return out; }
+			var rows = self.index.sessions.get(sessionId).events;
+			for (int i = offset < 0 ? 0 : offset; i < rows.length && out.length < limit; i++) {
+				var r = rows.get(i);
+				out.push(TelemetryEvent(r.sessionId, r.seq, r.tsMs, r.kind, r.name, r.source, r.durationUs, r.ok, r.detailJson));
+			}
+			return out;
+		} finally { self.guard.unlock(); }
+	}
+
+	public Vector<CheckResultRecord> sessionChecks(string sessionId) {
+		Vector<CheckResultRecord> out = [];
+		self.guard.lock();
+		try {
+			if (self._closed || sessionId.isEmpty()) { return out; }
+			self.refresh();
+			if (!self.index.sessions.has(sessionId)) { return out; }
+			for r in self.index.sessions.get(sessionId).checks { out.push(self.index.copyCheck(r)); }
+			return out;
+		} finally { self.guard.unlock(); }
+	}
+
+	public Vector<CheckResultRecord> latestChecks(string app, string nodeId) {
+		Vector<CheckResultRecord> empty = [];
+		self.guard.lock();
+		try {
+			if (self._closed) { return empty; }
+			self.refresh();
+			return self.index.latest(app, nodeId);
+		} finally { self.guard.unlock(); }
+	}
 }
 
-/// Default `ISessionSink` backed by a local WAL `SessionStore`.
-class SQLiteSessionSink implements ISessionSink {
+/// A live query view. Every call returns records detached from the journal.
+class SessionQuery {
+	private SessionStore _store;
+	public SessionQuery(SessionStore store) { self._store = store; }
+	public Vector<SessionRecord> recentSessions(string app = "", string kind = "", int limit = 50) {
+		return self._store.recentSessions(app, kind, limit);
+	}
+	public SessionRecord? session(string sessionId) { return self._store.session(sessionId); }
+	public Vector<TelemetryEvent> sessionEvents(string sessionId, int limit = 1000, int offset = 0) {
+		return self._store.sessionEvents(sessionId, limit, offset);
+	}
+	public Vector<CheckResultRecord> sessionChecks(string sessionId) { return self._store.sessionChecks(sessionId); }
+	public Vector<CheckResultRecord> latestChecks(string app = "", string nodeId = "") { return self._store.latestChecks(app, nodeId); }
+	public int pruneToBytes(long long maxBytes) { return self._store.pruneToBytes(maxBytes); }
+}
+
+/// Default `ISessionSink` backed by a local `SessionStore`.
+class LocalSessionSink implements ISessionSink {
 	private SessionStore _store;
 	private bool _ownsStore;
 	private long long _maxBytes;
@@ -611,7 +952,7 @@ class SQLiteSessionSink implements ISessionSink {
 	///
 	/// @param store destination store
 	/// @param ownsStore whether `close()` closes `store`
-	public SQLiteSessionSink(SessionStore store, bool ownsStore = false) {
+	public LocalSessionSink(SessionStore store, bool ownsStore = false) {
 		self._store = store;
 		self._ownsStore = ownsStore;
 		self._maxBytes = store.maxBytes();
@@ -619,10 +960,10 @@ class SQLiteSessionSink implements ISessionSink {
 
 	/// Opens and owns a local `SessionStore` at `path`.
 	///
-	/// @param path database path, or `""` for the default path
+	/// @param path journal path, or `""` for the default path
 	/// @param maxBytes soft cap for automatic ring pruning
-	/// @returns an owned SQLite sink
-	class SQLiteSessionSink open(string path = "", long long maxBytes = 67108864LL) { return SQLiteSessionSink(SessionStore.open(path, maxBytes), true); }
+	/// @returns an owned journal sink
+	class LocalSessionSink open(string path = "", long long maxBytes = 67108864LL) { return LocalSessionSink(SessionStore.open(path, maxBytes), true); }
 
 	/// The underlying `SessionStore`.
 	public SessionStore store() { return self._store; }
@@ -636,7 +977,7 @@ class SQLiteSessionSink implements ISessionSink {
 		if (self._maxBytes > 0LL) { self._store.pruneToBytes(self._maxBytes); }
 	}
 
-	/// Appends `events` in one immediate transaction and periodically prunes to `maxBytes`.
+	/// Appends `events` in one batch and periodically prunes to `maxBytes`.
 	public void writeEvents(Vector<TelemetryEvent> events) {
 		self._store.appendEvents(events);
 		self._writesSincePrune += events.length;
@@ -646,125 +987,11 @@ class SQLiteSessionSink implements ISessionSink {
 		}
 	}
 
-	/// Appends `checks` in one immediate transaction.
+	/// Appends `checks` in one batch.
 	public void writeChecks(Vector<CheckResultRecord> checks) { self._store.appendChecks(checks); }
 
 	/// Closes the backing `SessionStore` when owned by this sink.
 	public void close() {
 		if (self._ownsStore) { self._store.close(); }
 	}
-}
-
-/// Query and maintenance interface over a `SessionStore`.
-class SessionQuery {
-	private SessionStore _store;
-
-	/// Attaches queries to `store`.
-	///
-	/// @param store open session store
-	public SessionQuery(SessionStore store) { self._store = store; }
-
-	private SessionRecord rowToSession(SQLiteRow row) { return SessionRecord(row.getText(0), row.getText(1), SessionKinds.parse(row.getText(2)), row.getText(3), row.getText(4), row.getText(5), (int)row.getInt(6), row.getInt(7), row.getInt(8), row.getText(9)); }
-
-	private TelemetryEvent rowToEvent(SQLiteRow row) { return TelemetryEvent(row.getText(0), row.getInt(1), row.getInt(2), TelemetryEventKinds.parse(row.getText(3)), row.getText(4), row.getText(5), row.getInt(6), row.getBool(7), row.getText(8)); }
-
-	private CheckResultRecord rowToCheck(SQLiteRow row) { return CheckResultRecord(row.getText(0), row.getText(1), row.getText(2), CheckKinds.parse(row.getText(3)), CheckStatuses.parse(row.getText(4)), row.getText(5), row.getText(6), row.getText(7)); }
-
-	/// Returns recent sessions ordered newest-first.
-	///
-	/// @param app optional application filter, or `""` for all apps
-	/// @param kind optional kind filter (`"user"`, `"eval"`, `"ci"`, `"playback"`), or `""`
-	/// @param limit maximum number of sessions to return
-	/// @returns matching sessions
-	public Vector<SessionRecord> recentSessions(string app = "", string kind = "", int limit = 50) {
-		Vector<SessionRecord> out = [];
-		if (!self._store.isOpen() || limit <= 0) { return out; }
-		var db = self._store.database();
-		SQLiteRows rows = SQLiteRows([]);
-		if (!app.isEmpty() && !kind.isEmpty()) {
-			rows = db.query("SELECT id, app, kind, version, commit_sha, machine, display_hz, started_ms, ended_ms, user_goal " + "FROM sessions WHERE app = ?1 AND kind = ?2 ORDER BY started_ms DESC, rowid DESC LIMIT ?3;", [SQLiteValue.ofText(app), SQLiteValue.ofText(kind), SQLiteValue.ofInt((long long)limit)]);
-		} else if (!app.isEmpty()) {
-			rows = db.query("SELECT id, app, kind, version, commit_sha, machine, display_hz, started_ms, ended_ms, user_goal " + "FROM sessions WHERE app = ?1 ORDER BY started_ms DESC, rowid DESC LIMIT ?2;", [SQLiteValue.ofText(app), SQLiteValue.ofInt((long long)limit)]);
-		} else if (!kind.isEmpty()) {
-			rows = db.query("SELECT id, app, kind, version, commit_sha, machine, display_hz, started_ms, ended_ms, user_goal " + "FROM sessions WHERE kind = ?1 ORDER BY started_ms DESC, rowid DESC LIMIT ?2;", [SQLiteValue.ofText(kind), SQLiteValue.ofInt((long long)limit)]);
-		} else {
-			rows = db.query("SELECT id, app, kind, version, commit_sha, machine, display_hz, started_ms, ended_ms, user_goal " + "FROM sessions ORDER BY started_ms DESC, rowid DESC LIMIT ?1;", [SQLiteValue.ofInt((long long)limit)]);
-		}
-		for row in rows { out.push(self.rowToSession(row)); }
-		return out;
-	}
-
-	/// Looks up a single session by identifier.
-	///
-	/// @param sessionId the session identifier
-	/// @returns the session, or null when not found
-	public SessionRecord? session(string sessionId) {
-		if (!self._store.isOpen() || sessionId.isEmpty()) { return null; }
-		SQLiteRows rows = self._store.database().query("SELECT id, app, kind, version, commit_sha, machine, display_hz, started_ms, ended_ms, user_goal " + "FROM sessions WHERE id = ?1 LIMIT 1;", [SQLiteValue.ofText(sessionId)]);
-		if (rows.isEmpty()) { return null; }
-		return self.rowToSession(rows.get(0));
-	}
-
-	/// Returns ordered events for one session.
-	///
-	/// @param sessionId the session identifier
-	/// @param limit maximum number of events to return
-	/// @param offset starting event offset
-	/// @returns events ordered by `seq ASC`
-	public Vector<TelemetryEvent> sessionEvents(string sessionId, int limit = 1000, int offset = 0) {
-		Vector<TelemetryEvent> out = [];
-		if (!self._store.isOpen() || sessionId.isEmpty() || limit <= 0) { return out; }
-		SQLiteRows rows = self._store.database().query("SELECT session_id, seq, ts_ms, kind, name, source, duration_us, ok, detail_json " + "FROM events WHERE session_id = ?1 ORDER BY seq ASC LIMIT ?2 OFFSET ?3;", [SQLiteValue.ofText(sessionId), SQLiteValue.ofInt((long long)limit), SQLiteValue.ofInt((long long)(offset < 0 ? 0 : offset))]);
-		for row in rows { out.push(self.rowToEvent(row)); }
-		return out;
-	}
-
-	/// Returns all check results recorded inside one session.
-	///
-	/// @param sessionId the session identifier
-	/// @returns check results ordered by insertion order
-	public Vector<CheckResultRecord> sessionChecks(string sessionId) {
-		Vector<CheckResultRecord> out = [];
-		if (!self._store.isOpen() || sessionId.isEmpty()) { return out; }
-		SQLiteRows rows = self._store.database().query("SELECT session_id, node_id, variant, check_kind, status, summary, metrics_json, artifact_path " + "FROM check_results WHERE session_id = ?1 ORDER BY id ASC;", [SQLiteValue.ofText(sessionId)]);
-		for row in rows { out.push(self.rowToCheck(row)); }
-		return out;
-	}
-
-	/// Returns the most recent check result per `(node_id, variant, check_kind)`.
-	///
-	/// @param app optional application filter, or `""` for all apps
-	/// @param nodeId optional node filter, or `""` for all nodes
-	/// @returns latest check results ordered by `(node_id, variant, check_kind)`
-	public Vector<CheckResultRecord> latestChecks(string app = "", string nodeId = "") {
-		Vector<CheckResultRecord> out = [];
-		if (!self._store.isOpen()) { return out; }
-		var db = self._store.database();
-		SQLiteRows rows = SQLiteRows([]);
-		if (!app.isEmpty() && !nodeId.isEmpty()) {
-			rows = db.query("SELECT c.session_id, c.node_id, c.variant, c.check_kind, c.status, c.summary, c.metrics_json, c.artifact_path " + "FROM check_results c INNER JOIN sessions s ON s.id = c.session_id " + "WHERE s.app = ?1 AND c.node_id = ?2 ORDER BY s.started_ms ASC, c.id ASC;", [SQLiteValue.ofText(app), SQLiteValue.ofText(nodeId)]);
-		} else if (!app.isEmpty()) {
-			rows = db.query("SELECT c.session_id, c.node_id, c.variant, c.check_kind, c.status, c.summary, c.metrics_json, c.artifact_path " + "FROM check_results c INNER JOIN sessions s ON s.id = c.session_id " + "WHERE s.app = ?1 ORDER BY s.started_ms ASC, c.id ASC;", [SQLiteValue.ofText(app)]);
-		} else if (!nodeId.isEmpty()) {
-			rows = db.query("SELECT c.session_id, c.node_id, c.variant, c.check_kind, c.status, c.summary, c.metrics_json, c.artifact_path " + "FROM check_results c INNER JOIN sessions s ON s.id = c.session_id " + "WHERE c.node_id = ?1 ORDER BY s.started_ms ASC, c.id ASC;", [SQLiteValue.ofText(nodeId)]);
-		} else {
-			rows = db.query("SELECT c.session_id, c.node_id, c.variant, c.check_kind, c.status, c.summary, c.metrics_json, c.artifact_path " + "FROM check_results c INNER JOIN sessions s ON s.id = c.session_id " + "ORDER BY s.started_ms ASC, c.id ASC;");
-		}
-		Map<string, CheckResultRecord> latest = {};
-		Vector<string> keys = [];
-		for row in rows {
-			var record = self.rowToCheck(row);
-			string key = f"{record.nodeId}\n{record.variant}\n{CheckKinds.name(record.checkKind)}";
-			if (!latest.has(key)) { keys.push(key); }
-			latest.put(key, record);
-		}
-		for key in keys { out.push(latest.get(key)); }
-		return out;
-	}
-
-	/// Prunes oldest sessions until the store fits within `maxBytes`.
-	///
-	/// @param maxBytes target maximum size in bytes
-	/// @returns number of pruned sessions
-	public int pruneToBytes(long long maxBytes) { return self._store.pruneToBytes(maxBytes); }
 }

@@ -1,1 +1,1 @@
-{"manifest-hash":"4416086ad38d1cce4e235ddd038c7e80e55088693a26055b2ecf21fe037bebd9","packages":[{"dependencies":{},"manifest-hash":"9fdfb06256c55ca8b8ae625bd0de90e1a9805892edf31ff2ac5cb0e9c4d64956","name":"btrc","source":{"path":"."}}],"root":"btrc","schema":3}
+{"manifest-hash":"d8dd1e3394400c7ee128bcfdcc830e7cc5f7baf4063a7a3ac9070593270beef5","packages":[{"dependencies":{},"manifest-hash":"f34775ea92aeb7afb827be735b029b8ef179ce4ce644a65a30cc6f240ed68951","name":"btrc","source":{"path":"."}}],"root":"btrc","schema":3}

@@ -462,6 +462,7 @@ static inline const char* textOf(const char* text);
 static inline void* recordOf(void* control, int kind);
 static inline char* iconWithSuffix(const char* symbol, const char* suffix);
 static inline char* iconName(const char* symbol);
+static inline Host* hostNew(void* view, int index);
 static inline void hostFree(Host* host);
 static inline void viewEndPlacement(Host* host);
 static inline Host* hostOf(BtrcShimControl* control);
@@ -498,8 +499,12 @@ double btrcShimToolbarContentInset(BtrcShimControl* control);
 static inline Split* splitOf(void* control);
 static inline Host* splitHost(Split* split, int pane);
 static inline void reportSplitHosts(Split* split, Host* exceptHost);
-static inline void onSplitHostResized(Host* host);
 static inline void* sidebarOf(Split* split, int pane);
+static inline void sidebarChanged(Split* split, void* sidebar);
+static inline void freeSplit(Split* split);
+static inline void releaseSplit(void* state);
+static inline void assembleSidebar(Split* split, void* view, Host* sidebar, void* content);
+BtrcShimControl* btrcShimSplitCreate(BtrcShimWindow* window, unsigned int id, int panes);
 BtrcShimControl* btrcShimSplitPane(BtrcShimControl* control, int pane);
 void btrcShimSplitSetWidths(BtrcShimControl* control, int pane, double minimum, double preferred, double maximum);
 void btrcShimSplitSetCollapsed(BtrcShimControl* control, int pane, bool collapsed);
@@ -569,9 +574,11 @@ void btrcShimDialogClose(BtrcShimControl* control);
 static inline void reportTabs(Tabs* tabs, Host* exceptHost);
 static inline void* selectedCanvas(Tabs* tabs);
 static inline int tabIndex(Tabs* tabs, int number);
+static inline Tab* tabAt(Tabs* tabs, int index);
 static inline Tab* tabOfHost(Tabs* tabs, void* canvas);
 static inline void freeTab(Tab* tab);
 static inline void freeTabs(Tabs* tabs);
+static inline void shiftTabs(btrc_Span_Tab_p1 entries, size_t from, size_t to, size_t count);
 static inline Tab* moveTab(Tabs* tabs, void* canvas, int position);
 static inline void addPage(Tabs* tabs, Tab* tab);
 static inline void insertPage(Tabs* tabs, Tab* tab, int position);
@@ -586,8 +593,17 @@ BtrcShimControl* btrcShimTabsInsert(BtrcShimControl* control, int index, int num
 void btrcShimTabsRemove(BtrcShimControl* control, int number);
 void btrcShimTabsSelect(BtrcShimControl* control, int number);
 void btrcShimTabsSetLabel(BtrcShimControl* control, int number, const char* label);
+static inline void reportHostFrameSize(Host* host, int width, int height);
+static inline void reportHostFrame(Host* host);
+static inline void hostChanged(Host* host, int width, int height);
+static inline void tabSelected(Tabs* tabs);
+static inline void closePage(Tabs* tabs, void* view, void* page);
+static inline void pageReordered(Tabs* tabs, void* page, int position);
+static inline bool GtkViewsPolicy___btrc_span_copy_from_btrc_Span_Tab_p1(btrc_Span_Tab_p1 dst, btrc_Span_Tab_p1 src);
 static inline bool GtkViewsPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline btrc_Span_Tab_p1 GtkViewsPolicy___btrc_span_try_slice_btrc_Span_Tab_p1(btrc_Span_Tab_p1 span, size_t offset, size_t count, bool* ok);
 static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 GtkViewsPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_Span_Tab_p1 GtkViewsPolicy___btrc_span_try_slice_from_btrc_Span_Tab_p1(btrc_Span_Tab_p1 span, size_t offset, bool* ok);
 static inline btrc_Span_char GtkViewsPolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok);
 
 static inline void viewEvent(BtrcShimControl* view, unsigned int type, int item, int detail, bool down, const char* text) {
@@ -1014,6 +1030,37 @@ static inline char* iconName(const char* symbol) {
     return __btrc_call_result_1;
 }
 
+static inline Host* hostNew(void* view, int index) {
+    Host* host = ((Host*)g_malloc0(sizeof(Host)));
+    (void)((host->kind = KIND_HOST));
+    (void)((host->view = view));
+    (void)((host->index = index));
+    Host* __btrc_call_operand_1;
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = host));
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = btrcGtkCanvasNew()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->canvas = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    Host* __btrc_call_operand_4;
+    void* __btrc_call_result_8;
+    unsigned int __btrc_call_operand_5;
+    void* __btrc_call_operand_6;
+    BtrcShimControl* __btrc_call_result_7;
+    (void)((__btrc_call_operand_4 = host));
+    (void)((__btrc_call_operand_5 = btrcGtkControlId(view)));
+    (void)((__btrc_call_operand_6 = host->canvas));
+    (void)((__btrc_call_result_7 = btrcGtkControlNewPart(__btrc_call_operand_5, __btrc_call_operand_6)));
+    (void)((__btrc_call_result_8 = (__btrc_call_operand_4->control = __btrc_call_result_7)));
+    (void)(__btrc_call_result_8);
+    if (host->control == NULL) {
+        (void)(g_free(host));
+        return NULL;
+    }
+    (void)(watchHost(host));
+    return host;
+}
+
 static inline void hostFree(Host* host) {
     if (host != NULL) {
         (void)(btrcShimControlDestroy(host->control));
@@ -1435,14 +1482,6 @@ static inline void reportSplitHosts(Split* split, Host* exceptHost) {
     return;
 }
 
-static inline void onSplitHostResized(Host* host) {
-    Split* split = splitOf(host->view);
-    if (split != NULL) {
-        (void)(splitResized(split->control, host->index, host->frame.width));
-    }
-    return;
-}
-
 static inline void* sidebarOf(Split* split, int pane) {
     if (split == NULL) {
         return NULL;
@@ -1451,6 +1490,153 @@ static inline void* sidebarOf(Split* split, int pane) {
         return split->outer;
     }
     return ((pane == 2) ? split->inner : NULL);
+}
+
+static inline void sidebarChanged(Split* split, void* sidebar) {
+    if (split == NULL) {
+        return;
+    }
+    (void)(reportSplitHosts(split, NULL));
+    if (split->silent) {
+        return;
+    }
+    int pane = ((((const void*)sidebar) == ((const void*)split->outer)) ? 0 : 2);
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = adw_overlay_split_view_get_show_sidebar(sidebar)));
+    bool collapsed = (__btrc_call_result_1 == 0);
+    (void)(viewToggle(split->control, BTRC_SHIM_EVENT_SPLIT_COLLAPSED, pane, collapsed));
+    return;
+}
+
+static inline void freeSplit(Split* split) {
+    btrc_Span_Host_p1 __span_1 = (btrc_Span_Host_p1){.data = split->hosts, .length = ((size_t)3)};
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Host* host = __span_1.data[__i_2];
+        (void)(host);
+        (void)(hostFree(host));
+    }
+    (void)(g_ptr_array_unref(split->canvases));
+    if (split->items != NULL) {
+        (void)(g_array_unref(split->items));
+    }
+    (void)(g_free(split));
+    return;
+}
+
+static inline void releaseSplit(void* state) {
+    Split* split = ((Split*)state);
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = windowAlive(split->window)));
+    if (__btrc_call_result_2) {
+        void* __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = ownerContent(split->window)));
+        (void)(btrcGtkCanvasSetBase(__btrc_call_result_1, NULL, NULL));
+    }
+    (void)(freeSplit(split));
+    return;
+}
+
+static inline void assembleSidebar(Split* split, void* view, Host* sidebar, void* content) {
+    (void)(adw_overlay_split_view_set_enable_show_gesture(view, false));
+    (void)(adw_overlay_split_view_set_enable_hide_gesture(view, false));
+    (void)(adw_overlay_split_view_set_sidebar(view, sidebar->canvas));
+    (void)(adw_overlay_split_view_set_content(view, content));
+    (void)(watchSidebar(view, split->control));
+    return;
+}
+
+BtrcShimControl* btrcShimSplitCreate(BtrcShimWindow* window, unsigned int id, int panes) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = windowAlive(window)));
+    if (((!__btrc_call_result_1) || (panes < 2)) || (panes > 3)) {
+        return NULL;
+    }
+    Split* split = ((Split*)g_malloc0(sizeof(Split)));
+    (void)((split->kind = KIND_SPLIT));
+    (void)((split->window = window));
+    (void)((split->panes = panes));
+    Split* __btrc_call_operand_2;
+    void* __btrc_call_result_3;
+    (void)((__btrc_call_operand_2 = split));
+    void* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = g_ptr_array_sized_new(((unsigned int)panes))));
+    (void)((__btrc_call_result_3 = (__btrc_call_operand_2->canvases = __btrc_call_result_4)));
+    (void)(__btrc_call_result_3);
+    Split* __btrc_call_operand_5;
+    void* __btrc_call_result_6;
+    (void)((__btrc_call_operand_5 = split));
+    void* __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = splitViewNew(false)));
+    (void)((__btrc_call_result_6 = (__btrc_call_operand_5->outer = __btrc_call_result_7)));
+    (void)(__btrc_call_result_6);
+    Split* __btrc_call_operand_8;
+    BtrcShimControl* __btrc_call_result_9;
+    (void)((__btrc_call_operand_8 = split));
+    BtrcShimControl* __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = btrcGtkControlNewPart(id, split->outer)));
+    (void)((__btrc_call_result_9 = (__btrc_call_operand_8->control = __btrc_call_result_10)));
+    (void)(__btrc_call_result_9);
+    if (split->control == NULL) {
+        (void)(freeSplit(split));
+        return NULL;
+    }
+    (void)(btrcGtkControlSetWindow(split->control, window));
+    btrc_Span_Host_p1 hosts = (btrc_Span_Host_p1){.data = split->hosts, .length = ((size_t)3)};
+    {
+        int pane = 0;
+        for (; (pane < panes); ((void)(pane++))) {
+            Host* host = hostNew(split->control, pane);
+            btrc_Span_Host_p1 __btrc_span_11;
+            size_t __btrc_span_index_12;
+            if ((host == NULL) || (!((__btrc_span_11 = hosts), (__btrc_span_index_12 = ((size_t)pane)), (((__btrc_span_11.data != NULL) && (__btrc_span_index_12 < __btrc_span_11.length)) ? ((__btrc_span_11.data[__btrc_span_index_12] = host), true) : false)))) {
+                (void)(hostFree(host));
+                (void)(btrcShimControlDestroy(split->control));
+                (void)(freeSplit(split));
+                return NULL;
+            }
+            (void)(g_ptr_array_add(split->canvases, host->canvas));
+        }
+    }
+    (void)(watchSplit(split));
+    Host* __btrc_call_result_13;
+    (void)((__btrc_call_result_13 = splitHost(split, 1)));
+    void* content = __btrc_call_result_13->canvas;
+    if (panes == 3) {
+        Split* __btrc_call_operand_14;
+        void* __btrc_call_result_15;
+        (void)((__btrc_call_operand_14 = split));
+        void* __btrc_call_result_16;
+        (void)((__btrc_call_result_16 = splitViewNew(true)));
+        (void)((__btrc_call_result_15 = (__btrc_call_operand_14->inner = __btrc_call_result_16)));
+        (void)(__btrc_call_result_15);
+        Split* __btrc_call_operand_17;
+        void* __btrc_call_operand_18;
+        Host* __btrc_call_operand_19;
+        void* __btrc_call_operand_20;
+        (void)((__btrc_call_operand_17 = split));
+        (void)((__btrc_call_operand_18 = split->inner));
+        (void)((__btrc_call_operand_19 = splitHost(split, 2)));
+        (void)((__btrc_call_operand_20 = content));
+        (void)(assembleSidebar(__btrc_call_operand_17, __btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20));
+        (void)((content = split->inner));
+    }
+    Split* __btrc_call_operand_21;
+    void* __btrc_call_operand_22;
+    Host* __btrc_call_operand_23;
+    void* __btrc_call_operand_24;
+    (void)((__btrc_call_operand_21 = split));
+    (void)((__btrc_call_operand_22 = split->outer));
+    (void)((__btrc_call_operand_23 = splitHost(split, 0)));
+    (void)((__btrc_call_operand_24 = content));
+    (void)(assembleSidebar(__btrc_call_operand_21, __btrc_call_operand_22, __btrc_call_operand_23, __btrc_call_operand_24));
+    void* __btrc_call_operand_25;
+    void* __btrc_call_operand_26;
+    void* __btrc_call_operand_27;
+    (void)((__btrc_call_operand_25 = ownerContent(window)));
+    (void)((__btrc_call_operand_26 = split->outer));
+    (void)((__btrc_call_operand_27 = split->canvases));
+    (void)(btrcGtkCanvasSetBase(__btrc_call_operand_25, __btrc_call_operand_26, __btrc_call_operand_27));
+    return split->control;
 }
 
 BtrcShimControl* btrcShimSplitPane(BtrcShimControl* control, int pane) {
@@ -2643,6 +2829,17 @@ static inline int tabIndex(Tabs* tabs, int number) {
     return (-1);
 }
 
+static inline Tab* tabAt(Tabs* tabs, int index) {
+    if ((tabs == NULL) || (index < 0)) {
+        return NULL;
+    }
+    btrc_Span_Tab_p1 entries = (btrc_Span_Tab_p1){.data = tabs->entries, .length = ((size_t)tabs->count)};
+    btrc_Span_Tab_p1 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    Tab* __btrc_span_fallback_3;
+    return ((__btrc_span_1 = entries), (__btrc_span_index_2 = ((size_t)index)), (__btrc_span_fallback_3 = NULL), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+}
+
 static inline Tab* tabOfHost(Tabs* tabs, void* canvas) {
     if ((tabs == NULL) || (canvas == NULL)) {
         return NULL;
@@ -2681,29 +2878,41 @@ static inline void freeTabs(Tabs* tabs) {
     return;
 }
 
+static inline void shiftTabs(btrc_Span_Tab_p1 entries, size_t from, size_t to, size_t count) {
+    btrc_Span_Tab_p1 __btrc_call_operand_1;
+    btrc_Span_Tab_p1 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = GtkViewsPolicy___btrc_span_try_slice_btrc_Span_Tab_p1(entries, to, count, NULL)));
+    (void)((__btrc_call_operand_2 = GtkViewsPolicy___btrc_span_try_slice_btrc_Span_Tab_p1(entries, from, count, NULL)));
+    (void)((__btrc_call_result_3 = GtkViewsPolicy___btrc_span_copy_from_btrc_Span_Tab_p1(__btrc_call_operand_1, __btrc_call_operand_2)));
+    (void)(__btrc_call_result_3);
+    return;
+}
+
 static inline Tab* moveTab(Tabs* tabs, void* canvas, int position) {
     if (((tabs == NULL) || (position < 0)) || (position >= tabs->count)) {
         return NULL;
     }
-    {
-        int at = 0;
-        for (; (at < tabs->count); ((void)(at++))) {
-            Tab* tab = tabs->entries[at];
-            if (((const void*)tab->host->canvas) != ((const void*)canvas)) {
-                continue;
+    btrc_Span_Tab_p1 entries = (btrc_Span_Tab_p1){.data = tabs->entries, .length = ((size_t)tabs->count)};
+    size_t target = ((size_t)position);
+    size_t at = 0;
+    btrc_Span_Tab_p1 __span_1 = entries;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Tab* tab = __span_1.data[__i_2];
+        (void)(tab);
+        if (((const void*)tab->host->canvas) == ((const void*)canvas)) {
+            if (at < target) {
+                (void)(shiftTabs(entries, (at + ((size_t)1)), at, (target - at)));
             }
-            if (at < position) {
-                (void)(memmove((tabs->entries + at), ((tabs->entries + at) + 1), (((size_t)(position - at)) * sizeof(Tab*))));
-            } else {
-                if (at > position) {
-                    (void)(memmove(((tabs->entries + position) + 1), (tabs->entries + position), (((size_t)(at - position)) * sizeof(Tab*))));
-                }
+            if (at > target) {
+                (void)(shiftTabs(entries, target, (target + ((size_t)1)), (at - target)));
             }
-            Tab** __btrc_storage_receiver_1;
-            int __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = tabs->entries), (__btrc_storage_index_2 = position), (__btrc_storage_receiver_1[__btrc_storage_index_2] = tab)));
+            btrc_Span_Tab_p1 __btrc_span_3;
+            size_t __btrc_span_index_4;
+            (void)(((__btrc_span_3 = entries), (__btrc_span_index_4 = target), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = tab), true) : false)));
             return tab;
         }
+        (void)((at++));
     }
     return NULL;
 }
@@ -2717,22 +2926,23 @@ static inline void addPage(Tabs* tabs, Tab* tab) {
 }
 
 static inline void insertPage(Tabs* tabs, Tab* tab, int position) {
-    {
-        int at = position;
-        for (; (at < tabs->count); ((void)(at++))) {
-            void* child = tabs->entries[at]->host->canvas;
-            (void)(g_object_ref(child));
-            (void)(adw_view_stack_remove(tabs->view, child));
-        }
+    btrc_Span_Tab_p1 entries = (btrc_Span_Tab_p1){.data = tabs->entries, .length = ((size_t)tabs->count)};
+    btrc_Span_Tab_p1 tail = GtkViewsPolicy___btrc_span_try_slice_from_btrc_Span_Tab_p1(entries, ((size_t)position), NULL);
+    btrc_Span_Tab_p1 __span_1 = tail;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Tab* later = __span_1.data[__i_2];
+        (void)(later);
+        void* child = later->host->canvas;
+        (void)(g_object_ref(child));
+        (void)(adw_view_stack_remove(tabs->view, child));
     }
     (void)(addPage(tabs, tab));
-    {
-        int at = position;
-        for (; (at < tabs->count); ((void)(at++))) {
-            Tab* later = tabs->entries[at];
-            (void)(addPage(tabs, later));
-            (void)(g_object_unref(later->host->canvas));
-        }
+    btrc_Span_Tab_p1 __span_3 = tail;
+    for (size_t __i_4 = 0; (__i_4 < __span_3.length); (__i_4++)) {
+        Tab* later = __span_3.data[__i_4];
+        (void)(later);
+        (void)(addPage(tabs, later));
+        (void)(g_object_unref(later->host->canvas));
     }
     return;
 }
@@ -2800,12 +3010,13 @@ static inline void* insertTab(Tabs* tabs, int index, int number, const char* lab
         (void)((__btrc_call_result_11 = (__btrc_call_operand_10->entries = ((Tab**)__btrc_call_result_12))));
         (void)(__btrc_call_result_11);
     }
+    btrc_Span_Tab_p1 entries = (btrc_Span_Tab_p1){.data = tabs->entries, .length = (((size_t)tabs->count) + ((size_t)1))};
     if (position < tabs->count) {
-        (void)(memmove(((tabs->entries + position) + 1), (tabs->entries + position), (((size_t)(tabs->count - position)) * sizeof(Tab*))));
+        (void)(shiftTabs(entries, ((size_t)position), ((size_t)(position + 1)), ((size_t)(tabs->count - position))));
     }
-    Tab** __btrc_storage_receiver_13;
-    int __btrc_storage_index_14;
-    (void)(((__btrc_storage_receiver_13 = tabs->entries), (__btrc_storage_index_14 = position), (__btrc_storage_receiver_13[__btrc_storage_index_14] = tab)));
+    btrc_Span_Tab_p1 __btrc_span_13;
+    size_t __btrc_span_index_14;
+    (void)(((__btrc_span_13 = entries), (__btrc_span_index_14 = ((size_t)position)), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = tab), true) : false)));
     (void)((tabs->count++));
     (void)((tabs->silent = false));
     (void)(reportTabs(tabs, NULL));
@@ -2814,10 +3025,10 @@ static inline void* insertTab(Tabs* tabs, int index, int number, const char* lab
 
 static inline bool removeTab(Tabs* tabs, int number) {
     int at = tabIndex(tabs, number);
-    if (at < 0) {
+    Tab* tab = tabAt(tabs, at);
+    if (tab == NULL) {
         return false;
     }
-    Tab* tab = tabs->entries[at];
     (void)((tabs->silent = true));
     if (tabs->documents) {
         void* page = adw_tab_view_get_page(tabs->view, tab->host->canvas);
@@ -2827,13 +3038,14 @@ static inline bool removeTab(Tabs* tabs, int number) {
     } else {
         (void)(adw_view_stack_remove(tabs->view, tab->host->canvas));
     }
+    btrc_Span_Tab_p1 entries = (btrc_Span_Tab_p1){.data = tabs->entries, .length = ((size_t)tabs->count)};
     (void)((tabs->count--));
     if (at < tabs->count) {
-        (void)(memmove((tabs->entries + at), ((tabs->entries + at) + 1), (((size_t)(tabs->count - at)) * sizeof(Tab*))));
+        (void)(shiftTabs(entries, ((size_t)(at + 1)), ((size_t)at), ((size_t)(tabs->count - at))));
     }
-    Tab** __btrc_storage_receiver_1;
-    int __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = tabs->entries), (__btrc_storage_index_2 = tabs->count), (__btrc_storage_receiver_1[__btrc_storage_index_2] = NULL)));
+    btrc_Span_Tab_p1 __btrc_span_1;
+    size_t __btrc_span_index_2;
+    (void)(((__btrc_span_1 = entries), (__btrc_span_index_2 = ((size_t)tabs->count)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = NULL), true) : false)));
     (void)(freeTab(tab));
     (void)((tabs->silent = false));
     (void)(reportTabs(tabs, NULL));
@@ -2841,18 +3053,24 @@ static inline bool removeTab(Tabs* tabs, int number) {
 }
 
 static inline bool selectTab(Tabs* tabs, int number) {
-    int at = tabIndex(tabs, number);
-    if (at < 0) {
+    Tabs* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    Tab* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = tabs));
+    (void)((__btrc_call_operand_2 = tabIndex(tabs, number)));
+    (void)((__btrc_call_result_3 = tabAt(__btrc_call_operand_1, __btrc_call_operand_2)));
+    Tab* tab = __btrc_call_result_3;
+    if (tab == NULL) {
         return false;
     }
-    void* child = tabs->entries[at]->host->canvas;
+    void* child = tab->host->canvas;
     (void)((tabs->silent = true));
     if (tabs->documents) {
-        void* __btrc_call_operand_1;
-        void* __btrc_call_operand_2;
-        (void)((__btrc_call_operand_1 = tabs->view));
-        (void)((__btrc_call_operand_2 = adw_tab_view_get_page(tabs->view, child)));
-        (void)(adw_tab_view_set_selected_page(__btrc_call_operand_1, __btrc_call_operand_2));
+        void* __btrc_call_operand_4;
+        void* __btrc_call_operand_5;
+        (void)((__btrc_call_operand_4 = tabs->view));
+        (void)((__btrc_call_operand_5 = adw_tab_view_get_page(tabs->view, child)));
+        (void)(adw_tab_view_set_selected_page(__btrc_call_operand_4, __btrc_call_operand_5));
     } else {
         (void)(adw_view_stack_set_visible_child(tabs->view, child));
     }
@@ -2861,29 +3079,34 @@ static inline bool selectTab(Tabs* tabs, int number) {
 }
 
 static inline void labelTab(Tabs* tabs, int number, const char* label) {
-    int at = tabIndex(tabs, number);
-    if (at < 0) {
+    Tabs* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    Tab* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = tabs));
+    (void)((__btrc_call_operand_2 = tabIndex(tabs, number)));
+    (void)((__btrc_call_result_3 = tabAt(__btrc_call_operand_1, __btrc_call_operand_2)));
+    Tab* tab = __btrc_call_result_3;
+    if (tab == NULL) {
         return;
     }
-    Tab* tab = tabs->entries[at];
-    const char* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = textOf(label)));
-    char* replacement = g_strdup(__btrc_call_result_1);
+    const char* __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = textOf(label)));
+    char* replacement = g_strdup(__btrc_call_result_4);
     (void)(g_free(tab->title));
     (void)((tab->title = replacement));
     void* child = tab->host->canvas;
     if (tabs->documents) {
-        void* __btrc_call_operand_2;
-        char* __btrc_call_operand_3;
-        (void)((__btrc_call_operand_2 = adw_tab_view_get_page(tabs->view, child)));
-        (void)((__btrc_call_operand_3 = replacement));
-        (void)(adw_tab_page_set_title(__btrc_call_operand_2, __btrc_call_operand_3));
+        void* __btrc_call_operand_5;
+        char* __btrc_call_operand_6;
+        (void)((__btrc_call_operand_5 = adw_tab_view_get_page(tabs->view, child)));
+        (void)((__btrc_call_operand_6 = replacement));
+        (void)(adw_tab_page_set_title(__btrc_call_operand_5, __btrc_call_operand_6));
     } else {
-        void* __btrc_call_operand_4;
-        char* __btrc_call_operand_5;
-        (void)((__btrc_call_operand_4 = adw_view_stack_get_page(tabs->view, child)));
-        (void)((__btrc_call_operand_5 = replacement));
-        (void)(adw_view_stack_page_set_title(__btrc_call_operand_4, __btrc_call_operand_5));
+        void* __btrc_call_operand_7;
+        char* __btrc_call_operand_8;
+        (void)((__btrc_call_operand_7 = adw_view_stack_get_page(tabs->view, child)));
+        (void)((__btrc_call_operand_8 = replacement));
+        (void)(adw_view_stack_page_set_title(__btrc_call_operand_7, __btrc_call_operand_8));
     }
     return;
 }
@@ -2969,6 +3192,201 @@ void btrcShimTabsSetLabel(BtrcShimControl* control, int number, const char* labe
     return;
 }
 
+static inline void reportHostFrameSize(Host* host, int width, int height) {
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(((host == NULL) || (host->canvas == NULL)) || (host->view == NULL))));
+    if (!__btrc_cond_value_1) {
+        BtrcShimWindow* __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcGtkControlWindow(host->view)));
+        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 == NULL)));
+    }
+    if (__btrc_cond_value_1) {
+        return;
+    }
+    Split* split = splitOf(host->view);
+    void* reference = NULL;
+    int exposed = 0;
+    if (split != NULL) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = windowAlive(split->window)));
+        if (__btrc_call_result_4) {
+            void* __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = ownerContent(split->window)));
+            (void)((reference = __btrc_call_result_3));
+        }
+        void* sidebar = sidebarOf(split, host->index);
+        bool __btrc_cond_value_5;
+        __btrc_cond_value_5 = (!(!(sidebar == NULL)));
+        if (!__btrc_cond_value_5) {
+            int __btrc_call_result_6;
+            (void)((__btrc_call_result_6 = adw_overlay_split_view_get_show_sidebar(sidebar)));
+            __btrc_cond_value_5 = (!(!(__btrc_call_result_6 != 0)));
+        }
+        bool shown = __btrc_cond_value_5;
+        bool __btrc_call_operand_7;
+        int __btrc_call_operand_8;
+        int __btrc_call_operand_9;
+        int __btrc_call_result_10;
+        bool __btrc_cond_value_11;
+        __btrc_cond_value_11 = (!(!shown));
+        if (__btrc_cond_value_11) {
+            bool __btrc_call_result_12;
+            (void)((__btrc_call_result_12 = gtk_widget_get_mapped(host->canvas)));
+            __btrc_cond_value_11 = (!(!__btrc_call_result_12));
+        }
+        (void)((__btrc_call_operand_7 = __btrc_cond_value_11));
+        (void)((__btrc_call_operand_8 = width));
+        (void)((__btrc_call_operand_9 = height));
+        (void)((__btrc_call_result_10 = viewExposure(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9)));
+        (void)((exposed = __btrc_call_result_10));
+    } else {
+        Tabs* tabs = tabsOf(host->view);
+        if (tabs != NULL) {
+            (void)((reference = tabs->box));
+            void* __btrc_call_operand_13;
+            void* __btrc_call_operand_14;
+            bool __btrc_call_result_15;
+            (void)((__btrc_call_operand_13 = selectedCanvas(tabs)));
+            (void)((__btrc_call_operand_14 = host->canvas));
+            (void)((__btrc_call_result_15 = (((const void*)__btrc_call_operand_13) == ((const void*)__btrc_call_operand_14))));
+            bool selected = __btrc_call_result_15;
+            bool __btrc_call_operand_16;
+            int __btrc_call_operand_17;
+            int __btrc_call_operand_18;
+            int __btrc_call_result_19;
+            bool __btrc_cond_value_20;
+            __btrc_cond_value_20 = (!(!selected));
+            if (__btrc_cond_value_20) {
+                bool __btrc_call_result_21;
+                (void)((__btrc_call_result_21 = gtk_widget_get_mapped(host->canvas)));
+                __btrc_cond_value_20 = (!(!__btrc_call_result_21));
+            }
+            (void)((__btrc_call_operand_16 = __btrc_cond_value_20));
+            (void)((__btrc_call_operand_17 = width));
+            (void)((__btrc_call_operand_18 = height));
+            (void)((__btrc_call_result_19 = viewExposure(__btrc_call_operand_16, __btrc_call_operand_17, __btrc_call_operand_18)));
+            (void)((exposed = __btrc_call_result_19));
+        }
+    }
+    double x = 0.0;
+    double y = 0.0;
+    bool __btrc_cond_value_22;
+    __btrc_cond_value_22 = (!(!((exposed == 1) && (reference != NULL))));
+    if (__btrc_cond_value_22) {
+        bool __btrc_call_result_23;
+        (void)((__btrc_call_result_23 = hostOrigin(host->canvas, reference, (&x), (&y))));
+        __btrc_cond_value_22 = (!(!(!__btrc_call_result_23)));
+    }
+    if (__btrc_cond_value_22) {
+        (void)((exposed = (-1)));
+    }
+    bool __btrc_call_result_24;
+    (void)((__btrc_call_result_24 = reportViewFrame(host->view, host->index, (&host->frame), width, height, x, y, exposed, false)));
+    if (__btrc_call_result_24 && (split != NULL)) {
+        (void)(splitResized(split->control, host->index, width));
+    }
+    return;
+}
+
+static inline void reportHostFrame(Host* host) {
+    if ((host == NULL) || (host->canvas == NULL)) {
+        return;
+    }
+    Host* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    (void)((__btrc_call_operand_1 = host));
+    (void)((__btrc_call_operand_2 = gtk_widget_get_width(host->canvas)));
+    (void)((__btrc_call_operand_3 = gtk_widget_get_height(host->canvas)));
+    (void)(reportHostFrameSize(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
+    return;
+}
+
+static inline void hostChanged(Host* host, int width, int height) {
+    (void)(reportHostFrameSize(host, width, height));
+    Split* split = splitOf(host->view);
+    if (split != NULL) {
+        (void)(reportSplitHosts(split, host));
+    } else {
+        Tabs* __btrc_call_operand_1;
+        Host* __btrc_call_operand_2;
+        (void)((__btrc_call_operand_1 = tabsOf(host->view)));
+        (void)((__btrc_call_operand_2 = host));
+        (void)(reportTabs(__btrc_call_operand_1, __btrc_call_operand_2));
+    }
+    return;
+}
+
+static inline void tabSelected(Tabs* tabs) {
+    if (tabs == NULL) {
+        return;
+    }
+    (void)(reportTabs(tabs, NULL));
+    if (tabs->silent) {
+        return;
+    }
+    Tabs* __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    Tab* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = tabs));
+    (void)((__btrc_call_operand_2 = selectedCanvas(tabs)));
+    (void)((__btrc_call_result_3 = tabOfHost(__btrc_call_operand_1, __btrc_call_operand_2)));
+    Tab* tab = __btrc_call_result_3;
+    if (tab != NULL) {
+        (void)(viewAction(tabs->control, BTRC_SHIM_EVENT_TAB_SELECTED, tab->tab));
+    }
+    return;
+}
+
+static inline void closePage(Tabs* tabs, void* view, void* page) {
+    if ((tabs == NULL) || tabs->removing) {
+        (void)(adw_tab_view_close_page_finish(view, page, true));
+        return;
+    }
+    Tabs* __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    Tab* __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = tabs));
+    (void)((__btrc_call_operand_2 = adw_tab_page_get_child(page)));
+    (void)((__btrc_call_result_3 = tabOfHost(__btrc_call_operand_1, __btrc_call_operand_2)));
+    Tab* tab = __btrc_call_result_3;
+    (void)(adw_tab_view_close_page_finish(view, page, false));
+    if ((tab != NULL) && tab->closable) {
+        (void)(viewAction(tabs->control, BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED, tab->tab));
+    }
+    return;
+}
+
+static inline void pageReordered(Tabs* tabs, void* page, int position) {
+    Tabs* __btrc_call_operand_1;
+    void* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    Tab* __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = tabs));
+    (void)((__btrc_call_operand_2 = adw_tab_page_get_child(page)));
+    (void)((__btrc_call_operand_3 = position));
+    (void)((__btrc_call_result_4 = moveTab(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    Tab* tab = __btrc_call_result_4;
+    if (tab != NULL) {
+        (void)(tabMoved(tabs->control, tab->tab, position));
+    }
+    return;
+}
+
+static inline bool GtkViewsPolicy___btrc_span_copy_from_btrc_Span_Tab_p1(btrc_Span_Tab_p1 dst, btrc_Span_Tab_p1 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(Tab*))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(Tab*))));
+    return true;
+}
+
 static inline bool GtkViewsPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
     if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
         return false;
@@ -2983,6 +3401,19 @@ static inline bool GtkViewsPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span
     return true;
 }
 
+static inline btrc_Span_Tab_p1 GtkViewsPolicy___btrc_span_try_slice_btrc_Span_Tab_p1(btrc_Span_Tab_p1 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_Tab_p1){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_Tab_p1){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
 static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 GtkViewsPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
     if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
         if (ok != NULL) {
@@ -2994,6 +3425,19 @@ static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 GtkViewsPolicy___
         (*ok) = true;
     }
     return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_Span_Tab_p1 GtkViewsPolicy___btrc_span_try_slice_from_btrc_Span_Tab_p1(btrc_Span_Tab_p1 span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_Tab_p1){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_Tab_p1){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
 }
 
 static inline btrc_Span_char GtkViewsPolicy___btrc_span_try_slice_from_btrc_Span_char(btrc_Span_char span, size_t offset, bool* ok) {

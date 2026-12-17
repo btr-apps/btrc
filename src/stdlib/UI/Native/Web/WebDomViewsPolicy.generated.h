@@ -267,7 +267,6 @@ struct Tab {
     int id;
     int host;
     bool closable;
-    double midpoint;
 };
 
 struct PopupPosition {
@@ -387,8 +386,9 @@ struct View {
     int content;
     char* buttons[3];
     int defaultButton;
-    int style;
+    bool reorderable;
     Tab* tabs;
+    int tabCapacity;
     int tabCount;
     int selectedTab;
     bool addButton;
@@ -532,9 +532,11 @@ int btrcWebDomDialogContent(int dialog);
 bool btrcWebDomDialogShow(int dialog);
 void btrcWebDomDialogClose(int dialog);
 void btrcWebDomDialogAnswered(int dialog, int button);
-static inline Tab* tabOf(View* view, int tab);
+static inline int tabIndex(View* view, int tab);
+static inline Tab tabAt(View* view, int index);
+static inline void rotateTab(View* view, int from, int to);
 int btrcWebDomTabsCreate(int style);
-static inline void tabsShow(View* view, int tab);
+static inline void showTab(View* view, int index, bool notify);
 int btrcWebDomTabsInsert(int tabs, int index, int tab, const char* label, const char* symbol, bool closable);
 void btrcWebDomTabsRemove(int tabs, int tab);
 void btrcWebDomTabsSelect(int tabs, int tab);
@@ -543,12 +545,12 @@ void btrcWebDomTabsSetAddButton(int tabs, bool shown);
 void btrcWebDomTabsChose(int tabs, int tab);
 void btrcWebDomTabsCloseAsked(int tabs, int tab);
 void btrcWebDomTabsMoved(int tabs, int tab, int index);
-Tab* btrcWebDomTabsMeasure(int tabs, int count);
 void btrcWebDomTabsDrop(int tabs, int tab, double x, int rtl);
 void btrcWebDomTabsAddAsked(int tabs);
 static inline const char* webBackdropIssue(int window, int kind);
 bool btrcWebDomWindowSetBackdrop(int window, int kind);
 const char* btrcWebDomBackdropLimitation(void);
+static inline void dropPages(btrc_Span_Tab pages);
 void btrcWebDomViewDestroy(int element);
 static inline bool WebDomViewsPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
 
@@ -820,8 +822,12 @@ int btrcWebDomViewFocus(int element, int at, int key) {
     if ((!toolbar) && ((at < 0) || (at >= count))) {
         return (-1);
     }
-    if (((!toolbar) && (key == KEY_DELETE)) && view->tabs[at].closable) {
-        (void)(btrcWebDomTabsCloseAsked(element, view->tabs[at].id));
+    if ((!toolbar) && (key == KEY_DELETE)) {
+        Tab current = tabAt(view, at);
+        if (!current.closable) {
+            return (-1);
+        }
+        (void)(push(view, VIEW_TAB_CLOSE_REQUESTED, current.id, 0, 0.0, 0.0, 0, NULL));
         return (-2);
     }
     int step = horizontalStep(key);
@@ -838,7 +844,11 @@ int btrcWebDomViewFocus(int element, int at, int key) {
     }
     int next = (at + step);
     while ((next >= 0) && (next < count)) {
-        if ((!toolbar) || view->items[next].enabled) {
+        if (!toolbar) {
+            (void)(showTab(view, next, true));
+            return next;
+        }
+        if (view->items[next].enabled) {
             return next;
         }
         int __btrc_update_old_1;
@@ -2993,16 +3003,77 @@ void btrcWebDomDialogAnswered(int dialog, int button) {
     return;
 }
 
-static inline Tab* tabOf(View* view, int tab) {
+static inline int tabIndex(View* view, int tab) {
+    if (view == NULL) {
+        return (-1);
+    }
+    btrc_Span_Tab entries = (btrc_Span_Tab){.data = view->tabs, .length = ((size_t)view->tabCount)};
+    int index = 0;
+    btrc_Span_Tab __span_1 = entries;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Tab entry = __span_1.data[__i_2];
+        (void)(entry);
+        if (entry.id == tab) {
+            return index;
+        }
+        (void)((index++));
+    }
+    return (-1);
+}
+
+static inline Tab tabAt(View* view, int index) {
+    Tab missing = (Tab){.id = (-1), .host = 0, .closable = false};
+    btrc_Span_Tab __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    Tab __btrc_call_operand_3;
+    Tab __btrc_call_result_7;
+    btrc_Span_Tab __btrc_span_4;
+    uint64_t __btrc_span_index_5;
+    Tab __btrc_span_fallback_6;
+    return ((__btrc_call_operand_1 = (btrc_Span_Tab){.data = view->tabs, .length = ((size_t)view->tabCount)}), (__btrc_call_operand_2 = ((size_t)index)), (__btrc_call_operand_3 = missing), (__btrc_call_result_7 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (__btrc_span_fallback_6 = __btrc_call_operand_3), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6))), __btrc_call_result_7);
+}
+
+static inline void rotateTab(View* view, int from, int to) {
+    if (from == to) {
+        return;
+    }
+    btrc_Span_Tab entries = (btrc_Span_Tab){.data = view->tabs, .length = ((size_t)view->tabCount)};
+    Tab moving = tabAt(view, from);
+    int step = ((from < to) ? 1 : (-1));
     {
-        int index = 0;
-        for (; ((view != NULL) && (index < view->tabCount)); ((void)(index++))) {
-            if (view->tabs[index].id == tab) {
-                return (&view->tabs[index]);
+        int index = from;
+        int __btrc_update_old_10;
+        int __btrc_update_rhs_11;
+        int __btrc_update_new_12;
+        for (; (index != to); ((void)((__btrc_update_old_10 = index), (__btrc_update_rhs_11 = step), (__btrc_update_new_12 = (__btrc_update_old_10 + __btrc_update_rhs_11)), (index = __btrc_update_new_12), __btrc_update_new_12))) {
+            btrc_Span_Tab __btrc_call_operand_1;
+            size_t __btrc_call_operand_2;
+            Tab __btrc_call_operand_6;
+            bool __btrc_call_result_9;
+            btrc_Span_Tab __btrc_span_3;
+            uint64_t __btrc_span_index_4;
+            Tab __btrc_span_fallback_5;
+            btrc_Span_Tab __btrc_span_7;
+            size_t __btrc_span_index_8;
+            (void)(((__btrc_call_operand_1 = entries), (__btrc_call_operand_2 = ((size_t)index)), (__btrc_call_operand_6 = ((__btrc_span_3 = entries), (__btrc_span_index_4 = ((size_t)(index + step))), (__btrc_span_fallback_5 = moving), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? __btrc_span_3.data[__btrc_span_index_4] : __btrc_span_fallback_5))), (__btrc_call_result_9 = ((__btrc_span_7 = __btrc_call_operand_1), (__btrc_span_index_8 = __btrc_call_operand_2), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = __btrc_call_operand_6), true) : false))), __btrc_call_result_9));
+        }
+    }
+    btrc_Span_Tab __btrc_span_13;
+    size_t __btrc_span_index_14;
+    (void)(((__btrc_span_13 = entries), (__btrc_span_index_14 = ((size_t)to)), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = moving), true) : false)));
+    int active = view->selectedTab;
+    if (active == from) {
+        (void)((view->selectedTab = to));
+    } else {
+        if ((active > from) && (active <= to)) {
+            (void)((view->selectedTab--));
+        } else {
+            if ((active < from) && (active >= to)) {
+                (void)((view->selectedTab++));
             }
         }
     }
-    return NULL;
+    return;
 }
 
 int btrcWebDomTabsCreate(int style) {
@@ -3011,24 +3082,32 @@ int btrcWebDomTabsCreate(int style) {
     if (view == NULL) {
         return 0;
     }
-    (void)((view->style = ((style == 1) ? 1 : 0)));
+    (void)((view->reorderable = (style != 1)));
     int __btrc_call_operand_1;
     int __btrc_call_operand_2;
     const char* __btrc_call_operand_3;
     (void)((__btrc_call_operand_1 = view->element));
-    (void)((__btrc_call_operand_2 = view->style));
+    (void)((__btrc_call_operand_2 = (view->reorderable ? 1 : 0)));
     (void)((__btrc_call_operand_3 = btrcSymbolDrawing("add")));
     (void)(btrcJsTabsCreate(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
     return view->element;
 }
 
-static inline void tabsShow(View* view, int tab) {
-    Tab* found = tabOf(view, tab);
-    if ((found == NULL) || (view->selectedTab == tab)) {
+static inline void showTab(View* view, int index, bool notify) {
+    if ((((view == NULL) || (index < 0)) || (index >= view->tabCount)) || (index == view->selectedTab)) {
         return;
     }
-    (void)((view->selectedTab = tab));
-    (void)(btrcJsTabsSelect(view->element, tab, found->host));
+    int previous = view->selectedTab;
+    Tab next = tabAt(view, index);
+    (void)((view->selectedTab = index));
+    if (previous >= 0) {
+        Tab old = tabAt(view, previous);
+        (void)(btrcJsTabsSelect(view->element, previous, old.host, 0));
+    }
+    (void)(btrcJsTabsSelect(view->element, index, next.host, 1));
+    if (notify) {
+        (void)(push(view, VIEW_TAB_SELECTED, next.id, 0, 0.0, 0.0, 0, NULL));
+    }
     return;
 }
 
@@ -3037,95 +3116,109 @@ int btrcWebDomTabsInsert(int tabs, int index, int tab, const char* label, const 
     if (view == NULL) {
         return 0;
     }
-    Tab* existing = tabOf(view, tab);
-    if (existing != NULL) {
-        return existing->host;
+    int existing = tabIndex(view, tab);
+    if (existing >= 0) {
+        Tab found = tabAt(view, existing);
+        return found.host;
     }
-    Tab* grown = ((Tab*)growRecords(view->tabs, (((long long)view->tabCount) + 1LL), sizeof(Tab)));
-    if (grown == NULL) {
+    int last = view->tabCount;
+    if (last == HOST_LIMIT) {
         return 0;
     }
-    (void)((view->tabs = grown));
+    if (last == view->tabCapacity) {
+        int capacity = ((last == 0) ? 4 : ((last > (HOST_LIMIT / 2)) ? HOST_LIMIT : (last * 2)));
+        Tab* grown = ((Tab*)growRecords(view->tabs, ((long long)capacity), sizeof(Tab)));
+        if (grown == NULL) {
+            return 0;
+        }
+        (void)((view->tabs = grown));
+        (void)((view->tabCapacity = capacity));
+    }
     int host = hostNew(view, tab);
     if (host == 0) {
         return 0;
     }
-    int at = ((index < 0) ? 0 : ((index > view->tabCount) ? view->tabCount : index));
-    (void)(memmove((&grown[(at + 1)]), (&grown[at]), (((size_t)(view->tabCount - at)) * sizeof(Tab))));
-    Tab entry = (Tab){.id = tab, .host = host, .closable = (closable && (view->style == 0)), .midpoint = 0.0};
-    Tab* __btrc_storage_receiver_1;
-    int __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = grown), (__btrc_storage_index_2 = at), (__btrc_storage_receiver_1[__btrc_storage_index_2] = entry)));
+    int at = ((index < 0) ? 0 : ((index > last) ? last : index));
+    Tab entry = (Tab){.id = tab, .host = host, .closable = (closable && view->reorderable)};
+    btrc_Span_Tab __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    Tab __btrc_call_operand_3;
+    bool __btrc_call_result_6;
+    btrc_Span_Tab __btrc_span_4;
+    size_t __btrc_span_index_5;
+    (void)(((__btrc_call_operand_1 = (btrc_Span_Tab){.data = view->tabs, .length = ((size_t)view->tabCapacity)}), (__btrc_call_operand_2 = ((size_t)last)), (__btrc_call_operand_3 = entry), (__btrc_call_result_6 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = __btrc_call_operand_3), true) : false))), __btrc_call_result_6));
     (void)((view->tabCount++));
+    (void)(rotateTab(view, last, at));
     (void)(btrcWebDomElementAppendChild(tabs, host));
-    int __btrc_call_operand_3;
-    int __btrc_call_operand_4;
-    int __btrc_call_operand_5;
-    int __btrc_call_operand_6;
-    const char* __btrc_call_operand_7;
-    const char* __btrc_call_operand_8;
-    const char* __btrc_call_operand_9;
+    int __btrc_call_operand_7;
+    int __btrc_call_operand_8;
+    int __btrc_call_operand_9;
     int __btrc_call_operand_10;
-    int __btrc_call_operand_11;
-    (void)((__btrc_call_operand_3 = tabs));
-    (void)((__btrc_call_operand_4 = at));
-    (void)((__btrc_call_operand_5 = tab));
-    (void)((__btrc_call_operand_6 = host));
-    (void)((__btrc_call_operand_7 = webViewText(label)));
-    (void)((__btrc_call_operand_8 = btrcSymbolDrawing(symbol)));
-    (void)((__btrc_call_operand_9 = btrcSymbolDrawing("close")));
-    (void)((__btrc_call_operand_10 = (entry.closable ? 1 : 0)));
-    (void)((__btrc_call_operand_11 = ((view->style == 0) ? 1 : 0)));
-    (void)(btrcJsTabsInsert(__btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11));
+    const char* __btrc_call_operand_11;
+    const char* __btrc_call_operand_12;
+    const char* __btrc_call_operand_13;
+    int __btrc_call_operand_14;
+    int __btrc_call_operand_15;
+    (void)((__btrc_call_operand_7 = tabs));
+    (void)((__btrc_call_operand_8 = at));
+    (void)((__btrc_call_operand_9 = tab));
+    (void)((__btrc_call_operand_10 = host));
+    (void)((__btrc_call_operand_11 = webViewText(label)));
+    (void)((__btrc_call_operand_12 = btrcSymbolDrawing(symbol)));
+    (void)((__btrc_call_operand_13 = btrcSymbolDrawing("close")));
+    (void)((__btrc_call_operand_14 = (entry.closable ? 1 : 0)));
+    (void)((__btrc_call_operand_15 = (view->reorderable ? 1 : 0)));
+    (void)(btrcJsTabsInsert(__btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11, __btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15));
     if (view->selectedTab < 0) {
-        (void)(tabsShow(view, tab));
+        (void)(showTab(view, at, false));
     }
     return host;
 }
 
 void btrcWebDomTabsRemove(int tabs, int tab) {
     View* view = viewOf(tabs, KIND_TABS);
-    Tab* found = tabOf(view, tab);
-    if (found == NULL) {
+    int at = tabIndex(view, tab);
+    if (at < 0) {
         return;
     }
-    int at = ((int)(found - view->tabs));
-    int host = found->host;
-    (void)(memmove((&view->tabs[at]), (&view->tabs[(at + 1)]), (((size_t)((view->tabCount - at) - 1)) * sizeof(Tab))));
+    Tab removed = tabAt(view, at);
+    (void)(rotateTab(view, at, (view->tabCount - 1)));
     (void)((view->tabCount--));
-    (void)(btrcJsTabsRemove(tabs, tab));
-    (void)(hostDrop(host));
-    if (view->selectedTab == tab) {
+    (void)(btrcJsTabsRemove(tabs, at));
+    (void)(hostDrop(removed.host));
+    if (view->selectedTab == view->tabCount) {
         (void)((view->selectedTab = (-1)));
-        if (view->tabCount > 0) {
-            (void)(tabsShow(view, view->tabs[((at < view->tabCount) ? at : (view->tabCount - 1))].id));
-        }
+        (void)(showTab(view, ((at < view->tabCount) ? at : (at - 1)), false));
     }
     return;
 }
 
 void btrcWebDomTabsSelect(int tabs, int tab) {
+    View* view = viewOf(tabs, KIND_TABS);
     View* __btrc_call_operand_1;
     int __btrc_call_operand_2;
-    (void)((__btrc_call_operand_1 = viewOf(tabs, KIND_TABS)));
-    (void)((__btrc_call_operand_2 = tab));
-    (void)(tabsShow(__btrc_call_operand_1, __btrc_call_operand_2));
+    bool __btrc_call_operand_3;
+    (void)((__btrc_call_operand_1 = view));
+    (void)((__btrc_call_operand_2 = tabIndex(view, tab)));
+    (void)((__btrc_call_operand_3 = false));
+    (void)(showTab(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
     return;
 }
 
 void btrcWebDomTabsSetLabel(int tabs, int tab, const char* label) {
     View* __btrc_call_operand_1;
     int __btrc_call_operand_2;
-    Tab* __btrc_call_result_3;
+    int __btrc_call_result_3;
     (void)((__btrc_call_operand_1 = viewOf(tabs, KIND_TABS)));
     (void)((__btrc_call_operand_2 = tab));
-    (void)((__btrc_call_result_3 = tabOf(__btrc_call_operand_1, __btrc_call_operand_2)));
-    if (__btrc_call_result_3 != NULL) {
+    (void)((__btrc_call_result_3 = tabIndex(__btrc_call_operand_1, __btrc_call_operand_2)));
+    int index = __btrc_call_result_3;
+    if (index >= 0) {
         int __btrc_call_operand_4;
         int __btrc_call_operand_5;
         const char* __btrc_call_operand_6;
         (void)((__btrc_call_operand_4 = tabs));
-        (void)((__btrc_call_operand_5 = tab));
+        (void)((__btrc_call_operand_5 = index));
         (void)((__btrc_call_operand_6 = webViewText(label)));
         (void)(btrcJsTabsLabel(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6));
     }
@@ -3144,25 +3237,29 @@ void btrcWebDomTabsSetAddButton(int tabs, bool shown) {
 
 void btrcWebDomTabsChose(int tabs, int tab) {
     View* view = viewOf(tabs, KIND_TABS);
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(view == NULL)));
-    if (!__btrc_cond_value_1) {
-        Tab* __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = tabOf(view, tab)));
-        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 == NULL)));
-    }
-    if (__btrc_cond_value_1 || (view->selectedTab == tab)) {
-        return;
-    }
-    (void)(tabsShow(view, tab));
-    (void)(push(view, VIEW_TAB_SELECTED, tab, 0, 0.0, 0.0, 0, NULL));
+    View* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    bool __btrc_call_operand_3;
+    (void)((__btrc_call_operand_1 = view));
+    (void)((__btrc_call_operand_2 = tabIndex(view, tab)));
+    (void)((__btrc_call_operand_3 = true));
+    (void)(showTab(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
     return;
 }
 
 void btrcWebDomTabsCloseAsked(int tabs, int tab) {
     View* view = viewOf(tabs, KIND_TABS);
-    Tab* found = tabOf(view, tab);
-    if ((found != NULL) && found->closable) {
+    if (view == NULL) {
+        return;
+    }
+    View* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    Tab __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = view));
+    (void)((__btrc_call_operand_2 = tabIndex(view, tab)));
+    (void)((__btrc_call_result_3 = tabAt(__btrc_call_operand_1, __btrc_call_operand_2)));
+    Tab found = __btrc_call_result_3;
+    if (found.closable) {
         (void)(push(view, VIEW_TAB_CLOSE_REQUESTED, tab, 0, 0.0, 0.0, 0, NULL));
     }
     return;
@@ -3170,56 +3267,40 @@ void btrcWebDomTabsCloseAsked(int tabs, int tab) {
 
 void btrcWebDomTabsMoved(int tabs, int tab, int index) {
     View* view = viewOf(tabs, KIND_TABS);
-    if ((((view == NULL) || (view->style != 0)) || (index < 0)) || (index >= view->tabCount)) {
+    if ((((view == NULL) || (!view->reorderable)) || (index < 0)) || (index >= view->tabCount)) {
         return;
     }
-    Tab* found = tabOf(view, tab);
-    if (found == NULL) {
+    int at = tabIndex(view, tab);
+    if ((at < 0) || (at == index)) {
         return;
     }
-    int at = ((int)(found - view->tabs));
-    if (at == index) {
-        return;
-    }
-    Tab moved = (*found);
-    if (at < index) {
-        (void)(memmove(found, (found + 1), (((size_t)(index - at)) * sizeof(Tab))));
-    } else {
-        (void)(memmove((&view->tabs[(index + 1)]), (&view->tabs[index]), (((size_t)(at - index)) * sizeof(Tab))));
-    }
-    Tab* __btrc_storage_receiver_1;
-    int __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = view->tabs), (__btrc_storage_index_2 = index), (__btrc_storage_receiver_1[__btrc_storage_index_2] = moved)));
-    (void)(btrcJsTabsMove(tabs, tab, (((index + 1) < view->tabCount) ? view->tabs[(index + 1)].id : (-1))));
+    (void)(rotateTab(view, at, index));
+    (void)(btrcJsTabsMove(tabs, at, ((at < index) ? (index + 1) : index)));
     (void)(push(view, VIEW_TAB_MOVED, tab, index, 0.0, 0.0, 0, NULL));
     return;
 }
 
-Tab* btrcWebDomTabsMeasure(int tabs, int count) {
-    View* view = viewOf(tabs, KIND_TABS);
-    return (((view == NULL) || (view->tabCount != count)) ? NULL : view->tabs);
-}
-
 void btrcWebDomTabsDrop(int tabs, int tab, double x, int rtl) {
     View* view = viewOf(tabs, KIND_TABS);
-    if (view == NULL) {
+    if ((view == NULL) || (!view->reorderable)) {
         return;
     }
-    int index = 0;
-    btrc_Span_Tab entries = (btrc_Span_Tab){.data = view->tabs, .length = ((size_t)view->tabCount)};
-    btrc_Span_Tab __span_1 = entries;
-    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
-        Tab entry = __span_1.data[__i_2];
-        (void)(entry);
-        if (entry.id == tab) {
-            continue;
-        }
-        if ((rtl != 0) ? (x > entry.midpoint) : (x < entry.midpoint)) {
-            break;
-        }
-        (void)((index++));
+    int at = tabIndex(view, tab);
+    if (at < 0) {
+        return;
     }
-    (void)(btrcWebDomTabsMoved(tabs, tab, index));
+    int low = 0;
+    int high = view->tabCount;
+    while (low < high) {
+        int middle = (low + ((high - low) / 2));
+        double midpoint = btrcJsTabMidpoint(tabs, middle);
+        if ((rtl != 0) ? (x > midpoint) : (x < midpoint)) {
+            (void)((high = middle));
+        } else {
+            (void)((low = (middle + 1)));
+        }
+    }
+    (void)(btrcWebDomTabsMoved(tabs, tab, ((low > at) ? (low - 1) : low)));
     return;
 }
 
@@ -3259,6 +3340,16 @@ const char* btrcWebDomBackdropLimitation(void) {
     return __btrc_call_result_2;
 }
 
+static inline void dropPages(btrc_Span_Tab pages) {
+    btrc_Span_Tab __span_1 = pages;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        Tab page = __span_1.data[__i_2];
+        (void)(page);
+        (void)(hostDrop(page.host));
+    }
+    return;
+}
+
 void btrcWebDomViewDestroy(int element) {
     View* view = viewOf(element, 0);
     if (view == NULL) {
@@ -3290,12 +3381,7 @@ void btrcWebDomViewDestroy(int element) {
             (void)(free(view->buttons[index]));
         }
     }
-    {
-        int index = 0;
-        for (; (index < view->tabCount); ((void)(index++))) {
-            (void)(hostDrop(view->tabs[index].host));
-        }
-    }
+    (void)(dropPages((btrc_Span_Tab){.data = view->tabs, .length = ((size_t)view->tabCount)}));
     (void)(free(view->tabs));
     {
         int pane = 0;

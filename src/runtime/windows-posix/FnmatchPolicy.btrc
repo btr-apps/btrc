@@ -1,0 +1,88 @@
+//! Shell matching on C-locale bytes. A later star in the same path
+//! component can absorb any bytes that an earlier star could consume.
+
+@noThrow size_t strlen(const char* text);
+@noThrow unsigned int win_fold(unsigned int b);
+@noThrow bool win_set_has(const struct win_byte_set* set, unsigned int b);
+@noThrow int win_parse_list(const unsigned char** after, struct win_byte_set* set, int shell, int fold);
+
+// Only the existing byte-list parser needs a cursor into the terminated
+// input. The matcher and directory walker both keep offsets, never cursors.
+@noThrow
+size_t win_shell_list(const char* pattern, size_t start, struct win_byte_set* set, int fold) {
+	const unsigned char* base = (const unsigned char*)pattern;
+	const unsigned char* after = base + start;
+	if (win_parse_list(&after, set, 1, fold) != win_list_ok) { return (size_t)0; }
+	return (size_t)(after - base);
+}
+
+@noThrow
+int win_fnmatch(const char* pattern, const char* text, int flags) {
+	Span<const char> rule = Span(pattern, strlen(pattern));
+	Span<const char> input = Span(text, strlen(text));
+	size_t p = 0;
+	size_t s = 0;
+	size_t star = 0;
+	size_t retry = 0;
+	bool pathname = (flags & win_FNM_PATHNAME) != 0;
+	int fold = flags & win_FNM_CASEFOLD;
+	while (true) {
+		char token = rule.getOr(p, (char)0);
+		unsigned char current = (unsigned char)input.getOr(s, (char)0);
+		if ((flags & win_FNM_PERIOD) != 0 && current == '.' && token != '.') {
+			if (s == (size_t)0 || (pathname && input.getOr(s - (size_t)1, (char)0) == '/')) {
+				return win_FNM_NOMATCH;
+			}
+		}
+		if (token == '*') {
+			p++;
+			star = p;
+			retry = s;
+			continue;
+		}
+		if (token == 0 && (current == 0 || ((flags & win_FNM_LEADING_DIR) != 0 && current == '/'))) {
+			return 0;
+		}
+		if (token != 0 && current != 0) {
+			size_t next = p + (size_t)1;
+			bool match = false;
+			if (token == '?') {
+				match = !pathname || current != '/';
+			} else if (token == '[') {
+				struct win_byte_set set = {};
+				size_t end = win_shell_list(pattern, next, &set, fold);
+				if (end == (size_t)0) { match = current == '['; }
+				else {
+					match = (!pathname || current != '/') && win_set_has(&set, current);
+					next = end;
+				}
+			} else {
+				if (token == '\\' && (flags & win_FNM_NOESCAPE) == 0 && next < rule.length) {
+					token = rule.getOr(next, (char)0);
+					next++;
+				}
+				unsigned char literal = (unsigned char)token;
+				match = fold != 0 ? win_fold(literal) == win_fold(current) : literal == current;
+			}
+			if (match) {
+				if (pathname && current == '/') { star = 0; }
+				p = next;
+				s++;
+				continue;
+			}
+		}
+		if (star == (size_t)0 || retry == input.length ||
+				(pathname && input.getOr(retry, (char)0) == '/')) { return win_FNM_NOMATCH; }
+		p = star;
+		retry++;
+		s = retry;
+	}
+	return win_FNM_NOMATCH;
+}
+
+@noThrow
+bool win_shell_matches(const char* part, const char* name, bool noEscape) {
+	int flags = win_FNM_PERIOD;
+	if (noEscape) { flags |= win_FNM_NOESCAPE; }
+	return win_fnmatch(part, name, flags) == 0;
+}

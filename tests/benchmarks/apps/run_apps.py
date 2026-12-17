@@ -334,7 +334,7 @@ def measure_real_installed_apps(runs: int) -> dict[str, object]:
                     env={
                         "BTRC_UI_WATCHDOG_FAIL": "1",
                         "BTRC_UI_WATCHDOG_BUDGET_MS": "0",
-                        "BTRGUITAR_CATALOG_PATH": str(tmp_path / "catalog.sqlite"),
+                        "BTRGUITAR_CATALOG_PATH": str(tmp_path / "catalog"),
                         "BTRGUITAR_STATE_DIRECTORY": str(tmp_path / "state"),
                         "BTRGUITAR_SMOKE_FRAMES": "120",
                         "BTRGUITAR_SMOKE_POLL_LIMIT": "2400",

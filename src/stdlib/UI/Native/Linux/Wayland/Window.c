@@ -102,6 +102,51 @@ static bool windowSetScale(BtrcWaylandWire *wire, uint32_t surface, int scale) {
     return btrcWaylandSend(wire, surface, 8, "i", scale);
 }
 
+static bool acceptsEvent(BtrcWaylandDisplay *d, const BtrcShimEvent *event) {
+    pthread_mutex_lock(&d->queueLock);
+    bool (*filter)(const BtrcShimEvent *) = d->queueFilter;
+    pthread_mutex_unlock(&d->queueLock);
+    return !filter || filter(event);
+}
+
+void btrcWaylandDisplayFilter(BtrcWaylandDisplay *d, bool (*accept)(const BtrcShimEvent *)) {
+    if (!d) { return; }
+    pthread_mutex_lock(&d->queueLock);
+    d->queueFilter = accept;
+    pthread_mutex_unlock(&d->queueLock);
+}
+
+static BtrcWaylandDisplay *windowAllocateDisplay(void) {
+    BtrcWaylandDisplay *d = calloc(1, sizeof(*d));
+    if (!d) { return NULL; }
+    if (pthread_mutex_init(&d->queueLock, NULL) != 0) { free(d); return NULL; }
+    return d;
+}
+
+static void windowQueueLock(BtrcWaylandDisplay *d) { pthread_mutex_lock(&d->queueLock); }
+static void windowQueueUnlock(BtrcWaylandDisplay *d) { pthread_mutex_unlock(&d->queueLock); }
+static void windowDestroyLock(BtrcWaylandDisplay *d) { pthread_mutex_destroy(&d->queueLock); }
+static void windowProtocolError(void) { errno = EPROTO; }
+
+static bool windowFilterModal(BtrcWaylandDisplay *d, const BtrcShimEvent *event, bool *consumed) {
+    return !d->modalFilter || d->modalFilter(d->modal, event, consumed);
+}
+
+static bool windowDispatchInput(BtrcWaylandDisplay *d, const BtrcShimEvent *event, bool *handled) {
+    return !d->routeInput || d->routeInput(d, event, handled);
+}
+
+static int windowServiceAccessibility(BtrcWaylandDisplay *d, int *timeout) {
+    int dispatched = 0;
+    if (d->accessibilityService) { d->wire->accessibility = d->accessibilityService(&dispatched, timeout); }
+    return dispatched;
+}
+
+static void windowReleaseCursor(BtrcWaylandWindow *w) {
+    btrcWaylandCursorDestroyBuffer(w->display, w->customCursorImage.buffer);
+    free(w->customCursorSource.rgba);
+}
+
 #include "WindowPolicy.generated.h"
 
 _Static_assert((int)WINDOW_DAMAGE_CAPACITY == (int)BTRC_WAYLAND_DAMAGE_RECTS, "Window damage capacity");
@@ -137,6 +182,7 @@ static uint32_t windowObject(BtrcWaylandWire *wire, void *owner, int kind) {
         [WINDOW_POPUP_CONFIGURE] = {"xdg_surface", popupConfigure},
         [WINDOW_POPUP_ROLE_EVENT] = {"xdg_popup", popupRoleEvent},
         [WINDOW_WL_SUBSURFACE] = {"wl_subsurface", NULL},
+        [WINDOW_REGISTRY] = {"wl_registry", registryEvent},
         [WINDOW_BUFFER] = {"wl_buffer", bufferEvent},
         [WINDOW_BUFFER_POOL] = {"wl_shm_pool", NULL},
         [WINDOW_COLOR_OUTPUT] = {"wp_color_management_output_v1", colorOutputEvent},
@@ -146,116 +192,6 @@ static uint32_t windowObject(BtrcWaylandWire *wire, void *owner, int kind) {
     /* The icc_file event carries one file descriptor. */
     uint32_t fdEvents = kind == WINDOW_IMAGE_INFO ? 1u << 1 : 0;
     return btrcWaylandObject(wire, bindings[kind].name, owner, bindings[kind].dispatch, fdEvents);
-}
-
-struct BtrcWaylandEventQueue {
-    BtrcWindowRing ring;
-    BtrcShimEvent events[];
-};
-
-static BtrcWaylandEventQueue *newEventQueue(void) {
-    size_t count = (size_t)windowEventLimit(false);
-    BtrcWaylandEventQueue *queue = malloc(sizeof(*queue) + count * sizeof(*queue->events));
-    if (queue) { queue->ring = (BtrcWindowRing){0}; }
-    return queue;
-}
-
-static bool acceptsEvent(BtrcWaylandDisplay *d, const BtrcShimEvent *event) {
-    pthread_mutex_lock(&d->queueLock);
-    bool (*filter)(const BtrcShimEvent *) = d->queueFilter;
-    pthread_mutex_unlock(&d->queueLock);
-    return !filter || filter(event);
-}
-
-static bool appendEvent(BtrcWaylandDisplay *d, BtrcShimEvent event, const char *text, bool direct) {
-    char *copy = text ? strdup(text) : NULL;
-    if (text && !copy) { return false; }
-    pthread_mutex_lock(&d->queueLock);
-    if (!d->queue) { d->queue = newEventQueue(); }
-    BtrcWaylandEventQueue *q = d->queue;
-    if (q && !direct && q->ring.count) {
-        BtrcShimEvent *last = &q->events[windowEventIndex(&q->ring, q->ring.count - 1)];
-        if (windowCoalesce(last, &event)) {
-            pthread_mutex_unlock(&d->queueLock);
-            free(copy);
-            return true;
-        }
-    }
-    int index = q ? windowEventReserve(&q->ring, direct) : -1;
-    if (index >= 0) {
-        if (!event.timestampNs) { event.timestampNs = monotonicTicksNS(); }
-        event.text = copy;
-        q->events[index] = event;
-    }
-    pthread_mutex_unlock(&d->queueLock);
-    if (index < 0) { free(copy); return false; }
-    return true;
-}
-
-bool btrcWaylandQueueEvent(BtrcWaylandDisplay *d, BtrcShimEvent event) {
-    if (!acceptsEvent(d, &event)) { return true; }
-    if (event.type == BTRC_SHIM_EVENT_CONTROL_TEXT_CHANGED && d->accessibilityChanged) { d->accessibilityChanged(); }
-    if (event.type != BTRC_SHIM_EVENT_USER && event.type != BTRC_SHIM_EVENT_WINDOW_EXPOSED) { ++d->arrivals; }
-    if (d->modalFilter) {
-        bool consumed = false;
-        if (!d->modalFilter(d->modal, &event, &consumed)) { d->failed = true; return false; }
-        if (consumed) { return true; }
-    }
-    if (d->routeInput && windowRouteInput(&event)) {
-        bool handled = false;
-        if (!d->routeInput(d, &event, &handled)) { d->failed = true; return false; }
-        if (handled) { return true; }
-    }
-    if (!appendEvent(d, event, event.text, false)) { d->failed = true; return false; }
-    return true;
-}
-
-bool btrcWaylandDisplayPushDirect(BtrcWaylandDisplay *d, const BtrcShimEvent *event, const char *text) {
-    if (!d || !event || !acceptsEvent(d, event) || !appendEvent(d, *event, text, true)) { return false; }
-    btrcWaylandDisplayWake(d);
-    return true;
-}
-
-int btrcWaylandDisplayQueued(BtrcWaylandDisplay *d, unsigned int firstType, unsigned int lastType) {
-    if (!d) { return 0; }
-    pthread_mutex_lock(&d->queueLock);
-    const BtrcWaylandEventQueue *q = d->queue;
-    int count = q ? windowCountEvents(&q->ring, q->events, firstType, lastType) : 0;
-    pthread_mutex_unlock(&d->queueLock);
-    return count;
-}
-
-void btrcWaylandDisplayFlush(BtrcWaylandDisplay *d) {
-    if (!d) { return; }
-    pthread_mutex_lock(&d->queueLock);
-    BtrcWaylandEventQueue *q = d->queue;
-    d->queue = NULL;
-    pthread_mutex_unlock(&d->queueLock);
-    if (!q) { return; }
-    int index;
-    while ((index = windowEventTake(&q->ring)) >= 0) { free((char *)q->events[index].text); }
-    free(q);
-}
-
-void btrcWaylandDisplayFilter(BtrcWaylandDisplay *d, bool (*accept)(const BtrcShimEvent *)) {
-    if (!d) { return; }
-    pthread_mutex_lock(&d->queueLock);
-    d->queueFilter = accept;
-    pthread_mutex_unlock(&d->queueLock);
-}
-
-bool btrcWaylandDisplayPop(BtrcWaylandDisplay *d, BtrcShimEvent *event) {
-    if (!event) { return false; }
-    pthread_mutex_lock(&d->queueLock);
-    BtrcWaylandEventQueue *q = d->queue;
-    int index = q ? windowEventTake(&q->ring) : -1;
-    if (index >= 0) { *event = q->events[index]; }
-    pthread_mutex_unlock(&d->queueLock);
-    if (index < 0) { return false; }
-    free(d->lastText);
-    d->lastText = (char *)event->text;
-    if (windowDeliveredValue(event)) { d->accessibilityValuePending = false; }
-    return true;
 }
 
 static uint32_t windowBindGlobal(BtrcWaylandDisplay *d, uint32_t name, const char *protocol,
@@ -276,48 +212,6 @@ static uint32_t windowBind(BtrcWaylandDisplay *display, uint32_t name, const cha
     return windowBindGlobal(display, name, protocol, 1, display, GLOBAL_PLAIN);
 }
 
-BtrcWaylandDisplay *btrcWaylandDisplayOpen(void) {
-    BtrcWaylandDisplay *d = calloc(1, sizeof(*d));
-    if (!d) { return NULL; }
-    if (pthread_mutex_init(&d->queueLock, NULL) != 0) { free(d); return NULL; }
-    d->wire = btrcWaylandConnect();
-    if (!d->wire) { pthread_mutex_destroy(&d->queueLock); free(d); return NULL; }
-    d->queue = newEventQueue();
-    if (!d->queue) { btrcWaylandDisconnect(d->wire); pthread_mutex_destroy(&d->queueLock); free(d); return NULL; }
-    d->registry = btrcWaylandObject(d->wire, "wl_registry", d, registryEvent, 0);
-    if (!d->registry || !btrcWaylandSend(d->wire, 1, 1, "u", d->registry) || !btrcWaylandRoundtrip(d->wire, 5000) ||
-        !d->compositor || !d->shm || !d->shell || !btrcWaylandRoundtrip(d->wire, 5000) ||
-        (d->colorManager && !btrcWaylandRoundtrip(d->wire, 5000))) {
-        btrcWaylandDisplayClose(d);
-        errno = EPROTO;
-        return NULL;
-    }
-    return d;
-}
-
-int btrcWaylandDisplayPoll(BtrcWaylandDisplay *d, int timeout) {
-    if (d->failed) { return -1; }
-    /* Modal, clipboard and normal event loops all poll this display. An
-     * assistive action can complete the caller's wait without a queued event. */
-    int dispatched = 0;
-    if (d->accessibilityService) { d->wire->accessibility = d->accessibilityService(&dispatched, &timeout); }
-    int result = btrcWaylandPoll(d->wire, btrcWaylandRepeatTimeout(d, dispatched ? 0 : timeout));
-    if (result < 0) { return -1; }
-    if (result == 2 && !btrcWaylandQueueEvent(d, (BtrcShimEvent){.type = BTRC_SHIM_EVENT_USER})) { return -1; }
-    btrcWaylandClipboardTransfers(d);
-    int repeated = btrcWaylandSendRepeats(d);
-    if (repeated < 0) { return repeated; }
-    if (result) { return result; }
-    return repeated ? repeated : dispatched;
-}
-
-bool btrcWaylandDisplayWake(BtrcWaylandDisplay *d) { return btrcWaylandWake(d->wire); }
-
-const char *btrcWaylandDisplayError(BtrcWaylandDisplay *d) {
-    return d->failed ? "Wayland window or event allocation failed" : btrcWaylandError(d->wire);
-}
-
-
 static unsigned long long monotonicTicksNS(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -336,37 +230,4 @@ void *btrcWaylandGPUViewDisplay(BtrcWaylandGPUView *view) {
 
 void *btrcWaylandGPUViewSurface(BtrcWaylandGPUView *view) {
     return btrcWaylandGPUProxy(view->window->display->wire->gpu, view->surface);
-}
-
-void btrcWaylandWindowDestroy(BtrcWaylandWindow *w) {
-    if (!w) { return; }
-    BtrcWaylandDisplay *d = w->display;
-    windowDetach(w);
-    btrcWaylandSeatForget(d, w);
-    w->displayFrameActive = false;
-    windowCancelFrames(w);
-    btrcWaylandCursorDestroyBuffer(d, w->customCursorImage.buffer);
-    free(w->customCursorSource.rgba);
-    windowReleaseSurface(w);
-}
-
-void btrcWaylandDisplayClose(BtrcWaylandDisplay *d) {
-    if (!d) { return; }
-    while (d->windows) { btrcWaylandWindowDestroy(d->windows); }
-    while (d->outputs) { removeOutput(d, d->outputs->name); }
-    destroyRequest(d->wire, d->colorManager, 0);
-    destroyRequest(d->wire, d->effectManager, 0);
-    btrcWaylandRetire(d->wire, d->blurManager);
-    destroyRequest(d->wire, d->fractionalScaleManager, 0);
-    destroyRequest(d->wire, d->viewporter, 0);
-    btrcWaylandSeatsClose(d);
-    destroyRequest(d->wire, d->pointerConstraints, 0);
-    destroyRequest(d->wire, d->relativePointerManager, 0);
-    destroyRequest(d->wire, d->shortcutsInhibitManager, 0);
-    btrcWaylandClipboardStop(d);
-    btrcWaylandDisplayFlush(d);
-    free(d->lastText);
-    btrcWaylandDisconnect(d->wire);
-    pthread_mutex_destroy(&d->queueLock);
-    free(d);
 }

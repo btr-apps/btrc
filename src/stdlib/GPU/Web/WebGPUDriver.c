@@ -532,7 +532,7 @@ EM_JS(void, btrcWgInstallBatches, (void), {
 	G.batchBegin = function(devId, errorPtr) {
 		var dev = G.get(devId);
 		if (dev.lost) { return G.fail(errorPtr, 6, dev.lost); }
-		return G.put({ kind: "batch", dev: dev, commands: [], uses: new Map(), writes: null, occlusions: new Map(), held: new Set(), chunks: [], chunk: null, dedicated: [] });
+		return G.put({ kind: "batch", dev: dev, commands: [], uses: new Map(), writes: null, held: new Set(), chunks: [], chunk: null, dedicated: [] });
 	};
 	/* Keeps a buffer or texture the batch records alive until the batch is
 	 * discarded or its work is done, whenever the caller destroys it. */
@@ -808,15 +808,10 @@ EM_JS(void, btrcWgInstallPasses, (void), {
 					descriptor.depthStencilAttachment.stencilClearValue = depth.stencilClear;
 				}
 			}
+			E.queryPool = occlusion;
 			if (occlusion) { descriptor.occlusionQuerySet = occlusion.gpu; }
 			E.render = E.commands().beginRenderPass(descriptor);
 			E.indexFormat = null;
-		});
-	};
-	G.renderEnd = function(batchId) {
-		G.get(batchId).commands.push(function(E) {
-			if (E.render) { E.render.end(); }
-			E.render = null;
 		});
 	};
 })
@@ -920,11 +915,11 @@ EM_JS(void, btrcWgInstallEncode, (void), {
 			E.compute = null;
 		};
 		var downloads = [];
+		E.downloads = downloads;
 		/* The host's changes reach the device before the commands. */
 		batch.uses.forEach(function(use, buffer) { G.flush(buffer); });
 		batch.commands.forEach(function(command) { command(E); });
 		E.endCompute();
-		G.resolveOcclusions(E, batch, downloads);
 		if (batch.readbacks) {
 			batch.readbacks.forEach(function(copy) {
 				if (!copy.buffer.mirror) { return; }
@@ -955,6 +950,11 @@ EM_JS(void, btrcWgInstallSubmit, (void), {
 		}
 		if (dev.lost) { failure = { status: 6, message: dev.lost }; }
 		downloads.forEach(function(download) {
+			if (!download.staging) {
+				var mirror = download.buffer.mirror;
+				if (!failure && mirror) { HEAPU8.fill(0, mirror + download.begin, mirror + download.end); }
+				return;
+			}
 			if (!download.mapped) {
 				download.staging.destroy();
 				if (!failure) { failure = { status: 10, message: "WebGPU: the browser could not map a readback buffer" }; }
@@ -992,6 +992,7 @@ EM_JS(void, btrcWgInstallSubmit, (void), {
 		var quiet = function(promise) { return promise.then(function(value) { return value; }, function(error) { return error; }); };
 		var waits = [quiet(dev.device.popErrorScope()), quiet(dev.device.popErrorScope()), quiet(dev.device.popErrorScope()), quiet(dev.queue.onSubmittedWorkDone())];
 		downloads.forEach(function(download) {
+			if (!download.staging) { return; }
 			waits.push(download.staging.mapAsync(GPUMapMode.READ, 0, download.length).then(function() { download.mapped = true; }, function() {}));
 		});
 		var done = Promise.all(waits).then(function(results) {
@@ -1141,48 +1142,44 @@ EM_JS(void, btrcWgInstallOcclusion, (void), {
 		pool.mirror = 0;
 		G.doom(pool);
 	};
-	G.batchOcclusionReset = function(batchId, poolId, first, count) {
-		var batch = G.get(batchId);
-		var pool = G.get(poolId);
+	G.batchOcclusionReset = function(batchId, poolId, begin, end) {
+		var batch = G.get(batchId), pool = G.get(poolId);
 		G.hold(batch, pool);
-		batch.commands.push(function() {
-			if (pool.alive && pool.mirror) { HEAPU8.fill(0, pool.mirror + first * 8, pool.mirror + (first + count) * 8); }
+		/* Apply resets in order with pass results once the fence settles. */
+		batch.commands.push(function(E) {
+			E.downloads.push({ buffer: pool, staging: null, begin: begin, end: end });
 		});
 	};
-	G.batchOcclusionBegin = function(batchId, poolId, slot) {
-		var batch = G.get(batchId);
-		var pool = G.get(poolId);
-		G.hold(batch, pool);
-		var set = batch.occlusions.get(pool);
-		if (!set) {
-			set = new Set();
-			batch.occlusions.set(pool, set);
-		}
-		set.add(slot);
-		batch.commands.push(function(E) { E.render.beginOcclusionQuery(slot); });
+	G.batchOcclusionBegin = function(batchId, slot) {
+		G.get(batchId).commands.push(function(E) { E.render.beginOcclusionQuery(slot); });
 	};
 	G.batchOcclusionEnd = function(batchId) {
 		G.get(batchId).commands.push(function(E) { E.render.endOcclusionQuery(); });
 	};
-	G.resolveOcclusions = function(E, batch, downloads) {
-		batch.occlusions.forEach(function(slotSet, pool) {
-			var slots = Array.from(slotSet).sort(function(a, b) { return a - b; });
-			var i = 0;
-			while (i < slots.length) {
-				var start = slots[i];
-				var end = start + 1;
-				i++;
-				while (i < slots.length && slots[i] === end) { end++; i++; }
-				var begin = start * 8;
-				var length = (end - start) * 8;
-				/* Resolve destinations must be 256-byte aligned. The immediate
-				 * staging copy frees offset zero for the next run. */
-				E.commands().resolveQuerySet(pool.gpu, start, end - start, pool.resolveBuffer, 0);
-				var staging = G.staging(batch.dev, length);
-				E.commands().copyBufferToBuffer(pool.resolveBuffer, 0, staging, 0, length);
-				downloads.push({ buffer: pool, staging: staging, offset: begin, begin: begin, end: begin + length, length: length, mapped: false });
-			}
+	G.renderEnd = function(batchId, pointer, count) {
+		var at = pointer >>> 2;
+		var runs = count ? HEAPU32.slice(at, at + count) : null;
+		G.get(batchId).commands.push(function(E) {
+			if (E.render) { E.render.end(); }
+			E.render = null;
+			if (runs) { G.resolveOcclusions(E, runs); }
+			E.queryPool = null;
 		});
+	};
+	G.resolveOcclusions = function(E, runs) {
+		var pool = E.queryPool;
+		if (!pool.alive) { return; }
+		var encoder = E.commands();
+		for (var i = 0; i < runs.length; i++) {
+			var start = runs[i] & 65535, count = runs[i] >>> 16;
+			var begin = start * 8, length = count * 8;
+			/* WebGPU requires a 256-byte aligned destination. Each staging
+			 * copy consumes the previous resolve before reusing offset zero. */
+			encoder.resolveQuerySet(pool.gpu, start, count, pool.resolveBuffer, 0);
+			var staging = G.staging(E.dev, length);
+			encoder.copyBufferToBuffer(pool.resolveBuffer, 0, staging, 0, length);
+			E.downloads.push({ buffer: pool, staging: staging, offset: begin, begin: begin, end: begin + length, length: length, mapped: false });
+		}
 	};
 })
 
@@ -1218,7 +1215,7 @@ EM_JS(void, btrcWgCopyTexture, (int batch, const uint32_t* source, const uint32_
 EM_JS(void, btrcWgCopyTexels, (int batch, int buffer, const uint32_t* region, double offset, double bytesPerRow, double rowsPerImage, double end, int rows, int toTexture), { Module.btrcGpu.copyTexels(batch, buffer, region, offset, bytesPerRow, rowsPerImage, end, rows, toTexture); })
 EM_JS(void, btrcWgGenerateMipmaps, (int batch, int texture), { Module.btrcGpu.generateMipmaps(batch, texture); })
 EM_JS(void, btrcWgRenderBegin, (int batch, const uint32_t* words, const float* clears, double clearDepth), { Module.btrcGpu.renderBegin(batch, words, clears, clearDepth); })
-EM_JS(void, btrcWgRenderEnd, (int batch), { Module.btrcGpu.renderEnd(batch); })
+EM_JS(void, btrcWgRenderEnd, (int batch, const uint32_t* runs, int count), { Module.btrcGpu.renderEnd(batch, runs, count); })
 EM_JS(void, btrcWgSetViewport, (int batch, double x, double y, double width, double height, double minDepth, double maxDepth), { Module.btrcGpu.setViewport(batch, x, y, width, height, minDepth, maxDepth); })
 EM_JS(void, btrcWgSetScissor, (int batch, double x, double y, double width, double height), { Module.btrcGpu.setScissor(batch, x, y, width, height); })
 EM_JS(void, btrcWgSetStencilReference, (int batch, double reference), { Module.btrcGpu.setStencilReference(batch, reference); })
@@ -1235,8 +1232,8 @@ EM_JS(int, btrcWgSurfaceAcquire, (int surface, uint32_t* size, BtrcGpuError* err
 EM_JS(void, btrcWgSurfaceDestroy, (int surface), { Module.btrcGpu.surfaceDestroy(surface); })
 EM_JS(int, btrcWgOcclusionPoolCreate, (int device, int count, uint64_t* mirror, BtrcGpuError* error), { return Module.btrcGpu.occlusionPoolCreate(device, count, mirror, error); })
 EM_JS(void, btrcWgOcclusionPoolDestroy, (int pool), { Module.btrcGpu.occlusionPoolDestroy(pool); })
-EM_JS(void, btrcWgBatchOcclusionReset, (int batch, int pool, int first, int count), { Module.btrcGpu.batchOcclusionReset(batch, pool, first, count); })
-EM_JS(void, btrcWgBatchOcclusionBegin, (int batch, int pool, int slot), { Module.btrcGpu.batchOcclusionBegin(batch, pool, slot); })
+EM_JS(void, btrcWgBatchOcclusionReset, (int batch, int pool, int begin, int end), { Module.btrcGpu.batchOcclusionReset(batch, pool, begin, end); })
+EM_JS(void, btrcWgBatchOcclusionBegin, (int batch, int slot), { Module.btrcGpu.batchOcclusionBegin(batch, slot); })
 EM_JS(void, btrcWgBatchOcclusionEnd, (int batch), { Module.btrcGpu.batchOcclusionEnd(batch); })
 
 /* Only the first write links a buffer. Drain the list synchronously without

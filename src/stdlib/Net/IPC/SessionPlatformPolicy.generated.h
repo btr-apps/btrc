@@ -13,6 +13,10 @@ typedef struct BtrcIpcListener BtrcIpcListener;
 #define BTRC_FWD_BtrcIpcWaitSet
 typedef struct BtrcIpcWaitSet BtrcIpcWaitSet;
 #endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
 #ifndef BTRC_FWD_btrc_Span_int
 #define BTRC_FWD_btrc_Span_int
 typedef struct btrc_Span_int btrc_Span_int;
@@ -20,6 +24,10 @@ typedef struct btrc_Span_int btrc_Span_int;
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
 #endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0
@@ -50,6 +58,20 @@ enum {
     WAIT_SLOTS = 64
 };
 
+enum {
+    WRITER_WAIT = (-1),
+    WRITER_UNAVAILABLE = 0,
+    WRITER_RESERVED = 1
+};
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_Span_int
 #define BTRC_DECL_btrc_Span_int
 struct btrc_Span_int {
@@ -62,6 +84,14 @@ struct btrc_Span_int {
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
 struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 {
     const int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
     size_t length;
 };
 #endif
@@ -128,6 +158,8 @@ struct BtrcIpcWaitSet {
 };
 
 static inline int clearStaleSocket(BtrcIpcListener* listener, const char* path, int* systemError);
+static inline bool copyEndpoint(char* destination, size_t capacity, const char* path, size_t length);
+static inline int inspectionResult(int status, int listening);
 static inline size_t endpointLength(const char* path, int listening, int* errorKind, int* systemError);
 static inline BtrcIpcListener* listenerPrepare(const char* path, size_t length, int* systemError);
 BtrcIpcListener* btrcIpcListen(const char* path, int backlog, int* errorKind, int* systemError);
@@ -138,6 +170,7 @@ int btrcIpcListenerAccept(BtrcIpcListener* listener, int* errorKind, int* system
 int btrcIpcConnect(const char* path, int timeoutMilliseconds, int* errorKind, int* systemError);
 void btrcIpcDescriptorClose(int descriptor);
 void btrcIpcPlatformClose(int descriptor);
+static inline uint64_t waitDeadline(int timeoutMilliseconds);
 static inline int waitForEvents(void* entries, int count, int timeoutMilliseconds, int* systemError);
 static inline int waitOnSocket(void* entry, int64_t descriptor, int writing, int timeoutMilliseconds, int* systemError);
 BtrcIpcWaitSet* btrcIpcWaitSetOpen(void);
@@ -145,6 +178,8 @@ void btrcIpcWaitSetClose(BtrcIpcWaitSet* set);
 void btrcIpcWaitSetWake(BtrcIpcWaitSet* set);
 static inline int waitOnSet(void* entries, BtrcIpcWaitSet* set, const int* descriptors, int count, unsigned long long writable, int timeoutMilliseconds);
 int btrcIpcWaitSetWait(BtrcIpcWaitSet* set, const int* descriptors, int count, int timeoutMilliseconds);
+static inline int configuredDescriptor(int descriptor, int* systemError);
+static inline int publishPair(int reader, int writer, bool ready, int* first, int* second);
 int btrcIpcSessionPairDescriptors(int* first, int* second, int* systemError);
 void* btrcIpcPlatformPeerOpen(int descriptor, int* failed, int* systemError);
 static inline int temporaryPair(void* pollSlot, const char* path, int* first, int* second, int* bound, int* systemError);
@@ -155,10 +190,13 @@ int btrcIpcPlatformReceive(int descriptor, char* buffer, int capacity, long long
 static inline bool packDescriptors(unsigned char* destination, const long long* handles, int count);
 static inline int descriptorFrom(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes);
 static inline bool collectDescriptors(const unsigned char* data, size_t bytes, long long* handles, int room, int* count);
+static inline int reserveWriter(int* busy, int timeoutMilliseconds, int waitError);
 BtrcIpcLock* btrcIpcPlatformLockOpen(void);
 void btrcIpcPlatformLockClose(BtrcIpcLock* lock);
+static inline bool SessionPlatformPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
 static inline bool SessionPlatformPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
 static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 SessionPlatformPolicy___btrc_span_rt_as_bytes_btrc_Span_int(btrc_Span_int span);
+static inline btrc_Span_char SessionPlatformPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
 static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 SessionPlatformPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
 
 static inline int clearStaleSocket(BtrcIpcListener* listener, const char* path, int* systemError) {
@@ -191,6 +229,26 @@ static inline int clearStaleSocket(BtrcIpcListener* listener, const char* path, 
     return BTRC_IPC_ENDPOINT_OK;
 }
 
+static inline bool copyEndpoint(char* destination, size_t capacity, const char* path, size_t length) {
+    if (length >= capacity) {
+        return false;
+    }
+    btrc_Span_char output = (btrc_Span_char){.data = destination, .length = capacity};
+    btrc_Span_char __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    btrc_Span_char __btrc_span_4;
+    size_t __btrc_span_index_5;
+    return (((__btrc_call_operand_1 = SessionPlatformPolicy___btrc_span_try_slice_btrc_Span_char(output, 0, length, NULL)), (__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = path, .length = length}), (__btrc_call_result_3 = SessionPlatformPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)), __btrc_call_result_3) && ((__btrc_span_4 = output), (__btrc_span_index_5 = length), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = ((char)0)), true) : false)));
+}
+
+static inline int inspectionResult(int status, int listening) {
+    if (status == 1) {
+        return BTRC_IPC_ENDPOINT_OK;
+    }
+    return (((status == 0) && (listening == 0)) ? BTRC_IPC_ENDPOINT_ABSENT : BTRC_IPC_ENDPOINT_INSECURE);
+}
+
 static inline size_t endpointLength(const char* path, int listening, int* errorKind, int* systemError) {
     (void)(((*systemError) = 0));
     (void)(((*errorKind) = BTRC_IPC_ENDPOINT_INVALID));
@@ -198,10 +256,18 @@ static inline size_t endpointLength(const char* path, int listening, int* errorK
         return 0;
     }
     size_t capacity = pathCapacity();
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 name = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = path, .length = capacity};
     size_t length = 0;
     size_t parent = 1;
-    while ((length < capacity) && (((int)path[length]) != ((int)0))) {
-        if ((length > ((size_t)0)) && (path[length] == '/')) {
+    while (length < name.length) {
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_1;
+        uint64_t __btrc_span_index_2;
+        char __btrc_span_fallback_3;
+        char c = ((__btrc_span_1 = name), (__btrc_span_index_2 = length), (__btrc_span_fallback_3 = ((char)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+        if (((int)c) == ((int)0)) {
+            break;
+        }
+        if ((length > ((size_t)0)) && (c == '/')) {
             (void)((parent = length));
         }
         (void)((length++));
@@ -209,14 +275,20 @@ static inline size_t endpointLength(const char* path, int listening, int* errorK
     if ((length < ((size_t)2)) || (length == capacity)) {
         return 0;
     }
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = privateDirectoryRequired()));
-    if (__btrc_call_result_1 && ((path[0] != '/') || (path[(length - ((size_t)1))] == '/'))) {
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_4;
+    uint64_t __btrc_span_index_5;
+    char __btrc_span_fallback_6;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_7;
+    uint64_t __btrc_span_index_8;
+    char __btrc_span_fallback_9;
+    bool __btrc_call_result_10;
+    (void)((__btrc_call_result_10 = privateDirectoryRequired()));
+    if (__btrc_call_result_10 && ((((__btrc_span_4 = name), (__btrc_span_index_5 = 0), (__btrc_span_fallback_6 = ((char)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6)) != '/') || (((__btrc_span_7 = name), (__btrc_span_index_8 = (length - ((size_t)1))), (__btrc_span_fallback_9 = ((char)0)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9)) == '/'))) {
         return 0;
     }
-    int __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = checkPath(path, parent, listening, systemError)));
-    (void)(((*errorKind) = __btrc_call_result_2));
+    int __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = checkPath(path, parent, listening, systemError)));
+    (void)(((*errorKind) = __btrc_call_result_11));
     return length;
 }
 
@@ -370,21 +442,25 @@ void btrcIpcPlatformClose(int descriptor) {
     return;
 }
 
-static inline int waitForEvents(void* entries, int count, int timeoutMilliseconds, int* systemError) {
-    int wait = ((timeoutMilliseconds < 0) ? (-1) : timeoutMilliseconds);
+static inline uint64_t waitDeadline(int timeoutMilliseconds) {
     uint64_t __btrc_call_operand_1;
     uint64_t __btrc_call_operand_2;
     uint64_t __btrc_call_result_3;
     uint64_t __btrc_cond_value_4;
-    if (wait > 0) {
+    if (timeoutMilliseconds > 0) {
         (void)((__btrc_call_operand_1 = btrcIpcPlatformNowMilliseconds()));
-        (void)((__btrc_call_operand_2 = ((uint64_t)wait)));
+        (void)((__btrc_call_operand_2 = ((uint64_t)timeoutMilliseconds)));
         (void)((__btrc_call_result_3 = (__btrc_call_operand_1 + __btrc_call_operand_2)));
         __btrc_cond_value_4 = __btrc_call_result_3;
     } else {
         __btrc_cond_value_4 = ((uint64_t)0);
     }
-    uint64_t deadline = __btrc_cond_value_4;
+    return __btrc_cond_value_4;
+}
+
+static inline int waitForEvents(void* entries, int count, int timeoutMilliseconds, int* systemError) {
+    int wait = ((timeoutMilliseconds < 0) ? (-1) : timeoutMilliseconds);
+    uint64_t deadline = waitDeadline(wait);
     while (true) {
         int ready = pollRun(entries, count, wait, systemError);
         if (ready != (-2)) {
@@ -531,6 +607,33 @@ int btrcIpcWaitSetWait(BtrcIpcWaitSet* set, const int* descriptors, int count, i
     return __btrc_call_result_1;
 }
 
+static inline int configuredDescriptor(int descriptor, int* systemError) {
+    if (descriptor < 0) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = transferError()));
+        (void)(((*systemError) = __btrc_call_result_1));
+        return (-1);
+    }
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = configurePeer(descriptor, systemError)));
+    if (__btrc_call_result_2 == 0) {
+        return descriptor;
+    }
+    (void)(btrcIpcDescriptorClose(descriptor));
+    return (-1);
+}
+
+static inline int publishPair(int reader, int writer, bool ready, int* first, int* second) {
+    if (!ready) {
+        (void)(btrcIpcDescriptorClose(reader));
+        (void)(btrcIpcDescriptorClose(writer));
+        return (-1);
+    }
+    (void)(((*first) = reader));
+    (void)(((*second) = writer));
+    return 0;
+}
+
 int btrcIpcSessionPairDescriptors(int* first, int* second, int* systemError) {
     int reader = (-1);
     int writer = (-1);
@@ -539,27 +642,23 @@ int btrcIpcSessionPairDescriptors(int* first, int* second, int* systemError) {
         return (-1);
     }
     bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(status == 0)));
-    if (__btrc_cond_value_1) {
+    __btrc_cond_value_1 = (!(!(status > 0)));
+    if (!__btrc_cond_value_1) {
         bool __btrc_cond_value_2;
         int __btrc_call_result_3;
         (void)((__btrc_call_result_3 = configurePeer(reader, systemError)));
-        __btrc_cond_value_2 = (!(!(__btrc_call_result_3 != 0)));
-        if (!__btrc_cond_value_2) {
+        __btrc_cond_value_2 = (!(!(__btrc_call_result_3 == 0)));
+        if (__btrc_cond_value_2) {
             int __btrc_call_result_4;
             (void)((__btrc_call_result_4 = configurePeer(writer, systemError)));
-            __btrc_cond_value_2 = (!(!(__btrc_call_result_4 != 0)));
+            __btrc_cond_value_2 = (!(!(__btrc_call_result_4 == 0)));
         }
         __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
     }
-    if (__btrc_cond_value_1) {
-        (void)(btrcIpcDescriptorClose(reader));
-        (void)(btrcIpcDescriptorClose(writer));
-        return (-1);
-    }
-    (void)(((*first) = reader));
-    (void)(((*second) = writer));
-    return 0;
+    bool ready = __btrc_cond_value_1;
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = publishPair(reader, writer, ready, first, second)));
+    return __btrc_call_result_5;
 }
 
 void* btrcIpcPlatformPeerOpen(int descriptor, int* failed, int* systemError) {
@@ -813,6 +912,17 @@ static inline bool collectDescriptors(const unsigned char* data, size_t bytes, l
     return (!overflow);
 }
 
+static inline int reserveWriter(int* busy, int timeoutMilliseconds, int waitError) {
+    if (waitError != 0) {
+        return WRITER_UNAVAILABLE;
+    }
+    if ((*busy) != 0) {
+        return ((timeoutMilliseconds == 0) ? WRITER_UNAVAILABLE : WRITER_WAIT);
+    }
+    (void)(((*busy) = 1));
+    return WRITER_RESERVED;
+}
+
 BtrcIpcLock* btrcIpcPlatformLockOpen(void) {
     size_t __btrc_call_result_1;
     (void)((__btrc_call_result_1 = lockBytes()));
@@ -838,6 +948,20 @@ void btrcIpcPlatformLockClose(BtrcIpcLock* lock) {
     return;
 }
 
+static inline bool SessionPlatformPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
 static inline bool SessionPlatformPolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src) {
     if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
         return false;
@@ -857,6 +981,19 @@ static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k
         (void)(__builtin_trap());
     }
     return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((unsigned char*)((void*)span.data)), .length = (span.length * sizeof(int))};
+}
+
+static inline btrc_Span_char SessionPlatformPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }
 
 static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 SessionPlatformPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {

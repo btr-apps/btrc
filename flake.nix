@@ -76,10 +76,8 @@
           ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
             # Keep Darwin's cc/c++/CC/CXX on clang; expose gcc/g++/gcov by name only.
             clang (darwinGcc pkgs)
-            # Real SDKs the macOS-only native-interop proofs link through
-            # pkg-config: the C++ owner proof (pugixml) and the owned-output
-            # proof (sqlite3). Both suites skip off macOS before probing them.
-            pugixml sqlite.dev
+            # The macOS C++ ownership fixture links through pkg-config.
+            pugixml
           ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
             gcc15 clang (namedGcc16 pkgs)
             bubblewrap
@@ -312,7 +310,7 @@
         # without realizing pytest, LSP, GPU or editor development packages.
         macos-release = pkgs.mkShell ({
           inherit (defaultShell) hardeningDisable;
-          packages = (with pkgs; [ python314 clang zig_0_16 gnumake git sqlite ]) ++ [
+          packages = (with pkgs; [ python314 clang zig_0_16 gnumake git ]) ++ [
             (darwinGcc pkgs)
             self.packages.${system}.btrc-build-shell
           ];
@@ -607,7 +605,12 @@
               "$out/include" \
               "$out/lib/pkgconfig" \
               "$licenseRoot/third-party/vulkan-headers"
-            install -m 0644 src/runtime/gpu/btrc_gpu_driver.h "$out/include/"
+            # Install the same declarations the in-tree front and backends include.
+            test -s src/runtime/gpu/DriverTypes.generated.h
+            sed '/^#include "DriverTypes[.]generated[.]h"/ {
+              r src/runtime/gpu/DriverTypes.generated.h
+              d
+            }' src/runtime/gpu/btrc_gpu_driver.h > "$out/include/btrc_gpu_driver.h"
             # Keep the public, runtime-free headers individually relocatable.
             for stem in src/stdlib/GPU/AssetResidency src/stdlib/Media/Image/ImageDecode; do
               name=$(basename "$stem")
@@ -714,10 +717,6 @@
           runtimeInputs = [ pkgs.python314 pkgs.stdenv.cc pkgs.pkg-config ];
           text = ''
             export PYTHONPATH="${nativePlanSource}"
-            ${lib.optionalString isDarwin ''
-              export BTRC_DARWIN_SQLITE_INCLUDE="''${BTRC_DARWIN_SQLITE_INCLUDE:-${pkgs.sqlite.dev}/include}"
-              export BTRC_DARWIN_SQLITE_LIB="''${BTRC_DARWIN_SQLITE_LIB:-${pkgs.sqlite.out}/lib}"
-            ''}
             exec ${pkgs.python314}/bin/python3 -P -m src.runtime.link_plan.native_plan "$@"
           '';
         };
@@ -847,7 +846,6 @@
           src = buildToolSource;
           strictDeps = true;
           nativeBuildInputs = [ btrcpy nativePlan ];
-          buildInputs = lib.optionals isDarwin [ pkgs.sqlite ];
           buildPhase = ''
             runHook preBuild
             export BTRC_STATE_DIR="$TMPDIR/btrc-state"
@@ -881,7 +879,6 @@
           src = goalsToolSource;
           strictDeps = true;
           nativeBuildInputs = [ btrcpy nativePlan ];
-          buildInputs = lib.optionals isDarwin [ pkgs.sqlite ];
           buildPhase = ''
             runHook preBuild
             export BTRC_STATE_DIR="$TMPDIR/btrc-state"
@@ -924,7 +921,6 @@
           src = uiPreviewSource;
           strictDeps = true;
           nativeBuildInputs = [ btrcpy nativePlan ];
-          buildInputs = lib.optionals isDarwin [ pkgs.sqlite ];
           buildPhase = ''
             runHook preBuild
             export BTRC_STATE_DIR="$TMPDIR/btrc-state"

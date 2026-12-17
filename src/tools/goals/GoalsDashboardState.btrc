@@ -146,7 +146,7 @@ class DashboardCommand implements ICommand {
 class GoalsDashboardState {
 	/// Workspace or multi-repo root directory.
 	public string rootDir;
-	/// Local SQLite telemetry store path.
+	/// Local event file path.
 	public string dbPath;
 	/// Discovered repositories.
 	public Vector<GoalRepoEntry> repos = [];

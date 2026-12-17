@@ -593,7 +593,6 @@ bool btrcWebDequeue(struct BtrcWebEventQueue* queue, struct BtrcWebDomEventRecor
 }
 
 struct BtrcWebDomMenuItem {
-	int parentRow;
 	int kind;
 	int actionId;
 	bool enabled;
@@ -651,10 +650,11 @@ void btrcWebAppendMenuRow(struct BtrcWebDomMenu* menu, int parentRow,
 	int kind, int actionId, const char* title, bool enabled, bool checked, const char* key,
 	int modifiers, const char* shortcut, int standardAction) {
 	struct BtrcWebDomMenuItem* row = &menu->items[menu->itemCount];
-	row->parentRow = parentRow;
 	row->kind = kind;
 	row->actionId = actionId;
-	row->enabled = enabled;
+	// Parents are validated before append and rows remain immutable. Inherit
+	// disabled state once for both keyboard shortcuts and browser navigation.
+	row->enabled = enabled && (parentRow == 0 || menu->items[parentRow - 1].enabled);
 	row->checked = checked;
 	row->modifiers = modifiers;
 	row->keyCode = webKeyCodeFromName(key);
@@ -665,19 +665,6 @@ void btrcWebAppendMenuRow(struct BtrcWebDomMenu* menu, int parentRow,
 	menu->itemCount++;
 }
 
-// A parent must precede the child. A strictly decreasing walk accepts every
-// constructible nesting depth and cannot loop on corrupt parent references.
-@noThrow
-bool webMenuRowEffectivelyEnabled(const struct BtrcWebDomMenu* menu, int index) {
-	if (menu == (const struct BtrcWebDomMenu*)0 || index < 0 || index >= menu->itemCount) { return false; }
-	while (index >= 0) {
-		const struct BtrcWebDomMenuItem* row = &menu->items[index];
-		if (!row->enabled || row->parentRow < 0 || row->parentRow > index) { return false; }
-		index = row->parentRow - 1;
-	}
-	return true;
-}
-
 @noThrow
 int btrcWebShortcutRow(const struct BtrcWebDomMenu* menu, int keyCode, int modifiers, int actionKind, int editKind) {
 	if (menu == (const struct BtrcWebDomMenu*)0 || !menu->presented || keyCode <= 0) { return -1; }
@@ -685,7 +672,7 @@ int btrcWebShortcutRow(const struct BtrcWebDomMenu* menu, int keyCode, int modif
 		const struct BtrcWebDomMenuItem* item = &menu->items[i];
 		if (item->keyCode != keyCode || item->modifiers != modifiers) { continue; }
 		if (item->kind != editKind && (item->kind != actionKind || item->actionId <= 0)) { continue; }
-		if (webMenuRowEffectivelyEnabled(menu, i)) { return i; }
+		if (item->enabled) { return i; }
 	}
 	return -1;
 }
@@ -1418,14 +1405,27 @@ bool webPaintNode(unsigned char* pixels, int width, int height, struct BtrcWebDo
 	return true;
 }
 
+// A sheet belongs to its presenting window even when hosted by document.body.
+// Continue past the first explicit theme to reject cycles before reparenting.
+@noThrow @realtime
+int webAncestorAppearance(Span<struct BtrcWebDomNode> nodes, int parent, int child) {
+	int appearance = WEB_APPEARANCE_SYSTEM;
+	for (size_t depth = 0; depth < nodes.length; depth++) {
+		if (parent == 0) { return appearance; }
+		if (parent == child || parent < 0 || (size_t)parent >= nodes.length) { return -1; }
+		size_t index = (size_t)parent;
+		if (!nodes[index].active) { return -1; }
+		if (appearance == WEB_APPEARANCE_SYSTEM) { appearance = nodes[index].appearance; }
+		parent = nodes[index].isSheet ? nodes[index].sheetParentId : nodes[index].parentId;
+	}
+	return -1;
+}
+
 @noThrow
 void webComposite(struct BtrcWebDomNode* nodes, int root, struct WebCaptureLayers* layers,
 	unsigned char* pixels, int width, int height, double scale) {
-	bool inheritedDark = false;
-	for (int parent = nodes[root].parentId; parent > 0; parent = nodes[parent].parentId) {
-		if (nodes[parent].appearance == WEB_LIGHT) { break; }
-		if (nodes[parent].appearance == WEB_DARK) { inheritedDark = true; break; }
-	}
+	int parent = nodes[root].isSheet ? nodes[root].sheetParentId : nodes[root].parentId;
+	bool inheritedDark = webAncestorAppearance(Span(nodes, (size_t)WEB_DOM_MAX_ELEMENTS), parent, root) == WEB_DARK;
 	double x = 0.0;
 	double y = 0.0;
 	int id = root;
@@ -1486,6 +1486,7 @@ enum {
 	WEB_CANCEL = 15,
 	WEB_SLIDER_INPUT = 16,
 	WEB_SLIDER_COMMIT = 17,
+	WEB_SELECT_CHANGE = 18,
 	WEB_SLIDER_RESET = 32,
 	WEB_LIVE_RESIZE_START = 33,
 	WEB_LIVE_RESIZE_END = 34,
@@ -1658,15 +1659,16 @@ struct BtrcWebDomState {
 @noThrow void btrcJsElementCreate(int elementId, int kind, const char* textPtr, const char* selectorPtr);
 @noThrow void btrcJsElementDestroy(int elementId);
 @noThrow void btrcJsElementMountRoot(int elementId, int visible);
-@noThrow void btrcJsWindowPresentSheet(int windowId, int parentWindowId);
+@noThrow void btrcJsWindowPresentSheet(int windowId, int parentWindowId, int appearance);
 @noThrow void btrcJsWindowDismissSheet(int windowId);
-@noThrow void btrcJsWindowSetAppearance(int elementId, int appearance);
+@noThrow void btrcJsWindowSetAppearance(int elementId, int appearance, int local);
 @noThrow void btrcJsWindowSetDisplayFrameActive(int windowId, int active);
 @noThrow void btrcJsElementInsertChild(int parentId, int childId, int index);
 @noThrow void btrcJsElementRemoveChild(int parentId, int childId);
 @noThrow int btrcJsButtonSize(int elementId, int* outW, int* outH);
 @noThrow void btrcJsElementFocus(int elementId);
-@noThrow void btrcJsElementSetGridLayout(int elementId, int cols, int rows, double colGap, double rowGap);
+@noThrow void btrcJsGridSpacing(int elementId, double columns, double rows);
+@noThrow void btrcWebDomElementSetGridTracks(int elementId, const char* columns, const char* rows);
 @noThrow int btrcJsWaitForEvents(double timeoutMs);
 @noThrow void btrcJsWakeWaiter();
 @noThrow void btrcJsScheduleWakeAt(double delayMs);
@@ -1675,13 +1677,16 @@ struct BtrcWebDomState {
 @noThrow void btrcJsWindowSetBatchActive(int windowId, int active);
 @noThrow int btrcJsDialog(const char* titlePtr, const char* msgPtr, const char* labelsPtr, int count,
 	const char* cancelPtr, const char* defPtr, const char* phPtr);
-@noThrow void btrcJsMenuCreate(int menuId, int isBar);
-@noThrow void btrcJsMenuAddItem(int menuId, int parentRow, int kind, int actionId, const char* titlePtr, int enabled, int checked, const char* shortcutPtr, int standardAction);
+@noThrow void btrcJsMenuCreate(int menuId);
+@noThrow void btrcJsMenuAddItem(int menuId, int parentRow, int kind, int leaf, const char* titlePtr, int enabled, int checked, const char* shortcutPtr);
 @noThrow void btrcJsMenuInstallBar(int menuId);
 @noThrow void btrcJsMenuShowContext(int menuId, int anchorId, double x, double y);
 @noThrow void btrcJsMenuDismiss(int menuId);
 @noThrow void btrcJsMenuDestroy(int menuId);
-@noThrow int btrcJsPerformStandardEdit(int action);
+@noThrow int btrcJsExecEdit(const char* command);
+@noThrow int btrcJsSelectText();
+@noThrow int btrcJsPasteText();
+@noThrow int btrcJsCopySelection(int cut);
 @noThrow int btrcJsChooseFileSync(int requestId, int mode, const char* defaultNamePtr, const char* filtersPtr);
 @noThrow int btrcJsChooseFileAsync(int requestId, int mode, const char* defaultNamePtr, const char* filtersPtr);
 @noThrow int btrcJsDownloadFile(const char* pathPtr);
@@ -1884,6 +1889,21 @@ void webGesture(int id, int phase, double x, double y, double scale, int modifie
 	btrcWebDomPushEvent(WEB_MAGNIFY, id, x, y, 0.0, 0.0, 0, 0, modifiers, delta, phase, "");
 }
 
+@noThrow
+void webBrowserEvent(int kind, int id, double x, double y, double dx, double dy, int button,
+	int keyCode, int modifiers, double value, int data, bool hasText) {
+	if (kind == WEB_SELECT_CHANGE) {
+		struct BtrcWebDomNode* node = btrcWebDomNodeLookup(id);
+		if (node == null || (node->kind != WEB_SEGMENTED && node->kind != WEB_SELECT)) { return; }
+		bool segmented = node->kind == WEB_SEGMENTED;
+		if (data < (segmented ? 0 : -1) || data >= node->optionCount) { return; }
+		node->selectedIndex = data;
+		value = segmented ? (double)data : 0.0;
+	}
+	btrcWebDomPushEvent(kind, id, x, y, dx, dy, button, keyCode, modifiers, value, data,
+		hasText ? webScratch() : "");
+}
+
 // Restart the first-input marker even when the last drag never committed.
 @noThrow
 bool webSliderEvent(int id, int kind, double value, bool start, int modifiers) {
@@ -1965,9 +1985,10 @@ int webHandleKeyDown(int keyCode, int modifiers) {
 enum WebMenuKeyAction {
 	WEB_MENU_PASS = 0,
 	WEB_MENU_TAB = -1,
-	WEB_MENU_CLOSE = -2,
+	WEB_MENU_CLOSE_CHILD = -2,
 	WEB_MENU_ACTIVATE = -3,
-	WEB_MENU_CONSUME = -4
+	WEB_MENU_CONSUME = -4,
+	WEB_MENU_DISMISS = -5
 };
 
 @noThrow
@@ -1978,8 +1999,8 @@ int webMenuKey(int key, int index, int count, bool child, bool submenu) {
 	int last = count > 0 ? count : 1;
 	switch (key) {
 	case 9: return WEB_MENU_TAB;
-	case 27: return WEB_MENU_CLOSE;
-	case 37: return child ? WEB_MENU_CLOSE : WEB_MENU_PASS;
+	case 27: return child ? WEB_MENU_CLOSE_CHILD : WEB_MENU_DISMISS;
+	case 37: return child ? WEB_MENU_CLOSE_CHILD : WEB_MENU_PASS;
 	case 36: return 1;
 	case 35: return last;
 	case 38: return index > 0 ? index : last;
@@ -1997,7 +2018,7 @@ int webMenuBarKey(int key) {
 @noThrow
 void webMenuActivatedFromJs(int menuId, int rowIndex) {
 	struct BtrcWebDomMenu* menu = webMenuLookup(menuId);
-	if (webMenuRowEffectivelyEnabled(menu, rowIndex)) {
+	if (menu != null && menu->presented && rowIndex >= 0 && rowIndex < menu->itemCount && menu->items[rowIndex].enabled) {
 		webActivateItem(menu, rowIndex, 0, 0);
 	}
 }
@@ -2842,12 +2863,14 @@ void btrcWebDomElementMountRoot(int elementId, bool visible) {
 @noThrow
 bool btrcWebDomWindowPresentSheet(int windowId, int parentWindowId) {
 	struct BtrcWebDomNode* sheet = btrcWebDomNodeLookup(windowId);
-	struct BtrcWebDomNode* parent = btrcWebDomNodeLookup(parentWindowId);
-	if (sheet == null || parent == null || windowId == parentWindowId) { return false; }
+	if (sheet == null || parentWindowId <= 0) { return false; }
+	int inherited = webAncestorAppearance(Span(webState()->nodes, (size_t)WEB_DOM_MAX_ELEMENTS), parentWindowId, windowId);
+	if (inherited < 0) { return false; }
+	int appearance = sheet->appearance == WEB_APPEARANCE_SYSTEM ? inherited : sheet->appearance;
 	sheet->isSheet = true;
 	sheet->sheetParentId = parentWindowId;
 	sheet->visible = true;
-	btrcJsWindowPresentSheet(windowId, parentWindowId);
+	btrcJsWindowPresentSheet(windowId, parentWindowId, appearance);
 	return true;
 }
 
@@ -2884,7 +2907,11 @@ void btrcWebDomWindowSetAppearance(int elementId, int appearance) {
 		appearance = WEB_APPEARANCE_SYSTEM;
 	}
 	node->appearance = appearance;
-	btrcJsWindowSetAppearance(elementId, appearance);
+	if (node->isSheet && appearance == WEB_APPEARANCE_SYSTEM) {
+		int inherited = webAncestorAppearance(Span(webState()->nodes, (size_t)WEB_DOM_MAX_ELEMENTS), node->sheetParentId, elementId);
+		if (inherited >= 0) { appearance = inherited; }
+	}
+	btrcJsWindowSetAppearance(elementId, appearance, node->isSheet ? 1 : 0);
 }
 
 @noThrow
@@ -3050,25 +3077,26 @@ bool btrcWebDomElementButtonSize(int elementId, int* width, int* height) {
 
 @noThrow
 void btrcWebDomElementSetGridLayout(int elementId, int columns, int rows, double columnSpacing, double rowSpacing) {
-	struct BtrcWebDomNode* node = btrcWebDomNodeLookup(elementId);
-	if (node == null) {
-		return;
-	}
-	if (node->gridColumns[0] == '\0' && columns > 0) {
-		snprintf(node->gridColumns, sizeof(node->gridColumns), "repeat(%d, auto)", columns);
-	}
-	if (node->gridRows[0] == '\0' && rows > 0) {
-		snprintf(node->gridRows, sizeof(node->gridRows), "repeat(%d, auto)", rows);
-	}
-	btrcJsElementSetGridLayout(elementId, columns, rows, columnSpacing, rowSpacing);
+	if (btrcWebDomNodeLookup(elementId) == null) { return; }
+	char cols[32] = {};
+	char lines[32] = {};
+	if (columns > 0) { snprintf(cols, sizeof(cols), "repeat(%d, auto)", columns); }
+	if (rows > 0) { snprintf(lines, sizeof(lines), "repeat(%d, auto)", rows); }
+	btrcWebDomElementSetGridTracks(elementId, cols, lines);
+	btrcJsGridSpacing(elementId, columnSpacing, rowSpacing);
+}
+
+@noThrow
+void webRememberClipboard(const char* text) {
+	struct BtrcWebDomState* dom = webState();
+	btrcWebDomCopyString(dom->clipboard, sizeof(dom->clipboard), text);
+	dom->clipboardHasText = true;
 }
 
 @noThrow
 bool btrcWebDomClipboardWrite(const char* text) {
-	struct BtrcWebDomState* dom = webState();
-	btrcWebDomCopyString(dom->clipboard, sizeof(dom->clipboard), text);
-	dom->clipboardHasText = true;
-	btrcJsClipboardWrite(dom->clipboard);
+	webRememberClipboard(text);
+	btrcJsClipboardWrite(text != null ? text : "");
 	return true;
 }
 
@@ -3099,22 +3127,27 @@ int webButtonCount(Span<const char> labels, int count) {
 }
 
 @noThrow
+int btrcWebDomConfirm(const char* title, const char* message) {
+	char labels[10] = {'O', 'K', 31, 'C', 'a', 'n', 'c', 'e', 'l', 0};
+	return btrcWebDomConfirmButtons(title, message, labels, 2);
+}
+
+@noThrow
 int btrcWebDomConfirmButtons(const char* title, const char* message, const char* packedButtons, int count) {
 	struct BtrcWebDomState* dom = webState();
 	dom->mock.lastConfirmButtonCount = count;
 	btrcWebDomCopyString(dom->mock.lastConfirmButtons, sizeof(dom->mock.lastConfirmButtons), packedButtons != null ? packedButtons : "");
+	if (count <= 0) { return -1; }
+	const char* labels = packedButtons != null && packedButtons[0] != 0 ? packedButtons : "OK";
+	int available = webButtonCount(Span(labels, strlen(labels)), count);
+	int index = 0;
 	if (webHasPage()) {
-		const char* labels = packedButtons != null && packedButtons[0] != 0 ? packedButtons : "OK";
-		int available = webButtonCount(Span(labels, strlen(labels)), count);
-		int index = btrcJsDialog(title != null ? title : "", message != null ? message : "",
+		index = btrcJsDialog(title != null ? title : "", message != null ? message : "",
 			labels, available, null, null, null);
-		return index >= 0 && index < available ? index : -1;
+	} else if (dom->mock.dialogConfigured) {
+		index = dom->mock.confirmIndex;
 	}
-	if (dom->mock.dialogConfigured) {
-		int idx = dom->mock.confirmIndex;
-		return (idx >= 0 && idx < count) ? idx : -1;
-	}
-	return count > 0 ? 0 : -1;
+	return index >= 0 && index < available ? index : -1;
 }
 
 @noThrow
@@ -3194,7 +3227,7 @@ int btrcWebDomMenuCreate(int token, bool isBar) {
 	menu->active = true;
 	menu->isBar = isBar;
 	menu->token = token;
-	btrcJsMenuCreate(id, isBar ? 1 : 0);
+	btrcJsMenuCreate(id);
 	return id;
 }
 
@@ -3224,16 +3257,16 @@ int btrcWebDomMenuAddItem(
 	}
 	btrcWebAppendMenuRow(menu, parentRow, kind, actionId, title, enabled, checked, key, modifiers, shortcut, standardAction);
 	const struct BtrcWebDomMenuItem* row = &menu->items[menu->itemCount - 1];
+	bool branch = kind == WEB_MENU_ITEM_SUBMENU || (menu->isBar && parentRow == 0);
 	btrcJsMenuAddItem(
 		menuId,
 		parentRow,
 		kind,
-		actionId,
+		branch ? 0 : 1,
 		row->title,
-		enabled ? 1 : 0,
-		checked ? 1 : 0,
-		row->shortcut,
-		standardAction
+		row->enabled ? 1 : 0,
+		row->checked ? 1 : 0,
+		row->shortcut
 	);
 	return menu->itemCount;
 }
@@ -3333,22 +3366,36 @@ bool btrcWebDomMenuTriggerShortcut(int keyCode, int modifiers) {
 	return index >= 0 && webActivateItem(bar, index, keyCode, modifiers);
 }
 
+// Let the browser preserve the editor's selection and undo history when
+// it can execute a native cut or copy. Only then use the selection fallback.
+@noThrow
+bool webPageEdit(int action) {
+	if (action == WEB_STANDARD_EDIT_SELECT_ALL) {
+		return btrcJsSelectText() != 0 || btrcJsExecEdit("selectAll") != 0;
+	}
+	if (action == WEB_STANDARD_EDIT_PASTE) {
+		return btrcJsPasteText() != 0 || btrcJsExecEdit("paste") != 0;
+	}
+	bool cut = action == WEB_STANDARD_EDIT_CUT;
+	if ((cut ? btrcJsExecEdit("cut") : btrcJsExecEdit("copy")) != 0) { return true; }
+	if (btrcJsCopySelection(cut ? 1 : 0) == 0) { return false; }
+	webRememberClipboard(webScratch());
+	return true;
+}
+
 @noThrow
 bool btrcWebDomPerformStandardEdit(int standardAction) {
 	struct BtrcWebDomState* dom = webState();
 	if (standardAction < WEB_STANDARD_EDIT_CUT || standardAction > WEB_STANDARD_EDIT_SELECT_ALL) { return false; }
 	dom->mock.lastStandardEditAction = standardAction;
-	if (webHasPage()) { return btrcJsPerformStandardEdit(standardAction) != 0; }
+	if (webHasPage()) { return webPageEdit(standardAction); }
 	struct BtrcWebDomNode* focused = btrcWebDomNodeLookup(dom->focusedElementId);
-	if (focused != null && focused->kind == WEB_TEXT_INPUT) {
-		if (standardAction == WEB_STANDARD_EDIT_COPY) {
-			btrcWebDomCopyString(dom->clipboard, sizeof(dom->clipboard), focused->text);
-		} else if (standardAction == WEB_STANDARD_EDIT_CUT) {
-			btrcWebDomCopyString(dom->clipboard, sizeof(dom->clipboard), focused->text);
-			focused->text[0] = '\0';
-		} else if (standardAction == WEB_STANDARD_EDIT_PASTE) {
-			btrcWebDomCopyString(focused->text, sizeof(focused->text), dom->clipboard);
-		}
+	if (focused == null || focused->kind != WEB_TEXT_INPUT) { return true; }
+	if (standardAction == WEB_STANDARD_EDIT_PASTE) {
+		btrcWebDomCopyString(focused->text, sizeof(focused->text), dom->clipboard);
+	} else if (standardAction == WEB_STANDARD_EDIT_COPY || standardAction == WEB_STANDARD_EDIT_CUT) {
+		webRememberClipboard(focused->text);
+		if (standardAction == WEB_STANDARD_EDIT_CUT) { focused->text[0] = '\0'; }
 	}
 	return true;
 }

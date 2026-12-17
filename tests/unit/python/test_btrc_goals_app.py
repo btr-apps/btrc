@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.harness.toolchains import C_COMPILE_TIMEOUT, RUN_TIMEOUT, TRANSPILE_TIMEOUT
+from tests.unit.python.telemetry_samples import telemetry_samples as telemetry_samples
 
 REPO = Path(__file__).resolve().parents[3]
 GOALS_PKG_DIR = REPO / "src" / "tools" / "goals"
@@ -99,75 +100,6 @@ def btrc_goals_bin(btrc_goals_compile: tuple[Path, subprocess.CompletedProcess[s
     return btrc_goals_compile[0]
 
 
-def _seed_db(db_path: Path) -> None:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.executescript(
-            """
-            PRAGMA journal_mode=WAL;
-            PRAGMA foreign_keys=ON;
-            CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                app TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                version TEXT NOT NULL,
-                commit_sha TEXT NOT NULL,
-                machine TEXT NOT NULL,
-                display_hz INTEGER NOT NULL,
-                started_ms INTEGER NOT NULL,
-                ended_ms INTEGER NOT NULL,
-                user_goal TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS events (
-                session_id TEXT NOT NULL,
-                seq INTEGER NOT NULL,
-                ts_ms INTEGER NOT NULL,
-                kind TEXT NOT NULL,
-                name TEXT NOT NULL,
-                source TEXT NOT NULL,
-                duration_us INTEGER NOT NULL,
-                ok INTEGER NOT NULL,
-                detail_json TEXT NOT NULL,
-                PRIMARY KEY(session_id, seq),
-                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS check_results (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                node_id TEXT NOT NULL,
-                variant TEXT NOT NULL,
-                check_kind TEXT NOT NULL,
-                status TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                metrics_json TEXT NOT NULL,
-                artifact_path TEXT NOT NULL,
-                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
-            );
-            """
-        )
-        conn.execute(
-            "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
-            ("s-photo-1", "photoapp", "user", "0.1.0", "sha1", "mac", 120, 1000, 1800, "cull"),
-        )
-        conn.executemany(
-            "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
-            [
-                ("s-photo-1", 1, 1050, "action", "photo.rate", "MENU", 110, 1, '{"stars":5}'),
-                ("s-photo-1", 2, 1150, "metric", "frame_ms", "INTERNAL", 0, 1, '{"value":22.0}'),
-                ("s-photo-1", 3, 1250, "error", "io.timeout", "INTERNAL", 0, 0, "{}"),
-            ],
-        )
-        conn.execute(
-            "INSERT INTO check_results(session_id, node_id, variant, check_kind, status, summary, metrics_json, artifact_path) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
-            ("s-photo-1", "photo.rate", "default", "truth", "pass", "ok", '{"stars":5}', ""),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
 def _write_goals(path: Path, app: str, action: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
@@ -238,15 +170,17 @@ def test_btrc_goals_compiles_cleanly_and_is_formatted(
     assert "--headless-verify" in help_res.stdout
 
 
-def test_btrc_goals_headless_verify_multi_repo_and_single_repo(btrc_goals_bin: Path, tmp_path: Path) -> None:
+def test_btrc_goals_headless_verify_multi_repo_and_single_repo(
+    btrc_goals_bin: Path, tmp_path: Path, telemetry_samples: Path
+) -> None:
     projects = tmp_path / "Projects"
     _write_goals(projects / "org-alpha" / "photoapp" / "goals.toml", "photoapp", "photo.rate")
     _write_goals(projects / "org-beta" / "dawapp" / "goals.toml", "dawapp", "track.add")
     # Ignored build/ directory must never be discovered as a repo.
     _write_goals(projects / "build" / "ignored" / "goals.toml", "ignored", "noop.run")
 
-    db_path = tmp_path / "telemetry.db"
-    _seed_db(db_path)
+    db_path = tmp_path / "telemetry.btrc-events"
+    shutil.copyfile(telemetry_samples / "photo.btrc-events", db_path)
 
     multi = subprocess.run(
         [str(btrc_goals_bin), "--headless-verify", "--save-roundtrip", "--json", "--db", str(db_path), str(projects)],

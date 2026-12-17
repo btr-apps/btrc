@@ -11,7 +11,7 @@ static long long clockMicros(void) { return g_get_monotonic_time(); }
 static int runPollers(void) { return btrcGtkRunPollers(); }
 static void turn(void) { btrcGtkTurn(); }
 static int pop(BtrcShimEvent* out);
-static void awaitContext(int milliseconds);
+static inline void awaitContext(int milliseconds);
 #include "../ToolkitEvents.generated.h"
 #include "../ToolkitPicture.generated.h"
 
@@ -26,7 +26,7 @@ static void nativeFullScreen(BtrcShimWindow* window, bool on) {
 	if (on) { gtk_window_fullscreen(GTK_WINDOW(window->window)); }
 	else { gtk_window_unfullscreen(GTK_WINDOW(window->window)); }
 }
-static void setMomentumClock(BtrcShimWindow* window, bool active);
+static inline void setMomentumClock(BtrcShimWindow* window, bool active);
 static void nativeWaylandRequest(BtrcShimWindow* window, int mode, bool on);
 static BtrcShimWindow* nativeWindowWithId(unsigned int id) { return btrcGtkWindowWithId(id); }
 static inline bool nativeClickButton(BtrcShimWindow* window, double x, double y);
@@ -69,6 +69,8 @@ static GdkTexture* rgbaTexture(int width, int height, GBytes* bytes, size_t stri
 	return gdk_memory_texture_new(width, height, GDK_MEMORY_R8G8B8A8, bytes, stride);
 }
 static GdkCursor* pictureCursor(BtrcShimWindow* window);
+static unsigned int startFrameTick(BtrcShimWindow* window, bool momentum);
+static unsigned int scheduleWake(unsigned int milliseconds, bool* elapsed);
 #include "GtkWindowPolicy.generated.h"
 
 static const WindowKeys nativeKeys = {
@@ -241,23 +243,10 @@ static void onReleased(GtkGestureClick* gesture, int presses, double x, double y
 	windowPointer(data, BTRC_SHIM_EVENT_MOUSE_BUTTON_UP, x, y, gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)), 0, (unsigned int)presses);
 }
 
-static double frameTime(GdkFrameClock* clock) { return (double)gdk_frame_clock_get_frame_time(clock) / 1e6; }
-
 static gboolean onKineticTick(GtkWidget* widget, GdkFrameClock* clock, gpointer data) {
 	BtrcShimWindow* window = data;
 	(void)widget;
-	if (advanceMomentum(window, &window->kinetic, frameTime(clock))) { return G_SOURCE_CONTINUE; }
-	window->kineticTick = 0;
-	return G_SOURCE_REMOVE;
-}
-
-static void setMomentumClock(BtrcShimWindow* window, bool active) {
-	if (active && window->kineticTick == 0) {
-		window->kineticTick = gtk_widget_add_tick_callback(window->content, onKineticTick, window, NULL);
-	} else if (!active && window->kineticTick != 0) {
-		gtk_widget_remove_tick_callback(window->content, window->kineticTick);
-		window->kineticTick = 0;
-	}
+	return momentumTick(window, &window->kinetic, clock);
 }
 
 static void onScrollBegin(GtkEventControllerScroll* controller, gpointer data) {
@@ -277,8 +266,7 @@ static void onScrollEnd(GtkEventControllerScroll* controller, gpointer data) {
 static void onDecelerate(GtkEventControllerScroll* controller, double velocityX, double velocityY, gpointer data) {
 	BtrcShimWindow* window = data;
 	(void)controller;
-	GdkFrameClock* clock = gtk_widget_get_frame_clock(window->content);
-	if (clock != NULL) { scrollLift(window, &window->kinetic, frameTime(clock), velocityX, velocityY); }
+	scrollLift(window, &window->kinetic, velocityX, velocityY);
 }
 
 static gboolean onScroll(GtkEventControllerScroll* controller, double dx, double dy, gpointer data) {
@@ -528,15 +516,15 @@ static gboolean onTick(GtkWidget* widget, GdkFrameClock* clock, gpointer data) {
 	return G_SOURCE_CONTINUE;
 }
 
+static unsigned int startFrameTick(BtrcShimWindow* window, bool momentum) {
+	return gtk_widget_add_tick_callback(window->content, momentum ? onKineticTick : onTick, window, NULL);
+}
+
 void btrcGtkLinkDisplay(BtrcShimWindow* window) {
 	WindowTiming timing = windowTiming(window, window->linked, window->frames != NULL);
 	__atomic_store_n(&window->frameRate, timing.rate, __ATOMIC_RELAXED);
 	__atomic_store(&window->frameDensity, &timing.density, __ATOMIC_RELAXED);
-	if (timing.toolkitClock && window->tick == 0) { window->tick = gtk_widget_add_tick_callback(window->content, onTick, window, NULL); }
-	if (!timing.toolkitClock && window->tick != 0) {
-		gtk_widget_remove_tick_callback(window->content, window->tick);
-		window->tick = 0;
-	}
+	setDisplayClock(window, timing.toolkitClock);
 	btrcWaylandFramesSetPeriod(window->frames, timing.period);
 }
 
@@ -673,11 +661,8 @@ static gboolean onWaitElapsed(gpointer data) {
 	return G_SOURCE_REMOVE;
 }
 
-static void awaitContext(int milliseconds) {
-	bool elapsed = false;
-	guint timer = milliseconds >= 0 ? g_timeout_add((guint)milliseconds, onWaitElapsed, &elapsed) : 0;
-	g_main_context_iteration(NULL, TRUE);
-	if (timer != 0 && !elapsed) { g_source_remove(timer); }
+static unsigned int scheduleWake(unsigned int milliseconds, bool* elapsed) {
+	return g_timeout_add(milliseconds, onWaitElapsed, elapsed);
 }
 
 int btrcShimAutomationDisplay(void) {

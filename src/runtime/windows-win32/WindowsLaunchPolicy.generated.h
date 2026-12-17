@@ -29,6 +29,10 @@ typedef struct LaunchOutcome LaunchOutcome;
 #define BTRC_FWD_WosManaged
 typedef struct WosManaged WosManaged;
 #endif
+#ifndef BTRC_FWD_LaunchSupervisor
+#define BTRC_FWD_LaunchSupervisor
+typedef struct LaunchSupervisor LaunchSupervisor;
+#endif
 #ifndef BTRC_FWD_WosTransfer
 #define BTRC_FWD_WosTransfer
 typedef struct WosTransfer WosTransfer;
@@ -278,6 +282,14 @@ struct WosManaged {
     bool done;
 };
 
+struct LaunchSupervisor {
+    WosManaged* child;
+    const void* handshake;
+    int* poisoned;
+    bool closing;
+    bool hasLog;
+};
+
 struct WosTransfer {
     void* process;
     void* thread;
@@ -359,11 +371,16 @@ static inline int launchSnapshot(void* owner, void* reader, size_t count, const 
 static inline int launchArguments(void* reader, size_t count, unsigned short** command, void* error);
 static inline bool launchServiceName(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 name);
 static inline bool launchDistinctPaths(unsigned short* control, unsigned short* log);
+static inline int launchManagedRelease(void* owner, void** handle, int reason, void* error);
 static inline int launchManagedAssign(WosManaged* child, void* process, void* thread, void* error);
 static inline int launchManagedResume(WosManaged* child, void* supervisor, void* error);
 static inline int launchManagedReap(WosManaged* child, void* supervisor, unsigned int* running, void* error);
 static inline int launchManagedStop(WosManaged* child, unsigned int code, void* error);
 static inline int launchManagedClose(WosManaged* child, void* supervisor, unsigned long long deadline, void* error);
+static inline WosManaged* launchManagedAccess(void* owner, void* error);
+static inline int launchManagedResult(void* owner, int status, void* error);
+static inline int launchManagedPoll(void* owner, unsigned int* running, unsigned int* exitCode, void* error);
+static inline int launchManagedTerminate(void* owner, uint32_t code, void* error);
 static inline WosFailure transferDiagnostic(int reason, uint32_t code);
 static inline int transferInvalid(const WosTransfer* state, void* error);
 static inline int transferDrop(WosTransfer* state, void** handle, void* error);
@@ -1325,6 +1342,30 @@ static inline bool launchDistinctPaths(unsigned short* control, unsigned short* 
     return ((comparison == 1) || (comparison == (-1)));
 }
 
+static inline int launchManagedRelease(void* owner, void** handle, int reason, void* error) {
+    if ((*handle) == NULL) {
+        return 0;
+    }
+    int __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = CloseHandle((*handle))));
+    if (__btrc_call_result_4 == 0) {
+        unsigned int code = GetLastError();
+        LaunchSupervisor session = launchSupervisorView(owner);
+        (void)(((*session.poisoned) = 1));
+        (void)(launchClear(error));
+        (void)(storageOwnership(error, 2U));
+        void* __btrc_call_operand_1;
+        WosFailure __btrc_call_operand_2;
+        int __btrc_call_result_3;
+        (void)((__btrc_call_operand_1 = error));
+        (void)((__btrc_call_operand_2 = launchDiagnostic(reason, code)));
+        (void)((__btrc_call_result_3 = wosPublish(__btrc_call_operand_1, __btrc_call_operand_2)));
+        return __btrc_call_result_3;
+    }
+    (void)(((*handle) = NULL));
+    return 0;
+}
+
 static inline int launchManagedAssign(WosManaged* child, void* process, void* thread, void* error) {
     (void)((child->started = true));
     (void)((child->assigned = false));
@@ -1482,6 +1523,83 @@ static inline int launchManagedClose(WosManaged* child, void* supervisor, unsign
         (void)(Sleep(((remaining < 10U) ? remaining : 10U)));
     }
     return 0;
+}
+
+static inline WosManaged* launchManagedAccess(void* owner, void* error) {
+    (void)(launchClear(error));
+    if (owner == NULL) {
+        (void)(launchFail(error, WL_BAD_ARGUMENT));
+        return NULL;
+    }
+    LaunchSupervisor session = launchSupervisorView(owner);
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!((session.closing || ((*session.poisoned) != 0)) || (!session.hasLog))));
+    if (!__btrc_cond_value_1) {
+        int __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = daemonHandshakeCanRun(session.handshake)));
+        __btrc_cond_value_1 = (!(!(__btrc_call_result_2 == 0)));
+    }
+    if (__btrc_cond_value_1) {
+        (void)(launchFail(error, WL_BAD_ARGUMENT));
+        (void)(storageOwnership(error, (((*session.poisoned) != 0) ? 2U : 1U)));
+        return NULL;
+    }
+    return session.child;
+}
+
+static inline int launchManagedResult(void* owner, int status, void* error) {
+    if (status != 0) {
+        LaunchSupervisor session = launchSupervisorView(owner);
+        (void)(storageOwnership(error, (((*session.poisoned) != 0) ? 2U : 1U)));
+    }
+    return status;
+}
+
+static inline int launchManagedPoll(void* owner, unsigned int* running, unsigned int* exitCode, void* error) {
+    if (running != NULL) {
+        (void)(((*running) = 0U));
+    }
+    if (exitCode != NULL) {
+        (void)(((*exitCode) = 0U));
+    }
+    WosManaged* child = launchManagedAccess(owner, error);
+    if (child == NULL) {
+        return (-1);
+    }
+    if (((running == NULL) || (exitCode == NULL)) || (!child->started)) {
+        void* __btrc_call_operand_1;
+        int __btrc_call_operand_2;
+        void* __btrc_call_operand_3;
+        int __btrc_call_result_4;
+        (void)((__btrc_call_operand_1 = owner));
+        (void)((__btrc_call_operand_2 = launchFail(error, WL_BAD_ARGUMENT)));
+        (void)((__btrc_call_operand_3 = error));
+        (void)((__btrc_call_result_4 = launchManagedResult(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+        return __btrc_call_result_4;
+    }
+    int status = launchManagedReap(child, owner, running, error);
+    if ((status == 0) && ((*running) == 0U)) {
+        (void)(((*exitCode) = child->exitCode));
+    }
+    int __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = launchManagedResult(owner, status, error)));
+    return __btrc_call_result_5;
+}
+
+static inline int launchManagedTerminate(void* owner, uint32_t code, void* error) {
+    WosManaged* child = launchManagedAccess(owner, error);
+    if (child == NULL) {
+        return (-1);
+    }
+    void* __btrc_call_operand_1;
+    int __btrc_call_operand_2;
+    void* __btrc_call_operand_3;
+    int __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = owner));
+    (void)((__btrc_call_operand_2 = launchManagedStop(child, code, error)));
+    (void)((__btrc_call_operand_3 = error));
+    (void)((__btrc_call_result_4 = launchManagedResult(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    return __btrc_call_result_4;
 }
 
 static inline WosFailure transferDiagnostic(int reason, uint32_t code) {

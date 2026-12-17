@@ -450,7 +450,9 @@ class DependencyPolicy:
         for row in document.get("feature-loads", ()):
             self.load_fixture_defines[row["source"]].update(row.get("test-only-defines", ()))
         self.dependencies = tuple(document.get("dependencies", ()))
-        self.bundled = tuple(document.get("bundled", ()))
+        if "vendored-sources" in document or "bundled" in document:
+            raise ValueError(f"{path}: vendored source is forbidden")
+        self.excluded_binaries = tuple(pattern.lower() for pattern in document.get("excluded-binaries", ()))
         self.os_interfaces = tuple(document.get("os-interfaces", ()))
         for row in self.os_interfaces:
             for key in ("name", "path", "os", "source"):
@@ -459,26 +461,6 @@ class DependencyPolicy:
             if not row["path"].startswith("src/") or not row["path"].endswith("/"):
                 raise ValueError(f"{path}: an os-interfaces path is a directory under src/: {row['path']}")
         self.standard_data = tuple(document.get("standard-data", ()))
-        # Third-party source the stdlib carries by an owner decision. The
-        # SHA-256 of each file is the review: the audit does not scan a
-        # pinned file, and it refuses any use outside the row's modules and
-        # systems.
-        self.vendored_sources = tuple(document.get("vendored-sources", ()))
-        self.vendored_files: dict[str, dict] = {}
-        standard = {name for entry in self.standard_data for name in entry["sha256"]}
-        for row in self.vendored_sources:
-            for key in ("name", "dependency", "modules", "os", "source", "decision", "sha256"):
-                if not row.get(key):
-                    raise ValueError(f"{path}: a vendored-sources row lacks {key!r}: {row.get('name', row)}")
-            unknown = sorted(set(row["os"]) - set(self.operating_systems))
-            if unknown:
-                raise ValueError(f"{path}: vendored-sources row {row['name']!r} names unknown systems {unknown}")
-            for name, digest in row["sha256"].items():
-                if not name.startswith("src/") or not re.fullmatch(r"[0-9a-f]{64}", digest):
-                    raise ValueError(f"{path}: vendored-sources row {row['name']!r} has a bad pin for {name!r}")
-                if name in self.vendored_files or name in standard:
-                    raise ValueError(f"{path}: {name} is pinned twice")
-                self.vendored_files[name] = row
         self.pending = tuple(document.get("pending", ()))
         self.decisions = tuple(document.get("decisions", ()))
         self.original_data = tuple(document.get("original-data", ()))
@@ -498,6 +480,8 @@ class DependencyPolicy:
     def supplied_by(self, system: str, kind: str, name: str) -> bool:
         """True when the target's own system (or ISO C, for headers) provides it."""
         folded = name.lower() if kind in ("loads", "binaries") else name
+        if kind == "binaries" and self._matches(folded, self.excluded_binaries):
+            return False
         for table in (self.supplied.get("common", {}), self.supplied[system]):
             patterns = table.get(kind, ())
             if kind in ("loads", "binaries"):
@@ -833,8 +817,6 @@ class DependencyAudit:
         for path in sorted([*self.stdlib.rglob("*"), *self.runtime.rglob("*")]):
             if not path.is_file():
                 continue
-            if self._vendored_row(path) is not None:
-                continue
             if path.suffix in (".btrc", ".java") or (path.suffix in C_FAMILY and path not in self._claimed):
                 modules = (self._name(path),)
                 targets = self._selected({}, self._path_systems(path))
@@ -842,7 +824,6 @@ class DependencyAudit:
                     targets = tuple(target for target in targets if path in self._reachable(target))
                 found.update(self._file(path, modules, targets, frozenset(), set()))
         found.update(self._bundled())
-        found.update(self._vendored_pins())
         return sorted(found)
 
     def _manifest(self, manifest: Path) -> list[Requirement]:
@@ -971,25 +952,12 @@ class DependencyAudit:
         targets: tuple[str, ...],
         explicit: frozenset[str],
         seen: set[Path],
-        via: str = "",
     ) -> list[Requirement]:
         """A source's own system headers, loads and launches, and those of what it includes."""
         if path in seen:
             return []
         seen.add(path)
         self._claimed.add(path)
-        vendored = self._vendored_row(path)
-        if vendored is not None:
-            # The pin is the review, so the file is not scanned include by
-            # include. Reaching it is the requirement, and `_class` accepts
-            # it only for the row's modules and systems.
-            relative = path.relative_to(self.root).as_posix()
-            evidence = f"{via or 'a native source'} includes it"
-            return [
-                Requirement(module, target, vendored["dependency"], "vendored", relative, evidence, via)
-                for module in modules
-                for target in targets
-            ]
         text = path.read_text(errors="replace")
         where = self._name(path) if path.suffix != ".btrc" else self._name(path) + ".btrc"
         narrowed = self._path_systems(path)
@@ -1044,32 +1012,8 @@ class DependencyAudit:
                     if included.is_file() and (
                         included.is_relative_to(self.stdlib) or included.is_relative_to(self.runtime)
                     ):
-                        found.extend(self._file(included, modules, targets, explicit, seen, where))
+                        found.extend(self._file(included, modules, targets, explicit, seen))
                         break
-        return found
-
-    def _vendored_row(self, path: Path) -> dict | None:
-        """The vendored-sources row that pins `path`, if one does."""
-        if not self.policy.vendored_files or not path.is_relative_to(self.root):
-            return None
-        return self.policy.vendored_files.get(path.relative_to(self.root).as_posix())
-
-    def _vendored_pins(self) -> list[Requirement]:
-        """A pinned vendored file that is missing, linked elsewhere or changed by even one byte."""
-        found: list[Requirement] = []
-        for name, row in sorted(self.policy.vendored_files.items()):
-            path = self.root / name
-            if not path.is_file():
-                evidence = "reviewed vendored source is missing"
-            elif path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != row["sha256"][name]:
-                evidence = "differs from the reviewed vendored source"
-            else:
-                continue
-            found.extend(
-                Requirement(module, target, f"unverified vendored source {name}", "bundled", name, evidence)
-                for module in row["modules"]
-                for target in self._selected(row)
-            )
         return found
 
     @staticmethod
@@ -1091,8 +1035,6 @@ class DependencyAudit:
                 if not path.is_file() or path.suffix in (".md", ".toml", ".lock", ".symbols"):
                     continue
                 relative = path.relative_to(self.root).as_posix()
-                if relative in self.policy.vendored_files:
-                    continue
                 if relative in pins:
                     expected = pins.pop(relative)
                     data = path.read_bytes()
@@ -1117,26 +1059,16 @@ class DependencyAudit:
                     continue
                 if any(relative.startswith(row["path"]) for row in self.policy.os_interfaces):
                     continue
-                row = next((row for row in self.policy.bundled if relative.startswith(row["path"])), None)
-                if row is None:
-                    found.extend(
-                        Requirement(
-                            self._name(path),
-                            label,
-                            f"bundled source {relative}",
-                            "bundled",
-                            relative,
-                            "carries a copyright notice no policy row attributes",
-                        )
-                        for label in self._selected({}, self._path_systems(path))
-                    )
-                    continue
                 found.extend(
                     Requirement(
-                        module, label, row["dependency"], "bundled", row["path"], f"{row['path']} is bundled source"
+                        self._name(path),
+                        label,
+                        f"bundled source {relative}",
+                        "bundled",
+                        relative,
+                        "carries a copyright notice no policy row attributes",
                     )
-                    for module in row["modules"]
-                    for label in self._selected(row)
+                    for label in self._selected({}, self._path_systems(path))
                 )
         for name in sorted(pins):
             found.extend(self._data_problems(self.root / name, "reviewed property table or license is missing"))
@@ -1157,10 +1089,6 @@ class DependencyAudit:
     def _class(self, item: Requirement) -> str:
         if item.kind == "bundled":
             return "third-party"
-        if item.kind == "vendored":
-            row = self.policy.vendored_files.get(item.name)
-            listed = row is not None and item.module in row["modules"] and item.operating_system in row["os"]
-            return "vendored" if listed else "third-party"
         return self.policy.classify(item.operating_system, item.kind, item.name, item.source)[0]
 
     def check(self) -> list[str]:
@@ -1172,18 +1100,8 @@ class DependencyAudit:
         seen: set[tuple[str, str, str]] = set()
         for item in findings:
             key = (item.dependency, item.module, item.operating_system)
-            if item.kind == "vendored":
-                # No pending row excuses this: the vendored row itself is the
-                # list of who may use the source and where.
-                row = self.policy.vendored_files[item.name]
-                problems.append(
-                    f"vendored source outside its row: module {item.module} on target {item.target} uses "
-                    f"{item.name} ({item.evidence}); the {row['name']} row allows "
-                    f"{', '.join(row['modules'])} on {', '.join(row['os'])}"
-                )
-                continue
             seen.add(key)
-            if key not in pending:
+            if item.kind == "bundled" or key not in pending:
                 problems.append(
                     f"third-party requirement: module {item.module} on target {item.target} requires "
                     f"{item.dependency} ({item.kind} {item.name}: {item.evidence})"
@@ -1193,12 +1111,6 @@ class DependencyAudit:
                 f"stale pending row: module {module} no longer requires {dependency} on {system}; "
                 f"remove it from {self.policy.path.name}"
             )
-        used = {item.name for item in requirements if item.kind == "vendored"}
-        for name in sorted(set(self.policy.vendored_files) - used):
-            if (self.root / name).is_file():
-                problems.append(
-                    f"stale vendored pin: no native source includes {name}; remove it from {self.policy.path.name}"
-                )
         return problems
 
     def binary_problems(self, path: Path, target: str, *, toolchain: bool = True) -> list[str]:
@@ -1272,31 +1184,6 @@ class DependencyAudit:
                 for name in sorted(entry["files"]):
                     lines += [f"  - `{name}`"]
             lines.append("")
-        if self.policy.vendored_sources:
-            lines += [
-                "## Reviewed vendored source",
-                "",
-                "Third-party source the stdlib carries by an owner decision. Each file is pinned by",
-                "SHA-256 and is not scanned include by include: the pin is the review. The check fails",
-                "when a pinned file changes, and when a module or system outside the row reaches one.",
-                "",
-            ]
-            vendored = by_class.get("vendored", {})
-            for row in self.policy.vendored_sources:
-                lines += [f"### {row['name']}", "", row["decision"].strip(), ""]
-                lines += [f"- Source: {row['source']}"]
-                if row.get("generated"):
-                    lines += [f"- Generated with: {row['generated']}"]
-                if row.get("license"):
-                    lines += [f"- License: {row['license']}"]
-                allowed = ", ".join(f"`{module}`" for module in row["modules"])
-                lines += [f"- Allowed for: {allowed} on {', '.join(row['os'])}"]
-                for (dependency, module), systems in sorted(vendored.items()):
-                    if dependency == row["dependency"]:
-                        lines += [f"- Used by: `{module}` on {', '.join(sorted(systems))}"]
-                for name in sorted(row["sha256"]):
-                    lines += [f"- `{name}` SHA-256 `{row['sha256'][name]}`"]
-                lines.append("")
         lines += ["## Owner decisions", ""]
         if not self.policy.decisions:
             lines += ["None open.", ""]

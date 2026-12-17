@@ -4,8 +4,8 @@
 //! at app startup and opt in via `Telemetry.setEnabled(true)`, `Telemetry.toggle()`,
 //! or `BTRC_TELEMETRY=1`. When disabled, every `Telemetry.record*` and command
 //! observer hook checks a single static boolean and returns with zero allocations,
-//! zero locks, and zero SQLite work. When enabled from `@ui` (such as a Settings
-//! switch), SQLite open, batch flush, and close all run off-thread on
+//! zero locks, and zero disk work. When enabled from `@ui` (such as a Settings
+//! switch), disk open, batch flush, and close all run off-thread on
 //! `TaskScheduler.shared()`.
 
 import Library.Core.Commands.Command;
@@ -30,7 +30,7 @@ class TelemetryStatus {
 	public string app;
 	/// Active session identifier, or `""` when inactive.
 	public string sessionId;
-	/// Configured local SQLite database path.
+	/// Configured local event journal path.
 	public string databasePath;
 	/// Number of events recorded in the active session.
 	public long long recordedEvents;
@@ -166,7 +166,7 @@ class Telemetry {
 	class SessionRecorder? active() { return Telemetry._active; }
 
 	/// Returns an in-memory status snapshot for UI settings rows and MCP queries.
-	/// Never touches SQLite and is `@ui`-safe.
+	/// Never touches disk and is `@ui`-safe.
 	class TelemetryStatus status() {
 		bool enabled = Telemetry.isEnabled();
 		var current = Telemetry._active;
@@ -177,15 +177,15 @@ class Telemetry {
 		return TelemetryStatus(enabled, false, Telemetry._attachedApp, "", dbPath, 0LL, 0);
 	}
 
-	/// Returns `Telemetry.status().toJSON()`. `@ui`-safe and never touches SQLite.
+	/// Returns `Telemetry.status().toJSON()`. `@ui`-safe and never touches disk.
 	class JSONValue statusJSON() { return Telemetry.status().toJSON(); }
 
 	/// Single-line app startup wiring for opt-in local telemetry.
 	///
 	/// Registers a zero-overhead command observer on `commands` and remembers app
 	/// metadata so toggling telemetry later via `Telemetry.setEnabled(true)` or a
-	/// Settings UI switch starts recording asynchronously without touching SQLite
-	/// on `@ui`. When telemetry is disabled (default), performs zero SQLite I/O.
+	/// Settings UI switch starts recording asynchronously without touching disk
+	/// on `@ui`. When telemetry is disabled (default), performs zero disk I/O.
 	///
 	/// @param app application name (such as `"btrphoto"`)
 	/// @param commands application command dispatcher
@@ -241,7 +241,7 @@ class Telemetry {
 		TelemetryAsyncWorker.drainShared();
 	}
 
-	/// Waits for all queued async opens, flushes, and closes to reach SQLite.
+	/// Waits for all queued async opens, flushes, and closes to reach disk.
 	@blocking(io)
 	class void waitForPendingAsync() {
 		var current = Telemetry._active;

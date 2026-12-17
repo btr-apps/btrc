@@ -2,7 +2,7 @@
   "schema": "btrc.expected-skips/1",
   "runner": "macos",
   "enforce": true,
-  "description": "The acceptance Mac (the owner's M1 Max): `make test` inside `nix develop`. Hosted CI runners use macos-hosted.json instead. The Mac's `make test` inside `nix develop`, classified from the 1cadaf4 record (172 skips) on 2026-09-30. naga has no rule: the dev shell provides it from stage2/nix (e74a3cc), so a naga skip is unexpected again. lldb has no rule either: the debug adapter resolves Apple's lldb without the shell's DEVELOPER_DIR and SDKROOT (stage2/lldbenv), so on a developer-mode Mac a DAP session skip is unexpected; only developer mode being off is expected. pugixml, sqlite3 and the native compiler provider have no rule since stage4/tools-ci (88a5c36) gave the Darwin dev shells pugixml, sqlite.dev and BTRC_NATIVE_PROVIDER_CC/CXX: macOS run 36934014516 ran every C++ owner, SQLite, compiler-context, receipt and consumer case, so their skips are unexpected again.",
+  "description": "The acceptance Mac (the owner's M1 Max): `make test` inside `nix develop`. Hosted CI runners use macos-hosted.json instead. The Mac's `make test` inside `nix develop`, classified from the 1cadaf4 record (172 skips) on 2026-09-30. naga has no rule: the dev shell provides it from stage2/nix (e74a3cc), so a naga skip is unexpected again. lldb has no rule either: the debug adapter resolves Apple's lldb without the shell's DEVELOPER_DIR and SDKROOT (stage2/lldbenv), so on a developer-mode Mac a DAP session skip is unexpected; only developer mode being off is expected. pugixml and the native compiler provider have no rule since stage4/tools-ci (88a5c36) gave the Darwin dev shells pugixml and BTRC_NATIVE_PROVIDER_CC/CXX: macOS run 36934014516 ran every C++ owner, compiler-context, receipt and consumer case, so their skips are unexpected again.",
   "rules": [
     {
       "id": "digest-reader-linux-x64",
@@ -540,7 +540,6 @@
         "tests/unit/python/test_windows_http.py",
         "tests/unit/python/test_windows_process.py",
         "tests/unit/python/test_native_gamepad.py",
-        "tests/unit/python/test_native_sqlite.py",
         "tests/unit/python/test_native_ui_theme_appearance_android.py"
       ],
       "reason": "^(?:android-(aarch64|x86_64) is NDK-bound|requires target toolchain/sysroot for android-(aarch64|x86_64)): no toolchain for android-(aarch64|x86_64): ",
@@ -559,8 +558,7 @@
       "files": [
         "tests/unit/btrc/test_target_abi_fixture.py",
         "tests/unit/python/test_windows_process.py",
-        "tests/unit/python/test_native_gamepad.py",
-        "tests/unit/python/test_native_sqlite.py"
+        "tests/unit/python/test_native_gamepad.py"
       ],
       "reason": "^(?:web-wasm32 is Emscripten-bound|requires target toolchain/sysroot for web-wasm32): no toolchain for web-wasm32: ",
       "category": "missing-sdk",

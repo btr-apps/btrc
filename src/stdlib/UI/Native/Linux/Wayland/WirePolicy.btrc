@@ -1,7 +1,6 @@
 //! Decode compositor events, track object lifetimes and queue requests.
 //! Only the transport owns the socket and the caller's variadic arguments.
 @noThrow void* memcpy(void* destination, const void* source, size_t count);
-@noThrow void* memmove(void* destination, const void* source, size_t count);
 @noThrow void* memset(void* destination, int value, size_t count);
 @noThrow void* memchr(const void* source, int value, size_t count);
 @noThrow void* reallocarray(void* memory, size_t count, size_t width);
@@ -10,7 +9,10 @@
 @noThrow int close(int fd);
 @noThrow size_t strnlen(const char* text, size_t limit);
 @noThrow size_t strlen(const char* text);
-@noThrow bool btrcWaylandWireFail(struct BtrcWaylandWire* wire, const char* message);
+@noThrow int connectSocket();
+@noThrow int wireOpenWake(int socket);
+@noThrow void wireAbortConnect(struct BtrcWaylandWire* wire);
+@noThrow void wireDisplayObject(struct BtrcWaylandWire* wire);
 @noThrow void btrcWaylandGPUWireClose(struct BtrcWaylandGPUWire* gpu);
 @noThrow uint32_t btrcWaylandGPUObject(struct BtrcWaylandGPUWire* gpu, const char* name);
 @noThrow void btrcWaylandGPURetire(struct BtrcWaylandGPUWire* gpu, uint32_t id);
@@ -24,13 +26,72 @@
 @noThrow long wireWrite(int socket, struct Request* request);
 @noThrow bool wireDispatch(const struct Object* target, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event);
 @noThrow int wireWait(struct BtrcWaylandWire* wire, int timeout);
-@noThrow bool receiveFrames(struct BtrcWaylandWire* wire);
+@noThrow intptr_t wireReceive(struct BtrcWaylandWire* wire, bool* overflow);
 @noThrow void wireDrainWake(int fd);
-@noThrow uint32_t wireSync(struct BtrcWaylandWire* wire, bool* done);
+@noThrow uint32_t wireCallback(struct BtrcWaylandWire* wire, bool* done);
+@noThrow bool wireSendSync(struct BtrcWaylandWire* wire, uint32_t callback);
 
 enum {
 	WIRE_READ = 1, WIRE_WRITE = 2, WIRE_WAKE = 4, WIRE_READY = 8
 };
+
+enum { WIRE_PATH_OK, WIRE_PATH_MISSING, WIRE_PATH_LONG };
+
+// An absolute display path needs no runtime directory. Relative names
+// occupy the space after the directory and its separating slash.
+@noThrow
+int wireDisplayPath(Span<char> path, const char* name, const char* directory) {
+	size_t start = 0;
+	if (name[0] != '/') {
+		if (!directory || directory[0] != '/') { return WIRE_PATH_MISSING; }
+		start = strnlen(directory, path.length);
+		if (start >= path.length ||
+			!path.sliceOrEmpty((size_t)0, start).copyFrom(Span(directory, start)) ||
+			!path.trySet(start, (char)'/')) { return WIRE_PATH_LONG; }
+		start++;
+	}
+	size_t length = strnlen(name, path.length - start);
+	if (length >= path.length - start) { return WIRE_PATH_LONG; }
+	length++;
+	if (!path.sliceOrEmpty(start, length).copyFrom(Span(name, length))) { return WIRE_PATH_LONG; }
+	return WIRE_PATH_OK;
+}
+
+@noThrow
+int wireAddress(Span<char> path, const char* name, const char* directory) {
+	if (!name || name[0] == 0) { return wireDisplayPath(path, "wayland-0", directory); }
+	return wireDisplayPath(path, name, directory);
+}
+
+@noThrow
+struct BtrcWaylandWire* btrcWaylandConnect() {
+	var wire = (struct BtrcWaylandWire*)calloc((size_t)1, sizeof(struct BtrcWaylandWire));
+	if (!wire) { return null; }
+	wire->socket = connectSocket();
+	wire->wake = -1;
+	wire->auxiliary = -1;
+	if (wire->socket >= 0) { wire->wake = wireOpenWake(wire->socket); }
+	if (wire->wake >= 0) {
+		wire->capacity = 32U;
+		wire->objects = (struct Object*)calloc((size_t)wire->capacity, sizeof(struct Object));
+	}
+	if (!wire->objects) { wireAbortConnect(wire); return null; }
+	wire->used = 2U;
+	wireDisplayObject(wire);
+	return wire;
+}
+
+// Keep the first transport failure so cleanup cannot mask its cause.
+@noThrow
+bool btrcWaylandWireFail(struct BtrcWaylandWire* wire, const char* message) {
+	Span<char> error = Span(wire->error);
+	if (error.getOr(0, (char)0) == 0) {
+		size_t length = strnlen(message, error.length - (size_t)1);
+		error.sliceOrEmpty((size_t)0, length).copyFrom(Span(message, length));
+		error.trySet(length, (char)0);
+	}
+	return false;
+}
 
 @noThrow
 uint32_t btrcWaylandUint(struct BtrcWaylandEvent* event) {
@@ -82,9 +143,11 @@ const char* btrcWaylandString(struct BtrcWaylandEvent* event) {
 int btrcWaylandFd(struct BtrcWaylandEvent* event) {
 	struct BtrcWaylandWire* wire = event->wire;
 	if (wire->fdCount == (size_t)0) { event->valid = false; return -1; }
-	int fd = wire->fds[0];
+	Span<int> descriptors = Span(wire->fds);
+	int fd = descriptors.getOr(0, -1);
 	wire->fdCount--;
-	memmove(wire->fds, wire->fds + 1, wire->fdCount * sizeof(int));
+	descriptors.sliceOrEmpty((size_t)0, wire->fdCount).copyFrom(
+		descriptors.sliceOrEmpty((size_t)1, wire->fdCount));
 	return fd;
 }
 
@@ -345,9 +408,50 @@ bool dispatchFrames(struct BtrcWaylandWire* wire) {
 	}
 	if (at != (size_t)0) {
 		wire->length -= at;
-		memmove(wire->input, wire->input + at, wire->length);
+		Span<unsigned char> input = Span(wire->input);
+		input.sliceOrEmpty((size_t)0, wire->length).copyFrom(input.sliceOrEmpty(at, wire->length));
 	}
 	return true;
+}
+
+// SCM_RIGHTS payloads are byte-aligned. Even after overflow the process
+// owns every received descriptor and must close each one that did not fit.
+@noThrow @realtime
+int wireDescriptor(Span<const unsigned char> bytes) {
+	if (bytes.length != sizeof(int)) { return -1; }
+	int descriptor[1];
+	if (!Span(descriptor).asBytes().copyFrom(bytes)) { return -1; }
+	return descriptor[0];
+}
+
+@noThrow
+bool wireCollect(struct BtrcWaylandWire* wire, const unsigned char* data, size_t length) {
+	Span<const unsigned char> bytes = Span(data, length);
+	Span<int> descriptors = Span(wire->fds);
+	bool complete = true;
+	size_t at = 0;
+	while (bytes.length - at >= sizeof(int)) {
+		int descriptor = wireDescriptor(bytes.sliceOrEmpty(at, sizeof(int)));
+		if (descriptor < 0) { complete = false; }
+		else if (descriptors.trySet(wire->fdCount, descriptor)) { wire->fdCount++; }
+		else { close(descriptor); complete = false; }
+		at += sizeof(int);
+	}
+	return complete && at == bytes.length;
+}
+
+@noThrow
+bool receiveFrames(struct BtrcWaylandWire* wire) {
+	if (wire->length >= sizeof(wire->input)) {
+		return btrcWaylandWireFail(wire, "incomplete Wayland message filled input buffer");
+	}
+	bool overflow = false;
+	var count = wireReceive(wire, &overflow);
+	if (count < 0) { return btrcWaylandWireFail(wire, "Wayland compositor disconnected"); }
+	if (count == 0) { return true; }
+	if (overflow) { return btrcWaylandWireFail(wire, "too many Wayland descriptors"); }
+	wire->length += (size_t)count;
+	return dispatchFrames(wire);
 }
 
 @noThrow
@@ -365,11 +469,25 @@ int btrcWaylandPoll(struct BtrcWaylandWire* wire, int timeout) {
 	return 1;
 }
 
+// A sync callback owns the stack flag until it fires or is retired.
+@noThrow
+bool wireRoundtripDone(bool* done, uint32_t id, unsigned int opcode, struct BtrcWaylandEvent* event) {
+	if (opcode != 0U) { return false; }
+	btrcWaylandUint(event);
+	*done = true;
+	btrcWaylandRetire(event->wire, id);
+	return true;
+}
+
 @noThrow
 bool btrcWaylandRoundtrip(struct BtrcWaylandWire* wire, int timeout) {
 	bool done = false;
-	uint32_t callback = wireSync(wire, &done);
+	uint32_t callback = wireCallback(wire, &done);
 	if (callback == 0U) { return false; }
+	if (!wireSendSync(wire, callback)) {
+		btrcWaylandRetire(wire, callback);
+		return false;
+	}
 	long long deadline = btrcWaylandMilliseconds() + timeout;
 	while (!done) {
 		long long remaining = deadline - btrcWaylandMilliseconds();

@@ -1,0 +1,114 @@
+//! Strict UTF-8 and UTF-16 conversion for the Win32 runtime and POSIX overlay.
+//! Return the Win32 error before cleanup can overwrite it. On success the
+//! caller owns the terminated result, including for counted input.
+
+@noThrow void* malloc(size_t bytes);
+@noThrow void* realloc(void* address, size_t bytes);
+@noThrow void free(void* address);
+@noThrow int win_path_status();
+@noThrow int MultiByteToWideChar(unsigned int page, unsigned int flags, const char* text,
+	int bytes, unsigned short* output, int capacity);
+@noThrow int WideCharToMultiByte(unsigned int page, unsigned int flags, const unsigned short* text,
+	int units, char* output, int capacity, const char* fallback, int* used);
+@noThrow unsigned int GetFinalPathNameByHandleW(void* handle, unsigned short* buffer,
+	unsigned int capacity, unsigned int flags);
+
+enum {
+	win_path_utf8 = 65001, win_path_strict_bytes = 8, win_path_strict_units = 128,
+	win_path_memory = 8, win_path_too_long = 206, win_path_invalid = 87
+};
+
+@noThrow
+int win_path_units(const char* text, unsigned short* output, int capacity) {
+	return MultiByteToWideChar(win_path_utf8, win_path_strict_bytes, text, -1, output, capacity);
+}
+
+@noThrow
+int win_path_bytes(const unsigned short* text, int units, char* output, int capacity) {
+	return WideCharToMultiByte(win_path_utf8, win_path_strict_units, text, units, output, capacity, null, null);
+}
+
+@noThrow
+int win_path_wide(const char* text, unsigned short** result) {
+	*result = null;
+	if (text == null) { return win_path_invalid; }
+	int units = win_path_units(text, null, 0);
+	if (units <= 0) { return win_path_status(); }
+	unsigned short* buffer = (unsigned short*)malloc((size_t)units * sizeof(unsigned short));
+	if (buffer == null) { return win_path_memory; }
+	if (win_path_units(text, buffer, units) != units) {
+		int error = win_path_status();
+		free(buffer);
+		return error;
+	}
+	*result = buffer;
+	return 0;
+}
+
+@noThrow
+int win_path_narrow(const unsigned short* text, int units, char** result) {
+	*result = null;
+	int bytes = units == 0 ? 0 : win_path_bytes(text, units, null, 0);
+	if (units != 0 && bytes <= 0) { return win_path_status(); }
+	// A negative length includes the terminator in WideCharToMultiByte's count.
+	size_t length = (size_t)bytes + (units < 0 ? (size_t)0 : (size_t)1);
+	char* buffer = (char*)malloc(length);
+	if (buffer == null) { return win_path_memory; }
+	if (bytes != 0 && win_path_bytes(text, units, buffer, bytes) != bytes) {
+		int error = win_path_status();
+		free(buffer);
+		return error;
+	}
+	Span(buffer, length).trySet(length - (size_t)1, (char)0);
+	*result = buffer;
+	return 0;
+}
+
+// Skip an extended DOS prefix in place. UNC paths reuse the last two
+// prefix units for the leading slashes, leaving the share untouched.
+@noThrow
+size_t win_path_prefix(Span<unsigned short> path) {
+	if (path.length < (size_t)6 || path.getOr((size_t)0, (unsigned short)0) != '\\' ||
+			path.getOr((size_t)1, (unsigned short)0) != '\\' || path.getOr((size_t)2, (unsigned short)0) != '?' ||
+			path.getOr((size_t)3, (unsigned short)0) != '\\') { return (size_t)0; }
+	unsigned short letter = path.getOr((size_t)4, (unsigned short)0);
+	if (letter == 'U' && path.getOr((size_t)5, (unsigned short)0) == 'N' &&
+			path.getOr((size_t)6, (unsigned short)0) == 'C' && path.getOr((size_t)7, (unsigned short)0) == '\\') {
+		path.trySet((size_t)6, (unsigned short)'\\');
+		return (size_t)6;
+	}
+	if (path.getOr((size_t)5, (unsigned short)0) == ':' &&
+			((letter >= 'A' && letter <= 'Z') || (letter >= 'a' && letter <= 'z'))) { return (size_t)4; }
+	return (size_t)0;
+}
+
+@noThrow
+int win_path_final(void* handle, char** result) {
+	*result = null;
+	unsigned int capacity = 512U;
+	unsigned short* buffer = null;
+	while (true) {
+		if ((size_t)capacity > (~(size_t)0) / sizeof(unsigned short)) {
+			free(buffer);
+			return win_path_too_long;
+		}
+		unsigned short* grown = (unsigned short*)realloc(buffer, (size_t)capacity * sizeof(unsigned short));
+		if (grown == null) { free(buffer); return win_path_memory; }
+		buffer = grown;
+		unsigned int length = GetFinalPathNameByHandleW(handle, buffer, capacity, 0U);
+		if (length == 0U) {
+			int error = win_path_status();
+			free(buffer);
+			return error;
+		}
+		if (length < capacity) {
+			size_t skip = win_path_prefix(Span(buffer, (size_t)length));
+			int status = win_path_narrow(buffer + skip, -1, result);
+			free(buffer);
+			return status;
+		}
+		if (length == ~0U) { free(buffer); return win_path_too_long; }
+		capacity = length + 1U;
+	}
+	return win_path_too_long;
+}

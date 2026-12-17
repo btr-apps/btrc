@@ -206,7 +206,7 @@ class LiveMountStep implements IApplicationWork {
 
 	@ui
 	private void triggerAsyncAndCloseUiSafe(MountedWindow secondary) {
-		/* Fire in-flight background SQLite/stat jobs immediately before closing (#347). */
+		/* Fire in-flight background telemetry reads and file size checks immediately before closing (#347). */
 		self._drawer.refreshFromStoreAsync();
 		self._settings.refreshStatsAsync();
 		secondary.closeWindow();
@@ -378,7 +378,7 @@ int main() {
 	try {
 		Telemetry.setEnabled(false);
 		Telemetry.waitForPendingAsync();
-		string dbPath = PathTools.join(tmp.path(), "live_telemetry.db");
+		string dbPath = PathTools.join(tmp.path(), "live_telemetry.btrc-events");
 		string manifestPath = PathTools.join(tmp.path(), "goals.toml");
 
 		var commands = Commands();

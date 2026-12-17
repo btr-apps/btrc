@@ -19,10 +19,11 @@ enum {
 @noThrow void bvk_records_free(struct BtrcGpuDevice* device);
 @noThrow void bvk_wait_idle_native(struct BtrcGpuDevice* device);
 @noThrow void bvk_destroy_descriptor_cache(struct BtrcGpuDevice* device);
-@noThrow void bvk_destroy_pools(struct BtrcGpuDevice* device);
+@noThrow void bvk_drop_descriptor_pool(struct BtrcGpuDevice* device, uint32_t index);
+@noThrow void bvk_drop_commands(struct BtrcGpuDevice* device, const struct BvkCommandSet* commands);
+@noThrow void bvk_drop_pass(struct BtrcGpuDevice* device, const struct BvkPass* pass);
 @noThrow void bvk_destroy_device(struct BtrcGpuDevice* device);
 @noThrow void bvk_destroy_lock(struct BtrcGpuDevice* device);
-@noThrow bool bvk_cache_dirty(struct BtrcGpuDevice* device);
 @noThrow size_t bvk_cache_max_bytes();
 @noThrow bool bvk_cache_write_atomic(const char* path, const void* bytes, size_t size);
 @noThrow void bvk_cache_remove(const char* path);
@@ -306,7 +307,7 @@ bool bvk_load_cache(struct BtrcGpuDevice* device, const struct VkPhysicalDeviceP
 // between calls, so check it again before replacing the on-disk file.
 @noThrow
 void bvk_save_cache(struct BtrcGpuDevice* device) {
-	if (device->pipelineCachePath[0] == 0 || !bvk_cache_dirty(device)) { return; }
+	if (device->pipelineCachePath[0] == 0 || !bvk_word_cache_dirty(device)[0].load(MemoryOrder.ACQUIRE)) { return; }
 	size_t limit = bvk_cache_max_bytes();
 	size_t size = 0;
 	if (limit == (size_t)0 || !bvk_cache_data(device, &size, null) || size == (size_t)0) { return; }
@@ -451,6 +452,20 @@ bool bvk_device_wait_idle(struct BtrcGpuDevice* device, uint64_t timeout, struct
 	return state == BTRC_GPU_FENCE_SIGNALED;
 }
 
+// Release command pools before their referenced objects, then framebuffers
+// before the render passes that describe their attachments.
+@noThrow
+void bvk_destroy_pools(struct BtrcGpuDevice* device) {
+	Span<const struct BvkCommandSet> commands = Span(device->freeCommandSets, device->freeCommandSetCount);
+	for set in commands { bvk_drop_commands(device, &set); }
+	for (uint32_t i = 0U; i < device->freeDescriptorPoolCount; i++) { bvk_drop_descriptor_pool(device, i); }
+	Span<const struct BvkFramebuffer> framebuffers = Span(device->framebuffers, device->framebufferCount);
+	for entry in framebuffers { bvk_drop_framebuffer(device, &entry); }
+	device->framebufferCount = 0U;
+	Span<const struct BvkPass> passes = Span(device->passes, device->passCount);
+	for pass in passes { bvk_drop_pass(device, &pass); }
+}
+
 // Closing prevents fence returns while the queue drains. Retiring all
 // outstanding batches first makes their reusable storage visible here.
 @noThrow
@@ -507,7 +522,29 @@ void bvk_device_close(struct BtrcGpuDevice* device) {
 @noThrow void bvk_fail_features(struct BtrcGpuError* error, uint32_t status, const char* message, const char* name, unsigned int missing);
 @noThrow bool bvk_create_timeline(struct BtrcGpuDevice* device, struct BtrcGpuError* error);
 @noThrow bool bvk_default_sampler(struct BtrcGpuDevice* device, struct BtrcGpuError* error);
-@noThrow void bvk_timestamp_queries(struct BtrcGpuDevice* device, bool enabled);
+@noThrow bool bvk_create_timestamp_pool(struct BtrcGpuDevice* device, uint32_t count);
+@noThrow Atomic<uint64_t>* bvk_query_word(struct BtrcGpuDevice* device, uint32_t slot);
+@noThrow uint32_t bvk_query_capacity();
+
+// Each slot holds a pair of timestamps. Seed the stack in reverse order
+// so the first batch takes pair zero. A failed pool leaves timing disabled.
+@noThrow @realtime
+void bvk_seed_queries(Span<uint32_t> slots, uint32_t count) {
+	for (uint32_t i = 0U; i < count; i++) { slots[(size_t)i] = count - i - 1U; }
+}
+
+@noThrow
+void bvk_timestamp_queries(struct BtrcGpuDevice* device) {
+	device->queryFreeCount = 0U;
+	if (device->timestampMask == 0ULL || !(device->timestampPeriod > 0.0)) { return; }
+	uint32_t capacity = bvk_query_capacity();
+	if (!bvk_create_timestamp_pool(device, 2U * capacity)) { return; }
+	for (uint32_t slot = 0U; slot < capacity; slot++) {
+		bvk_query_word(device, slot)[0].init((uint64_t)0);
+	}
+	bvk_seed_queries(Span(device->queryFree), capacity);
+	device->queryFreeCount = capacity;
+}
 
 // The same queue must handle both command types and any required
 // presentation. A later family may present even when the first cannot.
@@ -569,8 +606,7 @@ bool bvk_ready_device(struct BtrcGpuDevice* device, const struct BtrcGpuDeviceDe
 	}
 	if (device->hasTimeline && !bvk_create_timeline(device, error)) { return false; }
 	if (!bvk_load_cache(device, adapter, seed, error) || !bvk_default_sampler(device, error)) { return false; }
-	// Timestamp failure disables reporting, not the device.
-	bvk_timestamp_queries(device, device->timestampMask != 0ULL && device->timestampPeriod > 0.0);
+	bvk_timestamp_queries(device);
 	return true;
 }
 
@@ -620,7 +656,10 @@ void bvk_device_info(struct BtrcGpuDevice* device, struct BtrcGpuDeviceInfo* inf
 @noThrow void bvk_object_init(struct BvkObject* object, uint32_t kind, uint64_t* lastId);
 @noThrow void bvk_fail(struct BtrcGpuError* error, uint32_t status, const char* message);
 @noThrow bool bvk_view_attached(const struct BvkFramebuffer* entry, const struct BvkView* view);
-@noThrow void bvk_drop_framebuffer(struct BtrcGpuDevice* device, struct BvkFramebuffer* entry);
+@noThrow void bvk_drop_framebuffer(struct BtrcGpuDevice* device, const struct BvkFramebuffer* entry);
+@noThrow void bvk_destroy_attachment(struct BtrcGpuDevice* device, const struct BvkView* view);
+@noThrow void bvk_free_plane(struct BtrcGpuTexture* texture, uint32_t index);
+@noThrow void bvk_close_fd(int fd);
 @noThrow void bvk_destroy_views(struct BtrcGpuTexture* texture);
 @noThrow void bvk_destroy_image(struct BtrcGpuTexture* texture);
 @noThrow bool bvk_create_view(struct BtrcGpuTexture* texture, uint32_t aspect, uint32_t type,
@@ -662,14 +701,15 @@ struct BtrcGpuTexture* bvk_texture_record(struct BtrcGpuDevice* device, const st
 // A cached framebuffer may outlive the command that used the attachment.
 // Remove it before destroying any view, including views of swapchain images.
 @noThrow
-void bvk_forget_views(struct BtrcGpuTexture* texture) {
+void bvk_release_attachments(struct BtrcGpuTexture* texture) {
 	struct BtrcGpuDevice* device = texture->device;
 	if (device->device == null) { return; }
-	for (uint32_t view = 0U; view < texture->viewCount; view++) {
+	Span<const struct BvkView> views = Span(texture->views, texture->viewCount);
+	for view in views {
 		uint32_t index = 0U;
 		while (index < device->framebufferCount) {
 			struct BvkFramebuffer* entry = &device->framebuffers[index];
-			if (!bvk_view_attached(entry, &texture->views[view])) {
+			if (!bvk_view_attached(entry, &view)) {
 				index++;
 				continue;
 			}
@@ -677,14 +717,21 @@ void bvk_forget_views(struct BtrcGpuTexture* texture) {
 			device->framebufferCount--;
 			*entry = device->framebuffers[device->framebufferCount];
 		}
+		bvk_destroy_attachment(device, &view);
 	}
 }
 
 @noThrow
 void bvk_texture_free(struct BtrcGpuTexture* texture) {
-	bvk_forget_views(texture);
+	bvk_release_attachments(texture);
 	bvk_destroy_views(texture);
-	if (texture->surface == null) { bvk_destroy_image(texture); }
+	if (texture->surface == null) {
+		bvk_destroy_image(texture);
+		for (uint32_t plane = 0U; plane < texture->planeMemoryCount; plane++) {
+			bvk_free_plane(texture, plane);
+		}
+		if (texture->hasExportedFd && texture->exportedFd >= 0) { bvk_close_fd(texture->exportedFd); }
+	}
 	free(texture->views);
 	free(texture->uses);
 	free(texture);
@@ -813,7 +860,10 @@ struct BtrcGpuPipeline* bvk_compute_pipeline_create(struct BtrcGpuDevice* device
 	struct BtrcGpuPipeline* pipeline = bvk_pipeline_begin(device, shader, null, null, error);
 	if (pipeline == null) { return null; }
 	pipeline->bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
-	if (bvk_stage_module(pipeline, 0U, error) && bvk_compute_build(pipeline, error)) { return pipeline; }
+	if (bvk_stage_module(pipeline, 0U, error) && bvk_compute_build(pipeline, error)) {
+		bvk_word_cache_dirty(device)[0].store(true, MemoryOrder.RELEASE);
+		return pipeline;
+	}
 	bvk_pipeline_free(pipeline);
 	return null;
 }
@@ -840,6 +890,7 @@ struct BvkVariant* bvk_variant(struct BtrcGpuPipeline* pipeline, uint32_t resolv
 	struct BvkVariant* slot = &grown[pipeline->variantCount];
 	slot->resolveMask = resolveMask;
 	if (!bvk_render_pipeline_build(pipeline, slot, error)) { return null; }
+	bvk_word_cache_dirty(pipeline->device)[0].store(true, MemoryOrder.RELEASE);
 	pipeline->variantCount++;
 	return slot;
 }
@@ -1169,7 +1220,10 @@ struct BtrcGpuTexture* bvk_export_record(struct BtrcGpuDevice* device, const str
 
 @noThrow int bvk_external_image(struct BtrcGpuTexture* texture, const struct BtrcGpuDmaBufDescriptor* image,
 		const uint64_t* modifiers, uint32_t count, uint32_t flags, uint32_t tiling, uint32_t usage);
-@noThrow bool bvk_import_plane(struct BtrcGpuTexture* texture, int fd, uint32_t index, uint32_t aspect, struct BtrcGpuError* error);
+@noThrow int bvk_plane_requirements(struct BtrcGpuTexture* texture, int fd, uint32_t aspect,
+		uint32_t* fdTypes, uint32_t* imageTypes, uint64_t* bytes);
+@noThrow int bvk_duplicate_fd(int fd);
+@noThrow int bvk_allocate_plane(struct BtrcGpuTexture* texture, int copy, uint32_t index, bool dedicated, uint32_t type, uint64_t bytes);
 @noThrow int bvk_bind_planes(struct BtrcGpuTexture* texture, uint32_t count);
 @noThrow int bvk_export_fd(struct BtrcGpuTexture* texture);
 @noThrow int bvk_export_modifier(struct BtrcGpuTexture* texture, uint64_t* modifier);
@@ -1180,6 +1234,31 @@ struct BtrcGpuTexture* bvk_export_record(struct BtrcGpuDevice* device, const str
 @noThrow
 uint32_t bvk_plane_aspect(uint32_t index) {
 	return (uint32_t)VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT << index;
+}
+
+// The producer keeps its descriptor. Vulkan takes ownership of the copy
+// only when the allocation succeeds. A disjoint plane cannot be dedicated.
+@noThrow
+bool bvk_import_plane(struct BtrcGpuTexture* texture, int fd, uint32_t index, uint32_t aspect, struct BtrcGpuError* error) {
+	struct BtrcGpuDevice* device = texture->device;
+	uint32_t fdTypes = 0U;
+	uint32_t imageTypes = 0U;
+	uint64_t bytes = 0;
+	int result = bvk_plane_requirements(texture, fd, aspect, &fdTypes, &imageTypes, &bytes);
+	if (!bvk_check(device, result, "reading a DMA-BUF's memory types", error)) { return false; }
+	uint32_t type = bvk_memory_type(device, fdTypes & imageTypes, 0U, 0U);
+	if (type == ~0U) {
+		bvk_fail_name(error, BTRC_GPU_UNSUPPORTED, "Vulkan: no memory type of device '%s' holds this DMA-BUF", device->info.name);
+		return false;
+	}
+	int copy = bvk_duplicate_fd(fd);
+	if (copy < 0) {
+		bvk_fail(error, BTRC_GPU_INTERNAL, "Vulkan: cannot duplicate a DMA-BUF descriptor");
+		return false;
+	}
+	result = bvk_allocate_plane(texture, copy, index, aspect == 0U, type, bytes);
+	if (result != VK_SUCCESS) { bvk_close_fd(copy); }
+	return bvk_check(device, result, "importing a DMA-BUF", error);
 }
 
 @noThrow
@@ -1350,7 +1429,10 @@ bool bvk_occlusion_pool_read(struct BtrcGpuDevice* device, struct BtrcGpuOcclusi
 @noThrow uint32_t* bvk_shader_words(const uint32_t* words, size_t* codeSize, bool vulkan11, bool preserve, bool hideDiv);
 @noThrow int bvk_create_module(struct BtrcGpuPipeline* pipeline, uint32_t stage, const uint32_t* words, size_t codeSize, const char* entry);
 @noThrow uint32_t bvk_shader_status(int result);
-@noThrow uint32_t bvk_release_program(struct BtrcGpuPipeline* pipeline);
+@noThrow void bvk_release_program(struct BtrcGpuPipeline* pipeline);
+@noThrow void bvk_drop_variant(struct BtrcGpuDevice* device, const struct BvkVariant* variant);
+@noThrow bool bvk_has_cache_pool(const struct BtrcGpuDevice* device);
+@noThrow uint32_t bvk_descriptor_capacity();
 @noThrow void bvk_release_stage(struct BtrcGpuPipeline* pipeline, uint32_t stage);
 
 // Each map entry addresses the low bytes of a canonical 64-bit slot.
@@ -1404,9 +1486,18 @@ bool bvk_stage_module(struct BtrcGpuPipeline* pipeline, uint32_t stage, struct B
 }
 
 @noThrow
+void bvk_drop_variants(struct BtrcGpuDevice* device, Span<const struct BvkVariant> variants) {
+	for variant in variants { bvk_drop_variant(device, &variant); }
+}
+
+@noThrow
 void bvk_pipeline_free(struct BtrcGpuPipeline* pipeline) {
-	uint32_t slots = bvk_release_program(pipeline);
-	if (slots > 0U) { bvk_forget_descriptors(pipeline->device, slots, pipeline->object.id); }
+	struct BtrcGpuDevice* device = pipeline->device;
+	bvk_drop_variants(device, Span(pipeline->variants, pipeline->variantCount));
+	bvk_release_program(pipeline);
+	if (device->descriptorCache != null && bvk_has_cache_pool(device)) {
+		bvk_forget_descriptors(device, bvk_descriptor_capacity(), pipeline->object.id);
+	}
 	for (uint32_t stage = 0U; stage < pipeline->stageCount; stage++) {
 		free((void*)pipeline->specializations[stage].pMapEntries);
 		bvk_release_stage(pipeline, stage);

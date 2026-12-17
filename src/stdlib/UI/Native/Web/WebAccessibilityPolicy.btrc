@@ -27,12 +27,29 @@ struct AriaNode {
 	unsigned char level;
 	unsigned char modal;
 	unsigned char numeric;
+	int previous;
+	int sibling;
+	int changes;
+};
+
+enum { ARIA_X = 1, ARIA_Y = 2, ARIA_WIDTH = 4, ARIA_HEIGHT = 8 };
+
+// A committed placement borrows no strings. It survives a cancelled build
+// and gives each retained key its index in the browser's current array.
+struct AriaPlacement {
+	long long key;
+	double x;
+	double y;
+	double width;
+	double height;
 };
 
 struct AriaMirror {
 	struct AriaMirror* next;
 	int id;
 	struct AriaNode* nodes;
+	struct AriaPlacement* placements;
+	int committed;
 	int* slots;
 	int capacity;
 	int count;
@@ -83,12 +100,11 @@ struct AriaPage {
 @noThrow void* realloc(void* data, size_t bytes);
 @noThrow void free(void* data);
 @noThrow void* memset(void* data, int value, size_t bytes);
-@noThrow void* memcpy(void* destination, const void* source, size_t bytes);
 @noThrow size_t strlen(const char* text);
 @noThrow void btrcJsAriaInstall();
 @noThrow void btrcJsBindKey(const char* key, int action, const char* plain, const char* word, const char* shift, const char* both, const char* shortcut);
 @noThrow int btrcJsAriaOpen(int elementId);
-@noThrow void btrcJsAriaCommit(int mirror, const struct AriaNode* nodes, int count, const char* pool, int focus);
+@noThrow void btrcJsAriaCommit(int mirror, const struct AriaNode* nodes, int count, const char* pool, int focus, const int* removed, int removedCount);
 @noThrow void btrcJsAriaAnnounce(int mirror, const char* text, int assertive);
 @noThrow void btrcJsAriaClose(int mirror);
 @noThrow int btrcJsAriaCount(int mirror);
@@ -186,7 +202,11 @@ unsigned int ariaSlot(const struct AriaMirror* mirror, long long key) {
 	unsigned int hash = (unsigned int)(bits ^ (bits >> 32U)) * 2654435761U;
 	unsigned int mask = (unsigned int)mirror->capacity * 2U - 1U;
 	unsigned int slot = (hash ^ (hash >> 16U)) & mask;
-	while (mirror->slots[slot] != 0 && mirror->nodes[mirror->slots[slot] - 1].key != key) {
+	Span<int> slots = Span(mirror->slots, (size_t)mirror->capacity * (size_t)2);
+	// A probe visits at most the occupied entries and one empty slot.
+	for (int probe = 0; probe <= mirror->count; probe++) {
+		int entry = slots.getOr((size_t)slot, 0);
+		if (entry <= 0 || entry > mirror->count || mirror->nodes[entry - 1].key == key) { break; }
 		slot = (slot + 1u) & mask;
 	}
 	return slot;
@@ -200,6 +220,9 @@ bool reserveAriaNode(struct AriaMirror* mirror) {
 	if ((size_t)capacity > ~(size_t)0 / sizeof(struct AriaNode)) { return false; }
 	int* slots = (int*)calloc((size_t)capacity * (size_t)2, sizeof(int));
 	if (slots == null) { return false; }
+	struct AriaPlacement* placements = (struct AriaPlacement*)realloc(mirror->placements, (size_t)capacity * sizeof(struct AriaPlacement));
+	if (placements == null) { free(slots); return false; }
+	mirror->placements = placements;
 	struct AriaNode* nodes = (struct AriaNode*)realloc(mirror->nodes, (size_t)capacity * sizeof(struct AriaNode));
 	if (nodes == null) { free(slots); return false; }
 	free(mirror->slots);
@@ -229,7 +252,11 @@ int keepAriaText(struct AriaMirror* mirror, const char* text) {
 		mirror->bytes = capacity;
 	}
 	size_t start = mirror->used;
-	memcpy(mirror->pool + start, text, bytes);
+	Span<char> pool = Span(mirror->pool, mirror->bytes);
+	if (!pool.sliceOrEmpty(start, bytes).copyFrom(Span(text, bytes))) {
+		mirror->building = false;
+		return 0;
+	}
 	mirror->used = end;
 	return (int)start;
 }
@@ -288,6 +315,7 @@ void btrcWebAccessibilityClose(int id) {
 	*link = mirror->next;
 	if (page->recent == mirror) { page->recent = null; }
 	free(mirror->nodes);
+	free(mirror->placements);
 	free(mirror->slots);
 	free(mirror->pool);
 	free(mirror);
@@ -298,7 +326,7 @@ void btrcWebAccessibilityClose(int id) {
 void btrcWebAccessibilityBegin(int id) {
 	struct AriaMirror* mirror = ariaMirror(id);
 	if (mirror == null) { return; }
-	if (mirror->count > 0) { memset(mirror->slots, 0, (size_t)mirror->capacity * (size_t)2 * sizeof(int)); }
+	if (mirror->capacity > 0) { memset(mirror->slots, 0, (size_t)mirror->capacity * (size_t)2 * sizeof(int)); }
 	mirror->count = 0;
 	mirror->used = (size_t)1;
 	mirror->focus = -1;
@@ -315,6 +343,9 @@ void btrcWebAccessibilityAdd(int id, long long key, long long parent, int role, 
 	if (mirror->slots[slot] != 0) { mirror->building = false; return; }
 	struct AriaNode* node = &mirror->nodes[mirror->count];
 	node->key = key;
+	node->previous = -1;
+	node->sibling = -1;
+	node->changes = ARIA_X | ARIA_Y | ARIA_WIDTH | ARIA_HEIGHT;
 	node->parent = parent == -1LL ? -1 : mirror->slots[ariaSlot(mirror, parent)] - 1;
 	node->x = x;
 	node->y = y;
@@ -339,21 +370,82 @@ void btrcWebAccessibilityAdd(int id, long long key, long long parent, int role, 
 	mirror->slots[slot] = mirror->count;
 }
 
-// Parents precede their children. Walking backwards keeps the parent's
-// absolute origin intact while converting every frame to local coordinates.
+// Resolve old keys against the new index before reusing its storage.
+// Compare coordinates relative to the parent so moving a group never
+// requires writing its children's unchanged CSS positions.
+@noThrow
+void matchAriaPlacements(struct AriaMirror* mirror, Span<struct AriaPlacement> previous) {
+	Span<int> slots = Span(mirror->slots, (size_t)mirror->capacity * (size_t)2);
+	int prior = 0;
+	for old in previous {
+		int index = slots.getOr((size_t)ariaSlot(mirror, old.key), 0) - 1;
+		if (index >= 0 && index < mirror->count) {
+			struct AriaNode* node = &mirror->nodes[index];
+			node->previous = prior;
+			node->changes = (old.x != node->x ? ARIA_X : 0) | (old.y != node->y ? ARIA_Y : 0)
+				| (old.width != node->width ? ARIA_WIDTH : 0) | (old.height != node->height ? ARIA_HEIGHT : 0);
+		}
+		prior++;
+	}
+}
+
+// The hash table has two slots per node. Once keys have been matched,
+// the first half tracks surviving indices and the second tracks the last
+// child of each parent. Compact removals in place for the single DOM call.
+@noThrow
+int planAriaOrder(Span<struct AriaNode> nodes, Span<struct AriaPlacement> placements,
+		Span<int> retained, Span<int> lastChild) {
+	for (size_t i = (size_t)0; i < retained.length; i++) { retained.trySet(i, 0); }
+	int root = -1;
+	int index = 0;
+	for entry in nodes {
+		struct AriaNode node = entry;
+		if (node.previous >= 0) { retained.trySet((size_t)node.previous, 1); }
+		lastChild.trySet((size_t)index, -1);
+		if (node.parent < 0) {
+			node.sibling = root;
+			root = index;
+		} else {
+			node.sibling = lastChild.getOr((size_t)node.parent, -1);
+			lastChild.trySet((size_t)node.parent, index);
+		}
+		nodes.trySet((size_t)index, node);
+		struct AriaPlacement placement = {node.key, node.x, node.y, node.width, node.height};
+		placements.trySet((size_t)index, placement);
+		index++;
+	}
+	int removed = 0;
+	for (size_t i = (size_t)0; i < retained.length; i++) {
+		if (retained.getOr(i, 0) == 0) {
+			retained.trySet((size_t)removed, (int)i);
+			removed++;
+		}
+	}
+	return removed;
+}
+
 @noThrow
 void btrcWebAccessibilityCommit(int id) {
 	struct AriaMirror* mirror = ariaMirror(id);
 	if (mirror == null || !mirror->building) { return; }
 	mirror->building = false;
+	size_t capacity = (size_t)mirror->capacity;
+	Span<struct AriaNode> nodes = Span(mirror->nodes, (size_t)mirror->count);
+	// Walk backwards while every parent's origin is still absolute.
 	for (int index = mirror->count - 1; index >= 0; index--) {
 		struct AriaNode* node = &mirror->nodes[index];
 		if (node->parent >= 0) {
-			node->x -= mirror->nodes[node->parent].x;
-			node->y -= mirror->nodes[node->parent].y;
+			struct AriaNode parent = nodes.getOr((size_t)node->parent, *node);
+			node->x -= parent.x;
+			node->y -= parent.y;
 		}
 	}
-	btrcJsAriaCommit(id, mirror->nodes, mirror->count, mirror->pool, mirror->focus);
+	matchAriaPlacements(mirror, Span(mirror->placements, (size_t)mirror->committed));
+	Span<int> slots = Span(mirror->slots, capacity * (size_t)2);
+	int removed = planAriaOrder(nodes, Span(mirror->placements, capacity),
+		slots.sliceOrEmpty((size_t)0, (size_t)mirror->committed), slots.sliceOrEmpty(capacity, (size_t)mirror->count));
+	mirror->committed = mirror->count;
+	btrcJsAriaCommit(id, mirror->nodes, mirror->count, mirror->pool, mirror->focus, mirror->slots, removed);
 }
 
 @noThrow

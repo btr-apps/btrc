@@ -29,8 +29,6 @@ static JavaVM* javaMachine;
 static int javaDestroyed;
 static int javaAdopted;
 static pthread_t javaCreator;
-static long long javaClaims;
-static int javaAttached;
 #ifdef BTRC_JAVA_DESKTOP_HOST
 static char** javaOptions;
 static int javaOptionCount;
@@ -41,8 +39,6 @@ static _Thread_local JNIEnv* javaThreadEnvironment;
 /* An adopted VM's application ClassLoader and its loadClass, or NULL. */
 static jobject javaLoader;
 static jmethodID javaLoadClass;
-static int javaNatives;
-static long long javaWeaks;
 /* The main Looper's Thread, a global reference outside the user count, and
  * whether the calling thread is it: 0 not checked yet, 1 yes, -1 no. */
 static jobject javaMain;
@@ -53,10 +49,38 @@ static void javaAbort(const char* message) {
 	abort();
 }
 
+static int javaStringCount(void* environment, void* value) {
+	JNIEnv* env = environment;
+	jsize count = (*env)->GetStringLength(env, value);
+	return (*env)->ExceptionCheck(env) ? -1 : count;
+}
+
+static int javaReadUnits(void* environment, void* value, int start, int count, unsigned short* units) {
+	JNIEnv* env = environment;
+	(*env)->GetStringRegion(env, value, start, count, units);
+	return !(*env)->ExceptionCheck(env);
+}
+
+static void javaUsageMessage(char* message, size_t capacity, long long count, const char* kind) {
+	snprintf(message, capacity, "the Java VM was destroyed with %lld %s", count, kind);
+}
+
+static int javaIsCreator(void) { return pthread_equal(javaCreator, pthread_self()); }
+
+static int javaThrownAs(void* environment, void* thrown, const char* name) {
+	JNIEnv* env = environment;
+	jclass type = (*env)->FindClass(env, name);
+	if ((*env)->ExceptionCheck(env) || type == NULL) { javaAbort("cannot classify a Java linkage failure"); }
+	int matches = (*env)->IsInstanceOf(env, thrown, type) == JNI_TRUE;
+	(*env)->DeleteLocalRef(env, type);
+	return matches;
+}
+
 static void javaClearSlot(void* environment, int kind, void* slot);
 #include "JavaRuntimePolicy.generated.h"
 
 static JavaSlots javaClasses, javaMethods, javaFields;
+static JavaUsage javaUsage;
 
 static void javaClearSlot(void* environment, int kind, void* slot) {
 	JNIEnv* env = environment;
@@ -83,7 +107,7 @@ static void javaDetach(void* environment) {
 	if (machine != NULL && (*machine)->DetachCurrentThread(machine) != JNI_OK) { javaAbort("cannot detach a thread from the Java VM"); }
 	javaThreadEnvironment = NULL;
 	pthread_mutex_lock(&javaLock);
-	javaAttached--;
+	javaUsage.attached--;
 	pthread_mutex_unlock(&javaLock);
 }
 
@@ -145,16 +169,15 @@ int btrcJavaAdopt(JavaVM* machine) {
 	jmethodID loadClass = NULL;
 	if (!javaReadLoader(environment, &loader, &loadClass)) { return JNI_ERR; }
 	pthread_mutex_lock(&javaLock);
-	if (javaMachine != NULL || javaDestroyed) {
-		pthread_mutex_unlock(&javaLock);
-		javaAbort("a process runs at most one Java VM");
-	}
+	int options = 0;
 #ifdef BTRC_JAVA_DESKTOP_HOST
-	if (javaOptionCount != 0) {
-		pthread_mutex_unlock(&javaLock);
-		javaAbort("Java VM options apply only to a VM this library creates, not to an adopted one");
-	}
+	options = javaOptionCount;
 #endif
+	const char* problem = javaAdoptionProblem(javaMachine != NULL, javaDestroyed, options);
+	if (problem != NULL) {
+		pthread_mutex_unlock(&javaLock);
+		javaAbort(problem);
+	}
 	javaMachine = machine;
 	javaAdopted = 1;
 	javaLoader = loader;
@@ -180,14 +203,14 @@ int btrcJavaAdopted(void) {
 
 long long btrcJavaLiveClaims(void) {
 	pthread_mutex_lock(&javaLock);
-	long long claims = javaClaims;
+	long long claims = javaUsage.claims;
 	pthread_mutex_unlock(&javaLock);
 	return claims;
 }
 
 int btrcJavaAttachedThreads(void) {
 	pthread_mutex_lock(&javaLock);
-	int attached = javaAttached;
+	int attached = javaUsage.attached;
 	pthread_mutex_unlock(&javaLock);
 	return attached;
 }
@@ -211,7 +234,7 @@ JNIEnv* btrcJavaEnvironment(void) {
 		if (status != JNI_OK || environment == NULL) { javaAbort("cannot attach this thread to the Java VM"); }
 		if (pthread_setspecific(javaKey, environment) != 0) { javaAbort("cannot mark an attached thread"); }
 		pthread_mutex_lock(&javaLock);
-		javaAttached++;
+		javaUsage.attached++;
 		pthread_mutex_unlock(&javaLock);
 	} else if (status != JNI_OK || environment == NULL) {
 		javaAbort("the Java VM does not support JNI 1.6");
@@ -222,7 +245,7 @@ JNIEnv* btrcJavaEnvironment(void) {
 
 static void javaReference(bool weak, bool claim) {
 	pthread_mutex_lock(&javaLock);
-	const char* problem = javaReferenceChange(weak ? &javaWeaks : &javaClaims, javaMachine != NULL, weak, claim);
+	const char* problem = javaReferenceChange(&javaUsage, javaMachine != NULL, weak, claim);
 	pthread_mutex_unlock(&javaLock);
 	if (problem != NULL) { javaAbort(problem); }
 }
@@ -234,7 +257,7 @@ void btrcJavaWeakUnclaim(void) { javaReference(true, false); }
 
 long long btrcJavaLiveWeaks(void) {
 	pthread_mutex_lock(&javaLock);
-	long long weaks = javaWeaks;
+	long long weaks = javaUsage.weaks;
 	pthread_mutex_unlock(&javaLock);
 	return weaks;
 }
@@ -251,18 +274,7 @@ static void javaDescribe(JNIEnv* env, jthrowable thrown, const char* prefix, cha
 	none[0].j = 0;
 	jstring text = (jstring)(*env)->CallObjectMethodA(env, thrown, toString, none);
 	if ((*env)->ExceptionCheck(env) || text == NULL) { javaAbort("a Java exception's toString failed"); }
-	jsize count = (*env)->GetStringLength(env, text);
-	if ((*env)->ExceptionCheck(env)) { javaAbort("cannot describe a Java exception"); }
-	jchar* units = malloc((count > 0 ? (size_t)count : 1u) * sizeof *units);
-	if (units == NULL) { javaAbort("out of memory"); }
-	(*env)->GetStringRegion(env, text, 0, count, units);
-	if ((*env)->ExceptionCheck(env)) { javaAbort("cannot describe a Java exception"); }
-	long long length;
-	char* encoded = javaCopyUtf8(units, count, true, &length);
-	if (encoded == NULL) { javaAbort("a Java exception description is too long"); }
-	snprintf(message, capacity, "%s%s", prefix, encoded);
-	free(encoded);
-	free(units);
+	javaFormatException(env, text, prefix, message, capacity);
 	(*env)->PopLocalFrame(env, NULL);
 }
 
@@ -289,15 +301,7 @@ void btrcJavaTakeException(JNIEnv* env, int pop, char* message, size_t capacity)
 static void javaRequireLinked(JNIEnv* env, const char* owner, const char* name, const char* descriptor) {
 	jthrowable thrown = (*env)->ExceptionOccurred(env);
 	(*env)->ExceptionClear(env);
-	static const char* const linkage[] = {"java/lang/NoSuchMethodError", "java/lang/NoSuchFieldError", "java/lang/NoClassDefFoundError", "java/lang/ClassNotFoundException"};
-	int mismatch = 0;
-	for (size_t index = 0; index < sizeof linkage / sizeof linkage[0] && !mismatch; index++) {
-		jclass type = (*env)->FindClass(env, linkage[index]);
-		if ((*env)->ExceptionCheck(env) || type == NULL) { javaAbort("cannot classify a Java linkage failure"); }
-		mismatch = (*env)->IsInstanceOf(env, thrown, type) == JNI_TRUE;
-		(*env)->DeleteLocalRef(env, type);
-	}
-	if (mismatch) {
+	if (javaLinkageMismatch(env, thrown)) {
 		char detail[512];
 		javaDescribe(env, thrown, "", detail, sizeof detail);
 		fprintf(stderr, "Library.Java: metadata/runtime API mismatch for %s%s%s%s: %s\n", owner, name[0] ? "." : "", name, descriptor, detail);
@@ -478,11 +482,11 @@ jstring btrcJavaNewString(JNIEnv* env, const char* text) {
 }
 
 long long btrcJavaStringLength(const jchar* units, jsize count) {
-	return javaUtf8(units, count, NULL, false);
+	return javaUtf8(units, count, NULL);
 }
 
 void btrcJavaEncodeString(const jchar* units, jsize count, char* text) {
-	javaUtf8(units, count, text, false);
+	javaUtf8(units, count, text);
 }
 
 JNIEnv* btrcJavaEnter(JNIEnv* env) {
@@ -524,20 +528,10 @@ void btrcJavaThrow(JNIEnv* env, const char* className, const char* message) {
 }
 
 char* btrcJavaCopyString(JNIEnv* env, jstring value) {
-	jsize count = (*env)->GetStringLength(env, value);
-	if ((*env)->ExceptionCheck(env)) { return NULL; }
-	jchar* units = malloc((count > 0 ? (size_t)count : 1u) * sizeof *units);
-	if (units == NULL) { javaAbort("out of memory"); }
-	(*env)->GetStringRegion(env, value, 0, count, units);
-	if ((*env)->ExceptionCheck(env)) {
-		free(units);
-		return NULL;
-	}
 	long long length;
-	char* text = javaCopyUtf8(units, count, false, &length);
-	free(units);
-	if (text == NULL) {
-		btrcJavaThrow(env, "java/lang/IllegalArgumentException", length < 0 ? "Java string contains U+0000, which a BTRC string cannot hold" : "Java string is too long for a BTRC string");
+	char* text = javaReadText(env, value, &length);
+	if (text == NULL && !(*env)->ExceptionCheck(env)) {
+		btrcJavaThrow(env, "java/lang/IllegalArgumentException", javaStringProblem(length));
 	}
 	return text;
 }
@@ -559,25 +553,19 @@ jint btrcJavaRegisterNatives(JNIEnv* env, jclass owner, const JNINativeMethod* m
 	return status;
 }
 
-void btrcJavaNativesOpened(void) {
+static void javaNativesChange(bool opened) {
 	pthread_mutex_lock(&javaLock);
-	javaNatives++;
+	const char* problem = javaNativeChange(&javaUsage, opened);
 	pthread_mutex_unlock(&javaLock);
+	if (problem != NULL) { javaAbort(problem); }
 }
 
-void btrcJavaNativesClosed(void) {
-	pthread_mutex_lock(&javaLock);
-	if (javaNatives <= 0) {
-		pthread_mutex_unlock(&javaLock);
-		javaAbort("a Java natives holder was freed twice");
-	}
-	javaNatives--;
-	pthread_mutex_unlock(&javaLock);
-}
+void btrcJavaNativesOpened(void) { javaNativesChange(true); }
+void btrcJavaNativesClosed(void) { javaNativesChange(false); }
 
 int btrcJavaLiveNatives(void) {
 	pthread_mutex_lock(&javaLock);
-	int natives = javaNatives;
+	int natives = javaUsage.natives;
 	pthread_mutex_unlock(&javaLock);
 	return natives;
 }
@@ -585,15 +573,10 @@ int btrcJavaLiveNatives(void) {
 void btrcJavaDestroy(void) {
 	pthread_mutex_lock(&javaLock);
 	JavaVM* machine = javaMachine;
-	char problem[160] = "";
-	if (machine == NULL) { snprintf(problem, sizeof problem, "no Java VM is running"); }
-	else if (javaAdopted) { snprintf(problem, sizeof problem, "an adopted Java VM belongs to its host and is never destroyed"); }
-	else if (!pthread_equal(javaCreator, pthread_self())) { snprintf(problem, sizeof problem, "only the thread that created the Java VM can destroy it"); }
-	else if (javaClaims != 0) { snprintf(problem, sizeof problem, "the Java VM was destroyed with %lld live references", javaClaims); }
-	else if (javaWeaks != 0) { snprintf(problem, sizeof problem, "the Java VM was destroyed with %lld live weak references", javaWeaks); }
-	else if (javaAttached != 0) { snprintf(problem, sizeof problem, "the Java VM was destroyed with %d attached threads", javaAttached); }
+	char detail[160];
+	const char* problem = javaDestroyProblem(&javaUsage, machine != NULL, javaAdopted, detail, sizeof detail);
 	pthread_mutex_unlock(&javaLock);
-	if (problem[0]) { javaAbort(problem); }
+	if (problem != NULL) { javaAbort(problem); }
 	JNIEnv* env = btrcJavaEnvironment();
 	/* The cache is outside the user count: its global class references go
 	 * first, and its IDs die with the VM. */

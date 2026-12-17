@@ -6,19 +6,17 @@
 @noThrow int strncmp(const char* left, const char* right, size_t size);
 @noThrow int memcmp(const void* left, const void* right, size_t size);
 @noThrow void free(void* address);
-@noThrow void say(char* reason, size_t size, const char* text, const char* detail, int code);
 @noThrow const char* interfaceName(int index);
 @noThrow const char* requiredMethod(int method);
 
 struct BtrcRtScan;
-enum { RT_INVALID_NAME = -1, RT_SEARCH_INSTALLED = 0, RT_TYPE_FOUND = 1 };
-@noThrow int systemType(struct BtrcRtScan* scan, const char* full);
-@noThrow bool installedType(struct BtrcRtScan* scan, int index);
+@noThrow bool systemType(struct BtrcRtScan* scan, void* name);
+@noThrow bool installedType(struct BtrcRtScan* scan, int index, const uint16_t* name);
 @noThrow bool readIdentifier(struct BtrcRtScan* scan, int index);
 @noThrow uint32_t nextMethods(struct BtrcRtScan* scan);
-@noThrow void methodName(struct BtrcRtScan* scan, uint32_t at, char* name, size_t size);
+@noThrow const void* rtOverload(struct BtrcRtScan* scan, uint32_t at, size_t* size);
+@noThrow uint32_t rtMethodText(struct BtrcRtScan* scan, uint32_t at, uint16_t* name, uint32_t capacity);
 @noThrow void closeType(struct BtrcRtScan* scan);
-@noThrow void missingMethod(int index, int method, char* reason, size_t size);
 @noThrow bool btrcRtResolve(const char* prefix, char* reason, size_t size);
 
 @noThrow void btrcRtRelease(void* object);
@@ -128,14 +126,73 @@ bool parseGuid(const void* blob, size_t size, void* iid) {
 @noThrow
 bool overloadName(const void* blob, size_t size, char* name, size_t capacity) {
 	Span<const uint8_t> data = Span((const uint8_t*)blob, size);
-	if (data.length <= (size_t)3 || data.getOr((size_t)0, (uint8_t)0) != 1) { return false; }
+	if (data.length <= (size_t)3 || data.getOr((size_t)0, (uint8_t)0) != 1 ||
+			data.getOr((size_t)1, (uint8_t)0) != 0) { return false; }
 	size_t length = (size_t)data.getOr((size_t)2, (uint8_t)0);
 	Span<char> output = Span(name, capacity);
-	if (length >= (size_t)128 || length > data.length - (size_t)3 || length >= output.length) { return false; }
+	if (length == (size_t)0 || length >= (size_t)128 || length > data.length - (size_t)3 || length >= output.length) { return false; }
 	for (size_t i = 0; i < length; i++) {
-		output.trySet(i, (char)data.getOr(i + (size_t)3, (uint8_t)0));
+		uint8_t octet = data.getOr(i + (size_t)3, (uint8_t)0);
+		if (octet == 0) { return false; }
+		output.trySet(i, (char)octet);
 	}
 	return output.trySet(length, (char)0);
+}
+
+// Metadata diagnostics are written directly into the caller's buffer.
+// Keep one byte for the terminator, even when only a prefix fits.
+@noThrow
+size_t rtAppend(Span<char> output, size_t offset, const char* text) {
+	for unit in Span(text, strlen(text)) {
+		if (offset + (size_t)1 >= output.length) { break; }
+		output.trySet(offset, unit);
+		offset++;
+	}
+	output.trySet(offset, (char)0);
+	return offset;
+}
+
+@noThrow
+void say(char* reason, size_t size, const char* text, const char* detail, int code) {
+	if (reason == null || size == (size_t)0) { return; }
+	var output = Span(reason, size);
+	size_t end = rtAppend(output, (size_t)0, text);
+	end = rtAppend(output, end, detail);
+	if (code == 0) { return; }
+	end = rtAppend(output, end, " (0x");
+	for (int shift = 28; shift >= 0 && end + (size_t)1 < size; shift -= 4) {
+		int digit = (int)(((uint32_t)code >> shift) & 15u);
+		output.trySet(end, (char)hexDigit(digit));
+		end++;
+	}
+	rtAppend(output, end, ")");
+}
+
+@noThrow
+void missingMethod(int index, int method, char* reason, size_t size) {
+	if (reason == null || size == (size_t)0) { return; }
+	var output = Span(reason, size);
+	size_t end = rtAppend(output, (size_t)0, "the installed ");
+	end = rtAppend(output, end, interfaceName(index));
+	end = rtAppend(output, end, " has no method ");
+	rtAppend(output, end, requiredMethod(method));
+}
+
+// Prefer the ABI name from OverloadAttribute. An unreadable name still
+// occupies a vtable slot, but must never match a truncated prefix.
+@noThrow
+bool methodName(struct BtrcRtScan* scan, uint32_t at, char* name, size_t capacity) {
+	size_t size = 0;
+	const void* blob = rtOverload(scan, at, &size);
+	if (blob != null && overloadName(blob, size, name, capacity)) { return true; }
+	uint16_t wide[256];
+	var units = Span(wide);
+	size_t length = (size_t)rtMethodText(scan, at, &wide[0], (uint32_t)units.length);
+	if (length == (size_t)0 || length > units.length || capacity == (size_t)0) { return false; }
+	if (units.getOr(length - (size_t)1, (uint16_t)0) == 0) { length--; }
+	if (length == (size_t)0 || length >= capacity) { return false; }
+	int bytes = rtBytes(&wide[0], (int)length, name, (int)capacity - 1);
+	return bytes > 0 && Span(name, capacity).trySet((size_t)bytes, (char)0);
 }
 
 struct RtMetadata {
@@ -203,13 +260,25 @@ void recordMethod(struct RtMetadata* metadata, int index, const char* name, int 
 // System metadata takes priority over adjacent .winmd files. Both
 // lookups need the same converted name.
 @noThrow
+bool rtFindType(struct BtrcRtScan* scan, int scopes, const char* full) {
+	uint16_t wide[256];
+	if (rtWideLength(full, &wide[0], (int)Span(wide).length) <= 0) { return false; }
+	void* name = btrcRtWide(&wide[0]);
+	if (name != null) {
+		bool found = systemType(scan, name);
+		btrcRtDrop(name);
+		if (found) { return true; }
+	}
+	for (int i = 0; i < scopes; i++) {
+		if (installedType(scan, i, &wide[0])) { return true; }
+	}
+	return false;
+}
+
+@noThrow
 bool readMetadata(struct RtMetadata* metadata, struct BtrcRtScan* scan, int scopes, int index, char* reason, size_t size) {
 	const char* full = interfaceName(index);
-	int found = systemType(scan, full);
-	for (int i = 0; found == RT_SEARCH_INSTALLED && i < scopes; i++) {
-		if (installedType(scan, i)) { found = RT_TYPE_FOUND; }
-	}
-	if (found != RT_TYPE_FOUND) {
+	if (!rtFindType(scan, scopes, full)) {
 		say(reason, size, "no installed metadata defines ", full, 0);
 		return false;
 	}
@@ -223,8 +292,9 @@ bool readMetadata(struct RtMetadata* metadata, struct BtrcRtScan* scan, int scop
 		while (count > 0u) {
 			for (uint32_t at = 0u; at < count; at++) {
 				char name[128];
-				methodName(scan, at, &name[0], sizeof(name));
-				recordMethod(metadata, index, &name[0], position);
+				if (methodName(scan, at, &name[0], sizeof(name))) {
+					recordMethod(metadata, index, &name[0], position);
+				}
 				position++;
 			}
 			count = nextMethods(scan);

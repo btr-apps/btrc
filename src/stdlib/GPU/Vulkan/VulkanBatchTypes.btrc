@@ -255,6 +255,7 @@ struct BtrcGpuBatch {
 	uint32_t descriptorPoolCount;
 	uint32_t descriptorPoolCapacity;
 	uint32_t framebufferCount;
+	uint32_t framebufferCapacity;
 	struct BvkSync* sync;
 	struct BtrcGpuDevice* device;
 	struct BtrcGpuBatch* next;
@@ -368,7 +369,16 @@ struct BvkEncoder {
 	bool exhausted;
 };
 
+struct BvkFramebuffer {
+	uint32_t viewCount;
+	uint32_t width;
+	uint32_t height;
+	uint64_t lastValue;
+};
+
 struct BtrcGpuDevice {
+	struct BvkFramebuffer* framebuffers;
+	uint32_t framebufferCount;
 	struct BvkDescriptorEntry* descriptorCache;
 	struct BvkCommandSet* freeCommandSets;
 	uint32_t freeCommandSetCount;
@@ -431,5 +441,6 @@ struct VkClearValue {
 
 struct BvkRenderTargets {
 	struct BvkPassKey key;
+	struct BvkFramebuffer frame;
 	struct VkClearValue clears[2 * BTRC_GPU_MAX_COLOR_TARGETS + 1];
 };

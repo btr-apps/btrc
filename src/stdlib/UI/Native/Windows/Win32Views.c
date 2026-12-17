@@ -37,17 +37,19 @@ static HBITMAP winGlyphBitmap(void* context, int side, unsigned char** pixels);
 static bool winDrawGlyph(void* context, int side, unsigned int code);
 static int winToolWidth(void* bar, int index);
 static void winSetToolWidth(void* bar, int index, int width);
-static int winNextSelected(void* list, int from);
+static int winNextRow(void* list, int from, bool focused);
 static void winSelectRow(void* list, int row, bool focus);
 static bool winToolChecked(void* bar, int command);
 static void winToolAnchor(void* bar, void* owner, int command, int* x, int* y);
 
 struct Split;
 static int winClientWidth(void* handle);
+static void winFillDivider(void* drawing, void* brush, int x, int height);
+static COLORREF lineColour(void);
 
 struct Table;
 static bool winViewport(void* list, int* first, int* count);
-static bool winPostSelection(BtrcShimControl* control);
+static bool winPostTable(void* container, bool edit, unsigned int generation);
 static void* winCreateEditor(void* list, void* container, int row, int index, void* text);
 static void winActivateEditor(struct Table* table);
 static void winClearSelection(void* list);
@@ -125,6 +127,7 @@ static bool winControlTakesReturn(void* handle);
 static void winSendCancel(void* root);
 #include "Win32ViewsPolicy.generated.h"
 
+_Static_assert(VK_LEFT == WIN_KEY_LEFT && VK_RIGHT == WIN_KEY_RIGHT, "Win32 outline keys");
 _Static_assert(VK_TAB == WIN_KEY_TAB && VK_ESCAPE == WIN_KEY_ESCAPE && VK_RETURN == WIN_KEY_RETURN, "Win32 dialog keys");
 
 _Static_assert((int)BTRC_SHIM_TABLE_RESIZABLE == (int)WIN_RESIZABLE &&
@@ -440,7 +443,10 @@ static bool toolbarMessage(Toolbar* toolbar, UINT message, WPARAM wide, LPARAM v
 
 /* ---- Split -------------------------------------------------------------- */
 
-static int dividerWidth(HWND handle) { return winDividerWidth(btrcWinScale(handle)); }
+static void winFillDivider(void* drawing, void* brush, int x, int height) {
+	RECT rule = {x, 0, x + 1, height};
+	FillRect(drawing, &rule, brush);
+}
 
 static int winClientWidth(void* handle) {
 	RECT client;
@@ -496,48 +502,28 @@ static void* winTreeAdd(void* list, void* parent, int item, void* text, int imag
 static void winTreeExpand(void* list, void* node) { SendMessageW(list, TVM_EXPAND, TVE_EXPAND, (LPARAM)node); }
 static void winTreeSelect(void* list, void* node) { SendMessageW(list, TVM_SELECTITEM, TVGN_CARET, (LPARAM)node); }
 
-static bool splitMessage(Split* split, HWND handle, UINT message, WPARAM wide, LPARAM value, LRESULT* result) {
-	(void)wide;
+static bool splitMessage(Split* split, HWND handle, UINT message, LPARAM value, LRESULT* result) {
 	switch (message) {
-	case WM_SETCURSOR:
-		if (LOWORD(value) == HTCLIENT) {
-			POINT point;
-			GetCursorPos(&point);
-			ScreenToClient(handle, &point);
-			if (split->model.dragging >= 0 || winDividerAt(&split->model, point.x, dividerWidth(handle)) >= 0) {
-				SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_SIZEWE));
-				*result = TRUE;
-				return true;
-			}
-		}
-		return false;
-	case WM_LBUTTONDOWN:
-		if (!winGrabDivider(&split->model, handle, GET_X_LPARAM(value), dividerWidth(handle))) { return false; }
-		*result = 0;
+	case WM_SETCURSOR: {
+		POINT point;
+		if (LOWORD(value) != HTCLIENT || !GetCursorPos(&point) || !ScreenToClient(handle, &point)) { return false; }
+		if (!winDividerCursor(&split->model, point.x)) { return false; }
+		SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_SIZEWE));
+		*result = TRUE;
 		return true;
-	case WM_MOUSEMOVE:
-		if (!winDragPane(split, handle, GET_X_LPARAM(value))) { return false; }
-		*result = 0;
-		return true;
+	}
+	case WM_LBUTTONDOWN: return winGrabDivider(&split->model, handle, GET_X_LPARAM(value));
+	case WM_MOUSEMOVE: return winDragPane(split, handle, GET_X_LPARAM(value));
 	case WM_LBUTTONUP:
-	case WM_CAPTURECHANGED:
-		if (!winReleaseDivider(&split->model, message == WM_LBUTTONUP)) { return false; }
-		*result = 0;
-		return true;
+	case WM_CAPTURECHANGED: return winReleaseDivider(&split->model, message == WM_LBUTTONUP);
 	case WM_PAINT: {
 		PAINTSTRUCT paint;
 		HDC drawing = BeginPaint(handle, &paint);
 		RECT client;
-		GetClientRect(handle, &client);
-		FillRect(drawing, &client, btrcWinBackgroundBrush());
-		HBRUSH line = CreateSolidBrush(lineColour());
-		int gap = dividerWidth(handle);
-		for (int pane = 0; pane < 3; pane += 2) {
-			if (split->model.divider[pane] < 0) { continue; }
-			RECT rule = {split->model.divider[pane] + gap / 2, 0, split->model.divider[pane] + gap / 2 + 1, client.bottom};
-			FillRect(drawing, &rule, line);
+		if (drawing && GetClientRect(handle, &client)) {
+			FillRect(drawing, &client, btrcWinBackgroundBrush());
+			winPaintDividers(&split->model, drawing, client.bottom);
 		}
-		DeleteObject(line);
 		EndPaint(handle, &paint);
 		*result = 0;
 		return true;
@@ -566,8 +552,8 @@ static bool winViewport(void* list, int* first, int* count) {
 	return true;
 }
 
-static bool winPostSelection(BtrcShimControl* control) {
-	return PostMessageW(controlHandle(control), TABLE_SELECTION_POSTED, 0u, 0) != 0;
+static bool winPostTable(void* container, bool edit, unsigned int generation) {
+	return PostMessageW(container, edit ? TABLE_EDIT_POSTED : TABLE_SELECTION_POSTED, (WPARAM)generation, 0) != 0;
 }
 
 static void tableColours(Table* table) {
@@ -623,8 +609,8 @@ static void winSelectRow(void* list, int row, bool focus) {
 	setItemState((HWND)list, row, state, state);
 }
 
-static int winNextSelected(void* list, int from) {
-	return (int)SendMessageW((HWND)list, LVM_GETNEXTITEM, (WPARAM)from, MAKELPARAM(LVNI_SELECTED, 0));
+static int winNextRow(void* list, int from, bool focused) {
+	return (int)SendMessageW((HWND)list, LVM_GETNEXTITEM, (WPARAM)from, MAKELPARAM(focused ? LVNI_FOCUSED : LVNI_SELECTED, 0));
 }
 
 static void winClearSelection(void* list) { setItemState(list, -1, 0u, LVIS_SELECTED); }
@@ -649,24 +635,17 @@ static void winHeaderSort(void* list, int clearIndex, int markIndex, bool ascend
 static LRESULT CALLBACK editorProcedure(HWND handle, UINT message, WPARAM wide, LPARAM value, UINT_PTR subclass, DWORD_PTR data) {
 	Table* table = (Table*)data;
 	(void)subclass;
-	if (message == WM_NCDESTROY) {
-		RemoveWindowSubclass(handle, editorProcedure, 2u);
-		return DefSubclassProc(handle, message, wide, value);
-	}
 	switch (message) {
-	case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
-	/* The editor ends once its own message is done. */
-	case WM_KEYDOWN:
-		if (wide == VK_RETURN || wide == VK_ESCAPE) {
-			PostMessageW(controlHandle(table->head.control), TABLE_EDIT_POSTED, wide == VK_RETURN ? 1u : 0u, (LPARAM)handle);
-			return 0;
-		}
+	case WM_NCDESTROY:
+		winRemoveEditor(handle);
 		break;
+	case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
+	case WM_KEYDOWN:
 	case WM_CHAR:
-		if (wide == L'\r' || wide == 27) { return 0; }
+		if (winEditorKey(table, handle, (int)wide, message == WM_KEYDOWN)) { return 0; }
 		break;
 	case WM_KILLFOCUS:
-		if (table->editor == handle) { PostMessageW(controlHandle(table->head.control), TABLE_EDIT_POSTED, 1u, (LPARAM)handle); }
+		winQueueEdit(table, handle, WIN_EDIT_SAVE);
 		break;
 	default: break;
 	}
@@ -729,14 +708,9 @@ static bool tableNotify(Table* table, NMHDR* header, LRESULT* result) {
 		if (!winClick(table, hit.iItem, hit.iSubItem, header->code == NM_DBLCLK, (hit.flags & LVHT_ONITEMICON) != 0u)) { return false; }
 		break;
 	}
-	case LVN_KEYDOWN: {
-		WORD key = ((NMLVKEYDOWN*)header)->wVKey;
-		if (key == VK_RIGHT || key == VK_LEFT) {
-			int focused = (int)SendMessageW(table->list, LVM_GETNEXTITEM, (WPARAM)-1, MAKELPARAM(LVNI_FOCUSED, 0));
-			tableToggleExpanded(table, focused, key == VK_RIGHT ? 1 : -1);
-		}
+	case LVN_KEYDOWN:
+		winTableKey(table, ((NMLVKEYDOWN*)header)->wVKey);
 		break;
-	}
 	case LVN_COLUMNCLICK:
 		if (!winSortRequest(table, ((NMLISTVIEW*)header)->iSubItem)) { return false; }
 		break;
@@ -764,7 +738,7 @@ static bool tableMessage(Table* table, UINT message, WPARAM wide, LPARAM value, 
 		*result = 0;
 		return true;
 	case TABLE_EDIT_POSTED:
-		if ((HWND)value == table->editor) { tableEditEnd(table, wide != 0u); }
+		winEditPosted(table, (unsigned int)wide);
 		*result = 0;
 		return true;
 	case TABLE_SELECTION_POSTED:
@@ -1036,7 +1010,7 @@ static LRESULT CALLBACK viewProcedure(HWND handle, UINT message, WPARAM wide, LP
 		bool answered = false;
 		switch (view->kind) {
 		case VIEW_TOOLBAR: answered = toolbarMessage((Toolbar*)view, message, wide, value, &result); break;
-		case VIEW_SPLIT: answered = splitMessage((Split*)view, handle, message, wide, value, &result); break;
+		case VIEW_SPLIT: answered = splitMessage((Split*)view, handle, message, value, &result); break;
 		case VIEW_TABLE: answered = tableMessage((Table*)view, message, wide, value, &result); break;
 		case VIEW_TABS: answered = tabsMessage((Tabs*)view, message, wide, value, &result); break;
 		default: break;

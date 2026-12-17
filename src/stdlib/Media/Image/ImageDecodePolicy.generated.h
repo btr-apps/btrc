@@ -52,6 +52,10 @@ typedef struct BtrcImgJpeg_ BtrcImgJpeg_;
 #define BTRC_FWD_BtrcImgJpegScan_
 typedef struct BtrcImgJpegScan_ BtrcImgJpegScan_;
 #endif
+#ifndef BTRC_FWD_BtrcImgFile
+#define BTRC_FWD_BtrcImgFile
+typedef struct BtrcImgFile BtrcImgFile;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
 typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
@@ -193,6 +197,11 @@ struct BtrcImgJpegScan_ {
     uint32_t eobrun;
 };
 
+struct BtrcImgFile {
+    unsigned char* data;
+    size_t length;
+};
+
 static inline uint32_t btrcImgDivide_(uint32_t value, uint32_t divisor);
 static inline uint64_t btrcImgWideDivide_(uint64_t value, uint64_t divisor);
 static inline uint16_t btrcImgReadBe16_(const unsigned char* p);
@@ -251,6 +260,10 @@ static inline int btrcImgPrepareOutput_(BtrcDecodedImage* image, uint32_t width,
 static inline void btrcImgFree_(BtrcDecodedImage* image);
 static inline int btrcImgPortable_(const unsigned char* data, size_t len, const BtrcImageDecodeOptions* options, unsigned char* dst, size_t capacity, BtrcDecodedImage* image);
 static inline int btrcImgFinish_(int status, int format, const unsigned char* data, size_t len, const BtrcImageDecodeOptions* options, unsigned char* dst, size_t capacity, BtrcDecodedImage* image);
+static inline int btrcImgSystemOutput_(BtrcDecodedImage* image, size_t width, size_t height, uint32_t originalWidth, uint32_t originalHeight, const BtrcImageDecodeOptions* options, unsigned char* dst, size_t capacity);
+static inline int btrcImgDecode_(const unsigned char* data, size_t length, const BtrcImageDecodeOptions* options, unsigned char* dst, size_t capacity, BtrcDecodedImage* image);
+static inline int btrcImgRead_(void* file, uint64_t limit, BtrcImgFile* source);
+static inline int btrcImgFile_(const char* path, uint64_t limit, BtrcImageInfo* info, const BtrcImageDecodeOptions* options, unsigned char* dst, size_t capacity, BtrcDecodedImage* image);
 static inline unsigned char ImageDecodePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t index);
 static inline unsigned char ImageDecodePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t index);
 static inline void ImageDecodePolicy___btrc_span_rt_set_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t index, unsigned char value);
@@ -1037,7 +1050,14 @@ static inline int btrcImgSniff_(const unsigned char* data, size_t len) {
     if ((len >= sizeof(signature)) && (memcmp(data, signature, sizeof(signature)) == 0)) {
         return BTRC_IMAGE_FORMAT_PNG;
     }
-    if (((len >= ((size_t)2)) && (((unsigned int)data[0]) == ((unsigned int)0xFFu))) && (((unsigned int)data[1]) == ((unsigned int)0xD8u))) {
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = data, .length = len};
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    unsigned char __btrc_span_fallback_3;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_4;
+    uint64_t __btrc_span_index_5;
+    unsigned char __btrc_span_fallback_6;
+    if ((((unsigned int)((__btrc_span_1 = bytes), (__btrc_span_index_2 = 0), (__btrc_span_fallback_3 = ((unsigned char)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))) == ((unsigned int)0xFFu)) && (((unsigned int)((__btrc_span_4 = bytes), (__btrc_span_index_5 = 1), (__btrc_span_fallback_6 = ((unsigned char)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6))) == ((unsigned int)0xD8u))) {
         return BTRC_IMAGE_FORMAT_JPEG;
     }
     return BTRC_IMAGE_FORMAT_UNKNOWN;
@@ -2949,6 +2969,113 @@ static inline int btrcImgFinish_(int status, int format, const unsigned char* da
         (void)(btrcImgFlipVerticalInPlace_(image->pixels, image->width, image->height));
     }
     (void)((image->status = status));
+    return status;
+}
+
+static inline int btrcImgSystemOutput_(BtrcDecodedImage* image, size_t width, size_t height, uint32_t originalWidth, uint32_t originalHeight, const BtrcImageDecodeOptions* options, unsigned char* dst, size_t capacity) {
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!((width > ((size_t)options->maxWidth)) || (height > ((size_t)options->maxHeight)))));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcImgCheckDimensions_(((uint32_t)width), ((uint32_t)height), options)));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+    }
+    if (__btrc_cond_value_1) {
+        return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED;
+    }
+    if (((unsigned int)originalWidth) == ((unsigned int)0u)) {
+        (void)((originalWidth = ((uint32_t)width)));
+    }
+    if (((unsigned int)originalHeight) == ((unsigned int)0u)) {
+        (void)((originalHeight = ((uint32_t)height)));
+    }
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = btrcImgPrepareOutput_(image, ((uint32_t)width), ((uint32_t)height), originalWidth, originalHeight, dst, capacity, NULL)));
+    return __btrc_call_result_3;
+}
+
+static inline int btrcImgDecode_(const unsigned char* data, size_t length, const BtrcImageDecodeOptions* options, unsigned char* dst, size_t capacity, BtrcDecodedImage* image) {
+    if (image == NULL) {
+        return BTRC_IMAGE_DECODE_INVALID_ARGUMENT;
+    }
+    (void)(memset(image, 0, sizeof((((void)image), (*((BtrcDecodedImage*)0))))));
+    if ((data == NULL) || (length == ((size_t)0))) {
+        (void)((image->status = BTRC_IMAGE_DECODE_INVALID_ARGUMENT));
+        return image->status;
+    }
+    BtrcImageDecodeOptions limits = btrcImgResolveOptions_(options);
+    int format = btrcImgSniff_(data, length);
+    int status = btrcImgNative_(data, length, (&limits), dst, capacity, image);
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcImgFinish_(status, format, data, length, (&limits), dst, capacity, image)));
+    return __btrc_call_result_1;
+}
+
+static inline int btrcImgRead_(void* file, uint64_t limit, BtrcImgFile* source) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = btrcImgSeek_(file, true)));
+    if (!__btrc_call_result_1) {
+        return BTRC_IMAGE_DECODE_IO_ERROR;
+    }
+    long length = ftell(file);
+    if (length <= ((long)0)) {
+        return BTRC_IMAGE_DECODE_CORRUPT_DATA;
+    }
+    if (((uint64_t)length) > limit) {
+        return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED;
+    }
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = btrcImgSeek_(file, false)));
+    if (!__btrc_call_result_2) {
+        return BTRC_IMAGE_DECODE_IO_ERROR;
+    }
+    (void)((source->length = ((size_t)length)));
+    BtrcImgFile* __btrc_call_operand_3;
+    unsigned char* __btrc_call_result_4;
+    (void)(((__btrc_call_operand_3 = source), (__btrc_call_result_4 = (__btrc_call_operand_3->data = ((unsigned char*)malloc(source->length)))), __btrc_call_result_4));
+    if (source->data == NULL) {
+        return BTRC_IMAGE_DECODE_OUT_OF_MEMORY;
+    }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 bytes = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = source->data, .length = source->length};
+    size_t read = fread(source->data, ((size_t)1), bytes.length, file);
+    return ((read == bytes.length) ? BTRC_IMAGE_DECODE_OK : BTRC_IMAGE_DECODE_IO_ERROR);
+}
+
+static inline int btrcImgFile_(const char* path, uint64_t limit, BtrcImageInfo* info, const BtrcImageDecodeOptions* options, unsigned char* dst, size_t capacity, BtrcDecodedImage* image) {
+    if ((info == NULL) && (image == NULL)) {
+        return BTRC_IMAGE_DECODE_INVALID_ARGUMENT;
+    }
+    BtrcImgFile source = (BtrcImgFile){0};
+    int status = BTRC_IMAGE_DECODE_INVALID_ARGUMENT;
+    if ((path != NULL) && (((int)path[0]) != ((int)0))) {
+        void* file = btrcImgOpen_(path);
+        (void)((status = BTRC_IMAGE_DECODE_IO_ERROR));
+        if (file != NULL) {
+            int __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = btrcImgRead_(file, limit, (&source))));
+            (void)((status = __btrc_call_result_1));
+            (void)(fclose(file));
+        }
+    }
+    if (status == BTRC_IMAGE_DECODE_OK) {
+        int __btrc_cond_value_2;
+        if (info != NULL) {
+            int __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = btrcImgProbe_(source.data, source.length, info)));
+            __btrc_cond_value_2 = __btrc_call_result_3;
+        } else {
+            int __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = btrcImgDecode_(source.data, source.length, options, dst, capacity, image)));
+            __btrc_cond_value_2 = __btrc_call_result_4;
+        }
+        (void)((status = __btrc_cond_value_2));
+    } else {
+        if (image != NULL) {
+            (void)(memset(image, 0, sizeof((((void)image), (*((BtrcDecodedImage*)0))))));
+            (void)((image->status = status));
+        }
+    }
+    (void)(free(source.data));
     return status;
 }
 

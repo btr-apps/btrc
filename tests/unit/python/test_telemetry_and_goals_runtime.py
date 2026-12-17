@@ -166,14 +166,25 @@ bool uiSettingsAndDrawerSurface(Commands commands, GoalPlayer player, string dbP
     return !Telemetry.isEnabled();
 }
 
+int writeTrace(string path, string writer) {
+    var options = SessionOptions("demo", SESSION_KIND_CI);
+    options.useAsyncScheduler = false;
+    var sink = LocalSessionSink.open(path);
+    var recorder = SessionRecorder.open(options, sink);
+    for i in range(40) { recorder.recordAction(f"{writer}.op.{i}", "CLI", 10LL, true); }
+    recorder.close();
+    sink.close();
+    return 0;
+}
+
 int main() {
     string tempRoot = FileSystem.tempDir("btrc-goals-");
     if (tempRoot.isEmpty()) { return 1; }
 
-    /* 1. Default-off telemetry: zero database created and @ui-safe no-op recording. */
+    /* 1. Default-off telemetry: no event file and @ui-safe no-op recording. */
     Telemetry.setEnabled(false);
     if (Telemetry.isEnabled()) { return 2; }
-    string unusedDb = PathTools.join(tempRoot, "should-not-exist.db");
+    string unusedDb = PathTools.join(tempRoot, "should-not-exist.btrc-events");
     var offOpts = SessionOptions("demo", SESSION_KIND_USER);
     offOpts.databasePath = unusedDb;
     var offRec = Telemetry.startSession(offOpts);
@@ -185,7 +196,7 @@ int main() {
     if (FileSystem.exists(unusedDb)) { return 4; }
 
     /* 2. Active telemetry with async TaskScheduler.shared() flush + Commands observer. */
-    string dbPath = PathTools.join(tempRoot, "telemetry.db");
+    string dbPath = PathTools.join(tempRoot, "telemetry.btrc-events");
     Telemetry.setEnabled(true);
     var doc = DocState();
     var commands = Commands();
@@ -222,35 +233,32 @@ int main() {
     var chks = q.sessionChecks(userSessionId);
     if (chks.length != 1 || chks.get(0).checkKind != CHECK_CRAFT || chks.get(0).status != CHECK_STATUS_PASS) { return 8; }
 
-    /* 3. Concurrent WAL writes from two threads against the same telemetry DB. */
-    Thread<int> w1 = spawn(() => {
-        var s = SessionStore.open(dbPath);
-        var o = SessionOptions("demo", SESSION_KIND_CI);
-        o.useAsyncScheduler = false;
-        var r = SessionRecorder.open(o, SQLiteSessionSink(s, false));
-        for i in range(40) { r.recordAction(f"t1.op.{i}", "CLI", 10LL, true); }
-        r.close();
-        s.close();
-        return 0;
-    });
-    Thread<int> w2 = spawn(() => {
-        var s = SessionStore.open(dbPath);
-        var o = SessionOptions("demo", SESSION_KIND_CI);
-        o.useAsyncScheduler = false;
-        var r = SessionRecorder.open(o, SQLiteSessionSink(s, false));
-        for i in range(40) { r.recordAction(f"t2.op.{i}", "CLI", 10LL, true); }
-        r.close();
-        s.close();
-        return 0;
-    });
-    if (w1.join() != 0 || w2.join() != 0) { return 9; }
-    var ciSessions = q.recentSessions("demo", "ci", 10);
+    /* 3. Independent writers must preserve both ordered traces after reopening. */
+    Thread<int> w1 = spawn(() => writeTrace(dbPath, "t1"));
+    Thread<int> w2 = spawn(() => writeTrace(dbPath, "t2"));
+    int result1 = w1.join();
+    int result2 = w2.join();
+    if (result1 != 0 || result2 != 0) { return 9; }
+    var reader = SessionStore.openReadOnly(dbPath);
+    var traces = reader.query();
+    var ciSessions = traces.recentSessions("demo", "ci", 10);
     if (ciSessions.length != 2) { return 10; }
-    int totalCiEvents = q.sessionEvents(ciSessions.get(0).id, 100, 0).length + q.sessionEvents(ciSessions.get(1).id, 100, 0).length;
-    if (totalCiEvents != 80) { return 11; }
+    bool sawFirst = false;
+    bool sawSecond = false;
+    for session in ciSessions {
+        var events = traces.sessionEvents(session.id, 100, 0);
+        if (events.length != 40 || session.endedMs <= 0LL) { return 11; }
+        string writer = events.get(0).name == "t1.op.0" ? "t1" : "t2";
+        for i in range(events.length) {
+            if (events.get(i).name != f"{writer}.op.{i}") { return 11; }
+        }
+        if (writer == "t1") { sawFirst = true; } else { sawSecond = true; }
+    }
+    reader.close();
+    if (!sawFirst || !sawSecond) { return 11; }
 
     /* 4. Ring pruning removes oldest sessions down to byte budget while keeping newest. */
-    string pruneDb = PathTools.join(tempRoot, "prune.db");
+    string pruneDb = PathTools.join(tempRoot, "prune.btrc-events");
     var pruneStore = SessionStore.open(pruneDb);
     string payload = "{\\"blob\\":\\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\\"}";
     for sIdx in range(6) {
@@ -263,9 +271,13 @@ int main() {
         pruneStore.appendEvents(batch);
     }
     int prunedCount = pruneStore.pruneToBytes(24576LL);
-    var remaining = pruneStore.query().recentSessions("demo", "", 20);
     pruneStore.close();
-    if (prunedCount < 1 || remaining.isEmpty() || remaining.get(0).id != "prune-5") { return 12; }
+    var pruned = SessionStore.openReadOnly(pruneDb);
+    var remaining = pruned.query().recentSessions("demo", "", 20);
+    if (pruned.query().sessionEvents("prune-5", 100, 0).length != 80) { return 12; }
+    if (!pruned.query().sessionEvents("prune-0", 100, 0).isEmpty()) { return 12; }
+    pruned.close();
+    if (prunedCount < 1 || remaining.length + prunedCount != 6 || remaining.isEmpty() || remaining.get(0).id != "prune-5") { return 12; }
 
     /* 5. goals.toml schema-1 parse + canonical toTOML round-trip. */
     string tomlText = "schema = 1\\n"
@@ -410,12 +422,12 @@ int main() {
     var latestAfterSess = store.query().latestChecks("demo", "cull-fast");
     if (latestAfterSess.isEmpty() || !FileSystem.exists(sessReceipt)) { return 34; }
 
-    /* 8. Compile-time & runtime @ui proof for Telemetry.attach + toggle + async SQLite teardown. */
+    /* 8. Compile-time & runtime @ui proof for Telemetry.attach + toggle + async recorder teardown. */
     Telemetry.setEnabled(false);
-    string uiToggleDb = PathTools.join(tempRoot, "ui-toggle.db");
+    string uiToggleDb = PathTools.join(tempRoot, "ui-toggle.btrc-events");
     if (!uiSettingsAndDrawerSurface(commands, runner.player(), uiToggleDb)) { return 37; }
     Telemetry.waitForPendingAsync();
-    var uiStore = SessionStore.open(uiToggleDb);
+    var uiStore = SessionStore.openReadOnly(uiToggleDb);
     var uiSessions = uiStore.query().recentSessions("demo", "user", 10);
     if (uiSessions.length != 1 || uiSessions.get(0).endedMs <= 0LL) { uiStore.close(); return 38; }
     var uiEvs = uiStore.query().sessionEvents(uiSessions.get(0).id, 50, 0);
@@ -498,10 +510,10 @@ int main() {
     sessServer.close();
     if (!handledSessionReq || clientCode != 0) { return 49; }
 
-    /* 10. Lazy GoalsMCP.attachApp with store = null: zero startup SQLite open, defaultVariant(), lazy read-only query after opt-in (#316). */
+    /* 10. Lazy GoalsMCP.attachApp with store = null: no startup file access, defaultVariant(), lazy read-only query after opt-in (#316). */
     Telemetry.detach();
     Telemetry.setEnabled(false);
-    string lazyDbPath = PathTools.join(tempRoot, "lazy-telemetry.db");
+    string lazyDbPath = PathTools.join(tempRoot, "lazy-telemetry.btrc-events");
     var lazyManifest = GoalManifest.parse(canonical1);
     JourneySpec? customJ = lazyManifest.findJourney("rate-and-view");
     if (customJ == null) { return 52; }
@@ -527,7 +539,7 @@ int main() {
     var lazyRun = lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(204), "tools/call", JSONValue.parse("{\\"name\\": \\"goals.run\\", \\"arguments\\": {\\"journey\\": \\"rate-and-view\\"}}")));
     if (lazyRun == null || lazyRun.get("result").get("structuredContent").get("result").get("overall").get("pass").asInt() < 2) { return 59; }
 
-    /* Opt in via telemetry.toggle, record a command, toggle off, and verify lazy read-only queries read the real DB. */
+    /* Opt in via telemetry.toggle, record a command, toggle off, and verify lazy read-only queries see committed events. */
     lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(205), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.toggle\\", \\"arguments\\": {\\"enabled\\": true}}")));
     lazyCommands.invoke("photo.rate", JSONValue.parse("{\\"stars\\": 4}"), COMMAND_SOURCE_BUTTON);
     lazyMcp.handle(JSONRPC.request(JSONValue.makeInt(206), "tools/call", JSONValue.parse("{\\"name\\": \\"telemetry.toggle\\", \\"arguments\\": {\\"enabled\\": false}}")));

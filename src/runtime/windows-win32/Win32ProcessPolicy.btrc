@@ -23,8 +23,15 @@ enum { WOS_FS_READONLY = 1, WOS_FS_DIR_ATTRIBUTE = 16, WOS_FS_REPARSE = 1024 };
 @noThrow unsigned int winComputerName(bool dns, unsigned short* name, unsigned int capacity);
 @noThrow unsigned int winLanguageList(bool preferred, unsigned short* names, unsigned int capacity);
 @noThrow int winEncodeTag(const unsigned short* tag, int units, char* target, int capacity);
-@noThrow int winShellOpen(const unsigned short* path);
-@noThrow int winShellReveal(const unsigned short* path);
+struct WinDesktopApi;
+@noThrow bool winShellBind(struct WinDesktopApi* api, bool reveal);
+@noThrow void winShellDrop(struct WinDesktopApi* api);
+@noThrow bool winShellOpen(struct WinDesktopApi* api, const unsigned short* path);
+@noThrow bool winShellBegin(struct WinDesktopApi* api);
+@noThrow void winShellEnd(struct WinDesktopApi* api);
+@noThrow bool winShellParse(struct WinDesktopApi* api, const unsigned short* path, void** item);
+@noThrow bool winShellSelect(struct WinDesktopApi* api, void* item);
+@noThrow void winShellRelease(struct WinDesktopApi* api, void* item);
 
 @noThrow
 char* winReadHostname(bool dns) {
@@ -105,19 +112,35 @@ size_t winPreferredLanguages(char* buffer, size_t capacity) {
 	return winReadLanguages(false, buffer, capacity);
 }
 
+// The caller may already have a different COM apartment. Balance only
+// successful initialization calls, including a repeated initialization.
 @noThrow
-int winDesktopOpen(const char* path, bool reveal) {
+bool winShellReveal(struct WinDesktopApi* api, const unsigned short* path) {
+	bool initialized = winShellBegin(api);
+	void* item = null;
+	bool selected = winShellParse(api, path, &item) && item != null && winShellSelect(api, item);
+	if (item != null) { winShellRelease(api, item); }
+	if (initialized) { winShellEnd(api); }
+	return selected;
+}
+
+@noThrow
+int winDesktopOpen(struct WinDesktopApi* api, const char* path, bool reveal) {
 	if (path == null || *path == '\0') { return 0; }
 	unsigned short* wide = null;
 	if (wos_widen(path, &wide) != 0) { return 0; }
 	unsigned short* target = reveal ? winFullPath(wide) : wide;
-	int opened = 0;
+	bool opened = false;
 	if (target != null && GetFileAttributesW(target) != ~0U) {
-		opened = reveal ? winShellReveal(target) : winShellOpen(target);
+		if (winShellBind(api, reveal)) {
+			opened = reveal ? winShellReveal(api, target) : winShellOpen(api, target);
+		}
+		// Release any partial binding even if an export was missing.
+		winShellDrop(api);
 	}
 	if (reveal) { free(target); }
 	free(wide);
-	return opened;
+	return opened ? 1 : 0;
 }
 
 @noThrow
@@ -281,7 +304,7 @@ struct WinPipe {
 	int exitCode;
 	bool waited;
 	int length;
-	unsigned char bytes[65536];
+	char bytes[65536];
 };
 
 @noThrow void* malloc(size_t size);
@@ -294,10 +317,12 @@ struct WinPipe {
 @noThrow void* CreateJobObjectW(void* security, const unsigned short* name);
 @noThrow int AssignProcessToJobObject(void* job, void* process);
 @noThrow unsigned int ResumeThread(void* thread);
-@noThrow int winWrite(void* handle, const char* bytes, int count);
+@noThrow int winWrite(void* handle, Span<const char> bytes);
 @noThrow int winPeek(void* handle);
-@noThrow int winRead(void* handle, unsigned char* bytes, int count);
-@noThrow int winWait(void* handle, int timeoutMs, int* code);
+@noThrow int winRead(void* handle, Span<char> bytes);
+@noThrow bool launchPipeEnd(unsigned int failure);
+@noThrow int launchPoll(void* process, unsigned int duration);
+@noThrow bool launchExitCode(void* process, unsigned int* code);
 @noThrow int TerminateJobObject(void* job, unsigned int code);
 @noThrow int TerminateProcess(void* process, unsigned int code);
 @noThrow unsigned long long GetTickCount64();
@@ -391,17 +416,40 @@ int winPipePid(struct WinPipe* session) {
 	return session == null || session->waited || session->child.process == null ? -1 : session->child.pid;
 }
 
+// A failed exit-code query must not retire the tracked child. A caller
+// waiting solely for cleanup does not need to query the exit code.
+@noThrow
+int winWait(void* process, int timeoutMs, int* code) {
+	unsigned int duration = timeoutMs < 0 ? ~0U : (unsigned int)timeoutMs;
+	int state = launchPoll(process, duration);
+	if (state != 1 || code == null) { return state; }
+	unsigned int status = 0U;
+	if (!launchExitCode(process, &status)) { return -1; }
+	*code = (int)status;
+	return 1;
+}
+
+enum { WOS_PIPE_DISCONNECTED = 233 };
+
+@noThrow
+int winPipeReadError() {
+	unsigned int failure = GetLastError();
+	return failure == WOS_PIPE_DISCONNECTED || launchPipeEnd(failure) ? 0 : -2;
+}
+
 @noThrow
 int winPipeWrite(struct WinPipe* session, const char* data, int length) {
 	if (session == null || session->writer == null) { return -2; }
 	if (data == null || length <= 0) { return 0; }
-	int offset = 0;
-	while (offset < length) {
-		int written = winWrite(session->writer, data + offset, length - offset);
-		if (written <= 0) { return -1; }
-		offset += written;
+	Span<const char> bytes = Span(data, (size_t)length);
+	size_t offset = 0;
+	while (offset < bytes.length) {
+		size_t remaining = bytes.length - offset;
+		int written = winWrite(session->writer, bytes.sliceOrEmpty(offset, remaining));
+		if (written <= 0 || (size_t)written > remaining) { return -1; }
+		offset += (size_t)written;
 	}
-	return offset;
+	return length;
 }
 
 @noThrow
@@ -412,15 +460,18 @@ int winPipeRead(struct WinPipe* session, int timeoutMs) {
 		unsigned long long deadline = wos_deadline(GetTickCount64(), (unsigned long long)timeoutMs);
 		while (true) {
 			int available = winPeek(session->reader);
-			if (available < 0) { return available == -1 ? 0 : -2; }
+			if (available < 0) { return winPipeReadError(); }
 			if (available > 0) { break; }
 			unsigned long long duration = wos_remaining(GetTickCount64(), deadline, 5ULL);
 			if (duration == 0ULL) { return -1; }
 			Sleep((unsigned int)duration);
 		}
 	}
-	int received = winRead(session->reader, session->bytes, (int)sizeof(session->bytes));
-	if (received > 0) { session->length = received; }
+	Span<char> bytes = Span(session->bytes);
+	int received = winRead(session->reader, bytes);
+	if (received < 0) { return winPipeReadError(); }
+	if ((size_t)received > bytes.length) { return -2; }
+	session->length = received;
 	return received;
 }
 
@@ -428,11 +479,15 @@ int winPipeRead(struct WinPipe* session, int timeoutMs) {
 char* winPipeCopy(struct WinPipe* session, int* length) {
 	if (length != null) { *length = 0; }
 	if (session == null || session->length <= 0) { return (char*)0; }
-	char* copy = (char*)malloc((size_t)session->length);
-	if (copy != null) {
-		memcpy(copy, session->bytes, (size_t)session->length);
-		if (length != null) { *length = session->length; }
+	Span<char> bytes = Span(session->bytes).sliceOrEmpty((size_t)0, (size_t)session->length);
+	if (bytes.length == (size_t)0) { return null; }
+	char* copy = (char*)malloc(bytes.length);
+	if (copy == null) { return null; }
+	if (!Span(copy, bytes.length).copyFrom(bytes)) {
+		free(copy);
+		return null;
 	}
+	if (length != null) { *length = session->length; }
 	return copy;
 }
 

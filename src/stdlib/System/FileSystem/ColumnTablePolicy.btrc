@@ -43,6 +43,15 @@ struct ColumnData {
 	struct ColumnDescriptor columns[TABLE_MAXIMUM_COLUMNS];
 };
 
+// A mapping borrows these words from the fixed v1 header. Transferring
+// a mapping transfers the references without copying any atomic owner.
+struct ColumnPublication {
+	Atomic<uint32_t>* rows;
+	Atomic<uint32_t>* replaced;
+	Atomic<uint64_t>* generation;
+	Atomic<uint64_t>* blobUsed;
+};
+
 struct ColumnPlace {
 	uint32_t offset;
 	uint32_t length;
@@ -58,9 +67,6 @@ enum {
 	TABLE_LOCKED = 5, TABLE_SYSTEM = 6, TABLE_MEMORY = 7, TABLE_RANGE = 8
 };
 
-// The native handle embeds this state beside its lock, mapping and reference
-// count. Adopting a fresh mapping leaves the handle and its references intact.
-struct BtrcColumnTable;
 struct ColumnFile {
 	void* handle;
 	void* section;
@@ -74,18 +80,23 @@ struct ColumnState {
 	uint64_t bytes;
 	struct ColumnFormat* format;
 	struct ColumnData* data;
+	struct ColumnPublication published;
 	uint32_t rows;
 	uint64_t blobUsed;
 	uint64_t generation;
 };
 
+// The handle and its trailing UTF-8 path stay put across rewrites.
+// Only state transfers when a reader or writer adopts a replacement.
+struct BtrcColumnTable;
+@noThrow struct BtrcColumnTable* tableNew(size_t pathBytes);
+@noThrow struct ColumnState* tableState(struct BtrcColumnTable* table);
+@noThrow Atomic<int>* tableReferences(struct BtrcColumnTable* table);
 @noThrow size_t strlen(const char* text);
 @noThrow void* malloc(size_t bytes);
 @noThrow void free(void* memory);
-@noThrow struct ColumnState* tableState(struct BtrcColumnTable* table);
-@noThrow struct BtrcColumnTable* tableNew(size_t pathBytes);
 @noThrow char* tablePath(struct BtrcColumnTable* table);
-@noThrow bool tableLastReference(struct BtrcColumnTable* table);
+
 struct ColumnFailure {
 	int error;
 	int system;
@@ -101,14 +112,6 @@ struct ColumnFailure {
 @noThrow int tableReplace(struct BtrcColumnTable* table, const char* temporary, const char* path);
 @noThrow void tableRemove(const char* path);
 @noThrow uint32_t tableProcess();
-@noThrow void tableMarkReplaced(struct BtrcColumnTable* table);
-@noThrow uint32_t tablePublishedRows(struct BtrcColumnTable* table);
-@noThrow uint64_t tablePublishedBlob(struct BtrcColumnTable* table);
-@noThrow uint64_t tableGeneration(struct BtrcColumnTable* table);
-@noThrow int tableReplaced(struct BtrcColumnTable* table);
-@noThrow void tableStoreBlob(struct BtrcColumnTable* table, uint64_t bytes);
-@noThrow void tableStoreRows(struct BtrcColumnTable* table, uint32_t rows);
-@noThrow void tableStoreGeneration(struct BtrcColumnTable* table, uint64_t generation);
 @noThrow bool tableMapsCopy();
 
 @noThrow
@@ -141,9 +144,10 @@ int tableFlush(struct BtrcColumnTable* table) {
 // observes the new generation must also see both preceding stores.
 @noThrow
 void tablePublish(struct BtrcColumnTable* table, uint32_t rows, uint64_t used, uint64_t generation) {
-	tableStoreBlob(table, used);
-	tableStoreRows(table, rows);
-	tableStoreGeneration(table, generation);
+	var published = tableState(table)->published;
+	published.blobUsed[0].store(used, MemoryOrder.RELEASE);
+	published.rows[0].store(rows, MemoryOrder.RELEASE);
+	published.generation[0].store(generation, MemoryOrder.RELEASE);
 }
 
 // The owner keeps its path beside the atomic reference count. A rewrite
@@ -188,8 +192,17 @@ void tableUnmap(struct BtrcColumnTable* table) {
 }
 
 @noThrow
+void btrcColumnTableRetain(struct BtrcColumnTable* table) {
+	if (table == null) { return; }
+	var references = tableReferences(table);
+	references[0].fetchAdd(1, MemoryOrder.RELAXED);
+}
+
+@noThrow
 void btrcColumnTableClose(struct BtrcColumnTable* table) {
-	if (table == null || !tableLastReference(table)) { return; }
+	if (table == null) { return; }
+	var references = tableReferences(table);
+	if (references[0].fetchSub(1, MemoryOrder.ACQ_REL) != 1) { return; }
 	tableCloseFile(tableState(table));
 	free(table);
 }
@@ -203,8 +216,8 @@ struct BtrcColumnTable* tableRelease(struct BtrcColumnTable* table, int error) {
 
 @noThrow
 void tableAdopt(struct BtrcColumnTable* table, struct BtrcColumnTable* fresh, bool markReplaced) {
-	if (markReplaced) { tableMarkReplaced(table); }
 	struct ColumnState* state = tableState(table);
+	if (markReplaced) { state->published.replaced[0].store(1U, MemoryOrder.SEQ_CST); }
 	tableCloseFile(state);
 	*state = *tableState(fresh);
 	free(fresh);
@@ -284,9 +297,11 @@ uint32_t column_kind(Span<const char> text) {
 @noThrow @realtime
 int column_index(const struct ColumnData* data, uint32_t count, Span<const char> name) {
 	if (name.length == (size_t)0 || name.length >= (size_t)TABLE_NAME_BYTES) { return -1; }
-	for (uint32_t i = 0U; i < count; i++) {
-		Span<const char> stored = Span(data->columns[i].name);
-		if (stored[name.length] == (char)0 && stored.sliceOrEmpty((size_t)0, name.length).equals(name)) { return (int)i; }
+	int index = 0;
+	for field in Span(data->columns).sliceOrEmpty((size_t)0, (size_t)count) {
+		Span<const char> stored = Span(field.name);
+		if (stored[name.length] == (char)0 && stored.sliceOrEmpty((size_t)0, name.length).equals(name)) { return index; }
+		index++;
 	}
 	return -1;
 }
@@ -549,9 +564,10 @@ bool column_write_string(struct ColumnState* state, int column, int row, Span<co
 int column_append(struct ColumnState* state) {
 	int row = (int)state->rows;
 	var bytes = Span(state->base, (size_t)state->bytes);
-	for (uint32_t i = 0U; i < state->format->columnCount; i++) {
-		const struct ColumnDescriptor* field = &state->data->columns[i];
-		bytes.sliceOrEmpty(column_offset(field, row), (size_t)field->width).fill((unsigned char)0);
+	var fields = Span(state->data->columns).sliceOrEmpty((size_t)0, (size_t)state->format->columnCount);
+	if (fields.length == (size_t)0) { return -TABLE_FORMAT; }
+	for field in fields {
+		bytes.sliceOrEmpty(column_offset(&field, row), (size_t)field.width).fill((unsigned char)0);
 	}
 	state->rows++;
 	return row;
@@ -612,11 +628,12 @@ bool column_compact(const struct ColumnState* state, struct ColumnCapacity* plan
 	uint32_t rows = state->rows;
 	uint64_t live = (uint64_t)0;
 	uint64_t maximum = (uint64_t)0xFFFFFFFFU;
-	for (uint32_t i = 0U; i < format->columnCount; i++) {
-		const struct ColumnDescriptor* field = &data->columns[i];
-		if (field->type != (uint32_t)TABLE_STRING) { continue; }
+	var fields = Span(data->columns).sliceOrEmpty((size_t)0, (size_t)format->columnCount);
+	if (fields.length == (size_t)0) { return false; }
+	for field in fields {
+		if (field.type != (uint32_t)TABLE_STRING) { continue; }
 		for (uint32_t row = 0U; row < rows; row++) {
-			var cell = column_place(bytes, column_offset(field, (int)row), data->blobCapacity);
+			var cell = column_place(bytes, column_offset(&field, (int)row), data->blobCapacity);
 			live += (uint64_t)cell.place.length;
 			if (live > maximum) { return false; }
 		}
@@ -692,9 +709,9 @@ int tableRead(struct BtrcColumnTable* table, const struct ColumnFormat* schema,
 	struct ColumnState* state = tableState(table);
 	int error = tableMap(table, tablePath(table), 0, (uint64_t)0);
 	if (error != TABLE_OK) { return error; }
-	state->rows = tablePublishedRows(table);
-	state->blobUsed = tablePublishedBlob(table);
-	state->generation = tableGeneration(table);
+	state->rows = state->published.rows[0].load(MemoryOrder.SEQ_CST);
+	state->blobUsed = state->published.blobUsed[0].load(MemoryOrder.SEQ_CST);
+	state->generation = state->published.generation[0].load(MemoryOrder.SEQ_CST);
 	int status = column_validate(state->format, state->data, state->bytes, state->rows, state->blobUsed,
 		schema, fields, replacement);
 	if (status < 0) { return TABLE_FORMAT; }
@@ -718,7 +735,7 @@ struct BtrcColumnTable* btrcColumnTableOpen(const char* path, const char* schema
 int btrcColumnTableRows(struct BtrcColumnTable* table) {
 	struct ColumnState* state = tableState(table);
 	if (state->writable != 0) { return (int)state->rows; }
-	uint32_t rows = tablePublishedRows(table);
+	uint32_t rows = state->published.rows[0].load(MemoryOrder.SEQ_CST);
 	return (int)(rows < state->format->capacity ? rows : state->format->capacity);
 }
 
@@ -726,12 +743,14 @@ int btrcColumnTableRows(struct BtrcColumnTable* table) {
 int btrcColumnTableCapacity(struct BtrcColumnTable* table) { return (int)tableState(table)->format->capacity; }
 
 @noThrow
-long long btrcColumnTableGeneration(struct BtrcColumnTable* table) { return (long long)tableGeneration(table); }
+long long btrcColumnTableGeneration(struct BtrcColumnTable* table) {
+	return (long long)tableState(table)->published.generation[0].load(MemoryOrder.SEQ_CST);
+}
 
 @noThrow
 long long btrcColumnTableBlobBytes(struct BtrcColumnTable* table) {
 	struct ColumnState* state = tableState(table);
-	return state->writable != 0 ? (long long)state->blobUsed : (long long)tablePublishedBlob(table);
+	return state->writable != 0 ? (long long)state->blobUsed : (long long)state->published.blobUsed[0].load(MemoryOrder.SEQ_CST);
 }
 
 @noThrow
@@ -832,7 +851,7 @@ int tableGrow(struct BtrcColumnTable* table, uint64_t rows, uint64_t blob) {
 	struct ColumnState* state = tableState(table);
 	struct ColumnCapacity plan;
 	if (!column_grow(state->format->capacity, state->data->blobCapacity, rows, blob, &plan)) { return TABLE_RANGE; }
-	return tableRewrite(table, &plan, tablePublishedRows(table), state->generation);
+	return tableRewrite(table, &plan, state->published.rows[0].load(MemoryOrder.SEQ_CST), state->generation);
 }
 
 @noThrow
@@ -904,7 +923,7 @@ int btrcColumnTableCompact(struct BtrcColumnTable* table) {
 int btrcColumnTableRefresh(struct BtrcColumnTable* table) {
 	struct ColumnState* state = tableState(table);
 	if (state->writable != 0) { return 0; }
-	if (tableReplaced(table) != 0) {
+	if (state->published.replaced[0].load(MemoryOrder.SEQ_CST) != 0U) {
 		struct BtrcColumnTable* fresh = tableAllocate(tablePath(table), 0);
 		if (fresh == null) { return -TABLE_MEMORY; }
 		int error = tableRead(fresh, state->format, state->data, true);
@@ -915,7 +934,7 @@ int btrcColumnTableRefresh(struct BtrcColumnTable* table) {
 		tableAdopt(table, fresh, false);
 		return 1;
 	}
-	uint64_t generation = tableGeneration(table);
+	uint64_t generation = state->published.generation[0].load(MemoryOrder.SEQ_CST);
 	if (generation == state->generation) { return 0; }
 	state->generation = generation;
 	return 1;

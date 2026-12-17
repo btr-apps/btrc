@@ -106,7 +106,7 @@ def _failure_batch_driver() -> str:
 
 def test_selfhost_capacity_dependencies_match_checked_allocators() -> None:
     for helper_name in (
-        "__btrc_arc_graph_primitives",
+        "__btrc_cycle_capture_target",
         "__btrc_arc_reverse_proves_live",
         "__btrc_suspect_locked",
     ):

@@ -660,8 +660,8 @@ SHOWCASE_BTRC_BLOCKS: tuple[str, ...] = (
     "class BillingService {\n"
     "    public void charge(int cents) { /* enter and exit woven here at compile time */ }\n}\n",
     "// Main.btrc: call directly, zero wrapper code, automatic close on scope exit\n"
-    'var db = sqlite3_open("app.db");\n'
-    "// sqlite3_close(db) runs automatically when db leaves scope\n",
+    'var db = sample_resource_open("sample.dat");\n'
+    "// sample_resource_close(db) runs automatically when db leaves scope\n",
 )
 
 
@@ -672,7 +672,7 @@ def test_readme_all_seven_btrc_blocks_verbatim_parity(semantic_btrcc: Path, tmp_
 
     blocks = SHOWCASE_BTRC_BLOCKS
     assert len(blocks) == 7
-    mixer_block, compute_block, pixel_block, http_block, ui_err_block, aspect_block, sqlite_block = blocks
+    mixer_block, compute_block, pixel_block, http_block, ui_err_block, aspect_block, resource_block = blocks
 
     # Block 1: Library.UI.Declarative Mixer example (verbatim).
     mixer_src = tmp_path / "ReadmeMixer.btrc"
@@ -755,56 +755,56 @@ def test_readme_all_seven_btrc_blocks_verbatim_parity(semantic_btrcc: Path, tmp_
     )
 
     # Block 7: Zero-glue C native interop with automatic scope-exit cleanup (verbatim).
-    sqlite_pkg = tmp_path / "sqlite_pkg"
-    sqlite_pkg.mkdir()
-    (sqlite_pkg / "sqlite3.h").write_text(
+    resource_pkg = tmp_path / "resource_pkg"
+    resource_pkg.mkdir()
+    (resource_pkg / "sample_resource.h").write_text(
         "#include <stdio.h>\n"
         "#include <stdlib.h>\n"
-        "typedef struct sqlite3 { int tag; } sqlite3;\n"
-        "static inline int sqlite3_open(const char* path, sqlite3** db) {\n"
+        "typedef struct sample_resource { int tag; } sample_resource;\n"
+        "static inline int sample_resource_open(const char* path, sample_resource** db) {\n"
         "    (void)path;\n"
-        "    sqlite3* handle = (sqlite3*)malloc(sizeof(sqlite3));\n"
+        "    sample_resource* handle = (sample_resource*)malloc(sizeof(sample_resource));\n"
         "    handle->tag = 1;\n"
         "    *db = handle;\n"
         "    return 0;\n"
         "}\n"
-        "static inline int sqlite3_close(sqlite3* db) {\n"
+        "static inline int sample_resource_close(sample_resource* db) {\n"
         '    if (db) { puts("closed"); free(db); }\n'
         "    return 0;\n"
         "}\n",
         encoding="utf-8",
     )
-    (sqlite_pkg / "SQLite.btrc").write_text("// Native SQLite binding.\n", encoding="utf-8")
-    (sqlite_pkg / "btrc.toml").write_text(
+    (resource_pkg / "SampleResource.btrc").write_text("// Native SampleResource binding.\n", encoding="utf-8")
+    (resource_pkg / "btrc.toml").write_text(
         "manifest-version = 1\n"
         "[package]\n"
-        'name = "readme_sqlite"\n'
+        'name = "readme_resource"\n'
         "[[native.bindings]]\n"
-        'module = "SQLite"\n'
-        'header = "sqlite3.h"\n'
+        'module = "SampleResource"\n'
+        'header = "sample_resource.h"\n'
         'language = "c"\n'
         'standard = "c11"\n'
-        'symbols = ["sqlite3", "sqlite3_open", "sqlite3_close"]\n'
-        'read-only-borrows = ["sqlite3_open.path"]\n'
-        "[native.bindings.resources.sqlite3]\n"
+        'symbols = ["sample_resource", "sample_resource_open", "sample_resource_close"]\n'
+        'read-only-borrows = ["sample_resource_open.path"]\n'
+        "[native.bindings.resources.sample_resource]\n"
         'ownership = "unique"\n'
-        'release = "sqlite3_close"\n'
+        'release = "sample_resource_close"\n'
         'release-consumption = "always"\n'
         'cleanup-status = "discard"\n'
-        '[native.bindings.owned-outputs."sqlite3_open.db"]\n'
-        'result = "SQLiteOpenResult"\n',
+        '[native.bindings.owned-outputs."sample_resource_open.db"]\n'
+        'result = "SampleResourceOpenResult"\n',
         encoding="utf-8",
     )
-    sqlite_main = sqlite_pkg / "Main.btrc"
-    sqlite_main.write_text(
-        f"import ./SQLite.btrc;\n\nint main() {{\n{sqlite_block}    return 0;\n}}\n",
+    resource_main = resource_pkg / "Main.btrc"
+    resource_main.write_text(
+        f"import ./SampleResource.btrc;\n\nint main() {{\n{resource_block}    return 0;\n}}\n",
         encoding="utf-8",
     )
-    sqlite_ref = tmp_path / "SqliteRef.c"
-    sqlite_self = tmp_path / "SqliteSelf.c"
-    ref = _reference(sqlite_main, sqlite_ref, tmp_path / "sqlite-ref-cache")
-    selfhost = _selfhost(semantic_btrcc, sqlite_main, sqlite_self)
-    assert ref.returncode == 0, f"README sqlite3_open failed on btrcpy:\n{ref.stderr}"
-    assert selfhost.returncode == 0, f"README sqlite3_open failed on btrcc:\n{selfhost.stderr}"
-    assert sqlite_ref.read_text(encoding="utf-8") == sqlite_self.read_text(encoding="utf-8")
-    assert _compile_and_run_c11(sqlite_ref, tmp_path / "sqlite_bin", extra_flags=(f"-I{sqlite_pkg}",)) == "closed\n"
+    resource_ref = tmp_path / "ResourceRef.c"
+    resource_self = tmp_path / "ResourceSelf.c"
+    ref = _reference(resource_main, resource_ref, tmp_path / "resource-ref-cache")
+    selfhost = _selfhost(semantic_btrcc, resource_main, resource_self)
+    assert ref.returncode == 0, f"README sample_resource_open failed on btrcpy:\n{ref.stderr}"
+    assert selfhost.returncode == 0, f"README sample_resource_open failed on btrcc:\n{selfhost.stderr}"
+    assert resource_ref.read_text(encoding="utf-8") == resource_self.read_text(encoding="utf-8")
+    assert _compile_and_run_c11(resource_ref, tmp_path / "resource_bin", extra_flags=(f"-I{resource_pkg}",)) == "closed\n"

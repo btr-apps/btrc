@@ -1,0 +1,140 @@
+//! The owner prepares a read for one clipboard revision. The worker
+//! borrows the system allocation only while the clipboard is open.
+
+enum { CLIP_TEXT = 1, CLIP_PNG = 2, CLIP_MAX_BYTES = 16777216 };
+
+struct BtrcClipboardRead {
+	unsigned long revision;
+	unsigned int format;
+	int limit;
+};
+
+@noThrow void* malloc(size_t size);
+@noThrow void free(void* memory);
+@noThrow unsigned long GetClipboardSequenceNumber();
+@noThrow int IsClipboardFormatAvailable(unsigned int format);
+@noThrow int OpenClipboard(void* owner);
+@noThrow int CloseClipboard();
+@noThrow void* GetClipboardData(unsigned int format);
+@noThrow void* GlobalLock(void* memory);
+@noThrow size_t GlobalSize(void* memory);
+@noThrow int GlobalUnlock(void* memory);
+@noThrow unsigned int winTextFormat();
+@noThrow unsigned int winPngFormat();
+@noThrow int winClipboardUtf8(const unsigned short* text, int units, char* bytes, int capacity);
+
+@noThrow
+long long btrcClipboardRevision() {
+	unsigned long revision = GetClipboardSequenceNumber();
+	return revision == 0UL ? -1LL : (long long)revision;
+}
+
+@noThrow
+int btrcClipboardFormats() {
+	unsigned int png = winPngFormat();
+	int formats = IsClipboardFormatAvailable(winTextFormat()) != 0 ? CLIP_TEXT : 0;
+	if (png != 0U && IsClipboardFormatAvailable(png) != 0) { formats |= CLIP_PNG; }
+	return formats;
+}
+
+@noThrow
+struct BtrcClipboardRead* btrcClipboardRequest(long long revision, int format, int maximumBytes) {
+	if (format != CLIP_TEXT && format != CLIP_PNG) { return null; }
+	if (maximumBytes < 0 || maximumBytes > CLIP_MAX_BYTES) { return null; }
+	if (revision < 0LL || revision != btrcClipboardRevision()) { return null; }
+	unsigned int kind = format == CLIP_TEXT ? winTextFormat() : winPngFormat();
+	if (kind == 0U) { return null; }
+	struct BtrcClipboardRead* request = (struct BtrcClipboardRead*)malloc(sizeof(struct BtrcClipboardRead));
+	if (request == null) { return null; }
+	request->revision = (unsigned long)revision;
+	request->format = kind;
+	request->limit = maximumBytes;
+	return request;
+}
+
+@noThrow
+void btrcClipboardRelease(struct BtrcClipboardRead* request) {
+	free(request);
+}
+
+@noThrow
+uint32_t pngWord(Span<const unsigned char> bytes, size_t at) {
+	uint32_t value = 0u;
+	for (size_t i = 0; i < (size_t)4; i++) {
+		value = (value << 8) | (uint32_t)bytes.getOr(at + i, (unsigned char)0);
+	}
+	return value;
+}
+
+// GlobalSize includes allocation padding. Walk only complete chunks
+// (length, type, payload and CRC) and stop after the empty IEND chunk.
+@noThrow
+int pngLength(Span<const unsigned char> bytes) {
+	if (bytes.length < (size_t)8 || pngWord(bytes, (size_t)0) != 0x89504e47u ||
+		pngWord(bytes, (size_t)4) != 0x0d0a1a0au) { return -1; }
+	size_t offset = 8;
+	while (bytes.length - offset >= (size_t)12) {
+		size_t payload = (size_t)pngWord(bytes, offset);
+		if (payload > bytes.length - offset - (size_t)12) { return -1; }
+		uint32_t type = pngWord(bytes, offset + (size_t)4);
+		offset += (size_t)12 + payload;
+		if (type == 0x49454e44u) { return payload == (size_t)0 ? (int)offset : -1; }
+	}
+	return -1;
+}
+
+@noThrow
+int copyPng(char* bytes, int capacity, const unsigned char* data, size_t size) {
+	size_t bound = size < (size_t)capacity ? size : (size_t)capacity;
+	int length = pngLength(Span(data, bound));
+	if (length < 0) { return -1; }
+	Span<unsigned char> output = Span((unsigned char*)bytes, (size_t)length);
+	return output.copyFrom(Span(data, (size_t)length)) ? length : -1;
+}
+
+// A valid UTF-16 sequence always needs at least as many UTF-8 bytes
+// as input units. Allow one extra unit for the mandatory terminator.
+@noThrow
+int copyText(char* bytes, int capacity, const unsigned short* text, size_t size) {
+	size_t units = size / sizeof(unsigned short);
+	size_t bound = (size_t)capacity + (size_t)1;
+	Span<const unsigned short> input = Span(text, units < bound ? units : bound);
+	int count = 0;
+	for unit in input {
+		if (unit == 0) {
+			if (count == 0) { return 0; }
+			int copied = winClipboardUtf8(text, count, bytes, capacity);
+			return copied > 0 ? copied : -1;
+		}
+		count++;
+	}
+	return -1;
+}
+
+@noThrow
+int readClipboard(const struct BtrcClipboardRead* request, char* bytes) {
+	void* memory = GetClipboardData(request->format);
+	if (memory == null) { return -1; }
+	const void* content = GlobalLock(memory);
+	if (content == null) { return -1; }
+	size_t size = GlobalSize(memory);
+	int copied = request->format == winTextFormat()
+		? copyText(bytes, request->limit, (const unsigned short*)content, size)
+		: copyPng(bytes, request->limit, (const unsigned char*)content, size);
+	GlobalUnlock(memory);
+	return copied;
+}
+
+@noThrow
+int btrcClipboardConsume(struct BtrcClipboardRead* request, char* bytes, int capacity) {
+	if (request == null || capacity < request->limit || (capacity != 0 && bytes == null)) { return -1; }
+	if (OpenClipboard(null) == 0) { return -1; }
+	int copied = -1;
+	if (GetClipboardSequenceNumber() == request->revision) {
+		copied = readClipboard(request, bytes);
+		// A delayed render can change the sequence while supplying the data.
+		if (GetClipboardSequenceNumber() != request->revision) { copied = -1; }
+	}
+	CloseClipboard();
+	return copied;
+}

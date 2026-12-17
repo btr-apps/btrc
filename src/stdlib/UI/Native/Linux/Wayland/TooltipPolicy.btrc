@@ -1,0 +1,155 @@
+//! The popup borrows the raster only while installing it. A single-line
+//! tooltip borrows its text directly and keeps its run on the stack.
+
+@noThrow void* calloc(size_t count, size_t bytes);
+@noThrow void free(void* memory);
+@noThrow size_t strlen(const char* text);
+@noThrow double ceil(double value);
+@noThrow double fmax(double a, double b);
+@noThrow double fmin(double a, double b);
+@noThrow int btrcWaylandWindowScale(const struct BtrcWaylandWindow* window);
+@noThrow bool btrcWaylandWindowPopup(struct BtrcWaylandWindow* window, int x, int y, int width, int height, const uint32_t* pixels);
+@noThrow void* btrcSystemTextOpenDefaultFont(double size, double scale, bool bold);
+@noThrow void btrcSystemTextCloseFont(void* font);
+@noThrow void* btrcSystemTextShapeLine(void* font, const char* text, double width, int overflow);
+@noThrow void btrcSystemTextCloseRun(void* run);
+@noThrow double btrcSystemTextAdvance(void* run);
+@noThrow double btrcSystemTextLineHeight(void* run);
+@noThrow double btrcSystemTextAscent(void* run);
+@noThrow double btrcSystemTextDescent(void* run);
+@noThrow int btrcSystemTextInkLeft(void* run);
+@noThrow int btrcSystemTextInkTop(void* run);
+@noThrow int btrcSystemTextInkWidth(void* run);
+@noThrow int btrcSystemTextInkHeight(void* run);
+@noThrow void btrcWaylandPaintTextRun(const struct BtrcWaylandControlCanvas* canvas, void* run,
+	double x, double baseline, const unsigned char* color);
+
+@noThrow
+bool tooltipShape(void* font, const char* text, size_t length, Span<void*> runs) {
+	if (runs.length == (size_t)1) {
+		void* run = btrcSystemTextShapeLine(font, text, 0, BTRC_TEXT_UNBOUNDED);
+		runs.trySet((size_t)0, run);
+		return run != null;
+	}
+	size_t count = length + (size_t)1;
+	char* copy = (char*)calloc(count, sizeof(char));
+	if (copy == null) { return false; }
+	size_t line = 0;
+	bool ok = false;
+	{
+		Span<char> buffer = Span(copy, count);
+		ok = buffer.copyFrom(Span(text, count));
+		size_t start = 0;
+		for (size_t i = 0; ok && i < count; i++) {
+			char c = buffer.getOr(i, '\0');
+			if (c != '\n' && c != '\0') { continue; }
+			buffer.trySet(i, '\0');
+			void* run = null;
+			if (i == start) { run = btrcSystemTextShapeLine(font, " ", 0, BTRC_TEXT_UNBOUNDED); }
+			else { run = btrcSystemTextShapeLine(font, copy + start, 0, BTRC_TEXT_UNBOUNDED); }
+			if (run == null || !runs.trySet(line, run)) {
+				if (run != null) { btrcSystemTextCloseRun(run); }
+				ok = false;
+				break;
+			}
+			line++;
+			start = i + (size_t)1;
+		}
+	}
+	free(copy);
+	return ok && line == runs.length;
+}
+
+@noThrow @realtime
+void tooltipBackground(Span<unsigned char> rgba, unsigned char shade) {
+	size_t count = rgba.length >> (size_t)2;
+	for (size_t pixel = 0; pixel < count; pixel++) {
+		size_t i = pixel * (size_t)4;
+		rgba[i] = shade;
+		rgba[i + (size_t)1] = shade;
+		rgba[i + (size_t)2] = shade;
+		rgba[i + (size_t)3] = (unsigned char)255;
+	}
+}
+
+@noThrow @realtime
+void tooltipPack(Span<unsigned char> rgba, Span<uint32_t> pixels) {
+	for (size_t i = 0; i < pixels.length; i++) {
+		size_t at = i * (size_t)4;
+		pixels[i] = 0xff000000u | ((uint32_t)rgba[at] << 16) |
+			((uint32_t)rgba[at + (size_t)1] << 8) | (uint32_t)rgba[at + (size_t)2];
+	}
+}
+
+@noThrow
+bool tooltipPaint(struct BtrcWaylandWindow* window, int x, int y, bool dark, int scale, Span<void*> runs) {
+	double left = 0, right = 0, ascent = 0, descent = 0, height = 0;
+	for run in runs {
+		double inkX = (double)btrcSystemTextInkLeft(run);
+		double inkY = (double)btrcSystemTextInkTop(run);
+		left = fmin(left, inkX / scale);
+		right = fmax(right, fmax(btrcSystemTextAdvance(run), (inkX + btrcSystemTextInkWidth(run)) / scale));
+		ascent = fmax(ascent, fmax(btrcSystemTextAscent(run), -inkY / scale));
+		descent = fmax(descent, fmax(btrcSystemTextDescent(run), (inkY + btrcSystemTextInkHeight(run)) / scale));
+		height = fmax(height, btrcSystemTextLineHeight(run));
+	}
+	height = ceil(fmax(height, ascent + descent));
+	double logicalWidth = ceil(right - left) + 16;
+	double logicalHeight = height * (double)runs.length + 8;
+	double limit = 4096.0 / scale;
+	if (!(logicalWidth > 0 && logicalHeight > 0 && logicalWidth <= limit && logicalHeight <= limit)) { return false; }
+	struct BtrcWaylandControlCanvas canvas = {};
+	canvas.width = (int)logicalWidth * scale;
+	canvas.height = (int)logicalHeight * scale;
+	canvas.scale = scale;
+	canvas.frame.width = logicalWidth;
+	canvas.frame.height = logicalHeight;
+	canvas.clip = canvas.frame;
+	size_t count = (size_t)canvas.width * (size_t)canvas.height;
+	uint32_t* pixels = (uint32_t*)calloc(count, sizeof(uint32_t));
+	if (pixels == null) { return false; }
+	{
+		canvas.rgba = (unsigned char*)pixels;
+		Span<unsigned char> rgba = Span((unsigned char*)pixels, count * (size_t)4);
+		tooltipBackground(rgba, (unsigned char)(dark ? 48 : 245));
+		unsigned char ink = (unsigned char)(dark ? 250 : 25);
+		unsigned char foreground[4] = {ink, ink, ink, 255};
+		double baseline = 4 + ascent;
+		for run in runs {
+			btrcWaylandPaintTextRun(&canvas, run, 8 - left, baseline, foreground);
+			baseline += height;
+		}
+		tooltipPack(rgba, Span(pixels, count));
+	}
+	bool shown = btrcWaylandWindowPopup(window, x, y, (int)logicalWidth, (int)logicalHeight, pixels);
+	free(pixels);
+	return shown;
+}
+
+@noThrow
+bool btrcWaylandShowTooltip(struct BtrcWaylandWindow* window, const char* text, int x, int y, bool dark) {
+	if (window == null || text == null || *text == '\0') { return false; }
+	int scale = btrcWaylandWindowScale(window);
+	if (scale < 1) { return false; }
+	size_t lines = 1;
+	size_t length = strlen(text);
+	for c in Span(text, length) {
+		if (c == '\n') { lines++; }
+	}
+	void* font = btrcSystemTextOpenDefaultFont(13, scale, false);
+	if (font == null) { return false; }
+	void* single = null;
+	void** slots = &single;
+	if (lines > (size_t)1) { slots = (void**)calloc(lines, sizeof(void*)); }
+	bool shown = false;
+	if (slots != null) {
+		Span<void*> runs = Span(slots, lines);
+		if (tooltipShape(font, text, length, runs)) { shown = tooltipPaint(window, x, y, dark, scale, runs); }
+		for run in runs {
+			if (run != null) { btrcSystemTextCloseRun(run); }
+		}
+	}
+	if (lines > (size_t)1) { free(slots); }
+	btrcSystemTextCloseFont(font);
+	return shown;
+}

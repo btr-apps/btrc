@@ -8,6 +8,10 @@
 #define BTRC_FWD_Device
 typedef struct Device Device;
 #endif
+#ifndef BTRC_FWD_GlesCapture
+#define BTRC_FWD_GlesCapture
+typedef struct GlesCapture GlesCapture;
+#endif
 #ifndef BTRC_FWD_Previous
 #define BTRC_FWD_Previous
 typedef struct Previous Previous;
@@ -23,6 +27,10 @@ typedef struct btrc_Span_void_p1 btrc_Span_void_p1;
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0;
 #endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
@@ -41,6 +49,12 @@ enum {
     FRAME_NV12 = 0x3231564E,
     FRAME_P010 = 0x30313050,
     FRAME_DEVICE_LIMIT = 16
+};
+
+enum {
+    GLES_UNTRIED,
+    GLES_UNAVAILABLE,
+    GLES_READY
 };
 
 enum {
@@ -78,6 +92,14 @@ struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 {
+    int32_t* data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0
 struct btrc_ZQgb8_5370616ek1t40_b24_756e7369676e656420696e74p0n0o0a0q0k0 {
@@ -94,6 +116,11 @@ struct Device {
     unsigned int planes;
     int limit;
     bool modifiers;
+};
+
+struct GlesCapture {
+    int libraries;
+    Device device;
 };
 
 struct Previous {
@@ -116,14 +143,18 @@ struct FrameConversion {
 static inline bool frameEightBit(uint32_t fourcc);
 static inline bool frameHasAlpha(uint32_t fourcc);
 static inline bool listed(const char* extensions, const char* name);
+static inline unsigned int buildShader(bool vertex, bool conversion);
 static inline unsigned int buildProgram(bool conversion);
 static inline bool supportsDmaBuf(const char* extensions);
+static inline bool activate(const Device* device, Previous* previous);
+static inline void restore(const Previous* previous, void* display);
 static inline void closeDevice(Device* device);
 static inline bool prepareDevice(Device* device);
 static inline bool openDevice(void* handle, Device* device);
 static inline void useProgram(unsigned int program, uint32_t width, uint32_t height, const FrameConversion* conversion);
 static inline unsigned char* renderImages(const Device* device, uint32_t width, uint32_t height, void* first, void* second, const FrameConversion* conversion);
 static inline int32_t frameLow(uint64_t value);
+static inline size_t frameAttribute(btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 fields, size_t at, int32_t key, int32_t value);
 static inline void* importPlanes(const Device* device, const BtrcDmaBufFrame* frame, uint32_t fourcc, uint32_t width, uint32_t height, uint32_t first, uint32_t count, bool hinted);
 static inline FrameConversion frameConversion(const BtrcDmaBufFrame* frame);
 static inline unsigned char* readPlanes(const Device* device, const BtrcDmaBufFrame* frame);
@@ -186,12 +217,26 @@ static inline bool listed(const char* extensions, const char* name) {
     return false;
 }
 
+static inline unsigned int buildShader(bool vertex, bool conversion) {
+    unsigned int shader = createShader(vertex);
+    if (shader == 0U) {
+        return 0U;
+    }
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = compileShader(shader, vertex, conversion)));
+    if (__btrc_call_result_1) {
+        return shader;
+    }
+    (void)(deleteShader(shader));
+    return 0U;
+}
+
 static inline unsigned int buildProgram(bool conversion) {
-    unsigned int vertex = vertexShader();
+    unsigned int vertex = buildShader(true, false);
     if (vertex == 0U) {
         return 0U;
     }
-    unsigned int fragment = fragmentShader(conversion);
+    unsigned int fragment = buildShader(false, conversion);
     if (fragment == 0U) {
         (void)(deleteShader(vertex));
         return 0U;
@@ -250,6 +295,22 @@ static inline bool supportsDmaBuf(const char* extensions) {
     return __btrc_cond_value_1;
 }
 
+static inline bool activate(const Device* device, Previous* previous) {
+    (void)(currentBinding(previous));
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = makeCurrent(device->display, NULL, NULL, device->context)));
+    return __btrc_call_result_1;
+}
+
+static inline void restore(const Previous* previous, void* display) {
+    if (previous->display) {
+        (void)(makeCurrent(previous->display, previous->draw, previous->read, previous->context));
+    } else {
+        (void)(makeCurrent(display, NULL, NULL, NULL));
+    }
+    return;
+}
+
 static inline void closeDevice(Device* device) {
     if (device->context) {
         (void)(closeContext(device->display, device->context));
@@ -264,60 +325,67 @@ static inline void closeDevice(Device* device) {
 
 static inline bool prepareDevice(Device* device) {
     const char* extensions = displayExtensions(device->display);
-    bool __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = supportsDmaBuf(extensions)));
-    if (!__btrc_call_result_1) {
+    bool __btrc_cond_value_1;
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = supportsDmaBuf(extensions)));
+    __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = bindGles()));
+        __btrc_cond_value_1 = (!(!(!__btrc_call_result_3)));
+    }
+    if (__btrc_cond_value_1) {
         return false;
     }
-    Device* __btrc_call_operand_2;
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_operand_2 = device));
-    bool __btrc_call_result_4;
-    (void)((__btrc_call_result_4 = listed(extensions, "EGL_EXT_image_dma_buf_import_modifiers")));
-    (void)((__btrc_call_result_3 = (__btrc_call_operand_2->modifiers = __btrc_call_result_4)));
-    (void)(__btrc_call_result_3);
-    Device* __btrc_call_operand_5;
-    void* __btrc_call_result_6;
-    (void)((__btrc_call_operand_5 = device));
-    void* __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = openContext(device->display)));
-    (void)((__btrc_call_result_6 = (__btrc_call_operand_5->context = __btrc_call_result_7)));
-    (void)(__btrc_call_result_6);
+    Device* __btrc_call_operand_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_operand_4 = device));
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_result_6 = listed(extensions, "EGL_EXT_image_dma_buf_import_modifiers")));
+    (void)((__btrc_call_result_5 = (__btrc_call_operand_4->modifiers = __btrc_call_result_6)));
+    (void)(__btrc_call_result_5);
+    Device* __btrc_call_operand_7;
+    void* __btrc_call_result_8;
+    (void)((__btrc_call_operand_7 = device));
+    void* __btrc_call_result_9;
+    (void)((__btrc_call_result_9 = openContext(device->display)));
+    (void)((__btrc_call_result_8 = (__btrc_call_operand_7->context = __btrc_call_result_9)));
+    (void)(__btrc_call_result_8);
     Previous previous;
-    bool __btrc_cond_value_8;
-    __btrc_cond_value_8 = (!(!(!device->context)));
-    if (!__btrc_cond_value_8) {
-        bool __btrc_call_result_9;
-        (void)((__btrc_call_result_9 = activate(device, (&previous))));
-        __btrc_cond_value_8 = (!(!(!__btrc_call_result_9)));
+    bool __btrc_cond_value_10;
+    __btrc_cond_value_10 = (!(!(!device->context)));
+    if (!__btrc_cond_value_10) {
+        bool __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = activate(device, (&previous))));
+        __btrc_cond_value_10 = (!(!(!__btrc_call_result_11)));
     }
-    if (__btrc_cond_value_8) {
+    if (__btrc_cond_value_10) {
         return false;
     }
     const char* gl = textureExtensions((&device->limit));
-    bool __btrc_cond_value_16;
-    __btrc_cond_value_16 = (!(!(device->limit > 0)));
-    if (__btrc_cond_value_16) {
-        bool __btrc_call_result_17;
-        (void)((__btrc_call_result_17 = listed(gl, "GL_OES_EGL_image_external")));
-        __btrc_cond_value_16 = (!(!__btrc_call_result_17));
+    bool __btrc_cond_value_18;
+    __btrc_cond_value_18 = (!(!(device->limit > 0)));
+    if (__btrc_cond_value_18) {
+        bool __btrc_call_result_19;
+        (void)((__btrc_call_result_19 = listed(gl, "GL_OES_EGL_image_external")));
+        __btrc_cond_value_18 = (!(!__btrc_call_result_19));
     }
-    if (__btrc_cond_value_16) {
-        Device* __btrc_call_operand_10;
-        unsigned int __btrc_call_result_11;
-        (void)((__btrc_call_operand_10 = device));
-        unsigned int __btrc_call_result_12;
-        (void)((__btrc_call_result_12 = buildProgram(false)));
-        (void)((__btrc_call_result_11 = (__btrc_call_operand_10->program = __btrc_call_result_12)));
-        (void)(__btrc_call_result_11);
+    if (__btrc_cond_value_18) {
+        Device* __btrc_call_operand_12;
+        unsigned int __btrc_call_result_13;
+        (void)((__btrc_call_operand_12 = device));
+        unsigned int __btrc_call_result_14;
+        (void)((__btrc_call_result_14 = buildProgram(false)));
+        (void)((__btrc_call_result_13 = (__btrc_call_operand_12->program = __btrc_call_result_14)));
+        (void)(__btrc_call_result_13);
         if (device->program != 0U) {
-            Device* __btrc_call_operand_13;
-            unsigned int __btrc_call_result_14;
-            (void)((__btrc_call_operand_13 = device));
-            unsigned int __btrc_call_result_15;
-            (void)((__btrc_call_result_15 = buildProgram(true)));
-            (void)((__btrc_call_result_14 = (__btrc_call_operand_13->planes = __btrc_call_result_15)));
-            (void)(__btrc_call_result_14);
+            Device* __btrc_call_operand_15;
+            unsigned int __btrc_call_result_16;
+            (void)((__btrc_call_operand_15 = device));
+            unsigned int __btrc_call_result_17;
+            (void)((__btrc_call_result_17 = buildProgram(true)));
+            (void)((__btrc_call_result_16 = (__btrc_call_operand_15->planes = __btrc_call_result_17)));
+            (void)(__btrc_call_result_16);
         }
     }
     (void)(restore((&previous), device->display));
@@ -325,17 +393,29 @@ static inline bool prepareDevice(Device* device) {
 }
 
 static inline bool openDevice(void* handle, Device* device) {
-    Device opening = (Device){0};
-    (void)((opening.handle = handle));
-    void* __btrc_call_result_1;
-    (void)((__btrc_call_result_1 = openDisplay(handle)));
-    (void)((opening.display = __btrc_call_result_1));
-    if (!opening.display) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = hasRenderNode(handle)));
+    if (!__btrc_call_result_1) {
         return false;
     }
-    bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = prepareDevice((&opening))));
-    if (!__btrc_call_result_2) {
+    Device opening = (Device){0};
+    (void)((opening.handle = handle));
+    void* __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = deviceDisplay(handle)));
+    (void)((opening.display = __btrc_call_result_2));
+    bool __btrc_cond_value_3;
+    __btrc_cond_value_3 = (!(!(!opening.display)));
+    if (!__btrc_cond_value_3) {
+        bool __btrc_call_result_4;
+        (void)((__btrc_call_result_4 = initializeDisplay(opening.display)));
+        __btrc_cond_value_3 = (!(!(!__btrc_call_result_4)));
+    }
+    if (__btrc_cond_value_3) {
+        return false;
+    }
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = prepareDevice((&opening))));
+    if (!__btrc_call_result_5) {
         (void)(closeDevice((&opening)));
         return false;
     }
@@ -444,6 +524,17 @@ static inline int32_t frameLow(uint64_t value) {
     return ((((unsigned int)bits) <= ((unsigned int)0x7fffffffU)) ? ((int32_t)bits) : ((int32_t)(((long long)bits) - 4294967296LL)));
 }
 
+static inline size_t frameAttribute(btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 fields, size_t at, int32_t key, int32_t value) {
+    btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 __btrc_span_1;
+    size_t __btrc_span_index_2;
+    btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 __btrc_span_3;
+    size_t __btrc_span_index_4;
+    if ((!((__btrc_span_1 = fields), (__btrc_span_index_2 = at), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = key), true) : false))) || (!((__btrc_span_3 = fields), (__btrc_span_index_4 = (at + ((size_t)1))), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = value), true) : false)))) {
+        return fields.length;
+    }
+    return (at + ((size_t)2));
+}
+
 static inline void* importPlanes(const Device* device, const BtrcDmaBufFrame* frame, uint32_t fourcc, uint32_t width, uint32_t height, uint32_t first, uint32_t count, bool hinted) {
     const BtrcDmaBufHeader* header = (&frame->header);
     if ((width > ((uint32_t)device->limit)) || (height > ((uint32_t)device->limit))) {
@@ -454,179 +545,101 @@ static inline void* importPlanes(const Device* device, const BtrcDmaBufFrame* fr
         return NULL;
     }
     int32_t attributes[51];
-    int n = 0;
-    int32_t* __btrc_call_operand_1;
-    int __btrc_call_operand_2;
-    int32_t __btrc_call_result_5;
-    int32_t* __btrc_storage_receiver_3;
-    int __btrc_storage_index_4;
-    (void)(((__btrc_call_operand_1 = attributes), (__btrc_call_operand_2 = (n++)), (__btrc_call_result_5 = ((__btrc_storage_receiver_3 = __btrc_call_operand_1), (__btrc_storage_index_4 = __btrc_call_operand_2), (__btrc_storage_receiver_3[__btrc_storage_index_4] = EGL_WIDTH))), __btrc_call_result_5));
-    int32_t* __btrc_call_operand_6;
-    int __btrc_call_operand_7;
-    int32_t __btrc_call_result_10;
-    int32_t* __btrc_storage_receiver_8;
-    int __btrc_storage_index_9;
-    (void)(((__btrc_call_operand_6 = attributes), (__btrc_call_operand_7 = (n++)), (__btrc_call_result_10 = ((__btrc_storage_receiver_8 = __btrc_call_operand_6), (__btrc_storage_index_9 = __btrc_call_operand_7), (__btrc_storage_receiver_8[__btrc_storage_index_9] = ((int32_t)width)))), __btrc_call_result_10));
-    int32_t* __btrc_call_operand_11;
-    int __btrc_call_operand_12;
-    int32_t __btrc_call_result_15;
-    int32_t* __btrc_storage_receiver_13;
-    int __btrc_storage_index_14;
-    (void)(((__btrc_call_operand_11 = attributes), (__btrc_call_operand_12 = (n++)), (__btrc_call_result_15 = ((__btrc_storage_receiver_13 = __btrc_call_operand_11), (__btrc_storage_index_14 = __btrc_call_operand_12), (__btrc_storage_receiver_13[__btrc_storage_index_14] = EGL_HEIGHT))), __btrc_call_result_15));
-    int32_t* __btrc_call_operand_16;
-    int __btrc_call_operand_17;
-    int32_t __btrc_call_result_20;
-    int32_t* __btrc_storage_receiver_18;
-    int __btrc_storage_index_19;
-    (void)(((__btrc_call_operand_16 = attributes), (__btrc_call_operand_17 = (n++)), (__btrc_call_result_20 = ((__btrc_storage_receiver_18 = __btrc_call_operand_16), (__btrc_storage_index_19 = __btrc_call_operand_17), (__btrc_storage_receiver_18[__btrc_storage_index_19] = ((int32_t)height)))), __btrc_call_result_20));
-    int32_t* __btrc_call_operand_21;
-    int __btrc_call_operand_22;
-    int32_t __btrc_call_result_25;
-    int32_t* __btrc_storage_receiver_23;
-    int __btrc_storage_index_24;
-    (void)(((__btrc_call_operand_21 = attributes), (__btrc_call_operand_22 = (n++)), (__btrc_call_result_25 = ((__btrc_storage_receiver_23 = __btrc_call_operand_21), (__btrc_storage_index_24 = __btrc_call_operand_22), (__btrc_storage_receiver_23[__btrc_storage_index_24] = EGL_LINUX_DRM_FOURCC_EXT))), __btrc_call_result_25));
-    int32_t* __btrc_call_operand_26;
-    int __btrc_call_operand_27;
-    int32_t __btrc_call_result_30;
-    int32_t* __btrc_storage_receiver_28;
-    int __btrc_storage_index_29;
-    (void)((__btrc_call_operand_26 = attributes));
-    (void)((__btrc_call_operand_27 = (n++)));
-    (void)((__btrc_storage_receiver_28 = __btrc_call_operand_26));
-    (void)((__btrc_storage_index_29 = __btrc_call_operand_27));
-    int32_t __btrc_call_result_31;
-    (void)((__btrc_call_result_31 = frameLow(fourcc)));
-    (void)((__btrc_call_result_30 = (__btrc_storage_receiver_28[__btrc_storage_index_29] = __btrc_call_result_31)));
-    (void)(__btrc_call_result_30);
+    btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 fields = (btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0){.data = attributes, .length = ((size_t)51)};
+    size_t n = frameAttribute(fields, ((size_t)0), EGL_WIDTH, ((int32_t)width));
+    size_t __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = frameAttribute(fields, n, EGL_HEIGHT, ((int32_t)height))));
+    (void)((n = __btrc_call_result_1));
+    btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_2;
+    size_t __btrc_call_operand_3;
+    int __btrc_call_operand_4;
+    int32_t __btrc_call_operand_5;
+    size_t __btrc_call_result_6;
+    (void)((__btrc_call_operand_2 = fields));
+    (void)((__btrc_call_operand_3 = n));
+    (void)((__btrc_call_operand_4 = EGL_LINUX_DRM_FOURCC_EXT));
+    (void)((__btrc_call_operand_5 = frameLow(fourcc)));
+    (void)((__btrc_call_result_6 = frameAttribute(__btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4, __btrc_call_operand_5)));
+    (void)((n = __btrc_call_result_6));
+    if ((((((unsigned int)header->planes) > ((unsigned int)4U)) || (first >= header->planes)) || (((unsigned int)count) == ((unsigned int)0U))) || (count > (header->planes - first))) {
+        return NULL;
+    }
     {
         uint32_t i = 0U;
-        for (; (((i < count) && ((first + i) < header->planes)) && (((unsigned int)i) < ((unsigned int)4U))); ((void)(i++))) {
+        for (; (i < count); ((void)(i++))) {
             uint32_t plane = (first + i);
             int base = ((((unsigned int)i) == ((unsigned int)3U)) ? 0x3440 : (0x3272 + (((int)i) * 3)));
-            int32_t* __btrc_call_operand_32;
-            int __btrc_call_operand_33;
-            int32_t __btrc_call_result_36;
-            int32_t* __btrc_storage_receiver_34;
-            int __btrc_storage_index_35;
-            (void)(((__btrc_call_operand_32 = attributes), (__btrc_call_operand_33 = (n++)), (__btrc_call_result_36 = ((__btrc_storage_receiver_34 = __btrc_call_operand_32), (__btrc_storage_index_35 = __btrc_call_operand_33), (__btrc_storage_receiver_34[__btrc_storage_index_35] = base))), __btrc_call_result_36));
-            int32_t* __btrc_call_operand_37;
-            int __btrc_call_operand_38;
-            int32_t __btrc_call_result_41;
-            int32_t* __btrc_storage_receiver_39;
-            int __btrc_storage_index_40;
-            (void)(((__btrc_call_operand_37 = attributes), (__btrc_call_operand_38 = (n++)), (__btrc_call_result_41 = ((__btrc_storage_receiver_39 = __btrc_call_operand_37), (__btrc_storage_index_40 = __btrc_call_operand_38), (__btrc_storage_receiver_39[__btrc_storage_index_40] = frame->fd[plane]))), __btrc_call_result_41));
-            int32_t* __btrc_call_operand_42;
-            int __btrc_call_operand_43;
-            int32_t __btrc_call_result_46;
-            int32_t* __btrc_storage_receiver_44;
-            int __btrc_storage_index_45;
-            (void)(((__btrc_call_operand_42 = attributes), (__btrc_call_operand_43 = (n++)), (__btrc_call_result_46 = ((__btrc_storage_receiver_44 = __btrc_call_operand_42), (__btrc_storage_index_45 = __btrc_call_operand_43), (__btrc_storage_receiver_44[__btrc_storage_index_45] = (base + 1)))), __btrc_call_result_46));
-            int32_t* __btrc_call_operand_47;
-            int __btrc_call_operand_48;
-            int32_t __btrc_call_result_51;
-            int32_t* __btrc_storage_receiver_49;
-            int __btrc_storage_index_50;
-            (void)((__btrc_call_operand_47 = attributes));
-            (void)((__btrc_call_operand_48 = (n++)));
-            (void)((__btrc_storage_receiver_49 = __btrc_call_operand_47));
-            (void)((__btrc_storage_index_50 = __btrc_call_operand_48));
-            int32_t __btrc_call_result_52;
-            (void)((__btrc_call_result_52 = frameLow(header->plane[plane].offset)));
-            (void)((__btrc_call_result_51 = (__btrc_storage_receiver_49[__btrc_storage_index_50] = __btrc_call_result_52)));
-            (void)(__btrc_call_result_51);
-            int32_t* __btrc_call_operand_53;
-            int __btrc_call_operand_54;
-            int32_t __btrc_call_result_57;
-            int32_t* __btrc_storage_receiver_55;
-            int __btrc_storage_index_56;
-            (void)(((__btrc_call_operand_53 = attributes), (__btrc_call_operand_54 = (n++)), (__btrc_call_result_57 = ((__btrc_storage_receiver_55 = __btrc_call_operand_53), (__btrc_storage_index_56 = __btrc_call_operand_54), (__btrc_storage_receiver_55[__btrc_storage_index_56] = (base + 2)))), __btrc_call_result_57));
-            int32_t* __btrc_call_operand_58;
-            int __btrc_call_operand_59;
-            int32_t __btrc_call_result_62;
-            int32_t* __btrc_storage_receiver_60;
-            int __btrc_storage_index_61;
-            (void)((__btrc_call_operand_58 = attributes));
-            (void)((__btrc_call_operand_59 = (n++)));
-            (void)((__btrc_storage_receiver_60 = __btrc_call_operand_58));
-            (void)((__btrc_storage_index_61 = __btrc_call_operand_59));
-            int32_t __btrc_call_result_63;
-            (void)((__btrc_call_result_63 = frameLow(header->plane[plane].stride)));
-            (void)((__btrc_call_result_62 = (__btrc_storage_receiver_60[__btrc_storage_index_61] = __btrc_call_result_63)));
-            (void)(__btrc_call_result_62);
+            size_t __btrc_call_result_7;
+            (void)((__btrc_call_result_7 = frameAttribute(fields, n, base, frame->fd[plane])));
+            (void)((n = __btrc_call_result_7));
+            btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_8;
+            size_t __btrc_call_operand_9;
+            int __btrc_call_operand_10;
+            int32_t __btrc_call_operand_11;
+            size_t __btrc_call_result_12;
+            (void)((__btrc_call_operand_8 = fields));
+            (void)((__btrc_call_operand_9 = n));
+            (void)((__btrc_call_operand_10 = (base + 1)));
+            (void)((__btrc_call_operand_11 = frameLow(header->plane[plane].offset)));
+            (void)((__btrc_call_result_12 = frameAttribute(__btrc_call_operand_8, __btrc_call_operand_9, __btrc_call_operand_10, __btrc_call_operand_11)));
+            (void)((n = __btrc_call_result_12));
+            btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_13;
+            size_t __btrc_call_operand_14;
+            int __btrc_call_operand_15;
+            int32_t __btrc_call_operand_16;
+            size_t __btrc_call_result_17;
+            (void)((__btrc_call_operand_13 = fields));
+            (void)((__btrc_call_operand_14 = n));
+            (void)((__btrc_call_operand_15 = (base + 2)));
+            (void)((__btrc_call_operand_16 = frameLow(header->plane[plane].stride)));
+            (void)((__btrc_call_result_17 = frameAttribute(__btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15, __btrc_call_operand_16)));
+            (void)((n = __btrc_call_result_17));
             if (modifier && device->modifiers) {
-                int32_t* __btrc_call_operand_64;
-                int __btrc_call_operand_65;
-                int32_t __btrc_call_result_68;
-                int32_t* __btrc_storage_receiver_66;
-                int __btrc_storage_index_67;
-                (void)(((__btrc_call_operand_64 = attributes), (__btrc_call_operand_65 = (n++)), (__btrc_call_result_68 = ((__btrc_storage_receiver_66 = __btrc_call_operand_64), (__btrc_storage_index_67 = __btrc_call_operand_65), (__btrc_storage_receiver_66[__btrc_storage_index_67] = (0x3443 + (((int)i) * 2))))), __btrc_call_result_68));
-                int32_t* __btrc_call_operand_69;
-                int __btrc_call_operand_70;
-                int32_t __btrc_call_result_73;
-                int32_t* __btrc_storage_receiver_71;
-                int __btrc_storage_index_72;
-                (void)((__btrc_call_operand_69 = attributes));
-                (void)((__btrc_call_operand_70 = (n++)));
-                (void)((__btrc_storage_receiver_71 = __btrc_call_operand_69));
-                (void)((__btrc_storage_index_72 = __btrc_call_operand_70));
-                int32_t __btrc_call_result_74;
-                (void)((__btrc_call_result_74 = frameLow(header->modifier)));
-                (void)((__btrc_call_result_73 = (__btrc_storage_receiver_71[__btrc_storage_index_72] = __btrc_call_result_74)));
-                (void)(__btrc_call_result_73);
-                int32_t* __btrc_call_operand_75;
-                int __btrc_call_operand_76;
-                int32_t __btrc_call_result_79;
-                int32_t* __btrc_storage_receiver_77;
-                int __btrc_storage_index_78;
-                (void)(((__btrc_call_operand_75 = attributes), (__btrc_call_operand_76 = (n++)), (__btrc_call_result_79 = ((__btrc_storage_receiver_77 = __btrc_call_operand_75), (__btrc_storage_index_78 = __btrc_call_operand_76), (__btrc_storage_receiver_77[__btrc_storage_index_78] = (0x3444 + (((int)i) * 2))))), __btrc_call_result_79));
-                int32_t* __btrc_call_operand_80;
-                int __btrc_call_operand_81;
-                int32_t __btrc_call_result_84;
-                int32_t* __btrc_storage_receiver_82;
-                int __btrc_storage_index_83;
-                (void)((__btrc_call_operand_80 = attributes));
-                (void)((__btrc_call_operand_81 = (n++)));
-                (void)((__btrc_storage_receiver_82 = __btrc_call_operand_80));
-                (void)((__btrc_storage_index_83 = __btrc_call_operand_81));
-                int32_t __btrc_call_result_85;
-                (void)((__btrc_call_result_85 = frameLow((header->modifier >> 32))));
-                (void)((__btrc_call_result_84 = (__btrc_storage_receiver_82[__btrc_storage_index_83] = __btrc_call_result_85)));
-                (void)(__btrc_call_result_84);
+                int key = (0x3443 + (((int)i) * 2));
+                btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_18;
+                size_t __btrc_call_operand_19;
+                int __btrc_call_operand_20;
+                int32_t __btrc_call_operand_21;
+                size_t __btrc_call_result_22;
+                (void)((__btrc_call_operand_18 = fields));
+                (void)((__btrc_call_operand_19 = n));
+                (void)((__btrc_call_operand_20 = key));
+                (void)((__btrc_call_operand_21 = frameLow(header->modifier)));
+                (void)((__btrc_call_result_22 = frameAttribute(__btrc_call_operand_18, __btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21)));
+                (void)((n = __btrc_call_result_22));
+                btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 __btrc_call_operand_23;
+                size_t __btrc_call_operand_24;
+                int __btrc_call_operand_25;
+                int32_t __btrc_call_operand_26;
+                size_t __btrc_call_result_27;
+                (void)((__btrc_call_operand_23 = fields));
+                (void)((__btrc_call_operand_24 = n));
+                (void)((__btrc_call_operand_25 = (key + 1)));
+                (void)((__btrc_call_operand_26 = frameLow((header->modifier >> 32))));
+                (void)((__btrc_call_result_27 = frameAttribute(__btrc_call_operand_23, __btrc_call_operand_24, __btrc_call_operand_25, __btrc_call_operand_26)));
+                (void)((n = __btrc_call_result_27));
             }
         }
     }
     if (hinted) {
         uint32_t encoding = frame->extension.encoding;
-        int32_t* __btrc_call_operand_86;
-        int __btrc_call_operand_87;
-        int32_t __btrc_call_result_90;
-        int32_t* __btrc_storage_receiver_88;
-        int __btrc_storage_index_89;
-        (void)(((__btrc_call_operand_86 = attributes), (__btrc_call_operand_87 = (n++)), (__btrc_call_result_90 = ((__btrc_storage_receiver_88 = __btrc_call_operand_86), (__btrc_storage_index_89 = __btrc_call_operand_87), (__btrc_storage_receiver_88[__btrc_storage_index_89] = EGL_YUV_COLOR_SPACE_HINT_EXT))), __btrc_call_result_90));
-        int32_t* __btrc_call_operand_91;
-        int __btrc_call_operand_92;
-        int32_t __btrc_call_result_95;
-        int32_t* __btrc_storage_receiver_93;
-        int __btrc_storage_index_94;
-        (void)(((__btrc_call_operand_91 = attributes), (__btrc_call_operand_92 = (n++)), (__btrc_call_result_95 = ((__btrc_storage_receiver_93 = __btrc_call_operand_91), (__btrc_storage_index_94 = __btrc_call_operand_92), (__btrc_storage_receiver_93[__btrc_storage_index_94] = ((((unsigned int)encoding) == ((unsigned int)FRAME_BT601)) ? EGL_ITU_REC601_EXT : ((((unsigned int)encoding) == ((unsigned int)FRAME_BT2020)) ? EGL_ITU_REC2020_EXT : EGL_ITU_REC709_EXT))))), __btrc_call_result_95));
-        int32_t* __btrc_call_operand_96;
-        int __btrc_call_operand_97;
-        int32_t __btrc_call_result_100;
-        int32_t* __btrc_storage_receiver_98;
-        int __btrc_storage_index_99;
-        (void)(((__btrc_call_operand_96 = attributes), (__btrc_call_operand_97 = (n++)), (__btrc_call_result_100 = ((__btrc_storage_receiver_98 = __btrc_call_operand_96), (__btrc_storage_index_99 = __btrc_call_operand_97), (__btrc_storage_receiver_98[__btrc_storage_index_99] = EGL_SAMPLE_RANGE_HINT_EXT))), __btrc_call_result_100));
-        int32_t* __btrc_call_operand_101;
-        int __btrc_call_operand_102;
-        int32_t __btrc_call_result_105;
-        int32_t* __btrc_storage_receiver_103;
-        int __btrc_storage_index_104;
-        (void)(((__btrc_call_operand_101 = attributes), (__btrc_call_operand_102 = (n++)), (__btrc_call_result_105 = ((__btrc_storage_receiver_103 = __btrc_call_operand_101), (__btrc_storage_index_104 = __btrc_call_operand_102), (__btrc_storage_receiver_103[__btrc_storage_index_104] = ((((unsigned int)frame->extension.range) == ((unsigned int)FRAME_FULL)) ? EGL_YUV_FULL_RANGE_EXT : EGL_YUV_NARROW_RANGE_EXT)))), __btrc_call_result_105));
+        int space = ((((unsigned int)encoding) == ((unsigned int)FRAME_BT601)) ? EGL_ITU_REC601_EXT : ((((unsigned int)encoding) == ((unsigned int)FRAME_BT2020)) ? EGL_ITU_REC2020_EXT : EGL_ITU_REC709_EXT));
+        int range = ((((unsigned int)frame->extension.range) == ((unsigned int)FRAME_FULL)) ? EGL_YUV_FULL_RANGE_EXT : EGL_YUV_NARROW_RANGE_EXT);
+        size_t __btrc_call_result_28;
+        (void)((__btrc_call_result_28 = frameAttribute(fields, n, EGL_YUV_COLOR_SPACE_HINT_EXT, space)));
+        (void)((n = __btrc_call_result_28));
+        size_t __btrc_call_result_29;
+        (void)((__btrc_call_result_29 = frameAttribute(fields, n, EGL_SAMPLE_RANGE_HINT_EXT, range)));
+        (void)((n = __btrc_call_result_29));
     }
-    int __btrc_storage_index_106;
-    (void)(((__btrc_storage_index_106 = n), (attributes[__btrc_storage_index_106] = EGL_NONE)));
-    void* __btrc_call_result_107;
-    (void)((__btrc_call_result_107 = createImage(device->display, attributes)));
-    return __btrc_call_result_107;
+    btrc_ZQgb8_5370616ek1t30_b14_696e7433325f74p0n0o0a0q0k0 __btrc_span_30;
+    size_t __btrc_span_index_31;
+    if (!((__btrc_span_30 = fields), (__btrc_span_index_31 = n), (((__btrc_span_30.data != NULL) && (__btrc_span_index_31 < __btrc_span_30.length)) ? ((__btrc_span_30.data[__btrc_span_index_31] = EGL_NONE), true) : false))) {
+        return NULL;
+    }
+    void* __btrc_call_result_32;
+    (void)((__btrc_call_result_32 = createImage(device->display, attributes)));
+    return __btrc_call_result_32;
 }
 
 static inline FrameConversion frameConversion(const BtrcDmaBufFrame* frame) {
@@ -689,7 +702,6 @@ static inline unsigned char* readOn(const Device* device, const BtrcDmaBufFrame*
 }
 
 unsigned char* btrcLinuxFrameReadGles(const BtrcDmaBufFrame* frame, bool* planes) {
-    Device* device = captureDevice();
     (void)(((*planes) = false));
     uint32_t fourcc = frame->header.fourcc;
     bool yuv = ((((unsigned int)fourcc) == ((unsigned int)FRAME_NV12)) || (((unsigned int)fourcc) == ((unsigned int)FRAME_P010)));
@@ -710,16 +722,22 @@ unsigned char* btrcLinuxFrameReadGles(const BtrcDmaBufFrame* frame, bool* planes
     if ((__btrc_cond_value_1 && (((unsigned int)fourcc) != ((unsigned int)FRAME_XRGB2101010))) && (((unsigned int)fourcc) != ((unsigned int)FRAME_XBGR2101010))) {
         return NULL;
     }
-    bool __btrc_cond_value_5;
-    __btrc_cond_value_5 = (!(!((((unsigned int)frame->header.planes) < ((unsigned int)1U)) || (((unsigned int)frame->header.planes) > ((unsigned int)4U)))));
-    if (!__btrc_cond_value_5) {
-        bool __btrc_call_result_6;
-        (void)((__btrc_call_result_6 = load()));
-        __btrc_cond_value_5 = (!(!(!__btrc_call_result_6)));
-    }
-    if (__btrc_cond_value_5) {
+    if ((((unsigned int)frame->header.planes) < ((unsigned int)1U)) || (((unsigned int)frame->header.planes) > ((unsigned int)4U))) {
         return NULL;
     }
+    GlesCapture* capture = captureState();
+    if (capture->libraries == GLES_UNTRIED) {
+        (void)((capture->libraries = GLES_UNAVAILABLE));
+        bool __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = loadAll()));
+        if (__btrc_call_result_5) {
+            (void)((capture->libraries = GLES_READY));
+        }
+    }
+    if (capture->libraries != GLES_READY) {
+        return NULL;
+    }
+    Device* device = (&capture->device);
     if (device->display != NULL) {
         unsigned char* current = readOn(device, frame, yuv, planes);
         if (current != NULL) {
@@ -735,22 +753,22 @@ unsigned char* btrcLinuxFrameReadGles(const BtrcDmaBufFrame* frame, bool* planes
     {
         int i = 0;
         for (; (i < count); ((void)(i++))) {
-            btrc_Span_void_p1 __btrc_span_7;
-            uint64_t __btrc_span_index_8;
-            void* __btrc_span_fallback_9;
-            void* handle = ((__btrc_span_7 = devices), (__btrc_span_index_8 = i), (__btrc_span_fallback_9 = ((void*)0)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9));
+            btrc_Span_void_p1 __btrc_span_6;
+            uint64_t __btrc_span_index_7;
+            void* __btrc_span_fallback_8;
+            void* handle = ((__btrc_span_6 = devices), (__btrc_span_index_7 = i), (__btrc_span_fallback_8 = ((void*)0)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8));
             if ((device->display != NULL) && (((const void*)handle) == ((const void*)device->handle))) {
                 continue;
             }
             Device candidate;
-            bool __btrc_cond_value_10;
-            __btrc_cond_value_10 = (!(!(!handle)));
-            if (!__btrc_cond_value_10) {
-                bool __btrc_call_result_11;
-                (void)((__btrc_call_result_11 = openDevice(handle, (&candidate))));
-                __btrc_cond_value_10 = (!(!(!__btrc_call_result_11)));
+            bool __btrc_cond_value_9;
+            __btrc_cond_value_9 = (!(!(!handle)));
+            if (!__btrc_cond_value_9) {
+                bool __btrc_call_result_10;
+                (void)((__btrc_call_result_10 = openDevice(handle, (&candidate))));
+                __btrc_cond_value_9 = (!(!(!__btrc_call_result_10)));
             }
-            if (__btrc_cond_value_10) {
+            if (__btrc_cond_value_9) {
                 continue;
             }
             unsigned char* rows = readOn((&candidate), frame, yuv, planes);

@@ -10,6 +10,13 @@
 @noThrow int memcmp(const void* first, const void* second, size_t bytes);
 
 @noThrow struct BtrcImageDecodeOptions btrcImageDecodeDefaultOptions();
+@noThrow int btrcImgNative_(const unsigned char* data, size_t length, const struct BtrcImageDecodeOptions* options,
+	unsigned char* dst, size_t capacity, struct BtrcDecodedImage* image);
+@noThrow void* btrcImgOpen_(const char* path);
+@noThrow bool btrcImgSeek_(void* file, bool end);
+@noThrow long ftell(void* file);
+@noThrow size_t fread(void* data, size_t width, size_t count, void* file);
+@noThrow int fclose(void* file);
 
 // A positive divisor comes from a checked extent, channel, or sample count.
 // Keep the proof local so freestanding callers need no runtime trap helper.
@@ -482,7 +489,8 @@ int btrcImgSniff_(const unsigned char* data, size_t len) {
 	if (data == (const unsigned char*)0) { return BTRC_IMAGE_FORMAT_UNKNOWN; }
 	const unsigned char signature[8] = {137u, 80u, 78u, 71u, 13u, 10u, 26u, 10u};
 	if (len >= sizeof(signature) && memcmp(data, signature, sizeof(signature)) == 0) { return BTRC_IMAGE_FORMAT_PNG; }
-	if (len >= (size_t)2 && data[0] == 0xFFu && data[1] == 0xD8u) { return BTRC_IMAGE_FORMAT_JPEG; }
+	Span<const unsigned char> bytes = Span(data, len);
+	if (bytes.getOr(0, (unsigned char)0) == 0xFFu && bytes.getOr(1, (unsigned char)0) == 0xD8u) { return BTRC_IMAGE_FORMAT_JPEG; }
 	return BTRC_IMAGE_FORMAT_UNKNOWN;
 }
 
@@ -1669,5 +1677,83 @@ int btrcImgFinish_(int status, int format, const unsigned char* data, size_t len
 		btrcImgFlipVerticalInPlace_(image->pixels, image->width, image->height);
 	}
 	image->status = status;
+	return status;
+}
+
+// A system codec may report its source dimensions only after decoding.
+// Check native sizes before narrowing them to the public 32-bit fields.
+@noThrow
+int btrcImgSystemOutput_(struct BtrcDecodedImage* image, size_t width, size_t height,
+	uint32_t originalWidth, uint32_t originalHeight, const struct BtrcImageDecodeOptions* options,
+	unsigned char* dst, size_t capacity) {
+	if (width > (size_t)options->maxWidth || height > (size_t)options->maxHeight ||
+		!btrcImgCheckDimensions_((uint32_t)width, (uint32_t)height, options)) {
+		return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED;
+	}
+	if (originalWidth == 0u) { originalWidth = (uint32_t)width; }
+	if (originalHeight == 0u) { originalHeight = (uint32_t)height; }
+	return btrcImgPrepareOutput_(image, (uint32_t)width, (uint32_t)height, originalWidth, originalHeight,
+		dst, capacity, null);
+}
+
+@noThrow
+int btrcImgDecode_(const unsigned char* data, size_t length, const struct BtrcImageDecodeOptions* options,
+	unsigned char* dst, size_t capacity, struct BtrcDecodedImage* image) {
+	if (image == null) { return BTRC_IMAGE_DECODE_INVALID_ARGUMENT; }
+	memset(image, 0, sizeof(*image));
+	if (data == null || length == (size_t)0) {
+		image->status = BTRC_IMAGE_DECODE_INVALID_ARGUMENT;
+		return image->status;
+	}
+	struct BtrcImageDecodeOptions limits = btrcImgResolveOptions_(options);
+	int format = btrcImgSniff_(data, length);
+	int status = btrcImgNative_(data, length, &limits, dst, capacity, image);
+	return btrcImgFinish_(status, format, data, length, &limits, dst, capacity, image);
+}
+
+struct BtrcImgFile {
+	unsigned char* data;
+	size_t length;
+};
+
+// Do not allocate until the whole file fits the decoder's byte budget.
+// The caller closes the stream before entering either codec.
+@noThrow
+int btrcImgRead_(void* file, uint64_t limit, struct BtrcImgFile* source) {
+	if (!btrcImgSeek_(file, true)) { return BTRC_IMAGE_DECODE_IO_ERROR; }
+	long length = ftell(file);
+	if (length <= (long)0) { return BTRC_IMAGE_DECODE_CORRUPT_DATA; }
+	if ((uint64_t)length > limit) { return BTRC_IMAGE_DECODE_LIMIT_EXCEEDED; }
+	if (!btrcImgSeek_(file, false)) { return BTRC_IMAGE_DECODE_IO_ERROR; }
+	source->length = (size_t)length;
+	source->data = (unsigned char*)malloc(source->length);
+	if (source->data == null) { return BTRC_IMAGE_DECODE_OUT_OF_MEMORY; }
+	Span<unsigned char> bytes = Span(source->data, source->length);
+	size_t read = fread(source->data, (size_t)1, bytes.length, file);
+	return read == bytes.length ? BTRC_IMAGE_DECODE_OK : BTRC_IMAGE_DECODE_IO_ERROR;
+}
+
+@noThrow
+int btrcImgFile_(const char* path, uint64_t limit, struct BtrcImageInfo* info,
+	const struct BtrcImageDecodeOptions* options, unsigned char* dst, size_t capacity, struct BtrcDecodedImage* image) {
+	if (info == null && image == null) { return BTRC_IMAGE_DECODE_INVALID_ARGUMENT; }
+	struct BtrcImgFile source = {};
+	int status = BTRC_IMAGE_DECODE_INVALID_ARGUMENT;
+	if (path != null && path[0] != 0) {
+		void* file = btrcImgOpen_(path);
+		status = BTRC_IMAGE_DECODE_IO_ERROR;
+		if (file != null) {
+			status = btrcImgRead_(file, limit, &source);
+			fclose(file);
+		}
+	}
+	if (status == BTRC_IMAGE_DECODE_OK) {
+		status = info != null ? btrcImgProbe_(source.data, source.length, info)
+			: btrcImgDecode_(source.data, source.length, options, dst, capacity, image);
+	} else if (image != null) {
+		memset(image, 0, sizeof(*image));
+		image->status = status;
+	}
+	free(source.data);
 	return status;
 }

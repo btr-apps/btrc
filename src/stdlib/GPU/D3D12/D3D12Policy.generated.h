@@ -6,33 +6,33 @@
 #include <stdatomic.h>
 #include <string.h>
 
-#ifndef BTRC_FWD_BtrcGpuBatch
-#define BTRC_FWD_BtrcGpuBatch
-typedef struct BtrcGpuBatch BtrcGpuBatch;
-#endif
 #ifndef BTRC_FWD_BtrcGpuBuffer
 #define BTRC_FWD_BtrcGpuBuffer
 typedef struct BtrcGpuBuffer BtrcGpuBuffer;
 #endif
-#ifndef BTRC_FWD_BtrcGpuOcclusionPool
-#define BTRC_FWD_BtrcGpuOcclusionPool
-typedef struct BtrcGpuOcclusionPool BtrcGpuOcclusionPool;
-#endif
-#ifndef BTRC_FWD_BtrcGpuPipeline
-#define BTRC_FWD_BtrcGpuPipeline
-typedef struct BtrcGpuPipeline BtrcGpuPipeline;
+#ifndef BTRC_FWD_BtrcGpuTexture
+#define BTRC_FWD_BtrcGpuTexture
+typedef struct BtrcGpuTexture BtrcGpuTexture;
 #endif
 #ifndef BTRC_FWD_BtrcGpuSampler
 #define BTRC_FWD_BtrcGpuSampler
 typedef struct BtrcGpuSampler BtrcGpuSampler;
 #endif
+#ifndef BTRC_FWD_BtrcGpuPipeline
+#define BTRC_FWD_BtrcGpuPipeline
+typedef struct BtrcGpuPipeline BtrcGpuPipeline;
+#endif
+#ifndef BTRC_FWD_BtrcGpuBatch
+#define BTRC_FWD_BtrcGpuBatch
+typedef struct BtrcGpuBatch BtrcGpuBatch;
+#endif
 #ifndef BTRC_FWD_BtrcGpuSurface
 #define BTRC_FWD_BtrcGpuSurface
 typedef struct BtrcGpuSurface BtrcGpuSurface;
 #endif
-#ifndef BTRC_FWD_BtrcGpuTexture
-#define BTRC_FWD_BtrcGpuTexture
-typedef struct BtrcGpuTexture BtrcGpuTexture;
+#ifndef BTRC_FWD_BtrcGpuOcclusionPool
+#define BTRC_FWD_BtrcGpuOcclusionPool
+typedef struct BtrcGpuOcclusionPool BtrcGpuOcclusionPool;
 #endif
 #ifndef BTRC_FWD_BdxFailure
 #define BTRC_FWD_BdxFailure
@@ -186,6 +186,14 @@ typedef struct BdxBlend BdxBlend;
 #define BTRC_FWD_BdxPage
 typedef struct BdxPage BdxPage;
 #endif
+#ifndef BTRC_FWD_ID3D12CommandAllocator
+#define BTRC_FWD_ID3D12CommandAllocator
+typedef struct ID3D12CommandAllocator ID3D12CommandAllocator;
+#endif
+#ifndef BTRC_FWD_ID3D12GraphicsCommandList
+#define BTRC_FWD_ID3D12GraphicsCommandList
+typedef struct ID3D12GraphicsCommandList ID3D12GraphicsCommandList;
+#endif
 #ifndef BTRC_FWD_BdxCommands
 #define BTRC_FWD_BdxCommands
 typedef struct BdxCommands BdxCommands;
@@ -234,6 +242,22 @@ typedef struct BdxViewport BdxViewport;
 #define BTRC_FWD_BdxVertex
 typedef struct BdxVertex BdxVertex;
 #endif
+#ifndef BTRC_FWD_BdxStreams
+#define BTRC_FWD_BdxStreams
+typedef struct BdxStreams BdxStreams;
+#endif
+#ifndef BTRC_FWD_BdxStreamView
+#define BTRC_FWD_BdxStreamView
+typedef struct BdxStreamView BdxStreamView;
+#endif
+#ifndef BTRC_FWD_BdxIndirectLayout
+#define BTRC_FWD_BdxIndirectLayout
+typedef struct BdxIndirectLayout BdxIndirectLayout;
+#endif
+#ifndef BTRC_FWD_BdxIndirectCopy
+#define BTRC_FWD_BdxIndirectCopy
+typedef struct BdxIndirectCopy BdxIndirectCopy;
+#endif
 #ifndef BTRC_FWD_BdxPresent
 #define BTRC_FWD_BdxPresent
 typedef struct BdxPresent BdxPresent;
@@ -258,6 +282,10 @@ typedef struct BdxFenceInfo BdxFenceInfo;
 #define BTRC_FWD_BdxBatchPool
 typedef struct BdxBatchPool BdxBatchPool;
 #endif
+#ifndef BTRC_FWD_BdxTableRange
+#define BTRC_FWD_BdxTableRange
+typedef struct BdxTableRange BdxTableRange;
+#endif
 #ifndef BTRC_FWD_BdxStamps
 #define BTRC_FWD_BdxStamps
 typedef struct BdxStamps BdxStamps;
@@ -265,6 +293,10 @@ typedef struct BdxStamps BdxStamps;
 #ifndef BTRC_FWD_BdxEncoder
 #define BTRC_FWD_BdxEncoder
 typedef struct BdxEncoder BdxEncoder;
+#endif
+#ifndef BTRC_FWD_BdxDrawInputs
+#define BTRC_FWD_BdxDrawInputs
+typedef struct BdxDrawInputs BdxDrawInputs;
 #endif
 #ifndef BTRC_FWD_BdxRegionLayers
 #define BTRC_FWD_BdxRegionLayers
@@ -302,13 +334,29 @@ typedef struct btrc_Span_BdxRootRange btrc_Span_BdxRootRange;
 #define BTRC_FWD_btrc_Span_BdxRow
 typedef struct btrc_Span_BdxRow btrc_Span_BdxRow;
 #endif
+#ifndef BTRC_FWD_btrc_Span_BdxStreamView
+#define BTRC_FWD_btrc_Span_BdxStreamView
+typedef struct btrc_Span_BdxStreamView btrc_Span_BdxStreamView;
+#endif
+#ifndef BTRC_FWD_btrc_Span_BdxVertex
+#define BTRC_FWD_btrc_Span_BdxVertex
+typedef struct btrc_Span_BdxVertex btrc_Span_BdxVertex;
+#endif
 #ifndef BTRC_FWD_btrc_Span_BtrcGpuBindingDescriptor
 #define BTRC_FWD_btrc_Span_BtrcGpuBindingDescriptor
 typedef struct btrc_Span_BtrcGpuBindingDescriptor btrc_Span_BtrcGpuBindingDescriptor;
 #endif
+#ifndef BTRC_FWD_btrc_Span_ID3D12Resource_p1
+#define BTRC_FWD_btrc_Span_ID3D12Resource_p1
+typedef struct btrc_Span_ID3D12Resource_p1 btrc_Span_ID3D12Resource_p1;
+#endif
 #ifndef BTRC_FWD_btrc_Span_bool
 #define BTRC_FWD_btrc_Span_bool
 typedef struct btrc_Span_bool btrc_Span_bool;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0;
 #endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t30_b14_42647842696e64p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t30_b14_42647842696e64p0n0o0a0q1k0
@@ -338,6 +386,10 @@ typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q0k0 btrc_ZQ
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0;
 #endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t50_b34_42747263477075426c656e645374617465p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t50_b34_42747263477075426c656e645374617465p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t50_b34_42747263477075426c656e645374617465p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t50_b34_42747263477075426c656e645374617465p0n0o0a0q1k0;
@@ -345,6 +397,10 @@ typedef struct btrc_ZQgb8_5370616ek1t50_b34_42747263477075426c656e645374617465p0
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0;
 #endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t60_b44_42747263477075566572746578417474726962757465p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t60_b44_42747263477075566572746578417474726962757465p0n0o0a0q1k0
@@ -425,6 +481,8 @@ enum {
 };
 
 enum {
+    BDX_VIEW_PAGE = 4096,
+    BDX_SAMPLER_PAGE = 512,
     BDX_ARENA_BLOCK = 16384,
     BDX_CHUNK_SIZE = 262144,
     BDX_UNIFORM_ALIGNMENT = 256,
@@ -454,6 +512,10 @@ enum {
     BDX_OP_OCCLUSION_RESET,
     BDX_OP_OCCLUSION_BEGIN,
     BDX_OP_OCCLUSION_END
+};
+
+enum {
+    BDX_DRAW_CONSTANTS = 2
 };
 
 enum {
@@ -493,6 +555,22 @@ struct btrc_Span_BdxRow {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_Span_BdxStreamView
+#define BTRC_DECL_btrc_Span_BdxStreamView
+struct btrc_Span_BdxStreamView {
+    BdxStreamView* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_BdxVertex
+#define BTRC_DECL_btrc_Span_BdxVertex
+struct btrc_Span_BdxVertex {
+    BdxVertex* data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_Span_BtrcGpuBindingDescriptor
 #define BTRC_DECL_btrc_Span_BtrcGpuBindingDescriptor
 struct btrc_Span_BtrcGpuBindingDescriptor {
@@ -501,10 +579,26 @@ struct btrc_Span_BtrcGpuBindingDescriptor {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_Span_ID3D12Resource_p1
+#define BTRC_DECL_btrc_Span_ID3D12Resource_p1
+struct btrc_Span_ID3D12Resource_p1 {
+    ID3D12Resource** data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_Span_bool
 #define BTRC_DECL_btrc_Span_bool
 struct btrc_Span_bool {
     bool* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0 {
+    size_t* data;
     size_t length;
 };
 #endif
@@ -565,6 +659,14 @@ struct btrc_ZQgb8_5370616ek1t32_b16_75696e7436345f74p0n0o0a0q1k0 {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0 {
+    const BdxVertex* data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t50_b34_42747263477075426c656e645374617465p0n0o0a0q1k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t50_b34_42747263477075426c656e645374617465p0n0o0a0q1k0
 struct btrc_ZQgb8_5370616ek1t50_b34_42747263477075426c656e645374617465p0n0o0a0q1k0 {
@@ -577,6 +679,14 @@ struct btrc_ZQgb8_5370616ek1t50_b34_42747263477075426c656e645374617465p0n0o0a0q1
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0
 struct btrc_ZQgb8_5370616ek1t56_b40_42747263477075426f756e645265736f75726365p0n0o0a0q1k0 {
     const BtrcGpuBoundResource* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0 {
+    const BtrcGpuColorAttachment* data;
     size_t length;
 };
 #endif
@@ -624,6 +734,8 @@ struct BdxStage {
     uint32_t constantParam;
     uint32_t constantCount;
     uint32_t constants[64];
+    uint32_t tableBase;
+    uint32_t samplerBase;
     uint32_t tableParam;
     uint32_t tableCount;
     uint32_t samplerParam;
@@ -784,6 +896,8 @@ struct BtrcGpuPipeline {
     bool render;
     uint32_t stageCount;
     BdxStage stages[2];
+    uint32_t viewCount;
+    uint32_t samplerCount;
     uint32_t topology;
     uint32_t vertexBufferCount;
     uint32_t strides[8];
@@ -904,6 +1018,36 @@ struct BdxBlend {
     float values[4];
 };
 
+struct BdxPage {
+    BdxPage* next;
+    ID3D12DescriptorHeap* heap;
+    size_t cpu;
+    uint64_t gpu;
+    uint32_t capacity;
+    uint32_t used;
+};
+
+struct BdxCommands {
+    BdxCommands* next;
+    ID3D12CommandAllocator* allocator;
+    ID3D12GraphicsCommandList* list;
+};
+
+struct BdxPass {
+    BtrcGpuRenderPassDescriptor descriptor;
+    size_t colors[8];
+    size_t depth;
+    uint32_t width;
+    uint32_t height;
+    uint8_t clears[8];
+    uint8_t resolves[8];
+    uint32_t clearCount;
+    uint32_t resolveCount;
+    bool clearDepth;
+    bool clearStencil;
+    uint8_t stencil;
+};
+
 struct BdxChunk {
     BdxChunk* next;
     ID3D12Resource* resource;
@@ -987,6 +1131,29 @@ struct BdxVertex {
     uint64_t offset;
 };
 
+struct BdxStreams {
+    BdxVertex vertices[8];
+    BdxVertex indices;
+};
+
+struct BdxStreamView {
+    uint64_t address;
+    uint32_t bytes;
+    uint32_t stride;
+};
+
+struct BdxIndirectLayout {
+    uint32_t recordBytes;
+    uint32_t constantBytes;
+    uint32_t stride;
+};
+
+struct BdxIndirectCopy {
+    uint64_t source;
+    uint64_t constants;
+    uint64_t destination;
+};
+
 struct BdxPresent {
     BtrcGpuSurface* surface;
     BtrcGpuTexture* texture;
@@ -1053,6 +1220,9 @@ struct BdxFenceInfo {
 };
 
 struct BdxBatchPool {
+    BdxPage* freeViewPages;
+    BdxPage* freeSamplerPages;
+    BdxCommands* freeCommands;
     BtrcGpuFence* fences[32];
     uint32_t fenceCount;
     uint32_t queryFree[256];
@@ -1069,10 +1239,26 @@ struct BdxBatchPool {
     BtrcGpuBatch* pendingTail;
 };
 
+struct BdxTableRange {
+    size_t cpu;
+    uint64_t gpu;
+    bool changed;
+    bool valid;
+};
+
 struct BdxStamps {
     uint64_t begin;
     uint64_t end;
     bool valid;
+};
+
+struct BdxDrawInputs {
+    BdxStreamView vertices[8];
+    BdxStreamView indices;
+    uint32_t count;
+    uint32_t first;
+    bool hasIndices;
+    bool shortIndices;
 };
 
 struct BdxRegionLayers {
@@ -1218,6 +1404,14 @@ static inline void bdx_surface_presented(BtrcGpuSurface* surface, const BtrcGpuD
 static inline void bdx_surface_discard(BtrcGpuSurface* surface);
 static inline void bdx_surface_destroy(BtrcGpuSurface* surface);
 static inline bool bdx_surface_capabilities(BtrcGpuSurface* surface, BtrcGpuSurfaceCapabilities* capabilities, BtrcGpuError* error);
+static inline void bdx_set_stream(BdxStreams* streams, const BdxVertex* binding, bool indexed);
+static inline BdxStreamView bdx_stream_view(BdxVertex binding, uint32_t stride);
+static inline BdxIndirectLayout bdx_indirect_layout(bool indexed);
+static inline BdxIndirectCopy bdx_indirect_copy(const BdxDraw* draw, BdxIndirectLayout layout, uint32_t index);
+static inline BdxTableRange bdx_reserve_table(BtrcGpuBatch* batch, bool samplers, uint32_t count, uint32_t increment, BtrcGpuError* error);
+static inline BdxPage* bdx_recycle_pages(BdxPage* page, BdxPage* spare);
+static inline void bdx_pages_free(BdxPage* page);
+static inline void bdx_commands_free(BdxCommands* commands);
 static inline BtrcGpuBatch* bdx_batch_begin(BtrcGpuDevice* device, BtrcGpuError* error);
 static inline void* bdx_batch_allocate(BtrcGpuBatch* batch, size_t size);
 static inline void bdx_batch_free(BtrcGpuBatch* batch);
@@ -1237,6 +1431,7 @@ static inline bool bdx_batch_copy_texture(BtrcGpuBatch* batch, const BtrcGpuText
 static inline bool bdx_texels_record(BtrcGpuBatch* batch, uint32_t op, BtrcGpuBuffer* buffer, const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* region, BtrcGpuError* error);
 static inline bool bdx_batch_copy_buffer_to_texture(BtrcGpuBatch* batch, BtrcGpuBuffer* source, const BtrcGpuTexelLayout* layout, const BtrcGpuTextureRegion* destination, BtrcGpuError* error);
 static inline bool bdx_batch_copy_texture_to_buffer(BtrcGpuBatch* batch, const BtrcGpuTextureRegion* source, BtrcGpuBuffer* destination, const BtrcGpuTexelLayout* layout, BtrcGpuError* error);
+static inline BdxPass* bdx_pass_views(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error);
 static inline bool bdx_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error);
 static inline void bdx_batch_render_end(BtrcGpuBatch* batch);
 static inline bool bdx_batch_occlusion_reset(BtrcGpuBatch* batch, BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, BtrcGpuError* error);
@@ -1285,8 +1480,11 @@ static inline uint64_t bdx_elapsed(double period, uint64_t begin, uint64_t end, 
 static inline bool bdx_read_state(uint32_t state);
 static inline void bdx_track(BdxEncoder* encoder, ID3D12Resource* resource, BdxTrack* track, uint32_t subresource, uint32_t planes, uint32_t planeStride, uint32_t wanted, uint8_t access);
 static inline void bdx_buffer_use(BdxEncoder* encoder, BtrcGpuBuffer* buffer, uint32_t wanted, uint8_t access);
+static inline BdxDrawInputs bdx_draw_inputs(BdxEncoder* encoder, const BdxStreams* streams, const BdxDraw* draw, uint32_t vertexState, uint32_t indexState);
 static inline uint32_t bdx_subresource(const BtrcGpuTexture* texture, uint32_t mip, uint32_t layer, uint32_t plane);
 static inline void bdx_texture_use(BdxEncoder* encoder, BtrcGpuTexture* texture, uint32_t mip, uint32_t mipCount, uint32_t layer, uint32_t layerCount, uint32_t wanted, uint8_t access);
+static inline void bdx_pass_barriers(BdxEncoder* encoder, const BdxPass* pass, uint32_t colorState, uint32_t depthState);
+static inline void bdx_resolve_barriers(BdxEncoder* encoder, const BdxPass* pass, uint32_t sourceState, uint32_t destinationState);
 static inline void bdx_texture_use_all(BdxEncoder* encoder, BtrcGpuTexture* texture, uint32_t wanted, uint8_t access);
 static inline BdxRegionLayers bdx_region_layers(const BtrcGpuTextureRegion* region);
 static inline BdxRegionCopy bdx_copy_regions(BdxEncoder* encoder, const BdxTextures* data, uint32_t sourceState, uint32_t destinationState);
@@ -1295,7 +1493,10 @@ static inline BdxCallIndex bdx_call_barriers(BdxEncoder* encoder, const BdxCall*
 static inline BdxArgument bdx_argument(const BdxCall* call, const BdxCallIndex* lookup, uint32_t stage, uint32_t row);
 static inline void D3D12Policy___btrc_span_fill_btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0 span, uint8_t value);
 static inline btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0 D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
 static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0 D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0 D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
 
 static inline const char* BdxLimits_toString(BdxLimits val) {
     if (val == BdxLimits_BDX_ROOT_DWORDS) {
@@ -3103,11 +3304,22 @@ static inline bool bdx_build_root(BtrcGpuPipeline* pipeline, const BtrcGpuShader
                 (void)(bdx_fail_named_value(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: shader '%s' needs a root signature larger than %u DWORDs", ((shader->name != NULL) ? shader->name : ""), ((uint32_t)BdxLimits_BDX_ROOT_DWORDS)));
                 return false;
             }
+            BdxStage* stage = (&pipeline->stages[i]);
+            (void)((stage->tableBase = pipeline->viewCount));
+            (void)((stage->samplerBase = pipeline->samplerCount));
+            uint32_t __btrc_update_old_2;
+            uint32_t __btrc_update_rhs_3;
+            uint32_t __btrc_update_new_4;
+            (void)(((__btrc_update_old_2 = pipeline->viewCount), (__btrc_update_rhs_3 = stage->tableCount), (__btrc_update_new_4 = (__btrc_update_old_2 + __btrc_update_rhs_3)), (pipeline->viewCount = __btrc_update_new_4), __btrc_update_new_4));
+            uint32_t __btrc_update_old_5;
+            uint32_t __btrc_update_rhs_6;
+            uint32_t __btrc_update_new_7;
+            (void)(((__btrc_update_old_5 = pipeline->samplerCount), (__btrc_update_rhs_6 = stage->samplerCount), (__btrc_update_new_7 = (__btrc_update_old_5 + __btrc_update_rhs_6)), (pipeline->samplerCount = __btrc_update_new_7), __btrc_update_new_7));
         }
     }
-    bool __btrc_call_result_2;
-    (void)((__btrc_call_result_2 = bdx_create_root(pipeline, (&plan), error)));
-    return __btrc_call_result_2;
+    bool __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = bdx_create_root(pipeline, (&plan), error)));
+    return __btrc_call_result_8;
 }
 
 static inline void bdx_adapter_cache(char* path, size_t capacity, uint32_t vendor, uint32_t device, uint32_t subsystem, uint32_t revision, const char* name) {
@@ -3884,6 +4096,128 @@ static inline bool bdx_surface_capabilities(BtrcGpuSurface* surface, BtrcGpuSurf
     return true;
 }
 
+static inline void bdx_set_stream(BdxStreams* streams, const BdxVertex* binding, bool indexed) {
+    if (indexed) {
+        (void)((streams->indices = (*binding)));
+    } else {
+        btrc_Span_BdxVertex __btrc_call_operand_1;
+        uint32_t __btrc_call_operand_2;
+        BdxVertex __btrc_call_operand_3;
+        bool __btrc_call_result_6;
+        btrc_Span_BdxVertex __btrc_span_4;
+        size_t __btrc_span_index_5;
+        (void)(((__btrc_call_operand_1 = (btrc_Span_BdxVertex){.data = streams->vertices, .length = ((size_t)8)}), (__btrc_call_operand_2 = binding->index), (__btrc_call_operand_3 = (*binding)), (__btrc_call_result_6 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = __btrc_call_operand_3), true) : false))), __btrc_call_result_6));
+    }
+}
+
+static inline BdxStreamView bdx_stream_view(BdxVertex binding, uint32_t stride) {
+    BdxStreamView view = (BdxStreamView){0};
+    if (binding.buffer == NULL) {
+        return view;
+    }
+    uint64_t size = binding.buffer->allocated;
+    uint64_t available = ((size > binding.offset) ? (size - binding.offset) : ((uint64_t)0));
+    (void)((view.address = (binding.buffer->address + binding.offset)));
+    (void)((view.bytes = ((available > ((uint64_t)0xFFFFFFFFU)) ? ((unsigned int)0xFFFFFFFFU) : ((unsigned int)((uint32_t)available)))));
+    (void)((view.stride = stride));
+    return view;
+}
+
+static inline BdxIndirectLayout bdx_indirect_layout(bool indexed) {
+    BdxIndirectLayout layout = (BdxIndirectLayout){0};
+    (void)((layout.recordBytes = (((unsigned int)(indexed ? 5U : 4U)) * ((unsigned int)((uint32_t)sizeof(uint32_t))))));
+    (void)((layout.constantBytes = (((unsigned int)BDX_DRAW_CONSTANTS) * ((unsigned int)((uint32_t)sizeof(uint32_t))))));
+    (void)((layout.stride = (layout.recordBytes + layout.constantBytes)));
+    return layout;
+}
+
+static inline BdxIndirectCopy bdx_indirect_copy(const BdxDraw* draw, BdxIndirectLayout layout, uint32_t index) {
+    BdxIndirectCopy copy = (BdxIndirectCopy){0};
+    (void)((copy.source = (draw->offset + (((uint64_t)index) * ((uint64_t)draw->stride)))));
+    (void)((copy.constants = (copy.source + ((uint64_t)(layout.recordBytes - layout.constantBytes)))));
+    (void)((copy.destination = (((uint64_t)index) * ((uint64_t)layout.stride))));
+    return copy;
+}
+
+static inline BdxTableRange bdx_reserve_table(BtrcGpuBatch* batch, bool samplers, uint32_t count, uint32_t increment, BtrcGpuError* error) {
+    BdxTableRange range = (BdxTableRange){0};
+    if (((unsigned int)count) == ((unsigned int)0U)) {
+        (void)((range.valid = true));
+        return range;
+    }
+    uint32_t capacity = (samplers ? BDX_SAMPLER_PAGE : BDX_VIEW_PAGE);
+    if (count > capacity) {
+        (void)(bdx_fail(error, BTRC_GPU_UNSUPPORTED, "Direct3D 12: descriptor table exceeds heap page capacity"));
+        return range;
+    }
+    BdxPage** active = (samplers ? (&batch->samplerPages) : (&batch->viewPages));
+    BdxPage* page = (*active);
+    if ((page == NULL) || (count > (page->capacity - page->used))) {
+        BdxBatchPool* pool = bdx_batch_pool(batch->device);
+        BdxPage** spare = (samplers ? (&pool->freeSamplerPages) : (&pool->freeViewPages));
+        (void)((page = (*spare)));
+        if (page != NULL) {
+            (void)(((*spare) = page->next));
+        } else {
+            (void)((page = ((BdxPage*)calloc(((size_t)1), sizeof(BdxPage)))));
+            if (page == NULL) {
+                (void)(bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory allocating descriptors"));
+                return range;
+            }
+            (void)((page->capacity = capacity));
+            bool __btrc_call_result_1;
+            (void)((__btrc_call_result_1 = bdx_page_heap(batch->device, page, samplers, error)));
+            if (!__btrc_call_result_1) {
+                (void)(free(page));
+                return range;
+            }
+        }
+        (void)((page->used = 0U));
+        (void)((page->next = (*active)));
+        (void)(((*active) = page));
+        (void)((range.changed = true));
+    }
+    (void)((range.cpu = (page->cpu + (((size_t)page->used) * ((size_t)increment)))));
+    (void)((range.gpu = (page->gpu + (((uint64_t)page->used) * ((uint64_t)increment)))));
+    uint32_t __btrc_update_old_2;
+    uint32_t __btrc_update_rhs_3;
+    uint32_t __btrc_update_new_4;
+    (void)(((__btrc_update_old_2 = page->used), (__btrc_update_rhs_3 = count), (__btrc_update_new_4 = (__btrc_update_old_2 + __btrc_update_rhs_3)), (page->used = __btrc_update_new_4), __btrc_update_new_4));
+    (void)((range.valid = true));
+    return range;
+}
+
+static inline BdxPage* bdx_recycle_pages(BdxPage* page, BdxPage* spare) {
+    while (page != NULL) {
+        BdxPage* next = page->next;
+        (void)((page->next = spare));
+        (void)((spare = page));
+        (void)((page = next));
+    }
+    return spare;
+}
+
+static inline void bdx_pages_free(BdxPage* page) {
+    while (page != NULL) {
+        BdxPage* next = page->next;
+        (void)(ID3D12DescriptorHeap_Release(page->heap));
+        (void)(free(page));
+        (void)((page = next));
+    }
+    return;
+}
+
+static inline void bdx_commands_free(BdxCommands* commands) {
+    if (commands->list != NULL) {
+        (void)(ID3D12GraphicsCommandList_Release(commands->list));
+    }
+    if (commands->allocator != NULL) {
+        (void)(ID3D12CommandAllocator_Release(commands->allocator));
+    }
+    (void)(free(commands));
+    return;
+}
+
 static inline BtrcGpuBatch* bdx_batch_begin(BtrcGpuDevice* device, BtrcGpuError* error) {
     (void)(bdx_retire_ready(device, false));
     BdxBatchPool* pool = bdx_batch_pool(device);
@@ -4323,56 +4657,127 @@ static inline bool bdx_batch_copy_texture_to_buffer(BtrcGpuBatch* batch, const B
     return __btrc_call_result_1;
 }
 
+static inline BdxPass* bdx_pass_views(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error) {
+    btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0 colors = (btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0){.data = descriptor->colors, .length = ((size_t)8)};
+    if (((size_t)descriptor->colorCount) > colors.length) {
+        (void)(bdx_fail(error, BTRC_GPU_INVALID_ARGUMENT, "Direct3D 12: too many color attachments"));
+        return NULL;
+    }
+    BdxPass* pass = ((BdxPass*)bdx_batch_allocate(batch, sizeof(BdxPass)));
+    if (pass == NULL) {
+        (void)(bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory beginning a render pass"));
+        return NULL;
+    }
+    (void)((pass->descriptor = (*descriptor)));
+    uint32_t index = 0U;
+    btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0 __span_1 = D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0(colors, 0U, descriptor->colorCount, NULL);
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const BtrcGpuColorAttachment color = __span_1.data[__i_2];
+        (void)(color);
+        BdxAttachment view = bdx_attachment(color.texture, color.layer, color.mipLevel, error);
+        bool __btrc_cond_value_3;
+        __btrc_cond_value_3 = (!(!(!view.valid)));
+        if (!__btrc_cond_value_3) {
+            bool __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = bdx_reference(batch, (&color.texture->object), error)));
+            __btrc_cond_value_3 = (!(!(!__btrc_call_result_4)));
+        }
+        if (__btrc_cond_value_3) {
+            return NULL;
+        }
+        btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0 __btrc_call_operand_5;
+        uint32_t __btrc_call_operand_6;
+        size_t __btrc_call_operand_7;
+        bool __btrc_call_result_10;
+        btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0 __btrc_span_8;
+        size_t __btrc_span_index_9;
+        (void)(((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0){.data = pass->colors, .length = ((size_t)8)}), (__btrc_call_operand_6 = index), (__btrc_call_operand_7 = view.address), (__btrc_call_result_10 = ((__btrc_span_8 = __btrc_call_operand_5), (__btrc_span_index_9 = __btrc_call_operand_6), (((__btrc_span_8.data != NULL) && (__btrc_span_index_9 < __btrc_span_8.length)) ? ((__btrc_span_8.data[__btrc_span_index_9] = __btrc_call_operand_7), true) : false))), __btrc_call_result_10));
+        if (((unsigned int)index) == ((unsigned int)0U)) {
+            BdxPass* __btrc_call_operand_11;
+            uint32_t __btrc_call_result_12;
+            (void)((__btrc_call_operand_11 = pass));
+            uint32_t __btrc_call_result_13;
+            (void)((__btrc_call_result_13 = bdx_mip_extent(color.texture->descriptor.width, color.mipLevel)));
+            (void)((__btrc_call_result_12 = (__btrc_call_operand_11->width = __btrc_call_result_13)));
+            (void)(__btrc_call_result_12);
+            BdxPass* __btrc_call_operand_14;
+            uint32_t __btrc_call_result_15;
+            (void)((__btrc_call_operand_14 = pass));
+            uint32_t __btrc_call_result_16;
+            (void)((__btrc_call_result_16 = bdx_mip_extent(color.texture->descriptor.height, color.mipLevel)));
+            (void)((__btrc_call_result_15 = (__btrc_call_operand_14->height = __btrc_call_result_16)));
+            (void)(__btrc_call_result_15);
+        }
+        if (((unsigned int)color.load) == ((unsigned int)BTRC_GPU_LOAD_CLEAR)) {
+            btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0 __btrc_call_operand_17;
+            uint32_t __btrc_call_operand_18;
+            uint8_t __btrc_call_operand_19;
+            bool __btrc_call_result_22;
+            btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0 __btrc_span_20;
+            size_t __btrc_span_index_21;
+            (void)(((__btrc_call_operand_17 = (btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0){.data = pass->clears, .length = ((size_t)8)}), (__btrc_call_operand_18 = pass->clearCount), (__btrc_call_operand_19 = ((uint8_t)index)), (__btrc_call_result_22 = ((__btrc_span_20 = __btrc_call_operand_17), (__btrc_span_index_21 = __btrc_call_operand_18), (((__btrc_span_20.data != NULL) && (__btrc_span_index_21 < __btrc_span_20.length)) ? ((__btrc_span_20.data[__btrc_span_index_21] = __btrc_call_operand_19), true) : false))), __btrc_call_result_22));
+            (void)((pass->clearCount++));
+        }
+        if (color.resolve != NULL) {
+            bool __btrc_call_result_23;
+            (void)((__btrc_call_result_23 = bdx_reference(batch, (&color.resolve->object), error)));
+            if (!__btrc_call_result_23) {
+                return NULL;
+            }
+            btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0 __btrc_call_operand_24;
+            uint32_t __btrc_call_operand_25;
+            uint8_t __btrc_call_operand_26;
+            bool __btrc_call_result_29;
+            btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0 __btrc_span_27;
+            size_t __btrc_span_index_28;
+            (void)(((__btrc_call_operand_24 = (btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0){.data = pass->resolves, .length = ((size_t)8)}), (__btrc_call_operand_25 = pass->resolveCount), (__btrc_call_operand_26 = ((uint8_t)index)), (__btrc_call_result_29 = ((__btrc_span_27 = __btrc_call_operand_24), (__btrc_span_index_28 = __btrc_call_operand_25), (((__btrc_span_27.data != NULL) && (__btrc_span_index_28 < __btrc_span_27.length)) ? ((__btrc_span_27.data[__btrc_span_index_28] = __btrc_call_operand_26), true) : false))), __btrc_call_result_29));
+            (void)((pass->resolveCount++));
+        }
+        (void)((index++));
+    }
+    BtrcGpuTexture* depth = descriptor->depthStencil.texture;
+    if (depth != NULL) {
+        BdxAttachment view = bdx_attachment(depth, 0U, 0U, error);
+        bool __btrc_cond_value_30;
+        __btrc_cond_value_30 = (!(!(!view.valid)));
+        if (!__btrc_cond_value_30) {
+            bool __btrc_call_result_31;
+            (void)((__btrc_call_result_31 = bdx_reference(batch, (&depth->object), error)));
+            __btrc_cond_value_30 = (!(!(!__btrc_call_result_31)));
+        }
+        if (__btrc_cond_value_30) {
+            return NULL;
+        }
+        (void)((pass->depth = view.address));
+        if (((unsigned int)descriptor->colorCount) == ((unsigned int)0U)) {
+            (void)((pass->width = depth->descriptor.width));
+            (void)((pass->height = depth->descriptor.height));
+        }
+        (void)((pass->clearDepth = (((unsigned int)descriptor->depthStencil.depthLoad) == ((unsigned int)BTRC_GPU_LOAD_CLEAR))));
+        (void)((pass->clearStencil = (depth->format->stencil && (((unsigned int)descriptor->depthStencil.stencilLoad) == ((unsigned int)BTRC_GPU_LOAD_CLEAR)))));
+        (void)((pass->stencil = ((uint8_t)(((unsigned int)descriptor->depthStencil.clearStencil) & ((unsigned int)0xffU)))));
+    }
+    return pass;
+}
+
 static inline bool bdx_batch_render_begin(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error) {
     BdxPass* pass = bdx_pass_views(batch, descriptor, error);
     if (pass == NULL) {
         return false;
     }
-    BtrcGpuTexture* depth = descriptor->depthStencil.texture;
     bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!(depth != NULL)));
+    __btrc_cond_value_1 = (!(!(descriptor->occlusionPool != NULL)));
     if (__btrc_cond_value_1) {
         bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = bdx_reference(batch, (&depth->object), error)));
+        (void)((__btrc_call_result_2 = bdx_reference(batch, (&descriptor->occlusionPool->object), error)));
         __btrc_cond_value_1 = (!(!(!__btrc_call_result_2)));
     }
     if (__btrc_cond_value_1) {
         return false;
     }
-    bool __btrc_cond_value_3;
-    __btrc_cond_value_3 = (!(!(descriptor->occlusionPool != NULL)));
-    if (__btrc_cond_value_3) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = bdx_reference(batch, (&descriptor->occlusionPool->object), error)));
-        __btrc_cond_value_3 = (!(!(!__btrc_call_result_4)));
-    }
-    if (__btrc_cond_value_3) {
-        return false;
-    }
-    {
-        uint32_t i = 0U;
-        for (; (i < descriptor->colorCount); ((void)(i++))) {
-            const BtrcGpuColorAttachment* color = (&descriptor->colors[i]);
-            bool __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = bdx_reference(batch, (&color->texture->object), error)));
-            if (!__btrc_call_result_5) {
-                return false;
-            }
-            bool __btrc_cond_value_6;
-            __btrc_cond_value_6 = (!(!(color->resolve != NULL)));
-            if (__btrc_cond_value_6) {
-                bool __btrc_call_result_7;
-                (void)((__btrc_call_result_7 = bdx_reference(batch, (&color->resolve->object), error)));
-                __btrc_cond_value_6 = (!(!(!__btrc_call_result_7)));
-            }
-            if (__btrc_cond_value_6) {
-                return false;
-            }
-        }
-    }
-    bool __btrc_call_result_8;
-    (void)((__btrc_call_result_8 = bdx_append(batch, BDX_OP_RENDER_BEGIN, pass, error)));
-    return __btrc_call_result_8;
+    bool __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = bdx_append(batch, BDX_OP_RENDER_BEGIN, pass, error)));
+    return __btrc_call_result_3;
 }
 
 static inline void bdx_batch_render_end(BtrcGpuBatch* batch) {
@@ -4591,11 +4996,23 @@ static inline bool bdx_batch_draw_indirect(BtrcGpuBatch* batch, BtrcGpuPipeline*
     (void)((command->indirect = indirect));
     (void)((command->offset = offset));
     (void)((command->drawCount = drawCount));
-    (void)((command->stride = ((((unsigned int)stride) != ((unsigned int)0u)) ? ((unsigned int)stride) : ((unsigned int)(indexed ? 20u : 16u)))));
+    BdxDraw* __btrc_call_operand_7;
+    uint32_t __btrc_call_result_8;
+    (void)((__btrc_call_operand_7 = command));
+    uint32_t __btrc_cond_value_9;
+    if (((unsigned int)stride) != ((unsigned int)0U)) {
+        __btrc_cond_value_9 = stride;
+    } else {
+        BdxIndirectLayout __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = bdx_indirect_layout(indexed)));
+        __btrc_cond_value_9 = __btrc_call_result_10.recordBytes;
+    }
+    (void)((__btrc_call_result_8 = (__btrc_call_operand_7->stride = __btrc_cond_value_9)));
+    (void)(__btrc_call_result_8);
     (void)((command->indexed = indexed));
-    bool __btrc_call_result_7;
-    (void)((__btrc_call_result_7 = bdx_reference(batch, (&indirect->object), error)));
-    if (!__btrc_call_result_7) {
+    bool __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = bdx_reference(batch, (&indirect->object), error)));
+    if (!__btrc_call_result_11) {
         (void)(bdx_command_drop(batch));
         return false;
     }
@@ -4741,7 +5158,37 @@ static inline void bdx_batch_release(BtrcGpuBatch* batch) {
         (void)(((__btrc_call_operand_1 = pool), (__btrc_call_operand_2 = (pool->queryFreeCount++)), (__btrc_call_result_5 = ((__btrc_storage_receiver_3 = __btrc_call_operand_1->queryFree), (__btrc_storage_index_4 = __btrc_call_operand_2), (__btrc_storage_receiver_3[__btrc_storage_index_4] = batch->querySlot))), __btrc_call_result_5));
         (void)((batch->querySlot = BDX_QUERY_SLOTS));
     }
-    (void)(bdx_batch_native_release(batch));
+    BdxBatchPool* __btrc_call_operand_6;
+    BdxPage* __btrc_call_result_7;
+    (void)((__btrc_call_operand_6 = pool));
+    BdxPage* __btrc_call_result_8;
+    (void)((__btrc_call_result_8 = bdx_recycle_pages(batch->viewPages, pool->freeViewPages)));
+    (void)((__btrc_call_result_7 = (__btrc_call_operand_6->freeViewPages = __btrc_call_result_8)));
+    (void)(__btrc_call_result_7);
+    BdxBatchPool* __btrc_call_operand_9;
+    BdxPage* __btrc_call_result_10;
+    (void)((__btrc_call_operand_9 = pool));
+    BdxPage* __btrc_call_result_11;
+    (void)((__btrc_call_result_11 = bdx_recycle_pages(batch->samplerPages, pool->freeSamplerPages)));
+    (void)((__btrc_call_result_10 = (__btrc_call_operand_9->freeSamplerPages = __btrc_call_result_11)));
+    (void)(__btrc_call_result_10);
+    (void)((batch->viewPages = NULL));
+    (void)((batch->samplerPages = NULL));
+    btrc_Span_ID3D12Resource_p1 scratch = (btrc_Span_ID3D12Resource_p1){.data = batch->scratch, .length = batch->scratchCount};
+    btrc_Span_ID3D12Resource_p1 __span_12 = scratch;
+    for (size_t __i_13 = 0; (__i_13 < __span_12.length); (__i_13++)) {
+        ID3D12Resource* resource = __span_12.data[__i_13];
+        (void)(resource);
+        (void)(ID3D12Resource_Release(resource));
+    }
+    (void)((batch->scratchCount = 0U));
+    (void)(bdx_memory_remove(batch->device, batch->scratchBytes));
+    (void)((batch->scratchBytes = 0));
+    if (batch->recorded != NULL) {
+        (void)((batch->recorded->next = pool->freeCommands));
+        (void)((pool->freeCommands = batch->recorded));
+        (void)((batch->recorded = NULL));
+    }
     if (((unsigned int)pool->count) >= ((unsigned int)BDX_RECORD_POOL)) {
         (void)(bdx_batch_free(batch));
         return;
@@ -4806,6 +5253,15 @@ static inline void bdx_device_close(BtrcGpuDevice* device) {
 }
 
 static inline void bdx_batches_free(BdxBatchPool* pool) {
+    (void)(bdx_pages_free(pool->freeViewPages));
+    (void)(bdx_pages_free(pool->freeSamplerPages));
+    (void)((pool->freeViewPages = NULL));
+    (void)((pool->freeSamplerPages = NULL));
+    while (pool->freeCommands != NULL) {
+        BdxCommands* commands = pool->freeCommands;
+        (void)((pool->freeCommands = commands->next));
+        (void)(bdx_commands_free(commands));
+    }
     while (pool->ready != NULL) {
         BtrcGpuBatch* batch = pool->ready;
         (void)((pool->ready = batch->nextFree));
@@ -5411,6 +5867,53 @@ static inline void bdx_buffer_use(BdxEncoder* encoder, BtrcGpuBuffer* buffer, ui
     return;
 }
 
+static inline BdxDrawInputs bdx_draw_inputs(BdxEncoder* encoder, const BdxStreams* streams, const BdxDraw* draw, uint32_t vertexState, uint32_t indexState) {
+    BdxDrawInputs inputs = (BdxDrawInputs){0};
+    (void)((inputs.first = (draw->indexed ? ((uint32_t)draw->base) : draw->first)));
+    const BtrcGpuPipeline* pipeline = draw->call.pipeline;
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 strides = (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0){.data = pipeline->strides, .length = ((size_t)8)};
+    btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0 vertices = (btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0){.data = streams->vertices, .length = ((size_t)8)};
+    btrc_Span_BdxStreamView views = (btrc_Span_BdxStreamView){.data = inputs.vertices, .length = ((size_t)8)};
+    btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0 __span_1 = D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0(vertices, 0U, pipeline->vertexBufferCount, NULL);
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const BdxVertex binding = __span_1.data[__i_2];
+        (void)(binding);
+        if (binding.buffer != NULL) {
+            (void)(bdx_buffer_use(encoder, binding.buffer, vertexState, 0));
+            btrc_Span_BdxStreamView __btrc_call_operand_3;
+            uint32_t __btrc_call_operand_4;
+            BdxStreamView __btrc_call_operand_11;
+            bool __btrc_call_result_14;
+            BdxVertex __btrc_call_operand_5;
+            uint32_t __btrc_call_operand_9;
+            BdxStreamView __btrc_call_result_10;
+            btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q1k0 __btrc_span_6;
+            uint64_t __btrc_span_index_7;
+            uint32_t __btrc_span_fallback_8;
+            btrc_Span_BdxStreamView __btrc_span_12;
+            size_t __btrc_span_index_13;
+            (void)((__btrc_call_operand_3 = views));
+            (void)((__btrc_call_operand_4 = inputs.count));
+            (void)((__btrc_call_operand_5 = binding));
+            (void)((__btrc_call_operand_9 = ((__btrc_span_6 = strides), (__btrc_span_index_7 = inputs.count), (__btrc_span_fallback_8 = 0U), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8))));
+            (void)((__btrc_call_result_10 = bdx_stream_view(__btrc_call_operand_5, __btrc_call_operand_9)));
+            (void)((__btrc_call_operand_11 = __btrc_call_result_10));
+            (void)((__btrc_call_result_14 = ((__btrc_span_12 = __btrc_call_operand_3), (__btrc_span_index_13 = __btrc_call_operand_4), (((__btrc_span_12.data != NULL) && (__btrc_span_index_13 < __btrc_span_12.length)) ? ((__btrc_span_12.data[__btrc_span_index_13] = __btrc_call_operand_11), true) : false))));
+            (void)(__btrc_call_result_14);
+        }
+        (void)((inputs.count++));
+    }
+    if (draw->indexed && (streams->indices.buffer != NULL)) {
+        (void)(bdx_buffer_use(encoder, streams->indices.buffer, indexState, 0));
+        BdxStreamView __btrc_call_result_15;
+        (void)((__btrc_call_result_15 = bdx_stream_view(streams->indices, 0U)));
+        (void)((inputs.indices = __btrc_call_result_15));
+        (void)((inputs.hasIndices = true));
+        (void)((inputs.shortIndices = (((unsigned int)streams->indices.format) == ((unsigned int)BTRC_GPU_INDEX_UINT16))));
+    }
+    return inputs;
+}
+
 static inline uint32_t bdx_subresource(const BtrcGpuTexture* texture, uint32_t mip, uint32_t layer, uint32_t plane) {
     return ((mip + (layer * texture->mips)) + ((plane * texture->mips) * texture->layers));
 }
@@ -5446,6 +5949,34 @@ static inline void bdx_texture_use(BdxEncoder* encoder, BtrcGpuTexture* texture,
                 }
             }
         }
+    }
+    return;
+}
+
+static inline void bdx_pass_barriers(BdxEncoder* encoder, const BdxPass* pass, uint32_t colorState, uint32_t depthState) {
+    btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0 colors = (btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0){.data = pass->descriptor.colors, .length = ((size_t)8)};
+    btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0 __span_1 = D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0(colors, 0U, pass->descriptor.colorCount, NULL);
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const BtrcGpuColorAttachment color = __span_1.data[__i_2];
+        (void)(color);
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = bdx_volume(color.texture)));
+        uint32_t layer = (__btrc_call_result_3 ? ((unsigned int)0U) : ((unsigned int)color.layer));
+        (void)(bdx_texture_use(encoder, color.texture, color.mipLevel, 1U, layer, 1U, colorState, 0));
+    }
+    (void)(bdx_texture_use(encoder, pass->descriptor.depthStencil.texture, 0U, 1U, 0U, 1U, depthState, 0));
+    return;
+}
+
+static inline void bdx_resolve_barriers(BdxEncoder* encoder, const BdxPass* pass, uint32_t sourceState, uint32_t destinationState) {
+    btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 resolves = (btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0){.data = pass->resolves, .length = ((size_t)8)};
+    btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 __span_1 = D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0(resolves, 0U, pass->resolveCount, NULL);
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        const uint8_t index = __span_1.data[__i_2];
+        (void)(index);
+        const BtrcGpuColorAttachment* color = (&pass->descriptor.colors[index]);
+        (void)(bdx_texture_use(encoder, color->texture, 0U, 1U, color->layer, 1U, sourceState, 0));
+        (void)(bdx_texture_use(encoder, color->resolve, 0U, 1U, 0U, 1U, destinationState, 0));
     }
     return;
 }
@@ -5653,6 +6184,19 @@ static inline btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0 D3D12Polic
     return (btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }
 
+static inline btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
 static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
     if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
         if (ok != NULL) {
@@ -5664,4 +6208,30 @@ static inline btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0 D3D12Pol
         (*ok) = true;
     }
     return (btrc_ZQgb8_5370616ek1t32_b16_75696e7433325f74p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0 D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t34_b18_426478566572746578p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0 D3D12Policy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t60_b44_42747263477075436f6c6f724174746163686d656e74p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

@@ -1446,7 +1446,7 @@ struct FrontDevice {
     uint32_t finished = 0u;
     while (finished < ring->flushCount) {
         struct FrontUploadFlush* flush = &ring->flushes[finished];
-        if (flush->fence != null && front_fence_state(flush->fence) == BTRC_GPU_FENCE_PENDING) { break; }
+        if (flush->fence != null && gpu_fence_state(flush->fence) == BTRC_GPU_FENCE_PENDING) { break; }
         gpu_fence_destroy(flush->fence);
         ring->completed = flush->number;
         finished++;
@@ -1504,6 +1504,11 @@ struct FrontDevice {
  * page that cannot fit the request safely is parked until both halves
  * are free. The midpoint never splits a reservation. */
 
+/// Reserves `size` bytes on an `alignment` boundary (a power of two, at least
+/// 16) and returns their address, or NULL with `error` filled. The span stays
+/// the caller's, across any number of flushes, until it is committed (its
+/// copy goes out with the next flush) or cancelled; its page is not filled
+/// again before then.
 @noThrow void* gpu_upload_reserve(struct BtrcGpuDevice* handle, uint64_t size, uint64_t alignment, struct BtrcGpuUploadSpan* span, struct BtrcGpuError* error) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null || span == null || size == 0u) {
@@ -1593,6 +1598,7 @@ struct FrontDevice {
     return true;
 }
 
+/// Records the copy of the whole span to `destination` at `destinationOffset`.
 @noThrow bool gpu_upload_commit_buffer(struct BtrcGpuDevice* handle, const struct BtrcGpuUploadSpan* span, struct BtrcGpuBuffer* destination, uint64_t destinationOffset, struct BtrcGpuError* error) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "committing an upload needs the device"); }
@@ -1613,6 +1619,8 @@ struct FrontDevice {
     return copy != null;
 }
 
+/// Records the copy of texels laid out in the span (`layout.offset` counts
+/// from the span's start) into a texture region.
 @noThrow bool gpu_upload_commit_texture(struct BtrcGpuDevice* handle, const struct BtrcGpuUploadSpan* span, const struct BtrcGpuTexelLayout* layout, const struct BtrcGpuTextureRegion* destination, struct BtrcGpuError* error) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null || layout == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "committing a texture upload needs the device and a layout"); }
@@ -1632,6 +1640,11 @@ struct FrontDevice {
     return copy != null;
 }
 
+/// Reserves room for a texture region's texels in the layout every backend
+/// copies directly (rows 256 bytes apart where the texel size allows, images
+/// on 512-byte boundaries), fills `layout` and returns the bytes. Write row r
+/// of slice s at s * rowsPerImage * bytesPerRow + r * bytesPerRow, then
+/// commit with btrc_gpu_upload_commit_texture.
 @noThrow void* gpu_upload_reserve_texture(struct BtrcGpuDevice* handle, const struct BtrcGpuTextureRegion* destination, struct BtrcGpuUploadSpan* span, struct BtrcGpuTexelLayout* layout, struct BtrcGpuError* error) {
     if (handle == null || destination == null || destination->texture == null || layout == null || destination->width == 0u || destination->height == 0u || destination->depth == 0u) {
         front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "reserving a texture upload needs the device, a non-empty region and a layout");
@@ -1654,6 +1667,8 @@ struct FrontDevice {
     return bytes;
 }
 
+/// Copies rows of texels into the ring, in that layout, and records their
+/// copy into the region.
 @noThrow bool gpu_upload_texture(struct BtrcGpuDevice* handle, const struct BtrcGpuTextureRegion* destination, const void* rows, uint64_t sourceBytesPerRow, uint64_t sourceBytesPerImage, struct BtrcGpuError* error) {
     if (rows == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a texture upload needs its rows"); }
     uint64_t texel = destination != null && destination->texture != null ? front_region_texel_size(((struct FrontTexture*)(void*)destination->texture)->descriptor.format, destination->aspect, error) : 0u;
@@ -1676,6 +1691,8 @@ struct FrontDevice {
     return gpu_upload_commit_texture(handle, &span, &layout, destination, error);
 }
 
+/// Gives back a reserved span whose bytes are not wanted: a decode that went
+/// stale while it wrote them.
 @noThrow void gpu_upload_cancel(struct BtrcGpuDevice* handle, const struct BtrcGpuUploadSpan* span) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null || span == null) { return; }
@@ -1688,6 +1705,7 @@ struct FrontDevice {
     front_unlock(front_upload_gate(device));
 }
 
+/// Submits the copies recorded since the last flush now.
 @noThrow bool gpu_upload_flush(struct BtrcGpuDevice* handle, struct BtrcGpuError* error) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "flushing uploads needs the device"); }
@@ -1935,6 +1953,8 @@ struct FrontBatch {
     batch->occlusionSlot = 0u;
 }
 
+/// Resets `count` occlusion query slots starting at `first` on the GPU timeline
+/// outside an open render pass.
 @noThrow bool gpu_batch_occlusion_reset(struct BtrcGpuBatch* handle, struct BtrcGpuOcclusionPool* poolHandle, uint32_t first, uint32_t count, struct BtrcGpuError* error) {
     struct FrontBatch* batch = (struct FrontBatch*)(void*)handle;
     struct FrontOcclusionPool* pool = (struct FrontOcclusionPool*)(void*)poolHandle;
@@ -1957,6 +1977,8 @@ struct FrontBatch {
     return batch->device->driver->batch_occlusion_reset(batch->backend, pool->backend, first, count, error);
 }
 
+/// Begins or ends an occlusion query on `slot` inside an open render pass whose
+/// `BtrcGpuRenderPassDescriptor.occlusionPool` equals `pool`.
 @noThrow bool gpu_batch_occlusion_begin(struct BtrcGpuBatch* handle, struct BtrcGpuOcclusionPool* poolHandle, uint32_t slot, bool precise, struct BtrcGpuError* error) {
     struct FrontBatch* batch = (struct FrontBatch*)(void*)handle;
     struct FrontOcclusionPool* pool = (struct FrontOcclusionPool*)(void*)poolHandle;
@@ -2023,6 +2045,9 @@ struct FrontBatch {
     return &batch->deferred;
 }
 
+/// Sets the pixel viewport (finite coordinates, `width >= 0`, `minDepth` and
+/// `maxDepth` in `[0, 1]`; may extend beyond the render target and may use
+/// negative `height` for Y-flip on backends that support it).
 @noThrow void gpu_batch_set_viewport(struct BtrcGpuBatch* handle, float x, float y, float width, float height, float minDepth, float maxDepth) {
     struct FrontBatch* batch = (struct FrontBatch*)(void*)handle;
     if (batch == null) { return; }
@@ -2040,6 +2065,8 @@ struct FrontBatch {
     batch->device->driver->batch_set_viewport(batch->backend, x, y, width, height, minDepth, maxDepth);
 }
 
+/// Clips subsequent draws to the given rectangle, clamped to the current
+/// render pass dimensions.
 @noThrow void gpu_batch_set_scissor(struct BtrcGpuBatch* handle, uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
     struct FrontBatch* batch = (struct FrontBatch*)(void*)handle;
     if (batch == null) { return; }
@@ -2339,6 +2366,9 @@ enum {
     }
 }
 
+/// Creates the compute pipeline for a shader now instead of at first
+/// dispatch. Blocks while the backend compiles. Thread-safe with
+/// `btrc_gpu_device_prepare_async` and compute dispatch.
 @noThrow bool gpu_device_prepare(struct BtrcGpuDevice* handle, const struct BtrcGpuShaderDescriptor* shader, struct BtrcGpuError* error) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "preparing a shader needs a GPU device"); }
@@ -2347,6 +2377,10 @@ enum {
     return front_create_compute_pipeline(device, shader, null, error) != null;
 }
 
+/// Schedules off-thread compilation of `shader` into `device`'s compute
+/// pipeline cache and returns immediately without blocking on the backend
+/// compiler. Duplicate or already-cached shaders are ignored. Backend
+/// compilation errors are deferred until dispatch or `btrc_gpu_device_prepare`.
 @noThrow bool gpu_device_prepare_async(struct BtrcGpuDevice* handle, const struct BtrcGpuShaderDescriptor* shader, struct BtrcGpuError* error) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "preparing a shader needs a GPU device"); }
@@ -2410,6 +2444,8 @@ enum {
     return true;
 }
 
+/// Reports whether `shader`'s default compute pipeline is already resident in
+/// `device`'s cache. Non-blocking; safe on `@ui`.
 @noThrow bool gpu_device_is_prepared(struct BtrcGpuDevice* handle, const struct BtrcGpuShaderDescriptor* shader) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (device == null || shader == null) { return false; }
@@ -2434,9 +2470,26 @@ struct FrontBackendOrder {
     return driver != null && driver->abi == BTRC_GPU_DRIVER_ABI && (driver->available != null && driver->device_open != null);
 }
 
-@noThrow uint32_t front_default_kind();
-@noThrow uint32_t front_backend_count();
-@noThrow const struct BtrcGpuDriver* front_backend_at(uint32_t index);
+@noThrow struct FrontBackendOrder* front_backend_order();
+@noThrow uint32_t front_platform_count();
+@noThrow const struct BtrcGpuDriver* front_platform_at(uint32_t index);
+@noThrow const struct BtrcGpuDriver* front_override_at(uint32_t index);
+
+@noThrow uint32_t front_backend_count() {
+    uint32_t count = front_backend_order()->overrideCount;
+    return count != 0u ? count : front_platform_count();
+}
+
+@noThrow const struct BtrcGpuDriver* front_backend_at(uint32_t index) {
+    uint32_t count = front_backend_order()->overrideCount;
+    if (count != 0u) {
+        if (index >= count) { return null; }
+        return front_override_at(index);
+    }
+    if (index >= front_platform_count()) { return null; }
+    return front_platform_at(index);
+}
+
 @noThrow const char* front_read_env(const char* name, char* scratch, size_t capacity);
 @noThrow int strcmp(const char* a, const char* b);
 @noThrow bool front_error_d(struct BtrcGpuError* error, uint32_t status, const char* format, int value);
@@ -2510,7 +2563,7 @@ struct FrontBackendOrder {
         const struct BtrcGpuDriver* cuda = front_find_backend(BTRC_GPU_BACKEND_CUDA, count);
         if (front_driver_usable(cuda) && cuda->available()) { return cuda; }
     }
-    uint32_t defaultBackend = front_default_kind();
+    uint32_t defaultBackend = front_backend_order()->preferred;
     if (defaultBackend != BTRC_GPU_BACKEND_AUTO && defaultBackend != BTRC_GPU_BACKEND_CUDA) {
         const struct BtrcGpuDriver* preferred = front_find_backend(defaultBackend, count);
         if (front_driver_usable(preferred) && preferred->available()) { return preferred; }
@@ -2529,6 +2582,8 @@ struct FrontBackendOrder {
     return null;
 }
 
+/// Whether `backend` (or, for AUTO, any backend of this platform) can open a
+/// device. Never fails. Any thread.
 @noThrow bool gpu_available(uint32_t backend) {
     uint32_t count = front_backend_count();
     if (backend == BTRC_GPU_BACKEND_AUTO) {
@@ -2738,6 +2793,9 @@ struct FrontBackendOrder {
     return dispatched;
 }
 
+/// The three compute forms. Each checks the shader's dispatch shape, creates
+/// or reuses the device's cached pipeline for `arguments->shaders[0]`, writes
+/// the dispatch header and converts extents to workgroup counts.
 @noThrow bool gpu_batch_dispatch_elements(struct BtrcGpuBatch* batch, const struct BtrcGpuArguments* arguments, uint64_t count, struct BtrcGpuError* error) {
     uint64_t extents[3] = {count, 1u, 1u};
     return front_dispatch(batch, arguments, BTRC_GPU_DISPATCH_ELEMENTS, extents, null, 0u, error);
@@ -2854,6 +2912,10 @@ struct FrontBackendOrder {
     return batch->device->driver->batch_generate_mipmaps(batch->backend, texture->backend, error);
 }
 
+/// Records an external-ownership boundary for a texture created with
+/// `btrc_gpu_texture_create_shared`. Pass `release = true` after writing to
+/// hand the texture off to an external consumer once the batch finishes, and
+/// `release = false` before writing to it again once the consumer is done.
 @noThrow bool gpu_batch_texture_share(struct BtrcGpuBatch* handle, struct BtrcGpuTexture* textureHandle, bool releasing, struct BtrcGpuError* error) {
     struct FrontBatch* batch = (struct FrontBatch*)(void*)handle;
     struct FrontTexture* texture = (struct FrontTexture*)(void*)textureHandle;
@@ -2991,6 +3053,7 @@ struct FrontSurface {
     return true;
 }
 
+/// The color spaces the surface accepts on its current display. UI thread.
 @noThrow bool gpu_surface_capabilities(struct BtrcGpuSurface* handle, struct BtrcGpuSurfaceCapabilities* capabilities, struct BtrcGpuError* error) {
     struct FrontSurface* surface = (struct FrontSurface*)(void*)handle;
     const uint32_t always = (1u << BTRC_GPU_COLOR_SPACE_DEFAULT) | (1u << BTRC_GPU_COLOR_SPACE_SRGB);
@@ -3027,6 +3090,10 @@ struct FrontSurface {
     return gpu_batch_present_damaged(handle, surfaceHandle, null, 0u, error);
 }
 
+/// Schedules presentation of the acquired frame, hinting that only
+/// `rects[0..rectCount)` changed since the previous presented frame. Falls back
+/// to a full-frame present when `rectCount == 0` or the backend presents whole
+/// frames only.
 @noThrow bool gpu_batch_present_damaged(struct BtrcGpuBatch* handle, struct BtrcGpuSurface* surfaceHandle, const struct BtrcGpuDamageRect* rects, uint32_t rectCount, struct BtrcGpuError* error) {
     struct FrontBatch* batch = (struct FrontBatch*)(void*)handle;
     struct FrontSurface* surface = (struct FrontSurface*)(void*)surfaceHandle;
@@ -3052,6 +3119,8 @@ struct FrontSurface {
 }
 
 /* Checks one operand and reports the byte range all its matrices span. */
+/// Fails with BTRC_GPU_UNSUPPORTED when the device's backend has no vendor
+/// GEMM; Library.GPU.Blas then runs its portable kernel.
 @noThrow bool gpu_blas_gemm(struct BtrcGpuBatch* handle, const struct BtrcGpuBlasGemm* gemm, struct BtrcGpuError* error) {
     struct FrontBatch* batch = (struct FrontBatch*)(void*)handle;
     struct BtrcGpuBlasGemm forwarded;
@@ -3112,6 +3181,7 @@ struct FrontSurface {
     return entry;
 }
 
+/// Stage-chain runtime fusion and CPU evaluation (ABI v3).
 @noThrow bool gpu_batch_dispatch_fused( struct BtrcGpuBatch* batchHandle, uint32_t stageCount, const struct BtrcGpuShaderDescriptor** stages, const struct BtrcGpuArguments* stageArgs, struct BtrcGpuTexture* sourceTex, struct BtrcGpuTexture* destTex, struct BtrcGpuBuffer* sourceBuf, struct BtrcGpuBuffer* destBuf, uint32_t widthOrCount, uint32_t height, uint32_t elementByteSize, struct BtrcGpuError* error) {
     struct FrontBatch* batch = (struct FrontBatch*)batchHandle;
     if (batch == null || batch->device == null) {
@@ -3332,6 +3402,11 @@ enum { FRONT_MAX_OCCLUSION_QUERIES = 65536 };
     *descriptor = ((struct FrontTexture*)(void*)handle)->descriptor;
 }
 
+/// Imports a Linux DMA-BUF image as a texture (BtrcGpuDmaBufDescriptor).
+/// Fails with BTRC_GPU_UNSUPPORTED on a backend or device that cannot, which
+/// today is every backend but Vulkan on Linux. Before a batch reads the
+/// texture, the caller makes sure the producer has finished writing it, for
+/// example by polling a plane's descriptor for reading.
 @noThrow struct BtrcGpuTexture* gpu_texture_import_dmabuf(struct BtrcGpuDevice* handle, const struct BtrcGpuDmaBufDescriptor* image, struct BtrcGpuError* error) {
     struct FrontDevice* device = ((struct FrontDevice*)(void*)handle);
     struct BtrcGpuTextureDescriptor descriptor;
@@ -3350,6 +3425,10 @@ enum { FRONT_MAX_OCCLUSION_QUERIES = 65536 };
     return result;
 }
 
+/// Creates a 2D texture backed by an OS-shareable surface (an IOSurface on
+/// Apple platforms) and fills `shared` with its borrowed handle. Fails with
+/// BTRC_GPU_UNSUPPORTED when the device lacks BTRC_GPU_FEATURE_SHARED_TEXTURE
+/// or cannot share the requested format.
 @noThrow struct BtrcGpuTexture* gpu_texture_create_shared(struct BtrcGpuDevice* handle, const struct BtrcGpuTextureDescriptor* descriptor, struct BtrcGpuSharedTexture* shared, struct BtrcGpuError* error) {
     struct FrontDevice* device = ((struct FrontDevice*)(void*)handle);
     struct BtrcGpuTexture* backend;
@@ -3410,6 +3489,12 @@ enum { FRONT_MAX_OCCLUSION_QUERIES = 65536 };
 /* Occlusion query pools                                               */
 /* ------------------------------------------------------------------ */
 
+/// Hardware occlusion query pools (BTRC_GPU_OCCLUSION_QUERY_API >= 1).
+/// `count` slots (1..65536) start cleared to zero. Pass the pool in
+/// `BtrcGpuRenderPassDescriptor.occlusionPool` when beginning a render pass,
+/// bracket draws with `btrc_gpu_batch_occlusion_begin` / `end`, and read back
+/// passing sample counts (or non-zero boolean results when `precise` is false)
+/// with `btrc_gpu_occlusion_pool_read` once the batch's fence has signaled.
 @noThrow struct BtrcGpuOcclusionPool* gpu_occlusion_pool_create(struct BtrcGpuDevice* deviceHandle, uint32_t count, struct BtrcGpuError* error) {
     struct FrontDevice* device = ((struct FrontDevice*)(void*)deviceHandle);
     struct BtrcGpuOcclusionPool* backend;
@@ -3624,6 +3709,9 @@ struct FrontRenderStage {
     return (struct BtrcGpuPipeline*)(void*)pipeline;
 }
 
+/// With RENDER_PREPARATION a retained device can build independent render
+/// pipelines concurrently with other calls. The worker may destroy its
+/// unpublished result. Draws and specialization stay on the owner.
 @noThrow struct BtrcGpuPipeline* gpu_render_pipeline_create(struct BtrcGpuDevice* handle, const struct BtrcGpuRenderPipelineDescriptor* descriptor, struct BtrcGpuError* error) {
     return front_create_render(handle, descriptor, null, error);
 }
@@ -3660,6 +3748,7 @@ struct FrontRenderStage {
     return drawn;
 }
 
+/// Grid dimensions count object threadgroups when present, else mesh threadgroups.
 @noThrow bool gpu_batch_draw_mesh(struct BtrcGpuBatch* handle, struct BtrcGpuPipeline* pipelineHandle, const struct BtrcGpuArguments* arguments, uint32_t x, uint32_t y, uint32_t z, struct BtrcGpuError* error) {
     struct FrontBatch* batch = (struct FrontBatch*)(void*)handle;
     struct FrontPipeline* pipeline = (struct FrontPipeline*)(void*)pipelineHandle;
@@ -3688,6 +3777,11 @@ struct FrontRenderStage {
     return drawn;
 }
 
+/// Each record is three uint32_t grid dimensions x, y, z in the same units
+/// as draw_mesh. The GPU reads the records at execution time. The caller must
+/// produce dimensions within device limits. Use a BUFFER_INDIRECT buffer,
+/// a 4-byte aligned offset, positive drawCount and a multiple-of-4 stride
+/// of at least 12 bytes, including for a single record.
 @noThrow bool gpu_batch_draw_mesh_indirect(struct BtrcGpuBatch* handle, struct BtrcGpuPipeline* pipelineHandle, const struct BtrcGpuArguments* arguments, struct BtrcGpuBuffer* indirectHandle, uint64_t offset, uint32_t drawCount, uint32_t stride, struct BtrcGpuError* error) {
     struct FrontBatch* batch = (struct FrontBatch*)(void*)handle;
     struct FrontPipeline* pipeline = (struct FrontPipeline*)(void*)pipelineHandle;
@@ -3736,14 +3830,30 @@ struct FrontRenderStage {
     return copy;
 }
 
-@noThrow struct FrontDevice* front_init_device();
+@noThrow size_t front_device_size();
+@noThrow bool front_mutex_init(struct FrontDevice* device);
+@noThrow bool front_condition_init(struct FrontDevice* device);
+@noThrow void front_mutex_destroy(struct FrontDevice* device);
+@noThrow void front_condition_destroy(struct FrontDevice* device);
+
+// The condition depends on the mutex. Publish nothing until both exist.
+@noThrow struct FrontDevice* front_init_device() {
+    struct FrontDevice* device = (struct FrontDevice*)calloc(1u, front_device_size());
+    if (device == null) { return null; }
+    if (front_mutex_init(device)) {
+        if (front_condition_init(device)) { return device; }
+        front_mutex_destroy(device);
+    }
+    free(device);
+    return null;
+}
+
 @noThrow void front_load_device_info(struct FrontDevice* device) {
     device->driver->device_info(device->backend, &device->info);
     device->info.name[sizeof(device->info.name) - (size_t)1] = '\0';
 }
 
 @noThrow void front_join_worker(struct FrontDevice* device);
-@noThrow void front_fini_device(struct FrontDevice* device);
 @noThrow struct BtrcGpuDevice* gpu_device_adopt(const struct BtrcGpuDriver* driver, struct BtrcGpuDevice* backendDevice, struct BtrcGpuError* error) {
     struct FrontDevice* device;
     if (driver == null || backendDevice == null) {
@@ -3771,6 +3881,9 @@ struct FrontRenderStage {
     return (struct BtrcGpuDevice*)(void*)device;
 }
 
+/// Hold a live device across a scheduler handoff. Pair each retain with one
+/// close. Only RENDER_PREPARATION devices allow a worker to take the final
+/// release, including a pipeline abandoned by its owner.
 @noThrow void gpu_device_retain(struct BtrcGpuDevice* handle) {
     if (handle != null) { front_retain(front_device_refs((struct FrontDevice*)(void*)handle)); }
 }
@@ -3804,7 +3917,8 @@ struct FrontRenderStage {
     for (uint32_t i = 0u; i < fused->fusedCount; i++) {
         if (fused->fused[i].pipeline != null) { device->driver->pipeline_destroy(fused->fused[i].pipeline); }
     }
-    front_fini_device(device);
+    front_condition_destroy(device);
+    front_mutex_destroy(device);
     device->driver->device_close(device->backend);
     free(device);
 }
@@ -3869,31 +3983,27 @@ struct FrontPool {
     if (record != null) { free(record); }
 }
 
-@noThrow uint32_t front_backend_fence_state(struct FrontFence* fence) {
-    return (uint32_t)fence->driver->fence_state(fence->backend);
-}
-@noThrow uint32_t front_backend_fence_wait(struct FrontFence* fence, uint64_t timeout, struct BtrcGpuError* error) {
-    return (uint32_t)fence->driver->fence_wait(fence->backend, timeout, error);
-}
-@noThrow bool front_backend_fence_time(struct FrontFence* fence, uint64_t* nanoseconds) {
-    return fence->driver->fence_gpu_time != null && fence->driver->fence_gpu_time(fence->backend, nanoseconds);
-}
-
-@noThrow uint32_t front_fence_state(struct BtrcGpuFence* handle) {
+@noThrow enum BtrcGpuFenceState gpu_fence_state(struct BtrcGpuFence* handle) {
     if (handle == null) { return BTRC_GPU_FENCE_FAILED; }
-    return front_backend_fence_state((struct FrontFence*)(void*)handle);
+    struct FrontFence* fence = (struct FrontFence*)(void*)handle;
+    return fence->driver->fence_state(fence->backend);
 }
 
-@noThrow uint32_t front_fence_wait(struct BtrcGpuFence* handle, uint64_t timeout, struct BtrcGpuError* error) {
+@noThrow enum BtrcGpuFenceState gpu_fence_wait(struct BtrcGpuFence* handle, uint64_t timeout, struct BtrcGpuError* error) {
     if (handle == null) {
         front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "waiting for GPU work needs its fence");
         return BTRC_GPU_FENCE_FAILED;
     }
-    return front_backend_fence_wait((struct FrontFence*)(void*)handle, timeout, error);
+    struct FrontFence* fence = (struct FrontFence*)(void*)handle;
+    return fence->driver->fence_wait(fence->backend, timeout, error);
 }
 
+/// The GPU execution time of a signaled fence's batch; false when unknown.
+/// Never blocks.
 @noThrow bool gpu_fence_gpu_time(struct BtrcGpuFence* handle, uint64_t* nanoseconds) {
-    return handle != null && nanoseconds != null && front_backend_fence_time((struct FrontFence*)(void*)handle, nanoseconds);
+    if (handle == null || nanoseconds == null) { return false; }
+    struct FrontFence* fence = (struct FrontFence*)(void*)handle;
+    return fence->driver->fence_gpu_time != null && fence->driver->fence_gpu_time(fence->backend, nanoseconds);
 }
 
 @noThrow void front_fence_unref(struct FrontFence* fence) {
@@ -4085,6 +4195,12 @@ struct FrontPool {
     buffer->device->driver->buffer_did_modify(buffer->backend, offset, size);
 }
 
+/// Caps automatic discrete-GPU host-mirror readbacks of a SHARED buffer to
+/// `[0, limitBytes)` (clamped to `buffer->size`). Passing 0 disables automatic
+/// readback while still allowing explicit per-batch ranges via
+/// `btrc_gpu_batch_note_readback_range`; passing `UINT64_MAX` or `buffer->size`
+/// restores the default full-buffer limit. No-op on unified-memory or
+/// directly-mapped backends.
 @noThrow void gpu_buffer_set_readback_limit(struct BtrcGpuBuffer* handle, uint64_t limitBytes) {
     struct FrontBuffer* buffer = (struct FrontBuffer*)(void*)handle;
     if (buffer == null || buffer->storage != BTRC_GPU_STORAGE_SHARED) { return; }
@@ -4092,6 +4208,11 @@ struct FrontPool {
     front_readback_limit(buffer, limitBytes);
 }
 
+/// Hints that `batch` only needs GPU writes within `[offset, offset + size)` of
+/// a discrete-GPU mirrored SHARED `buffer` copied back to `buffer->contents`
+/// when the batch completes, suppressing automatic whole-range mirror readback
+/// for `buffer` in this batch. Multiple calls accumulate; `size == 0` suppresses
+/// automatic mirror readback for `buffer` in this batch without copying bytes.
 @noThrow void gpu_batch_note_readback_range(struct BtrcGpuBatch* batchHandle, struct BtrcGpuBuffer* bufferHandle, uint64_t offset, uint64_t size) {
     struct FrontBatch* batch = (struct FrontBatch*)(void*)batchHandle;
     struct FrontBuffer* buffer = (struct FrontBuffer*)(void*)bufferHandle;
@@ -4119,7 +4240,23 @@ struct FrontMapping {
 };
 
 @noThrow bool front_error_lls(struct BtrcGpuError* error, uint32_t status, const char* format, unsigned long long first, unsigned long long last, const char* path);
-@noThrow bool front_file_open(struct FrontFile* file, const char* path, struct BtrcGpuError* error);
+enum { FRONT_FILE_OPENED = 0, FRONT_FILE_FAILED = -1, FRONT_FILE_INTERRUPTED = -2 };
+@noThrow int front_file_acquire(struct FrontFile* file, const char* path, Span<char> scratch, struct BtrcGpuError* error);
+
+// A native UTF-8 open needs no temporary storage. A wide-path host returns
+// the exact number of UTF-16 units, including the terminator, before opening.
+@noThrow bool front_file_open(struct FrontFile* file, const char* path, struct BtrcGpuError* error) {
+    char* scratch = null;
+    int units = front_file_acquire(file, path, Span(scratch, (size_t)0), error);
+    if (units <= 0) { return units == FRONT_FILE_OPENED; }
+    size_t bytes = (size_t)units * sizeof(uint16_t);
+    scratch = (char*)malloc(bytes);
+    if (scratch == null) { return front_out_of_memory(error); }
+    int status = front_file_acquire(file, path, Span(scratch, bytes), error);
+    free(scratch);
+    return status == FRONT_FILE_OPENED;
+}
+
 @noThrow void front_file_close(struct FrontFile* file);
 @noThrow void* front_file_view(struct FrontFile* file, uint64_t base, size_t size, bool writable);
 @noThrow void front_unmap_view(struct FrontMapping* owner);
@@ -4145,7 +4282,9 @@ struct FrontMapping {
     while (done < destination.length) {
         size_t remaining = destination.length - done;
         size_t chunk = remaining > (size_t)(1u << 30u) ? (size_t)(1u << 30u) : remaining;
-        int count = front_file_read(source, offset + (uint64_t)done, destination.sliceOrEmpty(done, chunk), path, error);
+        Span<char> window = destination.sliceOrEmpty(done, chunk);
+        int count = front_file_read(source, offset + (uint64_t)done, window, path, error);
+        if (count == FRONT_FILE_INTERRUPTED) { continue; }
         if (count < 0) { return false; }
         if (count == 0) {
             return front_error_s(error, BTRC_GPU_INTERNAL, "cannot read '%.120s': the file ended early", front_path_tail(path));
@@ -4179,7 +4318,7 @@ struct FrontMapping {
             batch = null;
         }
         fence = batch != null ? gpu_batch_submit(batch, error) : null;
-        done = fence != null && front_fence_wait(fence, ~(uint64_t)0, error) == BTRC_GPU_FENCE_SIGNALED;
+        done = fence != null && gpu_fence_wait(fence, ~(uint64_t)0, error) == BTRC_GPU_FENCE_SIGNALED;
         gpu_fence_destroy(fence);
     }
     gpu_buffer_destroy(upload);
@@ -4226,6 +4365,11 @@ struct FrontMapping {
     return backend;
 }
 
+/// Maps `size` bytes of a file at `offset` read-only and exposes them as a
+/// buffer: wrapped without a copy where the device has
+/// BTRC_GPU_FEATURE_HOST_NO_COPY, otherwise uploaded once into DEVICE
+/// storage. `offset` must be a multiple of the page size. Blocks on file I/O
+/// only in the fallback.
 @noThrow struct BtrcGpuBuffer* gpu_buffer_map_file(struct BtrcGpuDevice* handle, const char* path, uint64_t offset, uint64_t size, uint32_t usage, struct BtrcGpuError* error) {
     struct FrontDevice* device = (struct FrontDevice*)(void*)handle;
     if (path == null) {
@@ -4274,6 +4418,9 @@ struct FrontMapping {
     return front_wrap_buffer(device, backend, &forwarded, error);
 }
 
+/// Blocks until the last submitted batch that wrote `buffer` completes, or the
+/// timeout expires (BTRC_GPU_TIMEOUT). Returns immediately without waiting on
+/// unrelated batches when no GPU write to `buffer` is in flight. Any thread.
 @noThrow bool gpu_buffer_wait(struct BtrcGpuBuffer* handle, uint64_t timeoutNanoseconds, struct BtrcGpuError* error) {
     struct FrontBuffer* buffer = (struct FrontBuffer*)(void*)handle;
     if (buffer == null) { return front_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "waiting for a GPU buffer needs the buffer"); }
@@ -4284,7 +4431,7 @@ struct FrontMapping {
     if (fence != null) { front_retain(front_fence_refs(fence)); }
     front_unlock(front_write_gate(buffer));
     if (fence == null) { return true; }
-    uint32_t state = front_backend_fence_wait(fence, timeoutNanoseconds, error);
+    enum BtrcGpuFenceState state = fence->driver->fence_wait(fence->backend, timeoutNanoseconds, error);
     if (state == BTRC_GPU_FENCE_SIGNALED) {
         // A later submission may have published a different writer while we waited.
         front_lock(front_write_gate(buffer));
@@ -4300,12 +4447,16 @@ struct FrontMapping {
     return state == BTRC_GPU_FENCE_SIGNALED;
 }
 
+/// Bytes per texel of a format; zero for UNDEFINED. Any thread.
 @noThrow uint32_t gpu_format_texel_size(uint32_t format) { return front_texel_size(format); }
 // Each adapter either consumes exactly one block or leaves it untouched.
 // The input and output may coincide, so every block reads before storing.
 @noThrow bool front_shuffle_rgba16(unsigned char* destination, const unsigned char* source);
 @noThrow bool front_shuffle_rgba4(unsigned char* destination, const unsigned char* source);
 
+/// Copies `pixelCount` 4-byte pixels from `source` to `destination`, swapping
+/// channels 0 and 2 (BGRA8 <-> RGBA8). Supports disjoint buffers and exact
+/// in-place (`destination == source`). Any thread.
 @noThrow void gpu_swizzle_rb_u8(unsigned char* destination, const unsigned char* source, size_t pixelCount) {
     if (destination == null || source == null || pixelCount > ((~(size_t)0) >> (size_t)2)) { return; }
     while (pixelCount >= (size_t)16) {

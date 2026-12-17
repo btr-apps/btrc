@@ -58,18 +58,7 @@ static size_t pathUnit(void) { return 1; }
 static bool privateDirectoryRequired(void) { return true; }
 static int memoryError(void) { return ENOMEM; }
 
-static int checkPath(const char *path, size_t parentLength, int listening, int *systemError) {
-	char parent[sizeof(((struct sockaddr_un *)0)->sun_path)];
-	memcpy(parent, path, parentLength);
-	parent[parentLength] = 0;
-	unsigned long long user = btrcIpcCurrentUser();
-	if (btrcIpcInspectPath(parent, 1, user, NULL, NULL, systemError) != 1 ||
-		(!listening && btrcIpcInspectPath(path, 0, user, NULL, NULL, systemError) != 1)) {
-		return !listening && *systemError == ENOENT ? BTRC_IPC_ENDPOINT_ABSENT : BTRC_IPC_ENDPOINT_INSECURE;
-	}
-	return BTRC_IPC_ENDPOINT_OK;
-}
-
+static int checkPath(const char *path, size_t parentLength, int listening, int *systemError);
 static int nativePath(BtrcIpcListener *listener, const char *path, size_t size, int *systemError);
 static int listenerInspect(BtrcIpcListener *listener, int *systemError);
 static int listenerRemove(BtrcIpcListener *listener, int *systemError);
@@ -84,21 +73,8 @@ static int probeEndpoint(int64_t probe, const char *path, int *systemError) {
 	return btrcIpcProbe((int)probe, path, systemError);
 }
 
-static int64_t configureSocket(int descriptor, int *systemError) {
-	if (descriptor < 0 || !configure(descriptor)) {
-		*systemError = errno;
-		if (descriptor >= 0) { close(descriptor); }
-		return -1;
-	}
-	return descriptor;
-}
-
-static int64_t acceptSocket(int64_t listener, int *systemError) {
-	int peer = btrcIpcAccept((int)listener, systemError);
-	return peer < 0 ? -1 : configureSocket(peer, systemError);
-}
-
-static int64_t openSocket(int *systemError) { return configureSocket(btrcIpcCreateSocket(), systemError); }
+static int64_t acceptSocket(int64_t listener, int *systemError);
+static int64_t openSocket(int *systemError);
 static void closeSocket(int64_t socketId) { close((int)socketId); }
 
 static int startConnection(int64_t socketId, const char *path, int *systemError) {
@@ -276,32 +252,19 @@ static void lockDestroy(BtrcIpcLock *lock) {
 	pthread_mutex_destroy(&lock->mutex);
 }
 
-/* Only the reservation bit is protected by the mutex. A blocked write
- * never owns it. Keep the deadline across spurious wakeups. */
-int btrcIpcPlatformLock(BtrcIpcLock *lock, int timeoutMilliseconds) {
-	uint64_t deadline = btrcIpcPlatformNowMilliseconds() + (timeoutMilliseconds > 0 ? (uint64_t)timeoutMilliseconds : 0u);
-	int error = timeoutMilliseconds == 0 ? pthread_mutex_trylock(&lock->mutex) : pthread_mutex_lock(&lock->mutex);
-	if (error) { return 0; }
-	while (lock->busy && !error && timeoutMilliseconds != 0) {
-		if (timeoutMilliseconds < 0) {
-			error = pthread_cond_wait(&lock->available, &lock->mutex);
-			continue;
-		}
+static int waitForWriter(BtrcIpcLock *lock, int timeoutMilliseconds, uint64_t deadline) {
+	if (timeoutMilliseconds < 0) { return pthread_cond_wait(&lock->available, &lock->mutex); }
 #if defined(__APPLE__)
-		uint64_t now = btrcIpcPlatformNowMilliseconds();
-		if (now >= deadline) { break; }
-		uint64_t end = deadline - now;
-		struct timespec until = {(time_t)(end / 1000u), (long)((end % 1000u) * 1000000u)};
-		error = pthread_cond_timedwait_relative_np(&lock->available, &lock->mutex, &until);
-#else
-		struct timespec until = {(time_t)(deadline / 1000u), (long)((deadline % 1000u) * 1000000u)};
-		error = pthread_cond_timedwait(&lock->available, &lock->mutex, &until);
+	uint64_t now = btrcIpcPlatformNowMilliseconds();
+	if (now >= deadline) { return ETIMEDOUT; }
+	deadline -= now;
 #endif
-	}
-	int acquired = !lock->busy && !error;
-	if (acquired) { lock->busy = 1; }
-	pthread_mutex_unlock(&lock->mutex);
-	return acquired;
+	struct timespec until = {(time_t)(deadline / 1000u), (long)((deadline % 1000u) * 1000000u)};
+#if defined(__APPLE__)
+	return pthread_cond_timedwait_relative_np(&lock->available, &lock->mutex, &until);
+#else
+	return pthread_cond_timedwait(&lock->available, &lock->mutex, &until);
+#endif
 }
 
 void btrcIpcPlatformUnlock(BtrcIpcLock *lock) {
@@ -319,20 +282,11 @@ uint64_t btrcIpcPlatformNowMilliseconds(void) {
 
 /* ---- pipe and poll ABI ---- */
 
-static int openWake(int *reader, int *writer) {
-	int wake[2];
-	if (pipe(wake) != 0) { return -1; }
-	for (int i = 0; i < 2; i++) {
-		int flags = fcntl(wake[i], F_GETFL, 0);
-		if (flags < 0 || fcntl(wake[i], F_SETFD, FD_CLOEXEC) < 0 || fcntl(wake[i], F_SETFL, flags | O_NONBLOCK) < 0) {
-			close(wake[0]);
-			close(wake[1]);
-			return -1;
-		}
-	}
-	*reader = wake[0];
-	*writer = wake[1];
-	return 0;
+static int openWake(int *reader, int *writer);
+
+static bool configureWake(int descriptor) {
+	int flags = fcntl(descriptor, F_GETFL, 0);
+	return flags >= 0 && fcntl(descriptor, F_SETFD, FD_CLOEXEC) >= 0 && fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) >= 0;
 }
 
 static void signalWake(int writer) {
@@ -371,9 +325,45 @@ static int pollWritable(void) { return POLLOUT; }
 
 #include "../SessionPlatformPolicy.generated.h"
 
+static int openWake(int *reader, int *writer) {
+	int wake[2];
+	if (pipe(wake) != 0) { return -1; }
+	return publishPair(wake[0], wake[1], configureWake(wake[0]) && configureWake(wake[1]), reader, writer);
+}
+
+int btrcIpcPlatformLock(BtrcIpcLock *lock, int timeoutMilliseconds) {
+	uint64_t deadline = waitDeadline(timeoutMilliseconds);
+	int error = timeoutMilliseconds == 0 ? pthread_mutex_trylock(&lock->mutex) : pthread_mutex_lock(&lock->mutex);
+	if (error) { return 0; }
+	int result;
+	while ((result = reserveWriter(&lock->busy, timeoutMilliseconds, error)) == WRITER_WAIT) {
+		error = waitForWriter(lock, timeoutMilliseconds, deadline);
+	}
+	pthread_mutex_unlock(&lock->mutex);
+	return result;
+}
+
+static int64_t acceptSocket(int64_t listener, int *systemError) {
+	int peer = btrcIpcAccept((int)listener, systemError);
+	return peer < 0 ? -1 : configuredDescriptor(peer, systemError);
+}
+
+static int64_t openSocket(int *systemError) {
+	return configuredDescriptor(btrcIpcCreateSocket(), systemError);
+}
+
+static int checkPath(const char *path, size_t parentLength, int listening, int *systemError) {
+	char parent[sizeof(((struct sockaddr_un *)0)->sun_path)];
+	if (!copyEndpoint(parent, sizeof parent, path, parentLength)) { return BTRC_IPC_ENDPOINT_INVALID; }
+	unsigned long long user = btrcIpcCurrentUser();
+	int status = btrcIpcInspectPath(parent, 1, user, NULL, NULL, systemError);
+	if (status == 1 && !listening) { status = btrcIpcInspectPath(path, 0, user, NULL, NULL, systemError); }
+	return inspectionResult(status, listening);
+}
+
 static int nativePath(BtrcIpcListener *listener, const char *path, size_t size, int *systemError) {
 	(void)systemError;
-	memcpy(listener->path, path, size);
+	if (!copyEndpoint(listener->path, size, path, size - 1)) { return -1; }
 	listener->user = btrcIpcCurrentUser();
 	return 0;
 }

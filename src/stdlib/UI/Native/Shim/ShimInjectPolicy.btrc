@@ -1,0 +1,229 @@
+//! App-driver events go only to the supplied window queue. Keep delivering
+//! release and end events even if the queue rejected an earlier event.
+
+// The host supplies this opaque function handle by value.
+struct BtrcShimInjectEmitFn { void* opaque; };
+
+@noThrow bool driverSinkReady(struct BtrcShimInjectEmitFn sink);
+@noThrow bool driverDeliver(struct BtrcShimInjectEmitFn sink, void* context, const struct BtrcShimEvent* event, const char* text);
+@noThrow unsigned int driverPhysicalSet();
+@noThrow void driverSetPhysicalCode(struct BtrcShimEvent* event, unsigned int code);
+@noThrow const struct BtrcDriverKey* btrcDriverKeyFor(const char* name, const char* text);
+@noThrow size_t strlen(const char* text);
+@noThrow int strcmp(const char* a, const char* b);
+@noThrow int BTRC_SHIM_SCROLL_PHASES(int phase, int momentum);
+
+@noThrow
+unsigned int btrcShimMapDriverButton(int button) {
+	if (button == 2) { return 3u; }
+	if (button == 3) { return 2u; }
+	return 1u;
+}
+
+@noThrow
+int driverSteps(int requested, int limit) {
+	if (requested < 1) { return 1; }
+	return requested > limit ? limit : requested;
+}
+
+@noThrow
+struct BtrcShimEvent driverPointerEvent(unsigned int window, unsigned int kind, double x, double y) {
+	struct BtrcShimEvent event = {};
+	event.window = window;
+	event.type = kind;
+	event.x = (float)x;
+	event.y = (float)y;
+	return event;
+}
+
+@noThrow
+bool btrcShimEmitClickEvents(struct BtrcShimInjectEmitFn sink, void* context, unsigned int window,
+		double x, double y, int button, int clickCount) {
+	if (window == 0u || !driverSinkReady(sink)) { return false; }
+	struct BtrcShimEvent event = driverPointerEvent(window, BTRC_SHIM_EVENT_MOUSE_MOTION, x, y);
+	bool accepted = driverDeliver(sink, context, &event, null);
+	event.button = btrcShimMapDriverButton(button);
+	int count = driverSteps(clickCount, 3);
+	for (int click = 1; click <= count; click++) {
+		event.clicks = (unsigned int)click;
+		event.type = BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN;
+		event.down = 1;
+		accepted = driverDeliver(sink, context, &event, null) && accepted;
+		event.type = BTRC_SHIM_EVENT_MOUSE_BUTTON_UP;
+		event.down = 0;
+		accepted = driverDeliver(sink, context, &event, null) && accepted;
+	}
+	return accepted;
+}
+
+@noThrow
+bool btrcShimEmitDragEvents(struct BtrcShimInjectEmitFn sink, void* context, unsigned int window,
+		double fromX, double fromY, double toX, double toY, int steps) {
+	if (window == 0u || !driverSinkReady(sink)) { return false; }
+	struct BtrcShimEvent motion = driverPointerEvent(window, BTRC_SHIM_EVENT_MOUSE_MOTION, fromX, fromY);
+	bool accepted = driverDeliver(sink, context, &motion, null);
+	struct BtrcShimEvent button = driverPointerEvent(window, BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN, fromX, fromY);
+	button.button = 1u;
+	button.clicks = 1u;
+	button.down = 1;
+	accepted = driverDeliver(sink, context, &button, null) && accepted;
+	int count = driverSteps(steps, 256);
+	for (int step = 1; step <= count; step++) {
+		double t = (double)step / (double)count;
+		motion.x = (float)(fromX + (toX - fromX) * t);
+		motion.y = (float)(fromY + (toY - fromY) * t);
+		accepted = driverDeliver(sink, context, &motion, null) && accepted;
+	}
+	button.type = BTRC_SHIM_EVENT_MOUSE_BUTTON_UP;
+	button.x = (float)toX;
+	button.y = (float)toY;
+	button.down = 0;
+	return driverDeliver(sink, context, &button, null) && accepted;
+}
+
+@noThrow
+bool btrcShimEmitScrollEvents(struct BtrcShimInjectEmitFn sink, void* context, unsigned int window,
+		double x, double y, double dx, double dy, bool momentum) {
+	if (window == 0u || !driverSinkReady(sink)) { return false; }
+	struct BtrcShimEvent event = driverPointerEvent(window, BTRC_SHIM_EVENT_MOUSE_WHEEL, x, y);
+	event.wheelX = (float)dx;
+	event.wheelY = (float)dy;
+	event.data1 = 1; // Precise touchpad points.
+	if (momentum) { event.data2 = BTRC_SHIM_SCROLL_PHASES(BTRC_SHIM_SCROLL_NONE, BTRC_SHIM_SCROLL_CHANGED); }
+	return driverDeliver(sink, context, &event, null);
+}
+
+// Both gestures report cumulative changes from their starting point.
+enum { DRIVER_SWIPE = 1, DRIVER_PINCH = 2 };
+enum { DRIVER_BEGAN = 1, DRIVER_CHANGED = 2, DRIVER_ENDED = 3 };
+
+@noThrow
+bool driverGesture(struct BtrcShimInjectEmitFn sink, void* context, unsigned int window, unsigned int kind,
+		double x, double y, double dx, double dy, double magnification, int steps, double start) {
+	if (window == 0u || !driverSinkReady(sink)) { return false; }
+	struct BtrcShimEvent event = driverPointerEvent(window, BTRC_SHIM_EVENT_TOUCH_GESTURE, x, y);
+	event.gestureKind = kind;
+	event.gestureFingers = 2u;
+	event.gestureScale = 1.0;
+	event.gesturePhase = DRIVER_BEGAN;
+	event.touchTime = start;
+	bool accepted = driverDeliver(sink, context, &event, null);
+	int count = driverSteps(steps, 128);
+	for (int step = 1; step <= count; step++) {
+		double t = (double)step / (double)count;
+		event.gesturePhase = DRIVER_CHANGED;
+		if (kind == DRIVER_SWIPE) {
+			event.gestureX = dx * t;
+			event.gestureY = dy * t;
+		} else {
+			double scale = 1.0 + magnification * t;
+			event.gestureScale = scale < 0.05 ? 0.05 : scale;
+		}
+		event.touchTime = start + (double)step * 0.008;
+		accepted = driverDeliver(sink, context, &event, null) && accepted;
+	}
+	event.gesturePhase = DRIVER_ENDED;
+	event.touchTime = start + (double)(count + 1) * 0.008;
+	return driverDeliver(sink, context, &event, null) && accepted;
+}
+
+@noThrow
+bool btrcShimEmitTwoFingerSwipeEvents(struct BtrcShimInjectEmitFn sink, void* context, unsigned int window,
+		double x, double y, double dx, double dy, int steps, double start) {
+	return driverGesture(sink, context, window, DRIVER_SWIPE, x, y, dx, dy, 0.0, steps, start);
+}
+
+@noThrow
+bool btrcShimEmitPinchEvents(struct BtrcShimInjectEmitFn sink, void* context, unsigned int window,
+		double x, double y, double magnification, int steps, double start) {
+	return driverGesture(sink, context, window, DRIVER_PINCH, x, y, 0.0, 0.0, magnification, steps, start);
+}
+
+// The driver table resolves aliases and case once for both physical and logical keys.
+@noThrow
+void driverPhysicalKey(struct BtrcShimEvent* event, const struct BtrcDriverKey* key) {
+	if (key == null) { return; }
+	unsigned int set = driverPhysicalSet();
+	if (set == BTRC_SHIM_PHYSICAL_XKB) { driverSetPhysicalCode(event, (unsigned int)key->evdev + 8u); }
+	else if (set == BTRC_SHIM_PHYSICAL_AT_SET1) { driverSetPhysicalCode(event, key->atSet1); }
+	else if (set == BTRC_SHIM_PHYSICAL_USB_KEYBOARD) { driverSetPhysicalCode(event, key->usage); }
+	else if (set == BTRC_SHIM_PHYSICAL_EVDEV) { driverSetPhysicalCode(event, key->evdev); }
+}
+
+@noThrow
+unsigned int driverNamedKey(const struct BtrcDriverKey* key) {
+	if (key == null) { return BTRC_SHIM_KEY_UNKNOWN; }
+	if (strcmp(key->name, "escape") == 0) { return BTRC_SHIM_KEY_ESCAPE; }
+	if (strcmp(key->name, "return") == 0) { return BTRC_SHIM_KEY_RETURN; }
+	if (strcmp(key->name, "space") == 0) { return BTRC_SHIM_KEY_SPACE; }
+	if (strcmp(key->name, "tab") == 0) { return BTRC_SHIM_KEY_TAB; }
+	if (strcmp(key->name, "backspace") == 0) { return BTRC_SHIM_KEY_BACKSPACE; }
+	if (strcmp(key->name, "delete") == 0) { return BTRC_SHIM_KEY_DELETE; }
+	if (strcmp(key->name, "left") == 0) { return BTRC_SHIM_KEY_LEFT; }
+	if (strcmp(key->name, "right") == 0) { return BTRC_SHIM_KEY_RIGHT; }
+	if (strcmp(key->name, "up") == 0) { return BTRC_SHIM_KEY_UP; }
+	if (strcmp(key->name, "down") == 0) { return BTRC_SHIM_KEY_DOWN; }
+	if (strcmp(key->name, "home") == 0) { return BTRC_SHIM_KEY_HOME; }
+	if (strcmp(key->name, "end") == 0) { return BTRC_SHIM_KEY_END; }
+	if (strcmp(key->name, "pageup") == 0) { return BTRC_SHIM_KEY_PAGE_UP; }
+	if (strcmp(key->name, "pagedown") == 0) { return BTRC_SHIM_KEY_PAGE_DOWN; }
+	if (strcmp(key->name, "leftshift") == 0) { return BTRC_SHIM_KEY_LSHIFT; }
+	if (strcmp(key->name, "rightshift") == 0) { return BTRC_SHIM_KEY_RSHIFT; }
+	if (strcmp(key->name, "leftalt") == 0) { return BTRC_SHIM_KEY_LALT; }
+	if (strcmp(key->name, "rightalt") == 0) { return BTRC_SHIM_KEY_RALT; }
+	return BTRC_SHIM_KEY_UNKNOWN;
+}
+
+@noThrow
+unsigned int driverCharacter(Span<const char> bytes) {
+	if (bytes.length != (size_t)1) { return 0u; }
+	unsigned int code = (unsigned char)bytes.getOr((size_t)0, (char)0);
+	return code >= 'A' && code <= 'Z' ? code + 32u : code;
+}
+
+@noThrow
+void driverLogicalKey(struct BtrcShimEvent* event, const struct BtrcDriverKey* key, Span<const char> name, Span<const char> text) {
+	if (name.length > (size_t)0) { event->key = driverNamedKey(key); }
+	if (event->key == BTRC_SHIM_KEY_BACKSPACE) { event->scancode = BTRC_SHIM_SCANCODE_BACKSPACE; }
+	else if (event->key == BTRC_SHIM_KEY_LEFT) { event->scancode = BTRC_SHIM_SCANCODE_LEFT; }
+	else if (event->key == BTRC_SHIM_KEY_END) { event->scancode = BTRC_SHIM_SCANCODE_END; }
+	if (event->key != BTRC_SHIM_KEY_UNKNOWN) { return; }
+	if (name.length == (size_t)1) {
+		event->scancode = driverCharacter(name);
+		if (event->scancode == 'a') { event->key = BTRC_SHIM_KEY_A; }
+		if (event->scancode == 'c') { event->key = BTRC_SHIM_KEY_C; }
+		if (event->scancode == 'v') { event->key = BTRC_SHIM_KEY_V; }
+	} else {
+		event->scancode = driverCharacter(text);
+		if (event->scancode == ' ') { event->key = BTRC_SHIM_KEY_SPACE; }
+	}
+}
+
+@noThrow
+bool btrcShimEmitKeyEvents(struct BtrcShimInjectEmitFn sink, void* context, unsigned int window,
+		const char* keyName, const char* text, unsigned int modifiers) {
+	if (window == 0u || !driverSinkReady(sink)) { return false; }
+	Span<const char> name = Span(keyName, keyName == null ? (size_t)0 : strlen(keyName));
+	Span<const char> typed = Span(text, text == null ? (size_t)0 : strlen(text));
+	const struct BtrcDriverKey* key = btrcDriverKeyFor(keyName, text);
+	struct BtrcShimEvent event = {};
+	event.window = window;
+	event.type = BTRC_SHIM_EVENT_KEY_DOWN;
+	event.down = 1;
+	event.modifiers = modifiers;
+	driverLogicalKey(&event, key, name, typed);
+	driverPhysicalKey(&event, key);
+	bool accepted = driverDeliver(sink, context, &event, null);
+	unsigned int shortcuts = BTRC_SHIM_MOD_CTRL | BTRC_SHIM_MOD_ALT | BTRC_SHIM_MOD_GUI;
+	bool implicit = name.length == (size_t)1 && (modifiers & shortcuts) == 0u;
+	if (typed.length > (size_t)0 || implicit) {
+		struct BtrcShimEvent input = {};
+		input.type = BTRC_SHIM_EVENT_TEXT_INPUT;
+		input.window = window;
+		input.modifiers = modifiers;
+		accepted = driverDeliver(sink, context, &input, typed.length > (size_t)0 ? text : keyName) && accepted;
+	}
+	event.type = BTRC_SHIM_EVENT_KEY_UP;
+	event.down = 0;
+	return driverDeliver(sink, context, &event, null) && accepted;
+}

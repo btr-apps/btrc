@@ -2,10 +2,7 @@
 //! Win32 provides strict conversion, ordinal comparison and object access.
 //! Lengths in paths are UTF-16 code units unless explicitly named bytes.
 
-@noThrow void* malloc(size_t bytes);
 @noThrow void* calloc(size_t count, size_t width);
-@noThrow void* realloc(void* address, size_t bytes);
-@noThrow void free(void* address);
 @noThrow void* memcpy(void* destination, const void* source, size_t bytes);
 @noThrow void* memmove(void* destination, const void* source, size_t bytes);
 @noThrow void* memset(void* destination, int value, size_t bytes);
@@ -16,11 +13,8 @@
 @noThrow int CloseHandle(void* handle);
 @noThrow int RemoveDirectoryW(const unsigned short* path);
 @noThrow unsigned int GetLongPathNameW(const unsigned short* path, unsigned short* result, unsigned int capacity);
-@noThrow int fsWide(const char* path, unsigned short* target, int capacity);
-@noThrow int fsNarrow(const unsigned short* path, int units, char* target, int capacity);
 @noThrow bool fsSame(const unsigned short* left, const unsigned short* right);
 @noThrow unsigned int fsAbsolute(const unsigned short* path, unsigned short* target, unsigned int capacity);
-@noThrow unsigned int fsFinal(void* handle, unsigned short* target, unsigned int capacity);
 @noThrow int fsOpenRoot(const char* path, bool privateAccess, void** handle);
 @noThrow int fsInspect(const char* path, void** handle);
 @noThrow int fsDirectoryPage(void* directory, bool restart, unsigned char* data, unsigned int capacity);
@@ -48,34 +42,14 @@ enum {
 
 @noThrow
 int btrcWinWide(const char* text, unsigned short** wide) {
-	*wide = null;
-	if (text == null) { return WF_INVALID; }
-	int units = fsWide(text, (unsigned short*)0, 0);
-	if (units <= 0) { return WF_INVALID; }
-	unsigned short* buffer = (unsigned short*)malloc((size_t)units * sizeof(unsigned short));
-	if (buffer == null) { return WF_MEMORY; }
-	if (fsWide(text, buffer, units) != units) {
-		free(buffer);
-		return WF_INVALID;
-	}
-	*wide = buffer;
-	return 0;
+	int status = win_path_wide(text, wide);
+	return status == 0 || status == WF_MEMORY ? status : WF_INVALID;
 }
 
 @noThrow
 int btrcWinNarrow(const unsigned short* text, int units, char** narrow) {
-	*narrow = null;
-	int bytes = units == 0 ? 0 : fsNarrow(text, units, (char*)0, 0);
-	if (units != 0 && bytes <= 0) { return WF_UNICODE; }
-	char* buffer = (char*)malloc((size_t)bytes + (size_t)1);
-	if (buffer == null) { return WF_MEMORY; }
-	if (bytes != 0 && fsNarrow(text, units, buffer, bytes) != bytes) {
-		free(buffer);
-		return WF_UNICODE;
-	}
-	buffer[bytes] = '\0';
-	*narrow = buffer;
-	return 0;
+	int status = win_path_narrow(text, units, narrow);
+	return status == 0 || status == WF_MEMORY ? status : WF_UNICODE;
 }
 
 @noThrow
@@ -260,7 +234,7 @@ int btrcWinValidComponent(const char* name) {
 	}
 	char last = name[length - (size_t)1];
 	if (last == '.' || last == ' ' || fsDevice(name, stem)) { return 0; }
-	return fsWide(name, (unsigned short*)0, 0) > 0 ? 1 : 0;
+	return win_path_units(name, (unsigned short*)0, 0) > 0 ? 1 : 0;
 }
 
 @noThrow
@@ -431,39 +405,9 @@ int fsRenameAt(void* handle, void* directory, const char* name, int replaceExist
 	return status;
 }
 
-// Convert a normalized DOS path back to ordinary drive or UNC spelling.
 @noThrow
 int btrcWinFinalPath(void* handle, char** path) {
-	*path = null;
-	unsigned int capacity = 512U;
-	unsigned short* buffer = null;
-	while (true) {
-		unsigned short* grown = (unsigned short*)realloc(buffer, (size_t)capacity * sizeof(unsigned short));
-		if (grown == null) {
-			free(buffer);
-			return WF_MEMORY;
-		}
-		buffer = grown;
-		unsigned int length = fsFinal(handle, buffer, capacity);
-		if (length == 0U) {
-			int failure = (int)GetLastError();
-			free(buffer);
-			return failure;
-		}
-		if (length < capacity) { break; }
-		capacity = length + 1U;
-	}
-	unsigned short* start = buffer;
-	size_t units = wcslen(buffer);
-	if (units >= (size_t)6 && buffer[0] == '\\' && buffer[1] == '\\' && buffer[2] == '?' && buffer[3] == '\\') {
-		if (units >= (size_t)8 && buffer[4] == 'U' && buffer[5] == 'N' && buffer[6] == 'C' && buffer[7] == '\\') {
-			start = buffer + 6;
-			start[0] = (unsigned short)'\\';
-		} else if (buffer[5] == ':') { start = buffer + 4; }
-	}
-	int status = btrcWinNarrow(start, -1, path);
-	free(buffer);
-	return status;
+	return win_path_final(handle, path);
 }
 
 @noThrow

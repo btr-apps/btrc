@@ -4,7 +4,6 @@
 #include "WinRT.h"
 #include <cor.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -69,14 +68,7 @@ static const IID btrcRtIMetaDataImport = {0x7dac8207, 0xd3ae, 0x4c75, {0x9b, 0x6
 static const IID btrcRtIMetaDataDispenser = {0x809c652e, 0x7396, 0x11d2, {0x97, 0x71, 0x00, 0xa0, 0xc9, 0xb4, 0xd5, 0x0c}};
 static const CLSID btrcRtCorMetaDataDispenser = {0xe5cb7a31, 0x7512, 0x11d2, {0x89, 0xce, 0x00, 0x80, 0xc7, 0x92, 0xe5, 0xd8}};
 
-static void say(char* reason, size_t size, const char* text, const char* detail, long code) {
-	if (reason == NULL || size == 0u) { return; }
-	if (code != 0) {
-		(void)snprintf(reason, size, "%s%s (0x%08lx)", text, detail, (unsigned long)code);
-	} else {
-		(void)snprintf(reason, size, "%s%s", text, detail);
-	}
-}
+static void say(char* reason, size_t size, const char* text, const char* detail, int code);
 
 /* A function of a loaded module, through a union rather than a cast between
  * object and function pointers, which ISO C leaves undefined. */
@@ -90,7 +82,7 @@ static void say(char* reason, size_t size, const char* text, const char* detail,
 bool btrcRtStart(char* reason, size_t size) {
 	if (rt.started) { return true; }
 	HMODULE combase = LoadLibraryExW(L"combase.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-	if (combase == NULL) { say(reason, size, "combase.dll does not load", "", (long)GetLastError()); return false; }
+	if (combase == NULL) { say(reason, size, "combase.dll does not load", "", (int)GetLastError()); return false; }
 	BtrcRoInitializeFn initialize = NULL;
 	BTRC_RT_LOAD(combase, "RoInitialize", BtrcRoInitializeFn, initialize);
 	BTRC_RT_LOAD(combase, "RoActivateInstance", BtrcRoActivateInstanceFn, rt.activate);
@@ -112,7 +104,7 @@ bool btrcRtStart(char* reason, size_t size) {
 	/* RPC_E_CHANGED_MODE: the thread is already a multithreaded apartment,
 	 * where XAML cannot run. */
 	HRESULT apartment = initialize(0);
-	if (FAILED(apartment)) { say(reason, size, "the thread cannot be a single-threaded apartment", "", (long)apartment); return false; }
+	if (FAILED(apartment)) { say(reason, size, "the thread cannot be a single-threaded apartment", "", (int)apartment); return false; }
 	rt.started = true;
 	return true;
 }
@@ -161,25 +153,19 @@ typedef HRESULT(STDMETHODCALLTYPE* BtrcRtStringFn)(void* self, HSTRING value);
 
 /* A stack cursor borrows the native tokens for one batch at a time. */
 typedef struct BtrcRtScan {
-	wchar_t name[256];
 	IMetaDataImport* scope;
 	mdTypeDef type;
 	HCORENUM cursor;
 	mdMethodDef methods[64];
 } BtrcRtScan;
 
-static int systemType(BtrcRtScan* scan, const char* full);
-static bool installedType(BtrcRtScan* scan, int index);
+static bool systemType(BtrcRtScan* scan, HSTRING name);
+static bool installedType(BtrcRtScan* scan, int index, const wchar_t* name);
 static bool readIdentifier(BtrcRtScan* scan, int index);
 static uint32_t nextMethods(BtrcRtScan* scan);
-static void methodName(BtrcRtScan* scan, uint32_t at, char* name, size_t size);
+static const void* rtOverload(BtrcRtScan* scan, uint32_t at, size_t* size);
+static uint32_t rtMethodText(BtrcRtScan* scan, uint32_t at, wchar_t* name, uint32_t capacity);
 static void closeType(BtrcRtScan* scan);
-
-static void missingMethod(int index, int method, char* reason, size_t size) {
-	char detail[256];
-	(void)snprintf(detail, sizeof detail, "%s has no method %s", interfaceNames[index], methodNames[method]);
-	say(reason, size, "the installed ", detail, 0);
-}
 
 _Static_assert(sizeof(IID) == 16, "WinRT metadata stores a 16-byte IID");
 #define interfaceName(index) interfaceNames[index]
@@ -208,20 +194,19 @@ static RtMetadata* rtCatalog(void) { return &metadata; }
 _Static_assert(sizeof metadata.first / sizeof metadata.first[0] == BTRC_RT_INTERFACE_COUNT, "WinRT interface table mismatch");
 _Static_assert(sizeof metadata.slots / sizeof metadata.slots[0] == BTRC_RT_METHOD_COUNT, "WinRT method table mismatch");
 
-/* The ABI name of a method: its Overload attribute's, else its own. */
-static void methodName(BtrcRtScan* scan, uint32_t at, char* name, size_t size) {
-	IMetaDataImport* import = scan->scope;
-	mdMethodDef method = scan->methods[at];
-	name[0] = '\0';
+static const void* rtOverload(BtrcRtScan* scan, uint32_t at, size_t* size) {
 	const void* blob = NULL;
-	ULONG blobSize = 0u;
-	if (import->lpVtbl->GetCustomAttributeByName(import, method, L"Windows.Foundation.Metadata.OverloadAttribute", &blob, &blobSize) == S_OK &&
-	    overloadName(blob, blobSize, name, size)) { return; }
-	wchar_t wide[256];
 	ULONG length = 0u;
-	if (FAILED(import->lpVtbl->GetMethodProps(import, method, NULL, wide, 256u, &length, NULL, NULL, NULL, NULL, NULL))) { return; }
-	(void)WideCharToMultiByte(CP_UTF8, 0, wide, -1, name, (int)size, NULL, NULL);
-	name[size - 1u] = '\0';
+	if (scan->scope->lpVtbl->GetCustomAttributeByName(scan->scope, scan->methods[at],
+			L"Windows.Foundation.Metadata.OverloadAttribute", &blob, &length) != S_OK) { return NULL; }
+	*size = length;
+	return blob;
+}
+
+static uint32_t rtMethodText(BtrcRtScan* scan, uint32_t at, wchar_t* name, uint32_t capacity) {
+	ULONG length = 0u;
+	return SUCCEEDED(scan->scope->lpVtbl->GetMethodProps(scan->scope, scan->methods[at], NULL,
+		name, capacity, &length, NULL, NULL, NULL, NULL, NULL)) ? length : 0u;
 }
 
 /* Opens every metadata file in the directory of a module the runtime
@@ -234,20 +219,13 @@ static void openScopesBeside(HMODULE module) {
 	scopeCount = rtCollectScopes(directory, MAX_PATH, length, &data, BTRC_RT_SCOPES);
 }
 
-static int systemType(BtrcRtScan* scan, const char* full) {
-	scan->cursor = NULL;
-	scan->scope = NULL;
-	scan->type = 0u;
-	if (MultiByteToWideChar(CP_UTF8, 0, full, -1, scan->name, 256) <= 0) { return RT_INVALID_NAME; }
-	HSTRING name = btrcRtWide(scan->name);
-	HRESULT found = name == NULL ? E_OUTOFMEMORY : rt.metadataFile(name, NULL, NULL, &scan->scope, &scan->type);
-	btrcRtDrop(name);
-	return SUCCEEDED(found) && scan->scope != NULL ? RT_TYPE_FOUND : RT_SEARCH_INSTALLED;
+static bool systemType(BtrcRtScan* scan, HSTRING name) {
+	return SUCCEEDED(rt.metadataFile(name, NULL, NULL, &scan->scope, &scan->type)) && scan->scope != NULL;
 }
 
-static bool installedType(BtrcRtScan* scan, int index) {
+static bool installedType(BtrcRtScan* scan, int index, const wchar_t* name) {
 	IMetaDataImport* scope = scopes[index];
-	if (scope->lpVtbl->FindTypeDefByName(scope, scan->name, 0u, &scan->type) != S_OK) { return false; }
+	if (scope->lpVtbl->FindTypeDefByName(scope, name, 0u, &scan->type) != S_OK) { return false; }
 	scope->lpVtbl->AddRef(scope);
 	scan->scope = scope;
 	return true;
@@ -263,18 +241,21 @@ static bool readIdentifier(BtrcRtScan* scan, int index) {
 static uint32_t nextMethods(BtrcRtScan* scan) {
 	ULONG count = 0u;
 	HRESULT hr = scan->scope->lpVtbl->EnumMethods(scan->scope, &scan->cursor, scan->type, scan->methods, (ULONG)(sizeof scan->methods / sizeof scan->methods[0]), &count);
-	return SUCCEEDED(hr) ? count : 0u;
+	return SUCCEEDED(hr) && count <= sizeof scan->methods / sizeof scan->methods[0] ? count : 0u;
 }
 
 static void closeType(BtrcRtScan* scan) {
 	if (scan->cursor != NULL) { scan->scope->lpVtbl->CloseEnum(scan->scope, scan->cursor); }
 	scan->scope->lpVtbl->Release(scan->scope);
+	scan->scope = NULL;
+	scan->cursor = NULL;
+	scan->type = 0u;
 }
 
 bool btrcRtResolve(const char* prefix, char* reason, size_t size) {
 	if (!rt.started) { say(reason, size, "the Windows Runtime is not started", "", 0); return false; }
 	openScopesBeside(GetModuleHandleW(L"Microsoft.UI.Xaml.dll"));
-	BtrcRtScan scan;
+	BtrcRtScan scan = {0};
 	return resolveMetadata(&metadata, &scan, scopeCount, prefix, reason, size);
 }
 

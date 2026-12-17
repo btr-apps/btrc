@@ -5,21 +5,21 @@
 #include <limits.h>
 #include <string.h>
 
-#ifndef BTRC_FWD_BtrcGpuBatch
-#define BTRC_FWD_BtrcGpuBatch
-typedef struct BtrcGpuBatch BtrcGpuBatch;
-#endif
 #ifndef BTRC_FWD_BtrcGpuBuffer
 #define BTRC_FWD_BtrcGpuBuffer
 typedef struct BtrcGpuBuffer BtrcGpuBuffer;
 #endif
-#ifndef BTRC_FWD_BtrcGpuFence
-#define BTRC_FWD_BtrcGpuFence
-typedef struct BtrcGpuFence BtrcGpuFence;
-#endif
 #ifndef BTRC_FWD_BtrcGpuPipeline
 #define BTRC_FWD_BtrcGpuPipeline
 typedef struct BtrcGpuPipeline BtrcGpuPipeline;
+#endif
+#ifndef BTRC_FWD_BtrcGpuBatch
+#define BTRC_FWD_BtrcGpuBatch
+typedef struct BtrcGpuBatch BtrcGpuBatch;
+#endif
+#ifndef BTRC_FWD_BtrcGpuFence
+#define BTRC_FWD_BtrcGpuFence
+typedef struct BtrcGpuFence BtrcGpuFence;
 #endif
 #ifndef BTRC_FWD_CUmod_st
 #define BTRC_FWD_CUmod_st

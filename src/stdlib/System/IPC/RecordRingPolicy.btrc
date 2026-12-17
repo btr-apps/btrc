@@ -1,0 +1,350 @@
+//! Fixed-record ring shared with processes that do not run the btrc runtime.
+//! The host exposes the exact padded atomic layout. Only a local view caches
+//! the validated dimensions. A slot claim and its cell must never be reordered.
+
+enum { BTRC_RECORD_RING_SINGLE = 1, BTRC_RECORD_RING_MULTI = 2 };
+enum {
+	BTRC_RECORD_RING_FULL = 0, BTRC_RECORD_RING_WRITTEN = 1,
+	BTRC_RECORD_RING_WRITTEN_WAKE = 2, BTRC_RECORD_RING_NOT_PRODUCER = -1
+};
+enum {
+	BTRC_RECORD_SLOT_FREE = 0, BTRC_RECORD_SLOT_ATTACHED = 1, BTRC_RECORD_SLOT_CLOSED = 2,
+	BTRC_RECORD_SLOT_GONE = 3, BTRC_RECORD_SLOT_ATTACHING = 4
+};
+
+struct BtrcRecordRingHeader;
+struct BtrcRecordRingSlot;
+struct BtrcRecordRingView {
+	struct BtrcRecordRingHeader* header;
+	unsigned char* cells;
+	uint64_t mask;
+	uint32_t recordBytes;
+	uint32_t cellBytes;
+	uint32_t mode;
+	uint32_t processId;
+	struct BtrcRecordRingSlot* slot;
+	int consumer;
+	uint64_t index;
+	long long doorbell;
+};
+
+struct RecordRingLayout {
+	uint32_t version;
+	uint32_t headerBytes;
+	uint32_t recordBytes;
+	uint32_t cellBytes;
+	uint32_t capacity;
+	uint32_t mode;
+	uint32_t producerSlots;
+};
+
+@noThrow uint64_t rrSignature();
+@noThrow uint32_t rrVersion();
+@noThrow uint32_t rrHeaderBytes();
+@noThrow uint32_t rrProducerSlots();
+@noThrow uint32_t rrMaxRecord();
+@noThrow uint32_t rrMaxCapacity();
+@noThrow void rrWriteLayout(struct BtrcRecordRingHeader* header, struct RecordRingLayout layout);
+@noThrow struct RecordRingLayout rrReadLayout(struct BtrcRecordRingHeader* header);
+@noThrow struct BtrcRecordRingSlot* rrConsumer(struct BtrcRecordRingHeader* header);
+@noThrow struct BtrcRecordRingSlot* rrProducer(struct BtrcRecordRingHeader* header, uint32_t index);
+@noThrow Atomic<uint64_t>* rrMagic(struct BtrcRecordRingHeader* header);
+@noThrow Atomic<uint64_t>* rrHead(struct BtrcRecordRingHeader* header);
+@noThrow Atomic<uint64_t>* rrTail(struct BtrcRecordRingHeader* header);
+@noThrow Atomic<uint32_t>* rrParked(struct BtrcRecordRingHeader* header);
+@noThrow Atomic<uint32_t>* rrEpoch(struct BtrcRecordRingHeader* header);
+@noThrow Atomic<uint64_t>* rrState(struct BtrcRecordRingSlot* slot);
+@noThrow Atomic<uint64_t>* rrToken(struct BtrcRecordRingSlot* slot);
+@noThrow Atomic<uint64_t>* rrClaim(struct BtrcRecordRingSlot* slot);
+
+@noThrow uint64_t rrLoad(Atomic<uint64_t>* word) {
+	return word[0].load(MemoryOrder.SEQ_CST);
+}
+
+@noThrow void rrStore(Atomic<uint64_t>* word, uint64_t value) {
+	word[0].store(value, MemoryOrder.SEQ_CST);
+}
+
+@noThrow bool rrReplace(Atomic<uint64_t>* word, uint64_t* expected, uint64_t value) {
+	return word[0].compareExchangeStrong(expected, value, MemoryOrder.SEQ_CST, MemoryOrder.SEQ_CST);
+}
+
+@noThrow uint64_t btrcRecordRingSlotState(uint32_t kind, uint32_t processId) {
+	return ((uint64_t)kind << (uint64_t)32) | (uint64_t)processId;
+}
+
+@noThrow uint32_t btrcRecordRingCellBytes(uint32_t recordBytes) {
+	return 8U + ((recordBytes + 7U) & ~7U);
+}
+
+// Compute in 64 bits before narrowing so a 32-bit host rejects a region
+// too large for its address space instead of wrapping its allocation.
+@noThrow size_t btrcRecordRingRegionBytes(uint32_t recordBytes, uint32_t capacity) {
+	if (recordBytes == 0U || recordBytes > rrMaxRecord()) { return (size_t)0; }
+	if (capacity < 2U || capacity > rrMaxCapacity() || (capacity & (capacity - 1U)) != 0U) { return (size_t)0; }
+	uint64_t bytes = (uint64_t)rrHeaderBytes() + (uint64_t)btrcRecordRingCellBytes(recordBytes) * (uint64_t)capacity;
+	return (uint64_t)(size_t)bytes == bytes ? (size_t)bytes : (size_t)0;
+}
+
+@noThrow bool rrMode(uint32_t mode) {
+	return mode == BTRC_RECORD_RING_SINGLE || mode == BTRC_RECORD_RING_MULTI;
+}
+
+@noThrow Atomic<uint64_t>* rrSequence(unsigned char* cells, size_t index, uint32_t stride) {
+	return (Atomic<uint64_t>*)(cells + index * (size_t)stride);
+}
+
+@noThrow Atomic<uint64_t>* btrcRecordRingCell(const struct BtrcRecordRingView* view, uint64_t index) {
+	return rrSequence(view->cells, (size_t)(index & view->mask), view->cellBytes);
+}
+
+// The creator starts with a zeroed mapping. Publish the magic last.
+@noThrow int btrcRecordRingFormat(void* region, uint32_t recordBytes, uint32_t capacity, uint32_t mode) {
+	if (region == null || !rrMode(mode) || btrcRecordRingRegionBytes(recordBytes, capacity) == (size_t)0) { return 0; }
+	struct BtrcRecordRingHeader* header = (struct BtrcRecordRingHeader*)region;
+	struct RecordRingLayout layout = {rrVersion(), rrHeaderBytes(), recordBytes,
+		btrcRecordRingCellBytes(recordBytes), capacity, mode, rrProducerSlots()};
+	unsigned char* cells = (unsigned char*)region + layout.headerBytes;
+	for (uint32_t i = 0U; i < capacity; i++) {
+		rrSequence(cells, (size_t)i, layout.cellBytes)[0].init((uint64_t)i);
+	}
+	for (uint32_t i = 0U; i < layout.producerSlots; i++) {
+		rrClaim(rrProducer(header, i))[0].init(~(uint64_t)0);
+	}
+	rrClaim(rrConsumer(header))[0].init(~(uint64_t)0);
+	rrWriteLayout(header, layout);
+	rrStore(rrMagic(header), rrSignature());
+	return 1;
+}
+
+@noThrow int btrcRecordRingView(void* region, size_t bytes, struct BtrcRecordRingView* view) {
+	if (region == null || bytes < (size_t)rrHeaderBytes()) { return 0; }
+	struct BtrcRecordRingHeader* header = (struct BtrcRecordRingHeader*)region;
+	if (rrLoad(rrMagic(header)) != rrSignature()) { return 0; }
+	struct RecordRingLayout layout = rrReadLayout(header);
+	if (layout.version != rrVersion() || layout.headerBytes != rrHeaderBytes() ||
+		layout.producerSlots != rrProducerSlots() || !rrMode(layout.mode)) { return 0; }
+	size_t needed = btrcRecordRingRegionBytes(layout.recordBytes, layout.capacity);
+	if (needed == (size_t)0 || needed > bytes || layout.cellBytes != btrcRecordRingCellBytes(layout.recordBytes)) { return 0; }
+	struct BtrcRecordRingView local = {};
+	local.header = header;
+	local.cells = (unsigned char*)region + layout.headerBytes;
+	local.mask = (uint64_t)layout.capacity - (uint64_t)1;
+	local.recordBytes = layout.recordBytes;
+	local.cellBytes = layout.cellBytes;
+	local.mode = layout.mode;
+	local.doorbell = -1LL;
+	*view = local;
+	return 1;
+}
+
+// A null callback treats every recorded peer as live. Token one denotes
+// a live process whose birth time is unavailable.
+struct RecordRingProbe {
+	CFunction<uint64_t, uint32_t> tokenOf;
+};
+
+@noThrow int btrcRecordRingSlotLive(struct BtrcRecordRingSlot* slot, CFunction<uint64_t, uint32_t> tokenOf) {
+	uint64_t state = rrLoad(rrState(slot));
+	uint32_t kind = (uint32_t)(state >> (uint64_t)32);
+	if (kind != BTRC_RECORD_SLOT_ATTACHED && kind != BTRC_RECORD_SLOT_ATTACHING) { return 0; }
+	if (tokenOf == (CFunction<uint64_t, uint32_t>)null) { return 1; }
+	struct RecordRingProbe probe = {tokenOf};
+	uint64_t token = probe.tokenOf((uint32_t)state);
+	if (token != (uint64_t)0) {
+		if (kind == BTRC_RECORD_SLOT_ATTACHING) { return 1; }
+		uint64_t recorded = rrLoad(rrToken(slot));
+		if (token == (uint64_t)1 || recorded == (uint64_t)1 || token == recorded) { return 1; }
+	}
+	if (kind == BTRC_RECORD_SLOT_ATTACHED) {
+		uint64_t gone = btrcRecordRingSlotState(BTRC_RECORD_SLOT_GONE, (uint32_t)state);
+		rrReplace(rrState(slot), &state, gone);
+	}
+	return 0;
+}
+
+@noThrow int btrcRecordRingSlotTake(struct BtrcRecordRingSlot* slot, uint32_t processId, uint64_t token,
+	CFunction<uint64_t, uint32_t> tokenOf) {
+	struct RecordRingProbe probe = {tokenOf};
+	for (int attempt = 0; attempt < 4; attempt++) {
+		if (btrcRecordRingSlotLive(slot, tokenOf) != 0) { return 0; }
+		uint64_t state = rrLoad(rrState(slot));
+		uint32_t kind = (uint32_t)(state >> (uint64_t)32);
+		if (kind == BTRC_RECORD_SLOT_ATTACHED) { continue; }
+		if (kind == BTRC_RECORD_SLOT_ATTACHING && (tokenOf == (CFunction<uint64_t, uint32_t>)null ||
+			probe.tokenOf((uint32_t)state) != (uint64_t)0)) { return 0; }
+		if (!rrReplace(rrState(slot), &state, btrcRecordRingSlotState(BTRC_RECORD_SLOT_ATTACHING, processId))) { continue; }
+		rrStore(rrToken(slot), token);
+		rrStore(rrClaim(slot), ~(uint64_t)0);
+		rrStore(rrState(slot), btrcRecordRingSlotState(BTRC_RECORD_SLOT_ATTACHED, processId));
+		return 1;
+	}
+	return 0;
+}
+
+// A single producer may have died after publishing the cell but before
+// advancing tail. Recover both the committed and already-consumed cases.
+@noThrow int btrcRecordRingAttachProducer(struct BtrcRecordRingView* view, uint32_t processId,
+	uint64_t token, long long doorbell, CFunction<uint64_t, uint32_t> tokenOf) {
+	uint32_t count = view->mode == BTRC_RECORD_RING_MULTI ? rrProducerSlots() : 1U;
+	for (uint32_t i = 0U; i < count; i++) {
+		struct BtrcRecordRingSlot* slot = rrProducer(view->header, i);
+		if (btrcRecordRingSlotTake(slot, processId, token, tokenOf) == 0) { continue; }
+		view->slot = slot;
+		view->consumer = 0;
+		view->processId = processId;
+		view->doorbell = doorbell;
+		uint64_t index = rrLoad(rrTail(view->header));
+		uint64_t sequence = rrLoad(btrcRecordRingCell(view, index));
+		if (view->mode == BTRC_RECORD_RING_SINGLE &&
+			(sequence == index + 1U || sequence == index + view->mask + 1U)) {
+			index++;
+			rrStore(rrTail(view->header), index);
+		}
+		view->index = index;
+		rrEpoch(view->header)[0].fetchAdd(1U, MemoryOrder.SEQ_CST);
+		return 1;
+	}
+	return 0;
+}
+
+@noThrow uint32_t btrcRecordRingEpoch(const struct BtrcRecordRingView* view) {
+	return rrEpoch(view->header)[0].load(MemoryOrder.ACQUIRE);
+}
+
+// Recover a consumer that freed a cell without updating the shared head.
+@noThrow int btrcRecordRingAttachConsumer(struct BtrcRecordRingView* view, uint32_t processId,
+	uint64_t token, CFunction<uint64_t, uint32_t> tokenOf) {
+	struct BtrcRecordRingSlot* slot = rrConsumer(view->header);
+	if (btrcRecordRingSlotTake(slot, processId, token, tokenOf) == 0) { return 0; }
+	view->slot = slot;
+	view->consumer = 1;
+	view->processId = processId;
+	uint64_t index = rrLoad(rrHead(view->header));
+	if (rrLoad(btrcRecordRingCell(view, index)) == index + view->mask + 1U) {
+		index++;
+		rrStore(rrHead(view->header), index);
+	}
+	view->index = index;
+	return 1;
+}
+
+@noThrow void btrcRecordRingDetach(struct BtrcRecordRingView* view) {
+	if (view->slot == null) { return; }
+	uint64_t mine = btrcRecordRingSlotState(BTRC_RECORD_SLOT_ATTACHED, view->processId);
+	rrReplace(rrState(view->slot), &mine, btrcRecordRingSlotState(BTRC_RECORD_SLOT_CLOSED, view->processId));
+	view->slot = null;
+}
+
+// The first producer to clear parked owns the single doorbell wake.
+@noThrow int btrcRecordRingClaimWake(struct BtrcRecordRingHeader* header) {
+	Atomic<uint32_t>* parked = rrParked(header);
+	if (parked[0].load(MemoryOrder.SEQ_CST) == 0U) { return BTRC_RECORD_RING_WRITTEN; }
+	return parked[0].exchange(0U, MemoryOrder.SEQ_CST) != 0U ?
+		BTRC_RECORD_RING_WRITTEN_WAKE : BTRC_RECORD_RING_WRITTEN;
+}
+
+@noThrow void rrWritePayload(Atomic<uint64_t>* cell, Span<const unsigned char> source) {
+	var payload = Span((unsigned char*)cell + sizeof(uint64_t), source.length);
+	payload.copyFrom(source);
+}
+
+@noThrow int btrcRecordRingTryWrite(struct BtrcRecordRingView* view, const void* record) {
+	if (view->slot == null || view->consumer != 0) { return BTRC_RECORD_RING_NOT_PRODUCER; }
+	struct BtrcRecordRingHeader* header = view->header;
+	Atomic<uint64_t>* tail = rrTail(header);
+	Span<const unsigned char> source = Span((const unsigned char*)record, (size_t)view->recordBytes);
+	if (view->mode == BTRC_RECORD_RING_SINGLE) {
+		uint64_t index = view->index;
+		Atomic<uint64_t>* cell = btrcRecordRingCell(view, index);
+		if (cell[0].load(MemoryOrder.ACQUIRE) != index) { return BTRC_RECORD_RING_FULL; }
+		rrWritePayload(cell, source);
+		// Commit before testing parked, even on weakly ordered hardware.
+		rrStore(cell, index + 1U);
+		view->index = index + 1U;
+		tail[0].store(index + 1U, MemoryOrder.RELEASE);
+		return btrcRecordRingClaimWake(header);
+	}
+	Atomic<uint64_t>* claim = rrClaim(view->slot);
+	uint64_t index = rrLoad(tail);
+	while (true) {
+		// A failed tail CAS gives us the next candidate. Announce every
+		// candidate before moving tail so a consumer can find its owner.
+		rrStore(claim, index);
+		Atomic<uint64_t>* cell = btrcRecordRingCell(view, index);
+		uint64_t sequence = rrLoad(cell);
+		if (sequence < index) {
+			rrStore(claim, ~(uint64_t)0);
+			return BTRC_RECORD_RING_FULL;
+		}
+		if (sequence > index) { index = rrLoad(tail); continue; }
+		if (!rrReplace(tail, &index, index + 1U)) { continue; }
+		rrWritePayload(cell, source);
+		uint64_t expected = index;
+		bool committed = rrReplace(cell, &expected, index + 1U);
+		rrStore(claim, ~(uint64_t)0);
+		if (committed) { return btrcRecordRingClaimWake(header); }
+		// The reader already retired this claim. Retry at the latest tail.
+		index = rrLoad(tail);
+	}
+	return BTRC_RECORD_RING_FULL;
+}
+
+@noThrow int btrcRecordRingClaimPending(struct BtrcRecordRingView* view, uint64_t index,
+	CFunction<uint64_t, uint32_t> tokenOf) {
+	uint32_t count = rrProducerSlots();
+	for (uint32_t i = 0U; i < count; i++) {
+		struct BtrcRecordRingSlot* slot = rrProducer(view->header, i);
+		if (rrLoad(rrClaim(slot)) <= index && btrcRecordRingSlotLive(slot, tokenOf) != 0) { return 1; }
+	}
+	return 0;
+}
+
+@noThrow void rrAdvance(struct BtrcRecordRingView* view, uint64_t next) {
+	view->index = next;
+	rrHead(view->header)[0].store(next, MemoryOrder.RELEASE);
+}
+
+@noThrow int btrcRecordRingTryRead(struct BtrcRecordRingView* view, void* record,
+	CFunction<uint64_t, uint32_t> tokenOf) {
+	if (view->slot == null || view->consumer == 0) { return -1; }
+	while (true) {
+		uint64_t index = view->index;
+		Atomic<uint64_t>* cell = btrcRecordRingCell(view, index);
+		uint64_t sequence = cell[0].load(MemoryOrder.ACQUIRE);
+		uint64_t nextLap = index + view->mask + 1U;
+		if (sequence == index + 1U) {
+			var destination = Span((unsigned char*)record, (size_t)view->recordBytes);
+			destination.copyFrom(Span((const unsigned char*)cell + sizeof(uint64_t), destination.length));
+			cell[0].store(nextLap, MemoryOrder.RELEASE);
+			rrAdvance(view, index + 1U);
+			return 1;
+		}
+		if (view->mode != BTRC_RECORD_RING_MULTI || tokenOf == (CFunction<uint64_t, uint32_t>)null) { return 0; }
+		if (rrLoad(rrTail(view->header)) <= index || btrcRecordRingClaimPending(view, index, tokenOf) != 0) { return 0; }
+		// Skip an abandoned claim only if it still has no committed data.
+		uint64_t expected = index;
+		if (rrReplace(cell, &expected, nextLap)) { rrAdvance(view, index + 1U); }
+	}
+	return 0;
+}
+
+@noThrow uint64_t btrcRecordRingPending(const struct BtrcRecordRingView* view) {
+	uint64_t head = rrLoad(rrHead(view->header));
+	uint64_t tail = rrLoad(rrTail(view->header));
+	return tail > head ? tail - head : (uint64_t)0;
+}
+
+// Publish the sleep intention before rechecking the next sequence. If the
+// writer missed the wake, the second load observes its commit instead.
+@noThrow int btrcRecordRingPark(struct BtrcRecordRingView* view) {
+	Atomic<uint32_t>* parked = rrParked(view->header);
+	parked[0].store(1U, MemoryOrder.SEQ_CST);
+	if (rrLoad(btrcRecordRingCell(view, view->index)) == view->index) { return 1; }
+	parked[0].store(0U, MemoryOrder.SEQ_CST);
+	return 0;
+}
+
+@noThrow void btrcRecordRingUnpark(struct BtrcRecordRingView* view) {
+	rrParked(view->header)[0].store(0U, MemoryOrder.SEQ_CST);
+}

@@ -1,4 +1,4 @@
-"""The shim toolkit seam: ShimToolkit.h's lists, the linked-in toolkits behind them, and the dispatcher.
+"""The shim toolkit seam: ShimToolkitTypes.generated.h's lists, the linked-in toolkits behind them, and the dispatcher.
 
 docs/design/native-and-themed-ui.md, section 8. The lists must name every function of the shim headers
 that a toolkit implements, the rename header must rename exactly those, every source of a linked-in
@@ -150,8 +150,8 @@ def declared(header: Path) -> list[str]:
 
 
 def listed(family: str) -> list[tuple[str, str]]:
-    """The (function, member) pairs of one of ShimToolkit.h's lists, in order."""
-    text = (SHIM / "ShimToolkit.h").read_text(encoding="utf-8")
+    """The (function, member) pairs of one of ShimToolkitTypes.generated.h's lists, in order."""
+    text = (SHIM / "ShimToolkitTypes.generated.h").read_text(encoding="utf-8")
     body = re.search(rf"#define BTRC_SHIM_{family}\(F, V\) \\\n(.*?)\n\n", text, flags=re.S)
     assert body, f"BTRC_SHIM_{family} is missing"
     return re.findall(r"\b[FV]\((?:[^,]+, )?(btrcShim\w+), (\w+),", body.group(1))
@@ -207,7 +207,7 @@ def test_members_are_the_function_names_without_the_prefix():
 
 
 def test_rename_header_renames_exactly_the_listed_functions():
-    text = (SHIM / "ShimBuiltinNames.h").read_text(encoding="utf-8")
+    text = (SHIM / "ShimToolkitTypes.generated.h").read_text(encoding="utf-8")
     renamed = re.findall(r"^#define (btrcShim\w+) (btrcShimBuiltin\w+)$", text, flags=re.M)
     assert all(new == "btrcShimBuiltin" + old.removeprefix("btrcShim") for old, new in renamed)
     assert [old for old, _ in renamed] == [function for family in FAMILIES for function, _ in listed(family)]

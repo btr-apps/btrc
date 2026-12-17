@@ -3,7 +3,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_WinDesktopApi
+#define BTRC_FWD_WinDesktopApi
+typedef struct WinDesktopApi WinDesktopApi;
+#endif
 #ifndef BTRC_FWD_WinLaunch
 #define BTRC_FWD_WinLaunch
 typedef struct WinLaunch WinLaunch;
@@ -32,6 +37,10 @@ typedef struct WinRemoval WinRemoval;
 #define BTRC_FWD_btrc_Span_char
 typedef struct btrc_Span_char btrc_Span_char;
 #endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
 typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0;
@@ -45,6 +54,10 @@ enum {
     WOS_FS_READONLY = 1,
     WOS_FS_DIR_ATTRIBUTE = 16,
     WOS_FS_REPARSE = 1024
+};
+
+enum {
+    WOS_PIPE_DISCONNECTED = 233
 };
 
 enum {
@@ -73,6 +86,14 @@ enum {
 #define BTRC_DECL_btrc_Span_char
 struct btrc_Span_char {
     char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
     size_t length;
 };
 #endif
@@ -119,7 +140,7 @@ struct WinPipe {
     int exitCode;
     bool waited;
     int length;
-    unsigned char bytes[65536];
+    char bytes[65536];
 };
 
 struct WinChildren {
@@ -136,7 +157,8 @@ static inline char* winHostname(void);
 static inline size_t winJoinLanguages(const unsigned short* names, size_t units, char* buffer, size_t capacity);
 static inline size_t winReadLanguages(bool preferred, char* buffer, size_t capacity);
 static inline size_t winPreferredLanguages(char* buffer, size_t capacity);
-static inline int winDesktopOpen(const char* path, bool reveal);
+static inline bool winShellReveal(WinDesktopApi* api, const unsigned short* path);
+static inline int winDesktopOpen(WinDesktopApi* api, const char* path, bool reveal);
 static inline bool winFile(const unsigned short* name);
 static inline void winDiscardLaunch(WinLaunch* launch);
 static inline const unsigned short* winExtensions(const unsigned short* entry);
@@ -154,6 +176,8 @@ static inline bool winHasPath(const char* path);
 static inline int winPipeConnect(WinPipe* session, WinStreams* streams, const char* errorLog);
 static inline WinPipe* winPipeOpen(const char* executable, char** argv, int argc, const char* errorLog, const char* cwd, char** overrides, int count, char** unsets, int unsetCount, int* error);
 static inline int winPipePid(WinPipe* session);
+static inline int winWait(void* process, int timeoutMs, int* code);
+static inline int winPipeReadError(void);
 static inline int winPipeWrite(WinPipe* session, const char* data, int length);
 static inline int winPipeRead(WinPipe* session, int timeoutMs);
 static inline char* winPipeCopy(WinPipe* session, int* length);
@@ -182,6 +206,9 @@ static inline bool winMissing(int status);
 static inline int winRemoveTree(void* child);
 static inline int winRemoveRelative(char* full);
 static inline int winRemovePath(const char* path);
+static inline bool Win32ProcessPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline btrc_Span_char Win32ProcessPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 Win32ProcessPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
 
 static inline char* winReadHostname(bool dns) {
     unsigned int capacity = winComputerName(dns, ((unsigned short*)0), 0U);
@@ -302,7 +329,29 @@ static inline size_t winPreferredLanguages(char* buffer, size_t capacity) {
     return __btrc_call_result_1;
 }
 
-static inline int winDesktopOpen(const char* path, bool reveal) {
+static inline bool winShellReveal(WinDesktopApi* api, const unsigned short* path) {
+    bool initialized = winShellBegin(api);
+    void* item = NULL;
+    bool __btrc_cond_value_1;
+    bool __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = winShellParse(api, path, (&item))));
+    __btrc_cond_value_1 = (!(!(__btrc_call_result_2 && (item != NULL))));
+    if (__btrc_cond_value_1) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = winShellSelect(api, item)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_3));
+    }
+    bool selected = __btrc_cond_value_1;
+    if (item != NULL) {
+        (void)(winShellRelease(api, item));
+    }
+    if (initialized) {
+        (void)(winShellEnd(api));
+    }
+    return selected;
+}
+
+static inline int winDesktopOpen(WinDesktopApi* api, const char* path, bool reveal) {
     if ((path == NULL) || ((*path) == '\0')) {
         return 0;
     }
@@ -321,32 +370,37 @@ static inline int winDesktopOpen(const char* path, bool reveal) {
         __btrc_cond_value_2 = wide;
     }
     unsigned short* target = __btrc_cond_value_2;
-    int opened = 0;
-    bool __btrc_cond_value_7;
-    __btrc_cond_value_7 = (!(!(target != NULL)));
-    if (__btrc_cond_value_7) {
-        unsigned int __btrc_call_result_8;
-        (void)((__btrc_call_result_8 = GetFileAttributesW(target)));
-        __btrc_cond_value_7 = (!(!(__btrc_call_result_8 != (~0U))));
+    bool opened = false;
+    bool __btrc_cond_value_8;
+    __btrc_cond_value_8 = (!(!(target != NULL)));
+    if (__btrc_cond_value_8) {
+        unsigned int __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = GetFileAttributesW(target)));
+        __btrc_cond_value_8 = (!(!(__btrc_call_result_9 != (~0U))));
     }
-    if (__btrc_cond_value_7) {
-        int __btrc_cond_value_4;
-        if (reveal) {
-            int __btrc_call_result_5;
-            (void)((__btrc_call_result_5 = winShellReveal(target)));
-            __btrc_cond_value_4 = __btrc_call_result_5;
-        } else {
-            int __btrc_call_result_6;
-            (void)((__btrc_call_result_6 = winShellOpen(target)));
-            __btrc_cond_value_4 = __btrc_call_result_6;
+    if (__btrc_cond_value_8) {
+        bool __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = winShellBind(api, reveal)));
+        if (__btrc_call_result_7) {
+            bool __btrc_cond_value_4;
+            if (reveal) {
+                bool __btrc_call_result_5;
+                (void)((__btrc_call_result_5 = winShellReveal(api, target)));
+                __btrc_cond_value_4 = __btrc_call_result_5;
+            } else {
+                bool __btrc_call_result_6;
+                (void)((__btrc_call_result_6 = winShellOpen(api, target)));
+                __btrc_cond_value_4 = __btrc_call_result_6;
+            }
+            (void)((opened = __btrc_cond_value_4));
         }
-        (void)((opened = __btrc_cond_value_4));
+        (void)(winShellDrop(api));
     }
     if (reveal) {
         (void)(free(target));
     }
     (void)(free(wide));
-    return opened;
+    return (opened ? 1 : 0);
 }
 
 static inline bool winFile(const unsigned short* name) {
@@ -772,6 +826,34 @@ static inline int winPipePid(WinPipe* session) {
     return ((((session == NULL) || session->waited) || (session->child.process == NULL)) ? (-1) : session->child.pid);
 }
 
+static inline int winWait(void* process, int timeoutMs, int* code) {
+    unsigned int duration = ((timeoutMs < 0) ? (~0U) : ((unsigned int)timeoutMs));
+    int state = launchPoll(process, duration);
+    if ((state != 1) || (code == NULL)) {
+        return state;
+    }
+    unsigned int status = 0U;
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = launchExitCode(process, (&status))));
+    if (!__btrc_call_result_1) {
+        return (-1);
+    }
+    (void)(((*code) = ((int)status)));
+    return 1;
+}
+
+static inline int winPipeReadError(void) {
+    unsigned int failure = GetLastError();
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(((unsigned int)failure) == ((unsigned int)WOS_PIPE_DISCONNECTED))));
+    if (!__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = launchPipeEnd(failure)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    return (__btrc_cond_value_1 ? 0 : (-2));
+}
+
 static inline int winPipeWrite(WinPipe* session, const char* data, int length) {
     if ((session == NULL) || (session->writer == NULL)) {
         return (-2);
@@ -779,18 +861,26 @@ static inline int winPipeWrite(WinPipe* session, const char* data, int length) {
     if ((data == NULL) || (length <= 0)) {
         return 0;
     }
-    int offset = 0;
-    while (offset < length) {
-        int written = winWrite(session->writer, (data + offset), (length - offset));
-        if (written <= 0) {
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 bytes = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = data, .length = ((size_t)length)};
+    size_t offset = 0;
+    while (offset < bytes.length) {
+        size_t remaining = (bytes.length - offset);
+        void* __btrc_call_operand_1;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+        int __btrc_call_result_3;
+        (void)((__btrc_call_operand_1 = session->writer));
+        (void)((__btrc_call_operand_2 = Win32ProcessPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(bytes, offset, remaining, NULL)));
+        (void)((__btrc_call_result_3 = winWrite(__btrc_call_operand_1, __btrc_call_operand_2)));
+        int written = __btrc_call_result_3;
+        if ((written <= 0) || (((size_t)written) > remaining)) {
             return (-1);
         }
-        int __btrc_update_old_1;
-        int __btrc_update_rhs_2;
-        int __btrc_update_new_3;
-        (void)(((__btrc_update_old_1 = offset), (__btrc_update_rhs_2 = written), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (offset = __btrc_update_new_3), __btrc_update_new_3));
+        size_t __btrc_update_old_4;
+        size_t __btrc_update_rhs_5;
+        size_t __btrc_update_new_6;
+        (void)(((__btrc_update_old_4 = offset), (__btrc_update_rhs_5 = ((size_t)written)), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (offset = __btrc_update_new_6), __btrc_update_new_6));
     }
-    return offset;
+    return length;
 }
 
 static inline int winPipeRead(WinPipe* session, int timeoutMs) {
@@ -809,30 +899,39 @@ static inline int winPipeRead(WinPipe* session, int timeoutMs) {
         while (true) {
             int available = winPeek(session->reader);
             if (available < 0) {
-                return ((available == (-1)) ? 0 : (-2));
+                int __btrc_call_result_4;
+                (void)((__btrc_call_result_4 = winPipeReadError()));
+                return __btrc_call_result_4;
             }
             if (available > 0) {
                 break;
             }
-            unsigned long long __btrc_call_operand_4;
             unsigned long long __btrc_call_operand_5;
             unsigned long long __btrc_call_operand_6;
-            unsigned long long __btrc_call_result_7;
-            (void)((__btrc_call_operand_4 = GetTickCount64()));
-            (void)((__btrc_call_operand_5 = deadline));
-            (void)((__btrc_call_operand_6 = 5ULL));
-            (void)((__btrc_call_result_7 = wos_remaining(__btrc_call_operand_4, __btrc_call_operand_5, __btrc_call_operand_6)));
-            unsigned long long duration = __btrc_call_result_7;
+            unsigned long long __btrc_call_operand_7;
+            unsigned long long __btrc_call_result_8;
+            (void)((__btrc_call_operand_5 = GetTickCount64()));
+            (void)((__btrc_call_operand_6 = deadline));
+            (void)((__btrc_call_operand_7 = 5ULL));
+            (void)((__btrc_call_result_8 = wos_remaining(__btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+            unsigned long long duration = __btrc_call_result_8;
             if (duration == 0ULL) {
                 return (-1);
             }
             (void)(Sleep(((unsigned int)duration)));
         }
     }
-    int received = winRead(session->reader, session->bytes, ((int)sizeof(session->bytes)));
-    if (received > 0) {
-        (void)((session->length = received));
+    btrc_Span_char bytes = (btrc_Span_char){.data = session->bytes, .length = ((size_t)65536)};
+    int received = winRead(session->reader, bytes);
+    if (received < 0) {
+        int __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = winPipeReadError()));
+        return __btrc_call_result_9;
     }
+    if (((size_t)received) > bytes.length) {
+        return (-2);
+    }
+    (void)((session->length = received));
     return received;
 }
 
@@ -843,12 +942,34 @@ static inline char* winPipeCopy(WinPipe* session, int* length) {
     if ((session == NULL) || (session->length <= 0)) {
         return ((char*)0);
     }
-    char* copy = ((char*)malloc(((size_t)session->length)));
-    if (copy != NULL) {
-        (void)(memcpy(copy, session->bytes, ((size_t)session->length)));
-        if (length != NULL) {
-            (void)(((*length) = session->length));
-        }
+    btrc_Span_char __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    size_t __btrc_call_operand_3;
+    btrc_Span_char __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = (btrc_Span_char){.data = session->bytes, .length = ((size_t)65536)}));
+    (void)((__btrc_call_operand_2 = ((size_t)0)));
+    (void)((__btrc_call_operand_3 = ((size_t)session->length)));
+    (void)((__btrc_call_result_4 = Win32ProcessPolicy___btrc_span_try_slice_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, NULL)));
+    btrc_Span_char bytes = __btrc_call_result_4;
+    if (bytes.length == ((size_t)0)) {
+        return NULL;
+    }
+    char* copy = ((char*)malloc(bytes.length));
+    if (copy == NULL) {
+        return NULL;
+    }
+    btrc_Span_char __btrc_call_operand_5;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_6;
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_operand_5 = (btrc_Span_char){.data = copy, .length = bytes.length}));
+    (void)((__btrc_call_operand_6 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = bytes.data, .length = bytes.length}));
+    (void)((__btrc_call_result_7 = Win32ProcessPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_5, __btrc_call_operand_6)));
+    if (!__btrc_call_result_7) {
+        (void)(free(copy));
+        return NULL;
+    }
+    if (length != NULL) {
+        (void)(((*length) = session->length));
     }
     return copy;
 }
@@ -1727,4 +1848,44 @@ static inline int winRemovePath(const char* path) {
     int result = winRemoveRelative(full);
     (void)(free(full));
     return result;
+}
+
+static inline bool Win32ProcessPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline btrc_Span_char Win32ProcessPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 Win32ProcessPolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

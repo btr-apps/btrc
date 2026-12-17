@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <limits.h>
+#include <string.h>
 
 typedef struct btrc_win_rx_node btrc_win_rx_node;
 typedef struct btrc_win_rx_inst btrc_win_rx_inst;
@@ -15,6 +16,13 @@ typedef struct btrc_win_rx_span_task btrc_win_rx_span_task;
 typedef struct btrc_win_rx_tasks btrc_win_rx_tasks;
 typedef struct btrc_win_rx_state btrc_win_rx_state;
 typedef struct btrc_win_rx_frontier btrc_win_rx_frontier;
+typedef struct btrc_win_RegexPolicy_btrc_Span_char btrc_win_RegexPolicy_btrc_Span_char;
+typedef struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+typedef struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0 btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0;
+typedef struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0 btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0;
+typedef struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t38_b22_77696e5f72785f6e6f6465p0n0o0a0q1k0 btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t38_b22_77696e5f72785f6e6f6465p0n0o0a0q1k0;
+typedef struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+typedef struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t44_b28_77696e5f7265676d617463685f74p0n0o0a0q0k0 btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t44_b28_77696e5f7265676d617463685f74p0n0o0a0q0k0;
 
 enum {
     btrc_win_REG_EXTENDED = 1,
@@ -79,6 +87,41 @@ enum {
     btrc_win_rx_total_work = 16000000
 };
 
+struct btrc_win_RegexPolicy_btrc_Span_char {
+    char* data;
+    size_t length;
+};
+
+struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+
+struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0 {
+    size_t* data;
+    size_t length;
+};
+
+struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0 {
+    const size_t* data;
+    size_t length;
+};
+
+struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t38_b22_77696e5f72785f6e6f6465p0n0o0a0q1k0 {
+    const btrc_win_rx_node* data;
+    size_t length;
+};
+
+struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+
+struct btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t44_b28_77696e5f7265676d617463685f74p0n0o0a0q0k0 {
+    regmatch_t* data;
+    size_t length;
+};
+
 struct btrc_win_rx_node {
     int op;
     int arg;
@@ -116,6 +159,15 @@ struct btrc_win_rx_program {
     int tag_count;
     int* group_tags;
     unsigned char* maximize;
+    size_t* links;
+    char* literal;
+    size_t length;
+    btrc_win_byte_set bytes;
+    int minimum;
+    int maximum;
+    _Bool run;
+    _Bool at_start;
+    _Bool at_end;
 };
 
 struct btrc_win_rx_parser {
@@ -210,6 +262,9 @@ static inline void btrc_win_rx_prepare(btrc_win_rx_parser* p, int root);
 static inline void btrc_win_rx_patch(btrc_win_rx_program* rx, int exits);
 static inline void btrc_win_rx_compile_nodes(btrc_win_rx_parser* p, int root);
 static inline void btrc_win_rx_free(btrc_win_rx_program* rx);
+static inline size_t btrc_win_rx_advance(btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 literal, btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0 links, size_t common, char byte);
+static inline _Bool btrc_win_rx_literal_plan(btrc_win_rx_program* rx, const char* pattern);
+static inline _Bool btrc_win_rx_run_plan(btrc_win_rx_program* rx, int root, int count);
 static inline int btrc_win_rx_compile(btrc_win_rx_program** result, size_t* nsub, const char* pattern, int flags);
 static inline _Bool btrc_win_rx_boundary_ok(int assertion, const unsigned char* s, int64_t pos, int flags, int execflags);
 static inline void btrc_win_rx_close_span(const btrc_win_rx_program* rx, const unsigned char* s, int64_t pos, int eflags, int root, int64_t origin, int64_t* now_start, int* closed_list, int* closed_count, unsigned char* closed_seen, int64_t* first, int64_t* last);
@@ -236,7 +291,11 @@ static inline _Bool btrc_win_rx_better(const btrc_win_rx_program* rx, int tags, 
 static inline int btrc_win_rx_same_history(const btrc_win_rx_program* rx, const int64_t* a, const int64_t* b);
 static inline int btrc_win_rx_add(btrc_win_rx_frontier* f, const btrc_win_rx_program* rx, int pc, int64_t start, int64_t progress, const int64_t* spans, unsigned int* total_work);
 static inline int btrc_win_rx_exec_tagged(const btrc_win_rx_program* rx, const unsigned char* s, size_t nmatch, regmatch_t* matches, int eflags);
+static inline int btrc_win_rx_report(regmatch_t* matches, size_t count, int64_t start, int64_t end);
+static inline int btrc_win_rx_find_literal(const btrc_win_rx_program* rx, const char* text, size_t count, regmatch_t* matches);
+static inline int btrc_win_rx_find_run(const btrc_win_rx_program* rx, btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 text, size_t count, regmatch_t* matches);
 static inline int btrc_win_rx_exec(const btrc_win_rx_program* rx, const char* text, size_t nmatch, regmatch_t* matches, int eflags);
+static inline _Bool btrc_win_RegexPolicy_span_copy_from_btrc_Span_char(btrc_win_RegexPolicy_btrc_Span_char dst, btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
 
 static inline int btrc_win_rx_new(btrc_win_rx_parser* parser, int op) {
     if (parser->error) {
@@ -993,11 +1052,160 @@ static inline void btrc_win_rx_free(btrc_win_rx_program* rx) {
     if (!rx) {
         return;
     }
+    (void)(free(rx->links));
     (void)(free(rx->group_tags));
     (void)(free(rx->maximize));
     (void)(free(rx->code));
     (void)(free(rx->nodes));
     (void)(free(rx));
+}
+
+static inline size_t btrc_win_rx_advance(btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 literal, btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0 links, size_t common, char byte) {
+    char __btrc_call_operand_4;
+    char __btrc_call_operand_5;
+    _Bool __btrc_call_result_6;
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    char __btrc_span_fallback_3;
+    while ((common != ((size_t)0)) && ((__btrc_call_operand_4 = ((__btrc_span_1 = literal), (__btrc_span_index_2 = common), (__btrc_span_fallback_3 = ((char)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))), (__btrc_call_operand_5 = byte), (__btrc_call_result_6 = (__btrc_call_operand_4 != __btrc_call_operand_5)), __btrc_call_result_6)) {
+        btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0 __btrc_span_7;
+        uint64_t __btrc_span_index_8;
+        size_t __btrc_span_fallback_9;
+        (void)((common = ((__btrc_span_7 = links), (__btrc_span_index_8 = (common - ((size_t)1))), (__btrc_span_fallback_9 = ((size_t)0)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9))));
+    }
+    char __btrc_call_operand_13;
+    char __btrc_call_operand_14;
+    _Bool __btrc_call_result_15;
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_10;
+    uint64_t __btrc_span_index_11;
+    char __btrc_span_fallback_12;
+    if ((__btrc_call_operand_13 = ((__btrc_span_10 = literal), (__btrc_span_index_11 = common), (__btrc_span_fallback_12 = ((char)0)), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? __btrc_span_10.data[__btrc_span_index_11] : __btrc_span_fallback_12))), (__btrc_call_operand_14 = byte), (__btrc_call_result_15 = (__btrc_call_operand_13 == __btrc_call_operand_14)), __btrc_call_result_15) {
+        (void)((common++));
+    }
+    return common;
+}
+
+static inline _Bool btrc_win_rx_literal_plan(btrc_win_rx_program* rx, const char* pattern) {
+    _Bool start = ((*pattern) == '^');
+    if (start) {
+        (void)((pattern++));
+    }
+    size_t length = strcspn(pattern, "\\.^$[](){}+*?|");
+    const char* tail = (pattern + length);
+    _Bool end = ((*tail) == '$');
+    if ((((int)(*tail)) != ((int)0)) && ((!end) || (((int)tail[1]) != ((int)0)))) {
+        return 0;
+    }
+    if (((length < ((size_t)2)) && (!start)) && (!end)) {
+        return 0;
+    }
+    size_t entries = ((start || end) ? ((size_t)0) : length);
+    if (entries > (((~((size_t)0)) - length) / sizeof(size_t))) {
+        return 0;
+    }
+    size_t bytes = (length + (entries * sizeof(size_t)));
+    size_t* storage = ((size_t*)malloc(((bytes == ((size_t)0)) ? ((size_t)1) : bytes)));
+    if (storage == NULL) {
+        return 0;
+    }
+    char* data = ((char*)(storage + entries));
+    btrc_win_RegexPolicy_btrc_Span_char __btrc_call_operand_1;
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    _Bool __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = (btrc_win_RegexPolicy_btrc_Span_char){.data = data, .length = length}));
+    (void)((__btrc_call_operand_2 = (btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = pattern, .length = length}));
+    (void)((__btrc_call_result_3 = btrc_win_RegexPolicy_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+    (void)(__btrc_call_result_3);
+    if (entries != ((size_t)0)) {
+        btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0 links = (btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0){.data = storage, .length = entries};
+        btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0 previous = (btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0){.data = ((const size_t*)storage), .length = entries};
+        btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 literal = (btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = pattern, .length = length};
+        btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0 __btrc_span_4;
+        size_t __btrc_span_index_5;
+        (void)(((__btrc_span_4 = links), (__btrc_span_index_5 = ((size_t)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = ((size_t)0)), 1) : 0)));
+        size_t common = 0;
+        {
+            size_t i = 1;
+            for (; (i < length); ((void)(i++))) {
+                btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_6;
+                btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0 __btrc_call_operand_7;
+                size_t __btrc_call_operand_8;
+                char __btrc_call_operand_12;
+                size_t __btrc_call_result_13;
+                btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_9;
+                uint64_t __btrc_span_index_10;
+                char __btrc_span_fallback_11;
+                (void)((__btrc_call_operand_6 = literal));
+                (void)((__btrc_call_operand_7 = previous));
+                (void)((__btrc_call_operand_8 = common));
+                (void)((__btrc_call_operand_12 = ((__btrc_span_9 = literal), (__btrc_span_index_10 = i), (__btrc_span_fallback_11 = ((char)0)), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? __btrc_span_9.data[__btrc_span_index_10] : __btrc_span_fallback_11))));
+                (void)((__btrc_call_result_13 = btrc_win_rx_advance(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8, __btrc_call_operand_12)));
+                (void)((common = __btrc_call_result_13));
+                btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q0k0 __btrc_span_14;
+                size_t __btrc_span_index_15;
+                (void)(((__btrc_span_14 = links), (__btrc_span_index_15 = i), (((__btrc_span_14.data != NULL) && (__btrc_span_index_15 < __btrc_span_14.length)) ? ((__btrc_span_14.data[__btrc_span_index_15] = common), 1) : 0)));
+            }
+        }
+    }
+    (void)((rx->links = storage));
+    (void)((rx->literal = data));
+    (void)((rx->length = length));
+    (void)((rx->at_start = start));
+    (void)((rx->at_end = end));
+    return 1;
+}
+
+static inline _Bool btrc_win_rx_run_plan(btrc_win_rx_program* rx, int root, int count) {
+    if (!root) {
+        return 0;
+    }
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t38_b22_77696e5f72785f6e6f6465p0n0o0a0q1k0 nodes = (btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t38_b22_77696e5f72785f6e6f6465p0n0o0a0q1k0){.data = ((const btrc_win_rx_node*)rx->nodes), .length = ((size_t)(count + 1))};
+    btrc_win_rx_node invalid = (btrc_win_rx_node){0};
+    (void)((invalid.op = (-1)));
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t38_b22_77696e5f72785f6e6f6465p0n0o0a0q1k0 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    btrc_win_rx_node __btrc_span_fallback_3;
+    btrc_win_rx_node term = ((__btrc_span_1 = nodes), (__btrc_span_index_2 = ((size_t)root)), (__btrc_span_fallback_3 = invalid), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+    _Bool start = ((term.op == btrc_win_rx_assert) && (term.arg == btrc_win_rx_bol));
+    if (start) {
+        if (!term.next) {
+            return 0;
+        }
+        btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t38_b22_77696e5f72785f6e6f6465p0n0o0a0q1k0 __btrc_span_4;
+        uint64_t __btrc_span_index_5;
+        btrc_win_rx_node __btrc_span_fallback_6;
+        (void)((term = ((__btrc_span_4 = nodes), (__btrc_span_index_5 = ((size_t)term.next)), (__btrc_span_fallback_6 = invalid), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6))));
+    }
+    if (term.next) {
+        btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t38_b22_77696e5f72785f6e6f6465p0n0o0a0q1k0 __btrc_span_7;
+        uint64_t __btrc_span_index_8;
+        btrc_win_rx_node __btrc_span_fallback_9;
+        btrc_win_rx_node last = ((__btrc_span_7 = nodes), (__btrc_span_index_8 = ((size_t)term.next)), (__btrc_span_fallback_9 = invalid), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9));
+        if (((last.op != btrc_win_rx_assert) || (last.arg != btrc_win_rx_eol)) || (last.next != 0)) {
+            return 0;
+        }
+    }
+    _Bool repeat = (term.op == btrc_win_rx_repeat);
+    btrc_win_rx_node atom = term;
+    if (repeat) {
+        if (!term.child) {
+            return 0;
+        }
+        btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t38_b22_77696e5f72785f6e6f6465p0n0o0a0q1k0 __btrc_span_10;
+        uint64_t __btrc_span_index_11;
+        btrc_win_rx_node __btrc_span_fallback_12;
+        (void)((atom = ((__btrc_span_10 = nodes), (__btrc_span_index_11 = ((size_t)term.child)), (__btrc_span_fallback_12 = invalid), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? __btrc_span_10.data[__btrc_span_index_11] : __btrc_span_fallback_12))));
+    }
+    if (atom.op != btrc_win_rx_byte) {
+        return 0;
+    }
+    (void)((rx->minimum = (repeat ? term.min : 1)));
+    (void)((rx->maximum = (repeat ? term.max : 1)));
+    (void)((rx->bytes = atom.bytes));
+    (void)((rx->at_start = start));
+    (void)((rx->at_end = (term.next != 0)));
+    (void)((rx->run = 1));
+    return 1;
 }
 
 static inline int btrc_win_rx_compile(btrc_win_rx_program** result, size_t* nsub, const char* pattern, int flags) {
@@ -1011,21 +1219,46 @@ static inline int btrc_win_rx_compile(btrc_win_rx_program** result, size_t* nsub
         return btrc_win_REG_ESPACE;
     }
     (void)((rx->flags = flags));
+    _Bool simple = ((flags & (~btrc_win_REG_NOSUB)) == btrc_win_REG_EXTENDED);
+    _Bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!simple));
+    if (__btrc_cond_value_1) {
+        _Bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrc_win_rx_literal_plan(rx, pattern)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    if (__btrc_cond_value_1) {
+        (void)(((*result) = rx));
+        return 0;
+    }
     btrc_win_rx_parser parser = (btrc_win_rx_parser){.program = rx, .p = ((const unsigned char*)pattern), .nodes = 0, .capacity = 0, .groups = 0, .closed_groups = 0, .error = 0};
     int root = btrc_win_rx_parse((&parser));
     if ((!parser.error) && (((int)(*parser.p)) != ((int)0))) {
         (void)((parser.error = btrc_win_REG_BADPAT));
     }
     if (!parser.error) {
+        _Bool __btrc_cond_value_3;
+        __btrc_cond_value_3 = (!(!simple));
+        if (__btrc_cond_value_3) {
+            _Bool __btrc_call_result_4;
+            (void)((__btrc_call_result_4 = btrc_win_rx_run_plan(rx, root, parser.nodes)));
+            __btrc_cond_value_3 = (!(!__btrc_call_result_4));
+        }
+        if (__btrc_cond_value_3) {
+            (void)(free(rx->nodes));
+            (void)((rx->nodes = NULL));
+            (void)(((*result) = rx));
+            return 0;
+        }
         (void)((rx->root = root));
         (void)((rx->node_count = parser.nodes));
         (void)((rx->capture_count = parser.groups));
-        btrc_win_rx_program* __btrc_call_operand_1;
-        int* __btrc_call_result_2;
-        (void)(((__btrc_call_operand_1 = rx), (__btrc_call_result_2 = (__btrc_call_operand_1->group_tags = ((int*)calloc(((size_t)(parser.groups + 1)), sizeof(int))))), __btrc_call_result_2));
-        btrc_win_rx_program* __btrc_call_operand_3;
-        unsigned char* __btrc_call_result_4;
-        (void)(((__btrc_call_operand_3 = rx), (__btrc_call_result_4 = (__btrc_call_operand_3->maximize = ((unsigned char*)calloc(((size_t)((parser.nodes * 2) + 2)), 1)))), __btrc_call_result_4));
+        btrc_win_rx_program* __btrc_call_operand_5;
+        int* __btrc_call_result_6;
+        (void)(((__btrc_call_operand_5 = rx), (__btrc_call_result_6 = (__btrc_call_operand_5->group_tags = ((int*)calloc(((size_t)(parser.groups + 1)), sizeof(int))))), __btrc_call_result_6));
+        btrc_win_rx_program* __btrc_call_operand_7;
+        unsigned char* __btrc_call_result_8;
+        (void)(((__btrc_call_operand_7 = rx), (__btrc_call_result_8 = (__btrc_call_operand_7->maximize = ((unsigned char*)calloc(((size_t)((parser.nodes * 2) + 2)), 1)))), __btrc_call_result_8));
         if ((!rx->group_tags) || (!rx->maximize)) {
             (void)((parser.error = btrc_win_REG_ESPACE));
         }
@@ -2717,6 +2950,158 @@ static inline int btrc_win_rx_exec_tagged(const btrc_win_rx_program* rx, const u
     return error;
 }
 
+static inline int btrc_win_rx_report(regmatch_t* matches, size_t count, int64_t start, int64_t end) {
+    if (!count) {
+        return 0;
+    }
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t44_b28_77696e5f7265676d617463685f74p0n0o0a0q0k0 groups = (btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t44_b28_77696e5f7265676d617463685f74p0n0o0a0q0k0){.data = matches, .length = count};
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t44_b28_77696e5f7265676d617463685f74p0n0o0a0q0k0 __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    regmatch_t __btrc_call_operand_3;
+    _Bool __btrc_call_result_6;
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t44_b28_77696e5f7265676d617463685f74p0n0o0a0q0k0 __btrc_span_4;
+    size_t __btrc_span_index_5;
+    (void)((__btrc_call_operand_1 = groups));
+    (void)((__btrc_call_operand_2 = ((size_t)0)));
+    (void)((__btrc_call_operand_3 = btrc_win_rx_match(start, end)));
+    (void)((__btrc_call_result_6 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = __btrc_call_operand_3), 1) : 0))));
+    (void)(__btrc_call_result_6);
+    {
+        size_t i = 1;
+        for (; (i < count); ((void)(i++))) {
+            btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t44_b28_77696e5f7265676d617463685f74p0n0o0a0q0k0 __btrc_call_operand_7;
+            size_t __btrc_call_operand_8;
+            regmatch_t __btrc_call_operand_9;
+            _Bool __btrc_call_result_12;
+            btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t44_b28_77696e5f7265676d617463685f74p0n0o0a0q0k0 __btrc_span_10;
+            size_t __btrc_span_index_11;
+            (void)((__btrc_call_operand_7 = groups));
+            (void)((__btrc_call_operand_8 = i));
+            (void)((__btrc_call_operand_9 = btrc_win_rx_match((-1), (-1))));
+            (void)((__btrc_call_result_12 = ((__btrc_span_10 = __btrc_call_operand_7), (__btrc_span_index_11 = __btrc_call_operand_8), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? ((__btrc_span_10.data[__btrc_span_index_11] = __btrc_call_operand_9), 1) : 0))));
+            (void)(__btrc_call_result_12);
+        }
+    }
+    return 0;
+}
+
+static inline int btrc_win_rx_find_literal(const btrc_win_rx_program* rx, const char* text, size_t count, regmatch_t* matches) {
+    size_t n = rx->length;
+    if (rx->at_start || rx->at_end) {
+        size_t start = 0;
+        if (rx->at_end) {
+            size_t length = strlen(text);
+            if ((length < n) || (rx->at_start && (length != n))) {
+                return btrc_win_REG_NOMATCH;
+            }
+            (void)((start = (length - n)));
+        }
+        if (strncmp((text + start), rx->literal, n) != 0) {
+            return btrc_win_REG_NOMATCH;
+        }
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = btrc_win_rx_report(matches, count, ((int64_t)start), ((int64_t)(start + n)))));
+        return __btrc_call_result_1;
+    }
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 literal = (btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = ((const char*)rx->literal), .length = n};
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0 links = (btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t28_b12_73697a655f74p0n0o0a0q1k0){.data = ((const size_t*)rx->links), .length = n};
+    size_t common = 0;
+    size_t end = 0;
+    const char* __btrc_call_operand_2;
+    size_t __btrc_call_operand_3;
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_4;
+    btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __span_5 = ((__btrc_call_operand_2 = text), (__btrc_call_operand_3 = strlen(text)), (__btrc_call_result_4 = (btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_2, .length = __btrc_call_operand_3}), __btrc_call_result_4);
+    for (size_t __i_6 = 0; (__i_6 < __span_5.length); (__i_6++)) {
+        const char byte = __span_5.data[__i_6];
+        (void)(byte);
+        size_t __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = btrc_win_rx_advance(literal, links, common, byte)));
+        (void)((common = __btrc_call_result_7));
+        (void)((end++));
+        if (common == n) {
+            int __btrc_call_result_8;
+            (void)((__btrc_call_result_8 = btrc_win_rx_report(matches, count, ((int64_t)(end - n)), ((int64_t)end))));
+            return __btrc_call_result_8;
+        }
+    }
+    return btrc_win_REG_NOMATCH;
+}
+
+static inline int btrc_win_rx_find_run(const btrc_win_rx_program* rx, btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 text, size_t count, regmatch_t* matches) {
+    size_t minimum = ((size_t)rx->minimum);
+    size_t limit = ((rx->maximum < 0) ? text.length : ((size_t)rx->maximum));
+    if (rx->at_end) {
+        size_t start = text.length;
+        const btrc_win_byte_set* __btrc_call_operand_1;
+        unsigned char __btrc_call_operand_5;
+        _Bool __btrc_call_result_6;
+        btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_2;
+        uint64_t __btrc_span_index_3;
+        unsigned char __btrc_span_fallback_4;
+        while (1) {
+            _Bool __btrc_cond_value_7;
+            __btrc_cond_value_7 = (!(!((start > ((size_t)0)) && ((text.length - start) < limit))));
+            if (__btrc_cond_value_7) {
+                (void)((__btrc_call_operand_1 = (&rx->bytes)));
+                (void)((__btrc_call_operand_5 = ((__btrc_span_2 = text), (__btrc_span_index_3 = (start - ((size_t)1))), (__btrc_span_fallback_4 = ((unsigned char)0)), (((__btrc_span_2.data != NULL) && (__btrc_span_index_3 < __btrc_span_2.length)) ? __btrc_span_2.data[__btrc_span_index_3] : __btrc_span_fallback_4))));
+                (void)((__btrc_call_result_6 = btrc_win_set_has(__btrc_call_operand_1, __btrc_call_operand_5)));
+                __btrc_cond_value_7 = (!(!__btrc_call_result_6));
+            }
+            if (!__btrc_cond_value_7) {
+                break;
+            }
+            {
+                (void)((start--));
+            }
+        }
+        if (((text.length - start) < minimum) || (rx->at_start && (start != ((size_t)0)))) {
+            return btrc_win_REG_NOMATCH;
+        }
+        int __btrc_call_result_8;
+        (void)((__btrc_call_result_8 = btrc_win_rx_report(matches, count, ((int64_t)start), ((int64_t)text.length))));
+        return __btrc_call_result_8;
+    }
+    if (!count) {
+        (void)((limit = minimum));
+    }
+    size_t start = 0;
+    while (start <= text.length) {
+        size_t end = start;
+        const btrc_win_byte_set* __btrc_call_operand_9;
+        unsigned char __btrc_call_operand_13;
+        _Bool __btrc_call_result_14;
+        btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_10;
+        uint64_t __btrc_span_index_11;
+        unsigned char __btrc_span_fallback_12;
+        while (1) {
+            _Bool __btrc_cond_value_15;
+            __btrc_cond_value_15 = (!(!((end < text.length) && ((end - start) < limit))));
+            if (__btrc_cond_value_15) {
+                (void)((__btrc_call_operand_9 = (&rx->bytes)));
+                (void)((__btrc_call_operand_13 = ((__btrc_span_10 = text), (__btrc_span_index_11 = end), (__btrc_span_fallback_12 = ((unsigned char)0)), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? __btrc_span_10.data[__btrc_span_index_11] : __btrc_span_fallback_12))));
+                (void)((__btrc_call_result_14 = btrc_win_set_has(__btrc_call_operand_9, __btrc_call_operand_13)));
+                __btrc_cond_value_15 = (!(!__btrc_call_result_14));
+            }
+            if (!__btrc_cond_value_15) {
+                break;
+            }
+            {
+                (void)((end++));
+            }
+        }
+        if ((end - start) >= minimum) {
+            int __btrc_call_result_16;
+            (void)((__btrc_call_result_16 = btrc_win_rx_report(matches, count, ((int64_t)start), ((int64_t)end))));
+            return __btrc_call_result_16;
+        }
+        if (rx->at_start || (end == text.length)) {
+            break;
+        }
+        (void)((start = (end + ((size_t)1))));
+    }
+    return btrc_win_REG_NOMATCH;
+}
+
 static inline int btrc_win_rx_exec(const btrc_win_rx_program* rx, const char* text, size_t nmatch, regmatch_t* matches, int eflags) {
     if ((!rx) || (!text)) {
         return btrc_win_REG_BADPAT;
@@ -2725,10 +3110,34 @@ static inline int btrc_win_rx_exec(const btrc_win_rx_program* rx, const char* te
         (void)((nmatch = 0));
     }
     const unsigned char* s = ((const unsigned char*)text);
+    if (rx->run || (rx->literal != NULL)) {
+        if ((rx->at_start && ((eflags & btrc_win_REG_NOTBOL) != 0)) || (rx->at_end && ((eflags & btrc_win_REG_NOTEOL) != 0))) {
+            return btrc_win_REG_NOMATCH;
+        }
+        if (rx->run) {
+            const btrc_win_rx_program* __btrc_call_operand_1;
+            btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_5;
+            size_t __btrc_call_operand_6;
+            regmatch_t* __btrc_call_operand_7;
+            int __btrc_call_result_8;
+            const unsigned char* __btrc_call_operand_2;
+            size_t __btrc_call_operand_3;
+            btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_result_4;
+            (void)((__btrc_call_operand_1 = rx));
+            (void)((__btrc_call_operand_5 = ((__btrc_call_operand_2 = s), (__btrc_call_operand_3 = strlen(text)), (__btrc_call_result_4 = (btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = __btrc_call_operand_2, .length = __btrc_call_operand_3}), __btrc_call_result_4)));
+            (void)((__btrc_call_operand_6 = nmatch));
+            (void)((__btrc_call_operand_7 = matches));
+            (void)((__btrc_call_result_8 = btrc_win_rx_find_run(__btrc_call_operand_1, __btrc_call_operand_5, __btrc_call_operand_6, __btrc_call_operand_7)));
+            return __btrc_call_result_8;
+        }
+        int __btrc_call_result_9;
+        (void)((__btrc_call_result_9 = btrc_win_rx_find_literal(rx, text, nmatch, matches)));
+        return __btrc_call_result_9;
+    }
     if (rx->references) {
-        int __btrc_call_result_1;
-        (void)((__btrc_call_result_1 = btrc_win_rx_exec_tagged(rx, s, nmatch, matches, eflags)));
-        return __btrc_call_result_1;
+        int __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = btrc_win_rx_exec_tagged(rx, s, nmatch, matches, eflags)));
+        return __btrc_call_result_10;
     }
     int64_t first = (-1);
     int64_t last = (-1);
@@ -2740,46 +3149,31 @@ static inline int btrc_win_rx_exec(const btrc_win_rx_program* rx, const char* te
         return 0;
     }
     if ((nmatch == ((size_t)1)) || (rx->capture_count == 0)) {
-        regmatch_t* __btrc_call_operand_2;
-        int __btrc_call_operand_3;
-        regmatch_t __btrc_call_result_6;
-        regmatch_t* __btrc_storage_receiver_4;
-        int __btrc_storage_index_5;
-        (void)((__btrc_call_operand_2 = matches));
-        (void)((__btrc_call_operand_3 = 0));
-        (void)((__btrc_storage_receiver_4 = __btrc_call_operand_2));
-        (void)((__btrc_storage_index_5 = __btrc_call_operand_3));
-        regmatch_t __btrc_call_result_7;
-        (void)((__btrc_call_result_7 = btrc_win_rx_match(first, last)));
-        (void)((__btrc_call_result_6 = (__btrc_storage_receiver_4[__btrc_storage_index_5] = __btrc_call_result_7)));
-        (void)(__btrc_call_result_6);
-        {
-            size_t g = 1;
-            for (; (g < nmatch); ((void)(++g))) {
-                regmatch_t* __btrc_call_operand_8;
-                size_t __btrc_call_operand_9;
-                regmatch_t __btrc_call_result_12;
-                regmatch_t* __btrc_storage_receiver_10;
-                size_t __btrc_storage_index_11;
-                (void)((__btrc_call_operand_8 = matches));
-                (void)((__btrc_call_operand_9 = g));
-                (void)((__btrc_storage_receiver_10 = __btrc_call_operand_8));
-                (void)((__btrc_storage_index_11 = __btrc_call_operand_9));
-                regmatch_t __btrc_call_result_13;
-                (void)((__btrc_call_result_13 = btrc_win_rx_match((-1), (-1))));
-                (void)((__btrc_call_result_12 = (__btrc_storage_receiver_10[__btrc_storage_index_11] = __btrc_call_result_13)));
-                (void)(__btrc_call_result_12);
-            }
-        }
-        return 0;
+        int __btrc_call_result_11;
+        (void)((__btrc_call_result_11 = btrc_win_rx_report(matches, nmatch, first, last)));
+        return __btrc_call_result_11;
     }
-    int __btrc_call_result_14;
-    (void)((__btrc_call_result_14 = btrc_win_rx_extract_submatches(rx, s, eflags, first, last, nmatch, matches)));
-    (void)((status = __btrc_call_result_14));
+    int __btrc_call_result_12;
+    (void)((__btrc_call_result_12 = btrc_win_rx_extract_submatches(rx, s, eflags, first, last, nmatch, matches)));
+    (void)((status = __btrc_call_result_12));
     if (status == btrc_win_REG_ESPACE) {
-        int __btrc_call_result_15;
-        (void)((__btrc_call_result_15 = btrc_win_rx_exec_tagged(rx, s, nmatch, matches, eflags)));
-        return __btrc_call_result_15;
+        int __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = btrc_win_rx_exec_tagged(rx, s, nmatch, matches, eflags)));
+        return __btrc_call_result_13;
     }
     return status;
+}
+
+static inline _Bool btrc_win_RegexPolicy_span_copy_from_btrc_Span_char(btrc_win_RegexPolicy_btrc_Span_char dst, btrc_win_RegexPolicy_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return 0;
+    }
+    if (src.length == 0) {
+        return 1;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return 0;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return 1;
 }

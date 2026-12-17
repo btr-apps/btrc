@@ -19,8 +19,9 @@
 @noThrow void btrcAndroidFlushPlacement(struct BtrcShimWindow* window);
 @noThrow int androidCreateControl(int kind, unsigned int id, const char* text, const char* more, bool flag);
 @noThrow void androidDestroyControl(struct BtrcShimControl* control);
-@noThrow bool androidSendSymbol(struct BtrcShimControl* control);
-@noThrow bool androidSendItems(struct BtrcShimControl* control);
+@noThrow bool androidSendSymbol(int handle, double size, const double* data, int length);
+@noThrow bool androidSendItems(int handle, int count, char** names, const bool* flags);
+@noThrow bool androidWriteTitle(void* env, void* titles, int index, const char* text);
 @noThrow struct BtrcShimWindow** androidWindows();
 @noThrow void androidReadPixelSize(struct BtrcShimWindow* window, int* size);
 @noThrow bool androidAttached();
@@ -509,12 +510,37 @@ struct BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on) { return 
 @noThrow
 struct BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) { return btrcAndroidControlNew(BTRC_ANDROID_SEGMENTED, id, "", "", false); }
 
+// These strides match the packed symbol and placement arrays read by Shim.java.
+enum { ANDROID_SHAPE_FIELDS = 7, ANDROID_RECT_FIELDS = 8 };
+
+@noThrow
+int androidPlacementLength(int count) {
+	if (count < 0 || (unsigned long long)count * (unsigned long long)ANDROID_RECT_FIELDS > 2147483647ULL) { return -1; }
+	return count * ANDROID_RECT_FIELDS;
+}
+
+@noThrow
+bool androidCopyTitles(void* env, void* titles, char** names, int count) {
+	Span<char*> items = Span(names, (size_t)count);
+	int index = 0;
+	for title in items {
+		if (!androidWriteTitle(env, titles, index, title)) { return false; }
+		index++;
+	}
+	return true;
+}
+
 // Controls cross the JNI boundary once, only after all edits have arrived.
 // Leave an unsuccessful upload pending for the next layout or measurement.
 @noThrow
 void btrcAndroidSettle(struct BtrcShimControl* control) {
-	if (control->shapesChanged && androidSendSymbol(control)) { control->shapesChanged = false; }
-	if (control->itemsChanged && androidSendItems(control)) { control->itemsChanged = false; }
+	if (control->shapesChanged) {
+		int length = control->shapeCount * ANDROID_SHAPE_FIELDS;
+		if (androidSendSymbol(control->handle, control->symbolSize, control->shapes, length)) { control->shapesChanged = false; }
+	}
+	if (control->itemsChanged && androidSendItems(control->handle, control->itemCount, control->items, control->itemEnabled)) {
+		control->itemsChanged = false;
+	}
 }
 
 // Keep the JNI cache index beside the Java method name. The cache
@@ -757,27 +783,30 @@ int btrcShimSelectNaturalWidth(struct BtrcShimControl* select) {
 void btrcAndroidPlaceRect(int** handles, float** rectangles, int* placed, int* capacity, int handle,
 		double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
 	int index = *placed;
+	if (index < 0 || index > *capacity) { return; }
 	if (index == *capacity) {
-		if ((unsigned long long)index * 16ULL * (unsigned long long)sizeof(float) > 2147483647ULL) { return; }
+		if ((unsigned long long)index * 2ULL * (unsigned long long)ANDROID_RECT_FIELDS * (unsigned long long)sizeof(float) > 2147483647ULL) { return; }
 		int next = index == 0 ? 32 : index * 2;
 		int* ids = (int*)realloc(*handles, (size_t)next * sizeof(int));
 		if (ids == null) { return; }
 		*handles = ids;
-		float* data = (float*)realloc(*rectangles, (size_t)(next * 8) * sizeof(float));
+		float* data = (float*)realloc(*rectangles, (size_t)(next * ANDROID_RECT_FIELDS) * sizeof(float));
 		if (data == null) { return; }
 		*rectangles = data;
 		*capacity = next;
 	}
-	(*handles)[index] = handle;
-	float* rect = *rectangles + index * 8;
-	rect[0] = (float)x;
-	rect[1] = (float)y;
-	rect[2] = (float)width;
-	rect[3] = (float)height;
-	rect[4] = (float)clipX;
-	rect[5] = (float)clipY;
-	rect[6] = (float)clipWidth;
-	rect[7] = (float)clipHeight;
+	Span<int> handlesOut = Span(*handles, (size_t)(*capacity));
+	Span<float> rects = Span(*rectangles, (size_t)(*capacity * ANDROID_RECT_FIELDS));
+	size_t start = (size_t)(index * ANDROID_RECT_FIELDS);
+	handlesOut.trySet((size_t)index, handle);
+	rects.trySet(start + (size_t)0, (float)x);
+	rects.trySet(start + (size_t)1, (float)y);
+	rects.trySet(start + (size_t)2, (float)width);
+	rects.trySet(start + (size_t)3, (float)height);
+	rects.trySet(start + (size_t)4, (float)clipX);
+	rects.trySet(start + (size_t)5, (float)clipY);
+	rects.trySet(start + (size_t)6, (float)clipWidth);
+	rects.trySet(start + (size_t)7, (float)clipHeight);
 	*placed = index + 1;
 }
 
@@ -827,21 +856,22 @@ int androidBufferGrowth(int count, bool empty) {
 void androidAddShape(struct BtrcShimControl* button,
 		double kind, double a, double b, double c, double d, double e, double f) {
 	int index = button->shapeCount;
-	if ((unsigned long long)index * 14ULL * (unsigned long long)sizeof(double) > 2147483647ULL) { return; }
+	if ((unsigned long long)index * 2ULL * (unsigned long long)ANDROID_SHAPE_FIELDS * (unsigned long long)sizeof(double) > 2147483647ULL) { return; }
 	int capacity = androidBufferGrowth(index, button->shapes == null);
 	if (capacity > 0) {
-		double* data = (double*)realloc(button->shapes, (size_t)(capacity * 7) * sizeof(double));
+		double* data = (double*)realloc(button->shapes, (size_t)(capacity * ANDROID_SHAPE_FIELDS) * sizeof(double));
 		if (data == null) { return; }
 		button->shapes = data;
 	}
-	double* shape = button->shapes + index * 7;
-	shape[0] = kind;
-	shape[1] = a;
-	shape[2] = b;
-	shape[3] = c;
-	shape[4] = d;
-	shape[5] = e;
-	shape[6] = f;
+	size_t start = (size_t)(index * ANDROID_SHAPE_FIELDS);
+	Span<double> shapes = Span(button->shapes, start + (size_t)ANDROID_SHAPE_FIELDS);
+	shapes.trySet(start + (size_t)0, kind);
+	shapes.trySet(start + (size_t)1, a);
+	shapes.trySet(start + (size_t)2, b);
+	shapes.trySet(start + (size_t)3, c);
+	shapes.trySet(start + (size_t)4, d);
+	shapes.trySet(start + (size_t)5, e);
+	shapes.trySet(start + (size_t)6, f);
 	button->shapeCount = index + 1;
 	button->shapesChanged = true;
 }
@@ -887,8 +917,11 @@ void btrcShimSelectAppend(struct BtrcShimControl* select, const char* title, boo
 	}
 	char* copy = strdup(androidLabel(title, ""));
 	if (copy == null) { return; }
-	select->items[index] = copy;
-	select->itemEnabled[index] = enabled;
+	size_t length = (size_t)index + (size_t)1;
+	Span<char*> namesOut = Span(select->items, length);
+	Span<bool> flags = Span(select->itemEnabled, length);
+	namesOut.trySet((size_t)index, copy);
+	flags.trySet((size_t)index, enabled);
 	select->itemCount = index + 1;
 	select->itemsChanged = true;
 }
@@ -1029,6 +1062,32 @@ int btrcShimWaitEvent(struct BtrcShimEvent* out, int timeoutMilliseconds) {
 
 @noThrow
 int btrcShimPollEvent(struct BtrcShimEvent* out) { return btrcShimWaitEvent(out, 0); }
+
+struct AndroidPointer { bool valid; float inside; float x; float y; };
+@noThrow struct AndroidPointer androidPointer(unsigned int window);
+@noThrow bool androidTextFocused(unsigned int window);
+
+@noThrow
+int btrcShimAutomationDisplay() { return BTRC_SHIM_DISPLAY_ANDROID; }
+
+@noThrow
+int btrcShimTouchCapability() { return BTRC_SHIM_TOUCH_SUPPORTS_DIRECT | BTRC_SHIM_TOUCH_SUPPORTS_INDIRECT; }
+
+@noThrow
+const char* btrcShimTouchLimitation() { return ""; }
+
+@noThrow
+int btrcShimAutomationPointer(unsigned int window, double* x, double* y) {
+	if (!androidAttached()) { return 0; }
+	struct AndroidPointer pointer = androidPointer(window);
+	if (!pointer.valid) { return 0; }
+	if (x != null) { *x = (double)pointer.x; }
+	if (y != null) { *y = (double)pointer.y; }
+	return pointer.inside != 0.0 ? 1 : 0;
+}
+
+@noThrow
+int btrcShimAutomationTextFocused(unsigned int window) { return androidTextFocused(window) ? 1 : 0; }
 
 @noThrow
 unsigned long btrcShimAutomationSerial() {

@@ -16,7 +16,8 @@
 @noThrow int bootstrapPoll(void* endpoint, unsigned int* transferred);
 @noThrow int bootstrapWait(void* endpoint, unsigned int timeout);
 @noThrow bool bootstrapCancel(void* endpoint);
-@noThrow bool bootstrapReleaseHandles(void* endpoint);
+@noThrow int CloseHandle(void* handle);
+@noThrow void** bootstrapEventSlot(void* endpoint);
 @noThrow size_t daemonMaximumBytes();
 @noThrow void daemonBoundInit(void* startup, uint64_t remaining);
 @noThrow int daemonDecode(const unsigned char* bytes, size_t size, void* frame);
@@ -62,6 +63,7 @@ struct WosFailure bootstrapDiagnostic(int reason, uint32_t code) {
 
 struct WosBootstrap {
 	void* endpoint;
+	void* handle;
 	unsigned char* buffer;
 	size_t size;
 	bool reading;
@@ -124,6 +126,16 @@ int bootstrapComplete(struct WosBootstrap* pipe, uint64_t deadline, unsigned int
 	}
 }
 
+// Native open and admission normalize invalid handles before attachment.
+// A failed close retains its slot and makes the owner terminal.
+@noThrow
+bool bootstrapReleaseHandle(void** slot) {
+	if (*slot == null) { return true; }
+	if (CloseHandle(*slot) == 0) { return false; }
+	*slot = null;
+	return true;
+}
+
 @noThrow
 int bootstrapClose(struct WosBootstrap* pipe, uint64_t deadline, void* error) {
 	if (pipe->poisoned) { return bootstrapTransportError(pipe, error, BOOT_POISONED); }
@@ -132,11 +144,12 @@ int bootstrapClose(struct WosBootstrap* pipe, uint64_t deadline, void* error) {
 		unsigned int transferred = 0U;
 		if (bootstrapComplete(pipe, deadline, &transferred, true, error) != 0) { return -1; }
 	}
-	if (!bootstrapReleaseHandles(pipe->endpoint)) {
+	if (!bootstrapReleaseHandle(&pipe->handle) || !bootstrapReleaseHandle(bootstrapEventSlot(pipe->endpoint))) {
 		pipe->poisoned = true;
 		return bootstrapTransportError(pipe, error, BOOT_PIPE_ERROR);
 	}
 	bootstrapDiscard(pipe);
+	free(pipe->endpoint);
 	return 0;
 }
 
@@ -288,11 +301,11 @@ struct BootstrapEndpoints {
 @noThrow bool bootstrapInherited(void* handle);
 @noThrow bool bootstrapCharacter(void* handle);
 @noThrow bool bootstrapUninherit(void* handle);
-@noThrow int bootstrapPipeKind(void* handle, int reading, void* error);
-@noThrow void* bootstrapEndpoint(bool reading);
-@noThrow void bootstrapAttach(void* endpoint, void* handle);
+@noThrow bool bootstrapPipeFlags(void* handle, uint32_t* flags);
+@noThrow bool bootstrapPipeQuery(void* handle, bool access, uint32_t* status, uint32_t* value);
+@noThrow size_t bootstrapEndpointBytes();
+@noThrow struct WosBootstrap* bootstrapFlow(void* endpoint);
 @noThrow bool bootstrapEvent(void* endpoint);
-@noThrow void* bootstrapAbandon(void* endpoint, void* error);
 @noThrow int btrcWinPrivateDescriptor(int directory, void** descriptor);
 @noThrow bool daemonPipeName(unsigned short* name, size_t capacity, const char* prefix, size_t length, uint32_t pid, const unsigned char* nonce);
 @noThrow size_t strlen(const char* text);
@@ -300,11 +313,80 @@ struct BootstrapEndpoints {
 @noThrow void* bootstrapClient(const unsigned short* name);
 @noThrow unsigned int bootstrapClientPid(void* server);
 @noThrow int btrcWinCheckPrivate(void* handle, int pipe);
-@noThrow int bootstrapSecurityError(void* error, int code);
+@noThrow struct WosFailure wosFailure(uint32_t stage, uint32_t domain, uint32_t code);
+@noThrow int wosPublish(void* error, struct WosFailure failure);
+
+enum { BOOT_SERVER = 1, BOOT_MESSAGE = 4, BOOT_READ = 1, BOOT_WRITE = 2, BOOT_SYNC = 48 };
+enum { BOOT_BAD_MODE = 87, BOOT_NO_QUERY = 127 };
+
+@noThrow
+int bootstrapSecurityError(void* error, int code) {
+	return wosPublish(error, wosNative(BTRC_WOS_STAGE_PIPE, (uint32_t)code));
+}
+
+@noThrow
+int bootstrapPipeField(void* handle, bool access, uint32_t* value, void* error) {
+	uint32_t status = 0U;
+	if (!bootstrapPipeQuery(handle, access, &status, value)) { return bootstrapSecurityError(error, BOOT_NO_QUERY); }
+	if (status == 0U) { return 0; }
+	return wosPublish(error, wosFailure(BTRC_WOS_STAGE_PIPE, BTRC_WOS_DOMAIN_NTSTATUS, status));
+}
+
+// Reject the wrong endpoint before querying its mode. Bootstrap requires
+// one-way byte streams whose reads and writes can be cancelled at a deadline.
+@noThrow
+int bootstrapPipeKind(void* handle, bool reading, void* error) {
+	uint32_t flags = 0U;
+	if (!bootstrapPipeFlags(handle, &flags) || (flags & BOOT_MESSAGE) != 0U ||
+		((flags & BOOT_SERVER) != 0U) != reading) {
+		return wosPublish(error, wosRefusal(BTRC_WOS_STAGE_PIPE, BTRC_WOS_ERROR_INVALID_HANDLE));
+	}
+	uint32_t access = 0U;
+	if (bootstrapPipeField(handle, true, &access, error) != 0) { return -1; }
+	uint32_t required = reading ? BOOT_READ : BOOT_WRITE;
+	if ((access & (BOOT_READ | BOOT_WRITE)) != required) {
+		return wosPublish(error, wosRefusal(BTRC_WOS_STAGE_PIPE, BTRC_WOS_ERROR_ACCESS_DENIED));
+	}
+	uint32_t mode = 0U;
+	if (bootstrapPipeField(handle, false, &mode, error) != 0) { return -1; }
+	if ((mode & BOOT_SYNC) != 0U) {
+		return wosPublish(error, wosRefusal(BTRC_WOS_STAGE_PIPE, BOOT_BAD_MODE));
+	}
+	int security = btrcWinCheckPrivate(handle, 1);
+	return security == 0 ? 0 : bootstrapSecurityError(error, security);
+}
 
 @noThrow
 int bootstrapRefuse(void* error, int reason) {
 	return bootstrapError(error, reason, 0U, (const void*)0);
+}
+
+// The operation and its flow live in a single allocation. Windows may
+// still be referencing the operation after a timeout.
+@noThrow
+void* bootstrapEndpoint(bool reading) {
+	void* endpoint = calloc((size_t)1, bootstrapEndpointBytes());
+	if (endpoint != null) {
+		struct WosBootstrap* pipe = bootstrapFlow(endpoint);
+		pipe->endpoint = endpoint;
+		pipe->reading = reading;
+	}
+	return endpoint;
+}
+
+@noThrow
+void bootstrapAttach(void* endpoint, void* handle) {
+	struct WosBootstrap* pipe = bootstrapFlow(endpoint);
+	pipe->handle = handle;
+}
+
+@noThrow
+void* bootstrapAbandon(void* endpoint, void* error) {
+	struct WosBootstrap* pipe = bootstrapFlow(endpoint);
+	if (bootstrapClose(pipe, 0ULL, null) == 0) { return null; }
+	// Keep the original construction diagnostic and report retained ownership.
+	storageOwnership(error, pipe->poisoned ? 2U : 1U);
+	return endpoint;
 }
 
 @noThrow
@@ -324,9 +406,9 @@ int bootstrapAllocate(struct BootstrapEndpoints* endpoints, void* error) {
 @noThrow
 int bootstrapFinish(struct BootstrapEndpoints* endpoints, int status, void* error) {
 	if (status == 0) {
-		bool input = bootstrapEvent(endpoints->reader);
-		bool output = bootstrapEvent(endpoints->writer);
-		if (!input || !output) { status = bootstrapRefuse(error, BOOT_PIPE_ERROR); }
+		if (!bootstrapEvent(endpoints->reader) || !bootstrapEvent(endpoints->writer)) {
+			status = bootstrapRefuse(error, BOOT_PIPE_ERROR);
+		}
 	}
 	if (status != 0) {
 		endpoints->reader = bootstrapAbandon(endpoints->reader, error);
@@ -361,7 +443,7 @@ int bootstrapAdmit(struct BootstrapEndpoints* endpoints, unsigned short* image, 
 		}
 		if (i >= 2 && !bootstrapCharacter(handles[i])) { return bootstrapRefuse(error, BOOT_BAD_STREAM); }
 	}
-	if (bootstrapPipeKind(handles[0], 1, error) != 0 || bootstrapPipeKind(handles[1], 0, error) != 0 ||
+	if (bootstrapPipeKind(handles[0], true, error) != 0 || bootstrapPipeKind(handles[1], false, error) != 0 ||
 		bootstrapAllocate(endpoints, error) != 0) { return -1; }
 	bootstrapAttach(endpoints->reader, handles[0]);
 	bootstrapAttach(endpoints->writer, handles[1]);

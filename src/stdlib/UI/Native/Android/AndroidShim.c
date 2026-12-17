@@ -463,7 +463,6 @@ void btrcShimWindowShowMessage(BtrcShimWindow* window, const char* title, const 
 	BTRC_ANDROID_VOID("windowShowMessage", "(Ljava/lang/String;Ljava/lang/String;)V", btrcAndroidString(env, title), btrcAndroidString(env, message));
 }
 
-/* Frames are presented on the window's surface, never as pictures. */
 unsigned int btrcShimModState(void) {
     if (!btrcAndroidShim) return 0;
     BTRC_ANDROID_CALL(env, "modState", "()I");
@@ -579,31 +578,21 @@ static void androidClosePicker(int id) {
 	BTRC_ANDROID_VOID("fileDialogRelease", "(I)V", (jint)id);
 }
 
-int btrcShimAutomationDisplay(void) { return BTRC_SHIM_DISPLAY_ANDROID; }
-
-int btrcShimTouchCapability(void) { return BTRC_SHIM_TOUCH_SUPPORTS_DIRECT | BTRC_SHIM_TOUCH_SUPPORTS_INDIRECT; }
-const char* btrcShimTouchLimitation(void) { return ""; }
-
-int btrcShimAutomationPointer(unsigned int window, double* x, double* y) {
-	int inside = 0;
+static AndroidPointer androidPointer(unsigned int window) {
+	AndroidPointer result = {0};
 	BTRC_ANDROID_CALL(env, "windowPointer", "(I)[F");
 	jfloatArray where = (*env)->CallStaticObjectMethod(env, btrcAndroidShim, method, (jint)window);
-	if (!btrcAndroidFailed(env) && where != NULL) {
-		jfloat values[3] = {0.0f, 0.0f, 0.0f};
+	if (!btrcAndroidFailed(env) && where != NULL && (*env)->GetArrayLength(env, where) >= 3) {
+		jfloat values[3];
 		(*env)->GetFloatArrayRegion(env, where, 0, 3, values);
-		inside = values[0] != 0.0f ? 1 : 0;
-		*x = values[1];
-		*y = values[2];
+		if (!btrcAndroidFailed(env)) { result = (AndroidPointer){true, values[0], values[1], values[2]}; }
 	}
 	BTRC_ANDROID_DONE(env);
-	return inside;
+	return result;
 }
 
-int btrcShimAutomationTextFocused(unsigned int window) {
-	BTRC_ANDROID_CALL(env, "windowTextFocused", "(I)Z");
-	int focused = (*env)->CallStaticBooleanMethod(env, btrcAndroidShim, method, (jint)window) != JNI_FALSE ? 1 : 0;
-	BTRC_ANDROID_DONE(env);
-	return focused;
+static bool androidTextFocused(unsigned int window) {
+	BTRC_ANDROID_RESULT(jboolean, CallStaticBooleanMethod, "windowTextFocused", "(I)Z", (jint)window);
 }
 
 /* Controls (ShimControls.h). */
@@ -695,14 +684,14 @@ static void androidSetSelect(int handle, int slot, const char* name, int selecte
 #undef BTRC_ANDROID_SCALAR
 #undef BTRC_ANDROID_PROPERTY
 
-static bool androidSendSymbol(BtrcShimControl* control) {
+static bool androidSendSymbol(int handle, double size, const double* data, int length) {
 	bool sent = false;
 	BTRC_ANDROID_CALL(env, "buttonSetSymbol", "(ID[D)V");
-	jdoubleArray shapes = (*env)->NewDoubleArray(env, control->shapeCount * 7);
+	jdoubleArray shapes = (*env)->NewDoubleArray(env, length);
 	if (shapes != NULL) {
-		if (control->shapeCount > 0) { (*env)->SetDoubleArrayRegion(env, shapes, 0, control->shapeCount * 7, control->shapes); }
+		if (length > 0) { (*env)->SetDoubleArrayRegion(env, shapes, 0, length, data); }
 		if (!btrcAndroidFailed(env)) {
-			(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, (jdouble)control->symbolSize, shapes);
+			(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)handle, (jdouble)size, shapes);
 			sent = !btrcAndroidFailed(env);
 		}
 	}
@@ -710,31 +699,32 @@ static bool androidSendSymbol(BtrcShimControl* control) {
 	return sent;
 }
 
-static bool androidSendItems(BtrcShimControl* control) {
-	bool sent = false;
+static bool androidWriteTitle(void* opaque, void* titles, int index, const char* text) {
+	JNIEnv* env = opaque;
+	jstring title = btrcAndroidString(env, text);
+	if (!title) { return false; }
+	(*env)->SetObjectArrayElement(env, titles, index, title);
+	(*env)->DeleteLocalRef(env, title);
+	return !btrcAndroidFailed(env);
+}
+
+static bool androidSendItems(int handle, int count, char** names, const bool* flags) {
+	_Static_assert(sizeof(bool) == sizeof(jboolean), "Android boolean array layout");
 	BTRC_ANDROID_CALL(env, "selectSetItems", "(I[Ljava/lang/String;[Z)V");
 	jclass strings = (*env)->FindClass(env, "java/lang/String");
-	jobjectArray titles = strings == NULL ? NULL : (*env)->NewObjectArray(env, control->itemCount, strings, NULL);
-	jbooleanArray enabled = titles == NULL ? NULL : (*env)->NewBooleanArray(env, control->itemCount);
-	bool ready = enabled != NULL;
-	for (int index = 0; ready && index < control->itemCount; index++) {
-		jstring title = btrcAndroidString(env, control->items[index]);
-		if (title == NULL) { ready = false; break; }
-		(*env)->SetObjectArrayElement(env, titles, index, title);
-		(*env)->DeleteLocalRef(env, title);
-		ready = !btrcAndroidFailed(env);
-	}
-	if (ready && control->itemCount > 0) {
-		_Static_assert(sizeof(bool) == sizeof(jboolean), "Android boolean array layout");
-		(*env)->SetBooleanArrayRegion(env, enabled, 0, control->itemCount, (const jboolean*)control->itemEnabled);
+	jobjectArray titles = strings == NULL ? NULL : (*env)->NewObjectArray(env, count, strings, NULL);
+	jbooleanArray enabled = titles == NULL ? NULL : (*env)->NewBooleanArray(env, count);
+	bool ready = enabled && androidCopyTitles(env, titles, names, count);
+	if (ready && count > 0) {
+		(*env)->SetBooleanArrayRegion(env, enabled, 0, count, (const jboolean*)flags);
 		ready = !btrcAndroidFailed(env);
 	}
 	if (ready) {
-		(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)control->handle, titles, enabled);
-		sent = !btrcAndroidFailed(env);
+		(*env)->CallStaticVoidMethod(env, btrcAndroidShim, method, (jint)handle, titles, enabled);
+		ready = !btrcAndroidFailed(env);
 	}
 	BTRC_ANDROID_DONE(env);
-	return sent;
+	return ready;
 }
 
 static AndroidMeasurement androidMeasure(int handle, int forWidth) {
@@ -749,14 +739,16 @@ static AndroidMeasurement androidMeasure(int handle, int forWidth) {
 /* A window and an embedded host transfer the same packed rectangles. */
 void btrcAndroidSendPlacement(JNIEnv* env, jclass target, jmethodID method, jint id,
 		int count, const int* controls, const float* bounds) {
+	int length = androidPlacementLength(count);
+	if (length < 0) { return; }
 	jintArray handles = (*env)->NewIntArray(env, count);
 	if (handles == NULL) { return; }
-	jfloatArray rectangles = (*env)->NewFloatArray(env, count * 8);
+	jfloatArray rectangles = (*env)->NewFloatArray(env, length);
 	if (rectangles == NULL) { return; }
 	if (count > 0) {
 		(*env)->SetIntArrayRegion(env, handles, 0, count, controls);
 		if ((*env)->ExceptionCheck(env)) { return; }
-		(*env)->SetFloatArrayRegion(env, rectangles, 0, count * 8, bounds);
+		(*env)->SetFloatArrayRegion(env, rectangles, 0, length, bounds);
 		if ((*env)->ExceptionCheck(env)) { return; }
 	}
 	(*env)->CallStaticVoidMethod(env, target, method, id, handles, rectangles);

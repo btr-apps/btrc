@@ -3,6 +3,32 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
+
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
 
 enum {
     WIRE_MESSAGE_LIMIT = 65532,
@@ -18,6 +44,64 @@ enum {
     WIRE_READY = 8
 };
 
+enum {
+    WIRE_PATH_OK,
+    WIRE_PATH_MISSING,
+    WIRE_PATH_LONG
+};
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 {
+    const int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
+
+static inline int wireDisplayPath(btrc_Span_char path, const char* name, const char* directory);
+static inline int wireAddress(btrc_Span_char path, const char* name, const char* directory);
+BtrcWaylandWire* btrcWaylandConnect(void);
+bool btrcWaylandWireFail(BtrcWaylandWire* wire, const char* message);
 uint32_t btrcWaylandUint(BtrcWaylandEvent* event);
 int32_t btrcWaylandInt(BtrcWaylandEvent* event);
 static inline size_t wireAligned(size_t length);
@@ -38,8 +122,132 @@ static inline bool wireQueue(BtrcWaylandWire* wire, Request* request, const char
 static inline bool wireNeedsFd(const Object* target, unsigned int opcode);
 bool btrcWaylandDispatchObject(BtrcWaylandWire* wire, uint32_t id, unsigned int opcode, const unsigned char* bytes, size_t size);
 static inline bool dispatchFrames(BtrcWaylandWire* wire);
+static inline int wireDescriptor(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes);
+static inline bool wireCollect(BtrcWaylandWire* wire, const unsigned char* data, size_t length);
+static inline bool receiveFrames(BtrcWaylandWire* wire);
 int btrcWaylandPoll(BtrcWaylandWire* wire, int timeout);
+static inline bool wireRoundtripDone(bool* done, uint32_t id, unsigned int opcode, BtrcWaylandEvent* event);
 bool btrcWaylandRoundtrip(BtrcWaylandWire* wire, int timeout);
+static inline bool WirePolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline bool WirePolicy___btrc_span_copy_from_btrc_Span_int(btrc_Span_int dst, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 src);
+static inline bool WirePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 WirePolicy___btrc_span_rt_as_bytes_btrc_Span_int(btrc_Span_int span);
+static inline btrc_Span_char WirePolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
+static inline btrc_Span_int WirePolicy___btrc_span_try_slice_btrc_Span_int(btrc_Span_int span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 WirePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 WirePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok);
+
+static inline int wireDisplayPath(btrc_Span_char path, const char* name, const char* directory) {
+    size_t start = 0;
+    if (name[0] != '/') {
+        if ((!directory) || (directory[0] != '/')) {
+            return WIRE_PATH_MISSING;
+        }
+        (void)((start = strnlen(directory, path.length)));
+        btrc_Span_char __btrc_call_operand_1;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_2;
+        bool __btrc_call_result_3;
+        btrc_Span_char __btrc_span_4;
+        size_t __btrc_span_index_5;
+        bool __btrc_cond_value_6;
+        __btrc_cond_value_6 = (!(!(start >= path.length)));
+        if (!__btrc_cond_value_6) {
+            (void)((__btrc_call_operand_1 = WirePolicy___btrc_span_try_slice_btrc_Span_char(path, ((size_t)0), start, NULL)));
+            (void)((__btrc_call_operand_2 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = directory, .length = start}));
+            (void)((__btrc_call_result_3 = WirePolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_1, __btrc_call_operand_2)));
+            __btrc_cond_value_6 = (!(!(!__btrc_call_result_3)));
+        }
+        if (__btrc_cond_value_6 || (!((__btrc_span_4 = path), (__btrc_span_index_5 = start), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = ((char)'/')), true) : false)))) {
+            return WIRE_PATH_LONG;
+        }
+        (void)((start++));
+    }
+    size_t length = strnlen(name, (path.length - start));
+    if (length >= (path.length - start)) {
+        return WIRE_PATH_LONG;
+    }
+    (void)((length++));
+    btrc_Span_char __btrc_call_operand_7;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_8;
+    bool __btrc_call_result_9;
+    (void)((__btrc_call_operand_7 = WirePolicy___btrc_span_try_slice_btrc_Span_char(path, start, length, NULL)));
+    (void)((__btrc_call_operand_8 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = name, .length = length}));
+    (void)((__btrc_call_result_9 = WirePolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_7, __btrc_call_operand_8)));
+    if (!__btrc_call_result_9) {
+        return WIRE_PATH_LONG;
+    }
+    return WIRE_PATH_OK;
+}
+
+static inline int wireAddress(btrc_Span_char path, const char* name, const char* directory) {
+    if ((!name) || (((int)name[0]) == ((int)0))) {
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = wireDisplayPath(path, "wayland-0", directory)));
+        return __btrc_call_result_1;
+    }
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = wireDisplayPath(path, name, directory)));
+    return __btrc_call_result_2;
+}
+
+BtrcWaylandWire* btrcWaylandConnect(void) {
+    BtrcWaylandWire* wire = ((BtrcWaylandWire*)calloc(((size_t)1), sizeof(BtrcWaylandWire)));
+    if (!wire) {
+        return NULL;
+    }
+    BtrcWaylandWire* __btrc_call_operand_1;
+    int __btrc_call_result_2;
+    (void)((__btrc_call_operand_1 = wire));
+    int __btrc_call_result_3;
+    (void)((__btrc_call_result_3 = connectSocket()));
+    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->socket = __btrc_call_result_3)));
+    (void)(__btrc_call_result_2);
+    (void)((wire->wake = (-1)));
+    (void)((wire->auxiliary = (-1)));
+    if (wire->socket >= 0) {
+        BtrcWaylandWire* __btrc_call_operand_4;
+        int __btrc_call_result_5;
+        (void)((__btrc_call_operand_4 = wire));
+        int __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = wireOpenWake(wire->socket)));
+        (void)((__btrc_call_result_5 = (__btrc_call_operand_4->wake = __btrc_call_result_6)));
+        (void)(__btrc_call_result_5);
+    }
+    if (wire->wake >= 0) {
+        (void)((wire->capacity = 32U));
+        BtrcWaylandWire* __btrc_call_operand_7;
+        Object* __btrc_call_result_8;
+        (void)(((__btrc_call_operand_7 = wire), (__btrc_call_result_8 = (__btrc_call_operand_7->objects = ((Object*)calloc(((size_t)wire->capacity), sizeof(Object))))), __btrc_call_result_8));
+    }
+    if (!wire->objects) {
+        (void)(wireAbortConnect(wire));
+        return NULL;
+    }
+    (void)((wire->used = 2U));
+    (void)(wireDisplayObject(wire));
+    return wire;
+}
+
+bool btrcWaylandWireFail(BtrcWaylandWire* wire, const char* message) {
+    btrc_Span_char error = (btrc_Span_char){.data = wire->error, .length = ((size_t)256)};
+    btrc_Span_char __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    char __btrc_span_fallback_3;
+    if (((int)((__btrc_span_1 = error), (__btrc_span_index_2 = 0), (__btrc_span_fallback_3 = ((char)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))) == ((int)0)) {
+        size_t length = strnlen(message, (error.length - ((size_t)1)));
+        btrc_Span_char __btrc_call_operand_4;
+        btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_5;
+        bool __btrc_call_result_6;
+        (void)((__btrc_call_operand_4 = WirePolicy___btrc_span_try_slice_btrc_Span_char(error, ((size_t)0), length, NULL)));
+        (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = message, .length = length}));
+        (void)((__btrc_call_result_6 = WirePolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_4, __btrc_call_operand_5)));
+        (void)(__btrc_call_result_6);
+        btrc_Span_char __btrc_span_7;
+        size_t __btrc_span_index_8;
+        (void)(((__btrc_span_7 = error), (__btrc_span_index_8 = length), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = ((char)0)), true) : false)));
+    }
+    return false;
+}
 
 uint32_t btrcWaylandUint(BtrcWaylandEvent* event) {
     uint32_t result = 0U;
@@ -100,9 +308,21 @@ int btrcWaylandFd(BtrcWaylandEvent* event) {
         (void)((event->valid = false));
         return (-1);
     }
-    int fd = wire->fds[0];
+    btrc_Span_int descriptors = (btrc_Span_int){.data = wire->fds, .length = ((size_t)64)};
+    btrc_Span_int __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    int __btrc_span_fallback_3;
+    int fd = ((__btrc_span_1 = descriptors), (__btrc_span_index_2 = 0), (__btrc_span_fallback_3 = (-1)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
     (void)((wire->fdCount--));
-    (void)(memmove(wire->fds, (wire->fds + 1), (wire->fdCount * sizeof(int))));
+    btrc_Span_int __btrc_call_operand_4;
+    btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 __btrc_call_operand_6;
+    bool __btrc_call_result_7;
+    btrc_Span_int __btrc_span_ro_5;
+    (void)((__btrc_call_operand_4 = WirePolicy___btrc_span_try_slice_btrc_Span_int(descriptors, ((size_t)0), wire->fdCount, NULL)));
+    (void)((__btrc_span_ro_5 = WirePolicy___btrc_span_try_slice_btrc_Span_int(descriptors, ((size_t)1), wire->fdCount, NULL)));
+    (void)((__btrc_call_operand_6 = (btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0){.data = __btrc_span_ro_5.data, .length = __btrc_span_ro_5.length}));
+    (void)((__btrc_call_result_7 = WirePolicy___btrc_span_copy_from_btrc_Span_int(__btrc_call_operand_4, __btrc_call_operand_6)));
+    (void)(__btrc_call_result_7);
     return fd;
 }
 
@@ -537,9 +757,91 @@ static inline bool dispatchFrames(BtrcWaylandWire* wire) {
         size_t __btrc_update_rhs_9;
         size_t __btrc_update_new_10;
         (void)(((__btrc_update_old_8 = wire->length), (__btrc_update_rhs_9 = at), (__btrc_update_new_10 = (__btrc_update_old_8 - __btrc_update_rhs_9)), (wire->length = __btrc_update_new_10), __btrc_update_new_10));
-        (void)(memmove(wire->input, (wire->input + at), wire->length));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 input = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = wire->input, .length = ((size_t)131064)};
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_11;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_13;
+        bool __btrc_call_result_14;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_ro_12;
+        (void)((__btrc_call_operand_11 = WirePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(input, ((size_t)0), wire->length, NULL)));
+        (void)((__btrc_span_ro_12 = WirePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(input, at, wire->length, NULL)));
+        (void)((__btrc_call_operand_13 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = __btrc_span_ro_12.data, .length = __btrc_span_ro_12.length}));
+        (void)((__btrc_call_result_14 = WirePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_11, __btrc_call_operand_13)));
+        (void)(__btrc_call_result_14);
     }
     return true;
+}
+
+static inline int wireDescriptor(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes) {
+    if (bytes.length != sizeof(int)) {
+        return (-1);
+    }
+    int descriptor[1];
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_1;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_2;
+    bool __btrc_call_result_3;
+    if (!((__btrc_call_operand_1 = WirePolicy___btrc_span_rt_as_bytes_btrc_Span_int((btrc_Span_int){.data = descriptor, .length = ((size_t)1)})), (__btrc_call_operand_2 = bytes), (__btrc_call_result_3 = WirePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(__btrc_call_operand_1, __btrc_call_operand_2)), __btrc_call_result_3)) {
+        return (-1);
+    }
+    return descriptor[0];
+}
+
+static inline bool wireCollect(BtrcWaylandWire* wire, const unsigned char* data, size_t length) {
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = data, .length = length};
+    btrc_Span_int descriptors = (btrc_Span_int){.data = wire->fds, .length = ((size_t)64)};
+    bool complete = true;
+    size_t at = 0;
+    while ((bytes.length - at) >= sizeof(int)) {
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = WirePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(bytes, at, sizeof(int), NULL)));
+        int descriptor = wireDescriptor(__btrc_call_result_1);
+        if (descriptor < 0) {
+            (void)((complete = false));
+        } else {
+            btrc_Span_int __btrc_span_2;
+            size_t __btrc_span_index_3;
+            if ((__btrc_span_2 = descriptors), (__btrc_span_index_3 = wire->fdCount), (((__btrc_span_2.data != NULL) && (__btrc_span_index_3 < __btrc_span_2.length)) ? ((__btrc_span_2.data[__btrc_span_index_3] = descriptor), true) : false)) {
+                (void)((wire->fdCount++));
+            } else {
+                (void)(close(descriptor));
+                (void)((complete = false));
+            }
+        }
+        size_t __btrc_update_old_4;
+        size_t __btrc_update_rhs_5;
+        size_t __btrc_update_new_6;
+        (void)(((__btrc_update_old_4 = at), (__btrc_update_rhs_5 = sizeof(int)), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (at = __btrc_update_new_6), __btrc_update_new_6));
+    }
+    return (complete && (at == bytes.length));
+}
+
+static inline bool receiveFrames(BtrcWaylandWire* wire) {
+    if (wire->length >= sizeof(wire->input)) {
+        bool __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = btrcWaylandWireFail(wire, "incomplete Wayland message filled input buffer")));
+        return __btrc_call_result_1;
+    }
+    bool overflow = false;
+    intptr_t count = wireReceive(wire, (&overflow));
+    if (((intptr_t)count) < ((intptr_t)0)) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = btrcWaylandWireFail(wire, "Wayland compositor disconnected")));
+        return __btrc_call_result_2;
+    }
+    if (((intptr_t)count) == ((intptr_t)0)) {
+        return true;
+    }
+    if (overflow) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = btrcWaylandWireFail(wire, "too many Wayland descriptors")));
+        return __btrc_call_result_3;
+    }
+    size_t __btrc_update_old_4;
+    size_t __btrc_update_rhs_5;
+    size_t __btrc_update_new_6;
+    (void)(((__btrc_update_old_4 = wire->length), (__btrc_update_rhs_5 = ((size_t)count)), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (wire->length = __btrc_update_new_6), __btrc_update_new_6));
+    bool __btrc_call_result_7;
+    (void)((__btrc_call_result_7 = dispatchFrames(wire)));
+    return __btrc_call_result_7;
 }
 
 int btrcWaylandPoll(BtrcWaylandWire* wire, int timeout) {
@@ -594,38 +896,155 @@ int btrcWaylandPoll(BtrcWaylandWire* wire, int timeout) {
     return 1;
 }
 
+static inline bool wireRoundtripDone(bool* done, uint32_t id, unsigned int opcode, BtrcWaylandEvent* event) {
+    if (opcode != 0U) {
+        return false;
+    }
+    (void)(btrcWaylandUint(event));
+    (void)(((*done) = true));
+    (void)(btrcWaylandRetire(event->wire, id));
+    return true;
+}
+
 bool btrcWaylandRoundtrip(BtrcWaylandWire* wire, int timeout) {
     bool done = false;
-    uint32_t callback = wireSync(wire, (&done));
+    uint32_t callback = wireCallback(wire, (&done));
     if (((unsigned int)callback) == ((unsigned int)0U)) {
         return false;
     }
-    long long __btrc_call_operand_1;
-    int __btrc_call_operand_2;
-    long long __btrc_call_result_3;
-    (void)((__btrc_call_operand_1 = btrcWaylandMilliseconds()));
-    (void)((__btrc_call_operand_2 = timeout));
-    (void)((__btrc_call_result_3 = (__btrc_call_operand_1 + __btrc_call_operand_2)));
-    long long deadline = __btrc_call_result_3;
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = wireSendSync(wire, callback)));
+    if (!__btrc_call_result_1) {
+        (void)(btrcWaylandRetire(wire, callback));
+        return false;
+    }
+    long long __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    long long __btrc_call_result_4;
+    (void)((__btrc_call_operand_2 = btrcWaylandMilliseconds()));
+    (void)((__btrc_call_operand_3 = timeout));
+    (void)((__btrc_call_result_4 = (__btrc_call_operand_2 + __btrc_call_operand_3)));
+    long long deadline = __btrc_call_result_4;
     while (!done) {
-        long long __btrc_call_operand_4;
         long long __btrc_call_operand_5;
-        long long __btrc_call_result_6;
-        (void)((__btrc_call_operand_4 = deadline));
-        (void)((__btrc_call_operand_5 = btrcWaylandMilliseconds()));
-        (void)((__btrc_call_result_6 = (__btrc_call_operand_4 - __btrc_call_operand_5)));
-        long long remaining = __btrc_call_result_6;
-        bool __btrc_cond_value_7;
-        __btrc_cond_value_7 = (!(!(((long long)remaining) <= ((long long)0))));
-        if (!__btrc_cond_value_7) {
-            int __btrc_call_result_8;
-            (void)((__btrc_call_result_8 = btrcWaylandPoll(wire, ((int)remaining))));
-            __btrc_cond_value_7 = (!(!(__btrc_call_result_8 < 0)));
+        long long __btrc_call_operand_6;
+        long long __btrc_call_result_7;
+        (void)((__btrc_call_operand_5 = deadline));
+        (void)((__btrc_call_operand_6 = btrcWaylandMilliseconds()));
+        (void)((__btrc_call_result_7 = (__btrc_call_operand_5 - __btrc_call_operand_6)));
+        long long remaining = __btrc_call_result_7;
+        bool __btrc_cond_value_8;
+        __btrc_cond_value_8 = (!(!(((long long)remaining) <= ((long long)0))));
+        if (!__btrc_cond_value_8) {
+            int __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = btrcWaylandPoll(wire, ((int)remaining))));
+            __btrc_cond_value_8 = (!(!(__btrc_call_result_9 < 0)));
         }
-        if (__btrc_cond_value_7) {
+        if (__btrc_cond_value_8) {
             (void)(btrcWaylandRetire(wire, callback));
             return false;
         }
     }
     return true;
+}
+
+static inline bool WirePolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline bool WirePolicy___btrc_span_copy_from_btrc_Span_int(btrc_Span_int dst, btrc_ZQgb8_5370616ek1t21_b6_696e74p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(int))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(int))));
+    return true;
+}
+
+static inline bool WirePolicy___btrc_span_copy_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 dst, btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(unsigned char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(unsigned char))));
+    return true;
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 WirePolicy___btrc_span_rt_as_bytes_btrc_Span_int(btrc_Span_int span) {
+    if (((span.data == NULL) && (span.length != 0)) || (span.length > (((size_t)(-1)) / sizeof(int)))) {
+        (void)(__builtin_trap());
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((unsigned char*)((void*)span.data)), .length = (span.length * sizeof(int))};
+}
+
+static inline btrc_Span_char WirePolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_Span_int WirePolicy___btrc_span_try_slice_btrc_Span_int(btrc_Span_int span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_int){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_int){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 WirePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 WirePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

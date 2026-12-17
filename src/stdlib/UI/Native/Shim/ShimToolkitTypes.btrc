@@ -1,0 +1,491 @@
+// Toolkit ABI. Field order also determines the native forwarding and builtin tables.
+struct BtrcGpuSurfaceSource;
+struct BtrcShimAccessible;
+struct BtrcShimAccessibleView;
+struct BtrcShimChildSurface;
+struct BtrcShimControl;
+struct BtrcShimEvent;
+struct BtrcShimExposed;
+struct BtrcShimExternalMethods;
+struct BtrcShimFileDialog;
+struct BtrcShimFolderDialog;
+struct BtrcShimMenu;
+struct BtrcShimWindow;
+struct BtrcShimWindowExport;
+
+struct BtrcShimCoreFamily {
+	unsigned int size;
+	CFunction<bool> init;
+	CFunction<const char*> error;
+	CFunction<void, bool> setDarkAppearance;
+	CFunction<void, CFunction<void, unsigned int, int, int>> setLiveResizeCallback;
+	CFunction<bool> isMainThread;
+	CFunction<unsigned long long> ticksNS;
+	CFunction<struct BtrcShimWindow*, const char*, int, int> windowCreate;
+	CFunction<void, struct BtrcShimWindow*> windowDestroy;
+	CFunction<unsigned int, struct BtrcShimWindow*> windowId;
+	CFunction<bool, struct BtrcShimWindow*> windowShow;
+	CFunction<bool, struct BtrcShimWindow*, struct BtrcShimWindow*> windowPresentSheet;
+	CFunction<bool, struct BtrcShimWindow*> windowHide;
+	CFunction<bool, struct BtrcShimWindow*> windowIsHidden;
+	CFunction<bool, struct BtrcShimWindow*> windowIsMinimized;
+	CFunction<void, struct BtrcShimWindow*, const char*> windowSetTitle;
+	CFunction<void, struct BtrcShimWindow*, int, int> windowSetSize;
+	CFunction<void, struct BtrcShimWindow*, int, int> windowSetMinimumSize;
+	CFunction<void, struct BtrcShimWindow*, bool> windowSetDarkAppearance;
+	CFunction<void, struct BtrcShimWindow*> windowInheritAppearance;
+	CFunction<int, struct BtrcShimWindow*> windowWidth;
+	CFunction<int, struct BtrcShimWindow*> windowHeight;
+	CFunction<int, struct BtrcShimWindow*> windowPixelWidth;
+	CFunction<int, struct BtrcShimWindow*> windowPixelHeight;
+	CFunction<double, struct BtrcShimWindow*> windowPixelDensity;
+	CFunction<int, struct BtrcShimWindow*> windowRefreshRateMillihertz;
+	CFunction<long long, struct BtrcShimWindow*> windowDisplayId;
+	CFunction<void, struct BtrcShimWindow*, double*, double*, double*, double*> windowSafeAreaInsets;
+	CFunction<int> inputModality;
+	CFunction<void, struct BtrcShimWindow*, bool> windowSetDisplayFrameActive;
+	CFunction<void, struct BtrcShimWindow*, int> windowSetCursor;
+	CFunction<bool, struct BtrcShimWindow*, const unsigned char*, int, int, int, int, double> windowSetPixelCursor;
+	CFunction<bool, struct BtrcShimWindow*, int> windowSupportsMode;
+	CFunction<void, struct BtrcShimWindow*, int, bool> windowRequestMode;
+	CFunction<bool, struct BtrcShimWindow*, int> windowModeActive;
+	CFunction<void, struct BtrcShimWindow*, const char*, const char*> windowShowMessage;
+	CFunction<int, struct BtrcShimWindow*, const char*, const char*, const char*, int> windowConfirm;
+	CFunction<char*, struct BtrcShimWindow*, const char*, const char*, const char*, const char*, const char*, const char*> windowPrompt;
+	CFunction<void, struct BtrcShimWindow*> windowBeginBatchUpdates;
+	CFunction<void, struct BtrcShimWindow*> windowEndBatchUpdates;
+	CFunction<void, struct BtrcShimWindow*, bool> windowSetExtendedDynamicRange;
+	CFunction<double, struct BtrcShimWindow*> windowCurrentEdrHeadroom;
+	CFunction<double, struct BtrcShimWindow*> windowPotentialEdrHeadroom;
+	CFunction<void, struct BtrcShimWindow*, int> windowSetColorSpace;
+	CFunction<bool, struct BtrcShimWindow*> windowSupportsSoftware;
+	CFunction<bool, struct BtrcShimWindow*> windowShowsPictures;
+	CFunction<void, struct BtrcShimWindow*, const unsigned char*, int, int> windowShowPicture;
+	CFunction<void, struct BtrcShimWindow*> windowStartTextInput;
+	CFunction<void, struct BtrcShimWindow*> windowStopTextInput;
+	CFunction<bool, struct BtrcShimWindow*> windowTextInputActive;
+	CFunction<void, struct BtrcShimWindow*> windowClearComposition;
+	CFunction<void, struct BtrcShimWindow*, int, int, int, int> windowSetTextInputArea;
+	CFunction<bool> hasMenuBar;
+	CFunction<bool> hasContextMenus;
+	CFunction<bool, struct BtrcShimMenu*, struct BtrcShimWindow*, double, double> menuPresent;
+	CFunction<unsigned int> modState;
+	CFunction<int> touchCapability;
+	CFunction<const char*> touchLimitation;
+	CFunction<bool, const char*> setClipboardText;
+	CFunction<bool> hasClipboardText;
+	CFunction<unsigned char*, const char*, double, bool, int, int*, int*> rasterizeText;
+	CFunction<void, unsigned char*> freePixels;
+	CFunction<char*> getClipboardText;
+	CFunction<void, char*> free;
+	CFunction<int, struct BtrcShimEvent*> pollEvent;
+	CFunction<int, struct BtrcShimEvent*, int> waitEvent;
+	CFunction<bool> pushWake;
+	CFunction<bool> applicationActivate;
+	CFunction<struct BtrcShimFolderDialog*, struct BtrcShimWindow*, const char*, const char*> folderDialogOpen;
+	CFunction<int, struct BtrcShimFolderDialog*> folderDialogState;
+	CFunction<const char*, const struct BtrcShimFolderDialog*> folderDialogPath;
+	CFunction<void, struct BtrcShimFolderDialog*> folderDialogRelease;
+	CFunction<struct BtrcShimFileDialog*, struct BtrcShimWindow*, int, const char*, const char*, const char*, const char*, bool> fileDialogOpen;
+	CFunction<int, struct BtrcShimFileDialog*> fileDialogState;
+	CFunction<int, const struct BtrcShimFileDialog*> fileDialogPathCount;
+	CFunction<const char*, const struct BtrcShimFileDialog*, int> fileDialogPathAt;
+	CFunction<void, struct BtrcShimFileDialog*> fileDialogRelease;
+	CFunction<int> automationDisplay;
+	CFunction<unsigned int, const char*> windowNamed;
+	CFunction<unsigned long> automationSerial;
+	CFunction<int, unsigned long, int> automationAwait;
+	CFunction<int, unsigned int, double*, double*> automationPointer;
+	CFunction<int> automationWindows;
+	CFunction<int, unsigned int> automationTextFocused;
+	CFunction<bool, unsigned int, double, double, int, int> injectClick;
+	CFunction<bool, unsigned int, double, double, double, double, int> injectDrag;
+	CFunction<bool, unsigned int, double, double, double, double, bool> injectScroll;
+	CFunction<bool, unsigned int, double, double, double, double, int> injectTwoFingerSwipe;
+	CFunction<bool, unsigned int, double, double, double, int> injectPinch;
+	CFunction<bool, unsigned int, const char*, const char*, unsigned int> injectKey;
+	CFunction<unsigned char*, unsigned int, int*, int*> captureWindowRgba;
+	CFunction<void, struct BtrcShimMenu*> menuDismiss;
+};
+
+struct BtrcShimControlsFamily {
+	unsigned int size;
+	CFunction<void, struct BtrcShimControl*> controlDestroy;
+	CFunction<void, struct BtrcShimControl*, bool> controlSetEnabled;
+	CFunction<void, struct BtrcShimControl*, const char*> controlSetToolTip;
+	CFunction<void, struct BtrcShimControl*, const char*> controlSetAccessibilityLabel;
+	CFunction<void, struct BtrcShimControl*> controlFocus;
+	CFunction<void, struct BtrcShimControl*, double, bool> controlSetFont;
+	CFunction<int, struct BtrcShimControl*> controlNaturalWidth;
+	CFunction<int, struct BtrcShimControl*> controlNaturalHeight;
+	CFunction<int, struct BtrcShimControl*, int> controlNaturalHeightFor;
+	CFunction<void, struct BtrcShimWindow*> windowBeginPlacement;
+	CFunction<void, struct BtrcShimWindow*, struct BtrcShimControl*, double, double, double, double, double, double, double, double> windowPlace;
+	CFunction<void, struct BtrcShimWindow*, double, double, double, double, double, double, double, double> windowPlaceHole;
+	CFunction<void, struct BtrcShimWindow*> windowEndPlacement;
+	CFunction<bool, struct BtrcShimWindow*, unsigned char*, int, int> windowDrawControls;
+	CFunction<struct BtrcShimControl*, unsigned int, const char*> buttonCreate;
+	CFunction<void, struct BtrcShimControl*, const char*> buttonSetTitle;
+	CFunction<void, struct BtrcShimControl*, bool> buttonSetCentered;
+	CFunction<void, struct BtrcShimControl*, double> buttonBeginSymbol;
+	CFunction<void, struct BtrcShimControl*, double, double, double, double, double> buttonSymbolLine;
+	CFunction<void, struct BtrcShimControl*, double, double, double, double, double, double> buttonSymbolTriangle;
+	CFunction<void, struct BtrcShimControl*, double, double, double, double, double, double> buttonSymbolRectangle;
+	CFunction<void, struct BtrcShimControl*, double, double, double, double> buttonSymbolCircle;
+	CFunction<void, struct BtrcShimControl*, bool> buttonSetBordered;
+	CFunction<void, struct BtrcShimControl*, bool> buttonSetSelected;
+	CFunction<void, struct BtrcShimControl*, bool> buttonSetTransparent;
+	CFunction<void, struct BtrcShimControl*, int> buttonSetRole;
+	CFunction<struct BtrcShimControl*, unsigned int, const char*> labelCreate;
+	CFunction<void, struct BtrcShimControl*, const char*> labelSetText;
+	CFunction<void, struct BtrcShimControl*, bool> labelSetSecondary;
+	CFunction<void, struct BtrcShimControl*, bool> labelSetCentered;
+	CFunction<void, struct BtrcShimControl*, bool> labelSetWrapping;
+	CFunction<void, struct BtrcShimControl*, bool> labelSetMonospacedDigits;
+	CFunction<void, struct BtrcShimControl*, bool, int, int, int, int> labelSetColor;
+	CFunction<void, struct BtrcShimControl*, int> labelSetAlignment;
+	CFunction<struct BtrcShimControl*, unsigned int> spinnerCreate;
+	CFunction<void, struct BtrcShimControl*, bool> spinnerSetRunning;
+	CFunction<void, struct BtrcShimControl*, bool, int, int, int, int> spinnerSetColor;
+	CFunction<struct BtrcShimControl*, unsigned int, double, double> levelCreate;
+	CFunction<void, struct BtrcShimControl*, double> levelSetValue;
+	CFunction<struct BtrcShimControl*, unsigned int> sliderCreate;
+	CFunction<void, struct BtrcShimControl*, double, double, double, double> sliderSet;
+	CFunction<void, struct BtrcShimControl*, bool, int, int, int, int> sliderSetAccentColor;
+	CFunction<void, struct BtrcShimControl*, bool, int, int, int, int> sliderSetTrackColor;
+	CFunction<struct BtrcShimControl*, unsigned int> selectCreate;
+	CFunction<void, struct BtrcShimControl*> selectClear;
+	CFunction<void, struct BtrcShimControl*, const char*, bool> selectAppend;
+	CFunction<void, struct BtrcShimControl*, int, const char*, bool> selectShow;
+	CFunction<void, struct BtrcShimControl*> selectDismiss;
+	CFunction<int, struct BtrcShimControl*> selectNaturalWidth;
+	CFunction<struct BtrcShimControl*, unsigned int, const char*, const char*> textCreate;
+	CFunction<void, struct BtrcShimControl*, const char*> textSet;
+	CFunction<void, struct BtrcShimControl*, const char*> textSetPlaceholder;
+	CFunction<void, struct BtrcShimControl*, int> textSetAlignment;
+	CFunction<void, struct BtrcShimControl*, bool> textSetBorderless;
+	CFunction<struct BtrcShimControl*, unsigned int> pictureCreate;
+	CFunction<void, struct BtrcShimControl*, const unsigned char*, int, int> pictureSet;
+	CFunction<struct BtrcShimControl*, unsigned int> fillCreate;
+	CFunction<void, struct BtrcShimControl*, int, int, int, int, double> fillSet;
+	CFunction<void, struct BtrcShimControl*, int, int, int, int, double> fillSetBorder;
+	CFunction<struct BtrcShimControl*, unsigned int, bool> scrollbarCreate;
+	CFunction<void, struct BtrcShimControl*, double, double, double> scrollbarSet;
+};
+
+struct BtrcShimSurfaceFamily {
+	unsigned int size;
+	CFunction<bool, struct BtrcShimWindow*, struct BtrcGpuSurfaceSource*> windowSurfaceSource;
+};
+
+struct BtrcShimCanvasFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, unsigned int> canvasCreate;
+	CFunction<void, struct BtrcShimControl*> canvasBegin;
+	CFunction<void, struct BtrcShimControl*, double> canvasNumber;
+	CFunction<void, struct BtrcShimControl*, const unsigned char*, int, int> canvasImage;
+	CFunction<bool, struct BtrcShimControl*> canvasEnd;
+};
+
+struct BtrcShimMaterialFamily {
+	unsigned int size;
+	CFunction<const char*> materialLimitation;
+	CFunction<struct BtrcShimControl*, unsigned int, int> materialCreate;
+	CFunction<bool, struct BtrcShimControl*> materialIsGlass;
+	CFunction<bool, struct BtrcShimControl*, double, double, double, double> materialSetTint;
+	CFunction<void, struct BtrcShimControl*, double> materialSetCornerRadius;
+};
+
+struct BtrcShimSharedFrameFamily {
+	unsigned int size;
+	CFunction<const char*> frameTransport;
+	CFunction<struct BtrcShimControl*, unsigned int> frameCreate;
+	CFunction<const char*, struct BtrcShimControl*, int> frameListen;
+	CFunction<void, struct BtrcShimControl*> frameDisconnect;
+	CFunction<bool, struct BtrcShimControl*> framePresent;
+	CFunction<void, struct BtrcShimControl*, bool, unsigned int> frameAnnounce;
+	CFunction<bool, struct BtrcShimControl*> frameTakeAnnouncement;
+	CFunction<int, struct BtrcShimControl*> frameWidth;
+	CFunction<int, struct BtrcShimControl*> frameHeight;
+};
+
+struct BtrcShimAccessibilityFamily {
+	unsigned int size;
+	CFunction<void, struct BtrcShimWindow*, unsigned int, float, float, float, float> accessibilityBegin;
+	CFunction<void, struct BtrcShimWindow*, unsigned int, long long, long long, int, const char*, const char*, const char*, float, float, float, float, unsigned int, double, double, double> accessibilityAdd;
+	CFunction<bool, struct BtrcShimWindow*, unsigned int> accessibilityCommit;
+	CFunction<void, struct BtrcShimWindow*, const char*, bool> accessibilityAnnounce;
+	CFunction<void, struct BtrcShimWindow*, unsigned int> accessibilityRemove;
+	CFunction<const char*> accessibilityPlatformName;
+	CFunction<int, struct BtrcShimWindow*, unsigned int> accessibilityExposedCount;
+	CFunction<bool, struct BtrcShimWindow*, unsigned int, int> accessibilityRead;
+	CFunction<const char*> accessibilityReadRole;
+	CFunction<const char*> accessibilityReadSubrole;
+	CFunction<const char*> accessibilityReadLabel;
+	CFunction<const char*> accessibilityReadValue;
+	CFunction<int> accessibilityReadDepth;
+	CFunction<bool> accessibilityReadEnabled;
+	CFunction<bool> accessibilityReadFocused;
+	CFunction<double> accessibilityReadX;
+	CFunction<double> accessibilityReadY;
+	CFunction<double> accessibilityReadWidth;
+	CFunction<double> accessibilityReadHeight;
+	CFunction<bool, struct BtrcShimWindow*, unsigned int, int, int> accessibilityPerform;
+	CFunction<long long, struct BtrcShimWindow*, unsigned int, double, double> accessibilityKeyAt;
+	CFunction<bool, struct BtrcShimWindow*, const char*> windowDeliverText;
+	CFunction<bool, struct BtrcShimWindow*, const char*, int, int> windowDeliverComposition;
+	CFunction<bool, struct BtrcShimWindow*, const char*> windowDeliverCommand;
+	CFunction<bool, struct BtrcShimWindow*, const char*, int> windowDeliverKey;
+	CFunction<double, struct BtrcShimWindow*, int> windowTextInputCaret;
+	CFunction<const char*> textInputPlatformName;
+};
+
+struct BtrcShimExternalFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, unsigned int, void*, const struct BtrcShimExternalMethods*> externalCreate;
+	CFunction<void*, struct BtrcShimControl*> externalState;
+	CFunction<void, struct BtrcShimControl*> externalMarkDirty;
+	CFunction<void, struct BtrcShimControl*, unsigned int, int, const char*> externalPushText;
+	CFunction<void, CFunction<int, void*>, void*> externalRegisterPoller;
+	CFunction<bool, struct BtrcShimControl*, void*> externalAdoptWidget;
+};
+
+struct BtrcShimPortalFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimWindowExport*, struct BtrcShimWindow*> portalExport;
+	CFunction<const char*, struct BtrcShimWindowExport*> portalIdentifier;
+	CFunction<void, struct BtrcShimWindowExport*> portalRelease;
+};
+
+struct BtrcShimHostFamily {
+	unsigned int size;
+	CFunction<void, struct BtrcShimControl*> hostBeginPlacement;
+	CFunction<void, struct BtrcShimControl*, struct BtrcShimControl*, double, double, double, double, double, double, double, double> hostPlace;
+	CFunction<void, struct BtrcShimControl*, double, double, double, double, double, double, double, double> hostPlaceHole;
+	CFunction<void, struct BtrcShimControl*> hostEndPlacement;
+	CFunction<double, struct BtrcShimControl*> hostWidth;
+	CFunction<double, struct BtrcShimControl*> hostHeight;
+};
+
+struct BtrcShimToolbarFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, struct BtrcShimWindow*, unsigned int> toolbarCreate;
+	CFunction<void, struct BtrcShimControl*, int, const char*, const char*, const char*> toolbarAddButton;
+	CFunction<void, struct BtrcShimControl*, int, const char*, const char*, bool> toolbarAddToggle;
+	CFunction<void, struct BtrcShimControl*, int, const char*, const char*, struct BtrcShimMenu*> toolbarAddMenu;
+	CFunction<void, struct BtrcShimControl*, int, const char*> toolbarAddSearch;
+	CFunction<void, struct BtrcShimControl*, bool> toolbarAddSpace;
+	CFunction<void, struct BtrcShimControl*> toolbarAddSeparator;
+	CFunction<void, struct BtrcShimControl*, int, bool> toolbarSetItemEnabled;
+	CFunction<void, struct BtrcShimControl*, int, bool> toolbarSetItemChecked;
+	CFunction<void, struct BtrcShimControl*, int, const char*> toolbarSetItemLabel;
+	CFunction<double, struct BtrcShimControl*> toolbarContentInset;
+};
+
+struct BtrcShimSplitFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, struct BtrcShimWindow*, unsigned int, int> splitCreate;
+	CFunction<struct BtrcShimControl*, struct BtrcShimControl*, int> splitPane;
+	CFunction<void, struct BtrcShimControl*, int, double, double, double> splitSetWidths;
+	CFunction<void, struct BtrcShimControl*, int, bool> splitSetCollapsed;
+	CFunction<bool, struct BtrcShimControl*, int> splitCollapsed;
+	CFunction<double, struct BtrcShimControl*, int> splitWidth;
+	CFunction<void, struct BtrcShimControl*, int, int, const char*, const char*> splitAddItem;
+	CFunction<void, struct BtrcShimControl*, int> splitSelectItem;
+};
+
+struct BtrcShimTableFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, unsigned int, bool> tableCreate;
+	CFunction<void, struct BtrcShimControl*, int, const char*, double, unsigned int> tableAddColumn;
+	CFunction<void, struct BtrcShimControl*, int> tableSetRowCount;
+	CFunction<void, struct BtrcShimControl*, int, int, const char*, const char*, bool> tableSetCell;
+	CFunction<void, struct BtrcShimControl*, int, int> tableReloadRows;
+	CFunction<void, struct BtrcShimControl*, int, int, bool, bool> tableSetOutline;
+	CFunction<void, struct BtrcShimControl*, int, int, bool> tableSetSelection;
+	CFunction<int, struct BtrcShimControl*> tableSelectedCount;
+	CFunction<int, struct BtrcShimControl*, int> tableSelected;
+	CFunction<void, struct BtrcShimControl*, int> tableScrollToRow;
+	CFunction<void, struct BtrcShimControl*, int, bool> tableSetSort;
+};
+
+struct BtrcShimPopoverFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, unsigned int> popoverCreate;
+	CFunction<void, struct BtrcShimControl*, double, double> popoverSetSize;
+	CFunction<bool, struct BtrcShimControl*, struct BtrcShimControl*, struct BtrcShimWindow*, double, double, double, double, int> popoverShow;
+	CFunction<void, struct BtrcShimControl*> popoverClose;
+};
+
+struct BtrcShimDialogFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, struct BtrcShimWindow*, unsigned int, const char*> dialogCreate;
+	CFunction<void, struct BtrcShimControl*, const char*, const char*, const char*, int> dialogSetButtons;
+	CFunction<struct BtrcShimControl*, struct BtrcShimControl*> dialogContent;
+	CFunction<bool, struct BtrcShimControl*> dialogShow;
+	CFunction<void, struct BtrcShimControl*> dialogClose;
+};
+
+struct BtrcShimTabsFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, unsigned int, int> tabsCreate;
+	CFunction<struct BtrcShimControl*, struct BtrcShimControl*, int, int, const char*, const char*, bool> tabsInsert;
+	CFunction<void, struct BtrcShimControl*, int> tabsRemove;
+	CFunction<void, struct BtrcShimControl*, int> tabsSelect;
+	CFunction<void, struct BtrcShimControl*, int, const char*> tabsSetLabel;
+	CFunction<void, struct BtrcShimControl*, bool> tabsSetAddButton;
+};
+
+struct BtrcShimBackdropFamily {
+	unsigned int size;
+	CFunction<bool, struct BtrcShimWindow*, int> windowSetBackdrop;
+	CFunction<const char*> backdropLimitation;
+};
+
+struct BtrcShimAccessibilityHooksFamily {
+	unsigned int size;
+	CFunction<void, struct BtrcShimWindow*, struct BtrcShimAccessibleView*, bool> accessibilityPublished;
+	CFunction<void, struct BtrcShimWindow*, const char*, bool> accessibilitySpeak;
+	CFunction<bool, struct BtrcShimWindow*, unsigned int, long long, int> accessibilityPushAction;
+	CFunction<int, struct BtrcShimWindow*, struct BtrcShimAccessibleView*> accessibilityPlatformCount;
+	CFunction<bool, struct BtrcShimWindow*, struct BtrcShimAccessibleView*, int, struct BtrcShimExposed*> accessibilityPlatformRead;
+	CFunction<bool, struct BtrcShimWindow*, struct BtrcShimAccessibleView*, int, int> accessibilityPlatformPerform;
+	CFunction<long long, struct BtrcShimWindow*, struct BtrcShimAccessibleView*, double, double> accessibilityPlatformKeyAt;
+};
+
+struct BtrcShimWebFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, unsigned int> webCreate;
+	CFunction<void, struct BtrcShimControl*, const char*> webServeDirectory;
+	CFunction<void, struct BtrcShimControl*> webServeFiles;
+	CFunction<void, struct BtrcShimControl*, const char*, const unsigned char*, unsigned long long> webServeFile;
+	CFunction<void, struct BtrcShimControl*, const char*> webAllowOrigin;
+	CFunction<void, struct BtrcShimControl*, const char*> webLoad;
+	CFunction<void, struct BtrcShimControl*, const char*> webPost;
+};
+
+struct BtrcShimColorFamily {
+	unsigned int size;
+	CFunction<bool, struct BtrcShimWindow*, int, int, int, int, int, int> windowShowColor;
+};
+
+struct BtrcShimListFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, unsigned int> listCreate;
+	CFunction<void, struct BtrcShimControl*, int, double> listStage;
+	CFunction<void, struct BtrcShimControl*, int> listReload;
+	CFunction<void, struct BtrcShimControl*, int, int> listReloadRows;
+	CFunction<void, struct BtrcShimControl*, int, int> listInsert;
+	CFunction<void, struct BtrcShimControl*, int, int> listRemove;
+	CFunction<void, struct BtrcShimControl*, int, int> listMove;
+	CFunction<void, struct BtrcShimControl*, int, int> listScrollToRow;
+	CFunction<int, struct BtrcShimControl*> listFirstVisible;
+	CFunction<int, struct BtrcShimControl*> listEndVisible;
+	CFunction<void, struct BtrcShimControl*, int, double> listBeginPlacement;
+	CFunction<void, struct BtrcShimControl*, int, struct BtrcShimControl*, double, double, double, double> listPlace;
+	CFunction<void, struct BtrcShimControl*, int> listEndPlacement;
+	CFunction<int, struct BtrcShimControl*> listAccessibleRowCount;
+};
+
+struct BtrcShimChildSurfaceFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimChildSurface*, struct BtrcShimWindow*> childSurfaceCreate;
+	CFunction<bool, struct BtrcShimChildSurface*, struct BtrcGpuSurfaceSource*> childSurfaceSource;
+	CFunction<void, struct BtrcShimChildSurface*, double, double, double, double, bool> childSurfacePlace;
+	CFunction<void, struct BtrcShimChildSurface*> childSurfaceDestroy;
+};
+
+struct BtrcShimSwitchFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, unsigned int, bool> switchCreate;
+	CFunction<void, struct BtrcShimControl*, bool> switchSet;
+};
+
+struct BtrcShimPictureCropFamily {
+	unsigned int size;
+	CFunction<void, struct BtrcShimControl*, bool, double, double, double, double> pictureSetSourceRect;
+};
+
+struct BtrcShimSegmentedFamily {
+	unsigned int size;
+	CFunction<struct BtrcShimControl*, unsigned int> segmentedCreate;
+	CFunction<void, struct BtrcShimControl*> segmentedClear;
+	CFunction<void, struct BtrcShimControl*, const char*, const char*, bool> segmentedAppend;
+	CFunction<void, struct BtrcShimControl*, int> segmentedSetSelected;
+	CFunction<void, struct BtrcShimControl*, int, const char*> segmentedSetSegmentIcon;
+	CFunction<void, struct BtrcShimControl*, int, bool> segmentedSetSegmentEnabled;
+};
+
+struct BtrcShimToolbarSearchFamily {
+	unsigned int size;
+	CFunction<void, struct BtrcShimControl*, int, const char*> toolbarSetSearchText;
+};
+
+struct BtrcShimToolbarFocusFamily {
+	unsigned int size;
+	CFunction<void, struct BtrcShimControl*, int> toolbarFocusSearch;
+};
+
+// Services outlive connected modules. The host owns the accessibility store.
+struct BtrcShimHostServices {
+	unsigned int size;
+	const struct BtrcShimAccessibilityFamily* store;
+	CFunction<struct BtrcShimAccessibleView*, struct BtrcShimWindow*> accessibleViews;
+	CFunction<struct BtrcShimAccessibleView*, struct BtrcShimWindow*, unsigned int> accessibleViewOf;
+	CFunction<struct BtrcShimAccessible*, struct BtrcShimAccessibleView*, long long> accessibleNode;
+	CFunction<struct BtrcShimAccessible*, struct BtrcShimAccessibleView*, double, double> accessibleHit;
+	CFunction<bool, const struct BtrcShimAccessible*, int> accessibleTakes;
+	CFunction<void, struct BtrcShimWindow*> accessibilityForget;
+	CFunction<int, const char*, int> textBytes;
+	CFunction<int, const char*, int> textCharacters;
+};
+
+// Append only. Core, controls and surface are required. Read optional fields only within size.
+struct BtrcShimToolkit {
+	unsigned int size;
+	unsigned int abiVersion;
+	const char* name;
+	CFunction<bool, char*, unsigned int> probe;
+	const struct BtrcShimCoreFamily* core;
+	const struct BtrcShimControlsFamily* controls;
+	const struct BtrcShimSurfaceFamily* surface;
+	const struct BtrcShimCanvasFamily* canvas;
+	const struct BtrcShimMaterialFamily* material;
+	const struct BtrcShimSharedFrameFamily* sharedFrame;
+	const struct BtrcShimAccessibilityFamily* accessibility;
+	const struct BtrcShimExternalFamily* external;
+	const struct BtrcShimPortalFamily* portal;
+	const struct BtrcShimHostFamily* host;
+	const struct BtrcShimToolbarFamily* toolbar;
+	const struct BtrcShimSplitFamily* split;
+	const struct BtrcShimTableFamily* table;
+	const struct BtrcShimPopoverFamily* popover;
+	const struct BtrcShimDialogFamily* dialog;
+	const struct BtrcShimTabsFamily* tabs;
+	const struct BtrcShimBackdropFamily* backdrop;
+	const struct BtrcShimAccessibilityHooksFamily* accessibilityHooks;
+	CFunction<void, const struct BtrcShimHostServices*> connect;
+	const struct BtrcShimWebFamily* web;
+	const struct BtrcShimColorFamily* color;
+	const struct BtrcShimListFamily* list;
+	const struct BtrcShimChildSurfaceFamily* childSurface;
+	const struct BtrcShimSwitchFamily* switches;
+	const struct BtrcShimPictureCropFamily* pictureCrop;
+	const struct BtrcShimSegmentedFamily* segmented;
+	const struct BtrcShimToolbarSearchFamily* toolbarSearch;
+	const struct BtrcShimToolbarFocusFamily* toolbarFocus;
+};
+
+struct BtrcShimModule {
+	CFunction<const struct BtrcShimToolkit*, unsigned int> entry;
+};
+
+// Toolkit identifiers are file-name components shared by the loader and modules.
+@noThrow bool btrcShimValidToolkitName(const char* name) {
+	if (name == null || name[0] == '\0') { return false; }
+	for (int i = 0; name[i] != '\0'; i++) {
+		char c = name[i];
+		if (i == 32 || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) { return false; }
+	}
+	return true;
+}

@@ -14,12 +14,10 @@ char* btrcWebDomJsScratchPtr(void);
 
 /* The page calls these provider entry points directly. */
 struct PopupPosition;
-struct Tab;
 EMSCRIPTEN_KEEPALIVE int btrcWebDomViewFocus(int element, int at, int key);
 EMSCRIPTEN_KEEPALIVE int btrcWebDomSplitAdjust(int split, int pane, double width, double delta, int key);
 EMSCRIPTEN_KEEPALIVE void btrcWebDomSplitDismiss(int split);
 EMSCRIPTEN_KEEPALIVE const struct PopupPosition* btrcWebDomPopoverPosition(int popover, double x, double y, double width, double height, double viewportWidth, double viewportHeight, int edge, int rtl);
-EMSCRIPTEN_KEEPALIVE struct Tab* btrcWebDomTabsMeasure(int tabs, int count);
 EMSCRIPTEN_KEEPALIVE void btrcWebDomTabsDrop(int tabs, int tab, double x, int rtl);
 EMSCRIPTEN_KEEPALIVE void btrcWebDomHostResized(int element, double width, double height);
 EMSCRIPTEN_KEEPALIVE void btrcWebDomToolbarActivated(int toolbar, int element);
@@ -783,7 +781,7 @@ EM_JS(void, btrcJsDialogHide, (int dialog), {
 });
 
 /* Tabs: a role="tablist" of role="tab" buttons over role="tabpanel" hosts; arrow keys move between tabs. */
-EM_JS(void, btrcJsTabsCreate, (int tabs, int style, const char* addSvg), {
+EM_JS(void, btrcJsTabsCreate, (int tabs, int reorderable, const char* addSvg), {
 	var w = window.__btrcWebDom;
 	var el = w.nodes[tabs];
 	el.classList.add("btrc-tabs");
@@ -814,9 +812,8 @@ EM_JS(void, btrcJsTabsCreate, (int tabs, int style, const char* addSvg), {
 		ev.preventDefault();
 		if (next < 0) return;
 		list.children[next].focus();
-		Module._btrcWebDomTabsChose(tabs, Number(list.children[next].dataset.tab));
 	});
-	if (style === 0) {
+	if (reorderable) {
 		var dragged = null;
 		list.addEventListener("dragstart", function(ev) {
 			dragged = ev.target.closest("[role=tab]");
@@ -829,13 +826,6 @@ EM_JS(void, btrcJsTabsCreate, (int tabs, int style, const char* addSvg), {
 		list.addEventListener("drop", function(ev) {
 			if (!dragged || dragged.parentNode !== list) return;
 			ev.preventDefault();
-			var count = list.children.length - 1;
-			var slots = Module._btrcWebDomTabsMeasure(tabs, count) >>> 3;
-			if (!slots) return;
-			for (var i = 0; i < count; i++) {
-				var rect = list.children[i].getBoundingClientRect();
-				HEAPF64[slots + i * 3 + 2] = rect.left + rect.width / 2;
-			}
 			var rtl = getComputedStyle(list).direction === "rtl";
 			Module._btrcWebDomTabsDrop(tabs, Number(dragged.dataset.tab), ev.clientX, rtl ? 1 : 0);
 			dragged = null;
@@ -846,7 +836,7 @@ EM_JS(void, btrcJsTabsCreate, (int tabs, int style, const char* addSvg), {
 EM_JS(void, btrcJsTabsInsert, (int tabs, int index, int tab, int host, const char* label, const char* svg, const char* closeSvg, int closable, int draggable), {
 	var w = window.__btrcWebDom;
 	var el = w.nodes[tabs];
-	var list = el.querySelector(".btrc-tablist");
+	var list = el.btrcLabelTarget;
 	var pages = el.querySelector(".btrc-page");
 	var b = document.createElement("div");
 	b.setAttribute("role", "tab");
@@ -877,8 +867,7 @@ EM_JS(void, btrcJsTabsInsert, (int tabs, int index, int tab, int host, const cha
 	}
 	b.draggable = !!draggable;
 	b.addEventListener("click", function() { Module._btrcWebDomTabsChose(tabs, tab); });
-	var all = list.querySelectorAll("[role=tab]");
-	list.insertBefore(b, index < all.length ? all[index] : list.querySelector(".btrc-tab-add"));
+	list.insertBefore(b, list.children[index]);
 	var page = w.nodes[host];
 	page.id = "btrc-page-" + host;
 	page.setAttribute("role", "tabpanel");
@@ -891,47 +880,34 @@ EM_JS(void, btrcJsTabsInsert, (int tabs, int index, int tab, int host, const cha
 	if (w.views.observer) w.views.observer.observe(page);
 });
 
-EM_JS(void, btrcJsTabsRemove, (int tabs, int tab), {
-	var el = window.__btrcWebDom.nodes[tabs];
-	var b = el && el.querySelector("#btrc-tab-" + tabs + "-" + tab);
-	if (el && el.btrcTab === b) { el.btrcTab = null; el.btrcPage = null; }
-	if (b) b.remove();
+EM_JS(void, btrcJsTabsRemove, (int tabs, int index), {
+	window.__btrcWebDom.nodes[tabs].btrcLabelTarget.children[index].remove();
 });
 
-EM_JS(void, btrcJsTabsMove, (int tabs, int tab, int before), {
-	var el = window.__btrcWebDom.nodes[tabs];
-	var list = el.querySelector(".btrc-tablist");
-	var b = list.querySelector("#btrc-tab-" + tabs + "-" + tab);
-	var next = list.querySelector(before < 0 ? ".btrc-tab-add" : "#btrc-tab-" + tabs + "-" + before);
+EM_JS(double, btrcJsTabMidpoint, (int tabs, int index), {
+	var rect = window.__btrcWebDom.nodes[tabs].btrcLabelTarget.children[index].getBoundingClientRect();
+	return rect.left + rect.width / 2;
+});
+
+EM_JS(void, btrcJsTabsMove, (int tabs, int from, int before), {
+	var list = window.__btrcWebDom.nodes[tabs].btrcLabelTarget;
+	var b = list.children[from];
 	var focus = b.contains(document.activeElement) ? document.activeElement : null;
-	list.insertBefore(b, next);
+	list.insertBefore(b, list.children[before]);
 	if (focus) focus.focus({preventScroll: true});
 });
 
-EM_JS(void, btrcJsTabsSelect, (int tabs, int tab, int host), {
-	var w = window.__btrcWebDom;
-	var el = w.nodes[tabs];
-	if (!el) return;
-	if (el.btrcTab) {
-		el.btrcTab.setAttribute("aria-selected", "false");
-		el.btrcTab.tabIndex = -1;
-	}
-	if (el.btrcPage) {
-		el.btrcPage.inert = true;
-		el.btrcPage.style.visibility = "hidden";
-	}
-	var button = document.getElementById("btrc-tab-" + tabs + "-" + tab) || el.querySelector("#btrc-tab-" + tabs + "-" + tab);
-	var page = w.nodes[host];
-	el.btrcTab = button;
-	el.btrcPage = page;
-	if (button) { button.setAttribute("aria-selected", "true"); button.tabIndex = 0; }
-	if (page) { page.inert = false; page.style.visibility = ""; }
+EM_JS(void, btrcJsTabsSelect, (int tabs, int index, int host, int selected), {
+	var nodes = window.__btrcWebDom.nodes;
+	var button = nodes[tabs].btrcLabelTarget.children[index];
+	button.setAttribute("aria-selected", selected ? "true" : "false");
+	button.tabIndex = selected ? 0 : -1;
+	nodes[host].inert = !selected;
+	nodes[host].style.visibility = selected ? "" : "hidden";
 });
 
-EM_JS(void, btrcJsTabsLabel, (int tabs, int tab, const char* label), {
-	var el = window.__btrcWebDom.nodes[tabs];
-	var b = el && el.querySelector("#btrc-tab-" + tabs + "-" + tab);
-	if (!b) return;
+EM_JS(void, btrcJsTabsLabel, (int tabs, int index, const char* label), {
+	var b = window.__btrcWebDom.nodes[tabs].btrcLabelTarget.children[index];
 	var text = UTF8ToString(label);
 	var span = b.querySelector(".btrc-label");
 	if (span.textContent !== text) span.textContent = text;
@@ -1005,14 +981,15 @@ static void btrcJsDialogButtons(int dialog, const char* primary, const char* sec
 }
 static int btrcJsDialogShow(int dialog, int win) { (void)dialog; return win > 0; }
 static void btrcJsDialogHide(int dialog) { (void)dialog; }
-static void btrcJsTabsCreate(int tabs, int style, const char* addSvg) { (void)tabs; (void)style; (void)addSvg; }
+static void btrcJsTabsCreate(int tabs, int reorderable, const char* addSvg) { (void)tabs; (void)reorderable; (void)addSvg; }
 static void btrcJsTabsInsert(int tabs, int index, int tab, int host, const char* label, const char* svg, const char* closeSvg, int closable, int draggable) {
 	(void)tabs; (void)index; (void)tab; (void)host; (void)label; (void)svg; (void)closeSvg; (void)closable; (void)draggable;
 }
-static void btrcJsTabsRemove(int tabs, int tab) { (void)tabs; (void)tab; }
-static void btrcJsTabsMove(int tabs, int tab, int before) { (void)tabs; (void)tab; (void)before; }
-static void btrcJsTabsSelect(int tabs, int tab, int host) { (void)tabs; (void)tab; (void)host; }
-static void btrcJsTabsLabel(int tabs, int tab, const char* label) { (void)tabs; (void)tab; (void)label; }
+static void btrcJsTabsRemove(int tabs, int index) { (void)tabs; (void)index; }
+static double btrcJsTabMidpoint(int tabs, int index) { (void)tabs; (void)index; return 0.0; }
+static void btrcJsTabsMove(int tabs, int from, int before) { (void)tabs; (void)from; (void)before; }
+static void btrcJsTabsSelect(int tabs, int index, int host, int selected) { (void)tabs; (void)index; (void)host; (void)selected; }
+static void btrcJsTabsLabel(int tabs, int index, const char* label) { (void)tabs; (void)index; (void)label; }
 static void btrcJsTabsAddButton(int tabs, int shown) { (void)tabs; (void)shown; }
 static void btrcJsViewForget(int view) { (void)view; }
 
@@ -1043,7 +1020,6 @@ static void webPushEvent(int element, int type, int data1, int data2, double x, 
 #ifdef __EMSCRIPTEN__
 /* The DOM reader uses word offsets into live WASM memory for a single paint. */
 _Static_assert(sizeof(PaneFrame) == 40 && offsetof(PaneFrame, host) == 24 && offsetof(PaneFrame, value) == 36, "web pane layout");
-_Static_assert(sizeof(Tab) == 24 && offsetof(Tab, midpoint) == 16, "web tab layout");
 _Static_assert(sizeof(PopupPosition) == 16 && offsetof(PopupPosition, y) == 8, "web popover layout");
 _Static_assert(sizeof(BoundCell) == 16 && offsetof(BoundCell, changes) == 12, "web cell layout");
 _Static_assert(sizeof(BoundRow) == 48 && offsetof(BoundRow, next) == 12 && offsetof(BoundRow, changes) == 40, "web row layout");

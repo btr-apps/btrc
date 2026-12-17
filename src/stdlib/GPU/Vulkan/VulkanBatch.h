@@ -330,7 +330,7 @@ static void bvk_copy_mirror(BvkEncoder* encoder, BtrcGpuBuffer* buffer, uint64_t
 static bool bvk_bind(BvkEncoder* encoder, const BvkBindings* bindings, BtrcGpuError* error);
 typedef struct BvkRenderTargets {
     BvkPassKey key;
-    VkImageView views[2 * BTRC_GPU_MAX_COLOR_TARGETS + 1];
+    BvkFramebuffer frame;
     VkClearValue clears[2 * BTRC_GPU_MAX_COLOR_TARGETS + 1];
 } BvkRenderTargets;
 
@@ -471,11 +471,39 @@ static uint32_t bvk_color_numeric(uint32_t format) {
 }
 
 static bool bvk_attach_view(BvkRenderTargets* targets, uint32_t index, BtrcGpuTexture* texture, uint32_t layer, uint32_t level, BtrcGpuError* error) {
-    targets->views[index] = bvk_texture_view(texture, layer, level, error);
-    return targets->views[index] != VK_NULL_HANDLE;
+    targets->frame.views[index] = bvk_texture_view(texture, layer, level, error);
+    return targets->frame.views[index] != VK_NULL_HANDLE;
 }
 
-static bool bvk_emit_render_begin(BvkEncoder* encoder, const BvkRenderTargets* targets, uint32_t count, uint32_t width, uint32_t height, BtrcGpuError* error);
+static bool bvk_load_pass(BtrcGpuDevice* device, BvkRenderTargets* targets, BtrcGpuError* error) {
+    targets->frame.pass = bvk_render_pass(device, &targets->key, error);
+    return targets->frame.pass != VK_NULL_HANDLE;
+}
+
+static bool bvk_same_attachments(const BvkFramebuffer* entry, const BvkFramebuffer* frame) {
+    return entry->pass == frame->pass && memcmp(entry->views, frame->views, frame->viewCount * sizeof *frame->views) == 0;
+}
+
+static bool bvk_create_framebuffer(BtrcGpuDevice* device, BvkFramebuffer* frame, BtrcGpuError* error) {
+    VkFramebufferCreateInfo create = {
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = frame->pass,
+        .attachmentCount = frame->viewCount,
+        .pAttachments = frame->views,
+        .width = frame->width,
+        .height = frame->height,
+        .layers = 1,
+    };
+    return bvk_check(device, device->vk.CreateFramebuffer(device->device, &create, NULL, &frame->framebuffer), "vkCreateFramebuffer", error);
+}
+
+static uint32_t bvk_framebuffer_capacity(void) { return BVK_FRAMEBUFFER_CACHE; }
+static size_t bvk_framebuffer_width(void) { return sizeof(VkFramebuffer); }
+static void bvk_keep_framebuffer(BtrcGpuBatch* batch, const BvkFramebuffer* frame) {
+    batch->framebuffers[batch->framebufferCount] = frame->framebuffer;
+}
+
+static void bvk_emit_render_begin(BvkEncoder* encoder, const BvkRenderTargets* targets, const BvkFramebuffer* frame);
 static size_t bvk_descriptor_pool_width(void) {
     return sizeof(VkDescriptorPool);
 }
@@ -511,7 +539,9 @@ static void bvk_destroy_framebuffer(BtrcGpuBatch* batch, uint32_t index) {
 typedef struct BvkDescriptorRequest {
     VkDescriptorSetLayout layout;
     VkDescriptorSet set;
-    VkWriteDescriptorSet* writes;
+    VkWriteDescriptorSet writes[BTRC_GPU_MAX_BINDING_SLOTS];
+    VkDescriptorBufferInfo buffers[BTRC_GPU_MAX_BINDING_SLOTS];
+    VkDescriptorImageInfo images[BTRC_GPU_MAX_BINDING_SLOTS];
     BvkDescriptorBindingKey keys[BTRC_GPU_MAX_BINDING_SLOTS];
     uint64_t layoutId;
     uint32_t stage;
@@ -628,14 +658,61 @@ static void bvk_end_stamp(BvkEncoder* encoder, uint32_t slot) {
     encoder->device->vk.CmdWriteTimestamp(encoder->commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, encoder->device->timestamps, 2u * slot + 1u);
 }
 
+static bool bvk_stage_push(const BtrcGpuPipeline* pipeline, uint32_t stage) { return pipeline->pushStage[stage]; }
+static bool bvk_stage_dynamic(const BtrcGpuPipeline* pipeline, uint32_t stage) { return pipeline->dynamicUniform[stage]; }
+static bool bvk_stage_uniform(const BvkBindings* bindings, uint32_t stage) { return bindings->uniformBuffer[stage] != VK_NULL_HANDLE; }
+
+/* Materialize the native write at the same index as its cache key. */
+static void bvk_descriptor_row(BvkDescriptorRequest* request, const BvkBindings* bindings,
+                               const BtrcGpuBoundResource* resource, bool dynamic) {
+    uint32_t i = request->count;
+    const BvkDescriptorBindingKey* key = &request->keys[i];
+    VkWriteDescriptorSet* write = &request->writes[i];
+    *write = (VkWriteDescriptorSet){
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstBinding = key->slot,
+        .descriptorCount = 1,
+        .descriptorType = dynamic ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : bvk_descriptor_type(key->kind),
+    };
+    if (key->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK || key->kind == BTRC_GPU_BINDING_BUFFER) {
+        VkBuffer buffer = key->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK ? bindings->uniformBuffer[request->stage] : resource->buffer->buffer;
+        request->buffers[i] = (VkDescriptorBufferInfo){buffer, key->secondary, key->range};
+        write->pBufferInfo = &request->buffers[i];
+        return;
+    }
+    VkDescriptorImageInfo image = {0};
+    if (key->kind == BTRC_GPU_BINDING_SAMPLER) {
+        image.sampler = resource->sampler->sampler;
+    } else {
+        bool storage = key->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE;
+        image.imageLayout = storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        image.imageView = storage && resource->texture->storageView != VK_NULL_HANDLE ? resource->texture->storageView : resource->texture->view;
+        if (key->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) {
+            image.sampler = resource->sampler ? resource->sampler->sampler : bindings->pipeline->device->defaultSampler;
+        }
+    }
+    request->images[i] = image;
+    write->pImageInfo = &request->images[i];
+}
+
+static void bvk_push_stage(BvkEncoder* encoder, BtrcGpuPipeline* pipeline, BvkDescriptorRequest* request) {
+    encoder->device->vk.CmdPushDescriptorSetKHR(encoder->commands, pipeline->bindPoint, pipeline->layout, request->stage, request->count, request->writes);
+}
+
+static void bvk_request_set_layout(BvkDescriptorRequest* request, const BtrcGpuPipeline* pipeline) {
+    request->layout = pipeline->setLayouts[request->stage];
+}
+
+static void bvk_bind_stage(BvkEncoder* encoder, BtrcGpuPipeline* pipeline, BvkDescriptorRequest* request,
+                           uint32_t count, const uint32_t* offsets) {
+    encoder->device->vk.CmdBindDescriptorSets(encoder->commands, pipeline->bindPoint, pipeline->layout, request->stage, 1,
+                                              &request->set, count, count ? offsets : NULL);
+}
+
 #define bvk_batch_error bvk_fail
 #include "VulkanBatchPolicy.generated.h"
 #undef bvk_batch_error
 
-/* Binds an argument pack's pipeline and one descriptor set per stage that
- * has bindings: set s holds stage s. Push-descriptor stages push directly
- * into the command buffer; cached stages reuse sets with dynamic uniform
- * offsets. */
 static bool bvk_bind(BvkEncoder* encoder, const BvkBindings* bindings, BtrcGpuError* error) {
     BtrcGpuDevice* device = encoder->device;
     BtrcGpuPipeline* pipeline = bindings->pipeline;
@@ -645,89 +722,8 @@ static bool bvk_bind(BvkEncoder* encoder, const BvkBindings* bindings, BtrcGpuEr
         if (handle == VK_NULL_HANDLE) { return false; }
     }
     device->vk.CmdBindPipeline(encoder->commands, pipeline->bindPoint, handle);
-    for (uint32_t index = 0; index < pipeline->stageCount; index++) {
-        const BtrcGpuShaderDescriptor* shader = pipeline->shaders[index];
-        if (shader->bindingCount == 0) { continue; }
-        bool isPush = pipeline->pushStage[index];
-        bool useDynamic = pipeline->dynamicUniform[index];
-        VkWriteDescriptorSet writes[BTRC_GPU_MAX_BINDING_SLOTS];
-        VkDescriptorBufferInfo buffers[BTRC_GPU_MAX_BINDING_SLOTS];
-        VkDescriptorImageInfo images[BTRC_GPU_MAX_BINDING_SLOTS];
-        BvkDescriptorRequest request;
-        uint32_t dynamicOffsets[BTRC_GPU_MAX_BINDING_SLOTS];
-        uint32_t dynamicCount = 0;
-        uint32_t count = 0;
-        for (uint32_t row = 0; row < shader->bindingCount && row < BTRC_GPU_MAX_BINDING_SLOTS; row++) {
-            const BtrcGpuBindingDescriptor* binding = &shader->bindings[row];
-            const BtrcGpuBoundResource* resource = bvk_bound(bindings, shader->stage, binding->slot);
-            VkDescriptorType descType = bvk_descriptor_type(binding->kind);
-            if (!isPush && useDynamic && binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
-                descType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
-            }
-            VkWriteDescriptorSet write = {
-                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-                .dstSet = VK_NULL_HANDLE,
-                .dstBinding = binding->slot,
-                .descriptorCount = 1,
-                .descriptorType = descType,
-            };
-            BvkDescriptorBindingKey key = {.slot = binding->slot, .kind = binding->kind};
-            if (binding->kind == BTRC_GPU_BINDING_UNIFORM_BLOCK) {
-                if (bindings->uniformBuffer[index] == VK_NULL_HANDLE) { continue; }
-                VkDeviceSize boundOffset = (!isPush && useDynamic) ? 0u : bindings->uniformOffset[index];
-                buffers[count] = (VkDescriptorBufferInfo){bindings->uniformBuffer[index], boundOffset, shader->uniformSize};
-                write.pBufferInfo = &buffers[count];
-                key.primary = bindings->uniformBufferId[index];
-                key.secondary = boundOffset;
-                key.range = shader->uniformSize;
-                if (!isPush && useDynamic) { dynamicOffsets[dynamicCount++] = (uint32_t)bindings->uniformOffset[index]; }
-            } else if (resource == NULL) {
-                continue;
-            } else if (binding->kind == BTRC_GPU_BINDING_BUFFER) {
-                VkDeviceSize range = resource->size != 0 ? resource->size : resource->buffer->size - resource->offset;
-                buffers[count] = (VkDescriptorBufferInfo){resource->buffer->buffer, resource->offset, range};
-                write.pBufferInfo = &buffers[count];
-                key.primary = resource->buffer->object.id;
-                key.secondary = resource->offset;
-                key.range = range;
-            } else if (binding->kind == BTRC_GPU_BINDING_SAMPLER) {
-                images[count] = (VkDescriptorImageInfo){resource->sampler->sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
-                write.pImageInfo = &images[count];
-                key.primary = resource->sampler->object.id;
-            } else {
-                VkSampler sampler = VK_NULL_HANDLE;
-                uint64_t samplerId = 0u;
-                if (binding->kind == BTRC_GPU_BINDING_SAMPLED_TEXTURE) {
-                    sampler = resource->sampler != NULL ? resource->sampler->sampler : device->defaultSampler;
-                    samplerId = resource->sampler != NULL ? resource->sampler->object.id : 0u;
-                }
-                bool storage = binding->kind == BTRC_GPU_BINDING_STORAGE_TEXTURE;
-                VkImageLayout layout = storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                VkImageView imageView = (storage && resource->texture->storageView != VK_NULL_HANDLE) ? resource->texture->storageView : resource->texture->view;
-                images[count] = (VkDescriptorImageInfo){sampler, imageView, layout};
-                write.pImageInfo = &images[count];
-                key.primary = resource->texture->object.id;
-                key.secondary = samplerId;
-            }
-            request.keys[count] = key;
-            writes[count++] = write;
-        }
-        if (isPush) {
-            device->vk.CmdPushDescriptorSetKHR(encoder->commands, pipeline->bindPoint, pipeline->layout, index, count, writes);
-        } else {
-            request.layout = pipeline->setLayouts[index];
-            request.layoutId = pipeline->object.id;
-            request.stage = index;
-            request.writes = writes;
-            request.count = count;
-            if (!bvk_descriptor_cache_acquire(encoder, &request, BVK_DESCRIPTOR_BUCKETS, BVK_DESCRIPTOR_WAYS, error)) {
-                return false;
-            }
-            device->vk.CmdBindDescriptorSets(encoder->commands, pipeline->bindPoint, pipeline->layout, index, 1, &request.set,
-                                            dynamicCount, dynamicCount > 0 ? dynamicOffsets : NULL);
-        }
-    }
-    return true;
+    BvkDescriptorRequest request;
+    return bvk_bind_stages(encoder, bindings, &request, BVK_DESCRIPTOR_BUCKETS, BVK_DESCRIPTOR_WAYS, error);
 }
 
 /* A region's `z` and `depth` are array layers, or slices of a 3D texture. */
@@ -789,73 +785,15 @@ static void bvk_emit_blit(BvkEncoder* encoder, BtrcGpuTexture* texture, uint32_t
     encoder->device->vk.CmdBlitImage(encoder->commands, texture->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
 }
 
-/* The framebuffer for `pass` over `views`: the device's cached one, else a
- * new one cached in a free entry, in one the GPU is done with, or, when every
- * entry is in flight, kept by the batch and destroyed when it retires. */
-static VkFramebuffer bvk_framebuffer(BvkEncoder* encoder, VkRenderPass pass, const VkImageView* views, uint32_t count, uint32_t width, uint32_t height, BtrcGpuError* error) {
-    BtrcGpuBatch* batch = encoder->batch;
+static void bvk_emit_render_begin(BvkEncoder* encoder, const BvkRenderTargets* targets, const BvkFramebuffer* frame) {
     BtrcGpuDevice* device = encoder->device;
-    uint64_t value = bvk_submitted(device) + 1;
-    for (uint32_t index = 0; index < device->framebufferCount; index++) {
-        BvkFramebuffer* entry = &device->framebuffers[index];
-        if (entry->pass != pass || entry->viewCount != count || entry->width != width || entry->height != height) { continue; }
-        if (memcmp(entry->views, views, count * sizeof *views) != 0) { continue; }
-        entry->lastValue = value;
-        return entry->framebuffer;
-    }
-    VkFramebufferCreateInfo create = {
-        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-        .renderPass = pass,
-        .attachmentCount = count,
-        .pAttachments = views,
-        .width = width,
-        .height = height,
-        .layers = 1,
-    };
-    VkFramebuffer framebuffer = VK_NULL_HANDLE;
-    if (!bvk_check(device, device->vk.CreateFramebuffer(device->device, &create, NULL, &framebuffer), "vkCreateFramebuffer", error)) { return VK_NULL_HANDLE; }
-    BvkFramebuffer* slot = NULL;
-    if (device->framebufferCount < BVK_FRAMEBUFFER_CACHE) {
-        slot = &device->framebuffers[device->framebufferCount++];
-    } else {
-        for (uint32_t index = 0; index < device->framebufferCount && slot == NULL; index++) {
-            if (bvk_submission_complete(device, device->framebuffers[index].lastValue)) { slot = &device->framebuffers[index]; }
-        }
-        if (slot != NULL) { device->vk.DestroyFramebuffer(device->device, slot->framebuffer, NULL); }
-    }
-    if (slot == NULL) {
-        VkFramebuffer* grown = bvk_grow(batch->framebuffers, &batch->framebufferCapacity, batch->framebufferCount + 1, sizeof *batch->framebuffers);
-        if (grown == NULL) {
-            device->vk.DestroyFramebuffer(device->device, framebuffer, NULL);
-            bvk_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Vulkan: out of memory creating a framebuffer");
-            return VK_NULL_HANDLE;
-        }
-        batch->framebuffers = grown;
-        batch->framebuffers[batch->framebufferCount++] = framebuffer;
-        return framebuffer;
-    }
-    slot->framebuffer = framebuffer;
-    slot->pass = pass;
-    slot->viewCount = count;
-    slot->width = width;
-    slot->height = height;
-    slot->lastValue = value;
-    memcpy(slot->views, views, count * sizeof *views);
-    return framebuffer;
-}
-
-static bool bvk_emit_render_begin(BvkEncoder* encoder, const BvkRenderTargets* targets, uint32_t count, uint32_t width, uint32_t height, BtrcGpuError* error) {
-    BtrcGpuDevice* device = encoder->device;
-    VkRenderPass pass = bvk_render_pass(device, &targets->key, error);
-    if (pass == VK_NULL_HANDLE) { return false; }
-    VkFramebuffer framebuffer = bvk_framebuffer(encoder, pass, targets->views, count, width, height, error);
-    if (framebuffer == VK_NULL_HANDLE) { return false; }
+    uint32_t width = frame->width, height = frame->height;
     VkRenderPassBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = pass,
-        .framebuffer = framebuffer,
+        .renderPass = frame->pass,
+        .framebuffer = frame->framebuffer,
         .renderArea = {{0, 0}, {width, height}},
-        .clearValueCount = count,
+        .clearValueCount = frame->viewCount,
         .pClearValues = targets->clears,
     };
     device->vk.CmdBeginRenderPass(encoder->commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
@@ -867,7 +805,6 @@ static bool bvk_emit_render_begin(BvkEncoder* encoder, const BvkRenderTargets* t
     device->vk.CmdSetStencilReference(encoder->commands, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
     const float zeroBlend[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     device->vk.CmdSetBlendConstants(encoder->commands, zeroBlend);
-    return true;
 }
 
 static void bvk_host_barrier(BvkEncoder* encoder) {

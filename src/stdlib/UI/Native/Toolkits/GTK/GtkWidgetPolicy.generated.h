@@ -20,6 +20,10 @@ typedef struct SymbolShape SymbolShape;
 #define BTRC_FWD_SliderRange
 typedef struct SliderRange SliderRange;
 #endif
+#ifndef BTRC_FWD_btrc_Span_void_p1
+#define BTRC_FWD_btrc_Span_void_p1
+typedef struct btrc_Span_void_p1 btrc_Span_void_p1;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t38_b22_536c696465725374657073p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t38_b22_536c696465725374657073p0n0o0a0q1k0
 typedef struct btrc_ZQgb8_5370616ek1t38_b22_536c696465725374657073p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t38_b22_536c696465725374657073p0n0o0a0q1k0;
@@ -71,6 +75,14 @@ enum {
     SHAPE_RECTANGLE,
     SHAPE_CIRCLE
 };
+
+#ifndef BTRC_DECL_btrc_Span_void_p1
+#define BTRC_DECL_btrc_Span_void_p1
+struct btrc_Span_void_p1 {
+    void** data;
+    size_t length;
+};
+#endif
 
 #ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t38_b22_536c696465725374657073p0n0o0a0q1k0
 #define BTRC_DECL_btrc_ZQgb8_5370616ek1t38_b22_536c696465725374657073p0n0o0a0q1k0
@@ -172,6 +184,11 @@ int btrcShimControlNaturalWidth(BtrcShimControl* control);
 int btrcShimControlNaturalHeight(BtrcShimControl* control);
 int btrcShimControlNaturalHeightFor(BtrcShimControl* control, int width);
 static inline GdkRGBA rgbaOf(int red, int green, int blue, int alpha);
+static inline void setControlRule(BtrcShimControl* control, char* replacement);
+static inline bool updateControlColor(bool* enabled, GdkRGBA* stored, bool custom, GdkRGBA color);
+static inline void appendControlColor(void* rule, const char* name, const char* selector, const char* color);
+void btrcShimSpinnerSetColor(BtrcShimControl* spinner, bool custom, int red, int green, int blue, int alpha);
+static inline void restyleSlider(BtrcShimControl* slider);
 static inline void* fontAttributes(double size, bool bold, bool entry);
 static inline void restyleLabel(void* label, const BtrcShimControl* control);
 static inline void restyleEntry(void* widget, double size, bool bold);
@@ -604,6 +621,127 @@ static inline GdkRGBA rgbaOf(int red, int green, int blue, int alpha) {
     return color;
 }
 
+static inline void setControlRule(BtrcShimControl* control, char* replacement) {
+    if ((control->colorRule == NULL) && (replacement == NULL)) {
+        return;
+    }
+    void* rules = controlRules();
+    if (control->colorRule != NULL) {
+        (void)(g_ptr_array_remove_fast(rules, control->colorRule));
+    }
+    (void)((control->colorRule = replacement));
+    if (replacement != NULL) {
+        (void)(g_ptr_array_add(rules, replacement));
+    }
+    void** __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_Span_void_p1 __btrc_call_result_3;
+    (void)((__btrc_call_operand_1 = ruleItems(rules)));
+    unsigned int __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = ruleCount(rules)));
+    (void)((__btrc_call_operand_2 = ((size_t)__btrc_call_result_4)));
+    (void)((__btrc_call_result_3 = (btrc_Span_void_p1){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}));
+    btrc_Span_void_p1 entries = __btrc_call_result_3;
+    void* sheet = g_string_new(NULL);
+    {
+        size_t index = 0;
+        for (; (index < entries.length); ((void)(index++))) {
+            btrc_Span_void_p1 __btrc_span_5;
+            uint64_t __btrc_span_index_6;
+            void* __btrc_span_fallback_7;
+            const char* rule = ((const char*)((__btrc_span_5 = entries), (__btrc_span_index_6 = index), (__btrc_span_fallback_7 = NULL), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? __btrc_span_5.data[__btrc_span_index_6] : __btrc_span_fallback_7)));
+            if (rule != NULL) {
+                (void)(g_string_append(sheet, rule));
+            }
+        }
+    }
+    (void)(applyControlSheet(sheet));
+    (void)(g_string_free(sheet, true));
+    return;
+}
+
+static inline bool updateControlColor(bool* enabled, GdkRGBA* stored, bool custom, GdkRGBA color) {
+    if (((*enabled) == custom) && ((!custom) || ((((stored->red == color.red) && (stored->green == color.green)) && (stored->blue == color.blue)) && (stored->alpha == color.alpha)))) {
+        return false;
+    }
+    (void)(((*enabled) = custom));
+    (void)(((*stored) = color));
+    return true;
+}
+
+static inline void appendControlColor(void* rule, const char* name, const char* selector, const char* color) {
+    (void)(g_string_append(rule, "."));
+    (void)(g_string_append(rule, name));
+    (void)(g_string_append(rule, selector));
+    (void)(g_string_append(rule, color));
+    (void)(g_string_append(rule, "; }"));
+    return;
+}
+
+void btrcShimSpinnerSetColor(BtrcShimControl* spinner, bool custom, int red, int green, int blue, int alpha) {
+    bool* __btrc_call_operand_1;
+    GdkRGBA* __btrc_call_operand_2;
+    bool __btrc_call_operand_3;
+    GdkRGBA __btrc_call_operand_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_operand_1 = (&spinner->colored)));
+    (void)((__btrc_call_operand_2 = (&spinner->color)));
+    (void)((__btrc_call_operand_3 = custom));
+    (void)((__btrc_call_operand_4 = rgbaOf(red, green, blue, alpha)));
+    (void)((__btrc_call_result_5 = updateControlColor(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    if (!__btrc_call_result_5) {
+        return;
+    }
+    if (!custom) {
+        (void)(setControlRule(spinner, NULL));
+        return;
+    }
+    char* name = className(spinner);
+    (void)(gtk_widget_add_css_class(spinner->widget, name));
+    void* rule = g_string_new(NULL);
+    char* color = gdk_rgba_to_string((&spinner->color));
+    (void)(appendControlColor(rule, name, " { color: ", color));
+    (void)(g_free(color));
+    (void)(g_free(name));
+    BtrcShimControl* __btrc_call_operand_6;
+    char* __btrc_call_operand_7;
+    (void)((__btrc_call_operand_6 = spinner));
+    (void)((__btrc_call_operand_7 = g_string_free(rule, false)));
+    (void)(setControlRule(__btrc_call_operand_6, __btrc_call_operand_7));
+    return;
+}
+
+static inline void restyleSlider(BtrcShimControl* slider) {
+    if ((!slider->accented) && (!slider->tracked)) {
+        (void)(setControlRule(slider, NULL));
+        return;
+    }
+    char* name = className(slider);
+    (void)(gtk_widget_add_css_class(slider->widget, name));
+    void* rule = g_string_new(NULL);
+    if (slider->accented) {
+        char* color = gdk_rgba_to_string((&slider->accent));
+        (void)(g_string_append(rule, "scale"));
+        (void)(appendControlColor(rule, name, " highlight { background-color: ", color));
+        (void)(g_string_append(rule, "scale"));
+        (void)(appendControlColor(rule, name, " slider { background-color: ", color));
+        (void)(g_free(color));
+    }
+    if (slider->tracked) {
+        char* color = gdk_rgba_to_string((&slider->track));
+        (void)(g_string_append(rule, "scale"));
+        (void)(appendControlColor(rule, name, " trough { background-color: ", color));
+        (void)(g_free(color));
+    }
+    (void)(g_free(name));
+    BtrcShimControl* __btrc_call_operand_1;
+    char* __btrc_call_operand_2;
+    (void)((__btrc_call_operand_1 = slider));
+    (void)((__btrc_call_operand_2 = g_string_free(rule, false)));
+    (void)(setControlRule(__btrc_call_operand_1, __btrc_call_operand_2));
+    return;
+}
+
 static inline void* fontAttributes(double size, bool bold, bool entry) {
     void* attributes = pango_attr_list_new();
     if (entry || (size > 0.0)) {
@@ -678,7 +816,7 @@ void btrcShimControlDestroy(BtrcShimControl* control) {
     (void)((control->destroyed = true));
     (void)((control->state = NULL));
     (void)((control->window = NULL));
-    (void)(removeRule(control));
+    (void)(setControlRule(control, NULL));
     void* slot = control->slot;
     if (slot == NULL) {
         (void)(g_object_unref(control->widget));
@@ -1307,28 +1445,36 @@ static inline bool configureSliderRange(SliderRange* range, double lower, double
 }
 
 void btrcShimSliderSetAccentColor(BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
-    (void)((slider->accented = custom));
-    BtrcShimControl* __btrc_call_operand_1;
-    GdkRGBA __btrc_call_result_2;
-    (void)((__btrc_call_operand_1 = slider));
-    GdkRGBA __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = rgbaOf(red, green, blue, alpha)));
-    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->accent = __btrc_call_result_3)));
-    (void)(__btrc_call_result_2);
-    (void)(restyleSlider(slider));
+    bool* __btrc_call_operand_1;
+    GdkRGBA* __btrc_call_operand_2;
+    bool __btrc_call_operand_3;
+    GdkRGBA __btrc_call_operand_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_operand_1 = (&slider->accented)));
+    (void)((__btrc_call_operand_2 = (&slider->accent)));
+    (void)((__btrc_call_operand_3 = custom));
+    (void)((__btrc_call_operand_4 = rgbaOf(red, green, blue, alpha)));
+    (void)((__btrc_call_result_5 = updateControlColor(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    if (__btrc_call_result_5) {
+        (void)(restyleSlider(slider));
+    }
     return;
 }
 
 void btrcShimSliderSetTrackColor(BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
-    (void)((slider->tracked = custom));
-    BtrcShimControl* __btrc_call_operand_1;
-    GdkRGBA __btrc_call_result_2;
-    (void)((__btrc_call_operand_1 = slider));
-    GdkRGBA __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = rgbaOf(red, green, blue, alpha)));
-    (void)((__btrc_call_result_2 = (__btrc_call_operand_1->track = __btrc_call_result_3)));
-    (void)(__btrc_call_result_2);
-    (void)(restyleSlider(slider));
+    bool* __btrc_call_operand_1;
+    GdkRGBA* __btrc_call_operand_2;
+    bool __btrc_call_operand_3;
+    GdkRGBA __btrc_call_operand_4;
+    bool __btrc_call_result_5;
+    (void)((__btrc_call_operand_1 = (&slider->tracked)));
+    (void)((__btrc_call_operand_2 = (&slider->track)));
+    (void)((__btrc_call_operand_3 = custom));
+    (void)((__btrc_call_operand_4 = rgbaOf(red, green, blue, alpha)));
+    (void)((__btrc_call_result_5 = updateControlColor(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3, __btrc_call_operand_4)));
+    if (__btrc_call_result_5) {
+        (void)(restyleSlider(slider));
+    }
     return;
 }
 

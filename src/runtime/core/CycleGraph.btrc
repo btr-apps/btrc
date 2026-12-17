@@ -25,14 +25,23 @@ struct BtrcCycleSlot {
 	CFunction<void*, volatile void*, void*, void*, int> access;
 };
 
-// The graph grows the vertex and queue arrays together with the host
+// Copy the pair, never a descriptor pointer. A fallback descriptor can
+// belong to the caller's stack while discovery is suspended.
+struct BtrcArcType;
+struct BtrcCycleCallbacks {
+	CFunction<void, void*, CFunction<void, volatile void*,
+		CFunction<void*, volatile void*, void*, void*, int>, const struct BtrcArcType*, void*>, void*> visit;
+	CFunction<void, void*> destroy;
+};
+
+// The graph grows the vertex and queue arrays together with the
 // callback rows. Each edge owns one slot row.
 // No pointer into the vertex array survives a call to an object visitor.
 struct BtrcCycleGraph {
 	struct BtrcCycleVertex* vertices;
 	struct BtrcCycleEdge* edges;
 	struct BtrcCycleSlot* slots;
-	void* callbacks;
+	struct BtrcCycleCallbacks* callbacks;
 	int* queue;
 	int vertex_cap;
 	int edge_cap;
@@ -53,16 +62,14 @@ size_t cycle_capacity_bytes(int capacity, size_t width, const char* message);
 @noThrow
 void runtime_fatal(const char* message);
 
-// The field visitor takes a pointer to the compiler's recursive type
-// descriptor. Only the host needs the layout of that callback pair.
 @noThrow
-void cycle_grow_vertices(struct BtrcCycleGraph* graph, int additional, size_t width) {
+void cycle_grow_vertices(struct BtrcCycleGraph* graph, int additional) {
 	int cap = cycle_reserve_capacity(graph->vertex_cap, graph->vertex_count, additional, "btrc: cycle vertex overflow");
 	if (cap == graph->vertex_cap) { return; }
 	size_t bytes = cycle_capacity_bytes(cap, sizeof(struct BtrcCycleVertex), "btrc: cycle vertex size overflow");
 	graph->vertices = (struct BtrcCycleVertex*)safe_realloc(graph->vertices, bytes);
-	bytes = cycle_capacity_bytes(cap, width, "btrc: cycle callbacks size overflow");
-	graph->callbacks = safe_realloc(graph->callbacks, bytes);
+	bytes = cycle_capacity_bytes(cap, sizeof(struct BtrcCycleCallbacks), "btrc: cycle callbacks size overflow");
+	graph->callbacks = (struct BtrcCycleCallbacks*)safe_realloc(graph->callbacks, bytes);
 	// Discovery, marking and destruction share one queue entry per vertex.
 	bytes = cycle_capacity_bytes(cap, sizeof(int), "btrc: cycle queue size overflow");
 	graph->queue = (int*)safe_realloc(graph->queue, bytes);
@@ -91,15 +98,33 @@ void cycle_graph_reset(struct BtrcCycleGraph* graph) {
 }
 
 @noThrow
-int cycle_vertex(struct BtrcCycleGraph* graph, void* object) {
+struct BtrcCycleCallbacks cycle_callbacks_for(const void* descriptor);
+
+@noThrow
+int cycle_same_callbacks(void* rawGraph, int row, const void* descriptor) {
+	struct BtrcCycleGraph* graph = (struct BtrcCycleGraph*)rawGraph;
+	if (row < 0 || row >= graph->vertex_count) { return 0; }
+	struct BtrcCycleCallbacks saved = graph->callbacks[row];
+	struct BtrcCycleCallbacks current = cycle_callbacks_for(descriptor);
+	return saved.visit == current.visit && saved.destroy == current.destroy ? 1 : 0;
+}
+
+@noThrow
+int cycle_append_vertex(void* rawGraph, void* object, const void* descriptor) {
+	struct BtrcCycleGraph* graph = (struct BtrcCycleGraph*)rawGraph;
+	cycle_grow_vertices(graph, 1);
 	int index = graph->vertex_count;
-	struct BtrcCycleVertex* vertex = &graph->vertices[index];
-	vertex->object = object;
-	vertex->internal = 0;
-	vertex->first_edge = -1;
-	vertex->live = 0;
-	vertex->state = 0;
-	vertex->root = 0;
+	size_t capacity = (size_t)graph->vertex_cap;
+	struct BtrcCycleVertex vertex = {};
+	vertex.object = object;
+	vertex.first_edge = -1;
+	struct BtrcCycleCallbacks pair = cycle_callbacks_for(descriptor);
+	if (!Span(graph->vertices, capacity).trySet((size_t)index, vertex)) {
+		runtime_fatal("btrc: invalid cycle vertex capacity");
+		return -1;
+	}
+	// Both arrays have the same capacity. Callback pairs cannot be span elements.
+	graph->callbacks[index] = pair;
 	graph->vertex_count++;
 	return index;
 }
@@ -146,19 +171,6 @@ int cycle_connect(struct BtrcCycleGraph* graph, int target, bool live) {
 	graph->edge_count++;
 	cycle_discover(graph, target, live);
 	return index;
-}
-
-// The observer supplies a temporary slot. Copy it into the row reserved
-// for this edge before a visitor can grow the graph again.
-@noThrow
-int cycle_capture_link(void* rawGraph, int target, const void* rawSlot, int live) {
-	struct BtrcCycleGraph* graph = (struct BtrcCycleGraph*)rawGraph;
-	const struct BtrcCycleSlot* slot = (const struct BtrcCycleSlot*)rawSlot;
-	cycle_grow_edges(graph, 1);
-	int edge = cycle_connect(graph, target, live != 0);
-	if (edge < 0) { return 0; }
-	graph->slots[edge] = *slot;
-	return 1;
 }
 
 @noThrow
@@ -463,6 +475,44 @@ bool cycle_externally_owned(void* object) {
 	struct BtrcCycleCounts counts;
 	cycle_observe(object, &counts, 1);
 	return counts.biased != 0 || counts.references > counts.edges;
+}
+
+@noThrow
+int cycle_capture_target(void* context, void* object, const void* descriptor);
+
+// Indexing can grow the graph. Carry only the count across that call.
+// A duplicate seed cannot reserve a second row in the retained prefix.
+@noThrow
+int cycle_seed(struct BtrcCycleGraph* graph, void* context, void* object, const void* descriptor) {
+	if (cycle_externally_owned(object)) { return 0; }
+	int before = graph->vertex_count;
+	int root = cycle_capture_target(context, object, descriptor);
+	cycle_discover(graph, root, false);
+	return graph->vertex_count != before ? 1 : 0;
+}
+
+// The observer supplies a temporary slot. Copy it into the row reserved
+// for this edge before a visitor can grow the graph again.
+@noThrow
+int cycle_capture_link(void* rawGraph, int target, const void* rawSlot, bool construction) {
+	struct BtrcCycleGraph* graph = (struct BtrcCycleGraph*)rawGraph;
+	const struct BtrcCycleSlot* slot = (const struct BtrcCycleSlot*)rawSlot;
+	// Decide liveness only on first discovery. Constructor cleanup needs
+	// every edge, even those leading to externally held objects.
+	Span<struct BtrcCycleVertex> vertices = Span(graph->vertices, (size_t)graph->vertex_count);
+	struct BtrcCycleVertex empty = {};
+	struct BtrcCycleVertex vertex = vertices.getOr((size_t)target, empty);
+	if (vertex.object == null) {
+		runtime_fatal("btrc: missing cycle target");
+		return 0;
+	}
+	bool live = !construction && vertex.state == 0
+		&& (cycle_externally_owned(vertex.object) || cycle_witness_live(vertex.object));
+	cycle_grow_edges(graph, 1);
+	int edge = cycle_connect(graph, target, live);
+	if (edge < 0) { return 0; }
+	graph->slots[edge] = *slot;
+	return 1;
 }
 
 // A failed constructor needs a complete graph, including all externally

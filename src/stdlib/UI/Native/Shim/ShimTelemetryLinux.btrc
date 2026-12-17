@@ -74,6 +74,25 @@ bool telemetrySelectImage(struct BtrcTelemetryImage* image, const char* path,
 	return true;
 }
 
+// The loader lends program headers only for the duration of its callback.
+struct BtrcLoadSegment {
+	uintptr_t address;
+	uintptr_t size;
+};
+
+@noThrow struct BtrcLoadSegment telLinuxSegment(const void* headers, size_t index);
+
+@noThrow
+int telemetryMatchImage(struct BtrcTelemetryImage* image, const char* path,
+	uintptr_t bias, const void* headers, size_t count) {
+	if (image->pc < bias) { return 0; }
+	for (size_t i = (size_t)0; i < count; i++) {
+		struct BtrcLoadSegment segment = telLinuxSegment(headers, i);
+		if (telemetrySelectImage(image, path, bias, segment.address, segment.size)) { return 1; }
+	}
+	return 0;
+}
+
 // Resolve a stripped module's symbols one path at a time. The loader supplies
 // the build ID, debug link and Nix roots. Never open a truncated candidate.
 struct BtrcDebugSearch {
@@ -134,35 +153,67 @@ bool telemetryDebugLink(struct BtrcDebugSearch* search, const char* binary, cons
 	return true;
 }
 
-// The adapter projects native ElfW records. Keep file offsets and byte
-// sizes wide until the section passes the allocation and range checks.
-struct BtrcShimElfFile {
-	int fd;
-	unsigned int count;
-	unsigned int namesIndex;
-	uint64_t offset;
-	size_t stride;
-	void* sections;
-	char* sectionNames;
-	size_t nameBytes;
+// Loaded images use the host ELF class and byte order. The header and
+// section layouts differ only in address width. Symbols also reorder fields.
+struct BtrcElfHeader {
+	unsigned char ident[16];
+	uint16_t kind;
+	uint16_t machine;
+	uint32_t version;
+	uintptr_t entry;
+	uintptr_t programs;
+	uintptr_t sections;
+	uint32_t flags;
+	uint16_t headerSize;
+	uint16_t programSize;
+	uint16_t programCount;
+	uint16_t sectionSize;
+	uint16_t sectionCount;
+	uint16_t namesIndex;
 };
 
 struct BtrcElfSection {
-	uint64_t offset;
+	uint32_t name;
+	uint32_t type;
+	uintptr_t flags;
+	uintptr_t address;
+	uintptr_t offset;
+	uintptr_t size;
+	uint32_t link;
+	uint32_t info;
+	uintptr_t alignment;
+	uintptr_t entrySize;
+};
+
+struct BtrcElfSymbol32 {
+	uint32_t name;
+	uint32_t value;
+	uint32_t size;
+	unsigned char info;
+	unsigned char other;
+	uint16_t section;
+};
+
+struct BtrcElfSymbol64 {
+	uint32_t name;
+	unsigned char info;
+	unsigned char other;
+	uint16_t section;
+	uint64_t value;
 	uint64_t size;
-	unsigned int name;
-	unsigned int type;
-	unsigned int link;
-	bool symbolLayout;
-	size_t symbolCount;
+};
+
+struct BtrcShimElfFile {
+	int fd;
+	unsigned int count;
+	struct BtrcElfSection* sections;
+	char* sectionNames;
+	size_t nameBytes;
 };
 
 @noThrow int telLinuxOpen(const char* path);
 @noThrow void telLinuxClose(int fd);
 @noThrow int telLinuxRead(int fd, uint64_t offset, void* out, size_t bytes);
-@noThrow bool telLinuxHeader(struct BtrcShimElfFile* file);
-@noThrow struct BtrcElfSection telLinuxSection(const void* sections, unsigned int index);
-@noThrow int telLinuxSymbol(const void* table, size_t index, struct BtrcShimElfSymbol* symbol);
 @noThrow void telLinuxSort(struct BtrcShimElfSymbol* symbols, size_t count);
 @noThrow int telLinuxReadLink(const char* path, char* exe, size_t capacity);
 @noThrow bool telLinuxFindImage(struct BtrcTelemetryImage* image);
@@ -217,15 +268,34 @@ void btrcShimElfClose(struct BtrcShimElfFile* file) {
 }
 
 @noThrow
+bool telemetryElfHeader(int fd, struct BtrcElfHeader* header) {
+	if (!btrcShimElfRead(fd, (uint64_t)0, header, sizeof(struct BtrcElfHeader))) { return false; }
+	unsigned int width = sizeof(uintptr_t) == (size_t)8 ? 2U : 1U;
+	return header->ident[0] == 127 && header->ident[1] == 'E' && header->ident[2] == 'L' &&
+		header->ident[3] == 'F' && (unsigned int)header->ident[4] == width &&
+		(size_t)header->headerSize == sizeof(struct BtrcElfHeader) &&
+		(size_t)header->sectionSize == sizeof(struct BtrcElfSection) && header->namesIndex < header->sectionCount;
+}
+
+@noThrow
+struct BtrcElfSection telemetryElfSection(const struct BtrcShimElfFile* file, unsigned int index) {
+	struct BtrcElfSection empty = {};
+	Span<struct BtrcElfSection> sections = Span(file->sections, (size_t)file->count);
+	return sections.getOr((size_t)index, empty);
+}
+
+@noThrow
 bool btrcShimElfOpen(const char* path, struct BtrcShimElfFile* file) {
 	memset(file, 0, sizeof(struct BtrcShimElfFile));
 	file->fd = telLinuxOpen(path);
 	if (file->fd < 0) { return false; }
-	if (telLinuxHeader(file) && file->namesIndex < file->count) {
-		uint64_t bytes = (uint64_t)file->count * (uint64_t)file->stride;
-		file->sections = telemetryElfBytes(file->fd, file->offset, bytes);
-		if (file->sections != (void*)0) {
-			struct BtrcElfSection names = telLinuxSection(file->sections, file->namesIndex);
+	struct BtrcElfHeader header;
+	if (telemetryElfHeader(file->fd, &header)) {
+		file->count = (unsigned int)header.sectionCount;
+		uint64_t bytes = (uint64_t)file->count * (uint64_t)sizeof(struct BtrcElfSection);
+		file->sections = (struct BtrcElfSection*)telemetryElfBytes(file->fd, (uint64_t)header.sections, bytes);
+		if (file->sections != null) {
+			struct BtrcElfSection names = telemetryElfSection(file, (unsigned int)header.namesIndex);
 			file->sectionNames = telemetryElfBytes(file->fd, names.offset, names.size);
 			if (file->sectionNames != (char*)0) {
 				file->nameBytes = (size_t)names.size;
@@ -241,7 +311,7 @@ bool btrcShimElfOpen(const char* path, struct BtrcShimElfFile* file) {
 char* telemetryElfNamedBytes(const struct BtrcShimElfFile* file, const char* name, size_t* length) {
 	*length = (size_t)0;
 	for (unsigned int i = 0U; i < file->count; i++) {
-		struct BtrcElfSection section = telLinuxSection(file->sections, i);
+		struct BtrcElfSection section = telemetryElfSection(file, i);
 		if ((size_t)section.name >= file->nameBytes || strcmp(file->sectionNames + section.name, name) != 0) { continue; }
 		char* data = telemetryElfBytes(file->fd, section.offset, section.size);
 		if (data != (char*)0) { *length = (size_t)section.size; }
@@ -250,28 +320,65 @@ char* telemetryElfNamedBytes(const struct BtrcShimElfFile* file, const char* nam
 	return (char*)0;
 }
 
+@noThrow
+size_t telemetryCollectSymbols(const char* raw, size_t count, size_t nameBytes, Span<struct BtrcShimElfSymbol> symbols) {
+	size_t used = (size_t)0;
+	for (size_t i = (size_t)0; i < count; i++) {
+		struct BtrcShimElfSymbol symbol = {};
+		unsigned int kind;
+		if (sizeof(uintptr_t) == (size_t)8) {
+			struct BtrcElfSymbol64 empty = {};
+			Span<const struct BtrcElfSymbol64> rows = Span((const struct BtrcElfSymbol64*)raw, count);
+			struct BtrcElfSymbol64 row = rows.getOr(i, empty);
+			if (row.section == 0) { continue; }
+			symbol.start = (uintptr_t)row.value;
+			symbol.size = (uintptr_t)row.size;
+			symbol.name = row.name;
+			kind = (unsigned int)row.info & 15U;
+		} else {
+			struct BtrcElfSymbol32 empty = {};
+			Span<const struct BtrcElfSymbol32> rows = Span((const struct BtrcElfSymbol32*)raw, count);
+			struct BtrcElfSymbol32 row = rows.getOr(i, empty);
+			if (row.section == 0) { continue; }
+			symbol.start = (uintptr_t)row.value;
+			symbol.size = (uintptr_t)row.size;
+			symbol.name = row.name;
+			kind = (unsigned int)row.info & 15U;
+		}
+		if ((kind == ELF_FUNCTION || kind == ELF_INDIRECT_FUNCTION) && symbol.start != (uintptr_t)0 &&
+			symbol.name != 0U && (size_t)symbol.name < nameBytes && symbols.trySet(used, symbol)) { used++; }
+	}
+	return used;
+}
+
+@noThrow @realtime
+size_t telemetrySymbolCount(struct BtrcElfSection table) {
+	uint64_t stride = sizeof(uintptr_t) == (size_t)8 ? (uint64_t)sizeof(struct BtrcElfSymbol64) : (uint64_t)sizeof(struct BtrcElfSymbol32);
+	if (stride == (uint64_t)0) { return (size_t)0; }
+	if ((uint64_t)table.entrySize != stride) { return (size_t)0; }
+	uint64_t bytes = (uint64_t)table.size;
+	uint64_t rows = bytes / stride;
+	return rows * stride == (uint64_t)table.size ? (size_t)rows : (size_t)0;
+}
+
 // Keep only defined, named functions. Never retain the original ELF table
 // or any pointer into a temporary section once the module is published.
 @noThrow
 bool btrcShimElfLoadTable(const struct BtrcShimElfFile* file, unsigned int type, struct BtrcShimElfModule* module) {
 	for (unsigned int i = 0U; i < file->count; i++) {
-		struct BtrcElfSection table = telLinuxSection(file->sections, i);
-		if (table.type != type || !table.symbolLayout || table.link >= file->count || table.symbolCount == (size_t)0) { continue; }
+		struct BtrcElfSection table = telemetryElfSection(file, i);
+		if (table.type != type || table.link >= file->count) { continue; }
+		size_t rows = telemetrySymbolCount(table);
+		if (rows == (size_t)0) { continue; }
 		char* raw = telemetryElfBytes(file->fd, table.offset, table.size);
 		if (raw == (char*)0) { return false; }
-		struct BtrcElfSection strings = telLinuxSection(file->sections, table.link);
+		struct BtrcElfSection strings = telemetryElfSection(file, table.link);
 		char* names = telemetryElfBytes(file->fd, strings.offset, strings.size);
 		if (names == (char*)0) { free(raw); return false; }
 		// The native symbol record is no larger than one validated ELF entry.
-		struct BtrcShimElfSymbol* symbols = (struct BtrcShimElfSymbol*)malloc(table.symbolCount * sizeof(struct BtrcShimElfSymbol));
+		struct BtrcShimElfSymbol* symbols = (struct BtrcShimElfSymbol*)malloc(rows * sizeof(struct BtrcShimElfSymbol));
 		if (symbols == (struct BtrcShimElfSymbol*)0) { free(names); free(raw); return false; }
-		size_t count = (size_t)0;
-		for (size_t s = (size_t)0; s < table.symbolCount; s++) {
-			struct BtrcShimElfSymbol* symbol = &symbols[count];
-			int kind = telLinuxSymbol(raw, s, symbol);
-			if ((kind == ELF_FUNCTION || kind == ELF_INDIRECT_FUNCTION) && symbol->start != (uintptr_t)0 &&
-				symbol->name != 0U && (uint64_t)symbol->name < strings.size) { count++; }
-		}
+		size_t count = telemetryCollectSymbols(raw, rows, (size_t)strings.size, Span(symbols, rows));
 		free(raw);
 		if (count == (size_t)0) { free(names); free(symbols); continue; }
 		telLinuxSort(symbols, count);
@@ -342,7 +449,7 @@ bool btrcShimElfSymbolize(uintptr_t pc, char* out, size_t capacity) {
 	struct BtrcTelemetryImage image;
 	image.pc = pc;
 	if (!telLinuxFindImage(&image)) { return false; }
-	bool added;
+	bool added = false;
 	struct BtrcShimElfModule* module = btrcShimFindSymbols(telLinuxLockCache(), image.path, image.bias, &added);
 	if (added) { btrcShimElfLoadModule(module); }
 	uintptr_t offset = (uintptr_t)0;

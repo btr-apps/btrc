@@ -797,14 +797,54 @@ void winTextEvent(struct BtrcShimWindow* window, unsigned int unit) {
 	btrcWinPush(&event, text);
 }
 
+struct WinPoint {
+	int x;
+	int y;
+	bool valid;
+};
+
+@noThrow struct WinPoint winCursorPoint();
+@noThrow void* winWindowUnder(struct WinPoint point);
+@noThrow struct WinPoint winToClient(void* source, void* handle, struct WinPoint point);
+@noThrow intptr_t GetMessageExtraInfo();
+@noThrow int IsChild(void* handle, void* child);
+
+// Mouse positions are signed 16-bit pairs, including on 64-bit Windows.
+// Controls report client pixels. Wheel messages report screen pixels.
 @noThrow
-void winPointerEvent(struct BtrcShimWindow* window, unsigned int type, int x, int y, double scale,
-		unsigned int button, int clicks, bool direct) {
+struct WinPoint winMessagePoint(void* handle, void* source, intptr_t position) {
+	struct WinPoint point = {};
+	point.x = (int)(short)((unsigned int)position & 0xffffU);
+	point.y = (int)(short)((unsigned int)position >> 16);
+	point.valid = true;
+	if (source == handle) { return point; }
+	return winToClient(source, handle, point);
+}
+
+@noThrow
+bool winPointerInside(void* handle, struct WinPoint cursor) {
+	if (!cursor.valid) { return false; }
+	void* under = winWindowUnder(cursor);
+	return under != null && (under == handle || IsChild(handle, under) != 0);
+}
+
+@noThrow
+bool winContainsPixel(struct WinScreenRect rect, struct WinPoint point) {
+	return point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom;
+}
+
+@noThrow
+void winPointerEvent(struct BtrcShimWindow* window, void* source, unsigned int type, intptr_t position,
+		unsigned int button, int clicks) {
+	struct WinPoint point = winMessagePoint(window->handle, source, position);
+	if (!point.valid) { return; }
+	double scale = btrcWinScale(window->handle);
+	bool direct = ((unsigned int)GetMessageExtraInfo() & 0xffffff00U) == 0xff515700U;
 	struct BtrcShimEvent event = {};
 	event.type = type;
 	event.window = window->id;
-	event.x = (float)((double)x / scale);
-	event.y = (float)((double)y / scale);
+	event.x = (float)((double)point.x / scale);
+	event.y = (float)((double)point.y / scale);
 	event.button = button;
 	event.clicks = (unsigned int)clicks;
 	event.modifiers = btrcShimModState();
@@ -817,12 +857,15 @@ void winPointerEvent(struct BtrcShimWindow* window, unsigned int type, int x, in
 }
 
 @noThrow
-void winWheelEvent(struct BtrcShimWindow* window, int x, int y, double scale, double deltaX, double deltaY) {
+void winWheelEvent(struct BtrcShimWindow* window, intptr_t position, double deltaX, double deltaY) {
+	struct WinPoint point = winMessagePoint(window->handle, null, position);
+	if (!point.valid) { return; }
+	double scale = btrcWinScale(window->handle);
 	struct BtrcShimEvent event = {};
 	event.type = BTRC_SHIM_EVENT_MOUSE_WHEEL;
 	event.window = window->id;
-	event.x = (float)((double)x / scale);
-	event.y = (float)((double)y / scale);
+	event.x = (float)((double)point.x / scale);
+	event.y = (float)((double)point.y / scale);
 	event.wheelX = (float)deltaX;
 	event.wheelY = (float)deltaY;
 	event.modifiers = btrcShimModState();
@@ -1212,9 +1255,6 @@ enum {
 
 @noThrow void btrcWinObserveTouch(struct BtrcShimWindow* window, unsigned int message, uintptr_t wide, intptr_t value);
 @noThrow bool winTrackLeave(void* source);
-@noThrow bool winPointerInside(void* handle);
-@noThrow void btrcWinPushPointer(struct BtrcShimWindow* window, void* source, unsigned int type, intptr_t position, unsigned int button, int clicks);
-@noThrow void btrcWinPushWheel(struct BtrcShimWindow* window, intptr_t position, double dx, double dy);
 @noThrow double btrcWinWheelNotch(bool horizontal);
 
 @noThrow
@@ -1230,11 +1270,11 @@ bool winObserve(struct BtrcShimWindow* window, void* source, unsigned int messag
 			window->tracked = source;
 			winEnter(window);
 		}
-		btrcWinPushPointer(window, source, BTRC_SHIM_EVENT_MOUSE_MOTION, value, 0U, 0);
+		winPointerEvent(window, source, BTRC_SHIM_EVENT_MOUSE_MOTION, value, 0U, 0);
 		return true;
 	case WIN_WM_MOUSELEAVE:
 		window->tracking = false;
-		winLeave(window, winPointerInside(window->handle));
+		winLeave(window, winPointerInside(window->handle, winCursorPoint()));
 		return true;
 	case WIN_WM_LBUTTONDOWN:
 	case WIN_WM_LBUTTONDBLCLK:
@@ -1246,7 +1286,7 @@ bool winObserve(struct BtrcShimWindow* window, void* source, unsigned int messag
 		unsigned int button = message <= WIN_WM_LBUTTONDBLCLK ? 1U : (message <= WIN_WM_RBUTTONUP ? 3U : 2U);
 		bool up = message == WIN_WM_LBUTTONUP || message == WIN_WM_RBUTTONUP || message == WIN_WM_MBUTTONUP;
 		unsigned int type = up ? BTRC_SHIM_EVENT_MOUSE_BUTTON_UP : BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN;
-		btrcWinPushPointer(window, source, type, value, button, message == WIN_WM_LBUTTONDBLCLK ? 2 : 1);
+		winPointerEvent(window, source, type, value, button, message == WIN_WM_LBUTTONDBLCLK ? 2 : 1);
 		return true;
 	}
 	case WIN_WM_MOUSEWHEEL:
@@ -1254,7 +1294,7 @@ bool winObserve(struct BtrcShimWindow* window, void* source, unsigned int messag
 		bool horizontal = message == WIN_WM_MOUSEHWHEEL;
 		double notches = (double)(short)((unsigned int)wide >> 16) / (double)WIN_WHEEL_DELTA;
 		double delta = notches * btrcWinWheelNotch(horizontal);
-		btrcWinPushWheel(window, value, horizontal ? delta : 0.0, horizontal ? 0.0 : delta);
+		winWheelEvent(window, value, horizontal ? delta : 0.0, horizontal ? 0.0 : delta);
 		return true;
 	}
 	case WIN_WM_KEYDOWN:
@@ -1286,7 +1326,6 @@ bool winObserve(struct BtrcShimWindow* window, void* source, unsigned int messag
 @noThrow void winInvalidateRate(struct BtrcShimWindow* window);
 @noThrow void btrcWinControlsRescaled(struct BtrcShimWindow* window);
 @noThrow void btrcWinLockMotion(struct BtrcShimWindow* window, void* input);
-@noThrow int IsChild(void* handle, void* child);
 @noThrow void* SetCursor(void* cursor);
 @noThrow void* btrcWinResolveCursor(const struct BtrcShimWindow* window);
 @noThrow void winValidatePaint(void* handle);
@@ -2190,14 +2229,6 @@ int winChooseFiles(struct BtrcShimFileDialog* dialog, struct WinFileSelection* f
 	return result;
 }
 
-// Pointer lock keeps a screen pixel inside the client area. An absolute
-// device also needs an origin for its next relative report.
-struct WinPoint {
-	int x;
-	int y;
-	bool valid;
-};
-
 // A monitor change repositions the window without changing its mode.
 // Fitting can synchronously dispatch another placement message.
 struct WinFullScreen {
@@ -2269,7 +2300,6 @@ struct WinPointerLock {
 	bool registeredExit;
 };
 
-@noThrow struct WinPoint winCursorPoint();
 @noThrow struct WinScreenRect winClientScreen(void* handle);
 @noThrow struct WinScreenRect winClipArea();
 @noThrow bool winClipPoint(int x, int y);
@@ -2282,7 +2312,7 @@ struct WinPointerLock {
 bool winConfine(struct WinPointerLock* lock, struct WinPoint wanted) {
 	struct WinScreenRect area = winClientScreen(lock->window->handle);
 	if (area.right <= area.left || area.bottom <= area.top) { return false; }
-	if (wanted.x < area.left || wanted.x >= area.right || wanted.y < area.top || wanted.y >= area.bottom) {
+	if (!winContainsPixel(area, wanted)) {
 		wanted.x = (int)(((long long)area.left + (long long)area.right) / 2LL);
 		wanted.y = (int)(((long long)area.top + (long long)area.bottom) / 2LL);
 	}
@@ -2339,10 +2369,20 @@ void winBeginLock(struct WinPointerLock* lock, struct BtrcShimWindow* window) {
 		active ? BTRC_SHIM_WINDOW_MODE_REQUESTED : BTRC_SHIM_WINDOW_MODE_REFUSED);
 }
 
+enum {
+	WIN_MOVE_ABSOLUTE = 1, WIN_VIRTUAL_DESKTOP = 2,
+	WIN_CXSCREEN = 0, WIN_CYSCREEN = 1, WIN_CXVIRTUALSCREEN = 78, WIN_CYVIRTUALSCREEN = 79
+};
+@noThrow int GetSystemMetrics(int metric);
+
 @noThrow
-void winRawMotion(struct WinPointerLock* lock, struct BtrcShimWindow* window, double dx, double dy,
-		bool absolute, int width, int height) {
-	if (absolute) { winAbsoluteMotion(&lock->absolute, &dx, &dy, width, height); }
+void winRawMotion(struct WinPointerLock* lock, struct BtrcShimWindow* window, double dx, double dy, unsigned int flags) {
+	if ((flags & WIN_MOVE_ABSOLUTE) != 0U) {
+		bool desktop = (flags & WIN_VIRTUAL_DESKTOP) != 0U;
+		int width = GetSystemMetrics(desktop ? WIN_CXVIRTUALSCREEN : WIN_CXSCREEN);
+		int height = GetSystemMetrics(desktop ? WIN_CYVIRTUALSCREEN : WIN_CYSCREEN);
+		winAbsoluteMotion(&lock->absolute, &dx, &dy, width, height);
+	}
 	if (!winConfined(lock)) { winConfine(lock, lock->held); }
 	if (dx != 0.0 || dy != 0.0) { winRelativeEvent(window, dx, dy, btrcWinScale(window->handle)); }
 }
@@ -2534,7 +2574,6 @@ void btrcShimWindowShowPicture(struct BtrcShimWindow* window, const unsigned cha
 @noThrow void btrcShimFree(char* text) { free(text); }
 @noThrow void btrcShimFreePixels(unsigned char* pixels) { free(pixels); }
 
-@noThrow struct WinPoint winClientPointer(void* handle);
 @noThrow void* GetFocus();
 @noThrow bool winIsTextEdit(void* focus);
 
@@ -2545,8 +2584,12 @@ void btrcShimWindowShowPicture(struct BtrcShimWindow* window, const unsigned cha
 int btrcShimAutomationPointer(unsigned int id, double* x, double* y) {
 	struct BtrcShimWindow* window = winWindowById(btrcWinFirstWindow(), id);
 	if (window == null || x == null || y == null) { return 0; }
-	struct WinPoint point = winClientPointer(window->handle);
-	if (!point.valid) { return 0; }
+	// A web view receives its own messages. Ask Windows for the current point.
+	struct WinPoint cursor = winCursorPoint();
+	if (!winPointerInside(window->handle, cursor)) { return 0; }
+	struct WinPoint point = winToClient(null, window->handle, cursor);
+	struct WinScreenRect client = {};
+	if (!point.valid || !winReadBounds(window->handle, true, &client) || !winContainsPixel(client, point)) { return 0; }
 	double scale = btrcWinScale(window->handle);
 	*x = (double)point.x / scale;
 	*y = (double)point.y / scale;

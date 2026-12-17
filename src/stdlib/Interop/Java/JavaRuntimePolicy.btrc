@@ -8,6 +8,55 @@
 @noThrow void javaAbort(const char* message);
 @noThrow void javaClearSlot(void* environment, int kind, void* slot);
 
+@noThrow int javaIsCreator();
+@noThrow void javaUsageMessage(char* message, size_t capacity, long long count, const char* kind);
+@noThrow int javaThrownAs(void* environment, void* thrown, const char* name);
+@noThrow int javaStringCount(void* environment, void* value);
+@noThrow int javaReadUnits(void* environment, void* value, int start, int count, unsigned short* units);
+
+// All updates and lifetime checks run with the host's VM lock held.
+struct JavaUsage {
+    long long claims;
+    long long weaks;
+    int attached;
+    int natives;
+};
+
+@noThrow
+const char* javaAdoptionProblem(bool running, int destroyed, int options) {
+    if (running || destroyed != 0) { return "a process runs at most one Java VM"; }
+    if (options != 0) { return "Java VM options apply only to a VM this library creates, not to an adopted one"; }
+    return null;
+}
+
+@noThrow
+const char* javaDestroyProblem(const struct JavaUsage* usage, bool running, int adopted, char* message, size_t capacity) {
+    if (!running) { return "no Java VM is running"; }
+    if (adopted != 0) { return "an adopted Java VM belongs to its host and is never destroyed"; }
+    if (!javaIsCreator()) { return "only the thread that created the Java VM can destroy it"; }
+    if (usage->claims != 0) { javaUsageMessage(message, capacity, usage->claims, "live references"); }
+    else if (usage->weaks != 0) { javaUsageMessage(message, capacity, usage->weaks, "live weak references"); }
+    else if (usage->attached != 0) { javaUsageMessage(message, capacity, (long long)usage->attached, "attached threads"); }
+    else { return null; }
+    return message;
+}
+
+@noThrow
+const char* javaNativeChange(struct JavaUsage* usage, bool opened) {
+    if (!opened && usage->natives <= 0) { return "a Java natives holder was freed twice"; }
+    if (opened && usage->natives == 2147483647) { return "too many Java natives holders"; }
+    usage->natives += opened ? 1 : -1;
+    return null;
+}
+
+@noThrow
+bool javaLinkageMismatch(void* env, void* thrown) {
+    return javaThrownAs(env, thrown, "java/lang/NoSuchMethodError") != 0 ||
+        javaThrownAs(env, thrown, "java/lang/NoSuchFieldError") != 0 ||
+        javaThrownAs(env, thrown, "java/lang/NoClassDefFoundError") != 0 ||
+        javaThrownAs(env, thrown, "java/lang/ClassNotFoundException") != 0;
+}
+
 enum { JAVA_CLASS_SLOT = 0, JAVA_METHOD_SLOT = 1, JAVA_FIELD_SLOT = 2 };
 
 struct JavaSlots {
@@ -35,20 +84,27 @@ void* javaGrow(void* items, size_t count, size_t bytes) {
 @noThrow
 void javaRemember(struct JavaSlots* slots, void* entry) {
     slots->entries = (void**)javaGrow(slots->entries, slots->count, sizeof(void*));
-    slots->entries[slots->count] = entry;
+    var entries = Span(slots->entries, slots->count + (size_t)1);
+    entries.trySet(slots->count, entry);
     slots->count++;
 }
 
 @noThrow
 void javaForgetAll(void* env, int kind, struct JavaSlots* slots) {
-    for (size_t i = (size_t)0; i < slots->count; i++) { javaClearSlot(env, kind, slots->entries[i]); }
+    {
+        var entries = Span(slots->entries, slots->count);
+        for (size_t i = 0; i < entries.length; i++) {
+            javaClearSlot(env, kind, entries.getOr(i, (void*)0));
+        }
+    }
     free(slots->entries);
     slots->entries = null;
     slots->count = (size_t)0;
 }
 
 @noThrow
-const char* javaReferenceChange(long long* count, bool running, bool weak, bool claim) {
+const char* javaReferenceChange(struct JavaUsage* usage, bool running, bool weak, bool claim) {
+    long long* count = weak ? &usage->weaks : &usage->claims;
     if (claim && !running) {
         if (weak) { return "a Java weak reference outlived its VM"; }
         return "a Java reference outlived its VM";
@@ -67,23 +123,26 @@ char* javaDottedName(const char* binary) {
     size_t length = strlen(binary);
     char* name = (char*)malloc(length + (size_t)1);
     if (name == null) { javaAbort("out of memory"); return null; }
-    for (size_t i = (size_t)0; i < length; i++) {
-        name[i] = binary[i] == '/' ? '.' : binary[i];
+    var source = Span(binary, length);
+    var target = Span(name, length + (size_t)1);
+    for (size_t i = 0; i < source.length; i++) {
+        char c = source.getOr(i, (char)0);
+        target.trySet(i, c == '/' ? (char)'.' : c);
     }
-    name[length] = 0;
+    target.trySet(length, (char)0);
     return name;
 }
 
 // Preserve the JNI bridge's recovery rule. An invalid sequence consumes
 // its lead byte only. A malformed continuation is then decoded on its own.
-@noThrow
-unsigned int javaDecodeScalar(const unsigned char* bytes, size_t remaining, size_t* consumed) {
+@noThrow @realtime
+unsigned int javaDecodeScalar(Span<const unsigned char> bytes, size_t* consumed) {
     unsigned int first = (unsigned int)bytes[0];
     *consumed = (size_t)1;
     if (first < 128U) { return first; }
     if (first < 0xc2U || first > 0xf4U) { return 0xfffdU; }
     size_t width = first < 0xe0U ? (size_t)2 : first < 0xf0U ? (size_t)3 : (size_t)4;
-    if (width > remaining) { return 0xfffdU; }
+    if (width > bytes.length) { return 0xfffdU; }
     unsigned int point = first & (width == (size_t)2 ? 31U : width == (size_t)3 ? 15U : 7U);
     for (size_t i = (size_t)1; i < width; i++) {
         unsigned int next = (unsigned int)bytes[i];
@@ -98,24 +157,25 @@ unsigned int javaDecodeScalar(const unsigned char* bytes, size_t remaining, size
 
 @noThrow
 unsigned short* javaUtf16(const char* text, int* count) {
-    const unsigned char* bytes = (const unsigned char*)text;
     size_t length = strlen(text);
     if (length > (size_t)2147483647) { javaAbort("a string is too long for Java"); return null; }
     size_t capacity = length == (size_t)0 ? (size_t)1 : length;
     unsigned short* units = (unsigned short*)malloc(capacity * sizeof(unsigned short));
     if (units == null) { javaAbort("out of memory"); return null; }
+    var bytes = Span((const unsigned char*)text, length);
+    var output = Span(units, capacity);
     size_t index = 0;
     int used = 0;
-    while (index < length) {
+    while (index < bytes.length) {
         size_t width = 0;
-        unsigned int point = javaDecodeScalar(bytes + index, length - index, &width);
+        unsigned int point = javaDecodeScalar(bytes.sliceFromOrEmpty(index), &width);
         if (point >= 0x10000U) {
             point -= 0x10000U;
-            units[used] = (unsigned short)(0xd800U + (point >> 10));
+            output.trySet((size_t)used, (unsigned short)(0xd800U + (point >> 10)));
             used++;
             point = 0xdc00U + (point & 0x3ffU);
         }
-        units[used] = (unsigned short)point;
+        output.trySet((size_t)used, (unsigned short)point);
         used++;
         index += width;
     }
@@ -123,40 +183,89 @@ unsigned short* javaUtf16(const char* text, int* count) {
     return units;
 }
 
-@noThrow
-unsigned int javaUtf16Scalar(const unsigned short* units, int count, int* index) {
+@noThrow @realtime
+unsigned int javaUtf16Scalar(Span<const unsigned short> units, size_t* index) {
     unsigned int first = (unsigned int)units[*index];
-    *index = *index + 1;
+    *index = *index + (size_t)1;
     if (first < 0xd800U || first > 0xdfffU) { return first; }
-    if (first > 0xdbffU || *index == count) { return 0xfffdU; }
+    if (first > 0xdbffU || *index == units.length) { return 0xfffdU; }
     unsigned int second = (unsigned int)units[*index];
     if (second < 0xdc00U || second > 0xdfffU) { return 0xfffdU; }
-    *index = *index + 1;
+    *index = *index + (size_t)1;
     return 0x10000U + ((first - 0xd800U) << 10) + (second - 0xdc00U);
 }
 
-// The length query and writer use exactly the same scalar walk. A Java
-// exception message replaces embedded nulls. A regular string rejects them.
+@noThrow @realtime
+int javaScalarWidth(unsigned int point) {
+    return point < 0x80U ? 1 : point < 0x800U ? 2 : point < 0x10000U ? 3 : 4;
+}
+
+@noThrow @realtime
+void javaWriteScalar(Span<unsigned char> output, unsigned int point, int width) {
+    for (int i = 1; i < 4; i++) {
+        if (i >= width) { break; }
+        output.trySet((size_t)(width - i), (unsigned char)(0x80U | (point & 0x3fU)));
+        point = point >> 6;
+    }
+    unsigned int lead = width == 1 ? 0U : width == 2 ? 0xc0U : width == 3 ? 0xe0U : 0xf0U;
+    output.trySet(0, (unsigned char)(lead | point));
+}
+
+// A bounded exception message never needs a copy of the entire throwable.
+// Reserve the terminator and publish only complete UTF-8 scalars.
 @noThrow
-long long javaUtf8(const unsigned short* units, int count, char* text, bool message) {
-    int index = 0;
-    long long length = 0;
-    unsigned char* out = (unsigned char*)text;
-    while (index < count) {
-        unsigned int point = javaUtf16Scalar(units, count, &index);
-        if (point == 0) {
-            if (!message) { return -1; }
-            point = 0xfffdU;
-        }
-        int width = point < 0x80U ? 1 : point < 0x800U ? 2 : point < 0x10000U ? 3 : 4;
-        if (out != null) {
-            for (int i = width - 1; i > 0; i--) {
-                out[i] = (unsigned char)(0x80U | (point & 0x3fU));
-                point = point >> 6;
+void javaFormatException(void* env, void* value, const char* prefix, char* message, size_t capacity) {
+    if (capacity == (size_t)0) { return; }
+    var output = Span((unsigned char*)message, capacity);
+    var header = Span((const unsigned char*)prefix, strlen(prefix));
+    size_t limit = output.length - (size_t)1;
+    size_t used = 0;
+    while (used < header.length && used < limit) {
+        output.trySet(used, header.getOr(used, (unsigned char)0));
+        used++;
+    }
+    int count = javaStringCount(env, value);
+    if (count < 0) { javaAbort("cannot describe a Java exception"); }
+    unsigned short scratch[128];
+    int chunk = (int)Span(scratch).length;
+    int start = 0;
+    while (start < count && used < limit) {
+        int take = count - start < chunk ? count - start : chunk;
+        if (!javaReadUnits(env, value, start, take, scratch)) { javaAbort("cannot describe a Java exception"); }
+        Span<const unsigned short> input = Span((const unsigned short*)scratch, (size_t)take);
+        size_t index = 0;
+        while (index < input.length) {
+            // Re-read a trailing high surrogate with the next region.
+            unsigned short first = input.getOr(index, (unsigned short)0);
+            if (index + (size_t)1 == input.length && start + take < count &&
+                first >= 0xd800U && first <= 0xdbffU) { break; }
+            unsigned int point = javaUtf16Scalar(input, &index);
+            if (point == 0) { point = 0xfffdU; }
+            int width = javaScalarWidth(point);
+            if ((size_t)width > limit - used) {
+                output.trySet(used, (unsigned char)0);
+                return;
             }
-            unsigned int lead = width == 1 ? 0U : width == 2 ? 0xc0U : width == 3 ? 0xe0U : 0xf0U;
-            out[0] = (unsigned char)(lead | point);
-            out = out + width;
+            javaWriteScalar(output.sliceOrEmpty(used, (size_t)width), point, width);
+            used += (size_t)width;
+        }
+        start += (int)index;
+    }
+    output.trySet(used, (unsigned char)0);
+}
+
+// The adapter allocates exactly the byte count returned by the first walk.
+@noThrow
+long long javaUtf8(const unsigned short* units, int count, char* text) {
+    var input = Span(units, count > 0 ? (size_t)count : (size_t)0);
+    size_t index = 0;
+    long long length = 0;
+    while (index < input.length) {
+        unsigned int point = javaUtf16Scalar(input, &index);
+        if (point == 0) { return -1; }
+        int width = javaScalarWidth(point);
+        if (text != null) {
+            javaWriteScalar(Span((unsigned char*)text + (size_t)length, (size_t)width), point, width);
         }
         length += (long long)width;
     }
@@ -164,13 +273,34 @@ long long javaUtf8(const unsigned short* units, int count, char* text, bool mess
 }
 
 @noThrow
-char* javaCopyUtf8(const unsigned short* units, int count, bool message, long long* length) {
-    long long bytes = javaUtf8(units, count, null, message);
+char* javaCopyUtf8(const unsigned short* units, int count, long long* length) {
+    long long bytes = javaUtf8(units, count, null);
     *length = bytes;
     if (bytes < 0 || bytes > 2147483646) { return null; }
     char* text = (char*)malloc((size_t)bytes + (size_t)1);
     if (text == null) { javaAbort("out of memory"); return null; }
-    javaUtf8(units, count, text, message);
-    text[bytes] = 0;
+    javaUtf8(units, count, text);
+    Span(text, (size_t)bytes + (size_t)1).trySet((size_t)bytes, (char)0);
     return text;
+}
+
+// Keep JNI failures pending for the adapter.
+@noThrow
+char* javaReadText(void* env, void* value, long long* length) {
+    *length = 0;
+    int count = javaStringCount(env, value);
+    if (count < 0) { return null; }
+    size_t capacity = count > 0 ? (size_t)count : (size_t)1;
+    var units = (unsigned short*)malloc(capacity * sizeof(unsigned short));
+    if (units == null) { javaAbort("out of memory"); return null; }
+    char* text = null;
+    if (javaReadUnits(env, value, 0, count, units)) { text = javaCopyUtf8(units, count, length); }
+    free(units);
+    return text;
+}
+
+@noThrow
+const char* javaStringProblem(long long length) {
+    if (length < 0) { return "Java string contains U+0000, which a BTRC string cannot hold"; }
+    return "Java string is too long for a BTRC string";
 }

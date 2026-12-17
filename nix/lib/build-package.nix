@@ -7,15 +7,11 @@
 { name, src, programs, buildInputs ? [], runtimeInputs ? [], linkFlags ? []
 , linkPlan ? (btrc-native-plan != null && linkFlags == [])
 , nativeBuildInputs ? [], env ? {}, wrapperArgs ? [], postInstall ? "" }:
-let
-  allBuildInputs = buildInputs ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.sqlite ];
-in
 pkgs.stdenv.mkDerivation {
-  inherit name src env postInstall;
-  buildInputs = allBuildInputs;
+  inherit name src env postInstall buildInputs;
   nativeBuildInputs = [ btrcpy pkgs.makeWrapper pkgs.pkg-config ] ++ nativeBuildInputs
     ++ pkgs.lib.optional linkPlan btrc-native-plan;
-  CPATH = pkgs.lib.makeSearchPath "include" (map pkgs.lib.getDev allBuildInputs);
+  CPATH = pkgs.lib.makeSearchPath "include" (map pkgs.lib.getDev buildInputs);
   dontConfigure = true;
   buildPhase = ''
     runHook preBuild

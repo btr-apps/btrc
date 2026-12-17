@@ -11,6 +11,9 @@
 #include "../SymbolNames.h"
 struct Host;
 struct Split;
+static GtkWidget* splitViewNew(bool trailing);
+static void watchSplit(struct Split* split);
+static void watchSidebar(void* sidebar, BtrcShimControl* control);
 struct SplitRows;
 struct ToolSpan;
 static struct ToolSpan nativeTools(void* items);
@@ -37,8 +40,15 @@ static void nativeSidebarWidths(void* sidebar, double minimum, double maximum, d
 static void nativeNavigationList(struct Split* split);
 static void* nativeNavigationRow(int item, int depth, const char* label, const char* symbol);
 static struct SplitRows nativeSplitRows(void* items);
-static struct Host* hostNew(BtrcShimControl* view, int index);
-static void reportHostFrame(struct Host* host);
+static void watchHost(struct Host* host);
+static bool hostOrigin(GtkWidget* canvas, GtkWidget* reference, double* x, double* y) {
+	graphene_point_t zero = GRAPHENE_POINT_INIT(0.0f, 0.0f);
+	graphene_point_t point;
+	if (!gtk_widget_compute_point(canvas, reference, &zero, &point)) { return false; }
+	*x = point.x;
+	*y = point.y;
+	return true;
+}
 static void setAccessibleLabel(GtkWidget* widget, const char* label) {
 	gtk_accessible_update_property(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_PROPERTY_LABEL, label, -1);
 }
@@ -63,47 +73,13 @@ static bool windowAlive(BtrcShimWindow* window) { return window != NULL && btrcG
 
 /* Hosts. */
 
-static bool resolveHostFrame(Host* host, int width, int height, GtkWidget** reference, int* exposed);
-static void reportSiblingHosts(Host* host);
-
-static void reportHostFrameSize(Host* host, int width, int height) {
-	if (host == NULL || host->canvas == NULL || host->view == NULL || btrcGtkControlWindow(host->view) == NULL) { return; }
-	GtkWidget* reference = NULL;
-	int exposed = 0;
-	double originX = 0.0;
-	double originY = 0.0;
-	if (resolveHostFrame(host, width, height, &reference, &exposed) && exposed == 1 && reference != NULL) {
-		graphene_point_t zero = GRAPHENE_POINT_INIT(0.0f, 0.0f);
-		graphene_point_t point = GRAPHENE_POINT_INIT(0.0f, 0.0f);
-		if (gtk_widget_compute_point(host->canvas, reference, &zero, &point)) {
-			originX = (double)point.x;
-			originY = (double)point.y;
-		} else {
-			exposed = -1;
-		}
-	}
-	if (reportViewFrame(host->view, host->index, &host->frame, width, height, originX, originY, exposed, false)) {
-		onSplitHostResized(host);
-	}
-}
-
-static void reportHostFrame(Host* host) {
-	if (host == NULL || host->canvas == NULL) { return; }
-	reportHostFrameSize(host, gtk_widget_get_width(host->canvas), gtk_widget_get_height(host->canvas));
-}
-
 static void onHostResized(GtkWidget* canvas, int width, int height, gpointer data) {
-	Host* host = data;
 	(void)canvas;
-	reportHostFrameSize(host, width, height);
-	reportSiblingHosts(host);
+	hostChanged(data, width, height);
 }
 
 static void onHostVisibility(GtkWidget* canvas, gpointer data) {
-	(void)canvas;
-	Host* host = data;
-	reportHostFrame(host);
-	reportSiblingHosts(host);
+	hostChanged(data, gtk_widget_get_width(canvas), gtk_widget_get_height(canvas));
 }
 
 static void releaseHost(void* state) {
@@ -112,22 +88,11 @@ static void releaseHost(void* state) {
 	g_free(host);
 }
 
-static Host* hostNew(BtrcShimControl* view, int index) {
-	Host* host = g_new0(Host, 1);
-	host->kind = KIND_HOST;
-	host->view = view;
-	host->index = index;
-	host->canvas = btrcGtkCanvasNew();
-	host->control = btrcGtkControlNewPart(btrcGtkControlId(view), host->canvas);
-	if (host->control == NULL) {
-		g_free(host);
-		return NULL;
-	}
+static void watchHost(Host* host) {
 	btrcGtkControlOnDestroy(host->control, releaseHost, host);
 	g_signal_connect(host->canvas, "resized", G_CALLBACK(onHostResized), host);
 	g_signal_connect(host->canvas, "map", G_CALLBACK(onHostVisibility), host);
 	g_signal_connect(host->canvas, "unmap", G_CALLBACK(onHostVisibility), host);
-	return host;
 }
 
 static void redrawWindow(BtrcShimWindow* window) {
@@ -211,70 +176,22 @@ static void nativeToolSignal(GtkWidget* widget, BtrcShimControl* control, int it
  * window's. The split fills the window's content below its controls. */
 
 static void onSidebarShown(GObject* object, GParamSpec* property, gpointer data) {
-	Split* split = splitOf(data);
 	(void)property;
-	if (split == NULL) { return; }
-	reportSplitHosts(split, NULL);
-	if (split->silent) { return; }
-	int pane = object == G_OBJECT(split->outer) ? 0 : 2;
-	bool collapsed = !adw_overlay_split_view_get_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(object));
-	viewToggle(split->control, BTRC_SHIM_EVENT_SPLIT_COLLAPSED, pane, collapsed);
+	sidebarChanged(splitOf(data), object);
 }
 
-static void releaseSplit(void* state) {
-	Split* split = state;
-	if (windowAlive(split->window)) { btrcGtkCanvasSetBase(split->window->content, NULL, NULL); }
-	for (int pane = 0; pane < 3; pane++) { hostFree(split->hosts[pane]); }
-	g_ptr_array_unref(split->canvases);
-	if (split->items != NULL) { g_array_unref(split->items); }
-	g_free(split);
-}
-
-static GtkWidget* splitViewNew(GtkPackType position) {
-	GtkWidget* view = adw_overlay_split_view_new();
-	adw_overlay_split_view_set_sidebar_position(ADW_OVERLAY_SPLIT_VIEW(view), position);
-	adw_overlay_split_view_set_enable_show_gesture(ADW_OVERLAY_SPLIT_VIEW(view), FALSE);
-	adw_overlay_split_view_set_enable_hide_gesture(ADW_OVERLAY_SPLIT_VIEW(view), FALSE);
-	return view;
-}
-
-BtrcShimControl* btrcShimSplitCreate(BtrcShimWindow* window, unsigned int id, int panes) {
-	if (!windowAlive(window) || panes < 2 || panes > 3) { return NULL; }
-	Split* split = g_new0(Split, 1);
-	split->kind = KIND_SPLIT;
-	split->window = window;
-	split->panes = panes;
-	split->canvases = g_ptr_array_new();
-	split->outer = splitViewNew(GTK_PACK_START);
-	split->control = btrcGtkControlNewPart(id, split->outer);
-	if (split->control == NULL) {
-		g_ptr_array_unref(split->canvases);
-		g_free(split);
-		return NULL;
-	}
-	btrcGtkControlSetWindow(split->control, window);
+static void watchSplit(Split* split) {
 	btrcGtkControlOnDestroy(split->control, releaseSplit, split);
-	for (int pane = 0; pane < panes; pane++) {
-		split->hosts[pane] = hostNew(split->control, pane);
-		if (split->hosts[pane] == NULL) {
-			btrcShimControlDestroy(split->control);
-			return NULL;
-		}
-		g_ptr_array_add(split->canvases, split->hosts[pane]->canvas);
-	}
-	adw_overlay_split_view_set_sidebar(ADW_OVERLAY_SPLIT_VIEW(split->outer), split->hosts[0]->canvas);
-	if (panes == 3) {
-		split->inner = splitViewNew(GTK_PACK_END);
-		adw_overlay_split_view_set_sidebar(ADW_OVERLAY_SPLIT_VIEW(split->inner), split->hosts[2]->canvas);
-		adw_overlay_split_view_set_content(ADW_OVERLAY_SPLIT_VIEW(split->inner), split->hosts[1]->canvas);
-		adw_overlay_split_view_set_content(ADW_OVERLAY_SPLIT_VIEW(split->outer), split->inner);
-		g_signal_connect(split->inner, "notify::show-sidebar", G_CALLBACK(onSidebarShown), split->control);
-	} else {
-		adw_overlay_split_view_set_content(ADW_OVERLAY_SPLIT_VIEW(split->outer), split->hosts[1]->canvas);
-	}
-	g_signal_connect(split->outer, "notify::show-sidebar", G_CALLBACK(onSidebarShown), split->control);
-	btrcGtkCanvasSetBase(window->content, split->outer, split->canvases);
-	return split->control;
+}
+
+static void watchSidebar(void* sidebar, BtrcShimControl* control) {
+	g_signal_connect(sidebar, "notify::show-sidebar", G_CALLBACK(onSidebarShown), control);
+}
+
+static GtkWidget* splitViewNew(bool trailing) {
+	GtkWidget* view = adw_overlay_split_view_new();
+	adw_overlay_split_view_set_sidebar_position(ADW_OVERLAY_SPLIT_VIEW(view), trailing ? GTK_PACK_END : GTK_PACK_START);
+	return view;
 }
 
 static void nativeSidebarWidths(void* sidebar, double minimum, double maximum, double fraction) {
@@ -724,61 +641,20 @@ static void settleWindow(BtrcShimWindow* window) {
 	if (windowAlive(window)) { btrcGtkCanvasSettle(window->content); }
 }
 
-static bool resolveHostFrame(Host* host, int width, int height, GtkWidget** reference, int* exposed) {
-	Split* split = splitOf(host->view);
-	if (split != NULL) {
-		*reference = windowAlive(split->window) ? split->window->content : NULL;
-		AdwOverlaySplitView* sidebar = sidebarOf(split, host->index);
-		bool shown = sidebar == NULL || adw_overlay_split_view_get_show_sidebar(sidebar);
-		*exposed = viewExposure(shown && gtk_widget_get_mapped(host->canvas), width, height);
-		return true;
-	}
-	Tabs* tabs = tabsOf(host->view);
-	if (tabs != NULL) {
-		*reference = tabs->box;
-		GtkWidget* current = selectedCanvas(tabs);
-		*exposed = viewExposure(current == host->canvas && gtk_widget_get_mapped(host->canvas), width, height);
-		return true;
-	}
-	return false;
-}
-
-static void reportSiblingHosts(Host* host) {
-	Split* split = splitOf(host->view);
-	if (split != NULL) { reportSplitHosts(split, host); }
-	else { reportTabs(tabsOf(host->view), host); }
-}
-
 static void onTabSelected(GObject* object, GParamSpec* property, gpointer data) {
-	Tabs* tabs = tabsOf(data);
 	(void)object;
 	(void)property;
-	if (tabs == NULL) { return; }
-	reportTabs(tabs, NULL);
-	if (tabs->silent) { return; }
-	Tab* tab = tabOfHost(tabs, selectedCanvas(tabs));
-	if (tab != NULL) { viewAction(tabs->control, BTRC_SHIM_EVENT_TAB_SELECTED, tab->tab); }
+	tabSelected(tabsOf(data));
 }
 
-/* A person's close asks BTRC, which removes the tab or keeps it. */
 static gboolean onClosePage(AdwTabView* view, AdwTabPage* page, gpointer data) {
-	Tabs* tabs = tabsOf(data);
-	if (tabs == NULL || tabs->removing) {
-		adw_tab_view_close_page_finish(view, page, TRUE);
-		return GDK_EVENT_STOP;
-	}
-	Tab* tab = tabOfHost(tabs, adw_tab_page_get_child(page));
-	adw_tab_view_close_page_finish(view, page, FALSE);
-	if (tab != NULL && tab->closable) { viewAction(tabs->control, BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED, tab->tab); }
+	closePage(tabsOf(data), view, page);
 	return GDK_EVENT_STOP;
 }
 
 static void onPageReordered(AdwTabView* view, AdwTabPage* page, int position, gpointer data) {
-	Tabs* tabs = tabsOf(data);
 	(void)view;
-	Tab* tab = moveTab(tabs, adw_tab_page_get_child(page), position);
-	if (tab == NULL) { return; }
-	tabMoved(tabs->control, tab->tab, position);
+	pageReordered(tabsOf(data), page, position);
 }
 
 static void onAddTab(GtkButton* button, gpointer data) {

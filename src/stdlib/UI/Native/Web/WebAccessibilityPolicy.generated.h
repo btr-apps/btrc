@@ -3,13 +3,63 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <string.h>
 
+#ifndef BTRC_FWD_AriaNode
+#define BTRC_FWD_AriaNode
 typedef struct AriaNode AriaNode;
+#endif
+#ifndef BTRC_FWD_AriaPlacement
+#define BTRC_FWD_AriaPlacement
+typedef struct AriaPlacement AriaPlacement;
+#endif
+#ifndef BTRC_FWD_AriaMirror
+#define BTRC_FWD_AriaMirror
 typedef struct AriaMirror AriaMirror;
+#endif
+#ifndef BTRC_FWD_AriaReading
+#define BTRC_FWD_AriaReading
 typedef struct AriaReading AriaReading;
+#endif
+#ifndef BTRC_FWD_AriaAction
+#define BTRC_FWD_AriaAction
 typedef struct AriaAction AriaAction;
+#endif
+#ifndef BTRC_FWD_TextReport
+#define BTRC_FWD_TextReport
 typedef struct TextReport TextReport;
+#endif
+#ifndef BTRC_FWD_AriaPage
+#define BTRC_FWD_AriaPage
 typedef struct AriaPage AriaPage;
+#endif
+#ifndef BTRC_FWD_btrc_Span_AriaNode
+#define BTRC_FWD_btrc_Span_AriaNode
+typedef struct btrc_Span_AriaNode btrc_Span_AriaNode;
+#endif
+#ifndef BTRC_FWD_btrc_Span_AriaPlacement
+#define BTRC_FWD_btrc_Span_AriaPlacement
+typedef struct btrc_Span_AriaPlacement btrc_Span_AriaPlacement;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+
+enum {
+    ARIA_X = 1,
+    ARIA_Y = 2,
+    ARIA_WIDTH = 4,
+    ARIA_HEIGHT = 8
+};
 
 enum {
     ARIA_ABSENT,
@@ -18,6 +68,46 @@ enum {
     ARIA_MIXED,
     ARIA_LEVEL_TWO
 };
+
+#ifndef BTRC_DECL_btrc_Span_AriaNode
+#define BTRC_DECL_btrc_Span_AriaNode
+struct btrc_Span_AriaNode {
+    AriaNode* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_AriaPlacement
+#define BTRC_DECL_btrc_Span_AriaPlacement
+struct btrc_Span_AriaPlacement {
+    AriaPlacement* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
 
 struct AriaNode {
     long long key;
@@ -45,12 +135,25 @@ struct AriaNode {
     unsigned char level;
     unsigned char modal;
     unsigned char numeric;
+    int previous;
+    int sibling;
+    int changes;
+};
+
+struct AriaPlacement {
+    long long key;
+    double x;
+    double y;
+    double width;
+    double height;
 };
 
 struct AriaMirror {
     AriaMirror* next;
     int id;
     AriaNode* nodes;
+    AriaPlacement* placements;
+    int committed;
     int* slots;
     int capacity;
     int count;
@@ -110,6 +213,8 @@ int btrcWebAccessibilityOpen(int elementId);
 void btrcWebAccessibilityClose(int id);
 void btrcWebAccessibilityBegin(int id);
 void btrcWebAccessibilityAdd(int id, long long key, long long parent, int role, const char* label, const char* value, const char* hint, double x, double y, double width, double height, unsigned int state, double minimum, double maximum, double current);
+static inline void matchAriaPlacements(AriaMirror* mirror, btrc_Span_AriaPlacement previous);
+static inline int planAriaOrder(btrc_Span_AriaNode nodes, btrc_Span_AriaPlacement placements, btrc_Span_int retained, btrc_Span_int lastChild);
 void btrcWebAccessibilityCommit(int id);
 void btrcWebAccessibilityAnnounce(int mirror, const char* text, bool assertive);
 int btrcWebAccessibilityExposedCount(int mirror);
@@ -144,6 +249,9 @@ int btrcWebTextInputTakenInput(void);
 const char* btrcWebTextInputTakenText(void);
 int btrcWebTextInputTakenStart(void);
 int btrcWebTextInputTakenLength(void);
+static inline bool WebAccessibilityPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src);
+static inline btrc_Span_char WebAccessibilityPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok);
+static inline btrc_Span_int WebAccessibilityPolicy___btrc_span_try_slice_btrc_Span_int(btrc_Span_int span, size_t offset, size_t count, bool* ok);
 
 static inline const char* textOrEmpty(const char* text) {
     return ((text == NULL) ? "" : text);
@@ -281,8 +389,19 @@ static inline unsigned int ariaSlot(const AriaMirror* mirror, long long key) {
     unsigned int hash = (((unsigned int)(bits ^ (bits >> 32U))) * 2654435761U);
     unsigned int mask = ((((unsigned int)mirror->capacity) * 2U) - 1U);
     unsigned int slot = ((hash ^ (hash >> 16U)) & mask);
-    while ((mirror->slots[slot] != 0) && (mirror->nodes[(mirror->slots[slot] - 1)].key != key)) {
-        (void)((slot = ((slot + 1u) & mask)));
+    btrc_Span_int slots = (btrc_Span_int){.data = mirror->slots, .length = (((size_t)mirror->capacity) * ((size_t)2))};
+    {
+        int probe = 0;
+        for (; (probe <= mirror->count); ((void)(probe++))) {
+            btrc_Span_int __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            int __btrc_span_fallback_3;
+            int entry = ((__btrc_span_1 = slots), (__btrc_span_index_2 = ((size_t)slot)), (__btrc_span_fallback_3 = 0), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+            if (((entry <= 0) || (entry > mirror->count)) || (mirror->nodes[(entry - 1)].key == key)) {
+                break;
+            }
+            (void)((slot = ((slot + 1u) & mask)));
+        }
     }
     return slot;
 }
@@ -302,6 +421,12 @@ static inline bool reserveAriaNode(AriaMirror* mirror) {
     if (slots == NULL) {
         return false;
     }
+    AriaPlacement* placements = ((AriaPlacement*)realloc(mirror->placements, (((size_t)capacity) * sizeof(AriaPlacement))));
+    if (placements == NULL) {
+        (void)(free(slots));
+        return false;
+    }
+    (void)((mirror->placements = placements));
     AriaNode* nodes = ((AriaNode*)realloc(mirror->nodes, (((size_t)capacity) * sizeof(AriaNode))));
     if (nodes == NULL) {
         (void)(free(slots));
@@ -355,7 +480,17 @@ static inline int keepAriaText(AriaMirror* mirror, const char* text) {
         (void)((mirror->bytes = capacity));
     }
     size_t start = mirror->used;
-    (void)(memcpy((mirror->pool + start), text, bytes));
+    btrc_Span_char pool = (btrc_Span_char){.data = mirror->pool, .length = mirror->bytes};
+    btrc_Span_char __btrc_call_operand_4;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    (void)((__btrc_call_operand_4 = WebAccessibilityPolicy___btrc_span_try_slice_btrc_Span_char(pool, start, bytes, NULL)));
+    (void)((__btrc_call_operand_5 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = text, .length = bytes}));
+    (void)((__btrc_call_result_6 = WebAccessibilityPolicy___btrc_span_copy_from_btrc_Span_char(__btrc_call_operand_4, __btrc_call_operand_5)));
+    if (!__btrc_call_result_6) {
+        (void)((mirror->building = false));
+        return 0;
+    }
     (void)((mirror->used = end));
     return ((int)start);
 }
@@ -424,6 +559,7 @@ void btrcWebAccessibilityClose(int id) {
         (void)((page->recent = NULL));
     }
     (void)(free(mirror->nodes));
+    (void)(free(mirror->placements));
     (void)(free(mirror->slots));
     (void)(free(mirror->pool));
     (void)(free(mirror));
@@ -436,7 +572,7 @@ void btrcWebAccessibilityBegin(int id) {
     if (mirror == NULL) {
         return;
     }
-    if (mirror->count > 0) {
+    if (mirror->capacity > 0) {
         (void)(memset(mirror->slots, 0, ((((size_t)mirror->capacity) * ((size_t)2)) * sizeof(int))));
     }
     (void)((mirror->count = 0));
@@ -464,6 +600,9 @@ void btrcWebAccessibilityAdd(int id, long long key, long long parent, int role, 
     }
     AriaNode* node = (&mirror->nodes[mirror->count]);
     (void)((node->key = key));
+    (void)((node->previous = (-1)));
+    (void)((node->sibling = (-1)));
+    (void)((node->changes = (((ARIA_X | ARIA_Y) | ARIA_WIDTH) | ARIA_HEIGHT)));
     AriaNode* __btrc_call_operand_2;
     int __btrc_call_result_6;
     int* __btrc_call_operand_3;
@@ -523,29 +662,147 @@ void btrcWebAccessibilityAdd(int id, long long key, long long parent, int role, 
     return;
 }
 
+static inline void matchAriaPlacements(AriaMirror* mirror, btrc_Span_AriaPlacement previous) {
+    btrc_Span_int slots = (btrc_Span_int){.data = mirror->slots, .length = (((size_t)mirror->capacity) * ((size_t)2))};
+    int prior = 0;
+    btrc_Span_AriaPlacement __span_1 = previous;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        AriaPlacement old = __span_1.data[__i_2];
+        (void)(old);
+        btrc_Span_int __btrc_call_operand_3;
+        size_t __btrc_call_operand_4;
+        int __btrc_call_operand_5;
+        int __btrc_call_result_9;
+        btrc_Span_int __btrc_span_6;
+        uint64_t __btrc_span_index_7;
+        int __btrc_span_fallback_8;
+        (void)((__btrc_call_operand_3 = slots));
+        unsigned int __btrc_call_result_10;
+        (void)((__btrc_call_result_10 = ariaSlot(mirror, old.key)));
+        (void)((__btrc_call_operand_4 = ((size_t)__btrc_call_result_10)));
+        (void)((__btrc_call_operand_5 = 0));
+        (void)((__btrc_call_result_9 = ((__btrc_span_6 = __btrc_call_operand_3), (__btrc_span_index_7 = __btrc_call_operand_4), (__btrc_span_fallback_8 = __btrc_call_operand_5), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8))));
+        int index = (__btrc_call_result_9 - 1);
+        if ((index >= 0) && (index < mirror->count)) {
+            AriaNode* node = (&mirror->nodes[index]);
+            (void)((node->previous = prior));
+            (void)((node->changes = (((((old.x != node->x) ? ARIA_X : 0) | ((old.y != node->y) ? ARIA_Y : 0)) | ((old.width != node->width) ? ARIA_WIDTH : 0)) | ((old.height != node->height) ? ARIA_HEIGHT : 0))));
+        }
+        (void)((prior++));
+    }
+    return;
+}
+
+static inline int planAriaOrder(btrc_Span_AriaNode nodes, btrc_Span_AriaPlacement placements, btrc_Span_int retained, btrc_Span_int lastChild) {
+    {
+        size_t i = ((size_t)0);
+        for (; (i < retained.length); ((void)(i++))) {
+            btrc_Span_int __btrc_span_1;
+            size_t __btrc_span_index_2;
+            (void)(((__btrc_span_1 = retained), (__btrc_span_index_2 = i), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = 0), true) : false)));
+        }
+    }
+    int root = (-1);
+    int index = 0;
+    btrc_Span_AriaNode __span_3 = nodes;
+    for (size_t __i_4 = 0; (__i_4 < __span_3.length); (__i_4++)) {
+        AriaNode entry = __span_3.data[__i_4];
+        (void)(entry);
+        AriaNode node = entry;
+        if (node.previous >= 0) {
+            btrc_Span_int __btrc_span_5;
+            size_t __btrc_span_index_6;
+            (void)(((__btrc_span_5 = retained), (__btrc_span_index_6 = ((size_t)node.previous)), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = 1), true) : false)));
+        }
+        btrc_Span_int __btrc_span_7;
+        size_t __btrc_span_index_8;
+        (void)(((__btrc_span_7 = lastChild), (__btrc_span_index_8 = ((size_t)index)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = (-1)), true) : false)));
+        if (node.parent < 0) {
+            (void)((node.sibling = root));
+            (void)((root = index));
+        } else {
+            btrc_Span_int __btrc_span_9;
+            uint64_t __btrc_span_index_10;
+            int __btrc_span_fallback_11;
+            (void)((node.sibling = ((__btrc_span_9 = lastChild), (__btrc_span_index_10 = ((size_t)node.parent)), (__btrc_span_fallback_11 = (-1)), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? __btrc_span_9.data[__btrc_span_index_10] : __btrc_span_fallback_11))));
+            btrc_Span_int __btrc_span_12;
+            size_t __btrc_span_index_13;
+            (void)(((__btrc_span_12 = lastChild), (__btrc_span_index_13 = ((size_t)node.parent)), (((__btrc_span_12.data != NULL) && (__btrc_span_index_13 < __btrc_span_12.length)) ? ((__btrc_span_12.data[__btrc_span_index_13] = index), true) : false)));
+        }
+        btrc_Span_AriaNode __btrc_span_14;
+        size_t __btrc_span_index_15;
+        (void)(((__btrc_span_14 = nodes), (__btrc_span_index_15 = ((size_t)index)), (((__btrc_span_14.data != NULL) && (__btrc_span_index_15 < __btrc_span_14.length)) ? ((__btrc_span_14.data[__btrc_span_index_15] = node), true) : false)));
+        AriaPlacement placement = (AriaPlacement){.key = node.key, .x = node.x, .y = node.y, .width = node.width, .height = node.height};
+        btrc_Span_AriaPlacement __btrc_span_16;
+        size_t __btrc_span_index_17;
+        (void)(((__btrc_span_16 = placements), (__btrc_span_index_17 = ((size_t)index)), (((__btrc_span_16.data != NULL) && (__btrc_span_index_17 < __btrc_span_16.length)) ? ((__btrc_span_16.data[__btrc_span_index_17] = placement), true) : false)));
+        (void)((index++));
+    }
+    int removed = 0;
+    {
+        size_t i = ((size_t)0);
+        for (; (i < retained.length); ((void)(i++))) {
+            btrc_Span_int __btrc_span_18;
+            uint64_t __btrc_span_index_19;
+            int __btrc_span_fallback_20;
+            if (((__btrc_span_18 = retained), (__btrc_span_index_19 = i), (__btrc_span_fallback_20 = 0), (((__btrc_span_18.data != NULL) && (__btrc_span_index_19 < __btrc_span_18.length)) ? __btrc_span_18.data[__btrc_span_index_19] : __btrc_span_fallback_20)) == 0) {
+                btrc_Span_int __btrc_span_21;
+                size_t __btrc_span_index_22;
+                (void)(((__btrc_span_21 = retained), (__btrc_span_index_22 = ((size_t)removed)), (((__btrc_span_21.data != NULL) && (__btrc_span_index_22 < __btrc_span_21.length)) ? ((__btrc_span_21.data[__btrc_span_index_22] = ((int)i)), true) : false)));
+                (void)((removed++));
+            }
+        }
+    }
+    return removed;
+}
+
 void btrcWebAccessibilityCommit(int id) {
     AriaMirror* mirror = ariaMirror(id);
     if ((mirror == NULL) || (!mirror->building)) {
         return;
     }
     (void)((mirror->building = false));
+    size_t capacity = ((size_t)mirror->capacity);
+    btrc_Span_AriaNode nodes = (btrc_Span_AriaNode){.data = mirror->nodes, .length = ((size_t)mirror->count)};
     {
         int index = (mirror->count - 1);
         for (; (index >= 0); ((void)(index--))) {
             AriaNode* node = (&mirror->nodes[index]);
             if (node->parent >= 0) {
-                double __btrc_update_old_1;
-                double __btrc_update_rhs_2;
-                double __btrc_update_new_3;
-                (void)(((__btrc_update_old_1 = node->x), (__btrc_update_rhs_2 = mirror->nodes[node->parent].x), (__btrc_update_new_3 = (__btrc_update_old_1 - __btrc_update_rhs_2)), (node->x = __btrc_update_new_3), __btrc_update_new_3));
+                btrc_Span_AriaNode __btrc_span_1;
+                uint64_t __btrc_span_index_2;
+                AriaNode __btrc_span_fallback_3;
+                AriaNode parent = ((__btrc_span_1 = nodes), (__btrc_span_index_2 = ((size_t)node->parent)), (__btrc_span_fallback_3 = (*node)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
                 double __btrc_update_old_4;
                 double __btrc_update_rhs_5;
                 double __btrc_update_new_6;
-                (void)(((__btrc_update_old_4 = node->y), (__btrc_update_rhs_5 = mirror->nodes[node->parent].y), (__btrc_update_new_6 = (__btrc_update_old_4 - __btrc_update_rhs_5)), (node->y = __btrc_update_new_6), __btrc_update_new_6));
+                (void)(((__btrc_update_old_4 = node->x), (__btrc_update_rhs_5 = parent.x), (__btrc_update_new_6 = (__btrc_update_old_4 - __btrc_update_rhs_5)), (node->x = __btrc_update_new_6), __btrc_update_new_6));
+                double __btrc_update_old_7;
+                double __btrc_update_rhs_8;
+                double __btrc_update_new_9;
+                (void)(((__btrc_update_old_7 = node->y), (__btrc_update_rhs_8 = parent.y), (__btrc_update_new_9 = (__btrc_update_old_7 - __btrc_update_rhs_8)), (node->y = __btrc_update_new_9), __btrc_update_new_9));
             }
         }
     }
-    (void)(btrcJsAriaCommit(id, mirror->nodes, mirror->count, mirror->pool, mirror->focus));
+    AriaMirror* __btrc_call_operand_10;
+    btrc_Span_AriaPlacement __btrc_call_operand_11;
+    (void)((__btrc_call_operand_10 = mirror));
+    (void)((__btrc_call_operand_11 = (btrc_Span_AriaPlacement){.data = mirror->placements, .length = ((size_t)mirror->committed)}));
+    (void)(matchAriaPlacements(__btrc_call_operand_10, __btrc_call_operand_11));
+    btrc_Span_int slots = (btrc_Span_int){.data = mirror->slots, .length = (capacity * ((size_t)2))};
+    btrc_Span_AriaNode __btrc_call_operand_12;
+    btrc_Span_AriaPlacement __btrc_call_operand_13;
+    btrc_Span_int __btrc_call_operand_14;
+    btrc_Span_int __btrc_call_operand_15;
+    int __btrc_call_result_16;
+    (void)((__btrc_call_operand_12 = nodes));
+    (void)((__btrc_call_operand_13 = (btrc_Span_AriaPlacement){.data = mirror->placements, .length = capacity}));
+    (void)((__btrc_call_operand_14 = WebAccessibilityPolicy___btrc_span_try_slice_btrc_Span_int(slots, ((size_t)0), ((size_t)mirror->committed), NULL)));
+    (void)((__btrc_call_operand_15 = WebAccessibilityPolicy___btrc_span_try_slice_btrc_Span_int(slots, capacity, ((size_t)mirror->count), NULL)));
+    (void)((__btrc_call_result_16 = planAriaOrder(__btrc_call_operand_12, __btrc_call_operand_13, __btrc_call_operand_14, __btrc_call_operand_15)));
+    int removed = __btrc_call_result_16;
+    (void)((mirror->committed = mirror->count));
+    (void)(btrcJsAriaCommit(id, mirror->nodes, mirror->count, mirror->pool, mirror->focus, mirror->slots, removed));
     return;
 }
 
@@ -789,4 +1046,44 @@ int btrcWebTextInputTakenLength(void) {
     AriaPage* __btrc_call_result_1;
     (void)((__btrc_call_result_1 = ariaPage()));
     return __btrc_call_result_1->report.length;
+}
+
+static inline bool WebAccessibilityPolicy___btrc_span_copy_from_btrc_Span_char(btrc_Span_char dst, btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 src) {
+    if ((((dst.data == NULL) && (dst.length != 0)) || ((src.data == NULL) && (src.length != 0))) || (src.length > dst.length)) {
+        return false;
+    }
+    if (src.length == 0) {
+        return true;
+    }
+    if (src.length > (((size_t)(-1)) / sizeof(char))) {
+        return false;
+    }
+    (void)(memmove(dst.data, src.data, (src.length * sizeof(char))));
+    return true;
+}
+
+static inline btrc_Span_char WebAccessibilityPolicy___btrc_span_try_slice_btrc_Span_char(btrc_Span_char span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_char){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_char){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_Span_int WebAccessibilityPolicy___btrc_span_try_slice_btrc_Span_int(btrc_Span_int span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_Span_int){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_Span_int){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
 }

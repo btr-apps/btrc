@@ -79,21 +79,54 @@ struct WinPadState {
 	struct WinPadScan scans[2];
 };
 
+// Windows Precision Touchpad usages. The descriptor belongs to the HID
+// driver. Cache only the axis values needed after device discovery.
+enum {
+	WIN_HID_DIGITIZER = 0x0d, WIN_HID_PAD = 0x05, WIN_HID_FINGER = 0x22, WIN_HID_TIP = 0x42,
+	WIN_HID_ID = 0x51, WIN_HID_COUNT = 0x54, WIN_HID_TIME = 0x56,
+	WIN_HID_DESKTOP = 1, WIN_HID_X = 0x30, WIN_HID_Y = 0x31
+};
+
+struct WinPadAxis {
+	int minimum;
+	int maximum;
+	int bits;
+	int physicalMin;
+	int physicalMax;
+	unsigned int units;
+	unsigned int power;
+};
+
+struct WinPadFinger {
+	unsigned short link;
+	struct WinPadAxis x;
+	struct WinPadAxis y;
+};
+
 struct BtrcWinPad {
 	struct BtrcWinPad* next;
 	void* device;
 	struct WinPadState state;
 	void* descriptor;
-	void* fingers;
-	int fingerCount;
+	struct WinPadFinger* fingers;
+	size_t fingerCount;
 	unsigned short* buttons;
 	unsigned int buttonCapacity;
 	unsigned int readers;
 	bool removed;
 };
 
-@noThrow struct BtrcWinPad* openPad(void* device);
-@noThrow void readReport(unsigned int window, struct BtrcWinPad* pad, char* report, unsigned int length);
+struct WinPadReport {
+	struct BtrcWinPad* pad;
+	char* bytes;
+	unsigned int length;
+};
+
+@noThrow void* winPadLinks(void* device, struct BtrcWinPad* pad, unsigned int* count);
+@noThrow bool winFingerLink(const void* links, unsigned int index);
+@noThrow bool winPadAxis(void* descriptor, unsigned short link, bool horizontal, struct WinPadAxis* axis);
+@noThrow bool winUsage(const struct WinPadReport* report, int page, unsigned short link, int usage, unsigned int* value);
+@noThrow bool winUsages(const struct WinPadReport* report, unsigned short link, unsigned int* count);
 
 // The event filter may reenter message dispatch. Lend the shared storage
 // only once, and keep it alive even if the filter removes the device.
@@ -131,10 +164,9 @@ bool winPadBegin(struct WinPadState* pad, unsigned int count, unsigned int scan)
 }
 
 @noThrow
-bool winPadTip(const unsigned short* usages, unsigned int count, unsigned short tip) {
-	var buttons = Span(usages, (size_t)count);
-	for (size_t i = 0; i < buttons.length; i++) {
-		if (buttons.getOr(i, (unsigned short)0) == tip) { return true; }
+bool winPadTip(Span<const unsigned short> buttons) {
+	for button in buttons {
+		if (button == WIN_HID_TIP) { return true; }
 	}
 	return false;
 }
@@ -209,6 +241,82 @@ void freePad(struct BtrcWinPad* pad) {
 	free(pad);
 }
 
+@noThrow
+double winAxisDimension(struct WinPadAxis axis) {
+	return winPadDimension((double)axis.physicalMax - (double)axis.physicalMin,
+		(double)axis.maximum - (double)axis.minimum, axis.units, axis.power);
+}
+
+@noThrow
+bool winCollectFingers(struct BtrcWinPad* pad, const void* links, unsigned int count) {
+	if (links == null || count <= 1U || pad->buttonCapacity == 0U) { return false; }
+	pad->fingers = (struct WinPadFinger*)calloc((size_t)count, sizeof(struct WinPadFinger));
+	if (pad->fingers == null) { return false; }
+	var fingers = Span(pad->fingers, (size_t)count);
+	// Link zero is the device. Only independent finger collections with
+	// both axes and a nonempty range can contribute a contact.
+	for (unsigned int i = 1U; i < count; i++) {
+		if (!winFingerLink(links, i)) { continue; }
+		struct WinPadFinger finger = {};
+		finger.link = (unsigned short)i;
+		if (!winPadAxis(pad->descriptor, finger.link, true, &finger.x) ||
+			!winPadAxis(pad->descriptor, finger.link, false, &finger.y) ||
+			finger.x.maximum <= finger.x.minimum || finger.y.maximum <= finger.y.minimum) { continue; }
+		if (!fingers.trySet(pad->fingerCount, finger)) { return false; }
+		if (pad->fingerCount == (size_t)0) {
+			pad->state.width = winAxisDimension(finger.x);
+			pad->state.height = winAxisDimension(finger.y);
+		}
+		pad->fingerCount++;
+	}
+	return pad->fingerCount != (size_t)0;
+}
+
+@noThrow
+struct BtrcWinPad* openPad(void* device) {
+	var pad = (struct BtrcWinPad*)calloc((size_t)1, sizeof(struct BtrcWinPad));
+	if (pad == null) { return null; }
+	unsigned int count = 0U;
+	void* links = winPadLinks(device, pad, &count);
+	bool found = winCollectFingers(pad, links, count);
+	free(links);
+	if (found) {
+		pad->buttons = (unsigned short*)calloc((size_t)pad->buttonCapacity, sizeof(unsigned short));
+		if (pad->buttons != null) { return pad; }
+	}
+	freePad(pad);
+	return null;
+}
+
+// Hybrid devices deliver one scan across multiple reports. Only the first
+// carries the total contact count. Publish as soon as that many arrive.
+@noThrow
+void readReport(struct WinTouchPool* pool, unsigned int window, struct BtrcWinPad* pad, char* bytes, unsigned int length) {
+	struct WinPadReport report = {pad, bytes, length};
+	unsigned int count = 0U;
+	unsigned int scan = 0U;
+	if (!winUsage(&report, WIN_HID_DIGITIZER, (unsigned short)0, WIN_HID_COUNT, &count)) { return; }
+	winUsage(&report, WIN_HID_DIGITIZER, (unsigned short)0, WIN_HID_TIME, &scan);
+	if (!winPadBegin(&pad->state, count, scan)) { return; }
+	for finger in Span(pad->fingers, pad->fingerCount) {
+		unsigned int id = 0U;
+		unsigned int x = 0U;
+		unsigned int y = 0U;
+		unsigned int buttons = 0U;
+		if (!winUsage(&report, WIN_HID_DIGITIZER, finger.link, WIN_HID_ID, &id) ||
+			!winUsage(&report, WIN_HID_DESKTOP, finger.link, WIN_HID_X, &x) ||
+			!winUsage(&report, WIN_HID_DESKTOP, finger.link, WIN_HID_Y, &y) ||
+			!winUsages(&report, finger.link, &buttons) || buttons > pad->buttonCapacity) { continue; }
+		bool down = winPadTip(Span((const unsigned short*)pad->buttons, (size_t)buttons));
+		double horizontal = winPadCoordinate(x, finger.x.minimum, finger.x.maximum, finger.x.bits);
+		double vertical = winPadCoordinate(y, finger.y.minimum, finger.y.maximum, finger.y.bits);
+		if (winPadAdd(&pad->state, id, down, horizontal, vertical)) {
+			winPadEmit(pool, &pad->state, window, false);
+			return;
+		}
+	}
+}
+
 // A callback may reset the window or remove the device while its batch
 // is being delivered. Unlink immediately and let the last reader free it.
 @noThrow
@@ -259,7 +367,7 @@ void winPadReports(struct WinTouchPool* pool, struct BtrcShimWindow* window, voi
 	unsigned int id = window->id;
 	pad->readers++;
 	for (unsigned int i = 0; i < count && !pad->removed; i++) {
-		readReport(id, pad, reports + (size_t)i * (size_t)stride, stride);
+		readReport(pool, id, pad, reports + (size_t)i * (size_t)stride, stride);
 	}
 	pad->readers--;
 	if (pad->removed && pad->readers == 0U) { freePad(pad); }
@@ -340,4 +448,19 @@ void winPointerContact(struct WinPointerFrame* frame, const struct BtrcShimWindo
 void winPointerFinish(struct WinTouchPool* pool, const struct WinPointerFrame* frame, struct BtrcShimWindow* window) {
 	if (frame->indirect) { window->pointerPadActive = frame->active != 0; }
 	winPublishEvents(pool, frame->events, frame->count);
+}
+
+@noThrow void winReadPointer(struct WinPointerFrame* frame, struct BtrcShimWindow* window, void* contacts, unsigned int index);
+
+@noThrow
+void winPointerDeliver(struct WinTouchPool* pool, struct BtrcShimWindow* window, void* contacts,
+		unsigned int count, void* device, unsigned int id, unsigned long long now, double scale,
+		bool indirect, int left, int top, int width, int height) {
+	if (count == 0U || (indirect && (width <= 0 || height <= 0))) { return; }
+	var events = winBorrowEvents(pool, count);
+	if (events == null) { return; }
+	struct WinPointerFrame frame = {};
+	winPointerBegin(&frame, window, device, id, events, count, now, scale, indirect, left, top, width, height);
+	for (unsigned int i = 0U; i < count; i++) { winReadPointer(&frame, window, contacts, i); }
+	winPointerFinish(pool, &frame, window);
 }

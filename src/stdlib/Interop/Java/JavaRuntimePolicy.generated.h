@@ -4,7 +4,42 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_JavaUsage
+#define BTRC_FWD_JavaUsage
+typedef struct JavaUsage JavaUsage;
+#endif
+#ifndef BTRC_FWD_JavaSlots
+#define BTRC_FWD_JavaSlots
 typedef struct JavaSlots JavaSlots;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_Span_void_p1
+#define BTRC_FWD_btrc_Span_void_p1
+typedef struct btrc_Span_void_p1 btrc_Span_void_p1;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0;
+#endif
 
 enum {
     JAVA_CLASS_SLOT = 0,
@@ -12,21 +47,176 @@ enum {
     JAVA_FIELD_SLOT = 2
 };
 
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_void_p1
+#define BTRC_DECL_btrc_Span_void_p1
+struct btrc_Span_void_p1 {
+    void** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 {
+    unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 {
+    const unsigned char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 {
+    unsigned short* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 {
+    const unsigned short* data;
+    size_t length;
+};
+#endif
+
+struct JavaUsage {
+    long long claims;
+    long long weaks;
+    int attached;
+    int natives;
+};
+
 struct JavaSlots {
     void** entries;
     size_t count;
 };
 
+static inline const char* javaAdoptionProblem(bool running, int destroyed, int options);
+static inline const char* javaDestroyProblem(const JavaUsage* usage, bool running, int adopted, char* message, size_t capacity);
+static inline const char* javaNativeChange(JavaUsage* usage, bool opened);
+static inline bool javaLinkageMismatch(void* env, void* thrown);
 static inline void* javaGrow(void* items, size_t count, size_t bytes);
 static inline void javaRemember(JavaSlots* slots, void* entry);
 static inline void javaForgetAll(void* env, int kind, JavaSlots* slots);
-static inline const char* javaReferenceChange(long long* count, bool running, bool weak, bool claim);
+static inline const char* javaReferenceChange(JavaUsage* usage, bool running, bool weak, bool claim);
 static inline char* javaDottedName(const char* binary);
-static inline unsigned int javaDecodeScalar(const unsigned char* bytes, size_t remaining, size_t* consumed);
+static inline unsigned int javaDecodeScalar(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes, size_t* consumed);
 static inline unsigned short* javaUtf16(const char* text, int* count);
-static inline unsigned int javaUtf16Scalar(const unsigned short* units, int count, int* index);
-static inline long long javaUtf8(const unsigned short* units, int count, char* text, bool message);
-static inline char* javaCopyUtf8(const unsigned short* units, int count, bool message, long long* length);
+static inline unsigned int javaUtf16Scalar(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 units, size_t* index);
+static inline int javaScalarWidth(unsigned int point);
+static inline void javaWriteScalar(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 output, unsigned int point, int width);
+static inline void javaFormatException(void* env, void* value, const char* prefix, char* message, size_t capacity);
+static inline long long javaUtf8(const unsigned short* units, int count, char* text);
+static inline char* javaCopyUtf8(const unsigned short* units, int count, long long* length);
+static inline char* javaReadText(void* env, void* value, long long* length);
+static inline const char* javaStringProblem(long long length);
+static inline unsigned char JavaRuntimePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t index);
+static inline unsigned short JavaRuntimePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 span, size_t index);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 JavaRuntimePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok);
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 JavaRuntimePolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, bool* ok);
+
+static inline const char* javaAdoptionProblem(bool running, int destroyed, int options) {
+    if (running || (destroyed != 0)) {
+        return "a process runs at most one Java VM";
+    }
+    if (options != 0) {
+        return "Java VM options apply only to a VM this library creates, not to an adopted one";
+    }
+    return NULL;
+}
+
+static inline const char* javaDestroyProblem(const JavaUsage* usage, bool running, int adopted, char* message, size_t capacity) {
+    if (!running) {
+        return "no Java VM is running";
+    }
+    if (adopted != 0) {
+        return "an adopted Java VM belongs to its host and is never destroyed";
+    }
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = javaIsCreator()));
+    if (!__btrc_call_result_1) {
+        return "only the thread that created the Java VM can destroy it";
+    }
+    if (((long long)usage->claims) != ((long long)0)) {
+        (void)(javaUsageMessage(message, capacity, usage->claims, "live references"));
+    } else {
+        if (((long long)usage->weaks) != ((long long)0)) {
+            (void)(javaUsageMessage(message, capacity, usage->weaks, "live weak references"));
+        } else {
+            if (usage->attached != 0) {
+                (void)(javaUsageMessage(message, capacity, ((long long)usage->attached), "attached threads"));
+            } else {
+                return NULL;
+            }
+        }
+    }
+    return message;
+}
+
+static inline const char* javaNativeChange(JavaUsage* usage, bool opened) {
+    if ((!opened) && (usage->natives <= 0)) {
+        return "a Java natives holder was freed twice";
+    }
+    if (opened && (usage->natives == 2147483647)) {
+        return "too many Java natives holders";
+    }
+    int __btrc_update_old_1;
+    int __btrc_update_rhs_2;
+    int __btrc_update_new_3;
+    (void)(((__btrc_update_old_1 = usage->natives), (__btrc_update_rhs_2 = (opened ? 1 : (-1))), (__btrc_update_new_3 = (__btrc_update_old_1 + __btrc_update_rhs_2)), (usage->natives = __btrc_update_new_3), __btrc_update_new_3));
+    return NULL;
+}
+
+static inline bool javaLinkageMismatch(void* env, void* thrown) {
+    bool __btrc_cond_value_1;
+    bool __btrc_cond_value_2;
+    bool __btrc_cond_value_3;
+    int __btrc_call_result_4;
+    (void)((__btrc_call_result_4 = javaThrownAs(env, thrown, "java/lang/NoSuchMethodError")));
+    __btrc_cond_value_3 = (!(!(__btrc_call_result_4 != 0)));
+    if (!__btrc_cond_value_3) {
+        int __btrc_call_result_5;
+        (void)((__btrc_call_result_5 = javaThrownAs(env, thrown, "java/lang/NoSuchFieldError")));
+        __btrc_cond_value_3 = (!(!(__btrc_call_result_5 != 0)));
+    }
+    __btrc_cond_value_2 = (!(!__btrc_cond_value_3));
+    if (!__btrc_cond_value_2) {
+        int __btrc_call_result_6;
+        (void)((__btrc_call_result_6 = javaThrownAs(env, thrown, "java/lang/NoClassDefFoundError")));
+        __btrc_cond_value_2 = (!(!(__btrc_call_result_6 != 0)));
+    }
+    __btrc_cond_value_1 = (!(!__btrc_cond_value_2));
+    if (!__btrc_cond_value_1) {
+        int __btrc_call_result_7;
+        (void)((__btrc_call_result_7 = javaThrownAs(env, thrown, "java/lang/ClassNotFoundException")));
+        __btrc_cond_value_1 = (!(!(__btrc_call_result_7 != 0)));
+    }
+    return __btrc_cond_value_1;
+}
 
 static inline void* javaGrow(void* items, size_t count, size_t bytes) {
     if ((count != ((size_t)0)) && ((count & (count - ((size_t)1))) != ((size_t)0))) {
@@ -57,18 +247,31 @@ static inline void javaRemember(JavaSlots* slots, void* entry) {
     (void)((__btrc_call_result_3 = javaGrow(slots->entries, slots->count, sizeof(void*))));
     (void)((__btrc_call_result_2 = (__btrc_call_operand_1->entries = ((void**)__btrc_call_result_3))));
     (void)(__btrc_call_result_2);
-    void** __btrc_storage_receiver_4;
-    size_t __btrc_storage_index_5;
-    (void)(((__btrc_storage_receiver_4 = slots->entries), (__btrc_storage_index_5 = slots->count), (__btrc_storage_receiver_4[__btrc_storage_index_5] = entry)));
+    btrc_Span_void_p1 entries = (btrc_Span_void_p1){.data = slots->entries, .length = (slots->count + ((size_t)1))};
+    btrc_Span_void_p1 __btrc_span_4;
+    size_t __btrc_span_index_5;
+    (void)(((__btrc_span_4 = entries), (__btrc_span_index_5 = slots->count), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = entry), true) : false)));
     (void)((slots->count++));
     return;
 }
 
 static inline void javaForgetAll(void* env, int kind, JavaSlots* slots) {
     {
-        size_t i = ((size_t)0);
-        for (; (i < slots->count); ((void)(i++))) {
-            (void)(javaClearSlot(env, kind, slots->entries[i]));
+        btrc_Span_void_p1 entries = (btrc_Span_void_p1){.data = slots->entries, .length = slots->count};
+        {
+            size_t i = 0;
+            for (; (i < entries.length); ((void)(i++))) {
+                void* __btrc_call_operand_1;
+                int __btrc_call_operand_2;
+                void* __btrc_call_operand_6;
+                btrc_Span_void_p1 __btrc_span_3;
+                uint64_t __btrc_span_index_4;
+                void* __btrc_span_fallback_5;
+                (void)((__btrc_call_operand_1 = env));
+                (void)((__btrc_call_operand_2 = kind));
+                (void)((__btrc_call_operand_6 = ((__btrc_span_3 = entries), (__btrc_span_index_4 = i), (__btrc_span_fallback_5 = ((void*)0)), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? __btrc_span_3.data[__btrc_span_index_4] : __btrc_span_fallback_5))));
+                (void)(javaClearSlot(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_6));
+            }
         }
     }
     (void)(free(slots->entries));
@@ -77,7 +280,8 @@ static inline void javaForgetAll(void* env, int kind, JavaSlots* slots) {
     return;
 }
 
-static inline const char* javaReferenceChange(long long* count, bool running, bool weak, bool claim) {
+static inline const char* javaReferenceChange(JavaUsage* usage, bool running, bool weak, bool claim) {
+    long long* count = (weak ? (&usage->weaks) : (&usage->claims));
     if (claim && (!running)) {
         if (weak) {
             return "a Java weak reference outlived its VM";
@@ -104,22 +308,28 @@ static inline char* javaDottedName(const char* binary) {
         (void)(javaAbort("out of memory"));
         return NULL;
     }
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 source = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = binary, .length = length};
+    btrc_Span_char target = (btrc_Span_char){.data = name, .length = (length + ((size_t)1))};
     {
-        size_t i = ((size_t)0);
-        for (; (i < length); ((void)(i++))) {
-            char* __btrc_storage_receiver_1;
-            size_t __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = name), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storage_index_2] = ((binary[i] == '/') ? '.' : binary[i]))));
+        size_t i = 0;
+        for (; (i < source.length); ((void)(i++))) {
+            btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_span_1;
+            uint64_t __btrc_span_index_2;
+            char __btrc_span_fallback_3;
+            char c = ((__btrc_span_1 = source), (__btrc_span_index_2 = i), (__btrc_span_fallback_3 = ((char)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3));
+            btrc_Span_char __btrc_span_4;
+            size_t __btrc_span_index_5;
+            (void)(((__btrc_span_4 = target), (__btrc_span_index_5 = i), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = ((c == '/') ? ((char)'.') : c)), true) : false)));
         }
     }
-    char* __btrc_storage_receiver_3;
-    size_t __btrc_storage_index_4;
-    (void)(((__btrc_storage_receiver_3 = name), (__btrc_storage_index_4 = length), (__btrc_storage_receiver_3[__btrc_storage_index_4] = 0)));
+    btrc_Span_char __btrc_span_6;
+    size_t __btrc_span_index_7;
+    (void)(((__btrc_span_6 = target), (__btrc_span_index_7 = length), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? ((__btrc_span_6.data[__btrc_span_index_7] = ((char)0)), true) : false)));
     return name;
 }
 
-static inline unsigned int javaDecodeScalar(const unsigned char* bytes, size_t remaining, size_t* consumed) {
-    unsigned int first = ((unsigned int)bytes[0]);
+static inline unsigned int javaDecodeScalar(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes, size_t* consumed) {
+    unsigned int first = ((unsigned int)JavaRuntimePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(bytes, 0));
     (void)(((*consumed) = ((size_t)1)));
     if (first < 128U) {
         return first;
@@ -128,18 +338,29 @@ static inline unsigned int javaDecodeScalar(const unsigned char* bytes, size_t r
         return 0xfffdU;
     }
     size_t width = ((first < 0xe0U) ? ((size_t)2) : ((first < 0xf0U) ? ((size_t)3) : ((size_t)4)));
-    if (width > remaining) {
+    if (width > bytes.length) {
         return 0xfffdU;
     }
     unsigned int point = (first & ((width == ((size_t)2)) ? 31U : ((width == ((size_t)3)) ? 15U : 7U)));
     {
         size_t i = ((size_t)1);
-        for (; (i < width); ((void)(i++))) {
-            unsigned int next = ((unsigned int)bytes[i]);
-            if (((unsigned int)(next & 0xc0U)) != ((unsigned int)0x80U)) {
-                return 0xfffdU;
+        if ((bytes.data != NULL) && (width <= bytes.length)) {
+            const unsigned char* __btrc_loop_data_1 = bytes.data;
+            for (; (i < width); ((void)(i++))) {
+                unsigned int next = ((unsigned int)__btrc_loop_data_1[i]);
+                if (((unsigned int)(next & 0xc0U)) != ((unsigned int)0x80U)) {
+                    return 0xfffdU;
+                }
+                (void)((point = ((point << 6) | (next & 0x3fU))));
             }
-            (void)((point = ((point << 6) | (next & 0x3fU))));
+        } else {
+            for (; (i < width); ((void)(i++))) {
+                unsigned int next = ((unsigned int)JavaRuntimePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(bytes, i));
+                if (((unsigned int)(next & 0xc0U)) != ((unsigned int)0x80U)) {
+                    return 0xfffdU;
+                }
+                (void)((point = ((point << 6) | (next & 0x3fU))));
+            }
         }
     }
     if (((((width == ((size_t)3)) && (point < 0x800U)) || ((width == ((size_t)4)) && (point < 0x10000U))) || ((point >= 0xd800U) && (point <= 0xdfffU))) || (point > 0x10ffffU)) {
@@ -150,7 +371,6 @@ static inline unsigned int javaDecodeScalar(const unsigned char* bytes, size_t r
 }
 
 static inline unsigned short* javaUtf16(const char* text, int* count) {
-    const unsigned char* bytes = ((const unsigned char*)text);
     size_t length = strlen(text);
     if (length > ((size_t)2147483647)) {
         (void)(javaAbort("a string is too long for Java"));
@@ -162,91 +382,194 @@ static inline unsigned short* javaUtf16(const char* text, int* count) {
         (void)(javaAbort("out of memory"));
         return NULL;
     }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 bytes = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((const unsigned char*)text), .length = length};
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 output = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0){.data = units, .length = capacity};
     size_t index = 0;
     int used = 0;
-    while (index < length) {
+    while (index < bytes.length) {
         size_t width = 0;
-        unsigned int point = javaDecodeScalar((bytes + index), (length - index), (&width));
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_operand_1;
+        size_t* __btrc_call_operand_2;
+        unsigned int __btrc_call_result_3;
+        (void)((__btrc_call_operand_1 = JavaRuntimePolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(bytes, index, NULL)));
+        (void)((__btrc_call_operand_2 = (&width)));
+        (void)((__btrc_call_result_3 = javaDecodeScalar(__btrc_call_operand_1, __btrc_call_operand_2)));
+        unsigned int point = __btrc_call_result_3;
         if (point >= 0x10000U) {
-            unsigned int __btrc_update_old_1;
-            unsigned int __btrc_update_rhs_2;
-            unsigned int __btrc_update_new_3;
-            (void)(((__btrc_update_old_1 = point), (__btrc_update_rhs_2 = 0x10000U), (__btrc_update_new_3 = (__btrc_update_old_1 - __btrc_update_rhs_2)), (point = __btrc_update_new_3), __btrc_update_new_3));
-            unsigned short* __btrc_storage_receiver_4;
-            int __btrc_storage_index_5;
-            (void)(((__btrc_storage_receiver_4 = units), (__btrc_storage_index_5 = used), (__btrc_storage_receiver_4[__btrc_storage_index_5] = ((unsigned short)(0xd800U + (point >> 10))))));
+            unsigned int __btrc_update_old_4;
+            unsigned int __btrc_update_rhs_5;
+            unsigned int __btrc_update_new_6;
+            (void)(((__btrc_update_old_4 = point), (__btrc_update_rhs_5 = 0x10000U), (__btrc_update_new_6 = (__btrc_update_old_4 - __btrc_update_rhs_5)), (point = __btrc_update_new_6), __btrc_update_new_6));
+            btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_7;
+            size_t __btrc_span_index_8;
+            (void)(((__btrc_span_7 = output), (__btrc_span_index_8 = ((size_t)used)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = ((unsigned short)(0xd800U + (point >> 10)))), true) : false)));
             (void)((used++));
             (void)((point = (0xdc00U + (point & 0x3ffU))));
         }
-        unsigned short* __btrc_storage_receiver_6;
-        int __btrc_storage_index_7;
-        (void)(((__btrc_storage_receiver_6 = units), (__btrc_storage_index_7 = used), (__btrc_storage_receiver_6[__btrc_storage_index_7] = ((unsigned short)point))));
+        btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_9;
+        size_t __btrc_span_index_10;
+        (void)(((__btrc_span_9 = output), (__btrc_span_index_10 = ((size_t)used)), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? ((__btrc_span_9.data[__btrc_span_index_10] = ((unsigned short)point)), true) : false)));
         (void)((used++));
-        size_t __btrc_update_old_8;
-        size_t __btrc_update_rhs_9;
-        size_t __btrc_update_new_10;
-        (void)(((__btrc_update_old_8 = index), (__btrc_update_rhs_9 = width), (__btrc_update_new_10 = (__btrc_update_old_8 + __btrc_update_rhs_9)), (index = __btrc_update_new_10), __btrc_update_new_10));
+        size_t __btrc_update_old_11;
+        size_t __btrc_update_rhs_12;
+        size_t __btrc_update_new_13;
+        (void)(((__btrc_update_old_11 = index), (__btrc_update_rhs_12 = width), (__btrc_update_new_13 = (__btrc_update_old_11 + __btrc_update_rhs_12)), (index = __btrc_update_new_13), __btrc_update_new_13));
     }
     (void)(((*count) = used));
     return units;
 }
 
-static inline unsigned int javaUtf16Scalar(const unsigned short* units, int count, int* index) {
-    unsigned int first = ((unsigned int)units[(*index)]);
-    (void)(((*index) = ((*index) + 1)));
+static inline unsigned int javaUtf16Scalar(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 units, size_t* index) {
+    unsigned int first = ((unsigned int)JavaRuntimePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0(units, (*index)));
+    (void)(((*index) = ((*index) + ((size_t)1))));
     if ((first < 0xd800U) || (first > 0xdfffU)) {
         return first;
     }
-    if ((first > 0xdbffU) || ((*index) == count)) {
+    if ((first > 0xdbffU) || ((*index) == units.length)) {
         return 0xfffdU;
     }
-    unsigned int second = ((unsigned int)units[(*index)]);
+    unsigned int second = ((unsigned int)JavaRuntimePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0(units, (*index)));
     if ((second < 0xdc00U) || (second > 0xdfffU)) {
         return 0xfffdU;
     }
-    (void)(((*index) = ((*index) + 1)));
+    (void)(((*index) = ((*index) + ((size_t)1))));
     return ((0x10000U + ((first - 0xd800U) << 10)) + (second - 0xdc00U));
 }
 
-static inline long long javaUtf8(const unsigned short* units, int count, char* text, bool message) {
-    int index = 0;
+static inline int javaScalarWidth(unsigned int point) {
+    return ((point < 0x80U) ? 1 : ((point < 0x800U) ? 2 : ((point < 0x10000U) ? 3 : 4)));
+}
+
+static inline void javaWriteScalar(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 output, unsigned int point, int width) {
+    {
+        int i = 1;
+        for (; (i < 4); ((void)(i++))) {
+            if (i >= width) {
+                break;
+            }
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_1;
+            size_t __btrc_span_index_2;
+            (void)(((__btrc_span_1 = output), (__btrc_span_index_2 = ((size_t)(width - i))), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = ((unsigned char)(0x80U | (point & 0x3fU)))), true) : false)));
+            (void)((point = (point >> 6)));
+        }
+    }
+    unsigned int lead = ((width == 1) ? 0U : ((width == 2) ? 0xc0U : ((width == 3) ? 0xe0U : 0xf0U)));
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_3;
+    size_t __btrc_span_index_4;
+    (void)(((__btrc_span_3 = output), (__btrc_span_index_4 = 0), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = ((unsigned char)(lead | point))), true) : false)));
+}
+
+static inline void javaFormatException(void* env, void* value, const char* prefix, char* message, size_t capacity) {
+    if (capacity == ((size_t)0)) {
+        return;
+    }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 output = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((unsigned char*)message), .length = capacity};
+    const unsigned char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_call_result_3;
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 header = ((__btrc_call_operand_1 = ((const unsigned char*)prefix)), (__btrc_call_operand_2 = strlen(prefix)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    size_t limit = (output.length - ((size_t)1));
+    size_t used = 0;
+    while ((used < header.length) && (used < limit)) {
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_4;
+        size_t __btrc_call_operand_5;
+        unsigned char __btrc_call_operand_9;
+        bool __btrc_call_result_12;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 __btrc_span_6;
+        uint64_t __btrc_span_index_7;
+        unsigned char __btrc_span_fallback_8;
+        btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_10;
+        size_t __btrc_span_index_11;
+        (void)(((__btrc_call_operand_4 = output), (__btrc_call_operand_5 = used), (__btrc_call_operand_9 = ((__btrc_span_6 = header), (__btrc_span_index_7 = used), (__btrc_span_fallback_8 = ((unsigned char)0)), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? __btrc_span_6.data[__btrc_span_index_7] : __btrc_span_fallback_8))), (__btrc_call_result_12 = ((__btrc_span_10 = __btrc_call_operand_4), (__btrc_span_index_11 = __btrc_call_operand_5), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? ((__btrc_span_10.data[__btrc_span_index_11] = __btrc_call_operand_9), true) : false))), __btrc_call_result_12));
+        (void)((used++));
+    }
+    int count = javaStringCount(env, value);
+    if (count < 0) {
+        (void)(javaAbort("cannot describe a Java exception"));
+    }
+    unsigned short scratch[128];
+    int chunk = ((int)(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0){.data = scratch, .length = ((size_t)128)}.length);
+    int start = 0;
+    while ((start < count) && (used < limit)) {
+        int take = (((count - start) < chunk) ? (count - start) : chunk);
+        int __btrc_call_result_13;
+        (void)((__btrc_call_result_13 = javaReadUnits(env, value, start, take, scratch)));
+        if (!__btrc_call_result_13) {
+            (void)(javaAbort("cannot describe a Java exception"));
+        }
+        btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 input = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0){.data = ((const unsigned short*)scratch), .length = ((size_t)take)};
+        size_t index = 0;
+        while (index < input.length) {
+            btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 __btrc_span_14;
+            uint64_t __btrc_span_index_15;
+            unsigned short __btrc_span_fallback_16;
+            unsigned short first = ((__btrc_span_14 = input), (__btrc_span_index_15 = index), (__btrc_span_fallback_16 = ((unsigned short)0)), (((__btrc_span_14.data != NULL) && (__btrc_span_index_15 < __btrc_span_14.length)) ? __btrc_span_14.data[__btrc_span_index_15] : __btrc_span_fallback_16));
+            if (((((index + ((size_t)1)) == input.length) && ((start + take) < count)) && (((unsigned int)first) >= ((unsigned int)0xd800U))) && (((unsigned int)first) <= ((unsigned int)0xdbffU))) {
+                break;
+            }
+            unsigned int point = javaUtf16Scalar(input, (&index));
+            if (((unsigned int)point) == ((unsigned int)0)) {
+                (void)((point = 0xfffdU));
+            }
+            int width = javaScalarWidth(point);
+            if (((size_t)width) > (limit - used)) {
+                btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_17;
+                size_t __btrc_span_index_18;
+                (void)(((__btrc_span_17 = output), (__btrc_span_index_18 = used), (((__btrc_span_17.data != NULL) && (__btrc_span_index_18 < __btrc_span_17.length)) ? ((__btrc_span_17.data[__btrc_span_index_18] = ((unsigned char)0)), true) : false)));
+                return;
+            }
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_19;
+            unsigned int __btrc_call_operand_20;
+            int __btrc_call_operand_21;
+            (void)((__btrc_call_operand_19 = JavaRuntimePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(output, used, ((size_t)width), NULL)));
+            (void)((__btrc_call_operand_20 = point));
+            (void)((__btrc_call_operand_21 = width));
+            (void)(javaWriteScalar(__btrc_call_operand_19, __btrc_call_operand_20, __btrc_call_operand_21));
+            size_t __btrc_update_old_22;
+            size_t __btrc_update_rhs_23;
+            size_t __btrc_update_new_24;
+            (void)(((__btrc_update_old_22 = used), (__btrc_update_rhs_23 = ((size_t)width)), (__btrc_update_new_24 = (__btrc_update_old_22 + __btrc_update_rhs_23)), (used = __btrc_update_new_24), __btrc_update_new_24));
+        }
+        int __btrc_update_old_25;
+        int __btrc_update_rhs_26;
+        int __btrc_update_new_27;
+        (void)(((__btrc_update_old_25 = start), (__btrc_update_rhs_26 = ((int)index)), (__btrc_update_new_27 = (__btrc_update_old_25 + __btrc_update_rhs_26)), (start = __btrc_update_new_27), __btrc_update_new_27));
+    }
+    btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_span_28;
+    size_t __btrc_span_index_29;
+    (void)(((__btrc_span_28 = output), (__btrc_span_index_29 = used), (((__btrc_span_28.data != NULL) && (__btrc_span_index_29 < __btrc_span_28.length)) ? ((__btrc_span_28.data[__btrc_span_index_29] = ((unsigned char)0)), true) : false)));
+    return;
+}
+
+static inline long long javaUtf8(const unsigned short* units, int count, char* text) {
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 input = (btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0){.data = units, .length = ((count > 0) ? ((size_t)count) : ((size_t)0))};
+    size_t index = 0;
     long long length = 0;
-    unsigned char* out = ((unsigned char*)text);
-    while (index < count) {
-        unsigned int point = javaUtf16Scalar(units, count, (&index));
+    while (index < input.length) {
+        unsigned int point = javaUtf16Scalar(input, (&index));
         if (((unsigned int)point) == ((unsigned int)0)) {
-            if (!message) {
-                return (-1);
-            }
-            (void)((point = 0xfffdU));
+            return (-1);
         }
-        int width = ((point < 0x80U) ? 1 : ((point < 0x800U) ? 2 : ((point < 0x10000U) ? 3 : 4)));
-        if (out != NULL) {
-            {
-                int i = (width - 1);
-                for (; (i > 0); ((void)(i--))) {
-                    unsigned char* __btrc_storage_receiver_1;
-                    int __btrc_storage_index_2;
-                    (void)(((__btrc_storage_receiver_1 = out), (__btrc_storage_index_2 = i), (__btrc_storage_receiver_1[__btrc_storage_index_2] = ((unsigned char)(0x80U | (point & 0x3fU))))));
-                    (void)((point = (point >> 6)));
-                }
-            }
-            unsigned int lead = ((width == 1) ? 0U : ((width == 2) ? 0xc0U : ((width == 3) ? 0xe0U : 0xf0U)));
-            unsigned char* __btrc_storage_receiver_3;
-            int __btrc_storage_index_4;
-            (void)(((__btrc_storage_receiver_3 = out), (__btrc_storage_index_4 = 0), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((unsigned char)(lead | point)))));
-            (void)((out = (out + width)));
+        int width = javaScalarWidth(point);
+        if (text != NULL) {
+            btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 __btrc_call_operand_1;
+            unsigned int __btrc_call_operand_2;
+            int __btrc_call_operand_3;
+            (void)((__btrc_call_operand_1 = (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = (((unsigned char*)text) + ((size_t)length)), .length = ((size_t)width)}));
+            (void)((__btrc_call_operand_2 = point));
+            (void)((__btrc_call_operand_3 = width));
+            (void)(javaWriteScalar(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3));
         }
-        long long __btrc_update_old_5;
-        long long __btrc_update_rhs_6;
-        long long __btrc_update_new_7;
-        (void)(((__btrc_update_old_5 = length), (__btrc_update_rhs_6 = ((long long)width)), (__btrc_update_new_7 = (__btrc_update_old_5 + __btrc_update_rhs_6)), (length = __btrc_update_new_7), __btrc_update_new_7));
+        long long __btrc_update_old_4;
+        long long __btrc_update_rhs_5;
+        long long __btrc_update_new_6;
+        (void)(((__btrc_update_old_4 = length), (__btrc_update_rhs_5 = ((long long)width)), (__btrc_update_new_6 = (__btrc_update_old_4 + __btrc_update_rhs_5)), (length = __btrc_update_new_6), __btrc_update_new_6));
     }
     return length;
 }
 
-static inline char* javaCopyUtf8(const unsigned short* units, int count, bool message, long long* length) {
-    long long bytes = javaUtf8(units, count, NULL, message);
+static inline char* javaCopyUtf8(const unsigned short* units, int count, long long* length) {
+    long long bytes = javaUtf8(units, count, NULL);
     (void)(((*length) = bytes));
     if ((((long long)bytes) < ((long long)0)) || (((long long)bytes) > ((long long)2147483646))) {
         return NULL;
@@ -256,9 +579,84 @@ static inline char* javaCopyUtf8(const unsigned short* units, int count, bool me
         (void)(javaAbort("out of memory"));
         return NULL;
     }
-    (void)(javaUtf8(units, count, text, message));
-    char* __btrc_storage_receiver_1;
-    long long __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = text), (__btrc_storage_index_2 = bytes), (__btrc_storage_receiver_1[__btrc_storage_index_2] = 0)));
+    (void)(javaUtf8(units, count, text));
+    btrc_Span_char __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    char __btrc_call_operand_3;
+    bool __btrc_call_result_6;
+    btrc_Span_char __btrc_span_4;
+    size_t __btrc_span_index_5;
+    (void)(((__btrc_call_operand_1 = (btrc_Span_char){.data = text, .length = (((size_t)bytes) + ((size_t)1))}), (__btrc_call_operand_2 = ((size_t)bytes)), (__btrc_call_operand_3 = ((char)0)), (__btrc_call_result_6 = ((__btrc_span_4 = __btrc_call_operand_1), (__btrc_span_index_5 = __btrc_call_operand_2), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = __btrc_call_operand_3), true) : false))), __btrc_call_result_6));
     return text;
+}
+
+static inline char* javaReadText(void* env, void* value, long long* length) {
+    (void)(((*length) = 0));
+    int count = javaStringCount(env, value);
+    if (count < 0) {
+        return NULL;
+    }
+    size_t capacity = ((count > 0) ? ((size_t)count) : ((size_t)1));
+    unsigned short* units = ((unsigned short*)malloc((capacity * sizeof(unsigned short))));
+    if (units == NULL) {
+        (void)(javaAbort("out of memory"));
+        return NULL;
+    }
+    char* text = NULL;
+    int __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = javaReadUnits(env, value, 0, count, units)));
+    if (__btrc_call_result_2) {
+        char* __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = javaCopyUtf8(units, count, length)));
+        (void)((text = __btrc_call_result_1));
+    }
+    (void)(free(units));
+    return text;
+}
+
+static inline const char* javaStringProblem(long long length) {
+    if (((long long)length) < ((long long)0)) {
+        return "Java string contains U+0000, which a BTRC string cannot hold";
+    }
+    return "Java string is too long for a BTRC string";
+}
+
+static inline unsigned char JavaRuntimePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t index) {
+    if ((span.data == NULL) || (index >= span.length)) {
+        (void)(__builtin_trap());
+    }
+    return span.data[index];
+}
+
+static inline unsigned short JavaRuntimePolicy___btrc_span_rt_get_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q1k0 span, size_t index) {
+    if ((span.data == NULL) || (index >= span.length)) {
+        (void)(__builtin_trap());
+    }
+    return span.data[index];
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 JavaRuntimePolicy___btrc_span_try_slice_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0 span, size_t offset, size_t count, bool* ok) {
+    if ((((span.data == NULL) && (span.length != 0)) || (offset > span.length)) || (count > (span.length - offset))) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q0k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = count};
+}
+
+static inline btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 JavaRuntimePolicy___btrc_span_try_slice_from_btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0(btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0 span, size_t offset, bool* ok) {
+    if (((span.data == NULL) && (span.length != 0)) || (offset > span.length)) {
+        if (ok != NULL) {
+            (*ok) = false;
+        }
+        return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = NULL, .length = 0};
+    }
+    if (ok != NULL) {
+        (*ok) = true;
+    }
+    return (btrc_ZQgb8_5370616ek1t42_b26_756e7369676e65642063686172p0n0o0a0q1k0){.data = ((span.data != NULL) ? (span.data + offset) : NULL), .length = (span.length - offset)};
 }

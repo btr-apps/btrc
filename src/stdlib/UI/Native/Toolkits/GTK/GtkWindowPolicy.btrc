@@ -42,7 +42,10 @@ struct BtrcKineticScroll;
 
 @noThrow double round(double value);
 @noThrow void stopMomentum(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic);
-@noThrow void setMomentumClock(struct BtrcShimWindow* window, bool active);
+@noThrow unsigned int startFrameTick(struct BtrcShimWindow* window, bool momentum);
+@noThrow bool advanceMomentum(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic, double now);
+@noThrow void* gtk_widget_get_frame_clock(void* widget);
+@noThrow long long gdk_frame_clock_get_frame_time(void* clock);
 @noThrow void btrcKineticBegin(struct BtrcKineticScroll* kinetic);
 @noThrow bool btrcKineticRelease(struct BtrcKineticScroll* kinetic, double now, bool known, double velocityX, double velocityY);
 @noThrow void pushMode(struct BtrcShimWindow* window, int mode, bool on, int reason);
@@ -107,6 +110,39 @@ void observeLocalPointer(struct BtrcShimWindow* window, double x, double y) {
 	window->pointerInside = x >= 0.0 && y >= 0.0 && x < (double)gtk_widget_get_width(window->content) && y < (double)gtk_widget_get_height(window->content);
 }
 
+// Display and scroll ticks have independent lifetimes. Reuse the existing
+// subscription until the clock stops or the window is destroyed.
+@noThrow
+unsigned int frameSubscription(struct BtrcShimWindow* window, unsigned int current, bool active, bool momentum) {
+	if (active == (current != 0U)) { return current; }
+	if (active) { return startFrameTick(window, momentum); }
+	gtk_widget_remove_tick_callback(window->content, current);
+	return 0U;
+}
+
+@noThrow
+void setMomentumClock(struct BtrcShimWindow* window, bool active) {
+	window->kineticTick = frameSubscription(window, window->kineticTick, active, true);
+}
+
+@noThrow
+void setDisplayClock(struct BtrcShimWindow* window, bool active) {
+	window->tick = frameSubscription(window, window->tick, active, false);
+}
+
+@noThrow
+double frameSeconds(void* clock) {
+	return (double)gdk_frame_clock_get_frame_time(clock) / 1000000.0;
+}
+
+@noThrow
+bool momentumTick(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic, void* clock) {
+	if (advanceMomentum(window, kinetic, frameSeconds(clock))) { return true; }
+	// Returning false lets GTK remove the callback currently running.
+	window->kineticTick = 0U;
+	return false;
+}
+
 // GTK also brackets wheel turns. Only point deltas have phases and momentum.
 @noThrow
 void scrollBegin(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic, bool precise) {
@@ -133,10 +169,12 @@ void scrollEnd(struct BtrcShimWindow* window) {
 }
 
 @noThrow
-void scrollLift(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic, double frameTime, double velocityX, double velocityY) {
+void scrollLift(struct BtrcShimWindow* window, struct BtrcKineticScroll* kinetic, double velocityX, double velocityY) {
 	if (!window->scrolling && !window->lifted) { return; }
+	void* clock = gtk_widget_get_frame_clock(window->content);
+	if (clock == null) { return; }
 	window->lifted = false;
-	if (btrcKineticRelease(kinetic, frameTime, true, velocityX, -velocityY)) { setMomentumClock(window, true); }
+	if (btrcKineticRelease(kinetic, frameSeconds(clock), true, velocityX, -velocityY)) { setMomentumClock(window, true); }
 }
 
 enum { PAD_SWIPE = 1, PAD_PINCH, PAD_HOLD };
@@ -477,6 +515,18 @@ struct GtkEventInbox {
 @noThrow int takeWindowEvent(void* pending, char** taken);
 @noThrow int pop(struct BtrcShimEvent* out);
 @noThrow int runPollers();
+@noThrow unsigned int scheduleWake(unsigned int milliseconds, bool* elapsed);
+@noThrow bool g_source_remove(unsigned int source);
+
+// The wake callback borrows elapsed for this iteration only. Cancel it
+// before returning if another event arrived first.
+@noThrow
+void awaitContext(int milliseconds) {
+	bool elapsed = false;
+	unsigned int timer = milliseconds < 0 ? 0U : scheduleWake((unsigned int)milliseconds, &elapsed);
+	g_main_context_iteration(null, true);
+	if (timer != 0U && !elapsed) { g_source_remove(timer); }
+}
 
 @noThrow
 bool pushGtkEvent(struct GtkEventInbox* inbox, const struct BtrcShimEvent* event, const char* text) {
@@ -605,9 +655,8 @@ void btrcShimWindowDestroy(struct BtrcShimWindow* window) {
 	unregisterWindow(window);
 	btrcGtkForgetWindowMenus(window);
 	window->linked = false;
-	if (window->tick != 0U) { gtk_widget_remove_tick_callback(window->content, window->tick); }
-	window->tick = 0U;
-	if (window->kineticTick != 0U) { gtk_widget_remove_tick_callback(window->content, window->kineticTick); }
+	setDisplayClock(window, false);
+	setMomentumClock(window, false);
 	g_signal_handlers_disconnect_by_data(window->window, window);
 	g_signal_handlers_disconnect_by_data(window->content, window);
 	g_signal_handlers_disconnect_by_data(window->input, window);

@@ -42,12 +42,14 @@ def test_windows_filesystem_shims_never_follow_reparse_points() -> None:
     assert "MultiByteToWideChar" in realpath_source
     assert "_MAX_PATH" not in realpath_source
     assert "_fullpath" not in realpath_source
-    assert "if (!path || resolved)" in realpath_source
-    assert "memcpy(resolved" not in realpath_source
-    create_file = realpath_source.index("void *file = CreateFileW")
-    capture_error = realpath_source.index("unsigned long create_error", create_file)
-    free_input = realpath_source.index("free(wide_input)", create_file)
-    map_error = realpath_source.index("btrc_win_path_error(create_error)", create_file)
+    assert '#include "WinPathPolicy.generated.h"' in realpath_source
+    policy = (WIN / "WinPathPolicy.btrc").read_text()
+    assert "path == null || resolved != null" in policy
+    assert "memcpy(resolved" not in policy
+    create_file = policy.index("void* file = win_open_directory(input)")
+    capture_error = policy.index("win_path_status()", create_file)
+    free_input = policy.index("free(input)", create_file)
+    map_error = policy.index("win_path_error(", free_input)
     assert create_file < capture_error < free_input < map_error
     assert "#define O_CLOEXEC _O_NOINHERIT" in source
     assert "flags & (O_DIRECTORY | O_NOFOLLOW)" in source
@@ -68,11 +70,12 @@ def test_windows_posix_overlays_keep_real_shims_and_prune_empty_stubs() -> None:
         "btrc_win_compat.h",
         "btrc_win_errors.h",
         "btrc_win_match_bytes.h",
+        "MatchBytesPolicy.generated.h",
+        "RegexPolicy.generated.h",
+        "GlobPolicy.generated.h",
+        "FnmatchPolicy.generated.h",
         "btrc_win_realpath.h",
-        "btrc_win_regex_atom.h",
-        "btrc_win_regex_compile.h",
-        "btrc_win_regex_exec.h",
-        "btrc_win_regex_literal.h",
+        "WinPathPolicy.generated.h",
         "fnmatch.h",
         "glob.h",
         "regex.h",

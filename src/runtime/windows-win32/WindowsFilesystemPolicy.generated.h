@@ -4,7 +4,27 @@
 #include <stdbool.h>
 #include <limits.h>
 
+#ifndef BTRC_FWD_BtrcWinDirectoryCursor
+#define BTRC_FWD_BtrcWinDirectoryCursor
 typedef struct BtrcWinDirectoryCursor BtrcWinDirectoryCursor;
+#endif
+#ifndef BTRC_FWD_btrc_Span_char
+#define BTRC_FWD_btrc_Span_char
+typedef struct btrc_Span_char btrc_Span_char;
+#endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+typedef struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0;
+#endif
+
+enum {
+    win_path_utf8 = 65001,
+    win_path_strict_bytes = 8,
+    win_path_strict_units = 128,
+    win_path_memory = 8,
+    win_path_too_long = 206,
+    win_path_invalid = 87
+};
 
 enum {
     WF_INVALID = (-1),
@@ -25,6 +45,22 @@ enum {
     WF_REPARSE = 4392
 };
 
+#ifndef BTRC_DECL_btrc_Span_char
+#define BTRC_DECL_btrc_Span_char
+struct btrc_Span_char {
+    char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0
+struct btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 {
+    unsigned short* data;
+    size_t length;
+};
+#endif
+
 struct BtrcWinDirectoryCursor {
     void* directory;
     unsigned int capacity;
@@ -36,6 +72,12 @@ struct BtrcWinDirectoryCursor {
     bool finished;
 };
 
+static inline int win_path_units(const char* text, unsigned short* output, int capacity);
+static inline int win_path_bytes(const unsigned short* text, int units, char* output, int capacity);
+static inline int win_path_wide(const char* text, unsigned short** result);
+static inline int win_path_narrow(const unsigned short* text, int units, char** result);
+static inline size_t win_path_prefix(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 path);
+static inline int win_path_final(void* handle, char** result);
 static inline int btrcWinWide(const char* text, unsigned short** wide);
 static inline int btrcWinNarrow(const unsigned short* text, int units, char** narrow);
 static inline bool fsSeparator(unsigned int value);
@@ -69,71 +111,188 @@ static inline int fsReparseName(const unsigned char* data, unsigned int received
 static inline int fsReadTarget(const char* path, char** target, unsigned int capacity, unsigned int fields);
 static inline char* fsMessage(int code, const unsigned short* text, unsigned int length);
 
-static inline int btrcWinWide(const char* text, unsigned short** wide) {
-    (void)(((*wide) = NULL));
+static inline int win_path_units(const char* text, unsigned short* output, int capacity) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = MultiByteToWideChar(win_path_utf8, win_path_strict_bytes, text, (-1), output, capacity)));
+    return __btrc_call_result_1;
+}
+
+static inline int win_path_bytes(const unsigned short* text, int units, char* output, int capacity) {
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = WideCharToMultiByte(win_path_utf8, win_path_strict_units, text, units, output, capacity, NULL, NULL)));
+    return __btrc_call_result_1;
+}
+
+static inline int win_path_wide(const char* text, unsigned short** result) {
+    (void)(((*result) = NULL));
     if (text == NULL) {
-        return WF_INVALID;
+        return win_path_invalid;
     }
-    int units = fsWide(text, ((unsigned short*)0), 0);
+    int units = win_path_units(text, NULL, 0);
     if (units <= 0) {
-        return WF_INVALID;
+        int __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = win_path_status()));
+        return __btrc_call_result_1;
     }
     unsigned short* buffer = ((unsigned short*)malloc((((size_t)units) * sizeof(unsigned short))));
     if (buffer == NULL) {
-        return WF_MEMORY;
+        return win_path_memory;
     }
-    int __btrc_call_operand_1;
     int __btrc_call_operand_2;
-    bool __btrc_call_result_3;
-    (void)((__btrc_call_operand_1 = fsWide(text, buffer, units)));
-    (void)((__btrc_call_operand_2 = units));
-    (void)((__btrc_call_result_3 = (__btrc_call_operand_1 != __btrc_call_operand_2)));
-    if (__btrc_call_result_3) {
+    int __btrc_call_operand_3;
+    bool __btrc_call_result_4;
+    (void)((__btrc_call_operand_2 = win_path_units(text, buffer, units)));
+    (void)((__btrc_call_operand_3 = units));
+    (void)((__btrc_call_result_4 = (__btrc_call_operand_2 != __btrc_call_operand_3)));
+    if (__btrc_call_result_4) {
+        int error = win_path_status();
         (void)(free(buffer));
-        return WF_INVALID;
+        return error;
     }
-    (void)(((*wide) = buffer));
+    (void)(((*result) = buffer));
     return 0;
 }
 
-static inline int btrcWinNarrow(const unsigned short* text, int units, char** narrow) {
-    (void)(((*narrow) = NULL));
+static inline int win_path_narrow(const unsigned short* text, int units, char** result) {
+    (void)(((*result) = NULL));
     int __btrc_cond_value_1;
     if (units == 0) {
         __btrc_cond_value_1 = 0;
     } else {
         int __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = fsNarrow(text, units, ((char*)0), 0)));
+        (void)((__btrc_call_result_2 = win_path_bytes(text, units, NULL, 0)));
         __btrc_cond_value_1 = __btrc_call_result_2;
     }
     int bytes = __btrc_cond_value_1;
     if ((units != 0) && (bytes <= 0)) {
-        return WF_UNICODE;
+        int __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = win_path_status()));
+        return __btrc_call_result_3;
     }
-    char* buffer = ((char*)malloc((((size_t)bytes) + ((size_t)1))));
+    size_t length = (((size_t)bytes) + ((units < 0) ? ((size_t)0) : ((size_t)1)));
+    char* buffer = ((char*)malloc(length));
     if (buffer == NULL) {
-        return WF_MEMORY;
+        return win_path_memory;
     }
-    int __btrc_call_operand_3;
     int __btrc_call_operand_4;
-    bool __btrc_call_result_5;
-    bool __btrc_cond_value_6;
-    __btrc_cond_value_6 = (!(!(bytes != 0)));
-    if (__btrc_cond_value_6) {
-        (void)((__btrc_call_operand_3 = fsNarrow(text, units, buffer, bytes)));
-        (void)((__btrc_call_operand_4 = bytes));
-        (void)((__btrc_call_result_5 = (__btrc_call_operand_3 != __btrc_call_operand_4)));
-        __btrc_cond_value_6 = (!(!__btrc_call_result_5));
+    int __btrc_call_operand_5;
+    bool __btrc_call_result_6;
+    bool __btrc_cond_value_7;
+    __btrc_cond_value_7 = (!(!(bytes != 0)));
+    if (__btrc_cond_value_7) {
+        (void)((__btrc_call_operand_4 = win_path_bytes(text, units, buffer, bytes)));
+        (void)((__btrc_call_operand_5 = bytes));
+        (void)((__btrc_call_result_6 = (__btrc_call_operand_4 != __btrc_call_operand_5)));
+        __btrc_cond_value_7 = (!(!__btrc_call_result_6));
     }
-    if (__btrc_cond_value_6) {
+    if (__btrc_cond_value_7) {
+        int error = win_path_status();
         (void)(free(buffer));
-        return WF_UNICODE;
+        return error;
     }
-    char* __btrc_storage_receiver_7;
-    int __btrc_storage_index_8;
-    (void)(((__btrc_storage_receiver_7 = buffer), (__btrc_storage_index_8 = bytes), (__btrc_storage_receiver_7[__btrc_storage_index_8] = '\0')));
-    (void)(((*narrow) = buffer));
+    btrc_Span_char __btrc_call_operand_8;
+    size_t __btrc_call_operand_9;
+    char __btrc_call_operand_10;
+    bool __btrc_call_result_13;
+    btrc_Span_char __btrc_span_11;
+    size_t __btrc_span_index_12;
+    (void)(((__btrc_call_operand_8 = (btrc_Span_char){.data = buffer, .length = length}), (__btrc_call_operand_9 = (length - ((size_t)1))), (__btrc_call_operand_10 = ((char)0)), (__btrc_call_result_13 = ((__btrc_span_11 = __btrc_call_operand_8), (__btrc_span_index_12 = __btrc_call_operand_9), (((__btrc_span_11.data != NULL) && (__btrc_span_index_12 < __btrc_span_11.length)) ? ((__btrc_span_11.data[__btrc_span_index_12] = __btrc_call_operand_10), true) : false))), __btrc_call_result_13));
+    (void)(((*result) = buffer));
     return 0;
+}
+
+static inline size_t win_path_prefix(btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 path) {
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_1;
+    uint64_t __btrc_span_index_2;
+    unsigned short __btrc_span_fallback_3;
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_4;
+    uint64_t __btrc_span_index_5;
+    unsigned short __btrc_span_fallback_6;
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_7;
+    uint64_t __btrc_span_index_8;
+    unsigned short __btrc_span_fallback_9;
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_10;
+    uint64_t __btrc_span_index_11;
+    unsigned short __btrc_span_fallback_12;
+    if (
+    ((((path.length < ((size_t)6)) || (((int)((__btrc_span_1 = path), (__btrc_span_index_2 = ((size_t)0)), (__btrc_span_fallback_3 = ((unsigned short)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))) != ((int)'\\'))) || (((int)((__btrc_span_4 = path), (__btrc_span_index_5 = ((size_t)1)), (__btrc_span_fallback_6 = ((unsigned short)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6))) != ((int)'\\'))) || (((int)((__btrc_span_7 = path), (__btrc_span_index_8 = ((size_t)2)), (__btrc_span_fallback_9 = ((unsigned short)0)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9))) != ((int)'?')))
+    ||
+    (((int)((__btrc_span_10 = path), (__btrc_span_index_11 = ((size_t)3)), (__btrc_span_fallback_12 = ((unsigned short)0)), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? __btrc_span_10.data[__btrc_span_index_11] : __btrc_span_fallback_12))) != ((int)'\\'))
+    ) {
+        return ((size_t)0);
+    }
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_13;
+    uint64_t __btrc_span_index_14;
+    unsigned short __btrc_span_fallback_15;
+    unsigned short letter = ((__btrc_span_13 = path), (__btrc_span_index_14 = ((size_t)4)), (__btrc_span_fallback_15 = ((unsigned short)0)), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? __btrc_span_13.data[__btrc_span_index_14] : __btrc_span_fallback_15));
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_16;
+    uint64_t __btrc_span_index_17;
+    unsigned short __btrc_span_fallback_18;
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_19;
+    uint64_t __btrc_span_index_20;
+    unsigned short __btrc_span_fallback_21;
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_22;
+    uint64_t __btrc_span_index_23;
+    unsigned short __btrc_span_fallback_24;
+    if ((((((int)letter) == ((int)'U')) && (((int)((__btrc_span_16 = path), (__btrc_span_index_17 = ((size_t)5)), (__btrc_span_fallback_18 = ((unsigned short)0)), (((__btrc_span_16.data != NULL) && (__btrc_span_index_17 < __btrc_span_16.length)) ? __btrc_span_16.data[__btrc_span_index_17] : __btrc_span_fallback_18))) == ((int)'N'))) && (((int)((__btrc_span_19 = path), (__btrc_span_index_20 = ((size_t)6)), (__btrc_span_fallback_21 = ((unsigned short)0)), (((__btrc_span_19.data != NULL) && (__btrc_span_index_20 < __btrc_span_19.length)) ? __btrc_span_19.data[__btrc_span_index_20] : __btrc_span_fallback_21))) == ((int)'C'))) && (((int)((__btrc_span_22 = path), (__btrc_span_index_23 = ((size_t)7)), (__btrc_span_fallback_24 = ((unsigned short)0)), (((__btrc_span_22.data != NULL) && (__btrc_span_index_23 < __btrc_span_22.length)) ? __btrc_span_22.data[__btrc_span_index_23] : __btrc_span_fallback_24))) == ((int)'\\'))) {
+        btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_25;
+        size_t __btrc_span_index_26;
+        (void)(((__btrc_span_25 = path), (__btrc_span_index_26 = ((size_t)6)), (((__btrc_span_25.data != NULL) && (__btrc_span_index_26 < __btrc_span_25.length)) ? ((__btrc_span_25.data[__btrc_span_index_26] = ((unsigned short)'\\')), true) : false)));
+        return ((size_t)6);
+    }
+    btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0 __btrc_span_27;
+    uint64_t __btrc_span_index_28;
+    unsigned short __btrc_span_fallback_29;
+    if ((((int)((__btrc_span_27 = path), (__btrc_span_index_28 = ((size_t)5)), (__btrc_span_fallback_29 = ((unsigned short)0)), (((__btrc_span_27.data != NULL) && (__btrc_span_index_28 < __btrc_span_27.length)) ? __btrc_span_27.data[__btrc_span_index_28] : __btrc_span_fallback_29))) == ((int)':')) && (((((int)letter) >= ((int)'A')) && (((int)letter) <= ((int)'Z'))) || ((((int)letter) >= ((int)'a')) && (((int)letter) <= ((int)'z'))))) {
+        return ((size_t)4);
+    }
+    return ((size_t)0);
+}
+
+static inline int win_path_final(void* handle, char** result) {
+    (void)(((*result) = NULL));
+    unsigned int capacity = 512U;
+    unsigned short* buffer = NULL;
+    while (true) {
+        if (((size_t)capacity) > ((~((size_t)0)) / sizeof(unsigned short))) {
+            (void)(free(buffer));
+            return win_path_too_long;
+        }
+        unsigned short* grown = ((unsigned short*)realloc(buffer, (((size_t)capacity) * sizeof(unsigned short))));
+        if (grown == NULL) {
+            (void)(free(buffer));
+            return win_path_memory;
+        }
+        (void)((buffer = grown));
+        unsigned int length = GetFinalPathNameByHandleW(handle, buffer, capacity, 0U);
+        if (length == 0U) {
+            int error = win_path_status();
+            (void)(free(buffer));
+            return error;
+        }
+        if (length < capacity) {
+            size_t skip = win_path_prefix((btrc_ZQgb8_5370616ek1t44_b28_756e7369676e65642073686f7274p0n0o0a0q0k0){.data = buffer, .length = ((size_t)length)});
+            int status = win_path_narrow((buffer + skip), (-1), result);
+            (void)(free(buffer));
+            return status;
+        }
+        if (length == (~0U)) {
+            (void)(free(buffer));
+            return win_path_too_long;
+        }
+        (void)((capacity = (length + 1U)));
+    }
+    return win_path_too_long;
+}
+
+static inline int btrcWinWide(const char* text, unsigned short** wide) {
+    int status = win_path_wide(text, wide);
+    return (((status == 0) || (status == WF_MEMORY)) ? status : WF_INVALID);
+}
+
+static inline int btrcWinNarrow(const unsigned short* text, int units, char** narrow) {
+    int status = win_path_narrow(text, units, narrow);
+    return (((status == 0) || (status == WF_MEMORY)) ? status : WF_UNICODE);
 }
 
 static inline bool fsSeparator(unsigned int value) {
@@ -482,7 +641,7 @@ static inline int btrcWinValidComponent(const char* name) {
         return 0;
     }
     int __btrc_call_result_3;
-    (void)((__btrc_call_result_3 = fsWide(name, ((unsigned short*)0), 0)));
+    (void)((__btrc_call_result_3 = win_path_units(name, ((unsigned short*)0), 0)));
     return ((__btrc_call_result_3 > 0) ? 1 : 0);
 }
 
@@ -704,44 +863,9 @@ static inline int fsRenameAt(void* handle, void* directory, const char* name, in
 }
 
 static inline int btrcWinFinalPath(void* handle, char** path) {
-    (void)(((*path) = NULL));
-    unsigned int capacity = 512U;
-    unsigned short* buffer = NULL;
-    while (true) {
-        unsigned short* grown = ((unsigned short*)realloc(buffer, (((size_t)capacity) * sizeof(unsigned short))));
-        if (grown == NULL) {
-            (void)(free(buffer));
-            return WF_MEMORY;
-        }
-        (void)((buffer = grown));
-        unsigned int length = fsFinal(handle, buffer, capacity);
-        if (length == 0U) {
-            int failure = ((int)GetLastError());
-            (void)(free(buffer));
-            return failure;
-        }
-        if (length < capacity) {
-            break;
-        }
-        (void)((capacity = (length + 1U)));
-    }
-    unsigned short* start = buffer;
-    size_t units = wcslen(buffer);
-    if (((((units >= ((size_t)6)) && (((int)buffer[0]) == ((int)'\\'))) && (((int)buffer[1]) == ((int)'\\'))) && (((int)buffer[2]) == ((int)'?'))) && (((int)buffer[3]) == ((int)'\\'))) {
-        if (((((units >= ((size_t)8)) && (((int)buffer[4]) == ((int)'U'))) && (((int)buffer[5]) == ((int)'N'))) && (((int)buffer[6]) == ((int)'C'))) && (((int)buffer[7]) == ((int)'\\'))) {
-            (void)((start = (buffer + 6)));
-            unsigned short* __btrc_storage_receiver_1;
-            int __btrc_storage_index_2;
-            (void)(((__btrc_storage_receiver_1 = start), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] = ((unsigned short)'\\'))));
-        } else {
-            if (((int)buffer[5]) == ((int)':')) {
-                (void)((start = (buffer + 4)));
-            }
-        }
-    }
-    int status = btrcWinNarrow(start, (-1), path);
-    (void)(free(buffer));
-    return status;
+    int __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = win_path_final(handle, path)));
+    return __btrc_call_result_1;
 }
 
 static inline int fsTemporaryRoot(unsigned short* buffer, char** path) {

@@ -66,6 +66,20 @@ struct BtrcIpcWaitSet {
 	return BTRC_IPC_ENDPOINT_OK;
 }
 
+// A directory prefix and a full socket name both need room for a terminator.
+@noThrow @realtime bool copyEndpoint(char* destination, size_t capacity, const char* path, size_t length) {
+	if (length >= capacity) { return false; }
+	var output = Span(destination, capacity);
+	return output.sliceOrEmpty(0, length).copyFrom(Span(path, length)) && output.trySet(length, (char)0);
+}
+
+// Inspection returns zero for a missing path. A missing parent is an
+// insecure listener location but an absent server for a connecting client.
+@noThrow @realtime int inspectionResult(int status, int listening) {
+	if (status == 1) { return BTRC_IPC_ENDPOINT_OK; }
+	return status == 0 && listening == 0 ? BTRC_IPC_ENDPOINT_ABSENT : BTRC_IPC_ENDPOINT_INSECURE;
+}
+
 // Stop scanning at the host's address limit. Unix also needs the last
 // separator to check the parent directory, including the root case.
 @noThrow size_t endpointLength(const char* path, int listening, int* errorKind, int* systemError) {
@@ -73,14 +87,17 @@ struct BtrcIpcWaitSet {
 	*errorKind = BTRC_IPC_ENDPOINT_INVALID;
 	if (path == null) { return 0; }
 	size_t capacity = pathCapacity();
+	var name = Span(path, capacity);
 	size_t length = 0;
 	size_t parent = 1;
-	while (length < capacity && path[length] != 0) {
-		if (length > (size_t)0 && path[length] == '/') { parent = length; }
+	while (length < name.length) {
+		char c = name.getOr(length, (char)0);
+		if (c == 0) { break; }
+		if (length > (size_t)0 && c == '/') { parent = length; }
 		length++;
 	}
 	if (length < (size_t)2 || length == capacity) { return 0; }
-	if (privateDirectoryRequired() && (path[0] != '/' || path[length - (size_t)1] == '/')) { return 0; }
+	if (privateDirectoryRequired() && (name.getOr(0, (char)0) != '/' || name.getOr(length - (size_t)1, (char)0) == '/')) { return 0; }
 	*errorKind = checkPath(path, parent, listening, systemError);
 	return length;
 }
@@ -185,11 +202,15 @@ struct BtrcIpcWaitSet {
 	btrcIpcDescriptorClose(descriptor);
 }
 
+@noThrow uint64_t waitDeadline(int timeoutMilliseconds) {
+	return timeoutMilliseconds > 0 ? btrcIpcPlatformNowMilliseconds() + (uint64_t)timeoutMilliseconds : (uint64_t)0;
+}
+
 // Poll storage belongs to the caller's stack. A signal can interrupt a
 // Unix wait. Retry with the remaining budget, never a fresh timeout.
 @noThrow int waitForEvents(void* entries, int count, int timeoutMilliseconds, int* systemError) {
 	int wait = timeoutMilliseconds < 0 ? -1 : timeoutMilliseconds;
-	uint64_t deadline = wait > 0 ? btrcIpcPlatformNowMilliseconds() + (uint64_t)wait : (uint64_t)0;
+	uint64_t deadline = waitDeadline(wait);
 	while (true) {
 		int ready = pollRun(entries, count, wait, systemError);
 		if (ready != -2) { return ready; }
@@ -265,9 +286,33 @@ enum { WAIT_SLOTS = 64 };
 	return btrcIpcWaitSetReady(set, descriptors, count, 0ULL, timeoutMilliseconds);
 }
 
+@noThrow int transferError();
 @noThrow int openPair(int* first, int* second, int* systemError);
 @noThrow int configurePeer(int descriptor, int* systemError);
 @noThrow void* peerProcess(int descriptor);
+
+// An unconfigured descriptor belongs to the opener until setup succeeds.
+@noThrow int configuredDescriptor(int descriptor, int* systemError) {
+	if (descriptor < 0) {
+		*systemError = transferError();
+		return -1;
+	}
+	if (configurePeer(descriptor, systemError) == 0) { return descriptor; }
+	btrcIpcDescriptorClose(descriptor);
+	return -1;
+}
+
+// Neither end of a socket pair or wake pipe escapes until both are ready.
+@noThrow int publishPair(int reader, int writer, bool ready, int* first, int* second) {
+	if (!ready) {
+		btrcIpcDescriptorClose(reader);
+		btrcIpcDescriptorClose(writer);
+		return -1;
+	}
+	*first = reader;
+	*second = writer;
+	return 0;
+}
 
 // Native socket pairs arrive unconfigured. A temporary listener has
 // already configured both ends as part of connecting and accepting.
@@ -276,14 +321,8 @@ enum { WAIT_SLOTS = 64 };
 	int writer = -1;
 	var status = openPair(&reader, &writer, systemError);
 	if (status < 0) { return -1; }
-	if (status == 0 && (configurePeer(reader, systemError) != 0 || configurePeer(writer, systemError) != 0)) {
-		btrcIpcDescriptorClose(reader);
-		btrcIpcDescriptorClose(writer);
-		return -1;
-	}
-	*first = reader;
-	*second = writer;
-	return 0;
+	bool ready = status > 0 || (configurePeer(reader, systemError) == 0 && configurePeer(writer, systemError) == 0);
+	return publishPair(reader, writer, ready, first, second);
 }
 
 @noThrow void* btrcIpcPlatformPeerOpen(int descriptor, int* failed, int* systemError) {
@@ -359,7 +398,6 @@ enum { WAIT_SLOTS = 64 };
 
 @noThrow int socketSend(int descriptor, const char* first, int firstLength, const char* second, int secondLength, const long long* handles, int handleCount);
 @noThrow int socketReceive(int descriptor, char* buffer, int capacity, long long* handles, int handleRoom, int* handleCount);
-@noThrow int transferError();
 @noThrow bool transferInterrupted(int error);
 @noThrow bool transferBlocked(int error);
 @noThrow bool transferEnded(int error);
@@ -432,6 +470,17 @@ enum { WAIT_SLOTS = 64 };
 		}
 	}
 	return !overflow;
+}
+
+// The mutex protects only the reservation. Retry a spurious wake
+// without restarting the deadline or letting a second writer through.
+enum { WRITER_WAIT = -1, WRITER_UNAVAILABLE = 0, WRITER_RESERVED = 1 };
+
+@noThrow @realtime int reserveWriter(int* busy, int timeoutMilliseconds, int waitError) {
+	if (waitError != 0) { return WRITER_UNAVAILABLE; }
+	if (*busy != 0) { return timeoutMilliseconds == 0 ? WRITER_UNAVAILABLE : WRITER_WAIT; }
+	*busy = 1;
+	return WRITER_RESERVED;
 }
 
 @noThrow size_t lockBytes();

@@ -1697,7 +1697,7 @@ class BudgetBench:
             **os.environ,
             **SMOKE_ENVIRONMENT,
             "BTRGUITAR_STATE_DIRECTORY": str(layout / "state"),
-            "BTRGUITAR_CATALOG_PATH": str(layout / "state/catalog.sqlite"),
+            "BTRGUITAR_CATALOG_PATH": str(layout / "state/catalog"),
         }
         completed = subprocess.run(
             [str(layout / "bin/BTRGuitar")],

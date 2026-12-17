@@ -1,0 +1,67 @@
+//! Produce the CLI and dashboard traces through the same API used by apps.
+import Library.Core.Collections.Vector;
+import Library.System.Telemetry;
+
+void writeDashboardTrace() {
+	var store = SessionStore.open("photo.btrc-events");
+	string id = "s-photo-1";
+	store.insertSession(SessionRecord(id, "photoapp", SESSION_KIND_USER, "0.1.0", "sha1", "mac", 120, 1000LL, 1800LL, "cull"));
+	Vector<TelemetryEvent> events = [
+		TelemetryEvent(id, 1LL, 1050LL, TELEMETRY_EVENT_ACTION, "photo.rate", "MENU", 110LL, true, "{\"stars\":5}"),
+		TelemetryEvent(id, 2LL, 1150LL, TELEMETRY_EVENT_METRIC, "frame_ms", "INTERNAL", 0LL, true, "{\"value\":22.0}"),
+		TelemetryEvent(id, 3LL, 1250LL, TELEMETRY_EVENT_ERROR, "io.timeout", "INTERNAL", 0LL, false)
+	];
+	Vector<CheckResultRecord> checks = [
+		CheckResultRecord(id, "photo.rate", "default", CHECK_TRUTH, CHECK_STATUS_PASS, "ok", "{\"stars\":5}")
+	];
+	store.appendEvents(events);
+	store.appendChecks(checks);
+	store.close();
+}
+
+void writeEvaluation(SessionStore store) {
+	string id = "sess-eval-1";
+	store.insertSession(SessionRecord(id, "demoapp", SESSION_KIND_EVAL, "0.1.0", "abc123", "mac-studio", 120, 1000LL, 1500LL, "journey:rate-flow"));
+	Vector<TelemetryEvent> events = [
+		TelemetryEvent(id, 1LL, 1010LL, TELEMETRY_EVENT_ACTION, "photo.rate", "SCRIPT", 120LL, true, "{\"stars\":5}"),
+		TelemetryEvent(id, 2LL, 1100LL, TELEMETRY_EVENT_METRIC, "frame_ms", "INTERNAL", 0LL, true, "{\"value\":6.2}")
+	];
+	Vector<CheckResultRecord> checks = [
+		CheckResultRecord(id, "rate-flow", "default", CHECK_TRUTH, CHECK_STATUS_PASS, "rating persisted", "{\"steps\":2}"),
+		CheckResultRecord(id, "rate-flow", "default", CHECK_PARITY, CHECK_STATUS_PASS, "menu == mcp"),
+		CheckResultRecord(id, "rate-flow", "default", CHECK_UNDO, CHECK_STATUS_PASS, "undo/redo ok"),
+		CheckResultRecord(id, "rate-flow", "default", CHECK_CRAFT, CHECK_STATUS_PASS, "diff ok", "{}", "artifacts/rate.png"),
+		CheckResultRecord(id, "rate-flow", "default", CHECK_BUDGET, CHECK_STATUS_PASS, "6.2ms <= 8.33ms", "{\"frame_ms\":6.2}")
+	];
+	for kind in CheckKinds.all() {
+		checks.push(CheckResultRecord(id, "photo.rate", "default", kind, CHECK_STATUS_PASS, "ok"));
+	}
+	checks.push(CheckResultRecord(id, "photo.export", "default", CHECK_TRUTH, CHECK_STATUS_FAIL, "missing ICC profile"));
+	store.appendEvents(events);
+	store.appendChecks(checks);
+}
+
+void writeUserTrace(SessionStore store) {
+	string id = "sess-user-1";
+	store.insertSession(SessionRecord(id, "demoapp", SESSION_KIND_USER, "0.1.0", "abc123", "mac-studio", 120, 2000LL, 2900LL, "cull library"));
+	Vector<TelemetryEvent> events = [
+		TelemetryEvent(id, 1LL, 2050LL, TELEMETRY_EVENT_NAV, "library.grid", "UI", 50LL),
+		TelemetryEvent(id, 2LL, 2120LL, TELEMETRY_EVENT_ACTION, "photo.rate", "MENU", 180LL, true, "{\"stars\":4}"),
+		TelemetryEvent(id, 3LL, 2240LL, TELEMETRY_EVENT_ACTION, "photo.export", "MENU", 900LL),
+		TelemetryEvent(id, 4LL, 2360LL, TELEMETRY_EVENT_ACTION, "photo.secret_shortcut", "KEY", 40LL),
+		TelemetryEvent(id, 5LL, 2480LL, TELEMETRY_EVENT_METRIC, "frame_ms", "INTERNAL", 0LL, true, "{\"value\":24.5}"),
+		TelemetryEvent(id, 6LL, 2600LL, TELEMETRY_EVENT_ERROR, "export.disk_full", "INTERNAL", 0LL, false, "{\"code\":\"ENOSPC\"}"),
+		TelemetryEvent(id, 7LL, 2700LL, TELEMETRY_EVENT_MARKER, "goal.done", "UI")
+	];
+	store.appendEvents(events);
+}
+
+int main() {
+	writeDashboardTrace();
+	var store = SessionStore.open("demo.btrc-events");
+	writeEvaluation(store);
+	writeUserTrace(store);
+	store.insertSession(SessionRecord("sess-other-1", "otherapp", SESSION_KIND_CI, "0.2.0", "def456", "linux-ci", 60, 3000LL, 3400LL));
+	store.close();
+	return 0;
+}

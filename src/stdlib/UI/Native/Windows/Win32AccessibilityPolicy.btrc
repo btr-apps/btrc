@@ -66,10 +66,20 @@ struct UiaChanges {
 @noThrow const char* btrcUiaControlTypeName(int type);
 @noThrow void btrcShimAccessibleCopy(char* target, size_t size, const char* text);
 @noThrow int uiaControlType(void* node);
-@noThrow void uiaStringProperty(void* node, bool localized, char* target, size_t size);
-@noThrow bool uiaBoolProperty(void* node, bool focus);
+@noThrow uint16_t* uiaStringProperty(void* node, int property);
+@noThrow bool uiaBoolProperty(void* node, int property);
 @noThrow int btrcUiaPatternFor(int role);
-@noThrow bool uiaPatternValue(void* node, int pattern, char* target, size_t size);
+@noThrow int uiaRangePattern();
+@noThrow int uiaTogglePattern();
+@noThrow int uiaValuePattern();
+struct IUnknown;
+@noThrow struct IUnknown* uiaProvider(void* node, int pattern);
+@noThrow double uiaReadRange(struct IUnknown* provider);
+@noThrow int uiaReadToggle(struct IUnknown* provider);
+@noThrow uint16_t* uiaReadField(struct IUnknown* provider);
+@noThrow void SysFreeString(uint16_t* text);
+@noThrow int uiaWriteRange(char* output, size_t size, double value);
+@noThrow int uiaWriteToggle(char* output, size_t size, int state);
 @noThrow double btrcWinScale(void* handle);
 @noThrow void uiaOrigin(void* handle, int* x, int* y);
 @noThrow bool uiaHitAt(void* root, double x, double y, unsigned int* view, long long* key);
@@ -201,14 +211,17 @@ void uia_index(struct UiaIndex* table, struct BtrcShimAccessibleView* view, int 
 	table->slots = (int*)calloc((size_t)capacity, sizeof(int));
 	if (table->slots == null) { return; }
 	table->mask = capacity - 1u;
+	var slots = Span(table->slots, (size_t)capacity);
 	for (int i = 0; i < count; i++) {
 		long long key = view->pending[i].key;
 		uint32_t slot = uia_hash(key) & table->mask;
-		while (table->slots[slot] != 0) {
-			if (view->pending[table->slots[slot] - 1].key == key) { break; }
+		int entry = slots.getOr((size_t)slot, 0);
+		while (entry != 0) {
+			if (view->pending[entry - 1].key == key) { break; }
 			slot = (slot + 1u) & table->mask;
+			entry = slots.getOr((size_t)slot, 0);
 		}
-		if (table->slots[slot] == 0) { table->slots[slot] = i + 1; }
+		if (entry == 0) { slots.trySet((size_t)slot, i + 1); }
 	}
 }
 
@@ -227,16 +240,17 @@ int uia_previous(struct UiaIndex* table, struct BtrcShimAccessibleView* view, in
 		return -1;
 	}
 	uint32_t slot = uia_hash(key) & table->mask;
-	while (table->slots[slot] != 0) {
-		int old = table->slots[slot] - 1;
-		if (view->pending[old].key == key) { return old; }
+	var slots = Span(table->slots, (size_t)table->mask + (size_t)1);
+	while (true) {
+		int entry = slots.getOr((size_t)slot, 0);
+		if (entry == 0) { return -1; }
+		if (view->pending[entry - 1].key == key) { return entry - 1; }
 		slot = (slot + 1u) & table->mask;
 	}
-	return -1;
 }
 
 @noThrow
-void uia_publish(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, bool removed, int togglePattern, int rangePattern) {
+void btrcShimAccessibilityPublished(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view, bool removed) {
 	if (UiaClientsAreListening() == 0) { return; }
 	void* root = btrcUiaMake(window->handle, true, 0U, -1LL);
 	if (root == null) { return; }
@@ -251,12 +265,12 @@ void uia_publish(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* v
 		struct UiaChanges changes = {};
 		changes.focus = uia_focused(now) && (old == null || !uia_focused(old));
 		if (old != null) {
-			if (btrcUiaSupports(now->role, togglePattern)) {
+			if (btrcUiaSupports(now->role, uiaTogglePattern())) {
 				changes.oldToggle = btrcUiaToggleState(old->state);
 				changes.newToggle = btrcUiaToggleState(now->state);
 				changes.toggle = changes.oldToggle != changes.newToggle;
 			}
-			changes.range = btrcUiaSupports(now->role, rangePattern) && now->current != old->current;
+			changes.range = btrcUiaSupports(now->role, uiaRangePattern()) && now->current != old->current;
 			changes.name = strcmp(now->label, old->label) != 0;
 		}
 		if (changes.focus || changes.toggle || changes.range || changes.name) {
@@ -357,6 +371,9 @@ void btrcShimAccessibilitySpeak(struct BtrcShimWindow* window, const char* text,
 }
 
 @noThrow
+const char* btrcShimAccessibilityPlatformName() { return "UI Automation"; }
+
+@noThrow
 int btrcShimAccessibilityPlatformCount(struct BtrcShimWindow* window, struct BtrcShimAccessibleView* view) {
 	(void)window;
 	return view->count;
@@ -395,6 +412,40 @@ int uia_characters(Span<const uint16_t> text, int caret) {
 	return count;
 }
 
+enum {
+	UIA_PROP_CONTROL = 30003, UIA_PROP_LOCALIZED = 30004, UIA_PROP_NAME = 30005,
+	UIA_PROP_FOCUSED = 30008, UIA_PROP_FOCUSABLE = 30009, UIA_PROP_ENABLED = 30010,
+	UIA_PROP_ID = 30011, UIA_PROP_HELP = 30013, UIA_PROP_CONTROL_ELEMENT = 30016,
+	UIA_PROP_CONTENT_ELEMENT = 30017, UIA_PROP_DESCRIPTION = 30107,
+	UIA_PROP_HEADING = 30173, UIA_PROP_DIALOG = 30174,
+	UIA_LEVEL_TWO = 80052
+};
+
+// Both property and value providers return an owned BSTR.
+@noThrow
+void uiaCopyString(uint16_t* text, char* target, size_t size) {
+	if (text == null) { return; }
+	char* narrow = btrcWinNarrow(text);
+	btrcShimAccessibleCopy(target, size, narrow != null ? narrow : "");
+	free(narrow);
+	SysFreeString(text);
+}
+
+@noThrow
+void uiaReadValue(void* node, const struct BtrcShimAccessible* element, struct BtrcShimExposed* out) {
+	var value = Span(out->value);
+	value.trySet(0, (char)0);
+	int pattern = btrcUiaPatternFor(element->role);
+	bool range = pattern == uiaRangePattern();
+	bool toggle = pattern == uiaTogglePattern();
+	struct IUnknown* provider = range || toggle || pattern == uiaValuePattern() ? uiaProvider(node, pattern) : null;
+	// Each typed getter releases the provider. An empty field is a valid value.
+	if (provider == null) { btrcShimAccessibleCopy(out->value, value.length, element->value); }
+	else if (range) { uiaWriteRange(out->value, value.length, uiaReadRange(provider)); }
+	else if (toggle) { uiaWriteToggle(out->value, value.length, uiaReadToggle(provider)); }
+	else { uiaCopyString(uiaReadField(provider), out->value, value.length); }
+}
+
 // Read through the provider interfaces so callers see the same value and
 // hierarchy as a UI Automation client. The caller owns the first node.
 @noThrow
@@ -402,15 +453,11 @@ bool uiaRead(void* handle, void* node, const struct BtrcShimAccessible* element,
 	int type = uiaControlType(node);
 	if (type < 0) { return false; }
 	btrcShimAccessibleCopy(out->role, sizeof(out->role), btrcUiaControlTypeName(type));
-	uiaStringProperty(node, true, out->subrole, sizeof(out->subrole));
-	uiaStringProperty(node, false, out->label, sizeof(out->label));
-	out->enabled = uiaBoolProperty(node, false);
-	out->focused = uiaBoolProperty(node, true);
-	out->value[0] = 0;
-	int pattern = btrcUiaPatternFor(element->role);
-	if (pattern == 0 || !uiaPatternValue(node, pattern, out->value, sizeof(out->value))) {
-		btrcShimAccessibleCopy(out->value, sizeof(out->value), element->value);
-	}
+	uiaCopyString(uiaStringProperty(node, UIA_PROP_LOCALIZED), out->subrole, sizeof(out->subrole));
+	uiaCopyString(uiaStringProperty(node, UIA_PROP_NAME), out->label, sizeof(out->label));
+	out->enabled = uiaBoolProperty(node, UIA_PROP_ENABLED);
+	out->focused = uiaBoolProperty(node, UIA_PROP_FOCUSED);
+	uiaReadValue(node, element, out);
 	struct UiaBox rect = {};
 	if (uiaNativeBounds(node, &rect)) {
 		struct UiaBox local = uia_local(handle, rect.left, rect.top, rect.width, rect.height);
@@ -434,6 +481,9 @@ bool uiaRead(void* handle, void* node, const struct BtrcShimAccessible* element,
 	out->depth = depth;
 	return true;
 }
+
+@noThrow
+const char* btrcShimTextInputPlatformName() { return "IMM32"; }
 
 @noThrow void imePosition(void* context, struct BtrcShimWindow* window);
 @noThrow void* ImmGetContext(void* handle);
@@ -554,15 +604,6 @@ void imeUpdate(struct BtrcShimWindow* window, void* context, bool result, bool c
 	if (result) { imeReadText(window, context, true, false); }
 	if (composition) { imeReadText(window, context, false, cursor); }
 }
-
-enum {
-	UIA_PROP_CONTROL = 30003, UIA_PROP_LOCALIZED = 30004, UIA_PROP_NAME = 30005,
-	UIA_PROP_FOCUSED = 30008, UIA_PROP_FOCUSABLE = 30009, UIA_PROP_ENABLED = 30010,
-	UIA_PROP_ID = 30011, UIA_PROP_HELP = 30013, UIA_PROP_CONTROL_ELEMENT = 30016,
-	UIA_PROP_CONTENT_ELEMENT = 30017, UIA_PROP_DESCRIPTION = 30107,
-	UIA_PROP_HEADING = 30173, UIA_PROP_DIALOG = 30174,
-	UIA_LEVEL_TWO = 80052
-};
 
 enum { UIA_EMPTY, UIA_BOOLEAN, UIA_INTEGER, UIA_TEXT_VALUE, UIA_IDENTITY };
 

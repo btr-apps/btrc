@@ -9,7 +9,7 @@
 @noThrow void* memcpy(void* dest, const void* source, size_t bytes);
 @noThrow int winToolWidth(void* bar, int index);
 @noThrow void winSetToolWidth(void* bar, int index, int width);
-@noThrow int winNextSelected(void* list, int from);
+@noThrow int winNextRow(void* list, int from, bool focused);
 @noThrow void winSelectRow(void* list, int row, bool focus);
 
 struct WinRect {
@@ -537,6 +537,21 @@ struct SplitItem {
 	void* node;
 };
 
+// Layout owns both the hit interval and the visible one-pixel rule.
+// A collapsed or absent pane has an empty interval.
+struct WinDivider {
+	int pane;
+	int left;
+	int right;
+	int line;
+};
+
+@noThrow
+struct WinDivider winDivider(int pane, int left, int gap) {
+	struct WinDivider divider = {pane, left, left + gap, left + gap / 2};
+	return divider;
+}
+
 struct WinSplit {
 	int panes;
 	struct Pane pane[3];
@@ -544,7 +559,7 @@ struct WinSplit {
 	int itemCount;
 	int itemCapacity;
 	int dragging;
-	int divider[3];
+	struct WinDivider dividers[2];
 };
 
 struct WinPaneLayout {
@@ -591,7 +606,6 @@ void winSplitInit(struct WinSplit* split, int panes) {
 	split->panes = panes;
 	split->dragging = -1;
 	for (int pane = 0; pane < panes; pane++) {
-		split->divider[pane] = -1;
 		winPaneWidths(split, pane, 160.0, 240.0, 400.0);
 	}
 }
@@ -607,8 +621,8 @@ struct WinPaneLayout winPaneLayout(struct WinSplit* split, int width, double sca
 	if (available < 0) { available = 0; }
 	if (sidebar > available) { sidebar = available; }
 	if (inspector > available - sidebar) { inspector = available - sidebar; }
-	split->divider[0] = sidebar > 0 ? sidebar : -1;
-	split->divider[2] = inspector > 0 ? width - inspector - gap : -1;
+	split->dividers[0] = winDivider(0, sidebar, sidebar > 0 ? sidebarGap : 0);
+	split->dividers[1] = winDivider(2, width - inspector - inspectorGap, inspector > 0 ? inspectorGap : 0);
 	struct WinPaneLayout layout = {};
 	layout.x[1] = sidebar + sidebarGap;
 	layout.x[2] = width - inspector;
@@ -679,17 +693,43 @@ struct Split {
 @noThrow
 int winDividerWidth(double scale) { return viewPixels(scale, 5.0); }
 
+@noThrow unsigned int lineColour();
+@noThrow void* CreateSolidBrush(unsigned int color);
+@noThrow void winFillDivider(void* drawing, void* brush, int x, int height);
+
 @noThrow
-int winDividerAt(const struct WinSplit* split, int x, int gap) {
-	for (int pane = 0; pane < 3; pane += 2) {
-		if (split->divider[pane] >= 0 && x >= split->divider[pane] && x < split->divider[pane] + gap) { return pane; }
+void winPaintDividers(struct WinSplit* split, void* drawing, int height) {
+	if (drawing == null || height <= 0) { return; }
+	Span<struct WinDivider> dividers = Span(split->dividers);
+	void* brush = null;
+	for divider in dividers {
+		if (divider.left >= divider.right) { continue; }
+		if (brush == null) {
+			brush = CreateSolidBrush(lineColour());
+			if (brush == null) { return; }
+		}
+		winFillDivider(drawing, brush, divider.line, height);
+	}
+	if (brush != null) { DeleteObject(brush); }
+}
+
+@noThrow
+int winDividerAt(struct WinSplit* split, int x) {
+	Span<struct WinDivider> dividers = Span(split->dividers);
+	for divider in dividers {
+		if (x >= divider.left && x < divider.right) { return divider.pane; }
 	}
 	return -1;
 }
 
 @noThrow
-bool winGrabDivider(struct WinSplit* split, void* handle, int x, int gap) {
-	int pane = winDividerAt(split, x, gap);
+bool winDividerCursor(struct WinSplit* split, int x) {
+	return split->dragging >= 0 || winDividerAt(split, x) >= 0;
+}
+
+@noThrow
+bool winGrabDivider(struct WinSplit* split, void* handle, int x) {
+	int pane = winDividerAt(split, x);
 	if (pane < 0) { return false; }
 	split->dragging = pane;
 	SetCapture(handle);
@@ -896,6 +936,15 @@ bool winReserveRows(struct WinRows* table, int visible, int columns) {
 	return true;
 }
 
+// Windows can deliver column notifications after the visible model changes.
+// An absent column has no action, sort, checkbox or editing capability.
+@noThrow
+struct Column winColumnAt(const struct WinRows* table, int index) {
+	Span<struct Column> columns = Span(table->columns, (size_t)table->columnCount);
+	struct Column empty = {};
+	return columns.getOr((size_t)index, empty);
+}
+
 @noThrow
 int columnIndex(const struct WinRows* table, int column) {
 	Span<struct Column> entries = Span(table->columns, (size_t)table->columnCount);
@@ -1020,6 +1069,9 @@ struct WinOutline winOutlineAt(const struct WinRows* table, int number) {
 	return table->pages[page]->entries[number % 256];
 }
 
+enum { WIN_KEY_TAB = 9, WIN_KEY_RETURN = 13, WIN_KEY_ESCAPE = 27, WIN_KEY_LEFT = 37, WIN_KEY_RIGHT = 39 };
+enum { WIN_EDIT_OPEN, WIN_EDIT_SAVE, WIN_EDIT_CANCEL };
+
 struct Table {
 	struct View head;
 	void* list;
@@ -1028,6 +1080,8 @@ struct Table {
 	void* editor;
 	int editRow;
 	int editColumn;
+	unsigned int editGeneration;
+	int editDecision;
 };
 
 @noThrow
@@ -1051,14 +1105,14 @@ int winRowImage(const struct WinRows* table, struct WinOutline outline, const st
 	if (index == 0 && outline.expandable) {
 		return glyphAdd(glyphs, outline.expanded ? GLYPH_EXPANDED : GLYPH_COLLAPSED);
 	}
-	if (index >= 0 && index < table->columnCount && (table->columns[index].flags & WIN_CHECK_BOX) != 0U) {
+	if ((winColumnAt(table, index).flags & WIN_CHECK_BOX) != 0U) {
 		return glyphAdd(glyphs, cell != null && cell->checked ? GLYPH_CHECKED : GLYPH_CHECKBOX);
 	}
 	return cell != null && cell->image >= 0 ? cell->image : noImage;
 }
 
 @noThrow bool winViewport(void* list, int* first, int* count);
-@noThrow bool winPostSelection(struct BtrcShimControl* control);
+@noThrow bool winPostTable(void* container, bool edit, unsigned int generation);
 @noThrow void* winCreateEditor(void* list, void* container, int row, int index, void* text);
 @noThrow void winActivateEditor(struct Table* table);
 @noThrow void winClearSelection(void* list);
@@ -1107,19 +1161,44 @@ struct WinCellDisplay winDisplayCell(struct Table* table, int number, int index,
 	return display;
 }
 
+// Defer destruction until the editor returns from its own message. The
+// first decision wins, even if focus moves before the posted message runs.
+@noThrow
+void winQueueEdit(struct Table* table, void* editor, int decision) {
+	if (editor != table->editor || table->editDecision != WIN_EDIT_OPEN) { return; }
+	if (winPostTable(controlHandle(table->head.control), true, table->editGeneration)) {
+		table->editDecision = decision;
+	}
+}
+
+@noThrow
+bool winEditorKey(struct Table* table, void* editor, int key, bool pressed) {
+	if (key != WIN_KEY_RETURN && key != WIN_KEY_ESCAPE) { return false; }
+	if (pressed) { winQueueEdit(table, editor, key == WIN_KEY_RETURN ? WIN_EDIT_SAVE : WIN_EDIT_CANCEL); }
+	return true;
+}
+
 @noThrow
 void tableEditEnd(struct Table* table, bool save) {
 	void* editor = table->editor;
 	if (editor == null) { return; }
-	// Clearing the handle first invalidates any queued focus-loss message.
+	// A scroll or a second edit can end the session before its queued reply.
+	bool commit = save && table->editDecision != WIN_EDIT_CANCEL;
 	table->editor = null;
-	if (save) {
+	table->editDecision = WIN_EDIT_OPEN;
+	if (commit) {
 		struct BtrcShimWindow* window = btrcWinControlWindow(table->head.control);
 		unsigned int id = btrcWinControlId(table->head.control);
 		pushEditorText(editor, window, id, BTRC_SHIM_EVENT_TABLE_EDITED, table->editRow, table->editColumn);
 	}
 	DestroyWindow(editor);
 	SetFocus(table->list);
+}
+
+@noThrow
+void winEditPosted(struct Table* table, unsigned int generation) {
+	if (generation != table->editGeneration || table->editDecision == WIN_EDIT_OPEN) { return; }
+	tableEditEnd(table, table->editDecision == WIN_EDIT_SAVE);
 }
 
 @noThrow
@@ -1130,6 +1209,8 @@ void tableEditBegin(struct Table* table, int row, int index, int column) {
 	void* editor = winCreateEditor(table->list, controlHandle(table->head.control), row, index, text);
 	if (editor == null) { return; }
 	// Publish the complete edit before activating it can trigger focus messages.
+	// A new editor can reuse the previous native handle.
+	table->editGeneration++;
 	table->editor = editor;
 	table->editRow = row;
 	table->editColumn = column;
@@ -1144,12 +1225,20 @@ void tableToggleExpanded(struct Table* table, int number, int direction) {
 }
 
 @noThrow
+void winTableKey(struct Table* table, int key) {
+	if (!table->model.outline || (key != WIN_KEY_RIGHT && key != WIN_KEY_LEFT)) { return; }
+	int focused = winNextRow(table->list, -1, true);
+	if (focused >= 0) { tableToggleExpanded(table, focused, key == WIN_KEY_RIGHT ? 1 : -1); }
+}
+
+@noThrow
 bool winClick(struct Table* table, int number, int index, bool twice, bool icon) {
 	struct WinRows* rows = &table->model;
 	rows->editing = false;
 	if (number < 0 || number >= rows->rowCount || index < 0 || index >= rows->columnCount) { return false; }
-	unsigned int flags = rows->columns[index].flags;
-	int column = rows->columns[index].column;
+	struct Column item = winColumnAt(rows, index);
+	unsigned int flags = item.flags;
+	int column = item.column;
 	if (!twice && (flags & WIN_CHECK_BOX) != 0U) {
 		struct Cell* cell = winCell(rows, winRow(rows, number), index);
 		bool checked = cell == null || !cell->checked;
@@ -1172,7 +1261,7 @@ void winActivateRow(struct Table* table, int row) {
 
 @noThrow
 bool winFixedColumn(const struct WinRows* table, int index) {
-	return index >= 0 && index < table->columnCount && (table->columns[index].flags & WIN_RESIZABLE) == 0U;
+	return index >= 0 && index < table->columnCount && (winColumnAt(table, index).flags & WIN_RESIZABLE) == 0U;
 }
 
 // Coalesce a gesture spanning many rows into one selection event.
@@ -1181,7 +1270,7 @@ void winSelectChanged(struct Table* table) {
 	struct WinRows* rows = &table->model;
 	rows->selectedIndex = 0;
 	if (rows->silent != 0 || rows->selectionPosted) { return; }
-	rows->selectionPosted = winPostSelection(table->head.control);
+	rows->selectionPosted = winPostTable(controlHandle(table->head.control), false, 0U);
 }
 
 @noThrow
@@ -1209,7 +1298,7 @@ int winSelected(struct WinRows* table, void* list, int index) {
 	if (index < table->selectedIndex) { table->selectedIndex = 0; }
 	int row = table->selectedIndex == 0 ? -1 : table->selectedRow;
 	while (table->selectedIndex <= index) {
-		row = winNextSelected(list, row);
+		row = winNextRow(list, row, false);
 		if (row < 0) { return -1; }
 		table->selectedIndex++;
 		table->selectedRow = row;
@@ -1239,9 +1328,10 @@ struct WinSortChange winSortColumn(struct WinRows* table, int column, bool ascen
 @noThrow
 bool winSortRequest(struct Table* table, int index) {
 	struct WinRows* rows = &table->model;
-	if (index < 0 || index >= rows->columnCount || (rows->columns[index].flags & WIN_SORTABLE) == 0U) { return false; }
+	struct Column item = winColumnAt(rows, index);
+	if ((item.flags & WIN_SORTABLE) == 0U) { return false; }
 	int order = rows->sortIndex == index && rows->ascending ? 0 : 1;
-	winViewEvent(&table->head, BTRC_SHIM_EVENT_TABLE_SORT, rows->columns[index].column, order, 0);
+	winViewEvent(&table->head, BTRC_SHIM_EVENT_TABLE_SORT, item.column, order, 0);
 	return true;
 }
 
@@ -1852,7 +1942,6 @@ struct Host {
 @noThrow void winSendCancel(void* root);
 @noThrow int IsDialogMessageW(void* root, void* message);
 
-enum { WIN_KEY_TAB = 9, WIN_KEY_RETURN = 13, WIN_KEY_ESCAPE = 27 };
 
 // Popovers and dialogs share Escape and native tab traversal. Only dialogs
 // dispatch Return to a preferred button after checking the focused control.

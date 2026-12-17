@@ -1,0 +1,131 @@
+//! One writer publishes a fixed-width snapshot for any number of readers.
+//! Only the shared words are atomic. The caller's record may be unaligned,
+//! so each word is copied as bytes while it is in local storage.
+
+struct BtrcSnapshotCellHeader;
+
+struct SnapshotLayout {
+	uint32_t version;
+	uint32_t headerBytes;
+	uint32_t recordBytes;
+};
+
+@noThrow uint64_t scSignature();
+@noThrow uint32_t scVersion();
+@noThrow uint32_t scHeaderBytes();
+@noThrow uint32_t scMaximum();
+@noThrow void scWriteLayout(struct BtrcSnapshotCellHeader* cell, struct SnapshotLayout layout);
+@noThrow struct SnapshotLayout scReadLayout(struct BtrcSnapshotCellHeader* cell);
+@noThrow uint32_t scRecordBytes(struct BtrcSnapshotCellHeader* cell);
+@noThrow Atomic<uint64_t>* scMagic(struct BtrcSnapshotCellHeader* cell);
+@noThrow Atomic<uint64_t>* scSequence(struct BtrcSnapshotCellHeader* cell);
+@noThrow void scAcquireFence();
+@noThrow void scReleaseFence();
+
+@noThrow uint32_t btrcSnapshotCellWords(uint32_t recordBytes) {
+	return (recordBytes + 7U) / 8U;
+}
+
+@noThrow size_t btrcSnapshotCellRegionBytes(uint32_t recordBytes) {
+	if (recordBytes == 0U || recordBytes > scMaximum()) { return (size_t)0; }
+	return (size_t)scHeaderBytes() + (size_t)btrcSnapshotCellWords(recordBytes) * sizeof(uint64_t);
+}
+
+// The mapping starts zeroed. Publish the signature last, leaving the
+// sequence at version zero and the first readable record all zeroes.
+@noThrow int btrcSnapshotCellFormat(void* region, uint32_t recordBytes) {
+	if (region == null || btrcSnapshotCellRegionBytes(recordBytes) == (size_t)0) { return 0; }
+	struct BtrcSnapshotCellHeader* cell = (struct BtrcSnapshotCellHeader*)region;
+	struct SnapshotLayout layout = {scVersion(), scHeaderBytes(), recordBytes};
+	scWriteLayout(cell, layout);
+	scMagic(cell)[0].store(scSignature(), MemoryOrder.SEQ_CST);
+	return 1;
+}
+
+@noThrow struct BtrcSnapshotCellHeader* btrcSnapshotCellView(void* region, size_t bytes) {
+	if (region == null || bytes < (size_t)scHeaderBytes()) { return null; }
+	struct BtrcSnapshotCellHeader* cell = (struct BtrcSnapshotCellHeader*)region;
+	if (scMagic(cell)[0].load(MemoryOrder.SEQ_CST) != scSignature()) { return null; }
+	struct SnapshotLayout layout = scReadLayout(cell);
+	if (layout.version != scVersion() || layout.headerBytes != scHeaderBytes()) { return null; }
+	size_t needed = btrcSnapshotCellRegionBytes(layout.recordBytes);
+	return needed != (size_t)0 && needed <= bytes ? cell : null;
+}
+
+@noThrow Atomic<uint64_t>* btrcSnapshotCellWordsOf(struct BtrcSnapshotCellHeader* cell) {
+	return (Atomic<uint64_t>*)((unsigned char*)cell + scHeaderBytes());
+}
+
+// Copy full words separately so the common case has a fixed copy width.
+// A partial word and any unused words are zero-padded on every publish.
+@noThrow @realtime void scWriteWords(Atomic<uint64_t>* data, size_t count, Span<const unsigned char> source) {
+	size_t full = source.length >> (size_t)3;
+	for (size_t i = (size_t)0; i < full; i++) {
+		uint64_t word[1] = {0};
+		Span(word).asBytes().copyFrom(source.sliceOrEmpty(i * sizeof(uint64_t), sizeof(uint64_t)));
+		data[i].store(word[0], MemoryOrder.RELAXED);
+	}
+	size_t offset = full * sizeof(uint64_t);
+	size_t written = full;
+	if (offset < source.length) {
+		uint64_t tail[1] = {0};
+		Span(tail).asBytes().copyFrom(source.sliceFromOrEmpty(offset));
+		data[full].store(tail[0], MemoryOrder.RELAXED);
+		written++;
+	}
+	for (size_t i = written; i < count; i++) { data[i].store((uint64_t)0, MemoryOrder.RELAXED); }
+}
+
+@noThrow uint64_t btrcSnapshotCellPublish(struct BtrcSnapshotCellHeader* cell, const void* record, uint32_t length) {
+	uint32_t width = scRecordBytes(cell);
+	size_t count = (size_t)btrcSnapshotCellWords(width);
+	if (length > width) { length = width; }
+	Atomic<uint64_t>* data = btrcSnapshotCellWordsOf(cell);
+	Atomic<uint64_t>* sequence = scSequence(cell);
+	uint64_t before = sequence[0].load(MemoryOrder.RELAXED);
+	sequence[0].store(before + 1U, MemoryOrder.RELAXED);
+	// Order the odd marker before every relaxed payload store.
+	scReleaseFence();
+	scWriteWords(data, count, Span((const unsigned char*)record, (size_t)length));
+	uint64_t after = before + 2U;
+	sequence[0].store(after, MemoryOrder.RELEASE);
+	return after >> (uint64_t)1;
+}
+
+@noThrow uint64_t btrcSnapshotCellVersion(struct BtrcSnapshotCellHeader* cell) {
+	return scSequence(cell)[0].load(MemoryOrder.ACQUIRE) >> (uint64_t)1;
+}
+
+@noThrow @realtime void scReadWords(Atomic<uint64_t>* data, Span<unsigned char> destination) {
+	size_t full = destination.length >> (size_t)3;
+	for (size_t i = (size_t)0; i < full; i++) {
+		uint64_t word[1] = {data[i].load(MemoryOrder.RELAXED)};
+		destination.sliceOrEmpty(i * sizeof(uint64_t), sizeof(uint64_t)).copyFrom(Span(word).asBytes());
+	}
+	size_t offset = full * sizeof(uint64_t);
+	if (offset < destination.length) {
+		uint64_t tail[1] = {data[full].load(MemoryOrder.RELAXED)};
+		var suffix = destination.sliceFromOrEmpty(offset);
+		suffix.copyFrom(Span(tail).asBytes().sliceOrEmpty((size_t)0, suffix.length));
+	}
+}
+
+// Retry only within the caller's budget. An odd sequence means the writer
+// is still publishing. UINT64_MAX leaves the destination unusable.
+@noThrow uint64_t btrcSnapshotCellRead(struct BtrcSnapshotCellHeader* cell, void* record, int attempts) {
+	var destination = Span((unsigned char*)record, (size_t)scRecordBytes(cell));
+	Atomic<uint64_t>* data = btrcSnapshotCellWordsOf(cell);
+	Atomic<uint64_t>* sequence = scSequence(cell);
+	for (int attempt = 0; attempt < attempts; attempt++) {
+		uint64_t before = sequence[0].load(MemoryOrder.ACQUIRE);
+		for (int spin = 0; (before & 1U) != 0U && spin < 4096; spin++) {
+			before = sequence[0].load(MemoryOrder.ACQUIRE);
+		}
+		if ((before & 1U) != 0U) { continue; }
+		scReadWords(data, destination);
+		// Finish every relaxed payload load before checking the marker.
+		scAcquireFence();
+		if (sequence[0].load(MemoryOrder.RELAXED) == before) { return before >> (uint64_t)1; }
+	}
+	return ~(uint64_t)0;
+}

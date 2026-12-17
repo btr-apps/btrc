@@ -47,7 +47,13 @@ struct BtrcGpuPipeline {
     int id;
 };
 
+// WebGPU 20.1.1 limits a query set to 4096 slots. A render pass
+// uses exactly one set, with at most one run per pair of slots.
+enum { WG_QUERY_LIMIT = 4096, WG_QUERY_WORDS = WG_QUERY_LIMIT / 32, WG_QUERY_RUNS = WG_QUERY_LIMIT / 2 };
+
 struct BtrcGpuBatch {
+    uint32_t queryBits[WG_QUERY_WORDS];
+    uint32_t queryWords;
     uint32_t uniformCursor;
     struct BtrcGpuDevice* device;
     int id;
@@ -134,7 +140,7 @@ struct BtrcGpuOcclusionPool {
 @noThrow void btrcWgCopyTexels(int batch, int buffer, const uint32_t* region, double offset, double bytesPerRow, double rowsPerImage, double end, int rows, int toTexture);
 @noThrow void btrcWgGenerateMipmaps(int batch, int texture);
 @noThrow void btrcWgRenderBegin(int batch, const uint32_t* words, const float* clears, double clearDepth);
-@noThrow void btrcWgRenderEnd(int batch);
+@noThrow void btrcWgRenderEnd(int batch, const uint32_t* runs, int count);
 @noThrow void btrcWgSetViewport(int batch, double x, double y, double width, double height, double minDepth, double maxDepth);
 @noThrow void btrcWgSetScissor(int batch, double x, double y, double width, double height);
 @noThrow void btrcWgSetStencilReference(int batch, double reference);
@@ -151,8 +157,8 @@ struct BtrcGpuOcclusionPool {
 @noThrow void btrcWgSurfaceDestroy(int surface);
 @noThrow int btrcWgOcclusionPoolCreate(int device, int count, uint64_t* mirror, struct BtrcGpuError* error);
 @noThrow void btrcWgOcclusionPoolDestroy(int pool);
-@noThrow void btrcWgBatchOcclusionReset(int batch, int pool, int first, int count);
-@noThrow void btrcWgBatchOcclusionBegin(int batch, int pool, int slot);
+@noThrow void btrcWgBatchOcclusionReset(int batch, int pool, int begin, int end);
+@noThrow void btrcWgBatchOcclusionBegin(int batch, int slot);
 @noThrow void btrcWgBatchOcclusionEnd(int batch);
 struct WgWrite {
     uint32_t buffer;
@@ -424,6 +430,10 @@ enum {
 }
 
 @noThrow struct BtrcGpuOcclusionPool* wg_occlusion_pool_create(struct BtrcGpuDevice* device, uint32_t count, struct BtrcGpuError* error) {
+    if (count == 0u || count > WG_QUERY_LIMIT) {
+        wg_fail_u(error, BTRC_GPU_INVALID_ARGUMENT, "WebGPU: a query set requires 1 to %u slots", (uint32_t)WG_QUERY_LIMIT);
+        return null;
+    }
     struct BtrcGpuOcclusionPool* pool = (struct BtrcGpuOcclusionPool*)calloc((size_t)1, sizeof(struct BtrcGpuOcclusionPool));
     if (pool == null) {
         wg_fail(error, BTRC_GPU_OUT_OF_MEMORY, "WebGPU: out of memory creating an occlusion query pool");
@@ -1085,19 +1095,68 @@ struct WgCall {
     return true;
 }
 
-@noThrow void wg_batch_render_end(struct BtrcGpuBatch* batch) { btrcWgRenderEnd(batch->id); }
+// Runs pack the first query in the low half and the count in the high
+// half. Empty words skip 32 slots. Keep a run open across word boundaries.
+@noThrow @realtime uint32_t wg_query_runs(Span<const uint32_t> bits, Span<uint32_t> runs) {
+    uint32_t count = 0u;
+    uint32_t slot = 0u;
+    uint32_t first = WG_QUERY_LIMIT;
+    for mask in bits {
+        uint32_t word = mask;
+        uint32_t end = slot + 32u;
+        for (uint32_t bit = 0u; bit < 32u; bit++) {
+            if (word == 0u && first == WG_QUERY_LIMIT) { break; }
+            if ((word & 1u) != 0u) {
+                if (first == WG_QUERY_LIMIT) { first = slot; }
+            } else if (first != WG_QUERY_LIMIT) {
+                runs[count] = first | ((slot - first) << 16u);
+                count++;
+                first = WG_QUERY_LIMIT;
+            }
+            word = word >> 1u;
+            slot++;
+        }
+        slot = end;
+    }
+    if (first != WG_QUERY_LIMIT) {
+        runs[count] = first | ((slot - first) << 16u);
+        count++;
+    }
+    return count;
+}
+
+@noThrow void wg_batch_render_end(struct BtrcGpuBatch* batch) {
+    if (batch->queryWords == 0u) {
+        btrcWgRenderEnd(batch->id, null, 0);
+        return;
+    }
+    uint32_t runs[WG_QUERY_RUNS];
+    Span<uint32_t> bits = Span(batch->queryBits).sliceOrEmpty(0, (size_t)batch->queryWords);
+    uint32_t count = wg_query_runs(bits, Span(runs));
+    btrcWgRenderEnd(batch->id, runs, (int)count);
+    bits.fill(0u);
+    batch->queryWords = 0u;
+}
 
 @noThrow bool wg_batch_occlusion_reset(struct BtrcGpuBatch* batch, struct BtrcGpuOcclusionPool* pool, uint32_t first, uint32_t count, struct BtrcGpuError* error) {
     if (!wg_query_range(batch->device, pool, first, count, error)) { return false; }
-    btrcWgBatchOcclusionReset(batch->id, pool->id, (int)first, (int)count);
+    btrcWgBatchOcclusionReset(batch->id, pool->id, (int)(first * 8u), (int)((first + count) * 8u));
     return true;
+}
+
+@noThrow @realtime void wg_mark_query(Span<uint32_t> bits, uint32_t slot) {
+    uint32_t index = slot >> 5u;
+    bits[index] = bits[index] | (1u << (slot & 31u));
 }
 
 @noThrow bool wg_batch_occlusion_begin(struct BtrcGpuBatch* batch, struct BtrcGpuOcclusionPool* pool, uint32_t slot, bool precise, struct BtrcGpuError* error) {
     /* WebGPU occlusion queries are boolean (0 or non-zero). */
     (void)precise;
     if (!wg_query_range(batch->device, pool, slot, 1u, error)) { return false; }
-    btrcWgBatchOcclusionBegin(batch->id, pool->id, (int)slot);
+    uint32_t index = slot >> 5u;
+    wg_mark_query(Span(batch->queryBits), slot);
+    if (index >= batch->queryWords) { batch->queryWords = index + 1u; }
+    btrcWgBatchOcclusionBegin(batch->id, (int)slot);
     return true;
 }
 

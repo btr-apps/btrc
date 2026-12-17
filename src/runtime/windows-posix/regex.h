@@ -1,12 +1,8 @@
 /* First-party POSIX <regex.h> for the MinGW-w64 Windows rows (windows-x86_64,
    windows-aarch64). MinGW-w64 ships no regular-expression engine.
 
-   This header declares the POSIX interface and compiles the first-party C11
-   engine into the including translation unit with internal linkage, so every
-   build that already puts this overlay on its include path (Makefile
-   WIN_COMPAT, tools/native_plan.py, the target runner, windows.yml) links it
-   without a separate object, and several units of one program each keep a
-   private copy while sharing compiled regex_t handles cleanly.
+   RegexPolicy.btrc generates the engine with internal linkage. A compiled
+   expression can be matched and released by any translation unit.
 
    Matching follows the C locale every btrc program runs in: each byte is one
    character, and character classes and REG_ICASE cover ASCII only. */
@@ -56,24 +52,15 @@ typedef struct {
 
 #define REG_ENOSYS      -1
 
-#include "btrc_win_regex_literal.h"
-#include "btrc_win_regex_compile.h"
-#include "btrc_win_regex_exec.h"
+#include "btrc_win_match_bytes.h"
+#include "RegexPolicy.generated.h"
 
-/* Generated programs can call regexec/regfree from a different translation
-   unit. Tag allocated pointers in bit 0 (fast literal/atom vs general NFA)
-   without altering regex_t layout. */
+_Static_assert(sizeof(regoff_t) == sizeof(int64_t), "Windows regex offset width");
+
 static inline int btrc_win_regcomp(regex_t *restrict re, const char *restrict pattern, int flags)
 {
 	if (!re || !pattern) return REG_BADPAT;
 	memset(re, 0, sizeof *re);
-	if ((flags & ~REG_NOSUB) == REG_EXTENDED) {
-		btrc_win_regex_simple *simple = btrc_win_regex_compile_simple(pattern, flags);
-		if (simple) {
-			re->__opaque = (void *)((uintptr_t)simple | (uintptr_t)1);
-			return 0;
-		}
-	}
 	btrc_win_rx_program *rx = NULL;
 	size_t nsub = 0;
 	int status = btrc_win_rx_compile(&rx, &nsub, pattern, flags);
@@ -86,27 +73,14 @@ static inline int btrc_win_regcomp(regex_t *restrict re, const char *restrict pa
 static inline int btrc_win_regexec(const regex_t *restrict re, const char *restrict subject,
                                    size_t count, regmatch_t *restrict matches, int flags)
 {
-	if (!re || !re->__opaque || !subject) return REG_BADPAT;
-	uintptr_t pointer = (uintptr_t)re->__opaque;
-	if (pointer & (uintptr_t)1) {
-		const btrc_win_regex_simple *simple = (const btrc_win_regex_simple *)(pointer - 1);
-		if (simple->flags & REG_NOSUB) count = 0;
-		if ((simple->at_start && (flags & REG_NOTBOL)) || (simple->at_end && (flags & REG_NOTEOL)))
-			return REG_NOMATCH;
-		if (simple->is_atom)
-			return btrc_win_regex_match_atom(&simple->atom, subject, count, matches,
-			                                 simple->at_start, simple->at_end);
-		return btrc_win_regex_match_literal(simple, subject, count, matches);
-	}
-	return btrc_win_rx_exec((const btrc_win_rx_program *)pointer, subject, count, matches, flags);
+	if (!re) return REG_BADPAT;
+	return btrc_win_rx_exec((const btrc_win_rx_program *)re->__opaque, subject, count, matches, flags);
 }
 
 static inline void btrc_win_regfree(regex_t *re)
 {
-	if (!re || !re->__opaque) return;
-	uintptr_t pointer = (uintptr_t)re->__opaque;
-	if (pointer & (uintptr_t)1) free((void *)(pointer - 1));
-	else btrc_win_rx_free((btrc_win_rx_program *)pointer);
+	if (!re) return;
+	btrc_win_rx_free((btrc_win_rx_program *)re->__opaque);
 	re->__opaque = NULL;
 }
 

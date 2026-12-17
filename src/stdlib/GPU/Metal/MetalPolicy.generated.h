@@ -4,21 +4,21 @@
 #include <stdbool.h>
 #include <limits.h>
 
-#ifndef BTRC_FWD_BtrcGpuBatch
-#define BTRC_FWD_BtrcGpuBatch
-typedef struct BtrcGpuBatch BtrcGpuBatch;
-#endif
 #ifndef BTRC_FWD_BtrcGpuBuffer
 #define BTRC_FWD_BtrcGpuBuffer
 typedef struct BtrcGpuBuffer BtrcGpuBuffer;
+#endif
+#ifndef BTRC_FWD_BtrcGpuTexture
+#define BTRC_FWD_BtrcGpuTexture
+typedef struct BtrcGpuTexture BtrcGpuTexture;
 #endif
 #ifndef BTRC_FWD_BtrcGpuSampler
 #define BTRC_FWD_BtrcGpuSampler
 typedef struct BtrcGpuSampler BtrcGpuSampler;
 #endif
-#ifndef BTRC_FWD_BtrcGpuTexture
-#define BTRC_FWD_BtrcGpuTexture
-typedef struct BtrcGpuTexture BtrcGpuTexture;
+#ifndef BTRC_FWD_BtrcGpuBatch
+#define BTRC_FWD_BtrcGpuBatch
+typedef struct BtrcGpuBatch BtrcGpuBatch;
 #endif
 #ifndef BTRC_FWD_MetalArchive
 #define BTRC_FWD_MetalArchive

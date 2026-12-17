@@ -20,6 +20,10 @@ typedef struct BtrcShimFileDialog BtrcShimFileDialog;
 #define BTRC_FWD_AndroidMeasurement
 typedef struct AndroidMeasurement AndroidMeasurement;
 #endif
+#ifndef BTRC_FWD_AndroidPointer
+#define BTRC_FWD_AndroidPointer
+typedef struct AndroidPointer AndroidPointer;
+#endif
 #ifndef BTRC_FWD_AndroidInsets
 #define BTRC_FWD_AndroidInsets
 typedef struct AndroidInsets AndroidInsets;
@@ -28,6 +32,10 @@ typedef struct AndroidInsets AndroidInsets;
 #define BTRC_FWD_btrc_Span_BtrcShimEvent
 typedef struct btrc_Span_BtrcShimEvent btrc_Span_BtrcShimEvent;
 #endif
+#ifndef BTRC_FWD_btrc_Span_bool
+#define BTRC_FWD_btrc_Span_bool
+typedef struct btrc_Span_bool btrc_Span_bool;
+#endif
 #ifndef BTRC_FWD_btrc_Span_char
 #define BTRC_FWD_btrc_Span_char
 typedef struct btrc_Span_char btrc_Span_char;
@@ -35,6 +43,18 @@ typedef struct btrc_Span_char btrc_Span_char;
 #ifndef BTRC_FWD_btrc_Span_char_p1
 #define BTRC_FWD_btrc_Span_char_p1
 typedef struct btrc_Span_char_p1 btrc_Span_char_p1;
+#endif
+#ifndef BTRC_FWD_btrc_Span_double
+#define BTRC_FWD_btrc_Span_double
+typedef struct btrc_Span_double btrc_Span_double;
+#endif
+#ifndef BTRC_FWD_btrc_Span_float
+#define BTRC_FWD_btrc_Span_float
+typedef struct btrc_Span_float btrc_Span_float;
+#endif
+#ifndef BTRC_FWD_btrc_Span_int
+#define BTRC_FWD_btrc_Span_int
+typedef struct btrc_Span_int btrc_Span_int;
 #endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t42_b26_427472635368696d4576656e74p0n0o0a0q1k0
@@ -72,6 +92,11 @@ enum {
     BTRC_ANDROID_SCROLLBAR,
     BTRC_ANDROID_SWITCH = 15,
     BTRC_ANDROID_SEGMENTED = 16
+};
+
+enum {
+    ANDROID_SHAPE_FIELDS = 7,
+    ANDROID_RECT_FIELDS = 8
 };
 
 enum {
@@ -132,6 +157,14 @@ struct btrc_Span_BtrcShimEvent {
 };
 #endif
 
+#ifndef BTRC_DECL_btrc_Span_bool
+#define BTRC_DECL_btrc_Span_bool
+struct btrc_Span_bool {
+    bool* data;
+    size_t length;
+};
+#endif
+
 #ifndef BTRC_DECL_btrc_Span_char
 #define BTRC_DECL_btrc_Span_char
 struct btrc_Span_char {
@@ -144,6 +177,30 @@ struct btrc_Span_char {
 #define BTRC_DECL_btrc_Span_char_p1
 struct btrc_Span_char_p1 {
     char** data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_double
+#define BTRC_DECL_btrc_Span_double
+struct btrc_Span_double {
+    double* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_float
+#define BTRC_DECL_btrc_Span_float
+struct btrc_Span_float {
+    float* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_Span_int
+#define BTRC_DECL_btrc_Span_int
+struct btrc_Span_int {
+    int* data;
     size_t length;
 };
 #endif
@@ -196,6 +253,13 @@ struct AndroidMeasurement {
     int height;
 };
 
+struct AndroidPointer {
+    bool valid;
+    float inside;
+    float x;
+    float y;
+};
+
 struct AndroidInsets {
     float top;
     float bottom;
@@ -233,6 +297,7 @@ static inline bool androidPickerReady(void);
 static inline int androidPickerState(int id);
 static inline int androidPinDirectory(void);
 static inline int androidPixelBytes(int width, int height);
+static inline AndroidPointer androidPointer(unsigned int window);
 static inline int androidPop(BtrcShimEvent* event);
 static inline double androidPotentialHeadroom(int id);
 static inline void androidPresentSheet(int id, int parent, int width, int height);
@@ -250,8 +315,8 @@ static inline bool androidRedirect(bool errorStream, const char* path);
 static inline void androidRequestMode(int id, int mode, bool on);
 static inline int androidRunMain(int argc, char** argv);
 static inline bool androidSendCursor(int id, const unsigned char* rgba, int bytes, int width, int height, int hotX, int hotY, double scale);
-static inline bool androidSendItems(BtrcShimControl* control);
-static inline bool androidSendSymbol(BtrcShimControl* control);
+static inline bool androidSendItems(int handle, int count, char** names, const bool* flags);
+static inline bool androidSendSymbol(int handle, double size, const double* data, int length);
 static inline void androidSetAction(int handle, int slot, const char* name);
 static inline void androidSetColor(int handle, int slot, const char* name, bool custom, int red, int green, int blue, int alpha);
 static inline void androidSetColorSpace(int id, int colorSpace);
@@ -264,6 +329,7 @@ static inline void androidSetRange(int handle, int slot, const char* name, doubl
 static inline void androidSetSelect(int handle, int slot, const char* name, int selected, const char* shown, bool available);
 static inline void androidSetText(int handle, int slot, const char* name, const char* text);
 static inline void androidSetValue(int handle, int slot, const char* name, int value);
+static inline bool androidTextFocused(unsigned int window);
 static inline void androidTitle(int id, const char* title);
 static inline bool androidWaitUntil(unsigned long long deadline);
 static inline unsigned long long androidWallTime(void);
@@ -273,6 +339,7 @@ static inline void androidWindowHide(int id);
 static inline void androidWindowShow(int id);
 static inline bool androidWindowShown(int id);
 static inline BtrcShimWindow** androidWindows(void);
+static inline bool androidWriteTitle(void* env, void* titles, int index, const char* text);
 static inline bool shimEventAllowed(const AndroidEventBatch* batch, unsigned int index);
 static inline BtrcShimEvent androidEventAt(unsigned int slot);
 static inline void androidStoreEvent(unsigned int slot, BtrcShimEvent event);
@@ -324,6 +391,8 @@ BtrcShimControl* btrcShimFillCreate(unsigned int id);
 BtrcShimControl* btrcShimScrollbarCreate(unsigned int id, bool vertical);
 BtrcShimControl* btrcShimSwitchCreate(unsigned int id, bool on);
 BtrcShimControl* btrcShimSegmentedCreate(unsigned int id);
+static inline int androidPlacementLength(int count);
+static inline bool androidCopyTitles(void* env, void* titles, char** names, int count);
 void btrcAndroidSettle(BtrcShimControl* control);
 void btrcShimControlSetEnabled(BtrcShimControl* control, bool enabled);
 void btrcShimControlSetToolTip(BtrcShimControl* control, const char* text);
@@ -391,6 +460,11 @@ static inline void androidWaitForEvent(const unsigned int* count, int millisecon
 static inline int androidAwaitInput(const unsigned long* arrivals, unsigned long serial, int milliseconds);
 int btrcShimWaitEvent(BtrcShimEvent* out, int timeoutMilliseconds);
 int btrcShimPollEvent(BtrcShimEvent* out);
+int btrcShimAutomationDisplay(void);
+int btrcShimTouchCapability(void);
+const char* btrcShimTouchLimitation(void);
+int btrcShimAutomationPointer(unsigned int window, double* x, double* y);
+int btrcShimAutomationTextFocused(unsigned int window);
 unsigned long btrcShimAutomationSerial(void);
 int btrcShimAutomationAwait(unsigned long serial, int timeoutMilliseconds);
 void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height);
@@ -1130,25 +1204,47 @@ BtrcShimControl* btrcShimSegmentedCreate(unsigned int id) {
     return __btrc_call_result_1;
 }
 
+static inline int androidPlacementLength(int count) {
+    if ((count < 0) || ((((unsigned long long)count) * ((unsigned long long)ANDROID_RECT_FIELDS)) > 2147483647ULL)) {
+        return (-1);
+    }
+    return (count * ANDROID_RECT_FIELDS);
+}
+
+static inline bool androidCopyTitles(void* env, void* titles, char** names, int count) {
+    btrc_Span_char_p1 items = (btrc_Span_char_p1){.data = names, .length = ((size_t)count)};
+    int index = 0;
+    btrc_Span_char_p1 __span_1 = items;
+    for (size_t __i_2 = 0; (__i_2 < __span_1.length); (__i_2++)) {
+        char* title = __span_1.data[__i_2];
+        (void)(title);
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = androidWriteTitle(env, titles, index, title)));
+        if (!__btrc_call_result_3) {
+            return false;
+        }
+        (void)((index++));
+    }
+    return true;
+}
+
 void btrcAndroidSettle(BtrcShimControl* control) {
-    bool __btrc_cond_value_1;
-    __btrc_cond_value_1 = (!(!control->shapesChanged));
-    if (__btrc_cond_value_1) {
-        bool __btrc_call_result_2;
-        (void)((__btrc_call_result_2 = androidSendSymbol(control)));
-        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    if (control->shapesChanged) {
+        int length = (control->shapeCount * ANDROID_SHAPE_FIELDS);
+        bool __btrc_call_result_1;
+        (void)((__btrc_call_result_1 = androidSendSymbol(control->handle, control->symbolSize, control->shapes, length)));
+        if (__btrc_call_result_1) {
+            (void)((control->shapesChanged = false));
+        }
     }
-    if (__btrc_cond_value_1) {
-        (void)((control->shapesChanged = false));
+    bool __btrc_cond_value_2;
+    __btrc_cond_value_2 = (!(!control->itemsChanged));
+    if (__btrc_cond_value_2) {
+        bool __btrc_call_result_3;
+        (void)((__btrc_call_result_3 = androidSendItems(control->handle, control->itemCount, control->items, control->itemEnabled)));
+        __btrc_cond_value_2 = (!(!__btrc_call_result_3));
     }
-    bool __btrc_cond_value_3;
-    __btrc_cond_value_3 = (!(!control->itemsChanged));
-    if (__btrc_cond_value_3) {
-        bool __btrc_call_result_4;
-        (void)((__btrc_call_result_4 = androidSendItems(control)));
-        __btrc_cond_value_3 = (!(!__btrc_call_result_4));
-    }
-    if (__btrc_cond_value_3) {
+    if (__btrc_cond_value_2) {
         (void)((control->itemsChanged = false));
     }
     return;
@@ -1364,8 +1460,11 @@ int btrcShimSelectNaturalWidth(BtrcShimControl* select) {
 
 void btrcAndroidPlaceRect(int** handles, float** rectangles, int* placed, int* capacity, int handle, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
     int index = (*placed);
+    if ((index < 0) || (index > (*capacity))) {
+        return;
+    }
     if (index == (*capacity)) {
-        if (((((unsigned long long)index) * 16ULL) * ((unsigned long long)sizeof(float))) > 2147483647ULL) {
+        if ((((((unsigned long long)index) * 2ULL) * ((unsigned long long)ANDROID_RECT_FIELDS)) * ((unsigned long long)sizeof(float))) > 2147483647ULL) {
             return;
         }
         int next = ((index == 0) ? 32 : (index * 2));
@@ -1374,41 +1473,43 @@ void btrcAndroidPlaceRect(int** handles, float** rectangles, int* placed, int* c
             return;
         }
         (void)(((*handles) = ids));
-        float* data = ((float*)realloc((*rectangles), (((size_t)(next * 8)) * sizeof(float))));
+        float* data = ((float*)realloc((*rectangles), (((size_t)(next * ANDROID_RECT_FIELDS)) * sizeof(float))));
         if (data == NULL) {
             return;
         }
         (void)(((*rectangles) = data));
         (void)(((*capacity) = next));
     }
-    int* __btrc_storage_receiver_1;
-    int __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = (*handles)), (__btrc_storage_index_2 = index), (__btrc_storage_receiver_1[__btrc_storage_index_2] = handle)));
-    float* rect = ((*rectangles) + (index * 8));
-    float* __btrc_storage_receiver_3;
-    int __btrc_storage_index_4;
-    (void)(((__btrc_storage_receiver_3 = rect), (__btrc_storage_index_4 = 0), (__btrc_storage_receiver_3[__btrc_storage_index_4] = ((float)x))));
-    float* __btrc_storage_receiver_5;
-    int __btrc_storage_index_6;
-    (void)(((__btrc_storage_receiver_5 = rect), (__btrc_storage_index_6 = 1), (__btrc_storage_receiver_5[__btrc_storage_index_6] = ((float)y))));
-    float* __btrc_storage_receiver_7;
-    int __btrc_storage_index_8;
-    (void)(((__btrc_storage_receiver_7 = rect), (__btrc_storage_index_8 = 2), (__btrc_storage_receiver_7[__btrc_storage_index_8] = ((float)width))));
-    float* __btrc_storage_receiver_9;
-    int __btrc_storage_index_10;
-    (void)(((__btrc_storage_receiver_9 = rect), (__btrc_storage_index_10 = 3), (__btrc_storage_receiver_9[__btrc_storage_index_10] = ((float)height))));
-    float* __btrc_storage_receiver_11;
-    int __btrc_storage_index_12;
-    (void)(((__btrc_storage_receiver_11 = rect), (__btrc_storage_index_12 = 4), (__btrc_storage_receiver_11[__btrc_storage_index_12] = ((float)clipX))));
-    float* __btrc_storage_receiver_13;
-    int __btrc_storage_index_14;
-    (void)(((__btrc_storage_receiver_13 = rect), (__btrc_storage_index_14 = 5), (__btrc_storage_receiver_13[__btrc_storage_index_14] = ((float)clipY))));
-    float* __btrc_storage_receiver_15;
-    int __btrc_storage_index_16;
-    (void)(((__btrc_storage_receiver_15 = rect), (__btrc_storage_index_16 = 6), (__btrc_storage_receiver_15[__btrc_storage_index_16] = ((float)clipWidth))));
-    float* __btrc_storage_receiver_17;
-    int __btrc_storage_index_18;
-    (void)(((__btrc_storage_receiver_17 = rect), (__btrc_storage_index_18 = 7), (__btrc_storage_receiver_17[__btrc_storage_index_18] = ((float)clipHeight))));
+    btrc_Span_int handlesOut = (btrc_Span_int){.data = (*handles), .length = ((size_t)(*capacity))};
+    btrc_Span_float rects = (btrc_Span_float){.data = (*rectangles), .length = ((size_t)((*capacity) * ANDROID_RECT_FIELDS))};
+    size_t start = ((size_t)(index * ANDROID_RECT_FIELDS));
+    btrc_Span_int __btrc_span_1;
+    size_t __btrc_span_index_2;
+    (void)(((__btrc_span_1 = handlesOut), (__btrc_span_index_2 = ((size_t)index)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = handle), true) : false)));
+    btrc_Span_float __btrc_span_3;
+    size_t __btrc_span_index_4;
+    (void)(((__btrc_span_3 = rects), (__btrc_span_index_4 = (start + ((size_t)0))), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = ((float)x)), true) : false)));
+    btrc_Span_float __btrc_span_5;
+    size_t __btrc_span_index_6;
+    (void)(((__btrc_span_5 = rects), (__btrc_span_index_6 = (start + ((size_t)1))), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = ((float)y)), true) : false)));
+    btrc_Span_float __btrc_span_7;
+    size_t __btrc_span_index_8;
+    (void)(((__btrc_span_7 = rects), (__btrc_span_index_8 = (start + ((size_t)2))), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = ((float)width)), true) : false)));
+    btrc_Span_float __btrc_span_9;
+    size_t __btrc_span_index_10;
+    (void)(((__btrc_span_9 = rects), (__btrc_span_index_10 = (start + ((size_t)3))), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? ((__btrc_span_9.data[__btrc_span_index_10] = ((float)height)), true) : false)));
+    btrc_Span_float __btrc_span_11;
+    size_t __btrc_span_index_12;
+    (void)(((__btrc_span_11 = rects), (__btrc_span_index_12 = (start + ((size_t)4))), (((__btrc_span_11.data != NULL) && (__btrc_span_index_12 < __btrc_span_11.length)) ? ((__btrc_span_11.data[__btrc_span_index_12] = ((float)clipX)), true) : false)));
+    btrc_Span_float __btrc_span_13;
+    size_t __btrc_span_index_14;
+    (void)(((__btrc_span_13 = rects), (__btrc_span_index_14 = (start + ((size_t)5))), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = ((float)clipY)), true) : false)));
+    btrc_Span_float __btrc_span_15;
+    size_t __btrc_span_index_16;
+    (void)(((__btrc_span_15 = rects), (__btrc_span_index_16 = (start + ((size_t)6))), (((__btrc_span_15.data != NULL) && (__btrc_span_index_16 < __btrc_span_15.length)) ? ((__btrc_span_15.data[__btrc_span_index_16] = ((float)clipWidth)), true) : false)));
+    btrc_Span_float __btrc_span_17;
+    size_t __btrc_span_index_18;
+    (void)(((__btrc_span_17 = rects), (__btrc_span_index_18 = (start + ((size_t)7))), (((__btrc_span_17.data != NULL) && (__btrc_span_index_18 < __btrc_span_17.length)) ? ((__btrc_span_17.data[__btrc_span_index_18] = ((float)clipHeight)), true) : false)));
     (void)(((*placed) = (index + 1)));
 }
 
@@ -1466,39 +1567,40 @@ static inline int androidBufferGrowth(int count, bool empty) {
 
 static inline void androidAddShape(BtrcShimControl* button, double kind, double a, double b, double c, double d, double e, double f) {
     int index = button->shapeCount;
-    if (((((unsigned long long)index) * 14ULL) * ((unsigned long long)sizeof(double))) > 2147483647ULL) {
+    if ((((((unsigned long long)index) * 2ULL) * ((unsigned long long)ANDROID_SHAPE_FIELDS)) * ((unsigned long long)sizeof(double))) > 2147483647ULL) {
         return;
     }
     int capacity = androidBufferGrowth(index, (button->shapes == NULL));
     if (capacity > 0) {
-        double* data = ((double*)realloc(button->shapes, (((size_t)(capacity * 7)) * sizeof(double))));
+        double* data = ((double*)realloc(button->shapes, (((size_t)(capacity * ANDROID_SHAPE_FIELDS)) * sizeof(double))));
         if (data == NULL) {
             return;
         }
         (void)((button->shapes = data));
     }
-    double* shape = (button->shapes + (index * 7));
-    double* __btrc_storage_receiver_1;
-    int __btrc_storage_index_2;
-    (void)(((__btrc_storage_receiver_1 = shape), (__btrc_storage_index_2 = 0), (__btrc_storage_receiver_1[__btrc_storage_index_2] = kind)));
-    double* __btrc_storage_receiver_3;
-    int __btrc_storage_index_4;
-    (void)(((__btrc_storage_receiver_3 = shape), (__btrc_storage_index_4 = 1), (__btrc_storage_receiver_3[__btrc_storage_index_4] = a)));
-    double* __btrc_storage_receiver_5;
-    int __btrc_storage_index_6;
-    (void)(((__btrc_storage_receiver_5 = shape), (__btrc_storage_index_6 = 2), (__btrc_storage_receiver_5[__btrc_storage_index_6] = b)));
-    double* __btrc_storage_receiver_7;
-    int __btrc_storage_index_8;
-    (void)(((__btrc_storage_receiver_7 = shape), (__btrc_storage_index_8 = 3), (__btrc_storage_receiver_7[__btrc_storage_index_8] = c)));
-    double* __btrc_storage_receiver_9;
-    int __btrc_storage_index_10;
-    (void)(((__btrc_storage_receiver_9 = shape), (__btrc_storage_index_10 = 4), (__btrc_storage_receiver_9[__btrc_storage_index_10] = d)));
-    double* __btrc_storage_receiver_11;
-    int __btrc_storage_index_12;
-    (void)(((__btrc_storage_receiver_11 = shape), (__btrc_storage_index_12 = 5), (__btrc_storage_receiver_11[__btrc_storage_index_12] = e)));
-    double* __btrc_storage_receiver_13;
-    int __btrc_storage_index_14;
-    (void)(((__btrc_storage_receiver_13 = shape), (__btrc_storage_index_14 = 6), (__btrc_storage_receiver_13[__btrc_storage_index_14] = f)));
+    size_t start = ((size_t)(index * ANDROID_SHAPE_FIELDS));
+    btrc_Span_double shapes = (btrc_Span_double){.data = button->shapes, .length = (start + ((size_t)ANDROID_SHAPE_FIELDS))};
+    btrc_Span_double __btrc_span_1;
+    size_t __btrc_span_index_2;
+    (void)(((__btrc_span_1 = shapes), (__btrc_span_index_2 = (start + ((size_t)0))), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? ((__btrc_span_1.data[__btrc_span_index_2] = kind), true) : false)));
+    btrc_Span_double __btrc_span_3;
+    size_t __btrc_span_index_4;
+    (void)(((__btrc_span_3 = shapes), (__btrc_span_index_4 = (start + ((size_t)1))), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? ((__btrc_span_3.data[__btrc_span_index_4] = a), true) : false)));
+    btrc_Span_double __btrc_span_5;
+    size_t __btrc_span_index_6;
+    (void)(((__btrc_span_5 = shapes), (__btrc_span_index_6 = (start + ((size_t)2))), (((__btrc_span_5.data != NULL) && (__btrc_span_index_6 < __btrc_span_5.length)) ? ((__btrc_span_5.data[__btrc_span_index_6] = b), true) : false)));
+    btrc_Span_double __btrc_span_7;
+    size_t __btrc_span_index_8;
+    (void)(((__btrc_span_7 = shapes), (__btrc_span_index_8 = (start + ((size_t)3))), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? ((__btrc_span_7.data[__btrc_span_index_8] = c), true) : false)));
+    btrc_Span_double __btrc_span_9;
+    size_t __btrc_span_index_10;
+    (void)(((__btrc_span_9 = shapes), (__btrc_span_index_10 = (start + ((size_t)4))), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? ((__btrc_span_9.data[__btrc_span_index_10] = d), true) : false)));
+    btrc_Span_double __btrc_span_11;
+    size_t __btrc_span_index_12;
+    (void)(((__btrc_span_11 = shapes), (__btrc_span_index_12 = (start + ((size_t)5))), (((__btrc_span_11.data != NULL) && (__btrc_span_index_12 < __btrc_span_11.length)) ? ((__btrc_span_11.data[__btrc_span_index_12] = e), true) : false)));
+    btrc_Span_double __btrc_span_13;
+    size_t __btrc_span_index_14;
+    (void)(((__btrc_span_13 = shapes), (__btrc_span_index_14 = (start + ((size_t)6))), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = f), true) : false)));
     (void)((button->shapeCount = (index + 1)));
     (void)((button->shapesChanged = true));
     return;
@@ -1561,12 +1663,15 @@ void btrcShimSelectAppend(BtrcShimControl* select, const char* title, bool enabl
     if (copy == NULL) {
         return;
     }
-    char** __btrc_storage_receiver_2;
-    int __btrc_storage_index_3;
-    (void)(((__btrc_storage_receiver_2 = select->items), (__btrc_storage_index_3 = index), (__btrc_storage_receiver_2[__btrc_storage_index_3] = copy)));
-    bool* __btrc_storage_receiver_4;
-    int __btrc_storage_index_5;
-    (void)(((__btrc_storage_receiver_4 = select->itemEnabled), (__btrc_storage_index_5 = index), (__btrc_storage_receiver_4[__btrc_storage_index_5] = enabled)));
+    size_t length = (((size_t)index) + ((size_t)1));
+    btrc_Span_char_p1 namesOut = (btrc_Span_char_p1){.data = select->items, .length = length};
+    btrc_Span_bool flags = (btrc_Span_bool){.data = select->itemEnabled, .length = length};
+    btrc_Span_char_p1 __btrc_span_2;
+    size_t __btrc_span_index_3;
+    (void)(((__btrc_span_2 = namesOut), (__btrc_span_index_3 = ((size_t)index)), (((__btrc_span_2.data != NULL) && (__btrc_span_index_3 < __btrc_span_2.length)) ? ((__btrc_span_2.data[__btrc_span_index_3] = copy), true) : false)));
+    btrc_Span_bool __btrc_span_4;
+    size_t __btrc_span_index_5;
+    (void)(((__btrc_span_4 = flags), (__btrc_span_index_5 = ((size_t)index)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? ((__btrc_span_4.data[__btrc_span_index_5] = enabled), true) : false)));
     (void)((select->itemCount = (index + 1)));
     (void)((select->itemsChanged = true));
     return;
@@ -1840,6 +1945,43 @@ int btrcShimPollEvent(BtrcShimEvent* out) {
     int __btrc_call_result_1;
     (void)((__btrc_call_result_1 = btrcShimWaitEvent(out, 0)));
     return __btrc_call_result_1;
+}
+
+int btrcShimAutomationDisplay(void) {
+    return BTRC_SHIM_DISPLAY_ANDROID;
+}
+
+int btrcShimTouchCapability(void) {
+    return (BTRC_SHIM_TOUCH_SUPPORTS_DIRECT | BTRC_SHIM_TOUCH_SUPPORTS_INDIRECT);
+}
+
+const char* btrcShimTouchLimitation(void) {
+    return "";
+}
+
+int btrcShimAutomationPointer(unsigned int window, double* x, double* y) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = androidAttached()));
+    if (!__btrc_call_result_1) {
+        return 0;
+    }
+    AndroidPointer pointer = androidPointer(window);
+    if (!pointer.valid) {
+        return 0;
+    }
+    if (x != NULL) {
+        (void)(((*x) = ((double)pointer.x)));
+    }
+    if (y != NULL) {
+        (void)(((*y) = ((double)pointer.y)));
+    }
+    return ((((double)pointer.inside) != ((double)0.0)) ? 1 : 0);
+}
+
+int btrcShimAutomationTextFocused(unsigned int window) {
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = androidTextFocused(window)));
+    return (__btrc_call_result_1 ? 1 : 0);
 }
 
 unsigned long btrcShimAutomationSerial(void) {

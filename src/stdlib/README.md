@@ -14,7 +14,6 @@ The library has thirteen top-level domains.
 | `System` | `CLI`, `Concurrency`, `Daemon`, `FUSE`, `FileSystem`, `Graph`, `IPC`, `Platform`, `Power`, `Process`, `Terminal` | The host: files, processes, terminals, worker pools, daemons, userspace filesystems, shared-memory rings between processes, wake locks and power events |
 | `Net` | `HTTP`, `IPC`, `Sockets`, `TLS` | TCP sockets, first-party TLS 1.2 and 1.3, HTTP client and server, local application channels |
 | `Crypto` | `Channel`, `Hash`, `Keys`, `Primitives` | SHA-256 and checksums, Ed25519 signing keys, an encrypted channel, the primitives under them |
-| `Data` | `SQLite` | SQLite databases: prepared statements, typed columns, transactions |
 | `GPU` | one package | Device, programs, buffers, textures, surface rendering, readback |
 | `ML` | one package | Tensors, autograd tape, GPU kernels, optimizers, Safetensors and GGUF model I/O |
 | `Scripting` | one package | Sandboxed bytecode VM, compiler, lexer, capability permissions and host value interop |

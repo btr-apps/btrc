@@ -19,15 +19,6 @@
  * reused, and fence records come from a pool.
  */
 
-/* The attachments of a render pass, with their views made at record time. */
-typedef struct BdxPass {
-    BtrcGpuRenderPassDescriptor descriptor;
-    D3D12_CPU_DESCRIPTOR_HANDLE colors[BTRC_GPU_MAX_COLOR_TARGETS];
-    D3D12_CPU_DESCRIPTOR_HANDLE depth;
-    uint32_t width;
-    uint32_t height;
-} BdxPass;
-
 static BdxBatchPool* bdx_batch_pool(BtrcGpuDevice* device) { return &device->batches; }
 
 static BdxChunk* bdx_chunk_allocate(BtrcGpuDevice* device, uint64_t size, BtrcGpuError* error) {
@@ -58,34 +49,6 @@ static BdxChunk* bdx_chunk_allocate(BtrcGpuDevice* device, uint64_t size, BtrcGp
     return chunk;
 }
 
-static BdxPass* bdx_pass_views(BtrcGpuBatch* batch, const BtrcGpuRenderPassDescriptor* descriptor, BtrcGpuError* error) {
-    BdxPass* pass = bdx_batch_allocate(batch, sizeof *pass);
-    if (pass == NULL) {
-        bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory beginning a render pass");
-        return NULL;
-    }
-    pass->descriptor = *descriptor;
-    bool sized = false;
-    for (uint32_t index = 0; index < descriptor->colorCount; index++) {
-        const BtrcGpuColorAttachment* color = &descriptor->colors[index];
-        if (!bdx_texture_target(color->texture, color->layer, color->mipLevel, &pass->colors[index], error)) { return NULL; }
-        if (!sized) {
-            pass->width = bdx_mip_extent(color->texture->descriptor.width, color->mipLevel);
-            pass->height = bdx_mip_extent(color->texture->descriptor.height, color->mipLevel);
-            sized = true;
-        }
-    }
-    BtrcGpuTexture* depth = descriptor->depthStencil.texture;
-    if (depth != NULL) {
-        if (!bdx_texture_target(depth, 0, 0, &pass->depth, error)) { return NULL; }
-        if (!sized) {
-            pass->width = depth->descriptor.width;
-            pass->height = depth->descriptor.height;
-        }
-    }
-    return pass;
-}
-
 static bool bdx_prepare_view(BtrcGpuTexture* texture, uint32_t slice, uint32_t mip, BtrcGpuError* error) {
     D3D12_CPU_DESCRIPTOR_HANDLE view;
     return bdx_texture_target(texture, slice, mip, &view, error);
@@ -105,11 +68,7 @@ typedef struct BdxEncoder {
     D3D12_RESOURCE_BARRIER barriers[BDX_BARRIER_BATCH];
     uint32_t barrierCount;
     /* Input assembler state the draws of the current pass use. */
-    BtrcGpuBuffer* vertexBuffers[BTRC_GPU_MAX_VERTEX_BUFFERS];
-    uint64_t vertexOffsets[BTRC_GPU_MAX_VERTEX_BUFFERS];
-    BtrcGpuBuffer* indexBuffer;
-    uint64_t indexOffset;
-    uint32_t indexFormat;
+    BdxStreams streams;
     const BdxPass* pass;
     /* The pipeline and root signature last set, to skip repeats. */
     BtrcGpuPipeline* pipeline;
@@ -169,47 +128,21 @@ static ID3D12Resource* bdx_scratch(BdxEncoder* encoder, uint64_t size, BtrcGpuEr
     return resource;
 }
 
-/* A shader-visible descriptor range of `count` entries in the batch's
- * current heap of `type`, moving to a new heap (and binding both) when the
- * current one is full. */
-static bool bdx_descriptors(BdxEncoder* encoder, bool samplers, uint32_t count, D3D12_CPU_DESCRIPTOR_HANDLE* cpu, D3D12_GPU_DESCRIPTOR_HANDLE* gpu, BtrcGpuError* error) {
-    BtrcGpuBatch* batch = encoder->batch;
-    BtrcGpuDevice* device = encoder->device;
-    BdxPage** pages = samplers ? &batch->samplerPages : &batch->viewPages;
-    BdxPage** free_ = samplers ? &device->freeSamplerPages : &device->freeViewPages;
-    UINT increment = samplers ? device->samplerIncrement : device->viewIncrement;
-    BdxPage* page = *pages;
-    if (page == NULL || page->used + count > page->capacity) {
-        page = *free_;
-        if (page != NULL) {
-            *free_ = page->next;
-        } else {
-            page = calloc(1, sizeof *page);
-            if (page == NULL) {
-                bdx_fail(error, BTRC_GPU_OUT_OF_MEMORY, "Direct3D 12: out of memory allocating descriptors");
-                return false;
-            }
-            page->capacity = samplers ? BDX_SAMPLER_PAGE : BDX_VIEW_PAGE;
-            if (!bdx_descriptor_heap(device, samplers ? D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER : D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, page->capacity, true, &page->heap, error)) {
-                free(page);
-                return false;
-            }
-            page->cpu = bdx_heap_cpu(page->heap);
-            page->gpu = bdx_heap_gpu(page->heap);
-        }
-        page->used = 0;
-        page->next = *pages;
-        *pages = page;
-        ID3D12DescriptorHeap* heaps[2];
-        UINT heapCount = 0;
-        if (batch->viewPages != NULL) { heaps[heapCount++] = batch->viewPages->heap; }
-        if (batch->samplerPages != NULL) { heaps[heapCount++] = batch->samplerPages->heap; }
-        ID3D12GraphicsCommandList_SetDescriptorHeaps(encoder->list, heapCount, heaps);
-    }
-    cpu->ptr = page->cpu.ptr + (SIZE_T)page->used * increment;
-    gpu->ptr = page->gpu.ptr + (UINT64)page->used * increment;
-    page->used += count;
+static bool bdx_page_heap(BtrcGpuDevice* device, BdxPage* page, bool samplers, BtrcGpuError* error) {
+    D3D12_DESCRIPTOR_HEAP_TYPE type = samplers ? D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER : D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    if (!bdx_descriptor_heap(device, type, page->capacity, true, &page->heap, error)) { return false; }
+    page->cpu = bdx_heap_cpu(page->heap).ptr;
+    page->gpu = bdx_heap_gpu(page->heap).ptr;
     return true;
+}
+
+static void bdx_bind_heaps(BdxEncoder* encoder) {
+    BtrcGpuBatch* batch = encoder->batch;
+    ID3D12DescriptorHeap* heaps[2];
+    UINT count = 0;
+    if (batch->viewPages != NULL) { heaps[count++] = batch->viewPages->heap; }
+    if (batch->samplerPages != NULL) { heaps[count++] = batch->samplerPages->heap; }
+    ID3D12GraphicsCommandList_SetDescriptorHeaps(encoder->list, count, heaps);
 }
 
 /* Sets a call's pipeline, root signature and root arguments. `constants0`
@@ -230,6 +163,11 @@ static bool bdx_call_bind(BdxEncoder* encoder, const BdxCall* call, const BdxCal
         encoder->pipeline = pipeline;
     }
     BtrcGpuDevice* device = encoder->device;
+    BdxTableRange views = bdx_reserve_table(encoder->batch, false, pipeline->viewCount, device->viewIncrement, error);
+    if (!views.valid) { return false; }
+    BdxTableRange samplers = bdx_reserve_table(encoder->batch, true, pipeline->samplerCount, device->samplerIncrement, error);
+    if (!samplers.valid) { return false; }
+    if (views.changed || samplers.changed) { bdx_bind_heaps(encoder); }
     for (uint32_t stageIndex = 0; stageIndex < pipeline->stageCount; stageIndex++) {
         BdxStage* stage = &pipeline->stages[stageIndex];
         stage->constants[0] = stageIndex == 0 ? constants0 : 0u;
@@ -239,12 +177,10 @@ static bool bdx_call_bind(BdxEncoder* encoder, const BdxCall* call, const BdxCal
         } else {
             ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(list, stage->constantParam, stage->constantCount, stage->constants, 0);
         }
-        D3D12_CPU_DESCRIPTOR_HANDLE tableCpu = {0};
-        D3D12_GPU_DESCRIPTOR_HANDLE tableGpu = {0};
-        D3D12_CPU_DESCRIPTOR_HANDLE samplerCpu = {0};
-        D3D12_GPU_DESCRIPTOR_HANDLE samplerGpu = {0};
-        if (stage->tableCount > 0 && !bdx_descriptors(encoder, false, stage->tableCount, &tableCpu, &tableGpu, error)) { return false; }
-        if (stage->samplerCount > 0 && !bdx_descriptors(encoder, true, stage->samplerCount, &samplerCpu, &samplerGpu, error)) { return false; }
+        D3D12_CPU_DESCRIPTOR_HANDLE tableCpu = {.ptr = views.cpu + (SIZE_T)stage->tableBase * device->viewIncrement};
+        D3D12_GPU_DESCRIPTOR_HANDLE tableGpu = {.ptr = views.gpu + (UINT64)stage->tableBase * device->viewIncrement};
+        D3D12_CPU_DESCRIPTOR_HANDLE samplerCpu = {.ptr = samplers.cpu + (SIZE_T)stage->samplerBase * device->samplerIncrement};
+        D3D12_GPU_DESCRIPTOR_HANDLE samplerGpu = {.ptr = samplers.gpu + (UINT64)stage->samplerBase * device->samplerIncrement};
         for (uint32_t row = 0; row < stage->bindingCount; row++) {
             BdxArgument argument = bdx_argument(call, lookup, stageIndex, row);
             const BdxRow* place = &stage->rows[row];
@@ -456,24 +392,19 @@ static bool bdx_encode_texels(BdxEncoder* encoder, const BdxCommand* command, Bt
 
 static void bdx_encode_render_begin(BdxEncoder* encoder, const BdxPass* pass) {
     const BtrcGpuRenderPassDescriptor* descriptor = &pass->descriptor;
-    for (uint32_t index = 0; index < descriptor->colorCount; index++) {
-        const BtrcGpuColorAttachment* color = &descriptor->colors[index];
-        bdx_texture_use(encoder, color->texture, color->mipLevel, 1, bdx_volume(color->texture) ? 0u : color->layer, 1, D3D12_RESOURCE_STATE_RENDER_TARGET, 0);
-    }
-    BtrcGpuTexture* depth = descriptor->depthStencil.texture;
-    if (depth != NULL) { bdx_texture_use(encoder, depth, 0, 1, 0, 1, D3D12_RESOURCE_STATE_DEPTH_WRITE, 0); }
+    bdx_pass_barriers(encoder, pass, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     bdx_barriers_flush(encoder);
     ID3D12GraphicsCommandList* list = encoder->list;
-    ID3D12GraphicsCommandList_OMSetRenderTargets(list, descriptor->colorCount, descriptor->colorCount > 0 ? pass->colors : NULL, FALSE, depth != NULL ? &pass->depth : NULL);
-    for (uint32_t index = 0; index < descriptor->colorCount; index++) {
-        if (descriptor->colors[index].load == BTRC_GPU_LOAD_CLEAR) { ID3D12GraphicsCommandList_ClearRenderTargetView(list, pass->colors[index], descriptor->colors[index].clear, 0, NULL); }
+    D3D12_CPU_DESCRIPTOR_HANDLE colors[BTRC_GPU_MAX_COLOR_TARGETS];
+    for (uint32_t i = 0; i < descriptor->colorCount; i++) { colors[i].ptr = pass->colors[i]; }
+    D3D12_CPU_DESCRIPTOR_HANDLE depth = {.ptr = pass->depth};
+    ID3D12GraphicsCommandList_OMSetRenderTargets(list, descriptor->colorCount, descriptor->colorCount > 0 ? colors : NULL, FALSE, descriptor->depthStencil.texture != NULL ? &depth : NULL);
+    for (uint32_t i = 0; i < pass->clearCount; i++) {
+        uint32_t index = pass->clears[i];
+        ID3D12GraphicsCommandList_ClearRenderTargetView(list, colors[index], descriptor->colors[index].clear, 0, NULL);
     }
-    if (depth != NULL) {
-        D3D12_CLEAR_FLAGS flags = 0;
-        if (descriptor->depthStencil.depthLoad == BTRC_GPU_LOAD_CLEAR) { flags |= D3D12_CLEAR_FLAG_DEPTH; }
-        if (depth->format->stencil && descriptor->depthStencil.stencilLoad == BTRC_GPU_LOAD_CLEAR) { flags |= D3D12_CLEAR_FLAG_STENCIL; }
-        if (flags != 0) { ID3D12GraphicsCommandList_ClearDepthStencilView(list, pass->depth, flags, descriptor->depthStencil.clearDepth, (UINT8)(descriptor->depthStencil.clearStencil & 0xFFu), 0, NULL); }
-    }
+    D3D12_CLEAR_FLAGS flags = (pass->clearDepth ? D3D12_CLEAR_FLAG_DEPTH : 0) | (pass->clearStencil ? D3D12_CLEAR_FLAG_STENCIL : 0);
+    if (flags != 0) { ID3D12GraphicsCommandList_ClearDepthStencilView(list, depth, flags, descriptor->depthStencil.clearDepth, pass->stencil, 0, NULL); }
     D3D12_VIEWPORT viewport = {0.0f, 0.0f, (float)pass->width, (float)pass->height, 0.0f, 1.0f};
     D3D12_RECT scissor = {0, 0, (LONG)pass->width, (LONG)pass->height};
     ID3D12GraphicsCommandList_RSSetViewports(list, 1, &viewport);
@@ -482,29 +413,18 @@ static void bdx_encode_render_begin(BdxEncoder* encoder, const BdxPass* pass) {
     const FLOAT zeroBlend[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     ID3D12GraphicsCommandList_OMSetBlendFactor(list, zeroBlend);
     encoder->pass = pass;
-    memset(encoder->vertexBuffers, 0, sizeof encoder->vertexBuffers);
-    encoder->indexBuffer = NULL;
+    encoder->streams = (BdxStreams){0};
 }
 
 /* Resolves the pass's multisampled colors into their single-sample twins. */
 static void bdx_encode_render_end(BdxEncoder* encoder) {
     const BdxPass* pass = encoder->pass;
     encoder->pass = NULL;
-    if (pass == NULL) { return; }
-    const BtrcGpuRenderPassDescriptor* descriptor = &pass->descriptor;
-    bool any = false;
-    for (uint32_t index = 0; index < descriptor->colorCount; index++) {
-        const BtrcGpuColorAttachment* color = &descriptor->colors[index];
-        if (color->resolve == NULL) { continue; }
-        bdx_texture_use(encoder, color->texture, 0, 1, color->layer, 1, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, 0);
-        bdx_texture_use(encoder, color->resolve, 0, 1, 0, 1, D3D12_RESOURCE_STATE_RESOLVE_DEST, 0);
-        any = true;
-    }
-    if (!any) { return; }
+    if (pass == NULL || pass->resolveCount == 0) { return; }
+    bdx_resolve_barriers(encoder, pass, D3D12_RESOURCE_STATE_RESOLVE_SOURCE, D3D12_RESOURCE_STATE_RESOLVE_DEST);
     bdx_barriers_flush(encoder);
-    for (uint32_t index = 0; index < descriptor->colorCount; index++) {
-        const BtrcGpuColorAttachment* color = &descriptor->colors[index];
-        if (color->resolve == NULL) { continue; }
+    for (uint32_t i = 0; i < pass->resolveCount; i++) {
+        const BtrcGpuColorAttachment* color = &pass->descriptor.colors[pass->resolves[i]];
         ID3D12GraphicsCommandList_ResolveSubresource(encoder->list, color->resolve->resource, 0, color->texture->resource, bdx_subresource(color->texture, 0, color->layer, 0), color->texture->format->typed);
     }
 }
@@ -516,52 +436,39 @@ static bool bdx_encode_draw(BdxEncoder* encoder, const BdxCommand* command, Btrc
     bool indexed = data->indexed;
     ID3D12GraphicsCommandList* list = encoder->list;
     BdxCallIndex lookup = bdx_call_barriers(encoder, call);
-    for (uint32_t index = 0; index < pipeline->vertexBufferCount; index++) { bdx_buffer_use(encoder, encoder->vertexBuffers[index], D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, 0); }
-    if (indexed) { bdx_buffer_use(encoder, encoder->indexBuffer, D3D12_RESOURCE_STATE_INDEX_BUFFER, 0); }
-
-    /* ExecuteIndirect reads the first vertex (or base vertex) and first
-     * instance as root constants ahead of each draw's arguments, so the
-     * caller's records are rearranged into scratch with two copies a draw. */
+    BdxDrawInputs inputs = bdx_draw_inputs(encoder, &encoder->streams, data,
+        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, D3D12_RESOURCE_STATE_INDEX_BUFFER);
     ID3D12Resource* arguments = NULL;
-    uint32_t argumentStride = indexed ? 28u : 24u;
-    if (command->op == BDX_OP_DRAW_INDIRECT) {
+    if (command->op == BDX_OP_DRAW_INDIRECT && data->drawCount != 0) {
         BtrcGpuBuffer* indirect = data->indirect;
-        uint32_t drawCount = data->drawCount;
-        arguments = bdx_scratch(encoder, (uint64_t)argumentStride * (drawCount > 0u ? drawCount : 1u), error);
+        BdxIndirectLayout layout = bdx_indirect_layout(indexed);
+        arguments = bdx_scratch(encoder, (uint64_t)layout.stride * data->drawCount, error);
         if (arguments == NULL) { return false; }
         bdx_buffer_use(encoder, indirect, D3D12_RESOURCE_STATE_COPY_SOURCE, 0);
         bdx_transition(encoder, arguments, 0, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         bdx_barriers_flush(encoder);
-        uint64_t recordBytes = indexed ? 20u : 16u;
-        uint64_t firsts = indexed ? 12u : 8u;
-        for (uint32_t draw = 0; draw < drawCount; draw++) {
-            uint64_t from = data->offset + (uint64_t)draw * data->stride;
-            uint64_t to = (uint64_t)draw * argumentStride;
-            ID3D12GraphicsCommandList_CopyBufferRegion(list, arguments, to + 8u, indirect->resource, from, recordBytes);
-            ID3D12GraphicsCommandList_CopyBufferRegion(list, arguments, to, indirect->resource, from + firsts, 8u);
+        for (uint32_t draw = 0; draw < data->drawCount; draw++) {
+            BdxIndirectCopy copy = bdx_indirect_copy(data, layout, draw);
+            ID3D12GraphicsCommandList_CopyBufferRegion(list, arguments, copy.destination + layout.constantBytes, indirect->resource, copy.source, layout.recordBytes);
+            ID3D12GraphicsCommandList_CopyBufferRegion(list, arguments, copy.destination, indirect->resource, copy.constants, layout.constantBytes);
         }
         bdx_transition(encoder, arguments, 0, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     }
     bdx_barriers_flush(encoder);
-    uint32_t first = indexed ? (uint32_t)data->base : data->first;
-    if (!bdx_call_bind(encoder, call, &lookup, first, data->firstInstance, error)) { return false; }
-    D3D12_VERTEX_BUFFER_VIEW views[BTRC_GPU_MAX_VERTEX_BUFFERS];
-    memset(views, 0, sizeof views);
-    for (uint32_t index = 0; index < pipeline->vertexBufferCount; index++) {
-        BtrcGpuBuffer* buffer = encoder->vertexBuffers[index];
-        if (buffer == NULL) { continue; }
-        uint64_t offset = encoder->vertexOffsets[index];
-        views[index].BufferLocation = buffer->address + offset;
-        views[index].SizeInBytes = (UINT)(buffer->allocated > offset ? buffer->allocated - offset : 0u);
-        views[index].StrideInBytes = pipeline->strides[index];
+    if (!bdx_call_bind(encoder, call, &lookup, inputs.first, data->firstInstance, error)) { return false; }
+    if (inputs.count != 0) {
+        D3D12_VERTEX_BUFFER_VIEW views[BTRC_GPU_MAX_VERTEX_BUFFERS];
+        for (uint32_t index = 0; index < inputs.count; index++) {
+            BdxStreamView view = inputs.vertices[index];
+            views[index] = (D3D12_VERTEX_BUFFER_VIEW){view.address, view.bytes, view.stride};
+        }
+        ID3D12GraphicsCommandList_IASetVertexBuffers(list, 0, inputs.count, views);
     }
-    if (pipeline->vertexBufferCount > 0) { ID3D12GraphicsCommandList_IASetVertexBuffers(list, 0, pipeline->vertexBufferCount, views); }
-    if (indexed && encoder->indexBuffer != NULL) {
-        uint64_t offset = encoder->indexOffset;
+    if (inputs.hasIndices) {
         D3D12_INDEX_BUFFER_VIEW view = {
-            .BufferLocation = encoder->indexBuffer->address + offset,
-            .SizeInBytes = (UINT)(encoder->indexBuffer->allocated > offset ? encoder->indexBuffer->allocated - offset : 0u),
-            .Format = encoder->indexFormat == BTRC_GPU_INDEX_UINT16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT,
+            .BufferLocation = inputs.indices.address,
+            .SizeInBytes = inputs.indices.bytes,
+            .Format = inputs.shortIndices ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT,
         };
         ID3D12GraphicsCommandList_IASetIndexBuffer(list, &view);
     }
@@ -589,9 +496,11 @@ static bool bdx_encode_mipmaps(BdxEncoder* encoder, const BdxCommand* command, B
         bdx_texture_use(encoder, texture, mip - 1u, 1, 0, texture->layers, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, 0);
         bdx_texture_use(encoder, texture, mip, 1, 0, texture->layers, D3D12_RESOURCE_STATE_RENDER_TARGET, 0);
         bdx_barriers_flush(encoder);
-        D3D12_CPU_DESCRIPTOR_HANDLE cpu;
-        D3D12_GPU_DESCRIPTOR_HANDLE gpu;
-        if (!bdx_descriptors(encoder, false, 1, &cpu, &gpu, error)) { return false; }
+        BdxTableRange view = bdx_reserve_table(encoder->batch, false, 1, device->viewIncrement, error);
+        if (!view.valid) { return false; }
+        if (view.changed) { bdx_bind_heaps(encoder); }
+        D3D12_CPU_DESCRIPTOR_HANDLE cpu = {.ptr = view.cpu};
+        D3D12_GPU_DESCRIPTOR_HANDLE gpu = {.ptr = view.gpu};
         /* A view of the level above alone, so the shader samples at LOD 0. */
         D3D12_SHADER_RESOURCE_VIEW_DESC srv;
         memset(&srv, 0, sizeof srv);
@@ -669,21 +578,10 @@ static bool bdx_encode(BdxEncoder* encoder, BtrcGpuError* error) {
             }
             case BDX_OP_STENCIL_REFERENCE: ID3D12GraphicsCommandList_OMSetStencilRef(list, ((const BdxStencil*)command->payload)->reference); break;
             case BDX_OP_BLEND_CONSTANTS: ID3D12GraphicsCommandList_OMSetBlendFactor(list, ((const BdxBlend*)command->payload)->values); break;
-            case BDX_OP_VERTEX_BUFFER: {
-                const BdxVertex* data = command->payload;
-                if (data->index < BTRC_GPU_MAX_VERTEX_BUFFERS) {
-                    encoder->vertexBuffers[data->index] = data->buffer;
-                    encoder->vertexOffsets[data->index] = data->offset;
-                }
+            case BDX_OP_VERTEX_BUFFER:
+            case BDX_OP_INDEX_BUFFER:
+                bdx_set_stream(&encoder->streams, command->payload, command->op == BDX_OP_INDEX_BUFFER);
                 break;
-            }
-            case BDX_OP_INDEX_BUFFER: {
-                const BdxVertex* data = command->payload;
-                encoder->indexBuffer = data->buffer;
-                encoder->indexOffset = data->offset;
-                encoder->indexFormat = data->format;
-                break;
-            }
             case BDX_OP_DRAW:
             case BDX_OP_DRAW_INDEXED:
             case BDX_OP_DRAW_INDIRECT:
@@ -740,16 +638,14 @@ static bool bdx_encode(BdxEncoder* encoder, BtrcGpuError* error) {
 
 /* A command allocator and list no submission is using, reset for recording. */
 static BdxCommands* bdx_commands_take(BtrcGpuDevice* device, BtrcGpuError* error) {
-    BdxCommands* commands = device->freeCommands;
+    BdxCommands* commands = device->batches.freeCommands;
     if (commands != NULL) {
-        device->freeCommands = commands->next;
+        device->batches.freeCommands = commands->next;
         commands->next = NULL;
         HRESULT result = ID3D12CommandAllocator_Reset(commands->allocator);
         if (SUCCEEDED(result)) { result = ID3D12GraphicsCommandList_Reset(commands->list, commands->allocator, NULL); }
         if (!bdx_check(device, result, "ID3D12GraphicsCommandList::Reset", error)) {
-            ID3D12GraphicsCommandList_Release(commands->list);
-            ID3D12CommandAllocator_Release(commands->allocator);
-            free(commands);
+            bdx_commands_free(commands);
             return NULL;
         }
         return commands;
@@ -766,34 +662,10 @@ static BdxCommands* bdx_commands_take(BtrcGpuDevice* device, BtrcGpuError* error
     }
     result = ID3D12Device_CreateCommandList(device->device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, commands->allocator, NULL, &bdx_IID_ID3D12GraphicsCommandList, (void**)&commands->list);
     if (!bdx_check(device, result, "ID3D12Device::CreateCommandList", error)) {
-        ID3D12CommandAllocator_Release(commands->allocator);
-        free(commands);
+        bdx_commands_free(commands);
         return NULL;
     }
     return commands;
-}
-
-static void bdx_batch_native_release(BtrcGpuBatch* batch) {
-    BtrcGpuDevice* device = batch->device;
-    BdxPage** lists[2] = {&batch->viewPages, &batch->samplerPages};
-    BdxPage** frees[2] = {&device->freeViewPages, &device->freeSamplerPages};
-    for (uint32_t kind = 0; kind < 2; kind++) {
-        while (*lists[kind] != NULL) {
-            BdxPage* page = *lists[kind];
-            *lists[kind] = page->next;
-            page->next = *frees[kind];
-            *frees[kind] = page;
-        }
-    }
-    for (uint32_t index = 0; index < batch->scratchCount; index++) { ID3D12Resource_Release(batch->scratch[index]); }
-    batch->scratchCount = 0;
-    bdx_memory_remove(device, batch->scratchBytes);
-    batch->scratchBytes = 0;
-    if (batch->recorded != NULL) {
-        batch->recorded->next = device->freeCommands;
-        device->freeCommands = batch->recorded;
-        batch->recorded = NULL;
-    }
 }
 
 static BdxFenceInfo* bdx_fence_info(BtrcGpuFence* fence) { return &fence->info; }

@@ -59,6 +59,14 @@ NO_SPIRV_VAL = "requires spirv-val"
 # A probe case that runs longer than this has hung.
 PROBE_TIMEOUT = 120
 
+
+def driver_callback_members() -> set[str]:
+    """Return the callback slots required by the public driver table."""
+    text = (DRIVER_HEADER_DIRECTORY / "DriverTypes.btrc").read_text(encoding="utf-8")
+    table = text.split("struct BtrcGpuDriver {", 1)[1].split("\n};", 1)[0]
+    return set(re.findall(r"CFunction<[^;]+>\s+(\w+);", table))
+
+
 _SCALAR_SIZES = {
     IRGpuScalar.BOOL: 1,
     IRGpuScalar.UINT8: 1,

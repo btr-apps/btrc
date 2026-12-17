@@ -9,10 +9,11 @@
 # `programs`, Java `classes` and the import names found in built `binaries`. Patterns are
 # shell globs. `pending` rows are third-party requirements known today; the
 # check fails on any requirement without a row and on any row without a
-# requirement, so the list only shrinks. `vendored-sources` rows are reviewed
-# exceptions: third-party source in the tree, pinned by SHA-256 and limited to
-# the modules and systems the row names.
+# requirement, so the list only shrinks. Vendored code is forbidden.
 schema = 1
+
+# Exclude these imports even where a system library directory is allowed.
+excluded-binaries = ["/usr/lib/libsqlite*.dylib"]
 
 # ISO C, and the ISO C++ headers the C++ sources use, in every toolchain's
 # own headers.
@@ -55,7 +56,7 @@ binaries = ["libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "lib
 
 # macOS and iOS: libSystem and the SDK's frameworks.
 [supplied.macos]
-libraries = ["c", "m", "pthread", "dl", "objc", "System", "util", "bsm", "sqlite3"]
+libraries = ["c", "m", "pthread", "dl", "objc", "System", "util", "bsm"]
 frameworks = [
 	"AppKit", "AudioToolbox", "AVFoundation", "Carbon", "CFNetwork", "CoreAudio", "CoreBluetooth",
 	"CoreFoundation", "CoreGraphics", "CoreHaptics", "CoreImage", "CoreMedia", "CoreMIDI", "CoreServices",
@@ -75,7 +76,7 @@ headers = [
 	"QuartzCore/*", "Security/*", "UniformTypeIdentifiers/*", "Vision/*", "WebKit/*",
 	"arpa/*", "dirent.h", "dlfcn.h", "fcntl.h", "fnmatch.h", "glob.h", "grp.h", "libproc.h", "mach-o/*",
 	"mach/*", "net/*", "netdb.h", "netinet/*", "objc/*", "poll.h", "pthread.h", "pwd.h", "regex.h",
-	"sched.h", "semaphore.h", "spawn.h", "sqlite3.h", "sys/*", "termios.h", "unistd.h", "util.h", "utime.h", "xlocale.h",
+	"sched.h", "semaphore.h", "spawn.h", "sys/*", "termios.h", "unistd.h", "util.h", "utime.h", "xlocale.h",
 ]
 loads = [
 	"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
@@ -87,7 +88,7 @@ programs = ["/bin/sh"]
 binaries = ["/usr/lib/*", "/System/Library/*"]
 
 [supplied.ios]
-libraries = ["c", "m", "pthread", "dl", "objc", "System", "sqlite3"]
+libraries = ["c", "m", "pthread", "dl", "objc", "System"]
 frameworks = [
 	"AudioToolbox", "AVFAudio", "AVFoundation", "CFNetwork", "CoreAudio", "CoreBluetooth", "CoreFoundation",
 	"CoreGraphics", "CoreHaptics", "CoreImage", "CoreMedia", "CoreMIDI", "CoreText", "CoreVideo", "Foundation",
@@ -105,7 +106,7 @@ headers = [
 	"Metal/*", "MetalPerformanceShaders/*", "Network/*", "QuartzCore/*", "Security/*", "UIKit/*", "UniformTypeIdentifiers/*", "Vision/*", "WebKit/*",
 	"arpa/*", "dirent.h", "dlfcn.h", "fcntl.h", "fnmatch.h", "glob.h", "grp.h", "mach-o/*", "mach/*",
 	"net/*", "netdb.h", "netinet/*", "objc/*", "poll.h", "pthread.h", "pwd.h", "regex.h", "sched.h",
-	"semaphore.h", "spawn.h", "sqlite3.h", "sys/*", "termios.h", "unistd.h", "utime.h",
+	"semaphore.h", "spawn.h", "sys/*", "termios.h", "unistd.h", "utime.h",
 ]
 loads = [
 	"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
@@ -142,7 +143,7 @@ headers = [
 loads = [
 	"advapi32.dll", "api-ms-win-ro-typeresolution-l1-1-0.dll", "bcrypt.dll", "CldApi.dll", "combase.dll", "comctl32.dll", "crypt32.dll", "d3d12.dll", "dcomp.dll", "dwmapi.dll", "dxgi.dll", "kernel32.dll", "ntdll.dll",
 	"ole32.dll", "oleaut32.dll", "powrprof.dll", "ProjectedFSLib.dll", "rometadata.dll", "shell32.dll", "shlwapi.dll", "user32.dll", "uxtheme.dll", "winhttp.dll",
-	"winsqlite3.dll", "wintypes.dll", "ws2_32.dll",
+	"wintypes.dll", "ws2_32.dll",
 ]
 programs = ["cmd.exe"]
 binaries = [
@@ -432,32 +433,6 @@ source = "https://gitlab.freedesktop.org/xorg/proto/xorgproto/-/blob/xorgproto-2
 [standard-data.sha256]
 "src/stdlib/UI/Native/Linux/Wayland/KeysymData.h" = "737cc4f0cb07dcd2a3a54fd2ed20753c2f68d63c779b41810893910dee7034f3"
 "src/stdlib/UI/Native/Linux/Wayland/KEYSYM-LICENSE.txt" = "0607a49e0913e0336613c358f629ce134f35c6cdd2339f87ad9c2b6cba96c269"
-
-# Third-party source the stdlib carries by an owner decision. The SHA-256 of
-# each file is the review: the audit does not scan a pinned file include by
-# include, it fails when one changes, and it fails when a module or system
-# outside the row reaches one. `sha256` lists every vendored file.
-[[vendored-sources]]
-name = "SQLite 3.53.3 amalgamation"
-dependency = "SQLite (bundled)"
-modules = ["Data/SQLite/SQLiteDatabase"]
-os = ["android", "linux", "web"]
-license = "Public domain. The files carry SQLite's blessing in place of a license notice."
-source = "https://sqlite.org/2026/sqlite-src-3530300.zip (sha256-u4C/ijv/wZJBzoq6WkvHTpw5gAE8sLXw8JdqmVFpQq8=), fetched as `sqlite.src` of nixpkgs 38ecf12a383071a988ae94e929e06447d74a34e4"
-generated = "`./configure && make sqlite3.c sqlite3.h` in that source tree, inside a Nix build with the same nixpkgs' stdenv. The two files are unmodified. src/stdlib/Data/SQLite/README.md has the full recipe."
-decision = """
-HANDOFF_PLAN.md Section 5, Track W2-E, "system/bundled sqlite3": Library.Data.SQLite is a
-first-party wrapper over the system SQLite where the operating system supplies one as public
-API, and over a bundled SQLite where it does not. macOS and iOS supply libsqlite3 and
-Windows supplies winsqlite3.dll. Linux does not guarantee one, Android's libsqlite is not
-NDK API, and the browser has none, so those three targets compile the public-domain SQLite
-amalgamation from the tree. It is compiled only through
-src/stdlib/Data/SQLite/Bundled/Amalgamation.c, which fixes its options (thread-safe, no
-extension loading, no deprecated or shared-cache interfaces).
-"""
-[vendored-sources.sha256]
-"src/stdlib/Data/SQLite/Bundled/sqlite3.c" = "87497ab605bedd0dbee27a209c1eeff8c89b229b13f921a7efdbb81a13f779fd"
-"src/stdlib/Data/SQLite/Bundled/sqlite3.h" = "4ff81af4849acabc76fc8349abb926814395072617ca18e08800abf734ab7612"
 
 # Owner decisions on capability, packaging and the supported OS baseline.
 # Keep requirements pending until their approved replacements are qualified.

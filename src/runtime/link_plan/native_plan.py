@@ -1268,36 +1268,6 @@ class TargetToolchain:
         return {key: value for key, value in source.items() if key not in cls._DARWIN_ASAN_STRIP_VARIABLES}
 
     @classmethod
-    def darwin_sqlite_flags(
-        cls,
-        operating_system: str,
-        libraries: Sequence[str],
-        driver: str,
-        environment: Mapping[str, str] | None = None,
-    ) -> tuple[list[str], list[str]]:
-        """Compile and link flags for Nixpkgs sqlite on Darwin when apple-sdk omits sqlite3.
-
-        Nixpkgs strips ``usr/include/sqlite3.h`` and ``usr/lib/libsqlite3.tbd`` from its
-        Darwin ``apple-sdk``. When building macOS targets with a Nix compiler driver or an
-        ``SDKROOT`` lacking ``usr/include/sqlite3.h``, ``btrc-native-plan`` supplies the
-        Nix ``sqlite`` include and library directories from ``BTRC_DARWIN_SQLITE_INCLUDE``
-        and ``BTRC_DARWIN_SQLITE_LIB`` while leaving Xcode/system SDK builds untouched.
-        """
-        if operating_system != "macos" or "sqlite3" not in libraries:
-            return [], []
-        source = os.environ if environment is None else environment
-        sdkroot = source.get("SDKROOT", "").strip()
-        sdk_missing_sqlite = bool(sdkroot) and not (Path(sdkroot) / "usr" / "include" / "sqlite3.h").is_file()
-        nix_driver = bool(driver) and driver.startswith("/nix/store/")
-        if not nix_driver and not sdk_missing_sqlite:
-            return [], []
-        include_dir = source.get("BTRC_DARWIN_SQLITE_INCLUDE", "").strip()
-        lib_dir = source.get("BTRC_DARWIN_SQLITE_LIB", "").strip()
-        compile_extra = ["-isystem", include_dir] if include_dir and (Path(include_dir) / "sqlite3.h").is_file() else []
-        link_extra = ["-L", lib_dir] if lib_dir and Path(lib_dir).is_dir() else []
-        return compile_extra, link_extra
-
-    @classmethod
     def compile_environment(
         cls,
         command: Sequence[str],
@@ -3060,11 +3030,6 @@ class NativePlanBuilder:
                         )
                     )
                     objects.append(runtime_object)
-                sqlite_compile_flags, sqlite_link_flags = TargetToolchain.darwin_sqlite_flags(
-                    plan.operating_system,
-                    tuple(dict.fromkeys((*plan.libraries, *archive_sys_libs))),
-                    toolchain.driver_for("c")[0],
-                )
                 for index, unit in enumerate((*active_native_units, *active_generated_units)):
                     object_path = temporary / f"native-{index}.o"
                     policy = []
@@ -3089,11 +3054,6 @@ class NativePlanBuilder:
                         and not isinstance(unit, NativeGeneratedUnit)
                         and hot_units.native_is_hot(unit.path)
                     )
-                    unit_extra_compile = (
-                        sqlite_compile_flags
-                        if not isinstance(unit, NativeGeneratedUnit) and unit.package == "btrc_stdlib_data_sqlite"
-                        else []
-                    )
                     commands.append(
                         (
                             [
@@ -3107,7 +3067,6 @@ class NativePlanBuilder:
                                 *includes,
                                 *unit_defines,
                                 *package_compile,
-                                *unit_extra_compile,
                                 *TargetToolchain.optimization_flags(native_level),
                                 *native_compile_flags,
                                 "-c",
@@ -3316,7 +3275,6 @@ class NativePlanBuilder:
                             *(str(lib) for lib in archive_libraries),
                             *package_link,
                             *framework_flags,
-                            *sqlite_link_flags,
                             *library_flags,
                             *runtime_libraries,
                             *link_flags,

@@ -94,11 +94,11 @@ ENGINE_FILES = (
     "regex.h",
     "fnmatch.h",
     "glob.h",
+    "MatchBytesPolicy.generated.h",
+    "RegexPolicy.generated.h",
+    "FnmatchPolicy.generated.h",
+    "GlobPolicy.generated.h",
     "btrc_win_match_bytes.h",
-    "btrc_win_regex_atom.h",
-    "btrc_win_regex_literal.h",
-    "btrc_win_regex_compile.h",
-    "btrc_win_regex_exec.h",
 )
 
 # What a caller has defined before it includes an overlay header: the system

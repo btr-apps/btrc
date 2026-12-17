@@ -1,6 +1,6 @@
 //! `btrc-build telemetry` subcommand: list local sessions, inspect event
 //! traces with `goals.toml` diffs, report user-vs-eval coverage gaps, and
-//! prune the local SQLite WAL telemetry database.
+//! prune the local event file.
 
 import Library.Core.Collections.Set;
 import Library.Core.Collections.Vector;
@@ -24,12 +24,12 @@ class TelemetryCommand {
 
 	/// Builds the `CLISpec` for the `telemetry` subcommand tree.
 	class CLISpec buildSpec() {
-		CLISpec teleCmd = CLISpec("telemetry", "Inspect, diff, and prune local session telemetry stored in SQLite");
+		CLISpec teleCmd = CLISpec("telemetry", "Inspect, compare and prune local telemetry sessions");
 		CLISpec sessionsCmd = CLISpec("sessions", "List recent recorded telemetry sessions");
 		sessionsCmd.option("--app", "NAME", "Filter by application name");
 		sessionsCmd.option("--kind", "KIND", "Filter by session kind (user, eval, ci, playback)");
 		sessionsCmd.option("--limit", "N", "Maximum sessions to list (default: 20)", "-n");
-		sessionsCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		sessionsCmd.option("--db", "PATH", "Path to the local event file");
 		sessionsCmd.flag("--json", "Emit JSON output");
 		CLISpec inspectCmd = CLISpec("inspect", "Dump chronological Action/Nav/Error/Metric/Marker trace for a session and diff vs goals.toml");
 		inspectCmd.option("--app", "NAME", "Filter when selecting --last session");
@@ -37,16 +37,16 @@ class TelemetryCommand {
 		inspectCmd.option("--session", "ID", "Inspect the exact session ID");
 		inspectCmd.option("--manifest", "PATH", "Optional path to goals.toml for action coverage diff", "-m");
 		inspectCmd.option("--limit", "N", "Maximum events to display (default: 1000)");
-		inspectCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		inspectCmd.option("--db", "PATH", "Path to the local event file");
 		inspectCmd.flag("--json", "Emit JSON output");
 		CLISpec gapsCmd = CLISpec("gaps", "Compare SessionStore checks and user sessions against goals.toml to surface coverage gaps");
 		gapsCmd.option("--manifest", "PATH", "Path to goals.toml (default: discover upward)", "-m");
-		gapsCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		gapsCmd.option("--db", "PATH", "Path to the local event file");
 		gapsCmd.flag("--json", "Emit JSON output");
-		CLISpec pruneCmd = CLISpec("prune", "Prune oldest telemetry sessions until the database fits under the byte cap");
-		pruneCmd.option("--max-mb", "N", "Target maximum database size in MiB (default: 256)");
-		pruneCmd.option("--max-bytes", "BYTES", "Target maximum database size in bytes (overrides --max-mb)");
-		pruneCmd.option("--db", "PATH", "Path to local telemetry SQLite database");
+		CLISpec pruneCmd = CLISpec("prune", "Prune oldest telemetry sessions until the event file fits under the byte cap");
+		pruneCmd.option("--max-mb", "N", "Target maximum event file size in MiB (default: 256)");
+		pruneCmd.option("--max-bytes", "BYTES", "Target maximum event file size in bytes (overrides --max-mb)");
+		pruneCmd.option("--db", "PATH", "Path to the local event file");
 		pruneCmd.flag("--json", "Emit JSON output");
 		teleCmd.subcommand(sessionsCmd);
 		teleCmd.subcommand(inspectCmd);
@@ -137,7 +137,7 @@ class TelemetryCommand {
 	private int cmdInspect(CLIParsed rootParsed, CLIParsed sub) {
 		string dbPath = GoalsSupport.resolveDbPath(sub.option("db"));
 		if (!FileSystem.isFile(dbPath)) {
-			Console.error(f"btrc-build telemetry inspect: telemetry database not found at {dbPath}");
+			Console.error(f"btrc-build telemetry inspect: telemetry event file not found at {dbPath}");
 			return 1;
 		}
 		string app = sub.option("app").trim();

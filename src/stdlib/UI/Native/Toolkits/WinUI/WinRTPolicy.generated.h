@@ -20,6 +20,10 @@ typedef struct BtrcRtSha1 BtrcRtSha1;
 #define BTRC_FWD_btrc_Span_char
 typedef struct btrc_Span_char btrc_Span_char;
 #endif
+#ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_FWD_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+typedef struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0;
+#endif
 #ifndef BTRC_FWD_btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0
 #define BTRC_FWD_btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0
 typedef struct btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0 btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q0k0;
@@ -37,16 +41,18 @@ typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 btrc_ZQ
 typedef struct btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0 btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q1k0;
 #endif
 
-enum {
-    RT_INVALID_NAME = (-1),
-    RT_SEARCH_INSTALLED = 0,
-    RT_TYPE_FOUND = 1
-};
-
 #ifndef BTRC_DECL_btrc_Span_char
 #define BTRC_DECL_btrc_Span_char
 struct btrc_Span_char {
     char* data;
+    size_t length;
+};
+#endif
+
+#ifndef BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+#define BTRC_DECL_btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0
+struct btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 {
+    const char* data;
     size_t length;
 };
 #endif
@@ -104,6 +110,10 @@ static inline bool rtLeaf(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q
 static inline int rtCollectScopes(uint16_t* path, size_t capacity, size_t length, void* data, int limit);
 static inline bool parseGuid(const void* blob, size_t size, void* iid);
 static inline bool overloadName(const void* blob, size_t size, char* name, size_t capacity);
+static inline size_t rtAppend(btrc_Span_char output, size_t offset, const char* text);
+static inline void say(char* reason, size_t size, const char* text, const char* detail, int code);
+static inline void missingMethod(int index, int method, char* reason, size_t size);
+static inline bool methodName(BtrcRtScan* scan, uint32_t at, char* name, size_t capacity);
 static inline bool rtResolved(int index);
 int btrcRtInterfaceOf(int method);
 int btrcRtSlotOf(int method);
@@ -111,6 +121,7 @@ bool btrcRtHas(int method);
 static inline void* owner(void* object, int method);
 static inline void indexMethods(RtMetadata* metadata);
 static inline void recordMethod(RtMetadata* metadata, int index, const char* name, int position);
+static inline bool rtFindType(BtrcRtScan* scan, int scopes, const char* full);
 static inline bool readMetadata(RtMetadata* metadata, BtrcRtScan* scan, int scopes, int index, char* reason, size_t size);
 static inline bool resolveMetadata(RtMetadata* metadata, BtrcRtScan* scan, int scopes, const char* prefix, char* reason, size_t size);
 static inline uint32_t rotate(uint32_t value, int bits);
@@ -345,35 +356,170 @@ static inline bool overloadName(const void* blob, size_t size, char* name, size_
     btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 __btrc_span_1;
     uint64_t __btrc_span_index_2;
     uint8_t __btrc_span_fallback_3;
-    if ((data.length <= ((size_t)3)) || (((unsigned int)((__btrc_span_1 = data), (__btrc_span_index_2 = ((size_t)0)), (__btrc_span_fallback_3 = ((uint8_t)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))) != ((unsigned int)1))) {
-        return false;
-    }
     btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 __btrc_span_4;
     uint64_t __btrc_span_index_5;
     uint8_t __btrc_span_fallback_6;
-    size_t length = ((size_t)((__btrc_span_4 = data), (__btrc_span_index_5 = ((size_t)2)), (__btrc_span_fallback_6 = ((uint8_t)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6)));
+    if (((data.length <= ((size_t)3)) || (((unsigned int)((__btrc_span_1 = data), (__btrc_span_index_2 = ((size_t)0)), (__btrc_span_fallback_3 = ((uint8_t)0)), (((__btrc_span_1.data != NULL) && (__btrc_span_index_2 < __btrc_span_1.length)) ? __btrc_span_1.data[__btrc_span_index_2] : __btrc_span_fallback_3))) != ((unsigned int)1))) || (((unsigned int)((__btrc_span_4 = data), (__btrc_span_index_5 = ((size_t)1)), (__btrc_span_fallback_6 = ((uint8_t)0)), (((__btrc_span_4.data != NULL) && (__btrc_span_index_5 < __btrc_span_4.length)) ? __btrc_span_4.data[__btrc_span_index_5] : __btrc_span_fallback_6))) != ((unsigned int)0))) {
+        return false;
+    }
+    btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 __btrc_span_7;
+    uint64_t __btrc_span_index_8;
+    uint8_t __btrc_span_fallback_9;
+    size_t length = ((size_t)((__btrc_span_7 = data), (__btrc_span_index_8 = ((size_t)2)), (__btrc_span_fallback_9 = ((uint8_t)0)), (((__btrc_span_7.data != NULL) && (__btrc_span_index_8 < __btrc_span_7.length)) ? __btrc_span_7.data[__btrc_span_index_8] : __btrc_span_fallback_9)));
     btrc_Span_char output = (btrc_Span_char){.data = name, .length = capacity};
-    if (((length >= ((size_t)128)) || (length > (data.length - ((size_t)3)))) || (length >= output.length)) {
+    if ((((length == ((size_t)0)) || (length >= ((size_t)128))) || (length > (data.length - ((size_t)3)))) || (length >= output.length)) {
         return false;
     }
     {
         size_t i = 0;
         for (; (i < length); ((void)(i++))) {
-            btrc_Span_char __btrc_call_operand_7;
-            size_t __btrc_call_operand_8;
-            char __btrc_call_operand_12;
-            bool __btrc_call_result_15;
-            btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 __btrc_span_9;
-            uint64_t __btrc_span_index_10;
-            uint8_t __btrc_span_fallback_11;
+            btrc_ZQgb8_5370616ek1t30_b14_75696e74385f74p0n0o0a0q1k0 __btrc_span_10;
+            uint64_t __btrc_span_index_11;
+            uint8_t __btrc_span_fallback_12;
+            uint8_t octet = ((__btrc_span_10 = data), (__btrc_span_index_11 = (i + ((size_t)3))), (__btrc_span_fallback_12 = ((uint8_t)0)), (((__btrc_span_10.data != NULL) && (__btrc_span_index_11 < __btrc_span_10.length)) ? __btrc_span_10.data[__btrc_span_index_11] : __btrc_span_fallback_12));
+            if (((unsigned int)octet) == ((unsigned int)0)) {
+                return false;
+            }
             btrc_Span_char __btrc_span_13;
             size_t __btrc_span_index_14;
-            (void)(((__btrc_call_operand_7 = output), (__btrc_call_operand_8 = i), (__btrc_call_operand_12 = ((char)((__btrc_span_9 = data), (__btrc_span_index_10 = (i + ((size_t)3))), (__btrc_span_fallback_11 = ((uint8_t)0)), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? __btrc_span_9.data[__btrc_span_index_10] : __btrc_span_fallback_11)))), (__btrc_call_result_15 = ((__btrc_span_13 = __btrc_call_operand_7), (__btrc_span_index_14 = __btrc_call_operand_8), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = __btrc_call_operand_12), true) : false))), __btrc_call_result_15));
+            (void)(((__btrc_span_13 = output), (__btrc_span_index_14 = i), (((__btrc_span_13.data != NULL) && (__btrc_span_index_14 < __btrc_span_13.length)) ? ((__btrc_span_13.data[__btrc_span_index_14] = ((char)octet)), true) : false)));
         }
     }
-    btrc_Span_char __btrc_span_16;
-    size_t __btrc_span_index_17;
-    return ((__btrc_span_16 = output), (__btrc_span_index_17 = length), (((__btrc_span_16.data != NULL) && (__btrc_span_index_17 < __btrc_span_16.length)) ? ((__btrc_span_16.data[__btrc_span_index_17] = ((char)0)), true) : false));
+    btrc_Span_char __btrc_span_15;
+    size_t __btrc_span_index_16;
+    return ((__btrc_span_15 = output), (__btrc_span_index_16 = length), (((__btrc_span_15.data != NULL) && (__btrc_span_index_16 < __btrc_span_15.length)) ? ((__btrc_span_15.data[__btrc_span_index_16] = ((char)0)), true) : false));
+}
+
+static inline size_t rtAppend(btrc_Span_char output, size_t offset, const char* text) {
+    const char* __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __btrc_call_result_3;
+    btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0 __span_4 = ((__btrc_call_operand_1 = text), (__btrc_call_operand_2 = strlen(text)), (__btrc_call_result_3 = (btrc_ZQgb8_5370616ek1t23_b8_63686172p0n0o0a0q1k0){.data = __btrc_call_operand_1, .length = __btrc_call_operand_2}), __btrc_call_result_3);
+    for (size_t __i_5 = 0; (__i_5 < __span_4.length); (__i_5++)) {
+        const char unit = __span_4.data[__i_5];
+        (void)(unit);
+        if ((offset + ((size_t)1)) >= output.length) {
+            break;
+        }
+        btrc_Span_char __btrc_span_6;
+        size_t __btrc_span_index_7;
+        (void)(((__btrc_span_6 = output), (__btrc_span_index_7 = offset), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? ((__btrc_span_6.data[__btrc_span_index_7] = unit), true) : false)));
+        (void)((offset++));
+    }
+    btrc_Span_char __btrc_span_8;
+    size_t __btrc_span_index_9;
+    (void)(((__btrc_span_8 = output), (__btrc_span_index_9 = offset), (((__btrc_span_8.data != NULL) && (__btrc_span_index_9 < __btrc_span_8.length)) ? ((__btrc_span_8.data[__btrc_span_index_9] = ((char)0)), true) : false)));
+    return offset;
+}
+
+static inline void say(char* reason, size_t size, const char* text, const char* detail, int code) {
+    if ((reason == NULL) || (size == ((size_t)0))) {
+        return;
+    }
+    btrc_Span_char output = (btrc_Span_char){.data = reason, .length = size};
+    size_t end = rtAppend(output, ((size_t)0), text);
+    size_t __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = rtAppend(output, end, detail)));
+    (void)((end = __btrc_call_result_1));
+    if (code == 0) {
+        return;
+    }
+    size_t __btrc_call_result_2;
+    (void)((__btrc_call_result_2 = rtAppend(output, end, " (0x")));
+    (void)((end = __btrc_call_result_2));
+    {
+        int shift = 28;
+        int __btrc_update_old_10;
+        int __btrc_update_rhs_11;
+        int __btrc_update_new_12;
+        for (; ((shift >= 0) && ((end + ((size_t)1)) < size)); ((void)((__btrc_update_old_10 = shift), (__btrc_update_rhs_11 = 4), (__btrc_update_new_12 = (__btrc_update_old_10 - __btrc_update_rhs_11)), (shift = __btrc_update_new_12), __btrc_update_new_12))) {
+            int digit = ((int)((((uint32_t)code) >> shift) & 15u));
+            btrc_Span_char __btrc_call_operand_3;
+            size_t __btrc_call_operand_4;
+            char __btrc_call_operand_5;
+            bool __btrc_call_result_8;
+            btrc_Span_char __btrc_span_6;
+            size_t __btrc_span_index_7;
+            (void)((__btrc_call_operand_3 = output));
+            (void)((__btrc_call_operand_4 = end));
+            uint8_t __btrc_call_result_9;
+            (void)((__btrc_call_result_9 = hexDigit(digit)));
+            (void)((__btrc_call_operand_5 = ((char)__btrc_call_result_9)));
+            (void)((__btrc_call_result_8 = ((__btrc_span_6 = __btrc_call_operand_3), (__btrc_span_index_7 = __btrc_call_operand_4), (((__btrc_span_6.data != NULL) && (__btrc_span_index_7 < __btrc_span_6.length)) ? ((__btrc_span_6.data[__btrc_span_index_7] = __btrc_call_operand_5), true) : false))));
+            (void)(__btrc_call_result_8);
+            (void)((end++));
+        }
+    }
+    (void)(rtAppend(output, end, ")"));
+    return;
+}
+
+static inline void missingMethod(int index, int method, char* reason, size_t size) {
+    if ((reason == NULL) || (size == ((size_t)0))) {
+        return;
+    }
+    btrc_Span_char output = (btrc_Span_char){.data = reason, .length = size};
+    size_t end = rtAppend(output, ((size_t)0), "the installed ");
+    btrc_Span_char __btrc_call_operand_1;
+    size_t __btrc_call_operand_2;
+    const char* __btrc_call_operand_3;
+    size_t __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = output));
+    (void)((__btrc_call_operand_2 = end));
+    (void)((__btrc_call_operand_3 = interfaceName(index)));
+    (void)((__btrc_call_result_4 = rtAppend(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    (void)((end = __btrc_call_result_4));
+    size_t __btrc_call_result_5;
+    (void)((__btrc_call_result_5 = rtAppend(output, end, " has no method ")));
+    (void)((end = __btrc_call_result_5));
+    btrc_Span_char __btrc_call_operand_6;
+    size_t __btrc_call_operand_7;
+    const char* __btrc_call_operand_8;
+    size_t __btrc_call_result_9;
+    (void)((__btrc_call_operand_6 = output));
+    (void)((__btrc_call_operand_7 = end));
+    (void)((__btrc_call_operand_8 = requiredMethod(method)));
+    (void)((__btrc_call_result_9 = rtAppend(__btrc_call_operand_6, __btrc_call_operand_7, __btrc_call_operand_8)));
+    (void)(__btrc_call_result_9);
+    return;
+}
+
+static inline bool methodName(BtrcRtScan* scan, uint32_t at, char* name, size_t capacity) {
+    size_t size = 0;
+    const void* blob = rtOverload(scan, at, (&size));
+    bool __btrc_cond_value_1;
+    __btrc_cond_value_1 = (!(!(blob != NULL)));
+    if (__btrc_cond_value_1) {
+        bool __btrc_call_result_2;
+        (void)((__btrc_call_result_2 = overloadName(blob, size, name, capacity)));
+        __btrc_cond_value_1 = (!(!__btrc_call_result_2));
+    }
+    if (__btrc_cond_value_1) {
+        return true;
+    }
+    uint16_t wide[256];
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 units = (btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = wide, .length = ((size_t)256)};
+    size_t length = ((size_t)rtMethodText(scan, at, (&wide[0]), ((uint32_t)units.length)));
+    if (((length == ((size_t)0)) || (length > units.length)) || (capacity == ((size_t)0))) {
+        return false;
+    }
+    btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0 __btrc_span_3;
+    uint64_t __btrc_span_index_4;
+    uint16_t __btrc_span_fallback_5;
+    if (((unsigned int)((__btrc_span_3 = units), (__btrc_span_index_4 = (length - ((size_t)1))), (__btrc_span_fallback_5 = ((uint16_t)0)), (((__btrc_span_3.data != NULL) && (__btrc_span_index_4 < __btrc_span_3.length)) ? __btrc_span_3.data[__btrc_span_index_4] : __btrc_span_fallback_5))) == ((unsigned int)0)) {
+        (void)((length--));
+    }
+    if ((length == ((size_t)0)) || (length >= capacity)) {
+        return false;
+    }
+    int bytes = rtBytes((&wide[0]), ((int)length), name, (((int)capacity) - 1));
+    btrc_Span_char __btrc_call_operand_6;
+    size_t __btrc_call_operand_7;
+    char __btrc_call_operand_8;
+    bool __btrc_call_result_11;
+    btrc_Span_char __btrc_span_9;
+    size_t __btrc_span_index_10;
+    return ((bytes > 0) && ((__btrc_call_operand_6 = (btrc_Span_char){.data = name, .length = capacity}), (__btrc_call_operand_7 = ((size_t)bytes)), (__btrc_call_operand_8 = ((char)0)), (__btrc_call_result_11 = ((__btrc_span_9 = __btrc_call_operand_6), (__btrc_span_index_10 = __btrc_call_operand_7), (((__btrc_span_9.data != NULL) && (__btrc_span_index_10 < __btrc_span_9.length)) ? ((__btrc_span_9.data[__btrc_span_index_10] = __btrc_call_operand_8), true) : false))), __btrc_call_result_11));
 }
 
 static inline bool rtResolved(int index) {
@@ -489,20 +635,45 @@ static inline void recordMethod(RtMetadata* metadata, int index, const char* nam
     return;
 }
 
-static inline bool readMetadata(RtMetadata* metadata, BtrcRtScan* scan, int scopes, int index, char* reason, size_t size) {
-    const char* full = interfaceName(index);
-    int found = systemType(scan, full);
+static inline bool rtFindType(BtrcRtScan* scan, int scopes, const char* full) {
+    uint16_t wide[256];
+    const char* __btrc_call_operand_1;
+    uint16_t* __btrc_call_operand_2;
+    int __btrc_call_operand_3;
+    int __btrc_call_result_4;
+    (void)((__btrc_call_operand_1 = full));
+    (void)((__btrc_call_operand_2 = (&wide[0])));
+    (void)((__btrc_call_operand_3 = ((int)(btrc_ZQgb8_5370616ek1t32_b16_75696e7431365f74p0n0o0a0q0k0){.data = wide, .length = ((size_t)256)}.length)));
+    (void)((__btrc_call_result_4 = rtWideLength(__btrc_call_operand_1, __btrc_call_operand_2, __btrc_call_operand_3)));
+    if (__btrc_call_result_4 <= 0) {
+        return false;
+    }
+    void* name = btrcRtWide((&wide[0]));
+    if (name != NULL) {
+        bool found = systemType(scan, name);
+        (void)(btrcRtDrop(name));
+        if (found) {
+            return true;
+        }
+    }
     {
         int i = 0;
-        for (; ((found == RT_SEARCH_INSTALLED) && (i < scopes)); ((void)(i++))) {
-            bool __btrc_call_result_1;
-            (void)((__btrc_call_result_1 = installedType(scan, i)));
-            if (__btrc_call_result_1) {
-                (void)((found = RT_TYPE_FOUND));
+        for (; (i < scopes); ((void)(i++))) {
+            bool __btrc_call_result_5;
+            (void)((__btrc_call_result_5 = installedType(scan, i, (&wide[0]))));
+            if (__btrc_call_result_5) {
+                return true;
             }
         }
     }
-    if (found != RT_TYPE_FOUND) {
+    return false;
+}
+
+static inline bool readMetadata(RtMetadata* metadata, BtrcRtScan* scan, int scopes, int index, char* reason, size_t size) {
+    const char* full = interfaceName(index);
+    bool __btrc_call_result_1;
+    (void)((__btrc_call_result_1 = rtFindType(scan, scopes, full)));
+    if (!__btrc_call_result_1) {
         (void)(say(reason, size, "no installed metadata defines ", full, 0));
         return false;
     }
@@ -517,14 +688,17 @@ static inline bool readMetadata(RtMetadata* metadata, BtrcRtScan* scan, int scop
                 uint32_t at = 0u;
                 for (; (at < count); ((void)(at++))) {
                     char name[128];
-                    (void)(methodName(scan, at, (&name[0]), sizeof(name)));
-                    (void)(recordMethod(metadata, index, (&name[0]), position));
+                    bool __btrc_call_result_2;
+                    (void)((__btrc_call_result_2 = methodName(scan, at, (&name[0]), sizeof(name))));
+                    if (__btrc_call_result_2) {
+                        (void)(recordMethod(metadata, index, (&name[0]), position));
+                    }
                     (void)((position++));
                 }
             }
-            uint32_t __btrc_call_result_2;
-            (void)((__btrc_call_result_2 = nextMethods(scan)));
-            (void)((count = __btrc_call_result_2));
+            uint32_t __btrc_call_result_3;
+            (void)((__btrc_call_result_3 = nextMethods(scan)));
+            (void)((count = __btrc_call_result_3));
         }
     }
     (void)(closeType(scan));

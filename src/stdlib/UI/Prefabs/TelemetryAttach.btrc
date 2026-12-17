@@ -4,7 +4,7 @@
 //!
 //! Built directly on `Telemetry.attach`, `Telemetry.toggle`, `Telemetry.status`,
 //! and `Telemetry.detachAsync` so toggling telemetry from a Settings switch or
-//! observing window state and display frames never touches SQLite on `@ui`.
+//! observing window state and display frames never reads or writes the event file on `@ui`.
 //! When telemetry is disabled (the default in release builds), every callback
 //! checks a single boolean and returns with zero allocations, zero locks, and
 //! zero I/O.
@@ -37,7 +37,7 @@ class TelemetryAttachOptions {
 	public string app;
 	/// Optional application version string.
 	public string version = "";
-	/// Local SQLite database path, or `""` for `SessionStore.defaultPath()`.
+	/// Local event file path, or `""` for `SessionStore.defaultPath()`.
 	public string databasePath = "";
 	/// Whether to sample `UITelemetry` frame-budget metrics periodically while enabled.
 	public bool sampleFrameBudget = true;
@@ -48,7 +48,7 @@ class TelemetryAttachOptions {
 	///
 	/// @param app application identifier
 	/// @param version optional version string
-	/// @param databasePath optional local SQLite DB path (`""` uses default path)
+	/// @param databasePath optional local event file path (`""` uses default path)
 	public TelemetryAttachOptions(string app, string version = "", string databasePath = "") {
 		self.app = app;
 		self.version = version;
@@ -134,10 +134,10 @@ class UITelemetryBridge implements IWindowStateHandler, IWindowScreenHandler, IW
 	/// Application identifier associated with this bridge.
 	public string appName() { return self._options.app; }
 
-	/// Live in-memory telemetry status snapshot (never touches SQLite). `@ui`-safe.
+	/// Live in-memory telemetry status snapshot (never reads or writes the event file). `@ui`-safe.
 	public TelemetryStatus status() { return Telemetry.status(); }
 
-	/// Resolved local SQLite database path configured for this bridge.
+	/// Resolved event file path for this bridge.
 	public string databasePath() { return self._options.databasePath.isEmpty() ? SessionStore.defaultPath() : self._options.databasePath; }
 
 	/// Active session identifier, or `""` when disabled or closed.
@@ -318,7 +318,7 @@ class TelemetryAttach {
 	/// @param commands optional `Core.Commands` dispatcher
 	/// @param window optional native window
 	/// @param version optional application version
-	/// @param databasePath optional local SQLite DB path (`""` uses default path)
+	/// @param databasePath optional local event file path (`""` uses default path)
 	/// @returns the attached `UITelemetryBridge`
 	class UITelemetryBridge attach(string app, Commands? commands = null, IWindow? window = null, string version = "", string databasePath = "") { return UITelemetryBridge(TelemetryAttachOptions(app, version, databasePath), commands, window); }
 

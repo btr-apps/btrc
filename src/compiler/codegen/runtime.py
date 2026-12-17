@@ -1204,7 +1204,7 @@ def _hosted_sections(
 ) -> tuple[RuntimeSourceSection, ...]:
     """Expose each function separately so programs pay only for reachable helpers."""
     from src.compiler.python.backend.c_emitter import CEmitter
-    from src.compiler.python.ir.nodes import IRCall
+    from src.compiler.python.ir.nodes import IRCall, IRModule
 
     module = _compile_provider(source, filename, imports)
     # Only the runtime may introduce reserved names. Bind direct calls after
@@ -1234,13 +1234,30 @@ def _hosted_sections(
 
     unit = copy(module)
     unit.function_defs = []
-    declarations = CEmitter().emit(unit, validated=True)
     sections = []
+    # Lock-free proofs belong only to variants using these atomics. Keep
+    # them out of shared record layouts and the application's enum namespace.
+    proofs = [enum for enum in module.enum_defs if enum.atomic_payload]
+    if proofs:
+        prefix = f"__btrc_{Path(filename).stem}_"
+        for proof in proofs:
+            for value in proof.values:
+                value.name = prefix + value.name.removeprefix("__btrc_")
+        checks = IRModule(enum_defs=proofs)
+        checks.record_type_declaration_plan(proofs)
+        assertions = CEmitter().emit(checks, validated=True)
+        sections.append(RuntimeSourceSection(prefix + "atomics", assertions[assertions.index("enum {"):].strip()))
+    declarations = CEmitter().emit(unit, validated=True)
     if module.struct_defs and selected is None:
         # Share the provider's own record layout with its native callers.
         # Leave prototypes and includes to the runtime dependency resolver.
         records = copy(unit)
         records.function_decls = []
+        if proofs:
+            records.enum_defs = [enum for enum in records.enum_defs if not enum.atomic_payload]
+            records.record_type_declaration_plan(
+                [item for item in records.ordered_type_declarations if item not in proofs]
+            )
         layout = CEmitter().emit(records, validated=True)
         first = layout.find("typedef struct ")
         if first < 0:

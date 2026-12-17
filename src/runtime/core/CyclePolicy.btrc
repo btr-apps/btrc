@@ -205,6 +205,15 @@ bool cycle_scope_leave(int* depth, void* token, void* active) {
 	return *depth == 0;
 }
 
+// Only a live, unlinked object with no remaining holds can enter the
+// destructor queue. The single-threaded batch runtime omits this check.
+@noThrow
+void cycle_require_unowned(int live, int references, int edges, const void* incoming, const void* next) {
+	if (live == 0 || references != 0 || edges != 0 || incoming != null || next != null) {
+		runtime_fatal("btrc: invalid ARC enqueue");
+	}
+}
+
 // The caller owns the header layout. It links the returned tail to object.
 @noThrow
 void* cycle_enqueue(struct BtrcCycleQueue* queue, void* object) {
@@ -1264,10 +1273,20 @@ int cycle_slot_result(int status) {
 }
 
 // Remove a terminal object from the FIFO before running user code. A
-// destructor may append to this very queue. The host publishes the state
-// transition and waits for any witness walkers to release their pins.
+// destructor may append to this very queue. Publish before waiting for
+// witness walkers so that new readers cannot acquire a pin.
 @noThrow
-void cycle_claim_destroy(void* header);
+void cycle_mark_destroy(void* header);
+@noThrow
+int cycle_destroy_pinned(void* header);
+
+@noThrow
+void cycle_claim_destroy(void* header) {
+	cycle_mark_destroy(header);
+	unsigned int spins = 0U;
+	while (cycle_destroy_pinned(header) != 0) { cycle_backoff(&spins); }
+}
+
 @noThrow
 struct BtrcCycleDestructor cycle_destructor(const void* metadata);
 @noThrow
@@ -1369,7 +1388,19 @@ void cycle_restore_drain(int previous, int parked, int* pending, char* message, 
 }
 
 @noThrow
-void cycle_abandons();
+void arc_abandon_queue_drain();
+@noThrow
+int arc_topology_leave(void* token);
+
+// Release the topology guard before running arbitrary destructors.
+@noThrow
+void arc_topology_cleanup(void* token) {
+	int action = arc_topology_leave(token);
+	arc_abandon_queue_drain();
+	if (action == 1) { flush_cycles(); }
+	arc_drain(0, 0, 0);
+}
+
 @noThrow
 int cycle_exit_owner();
 
@@ -1379,7 +1410,7 @@ int cycle_exit_owner();
 void cycle_release_thread(struct BtrcCycleQueue* deferred, struct BtrcCycleQueue* retired,
 		struct BtrcCycleBatch* batch, void** owner) {
 	while (true) {
-		cycle_abandons();
+		arc_abandon_queue_drain();
 		arc_drain(1, 0, 1);
 		if (cycle_exit_owner() == 0) { break; }
 		if (deferred->head == null && retired->head == null && batch->roots == null && *owner == null) { break; }
@@ -2453,20 +2484,20 @@ int cycle_observe_root(void* object, unsigned long long epoch, int cacheable, in
 // A repeated edge can reuse a vertex only if the native visitor and
 // destructor agree with the pair stored on the first edge.
 @noThrow
-int cycle_same_callbacks(void* context, int row, const void* descriptor);
+int cycle_same_callbacks(void* graph, int row, const void* descriptor);
 @noThrow
-int cycle_append_vertex(void* context, void* object, const void* descriptor);
+int cycle_append_vertex(void* graph, void* object, const void* descriptor);
 
 @noThrow
-int cycle_index_object(void* context, struct BtrcCycleIndex* objects, int next,
+int cycle_index_object(void* graph, struct BtrcCycleIndex* objects, int next,
 		void* object, const void* fallback) {
 	if (object == null) { runtime_fatal("btrc: null managed cycle edge"); return -1; }
 	arc_validate(object);
 	const void* descriptor = cycle_trace_descriptor(object, fallback, 0);
 	if (descriptor == null) { runtime_fatal("btrc: untyped managed cycle edge"); return -1; }
 	int row = cycle_insert(objects, object, next);
-	if (row < 0) { return cycle_append_vertex(context, object, descriptor); }
-	if (cycle_same_callbacks(context, row, descriptor) == 0) {
+	if (row < 0) { return cycle_append_vertex(graph, object, descriptor); }
+	if (cycle_same_callbacks(graph, row, descriptor) == 0) {
 		runtime_fatal("btrc: conflicting runtime types for cycle object");
 	}
 	return row;
@@ -2566,22 +2597,16 @@ void cycle_queue_dead(void* object) {
 // A field may appear through more than one path. Index the address
 // before admitting its target, and leave leaf fields with the destructor.
 @noThrow
-int cycle_capture_target(void* context, void* object, const void* descriptor, int* unseen);
+int cycle_capture_target(void* context, void* object, const void* descriptor);
 @noThrow
-bool cycle_externally_owned(void* object);
-@noThrow
-bool cycle_witness_live(void* object);
-@noThrow
-int cycle_capture_link(void* graph, int target, const void* slot, int live);
+int cycle_capture_link(void* graph, int target, const void* slot, bool construction);
 
 @noThrow
 void cycle_capture_edge(void* context, void* graph, struct BtrcCycleIndex* locations, int next,
 		void* object, const void* descriptor, int leaf, const void* address, const void* slot) {
 	if (object == null || leaf != 0 || cycle_insert(locations, address, next) >= 0) { return; }
-	int unseen = 0;
-	int target = cycle_capture_target(context, object, descriptor, &unseen);
-	bool live = unseen != 0 && (cycle_externally_owned(object) || cycle_witness_live(object));
-	if (cycle_capture_link(graph, target, slot, live ? 1 : 0) == 0) {
+	int target = cycle_capture_target(context, object, descriptor);
+	if (cycle_capture_link(graph, target, slot, false) == 0) {
 		runtime_fatal("btrc: cycle incoming-edge overflow");
 	}
 }
@@ -3082,6 +3107,26 @@ void cycle_host_drain(void* context, int poll) {
 }
 
 @noThrow
+int cycle_host_create_key();
+
+// The winner publishes either a usable thread-exit key or a permanent
+// failure. Losing threads wait only while creation is in progress.
+@noThrow
+int cycle_host_key_ready(Atomic<int>* state) {
+	int observed = state[0].load(MemoryOrder.ACQUIRE);
+	if (observed == 0 && state[0].compareExchangeStrong(&observed, 1, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) {
+		observed = cycle_host_create_key() == 0 ? 2 : -1;
+		state[0].store(observed, MemoryOrder.RELEASE);
+	}
+	unsigned int spins = 0U;
+	while (observed == 1) {
+		cycle_lock_wait(&spins);
+		observed = state[0].load(MemoryOrder.ACQUIRE);
+	}
+	return observed == 2 ? 1 : 0;
+}
+
+@noThrow
 int cycle_host_exited(void* context);
 @noThrow
 unsigned int cycle_host_balance(void* header, int local);
@@ -3502,9 +3547,8 @@ int cycle_dispose_delete(void* slot, void* owner, const void* fallback) {
 void cycle_dispose_capture(void* context, void* graph, struct BtrcCycleIndex* locations, int next,
 		void* object, const void* descriptor, const void* address, const void* slot) {
 	if (object == null || cycle_insert(locations, address, next) >= 0) { return; }
-	int unseen = 0;
-	int target = cycle_capture_target(context, object, descriptor, &unseen);
-	if (cycle_capture_link(graph, target, slot, 0) == 0) {
+	int target = cycle_capture_target(context, object, descriptor);
+	if (cycle_capture_link(graph, target, slot, true) == 0) {
 		abandon_fail("partial-construction edge overflow");
 	}
 }
@@ -3557,6 +3601,7 @@ void cycle_final_exit(void** current, unsigned int* tag, unsigned int shared) {
 // final destructors have had a chance to abandon more constructions.
 @noThrow
 void cycle_final_batch() {
+	arc_abandon_queue_drain();
 	arc_drain(0, 0, 0);
 	int count = 0;
 	void** roots = cycle_abandon_take(&count);

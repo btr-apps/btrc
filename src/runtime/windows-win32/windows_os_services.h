@@ -281,71 +281,57 @@ unsigned long long __btrc_win_total_memory_bytes(void) {
     return 0ULL;
 }
 
-static int winShellOpen(const unsigned short *path) {
-    typedef HINSTANCE (WINAPI *BtrcShellExecuteWFn)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
-    HMODULE shell = LoadLibraryW(L"shell32.dll");
-    if (shell == NULL) return 0;
-    FARPROC sym = GetProcAddress(shell, "ShellExecuteW");
-    int ok = 0;
-    if (sym != NULL) {
-        BtrcShellExecuteWFn shell_exec = NULL;
-        memcpy(&shell_exec, &sym, sizeof(shell_exec));
-        HINSTANCE res = shell_exec(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL);
-        ok = ((INT_PTR)res) > 32 ? 1 : 0;
-    }
-    FreeLibrary(shell);
-    return ok;
+/* The shell is optional. Resolve only the APIs needed for this operation. */
+struct WinDesktopApi {
+    HMODULE shell, ole;
+    HINSTANCE (WINAPI *open)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
+    HRESULT (WINAPI *initialize)(LPVOID, DWORD);
+    void (WINAPI *uninitialize)(void);
+    void (WINAPI *release)(LPVOID);
+    HRESULT (WINAPI *parse)(LPCWSTR, void *, void **, ULONG, ULONG *);
+    HRESULT (WINAPI *selectItem)(const void *, UINT, const void *const *, DWORD);
+};
+
+static void winShellSymbol(HMODULE module, const char *name, void *slot) {
+    FARPROC symbol = GetProcAddress(module, name);
+    memcpy(slot, &symbol, sizeof(symbol));
 }
 
-static int winShellReveal(const unsigned short *full) {
-    typedef HRESULT (WINAPI *BtrcSHParseDisplayNameFn)(LPCWSTR, void *, void **, ULONG, ULONG *);
-    typedef HRESULT (WINAPI *BtrcSHOpenFolderAndSelectItemsFn)(const void *, UINT, const void *const *, DWORD);
-    typedef HRESULT (WINAPI *BtrcCoInitializeExFn)(LPVOID, DWORD);
-    typedef void (WINAPI *BtrcCoUninitializeFn)(void);
-    typedef void (WINAPI *BtrcCoTaskMemFreeFn)(LPVOID);
-
-    HMODULE ole = LoadLibraryW(L"ole32.dll");
-    HMODULE shell = LoadLibraryW(L"shell32.dll");
-    if (ole == NULL || shell == NULL) {
-        if (shell != NULL) FreeLibrary(shell);
-        if (ole != NULL) FreeLibrary(ole);
-        return 0;
+static bool winShellBind(struct WinDesktopApi *api, bool reveal) {
+    api->shell = LoadLibraryW(L"shell32.dll");
+    if (!api->shell) return false;
+    if (!reveal) {
+        winShellSymbol(api->shell, "ShellExecuteW", &api->open);
+        return api->open != NULL;
     }
-
-    FARPROC co_init_sym = GetProcAddress(ole, "CoInitializeEx");
-    FARPROC co_uninit_sym = GetProcAddress(ole, "CoUninitialize");
-    FARPROC co_free_sym = GetProcAddress(ole, "CoTaskMemFree");
-    FARPROC parse_sym = GetProcAddress(shell, "SHParseDisplayName");
-    FARPROC select_sym = GetProcAddress(shell, "SHOpenFolderAndSelectItems");
-
-    int ok = 0;
-    if (co_init_sym != NULL && co_uninit_sym != NULL && co_free_sym != NULL
-            && parse_sym != NULL && select_sym != NULL) {
-        BtrcCoInitializeExFn co_init_fn = NULL;
-        BtrcCoUninitializeFn co_uninit_fn = NULL;
-        BtrcCoTaskMemFreeFn co_free_fn = NULL;
-        BtrcSHParseDisplayNameFn parse_fn = NULL;
-        BtrcSHOpenFolderAndSelectItemsFn select_fn = NULL;
-        memcpy(&co_init_fn, &co_init_sym, sizeof(co_init_fn));
-        memcpy(&co_uninit_fn, &co_uninit_sym, sizeof(co_uninit_fn));
-        memcpy(&co_free_fn, &co_free_sym, sizeof(co_free_fn));
-        memcpy(&parse_fn, &parse_sym, sizeof(parse_fn));
-        memcpy(&select_fn, &select_sym, sizeof(select_fn));
-
-        HRESULT com_hr = co_init_fn(NULL, 0x2u | 0x4u);
-        int need_uninit = SUCCEEDED(com_hr) ? 1 : 0;
-        void *pidl = NULL;
-        if (SUCCEEDED(parse_fn(full, NULL, &pidl, 0ul, NULL)) && pidl != NULL) {
-            ok = SUCCEEDED(select_fn(pidl, 0u, NULL, 0ul)) ? 1 : 0;
-            co_free_fn(pidl);
-        }
-        if (need_uninit) co_uninit_fn();
-    }
-
-    FreeLibrary(shell);
-    FreeLibrary(ole);
-    return ok;
+    api->ole = LoadLibraryW(L"ole32.dll");
+    if (!api->ole) return false;
+    winShellSymbol(api->ole, "CoInitializeEx", &api->initialize);
+    winShellSymbol(api->ole, "CoUninitialize", &api->uninitialize);
+    winShellSymbol(api->ole, "CoTaskMemFree", &api->release);
+    winShellSymbol(api->shell, "SHParseDisplayName", &api->parse);
+    winShellSymbol(api->shell, "SHOpenFolderAndSelectItems", &api->selectItem);
+    return api->initialize && api->uninitialize && api->release && api->parse && api->selectItem;
 }
+
+static void winShellDrop(struct WinDesktopApi *api) {
+    if (api->shell) FreeLibrary(api->shell);
+    if (api->ole) FreeLibrary(api->ole);
+}
+
+static bool winShellOpen(struct WinDesktopApi *api, const unsigned short *path) {
+    return (INT_PTR)api->open(NULL, L"open", path, NULL, NULL, SW_SHOWNORMAL) > 32;
+}
+
+static bool winShellBegin(struct WinDesktopApi *api) { return SUCCEEDED(api->initialize(NULL, 0x2u | 0x4u)); }
+static void winShellEnd(struct WinDesktopApi *api) { api->uninitialize(); }
+static bool winShellParse(struct WinDesktopApi *api, const unsigned short *path, void **item) {
+    return SUCCEEDED(api->parse(path, NULL, item, 0, NULL));
+}
+static bool winShellSelect(struct WinDesktopApi *api, void *item) {
+    return SUCCEEDED(api->selectItem(item, 0, NULL, 0));
+}
+static void winShellRelease(struct WinDesktopApi *api, void *item) { api->release(item); }
 
 /* --- Executable resolution, PipeProcess, and BackgroundProcess --- */
 
@@ -382,32 +368,19 @@ static HANDLE winErrorLog(const unsigned short *path) {
     return file == INVALID_HANDLE_VALUE ? NULL : file;
 }
 
-static int winWrite(HANDLE handle, const char *bytes, int count) {
+static int winWriteBytes(HANDLE handle, const char *bytes, DWORD count) {
     DWORD written = 0;
-    return WriteFile(handle, bytes, (DWORD)count, &written, NULL) ? (int)written : -1;
+    return WriteFile(handle, bytes, count, &written, NULL) ? (int)written : -1;
 }
 
 static int winPeek(HANDLE handle) {
     DWORD available = 0;
-    if (PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL)) return available != 0;
-    DWORD reason = GetLastError();
-    return reason == ERROR_BROKEN_PIPE || reason == ERROR_PIPE_NOT_CONNECTED ? -1 : -2;
+    return PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL) ? available != 0 : -1;
 }
 
-static int winRead(HANDLE handle, unsigned char *bytes, int size) {
+static int winReadBytes(HANDLE handle, char *bytes, DWORD size) {
     DWORD got = 0;
-    if (ReadFile(handle, bytes, (DWORD)size, &got, NULL)) return (int)got;
-    DWORD reason = GetLastError();
-    return reason == ERROR_BROKEN_PIPE || reason == ERROR_HANDLE_EOF ? 0 : -2;
-}
-
-static int winWait(HANDLE process, int timeout_ms, int *code) {
-    DWORD result = WaitForSingleObject(process, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms);
-    if (result == WAIT_TIMEOUT) return 0;
-    if (result != WAIT_OBJECT_0) return -1;
-    DWORD status = 0;
-    if (code != NULL && GetExitCodeProcess(process, &status)) *code = (int)status;
-    return 1;
+    return ReadFile(handle, bytes, size, &got, NULL) ? (int)got : -1;
 }
 
 static SRWLOCK btrc_wos_bg_lock = SRWLOCK_INIT;
@@ -502,7 +475,12 @@ static bool winCreateSuspended(struct WinLaunch *launch, struct WinStreams *stre
     struct WinChild *child, void **thread);
 #define winClose btrc_wos_close
 #define winFullPath btrc_wos_full_path
+#define winWrite(handle, span) winWriteBytes(handle, (span).data, (DWORD)(span).length)
+#define winRead(handle, span) winReadBytes(handle, (span).data, (DWORD)(span).length)
 #include "Win32ProcessPolicy.generated.h"
+#undef winRead
+#undef winWrite
+_Static_assert(WOS_PIPE_DISCONNECTED == ERROR_PIPE_NOT_CONNECTED, "Win32 pipe status");
 #undef winFullPath
 #undef winClose
 
@@ -530,7 +508,8 @@ char *__btrc_win_hostname(void) {
 }
 
 int __btrc_win_desktop_open(const char *path, int reveal) {
-    return winDesktopOpen(path, reveal != 0);
+    struct WinDesktopApi api = {0};
+    return winDesktopOpen(&api, path, reveal != 0);
 }
 
 size_t __btrc_win_preferred_languages(char *buf, size_t cap) {

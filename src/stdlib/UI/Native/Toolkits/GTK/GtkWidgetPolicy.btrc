@@ -35,6 +35,7 @@ struct BtrcShimControl {
 	double fontSize;
 	bool fontBold;
 	bool tabularDigits;
+	char* colorRule;
 	bool colored;
 	struct GdkRGBA color;
 	bool accented;
@@ -53,7 +54,6 @@ struct BtrcShimControl {
 };
 
 @noThrow void reportFocus(struct BtrcShimControl* control);
-@noThrow void restyleSlider(struct BtrcShimControl* slider);
 @noThrow void watchSelectRow(void* row, void* list);
 @noThrow void connectText(struct BtrcShimControl* control);
 @noThrow void connectSwitch(struct BtrcShimControl* control);
@@ -93,7 +93,6 @@ struct BtrcShimControl {
 @noThrow bool btrcGtkPush(const struct BtrcShimEvent* event, const char* text);
 @noThrow struct BtrcShimControl* btrcGtkControlNew(unsigned int id, void* widget);
 @noThrow void releaseState(struct BtrcShimControl* control);
-@noThrow void removeRule(struct BtrcShimControl* control);
 @noThrow void g_object_unref(void* object);
 @noThrow void* g_object_get_data(void* object, const char* key);
 @noThrow void* G_OBJECT(void* object);
@@ -344,6 +343,94 @@ struct GdkRGBA rgbaOf(int red, int green, int blue, int alpha) {
 	return color;
 }
 
+@noThrow void* controlRules();
+@noThrow void** ruleItems(void* rules);
+@noThrow unsigned int ruleCount(void* rules);
+@noThrow void applyControlSheet(void* sheet);
+@noThrow void g_ptr_array_add(void* rules, void* rule);
+@noThrow bool g_ptr_array_remove_fast(void* rules, void* rule);
+@noThrow void* g_string_new(const char* text);
+@noThrow void* g_string_append(void* buffer, const char* text);
+@noThrow char* g_string_free(void* buffer, bool releaseText);
+@noThrow char* className(struct BtrcShimControl* control);
+@noThrow char* gdk_rgba_to_string(const struct GdkRGBA* color);
+
+// GTK 4 uses a display-wide sheet. Each rule targets a unique class, so
+// removing a rule can move the last one into the vacated position.
+@noThrow
+void setControlRule(struct BtrcShimControl* control, char* replacement) {
+	if (control->colorRule == null && replacement == null) { return; }
+	void* rules = controlRules();
+	if (control->colorRule != null) { g_ptr_array_remove_fast(rules, control->colorRule); }
+	control->colorRule = replacement;
+	if (replacement != null) { g_ptr_array_add(rules, replacement); }
+	Span<void*> entries = Span(ruleItems(rules), (size_t)ruleCount(rules));
+	void* sheet = g_string_new(null);
+	for (size_t index = 0; index < entries.length; index++) {
+		const char* rule = (const char*)entries.getOr(index, null);
+		if (rule != null) { g_string_append(sheet, rule); }
+	}
+	applyControlSheet(sheet);
+	g_string_free(sheet, true);
+}
+
+// Updating an unchanged color must not invalidate the entire display.
+@noThrow
+bool updateControlColor(bool* enabled, struct GdkRGBA* stored, bool custom, struct GdkRGBA color) {
+	if (*enabled == custom && (!custom || (stored->red == color.red && stored->green == color.green &&
+			stored->blue == color.blue && stored->alpha == color.alpha))) { return false; }
+	*enabled = custom;
+	*stored = color;
+	return true;
+}
+
+@noThrow
+void appendControlColor(void* rule, const char* name, const char* selector, const char* color) {
+	g_string_append(rule, ".");
+	g_string_append(rule, name);
+	g_string_append(rule, selector);
+	g_string_append(rule, color);
+	g_string_append(rule, "; }");
+}
+
+@noThrow
+void btrcShimSpinnerSetColor(struct BtrcShimControl* spinner, bool custom, int red, int green, int blue, int alpha) {
+	if (!updateControlColor(&spinner->colored, &spinner->color, custom, rgbaOf(red, green, blue, alpha))) { return; }
+	if (!custom) { setControlRule(spinner, null); return; }
+	char* name = className(spinner);
+	gtk_widget_add_css_class(spinner->widget, name);
+	void* rule = g_string_new(null);
+	char* color = gdk_rgba_to_string(&spinner->color);
+	appendControlColor(rule, name, " { color: ", color);
+	g_free(color);
+	g_free(name);
+	setControlRule(spinner, g_string_free(rule, false));
+}
+
+@noThrow
+void restyleSlider(struct BtrcShimControl* slider) {
+	if (!slider->accented && !slider->tracked) { setControlRule(slider, null); return; }
+	char* name = className(slider);
+	gtk_widget_add_css_class(slider->widget, name);
+	void* rule = g_string_new(null);
+	if (slider->accented) {
+		char* color = gdk_rgba_to_string(&slider->accent);
+		g_string_append(rule, "scale");
+		appendControlColor(rule, name, " highlight { background-color: ", color);
+		g_string_append(rule, "scale");
+		appendControlColor(rule, name, " slider { background-color: ", color);
+		g_free(color);
+	}
+	if (slider->tracked) {
+		char* color = gdk_rgba_to_string(&slider->track);
+		g_string_append(rule, "scale");
+		appendControlColor(rule, name, " trough { background-color: ", color);
+		g_free(color);
+	}
+	g_free(name);
+	setControlRule(slider, g_string_free(rule, false));
+}
+
 @noThrow
 void* fontAttributes(double size, bool bold, bool entry) {
 	void* attributes = pango_attr_list_new();
@@ -381,7 +468,7 @@ void btrcShimControlDestroy(struct BtrcShimControl* control) {
 	control->destroyed = true;
 	control->state = null;
 	control->window = null;
-	removeRule(control);
+	setControlRule(control, null);
 	void* slot = control->slot;
 	if (slot == null) {
 		// The view has already detached this part.
@@ -733,16 +820,16 @@ bool configureSliderRange(struct SliderRange* range, double lower, double upper,
 
 @noThrow
 void btrcShimSliderSetAccentColor(struct BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
-	slider->accented = custom;
-	slider->accent = rgbaOf(red, green, blue, alpha);
-	restyleSlider(slider);
+	if (updateControlColor(&slider->accented, &slider->accent, custom, rgbaOf(red, green, blue, alpha))) {
+		restyleSlider(slider);
+	}
 }
 
 @noThrow
 void btrcShimSliderSetTrackColor(struct BtrcShimControl* slider, bool custom, int red, int green, int blue, int alpha) {
-	slider->tracked = custom;
-	slider->track = rgbaOf(red, green, blue, alpha);
-	restyleSlider(slider);
+	if (updateControlColor(&slider->tracked, &slider->track, custom, rgbaOf(red, green, blue, alpha))) {
+		restyleSlider(slider);
+	}
 }
 
 @noThrow

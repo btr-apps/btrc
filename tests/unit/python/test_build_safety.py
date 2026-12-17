@@ -572,7 +572,9 @@ def test_macos_shell_supplies_the_native_provider_and_proof_sdks():
     darwin_packages = flake.split("pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [", 1)[1].split("]", 1)[0]
     darwin_environment = shell.split("lib.optionalAttrs isDarwin {", 1)[1].split("} //", 1)[0]
 
-    assert "pugixml sqlite.dev" in darwin_packages
+    assert "pugixml" in darwin_packages.split()
+    wrapper = flake.split("nativePlan = pkgs.writeShellApplication {", 1)[1].split("nativeHeaderReader =", 1)[0]
+    assert "lib.optionalString isDarwin" not in wrapper
     assert 'BTRC_NATIVE_PROVIDER_CC = "${pkgs.llvmPackages_21.stdenv.cc}/bin/clang";' in darwin_environment
     assert 'BTRC_NATIVE_PROVIDER_CXX = "${pkgs.llvmPackages_21.stdenv.cc}/bin/clang++";' in darwin_environment
     # The reader is built against the same drivers it accepts as a provider.

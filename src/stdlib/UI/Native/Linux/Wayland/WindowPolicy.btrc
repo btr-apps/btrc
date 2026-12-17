@@ -15,13 +15,34 @@ void* memmove(void* destination, const void* source, size_t count);
 @noThrow size_t strlen(const char* text);
 @noThrow char* strdup(const char* text);
 
-@noThrow bool btrcWaylandQueueEvent(struct BtrcWaylandDisplay* display, struct BtrcShimEvent event);
+@noThrow bool acceptsEvent(struct BtrcWaylandDisplay* d, const struct BtrcShimEvent* event);
+@noThrow bool windowFilterModal(struct BtrcWaylandDisplay* d, const struct BtrcShimEvent* event, bool* consumed);
+@noThrow bool windowDispatchInput(struct BtrcWaylandDisplay* d, const struct BtrcShimEvent* event, bool* handled);
+@noThrow void windowQueueLock(struct BtrcWaylandDisplay* d);
+@noThrow void windowQueueUnlock(struct BtrcWaylandDisplay* d);
+@noThrow void windowDestroyLock(struct BtrcWaylandDisplay* d);
+@noThrow struct BtrcWaylandDisplay* windowAllocateDisplay();
+@noThrow void windowProtocolError();
+@noThrow int windowServiceAccessibility(struct BtrcWaylandDisplay* d, int* timeout);
+@noThrow void windowReleaseCursor(struct BtrcWaylandWindow* w);
+@noThrow struct BtrcWaylandWire* btrcWaylandConnect();
+@noThrow bool btrcWaylandRoundtrip(struct BtrcWaylandWire* wire, int timeout);
+@noThrow void btrcWaylandDisconnect(struct BtrcWaylandWire* wire);
+@noThrow int btrcWaylandPoll(struct BtrcWaylandWire* wire, int timeout);
+@noThrow bool btrcWaylandWake(struct BtrcWaylandWire* wire);
+@noThrow const char* btrcWaylandError(const struct BtrcWaylandWire* wire);
+@noThrow int btrcWaylandRepeatTimeout(struct BtrcWaylandDisplay* d, int timeout);
+@noThrow int btrcWaylandSendRepeats(struct BtrcWaylandDisplay* d);
+@noThrow void btrcWaylandClipboardTransfers(struct BtrcWaylandDisplay* d);
+@noThrow void btrcWaylandClipboardStop(struct BtrcWaylandDisplay* d);
+@noThrow void btrcWaylandSeatsClose(struct BtrcWaylandDisplay* d);
+@noThrow void btrcWaylandSeatForget(struct BtrcWaylandDisplay* d, struct BtrcWaylandWindow* w);
+
 @noThrow void btrcWaylandSeatRequestMode(struct BtrcWaylandWindow* window, int mode, bool on);
 @noThrow bool btrcWaylandWindowCursorRescale(struct BtrcWaylandWindow* window);
 @noThrow bool btrcWaylandSeatsDeactivated(struct BtrcWaylandDisplay* display, struct BtrcWaylandWindow* window);
 @noThrow void btrcWaylandUpdateTextInputs(struct BtrcWaylandWindow* window, bool reset);
 @noThrow void btrcWaylandWindowDidMap(struct BtrcWaylandWindow* window);
-@noThrow void btrcWaylandWindowDestroy(struct BtrcWaylandWindow* window);
 @noThrow size_t btrcWaylandFrameCapacity(size_t capacity, size_t size);
 @noThrow bool btrcWaylandEnableGPUWire(struct BtrcWaylandWire* wire);
 @noThrow uint32_t btrcWaylandUint(struct BtrcWaylandEvent* event);
@@ -93,7 +114,8 @@ enum {
 	WINDOW_IMAGE_DESCRIPTION,
 	WINDOW_IMAGE_INFO,
 	WINDOW_BUFFER,
-	WINDOW_BUFFER_POOL
+	WINDOW_BUFFER_POOL,
+	WINDOW_REGISTRY
 };
 
 enum {
@@ -453,8 +475,26 @@ struct BtrcWindowRing {
 	int count;
 };
 
+enum { WINDOW_EVENT_CAPACITY = 65536 };
+
+struct BtrcWaylandEventQueue {
+	struct BtrcWindowRing ring;
+	struct BtrcShimEvent events[WINDOW_EVENT_CAPACITY];
+};
+
 @noThrow
-int windowEventLimit(bool direct) { return direct ? 16384 : 65536; }
+struct BtrcWaylandEventQueue* newEventQueue() {
+	struct BtrcWaylandEventQueue* queue = (struct BtrcWaylandEventQueue*)malloc(sizeof(struct BtrcWaylandEventQueue));
+	if (queue != null) {
+		queue->ring.head = 0;
+		queue->ring.count = 0;
+	}
+	return queue;
+}
+
+// Direct producers leave room for compositor and input events.
+@noThrow
+int windowEventLimit(bool direct) { return direct ? 16384 : WINDOW_EVENT_CAPACITY; }
 
 @noThrow
 int windowEventIndex(const struct BtrcWindowRing* queue, int offset) {
@@ -490,8 +530,7 @@ bool windowMergeMotion(bool absolute, bool relative, float* x, float* y, float n
 	return true;
 }
 
-// Keep the queue lock and text ownership in the host. Only consecutive
-// motion for the same window can share a slot.
+// Only consecutive motion for the same window can share a slot.
 @noThrow
 bool windowCoalesce(struct BtrcShimEvent* last, const struct BtrcShimEvent* event) {
 	if (event->type != last->type || event->window != last->window) { return false; }
@@ -502,15 +541,23 @@ bool windowCoalesce(struct BtrcShimEvent* last, const struct BtrcShimEvent* even
 	return true;
 }
 
+// A wrapped queue has two contiguous runs. Visit only occupied slots.
+@noThrow
+int windowCountRun(Span<const struct BtrcShimEvent> events, unsigned int first, unsigned int last) {
+	int count = 0;
+	for event in events {
+		if (event.type >= first && event.type <= last) { count++; }
+	}
+	return count;
+}
+
 @noThrow
 int windowCountEvents(const struct BtrcWindowRing* ring, const struct BtrcShimEvent* events,
 	unsigned int first, unsigned int last) {
-	int count = 0;
-	for (int i = 0; i < ring->count; i++) {
-		unsigned int type = events[windowEventIndex(ring, i)].type;
-		if (type >= first && type <= last) { count++; }
-	}
-	return count;
+	int length = WINDOW_EVENT_CAPACITY - ring->head;
+	if (length > ring->count) { length = ring->count; }
+	return windowCountRun(Span(events + ring->head, (size_t)length), first, last) +
+		windowCountRun(Span(events, (size_t)(ring->count - length)), first, last);
 }
 
 @noThrow
@@ -523,6 +570,90 @@ bool windowRouteInput(const struct BtrcShimEvent* event) {
 bool windowDeliveredValue(const struct BtrcShimEvent* event) {
 	return event->data2 == 1 && (event->type == BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED ||
 		(event->type == BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED && event->data1 == BTRC_SHIM_SLIDER_ASSISTIVE_VALUE));
+}
+
+@noThrow
+bool appendEvent(struct BtrcWaylandDisplay* d, struct BtrcShimEvent event, const char* text, bool direct) {
+	char* copy = text != null ? strdup(text) : null;
+	if (text != null && copy == null) { return false; }
+	windowQueueLock(d);
+	if (d->queue == null) { d->queue = newEventQueue(); }
+	struct BtrcWaylandEventQueue* queue = d->queue;
+	bool merged = false;
+	if (queue != null && !direct && queue->ring.count > 0) {
+		int last = windowEventIndex(&queue->ring, queue->ring.count - 1);
+		merged = windowCoalesce(&queue->events[last], &event);
+	}
+	int index = queue != null && !merged ? windowEventReserve(&queue->ring, direct) : -1;
+	if (index >= 0) {
+		if (event.timestampNs == 0ULL) { event.timestampNs = monotonicTicksNS(); }
+		event.text = copy;
+		queue->events[index] = event;
+	}
+	windowQueueUnlock(d);
+	if (index < 0) { free(copy); }
+	return merged || index >= 0;
+}
+
+@noThrow
+bool btrcWaylandQueueEvent(struct BtrcWaylandDisplay* d, struct BtrcShimEvent event) {
+	if (!acceptsEvent(d, &event)) { return true; }
+	if (event.type == BTRC_SHIM_EVENT_CONTROL_TEXT_CHANGED) { windowAccessibilityChanged(d); }
+	if (event.type != BTRC_SHIM_EVENT_USER && event.type != BTRC_SHIM_EVENT_WINDOW_EXPOSED) { d->arrivals++; }
+	bool consumed = false;
+	if (!windowFilterModal(d, &event, &consumed)) { d->failed = true; return false; }
+	if (consumed) { return true; }
+	if (windowRouteInput(&event) && !windowDispatchInput(d, &event, &consumed)) { d->failed = true; return false; }
+	if (consumed || appendEvent(d, event, event.text, false)) { return true; }
+	d->failed = true;
+	return false;
+}
+
+@noThrow
+bool btrcWaylandDisplayPushDirect(struct BtrcWaylandDisplay* d, const struct BtrcShimEvent* event, const char* text) {
+	if (d == null || event == null || !acceptsEvent(d, event) || !appendEvent(d, *event, text, true)) { return false; }
+	btrcWaylandDisplayWake(d);
+	return true;
+}
+
+@noThrow
+int btrcWaylandDisplayQueued(struct BtrcWaylandDisplay* d, unsigned int firstType, unsigned int lastType) {
+	if (d == null) { return 0; }
+	windowQueueLock(d);
+	const struct BtrcWaylandEventQueue* queue = d->queue;
+	int count = queue != null ? windowCountEvents(&queue->ring, queue->events, firstType, lastType) : 0;
+	windowQueueUnlock(d);
+	return count;
+}
+
+@noThrow
+void btrcWaylandDisplayFlush(struct BtrcWaylandDisplay* d) {
+	if (d == null) { return; }
+	windowQueueLock(d);
+	struct BtrcWaylandEventQueue* queue = d->queue;
+	d->queue = null;
+	windowQueueUnlock(d);
+	if (queue == null) { return; }
+	while (queue->ring.count > 0) {
+		int index = windowEventTake(&queue->ring);
+		free((char*)queue->events[index].text);
+	}
+	free(queue);
+}
+
+@noThrow
+bool btrcWaylandDisplayPop(struct BtrcWaylandDisplay* d, struct BtrcShimEvent* event) {
+	if (event == null) { return false; }
+	windowQueueLock(d);
+	struct BtrcWaylandEventQueue* queue = d->queue;
+	int index = queue != null ? windowEventTake(&queue->ring) : -1;
+	if (index >= 0) { *event = queue->events[index]; }
+	windowQueueUnlock(d);
+	if (index < 0) { return false; }
+	free(d->lastText);
+	d->lastText = (char*)event->text;
+	if (windowDeliveredValue(event)) { d->accessibilityValuePending = false; }
+	return true;
 }
 
 @noThrow
@@ -2315,4 +2446,90 @@ void windowReleaseSurface(struct BtrcWaylandWindow* w) {
 	free(w->keptPixels);
 	free(w->title);
 	free(w);
+}
+
+@noThrow
+void btrcWaylandWindowDestroy(struct BtrcWaylandWindow* w) {
+	if (w == null) { return; }
+	windowDetach(w);
+	btrcWaylandSeatForget(w->display, w);
+	w->displayFrameActive = false;
+	windowCancelFrames(w);
+	windowReleaseCursor(w);
+	windowReleaseSurface(w);
+}
+
+@noThrow
+void btrcWaylandDisplayClose(struct BtrcWaylandDisplay* d) {
+	if (d == null) { return; }
+	while (d->windows != null) { btrcWaylandWindowDestroy(d->windows); }
+	while (d->outputs != null) { removeOutput(d, d->outputs->name); }
+	destroyRequest(d->wire, d->colorManager, 0);
+	destroyRequest(d->wire, d->effectManager, 0);
+	btrcWaylandRetire(d->wire, d->blurManager);
+	destroyRequest(d->wire, d->fractionalScaleManager, 0);
+	destroyRequest(d->wire, d->viewporter, 0);
+	btrcWaylandSeatsClose(d);
+	destroyRequest(d->wire, d->pointerConstraints, 0);
+	destroyRequest(d->wire, d->relativePointerManager, 0);
+	destroyRequest(d->wire, d->shortcutsInhibitManager, 0);
+	btrcWaylandClipboardStop(d);
+	btrcWaylandDisplayFlush(d);
+	free(d->lastText);
+	btrcWaylandDisconnect(d->wire);
+	windowDestroyLock(d);
+	free(d);
+}
+
+@noThrow
+struct BtrcWaylandDisplay* btrcWaylandDisplayOpen() {
+	struct BtrcWaylandDisplay* d = windowAllocateDisplay();
+	if (d == null) { return null; }
+	d->wire = btrcWaylandConnect();
+	if (d->wire == null) { windowDestroyLock(d); free(d); return null; }
+	d->queue = newEventQueue();
+	if (d->queue == null) {
+		btrcWaylandDisconnect(d->wire);
+		windowDestroyLock(d);
+		free(d);
+		return null;
+	}
+	d->registry = windowObject(d->wire, d, WINDOW_REGISTRY);
+	if (d->registry == 0U || !windowSendId(d->wire, 1U, 1U, d->registry) || !btrcWaylandRoundtrip(d->wire, 5000) ||
+		d->compositor == 0U || d->shm == 0U || d->shell == 0U || !btrcWaylandRoundtrip(d->wire, 5000) ||
+		(d->colorManager != 0U && !btrcWaylandRoundtrip(d->wire, 5000))) {
+		btrcWaylandDisplayClose(d);
+		windowProtocolError();
+		return null;
+	}
+	return d;
+}
+
+@noThrow
+int btrcWaylandDisplayPoll(struct BtrcWaylandDisplay* d, int timeout) {
+	if (d->failed) { return -1; }
+	// An assistive action may finish the wait without a queued event.
+	int dispatched = windowServiceAccessibility(d, &timeout);
+	int result = btrcWaylandPoll(d->wire, btrcWaylandRepeatTimeout(d, dispatched != 0 ? 0 : timeout));
+	if (result < 0) { return -1; }
+	if (result == 2) {
+		struct BtrcShimEvent wake = {};
+		wake.type = BTRC_SHIM_EVENT_USER;
+		if (!btrcWaylandQueueEvent(d, wake)) { return -1; }
+	}
+	btrcWaylandClipboardTransfers(d);
+	int repeated = btrcWaylandSendRepeats(d);
+	if (repeated < 0) { return repeated; }
+	if (result != 0) { return result; }
+	return repeated != 0 ? repeated : dispatched;
+}
+
+@noThrow
+bool btrcWaylandDisplayWake(struct BtrcWaylandDisplay* d) {
+	return btrcWaylandWake(d->wire);
+}
+
+@noThrow
+const char* btrcWaylandDisplayError(struct BtrcWaylandDisplay* d) {
+	return d->failed ? "Wayland window or event allocation failed" : btrcWaylandError(d->wire);
 }
