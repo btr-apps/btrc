@@ -24,11 +24,14 @@ system's own takes hours to notice a dead peer. `setUnacknowledgedTimeout`
 drops a connection whose sent data stays unacknowledged, so a write to a peer
 that is gone fails.
 
-`Sockets.h` holds the SDK includes and two small functions for those options,
-whose names differ between Linux and Apple's systems. The typed binding imports
-them and what the hosted ABI does not carry: `getaddrinfo`, `freeaddrinfo`,
-`addrinfo` and `TCP_NODELAY`. glibc declares the resolver only under a feature macro, so the
-manifest defines `_GNU_SOURCE` on Linux.
+On the Unix systems every provider calls the SDK through `Unix/UnixSocket.btrc`,
+which retries `EINTR` and turns each failure into a byte count, "would block"
+or "failed". The option names that differ between Linux and Apple's systems
+live in `Linux/TCPTuning.btrc` and `Apple/TCPTuning.btrc`. `Unix/Sockets.h`
+only selects the SDK declarations, plus scalar adapters for the `sockaddr_in`
+records, the `getaddrinfo` list, `SO_ERROR` and `socketpair` that no binding
+projection expresses yet. glibc declares the resolver only under a feature
+macro, so the manifest defines `_GNU_SOURCE` on Linux.
 
 Linux, macOS, iOS, iPadOS, Android, and Windows all have socket providers (BSD sockets on Unix, Winsock on Windows).
 IPv6 is not covered.
