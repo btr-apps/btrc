@@ -1,8 +1,5 @@
 //! Converts between owned BTRC UTF-8 strings and native AppKit strings on macOS.
 
-import Library.Media.Realtime.OwnedBuffer;
-import Library.Core.Text.Strings;
-
 /// Copies UTF-8 values across the native string boundary; never exposes a
 /// pointer whose lifetime depends on an autorelease pool.
 ///
@@ -22,22 +19,23 @@ import Library.Core.Text.Strings;
 /// ```
 class AppKitText {
 	/// Returns a native AppKit string representation of BTRC text.
+	///
+	/// @throws when the text is not valid UTF-8 or holds a NUL
 	class NSString nativeValue(string text) {
-		var bytes = new OwnedBuffer<char>((size_t)text.length + (size_t)1);
-		if (!bytes.opened()) { throw "Cannot allocate native text"; }
-		strcpy(bytes.borrow(), text);
-		var native = NSString.stringWithUTF8String(bytes.borrow());
+		var native = NSString.stringWithUTF8String(text);
 		if (native == null) { throw "Native text is not valid UTF-8"; }
 		return native;
 	}
 
 	/// Copies native AppKit text into an owned BTRC string.
+	///
+	/// @throws when the text cannot be encoded as UTF-8
 	class string ownedValue(NSString text) {
 		unsigned long length = text.lengthOfBytesUsingEncoding(NSUTF8StringEncoding);
 		// AppKit reports 0 when the text cannot be encoded or exceeds its limit.
 		if (length == 0UL && text.length() != 0UL) { throw "Native text is not representable as UTF-8"; }
-		var bytes = new OwnedBuffer<char>((size_t)length + (size_t)1);
-		if (!bytes.opened() || !text.getCString(bytes.borrow(), length + 1UL, NSUTF8StringEncoding)) { throw "Cannot read native text"; }
-		return Strings.copy(bytes.borrow());
+		string? copied = text.getCString(length + 1UL, NSUTF8StringEncoding);
+		if (copied == null) { throw "Cannot read native text"; }
+		return copied;
 	}
 }

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the C entry points of the realtime worker pool that RealtimeWorkerPool.btrc binds and realtime C callers use. */
 #ifndef BTRC_REALTIME_WORKER_POOL_H
 #define BTRC_REALTIME_WORKER_POOL_H
 
@@ -78,6 +79,13 @@ void btrcRealtimePoolLeaveWorkgroup(BtrcRealtimePool pool);
 int btrcRealtimePoolWorkgroup(BtrcRealtimePool pool);
 void btrcRealtimePoolClose(BtrcRealtimePool pool);
 
+/* Control thread, after open: what a system service (RealtimeKit on Linux)
+ * needs to promote the workers SCHED_FIFO refused. ThreadId is the kernel id
+ * of a worker that has begun, else 0 (and 0 on every other system). */
+int btrcRealtimePoolWorkerThreadId(BtrcRealtimePool pool, int index);
+int btrcRealtimePoolWorkerPromoted(BtrcRealtimePool pool, int index);
+void btrcRealtimePoolMarkPromoted(BtrcRealtimePool pool, int index);
+
 /* Offline compatibility entry. Zero waits for every worker, so this entry
  * must not be used by a realtime callback. */
 int btrcRealtimePoolRun(BtrcRealtimePool pool, BtrcRealtimeGraph graph, int level, BtrcRealtimeTask task, void *context, long long timeoutNanoseconds);
@@ -92,6 +100,11 @@ long long btrcRealtimeNowNanoseconds(void);
 /* Clock identifiers and CPU accounting records belong to the target ABI. */
 long long btrcRealtimeMonotonicNanoseconds(void);
 long long btrcRealtimeCpuNanoseconds(int process);
+
+/* Linux only, control thread: sets the SIGXCPU guard again after a service
+ * changed RLIMIT_RTTIME, and the calling thread's kernel id. */
+void btrcRealtimeGuardCpuLimit(void);
+int btrcRealtimeCurrentThreadId(void);
 
 /* Any thread. */
 int btrcRealtimePromoteCurrentThread(long long periodNanoseconds);

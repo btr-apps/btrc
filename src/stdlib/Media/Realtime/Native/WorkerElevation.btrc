@@ -1,0 +1,16 @@
+//! No system service grants realtime scheduling here: macOS, iOS and Windows
+//! promote each worker on the worker itself, Android has no such service and
+//! a web build has no workers.
+
+/// Realtime scheduling granted by a system service.
+class WorkerElevation {
+	/// @returns one false entry per id: nothing is promoted
+	class Vector<bool> promote(Vector<int> threadIds) {
+		Vector<bool> none = [];
+		for (int index = 0; index < threadIds.length; index++) { none.push(false); }
+		return none;
+	}
+
+	/// @returns false: nothing is promoted
+	class bool promoteCurrentThread() { return false; }
+}

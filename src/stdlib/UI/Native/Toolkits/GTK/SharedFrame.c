@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 /* Shared frame views of the GTK toolkit (SharedFrame.h): frames another
  * process renders, received as dma-bufs over the BTF1 datagram socket
  * (Linux/DmaBufReceiver.h) and shown as GDK dma-buf textures in a picture

@@ -1,0 +1,679 @@
+//! File and directory pickers and downloads. Chosen files are copied into
+//! the module's file system under `/tmp/btrc-uploads/<n>/`, so the program
+//! reads them with `Library.System.FileSystem`. A save picker hands out a
+//! path under `/tmp/btrc-downloads/<n>/`; once the program has written it,
+//! `download` sends it to the file the user chose, or as a browser download.
+//!
+//! The File System Access pickers come first and `<input type="file">`
+//! stands in where they are missing. Each request is a task that awaits one
+//! browser promise at a time; a blocking request waits for the task to end,
+//! and a non-blocking one queues `BTRC_WEB_DOM_EVENT_FILE_PICKER_DONE` or
+//! `BTRC_WEB_DOM_EVENT_DIRECTORY_PICKER_DONE` with its id.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.System.FileSystem;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+
+/// How deep a chosen directory is copied.
+const int WEB_PICKER_MAX_DEPTH = 16;
+
+/// The promise a picker task is waiting for.
+const int WEB_PICK_NONE = 0;
+const int WEB_PICK_OPEN = 1;
+const int WEB_PICK_SAVE = 2;
+const int WEB_PICK_DIRECTORY = 3;
+const int WEB_PICK_FILE = 4;
+const int WEB_PICK_BUFFER = 5;
+const int WEB_PICK_ENTRY = 6;
+const int WEB_PICK_INPUT = 7;
+
+/// A directory being copied: its entries and where they go.
+class WebPickerFolder {
+	public JSRef entries;
+	public string path;
+	public int depth;
+
+	public WebPickerFolder(JSRef entries, string path, int depth) {
+		self.entries = entries;
+		self.path = path;
+		self.depth = depth;
+	}
+}
+
+/// A file the user chose that a save picker returned, kept until the
+/// program writes it and calls `download`.
+class WebSaveTarget {
+	public JSRef? handle;
+	public bool flushed = false;
+
+	public WebSaveTarget(JSRef? handle) { self.handle = handle; }
+}
+
+/// One picker request from start to its answer.
+class WebPickerTask implements IJSReceiver {
+	private WebPickers _pickers;
+	private int _id;
+	private int _control;
+	private bool _notify;
+	private string _defaultName;
+	private JSRef? _types = null;
+	private string _accept = "";
+	private int _channel;
+	private int _awaiting = WEB_PICK_NONE;
+	private bool _cancelled = false;
+	public int state = BTRC_WEB_DOM_PICKER_PENDING;
+	public Vector<string> paths = [];
+	public string error = "";
+
+	/* Copying files: the files or handles left, where they go and where the
+	 * current one goes. */
+	private JSRef? _sources = null;
+	private int _next = 0;
+	private string _base = "";
+	private string _target = "";
+	private string _root = "";
+	private bool _fromInput = false;
+	private bool _inputDirectory = false;
+	private JSRef? _input = null;
+	private Vector<JSListener> _listeners = [];
+	private Vector<WebPickerFolder> _folders = [];
+
+	public WebPickerTask(WebPickers pickers, int id, int control, bool notify, string defaultName, string filters) {
+		self._pickers = pickers;
+		self._id = id;
+		self._control = control;
+		self._notify = notify;
+		self._defaultName = defaultName;
+		self._channel = JSHost.open(self);
+		if (control != 3 && !filters.isEmpty()) { self.prepareTypes(filters); }
+	}
+
+	public int id() { return self._id; }
+
+	/// A directory request, which is reported as a directory picker.
+	public bool isDirectory() { return self._control == 3; }
+
+	public bool finished() { return self.state != BTRC_WEB_DOM_PICKER_PENDING; }
+
+	/* The pickers' `types` list and the input's `accept` from normalized
+	 * filters: one `label<TAB>.ext,.ext` per line. */
+	private void prepareTypes(string filters) {
+		var types = JSRef.newArray();
+		Vector<string> accept = [];
+		int count = 0;
+		for line in Strings.split(filters, "\n") {
+			var parts = Strings.split(line, "\t");
+			if (parts.length < 2) { continue; }
+			var extensions = JSRef.newArray();
+			int index = 0;
+			for extension in Strings.split(parts.get(1), ",") { extensions.setAt(index++, JSRef.fromText(extension)); }
+			var mime = JSRef.newObject();
+			mime.set("application/octet-stream", extensions);
+			var type = JSRef.newObject();
+			type.setText("description", parts.get(0));
+			type.set("accept", mime);
+			types.setAt(count++, type);
+			accept.push(parts.get(1));
+		}
+		if (count > 0) { self._types = types; }
+		self._accept = accept.join(",");
+	}
+
+	/// Opens the browser's picker.
+	public void start() {
+		var window = JSRef.global();
+		if (self._control == 3) {
+			if (window.has("showDirectoryPicker")) {
+				self.await(window.call("showDirectoryPicker").tryValue(), WEB_PICK_DIRECTORY);
+				return;
+			}
+			self.openInput(true, true, "");
+			return;
+		}
+		if (self._control == 6) {
+			self._base = f"/tmp/btrc-downloads/{self._pickers.nextDownload()}";
+			FileSystem.mkdirp(self._base);
+			if (window.has("showSaveFilePicker")) {
+				var options = JSRef.newObject();
+				if (!self._defaultName.isEmpty()) { options.setText("suggestedName", self._defaultName); }
+				var types = self._types;
+				if (types != null) { options.set("types", types); }
+				self.await(window.call("showSaveFilePicker").ref(options).tryValue(), WEB_PICK_SAVE);
+				return;
+			}
+			string path = self._base + "/" + WebPickers.cleanName(self._defaultName.isEmpty() ? "download.bin" : self._defaultName);
+			self._pickers.keepSaveTarget(path, null);
+			self.finish(BTRC_WEB_DOM_PICKER_SELECTED, [path], "");
+			return;
+		}
+		bool multiple = self._control == 2;
+		if (window.has("showOpenFilePicker")) {
+			var options = JSRef.newObject();
+			options.setFlag("multiple", multiple);
+			var types = self._types;
+			if (types != null) { options.set("types", types); }
+			self.await(window.call("showOpenFilePicker").ref(options).tryValue(), WEB_PICK_OPEN);
+			return;
+		}
+		self.openInput(false, multiple, self._accept);
+	}
+
+	private void await(JSRef? promise, int step) {
+		if (promise == null) {
+			self.finish(BTRC_WEB_DOM_PICKER_FAILED, [], "The browser refused to open the picker");
+			return;
+		}
+		self._awaiting = step;
+		JSHost.settle(promise, self._channel);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		if (kind == JS_EVENT) { return self.inputEvent(value); }
+		int step = self._awaiting;
+		self._awaiting = WEB_PICK_NONE;
+		if (self._cancelled || self.finished()) {
+			self.closeChannel();
+			return JS_HANDLED;
+		}
+		if (kind == JS_REJECTED) {
+			if (JSHostError.name(value) == "AbortError") { self.finish(BTRC_WEB_DOM_PICKER_CANCELLED, [], ""); }
+			else { self.finish(BTRC_WEB_DOM_PICKER_FAILED, [], WebPickers.message(value)); }
+			return JS_WAKE;
+		}
+		try {
+			self.advance(step, value);
+		} catch (string failure) {
+			self.finish(BTRC_WEB_DOM_PICKER_FAILED, [], failure);
+		}
+		return JS_WAKE;
+	}
+
+	private void advance(int step, JSRef value) {
+		if (step == WEB_PICK_SAVE) {
+			string name = value.text("name") ?? "";
+			if (name.isEmpty()) { name = self._defaultName.isEmpty() ? "download.bin" : self._defaultName; }
+			string path = self._base + "/" + WebPickers.cleanName(name);
+			self._pickers.keepSaveTarget(path, value.retain());
+			self.finish(BTRC_WEB_DOM_PICKER_SELECTED, [path], "");
+		} else if (step == WEB_PICK_OPEN) {
+			self._sources = value.retain();
+			self._next = 0;
+			self._base = f"/tmp/btrc-uploads/{self._pickers.nextUpload()}";
+			FileSystem.mkdirp(self._base);
+			self.nextHandle();
+		} else if (step == WEB_PICK_FILE) {
+			self._target = self._base + "/" + WebPickers.cleanName(value.text("name") ?? "");
+			self.await(value.call("arrayBuffer").tryValue(), WEB_PICK_BUFFER);
+		} else if (step == WEB_PICK_BUFFER) {
+			WebPickers.store(self._target, value);
+			if (self._folders.isEmpty()) {
+				self.paths.push(self._target);
+				self.nextHandle();
+			} else {
+				self.nextEntry();
+			}
+		} else if (step == WEB_PICK_DIRECTORY) {
+			string name = value.text("name") ?? "";
+			self._root = f"/tmp/btrc-uploads/{self._pickers.nextUpload()}/{WebPickers.cleanName(name.isEmpty() ? "folder" : name)}";
+			self.enterFolder(value, self._root, 0);
+			self.nextEntry();
+		} else if (step == WEB_PICK_ENTRY) {
+			self.entry(value);
+		} else if (step == WEB_PICK_INPUT) {
+			self.storeInputFile(value);
+		}
+	}
+
+	/* Open picker: each handle gives a file, each file its bytes. */
+	private void nextHandle() {
+		var sources = self._sources;
+		if (sources == null || self._next >= (int)sources.number("length")) {
+			self.finish(BTRC_WEB_DOM_PICKER_SELECTED, self.paths, "");
+			return;
+		}
+		var handle = sources.at(self._next++);
+		if (handle == null) { throw "The browser returned an empty file handle"; }
+		self.await(handle.call("getFile").tryValue(), WEB_PICK_FILE);
+	}
+
+	private void enterFolder(JSRef handle, string path, int depth) {
+		if (depth > WEB_PICKER_MAX_DEPTH) { return; }
+		FileSystem.mkdirp(path);
+		self._folders.push(WebPickerFolder(handle.call("values").object(), path, depth));
+	}
+
+	/* Directory picker: the innermost open folder gives its next entry;
+	 * a finished folder hands back to the one around it. */
+	private void nextEntry() {
+		if (self._folders.isEmpty()) {
+			self.finish(BTRC_WEB_DOM_PICKER_SELECTED, [self._root], "");
+			return;
+		}
+		var folder = self._folders.get(self._folders.length - 1);
+		self.await(folder.entries.call("next").tryValue(), WEB_PICK_ENTRY);
+	}
+
+	private void entry(JSRef result) {
+		if (result.flag("done")) {
+			self._folders.pop();
+			self.nextEntry();
+			return;
+		}
+		var entry = result.require("value");
+		var folder = self._folders.get(self._folders.length - 1);
+		string child = folder.path + "/" + WebPickers.cleanName(entry.text("name") ?? "");
+		string kind = entry.text("kind") ?? "";
+		if (kind == "directory") {
+			self.enterFolder(entry, child, folder.depth + 1);
+			self.nextEntry();
+		} else if (kind == "file") {
+			self._target = child;
+			self.await(entry.call("getFile").tryValue(), WEB_PICK_FILE);
+		} else {
+			self.nextEntry();
+		}
+	}
+
+	/* `<input type="file">` for browsers without the pickers. */
+	private void openInput(bool directory, bool multiple, string accept) {
+		var document = WebDocument.shared();
+		if (document.document().get("body") == null) {
+			self.finish(BTRC_WEB_DOM_PICKER_UNAVAILABLE, [], "Browser document is unavailable");
+			return;
+		}
+		var input = document.create("input");
+		input.setText("type", "file");
+		input.require("style").setText("display", "none");
+		if (multiple) { input.setFlag("multiple", true); }
+		if (directory) {
+			input.setFlag("webkitdirectory", true);
+			input.setFlag("multiple", true);
+		}
+		if (!accept.isEmpty()) { input.setText("accept", accept); }
+		self._input = input;
+		self._inputDirectory = directory;
+		self._listeners.push(JSHost.listen(input, "change", self._channel, JS_LISTEN_DEFAULT));
+		self._listeners.push(JSHost.listen(input, "cancel", self._channel, JS_LISTEN_DEFAULT));
+		document.body().call("appendChild").ref(input).run();
+		input.call("click").run();
+	}
+
+	private int inputEvent(JSRef event) {
+		var input = self._input;
+		if (input == null || self._fromInput || self.finished()) { return JS_HANDLED; }
+		self._fromInput = true;
+		for listener in self._listeners { listener.close(); }
+		self._listeners.clear();
+		input.call("remove").tryRun();
+		var files = (event.text("type") ?? "") == "change" ? input.get("files") : null;
+		if (self._cancelled) {
+			self.closeChannel();
+			return JS_HANDLED;
+		}
+		if (files == null || files.number("length") <= 0.0) {
+			self.finish(BTRC_WEB_DOM_PICKER_CANCELLED, [], "");
+			return JS_WAKE;
+		}
+		self._sources = files;
+		self._next = 0;
+		self._base = f"/tmp/btrc-uploads/{self._pickers.nextUpload()}";
+		FileSystem.mkdirp(self._base);
+		self.nextInputFile();
+		return JS_WAKE;
+	}
+
+	private void nextInputFile() {
+		var files = self._sources;
+		if (files == null || self._next >= (int)files.number("length")) {
+			if (self._inputDirectory) {
+				string root = self._root.isEmpty() ? self._base : self._root;
+				FileSystem.mkdirp(root);
+				self.finish(BTRC_WEB_DOM_PICKER_SELECTED, [root], "");
+			} else {
+				self.finish(BTRC_WEB_DOM_PICKER_SELECTED, self.paths, "");
+			}
+			return;
+		}
+		var file = files.call("item").integer(self._next++).object();
+		string relative = "";
+		string within = file.text("webkitRelativePath") ?? "";
+		if (self._inputDirectory && !within.isEmpty()) { relative = within; }
+		else { relative = WebPickers.cleanName(file.text("name") ?? ""); }
+		while (relative.startsWith("/")) { relative = relative.substring(1, relative.length - 1); }
+		relative = relative.replace("../", "");
+		if (self._inputDirectory && self._root.isEmpty()) {
+			int slash = relative.indexOf("/");
+			self._root = self._base + "/" + (slash > 0 ? relative.substring(0, slash) : "folder");
+		}
+		self._target = self._base + "/" + relative;
+		self.await(file.call("arrayBuffer").tryValue(), WEB_PICK_INPUT);
+	}
+
+	private void storeInputFile(JSRef buffer) {
+		WebPickers.store(self._target, buffer);
+		if (!self._inputDirectory) { self.paths.push(self._target); }
+		self.nextInputFile();
+	}
+
+	/* Settles the request once, and tells the application when it asked
+	 * not to wait. */
+	private void finish(int state, Vector<string> paths, string error) {
+		if (self.finished() || self._cancelled) { return; }
+		self.state = state;
+		self.error = error;
+		self.paths = state == BTRC_WEB_DOM_PICKER_SELECTED ? paths : [];
+		self._sources = null;
+		self._folders.clear();
+		if (self._awaiting == WEB_PICK_NONE) { self.closeChannel(); }
+		if (self._notify) {
+			int kind = self.isDirectory() ? BTRC_WEB_DOM_EVENT_DIRECTORY_PICKER_DONE : BTRC_WEB_DOM_EVENT_FILE_PICKER_DONE;
+			WebDocument.shared().push(kind, self._id, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, state, "");
+		}
+		JSHost.wake();
+	}
+
+	/// Stops the request: whatever the browser answers later is dropped.
+	public void cancel() {
+		if (self._cancelled) { return; }
+		self._cancelled = true;
+		self.state = BTRC_WEB_DOM_PICKER_CANCELLED;
+		self.paths = [];
+		for listener in self._listeners { listener.close(); }
+		self._listeners.clear();
+		var input = self._input;
+		if (input != null && !self._fromInput) { input.call("remove").tryRun(); }
+		if (self._awaiting == WEB_PICK_NONE) { self.closeChannel(); }
+	}
+
+	private void closeChannel() {
+		if (self._channel != 0) {
+			JSHost.close(self._channel);
+			self._channel = 0;
+		}
+	}
+}
+
+/// Writes a chosen file to the user's file once the browser opens it.
+class WebSaveWrite implements IJSReceiver {
+	private WebPickers _pickers;
+	private Bytes _bytes;
+	private JSRef? _writable = null;
+	private int _channel;
+	private int _step = 0;
+
+	public WebSaveWrite(WebPickers pickers, JSRef handle, Bytes bytes) {
+		self._pickers = pickers;
+		self._bytes = bytes;
+		self._channel = JSHost.open(self);
+		var opened = handle.call("createWritable").tryValue();
+		if (opened == null) {
+			self.end();
+			return;
+		}
+		JSHost.settle(opened, self._channel);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		if (kind != JS_FULFILLED) {
+			self.end();
+			return JS_HANDLED;
+		}
+		JSRef? next = null;
+		if (self._step == 0) {
+			var writable = value.retain();
+			self._writable = writable;
+			next = writable.call("write").copy(JS_UINT8, self._bytes.asConstSpan()).tryValue();
+		} else if (self._step == 1) {
+			var writable = self._writable;
+			next = writable != null ? writable.call("close").tryValue() : null;
+		}
+		self._step++;
+		if (next == null) {
+			self.end();
+			return JS_HANDLED;
+		}
+		JSHost.settle(next, self._channel);
+		return JS_HANDLED;
+	}
+
+	private void end() {
+		JSHost.close(self._channel);
+		self._pickers.forgetWork(self);
+	}
+}
+
+/// Takes a download link down a moment after its click.
+class WebDownloadLink implements IJSReceiver {
+	private WebPickers _pickers;
+	private JSRef _anchor;
+	private string _url;
+	private int _channel;
+
+	public WebDownloadLink(WebPickers pickers, JSRef anchor, string url) {
+		self._pickers = pickers;
+		self._anchor = anchor;
+		self._url = url;
+		self._channel = JSHost.open(self);
+		JSHost.timeout(self._channel, 100.0);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		self._anchor.call("remove").tryRun();
+		JSRef.global().require("URL").call("revokeObjectURL").text(self._url).tryRun();
+		JSHost.close(self._channel);
+		self._pickers.forgetWork(self);
+		return JS_HANDLED;
+	}
+}
+
+/// Sends a save target to the user when the program closes it, for
+/// programs that never call `download`.
+class WebCloseWatch implements IJSReceiver {
+	private WebPickers _pickers;
+
+	public WebCloseWatch(WebPickers pickers) { self._pickers = pickers; }
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		var path = value.at(0);
+		if (path != null) { self._pickers.closed(path.asText()); }
+		return JS_HANDLED;
+	}
+}
+
+/// Every picker request, the save targets and the downloads in flight.
+class WebPickers {
+	private class WebPickers? _shared = null;
+
+	private Map<int, WebPickerTask> _tasks = {};
+	private int _nextId = 1;
+	private int _uploads = 0;
+	private int _downloads = 0;
+	private Map<string, WebSaveTarget> _saveTargets = {};
+	private Vector<IJSReceiver> _work = [];
+	private int _closeChannel = 0;
+
+	private WebPickers() { self.watchCloses(); }
+
+	public static WebPickers shared() {
+		var pickers = WebPickers._shared;
+		if (pickers == null) {
+			pickers = WebPickers();
+			WebPickers._shared = pickers;
+		}
+		return pickers;
+	}
+
+	/* Emscripten reports closed files to `FS.trackingDelegate.onCloseFile`
+	 * when the page shows `FS`. An existing hook is left alone. */
+	private void watchCloses() {
+		var fs = JSRef.global().get("FS");
+		var tracking = fs != null ? fs.get("trackingDelegate") : null;
+		if (tracking == null || tracking.get("onCloseFile") != null) { return; }
+		self._closeChannel = JSHost.open(WebCloseWatch(self));
+		tracking.set("onCloseFile", JSHost.callback(self._closeChannel));
+	}
+
+	public int nextUpload() { return ++self._uploads; }
+
+	public int nextDownload() { return ++self._downloads; }
+
+	/// A file or folder name made safe as one path segment.
+	public static string cleanName(string name) {
+		string clean = (name == null || name.isEmpty() ? "file" : name).replace("/", "_").replace("\\", "_");
+		while (clean.startsWith(".")) { clean = clean.substring(1, clean.length - 1); }
+		return clean.isEmpty() ? "file" : clean;
+	}
+
+	/// Copies an ArrayBuffer to `path`, making its folder first.
+	public static void store(string path, JSRef buffer) {
+		int slash = path.lastIndexOf("/");
+		if (slash > 0) { FileSystem.mkdirp(path.substring(0, slash)); }
+		if (!FileSystem.writeBytes(path, buffer.readAll())) { throw f"Could not copy the chosen file to {path}"; }
+	}
+
+	/// The message of a JavaScript error, or its text.
+	public static string message(JSRef error) {
+		string text = error.text("message") ?? "";
+		return text.isEmpty() ? error.asText() : text;
+	}
+
+	/// Turns `label<TAB>ext,ext` lines into the pickers' form: blank
+	/// extensions dropped, a dot in front of each, "Files" for a line with
+	/// no label, and lines without an extension left out.
+	public static string normalizeFilters(string filters) {
+		Vector<string> lines = [];
+		for line in Strings.split(filters, "\n") {
+			int tab = line.indexOf("\t");
+			string label = tab >= 0 ? line.substring(0, tab) : "Files";
+			string list = tab >= 0 ? line.substring(tab + 1, line.length - tab - 1) : line;
+			Vector<string> extensions = [];
+			for raw in Strings.split(list, ",") {
+				string extension = raw.trim();
+				if (extension.isEmpty()) { continue; }
+				extensions.push(extension.startsWith(".") ? extension : "." + extension);
+			}
+			if (extensions.isEmpty()) { continue; }
+			lines.push(label + "\t" + extensions.join(","));
+		}
+		return lines.join("\n");
+	}
+
+	/// Starts a picker request and returns its id. `mode` is a
+	/// `FilePickerMode`; directory modes pick one folder and the multiple
+	/// modes several files. Without `notify` it waits for the answer.
+	public int choose(int mode, string defaultName, string filters, bool notify) {
+		int control = 1;
+		if (mode == 3 || mode == 4) { control = 3; }
+		else if (mode == 2 || mode == 5) { control = 2; }
+		else if (mode == 6) { control = 6; }
+		int id = self._nextId++;
+		string normalized = control == 3 || filters == null ? "" : WebPickers.normalizeFilters(filters);
+		var task = WebPickerTask(self, id, control, notify, defaultName ?? "", normalized);
+		self._tasks.put(id, task);
+		try {
+			task.start();
+		} catch (string failure) {
+			task.cancel();
+			self._tasks.remove(id);
+			throw failure;
+		}
+		if (!notify) {
+			while (!task.finished()) { JSHost.wait(-1.0); }
+		}
+		return id;
+	}
+
+	private WebPickerTask? task(int id) {
+		if (!self._tasks.has(id)) { return null; }
+		return self._tasks.get(id);
+	}
+
+	/// The request's `BTRC_WEB_DOM_PICKER_*` state; failed for an unknown id.
+	public int state(int id) {
+		var task = self.task(id);
+		return task != null ? task.state : BTRC_WEB_DOM_PICKER_FAILED;
+	}
+
+	/// The paths a request chose; empty until it is selected.
+	public Vector<string> paths(int id) {
+		var task = self.task(id);
+		return task != null ? task.paths : [];
+	}
+
+	public string error(int id) {
+		var task = self.task(id);
+		return task != null ? task.error : "Invalid picker request";
+	}
+
+	/// Drops whatever the browser answers to request `id` later.
+	public void cancel(int id) {
+		var task = self.task(id);
+		if (task != null) { task.cancel(); }
+	}
+
+	/// Forgets request `id`.
+	public void release(int id) {
+		var task = self.task(id);
+		if (task == null) { return; }
+		if (!task.finished()) { task.cancel(); }
+		self._tasks.remove(id);
+	}
+
+	public void keepSaveTarget(string path, JSRef? handle) { self._saveTargets.put(path, WebSaveTarget(handle)); }
+
+	public void forgetWork(IJSReceiver work) {
+		for (int index = self._work.length - 1; index >= 0; index--) {
+			if (self._work.get(index) == work) { self._work.remove(index); }
+		}
+	}
+
+	/// A file the program closed: a save target nobody sent yet goes now.
+	public void closed(string path) {
+		if (!self._saveTargets.has(path) || self._saveTargets.get(path).flushed) { return; }
+		self.download(path);
+	}
+
+	/// Sends the file at `path` to the user: into the file a save picker
+	/// chose, or as a browser download named after the path. False when the
+	/// file is missing or the page cannot download.
+	public bool download(string path) {
+		if (path == null || path.isEmpty() || !FileSystem.exists(path)) { return false; }
+		var bytes = FileSystem.readBytes(path);
+		JSRef? handle = null;
+		if (self._saveTargets.has(path)) {
+			var target = self._saveTargets.get(path);
+			target.flushed = true;
+			handle = target.handle;
+		}
+		if (handle != null && handle.has("createWritable")) {
+			self._work.push(WebSaveWrite(self, handle, bytes));
+			return true;
+		}
+		var global = JSRef.global();
+		if (!WebDocument.available() || !global.has("Blob") || !global.has("URL")) { return false; }
+		var parts = JSRef.newArray();
+		parts.setAt(0, JSRef.fromBytes(JS_UINT8, bytes.asConstSpan()));
+		var options = JSRef.newObject();
+		options.setText("type", "application/octet-stream");
+		var blob = global.require("Blob").construct().ref(parts).ref(options).object();
+		string url = global.require("URL").call("createObjectURL").ref(blob).asText() ?? "";
+		int slash = path.lastIndexOf("/");
+		string name = slash >= 0 ? path.substring(slash + 1, path.length - slash - 1) : path;
+		var document = WebDocument.shared();
+		var anchor = document.create("a");
+		anchor.setText("href", url);
+		anchor.setText("download", name.isEmpty() ? "download.bin" : name);
+		anchor.require("style").setText("display", "none");
+		document.body().call("appendChild").ref(anchor).run();
+		anchor.call("click").run();
+		self._work.push(WebDownloadLink(self, anchor, url));
+		return true;
+	}
+
+	/// Cancels every request, for the page's shutdown.
+	public void shutdown() {
+		for id in self._tasks.keys() { self.release(id); }
+	}
+}

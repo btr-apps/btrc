@@ -6,7 +6,7 @@
 struct BtrcCycleDestructor {
 	CFunction<void, void*> destroy;
 	CFunction<void, void*> hook;
-	CFunction<int, CFunction<void, void*>, void*, char*, size_t> guard;
+	CFunction<int, CFunction<void, void*>, void*> guard;
 };
 
 struct BtrcCycleIndex {
@@ -23,7 +23,6 @@ struct BtrcCycleIndex {
 struct BtrcCycleSuspects {
 	void** objects;
 	void* callbacks;
-	void* links;
 	int capacity;
 };
 
@@ -87,6 +86,10 @@ struct BtrcCycleDrop {
 void* safe_realloc(void* address, size_t bytes);
 @noThrow
 void* safe_calloc(size_t count, size_t width);
+@noThrow
+void cycle_owner_reserve(int capacity);
+@noThrow
+void cycle_owner_release();
 @noThrow
 bool btrcBoundedSize(size_t count, size_t size, size_t available, size_t* result);
 @noThrow
@@ -693,10 +696,9 @@ void cycle_release_suspects(struct BtrcCycleSuspects* table, struct BtrcCycleInd
 		struct BtrcCyclePath* reversePath, struct BtrcCycleIndex* reverseSeen) {
 	safe_realloc(table->objects, (size_t)0);
 	safe_realloc(table->callbacks, (size_t)0);
-	safe_realloc(table->links, (size_t)0);
+	cycle_owner_release();
 	table->objects = (void**)0;
 	table->callbacks = (void*)0;
-	table->links = (void*)0;
 	table->capacity = 0;
 	cycle_release_index(index);
 	cycle_release_path(reversePath);
@@ -720,10 +722,7 @@ int cycle_add_suspect(struct BtrcCycleSuspects* table, struct BtrcCycleIndex* in
 		table->objects = (void**)safe_realloc(table->objects, bytes);
 		bytes = cycle_capacity_bytes(cap, callbackWidth, "btrc: cycle suspect size overflow");
 		table->callbacks = safe_realloc(table->callbacks, bytes);
-		if (linkWidth != (size_t)0) {
-			bytes = cycle_capacity_bytes(cap, linkWidth, "btrc: cycle owner size overflow");
-			table->links = safe_realloc(table->links, bytes);
-		}
+		if (linkWidth != (size_t)0) { cycle_owner_reserve(cap); }
 		table->capacity = cap;
 	}
 	table->objects[row] = object;
@@ -1292,24 +1291,32 @@ void cycle_claim_destroy(void* header) {
 
 @noThrow
 struct BtrcCycleDestructor cycle_destructor(const void* metadata);
+
+// ErrorPolicy moves a pending error into the caller's buffer and clears
+// the flag, returning nonzero when one was pending.
 @noThrow
-void cycle_uncaught(const void* metadata);
+int error_park(Span<char> saved);
+@noThrow
+void error_keep(string? message);
+@noThrow
+void runtime_fatal_detail(string prefix, string detail);
 
 // Stack promotion and queue retirement obey the same hook and error order.
-// A failed hook still runs the destructor before reporting the error.
+// A failed hook still runs the destructor before reporting the error. An
+// error that leaves a destructor is fatal where it leaves.
 @noThrow
-int cycle_run_destroy(struct BtrcCycleDestructor callbacks, const void* metadata,
-		void* object, int suppress, int* pending) {
+int cycle_run_destroy(struct BtrcCycleDestructor callbacks, void* object, int suppress) {
 	int run = suppress == 0 && callbacks.hook != (CFunction<void, void*>)null ? 1 : 0;
-	if (run != 0) { callbacks.guard(callbacks.hook, object, null, (size_t)0); }
+	if (run != 0) { callbacks.guard(callbacks.hook, object); }
 	callbacks.destroy(object);
-	if (*pending != 0) { cycle_uncaught(metadata); }
+	char failure[1024];
+	if (error_park(Span(failure)) != 0) { runtime_fatal_detail("Unhandled exception: ", failure); }
 	return run;
 }
 
 @noThrow
 int cycle_dispose(struct BtrcCycleQueue* queue, void* object, void* header, const void* metadata,
-		void** next, unsigned char* suppress, int visit, int batch, int* cascade, int* pending) {
+		void** next, unsigned char* suppress, int visit, int batch, int* cascade) {
 	cycle_dequeue(queue, *next);
 	*next = null;
 	struct BtrcCycleDestructor callbacks = cycle_destructor(metadata);
@@ -1327,7 +1334,7 @@ int cycle_dispose(struct BtrcCycleQueue* queue, void* object, void* header, cons
 		cycle_claim_destroy(header);
 		if (visit != 0 || hook) { *cascade = 1; }
 	}
-	return cycle_run_destroy(callbacks, metadata, object, suppressed, pending);
+	return cycle_run_destroy(callbacks, object, suppressed);
 }
 
 @noThrow
@@ -1365,29 +1372,24 @@ void cycle_start_drain(struct BtrcCycleDrain* run, int* draining, int forceCycle
 	run->collections = cycle_collections();
 }
 
-@noThrow
-int error_take(int* pending, const char* buffer, char* saved, size_t capacity);
-@noThrow
-void error_keep(int* pending, char* buffer, size_t capacity, const char* message);
-
 // Batches never need a deadline, a snapshot gate or a retirement queue.
 @noThrow
-void cycle_run_batch(struct BtrcCycleQueue* deferred, int depth, int* draining,
-		int* pending, char* message, char* saved, size_t capacity) {
+void cycle_run_batch(struct BtrcCycleQueue* deferred, int depth, int* draining) {
 	if (*draining != 0 || depth > 0 || deferred->head == null) { return; }
 	*draining = 1;
-	int parked = error_take(pending, message, saved, capacity);
+	char saved[1024];
+	int parked = error_park(Span(saved));
 	cycle_drain_batch(deferred);
 	*draining = 0;
-	if (parked != 0) { error_keep(pending, message, capacity, saved); }
+	if (parked != 0) { error_keep(saved); }
 }
 
 // The original error stays parked until all nested destructors finish
 // and the thread has left its drain stripe.
 @noThrow
-void cycle_restore_drain(int previous, int parked, int* pending, char* message, char* saved, size_t capacity) {
+void cycle_restore_drain(int previous, int parked, string saved) {
 	if (previous <= 0) { runtime_fatal("btrc: invalid ARC drain count"); return; }
-	if (parked != 0) { error_keep(pending, message, capacity, saved); }
+	if (parked != 0) { error_keep(saved); }
 }
 
 @noThrow
@@ -1973,7 +1975,7 @@ void cycle_release_pinned(void* object, const void* descriptor, size_t stripe,
 	}
 	// Resolving the thread owner may initialize it. Do that before
 	// locking the object, then recheck its counts under the lock.
-	void* owner = cycle_suspect_owner();
+	uint32_t owner = cycle_suspect_owner();
 	cycle_object_lock(object);
 	if (threaded == 0 || arc_sample_candidate(object, 1) != 0) {
 		cycle_publish_step();
@@ -2037,9 +2039,9 @@ size_t cycle_stack_enter();
 @noThrow
 int cycle_stack_leave(size_t stripe);
 @noThrow
-void cycle_stack_destroy(void* object, const void* descriptor, int suppressHook, int* pending) {
+void cycle_stack_destroy(void* object, const void* descriptor, int suppressHook) {
 	struct BtrcCycleDestructor callbacks = cycle_destructor(descriptor);
-	cycle_run_destroy(callbacks, descriptor, object, suppressHook, pending);
+	cycle_run_destroy(callbacks, object, suppressHook);
 }
 
 // A promoted object may die inside another destructor. Only the outermost
@@ -2047,20 +2049,21 @@ void cycle_stack_destroy(void* object, const void* descriptor, int suppressHook,
 // pending exception before deferred destruction can run.
 @noThrow
 void cycle_stack_release(void* object, const void* descriptor, int suppressHook,
-		int* draining, int* depth, int* pending, char* message, char* saved, size_t capacity) {
-	int parked = error_take(pending, message, saved, capacity);
+		int* draining, int* depth) {
+	char saved[1024];
+	int parked = error_park(Span(saved));
 	bool outer = *draining == 0;
 	size_t stripe = (size_t)0;
 	if (outer) {
 		stripe = cycle_stack_enter();
 		*draining = 1;
 	}
-	cycle_stack_destroy(object, descriptor, suppressHook, pending);
+	cycle_stack_destroy(object, descriptor, suppressHook);
 	if (outer) {
 		*draining = 0;
 		if (cycle_stack_leave(stripe) <= 0) { runtime_fatal("btrc: invalid ARC drain count"); }
 	}
-	if (parked != 0) { error_keep(pending, message, capacity, saved); }
+	if (parked != 0) { error_keep(saved); }
 	if (outer && *depth == 0) { arc_drain(0, 0, 0); }
 }
 
@@ -2440,7 +2443,7 @@ int cycle_suspect_external(void* object) {
 @noThrow
 const void* cycle_trace_descriptor(void* object, const void* fallback, int requireVisit);
 @noThrow
-void cycle_suspect_store(int row, const void* descriptor, void* owner);
+void cycle_suspect_store(int row, const void* descriptor, uint32_t owner);
 @noThrow
 void cycle_publish_membership(void* object, int member, int count);
 
@@ -2448,7 +2451,7 @@ void cycle_publish_membership(void* object, int member, int count);
 // owner link all refer to the same object.
 @noThrow
 void cycle_nominate(struct BtrcCycleSuspects* table, struct BtrcCycleIndex* index,
-		void* object, const void* fallback, void* owner, size_t callbackWidth, size_t linkWidth) {
+		void* object, const void* fallback, uint32_t owner, size_t callbackWidth, size_t linkWidth) {
 	if (object == null) { return; }
 	arc_validate(object);
 	if (cycle_suspect_external(object) != 0) { return; }
@@ -2461,11 +2464,11 @@ void cycle_nominate(struct BtrcCycleSuspects* table, struct BtrcCycleIndex* inde
 }
 
 @noThrow
-void* cycle_suspect_owner();
+uint32_t cycle_suspect_owner();
 @noThrow
 int cycle_suspect_shared(void* object);
 @noThrow
-void cycle_submit_locked(void* object, const void* fallback, void* owner, int frozen);
+void cycle_submit_locked(void* object, const void* fallback, uint32_t owner, int frozen);
 
 // Never hold the suspect lock while entering the mutation gate or
 // negotiating a private reference count with another thread.
@@ -2473,7 +2476,7 @@ void cycle_submit_locked(void* object, const void* fallback, void* owner, int fr
 void cycle_submit(void* object, const void* fallback, const int* depth) {
 	if (object == null) { return; }
 	cycle_publish_step();
-	void* owner = cycle_suspect_owner();
+	uint32_t owner = cycle_suspect_owner();
 	size_t stripe = cycle_thread_stripe();
 	cycle_mutator_enter(stripe, *depth);
 	cycle_object_lock(object);
@@ -3588,12 +3591,12 @@ int cycle_dispose_delete(void* slot, void* owner, const void* fallback) {
 @noThrow
 int cycle_final_track(size_t stripe, int delta);
 @noThrow
-void cycle_final_park(const void* callback);
+void thread_set_retire_cleanup(CallbackRef<fn(int, int, int) -> void>? cleanup);
 
 @noThrow
 void cycle_final_run(struct BtrcCycleQueue* deferred, struct BtrcCycleQueue* retired,
 		int* depth, int* draining, int forceCycles, int budgetUs, int includeRetired,
-		int* pending, char* message, char* parked, size_t capacity, const void* callback) {
+		CallbackRef<fn(int, int, int) -> void> callback) {
 	if (*draining != 0) { return; }
 	int resume = cycle_prepare_drain(deferred, retired, depth, forceCycles, includeRetired);
 	if (resume < 0) { return; }
@@ -3604,11 +3607,12 @@ void cycle_final_run(struct BtrcCycleQueue* deferred, struct BtrcCycleQueue* ret
 	run.started = 0;
 	run.start = 0LL;
 	cycle_start_drain(&run, draining, forceCycles);
-	int saved = error_take(pending, message, parked, capacity);
-	if (cycle_drain(&run, deferred, retired, resume, budgetUs) != 0) { cycle_final_park(callback); }
+	char parked[1024];
+	int saved = error_park(Span(parked));
+	if (cycle_drain(&run, deferred, retired, resume, budgetUs) != 0) { thread_set_retire_cleanup(callback); }
 	*draining = 0;
 	int previous = cycle_final_track(stripe, -1);
-	cycle_restore_drain(previous, saved, pending, message, parked, capacity);
+	cycle_restore_drain(previous, saved, parked);
 }
 
 // A drop callback may reenter ARC. The departing thread must see shared

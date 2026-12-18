@@ -24,7 +24,7 @@ class ShimTableRequest {
  * other, whose rows the program keeps. TABLE_VISIBLE asks for rows; the
  * delivery phase answers with their cells and a few rows either side. */
 class ShimTableView extends ShimNodeView implements ITableView, IShimComposite {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private bool _outline;
 	private CompositeItemIds _columns;
 	private ITableViewDataSource? _source;
@@ -49,7 +49,7 @@ class ShimTableView extends ShimNodeView implements ITableView, IShimComposite {
 		return ShimTableView(node, control, outline);
 	}
 
-	public ShimTableView(ShimViewNode node, BtrcShimControl* control, bool outline) {
+	public ShimTableView(ShimViewNode node, BtrcShimControlRef control, bool outline) {
 		self.adoptNode(node);
 		self.node().focusable = true;
 		self._control = control;
@@ -68,7 +68,7 @@ class ShimTableView extends ShimNodeView implements ITableView, IShimComposite {
 
 	class void deliver(ITableViewHandler handler, TableViewEvent event) { handler.tableViewEvent(event); }
 
-	private BtrcShimControl* control() { self.node().requireOpen(); if (self._control == null) { throw "The table is closed"; } return self._control; }
+	private BtrcShimControlRef control() { self.node().requireOpen(); if (self._control == null) { throw "The table is closed"; } return self._control; }
 
 	private void requireRow(int row) { if (row < 0 || row >= self._rows) { throw "The table has no such row"; } }
 
@@ -161,22 +161,22 @@ class ShimTableView extends ShimNodeView implements ITableView, IShimComposite {
 
 	public int compositeId() { return self.node().id; }
 
-	public void compositeEvent(BtrcShimEvent* event) {
+	public void compositeEvent(BtrcShimEvent event) {
 		if (self._control == null || !self.node().isOpen()) { return; }
-		unsigned int type = event->type;
-		int row = event->data1;
-		string column = self._columns.id(event->data2 + 1);
-		if (type == (unsigned int)BTRC_SHIM_EVENT_TABLE_VISIBLE) { if (event->data2 > 0) { self._requests.push(ShimTableRequest(event->data1, event->data2)); } }
+		unsigned int type = event.type;
+		int row = event.data1;
+		string column = self._columns.id(event.data2 + 1);
+		if (type == (unsigned int)BTRC_SHIM_EVENT_TABLE_VISIBLE) { if (event.data2 > 0) { self._requests.push(ShimTableRequest(event.data1, event.data2)); } }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TABLE_SELECTION) { self._selection.note(TableViewEvent(TABLE_VIEW_SELECTION_CHANGED, -1, "")); }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TABLE_ACTIVATED) { self._activated.note(TableViewEvent(TABLE_VIEW_ACTIVATED, row, "")); }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TABLE_SORT) {
-			var sort = TableViewEvent(TABLE_VIEW_SORT, -1, self._columns.id(event->data1 + 1));
-			sort.ascending = event->data2 != 0;
+			var sort = TableViewEvent(TABLE_VIEW_SORT, -1, self._columns.id(event.data1 + 1));
+			sort.ascending = event.data2 != 0;
 			self._sorted.note(sort);
 		}
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TABLE_EXPANDED) {
 			var expanded = TableViewEvent(TABLE_VIEW_EXPANDED, row, "");
-			expanded.expanded = event->data2 != 0;
+			expanded.expanded = event.data2 != 0;
 			self._expanded.note(expanded);
 		}
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TABLE_EDITED) {
@@ -186,7 +186,7 @@ class ShimTableView extends ShimNodeView implements ITableView, IShimComposite {
 		}
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TABLE_TOGGLED) {
 			var toggled = TableViewEvent(TABLE_VIEW_TOGGLED, row, column);
-			toggled.checked = event->down != 0;
+			toggled.checked = event.down != 0;
 			self._toggled.note(toggled);
 		}
 	}

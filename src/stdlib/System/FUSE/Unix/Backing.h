@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - shared POSIX adapters for UserspaceForwarding over stat, statvfs and xattr records; UserspaceForwarding still passes raw buffers to them, which issue #412 tracks. */
 #pragma once
 
 #include <errno.h>

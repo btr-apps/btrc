@@ -1,5 +1,4 @@
 import Library.Interop.Callback;
-import Library.Core.Text.Strings;
 import Library.UI.Native.ISharedFrameView;
 import Library.UI.Native.Shim.ShimView;
 import Library.UI.Native.Shim.ShimContext;
@@ -10,7 +9,7 @@ import Library.UI.Native.Shim;
 
 @RequireNodeOpen(self.node())
 class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, ISharedFrameMirrorView, IShimFrameSource {
-	private BtrcShimControl* _picture;
+	private BtrcShimControlRef _picture;
 	private ShimFrameEvents? _events = null;
 
 	public ShimSharedFrameView(ShimContext context) {
@@ -38,9 +37,9 @@ class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, ISha
 
 	/* The native view queued a wake for a frame it counted. */
 	@skip(RequireNodeOpen)
-	public void controlEvent(BtrcShimEvent* event) {
+	public void controlEvent(BtrcShimEvent event) {
 		var events = self._events;
-		if (events == null || event->type != (unsigned int)BTRC_SHIM_EVENT_CONTROL_ACTIVATED) { return; }
+		if (events == null || event.type != (unsigned int)BTRC_SHIM_EVENT_CONTROL_ACTIVATED) { return; }
 		if (!events.collect()) { throw "Shared frame handler is unavailable"; }
 	}
 
@@ -49,7 +48,7 @@ class ShimSharedFrameView extends ShimNodeView implements ISharedFrameView, ISha
 		if (address == null) { throw "Cannot listen for shared frames from that process"; }
 		var events = self._events; if (events != null) { events.restart(); }
 		self.node().invalidate();
-		return SharedFrameEndpoint(Strings.copy((char*)btrcShimFrameTransport()), Strings.copy((char*)address));
+		return SharedFrameEndpoint(btrcShimFrameTransport() ?? "", address);
 	}
 
 	public void disconnect() {

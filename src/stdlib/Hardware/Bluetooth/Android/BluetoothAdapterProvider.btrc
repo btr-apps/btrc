@@ -1,0 +1,107 @@
+//! BluetoothAdapter on Android: the one adapter BluetoothManager gives the
+//! app, named "default" or "hci0". The provider reads its alias, address,
+//! power, discoverability and the bond state of a peer, and renames it.
+//! Android owns power, discovery and pairing UI, and the host app owns the
+//! runtime Bluetooth permissions, so every other change is refused.
+//!
+//! `dev.btrc.hardware.BluetoothRadio` (`BluetoothRadio.java`) holds the
+//! Context the host activity installs and makes the framework calls.
+//! Android's `BluetoothAdapter` class has the stdlib class's simple name, so
+//! the projection cannot select it here.
+
+import Library.Hardware.Bluetooth.BluetoothAddress;
+import Library.Hardware.Bluetooth.BluetoothPairing;
+import Library.Interop.Java.JavaVirtualMachine;
+
+/// Values of the Android framework constants the provider compares against.
+enum AndroidBluetoothValue {
+	/// `BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE`.
+	ANDROID_BLUETOOTH_DISCOVERABLE = 23,
+	/// `BluetoothDevice.BOND_BONDED`.
+	ANDROID_BLUETOOTH_BONDED = 12
+};
+
+class BluetoothAdapterProvider {
+	private bool _open;
+
+	class bool supported() {
+		if (!JavaVirtualMachine.running()) { return false; }
+		try { return BluetoothRadio.present(); }
+		catch (string error) { return false; }
+	}
+
+	public BluetoothAdapterProvider(string name, IBluetoothPairing policy) {
+		self._open = false;
+		if ((name != "default" && name != "hci0") || !BluetoothAdapterProvider.supported()) { throw f"Cannot open Bluetooth adapter {name}"; }
+		self._open = true;
+	}
+
+	public string text(string property) {
+		if (!self._open) { return ""; }
+		if (property == "Address") { return BluetoothAdapterProvider.address(); }
+		if (property != "Alias") { return ""; }
+		try { return BluetoothRadio.name() ?? ""; }
+		catch (string error) { return ""; }
+	}
+
+	/* Android hides the adapter's address from apps without
+	 * LOCAL_MAC_ADDRESS: it throws SecurityException, or reports
+	 * 02:00:00:00:00:00. Either way the provider reports zeros. */
+	private class string address() {
+		try {
+			string? address = BluetoothRadio.address();
+			if (address == null || address == "02:00:00:00:00:00") { return "00:00:00:00:00:00"; }
+			return address;
+		} catch (string error) {
+			return error.startsWith("JavaException: java.lang.SecurityException") ? "00:00:00:00:00:00" : "";
+		}
+	}
+
+	public bool flag(string property) {
+		if (!self._open) { return false; }
+		try {
+			if (property == "Powered") { return BluetoothRadio.enabled(); }
+			return property == "Discoverable" && BluetoothRadio.scanMode() == ANDROID_BLUETOOTH_DISCOVERABLE;
+		} catch (string error) {
+			return false;
+		}
+	}
+
+	public bool deviceFlag(BluetoothAddress peer, string property) {
+		if (!self._open || property != "Bonded") { return false; }
+		try { return BluetoothRadio.bondState(peer.toString()) == ANDROID_BLUETOOTH_BONDED; }
+		catch (string error) { return false; }
+	}
+
+	/* Android turns the radio on and off, and makes it discoverable, only
+	 * through its own UI. */
+	public bool setFlag(string property, bool value) { return false; }
+
+	public bool setNumber(string property, int value) { return property == "DiscoverableTimeout" && value == 0; }
+
+	public bool setText(string property, string value) {
+		if (!self._open || property != "Alias") { return false; }
+		try { return BluetoothRadio.rename(value); }
+		catch (string error) { return false; }
+	}
+
+	public bool publish(string uuid, string record) { return false; }
+
+	public void withdraw() {}
+
+	public bool arbitrate() { return false; }
+
+	public void dismiss() {}
+
+	/* Unpairing is Android's settings UI. */
+	public bool forget(BluetoothAddress peer) { return false; }
+
+	/* Android reports nothing to wait on. */
+	public int watch(Span<struct pollfd> descriptors) { return 0; }
+
+	public bool step() { return self._open; }
+
+	public void close() { self._open = false; }
+
+	public void __del__() { self.close(); }
+}

@@ -3,8 +3,8 @@
 import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
-import Library.Core.Text.Strings;
 import Library.Interop.Callback;
+import Library.Interop.Web.JSHost;
 import Library.Media.Image;
 import Library.UI.Canvas.Element;
 import Library.UI.Native.App;
@@ -32,6 +32,8 @@ import Library.UI.Native.IView;
 import Library.UI.Native.IWebView;
 import Library.UI.Native.SliderValue;
 import Library.UI.Native.ViewportMetrics;
+import Library.UI.Native.Web.DomElement;
+import Library.UI.Native.Web.WebDomIds;
 
 /// Scoped callback handle tracked by a `CallbackScope` for browser DOM listeners.
 class WebCallbackRegistration implements ICallbackRegistration {
@@ -123,7 +125,9 @@ class WebDomView implements IWebDomView {
 	class bool requestFocus(IView view) {
 		var element = (IWebDomView?)view;
 		if (element == null || !element.isAttached() || !element.interactionState().effectiveEligible) { return false; }
-		btrcWebDomElementFocus(element.elementId());
+		var target = DomElement.find(element.elementId());
+		if (target == null) { return false; }
+		target.focus();
 		return true;
 	}
 
@@ -215,10 +219,13 @@ class WebDomView implements IWebDomView {
 	/// Returns the underlying browser DOM element identifier.
 	public int elementId() { return self._elementId; }
 
+	/// The browser element behind this view.
+	public DomElement dom() { return DomElement.of(self._elementId); }
+
 	/// Capture the same clock used by the DOM input queue. A coarsened
 	/// timestamp shared by both targets is ambiguous. Ignore that input.
 	public void rebindInput() {
-		self._boundAt = (unsigned long long)btrcWebDomMonotonicNowNs();
+		self._boundAt = (unsigned long long)(JSHost.now() * 1000000.0);
 		self._rebound = true;
 	}
 
@@ -315,7 +322,7 @@ class WebDomView implements IWebDomView {
 		self._y = y;
 		self._width = width;
 		self._height = height;
-		btrcWebDomElementSetRect(self._elementId, x, y, width, height);
+		self.dom().setRect(x, y, width, height);
 	}
 
 	/// Reports the view's locally requested visibility.
@@ -326,7 +333,7 @@ class WebDomView implements IWebDomView {
 		self.requireOpen();
 		if (self._visible == visible) { return; }
 		self._visible = visible;
-		btrcWebDomElementSetVisible(self._elementId, visible);
+		self.dom().setVisible(visible);
 		self.notifyInteractionChanged();
 	}
 
@@ -347,17 +354,18 @@ class WebDomView implements IWebDomView {
 		else if (kind == VIEW_CURSOR_MOVE) { cursorKind = BTRC_WEB_DOM_CURSOR_MOVE; }
 		else if (kind == VIEW_CURSOR_NOT_ALLOWED) { cursorKind = BTRC_WEB_DOM_CURSOR_NOT_ALLOWED; }
 		else if (kind == VIEW_CURSOR_NONE) { cursorKind = BTRC_WEB_DOM_CURSOR_NONE; }
-		btrcWebDomElementSetCursor(self._elementId, cursorKind);
+		self.dom().setCursor(cursorKind);
 	}
 
 	/// Draws this element's cursor from the image, `width / scale` by `height / scale` CSS pixels, or with null goes back to the default cursor.
 	/// Returns false, leaving the standard cursor, for an image over 256 pixels or a drawn cursor over 128 CSS pixels on a side, which browsers ignore, and when the browser does not take the image.
 	public bool setPixelCursor(CursorImage? image) {
 		self.requireOpen();
-		if (image == null || image.image == null || image.image.isEmpty() || image.image.data == null) {
-			return btrcWebDomElementSetPixelCursor(self._elementId, null, 0, 0, 0, 0, 1.0);
+		if (image == null || image.image == null || image.image.isEmpty()) {
+			self.dom().setCursor(BTRC_WEB_DOM_CURSOR_DEFAULT);
+			return true;
 		}
-		return btrcWebDomElementSetPixelCursor(self._elementId, image.image.data, image.image.width, image.image.height, image.hotX, image.hotY, image.scale);
+		return self.dom().setPixelCursor(image.image.asConstSpan(), image.image.width, image.image.height, image.hotX, image.hotY, image.scale);
 	}
 
 	/// Sets the browser DOM `aria-label` exposed to assistive technology.
@@ -365,7 +373,7 @@ class WebDomView implements IWebDomView {
 		self.requireOpen();
 		if (label == null) { throw "Accessibility label is missing"; }
 		self._accessibilityLabel = label;
-		btrcWebDomElementSetAccessibilityLabel(self._elementId, label);
+		self.dom().setAccessibilityLabel(label);
 	}
 
 	/// Returns the accessibility label last assigned to this view.
@@ -376,7 +384,7 @@ class WebDomView implements IWebDomView {
 		self.requireOpen();
 		if (text == null) { throw "Tooltip text is missing"; }
 		self._toolTip = text;
-		btrcWebDomElementSetTooltip(self._elementId, text);
+		self.dom().setTooltip(text);
 	}
 
 	/// Returns the tooltip text last assigned to this view.
@@ -546,7 +554,8 @@ class WebDomView implements IWebDomView {
 		self._elementId = 0;
 		if (id > 0) {
 			WebDomView.unregisterView(id);
-			if (!self._borrowed) { btrcWebDomElementDestroy(id); }
+			var element = self._borrowed ? null : DomElement.find(id);
+			if (element != null) { element.destroy(); }
 		}
 	}
 
@@ -577,7 +586,7 @@ class WebContainer extends WebDomView implements IContainer {
 	}
 
 	/// Allocates and adopts the backing `<div>` element for this container or subclass.
-	public void initContainer() { self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_CONTAINER, "")); }
+	public void initContainer() { self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_CONTAINER, "").id()); }
 
 	/// Returns the attached child views in order.
 	public Vector<IWebDomView> children() { return self._children; }
@@ -615,7 +624,7 @@ class WebContainer extends WebDomView implements IContainer {
 		if (index < 0 || index > self._children.length) { throw "Container insert index is out of range"; }
 		self._children.insert(index, webChild);
 		webChild.setAttached(true);
-		btrcWebDomElementInsertBefore(self.elementId(), webChild.elementId(), index);
+		self.dom().insertChild(webChild.elementId(), index);
 		self._treeRevision++;
 	}
 
@@ -629,8 +638,7 @@ class WebContainer extends WebDomView implements IContainer {
 		if (current == destinationIndex) { return; }
 		self._children.remove(current);
 		self._children.insert(destinationIndex, webChild);
-		btrcWebDomElementRemoveChild(self.elementId(), webChild.elementId());
-		btrcWebDomElementInsertBefore(self.elementId(), webChild.elementId(), destinationIndex);
+		self.dom().insertChild(webChild.elementId(), destinationIndex);
 		self._treeRevision++;
 	}
 
@@ -691,7 +699,7 @@ class WebContainer extends WebDomView implements IContainer {
 		if (webChild.isAttached()) { throw "Child view is already attached"; }
 		self._children.push(webChild);
 		webChild.setAttached(true);
-		btrcWebDomElementAppendChild(self.elementId(), webChild.elementId());
+		self.dom().appendChild(webChild.elementId());
 		self._treeRevision++;
 	}
 
@@ -703,7 +711,7 @@ class WebContainer extends WebDomView implements IContainer {
 		if (current < 0) { throw "Child view is not attached to this container"; }
 		self._children.remove(current);
 		webChild.setAttached(false);
-		btrcWebDomElementRemoveChild(self.elementId(), webChild.elementId());
+		self.dom().removeChild(webChild.elementId());
 		self._treeRevision++;
 		return webChild;
 	}
@@ -752,7 +760,7 @@ class WebStack extends WebContainer implements IStack {
 		int alignCode = 0;
 		if (self._alignment == STACK_ALIGN_CENTER) { alignCode = 1; }
 		else if (self._alignment == STACK_ALIGN_END) { alignCode = 2; }
-		btrcWebDomElementSetFlexLayout(self.elementId(), self._vertical, self._spacing, alignCode);
+		self.dom().setFlexLayout(self._vertical, self._spacing, alignCode);
 	}
 
 	/// Returns the logical spacing between adjacent children.
@@ -786,14 +794,14 @@ class WebStack extends WebContainer implements IStack {
 		self._padRight = right;
 		self._padBottom = bottom;
 		self._padLeft = left;
-		btrcWebDomElementSetPadding(self.elementId(), top, right, bottom, left);
+		self.dom().setPadding(top, right, bottom, left);
 	}
 
 	/// Flushes stack flex styling to the DOM element.
 	public void layout() {
 		self.requireOpen();
 		self.applyFlex();
-		btrcWebDomElementSetPadding(self.elementId(), self._padTop, self._padRight, self._padBottom, self._padLeft);
+		self.dom().setPadding(self._padTop, self._padRight, self._padBottom, self._padLeft);
 	}
 }
 
@@ -813,7 +821,7 @@ class WebPanel extends WebContainer implements IPanel {
 		self.applyStyle();
 	}
 
-	private void applyStyle() { btrcWebDomElementSetPanelStyle(self.elementId(), self._fill.red, self._fill.green, self._fill.blue, self._fill.alpha, self._radius, self._appearance); }
+	private void applyStyle() { self.dom().setPanelStyle(self._fill, self._radius, self._appearance); }
 
 	/// Sets the panel's RGBA background fill color.
 	public void setFill(RGBA fill) {
@@ -834,7 +842,7 @@ class WebPanel extends WebContainer implements IPanel {
 	public void setBorder(RGBA color, double width) {
 		self.requireOpen();
 		if (!Math.isFinite(width) || width < 0.0) { throw "Panel border width must be finite and nonnegative"; }
-		btrcWebDomElementSetPanelBorder(self.elementId(), color.red, color.green, color.blue, color.alpha, width);
+		self.dom().setPanelBorder(color, width);
 	}
 
 	/// Applies a light or dark color-scheme override to the panel.
@@ -881,7 +889,7 @@ class WebScrollView extends WebContainer implements IScrollView {
 	public WebScrollView() {
 		self.initContainer();
 		WebDomView.registerView(self);
-		btrcWebDomElementSetScrollSize(self.elementId(), 0.0, 0.0);
+		self.dom().setScrollSize(0.0, 0.0);
 	}
 
 	/// Reflow virtual documents even when the scroll offset did not change.
@@ -926,7 +934,7 @@ class WebScrollView extends WebContainer implements IScrollView {
 		if (offset == null || !Math.isFinite(offset.x) || !Math.isFinite(offset.y)) { throw "Invalid scroll offset"; }
 		self._offsetX = self.clampOffset(offset.x, self._contentWidth, self.arrangedWidth());
 		self._offsetY = self.clampOffset(offset.y, self._contentHeight, self.arrangedHeight());
-		btrcWebDomElementSetScrollOffset(self.elementId(), self._offsetX, self._offsetY);
+		self.dom().setScrollOffset(self._offsetX, self._offsetY);
 	}
 
 	/// Registers a scoped receiver for scroll position changes.
@@ -947,7 +955,7 @@ class WebScrollView extends WebContainer implements IScrollView {
 		self._contentHeight = height;
 		self._offsetX = self.clampOffset(self._offsetX, width, self.arrangedWidth());
 		self._offsetY = self.clampOffset(self._offsetY, height, self.arrangedHeight());
-		btrcWebDomElementSetScrollSize(self.elementId(), width, height);
+		self.dom().setScrollSize(width, height);
 	}
 
 	/// Returns the vertical scroll offset.
@@ -958,7 +966,7 @@ class WebScrollView extends WebContainer implements IScrollView {
 		self.requireOpen();
 		if (!Math.isFinite(offset)) { throw "Invalid vertical scroll offset"; }
 		self._offsetY = self.clampOffset(offset, self._contentHeight, self.arrangedHeight());
-		btrcWebDomElementSetScrollOffset(self.elementId(), self._offsetX, self._offsetY);
+		self.dom().setScrollOffset(self._offsetX, self._offsetY);
 	}
 
 	/// Controls whether horizontal and vertical scroll bars are shown.
@@ -966,14 +974,14 @@ class WebScrollView extends WebContainer implements IScrollView {
 		self.requireOpen();
 		self._horizontalScrollBar = horizontal;
 		self._verticalScrollBar = vertical;
-		btrcWebDomElementSetScrollBars(self.elementId(), horizontal, vertical, self._autoHideScrollBars);
+		self.dom().setScrollBars(horizontal, vertical, self._autoHideScrollBars);
 	}
 
 	/// Controls whether scroll bars auto-hide when content fits the viewport.
 	public void setAutoHideScrollBars(bool autoHide) {
 		self.requireOpen();
 		self._autoHideScrollBars = autoHide;
-		btrcWebDomElementSetScrollBars(self.elementId(), self._horizontalScrollBar, self._verticalScrollBar, autoHide);
+		self.dom().setScrollBars(self._horizontalScrollBar, self._verticalScrollBar, autoHide);
 	}
 
 	/// Briefly reveals scroll bars when supported by the platform.
@@ -1019,7 +1027,7 @@ class WebGrid extends WebDomView implements IGrid {
 		if (!Math.isFinite(columnSpacing) || !Math.isFinite(rowSpacing) || columnSpacing < 0.0 || rowSpacing < 0.0) {
 			throw "Grid spacing must be finite and nonnegative";
 		}
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_CONTAINER, ""));
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_CONTAINER, "").id());
 		WebDomView.registerView(self);
 		self._columns = columns;
 		self._rows = rows;
@@ -1056,16 +1064,16 @@ class WebGrid extends WebDomView implements IGrid {
 	}
 
 	private void syncGridDom() {
-		btrcWebDomElementSetGridLayout(self.elementId(), self._columns, self._rows, self._columnSpacing, self._rowSpacing);
+		self.dom().setGridLayout(self._columns, self._rows, self._columnSpacing, self._rowSpacing);
 		string colTemplate = self.buildTrackTemplate(self._columnWidths, self._columnHidden);
 		string rowTemplate = self.buildTrackTemplate(self._rowHeights, self._rowHidden);
-		btrcWebDomElementSetGridTracks(self.elementId(), colTemplate, rowTemplate);
+		self.dom().setGridTracks(colTemplate, rowTemplate);
 		for (int row = 0; row < self._rows; row++) {
 			for (int column = 0; column < self._columns; column++) {
 				var child = self._cells.get(row * self._columns + column);
 				if (child != null) {
 					bool cellHidden = self._columnHidden.get(column) || self._rowHidden.get(row);
-					btrcWebDomElementSetGridCell(child.elementId(), column, row, cellHidden);
+					DomElement.of(child.elementId()).setGridCell(column, row, cellHidden);
 				}
 			}
 		}
@@ -1095,7 +1103,7 @@ class WebGrid extends WebDomView implements IGrid {
 		var previous = self._cells.get(slot);
 		if (previous != null) {
 			previous.setAttached(false);
-			btrcWebDomElementRemoveChild(self.elementId(), previous.elementId());
+			self.dom().removeChild(previous.elementId());
 			self._cells.set(slot, null);
 		}
 		if (child == null) { return; }
@@ -1105,7 +1113,7 @@ class WebGrid extends WebDomView implements IGrid {
 		if (webChild.isAttached()) { throw "Grid child view is already attached"; }
 		webChild.setAttached(true);
 		self._cells.set(slot, webChild);
-		btrcWebDomElementAppendChild(self.elementId(), webChild.elementId());
+		self.dom().appendChild(webChild.elementId());
 		self.syncGridDom();
 	}
 
@@ -1213,7 +1221,7 @@ class WebButton extends WebDomView implements IButton {
 	public WebButton(string title) {
 		if (title == null) { throw "Button title is missing"; }
 		self._title = title;
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_BUTTON, title));
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_BUTTON, title).id());
 		WebDomView.registerView(self);
 	}
 
@@ -1228,11 +1236,10 @@ class WebButton extends WebDomView implements IButton {
 	private void measure() {
 		self.requireOpen();
 		if (self._naturalWidth >= 0.0) { return; }
-		int width = 0;
-		int height = 0;
-		if (btrcWebDomElementButtonSize(self.elementId(), &width, &height)) {
-			self._naturalWidth = (double)width;
-			self._naturalHeight = (double)height;
+		var size = self.dom().measureButton();
+		if (size != null) {
+			self._naturalWidth = (double)size.width;
+			self._naturalHeight = (double)size.height;
 		}
 	}
 
@@ -1252,7 +1259,7 @@ class WebButton extends WebDomView implements IButton {
 		if (title == self._title) { return; }
 		self._title = title;
 		self._naturalWidth = -1.0;
-		btrcWebDomElementSetText(self.elementId(), title);
+		self.dom().setText(title);
 	}
 
 	/// Reports whether the button accepts user activation.
@@ -1263,7 +1270,7 @@ class WebButton extends WebDomView implements IButton {
 		self.requireOpen();
 		if (enabled == self.localEnabled()) { return; }
 		self.updateLocalEnabled(enabled);
-		btrcWebDomElementSetEnabled(self.elementId(), enabled);
+		self.dom().setEnabled(enabled);
 	}
 
 	/// Sets the button's font size within `ButtonTypography` bounds.
@@ -1275,7 +1282,7 @@ class WebButton extends WebDomView implements IButton {
 		self._naturalWidth = -1.0;
 		self._fontSize = size;
 		self._fontApplied = true;
-		btrcWebDomElementSetFont(self.elementId(), size, false);
+		self.dom().setFont(size, false);
 	}
 
 	/// Selects centered alignment for button text.
@@ -1284,7 +1291,7 @@ class WebButton extends WebDomView implements IButton {
 		if (self._centeredApplied && centered == self._centered) { return; }
 		self._centered = centered;
 		self._centeredApplied = true;
-		btrcWebDomElementSetCentered(self.elementId(), centered);
+		self.dom().setCentered(centered);
 	}
 
 	private string symbolSvgMarkup(string name) {
@@ -1343,7 +1350,7 @@ class WebButton extends WebDomView implements IButton {
 		self._naturalWidth = -1.0;
 		string svg = name.isEmpty() ? "" : self.symbolSvgMarkup(name);
 		self._symbolName = name;
-		btrcWebDomElementSetButtonSymbol(self.elementId(), name, svg);
+		self.dom().setButtonSymbol(name, svg);
 		if (self._title.isEmpty() && self.accessibilityLabel().isEmpty()) {
 			self.setAccessibilityLabel(name);
 		}
@@ -1358,7 +1365,7 @@ class WebButton extends WebDomView implements IButton {
 		if (role < BUTTON_ROLE_DEFAULT || role > BUTTON_ROLE_RECORD) { throw "Invalid native button role"; }
 		self._naturalWidth = -1.0;
 		self._role = role;
-		btrcWebDomElementSetButtonRole(self.elementId(), (int)role);
+		self.dom().setButtonRole((int)role);
 	}
 
 	/// Returns the semantic role last assigned to this button.
@@ -1368,7 +1375,7 @@ class WebButton extends WebDomView implements IButton {
 	public void setSelected(bool selected) {
 		self.requireOpen();
 		self._selected = selected;
-		btrcWebDomElementSetSelected(self.elementId(), selected);
+		self.dom().setSelected(selected);
 	}
 
 	/// Reports whether the button is currently selected.
@@ -1378,7 +1385,7 @@ class WebButton extends WebDomView implements IButton {
 	public void setTransparent(bool transparent) {
 		self.requireOpen();
 		self._transparent = transparent;
-		btrcWebDomElementSetTransparent(self.elementId(), transparent);
+		self.dom().setTransparent(transparent);
 	}
 
 	/// Selects whether the button draws a native border.
@@ -1389,7 +1396,7 @@ class WebButton extends WebDomView implements IButton {
 		}
 		self._naturalWidth = -1.0;
 		self._bordered = bordered;
-		btrcWebDomElementSetBordered(self.elementId(), bordered);
+		self.dom().setBordered(bordered);
 	}
 
 	/// Discards any pending queued button activations.
@@ -1440,8 +1447,8 @@ class WebSwitch extends WebDomView implements ISwitch {
 	/// Creates a browser DOM switch initialized to `on`.
 	public WebSwitch(bool on = false) {
 		self._on = on;
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_SWITCH, ""));
-		btrcWebDomElementSetSelected(self.elementId(), on);
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_SWITCH, "").id());
+		self.dom().setSelected(on);
 		WebDomView.registerView(self);
 	}
 
@@ -1453,7 +1460,7 @@ class WebSwitch extends WebDomView implements ISwitch {
 		self.requireOpen();
 		if (on == self._on) { return; }
 		self._on = on;
-		btrcWebDomElementSetSelected(self.elementId(), on);
+		self.dom().setSelected(on);
 	}
 
 	/// Reports whether the switch accepts user interaction.
@@ -1464,7 +1471,7 @@ class WebSwitch extends WebDomView implements ISwitch {
 		self.requireOpen();
 		if (enabled == self.localEnabled()) { return; }
 		self.updateLocalEnabled(enabled);
-		btrcWebDomElementSetEnabled(self.elementId(), enabled);
+		self.dom().setEnabled(enabled);
 	}
 
 	/// Toggles the switch as a user interaction; returns false when disabled.
@@ -1492,7 +1499,7 @@ class WebSwitch extends WebDomView implements ISwitch {
 	public void dispatchClick() {
 		if (!self.isOpen() || !self.localEnabled() || !self.isVisible()) { return; }
 		self._on = !self._on;
-		btrcWebDomElementSetSelected(self.elementId(), self._on);
+		self.dom().setSelected(self._on);
 		var handler = self._handler;
 		var registration = self._registration;
 		if (handler != null && registration != null && registration.isOpen()) {
@@ -1513,7 +1520,7 @@ class WebSegmentedControl extends WebDomView implements ISegmentedControl {
 	/// Creates a browser DOM segmented control populated with `labels` and initial selection `selectedIndex`.
 	public WebSegmentedControl(Vector<string> labels, int selectedIndex = 0) {
 		if (labels == null) { throw "Segment labels are missing"; }
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_SEGMENTED, ""));
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_SEGMENTED, "").id());
 		WebDomView.registerView(self);
 		self.setSegments(labels, selectedIndex);
 	}
@@ -1558,7 +1565,7 @@ class WebSegmentedControl extends WebDomView implements ISegmentedControl {
 		}
 		if (index == self._selected) { return; }
 		self._selected = index;
-		btrcWebDomElementSetSelectedIndex(self.elementId(), index);
+		self.dom().setSelectedIndex(index);
 	}
 
 	/// Restore a new target even when a pending DOM change has altered
@@ -1567,7 +1574,7 @@ class WebSegmentedControl extends WebDomView implements ISegmentedControl {
 		int previous = self._selected;
 		self.setSelectedIndex(index);
 		self.rebindInput();
-		if (self._selected == previous) { btrcWebDomElementSetSelectedIndex(self.elementId(), self._selected); }
+		if (self._selected == previous) { self.dom().setSelectedIndex(self._selected); }
 	}
 
 	/// Replaces the segment labels and initial selection without synthesizing a commit event.
@@ -1585,20 +1592,20 @@ class WebSegmentedControl extends WebDomView implements ISegmentedControl {
 		Vector<string> nextLabels = [];
 		Vector<string> nextIcons = [];
 		Vector<bool> nextEnabled = [];
-		btrcWebDomElementClearOptions(self.elementId());
+		self.dom().clearOptions();
 		for (int i = 0; i < count; i++) {
 			string raw = labels.get(i);
 			string label = raw == null ? "" : raw;
 			nextLabels.push(label);
 			nextIcons.push("");
 			nextEnabled.push(true);
-			btrcWebDomElementAddOption(self.elementId(), f"{i}", label, true);
+			self.dom().addOption(f"{i}", label, true);
 		}
 		self._labels = nextLabels;
 		self._icons = nextIcons;
 		self._segmentEnabled = nextEnabled;
 		self._selected = resolved;
-		btrcWebDomElementSetSelectedIndex(self.elementId(), resolved);
+		self.dom().setSelectedIndex(resolved);
 	}
 
 	/// Returns the label of segment `index`.
@@ -1615,7 +1622,7 @@ class WebSegmentedControl extends WebDomView implements ISegmentedControl {
 		string next = symbolName == null ? "" : symbolName;
 		if (next == self._icons.get(index)) { return; }
 		self._icons.set(index, next);
-		btrcWebDomElementSetOptionSymbol(self.elementId(), index, next, "");
+		self.dom().setOptionSymbol(index, next, "");
 	}
 
 	/// Reports whether the segmented control accepts user interaction.
@@ -1626,7 +1633,7 @@ class WebSegmentedControl extends WebDomView implements ISegmentedControl {
 		self.requireOpen();
 		if (enabled == self.localEnabled()) { return; }
 		self.updateLocalEnabled(enabled);
-		btrcWebDomElementSetEnabled(self.elementId(), enabled);
+		self.dom().setEnabled(enabled);
 	}
 
 	/// Reports whether segment `index` is individually enabled.
@@ -1642,7 +1649,7 @@ class WebSegmentedControl extends WebDomView implements ISegmentedControl {
 		self.requireSegmentIndex(index);
 		if (enabled == self._segmentEnabled.get(index)) { return; }
 		self._segmentEnabled.set(index, enabled);
-		btrcWebDomElementSetOptionEnabled(self.elementId(), index, enabled);
+		self.dom().setOptionEnabled(index, enabled);
 	}
 
 	/// Attempts a user selection of segment `index`; returns false when disabled or out of range.
@@ -1672,7 +1679,7 @@ class WebSegmentedControl extends WebDomView implements ISegmentedControl {
 		if (!self.isOpen() || !self.localEnabled() || !self.isVisible()) { return; }
 		if (index < 0 || index >= self._labels.length || !self._segmentEnabled.get(index)) { return; }
 		self._selected = index;
-		btrcWebDomElementSetSelectedIndex(self.elementId(), index);
+		self.dom().setSelectedIndex(index);
 		var handler = self._handler;
 		var registration = self._registration;
 		if (handler != null && registration != null && registration.isOpen()) {
@@ -1701,7 +1708,7 @@ class WebLabel extends WebDomView implements ILabel {
 	/// Creates a browser `<span>` label initialized with the supplied text.
 	public WebLabel(string text) {
 		self._text = text == null ? "" : text;
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_LABEL, self._text));
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_LABEL, self._text).id());
 	}
 
 	/// Replaces the displayed label text.
@@ -1710,7 +1717,7 @@ class WebLabel extends WebDomView implements ILabel {
 		string normalized = text == null ? "" : text;
 		if (normalized == self._text) { return; }
 		self._text = normalized;
-		btrcWebDomElementSetText(self.elementId(), self._text);
+		self.dom().setText(self._text);
 	}
 
 	/// Returns the text currently displayed by the label.
@@ -1724,7 +1731,7 @@ class WebLabel extends WebDomView implements ILabel {
 		self._fontSize = size;
 		self._bold = bold;
 		self._fontApplied = true;
-		btrcWebDomElementSetFont(self.elementId(), size, bold);
+		self.dom().setFont(size, bold);
 	}
 
 	/// Selects dimmed secondary text styling for the label.
@@ -1733,7 +1740,7 @@ class WebLabel extends WebDomView implements ILabel {
 		if (self._secondaryApplied && secondary == self._secondary) { return; }
 		self._secondary = secondary;
 		self._secondaryApplied = true;
-		btrcWebDomElementSetSecondary(self.elementId(), secondary);
+		self.dom().setSecondary(secondary);
 	}
 
 	/// Selects centered text alignment for the label.
@@ -1745,7 +1752,7 @@ class WebLabel extends WebDomView implements ILabel {
 		if (self._wrappingApplied && wrapping == self._wrapping) { return; }
 		self._wrapping = wrapping;
 		self._wrappingApplied = true;
-		btrcWebDomElementSetWrapping(self.elementId(), wrapping);
+		self.dom().setWrapping(wrapping);
 	}
 
 	/// Enables or disables tabular monospaced digits for numeric readouts.
@@ -1754,7 +1761,7 @@ class WebLabel extends WebDomView implements ILabel {
 		if (self._monospacedApplied && enabled == self._monospacedDigits) { return; }
 		self._monospacedDigits = enabled;
 		self._monospacedApplied = true;
-		btrcWebDomElementSetMonospacedDigits(self.elementId(), enabled);
+		self.dom().setMonospacedDigits(enabled);
 	}
 
 	/// Sets an explicit foreground color, or restores the default system color when null.
@@ -1763,7 +1770,7 @@ class WebLabel extends WebDomView implements ILabel {
 		if (color == null) {
 			if (!self._hasTextColor) { return; }
 			self._hasTextColor = false;
-			btrcWebDomElementSetTextColor(self.elementId(), false, 0, 0, 0, 0);
+			self.dom().setTextColor(null);
 			return;
 		}
 		var resolved = (RGBA)color;
@@ -1771,7 +1778,7 @@ class WebLabel extends WebDomView implements ILabel {
 		if (self._hasTextColor && packed == self._textColorPacked) { return; }
 		self._hasTextColor = true;
 		self._textColorPacked = packed;
-		btrcWebDomElementSetTextColor(self.elementId(), true, resolved.red, resolved.green, resolved.blue, resolved.alpha);
+		self.dom().setTextColor(resolved);
 	}
 
 	/// Sets horizontal text alignment within the label's bounds.
@@ -1781,7 +1788,7 @@ class WebLabel extends WebDomView implements ILabel {
 		if (self._alignmentApplied && alignment == self._alignment) { return; }
 		self._alignment = alignment;
 		self._alignmentApplied = true;
-		btrcWebDomElementSetAlignment(self.elementId(), (int)alignment);
+		self.dom().setAlignment((int)alignment);
 	}
 }
 
@@ -1804,11 +1811,11 @@ class WebTextField extends WebDomView implements ISearchEditor {
 	public WebTextField(string text, string placeholder, bool search = false) {
 		self._text = text == null ? "" : text;
 		self._baseline = self._text;
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_TEXT_INPUT, self._text));
-		if (search) { btrcWebDomElementSetSearch(self.elementId(), true); }
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_TEXT_INPUT, self._text).id());
+		if (search) { self.dom().setSearch(true); }
 		WebDomView.registerView(self);
 		if (placeholder != null && !placeholder.isEmpty()) {
-			btrcWebDomElementSetPlaceholder(self.elementId(), placeholder);
+			self.dom().setPlaceholder(placeholder);
 		}
 	}
 
@@ -1821,7 +1828,7 @@ class WebTextField extends WebDomView implements ISearchEditor {
 	}
 
 	/// Keeps search semantics while handing the clear action to the composite.
-	public void useSeparateClearButton() { self.requireOpen(); btrcWebDomElementSetSearch(self.elementId(), false); }
+	public void useSeparateClearButton() { self.requireOpen(); self.dom().setSearch(false); }
 
 	/// Uses the composite's decorations with the same DOM editor.
 	public void useCustomSearchAppearance() { self.useSeparateClearButton(); self.setBorderless(true); }
@@ -1892,13 +1899,13 @@ class WebTextField extends WebDomView implements ISearchEditor {
 		self._text = text;
 		self._baseline = text;
 		self._modelRevision++;
-		btrcWebDomElementSetText(self.elementId(), text);
+		self.dom().setText(text);
 	}
 
 	/// Sets the placeholder hint displayed when the input is empty.
 	public void setPlaceholder(string text) {
 		self.requireOpen();
-		btrcWebDomElementSetPlaceholder(self.elementId(), text == null ? "" : text);
+		self.dom().setPlaceholder(text == null ? "" : text);
 	}
 
 	/// Reports whether the text input accepts editing.
@@ -1908,35 +1915,35 @@ class WebTextField extends WebDomView implements ISearchEditor {
 	public void setEnabled(bool enabled) {
 		self.requireOpen();
 		self.updateLocalEnabled(enabled);
-		btrcWebDomElementSetEnabled(self.elementId(), enabled);
+		self.dom().setEnabled(enabled);
 	}
 
 	/// Sets the font size in logical points for the text input.
 	public void setFont(double size) {
 		self.requireOpen();
 		if (!Math.isFinite(size) || size <= 0.0 || size > 512.0) { throw "Invalid text field font size"; }
-		btrcWebDomElementSetFont(self.elementId(), size, false);
+		self.dom().setFont(size, false);
 	}
 
 	/// Moves keyboard focus to the text input element.
 	public void focus() {
 		self.requireOpen();
 		if (!self.localEnabled() || !self.isVisible()) { return; }
-		btrcWebDomElementFocus(self.elementId());
+		self.dom().focus();
 	}
 
 	/// Sets horizontal text alignment within the text field.
 	public void setAlignment(TextAlignment alignment) {
 		self.requireOpen();
 		self._alignment = alignment;
-		btrcWebDomElementSetAlignment(self.elementId(), (int)alignment);
+		self.dom().setAlignment((int)alignment);
 	}
 
 	/// Removes or restores native border and background chrome on the text field.
 	public void setBorderless(bool borderless) {
 		self.requireOpen();
 		self._borderless = borderless;
-		btrcWebDomElementSetBordered(self.elementId(), !borderless);
+		self.dom().setBordered(!borderless);
 	}
 
 	/// Delivers a polled DOM input event as a draft text update.
@@ -1963,7 +1970,7 @@ class WebTextField extends WebDomView implements ISearchEditor {
 	/// Delivers a polled DOM cancel event (Escape).
 	public void dispatchTextCancel() {
 		self._text = self._baseline;
-		btrcWebDomElementSetText(self.elementId(), self._baseline);
+		self.dom().setText(self._baseline);
 		var handler = self._cancelHandler;
 		var registration = self._cancelRegistration;
 		if (handler != null && registration != null && registration.isOpen()) {
@@ -2025,7 +2032,7 @@ class WebImageView extends WebDomView implements IImageView {
 	private double _sourceH = 1.0;
 
 	/// Creates an image view element in the browser DOM.
-	public WebImageView() { self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_IMAGE, "")); }
+	public WebImageView() { self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_IMAGE, "").id()); }
 
 	/// Returns the intrinsic width of the displayed image in pixels.
 	public double fittingWidth() {
@@ -2045,13 +2052,13 @@ class WebImageView extends WebDomView implements IImageView {
 		if (pixels == null) {
 			self._imageWidth = 0;
 			self._imageHeight = 0;
-			btrcWebDomElementSetImageRGBA(self.elementId(), 0, 0, null);
+			self.dom().clearImage();
 			return;
 		}
 		ImagePublication.requirePixels(pixels, maximumPixels);
 		self._imageWidth = pixels.width;
 		self._imageHeight = pixels.height;
-		btrcWebDomElementSetImageRGBA(self.elementId(), pixels.width, pixels.height, pixels.data);
+		self.dom().setImage(pixels.width, pixels.height, pixels.asConstSpan());
 	}
 
 	/// Presents a pre-validated image handle, or clears the image when null.
@@ -2078,7 +2085,7 @@ class WebImageView extends WebDomView implements IImageView {
 		self._sourceY = y;
 		self._sourceW = clampedW;
 		self._sourceH = clampedH;
-		btrcWebDomElementSetImageSourceRect(self.elementId(), true, x, y, clampedW, clampedH);
+		self.dom().setImageSourceRect(true, x, y, clampedW, clampedH);
 	}
 
 	/// Restores full-image presentation after `setSourceRect`.
@@ -2090,7 +2097,7 @@ class WebImageView extends WebDomView implements IImageView {
 		self._sourceY = 0.0;
 		self._sourceW = 1.0;
 		self._sourceH = 1.0;
-		btrcWebDomElementSetImageSourceRect(self.elementId(), false, 0.0, 0.0, 1.0, 1.0);
+		self.dom().setImageSourceRect(false, 0.0, 0.0, 1.0, 1.0);
 	}
 }
 
@@ -2100,8 +2107,8 @@ class WebProgressIndicator extends WebDomView implements IProgressIndicator {
 
 	/// Creates an indeterminate browser `<progress>` indicator.
 	public WebProgressIndicator() {
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_PROGRESS, ""));
-		btrcWebDomElementSetVisible(self.elementId(), false);
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_PROGRESS, "").id());
+		self.dom().setVisible(false);
 	}
 
 	/// Reports whether the indicator is currently active.
@@ -2111,18 +2118,18 @@ class WebProgressIndicator extends WebDomView implements IProgressIndicator {
 	public void setRunning(bool running) {
 		self.requireOpen();
 		self._running = running;
-		btrcWebDomElementSetVisible(self.elementId(), running && self.isVisible());
+		self.dom().setVisible(running && self.isVisible());
 	}
 
 	/// Tints the activity indicator with a custom color, or null to restore the platform default.
 	public void setColor(RGBA? color) {
 		self.requireOpen();
 		if (color == null) {
-			btrcWebDomElementSetProgressColor(self.elementId(), false, 0, 0, 0, 0);
+			self.dom().setProgressColor(null);
 			return;
 		}
 		var resolved = (RGBA)color;
-		btrcWebDomElementSetProgressColor(self.elementId(), true, resolved.red, resolved.green, resolved.blue, resolved.alpha);
+		self.dom().setProgressColor(resolved);
 	}
 }
 
@@ -2135,8 +2142,8 @@ class WebLevelIndicator extends WebDomView implements ILevelIndicator {
 		if (!Math.isFinite(warning) || !Math.isFinite(critical) || warning < 0.0 || critical < warning) {
 			throw "Invalid level indicator thresholds";
 		}
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_METER, ""));
-		btrcWebDomElementSetRange(self.elementId(), 0.0, critical > 1.0 ? critical : 1.0, 0.01);
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_METER, "").id());
+		self.dom().setRange(0.0, critical > 1.0 ? critical : 1.0, 0.01);
 	}
 
 	/// Updates the numeric reading displayed by the meter.
@@ -2144,7 +2151,7 @@ class WebLevelIndicator extends WebDomView implements ILevelIndicator {
 		self.requireOpen();
 		if (!Math.isFinite(value) || value < 0.0) { throw "Invalid level indicator value"; }
 		self._value = value;
-		btrcWebDomElementSetValue(self.elementId(), value);
+		self.dom().setValue(value);
 	}
 
 	/// Returns the current numeric reading of the meter.
@@ -2169,7 +2176,7 @@ class WebSlider extends WebDomView implements ISlider {
 	/// Creates a range slider over the inclusive bounds with optional discrete intervals.
 	public WebSlider(double minimum, double maximum, int intervals) {
 		self._model = SliderValue.fromIntervals(minimum, maximum, intervals);
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_SLIDER, ""));
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_SLIDER, "").id());
 		WebDomView.registerView(self);
 		self.syncDom();
 	}
@@ -2178,8 +2185,8 @@ class WebSlider extends WebDomView implements ISlider {
 		var currentRange = self._model.range();
 		// A browser exposes one increment for both key and pointer input.
 		// Keep the exact stored value in the model until a real DOM edit.
-		btrcWebDomElementSetRange(self.elementId(), currentRange.minimum, currentRange.maximum, self._model.adjustmentStep());
-		btrcWebDomElementSetValue(self.elementId(), self._model.value());
+		self.dom().setRange(currentRange.minimum, currentRange.maximum, self._model.adjustmentStep());
+		self.dom().setValue(self._model.value());
 	}
 
 	/// Ask the range input to step by the displayed unit.
@@ -2230,7 +2237,7 @@ class WebSlider extends WebDomView implements ISlider {
 		if (self._hasDefault) {
 			var current = self._model.range();
 			self._defaultValue = SliderValue.snap(current.minimum, current.maximum, current.step, Math.maxDouble(current.minimum, Math.minDouble(current.maximum, self._defaultValue)));
-			btrcWebDomElementSetSliderDefault(self.elementId(), true, self._defaultValue);
+			self.dom().setSliderDefault(true, self._defaultValue);
 		}
 	}
 
@@ -2242,7 +2249,7 @@ class WebSlider extends WebDomView implements ISlider {
 		if (self._hasDefault) {
 			var current = self._model.range();
 			self._defaultValue = SliderValue.snap(current.minimum, current.maximum, current.step, Math.maxDouble(current.minimum, Math.minDouble(current.maximum, self._defaultValue)));
-			btrcWebDomElementSetSliderDefault(self.elementId(), true, self._defaultValue);
+			self.dom().setSliderDefault(true, self._defaultValue);
 		}
 	}
 
@@ -2297,7 +2304,7 @@ class WebSlider extends WebDomView implements ISlider {
 	public void setEnabled(bool enabled) {
 		self.requireOpen();
 		self.updateLocalEnabled(enabled);
-		btrcWebDomElementSetEnabled(self.elementId(), enabled);
+		self.dom().setEnabled(enabled);
 	}
 
 	/// Reports whether the slider accepts user input.
@@ -2310,7 +2317,7 @@ class WebSlider extends WebDomView implements ISlider {
 		SliderValue.validateValue(current.minimum, current.maximum, value);
 		self._defaultValue = SliderValue.snap(current.minimum, current.maximum, current.step, value);
 		self._hasDefault = true;
-		btrcWebDomElementSetSliderDefault(self.elementId(), true, self._defaultValue);
+		self.dom().setSliderDefault(true, self._defaultValue);
 	}
 
 	/// Clears any configured default reset value.
@@ -2318,7 +2325,7 @@ class WebSlider extends WebDomView implements ISlider {
 		self.requireOpen();
 		self._hasDefault = false;
 		self._defaultValue = 0.0;
-		btrcWebDomElementSetSliderDefault(self.elementId(), false, 0.0);
+		self.dom().setSliderDefault(false, 0.0);
 	}
 
 	/// Reports whether a default reset value has been configured.
@@ -2331,22 +2338,22 @@ class WebSlider extends WebDomView implements ISlider {
 	public void setAccentColor(RGBA? color) {
 		self.requireOpen();
 		if (color == null) {
-			btrcWebDomElementSetSliderAccentColor(self.elementId(), false, 0, 0, 0, 0);
+			self.dom().setSliderAccentColor(null);
 			return;
 		}
 		var resolved = (RGBA)color;
-		btrcWebDomElementSetSliderAccentColor(self.elementId(), true, resolved.red, resolved.green, resolved.blue, resolved.alpha);
+		self.dom().setSliderAccentColor(resolved);
 	}
 
 	/// Sets the inactive track color, or null to restore the platform default.
 	public void setTrackColor(RGBA? color) {
 		self.requireOpen();
 		if (color == null) {
-			btrcWebDomElementSetSliderTrackColor(self.elementId(), false, 0, 0, 0, 0);
+			self.dom().setSliderTrackColor(null);
 			return;
 		}
 		var resolved = (RGBA)color;
-		btrcWebDomElementSetSliderTrackColor(self.elementId(), true, resolved.red, resolved.green, resolved.blue, resolved.alpha);
+		self.dom().setSliderTrackColor(resolved);
 	}
 
 	/// Delivers a polled DOM slider input preview event.
@@ -2389,7 +2396,7 @@ class WebSlider extends WebDomView implements ISlider {
 		var handler = self._commitHandler;
 		var registration = self._commitRegistration;
 		if (handler != null && registration != null && registration.isOpen()) {
-			handler.sliderEvent(self._model.snapshot(CONTROL_PHASE_COMMIT, CONTROL_ORIGIN_USER, CONTROL_CANCEL_NONE, input));
+			handler.sliderEvent(self._model.snapshot(CONTROL_PHASE_COMMIT, CONTROL_ORIGIN_USER, CONTROL_CANCEL_NONE, SLIDER_INPUT_ABSOLUTE_POINTER));
 		}
 	}
 
@@ -2419,7 +2426,7 @@ class WebSelect extends WebDomView implements ISelect {
 
 	/// Creates an empty browser `<select>` control.
 	public WebSelect() {
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_SELECT, ""));
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_SELECT, "").id());
 		WebDomView.registerView(self);
 	}
 
@@ -2432,11 +2439,11 @@ class WebSelect extends WebDomView implements ISelect {
 	}
 
 	private void syncDom() {
-		btrcWebDomElementClearOptions(self.elementId());
+		self.dom().clearOptions();
 		for option in self._options {
-			btrcWebDomElementAddOption(self.elementId(), option.key, option.title, option.enabled);
+			self.dom().addOption(option.key, option.title, option.enabled);
 		}
-		btrcWebDomElementSetSelectedIndex(self.elementId(), self.indexForKey(self._selectedKey));
+		self.dom().setSelectedIndex(self.indexForKey(self._selectedKey));
 	}
 
 	private SelectionControlEvent makeEvent(ControlPhase phase, string? previousKey, string? candidateKey, string? acceptedKey, ControlCancelReason reason) {
@@ -2507,7 +2514,7 @@ class WebSelect extends WebDomView implements ISelect {
 		if (key != null && self.indexForKey(key) < 0) { throw "Select option key does not exist"; }
 		self._selectedKey = key;
 		self._modelRevision++;
-		btrcWebDomElementSetSelectedIndex(self.elementId(), self.indexForKey(key));
+		self.dom().setSelectedIndex(self.indexForKey(key));
 	}
 
 	/// Registers a scoped callback for selection changes.
@@ -2608,7 +2615,7 @@ class WebSelect extends WebDomView implements ISelect {
 	public void setEnabled(bool enabled) {
 		self.requireOpen();
 		self.updateLocalEnabled(enabled);
-		btrcWebDomElementSetEnabled(self.elementId(), enabled);
+		self.dom().setEnabled(enabled);
 	}
 
 	/// Sets the font size within `SelectTypography.maximumSize()`.
@@ -2617,7 +2624,7 @@ class WebSelect extends WebDomView implements ISelect {
 		if (!Math.isFinite(size) || size <= 0.0 || size > SelectTypography.maximumSize()) {
 			throw "Select font size exceeds supported typography";
 		}
-		btrcWebDomElementSetFont(self.elementId(), size, false);
+		self.dom().setFont(size, false);
 	}
 
 	/// Reports whether the `<select>` control accepts input.
@@ -2655,7 +2662,7 @@ class WebEmbeddedView extends WebDomView implements IWebView {
 
 	/// Creates a sandboxed browser `<iframe>` element.
 	public WebEmbeddedView() {
-		self.adoptElement(btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_IFRAME, ""));
+		self.adoptElement(DomElement.create(BTRC_WEB_DOM_ELEMENT_IFRAME, "").id());
 		WebDomView.registerView(self);
 	}
 
@@ -2693,14 +2700,7 @@ class WebEmbeddedView extends WebDomView implements IWebView {
 		return scheme + "://" + rest.substring(0, end);
 	}
 
-	private void syncAllowedOrigins() {
-		string packed = "";
-		for (int i = 0; i < self._allowedOrigins.length; i++) {
-			if (i > 0) { packed = packed + "\n"; }
-			packed = packed + self._allowedOrigins.get(i);
-		}
-		btrcWebDomElementSetIframeAllowedOrigins(self.elementId(), packed);
-	}
+	private void syncAllowedOrigins() { self.dom().setAllowedOrigins(self._allowedOrigins); }
 
 	/// Reports whether `url` targets the local bundle or an explicitly allowed origin.
 	public bool isOriginAllowed(string url) {
@@ -2724,7 +2724,7 @@ class WebEmbeddedView extends WebDomView implements IWebView {
 		if (files == null) { throw "Browser embedded web views require an in-memory WebBundle"; }
 		if (!files.contains(entryPath)) { throw "Web bundle entry path was not found"; }
 		string html = files.get(entryPath).toString();
-		btrcWebDomElementSetIframeSrcDoc(self.elementId(), html);
+		self.dom().setIframeDocument(html);
 	}
 
 	/// Records a validated `http://` or `https://` origin that the embedded frame is permitted to access.
@@ -2751,7 +2751,7 @@ class WebEmbeddedView extends WebDomView implements IWebView {
 	public void post(string json) {
 		self.requireOpen();
 		if (json == null) { throw "Web view JSON message is missing"; }
-		btrcWebDomElementPostIframeMessage(self.elementId(), json);
+		self.dom().postMessage(json);
 	}
 
 	/// Registers a scoped handler for JSON messages posted by the embedded frame.
@@ -2808,76 +2808,4 @@ class WebViewProvider {
 		GUIApplicationSlot.require();
 		return WebEmbeddedView();
 	}
-}
-
-/// Telemetry bridge forwarding `UITelemetry` queries to `WebDom` requestAnimationFrame, WebGPU, and linear-memory counters.
-class WebTelemetryBridge implements IUITelemetryBridge {
-	/// Creates a telemetry bridge backed by `WebDom`.
-	public WebTelemetryBridge() {}
-
-	/// Starts Web telemetry collection.
-	public bool start() { return btrcWebTelemetryStart(); }
-
-	/// Stops Web telemetry collection.
-	public void stop() { btrcWebTelemetryStop(); }
-
-	/// Reports whether Web telemetry collection is active.
-	public bool isRunning() { return btrcWebTelemetryIsRunning(); }
-
-	/// Resets Web telemetry hitch, pacing, and input counters.
-	public void reset() { btrcWebTelemetryReset(); }
-
-	/// Pauses Web hitch-watchdog accounting across harness-only work.
-	public void pauseWatchdog() { btrcWebTelemetryPauseWatchdog(); }
-
-	/// Resumes Web hitch-watchdog accounting after a matching `pauseWatchdog` call.
-	public void resumeWatchdog() { btrcWebTelemetryResumeWatchdog(); }
-
-	/// Records `count` delivered DOM input events.
-	public void recordInputEvent(unsigned long long count) { btrcWebTelemetryRecordInputEvent((uint64_t)count); }
-
-	/// Updates the live display refresh rate in Hertz.
-	public void updateDisplayRefresh(double hz) { btrcWebTelemetryUpdateDisplayRefresh(hz); }
-
-	/// Returns the serialized JSON telemetry snapshot.
-	public string snapshotJson() { return Strings.copy((char*)btrcWebTelemetrySnapshotJson()); }
-
-	/// Writes the serialized JSON telemetry snapshot to `path`.
-	public bool writeSnapshot(string path) { return btrcWebTelemetryWriteSnapshot(path); }
-
-	/// Returns the longest main-thread hitch observed in milliseconds.
-	public double maxHitchMillis() { return btrcWebTelemetryMaxHitchMs(); }
-
-	/// Returns the count of hitches exceeding 8.33 ms (one 120 Hz display period).
-	public unsigned long long hitches8ms() { return (unsigned long long)btrcWebTelemetryHitches8Ms(); }
-
-	/// Returns the count of hitches exceeding 16.67 ms.
-	public unsigned long long hitches16ms() { return (unsigned long long)btrcWebTelemetryHitches16Ms(); }
-
-	/// Returns the count of hitches exceeding 33.33 ms.
-	public unsigned long long hitches33ms() { return (unsigned long long)btrcWebTelemetryHitches33Ms(); }
-
-	/// Returns the count of hitches exceeding 100 ms.
-	public unsigned long long hitches100ms() { return (unsigned long long)btrcWebTelemetryHitches100Ms(); }
-
-	/// Returns the count of hitches exceeding 500 ms.
-	public unsigned long long hitches500ms() { return (unsigned long long)btrcWebTelemetryHitches500Ms(); }
-
-	/// Returns the total presented frame count.
-	public unsigned long long frameCount() { return (unsigned long long)btrcWebTelemetryFrameCount(); }
-
-	/// Returns the total WebGPU error count.
-	public unsigned long long gpuErrorCount() { return (unsigned long long)btrcWebTelemetryGpuErrorCount(); }
-
-	/// Returns the total input events received.
-	public unsigned long long inputEventsReceived() { return (unsigned long long)btrcWebTelemetryInputEventsReceived(); }
-
-	/// Returns the live measured display refresh rate in Hertz.
-	public double displayRefreshHz() { return btrcWebTelemetryDisplayRefreshHz(); }
-
-	/// Returns the WebAssembly linear memory footprint in megabytes.
-	public double physicalFootprintMb() { return btrcWebTelemetryPhysFootprintMb(); }
-
-	/// Returns the allocated WebGPU canvas memory in megabytes.
-	public double gpuAllocatedMb() { return btrcWebTelemetryGpuAllocatedMb(); }
 }

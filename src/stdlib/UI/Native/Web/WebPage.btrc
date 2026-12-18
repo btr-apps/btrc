@@ -1,0 +1,323 @@
+//! The page around the provider's windows: its style sheets, the listeners
+//! on `window` that turn keys and resizes into queued `WebDocument` events,
+//! and the run loop's wakes and waits. Pointer, wheel, gesture and touch
+//! input stays with the elements that hear it.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.UI.Native.Web.WebCanvases;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebKeys;
+import Library.UI.Native.Web.WebMenus;
+import Library.UI.Native.Web.WebTelemetry;
+
+/// How long after the last resize a live resize ends, in milliseconds.
+const int WEB_LIVE_RESIZE_SETTLE_MS = 120;
+
+/// The page's two style sheets, as the native provider has always set them.
+class WebStyles {
+	/// Themes, menus and sheets.
+	public static string page() {
+		return
+			"[data-btrc-theme=\"light\"]{color-scheme:light;--btrc-bg:#f5f5f7;--btrc-fg:#1d1d1f;--btrc-surface:#ffffff;--btrc-border:#d2d2d7;--btrc-accent:#0a84ff;}" +
+			"[data-btrc-theme=\"dark\"]{color-scheme:dark;--btrc-bg:#1c1c1e;--btrc-fg:#f5f5f7;--btrc-surface:#2c2c2e;--btrc-border:#48484a;--btrc-accent:#0a84ff;}" +
+			"[data-btrc-theme=\"system\"]{color-scheme:light dark;--btrc-bg:#f5f5f7;--btrc-fg:#1d1d1f;--btrc-surface:#ffffff;--btrc-border:#d2d2d7;--btrc-accent:#0a84ff;}" +
+			"@media (prefers-color-scheme:dark){[data-btrc-theme=\"system\"]{--btrc-bg:#1c1c1e;--btrc-fg:#f5f5f7;--btrc-surface:#2c2c2e;--btrc-border:#48484a;}}" +
+			".btrc-menubar{position:fixed;top:0;left:0;right:0;height:28px;display:flex;align-items:center;gap:2px;padding:0 8px;background:var(--btrc-surface,#f0f0f2);color:var(--btrc-fg,#1d1d1f);border-bottom:1px solid var(--btrc-border,#d2d2d7);font:13px system-ui,-apple-system,sans-serif;z-index:9000;user-select:none;}" +
+			".btrc-menubar-btn{position:relative;padding:3px 10px;border-radius:4px;cursor:default;}" +
+			".btrc-menubar-btn:hover,.btrc-menubar-btn:focus-visible,.btrc-menubar-btn[aria-expanded=\"true\"]{background:var(--btrc-accent,#0a84ff);color:#fff;}" +
+			".btrc-menu-popup,.btrc-context-menu{position:fixed;min-width:180px;padding:4px 0;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);border:1px solid var(--btrc-border,#c8c8cc);border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,0.22);font:13px system-ui,-apple-system,sans-serif;z-index:10000;user-select:none;}" +
+			".btrc-menu-item{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:5px 12px;cursor:default;position:relative;white-space:nowrap;}" +
+			".btrc-menu-item:focus,.btrc-menu-item:hover:not([aria-disabled=\"true\"]){background:var(--btrc-accent,#0a84ff);color:#fff;}" +
+			".btrc-menu-item[aria-disabled=\"true\"]{opacity:0.42;pointer-events:none;}" +
+			".btrc-menu-check{display:inline-block;width:14px;text-align:center;}" +
+			".btrc-menu-shortcut{margin-left:auto;opacity:0.72;font-size:12px;}" +
+			".btrc-menu-sep{height:1px;margin:4px 8px;background:var(--btrc-border,#d2d2d7);}" +
+			"dialog.btrc-sheet{padding:0;border:none;border-radius:10px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 16px 40px rgba(0,0,0,0.35);overflow:hidden;}" +
+			"dialog.btrc-sheet::backdrop{background:rgba(0,0,0,0.45);backdrop-filter:blur(2px);}";
+	}
+
+	/// Controls. Inline buttons keep their native hit area, font and focus
+	/// ring, and an app's borderless or transparent surface is never
+	/// restyled.
+	public static string controls() {
+		return
+			"[data-btrc-id][hidden]{display:none!important;}" +
+			"button[data-btrc-id]:enabled[data-btrc-role=subtle]:not(:hover,:focus-visible,[aria-pressed=true]){background-color:transparent;border-color:transparent;}" +
+			"button[data-btrc-id]:enabled[data-btrc-role=record]:not([aria-pressed=true]){background-color:Canvas;color:light-dark(#a72820,#ff8881);}" +
+			"button[data-btrc-id]:enabled:is([data-btrc-role=primary],[aria-pressed=true]):not(.btrc-borderless,.btrc-transparent){background-color:#0864c2;background-color:color-mix(in srgb,var(--btrc-accent,#0a84ff) 76%,black);color:#fff;}" +
+			"button[data-btrc-id]:enabled:is([data-btrc-role=destructive],[data-btrc-role=record][aria-pressed=true]):not(.btrc-borderless,.btrc-transparent){background-color:#bc3028;color:#fff;}" +
+			"button[data-btrc-id]:enabled[aria-pressed=true]:not(.btrc-borderless,.btrc-transparent){border-style:inset;box-shadow:inset 0 0 0 1px currentColor;}" +
+			"@media (forced-colors:active){button[data-btrc-id]:enabled[aria-pressed=true]:not(.btrc-borderless,.btrc-transparent){outline:2px solid Highlight;outline-offset:-4px;}button[data-btrc-id]:enabled[aria-pressed=true]:focus-visible{outline-offset:2px;}}" +
+			".btrc-borderless{border:none!important;background:transparent!important;outline:none!important;box-shadow:none!important;}" +
+			".btrc-progress{accent-color:var(--btrc-spinner-color,var(--btrc-accent,#0a84ff));}" +
+			".btrc-slider{appearance:none;-webkit-appearance:none;height:6px;border-radius:999px;background:var(--btrc-slider-bg,var(--btrc-border,#d2d2d7));}";
+	}
+}
+
+/// Which page source a delivery came from.
+const int WEB_PAGE_RESIZE = 1;
+const int WEB_PAGE_KEY_DOWN = 2;
+const int WEB_PAGE_KEY_UP = 3;
+const int WEB_PAGE_MOUSE_DOWN = 4;
+const int WEB_PAGE_BLUR = 5;
+const int WEB_PAGE_LIVE_RESIZE_TIMER = 6;
+const int WEB_PAGE_WAKE_TIMER = 7;
+
+/// One page source's channel, which hands its deliveries to the page.
+class WebPageRoute implements IJSReceiver {
+	private WebPage? _page;
+	private int _source;
+	private int _channel;
+	private JSListener? _listener = null;
+
+	public WebPageRoute(WebPage page, int source) {
+		self._page = page;
+		self._source = source;
+		self._channel = JSHost.open(self);
+	}
+
+	public int channel() { return self._channel; }
+
+	/// Listens for `type` on `target`.
+	public void listen(JSRef target, string type, int options) {
+		self._listener = JSHost.listen(target, type, self._channel, options);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		var page = self._page;
+		if (page == null) { return JS_HANDLED; }
+		return page.deliver(self._source, value, number);
+	}
+
+	public void close() {
+		var listener = self._listener;
+		self._listener = null;
+		if (listener != null) { listener.close(); }
+		self._page = null;
+		if (self._channel != 0) {
+			JSHost.close(self._channel);
+			self._channel = 0;
+		}
+	}
+}
+
+/// The page's own state and listeners. One per program.
+class WebPage {
+	private class WebPage? _shared = null;
+
+	private WebDocument _document;
+	private Vector<WebPageRoute> _routes = [];
+	private WebPageRoute _liveResizeRoute;
+	private WebPageRoute _wakeRoute;
+	private int _liveResizeTimer = 0;
+	private bool _liveResizing = false;
+	private int _wakeTimer = 0;
+	private long long _wakeDeadlineNs = 0LL;
+	private bool _quitRequested = false;
+	private int _modifiers = 0;
+
+	private WebPage(WebDocument document) {
+		self._document = document;
+		self._liveResizeRoute = WebPageRoute(self, WEB_PAGE_LIVE_RESIZE_TIMER);
+		self._wakeRoute = WebPageRoute(self, WEB_PAGE_WAKE_TIMER);
+	}
+
+	/// Sets up the page once: style sheets and listeners. False when the
+	/// program runs without a page.
+	public static bool init() {
+		if (WebPage._shared != null) { return true; }
+		if (!WebDocument.available()) { return false; }
+		var document = WebDocument.shared();
+		var page = WebPage(document);
+		WebPage._shared = page;
+		page.installStyles("btrc-web-dom-styles", WebStyles.page());
+		page.installStyles("btrc-web-control-styles", WebStyles.controls());
+		page.installListeners();
+		return true;
+	}
+
+	/// The page; throws before `init`.
+	public static WebPage shared() {
+		var page = WebPage._shared;
+		if (page == null) { throw "The browser page is not initialized"; }
+		return page;
+	}
+
+	public static bool initialized() { return WebPage._shared != null; }
+
+	/// Removes the listeners and timers and forgets the page's state. The
+	/// style sheets stay, so a new application finds them.
+	public static void shutdown() {
+		var page = WebPage._shared;
+		if (page == null) { return; }
+		WebPage._shared = null;
+		page.clearWakeTimer();
+		if (page._liveResizeTimer != 0) { JSHost.clearTimer(page._liveResizeTimer); }
+		page._liveResizeTimer = 0;
+		for route in page._routes { route.close(); }
+		page._routes.clear();
+		page._liveResizeRoute.close();
+		page._wakeRoute.close();
+		WebCapture.clearLayers();
+	}
+
+	/// The page's monotonic clock in nanoseconds.
+	public static long long nowNs() { return WebTelemetry.nowNs(); }
+
+	private void installStyles(string id, string css) {
+		var document = self._document.document();
+		var existing = document.call("getElementById").text(id).value();
+		if (existing != null) { return; }
+		var sheet = self._document.create("style");
+		sheet.setText("id", id);
+		sheet.setText("textContent", css);
+		var head = document.get("head");
+		var parent = head != null ? head : document.require("documentElement");
+		parent.call("appendChild").ref(sheet).run();
+	}
+
+	private void installListeners() {
+		var window = self._document.window();
+		self.listen(window, "resize", WEB_PAGE_RESIZE, JS_LISTEN_DEFAULT);
+		self.listen(window, "keydown", WEB_PAGE_KEY_DOWN, JS_LISTEN_DEFAULT);
+		self.listen(window, "keyup", WEB_PAGE_KEY_UP, JS_LISTEN_DEFAULT);
+		self.listen(window, "mousedown", WEB_PAGE_MOUSE_DOWN, JS_LISTEN_DEFAULT);
+		self.listen(window, "blur", WEB_PAGE_BLUR, JS_LISTEN_DEFAULT);
+	}
+
+	private void listen(JSRef target, string type, int source, int options) {
+		var route = WebPageRoute(self, source);
+		route.listen(target, type, options);
+		self._routes.push(route);
+	}
+
+	/// Handles one delivery from a page source and returns its flags.
+	public int deliver(int source, JSRef event, double number) {
+		if (source == WEB_PAGE_RESIZE) { return self.resized(); }
+		if (source == WEB_PAGE_KEY_DOWN) { return self.keyDown(event); }
+		if (source == WEB_PAGE_KEY_UP) {
+			self._modifiers = WebKeys.modifiers(event);
+			self._document.push(BTRC_WEB_DOM_EVENT_KEY_UP, 0, 0.0, 0.0, 0.0, 0.0, 0, WebKeys.fromEvent(event, false), self._modifiers, 0.0, 0, "");
+			return JS_HANDLED;
+		}
+		if (source == WEB_PAGE_MOUSE_DOWN) {
+			var target = event.get("target");
+			if (target != null && target.has("closest") && target.call("closest").text(".btrc-menubar, .btrc-menu-popup, .btrc-context-menu").value() != null) {
+				return JS_HANDLED;
+			}
+			WebMenus.shared().closeAll(true);
+			return JS_HANDLED;
+		}
+		if (source == WEB_PAGE_BLUR) {
+			/* Keys released while the page has no focus never arrive. */
+			self._modifiers = 0;
+			return JS_HANDLED;
+		}
+		if (source == WEB_PAGE_LIVE_RESIZE_TIMER) {
+			self._liveResizeTimer = 0;
+			self.liveResize(false);
+			return JS_HANDLED;
+		}
+		if (source == WEB_PAGE_WAKE_TIMER) {
+			self._wakeTimer = 0;
+			self._wakeDeadlineNs = 0LL;
+			self._document.push(BTRC_WEB_DOM_EVENT_WAKE, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, self._modifiers, 0.0, 0, "");
+			return JS_HANDLED;
+		}
+		return JS_HANDLED;
+	}
+
+	/* Escape closes menus first; a shortcut of the menu bar takes the key
+	 * from the page, and any other key is queued for the windows. */
+	private int keyDown(JSRef event) {
+		int modifiers = WebKeys.modifiers(event);
+		self._modifiers = modifiers;
+		var menus = WebMenus.shared();
+		if (event.text("key") == "Escape") { menus.closeAll(true); }
+		int code = WebKeys.fromEvent(event, false);
+		if (menus.triggerShortcut(code, modifiers)) { return JS_PREVENT_DEFAULT; }
+		self._document.push(BTRC_WEB_DOM_EVENT_KEY_DOWN, 0, 0.0, 0.0, 0.0, 0.0, 0, code, modifiers, 0.0, 0, "");
+		return JS_HANDLED;
+	}
+
+	private int resized() {
+		var window = self._document.window();
+		double width = window.number("innerWidth");
+		double height = window.number("innerHeight");
+		if (!(width > 0.0)) { width = 0.0; }
+		if (!(height > 0.0)) { height = 0.0; }
+		self.liveResize(true, width, height);
+		if (self._liveResizeTimer != 0) { JSHost.clearTimer(self._liveResizeTimer); }
+		self._liveResizeTimer = JSHost.timeout(self._liveResizeRoute.channel(), (double)WEB_LIVE_RESIZE_SETTLE_MS);
+		double ratio = window.number("devicePixelRatio");
+		self._document.push(BTRC_WEB_DOM_EVENT_RESIZE, 0, width > 0.0 ? width : 1.0, height > 0.0 ? height : 1.0,
+			ratio > 0.0 ? ratio : 1.0, 0.0, 0, 0, self._modifiers, 0.0, 0, "");
+		return JS_HANDLED;
+	}
+
+	/* Only a change of state is queued. The size is the page's when the
+	 * state changed. */
+	private void liveResize(bool active, double width = -1.0, double height = -1.0) {
+		if (self._liveResizing == active) { return; }
+		self._liveResizing = active;
+		if (width < 0.0 || height < 0.0) {
+			var window = self._document.window();
+			width = window.number("innerWidth");
+			height = window.number("innerHeight");
+			if (!(width > 0.0)) { width = 0.0; }
+			if (!(height > 0.0)) { height = 0.0; }
+		}
+		int kind = active ? BTRC_WEB_DOM_EVENT_LIVE_RESIZE_START : BTRC_WEB_DOM_EVENT_LIVE_RESIZE_END;
+		self._document.push(kind, 0, width, height, 0.0, 0.0, 0, 0, self._modifiers, 0.0, 0, "");
+	}
+
+	/// The `BTRC_WEB_DOM_MOD_*` keys the last key event held.
+	public int modifiers() { return self._modifiers; }
+
+	/// Queues a wake so the run loop takes a turn.
+	public bool requestWake() {
+		return self._document.push(BTRC_WEB_DOM_EVENT_WAKE, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
+	}
+
+	/// Wakes the run loop after `delayMs`, or cancels the wake when it is
+	/// negative. A pending wake that comes first, or within half a
+	/// millisecond after, stays.
+	public void scheduleWakeAt(double delayMs) {
+		if (delayMs < 0.0) {
+			self.clearWakeTimer();
+			return;
+		}
+		double clamped = delayMs > 0.0 ? delayMs : 0.0;
+		long long target = WebPage.nowNs() + (long long)(clamped * 1000000.0);
+		if (self._wakeTimer != 0) {
+			long long pending = self._wakeDeadlineNs;
+			if (pending <= target || pending - target <= 500000LL) { return; }
+			JSHost.clearTimer(self._wakeTimer);
+		}
+		self._wakeDeadlineNs = target;
+		self._wakeTimer = JSHost.timeout(self._wakeRoute.channel(), Math.ceilDouble(clamped));
+	}
+
+	private void clearWakeTimer() {
+		if (self._wakeTimer != 0) { JSHost.clearTimer(self._wakeTimer); }
+		self._wakeTimer = 0;
+		self._wakeDeadlineNs = 0LL;
+	}
+
+	/// Gives the thread to the browser until an event is queued, a wake
+	/// comes or `timeoutMs` passes; forever when it is negative.
+	public bool waitForEvents(double timeoutMs) {
+		JSHost.wait(timeoutMs);
+		return true;
+	}
+
+	/// Asks the run loop to end.
+	public void requestQuit() {
+		self._quitRequested = true;
+		self._document.push(BTRC_WEB_DOM_EVENT_QUIT, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
+	}
+
+	public bool quitRequested() { return self._quitRequested; }
+}

@@ -1,7 +1,7 @@
 /* Userspace filesystems on Linux: the kernel's FUSE protocol, spoken directly
- * on /dev/fuse. `Fuse.h` holds the kernel's structures and one adapter per
- * field and answer; this file turns each request into a call on the
- * filesystem and each reply into an answer. Mounting needs CAP_SYS_ADMIN. */
+ * on /dev/fuse. Requests are decoded from one preallocated receive buffer and
+ * answers are encoded into one preallocated reply buffer, both laid out as
+ * <linux/fuse.h> defines them. Mounting needs CAP_SYS_ADMIN. */
 
 import Library.Core.Bytes;
 import Library.System.FUSE.IUserspaceFileSystem;
@@ -9,6 +9,199 @@ import Library.System.FUSE.UserspaceRequest;
 import Library.Core.Collections.Map;
 import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
+
+/* The largest write the kernel may send, and the buffer that holds it with
+ * its headers. */
+const int FUSE_WIRE_MAX_WRITE = 1048576;
+const int FUSE_WIRE_BUFFER = 1056768;
+
+/* Record sizes from <linux/fuse.h>. The kernel ABI fixes them. */
+const int FUSE_WIRE_IN_HEADER = 40;
+const int FUSE_WIRE_OUT_HEADER = 16;
+const int FUSE_WIRE_MKDIR_IN = 8;
+const int FUSE_WIRE_CREATE_IN = 16;
+const int FUSE_WIRE_RENAME_IN = 8;
+const int FUSE_WIRE_RENAME2_IN = 16;
+const int FUSE_WIRE_LINK_IN = 8;
+const int FUSE_WIRE_WRITE_IN = 40;
+const int FUSE_WIRE_SETXATTR_IN = 16;
+const int FUSE_WIRE_GETXATTR_IN = 8;
+const int FUSE_WIRE_BATCH_FORGET_IN = 8;
+const int FUSE_WIRE_FORGET_ONE = 16;
+const int FUSE_WIRE_INIT_OUT = 64;
+const int FUSE_WIRE_DIRENT_NAME = 24;
+const int FUSE_WIRE_DIRENTPLUS_NAME = 152;
+
+/// One request the kernel sent: a view of the receive buffer.
+///
+/// Offsets passed to the body readers count from the end of the 40-byte
+/// `fuse_in_header`. A field that does not lie inside the request reads as 0.
+class FuseMessage {
+	private Bytes buffer;
+	private int received = 0;
+
+	public FuseMessage(Bytes buffer) { self.buffer = buffer; }
+
+	public void receive(int length) { self.received = length; }
+
+	public int opcode() { return (int)self.buffer.readU32LE(4); }
+
+	public long unique() { return (long)self.buffer.readU64LE(8); }
+
+	public long node() { return (long)self.buffer.readU64LE(16); }
+
+	public int user() { return (int)self.buffer.readU32LE(24); }
+
+	public int group() { return (int)self.buffer.readU32LE(28); }
+
+	public int process() { return (int)self.buffer.readU32LE(32); }
+
+	private int bodyLength() {
+		int declared = (int)self.buffer.readU32LE(0);
+		int length = declared < self.received ? declared : self.received;
+		return length > FUSE_WIRE_IN_HEADER ? length - FUSE_WIRE_IN_HEADER : 0;
+	}
+
+	public long u32(int at) {
+		if (at < 0 || at + 4 > self.bodyLength()) { return 0L; }
+		return (long)self.buffer.readU32LE(FUSE_WIRE_IN_HEADER + at);
+	}
+
+	public long u64(int at) {
+		if (at < 0 || at + 8 > self.bodyLength()) { return 0L; }
+		return (long)self.buffer.readU64LE(FUSE_WIRE_IN_HEADER + at);
+	}
+
+	/* The NUL that ends the name starting `skip` bytes into the body, as a
+	 * buffer offset, or -1 when the name does not end inside the request. */
+	private int nameEnd(int skip) {
+		int body = self.bodyLength();
+		if (skip < 0 || skip >= body) { return -1; }
+		return self.buffer.findByte(0, FUSE_WIRE_IN_HEADER + skip, FUSE_WIRE_IN_HEADER + body);
+	}
+
+	/// The name that starts `skip` bytes into the body; "" when it does not
+	/// end inside the request.
+	public string name(int skip) {
+		int end = self.nameEnd(skip);
+		if (end < 0) { return ""; }
+		int start = FUSE_WIRE_IN_HEADER + skip;
+		return Strings.fromSpan(self.buffer.asConstSpan().slice((size_t)start, (size_t)(end - start)));
+	}
+
+	/// Where the name after the one at `skip` starts.
+	public int nameAfter(int skip) {
+		int end = self.nameEnd(skip);
+		return end < 0 ? skip : end - FUSE_WIRE_IN_HEADER + 1;
+	}
+
+	/// The bytes after the fixed part and names: a write's data, or an
+	/// attribute's value.
+	public int payloadLength(int skip) {
+		int body = self.bodyLength();
+		return skip < 0 || skip >= body ? 0 : body - skip;
+	}
+
+	public Bytes payload(int skip, int count) {
+		if (count <= 0) { return Bytes(); }
+		return Bytes.fromSpan(self.buffer.asConstSpan().slice((size_t)(FUSE_WIRE_IN_HEADER + skip), (size_t)count));
+	}
+}
+
+/// One message to the kernel, encoded into the reply buffer.
+///
+/// `begin` writes a `fuse_out_header`; the record writers append fields in
+/// <linux/fuse.h> order; `length` patches the header's length field.
+class FuseAnswerBuffer {
+	public Bytes bytes;
+
+	public FuseAnswerBuffer(Bytes bytes) { self.bytes = bytes; }
+
+	/* `error` is a positive errno for an answer, or a notification code
+	 * written as is. */
+	public void begin(long unique, int code) {
+		self.bytes.clear();
+		self.bytes.appendU32LE(0u);
+		self.bytes.appendU32LE((unsigned int)code);
+		self.bytes.appendU64LE((unsigned long long)unique);
+	}
+
+	public void u16(int value) { self.bytes.appendU16LE(value); }
+
+	public void u32(long value) { self.bytes.appendU32LE((unsigned int)value); }
+
+	public void u64(long value) { self.bytes.appendU64LE((unsigned long long)value); }
+
+	public void zeros(int count) {
+		for (int i = 0; i < count; i++) { self.bytes.append(0); }
+	}
+
+	/* Pad to the kernel's 8-byte record alignment. */
+	public void align() { self.zeros((8 - self.bytes.length % 8) % 8); }
+
+	public void finish() {
+		int length = self.bytes.length;
+		self.bytes.set(0, length & 255);
+		self.bytes.set(1, (length >> 8) & 255);
+		self.bytes.set(2, (length >> 16) & 255);
+		self.bytes.set(3, (length >> 24) & 255);
+	}
+
+	/* struct fuse_attr. */
+	public void attributes(UserspaceAttributes from) {
+		self.u64(from.number);
+		self.u64(from.size);
+		self.u64(from.blocks);
+		self.u64(from.accessed);
+		self.u64(from.modified);
+		self.u64(from.changed);
+		self.u32(from.accessedNanoseconds);
+		self.u32(from.modifiedNanoseconds);
+		self.u32(from.changedNanoseconds);
+		self.u32((long)(((int)from.kind << 12) | (from.permissions & 4095)));
+		self.u32((long)from.links);
+		self.u32((long)from.user);
+		self.u32((long)from.group);
+		self.u32(from.device);
+		self.u32((long)from.blockSize);
+		self.u32(0L);
+	}
+
+	/* A lifetime in milliseconds as the seconds and nanoseconds fields hold
+	 * it: whole seconds into a 64-bit field now, and the remainder later. */
+	private long seconds(long milliseconds) { return milliseconds / 1000L; }
+
+	private long nanoseconds(long milliseconds) { return (milliseconds % 1000L) * 1000000L; }
+
+	/* struct fuse_entry_out. Without attributes the record stays zero, which
+	 * with node 0 says "no such name, and remember that". */
+	public void entry(long node, long generation, long nameMilliseconds, long attributesMilliseconds, UserspaceAttributes? attributes) {
+		self.u64(node);
+		self.u64(generation);
+		self.u64(self.seconds(nameMilliseconds));
+		self.u64(self.seconds(attributesMilliseconds));
+		self.u32(self.nanoseconds(nameMilliseconds));
+		self.u32(self.nanoseconds(attributesMilliseconds));
+		if (attributes != null) { self.attributes(attributes); }
+		else { self.zeros(88); }
+	}
+
+	/* struct fuse_attr_out. */
+	public void attributesAnswer(UserspaceAttributes attributes, long milliseconds) {
+		self.u64(self.seconds(milliseconds));
+		self.u32(self.nanoseconds(milliseconds));
+		self.u32(0L);
+		self.attributes(attributes);
+	}
+
+	/* struct fuse_open_out. */
+	public void opened(long handle, long flags, int backing) {
+		self.u64(handle);
+		self.u32(flags);
+		self.u32((long)(backing > 0 ? backing : 0));
+	}
+}
+
 class LinuxUserspace implements IUserspaceMount, IUserspaceChannel {
 	private IUserspaceFileSystem files;
 	private IUserspaceWriter? writer = null;
@@ -17,7 +210,9 @@ class LinuxUserspace implements IUserspaceMount, IUserspaceChannel {
 	private IUserspaceSeeker? seeker = null;
 	private string directory = "";
 	private int device = -1;
-	private unsigned char* buffer = NULL;
+	private Bytes incoming = Bytes();
+	private FuseMessage request;
+	private FuseAnswerBuffer answer;
 	private bool mounted = false;
 	private bool ready = false;
 	private bool direct = false;
@@ -39,24 +234,41 @@ class LinuxUserspace implements IUserspaceMount, IUserspaceChannel {
 		self.linker = (IUserspaceLinker?)files;
 		self.store = (IUserspaceAttributeStore?)files;
 		self.seeker = (IUserspaceSeeker?)files;
+		self.request = FuseMessage(self.incoming);
+		self.answer = FuseAnswerBuffer(Bytes());
 	}
 
 	/* Mount at `directory`, or throw why not. */
 	public void mount(string directory, UserspaceOptions options) {
-		self.buffer = (unsigned char*)malloc((size_t)btrcFuseBufferSize());
-		if (self.buffer == NULL) { throw "No memory for the filesystem's request buffer"; }
-		self.device = btrcFuseOpenDevice();
-		if (self.device < 0) { throw f"Cannot open /dev/fuse: {Strings.copy(strerror(errno))}"; }
+		/* Both buffers are allocated once; requests and answers reuse them. */
+		self.incoming.resetZeros(FUSE_WIRE_BUFFER);
+		self.answer.bytes.reserve(FUSE_WIRE_BUFFER);
+		try { self.device = open("/dev/fuse", O_RDWR | O_CLOEXEC, 0); }
+		catch (PlatformError error) { throw f"Cannot open /dev/fuse: {error.message}"; }
 		/* A mount whose filesystem died answers every use with "not
 		 * connected" until it is detached; a new one cannot go on top. */
-		if (access(directory, (int)F_OK) != 0 && errno == ENOTCONN) { btrcFuseUnmount(directory); }
+		try { access(directory, F_OK); }
+		catch (PlatformError error) {
+			if (error.code == (long)ENOTCONN) { umount2(directory, MNT_DETACH); }
+		}
 		unsigned int user = options.user < 0 ? (unsigned int)getuid() : (unsigned int)options.user;
 		unsigned int group = options.group < 0 ? (unsigned int)getgid() : (unsigned int)options.group;
-		if (btrcFuseMount(self.device, directory, options.name, 16384u, user, group, options.allowOthers ? 1 : 0, options.kernelPermissions ? 1 : 0) != 0) {
-			int failure = errno;
+		/* The root is a directory: rootmode is S_IFDIR in octal. */
+		string others = options.allowOthers ? ",allow_other" : "";
+		string permissions = options.kernelPermissions ? ",default_permissions" : "";
+		string settings = f"fd={self.device},rootmode=40000,user_id={user},group_id={group}{others}{permissions}";
+		string type = f"fuse.{options.name}";
+		string? refused = null;
+		if (settings.length >= 256) { refused = "Invalid argument"; }
+		else if (type.length >= 96) { refused = "File name too long"; }
+		else {
+			try { btrcFuseMountWithOptions(options.name, directory, type, (unsigned long)(MS_NOSUID | MS_NODEV), settings); }
+			catch (PlatformError error) { refused = error.message; }
+		}
+		if (refused != null) {
 			close(self.device);
 			self.device = -1;
-			throw f"Cannot mount a filesystem at {directory}: {Strings.copy(strerror(failure))}";
+			throw f"Cannot mount a filesystem at {directory}: {refused}";
 		}
 		self.directory = directory;
 		self.mounted = true;
@@ -68,6 +280,19 @@ class LinuxUserspace implements IUserspaceMount, IUserspaceChannel {
 	public bool isOpen() { return self.mounted; }
 
 	public bool passthrough() { return self.direct; }
+
+	/* Write the message built in the reply buffer. False when the kernel
+	 * refused it; ENOENT means the caller stopped waiting, which is fine. */
+	private bool send() {
+		if (self.device < 0) { return false; }
+		self.answer.finish();
+		try {
+			write(self.device, self.answer.bytes.asConstSpan());
+			return true;
+		} catch (PlatformError error) {
+			return false;
+		}
+	}
 
 	/* Register `descriptor` as the file behind `node` for the open `handle`,
 	 * or join the opens that already pass it through. The id the open's
@@ -107,26 +332,39 @@ class LinuxUserspace implements IUserspaceMount, IUserspaceChannel {
 		else { self.served.remove(node); }
 	}
 
+	/* Tell the kernel to drop what it remembers. These are messages without a
+	 * request; the kernel answers ENOENT when it remembered nothing. */
 	public void forgetName(long parent, string name) {
-		if (self.device >= 0 && self.ready) { btrcFuseForgetName(self.device, (unsigned long)parent, name); }
+		if (self.device < 0 || !self.ready) { return; }
+		Bytes bytes = Bytes.fromString(name);
+		self.answer.begin(0L, (int)FUSE_NOTIFY_INVAL_ENTRY);
+		self.answer.u64(parent);
+		self.answer.u32((long)bytes.length);
+		self.answer.u32(0L);
+		self.answer.bytes.appendBytes(bytes);
+		self.answer.bytes.append(0);
+		self.send();
 	}
 
+	/* `length` 0 drops everything from `offset`; `offset` below 0 drops only
+	 * the attributes. */
 	public void forgetContents(long node, long offset, long length) {
-		if (self.device >= 0 && self.ready) { btrcFuseForgetContents(self.device, (unsigned long)node, offset, length); }
+		if (self.device < 0 || !self.ready) { return; }
+		self.answer.begin(0L, (int)FUSE_NOTIFY_INVAL_INODE);
+		self.answer.u64(node);
+		self.answer.u64(offset);
+		self.answer.u64(length);
+		self.send();
 	}
 
 	public void close() {
 		if (self.mounted) {
 			self.mounted = false;
-			btrcFuseUnmount(self.directory);
+			umount2(self.directory, MNT_DETACH);
 		}
 		if (self.device >= 0) {
 			close(self.device);
 			self.device = -1;
-		}
-		if (self.buffer != NULL) {
-			free(self.buffer);
-			self.buffer = NULL;
 		}
 	}
 
@@ -134,292 +372,358 @@ class LinuxUserspace implements IUserspaceMount, IUserspaceChannel {
 
 	/* ---- answers ---- */
 
-	private void pack(UserspaceAttributes from, struct BtrcFuseAttributes* to) {
-		to.number = (unsigned long)from.number;
-		to.size = (unsigned long)from.size;
-		to.blocks = (unsigned long)from.blocks;
-		to.accessed = (unsigned long)from.accessed;
-		to.modified = (unsigned long)from.modified;
-		to.changed = (unsigned long)from.changed;
-		to.accessedNanoseconds = (unsigned int)from.accessedNanoseconds;
-		to.modifiedNanoseconds = (unsigned int)from.modifiedNanoseconds;
-		to.changedNanoseconds = (unsigned int)from.changedNanoseconds;
-		to.mode = (unsigned int)(((int)from.kind << 12) | (from.permissions & 4095));
-		to.links = (unsigned int)from.links;
-		to.user = (unsigned int)from.user;
-		to.group = (unsigned int)from.group;
-		to.device = (unsigned int)from.device;
-		to.blockSize = (unsigned int)from.blockSize;
-	}
-
 	public void fail(long unique, int native) {
 		self.opening.remove(unique);
-		if (self.device >= 0) { btrcFuseAnswerError(self.device, (unsigned long)unique, native); }
+		self.answer.begin(unique, -native);
+		self.send();
 	}
 
 	public void done(long unique) {
-		if (self.device >= 0) { btrcFuseAnswerError(self.device, (unsigned long)unique, 0); }
+		self.answer.begin(unique, 0);
+		self.send();
 	}
 
 	public void entry(long unique, UserspaceEntry entry) {
-		struct BtrcFuseAttributes native;
-		self.pack(entry.attributes, &native);
-		if (self.device >= 0) { btrcFuseAnswerEntry(self.device, (unsigned long)unique, (unsigned long)entry.node, (unsigned long)entry.generation, (unsigned long)(entry.nameMilliseconds * 1000000L), (unsigned long)(entry.attributesMilliseconds * 1000000L), &native); }
+		self.answer.begin(unique, 0);
+		self.answer.entry(entry.node, entry.generation, entry.nameMilliseconds, entry.attributesMilliseconds, entry.attributes);
+		self.send();
 	}
 
 	public void missing(long unique, long rememberMilliseconds) {
-		if (self.device >= 0) { btrcFuseAnswerEntry(self.device, (unsigned long)unique, 0UL, 0UL, (unsigned long)(rememberMilliseconds * 1000000L), 0UL, NULL); }
+		self.answer.begin(unique, 0);
+		self.answer.entry(0L, 0L, rememberMilliseconds, 0L, null);
+		self.send();
 	}
 
 	public void attributes(long unique, UserspaceAttributes attributes, long rememberMilliseconds) {
-		struct BtrcFuseAttributes native;
-		self.pack(attributes, &native);
-		if (self.device >= 0) { btrcFuseAnswerAttributes(self.device, (unsigned long)unique, (unsigned long)(rememberMilliseconds * 1000000L), &native); }
+		self.answer.begin(unique, 0);
+		self.answer.attributesAnswer(attributes, rememberMilliseconds);
+		self.send();
 	}
 
 	public void opened(long unique, long handle, bool keepCache, int direct) {
 		long node = self.opening.has(unique) ? self.opening.get(unique) : 0L;  /* a folder's open is not one */
 		self.opening.remove(unique);
 		int backing = self.back(node, handle, direct);
-		if (self.device >= 0) { btrcFuseAnswerOpen(self.device, (unsigned long)unique, (unsigned long)handle, keepCache ? 1 : 0, backing); }
+		long flags = (keepCache ? (long)FOPEN_KEEP_CACHE : 0L) | (backing > 0 ? (long)FOPEN_PASSTHROUGH : 0L);
+		self.answer.begin(unique, 0);
+		self.answer.opened(handle, flags, backing);
+		self.send();
 	}
 
+	/* A create's answer: the new name's entry, then its open. */
 	public void created(long unique, UserspaceEntry entry, long handle, int direct) {
 		int backing = self.back(entry.node, handle, direct);
-		struct BtrcFuseAttributes native;
-		self.pack(entry.attributes, &native);
-		if (self.device >= 0) { btrcFuseAnswerCreate(self.device, (unsigned long)unique, (unsigned long)entry.node, (unsigned long)entry.generation, (unsigned long)(entry.nameMilliseconds * 1000000L), (unsigned long)(entry.attributesMilliseconds * 1000000L), &native, (unsigned long)handle, backing); }
+		self.answer.begin(unique, 0);
+		self.answer.entry(entry.node, entry.generation, entry.nameMilliseconds, entry.attributesMilliseconds, entry.attributes);
+		self.answer.opened(handle, backing > 0 ? (long)FOPEN_PASSTHROUGH : 0L, backing);
+		self.send();
 	}
 
 	public void data(long unique, Bytes data) {
-		if (self.device < 0) { return; }
-		int count = data.length;
-		if (count == 0) {
-			btrcFuseAnswerData(self.device, (unsigned long)unique, (unsigned char*)"", 0UL);
-			return;
-		}
-		unsigned char* raw = (unsigned char*)malloc((size_t)count);
-		if (raw == NULL) {
-			btrcFuseAnswerError(self.device, (unsigned long)unique, ENOMEM);
-			return;
-		}
-		for (int i = 0; i < count; i++) { raw[i] = (unsigned char)data.get(i); }
-		btrcFuseAnswerData(self.device, (unsigned long)unique, raw, (unsigned long)count);
-		free(raw);
+		self.answer.begin(unique, 0);
+		self.answer.bytes.appendBytes(data);
+		self.send();
 	}
 
+	/* Names go into the answer while they fit in `capacity`. `next` is what
+	 * the kernel passes back to continue after a name. A listed name without
+	 * an entry still carries its kind and number, with node 0. */
 	public void listing(long unique, Vector<UserspaceListed> names, int capacity, bool withEntries) {
-		if (self.device < 0) { return; }
-		unsigned char* packed = (unsigned char*)malloc((size_t)(capacity > 0 ? capacity : 1));
-		if (packed == NULL) {
-			btrcFuseAnswerError(self.device, (unsigned long)unique, ENOMEM);
-			return;
-		}
-		unsigned long used = 0UL;
+		self.answer.begin(unique, 0);
+		int used = 0;
 		for listed in names {
-			unsigned long after = 0UL;
+			Bytes name = Bytes.fromString(listed.name);
+			int fixed = withEntries ? FUSE_WIRE_DIRENTPLUS_NAME : FUSE_WIRE_DIRENT_NAME;
+			int padded = (fixed + name.length + 7) & ~7;
+			if (used + padded > capacity) { break; }
+			long number = listed.node;
+			int kind = (int)listed.kind;
 			if (withEntries) {
-				struct BtrcFuseAttributes native;
 				UserspaceEntry? entry = listed.entry;
 				if (entry != null) {
-					self.pack(entry.attributes, &native);
-					after = btrcFuseListAddEntry(packed, (unsigned long)capacity, used, listed.name, (unsigned long)entry.node, (unsigned long)entry.generation, (unsigned long)(entry.nameMilliseconds * 1000000L), (unsigned long)(entry.attributesMilliseconds * 1000000L), &native, (unsigned long)listed.next);
+					self.answer.entry(entry.node, entry.generation, entry.nameMilliseconds, entry.attributesMilliseconds, entry.attributes);
+					number = entry.attributes.number;
+					kind = (int)entry.attributes.kind;
 				} else {
-					self.pack(UserspaceAttributes(listed.kind, 0), &native);
-					native.number = (unsigned long)listed.node;
-					after = btrcFuseListAddEntry(packed, (unsigned long)capacity, used, listed.name, 0UL, 0UL, 0UL, 0UL, &native, (unsigned long)listed.next);
+					UserspaceAttributes bare = UserspaceAttributes(listed.kind, 0);
+					bare.number = listed.node;
+					self.answer.entry(0L, 0L, 0L, 0L, bare);
 				}
-			} else {
-				after = btrcFuseListAdd(packed, (unsigned long)capacity, used, listed.name, (unsigned long)listed.node, (unsigned int)listed.kind, (unsigned long)listed.next);
 			}
-			if (after == 0UL) { break; }
-			used = after;
+			self.answer.u64(number);
+			self.answer.u64(listed.next);
+			self.answer.u32((long)name.length);
+			self.answer.u32((long)kind);
+			self.answer.bytes.appendBytes(name);
+			self.answer.align();
+			used += padded;
 		}
-		btrcFuseAnswerData(self.device, (unsigned long)unique, packed, used);
-		free(packed);
+		self.send();
 	}
 
 	public void written(long unique, long count) {
-		if (self.device >= 0) { btrcFuseAnswerWritten(self.device, (unsigned long)unique, (unsigned long)count); }
+		self.answer.begin(unique, 0);
+		self.answer.u32(count);
+		self.answer.u32(0L);
+		self.send();
 	}
 
+	/* struct fuse_kstatfs. */
 	public void statistics(long unique, UserspaceStatistics statistics) {
-		if (self.device >= 0) { btrcFuseAnswerStatistics(self.device, (unsigned long)unique, (unsigned long)statistics.blockSize, (unsigned long)statistics.blocks, (unsigned long)statistics.blocksFree, (unsigned long)statistics.blocksAvailable, (unsigned long)statistics.nodes, (unsigned long)statistics.nodesFree, (unsigned long)statistics.longestName); }
+		self.answer.begin(unique, 0);
+		self.answer.u64(statistics.blocks);
+		self.answer.u64(statistics.blocksFree);
+		self.answer.u64(statistics.blocksAvailable);
+		self.answer.u64(statistics.nodes);
+		self.answer.u64(statistics.nodesFree);
+		self.answer.u32(statistics.blockSize);
+		self.answer.u32(statistics.longestName);
+		self.answer.u32(statistics.blockSize);
+		self.answer.u32(0L);
+		self.answer.zeros(24);
+		self.send();
 	}
 
+	/* How large an attribute's value or a list of names is, for a caller
+	 * that asked with no room. */
 	public void size(long unique, long size) {
-		if (self.device >= 0) { btrcFuseAnswerSize(self.device, (unsigned long)unique, (unsigned long)size); }
+		self.answer.begin(unique, 0);
+		self.answer.u32(size);
+		self.answer.u32(0L);
+		self.send();
 	}
 
 	public void offset(long unique, long offset) {
-		if (self.device >= 0) { btrcFuseAnswerOffset(self.device, (unsigned long)unique, (unsigned long)offset); }
+		self.answer.begin(unique, 0);
+		self.answer.u64(offset);
+		self.send();
+	}
+
+	/* Answer the handshake. Returns false when the kernel cannot use this
+	 * filesystem yet: it speaks an older protocol, a newer major version that
+	 * it will downgrade and offer again, or the answer failed. */
+	private bool handshake() {
+		long major = self.request.u32(0);
+		long minor = self.request.u32(4);
+		long readAhead = self.request.u32(8);
+		unsigned long long offered = (unsigned long long)self.request.u32(12);
+		long unique = self.request.unique();
+		if (major < 7L || (major == 7L && minor < 36L)) {
+			self.fail(unique, (int)EPROTO);
+			return false;
+		}
+		self.answer.begin(unique, 0);
+		self.answer.u32((long)FUSE_KERNEL_VERSION);
+		if (major > 7L) {
+			self.answer.u32((long)FUSE_KERNEL_MINOR_VERSION);
+			self.answer.zeros(FUSE_WIRE_INIT_OUT - 8);
+			self.send();
+			return false;
+		}
+		if ((offered & (unsigned long long)FUSE_INIT_EXT) != 0ULL) { offered = offered | ((unsigned long long)self.request.u32(16) << 32); }
+		unsigned long long wanted = (unsigned long long)(FUSE_INIT_EXT | FUSE_ASYNC_READ | FUSE_BIG_WRITES | FUSE_ATOMIC_O_TRUNC | FUSE_AUTO_INVAL_DATA | FUSE_PARALLEL_DIROPS | FUSE_MAX_PAGES | FUSE_CACHE_SYMLINKS | FUSE_DO_READDIRPLUS | FUSE_READDIRPLUS_AUTO | FUSE_SETXATTR_EXT);
+		if (self.wantsDirect) { wanted = wanted | (unsigned long long)FUSE_PASSTHROUGH; }
+		unsigned long long agreed = offered & wanted;
+		bool passes = (agreed & (unsigned long long)FUSE_PASSTHROUGH) != 0ULL;
+		self.answer.u32(minor < (long)FUSE_KERNEL_MINOR_VERSION ? minor : (long)FUSE_KERNEL_MINOR_VERSION);
+		self.answer.u32(readAhead);
+		self.answer.u32((long)(agreed & 0xFFFFFFFFULL));
+		self.answer.u16(64);  /* max_background */
+		self.answer.u16(48);  /* congestion_threshold */
+		self.answer.u32((long)FUSE_WIRE_MAX_WRITE);
+		self.answer.u32(1L);  /* time_gran */
+		self.answer.u16(FUSE_WIRE_MAX_WRITE / 4096);  /* max_pages */
+		self.answer.u16(0);  /* map_alignment */
+		self.answer.u32((long)(agreed >> 32));
+		self.answer.u32(passes ? 1L : 0L);  /* max_stack_depth */
+		self.answer.zeros(FUSE_WIRE_INIT_OUT - 40);
+		if (!self.send()) { return false; }
+		self.direct = passes;
+		self.longAttributes = (agreed & (unsigned long long)FUSE_SETXATTR_EXT) != 0ULL;
+		return true;
 	}
 
 	/* ---- requests ---- */
 
 	public bool step() {
-		if (self.device < 0 || self.buffer == NULL) { return false; }
-		long length = btrcFuseReceive(self.device, self.buffer, btrcFuseBufferSize());
-		if (length == 0L) { return true; }
-		if (length < 0L) {
-			/* The mount was detached, here or by someone else. */
+		if (self.device < 0) { return false; }
+		long length = 0L;
+		try {
+			length = read(self.device, self.incoming.asSpan());
+		} catch (PlatformError error) {
+			/* Ask again after an interruption or a request the caller gave up
+			 * on. Anything else (ENODEV once the mount is gone) ends the
+			 * filesystem, detached here or by someone else. */
+			if (error.code == (long)EINTR || error.code == (long)EAGAIN || error.code == (long)ENOENT) { return true; }
 			self.mounted = false;
 			return false;
 		}
-		self.dispatch(self.buffer);
+		if (length < (long)FUSE_WIRE_IN_HEADER) { return true; }
+		self.request.receive((int)length);
+		self.dispatch();
 		return true;
 	}
 
-	private string name(unsigned char* request, unsigned long skip) {
-		const char* raw = btrcFuseName(request, skip);
-		return raw == NULL ? "" : Strings.copy((char*)raw);
-	}
-
-	private long field(unsigned char* request, int which) { return (long)btrcFuseField(request, which); }
-
-	private void dispatch(unsigned char* request) {
-		int operation = (int)btrcFuseOpcode(request);
-		long unique = (long)btrcFuseUnique(request);
-		long node = (long)btrcFuseNode(request);
+	private void dispatch() {
+		FuseMessage request = self.request;
+		int operation = request.opcode();
+		long unique = request.unique();
+		long node = request.node();
 
 		if (operation == (int)FUSE_INIT) {
-			int agreed = btrcFuseAnswerHandshake(self.device, request, self.wantsDirect ? 1 : 0);
-			if (agreed >= 0) {
-				self.ready = true;
-				self.direct = (agreed & 1) != 0;
-				self.longAttributes = (agreed & 2) != 0;
-			}
+			if (self.handshake()) { self.ready = true; }
 			return;
 		}
 		if (operation == (int)FUSE_FORGET) {
-			self.files.forget(node, self.field(request, 0));
+			self.files.forget(node, request.u64(0));
 			return;
 		}
 		if (operation == (int)FUSE_BATCH_FORGET) {
-			unsigned long count = btrcFuseField(request, 0);
-			for (unsigned long index = 0UL; index < count; index++) { self.files.forget((long)btrcFuseForgetNode(request, index), (long)btrcFuseForgetCount(request, index)); }
+			long count = request.u32(0);
+			for (long index = 0L; index < count; index++) {
+				int at = FUSE_WIRE_BATCH_FORGET_IN + (int)index * FUSE_WIRE_FORGET_ONE;
+				if (request.payloadLength(at) < FUSE_WIRE_FORGET_ONE) { break; }
+				self.files.forget(request.u64(at), request.u64(at + 8));
+			}
 			return;
 		}
 		if (operation == (int)FUSE_INTERRUPT) { return; }
 
-		UserspaceAnswer answer = UserspaceAnswer(unique, UserspaceCaller((int)btrcFuseUser(request), (int)btrcFuseGroup(request), (int)btrcFuseProcess(request)), self);
+		UserspaceAnswer answer = UserspaceAnswer(unique, UserspaceCaller(request.user(), request.group(), request.process()), self);
 
 		if (operation == (int)FUSE_LOOKUP) {
-			string name = self.name(request, 0UL);
+			string name = request.name(0);
 			if (name.isEmpty()) { answer.fail(UserspaceError.invalid()); }
 			else { self.files.lookup(UserspaceEntryReply(answer), node, name); }
 		} else if (operation == (int)FUSE_GETATTR) {
-			self.files.attributes(UserspaceAttributesReply(answer), node, (self.field(request, 0) & 1L) != 0L ? self.field(request, 1) : 0L);
+			/* fuse_getattr_in: getattr_flags, dummy, fh. */
+			self.files.attributes(UserspaceAttributesReply(answer), node, (request.u32(0) & 1L) != 0L ? request.u64(8) : 0L);
 		} else if (operation == (int)FUSE_OPEN) {
 			self.opening.put(unique, node);
-			self.files.open(UserspaceOpenReply(answer), node, (int)self.field(request, 0));
+			self.files.open(UserspaceOpenReply(answer), node, (int)request.u32(0));
 		} else if (operation == (int)FUSE_READ) {
-			self.files.read(UserspaceDataReply(answer), node, self.field(request, 0), self.field(request, 1), (int)self.field(request, 2));
+			/* fuse_read_in: fh, offset, size. */
+			self.files.read(UserspaceDataReply(answer), node, request.u64(0), request.u64(8), (int)request.u32(16));
 		} else if (operation == (int)FUSE_RELEASE) {
-			self.unback(node, self.field(request, 0));
-			self.files.close(UserspaceDoneReply(answer), node, self.field(request, 0));
+			self.unback(node, request.u64(0));
+			self.files.close(UserspaceDoneReply(answer), node, request.u64(0));
 		} else if (operation == (int)FUSE_OPENDIR) {
 			self.files.openDirectory(UserspaceOpenReply(answer), node);
 		} else if (operation == (int)FUSE_READDIR || operation == (int)FUSE_READDIRPLUS) {
-			self.files.list(UserspaceListReply(answer, (int)self.field(request, 2), operation == (int)FUSE_READDIRPLUS), node, self.field(request, 0), self.field(request, 1));
+			self.files.list(UserspaceListReply(answer, (int)request.u32(16), operation == (int)FUSE_READDIRPLUS), node, request.u64(0), request.u64(8));
 		} else if (operation == (int)FUSE_RELEASEDIR) {
-			self.files.closeDirectory(UserspaceDoneReply(answer), node, self.field(request, 0));
+			self.files.closeDirectory(UserspaceDoneReply(answer), node, request.u64(0));
 		} else if (operation == (int)FUSE_STATFS) {
 			self.files.statistics(UserspaceStatisticsReply(answer), node);
 		} else if (operation == (int)FUSE_DESTROY) {
 			UserspaceDoneReply(answer).done();
 		} else {
-			self.extended(answer, operation, node, request);
+			self.extended(answer, operation, node);
 		}
 	}
 
 	/* The operations a filesystem takes on by implementing more interfaces. */
-	private void extended(UserspaceAnswer answer, int operation, long node, unsigned char* request) {
+	private void extended(UserspaceAnswer answer, int operation, long node) {
+		FuseMessage request = self.request;
 		IUserspaceWriter? writer = self.writer;
 		IUserspaceLinker? linker = self.linker;
 		IUserspaceAttributeStore? store = self.store;
 		IUserspaceSeeker? seeker = self.seeker;
 
 		if (writer != null && operation == (int)FUSE_CREATE) {
-			string name = self.name(request, btrcFuseSizeCreate());
+			/* fuse_create_in: flags, mode, umask, open_flags. */
+			string name = request.name(FUSE_WIRE_CREATE_IN);
 			if (name.isEmpty()) { answer.fail(UserspaceError.invalid()); }
-			else { writer.create(UserspaceCreateReply(answer), node, name, (int)self.field(request, 1) & 4095, (int)self.field(request, 0)); }
+			else { writer.create(UserspaceCreateReply(answer), node, name, (int)request.u32(4) & 4095, (int)request.u32(0)); }
 		} else if (writer != null && operation == (int)FUSE_WRITE) {
-			int size = (int)self.field(request, 2);
-			if ((unsigned long)size > btrcFusePayloadLength(request, btrcFuseSizeWrite())) { answer.fail(UserspaceError.invalid()); }
-			else { writer.write(UserspaceWriteReply(answer), node, self.field(request, 0), self.field(request, 1), Bytes.fromRaw((char*)btrcFusePayload(request, btrcFuseSizeWrite()), size)); }
+			/* fuse_write_in: fh, offset, size, then the data. */
+			int size = (int)request.u32(16);
+			if (size > request.payloadLength(FUSE_WIRE_WRITE_IN)) { answer.fail(UserspaceError.invalid()); }
+			else { writer.write(UserspaceWriteReply(answer), node, request.u64(0), request.u64(8), request.payload(FUSE_WIRE_WRITE_IN, size)); }
 		} else if (writer != null && operation == (int)FUSE_SETATTR) {
-			long valid = self.field(request, 0);
+			/* fuse_setattr_in: valid, padding, fh, size, lock_owner, atime,
+			 * mtime, ctime, atimensec, mtimensec, ctimensec, mode, unused,
+			 * uid, gid. */
+			long valid = request.u32(0);
 			UserspaceChanges changes = UserspaceChanges();
 			changes.hasPermissions = (valid & (long)FATTR_MODE) != 0L;
-			changes.permissions = (int)self.field(request, 7) & 4095;
+			changes.permissions = (int)request.u32(68) & 4095;
 			changes.hasOwner = (valid & ((long)FATTR_UID | (long)FATTR_GID)) != 0L;
-			changes.user = (valid & (long)FATTR_UID) != 0L ? (int)self.field(request, 8) : -1;
-			changes.group = (valid & (long)FATTR_GID) != 0L ? (int)self.field(request, 9) : -1;
+			changes.user = (valid & (long)FATTR_UID) != 0L ? (int)request.u32(76) : -1;
+			changes.group = (valid & (long)FATTR_GID) != 0L ? (int)request.u32(80) : -1;
 			changes.hasSize = (valid & (long)FATTR_SIZE) != 0L;
-			changes.size = self.field(request, 2);
+			changes.size = request.u64(16);
 			changes.hasAccessed = (valid & (long)FATTR_ATIME) != 0L;
 			changes.accessedNow = (valid & (long)FATTR_ATIME_NOW) != 0L;
-			changes.accessed = self.field(request, 3);
-			changes.accessedNanoseconds = self.field(request, 4);
+			changes.accessed = request.u64(32);
+			changes.accessedNanoseconds = request.u32(56);
 			changes.hasModified = (valid & (long)FATTR_MTIME) != 0L;
 			changes.modifiedNow = (valid & (long)FATTR_MTIME_NOW) != 0L;
-			changes.modified = self.field(request, 5);
-			changes.modifiedNanoseconds = self.field(request, 6);
-			writer.change(UserspaceAttributesReply(answer), node, (valid & (long)FATTR_FH) != 0L ? self.field(request, 1) : 0L, changes);
+			changes.modified = request.u64(40);
+			changes.modifiedNanoseconds = request.u32(60);
+			writer.change(UserspaceAttributesReply(answer), node, (valid & (long)FATTR_FH) != 0L ? request.u64(8) : 0L, changes);
 		} else if (writer != null && operation == (int)FUSE_MKDIR) {
-			string name = self.name(request, btrcFuseSizeMakeDirectory());
+			string name = request.name(FUSE_WIRE_MKDIR_IN);
 			if (name.isEmpty()) { answer.fail(UserspaceError.invalid()); }
-			else { writer.makeDirectory(UserspaceEntryReply(answer), node, name, (int)self.field(request, 0) & 4095); }
+			else { writer.makeDirectory(UserspaceEntryReply(answer), node, name, (int)request.u32(0) & 4095); }
 		} else if (writer != null && (operation == (int)FUSE_UNLINK || operation == (int)FUSE_RMDIR)) {
-			string name = self.name(request, 0UL);
+			string name = request.name(0);
 			if (name.isEmpty()) { answer.fail(UserspaceError.invalid()); }
 			else if (operation == (int)FUSE_UNLINK) { writer.remove(UserspaceDoneReply(answer), node, name); }
 			else { writer.removeDirectory(UserspaceDoneReply(answer), node, name); }
 		} else if (writer != null && (operation == (int)FUSE_RENAME || operation == (int)FUSE_RENAME2)) {
-			unsigned long skip = operation == (int)FUSE_RENAME ? btrcFuseSizeRename() : btrcFuseSizeRenameFlags();
-			long flags = operation == (int)FUSE_RENAME ? 0L : self.field(request, 1);
-			string name = self.name(request, skip);
-			string newName = self.name(request, btrcFuseNameAfter(request, skip));
+			/* fuse_rename_in: newdir; fuse_rename2_in adds flags. */
+			int skip = operation == (int)FUSE_RENAME ? FUSE_WIRE_RENAME_IN : FUSE_WIRE_RENAME2_IN;
+			long flags = operation == (int)FUSE_RENAME ? 0L : request.u32(8);
+			string name = request.name(skip);
+			string newName = request.name(request.nameAfter(skip));
 			if (name.isEmpty() || newName.isEmpty() || (flags & ~3L) != 0L) { answer.fail(UserspaceError.invalid()); }
-			else { writer.rename(UserspaceDoneReply(answer), node, name, self.field(request, 0), newName, (flags & 1L) != 0L, (flags & 2L) != 0L); }
+			else { writer.rename(UserspaceDoneReply(answer), node, name, request.u64(0), newName, (flags & 1L) != 0L, (flags & 2L) != 0L); }
 		} else if (writer != null && operation == (int)FUSE_FLUSH) {
-			writer.flush(UserspaceDoneReply(answer), node, self.field(request, 0));
+			writer.flush(UserspaceDoneReply(answer), node, request.u64(0));
 		} else if (writer != null && (operation == (int)FUSE_FSYNC || operation == (int)FUSE_FSYNCDIR)) {
-			writer.synchronize(UserspaceDoneReply(answer), node, self.field(request, 0), (self.field(request, 1) & 1L) != 0L);
+			/* fuse_fsync_in: fh, fsync_flags. */
+			writer.synchronize(UserspaceDoneReply(answer), node, request.u64(0), (request.u32(8) & 1L) != 0L);
 		} else if (writer != null && operation == (int)FUSE_FALLOCATE) {
-			writer.allocate(UserspaceDoneReply(answer), node, self.field(request, 0), (int)self.field(request, 3), self.field(request, 1), self.field(request, 2));
+			/* fuse_fallocate_in: fh, offset, length, mode. */
+			writer.allocate(UserspaceDoneReply(answer), node, request.u64(0), (int)request.u32(24), request.u64(8), request.u64(16));
 		} else if (linker != null && operation == (int)FUSE_READLINK) {
 			linker.readLink(UserspaceDataReply(answer), node);
 		} else if (linker != null && operation == (int)FUSE_SYMLINK) {
-			string name = self.name(request, 0UL);
-			string target = self.name(request, btrcFuseNameAfter(request, 0UL));
+			string name = request.name(0);
+			string target = request.name(request.nameAfter(0));
 			if (name.isEmpty() || target.isEmpty()) { answer.fail(UserspaceError.invalid()); }
 			else { linker.symbolicLink(UserspaceEntryReply(answer), node, name, target); }
 		} else if (linker != null && operation == (int)FUSE_LINK) {
-			string name = self.name(request, btrcFuseSizeLink());
+			/* fuse_link_in: oldnodeid. */
+			string name = request.name(FUSE_WIRE_LINK_IN);
 			if (name.isEmpty()) { answer.fail(UserspaceError.invalid()); }
-			else { linker.link(UserspaceEntryReply(answer), self.field(request, 0), node, name); }
+			else { linker.link(UserspaceEntryReply(answer), request.u64(0), node, name); }
 		} else if (store != null && operation == (int)FUSE_GETXATTR) {
-			string name = self.name(request, btrcFuseSizeGetAttribute());
+			string name = request.name(FUSE_WIRE_GETXATTR_IN);
 			if (name.isEmpty()) { answer.fail(UserspaceError.invalid()); }
-			else { store.attribute(UserspaceDataReply(answer), UserspaceSizeReply(answer), node, name, (int)self.field(request, 0)); }
+			else { store.attribute(UserspaceDataReply(answer), UserspaceSizeReply(answer), node, name, (int)request.u32(0)); }
 		} else if (store != null && operation == (int)FUSE_LISTXATTR) {
-			store.attributeNames(UserspaceDataReply(answer), UserspaceSizeReply(answer), node, (int)self.field(request, 0));
+			store.attributeNames(UserspaceDataReply(answer), UserspaceSizeReply(answer), node, (int)request.u32(0));
 		} else if (store != null && operation == (int)FUSE_SETXATTR) {
-			string name = self.name(request, btrcFuseSizeSetAttribute(self.longAttributes ? 1 : 0));
-			unsigned long valueAt = btrcFuseNameAfter(request, btrcFuseSizeSetAttribute(self.longAttributes ? 1 : 0));
-			int size = (int)self.field(request, 0);
-			if (name.isEmpty() || (unsigned long)size > btrcFusePayloadLength(request, valueAt)) { answer.fail(UserspaceError.invalid()); }
-			else { store.setAttribute(UserspaceDoneReply(answer), node, name, Bytes.fromRaw((char*)btrcFusePayload(request, valueAt), size), (int)self.field(request, 1)); }
+			/* Kernels that did not agree to the longer form send only the
+			 * first two fields: size and flags. */
+			int fixed = self.longAttributes ? FUSE_WIRE_SETXATTR_IN : (int)FUSE_COMPAT_SETXATTR_IN_SIZE;
+			string name = request.name(fixed);
+			int valueAt = request.nameAfter(fixed);
+			int size = (int)request.u32(0);
+			if (name.isEmpty() || size < 0 || size > request.payloadLength(valueAt)) { answer.fail(UserspaceError.invalid()); }
+			else { store.setAttribute(UserspaceDoneReply(answer), node, name, request.payload(valueAt, size), (int)request.u32(4)); }
 		} else if (store != null && operation == (int)FUSE_REMOVEXATTR) {
-			string name = self.name(request, 0UL);
+			string name = request.name(0);
 			if (name.isEmpty()) { answer.fail(UserspaceError.invalid()); }
 			else { store.removeAttribute(UserspaceDoneReply(answer), node, name); }
 		} else if (seeker != null && operation == (int)FUSE_LSEEK) {
-			int target = btrcFuseSeekTarget(btrcFuseField(request, 2));
-			if (target < 0) { answer.fail(UserspaceError.invalid()); }
-			else { seeker.seek(UserspaceOffsetReply(answer), node, self.field(request, 0), self.field(request, 1), target == 1); }
+			/* fuse_lseek_in: fh, offset, whence. */
+			long whence = request.u32(16);
+			if (whence != (long)SEEK_HOLE && whence != (long)SEEK_DATA) { answer.fail(UserspaceError.invalid()); }
+			else { seeker.seek(UserspaceOffsetReply(answer), node, request.u64(0), request.u64(8), whence == (long)SEEK_HOLE); }
 		} else {
 			answer.fail(UserspaceError.unsupported());
 		}

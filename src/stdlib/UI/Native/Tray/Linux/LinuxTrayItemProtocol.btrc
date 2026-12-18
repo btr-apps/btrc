@@ -139,7 +139,7 @@ class LinuxTrayItemProtocol {
 			int factor = (longest + LinuxTrayItemProtocol.iconLimit() - 1) / LinuxTrayItemProtocol.iconLimit();
 			width = (pixels.width + factor - 1) / factor;
 			height = (pixels.height + factor - 1) / factor;
-			unsigned char* source = pixels.data;
+			Span<const unsigned char> source = pixels.asConstSpan();
 			for (int y = 0; y < height; y++) {
 				for (int x = 0; x < width; x++) {
 					long long alpha = 0LL;

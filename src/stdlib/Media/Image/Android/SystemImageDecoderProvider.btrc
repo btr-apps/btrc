@@ -1,3 +1,12 @@
+//! Android decodes PNG, JPEG, WebP, HEIF and GIF through the NDK's
+//! AImageDecoder from Android 11 (API 30). Earlier systems, DDS files and
+//! JPEGs whose embedded preview is preferred go to the portable decoder, and
+//! so does any image AImageDecoder cannot read.
+//!
+//! The decoder writes premultiplied RGBA straight into the destination image
+//! when the row stride allows, and through one scratch buffer otherwise;
+//! this provider then converts to straight alpha in place.
+
 import Library.Core.Bytes;
 import Library.Media.Image.EncodedImage;
 import Library.Media.Image.Pixels;
@@ -10,41 +19,101 @@ class SystemImageDecoderProvider {
 		var rejected = EncodedImageSignature.admit(encoded, limits);
 		if (rejected != null) { return rejected; }
 		var format = EncodedImageSignature.sniff(encoded);
-		if (format == ENCODED_IMAGE_FORMAT_DDS || (format == ENCODED_IMAGE_FORMAT_JPEG && target.preferEmbedded)) {
+		if (format == ENCODED_IMAGE_FORMAT_DDS || (format == ENCODED_IMAGE_FORMAT_JPEG && target.preferEmbedded) || btrcImageDecoderAvailable() == 0) {
 			return PortableEncodedImageDecoder().decodeTarget(encoded, limits, target);
 		}
-		int originalW = 0;
-		int originalH = 0;
-		int w = 0;
-		int h = 0;
-		int status = 0;
-		unsigned char* output = null;
-		int destW = 0;
-		int destH = 0;
-		var dst = target.destination;
-		if (dst != null) {
-			output = dst.data;
-			destW = dst.width;
-			destH = dst.height;
+		var opened = btrcImageDecoderCreate(encoded.asConstSpan());
+		AImageDecoder? decoder = opened.value;
+		if (opened.status != ANDROID_IMAGE_DECODER_SUCCESS || decoder == null) { return PortableEncodedImageDecoder().decodeTarget(encoded, limits, target); }
+		// The decoder reads `encoded` until it closes, so it closes here,
+		// while this call still holds the bytes.
+		EncodedImageDecodeResult? result = null;
+		try {
+			result = AndroidImageDecoding.decode(decoder, encoded.length, limits, target);
+		} finally {
+			decoder.close();
 		}
-		unsigned char* raw = btrcAndroidDecodeRGBA8((const unsigned char*)encoded.rawPointer(), (size_t)encoded.length, limits.maximumWidth(), limits.maximumHeight(), (unsigned long long)limits.maximumPixels(), target.maxEdge, output, destW, destH, &originalW, &originalH, &w, &h, &status);
-		if (raw != null && status == 0 && w > 0 && h > 0) {
-			target.originalWidth = originalW;
-			target.originalHeight = originalH;
-			var out = target.storage(w, h);
-			if (out == null) {
-				if (raw != output) { btrcAndroidImageFree(raw); }
-				return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY, encoded.length);
+		return result ?? PortableEncodedImageDecoder().decodeTarget(encoded, limits, target);
+	}
+}
+
+/// One AImageDecoder pass over an image that has already passed the
+/// signature checks.
+class AndroidImageDecoding {
+	/// The most pixels one decode may produce: a 4-byte RGBA buffer of this
+	/// many pixels still fits in a signed 32-bit length.
+	class long long maximumPixels() { return 268435200LL; }
+
+	/// Decodes at the target's size.
+	///
+	/// @returns the decoded or rejected result, or null when the portable
+	/// decoder should try instead
+	class EncodedImageDecodeResult? decode(AImageDecoder decoder, int inputBytes, EncodedImageDecodeLimits limits, ImageDecodeTarget target) {
+		int width = btrcImageDecoderWidth(decoder);
+		int height = btrcImageDecoderHeight(decoder);
+		if (width <= 0 || height <= 0) { return null; }
+		long long pixels = (long long)width * (long long)height;
+		if (width > limits.maximumWidth() || height > limits.maximumHeight() || pixels > limits.maximumPixels() || pixels > AndroidImageDecoding.maximumPixels()) {
+			return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED, inputBytes);
+		}
+		if (btrcImageDecoderSetFormat(decoder, ANDROID_BITMAP_FORMAT_RGBA_8888) != ANDROID_IMAGE_DECODER_SUCCESS) { return null; }
+		int w = width;
+		int h = height;
+		int edge = width > height ? width : height;
+		if (target.maxEdge > 0 && target.maxEdge < edge) {
+			w = (int)((long long)width * (long long)target.maxEdge / (long long)edge);
+			h = (int)((long long)height * (long long)target.maxEdge / (long long)edge);
+			if (w == 0) { w = 1; }
+			if (h == 0) { h = 1; }
+			if (btrcImageDecoderSetTargetSize(decoder, w, h) != ANDROID_IMAGE_DECODER_SUCCESS) { return null; }
+		}
+		long long row = (long long)w * 4LL;
+		long long stride = (long long)btrcImageDecoderMinimumStride(decoder);
+		if (stride < row || stride > 2147483647LL / (long long)h) { return null; }
+		target.originalWidth = width;
+		target.originalHeight = height;
+		var image = target.storage(w, h);
+		if (image == null) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_OUT_OF_MEMORY, inputBytes); }
+		Span<unsigned char> packed = image.asSpan();
+		if (packed.length != (size_t)(row * (long long)h)) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_FAILED, inputBytes); }
+		if (!AndroidImageDecoding.fill(decoder, packed, h, row, stride)) {
+			// The portable decoder starts again from a clean target.
+			target.originalWidth = 0;
+			target.originalHeight = 0;
+			return null;
+		}
+		AndroidImageDecoding.straighten(packed);
+		image.markDirty(0, 0, w, h);
+		return target.finish(EncodedImageSignature.decoded(image, inputBytes));
+	}
+
+	/* Decodes `h` rows of `row` bytes into `packed`: in place when the
+	 * decoder's stride is the packed row, otherwise through one scratch
+	 * buffer whose rows are then compacted. */
+	private class bool fill(AImageDecoder decoder, Span<unsigned char> packed, int h, long long row, long long stride) {
+		if (stride == row) { return btrcImageDecoderDecode(decoder, packed, (size_t)stride) == ANDROID_IMAGE_DECODER_SUCCESS; }
+		Bytes? scratch = Bytes.tryZeros((int)(stride * (long long)h));
+		if (scratch == null) { return false; }
+		if (btrcImageDecoderDecode(decoder, scratch.asSpan(), (size_t)stride) != ANDROID_IMAGE_DECODER_SUCCESS) { return false; }
+		Span<const unsigned char> rows = scratch.asConstSpan();
+		for (int y = 0; y < h; y++) {
+			packed.slice((size_t)((long long)y * row), (size_t)row).copyFrom(rows.slice((size_t)((long long)y * stride), (size_t)row));
+		}
+		return true;
+	}
+
+	/// Converts premultiplied RGBA to straight alpha in place, as
+	/// `Image.tryCopyPremultipliedRgba` does: each colour is divided by alpha
+	/// with rounding, alpha 0 becomes transparent black, and a colour above
+	/// its alpha saturates at 255.
+	class void straighten(Span<unsigned char> pixels) {
+		for (size_t offset = (size_t)0; offset + (size_t)3 < pixels.length; offset += (size_t)4) {
+			int alpha = (int)pixels[offset + (size_t)3];
+			if (alpha == 255) { continue; }
+			for (size_t channel = (size_t)0; channel < (size_t)3; channel++) {
+				int straight = alpha == 0 ? 0 : ((int)pixels[offset + channel] * 255 + alpha / 2) / alpha;
+				pixels[offset + channel] = (unsigned char)(straight > 255 ? 255 : straight);
 			}
-			bool copied = out.tryCopyPremultipliedRgba(raw, (unsigned long long)w * (unsigned long long)h * 4ULL);
-			if (raw != output) { btrcAndroidImageFree(raw); }
-			if (!copied) { return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_FAILED, encoded.length); }
-			return target.finish(EncodedImageSignature.decoded(out, encoded.length));
 		}
-		if (raw != null && raw != output) { btrcAndroidImageFree(raw); }
-		if (status == 2) {
-			return EncodedImageSignature.rejected(ENCODED_IMAGE_DECODE_LIMIT_EXCEEDED, encoded.length);
-		}
-		return PortableEncodedImageDecoder().decodeTarget(encoded, limits, target);
 	}
 }

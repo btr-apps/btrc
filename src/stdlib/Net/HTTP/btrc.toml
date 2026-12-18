@@ -9,6 +9,8 @@ Core = { path = "../../Core" }
 Interop_Java = { path = "../../Interop/Java" }
 Net_Sockets = { path = "../Sockets" }
 Net_TLS = { path = "../TLS" }
+System_Concurrency = { path = "../../System/Concurrency" }
+System_FileSystem = { path = "../../System/FileSystem" }
 System_Platform = { path = "../../System/Platform" }
 
 [[package.providers]]
@@ -46,188 +48,391 @@ module = "HTTPClient"
 implementation = "Windows.HTTPTransportProvider"
 os = ["windows"]
 
+# The system resolver and the address calls whose records no projection
+# expresses (Unix/Resolver.h).
 [[native.bindings]]
-module = "Unix.HTTPPlainTransport"
-header = "Unix/ClientSockets.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcHttpConnectHost"]
-read-only-borrows = ["btrcHttpConnectHost.host"]
-os = ["android", "ios", "linux", "macos"]
-
-[[native.bindings]]
-module = "Unix.HTTPSocks"
-header = "Unix/ClientSockets.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcHttpSocksAddress"]
-read-only-borrows = ["btrcHttpSocksAddress.host"]
-os = ["android", "ios", "linux", "macos"]
-
-[[native.bindings]]
-module = "Windows.HTTPSocketProvider"
-header = "Windows/WinHttpNotice.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcWinHttpBindAnyNotice"]
-os = ["windows"]
-
-[[native.bindings]]
-module = "Windows.HTTPTransportProvider"
-header = "Windows/WinHttpTransport.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcWinHttpRequest", "btrcWinHttpRelease"]
-read-only-borrows = [
-    "btrcWinHttpRequest.method",
-    "btrcWinHttpRequest.url",
-    "btrcWinHttpRequest.headers",
-    "btrcWinHttpRequest.requestBody",
-]
-os = ["windows"]
-
-[[native.bindings]]
-module = "Android.HTTPTransportProvider"
-header = "Android/JSSESocket.h"
+module = "Unix.HTTPResolver"
+header = "Unix/Resolver.h"
 language = "c"
 standard = "c11"
 symbols = [
-    "btrcJSSEConnect",
-    "btrcJSSEHandshake",
-    "btrcJSSESend",
-    "btrcJSSERead",
-    "btrcJSSEClose",
+    "BtrcHttpAddressList", "freeaddrinfo",
+    "btrcHttpLookup", "btrcHttpAddressCount", "btrcHttpAddressBytes",
+    "btrcHttpAddressSocket", "btrcHttpAddressConnect", "btrcHttpPendingError",
+    "EINPROGRESS", "EINTR",
 ]
-read-only-borrows = [
-    "btrcJSSEConnect.endpoint",
-    "btrcJSSEConnect.identity",
-    "btrcJSSEConnect.proxySelectionUrl",
-    "btrcJSSEConnect.bundle",
-    "btrcJSSEConnect.directories",
+owned-results = ["btrcHttpLookup"]
+borrowed-parameters = [
+    "btrcHttpAddressCount.list",
+    "btrcHttpAddressBytes.list",
+    "btrcHttpAddressSocket.list",
+    "btrcHttpAddressConnect.list",
+]
+text-parameters = ["btrcHttpLookup.host", "btrcHttpLookup.service"]
+byte-span-parameters = ["btrcHttpAddressBytes.bytes:capacity"]
+os = ["android", "ios", "linux", "macos"]
+
+[native.bindings.resources.BtrcHttpAddressList]
+ownership = "unique"
+release = "freeaddrinfo"
+
+[native.bindings.status.btrcHttpLookup]
+success = "nonnull"
+error = "none"
+failure = "optional"
+
+[native.bindings.status.btrcHttpAddressConnect]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+# WinHTTP: the system's resolver, proxy settings, SChannel and certificate
+# store. MinGW-w64 declares these functions without parameter names.
+[[native.bindings]]
+module = "Windows.HTTPTransportProvider"
+header = "Windows/WinHttp.h"
+language = "c"
+standard = "c11"
+symbols = [
+    "HINTERNET", "DWORD", "INTERNET_PORT",
+    "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpCloseHandle",
+    "WinHttpSetOption", "WinHttpSetTimeouts", "WinHttpAddRequestHeaders",
+    "WinHttpSendRequest", "WinHttpReceiveResponse", "WinHttpQueryDataAvailable",
+    "WinHttpReadData", "btrcWinHttpStatusCode",
+    "WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY", "WINHTTP_FLAG_SECURE",
+    "WINHTTP_OPTION_DISABLE_FEATURE", "WINHTTP_DISABLE_REDIRECTS", "WINHTTP_DISABLE_COOKIES",
+    "WINHTTP_DISABLE_AUTHENTICATION", "WINHTTP_ADDREQ_FLAG_ADD", "WINHTTP_ADDREQ_FLAG_REPLACE",
+    "ERROR_WINHTTP_TIMEOUT", "ERROR_WINHTTP_NAME_NOT_RESOLVED", "ERROR_WINHTTP_CANNOT_CONNECT",
+    "ERROR_WINHTTP_SECURE_FAILURE", "ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED",
+    "ERROR_WINHTTP_INVALID_SERVER_RESPONSE", "ERROR_WINHTTP_CONNECTION_ERROR",
+    "ERROR_WINHTTP_INVALID_URL", "ERROR_WINHTTP_UNRECOGNIZED_SCHEME",
+]
+owned-results = ["WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest"]
+borrowed-parameters = [
+    "WinHttpConnect.argument0",
+    "WinHttpOpenRequest.argument0",
+    "WinHttpSetOption.argument0",
+    "WinHttpSetTimeouts.argument0",
+    "WinHttpAddRequestHeaders.argument0",
+    "WinHttpSendRequest.argument0",
+    "WinHttpReceiveResponse.argument0",
+    "WinHttpQueryDataAvailable.argument0",
+    "WinHttpReadData.argument0",
+    "btrcWinHttpStatusCode.request",
+]
+wide-text-parameters = [
+    "WinHttpOpen.argument0",
+    "WinHttpConnect.argument1",
+    "WinHttpOpenRequest.argument1",
+    "WinHttpOpenRequest.argument2",
+    "WinHttpAddRequestHeaders.argument1",
+]
+byte-span-parameters = [
+    "WinHttpSetOption.argument2:argument3",
+    "WinHttpSendRequest.argument3:argument4",
+    "WinHttpReadData.argument1:argument2",
+]
+output-parameters = ["WinHttpQueryDataAvailable.argument1", "WinHttpReadData.argument3"]
+os = ["windows"]
+
+[native.bindings.resources.HINTERNET]
+ownership = "unique"
+release = "WinHttpCloseHandle"
+release-consumption = "always"
+cleanup-status = "discard"
+
+[native.bindings.status.WinHttpOpen]
+success = "nonnull"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.WinHttpConnect]
+success = "nonnull"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.WinHttpOpenRequest]
+success = "nonnull"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.WinHttpSetOption]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+# A phase whose timeout cannot be set is treated as out of time.
+[native.bindings.status.WinHttpSetTimeouts]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.WinHttpAddRequestHeaders]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.WinHttpSendRequest]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.WinHttpReceiveResponse]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.WinHttpQueryDataAvailable]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.WinHttpReadData]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+# Android's application VM supplies JSSE: platform trust, certificate checks
+# and endpoint identification. The transport (Android/JSSE*.btrc) calls it
+# through the Java projection; dev.btrc.net.Tls (Android/Tls.java), compiled
+# into the app, does the casts, object arrays, nested enums and Socket.close
+# the projection cannot express yet.
+[[native.bindings]]
+module = "Android.JSSE"
+language = "java"
+symbols = [
+	"dev.btrc.net.Tls",
+	"dev.btrc.net.Tls.addresses(Ljava/lang/String;)Ljava/util/Iterator;",
+	"dev.btrc.net.Tls.address(Ljava/util/Iterator;)Ljava/net/InetAddress;",
+	"dev.btrc.net.Tls.routes(Ljava/net/ProxySelector;Ljava/net/URI;)Ljava/util/Iterator;",
+	"dev.btrc.net.Tls.route(Ljava/util/Iterator;)Ljava/net/Proxy;",
+	"dev.btrc.net.Tls.routeType(Ljava/net/Proxy;)Ljava/lang/String;",
+	"dev.btrc.net.Tls.inetSocketAddress(Ljava/net/SocketAddress;)Ljava/net/InetSocketAddress;",
+	"dev.btrc.net.Tls.socketAddress(Ljava/net/InetSocketAddress;)Ljava/net/SocketAddress;",
+	"dev.btrc.net.Tls.closeSocket(Ljava/net/Socket;)V",
+	"dev.btrc.net.Tls.secureSocket(Ljava/net/Socket;)Ljavax/net/ssl/SSLSocket;",
+	"dev.btrc.net.Tls.applicationProtocol(Ljavax/net/ssl/SSLParameters;Ljava/lang/String;)V",
+	"dev.btrc.net.Tls.trust(Ljavax/net/ssl/SSLContext;Ljavax/net/ssl/TrustManagerFactory;)V",
+	"dev.btrc.net.Tls.input(Ljava/io/ByteArrayInputStream;)Ljava/io/InputStream;",
+	"dev.btrc.net.Tls.subject(Ljava/security/cert/Certificate;)Ljavax/security/auth/x500/X500Principal;",
+	"dev.btrc.net.Tls.handshakeStatus(Ljavax/net/ssl/SSLEngine;)Ljava/lang/String;",
+	"dev.btrc.net.Tls.resultStatus(Ljavax/net/ssl/SSLEngineResult;)Ljava/lang/String;",
+	# java.util: the iterators Tls hands out.
+	"java.util.Iterator",
+	"java.util.Iterator.hasNext()Z",
+	# java.net: name lookup, the platform's proxy routes and the raw socket.
+	"java.net.InetAddress",
+	"java.net.SocketAddress",
+	"java.net.InetSocketAddress",
+	"java.net.InetSocketAddress.<init>(Ljava/net/InetAddress;I)V",
+	"java.net.InetSocketAddress.getHostString()Ljava/lang/String;",
+	"java.net.InetSocketAddress.getPort()I",
+	"java.net.Proxy",
+	"java.net.Proxy.NO_PROXY:Ljava/net/Proxy;",
+	"java.net.Proxy.address()Ljava/net/SocketAddress;",
+	"java.net.ProxySelector",
+	"java.net.ProxySelector.getDefault()Ljava/net/ProxySelector;",
+	"java.net.URI",
+	"java.net.URI.<init>(Ljava/lang/String;)V",
+	"java.net.Socket",
+	"java.net.Socket.<init>(Ljava/net/Proxy;)V",
+	"java.net.Socket.connect(Ljava/net/SocketAddress;I)V",
+	"java.net.Socket.setSoTimeout(I)V",
+	"java.net.Socket.getInputStream()Ljava/io/InputStream;",
+	"java.net.Socket.getOutputStream()Ljava/io/OutputStream;",
+	# java.io: the sockets' streams and PEM input for the certificate decoder.
+	"java.io.InputStream",
+	"java.io.InputStream.read([BII)I",
+	"java.io.OutputStream",
+	"java.io.OutputStream.write([BII)V",
+	"java.io.ByteArrayInputStream",
+	"java.io.ByteArrayInputStream.<init>([B)V",
+	# java.nio: byte arrays of any length, and the SSLEngine's buffers.
+	"java.nio.ByteBuffer",
+	"java.nio.ByteBuffer.allocate(I)Ljava/nio/ByteBuffer;",
+	"java.nio.ByteBuffer.wrap([BII)Ljava/nio/ByteBuffer;",
+	"java.nio.ByteBuffer.array()[B",
+	"java.nio.ByteBuffer.put(Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;",
+	"java.lang.Runnable",
+	"java.lang.Runnable.run()V",
+	# java.security: the request-local root store and the subject index.
+	"java.security.KeyStore",
+	"java.security.KeyStore.getDefaultType()Ljava/lang/String;",
+	"java.security.KeyStore.getInstance(Ljava/lang/String;)Ljava/security/KeyStore;",
+	"java.security.KeyStore.load(Ljava/io/InputStream;[C)V",
+	"java.security.KeyStore.setCertificateEntry(Ljava/lang/String;Ljava/security/cert/Certificate;)V",
+	"java.security.MessageDigest",
+	"java.security.MessageDigest.getInstance(Ljava/lang/String;)Ljava/security/MessageDigest;",
+	"java.security.MessageDigest.digest([B)[B",
+	"java.security.cert.Certificate",
+	"java.security.cert.CertificateFactory",
+	"java.security.cert.CertificateFactory.getInstance(Ljava/lang/String;)Ljava/security/cert/CertificateFactory;",
+	"java.security.cert.CertificateFactory.generateCertificate(Ljava/io/InputStream;)Ljava/security/cert/Certificate;",
+	"javax.security.auth.x500.X500Principal",
+	"javax.security.auth.x500.X500Principal.getEncoded()[B",
+	# javax.net.ssl: trust, the TLS socket layers and the tunnel's engine.
+	"javax.net.ssl.TrustManagerFactory",
+	"javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()Ljava/lang/String;",
+	"javax.net.ssl.TrustManagerFactory.getInstance(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;",
+	"javax.net.ssl.TrustManagerFactory.init(Ljava/security/KeyStore;)V",
+	"javax.net.ssl.SSLContext",
+	"javax.net.ssl.SSLContext.getInstance(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;",
+	"javax.net.ssl.SSLContext.getSocketFactory()Ljavax/net/ssl/SSLSocketFactory;",
+	"javax.net.ssl.SSLContext.createSSLEngine(Ljava/lang/String;I)Ljavax/net/ssl/SSLEngine;",
+	"javax.net.ssl.SSLSocketFactory",
+	"javax.net.ssl.SSLSocketFactory.createSocket(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;",
+	"javax.net.ssl.SSLSocket",
+	"javax.net.ssl.SSLSocket.getSSLParameters()Ljavax/net/ssl/SSLParameters;",
+	"javax.net.ssl.SSLSocket.setSSLParameters(Ljavax/net/ssl/SSLParameters;)V",
+	"javax.net.ssl.SSLSocket.startHandshake()V",
+	"javax.net.ssl.SSLParameters",
+	"javax.net.ssl.SSLParameters.setEndpointIdentificationAlgorithm(Ljava/lang/String;)V",
+	"javax.net.ssl.SSLEngine",
+	"javax.net.ssl.SSLEngine.setUseClientMode(Z)V",
+	"javax.net.ssl.SSLEngine.getSSLParameters()Ljavax/net/ssl/SSLParameters;",
+	"javax.net.ssl.SSLEngine.setSSLParameters(Ljavax/net/ssl/SSLParameters;)V",
+	"javax.net.ssl.SSLEngine.beginHandshake()V",
+	"javax.net.ssl.SSLEngine.getDelegatedTask()Ljava/lang/Runnable;",
+	"javax.net.ssl.SSLEngine.wrap(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Ljavax/net/ssl/SSLEngineResult;",
+	"javax.net.ssl.SSLEngine.unwrap(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Ljavax/net/ssl/SSLEngineResult;",
+	"javax.net.ssl.SSLEngineResult",
+	"javax.net.ssl.SSLEngineResult.bytesConsumed()I",
+	"javax.net.ssl.SSLEngineResult.bytesProduced()I",
 ]
 os = ["android"]
 
+# Apple residue (Apple/AppleTransport.h): Network.framework and NSURLSession
+# call back on private dispatch queues, so the request and stream objects stay
+# in Objective-C behind typed handles. Trust files, SOCKS addresses, proxy URL
+# formatting and status messages are btrc.
 [[native.bindings]]
-module = "Apple.HTTPURLSession"
-header = "Apple/URLSessionTransport.h"
+module = "Apple.AppleTrustAnchors"
+header = "Apple/AppleTransport.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcURLSessionRequestWithTrust", "btrcURLSessionRelease", "btrcAppleSystemProxy"]
-read-only-borrows = [
-    "btrcURLSessionRequestWithTrust.method",
-    "btrcURLSessionRequestWithTrust.url",
-    "btrcURLSessionRequestWithTrust.headers",
-    "btrcURLSessionRequestWithTrust.body",
-    "btrcURLSessionRequestWithTrust.proxyHost",
-    "btrcURLSessionRequestWithTrust.bundle",
-    "btrcURLSessionRequestWithTrust.certDir",
-    "btrcAppleSystemProxy.url",
+symbols = ["BtrcAppleAnchors", "btrcAppleAnchorsCreate", "btrcAppleAnchorsAdd", "btrcAppleAnchorsCount", "btrcAppleAnchorsAppend", "btrcAppleAnchorsRelease"]
+owned-results = ["btrcAppleAnchorsCreate"]
+borrowed-parameters = [
+    "btrcAppleAnchorsAdd.anchors",
+    "btrcAppleAnchorsCount.anchors",
+    "btrcAppleAnchorsAppend.target",
+    "btrcAppleAnchorsAppend.source",
 ]
+byte-span-parameters = ["btrcAppleAnchorsAdd.der:length"]
 os = ["macos", "ios"]
 
+[native.bindings.resources.BtrcAppleAnchors]
+ownership = "unique"
+release = "btrcAppleAnchorsRelease"
+
 [[native.bindings]]
-module = "Apple.HTTPNetworkTLS"
-header = "Apple/NetworkTLSTransport.h"
+module = "Apple.HTTPURLSession"
+header = "Apple/AppleTransport.h"
 language = "c"
 standard = "c11"
 symbols = [
-    "btrcAppleSocksAddress",
-    "btrcAppleTLSOpen",
-    "btrcAppleTLSSend",
-    "btrcAppleTLSReceive",
-    "btrcAppleTLSClose",
+    "BtrcURLSessionResult", "btrcURLSessionCreate", "btrcURLSessionRun", "btrcURLSessionBody",
+    "btrcURLSessionBodyLength", "btrcURLSessionRelease",
+    "BtrcAppleProxy", "btrcAppleSystemProxy", "btrcAppleProxyScheme", "btrcAppleProxyHost",
+    "btrcAppleProxyPort", "btrcAppleProxyRelease",
 ]
-read-only-borrows = [
-    "btrcAppleSocksAddress.host",
-    "btrcAppleTLSOpen.connectHost",
-    "btrcAppleTLSOpen.outerTlsHost",
-    "btrcAppleTLSOpen.innerTlsHost",
-    "btrcAppleTLSOpen.bundlePath",
-    "btrcAppleTLSOpen.certDirPath",
+owned-results = ["btrcURLSessionCreate", "btrcAppleSystemProxy"]
+borrowed-parameters = [
+    "btrcURLSessionRun.result",
+    "btrcURLSessionRun.anchors",
+    "btrcURLSessionBody.result",
+    "btrcURLSessionBodyLength.result",
+    "btrcAppleProxyScheme.proxy",
+    "btrcAppleProxyHost.proxy",
+    "btrcAppleProxyPort.proxy",
+]
+text-parameters = [
+    "btrcURLSessionRun.method",
+    "btrcURLSessionRun.url",
+    "btrcURLSessionRun.headers",
+    "btrcURLSessionRun.proxyHost",
+    "btrcAppleSystemProxy.url",
+]
+byte-span-parameters = ["btrcURLSessionRun.body:length"]
+os = ["macos", "ios"]
+
+[native.bindings.resources.BtrcURLSessionResult]
+ownership = "unique"
+release = "btrcURLSessionRelease"
+
+[native.bindings.resources.BtrcAppleProxy]
+ownership = "unique"
+release = "btrcAppleProxyRelease"
+
+[native.bindings.copied-results.btrcURLSessionBody]
+kind = "bytes"
+owner = "result"
+length-function = "btrcURLSessionBodyLength"
+length-arguments = ["result"]
+length-preserves-result = true
+
+[native.bindings.copied-results.btrcAppleProxyScheme]
+kind = "string"
+owner = "proxy"
+
+[native.bindings.copied-results.btrcAppleProxyHost]
+kind = "string"
+owner = "proxy"
+
+[[native.bindings]]
+module = "Apple.HTTPNetworkTLS"
+header = "Apple/AppleTransport.h"
+language = "c"
+standard = "c11"
+symbols = ["BtrcAppleTLSStream", "btrcAppleTLSCreate", "btrcAppleTLSOpen", "btrcAppleTLSSend", "btrcAppleTLSReceive", "btrcAppleTLSRelease"]
+owned-results = ["btrcAppleTLSCreate"]
+borrowed-parameters = [
+    "btrcAppleTLSOpen.stream",
+    "btrcAppleTLSOpen.anchors",
+    "btrcAppleTLSSend.stream",
+    "btrcAppleTLSReceive.stream",
+]
+text-parameters = ["btrcAppleTLSOpen.connectHost", "btrcAppleTLSOpen.outerTlsHost", "btrcAppleTLSOpen.innerTlsHost"]
+byte-span-parameters = [
+    "btrcAppleTLSOpen.step1:step1Length",
+    "btrcAppleTLSOpen.step2:step2Length",
+    "btrcAppleTLSOpen.step3:step3Length",
+    "btrcAppleTLSSend.data:length",
+    "btrcAppleTLSReceive.buffer:maximum",
 ]
 os = ["macos", "ios"]
 
-[[native.sources]]
-path = "Unix/ClientResolver.c"
-language = "c"
-standard = "c11"
-modules = ["Unix.HTTPPlainTransport", "Unix.HTTPSocks", "Apple.HTTPNetworkTLS"]
-os = ["android", "ios", "linux", "macos"]
+[native.bindings.resources.BtrcAppleTLSStream]
+ownership = "unique"
+release = "btrcAppleTLSRelease"
 
 # glibc declares the resolver only under a POSIX feature macro.
 [[native.defines]]
 name = "_GNU_SOURCE"
 value = "1"
-modules = ["Unix.HTTPPlainTransport", "Unix.HTTPSocks"]
+modules = ["Unix.HTTPResolver"]
 os = ["linux"]
-
-[[native.include-directories]]
-path = "Windows"
-modules = ["Windows.HTTPSocketProvider", "Windows.HTTPTransportProvider"]
-os = ["windows"]
-
-# The client's transport: WinHTTP, part of Windows.
-[[native.sources]]
-path = "Windows/WinHttpTransport.c"
-language = "c"
-standard = "c11"
-modules = ["Windows.HTTPTransportProvider"]
-os = ["windows"]
 
 [[native.libraries]]
 name = "winhttp"
 modules = ["Windows.HTTPTransportProvider"]
 os = ["windows"]
 
-# Android's application VM supplies JSSE, including platform trust and endpoint identification.
-[[native.include-directories]]
-path = "Android"
-modules = ["Android.HTTPTransportProvider"]
-os = ["android"]
-
-[[native.sources]]
-path = "Android/JSSESocket.c"
-language = "c"
-standard = "c11"
-modules = ["Android.HTTPTransportProvider"]
-os = ["android"]
-
-[[native.sources]]
-path = "Android/JSSETrust.c"
-language = "c"
-standard = "c11"
-modules = ["Android.HTTPTransportProvider"]
-os = ["android"]
-
-[[native.sources]]
-path = "Android/JSSEEngine.c"
-language = "c"
-standard = "c11"
-modules = ["Android.HTTPTransportProvider"]
-os = ["android"]
-
-[[native.sources]]
-path = "Android/JSSEName.c"
-language = "c"
-standard = "c11"
-modules = ["Android.HTTPTransportProvider"]
-os = ["android"]
-
 [[native.sources]]
 path = "Apple/URLSessionTransport.m"
 language = "objective-c"
 standard = "c11"
-modules = ["Apple.HTTPURLSession", "Apple.HTTPNetworkTLS"]
+modules = ["Apple.AppleTrustAnchors", "Apple.HTTPURLSession", "Apple.HTTPNetworkTLS"]
 os = ["macos", "ios"]
 
 [[native.include-directories]]
 path = "Apple"
-modules = ["Apple.HTTPURLSession", "Apple.HTTPNetworkTLS"]
+modules = ["Apple.AppleTrustAnchors", "Apple.HTTPURLSession", "Apple.HTTPNetworkTLS"]
 os = ["macos", "ios"]
 
 [[native.frameworks]]
 name = "Foundation"
-modules = ["Apple.HTTPURLSession", "Apple.HTTPNetworkTLS"]
+modules = ["Apple.AppleTrustAnchors", "Apple.HTTPURLSession", "Apple.HTTPNetworkTLS"]
 os = ["macos", "ios"]
 
 [[native.frameworks]]
@@ -235,16 +440,9 @@ name = "CFNetwork"
 modules = ["Apple.HTTPURLSession"]
 os = ["macos", "ios"]
 
-[[native.sources]]
-path = "Apple/URLSessionTrust.m"
-language = "objective-c"
-standard = "c11"
-modules = ["Apple.HTTPURLSession", "Apple.HTTPNetworkTLS"]
-os = ["macos", "ios"]
-
 [[native.frameworks]]
 name = "Security"
-modules = ["Apple.HTTPURLSession", "Apple.HTTPNetworkTLS"]
+modules = ["Apple.AppleTrustAnchors", "Apple.HTTPURLSession", "Apple.HTTPNetworkTLS"]
 os = ["macos", "ios"]
 
 [[native.sources]]

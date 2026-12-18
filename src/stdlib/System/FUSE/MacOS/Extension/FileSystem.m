@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the FSKit module is an app extension FSKit instantiates from Service.swift: it subclasses FSUnaryFileSystem, FSVolume and FSItem, adopts five FSVolume operation protocols, and answers every operation through a reply block FSKit passes in, none of which the Objective-C binding sections express; its policy is FSKitVolumePolicy.btrc. */
 #import "FileSystem.h"
 #include "../Session.h"
 #include <fcntl.h>

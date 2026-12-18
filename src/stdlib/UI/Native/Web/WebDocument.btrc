@@ -1,0 +1,297 @@
+//! The page the web provider draws into: its elements by id and the queue of
+//! browser events the application loop reads. Every web module shares the
+//! one `WebDocument`; ids are what the provider's views keep, and the
+//! element behind an id is a `JSRef` in the host's table.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import ./WebDomIds.btrc;
+import ./WebTelemetry.btrc;
+
+/// How many events wait between polls before the newest are dropped.
+const int WEB_DOM_EVENT_CAPACITY = 1024;
+
+/// One browser event as the provider reads it. The fields mean what the
+/// `BTRC_WEB_DOM_EVENT_*` kind says in WebDomIds.btrc.
+class WebDomEvent {
+	public int kind = BTRC_WEB_DOM_EVENT_NONE;
+	public int target = 0;
+	public double x = 0.0;
+	public double y = 0.0;
+	public double deltaX = 0.0;
+	public double deltaY = 0.0;
+	public int button = 0;
+	public int keyCode = 0;
+	public int modifiers = 0;
+	public double value = 0.0;
+	public int intData = 0;
+	public string text = "";
+	public long long timestampNs = 0LL;
+	public long long targetTimestampNs = 0LL;
+	public long long sequence = 0LL;
+
+	public WebDomEvent() {}
+
+	/// Copies every field of `other`.
+	public void assign(WebDomEvent other) {
+		self.kind = other.kind;
+		self.target = other.target;
+		self.x = other.x;
+		self.y = other.y;
+		self.deltaX = other.deltaX;
+		self.deltaY = other.deltaY;
+		self.button = other.button;
+		self.keyCode = other.keyCode;
+		self.modifiers = other.modifiers;
+		self.value = other.value;
+		self.intData = other.intData;
+		self.text = other.text;
+		self.timestampNs = other.timestampNs;
+		self.targetTimestampNs = other.targetTimestampNs;
+		self.sequence = other.sequence;
+	}
+
+	public void clear() {
+		self.kind = BTRC_WEB_DOM_EVENT_NONE;
+		self.target = 0;
+		self.x = 0.0;
+		self.y = 0.0;
+		self.deltaX = 0.0;
+		self.deltaY = 0.0;
+		self.button = 0;
+		self.keyCode = 0;
+		self.modifiers = 0;
+		self.value = 0.0;
+		self.intData = 0;
+		self.text = "";
+		self.timestampNs = 0LL;
+		self.targetTimestampNs = 0LL;
+		self.sequence = 0LL;
+	}
+}
+
+/// The page: `window`, `document`, the elements btrc made and the event
+/// queue. Elements are numbered from 1; a freed id is reused.
+class WebDocument {
+	private class WebDocument? _shared = null;
+
+	private JSRef _window;
+	private JSRef _document;
+	private Vector<JSRef?> _nodes = [];
+	private Vector<int> _kinds = [];
+	private Vector<int> _free = [];
+	private Vector<WebDomEvent> _ring = [];
+	private WebDomEvent _last = WebDomEvent();
+	private int _head = 0;
+	private int _count = 0;
+	private long long _dropped = 0LL;
+	private long long _sequence = 0LL;
+	private Vector<IWebDocumentObserver> _observers = [];
+	private IWebEventSource? _priority = null;
+
+	public WebDocument() {
+		var window = JSRef.global();
+		self._window = window;
+		self._document = window.require("document");
+		self._nodes.push(null);
+		self._kinds.push(0);
+		for (int index = 0; index < WEB_DOM_EVENT_CAPACITY; index++) { self._ring.push(WebDomEvent()); }
+	}
+
+	/// The page's document. Throws outside a page, where there is none.
+	public static WebDocument shared() {
+		var document = WebDocument._shared;
+		if (document == null) {
+			document = WebDocument();
+			WebDocument._shared = document;
+		}
+		return document;
+	}
+
+	/// Whether the program runs in a page with a DOM, and not in a worker or
+	/// a script host.
+	public static bool available() { return JSRef.global().has("document"); }
+
+	public JSRef window() { return self._window; }
+
+	public JSRef document() { return self._document; }
+
+	/// `document.body`, or the root element before the body exists.
+	public JSRef body() {
+		var body = self._document.get("body");
+		if (body != null) { return body; }
+		return self._document.require("documentElement");
+	}
+
+	/// `document.createElement(tag)`.
+	public JSRef create(string tag) { return self._document.call("createElement").text(tag).object(); }
+
+	/// `document.createElementNS(namespace, tag)`, for SVG.
+	public JSRef createNS(string space, string tag) {
+		return self._document.call("createElementNS").text(space).text(tag).object();
+	}
+
+	/// Gives `node` an id of the given `BTRC_WEB_DOM_ELEMENT_*` kind and marks
+	/// it with `data-btrc-id`.
+	public int adopt(JSRef node, int kind) {
+		int id;
+		if (self._free.length > 0) {
+			id = self._free.pop();
+			self._nodes.set(id, node);
+			self._kinds.set(id, kind);
+		} else {
+			id = self._nodes.length;
+			self._nodes.push(node);
+			self._kinds.push(kind);
+		}
+		node.call("setAttribute").text("data-btrc-id").integer(id).run();
+		return id;
+	}
+
+	/// The element behind `id`, or null when there is none.
+	public JSRef? node(int id) {
+		if (id <= 0 || id >= self._nodes.length) { return null; }
+		return self._nodes.get(id);
+	}
+
+	/// The element behind `id`; throws when there is none.
+	public JSRef require(int id) {
+		var node = self.node(id);
+		if (node == null) { throw f"WebDocument: no element {id}"; }
+		return node;
+	}
+
+	/// The kind `adopt` gave `id`, or 0.
+	public int kind(int id) {
+		if (id <= 0 || id >= self._kinds.length || self._nodes.get(id) == null) { return 0; }
+		return self._kinds.get(id);
+	}
+
+	public bool exists(int id) { return self.node(id) != null; }
+
+	/// The id `data-btrc-id` names on `node` or its closest marked ancestor,
+	/// or 0.
+	public int idOf(JSRef? node) {
+		if (node == null) { return 0; }
+		var marked = node.call("closest").text("[data-btrc-id]").tryValue();
+		if (marked == null) { return 0; }
+		var text = marked.call("getAttribute").text("data-btrc-id").asText();
+		if (text == null) { return 0; }
+		int id = text.toInt();
+		return self.exists(id) ? id : 0;
+	}
+
+	/// Drops `id`, removing its element from the page. The id is reused.
+	public void forget(int id) {
+		var node = self.node(id);
+		if (node == null) { return; }
+		node.call("remove").tryRun();
+		self._nodes.set(id, null);
+		self._kinds.set(id, 0);
+		self._free.push(id);
+		for observer in self._observers { observer.forgotten(id); }
+	}
+
+	/// Tells `observer` about forgotten ids, so modules that keep state per
+	/// element can drop it.
+	public void observe(IWebDocumentObserver observer) { self._observers.push(observer); }
+
+	/// The ids of every element of `kind`, lowest first.
+	public Vector<int> ids(int kind) {
+		Vector<int> found = [];
+		for (int id = 1; id < self._nodes.length; id++) {
+			if (self._kinds.get(id) == kind && self._nodes.get(id) != null) { found.push(id); }
+		}
+		return found;
+	}
+
+	/// Puts `source` ahead of the queue: `poll` takes its events first. Window
+	/// modes keep their changes there so a full queue cannot drop them.
+	public void prioritize(IWebEventSource? source) { self._priority = source; }
+
+	/// Queues an event. False when the queue is full; the event is dropped
+	/// and counted.
+	public bool push(int kind, int target, double x, double y, double deltaX, double deltaY,
+		int button, int keyCode, int modifiers, double value, int intData, string text) {
+		long long now = (long long)(JSHost.now() * 1000000.0);
+		return self.pushTimed(kind, target, x, y, deltaX, deltaY, button, keyCode, modifiers, value, intData, text, now, 0LL);
+	}
+
+	/// Queues an event with its own timestamps, as display frames carry.
+	public bool pushTimed(int kind, int target, double x, double y, double deltaX, double deltaY,
+		int button, int keyCode, int modifiers, double value, int intData, string text,
+		long long timestampNs, long long targetTimestampNs) {
+		if (self._count == WEB_DOM_EVENT_CAPACITY) {
+			self._dropped++;
+			return false;
+		}
+		var slot = self._ring.get((self._head + self._count) % WEB_DOM_EVENT_CAPACITY);
+		slot.kind = kind;
+		slot.target = target;
+		slot.x = x;
+		slot.y = y;
+		slot.deltaX = deltaX;
+		slot.deltaY = deltaY;
+		slot.button = button;
+		slot.keyCode = keyCode;
+		slot.modifiers = modifiers;
+		slot.value = value;
+		slot.intData = intData;
+		slot.text = text;
+		slot.timestampNs = timestampNs;
+		slot.targetTimestampNs = targetTimestampNs;
+		self._sequence++;
+		slot.sequence = self._sequence;
+		self._count++;
+		JSHost.wake();
+		if ((kind >= BTRC_WEB_DOM_EVENT_POINTER_MOVE && kind <= BTRC_WEB_DOM_EVENT_INPUT) ||
+			kind == BTRC_WEB_DOM_EVENT_MAGNIFY || kind == BTRC_WEB_DOM_EVENT_TOUCH) {
+			WebTelemetry.recordInputEvent(1LL);
+		}
+		return true;
+	}
+
+	/// Takes the oldest event into `last` and returns its kind, or
+	/// `BTRC_WEB_DOM_EVENT_NONE` when none waits.
+	public int poll() {
+		var priority = self._priority;
+		if (priority != null) {
+			self._last.clear();
+			if (priority.takeEvent(self._last)) { return self._last.kind; }
+		}
+		if (self._count == 0) {
+			self._last.clear();
+			return BTRC_WEB_DOM_EVENT_NONE;
+		}
+		self._last.assign(self._ring.get(self._head));
+		self._head = (self._head + 1) % WEB_DOM_EVENT_CAPACITY;
+		self._count--;
+		return self._last.kind;
+	}
+
+	/// The event `poll` took last.
+	public WebDomEvent last() { return self._last; }
+
+	/// Puts an event in `last` without queueing it, for events that must not
+	/// be dropped, such as window mode changes.
+	public WebDomEvent replaceLast() {
+		self._last.clear();
+		return self._last;
+	}
+
+	public int pending() { return self._count; }
+
+	public long long dropped() { return self._dropped; }
+}
+
+/// Told when the document forgets an element.
+interface IWebDocumentObserver {
+	void forgotten(int id);
+}
+
+/// Events kept apart from the queue, which `poll` takes first.
+interface IWebEventSource {
+	/// Fills `into` with the next event and returns true, or returns false
+	/// when none waits.
+	bool takeEvent(WebDomEvent into);
+}

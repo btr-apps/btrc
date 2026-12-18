@@ -3,7 +3,6 @@ import Library.Interop.Callback;
 import Library.Core.Data.JSON;
 import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
-import Library.Media.Realtime.OwnedBuffer;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWebView;
 import Library.UI.Native.ControlEventQueue;
@@ -21,19 +20,17 @@ class MacOSWebInbox {
 	public Vector<WebNavigationEvent> navigations = [];
 }
 
-/* The native view's target. The engine reports on the main thread, inside
- * native dispatch; each report is taken from the native view at once and
- * queued for its receiver, never delivered from here. Native holders keep
- * this object, never the web view that owns it. */
-class MacOSWebEvents implements IAppKitWebEvents {
-	private BtrcWebView _web;
+/* Where the engine's reports go. The engine reports on the main thread,
+ * inside native dispatch; each report is queued for its receiver at once,
+ * never delivered from here. */
+class MacOSWebEvents {
 	private MacOSViewState _state;
 	private MacOSWebInbox _inbox = MacOSWebInbox();
 	private ControlEventChannel<IWebMessageHandler, MacOSWebInbox>? _messages = null;
 	private ControlEventChannel<IWebNavigationHandler, MacOSWebInbox>? _navigations = null;
 	private bool _open = true;
 
-	public MacOSWebEvents(BtrcWebView web, MacOSViewState state) { self._web = web; self._state = state; }
+	public MacOSWebEvents(MacOSViewState state) { self._state = state; }
 
 	class void deliverMessages(IWebMessageHandler receiver, MacOSWebInbox inbox) {
 		while (!inbox.messages.isEmpty()) { string json = inbox.messages.get(0); inbox.messages.remove(0); receiver.webMessage(json); }
@@ -67,62 +64,391 @@ class MacOSWebEvents implements IAppKitWebEvents {
 		self._state.ownChannel(channel); self._inbox.navigations.clear(); self._navigations = channel; return channel;
 	}
 
-	/* What the engine reported: a message from the page, or a navigation it
-	 * decided. With no receiver it is not kept. */
-	private void take() {
-		var web = self._web;
-		while (web.takeEvent()) {
-			if (!self._open) { continue; }
-			var kind = web.eventKind();
-			string text = AppKitText.ownedValue(web.eventText());
-			long long generation = self._state.generation();
-			if (kind == BtrcWebEventMessage) {
-				var channel = self._messages;
-				if (channel == null || !channel.isOpen()) { continue; }
-				self._inbox.messages.push(text);
-				if (!channel.publish(self._inbox, generation, 0LL, 1LL)) { throw "Web message source is unavailable"; }
-			} else if (kind == BtrcWebEventNavigation) {
-				var channel = self._navigations;
-				if (channel == null || !channel.isOpen()) { continue; }
-				var outcome = web.eventOutcome();
-				var navigation = WebNavigationEvent(); navigation.url = text;
-				navigation.outcome = outcome == BtrcWebNavigationAllowed ? WEB_NAVIGATION_ALLOWED : (outcome == BtrcWebNavigationHandedToSystem ? WEB_NAVIGATION_HANDED_TO_SYSTEM : WEB_NAVIGATION_REFUSED);
-				self._inbox.navigations.push(navigation);
-				if (!channel.publish(self._inbox, generation, 0LL, 1LL)) { throw "Web navigation source is unavailable"; }
-			}
-		}
+	/* Throwing from a WebKit callback would terminate the process: a failure
+	 * is recorded for the application to report after native dispatch. */
+	private void recordFailure(string error) {
+		var context = self._state.context();
+		if (context != null) { context.recordNativeFailure(error); }
 	}
 
-	/* Throwing from an AppKit callback would terminate the process: a failure
-	 * is recorded for the application to report after native dispatch. */
-	public void invoke() {
-		try { self.take(); }
-		catch (string error) { var context = self._state.context(); if (context != null) { context.recordNativeFailure(error); } }
+	/* A message from the page. With no receiver it is not kept. */
+	public void message(string json) {
+		if (!self._open) { return; }
+		try {
+			var channel = self._messages;
+			if (channel == null || !channel.isOpen()) { return; }
+			self._inbox.messages.push(json);
+			if (!channel.publish(self._inbox, self._state.generation(), 0LL, 1LL)) { throw "Web message source is unavailable"; }
+		} catch (string error) { self.recordFailure(error); }
+	}
+
+	/* A navigation the engine decided. With no receiver it is not kept. */
+	public void navigation(string url, WebNavigationOutcome outcome) {
+		if (!self._open) { return; }
+		try {
+			var channel = self._navigations;
+			if (channel == null || !channel.isOpen()) { return; }
+			var navigation = WebNavigationEvent();
+			navigation.url = url;
+			navigation.outcome = outcome;
+			self._inbox.navigations.push(navigation);
+			if (!channel.publish(self._inbox, self._state.generation(), 0LL, 1LL)) { throw "Web navigation source is unavailable"; }
+		} catch (string error) { self.recordFailure(error); }
 	}
 
 	public void close() { self._open = false; self._inbox.messages.clear(); self._inbox.navigations.clear(); }
+}
+
+/* The engine's view. A page that is the program's interface answers the
+ * first click in a window that is not the key window, as a button does. */
+class MacOSWebContent implements IAppKitWebContent {
+	public bool acceptsFirstMouse(NSEvent? event) { return true; }
+}
+
+class MacOSWebContentFactory implements IAppKitWebContentFactory {
+	private MacOSWebContent _receiver;
+	public MacOSWebContentFactory(MacOSWebContent receiver) { self._receiver = receiver; }
+	public IAppKitWebContent create() { return self._receiver; }
+}
+
+/* Nothing waits for a posted message's script to finish. */
+class MacOSWebScriptDone implements IAppKitWebScriptDone {
+	public void invoke(id? result, NSError? error) {}
+}
+
+/* One page of the program's interface: the bundle it serves under
+ * app://bundle/, the origins it may reach, and what was posted before the
+ * page finished loading. */
+class MacOSWebPage {
+	public WKWebView? web = null;
+	public MacOSWebEvents? events = null;
+	/* The bundle: a directory, or files in memory by their path. */
+	private bool _fromDirectory = false;
+	private string _directory = "";
+	private Map<string, NSData> _files = {};
+	/* The content policy, extended once per allowed origin. */
+	private string _policy = "default-src app://bundle 'unsafe-inline' 'unsafe-eval' data: blob:";
+	private Vector<string> _origins = [];
+	private Vector<string> _waiting = [];
+	private bool _loaded = false;
+	private bool _closed = false;
+	/* The scripts that deliver posted messages, until WebKit has run them. */
+	public CallbackScope scripts = CallbackScope();
+
+	/* The page's side of the bridge, installed before any of its scripts. */
+	class string bridgeScript() {
+		return "window.btrc = { onMessage: null, post: function (value) { window.webkit.messageHandlers.btrc.postMessage(JSON.stringify(value)); } };";
+	}
+
+	/* Where the bundle is served. */
+	class string origin() { return "app://bundle/"; }
+
+	private class string relative(string path) {
+		string result = path;
+		while (result.startsWith("/")) { result = result.substring(1, result.length - 1); }
+		return result;
+	}
+
+	/* A directory request resolved against the root, component by component,
+	 * or "" when it climbs above the root or names nothing. */
+	private class string directoryPath(string path) {
+		Vector<string> parts = [];
+		for part in MacOSWebPage.relative(path).split("/") {
+			if (part == "" || part == ".") { continue; }
+			if (part == "..") {
+				if (parts.isEmpty()) { return ""; }
+				parts.pop();
+				continue;
+			}
+			parts.push(part);
+		}
+		string joined = "";
+		for part in parts { joined = joined.isEmpty() ? part : joined + "/" + part; }
+		return joined;
+	}
+
+	private class string mime(string path) {
+		int dot = path.lastIndexOf(".");
+		if (dot < 0) { return "application/octet-stream"; }
+		string ext = path.substring(dot, path.length - dot);
+		if (ext == ".html" || ext == ".htm") { return "text/html"; }
+		if (ext == ".js" || ext == ".mjs") { return "text/javascript"; }
+		if (ext == ".css") { return "text/css"; }
+		if (ext == ".json") { return "application/json"; }
+		if (ext == ".svg") { return "image/svg+xml"; }
+		if (ext == ".png") { return "image/png"; }
+		if (ext == ".jpg" || ext == ".jpeg") { return "image/jpeg"; }
+		if (ext == ".gif") { return "image/gif"; }
+		if (ext == ".webp") { return "image/webp"; }
+		if (ext == ".wasm") { return "application/wasm"; }
+		if (ext == ".txt") { return "text/plain"; }
+		if (ext == ".woff2") { return "font/woff2"; }
+		return "application/octet-stream";
+	}
+
+	private class bool network(string address) { return address.startsWith("https://") || address.startsWith("http://"); }
+
+	public void serveDirectory(string directory) {
+		self._files.clear();
+		self._fromDirectory = true;
+		self._directory = directory;
+	}
+
+	public void serveFiles() {
+		self._files.clear();
+		self._fromDirectory = false;
+		self._directory = "";
+	}
+
+	public void serveFile(string path, NSData contents) { self._files.put(MacOSWebPage.relative(path), contents); }
+
+	/* An origin goes into the content policy and the navigation allowlist
+	 * alike; one with a space, a control byte or a ';' is ignored. */
+	public void allow(string origin) {
+		if (self._closed || !MacOSWebPage.network(origin)) { return; }
+		for (int index = 0; index < origin.length; index++) {
+			int byte = (int)(unsigned char)origin.charAt(index);
+			if (byte <= 32 || byte == 59) { return; }
+		}
+		self._policy = self._policy + " " + origin;
+		self._origins.push(origin);
+	}
+
+	private bool reaches(string address) {
+		if (address.startsWith(MacOSWebPage.origin()) || address == "about:blank") { return true; }
+		for origin in self._origins {
+			if (address.startsWith(origin) && (address.length == origin.length || address.charAt(origin.length) == '/')) { return true; }
+		}
+		return false;
+	}
+
+	private NSData? fileAt(NSString path) {
+		string text = AppKitText.ownedValue(path);
+		if ((unsigned long)text.length != path.lengthOfBytesUsingEncoding(NSUTF8StringEncoding)) { return null; }
+		if (!self._fromDirectory) {
+			string key = MacOSWebPage.relative(text);
+			return self._files.has(key) ? self._files.get(key) : null;
+		}
+		string relative = MacOSWebPage.directoryPath(text);
+		if (relative.isEmpty()) { return null; }
+		return NSData.dataWithContentsOfFile(AppKitText.nativeValue(self._directory).stringByAppendingPathComponent(AppKitText.nativeValue(relative)));
+	}
+
+	/* A task the engine has already given up raises when it is answered. */
+	class void fail(WKURLSchemeTask task, long code) {
+		try { task.didFailWithError(NSError.errorWithDomain(NSURLErrorDomain, code, null)); }
+		catch (string abandoned) {}
+	}
+
+	/* Every task is answered before it returns, so none is left to stop. */
+	public void serve(WKURLSchemeTask task) {
+		var address = task.request().URL();
+		NSData? file = null;
+		string path = "";
+		if (address != null) {
+			var nativePath = address.path();
+			if (nativePath != null && AppKitText.ownedValue(address.absoluteString()).startsWith(MacOSWebPage.origin())) {
+				path = AppKitText.ownedValue(nativePath);
+				file = self.fileAt(nativePath);
+			}
+		}
+		if (address == null || file == null) {
+			MacOSWebPage.fail(task, NSURLErrorFileDoesNotExist);
+			return;
+		}
+		var headers = NSMutableDictionary.new();
+		headers.setValue(AppKitText.nativeValue(MacOSWebPage.mime(path)), AppKitText.nativeValue("Content-Type"));
+		headers.setValue(AppKitText.nativeValue(f"{file.length()}"), AppKitText.nativeValue("Content-Length"));
+		headers.setValue(AppKitText.nativeValue(self._policy), AppKitText.nativeValue("Content-Security-Policy"));
+		var response = NSHTTPURLResponse.initWithURL(address, 200L, AppKitText.nativeValue("HTTP/1.1"), headers);
+		if (response == null) {
+			MacOSWebPage.fail(task, NSURLErrorFileDoesNotExist);
+			return;
+		}
+		try {
+			task.didReceiveResponse(response);
+			task.didReceiveData(file);
+			task.didFinish();
+		} catch (string abandoned) {}
+	}
+
+	/* A frame may show the bundle and the allowed origins. A real click on a
+	 * link elsewhere on the web opens it in the browser; AppKit also reports
+	 * script-generated clicks, which have no mouse button. */
+	public WebNavigationOutcome decide(WKNavigationAction action, NSURL? address) {
+		if (address == null) { return WEB_NAVIGATION_REFUSED; }
+		string text = AppKitText.ownedValue(address.absoluteString());
+		bool clicked = action.navigationType() == WKNavigationTypeLinkActivated && action.buttonNumber() != 0L;
+		if (action.targetFrame() != null && self.reaches(text)) { return WEB_NAVIGATION_ALLOWED; }
+		if (clicked && MacOSWebPage.network(text)) {
+			NSWorkspace.sharedWorkspace().openURL(address);
+			return WEB_NAVIGATION_HANDED_TO_SYSTEM;
+		}
+		return WEB_NAVIGATION_REFUSED;
+	}
+
+	private void send(string json) {
+		var web = self.web;
+		if (web == null) { return; }
+		string script = "if (window.btrc && typeof window.btrc.onMessage === 'function') { window.btrc.onMessage(" + json + "); }";
+		web.evaluateJavaScript(AppKitText.nativeValue(script), MacOSWebScriptDone(), self.scripts);
+	}
+
+	public void begin(bool newBundle) {
+		self._loaded = false;
+		if (newBundle) { self._waiting.clear(); }
+	}
+
+	/* Posted before the page has loaded, a message waits for it. */
+	public void post(string json) {
+		if (self._closed) { return; }
+		if (self._loaded) { self.send(json); }
+		else { self._waiting.push(json); }
+	}
+
+	/* A load that failed is over too: what was posted goes to the page there
+	 * is. Delivery may start a new load, which owns what is left. */
+	public void finished() {
+		if (self._closed) { return; }
+		self._loaded = true;
+		while (self._loaded && !self._waiting.isEmpty()) {
+			string json = self._waiting.get(0);
+			self._waiting.remove(0);
+			self.send(json);
+		}
+	}
+
+	public void load(string entryPath) {
+		var web = self.web;
+		if (web == null) { return; }
+		var text = AppKitText.nativeValue(MacOSWebPage.origin() + MacOSWebPage.relative(entryPath));
+		NSURL? address = NSURL.URLWithString(text);
+		if (address == null) {
+			var escaped = text.stringByAddingPercentEncodingWithAllowedCharacters(NSCharacterSet.URLQueryAllowedCharacterSet());
+			if (escaped != null) { address = NSURL.URLWithString(escaped); }
+		}
+		self.begin(true);
+		if (address != null) { web.loadRequest(NSURLRequest.requestWithURL(address)); }
+	}
+
+	public bool isClosed() { return self._closed; }
+
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self._loaded = false;
+		self._waiting.clear();
+		self._origins.clear();
+		self._files.clear();
+		self.events = null;
+		var web = self.web;
+		self.web = null;
+		if (web == null) { return; }
+		web.stopLoading();
+		web.setNavigationDelegate(null);
+		web.configuration().userContentController().removeScriptMessageHandlerForName(AppKitText.nativeValue("btrc"));
+	}
+}
+
+/* What the engine holds on to: its configuration keeps the scheme handler
+ * and the message handler for as long as the engine lives, which can be
+ * longer than the view. The bridge forwards to the page while there is one
+ * and never keeps the view. */
+class MacOSWebBridge implements IAppKitWebBridge {
+	public MacOSWebPage? page = null;
+
+	public void startTask(WKWebView webView, WKURLSchemeTask task) {
+		var page = self.page;
+		if (page == null) { MacOSWebPage.fail(task, NSURLErrorCancelled); return; }
+		page.serve(task);
+	}
+
+	public void stopTask(WKWebView webView, WKURLSchemeTask task) {}
+
+	/* The page's window.btrc.post hands over the JSON of its value. */
+	public void scriptMessage(WKUserContentController controller, WKScriptMessage message) {
+		var page = self.page;
+		var text = (NSString?)message.body();
+		if (page == null || text == null) { return; }
+		var events = page.events;
+		if (events != null) { events.message(AppKitText.ownedValue(text)); }
+	}
+
+	/* Every navigation is decided here, at once, and reported after. */
+	public void decideNavigation(WKWebView webView, WKNavigationAction action, WKNavigationActionDecisionHandler decisionHandler) {
+		var page = self.page;
+		if (page == null) {
+			decisionHandler.invoke(WKNavigationActionPolicyCancel);
+			return;
+		}
+		var address = action.request().URL();
+		var outcome = page.decide(action, address);
+		decisionHandler.invoke(outcome == WEB_NAVIGATION_ALLOWED ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+		var events = page.events;
+		if (events != null) { events.navigation(address != null ? AppKitText.ownedValue(address.absoluteString()) : "", outcome); }
+	}
+
+	public void loadStarted(WKWebView webView, WKNavigation? navigation) {
+		var page = self.page;
+		if (page != null) { page.begin(false); }
+	}
+
+	public void loadFinished(WKWebView webView, WKNavigation? navigation) {
+		var page = self.page;
+		if (page != null) { page.finished(); }
+	}
+
+	public void provisionalLoadFailed(WKWebView webView, WKNavigation? navigation, NSError error) { self.loadFinished(webView, navigation); }
+
+	public void loadFailed(WKWebView webView, WKNavigation? navigation, NSError error) { self.loadFinished(webView, navigation); }
+}
+
+class MacOSWebBridgeFactory implements IAppKitWebBridgeFactory {
+	private MacOSWebBridge _receiver;
+	public MacOSWebBridgeFactory(MacOSWebBridge receiver) { self._receiver = receiver; }
+	public IAppKitWebBridge create() { return self._receiver; }
 }
 
 /* A WKWebView among the window's views. The engine draws the page, serves
  * the bundle and decides navigations; what it reports is queued for the
  * receivers here. */
 class MacOSWebView implements IWebView, IMacOSView {
-	private BtrcWebView? _web;
+	private MacOSWebPage _page = MacOSWebPage();
+	private MacOSWebBridge _bridge = MacOSWebBridge();
+	/* Kept so the engine's configuration and this view share one bridge. */
+	private NSObject _bridgeObject;
 	private MacOSView _view;
 	private MacOSWebEvents? _events;
-	private CallbackScope _native = CallbackScope();
 	private bool _closing = false;
 
 	public MacOSWebView() {
 		if (!NSThread.isMainThread()) { throw "Native web views require the main thread"; }
-		var web = BtrcWebView.new();
+		var bridge = NSObject.init(MacOSWebBridgeFactory(self._bridge));
+		var schemes = (WKURLSchemeHandler?)bridge;
+		var scripts = (WKScriptMessageHandler?)bridge;
+		var navigation = (WKNavigationDelegate?)bridge;
+		if (bridge == null || schemes == null || scripts == null || navigation == null) { throw "Cannot create native web view"; }
+		self._bridgeObject = bridge;
+		/* Its own configuration, so that app: means this view's bundle and no
+		 * other's, and a store that keeps nothing. */
+		var configuration = WKWebViewConfiguration.new();
+		configuration.setWebsiteDataStore(WKWebsiteDataStore.nonPersistentDataStore());
+		configuration.setURLSchemeHandler(schemes, AppKitText.nativeValue("app"));
+		var controller = configuration.userContentController();
+		var script = WKUserScript.initWithSource(AppKitText.nativeValue(MacOSWebPage.bridgeScript()), WKUserScriptInjectionTimeAtDocumentStart, true);
+		if (script == null) { throw "Cannot create native web view"; }
+		controller.addUserScript(script);
+		controller.addScriptMessageHandler(scripts, AppKitText.nativeValue("btrc"));
+		CGRect frame = {{0.0, 0.0}, {0.0, 0.0}};
+		var web = WKWebView.initWithFrame(MacOSWebContentFactory(MacOSWebContent()), frame, configuration);
 		if (web == null) { throw "Cannot create native web view"; }
-		self._web = web;
+		web.setNavigationDelegate(navigation);
+		self._page.web = web;
+		self._bridge.page = self._page;
 		self._view = MacOSView(web);
-		var events = MacOSWebEvents(web, self._view.stateNode());
+		var events = MacOSWebEvents(self._view.stateNode());
 		self._events = events;
-		try { web.setTarget(events, self._native); }
-		catch (string error) { self._closing = true; events.close(); web.closeWeb(); self._native.cancel(); self._view.close(); self._web = null; throw error; }
+		self._page.events = events;
 	}
 
 	public MacOSViewState stateNode() { return self._view.stateNode(); }
@@ -173,73 +499,63 @@ class MacOSWebView implements IWebView, IMacOSView {
 
 	public string toolTip() { return self._view.toolTip(); }
 
-	private BtrcWebView engine() {
+	private MacOSWebPage page() {
 		self._view.stateNode().requireMutation(); self._view.nativeView();
-		var web = self._web;
-		if (web == null) { throw "Native web view is closed"; }
-		return web;
+		if (self._page.isClosed()) { throw "Native web view is closed"; }
+		return self._page;
 	}
 
 	private MacOSWebEvents events() {
-		self.engine();
+		self.page();
 		var events = self._events;
 		if (events == null) { throw "Native web view is closed"; }
 		return events;
 	}
 
 	public void load(WebBundle bundle, string entryPath) {
-		var web = self.engine();
+		var page = self.page();
 		if (bundle == null || entryPath == null || entryPath.isEmpty()) { throw "A web view loads a bundle and an entry path"; }
 		var files = bundle.files;
 		if (files == null) {
 			if (bundle.directory.isEmpty()) { throw "A web bundle is a directory or files"; }
-			web.serveDirectory(AppKitText.nativeValue(bundle.directory));
+			page.serveDirectory(bundle.directory);
 		} else {
-			web.serveFiles();
-			for path, contents in files {
-				if (contents.length == 0) {
-					web.serveFile(AppKitText.nativeValue(path), null, 0UL);
-				} else {
-					var raw = new OwnedBuffer<unsigned char>((size_t)contents.length);
-					if (!raw.opened()) { throw "Cannot allocate web bundle file buffer"; }
-					var buf = raw.borrow();
-					for (int i = 0; i < contents.length; i++) { buf[i] = (unsigned char)contents.get(i); }
-					web.serveFile(AppKitText.nativeValue(path), (const void*)buf, (unsigned long)contents.length);
-				}
-			}
+			page.serveFiles();
+			for path, contents in files { page.serveFile(path, NSData.dataWithBytes(contents.asConstSpan())); }
 		}
-		web.loadEntryPath(AppKitText.nativeValue(entryPath));
+		page.load(entryPath);
 	}
 
 	public void allowOrigin(string origin) {
-		var web = self.engine();
+		var page = self.page();
 		if (origin == null || !(origin.startsWith("https://") || origin.startsWith("http://")) || origin.endsWith("/")) { throw "A web origin is a scheme and a host, as in https://example.org"; }
-		web.allowOrigin(AppKitText.nativeValue(origin));
+		page.allow(origin);
 	}
 
 	public void post(string json) {
-		var web = self.engine();
+		var page = self.page();
 		if (json == null || JSONValue.parse(json).isError()) { throw "A web view is posted JSON"; }
-		web.postMessage(AppKitText.nativeValue(json));
+		page.post(json);
 	}
 
 	public ICallbackRegistration onMessage(IWebMessageHandler handler, CallbackScope owner) { return self.events().onMessage(handler, owner); }
 
 	public ICallbackRegistration onNavigation(IWebNavigationHandler handler, CallbackScope owner) { return self.events().onNavigation(handler, owner); }
 
-	/* The engine stops before its target is withdrawn, so nothing it reports
+	/* The engine stops and the bridge lets the page go, so nothing it reports
 	 * afterwards is waiting for a receiver that has gone. */
 	private void stopNative() {
 		var events = self._events; if (events != null) { events.close(); }
-		var web = self._web; if (web != null) { web.closeWeb(); }
-		self._native.cancel();
+		self._bridge.page = null;
+		self._page.close();
+		self._page.scripts.cancel();
 	}
 
 	public CallbackCancellation pollClose() {
 		if (!NSThread.isMainThread()) { throw "Native web views require the main thread"; }
 		if (!self._closing) { return CALLBACK_CANCELLATION_NOT_REQUESTED; }
-		var native = self._native.pollCompletion(); if (native != CALLBACK_CANCELLATION_COMPLETE) { return native; }
-		var state = self._view.pollClose(); if (state == CALLBACK_CANCELLATION_COMPLETE) { self._web = null; self._events = null; } return state;
+		var scripts = self._page.scripts.pollCompletion(); if (scripts != CALLBACK_CANCELLATION_COMPLETE) { return scripts; }
+		var state = self._view.pollClose(); if (state == CALLBACK_CANCELLATION_COMPLETE) { self._events = null; } return state;
 	}
 
 	public CallbackCancellation close() {
@@ -255,10 +571,9 @@ class MacOSWebView implements IWebView, IMacOSView {
 		return self.pollClose();
 	}
 
-	/* A web view dropped without being closed still withdraws its target. */
+	/* A web view dropped without being closed still stops the engine. */
 	public void __del__() {
-		if (self._closing || self._native == null || !NSThread.isMainThread()) { return; }
+		if (self._closing || !NSThread.isMainThread()) { return; }
 		self._closing = true; self.stopNative();
-		if (self._native.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Native web view destroyed before callback drain"; }
 	}
 }

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 /* The material control of the Wayland provider (../../Shim/Material.h). The
  * window has no system view to put beneath its content: the compositor
  * blurs what is behind the window in the material's rectangle

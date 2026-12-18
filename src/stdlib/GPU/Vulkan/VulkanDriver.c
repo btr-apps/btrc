@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — calls Vulkan through loader-resolved function pointers with pNext-chained records that safe btrc cannot build without record span projections. */
 /* The Vulkan backend of the btrc GPU driver.
  *
  * One translation unit: this file and the private headers beside it, which

@@ -9,6 +9,7 @@ core = { path = "../../Core" }
 gpu = { path = "../../GPU" }
 interop_callback = { path = "../../Interop/Callback" }
 interop_dbus = { path = "../../Interop/DBus" }
+interop_web = { path = "../../Interop/Web" }
 media_image = { path = "../../Media/Image" }
 media_realtime = { path = "../../Media/Realtime" }
 system_concurrency = { path = "../../System/Concurrency" }
@@ -72,15 +73,34 @@ os = ["linux"]
 [[package.providers]]
 module = "Shim.Features"
 implementation = "Shim.ToolkitFeatures"
-os = ["windows", "android", "ios"]
+os = ["android", "ios"]
 
+# Windows has its own features module so that the Win32 providers written in
+# btrc load with the shim.
+[[package.providers]]
+module = "Shim.Features"
+implementation = "Windows.Win32Features"
+os = ["windows"]
+
+# The portal names the file chooser's parent through whichever toolkit runs.
+# The desktop can import the window until the export is closed.
 [[native.bindings]]
 module = "Linux.PortalFilePickerProvider"
-header = "Linux/PortalParent.h"
+header = "Shim/ShimPortal.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcDialogParent", "btrcDialogParentOpen", "btrcDialogParentIdentifier", "btrcDialogParentRelease"]
+symbols = ["BtrcShimWindowExport", "btrcShimPortalExport", "btrcShimPortalIdentifier", "btrcShimPortalRelease"]
+owned-results = ["btrcShimPortalExport"]
+borrowed-parameters = ["btrcShimPortalIdentifier.exported"]
 os = ["linux"]
+
+[native.bindings.resources.BtrcShimWindowExport]
+ownership = "unique"
+release = "btrcShimPortalRelease"
+
+[native.bindings.copied-results.btrcShimPortalIdentifier]
+kind = "string"
+owner = "exported"
 
 [[native.bindings]]
 module = "Shim.Shim"
@@ -88,7 +108,7 @@ header = "Shim/Shim.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"BtrcShimWindow", "BtrcShimEvent", "BtrcShimFileDialog", "btrcShimInit", "btrcShimError", "btrcShimSetDarkAppearance", "btrcShimSetLiveResizeCallback", "btrcShimIsMainThread",
+	"BtrcShimWindow", "BtrcShimWindowRef", "BtrcShimMenuRef", "BtrcShimEvent", "BtrcShimFileDialog", "btrcShimInit", "btrcShimError", "btrcShimSetDarkAppearance", "btrcShimSetLiveResizeCallback", "btrcShimIsMainThread",
 	"btrcShimTicksNS", "btrcShimWindowCreate", "btrcShimWindowDestroy", "btrcShimWindowId", "btrcShimWindowShow", "btrcShimWindowPresentSheet", "btrcShimWindowHide",
 	"btrcShimWindowIsHidden", "btrcShimWindowIsMinimized", "btrcShimWindowSetTitle", "btrcShimWindowSetSize", "btrcShimWindowSetMinimumSize", "btrcShimWindowSetDarkAppearance", "btrcShimWindowInheritAppearance",
 	"btrcShimWindowWidth", "btrcShimWindowHeight", "btrcShimWindowPixelWidth", "btrcShimWindowPixelHeight", "btrcShimWindowPixelDensity",
@@ -127,7 +147,49 @@ symbols = [
 	"btrcShimInjectPinch", "btrcShimInjectKey", "btrcShimCaptureWindowRgba"
 ]
 read-only-borrows = ["btrcShimMenuAdd.title", "btrcShimMenuAdd.key", "btrcShimMenuAdd.shortcut", "btrcShimWindowCreate.title", "btrcShimWindowSetTitle.title", "btrcShimWindowShowMessage.title", "btrcShimWindowShowMessage.message", "btrcShimWindowConfirm.title", "btrcShimWindowConfirm.message", "btrcShimWindowConfirm.packedButtons", "btrcShimWindowPrompt.title", "btrcShimWindowPrompt.message", "btrcShimWindowPrompt.defaultValue", "btrcShimWindowPrompt.placeholder", "btrcShimWindowPrompt.confirmLabel", "btrcShimWindowPrompt.cancelLabel", "btrcShimWindowShowPicture.pixels", "btrcShimSetClipboardText.text", "btrcShimRasterizeText.text", "btrcShimFileDialogOpen.title", "btrcShimFileDialogOpen.initialDirectory", "btrcShimFileDialogOpen.defaultName", "btrcShimFileDialogOpen.filters", "btrcShimInjectKey.keyName", "btrcShimInjectKey.text"]
+owned-results = ["btrcShimFileDialogOpen"]
+borrowed-parameters = ["btrcShimFileDialogState.dialog", "btrcShimFileDialogPathCount.dialog", "btrcShimFileDialogPathAt.dialog"]
+output-parameters = [
+	"btrcShimWindowSafeAreaInsets.top", "btrcShimWindowSafeAreaInsets.bottom", "btrcShimWindowSafeAreaInsets.left", "btrcShimWindowSafeAreaInsets.right",
+	"btrcShimPollEvent.out", "btrcShimWaitEvent.out",
+	"btrcShimRasterizeText.width", "btrcShimRasterizeText.height", "btrcShimCaptureWindowRgba.outWidth", "btrcShimCaptureWindowRgba.outHeight",
+]
 os = ["linux", "windows", "android", "ios"]
+
+# Windows and menus are destroyed by the view that made them, at a time of its
+# choosing; a file dialog is one transaction the caller owns.
+[native.bindings.unmanaged-handles.BtrcShimWindowRef]
+release = "btrcShimWindowDestroy"
+
+[native.bindings.unmanaged-handles.BtrcShimMenuRef]
+release = "btrcShimMenuDestroy"
+
+[native.bindings.resources.BtrcShimFileDialog]
+ownership = "unique"
+release = "btrcShimFileDialogRelease"
+
+[native.bindings.copied-results.btrcShimFileDialogPathAt]
+kind = "string"
+owner = "dialog"
+
+# Static text: the shim's last error and its touch limitation.
+[native.bindings.copied-results.btrcShimError]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.copied-results.btrcShimTouchLimitation]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.status.btrcShimPollEvent]
+success = "nonzero"
+error = "none"
+failure = "optional"
+
+[native.bindings.status.btrcShimWaitEvent]
+success = "nonzero"
+error = "none"
+failure = "optional"
 
 [[native.bindings]]
 module = "Shim.ShimControls"
@@ -135,6 +197,7 @@ header = "Shim/ShimControls.h"
 language = "c"
 standard = "c11"
 symbols = [
+	"BtrcShimControlRef",
 	"BtrcShimControl", "btrcShimControlDestroy", "btrcShimControlSetEnabled", "btrcShimControlSetToolTip", "btrcShimControlSetAccessibilityLabel", "btrcShimControlFocus", "btrcShimControlSetFont",
 	"btrcShimControlNaturalWidth", "btrcShimControlNaturalHeight", "btrcShimControlNaturalHeightFor", "btrcShimWindowBeginPlacement",
 	"btrcShimWindowPlace", "btrcShimWindowPlaceHole", "btrcShimWindowEndPlacement", "btrcShimWindowDrawControls", "btrcShimButtonCreate",
@@ -150,6 +213,11 @@ symbols = [
 ]
 read-only-borrows = ["btrcShimControlSetToolTip.text", "btrcShimControlSetAccessibilityLabel.label", "btrcShimButtonCreate.title", "btrcShimButtonSetTitle.title", "btrcShimLabelCreate.text", "btrcShimLabelSetText.text", "btrcShimSelectAppend.title", "btrcShimSelectShow.shown", "btrcShimTextCreate.text", "btrcShimTextCreate.placeholder", "btrcShimTextSet.text", "btrcShimTextSetPlaceholder.placeholder", "btrcShimPictureSet.pixels", "btrcShimSegmentedAppend.label", "btrcShimSegmentedAppend.symbol", "btrcShimSegmentedSetSegmentIcon.symbol"]
 os = ["linux", "windows", "android", "ios"]
+
+# The view that made a control destroys it. A control a view hands out (a
+# split pane, a dialog's content, a tab's page) belongs to that view.
+[native.bindings.unmanaged-handles.BtrcShimControlRef]
+release = "btrcShimControlDestroy"
 
 [[native.bindings]]
 module = "Shim.ShimViews"
@@ -172,6 +240,11 @@ symbols = [
 ]
 read-only-borrows = ["btrcShimToolbarAddButton.label", "btrcShimToolbarAddButton.symbol", "btrcShimToolbarAddButton.toolTip", "btrcShimToolbarAddToggle.label", "btrcShimToolbarAddToggle.symbol", "btrcShimToolbarAddMenu.label", "btrcShimToolbarAddMenu.symbol", "btrcShimToolbarAddSearch.placeholder", "btrcShimToolbarSetItemLabel.label", "btrcShimToolbarSetSearchText.text", "btrcShimSplitAddItem.label", "btrcShimSplitAddItem.symbol", "btrcShimTableAddColumn.title", "btrcShimTableSetCell.text", "btrcShimTableSetCell.symbol", "btrcShimDialogCreate.title", "btrcShimDialogSetButtons.primary", "btrcShimDialogSetButtons.secondary", "btrcShimDialogSetButtons.close", "btrcShimTabsInsert.label", "btrcShimTabsInsert.symbol", "btrcShimTabsSetLabel.label"]
 os = ["linux", "windows", "android", "ios"]
+
+# Static text: why this toolkit has no window backdrops.
+[native.bindings.copied-results.btrcShimBackdropLimitation]
+kind = "string"
+lifetime = "static"
 
 [[native.bindings]]
 module = "Shim.ShimWeb"
@@ -267,13 +340,6 @@ path = "Linux/Wayland/PortalParent.c"
 language = "c"
 standard = "c11"
 modules = ["Shim.Shim"]
-os = ["linux"]
-
-[[native.sources]]
-path = "Linux/PortalParent.c"
-language = "c"
-standard = "c11"
-modules = ["Linux.PortalFilePickerProvider"]
 os = ["linux"]
 
 [[native.sources]]
@@ -409,50 +475,67 @@ language = "c"
 standard = "c11"
 symbols = [
 	"BtrcGpuSurfaceSource", "btrcShimWindowSurfaceSource", "btrcAndroidSurfaceGeneration",
-	"BtrcShimChildSurface", "btrcShimChildSurfaceCreate", "btrcShimChildSurfaceSource",
+	"BtrcShimChildSurface", "BtrcShimChildSurfaceRef", "btrcShimChildSurfaceCreate", "btrcShimChildSurfaceSource",
 	"btrcShimChildSurfacePlace", "btrcShimChildSurfaceDestroy",
 ]
+output-parameters = ["btrcShimWindowSurfaceSource.source", "btrcShimChildSurfaceSource.source"]
 os = ["linux", "windows", "android", "ios"]
+
+# A child surface is destroyed by its GPU view after the swapchain made on it.
+[native.bindings.unmanaged-handles.BtrcShimChildSurfaceRef]
+release = "btrcShimChildSurfaceDestroy"
+
+[native.bindings.status.btrcShimWindowSurfaceSource]
+success = "true"
+error = "none"
+failure = "optional"
+
+[native.bindings.status.btrcShimChildSurfaceSource]
+success = "true"
+error = "none"
+failure = "optional"
 
 [[native.bindings]]
 module = "MacOS.GUIProvider"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = ["+[NSThread isMainThread]", "-[NSView frameForAlignmentRect:]"]
 os = ["macos"]
 
+# Open and save panels (MacOS/MacOSFilePicker.btrc).
 [[native.bindings]]
 module = "MacOS.MacOSFilePicker"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
-standard = "c11"
-symbols = ["+[NSThread isMainThread]"]
-os = ["macos"]
-
-[[native.bindings]]
-module = "MacOS.MacOSFilePicker"
-header = "MacOS/AppKitFilePicker.h"
-language = "c"
 standard = "c11"
 symbols = [
-	"BtrcMacFilePickerResult", "btrcMacFilePickerRun", "btrcMacFilePickerState",
-	"btrcMacFilePickerPathCount", "btrcMacFilePickerPathAt", "btrcMacFilePickerError",
-	"btrcMacFilePickerRelease",
-	"BtrcMacFilePickerSession", "btrcMacFilePickerStartAsync", "btrcMacFilePickerAsyncState",
-	"btrcMacFilePickerAsyncResult", "btrcMacFilePickerAsyncRelease"
-]
-read-only-borrows = [
-	"btrcMacFilePickerRun.title", "btrcMacFilePickerRun.prompt", "btrcMacFilePickerRun.initialDirectory", "btrcMacFilePickerRun.defaultName", "btrcMacFilePickerRun.filters",
-	"btrcMacFilePickerStartAsync.title", "btrcMacFilePickerStartAsync.prompt", "btrcMacFilePickerStartAsync.initialDirectory", "btrcMacFilePickerStartAsync.defaultName", "btrcMacFilePickerStartAsync.filters"
+	"+[NSThread isMainThread]", "+[NSOpenPanel openPanel]", "+[NSSavePanel savePanel]",
+	"-[NSSavePanel setTitle:]", "-[NSSavePanel setPrompt:]", "-[NSSavePanel setCanCreateDirectories:]", "-[NSSavePanel setAllowedContentTypes:]",
+	"-[NSSavePanel setNameFieldStringValue:]", "-[NSSavePanel setDirectoryURL:]", "-[NSSavePanel URL]",
+	"-[NSSavePanel runModal]", "-[NSSavePanel beginWithCompletionHandler:]", "-[NSSavePanel cancel:]",
+	"-[NSOpenPanel setCanChooseFiles:]", "-[NSOpenPanel setCanChooseDirectories:]", "-[NSOpenPanel setAllowsMultipleSelection:]",
+	"-[NSOpenPanel setResolvesAliases:]", "-[NSOpenPanel URLs]",
+	"+[NSURL fileURLWithPath:isDirectory:]", "-[NSURL path]", "-[NSArray count]", "-[NSArray objectAtIndex:]",
+	"+[NSMutableArray new]", "-[NSMutableArray addObject:]"
 ]
 os = ["macos"]
 
-[[native.sources]]
-modules = ["MacOS.MacOSFilePicker"]
-path = "MacOS/AppKitFilePicker.m"
+[native.bindings.callbacks."-[NSSavePanel beginWithCompletionHandler:].handler"]
+interface = "IAppKitPanelCompletion"
+lifetime = "one-shot"
+failure = "abort"
+executor = "caller"
+activation-failure = "abort"
+cancellation = "abandon"
+
+[[native.bindings]]
+module = "MacOS.MacOSFilePicker"
+sdk-header = "UniformTypeIdentifiers/UniformTypeIdentifiers.h"
 language = "objective-c"
 standard = "c11"
+symbols = ["+[UTType typeWithFilenameExtension:]", "UTTypeFolder"]
+static-globals = ["UTTypeFolder"]
 os = ["macos"]
 
 [[native.frameworks]]
@@ -462,7 +545,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSTextField"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -554,7 +637,7 @@ cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.MacOSTextField"
-header = "MacOS/ObjectiveCRuntime.h"
+sdk-header = "objc/runtime.h"
 language = "c"
 standard = "c11"
 os = ["macos"]
@@ -568,14 +651,14 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSActionQueue"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
 	"+[NSThread isMainThread]",
 	"-[NSButton setAction:]", "-[NSButton setTarget:]", "-[NSButton action]", "-[NSButton target]",
 	"-[NSButton initWithFrame:]", "-[NSButton performClick:]", "-[NSButton accessibilityPerformPress]", "-[NSButton mouseDown:]",
-	"-[NSButton btrcObjectIdentity]"
+	"-[NSButton hash]"
 ]
 os = ["macos"]
 
@@ -604,19 +687,35 @@ cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.CoreFoundation"
-header = "MacOS/CoreFoundation.h"
+sdk-header = "CoreFoundation/CoreFoundation.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"CACurrentMediaTime",
 	"CFRunLoopSourceRef", "CFRunLoopTimerRef", "CFStringRef", "CFTypeRef", "CFRetain", "CFRelease", "CFGetTypeID", "CFStringGetTypeID",
 	"CFRunLoopSourceContext", "CFRunLoopGetMain", "CFRunLoopSourceCreate", "CFRunLoopAddSource", "CFRunLoopSourceSignal", "CFRunLoopWakeUp", "CFRunLoopSourceInvalidate", "kCFRunLoopCommonModes",
 	"CFRunLoopTimerContext", "CFAbsoluteTimeGetCurrent", "CFRunLoopTimerCreate", "CFRunLoopAddTimer", "CFRunLoopTimerInvalidate", "CFRunLoopTimerIsValid",
-	"btrcRunLoopServiceMoveAnimations",
-	"CGEventSourceFlagsState", "kCGEventSourceStateCombinedSessionState", "kCGEventFlagMaskShift", "kCGEventFlagMaskControl", "kCGEventFlagMaskAlternate", "kCGEventFlagMaskCommand",
+	"CFRunLoopAddCommonMode", "CFStringCreateWithCString", "kCFAllocatorDefault", "kCFStringEncodingUTF8",
 ]
-borrowed-parameters = ["CFRunLoopAddSource.mode", "CFRunLoopAddTimer.mode", "CFGetTypeID.cf"]
+owned-results = ["CFStringCreateWithCString"]
+text-parameters = ["CFStringCreateWithCString.cStr"]
+borrowed-parameters = ["CFRunLoopAddSource.mode", "CFRunLoopAddTimer.mode", "CFRunLoopAddCommonMode.mode", "CFGetTypeID.cf"]
 static-globals = ["kCFRunLoopCommonModes"]
+os = ["macos"]
+
+[[native.bindings]]
+module = "MacOS.CoreFoundation"
+sdk-header = "QuartzCore/CABase.h"
+language = "c"
+standard = "c11"
+symbols = ["CACurrentMediaTime"]
+os = ["macos"]
+
+[[native.bindings]]
+module = "MacOS.CoreFoundation"
+sdk-header = "CoreGraphics/CGEventSource.h"
+language = "c"
+standard = "c11"
+symbols = ["CGEventSourceFlagsState", "kCGEventSourceStateCombinedSessionState", "kCGEventFlagMaskShift", "kCGEventFlagMaskControl", "kCGEventFlagMaskAlternate", "kCGEventFlagMaskCommand"]
 os = ["macos"]
 
 [native.bindings.resources.CFTypeRef]
@@ -639,7 +738,7 @@ release = "CFRelease"
 
 [[native.bindings]]
 module = "MacOS.MacOSRunLoop"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -662,7 +761,7 @@ cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.AppKitControlSize"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -674,7 +773,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSButton"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -693,7 +792,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSSwitch"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -718,15 +817,19 @@ cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.MacOSSegmentedControl"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
-	"+[NSThread isMainThread]", "+[NSSegmentedControl btrcSegmentedControl]",
-	"-[NSSegmentedControl selectedSegment]", "-[NSSegmentedControl setEnabled:]",
-	"-[NSSegmentedControl btrcSetSegmentCount:]", "-[NSSegmentedControl btrcSetLabel:forSegment:]",
-	"-[NSSegmentedControl btrcSetSymbol:forSegment:]", "-[NSSegmentedControl btrcSetEnabled:forSegment:]",
-	"-[NSSegmentedControl btrcSelectSegmentProgrammatic:]", "-[NSSegmentedControl btrcActivateSegment:]",
+	"+[NSThread isMainThread]", "+[NSSegmentedControl new]",
+	"-[NSSegmentedControl setTrackingMode:]", "NSSegmentSwitchTrackingSelectOne", "-[NSSegmentedControl setSegmentStyle:]", "NSSegmentStyleAutomatic",
+	"-[NSSegmentedControl setSegmentDistribution:]", "NSSegmentDistributionFit", "-[NSSegmentedControl setControlSize:]", "NSControlSizeRegular",
+	"-[NSControl setEnabled:]", "-[NSControl isEnabled]",
+	"-[NSSegmentedControl selectedSegment]", "-[NSSegmentedControl setSelectedSegment:]", "-[NSSegmentedControl setSelected:forSegment:]",
+	"-[NSSegmentedControl segmentCount]", "-[NSSegmentedControl setSegmentCount:]", "-[NSSegmentedControl setLabel:forSegment:]",
+	"-[NSSegmentedControl setImage:forSegment:]", "-[NSSegmentedControl setImageScaling:forSegment:]", "NSImageScaleProportionallyDown",
+	"-[NSSegmentedControl setEnabled:forSegment:]", "-[NSSegmentedControl isEnabledForSegment:]",
+	"+[NSImage imageWithSystemSymbolName:accessibilityDescription:]",
 	"-[NSSegmentedControl setTarget:]", "-[NSSegmentedControl target]",
 	"-[NSSegmentedControl setAction:]", "-[NSSegmentedControl action]"
 ]
@@ -746,15 +849,16 @@ cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.AppKitBitmap"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = ["-[NSBitmapImageRep TIFFRepresentation]", "-[NSData length]", "-[NSData getBytes:length:]"]
+byte-span-parameters = ["-[NSData getBytes:length:].buffer:length"]
 os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.AppKitBundle"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -766,7 +870,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.AppKitButtonDriver"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 os = ["macos"]
@@ -781,27 +885,46 @@ symbols = [
 
 [[native.bindings]]
 module = "MacOS.AppKitText"
-header = "MacOS/AppKit.h"
+sdk-header = "Foundation/Foundation.h"
 language = "objective-c"
 standard = "c11"
 symbols = ["+[NSString stringWithUTF8String:]", "-[NSString length]", "-[NSString lengthOfBytesUsingEncoding:]", "-[NSString getCString:maxLength:encoding:]", "NSUTF8StringEncoding"]
+text-parameters = ["+[NSString stringWithUTF8String:].nullTerminatedCString"]
 os = ["macos"]
+
+[native.bindings.text-outputs."-[NSString getCString:maxLength:encoding:].buffer:maxBufferCount"]
+length = "nul"
+
+[native.bindings.status."-[NSString getCString:maxLength:encoding:]"]
+success = "true"
+error = "none"
+failure = "optional"
 
 [[native.bindings]]
 module = "MacOS.MacOSViewCapture"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
 	"+[NSThread isMainThread]", "-[NSView bounds]", "-[NSView convertRectToBacking:]", "-[NSView setNeedsDisplay:]",
-	"-[NSView bitmapImageRepForCachingDisplayInRect:]", "-[NSView cacheDisplayInRect:toBitmapImageRep:]", "-[NSView btrcCacheDisplayInRect:toBitmapImageRep:]",
-	"-[NSBitmapImageRep pixelsWide]", "-[NSBitmapImageRep pixelsHigh]"
+	"-[NSView bitmapImageRepForCachingDisplayInRect:]", "-[NSView cacheDisplayInRect:toBitmapImageRep:]",
+	"-[NSBitmapImageRep pixelsWide]", "-[NSBitmapImageRep pixelsHigh]", "-[NSBitmapImageRep size]",
+	"-[NSView isOpaque]", "-[NSView window]", "-[NSWindow backgroundColor]", "-[NSView effectiveAppearance]",
+	"-[NSAppearance performAsCurrentDrawingAppearance:]", "-[NSColor setFill]", "NSRectFillUsingOperation", "NSCompositingOperationDestinationOver",
+	"+[NSGraphicsContext currentContext]", "+[NSGraphicsContext setCurrentContext:]", "+[NSGraphicsContext graphicsContextWithBitmapImageRep:]", "-[NSGraphicsContext flushGraphics]"
 ]
 os = ["macos"]
 
+# The SDK runs the drawing block before it returns.
+[native.bindings.callbacks."-[NSAppearance performAsCurrentDrawingAppearance:].block"]
+interface = "IAppKitDrawingAppearance"
+lifetime = "call"
+failure = "abort"
+executor = "caller"
+
 [[native.bindings]]
 module = "MacOS.MacOSComposedCapture"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -812,7 +935,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSCursor"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 os = ["macos"]
@@ -824,7 +947,9 @@ symbols = [
 	"-[NSWindow invalidateCursorRectsForView:]", "-[NSWindow mouseLocationOutsideOfEventStream]",
 	"-[NSCursor initWithImage:hotSpot:]", "-[NSCursor set]", "+[NSCursor arrowCursor]", "+[NSCursor IBeamCursor]",
 	"+[NSCursor pointingHandCursor]", "+[NSCursor crosshairCursor]", "+[NSCursor openHandCursor]", "+[NSCursor closedHandCursor]",
-	"+[NSCursor resizeLeftRightCursor]", "+[NSCursor resizeUpDownCursor]", "+[NSCursor btrcDiagonalResizeFromLeft:]",
+	"+[NSCursor resizeLeftRightCursor]", "+[NSCursor resizeUpDownCursor]",
+	"+[NSCursor frameResizeCursorFromPosition:inDirections:]", "NSCursorFrameResizePositionTopLeft", "NSCursorFrameResizePositionTopRight", "NSCursorFrameResizeDirectionsAll",
+	"NSOperatingSystemVersion", "+[NSProcessInfo processInfo]", "-[NSProcessInfo isOperatingSystemAtLeastVersion:]",
 	"+[NSCursor dragCopyCursor]", "+[NSCursor operationNotAllowedCursor]"
 ]
 
@@ -839,7 +964,7 @@ overrides = ["-[NSResponder mouseEntered:]", "-[NSResponder cursorUpdate:]", "-[
 
 [[native.bindings]]
 module = "MacOS.MacOSView"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = ["+[NSThread isMainThread]", "+[NSView new]", "-[NSView frame]", "-[NSView setFrame:]", "-[NSView superview]", "-[NSView bounds]", "-[NSView isFlipped]", "-[NSView setHidden:]", "-[NSView isHidden]", "-[NSView fittingSize]", "-[NSView isDescendantOf:]", "-[NSView addSubview:positioned:relativeTo:]", "NSWindowAbove", "NSWindowBelow", "-[NSView removeFromSuperview]", "-[NSView setToolTip:]", "-[NSView toolTip]", "-[NSView setAccessibilityLabel:]", "-[NSView accessibilityLabel]"]
@@ -847,7 +972,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSGPUView"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = ["-[NSView isHiddenOrHasHiddenAncestor]"]
@@ -855,7 +980,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSContainer"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = ["-[NSView translatesAutoresizingMaskIntoConstraints]", "-[NSView setTranslatesAutoresizingMaskIntoConstraints:]", "-[NSView autoresizingMask]", "-[NSView setAutoresizingMask:]", "-[NSView isFlipped]", "NSViewMinYMargin", "NSViewMaxYMargin", "NSViewHeightSizable", "-[NSView subviews]", "-[NSArray count]", "-[NSArray indexOfObjectIdenticalTo:]", "-[NSArray objectAtIndex:]", "-[NSView setToolTip:]", "-[NSView toolTip]", "-[NSView setAccessibilityLabel:]", "-[NSView accessibilityLabel]"]
@@ -863,7 +988,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSStack"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -882,7 +1007,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.AppKitColor"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = ["+[NSColor colorWithSRGBRed:green:blue:alpha:]"]
@@ -898,15 +1023,44 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSProgressIndicator"
-header = "MacOS/AppKit.h"
+header = "MacOS/QuartzCore.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[NSThread isMainThread]", "+[NSProgressIndicator new]", "-[NSProgressIndicator setStyle:]", "NSProgressIndicatorStyleSpinning", "-[NSProgressIndicator setIndeterminate:]", "-[NSProgressIndicator setDisplayedWhenStopped:]", "-[NSProgressIndicator startAnimation:]", "-[NSProgressIndicator stopAnimation:]", "-[NSProgressIndicator btrcSetIndicatorColorCustom:red:green:blue:alpha:]", "-[NSProgressIndicator btrcSyncIndicatorRunning:]"]
+symbols = [
+	"+[NSThread isMainThread]", "+[NSProgressIndicator new]", "-[NSProgressIndicator setStyle:]", "NSProgressIndicatorStyleSpinning",
+	"-[NSProgressIndicator setIndeterminate:]", "-[NSProgressIndicator setDisplayedWhenStopped:]", "-[NSProgressIndicator startAnimation:]", "-[NSProgressIndicator stopAnimation:]",
+	"-[NSView bounds]", "-[NSView setWantsLayer:]", "-[NSView layer]", "-[NSView setNeedsDisplay:]",
+	"+[CALayer new]", "-[CALayer addSublayer:]", "-[CALayer removeFromSuperlayer]", "-[CALayer setHidden:]", "-[CALayer setFrame:]", "-[CALayer setBounds:]",
+	"-[CALayer setPosition:]", "-[CALayer setCornerRadius:]", "-[CALayer setAffineTransform:]", "-[CALayer setBackgroundColor:]",
+	"-[CALayer addAnimation:forKey:]", "-[CALayer removeAllAnimations]",
+	"+[CAKeyframeAnimation animationWithKeyPath:]", "-[CAKeyframeAnimation setValues:]", "-[CAKeyframeAnimation setCalculationMode:]", "kCAAnimationDiscrete",
+	"-[CAAnimation setDuration:]", "-[CAAnimation setRepeatCount:]", "-[CAAnimation setTimeOffset:]",
+	"+[CATransaction begin]", "+[CATransaction setDisableActions:]", "+[CATransaction commit]",
+	"+[NSMutableArray new]", "-[NSMutableArray addObject:]", "+[NSNumber numberWithDouble:]"
+]
+main-thread-globals = ["kCAAnimationDiscrete"]
 os = ["macos"]
+
+[native.bindings.resource-parameters]
+"-[CALayer setBackgroundColor:].backgroundColor" = "CGColorRef"
+
+[[native.bindings]]
+module = "MacOS.MacOSProgressIndicator"
+sdk-header = "CoreGraphics/CoreGraphics.h"
+language = "c"
+standard = "c11"
+symbols = ["CGColorRef", "CGColorCreateSRGB", "CFRetain", "CFRelease"]
+owned-results = ["CGColorCreateSRGB"]
+os = ["macos"]
+
+[native.bindings.resources.CGColorRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
 
 [[native.bindings]]
 module = "MacOS.MacOSLabel"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -925,29 +1079,73 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSImageHandle"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
-	"-[NSBitmapImageRep initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:]",
-	"NSColorSpaceFromDepth", "NSWindowDepthTwentyfourBitRGB", "NSBitmapFormatAlphaNonpremultiplied",
-	"-[NSBitmapImageRep getBitmapDataPlanes:]", "-[NSBitmapImageRep bytesPerRow]", "-[NSBitmapImageRep bytesPerPlane]",
-	"-[NSBitmapImageRep bitmapImageRepByRetaggingWithColorSpace:]", "+[NSColorSpace sRGBColorSpace]",
-	"-[NSImage initWithSize:]", "-[NSImage addRepresentation:]", "-[NSImageRep setSize:]"
+	"-[NSBitmapImageRep initWithCGImage:]", "-[NSImage initWithSize:]", "-[NSImage addRepresentation:]", "-[NSImageRep setSize:]"
 ]
 os = ["macos"]
 
+[native.bindings.resource-parameters]
+"-[NSBitmapImageRep initWithCGImage:].cgImage" = "CGImageRef"
+
+# One copy of the decoded pixels as a straight-alpha sRGB image.
+[[native.bindings]]
+module = "MacOS.MacOSImageHandle"
+sdk-header = "CoreGraphics/CoreGraphics.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"CFDataRef", "CGDataProviderRef", "CGColorSpaceRef", "CGImageRef", "CFRetain", "CFRelease", "kCFAllocatorDefault",
+	"CFDataCreate", "CGDataProviderCreateWithCFData", "CGColorSpaceCreateWithName", "kCGColorSpaceSRGB", "CGImageCreate",
+	"kCGImageAlphaLast", "kCGBitmapByteOrderDefault", "kCGRenderingIntentDefault"
+]
+owned-results = ["CFDataCreate", "CGDataProviderCreateWithCFData", "CGColorSpaceCreateWithName", "CGImageCreate"]
+borrowed-parameters = ["CGDataProviderCreateWithCFData.data", "CGColorSpaceCreateWithName.name", "CGImageCreate.space", "CGImageCreate.provider"]
+byte-span-parameters = ["CFDataCreate.bytes:length"]
+static-globals = ["kCGColorSpaceSRGB"]
+os = ["macos"]
+
+[native.bindings.resources.CFDataRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CGDataProviderRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CGColorSpaceRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CGImageRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
 [[native.bindings]]
 module = "MacOS.MacOSImageView"
-header = "MacOS/AppKit.h"
+header = "MacOS/QuartzCore.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[NSThread isMainThread]", "+[NSImageView btrcImageView]", "-[NSImageView setImage:]", "-[NSImageView setImageScaling:]", "-[NSImageView btrcSetSourceRectX:y:width:height:]", "-[NSImageView btrcClearSourceRect]", "NSImageScaleProportionallyUpOrDown"]
+symbols = [
+	"+[NSThread isMainThread]", "+[NSImageView new]", "-[NSImageView setImage:]", "-[NSImageView setImageScaling:]", "NSImageScaleProportionallyUpOrDown",
+	"-[NSImage size]", "-[NSView setWantsLayer:]", "-[NSView layer]", "-[NSView bounds]",
+	"+[CALayer new]", "-[CALayer addSublayer:]", "-[CALayer removeFromSuperlayer]", "-[CALayer setHidden:]", "-[CALayer setContents:]",
+	"-[CALayer setContentsGravity:]", "kCAGravityResize", "-[CALayer setMagnificationFilter:]", "-[CALayer setMinificationFilter:]", "kCAFilterLinear",
+	"-[CALayer setMasksToBounds:]", "-[CALayer contentsAreFlipped]", "-[CALayer setFrame:]", "-[CALayer setContentsRect:]",
+	"+[CATransaction begin]", "+[CATransaction setDisableActions:]", "+[CATransaction commit]"
+]
+main-thread-globals = ["kCAGravityResize", "kCAFilterLinear"]
 os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSLevelIndicator"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = ["+[NSThread isMainThread]", "+[NSLevelIndicator new]", "-[NSLevelIndicator setLevelIndicatorStyle:]", "NSLevelIndicatorStyleContinuousCapacity", "-[NSLevelIndicator setEditable:]", "-[NSLevelIndicator setMinValue:]", "-[NSLevelIndicator setMaxValue:]", "-[NSLevelIndicator setWarningValue:]", "-[NSLevelIndicator setCriticalValue:]", "-[NSLevelIndicator setDoubleValue:]", "-[NSLevelIndicator doubleValue]"]
@@ -955,7 +1153,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSGrid"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -976,7 +1174,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSSelect"
-header = "MacOS/ObjectiveCRuntime.h"
+sdk-header = "objc/runtime.h"
 language = "c"
 standard = "c11"
 os = ["macos"]
@@ -984,7 +1182,7 @@ symbols = ["SEL"]
 
 [[native.bindings]]
 module = "MacOS.MacOSSelect"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -1051,23 +1249,35 @@ executor = "caller"
 superclass = "NSMenuItem"
 overrides = ["-[NSMenuItem accessibilityPerformPress]", "-[NSMenuItem accessibilityPerformPick]", "-[NSMenuItem accessibilityPerformCancel]", "-[NSMenuItem accessibilityPerformAction:]"]
 
-[[native.sources]]
-modules = ["MacOS.MacOSToolbar"]
-path = "MacOS/AppKitToolbar.m"
-language = "objective-c"
-standard = "c11"
-os = ["macos"]
-
 [[native.bindings]]
 module = "MacOS.MacOSToolbar"
-header = "MacOS/AppKitToolbar.h"
+sdk-header = "objc/runtime.h"
+language = "c"
+standard = "c11"
+os = ["macos"]
+symbols = ["SEL"]
+
+# The window toolbar (MacOS/MacOSToolbar.btrc). Its delegate is a generated
+# NSObject subclass adopting NSToolbarDelegate; NSToolbar holds it weakly, so
+# the provider keeps it.
+[[native.bindings]]
+module = "MacOS.MacOSToolbar"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
 	"+[NSThread isMainThread]", "+[NSImage imageWithSystemSymbolName:accessibilityDescription:]",
-	"+[BTRCWindowToolbar new]", "-[BTRCWindowToolbar attachToWindow:]", "-[BTRCWindowToolbar detachFromWindow:]",
-	"-[BTRCWindowToolbar appendItem:]", "-[BTRCWindowToolbar appendSpace:]",
-	"+[NSToolbarItem btrcCommand:label:image:toggle:]", "-[NSToolbarItem btrcSetLabel:]",
+	"-[NSObject init]", "-[NSToolbarDelegate toolbarAllowedItemIdentifiers:]", "-[NSToolbarDelegate toolbarDefaultItemIdentifiers:]",
+	"-[NSToolbarDelegate toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:]",
+	"-[NSToolbar initWithIdentifier:]", "-[NSToolbar setDelegate:]", "-[NSToolbar setDisplayMode:]", "NSToolbarDisplayModeIconOnly",
+	"-[NSToolbar items]", "-[NSToolbar insertItemWithItemIdentifier:atIndex:]", "NSToolbarSpaceItemIdentifier", "NSToolbarFlexibleSpaceItemIdentifier",
+	"-[NSWindow toolbar]", "-[NSWindow setToolbar:]", "+[NSUUID UUID]", "-[NSUUID UUIDString]",
+	"+[NSArray array]", "+[NSArray arrayWithObject:]", "-[NSArray count]", "-[NSArray firstObject]", "+[NSMutableArray new]", "-[NSMutableArray addObject:]",
+	"+[NSMutableSet new]", "-[NSMutableSet addObject:]", "-[NSString length]", "-[NSString isEqualToString:]",
+	"+[NSToolbarItemGroup groupWithItemIdentifier:titles:selectionMode:labels:target:action:]", "NSToolbarItemGroupSelectionModeSelectAny", "-[NSToolbarItemGroup subitems]",
+	"-[NSToolbarItem initWithItemIdentifier:]", "-[NSToolbarItem itemIdentifier]", "-[NSToolbarItem setAutovalidates:]",
+	"-[NSToolbarItem image]", "-[NSToolbarItem toolTip]", "-[NSToolbarItem setLabel:]", "-[NSToolbarItem setPaletteLabel:]", "-[NSToolbarItem setTitle:]",
+	"-[NSToolbarItem setPossibleLabels:]", "-[NSSearchField setPlaceholderString:]", "-[NSView setAccessibilityLabel:]",
 	"-[NSMenuToolbarItem initWithItemIdentifier:]", "-[NSMenuToolbarItem setMenu:]",
 	"-[NSToolbarItemGroup isSelectedAtIndex:]", "-[NSToolbarItemGroup setSelected:atIndex:]",
 	"-[NSToolbarItem setToolTip:]", "-[NSToolbarItem setImage:]", "-[NSToolbarItem setEnabled:]", "-[NSToolbarItem isEnabled]", "-[NSToolbarItem isVisible]",
@@ -1086,8 +1296,18 @@ symbols = [
 	"-[NSSearchField setSendsSearchStringImmediately:]", "-[NSSearchField setEnabled:]", "-[NSSearchField stringValue]", "-[NSSearchField setStringValue:]", "-[NSSearchField abortEditing]",
 	"-[NSSearchField setTarget:]", "-[NSSearchField target]", "-[NSSearchField setAction:]", "-[NSSearchField action]"
 ]
-main-thread-globals = ["NSWindowDidResizeNotification", "NSControlTextDidBeginEditingNotification", "NSControlTextDidChangeNotification", "NSControlTextDidEndEditingNotification"]
+main-thread-globals = ["NSWindowDidResizeNotification", "NSControlTextDidBeginEditingNotification", "NSControlTextDidChangeNotification", "NSControlTextDidEndEditingNotification", "NSToolbarSpaceItemIdentifier", "NSToolbarFlexibleSpaceItemIdentifier"]
 os = ["macos"]
+
+[native.bindings.callbacks."-[NSObject init].self"]
+interface = "IAppKitToolbarDelegate"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSObject"
+methods = ["-[NSToolbarDelegate toolbarAllowedItemIdentifiers:]", "-[NSToolbarDelegate toolbarDefaultItemIdentifiers:]", "-[NSToolbarDelegate toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:]"]
+method-names = { "-[NSToolbarDelegate toolbarAllowedItemIdentifiers:]" = "allowedItemIdentifiers", "-[NSToolbarDelegate toolbarDefaultItemIdentifiers:]" = "defaultItemIdentifiers", "-[NSToolbarDelegate toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:]" = "itemForIdentifier" }
 
 [native.bindings.callbacks."-[NSToolbarItem setTarget:].target"]
 interface = "IAppKitToolbarAction"
@@ -1115,7 +1335,7 @@ cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.MacOSMenu"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -1145,7 +1365,7 @@ cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.MacOSMenu"
-header = "MacOS/ObjectiveCRuntime.h"
+sdk-header = "objc/runtime.h"
 language = "c"
 standard = "c11"
 os = ["macos"]
@@ -1154,13 +1374,11 @@ read-only-borrows = ["sel_registerName.str"]
 
 [[native.bindings]]
 module = "MacOS.MacOSWindow"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
-	"-[NSWindow isMiniaturized]", "-[NSWindow inLiveResize]", "-[NSWindow backingScaleFactor]", "-[NSWindow btrcRefreshRateMillihertz]", "-[NSWindow btrcDisplayId]", "-[NSWindow occlusionState]", "NSWindowOcclusionStateVisible",
-	"-[NSWindow btrcSupportsMode:]", "-[NSWindow btrcWatchModesWithWakeNotification:]", "-[NSWindow btrcRequestMode:on:wakeNotification:]", "-[NSWindow btrcModeActive:]", "-[NSWindow btrcTakeModeChange]", "-[NSWindow btrcModeChangeMode]", "-[NSWindow btrcModeChangeActive]", "-[NSWindow btrcModeChangeReason]", "-[NSWindow btrcTakePointerMotion]", "-[NSWindow btrcPointerMotionDeltaX]", "-[NSWindow btrcPointerMotionDeltaY]", "-[NSWindow btrcPointerMotionTimestampNs]", "-[NSWindow btrcEndModes]",
-	"-[NSWindow btrcAttachDisplayLinkWithWakeNotification:]",
+	"-[NSWindow isMiniaturized]", "-[NSWindow inLiveResize]", "-[NSWindow backingScaleFactor]", "-[NSWindow occlusionState]", "NSWindowOcclusionStateVisible",
 	"-[NSWindowDelegate windowDidResize:]", "-[NSWindowDelegate windowWillStartLiveResize:]", "-[NSWindowDelegate windowDidEndLiveResize:]", "-[NSWindowDelegate windowDidBecomeKey:]", "-[NSWindowDelegate windowDidResignKey:]", "-[NSWindowDelegate windowDidMiniaturize:]", "-[NSWindowDelegate windowDidDeminiaturize:]", "-[NSWindowDelegate windowDidChangeBackingProperties:]", "-[NSWindowDelegate windowDidChangeOcclusionState:]", "-[NSWindowDelegate windowDidChangeScreen:]",
 	"+[NSThread isMainThread]", "+[NSWindow new]", "-[NSWindow setReleasedWhenClosed:]",
 	"-[NSWindow setDelegate:]", "-[NSWindow delegate]", "-[NSWindowDelegate windowShouldClose:]", "-[NSWindowDelegate windowWillClose:]", "-[NSWindow endEditingFor:]",
@@ -1193,7 +1411,7 @@ cancellation = "entry-barrier"
 
 [[native.bindings]]
 module = "MacOS.MacOSWindow"
-header = "MacOS/QuartzCore.h"
+sdk-header = "QuartzCore/QuartzCore.h"
 language = "objective-c"
 standard = "c11"
 symbols = ["+[CATransaction begin]", "+[CATransaction setDisableActions:]", "+[CATransaction commit]"]
@@ -1201,7 +1419,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSApplication"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -1209,7 +1427,7 @@ symbols = [
 	"+[NSThread isMainThread]", "+[NSApplication sharedApplication]", "-[NSApplication finishLaunching]",
 	"+[NSPasteboard generalPasteboard]", "NSPasteboardTypeString", "-[NSPasteboard clearContents]",
 	"-[NSPasteboard stringForType:]", "-[NSPasteboard setString:forType:]",
-	"-[NSApplication btrcRequestActivation]", "-[NSApplication unhide:]", "-[NSApplication orderedWindows]",
+	"-[NSApplication activate]", "-[NSApplication unhide:]", "-[NSApplication orderedWindows]",
 	"-[NSArray count]", "-[NSArray objectAtIndex:]", "-[NSWindow canBecomeMainWindow]", "-[NSWindow isVisible]",
 	"-[NSWindow isMiniaturized]", "-[NSWindow deminiaturize:]", "-[NSWindow makeKeyAndOrderFront:]",
 	"-[NSApplication activationPolicy]", "-[NSApplication setActivationPolicy:]", "NSApplicationActivationPolicyRegular", "NSApplicationActivationPolicyAccessory",
@@ -1249,7 +1467,7 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSScrollView"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -1274,53 +1492,272 @@ header = "MacOS/QuartzCore.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
-	"+[NSThread isMainThread]", "+[NSView new]", "-[NSView frame]", "-[NSView setFrame:]", "-[NSView bounds]",
+	"+[NSThread isMainThread]", "+[NSView new]", "-[NSView initWithFrame:]", "-[NSView hitTest:]", "-[NSView frame]", "-[NSView setFrame:]", "-[NSView bounds]",
 	"-[NSView setWantsLayer:]", "-[NSView setClipsToBounds:]", "-[NSView layer]", "-[NSView setLayer:]", "-[NSView removeFromSuperview]",
-	"-[NSView convertRectToBacking:]", "+[BtrcMetalHostView newHostView]", "-[BtrcMetalHostView setBtrcInputTransparent:]",
-	"-[BtrcMetalHostView btrcInputTransparent]",
+	"-[NSView convertRectToBacking:]", "-[NSView window]", "-[NSWindow screen]", "+[NSScreen mainScreen]",
+	"-[NSScreen maximumExtendedDynamicRangeColorComponentValue]", "-[NSScreen maximumPotentialExtendedDynamicRangeColorComponentValue]",
 	"+[CAMetalLayer layer]", "-[CAMetalLayer setDrawableSize:]", "-[CAMetalLayer setContentsScale:]",
-	"-[CAMetalLayer setWantsExtendedDynamicRangeContent:]", "-[CAMetalLayer wantsExtendedDynamicRangeContent]",
-	"-[CAMetalLayer btrcSetExtendedSRGB:]", "-[CAMetalLayer btrcConfigureLayerGeometry]", "-[CAMetalLayer btrcSyncGeometryToView:scale:width:height:]",
-	"-[CAMetalLayer btrcCurrentEdrHeadroomForView:]", "-[CAMetalLayer btrcPotentialEdrHeadroomForView:]"
+	"-[CAMetalLayer setWantsExtendedDynamicRangeContent:]", "-[CAMetalLayer wantsExtendedDynamicRangeContent]", "-[CAMetalLayer setColorspace:]",
+	"-[CALayer setContentsGravity:]", "-[CALayer setNeedsDisplayOnBoundsChange:]", "-[CALayer bounds]", "-[CALayer setBounds:]", "-[CALayer setFrame:]",
+	"kCAGravityCenter", "+[CATransaction begin]", "+[CATransaction setDisableActions:]", "+[CATransaction commit]"
 ]
 os = ["macos"]
 
-[[native.sources]]
-modules = ["MacOS.MetalLayer"]
-path = "MacOS/MetalLayerEDR.m"
-language = "objective-c"
+[native.bindings.resource-parameters]
+"-[CAMetalLayer setColorspace:].colorspace" = "CGColorSpaceRef"
+
+# The GPU host view answers hitTest: itself only while input-transparent,
+# with no hit; otherwise AppKit's own test runs.
+[native.bindings.callbacks."-[NSView initWithFrame:].self"]
+interface = "IAppKitGPUHostInput"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSView"
+overrides = ["-[NSView hitTest:]"]
+cancellation = "entry-barrier"
+super-admission = { "-[NSView hitTest:]" = { before = "admitHit", after = "finishHit", before-arguments = "none" } }
+
+[[native.bindings]]
+module = "MacOS.MetalLayer"
+sdk-header = "CoreGraphics/CoreGraphics.h"
+language = "c"
 standard = "c11"
+symbols = ["CGColorSpaceRef", "CGColorSpaceCreateWithName", "kCGColorSpaceExtendedSRGB", "CFStringRef", "CFRetain", "CFRelease", "CFGetTypeID", "CFStringGetTypeID"]
+owned-results = ["CGColorSpaceCreateWithName"]
+borrowed-parameters = ["CGColorSpaceCreateWithName.name", "CFGetTypeID.cf"]
+static-globals = ["kCGColorSpaceExtendedSRGB"]
 os = ["macos"]
 
-[[native.sources]]
-modules = ["MacOS.MacOSWindow", "MacOS.MacOSView", "MacOS.MacOSViewCapture", "MacOS.MacOSApplication", "MacOS.MacOSCursor"]
-path = "MacOS/AppKitDisplay.m"
+[native.bindings.resources.CGColorSpaceRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFStringRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CFStringGetTypeID"
+
+# A window's screen, refresh rate and display link (MacOS/AppKitDisplay.btrc).
+# MacOS/QuartzCore.h only imports AppKit and QuartzCore: CADisplayLink's
+# interface is not in the AppKit umbrella.
+[[native.bindings]]
+module = "MacOS.AppKitDisplay"
+header = "MacOS/QuartzCore.h"
 language = "objective-c"
 standard = "c11"
+symbols = [
+	"-[NSWindow screen]", "+[NSScreen mainScreen]", "-[NSScreen maximumFramesPerSecond]", "-[NSScreen deviceDescription]",
+	"-[NSDictionary objectForKey:]", "-[NSNumber unsignedIntValue]", "-[NSWindow backingScaleFactor]", "-[NSWindow contentView]",
+	"-[NSView displayLinkWithTarget:selector:]", "-[NSWindow displayLinkWithTarget:selector:]", "-[NSScreen displayLinkWithTarget:selector:]",
+	"-[CADisplayLink timestamp]", "-[CADisplayLink targetTimestamp]", "-[CADisplayLink duration]", "-[CADisplayLink invalidate]",
+	"-[CADisplayLink setPreferredFrameRateRange:]", "-[CADisplayLink addToRunLoop:forMode:]", "CAFrameRateRange", "CACurrentMediaTime",
+	"+[NSRunLoop mainRunLoop]", "NSRunLoopCommonModes",
+	"+[NSTimer scheduledTimerWithTimeInterval:repeats:block:]", "-[NSTimer invalidate]"
+]
 os = ["macos"]
 
-[[native.sources]]
-modules = ["MacOS.MacOSWindow"]
-path = "MacOS/AppKitDisplayLink.m"
+# A display link holds its target until invalidated. The factory's result is
+# the token: the provider configures and schedules it, and cancellation
+# invalidates it. Ticks arrive on the main run loop that it was added to. A
+# nil link registers nothing, so the next source is tried.
+[native.bindings.callbacks."-[NSView displayLinkWithTarget:selector:].target"]
+interface = "IAppKitDisplayLinkTick"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+action-parameter = "selector"
+unregister = "-[CADisplayLink invalidate]"
+token = "result"
+activation-failure = "unpublished"
+cancellation = "entry-barrier"
+
+[native.bindings.callbacks."-[NSWindow displayLinkWithTarget:selector:].target"]
+interface = "IAppKitDisplayLinkTick"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+action-parameter = "selector"
+unregister = "-[CADisplayLink invalidate]"
+token = "result"
+activation-failure = "unpublished"
+cancellation = "entry-barrier"
+
+[native.bindings.callbacks."-[NSScreen displayLinkWithTarget:selector:].target"]
+interface = "IAppKitDisplayLinkTick"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+action-parameter = "selector"
+unregister = "-[CADisplayLink invalidate]"
+token = "result"
+activation-failure = "unpublished"
+cancellation = "entry-barrier"
+
+[native.bindings.callbacks."+[NSTimer scheduledTimerWithTimeInterval:repeats:block:].block"]
+interface = "IAppKitDisplayTimer"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[NSTimer invalidate]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
+
+[[native.bindings]]
+module = "MacOS.AppKitDisplay"
+sdk-header = "CoreGraphics/CoreGraphics.h"
+language = "c"
+standard = "c11"
+symbols = ["CGDisplayModeRef", "CGDisplayCopyDisplayMode", "CGDisplayModeGetRefreshRate", "CGDisplayModeRetain", "CGDisplayModeRelease"]
+owned-results = ["CGDisplayCopyDisplayMode"]
+borrowed-parameters = ["CGDisplayModeGetRefreshRate.mode"]
+os = ["macos"]
+
+[native.bindings.resources.CGDisplayModeRef]
+ownership = "reference-counted"
+retain = "CGDisplayModeRetain"
+release = "CGDisplayModeRelease"
+
+# Full screen, pointer lock and keyboard grab (MacOS/AppKitWindowModes.btrc).
+[[native.bindings]]
+module = "MacOS.AppKitWindowModes"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
+symbols = [
+	"+[NSThread isMainThread]", "-[NSWindow styleMask]", "NSWindowStyleMaskFullScreen",
+	"+[NSNotificationCenter defaultCenter]", "-[NSNotificationCenter addObserverForName:object:queue:usingBlock:]", "-[NSNotificationCenter removeObserver:]",
+	"-[NSNotificationCenter postNotificationName:object:]", "+[NSOperationQueue mainQueue]", "-[NSString length]",
+	"NSWindowWillEnterFullScreenNotification", "NSWindowWillExitFullScreenNotification", "NSWindowDidEnterFullScreenNotification", "NSWindowDidExitFullScreenNotification",
+	"NSWindowDidResignKeyNotification", "NSWindowDidMiniaturizeNotification", "NSApplicationDidResignActiveNotification", "NSApplicationDidBecomeActiveNotification",
+	"+[NSProcessInfo processInfo]", "-[NSProcessInfo systemUptime]",
+	"+[NSApplication sharedApplication]", "-[NSApplication isActive]", "-[NSApplication postEvent:atStart:]",
+	"-[NSWindow isKeyWindow]", "-[NSWindow isVisible]", "-[NSWindow isMiniaturized]", "-[NSWindow contentView]", "-[NSWindow convertRectToScreen:]",
+	"-[NSView convertRect:toView:]", "-[NSView bounds]", "+[NSScreen screens]", "-[NSArray count]", "-[NSArray objectAtIndex:]", "-[NSScreen frame]",
+	"-[NSWindow acceptsMouseMovedEvents]", "-[NSWindow setAcceptsMouseMovedEvents:]", "+[NSCursor hide]", "+[NSCursor unhide]",
+	"+[NSEvent addLocalMonitorForEventsMatchingMask:handler:]", "+[NSEvent removeMonitor:]",
+	"NSEventMaskMouseMoved", "NSEventMaskLeftMouseDragged", "NSEventMaskRightMouseDragged", "NSEventMaskOtherMouseDragged",
+	"-[NSEvent deltaX]", "-[NSEvent deltaY]", "-[NSEvent timestamp]", "+[NSEvent eventWithCGEvent:]",
+	"-[NSWindow collectionBehavior]", "-[NSWindow setCollectionBehavior:]", "NSWindowCollectionBehaviorFullScreenPrimary", "-[NSWindow toggleFullScreen:]",
+	"+[NSTimer scheduledTimerWithTimeInterval:repeats:block:]", "-[NSTimer invalidate]"
+]
+main-thread-globals = [
+	"NSWindowWillEnterFullScreenNotification", "NSWindowWillExitFullScreenNotification", "NSWindowDidEnterFullScreenNotification", "NSWindowDidExitFullScreenNotification",
+	"NSWindowDidResignKeyNotification", "NSWindowDidMiniaturizeNotification", "NSApplicationDidResignActiveNotification", "NSApplicationDidBecomeActiveNotification"
+]
 os = ["macos"]
 
-# Full screen, pointer lock and keyboard grab for AppKit windows.
-[[native.sources]]
-modules = ["MacOS.MacOSWindow"]
-path = "MacOS/AppKitWindowModes.m"
-language = "objective-c"
+[native.bindings.callbacks."-[NSNotificationCenter addObserverForName:object:queue:usingBlock:].block"]
+interface = "IAppKitWindowModeNotice"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[NSNotificationCenter removeObserver:]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
+
+[native.bindings.callbacks."+[NSEvent addLocalMonitorForEventsMatchingMask:handler:].block"]
+interface = "IAppKitEventMonitor"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "+[NSEvent removeMonitor:]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
+
+[native.bindings.callbacks."+[NSTimer scheduledTimerWithTimeInterval:repeats:block:].block"]
+interface = "IAppKitModeDeadline"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "-[NSTimer invalidate]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
+
+[[native.bindings]]
+module = "MacOS.AppKitWindowModes"
+sdk-header = "CoreGraphics/CoreGraphics.h"
+language = "c"
 standard = "c11"
+symbols = [
+	"CGPoint", "CGWarpMouseCursorPosition", "CGAssociateMouseAndMouseCursorPosition", "kCGErrorSuccess", "CGPreflightPostEventAccess",
+	"CGEventTapCreate", "CGEventTapEnable", "CGEventMask", "CGEventType", "CGEventRef", "CGEventTapProxy",
+	"kCGSessionEventTap", "kCGHeadInsertEventTap", "kCGEventTapOptionDefault",
+	"kCGEventKeyDown", "kCGEventKeyUp", "kCGEventFlagsChanged", "kCGEventTapDisabledByTimeout", "kCGEventTapDisabledByUserInput",
+	"CFMachPortRef", "CFMachPortInvalidate", "CFMachPortCreateRunLoopSource", "CFRunLoopSourceRef",
+	"CFRunLoopGetMain", "CFRunLoopAddSource", "CFRunLoopRemoveSource", "kCFRunLoopCommonModes", "kCFAllocatorDefault",
+	"CFRetain", "CFRelease", "CFGetTypeID", "CFStringRef", "CFStringGetTypeID"
+]
+owned-results = ["CFMachPortCreateRunLoopSource"]
+borrowed-parameters = [
+	"CGEventTapEnable.tap", "CFMachPortCreateRunLoopSource.port", "CFRunLoopAddSource.source", "CFRunLoopAddSource.mode",
+	"CFRunLoopRemoveSource.source", "CFRunLoopRemoveSource.mode", "CFGetTypeID.cf"
+]
+static-globals = ["kCFRunLoopCommonModes"]
 os = ["macos"]
 
-[[native.sources]]
-modules = ["MacOS.MacOSProgressIndicator", "MacOS.MacOSTextField", "MacOS.MacOSSlider", "MacOS.MacOSActionQueue", "MacOS.MacOSSelect", "MacOS.MacOSImageView", "MacOS.MacOSSegmentedControl"]
-path = "MacOS/AppKitControls.m"
-language = "objective-c"
-standard = "c11"
+# The session tap calls back on the main run loop its source is added to.
+# The callback returns the event to pass on, or null to take it. The tap port
+# is the registration's token: a null port leaves nothing registered, and
+# cancellation invalidates the port before the receiver is released.
+[native.bindings.callbacks."CGEventTapCreate.callback"]
+interface = "IAppKitKeyboardTap"
+context = "userInfo"
+context-index = 3
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+registration-status = "nonnull"
+activation-failure = "unpublished"
+unregister = "CFMachPortInvalidate"
+token = "result"
+cancellation = "entry-barrier"
+
+[native.bindings.resources.CFMachPortRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFRunLoopSourceRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFStringRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CFStringGetTypeID"
+
+[[native.frameworks]]
+name = "AppKit"
+modules = ["MacOS.AppKitDisplay", "MacOS.AppKitWindowModes"]
 os = ["macos"]
 
+[[native.frameworks]]
+name = "Foundation"
+modules = ["MacOS.AppKitDisplay", "MacOS.AppKitWindowModes"]
+os = ["macos"]
+
+[[native.frameworks]]
+name = "QuartzCore"
+modules = ["MacOS.AppKitDisplay"]
+os = ["macos"]
+
+[[native.frameworks]]
+name = "CoreGraphics"
+modules = ["MacOS.AppKitDisplay", "MacOS.AppKitWindowModes"]
+os = ["macos"]
+
+[[native.frameworks]]
+name = "CoreFoundation"
+modules = ["MacOS.AppKitWindowModes"]
+os = ["macos"]
 # The driver's description of a GPU view's CAMetalLayer (BtrcGpuSurfaceSource).
 [[native.bindings]]
 module = "MacOS.MetalSurface"
@@ -1343,22 +1780,22 @@ os = ["macos"]
 
 [[native.frameworks]]
 name = "QuartzCore"
-modules = ["UITelemetry", "UIAppDriver", "MacOS.MetalLayer", "MacOS.MacOSPanel", "MacOS.MacOSWindow", "MacOS.CoreFoundation", "MacOS.MacOSSharedFrameView", "MacOS.MacOSCanvas2DView", "MacOS.MacOSMaterialView", "MacOS.MacOSProgressIndicator", "MacOS.MacOSTextField", "MacOS.MacOSSlider", "MacOS.MacOSActionQueue", "MacOS.MacOSSelect", "MacOS.MacOSImageView", "MacOS.MacOSSegmentedControl"]
+modules = ["UITelemetry", "UIAppDriver", "MacOS.MetalLayer", "MacOS.MacOSPanel", "MacOS.MacOSWindow", "MacOS.CoreFoundation", "MacOS.MacOSSharedFrameView", "MacOS.MacOSCanvas2DView", "MacOS.MacOSMaterialView", "MacOS.MacOSProgressIndicator", "MacOS.MacOSImageView"]
 os = ["macos"]
 
 [[native.frameworks]]
 name = "CoreFoundation"
-modules = ["MacOS.CoreFoundation", "Apple.SystemText", "MacOS.MacOSSharedFrameView", "MacOS.MetalLayer", "MacOS.MacOSCanvas2DView"]
+modules = ["MacOS.CoreFoundation", "Apple.SystemText", "MacOS.MacOSSharedFrameView", "MacOS.MetalLayer", "MacOS.MacOSCanvas2DView", "MacOS.MacOSImageHandle"]
 os = ["macos"]
 
 [[native.frameworks]]
 name = "CoreGraphics"
-modules = ["UITelemetry", "UIAppDriver", "Apple.SystemText", "MacOS.MetalLayer", "MacOS.CoreFoundation", "MacOS.MacOSCanvas2DView", "MacOS.MacOSWindow"]
+modules = ["UITelemetry", "UIAppDriver", "Apple.SystemText", "MacOS.MetalLayer", "MacOS.CoreFoundation", "MacOS.MacOSCanvas2DView", "MacOS.MacOSWindow", "MacOS.MacOSProgressIndicator", "MacOS.MacOSImageHandle"]
 os = ["macos"]
 
 [[native.bindings]]
 module = "Apple.SystemText"
-header = "Apple/CoreText.h"
+sdk-header = "CoreText/CoreText.h"
 language = "c"
 standard = "c11"
 symbols = [
@@ -1376,20 +1813,25 @@ symbols = [
 	"CTLineGetGlyphRuns", "CTRunRef", "CTRunGetAttributes", "CTRunGetTypeID", "CTFontGetTypeID", "CFDictionaryGetValue", "CFEqual",
 	"CTLineGetTypographicBounds", "CTLineGetBoundsWithOptions", "kCTLineBoundsUseGlyphPathBounds",
 	"CGBitmapContextCreate", "kCGImageAlphaOnly", "CGContextSetShouldAntialias", "CGContextSetShouldSmoothFonts",
-	"CGContextScaleCTM", "CGContextSetTextMatrix", "CGAffineTransformMake", "CGContextSetTextPosition", "CTLineDraw", "CGContextRelease"
+	"CGContextScaleCTM", "CGContextSetTextMatrix", "CGAffineTransformMake", "CGContextSetTextPosition", "CTLineDraw", "CGContextRelease",
+	"CGImageRef", "CGDataProviderRef", "CGBitmapContextCreateImage", "CGImageGetBytesPerRow", "CGImageGetDataProvider", "CGDataProviderCopyData",
+	"CFDataGetLength", "CFDataGetBytePtr"
 ]
 owned-results = [
 	"CTFontCreateWithName", "CTFontCopyFamilyName", "CTFontCopyFullName", "CTFontCopyPostScriptName",
 	"CFDataCreate", "CTFontManagerCreateFontDescriptorsFromData", "CTFontCreateWithFontDescriptor",
 	"CFArrayCreateMutable",
-	"CGBitmapContextCreate", "CTFontCreateUIFontForLanguage", "CTFontCreateCopyWithAttributes", "CTFontDescriptorCreateWithAttributes", "CFDictionaryCreateMutable", "CFNumberCreate", "CFStringCreateWithCString", "CFAttributedStringCreate", "CTLineCreateWithAttributedString"]
+	"CGBitmapContextCreate", "CTFontCreateUIFontForLanguage", "CTFontCreateCopyWithAttributes", "CTFontDescriptorCreateWithAttributes", "CFDictionaryCreateMutable", "CFNumberCreate", "CFStringCreateWithCString", "CFAttributedStringCreate", "CTLineCreateWithAttributedString", "CGBitmapContextCreateImage", "CGDataProviderCopyData"]
 borrowed-parameters = [
 	"CTFontCreateWithName.name", "CTFontCopyFamilyName.font", "CTFontCopyFullName.font", "CTFontCopyPostScriptName.font", "CFStringCompare.theString1", "CFStringCompare.theString2",
 	"CTFontManagerCreateFontDescriptorsFromData.data", "CFArrayGetCount.theArray", "CFArrayGetValueAtIndex.theArray", "CTFontCreateWithFontDescriptor.descriptor",
 	"CFArrayAppendValue.theArray", "CFArrayAppendValue.value",
 	"CTLineGetGlyphRuns.line", "CTRunGetAttributes.run", "CFDictionaryGetValue.theDict", "CFDictionaryGetValue.key", "CFEqual.cf1", "CFEqual.cf2",
-	"CGBitmapContextCreate.space", "CGContextSetShouldAntialias.c", "CGContextSetShouldSmoothFonts.c", "CGContextScaleCTM.c", "CGContextSetTextMatrix.c", "CGContextSetTextPosition.c", "CTLineDraw.context", "CTFontCreateUIFontForLanguage.language", "CTFontCreateCopyWithAttributes.font", "CTFontCreateCopyWithAttributes.attributes", "CTFontDescriptorCreateWithAttributes.attributes", "CFDictionarySetValue.theDict", "CFDictionarySetValue.key", "CFDictionarySetValue.value", "CFDictionaryRemoveAllValues.theDict", "CFAttributedStringCreate.str", "CFAttributedStringCreate.attributes", "CTLineCreateWithAttributedString.attrString", "CTLineGetTypographicBounds.line", "CTLineGetBoundsWithOptions.line", "CTLineDraw.line", "CFGetTypeID.cf"]
-read-only-borrows = ["CFStringCreateWithCString.cStr"]
+	"CGBitmapContextCreate.space", "CGContextSetShouldAntialias.c", "CGContextSetShouldSmoothFonts.c", "CGContextScaleCTM.c", "CGContextSetTextMatrix.c", "CGContextSetTextPosition.c", "CTLineDraw.context", "CTFontCreateUIFontForLanguage.language", "CTFontCreateCopyWithAttributes.font", "CTFontCreateCopyWithAttributes.attributes", "CTFontDescriptorCreateWithAttributes.attributes", "CFDictionarySetValue.theDict", "CFDictionarySetValue.key", "CFDictionarySetValue.value", "CFDictionaryRemoveAllValues.theDict", "CFAttributedStringCreate.str", "CFAttributedStringCreate.attributes", "CTLineCreateWithAttributedString.attrString", "CTLineGetTypographicBounds.line", "CTLineGetBoundsWithOptions.line", "CTLineDraw.line", "CFGetTypeID.cf",
+	"CGBitmapContextCreateImage.context", "CGImageGetBytesPerRow.image", "CGImageGetDataProvider.image", "CGDataProviderCopyData.provider", "CFDataGetLength.theData", "CFDataGetBytePtr.theData"]
+text-parameters = ["CFStringCreateWithCString.cStr"]
+byte-span-parameters = ["CFDataCreate.bytes:length"]
+output-parameters = ["CTLineGetTypographicBounds.ascent", "CTLineGetTypographicBounds.descent", "CTLineGetTypographicBounds.leading"]
 static-globals = ["kCTFontWeightTrait", "kCTFontTraitsAttribute", "kCTFontAttributeName", "kCTFontCascadeListAttribute"]
 os = ["macos", "ios"]
 
@@ -1408,6 +1850,16 @@ CFArrayGetValueAtIndex = "theArray"
 CFDictionaryGetValue = "theDict"
 CTLineGetGlyphRuns = "line"
 CTRunGetAttributes = "run"
+CGImageGetDataProvider = "image"
+
+# Core Graphics allocates the coverage bitmap; its bytes reach BTRC only as an
+# owned copy.
+[native.bindings.copied-results.CFDataGetBytePtr]
+kind = "bytes"
+owner = "theData"
+length-function = "CFDataGetLength"
+length-arguments = ["theData"]
+length-preserves-result = true
 
 [native.bindings.resources.CFDataRef]
 ownership = "reference-counted"
@@ -1498,6 +1950,16 @@ ownership = "reference-counted"
 retain = "CFRetain"
 release = "CFRelease"
 
+[native.bindings.resources.CGImageRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CGDataProviderRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
 [[native.frameworks]]
 name = "CoreText"
 modules = ["Apple.SystemText", "MacOS.MacOSCanvas2DView"]
@@ -1505,21 +1967,13 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.AppKitEvents"
-header = "MacOS/AppKitEvents.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
-	"-[NSEvent type]", "-[NSEvent keyCode]", "-[NSEvent modifierFlags]", "-[NSEvent isARepeat]", "-[NSEvent window]", "-[NSEvent clickCount]",
-	"-[NSWindow isKeyWindow]", "-[NSWindow firstResponder]", "-[NSTextView isEditable]",
-	"NSEventTypeKeyDown", "NSEventTypeKeyUp", "NSEventTypeFlagsChanged", "NSEventModifierFlagOption",
-	"NSEventModifierFlagShift", "NSEventModifierFlagControl", "NSEventModifierFlagCommand", "kVK_Space", "kVK_Option", "kVK_RightOption",
-	"kVK_Control", "kVK_RightControl", "kVK_Command", "kVK_RightCommand", "kVK_CapsLock", "kVK_Function",
-	"NX_DEVICELCTLKEYMASK", "NX_DEVICERCTLKEYMASK", "NX_DEVICELCMDKEYMASK", "NX_DEVICERCMDKEYMASK", "NSEventModifierFlagCapsLock", "NSEventModifierFlagFunction",
-	"NX_DEVICELALTKEYMASK", "NX_DEVICERALTKEYMASK", "NX_DEVICELSHIFTKEYMASK", "NX_DEVICERSHIFTKEYMASK",
-	"kVK_Escape", "kVK_Return", "kVK_LeftArrow", "kVK_RightArrow", "kVK_UpArrow", "kVK_DownArrow", "kVK_Tab", "kVK_Delete", "kVK_ForwardDelete", "kVK_Home", "kVK_End", "kVK_PageUp", "kVK_PageDown", "kVK_F10",
-	"kVK_ANSI_A", "kVK_ANSI_D", "kVK_ANSI_S", "kVK_ANSI_W", "kVK_ANSI_C", "kVK_ANSI_V", "kVK_ANSI_X", "kVK_ANSI_Z", "kVK_ANSI_Q", "kVK_ANSI_LeftBracket", "kVK_ANSI_RightBracket", "kVK_Shift", "kVK_RightShift",
-	"kVK_ANSI_B", "kVK_ANSI_E", "kVK_ANSI_F", "kVK_ANSI_G", "kVK_ANSI_H", "kVK_ANSI_I", "kVK_ANSI_J", "kVK_ANSI_K", "kVK_ANSI_L", "kVK_ANSI_M", "kVK_ANSI_N", "kVK_ANSI_O", "kVK_ANSI_P", "kVK_ANSI_R", "kVK_ANSI_T", "kVK_ANSI_U", "kVK_ANSI_Y", "kVK_ANSI_0", "kVK_ANSI_1", "kVK_ANSI_2", "kVK_ANSI_3", "kVK_ANSI_4", "kVK_ANSI_5", "kVK_ANSI_6", "kVK_ANSI_7", "kVK_ANSI_8", "kVK_ANSI_9", "kVK_ANSI_Minus", "kVK_ANSI_Equal", "kVK_ANSI_Comma", "kVK_ANSI_Period", "kVK_ANSI_Slash", "kVK_ANSI_Backslash",
-	"+[NSEvent addLocalMonitorForEventsMatchingMask:handler:]", "+[NSEvent removeMonitor:]", "NSEventMaskKeyDown", "NSEventMaskKeyUp", "NSEventMaskFlagsChanged"
+	"-[NSEvent type]", "-[NSEvent keyCode]", "-[NSEvent modifierFlags]", "-[NSEvent isARepeat]", "-[NSEvent window]", "-[NSEvent clickCount]", "-[NSWindow isKeyWindow]", "-[NSWindow firstResponder]",
+	"-[NSTextView isEditable]", "NSEventTypeKeyDown", "NSEventTypeKeyUp", "NSEventTypeFlagsChanged", "NSEventModifierFlagOption", "NSEventModifierFlagShift", "NSEventModifierFlagControl", "NSEventModifierFlagCommand",
+	"NSEventModifierFlagCapsLock", "NSEventModifierFlagFunction", "+[NSEvent addLocalMonitorForEventsMatchingMask:handler:]", "+[NSEvent removeMonitor:]", "NSEventMaskKeyDown", "NSEventMaskKeyUp", "NSEventMaskFlagsChanged"
 ]
 os = ["macos"]
 
@@ -1533,8 +1987,36 @@ activation-failure = "abort"
 cancellation = "entry-barrier"
 
 [[native.bindings]]
+module = "MacOS.AppKitEvents"
+sdk-header = "Carbon/Carbon.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"kVK_Space", "kVK_Option", "kVK_RightOption", "kVK_Control", "kVK_RightControl", "kVK_Command", "kVK_RightCommand", "kVK_CapsLock",
+	"kVK_Function", "kVK_Escape", "kVK_Return", "kVK_LeftArrow", "kVK_RightArrow", "kVK_UpArrow", "kVK_DownArrow", "kVK_Tab",
+	"kVK_Delete", "kVK_ForwardDelete", "kVK_Home", "kVK_End", "kVK_PageUp", "kVK_PageDown", "kVK_F10", "kVK_ANSI_A",
+	"kVK_ANSI_D", "kVK_ANSI_S", "kVK_ANSI_W", "kVK_ANSI_C", "kVK_ANSI_V", "kVK_ANSI_X", "kVK_ANSI_Z", "kVK_ANSI_Q",
+	"kVK_ANSI_LeftBracket", "kVK_ANSI_RightBracket", "kVK_Shift", "kVK_RightShift", "kVK_ANSI_B", "kVK_ANSI_E", "kVK_ANSI_F", "kVK_ANSI_G",
+	"kVK_ANSI_H", "kVK_ANSI_I", "kVK_ANSI_J", "kVK_ANSI_K", "kVK_ANSI_L", "kVK_ANSI_M", "kVK_ANSI_N", "kVK_ANSI_O",
+	"kVK_ANSI_P", "kVK_ANSI_R", "kVK_ANSI_T", "kVK_ANSI_U", "kVK_ANSI_Y", "kVK_ANSI_0", "kVK_ANSI_1", "kVK_ANSI_2",
+	"kVK_ANSI_3", "kVK_ANSI_4", "kVK_ANSI_5", "kVK_ANSI_6", "kVK_ANSI_7", "kVK_ANSI_8", "kVK_ANSI_9", "kVK_ANSI_Minus",
+	"kVK_ANSI_Equal", "kVK_ANSI_Comma", "kVK_ANSI_Period", "kVK_ANSI_Slash", "kVK_ANSI_Backslash"
+]
+os = ["macos"]
+
+[[native.bindings]]
+module = "MacOS.AppKitEvents"
+sdk-header = "IOKit/hidsystem/IOLLEvent.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"NX_DEVICELCTLKEYMASK", "NX_DEVICERCTLKEYMASK", "NX_DEVICELCMDKEYMASK", "NX_DEVICERCMDKEYMASK", "NX_DEVICELALTKEYMASK", "NX_DEVICERALTKEYMASK", "NX_DEVICELSHIFTKEYMASK", "NX_DEVICERSHIFTKEYMASK"
+]
+os = ["macos"]
+
+[[native.bindings]]
 module = "MacOS.MacOSViewInput"
-header = "MacOS/AppKitEvents.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 os = ["macos"]
@@ -1543,7 +2025,6 @@ symbols = [
 	"-[NSWindow setAcceptsMouseMovedEvents:]", "-[NSWindow contentView]", "-[NSWindow firstResponder]", "-[NSWindow makeFirstResponder:]",
 	"-[NSTextView isFieldEditor]", "-[NSControl currentEditor]", "-[NSView subviews]", "-[NSArray count]", "-[NSArray objectAtIndex:]",
 	"-[NSEvent locationInWindow]", "-[NSEvent buttonNumber]", "-[NSEvent clickCount]", "-[NSEvent keyCode]", "-[NSEvent scrollingDeltaX]", "-[NSEvent scrollingDeltaY]", "-[NSEvent hasPreciseScrollingDeltas]", "-[NSEvent magnification]", "-[NSEvent phase]", "-[NSEvent momentumPhase]", "-[NSEvent trackingArea]",
-	"kVK_F10",
 	"NSEventTypeKeyDown", "NSEventTypeMouseMoved", "NSEventTypeMouseExited", "NSEventTypeLeftMouseDown", "NSEventTypeLeftMouseUp", "NSEventTypeLeftMouseDragged", "NSEventTypeRightMouseDown", "NSEventTypeRightMouseUp", "NSEventTypeRightMouseDragged", "NSEventTypeOtherMouseDown", "NSEventTypeOtherMouseUp", "NSEventTypeOtherMouseDragged", "NSEventTypeScrollWheel", "NSEventTypeMagnify", "NSEventTypeGesture", "NSEventTypeBeginGesture", "NSEventTypeEndGesture",
 	"NSEventMaskKeyDown", "NSEventMaskMouseMoved", "NSEventMaskMouseEntered", "NSEventMaskMouseExited", "NSEventMaskLeftMouseDown", "NSEventMaskLeftMouseUp", "NSEventMaskLeftMouseDragged", "NSEventMaskRightMouseDown", "NSEventMaskRightMouseUp", "NSEventMaskRightMouseDragged", "NSEventMaskOtherMouseDown", "NSEventMaskOtherMouseUp", "NSEventMaskOtherMouseDragged", "NSEventMaskScrollWheel", "NSEventMaskMagnify", "NSEventMaskGesture", "NSEventMaskBeginGesture", "NSEventMaskEndGesture",
 	"NSEventPhaseBegan", "NSEventPhaseChanged", "NSEventPhaseEnded", "NSEventPhaseCancelled", "NSEventPhaseMayBegin", "NSEventPhaseStationary",
@@ -1554,26 +2035,37 @@ main-thread-globals = ["NSWindowDidResignKeyNotification", "NSApplicationDidResi
 
 [[native.bindings]]
 module = "MacOS.MacOSViewInput"
-header = "MacOS/AppKitTouches.h"
+sdk-header = "Carbon/Carbon.h"
+language = "c"
+standard = "c11"
+symbols = ["kVK_F10"]
+os = ["macos"]
+
+# Trackpad and direct touches (MacOS/AppKitTouches.btrc).
+[[native.bindings]]
+module = "MacOS.AppKitTouches"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 os = ["macos"]
 symbols = [
-	"+[BTRCTouchTracker tracker]", "-[BTRCTouchTracker attachToView:]", "-[BTRCTouchTracker captureEvent:inView:]", "-[BTRCTouchTracker timestamp]",
-	"-[BTRCTouchTracker identityAt:]", "-[BTRCTouchTracker phaseAt:]", "-[BTRCTouchTracker isDirectAt:]", "-[BTRCTouchTracker normalizedXAt:]", "-[BTRCTouchTracker normalizedYAt:]",
-	"-[BTRCTouchTracker surfaceWidth]", "-[BTRCTouchTracker surfaceHeight]", "-[BTRCTouchTracker forget]"
+	"-[NSView allowedTouchTypes]", "-[NSView setAllowedTouchTypes:]", "NSTouchTypeMaskIndirect", "-[NSView setWantsRestingTouches:]",
+	"-[NSEvent type]", "-[NSEvent timestamp]", "-[NSEvent touchesMatchingPhase:inView:]", "NSTouchPhaseAny",
+	"NSEventTypeGesture", "NSEventTypeBeginGesture", "NSEventTypeEndGesture", "NSEventTypeMagnify", "NSEventTypeSmartMagnify",
+	"NSEventTypeSwipe", "NSEventTypeRotate", "NSEventTypeDirectTouch",
+	"-[NSSet count]", "-[NSSet allObjects]", "-[NSArray count]", "-[NSArray objectAtIndex:]", "-[NSObject isEqual:]",
+	"-[NSTouch type]", "-[NSTouch identity]", "-[NSTouch phase]", "-[NSTouch normalizedPosition]", "-[NSTouch deviceSize]",
+	"NSTouchTypeIndirect", "NSTouchTypeDirect", "NSTouchPhaseBegan", "NSTouchPhaseMoved", "NSTouchPhaseEnded", "NSTouchPhaseCancelled"
 ]
 
-[[native.sources]]
-modules = ["MacOS.MacOSViewInput"]
-path = "MacOS/AppKitTouches.m"
-language = "objective-c"
-standard = "c11"
+[[native.frameworks]]
+name = "AppKit"
+modules = ["MacOS.AppKitTouches"]
 os = ["macos"]
 
 [[native.bindings]]
 module = "MacOS.MacOSSlider"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
@@ -1588,10 +2080,23 @@ symbols = [
 	"-[NSSliderCell numberOfTickMarks]", "-[NSSliderCell setNumberOfTickMarks:]", "-[NSSliderCell tickMarkPosition]", "-[NSSliderCell setTickMarkPosition:]",
 	"-[NSSliderCell allowsTickMarkValuesOnly]", "-[NSSliderCell setAllowsTickMarkValuesOnly:]", "-[NSSliderCell isContinuous]", "-[NSSliderCell setContinuous:]",
 	"-[NSSliderCell isEnabled]", "-[NSSliderCell setEnabled:]", "-[NSSliderCell doubleValue]", "-[NSSliderCell setDoubleValue:]",
-	"+[BtrcAccentSliderCell new]", "-[BtrcAccentSliderCell setHasAccent:]", "-[BtrcAccentSliderCell setAccentColor:]",
-	"-[BtrcAccentSliderCell setHasTrack:]", "-[BtrcAccentSliderCell setTrackColor:]"
+	"-[NSSliderCell init]", "-[NSSliderCell drawBarInside:flipped:]",
+	"+[NSColor colorWithSRGBRed:green:blue:alpha:]", "+[NSColor controlAccentColor]", "-[NSColor colorWithAlphaComponent:]", "-[NSColor alphaComponent]", "-[NSColor setFill]",
+	"+[NSBezierPath bezierPathWithRoundedRect:xRadius:yRadius:]", "-[NSBezierPath fill]"
 ]
 os = ["macos"]
+
+# A tinted slider draws its own bar; AppKit draws the knob and tick marks.
+[native.bindings.callbacks."-[NSSliderCell init].self"]
+interface = "IAppKitAccentSliderCell"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSSliderCell"
+overrides = ["-[NSSliderCell drawBarInside:flipped:]"]
+cancellation = "entry-barrier"
+super-admission = { "-[NSSliderCell drawBarInside:flipped:]" = { before = "drawBar", after = "finishBar" } }
 
 [native.bindings.callbacks."-[NSSlider initWithFrame:].self"]
 interface = "IAppKitSliderAccessibility"
@@ -1602,47 +2107,86 @@ executor = "caller"
 superclass = "NSSlider"
 overrides = ["-[NSSlider accessibilityPerformIncrement]", "-[NSSlider accessibilityPerformDecrement]", "-[NSSlider setAccessibilityValue:]"]
 
-# The AppKit provider's web view: a shim over WKWebView, bound and linked only
-# by programs that import the web view.
+# The AppKit provider's web view (MacOSWebView): a WKWebView subclass and one
+# NSObject subclass that is its scheme handler, script message handler and
+# navigation delegate, reached as protocol handles through checked casts.
+# Bound and linked only by programs that import the web view.
 [[native.bindings]]
 module = "MacOS.AppKitWeb"
-header = "MacOS/AppKitWeb.h"
+sdk-header = "WebKit/WebKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
-	"+[BtrcWebView new]", "-[BtrcWebView setTarget:]", "-[BtrcWebView target]", "-[BtrcWebView setAction:]", "-[BtrcWebView action]",
-	"-[BtrcWebView serveDirectory:]", "-[BtrcWebView serveFiles]", "-[BtrcWebView serveFile:bytes:length:]", "-[BtrcWebView allowOrigin:]",
-	"-[BtrcWebView loadEntryPath:]", "-[BtrcWebView postMessage:]", "-[BtrcWebView takeEvent]", "-[BtrcWebView eventKind]",
-	"-[BtrcWebView eventOutcome]", "-[BtrcWebView eventText]", "-[BtrcWebView closeWeb]",
-	"BtrcWebEventMessage", "BtrcWebEventNavigation", "BtrcWebNavigationAllowed", "BtrcWebNavigationRefused", "BtrcWebNavigationHandedToSystem"
+	"-[NSObject init]", "-[WKWebView initWithFrame:configuration:]", "-[WKWebView acceptsFirstMouse:]",
+	"-[WKURLSchemeHandler webView:startURLSchemeTask:]", "-[WKURLSchemeHandler webView:stopURLSchemeTask:]",
+	"-[WKScriptMessageHandler userContentController:didReceiveScriptMessage:]",
+	"-[WKNavigationDelegate webView:decidePolicyForNavigationAction:decisionHandler:]",
+	"-[WKNavigationDelegate webView:didStartProvisionalNavigation:]", "-[WKNavigationDelegate webView:didFinishNavigation:]",
+	"-[WKNavigationDelegate webView:didFailProvisionalNavigation:withError:]", "-[WKNavigationDelegate webView:didFailNavigation:withError:]",
+	"-[WKURLSchemeTask request]", "-[WKURLSchemeTask didReceiveResponse:]", "-[WKURLSchemeTask didReceiveData:]",
+	"-[WKURLSchemeTask didFinish]", "-[WKURLSchemeTask didFailWithError:]",
+	"+[WKWebViewConfiguration new]", "-[WKWebViewConfiguration setWebsiteDataStore:]", "-[WKWebViewConfiguration setURLSchemeHandler:forURLScheme:]",
+	"-[WKWebViewConfiguration userContentController]", "+[WKWebsiteDataStore nonPersistentDataStore]",
+	"-[WKUserContentController addUserScript:]", "-[WKUserContentController addScriptMessageHandler:name:]",
+	"-[WKUserContentController removeScriptMessageHandlerForName:]",
+	"-[WKUserScript initWithSource:injectionTime:forMainFrameOnly:]", "WKUserScriptInjectionTimeAtDocumentStart",
+	"-[WKWebView setNavigationDelegate:]", "-[WKWebView loadRequest:]", "-[WKWebView stopLoading]", "-[WKWebView configuration]",
+	"-[WKWebView evaluateJavaScript:completionHandler:]", "-[WKScriptMessage body]",
+	"-[WKNavigationAction request]", "-[WKNavigationAction navigationType]", "-[WKNavigationAction buttonNumber]", "-[WKNavigationAction targetFrame]",
+	"WKNavigationTypeLinkActivated", "WKNavigationActionPolicyAllow", "WKNavigationActionPolicyCancel",
+	"-[NSURLRequest URL]", "+[NSURLRequest requestWithURL:]", "+[NSURL URLWithString:]", "-[NSURL absoluteString]", "-[NSURL path]",
+	"-[NSString lengthOfBytesUsingEncoding:]", "-[NSString stringByAppendingPathComponent:]",
+	"-[NSString stringByAddingPercentEncodingWithAllowedCharacters:]", "+[NSCharacterSet URLQueryAllowedCharacterSet]", "NSUTF8StringEncoding",
+	"+[NSData dataWithBytes:length:]", "+[NSData dataWithContentsOfFile:]", "-[NSData length]",
+	"+[NSMutableDictionary new]", "-[NSMutableDictionary setValue:forKey:]",
+	"-[NSHTTPURLResponse initWithURL:statusCode:HTTPVersion:headerFields:]",
+	"+[NSError errorWithDomain:code:userInfo:]", "NSURLErrorDomain", "NSURLErrorCancelled", "NSURLErrorFileDoesNotExist",
+	"+[NSWorkspace sharedWorkspace]", "-[NSWorkspace openURL:]"
 ]
+byte-span-parameters = ["+[NSData dataWithBytes:length:].bytes:length"]
 os = ["macos"]
 
-[native.bindings.callbacks."-[BtrcWebView setTarget:].target"]
-interface = "IAppKitWebEvents"
-lifetime = "stored"
+[native.bindings.callbacks."-[WKWebView initWithFrame:configuration:].self"]
+interface = "IAppKitWebContent"
+lifetime = "instantiated"
+scope = "instance"
 failure = "abort"
 executor = "caller"
-unregister = "-[BtrcWebView setTarget:]"
-slot-getter = "-[BtrcWebView target]"
-action-setter = "-[BtrcWebView setAction:]"
-action-getter = "-[BtrcWebView action]"
+superclass = "WKWebView"
+overrides = ["-[WKWebView acceptsFirstMouse:]"]
+
+# The decision handler arrives as a native block the receiver calls once;
+# the WKURLSchemeTask arrives as a protocol handle.
+[native.bindings.callbacks."-[NSObject init].self"]
+interface = "IAppKitWebBridge"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSObject"
+methods = [
+	"-[WKURLSchemeHandler webView:startURLSchemeTask:]", "-[WKURLSchemeHandler webView:stopURLSchemeTask:]",
+	"-[WKScriptMessageHandler userContentController:didReceiveScriptMessage:]",
+	"-[WKNavigationDelegate webView:decidePolicyForNavigationAction:decisionHandler:]",
+	"-[WKNavigationDelegate webView:didStartProvisionalNavigation:]", "-[WKNavigationDelegate webView:didFinishNavigation:]",
+	"-[WKNavigationDelegate webView:didFailProvisionalNavigation:withError:]", "-[WKNavigationDelegate webView:didFailNavigation:withError:]"
+]
+method-names = { "-[WKURLSchemeHandler webView:startURLSchemeTask:]" = "startTask", "-[WKURLSchemeHandler webView:stopURLSchemeTask:]" = "stopTask", "-[WKScriptMessageHandler userContentController:didReceiveScriptMessage:]" = "scriptMessage", "-[WKNavigationDelegate webView:decidePolicyForNavigationAction:decisionHandler:]" = "decideNavigation", "-[WKNavigationDelegate webView:didStartProvisionalNavigation:]" = "loadStarted", "-[WKNavigationDelegate webView:didFinishNavigation:]" = "loadFinished", "-[WKNavigationDelegate webView:didFailProvisionalNavigation:withError:]" = "provisionalLoadFailed", "-[WKNavigationDelegate webView:didFailNavigation:withError:]" = "loadFailed" }
+
+[native.bindings.callbacks."-[WKWebView evaluateJavaScript:completionHandler:].completionHandler"]
+interface = "IAppKitWebScriptDone"
+lifetime = "one-shot"
+failure = "abort"
+executor = "caller"
 activation-failure = "abort"
-cancellation = "entry-barrier"
+cancellation = "abandon"
 
 [[native.bindings]]
 module = "MacOS.MacOSWebView"
-header = "MacOS/AppKit.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = ["+[NSThread isMainThread]"]
-os = ["macos"]
-
-[[native.sources]]
-path = "MacOS/AppKitWeb.m"
-language = "objective-c"
-standard = "c11"
-modules = ["MacOS.AppKitWeb"]
 os = ["macos"]
 
 [[native.frameworks]]
@@ -1704,12 +2248,62 @@ modules = ["Shim.Shim"]
 os = ["windows"]
 
 # How windows and controls look: per-monitor fonts in Segoe UI Variable, the
-# dark visual styles, the title bar's dark mode and Mica (dwmapi).
-[[native.sources]]
-path = "Windows/Win32Look.c"
+# dark visual styles, the title bar's dark mode and its system backdrop
+# (dwmapi, uxtheme), and the installed build from ntdll.
+[[native.bindings]]
+module = "Windows.Win32Look"
+header = "Windows/Win32Look.h"
 language = "c"
 standard = "c11"
-modules = ["Shim.Shim"]
+symbols = [
+	"HWND", "HFONT", "HBRUSH", "HDC", "COLORREF", "DWORD", "UINT", "WCHAR", "LOGFONTW", "TEXTMETRICW", "NONCLIENTMETRICSW", "OSVERSIONINFOW",
+	"RtlGetVersion", "SystemParametersInfoForDpi", "SystemParametersInfoW", "MulDiv", "CreateFontIndirectW", "GetDC", "ReleaseDC",
+	"EnumFontFamiliesExW", "IsWindow", "DwmSetWindowAttribute", "SetWindowTheme", "GetSysColor", "CreateSolidBrush",
+	"LF_FACESIZE", "DEFAULT_CHARSET", "FW_SEMIBOLD", "FW_NORMAL", "CLEARTYPE_NATURAL_QUALITY", "SPI_GETNONCLIENTMETRICS",
+	"SPI_GETWHEELSCROLLLINES", "SPI_GETWHEELSCROLLCHARS", "WHEEL_PAGESCROLL", "COLOR_WINDOW", "E_OUTOFMEMORY"
+]
+output-parameters = ["RtlGetVersion.lpVersionInformation", "SystemParametersInfoForDpi.pvParam", "SystemParametersInfoW.pvParam"]
+byte-span-parameters = ["DwmSetWindowAttribute.pvAttribute:cbAttribute"]
+wide-text-parameters = ["SetWindowTheme.pszSubAppName", "SetWindowTheme.pszSubIdList"]
+read-only-borrows = ["CreateFontIndirectW.lplf", "EnumFontFamiliesExW.lpLogfont"]
+os = ["windows"]
+
+[native.bindings.status.RtlGetVersion]
+success = "zero"
+error = "return"
+failure = "optional"
+
+[native.bindings.status.SystemParametersInfoForDpi]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.SystemParametersInfoW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.callbacks."EnumFontFamiliesExW.lpProc"]
+interface = "IWin32FontFamilies"
+context = "lParam"
+context-index = 3
+lifetime = "call"
+failure = "abort"
+executor = "caller"
+
+[[native.libraries]]
+name = "uxtheme"
+modules = ["Windows.Win32Look"]
+os = ["windows"]
+
+[[native.libraries]]
+name = "ntdll"
+modules = ["Windows.Win32Look"]
+os = ["windows"]
+
+[[native.libraries]]
+name = "dwmapi"
+modules = ["Windows.Win32Look"]
 os = ["windows"]
 
 # What the toolkit draws itself, antialiased through Direct2D (d2d1).
@@ -1983,6 +2577,15 @@ standard = "c11"
 symbols = ["btrcShimFrameTransport", "btrcShimFrameCreate", "btrcShimFrameListen", "btrcShimFrameDisconnect", "btrcShimFramePresent", "btrcShimFrameWidth", "btrcShimFrameHeight", "btrcShimFrameAnnounce", "btrcShimFrameTakeAnnouncement"]
 os = ["ios", "android", "windows", "linux"]
 
+# The transport's name, and the endpoint a view listens on, copied in the call.
+[native.bindings.copied-results.btrcShimFrameTransport]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.copied-results.btrcShimFrameListen]
+kind = "string"
+lifetime = "static"
+
 [[native.sources]]
 path = "Windows/Win32SharedFrame.c"
 language = "c"
@@ -2034,40 +2637,86 @@ module = "SharedFrameView"
 implementation = "Linux.SharedFrameViewProvider"
 os = ["linux"]
 
+# The macOS shared frame view (MacOSSharedFrameView). The C header receives
+# and validates Mach frame messages and watches the port with a dispatch
+# source; the view keeps the held frames, announcements and mirrors.
 [[native.bindings]]
 module = "MacOS.MacOSSharedFrameView"
-header = "MacOS/AppKitSharedFrame.h"
-language = "objective-c"
+header = "MacOS/AppKitFrameReceiver.h"
+language = "c"
 standard = "c11"
-symbols = ["+[BTRCSharedFrameHost makeView]", "-[BTRCSharedFrameHost createMirrorView]", "-[BTRCSharedFrameHost listenToProcess:]", "-[BTRCSharedFrameHost disconnect]", "-[BTRCSharedFrameHost presentPending]", "-[BTRCSharedFrameHost frameWidth]", "-[BTRCSharedFrameHost frameHeight]", "-[BTRCSharedFrameHost frameBufferId]", "-[BTRCSharedFrameHost setTarget:]", "-[BTRCSharedFrameHost target]", "-[BTRCSharedFrameHost setAction:]", "-[BTRCSharedFrameHost action]", "-[BTRCSharedFrameHost setAnnouncing:]", "-[BTRCSharedFrameHost takeAnnouncement]"]
+symbols = [
+	"BtrcFramePortRef", "btrcFramePortOpen", "btrcFramePortRetain", "btrcFramePortRelease", "btrcFramePortReceive",
+	"btrcFramePortWatch", "btrcFramePortUnwatch", "btrcFramePortPause", "FRAME_HELD_LIMIT",
+	"IOSurfaceRef", "retainReceivedFrame", "releaseReceivedFrame", "IOSurfaceGetWidth", "IOSurfaceGetHeight", "IOSurfaceGetID"
+]
+owned-results = ["btrcFramePortOpen", "btrcFramePortReceive"]
+borrowed-parameters = [
+	"btrcFramePortReceive.port", "btrcFramePortPause.port", "IOSurfaceGetWidth.buffer", "IOSurfaceGetHeight.buffer", "IOSurfaceGetID.buffer"
+]
+text-parameters = ["btrcFramePortOpen.name"]
+output-parameters = ["btrcFramePortReceive.received"]
 os = ["macos"]
 
-[native.bindings.callbacks."-[BTRCSharedFrameHost setTarget:].target"]
-interface = "IAppKitFrameEvents"
+[native.bindings.status.btrcFramePortOpen]
+success = "nonnull"
+error = "none"
+failure = "optional"
+
+[native.bindings.resources.BtrcFramePortRef]
+ownership = "reference-counted"
+retain = "btrcFramePortRetain"
+release = "btrcFramePortRelease"
+
+# Each claim on a received frame holds one reference and one IOSurface use.
+[native.bindings.resources.IOSurfaceRef]
+ownership = "reference-counted"
+retain = "retainReceivedFrame"
+release = "releaseReceivedFrame"
+
+[native.bindings.callbacks."btrcFramePortWatch.ready"]
+interface = "IAppKitFramePortReady"
+context = ["context"]
+context-index = [0]
 lifetime = "stored"
-failure = "abort"
 executor = "caller"
-unregister = "-[BTRCSharedFrameHost setTarget:]"
-slot-getter = "-[BTRCSharedFrameHost target]"
-action-setter = "-[BTRCSharedFrameHost setAction:]"
-action-getter = "-[BTRCSharedFrameHost action]"
-activation-failure = "abort"
+failure = "abort"
+registration-status = "zero"
+activation-failure = "unpublished"
+unregister = "btrcFramePortUnwatch"
+unregister-status = "zero"
+captured-handles = ["port"]
 cancellation = "entry-barrier"
 
-[[native.sources]]
-modules = ["MacOS.MacOSSharedFrameView"]
-path = "MacOS/AppKitSharedFrame.m"
+[[native.bindings]]
+module = "MacOS.MacOSSharedFrameView"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
+symbols = [
+	"+[NSThread isMainThread]", "-[NSView initWithFrame:]", "-[NSView setWantsLayer:]", "-[NSView layer]", "-[NSView bounds]",
+	"+[NSUUID UUID]", "-[NSUUID UUIDString]", "+[NSNull null]", "+[NSMutableDictionary new]", "-[NSMutableDictionary setValue:forKey:]"
+]
 os = ["macos"]
+
+[[native.bindings]]
+module = "MacOS.MacOSSharedFrameView"
+sdk-header = "QuartzCore/QuartzCore.h"
+language = "objective-c"
+standard = "c11"
+symbols = [
+	"+[CALayer layer]", "-[CALayer setContentsGravity:]", "-[CALayer setAutoresizingMask:]", "-[CALayer setMasksToBounds:]",
+	"-[CALayer setActions:]", "-[CALayer setFrame:]", "-[CALayer addSublayer:]", "-[CALayer setContents:]", "-[CALayer removeFromSuperlayer]",
+	"kCAGravityResizeAspect", "kCALayerWidthSizable", "kCALayerHeightSizable",
+	"+[CATransaction begin]", "+[CATransaction setDisableActions:]", "+[CATransaction commit]"
+]
+os = ["macos"]
+
+[native.bindings.resource-parameters]
+"-[CALayer setContents:].contents" = "IOSurfaceRef"
 
 [[native.libraries]]
 name = "bsm"
-modules = ["MacOS.MacOSSharedFrameView"]
-os = ["macos"]
-
-[[native.frameworks]]
-name = "AVFoundation"
 modules = ["MacOS.MacOSSharedFrameView"]
 os = ["macos"]
 
@@ -2081,18 +2730,26 @@ name = "CoreVideo"
 modules = ["MacOS.MacOSSharedFrameView", "MacOS.MacOSWindow"]
 os = ["macos"]
 
-[[native.frameworks]]
-name = "CoreMedia"
-modules = ["MacOS.MacOSSharedFrameView"]
-os = ["macos"]
-
 [[native.bindings]]
 module = "Linux.LinuxSharedFrameView"
 header = "Linux/SharedFrame.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcLinuxFrameView", "btrcLinuxSupportsSharedFrames", "btrcLinuxFrameCreate", "btrcLinuxFrameCreateMirror", "btrcLinuxFrameDestroy", "btrcLinuxFramePicture", "btrcLinuxFrameListen", "btrcLinuxFrameDisconnect", "btrcLinuxFramePresent", "btrcLinuxFrameAnnounce", "btrcLinuxFrameTakeAnnouncement", "btrcLinuxFrameWidth", "btrcLinuxFrameHeight", "btrcLinuxFrameBufferId", "btrcLinuxFrameDirect", "btrcLinuxFrameCaptureWithGpu", "btrcLinuxFrameTelemetry"]
+symbols = ["BtrcLinuxFrameView", "BtrcLinuxFrameViewRef", "btrcLinuxSupportsSharedFrames", "btrcLinuxFrameCreate", "btrcLinuxFrameCreateMirror", "btrcLinuxFrameDestroy", "btrcLinuxFramePicture", "btrcLinuxFrameListen", "btrcLinuxFrameDisconnect", "btrcLinuxFramePresent", "btrcLinuxFrameAnnounce", "btrcLinuxFrameTakeAnnouncement", "btrcLinuxFrameWidth", "btrcLinuxFrameHeight", "btrcLinuxFrameBufferId", "btrcLinuxFrameDirect", "btrcLinuxFrameCaptureWithGpu", "btrcLinuxFrameTelemetry"]
 os = ["linux"]
+
+[native.bindings.unmanaged-handles.BtrcLinuxFrameViewRef]
+release = "btrcLinuxFrameDestroy"
+
+# The endpoint's address is copied in the call; the telemetry text is valid
+# until the next call on the application thread.
+[native.bindings.copied-results.btrcLinuxFrameListen]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.copied-results.btrcLinuxFrameTelemetry]
+kind = "string"
+lifetime = "static"
 
 # A capture's reading of a frame the compositor shows directly, through
 # Library.GPU's DMA-BUF import or EGL. The view's module reaches the GPU driver.
@@ -2232,7 +2889,6 @@ sources = [
   "Windows/Win32Accessibility.c",
   "Windows/Win32Canvas2D.c",
   "Windows/Win32Controls.c",
-  "Windows/Win32Look.c",
   "Windows/Win32Paint.c",
   "Windows/Win32SharedFrame.c",
   "Windows/Win32Shim.c",
@@ -2265,156 +2921,21 @@ symbols = ["btrcShimToolkitUse", "btrcShimToolkitName", "btrcShimToolkitBuiltin"
 read-only-borrows = ["btrcShimToolkitUse.name", "btrcShimToolkitHas.family"]
 os = ["linux", "windows", "android", "ios"]
 
+[native.bindings.copied-results.btrcShimToolkitName]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.copied-results.btrcShimToolkitBuiltin]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.copied-results.btrcShimToolkitError]
+kind = "string"
+lifetime = "static"
+
 [[package.providers]]
 module = "SharedFrameView"
 implementation = "Web.WebSharedFrameView"
-os = ["web"]
-
-[[native.bindings]]
-module = "Web.WebSharedFrameView"
-header = "Web/WebDomFrame.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"btrcWebDomFrameCreate", "btrcWebDomFrameRelease", "btrcWebDomFrameListen", "btrcWebDomFrameDisconnect",
-	"btrcWebDomFramePresent", "btrcWebDomFrameAnnounce", "btrcWebDomFrameTakeAnnouncement",
-	"btrcWebDomFrameWidth", "btrcWebDomFrameHeight"
-]
-os = ["web"]
-
-[[native.sources]]
-path = "Web/WebDomFrame.c"
-language = "c"
-standard = "c11"
-modules = ["Web.WebSharedFrameView"]
-os = ["web"]
-
-[[native.bindings]]
-module = "Web.WebAccessibility"
-header = "Web/WebAccessibility.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"btrcWebAccessibilityOpen", "btrcWebAccessibilityBegin", "btrcWebAccessibilityAdd", "btrcWebAccessibilityCommit",
-	"btrcWebAccessibilityAnnounce", "btrcWebAccessibilityClose", "btrcWebAccessibilityExposedCount", "btrcWebAccessibilityRead",
-	"btrcWebAccessibilityReadRole", "btrcWebAccessibilityReadLabel", "btrcWebAccessibilityReadValue", "btrcWebAccessibilityReadDepth",
-	"btrcWebAccessibilityReadEnabled", "btrcWebAccessibilityReadFocused", "btrcWebAccessibilityReadX", "btrcWebAccessibilityReadY",
-	"btrcWebAccessibilityReadWidth", "btrcWebAccessibilityReadHeight", "btrcWebAccessibilityPerform", "btrcWebAccessibilityKeyAt",
-	"btrcWebAccessibilityTakeAction", "btrcWebAccessibilityTakenMirror", "btrcWebAccessibilityTakenKey",
-	"btrcWebTextInputOpen", "btrcWebTextInputActivate", "btrcWebTextInputIsActive", "btrcWebTextInputSetCaret", "btrcWebTextInputClose",
-	"btrcWebTextInputDeliverText", "btrcWebTextInputDeliverComposition", "btrcWebTextInputDeliverCommand", "btrcWebTextInputDeliverKey",
-	"btrcWebTextInputCaret", "btrcWebTextInputTake", "btrcWebTextInputTakenInput", "btrcWebTextInputTakenText",
-	"btrcWebTextInputTakenStart", "btrcWebTextInputTakenLength"
-]
-read-only-borrows = ["btrcWebAccessibilityAdd.label", "btrcWebAccessibilityAdd.value", "btrcWebAccessibilityAdd.hint", "btrcWebAccessibilityAnnounce.text", "btrcWebTextInputDeliverText.text", "btrcWebTextInputDeliverComposition.text", "btrcWebTextInputDeliverCommand.name", "btrcWebTextInputDeliverKey.characters"]
-os = ["web"]
-
-[[native.sources]]
-path = "Web/WebAccessibility.c"
-language = "c"
-standard = "c11"
-modules = ["Web.WebAccessibility"]
-os = ["web"]
-
-[[native.bindings]]
-module = "Web.WebView"
-header = "Web/WebDom.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"BTRC_WEB_DOM_ELEMENT_CONTAINER", "BTRC_WEB_DOM_ELEMENT_BUTTON", "BTRC_WEB_DOM_ELEMENT_LABEL",
-	"BTRC_WEB_DOM_ELEMENT_TEXT_INPUT", "BTRC_WEB_DOM_ELEMENT_IMAGE", "BTRC_WEB_DOM_ELEMENT_PROGRESS",
-	"BTRC_WEB_DOM_ELEMENT_METER", "BTRC_WEB_DOM_ELEMENT_SLIDER", "BTRC_WEB_DOM_ELEMENT_SELECT",
-	"BTRC_WEB_DOM_ELEMENT_IFRAME", "BTRC_WEB_DOM_ELEMENT_SWITCH", "BTRC_WEB_DOM_ELEMENT_SEGMENTED",
-	"BTRC_WEB_DOM_CURSOR_DEFAULT", "BTRC_WEB_DOM_CURSOR_TEXT", "BTRC_WEB_DOM_CURSOR_POINTER",
-	"BTRC_WEB_DOM_CURSOR_CROSSHAIR", "BTRC_WEB_DOM_CURSOR_RESIZE_EW", "BTRC_WEB_DOM_CURSOR_RESIZE_NS",
-	"BTRC_WEB_DOM_CURSOR_OPEN_HAND", "BTRC_WEB_DOM_CURSOR_CLOSED_HAND", "BTRC_WEB_DOM_CURSOR_RESIZE_NWSE",
-	"BTRC_WEB_DOM_CURSOR_RESIZE_NESW", "BTRC_WEB_DOM_CURSOR_COPY", "BTRC_WEB_DOM_CURSOR_MOVE",
-	"BTRC_WEB_DOM_CURSOR_NOT_ALLOWED", "BTRC_WEB_DOM_CURSOR_NONE",
-	"btrcWebDomElementCreate", "btrcWebDomElementDestroy", "btrcWebDomElementAppendChild",
-	"btrcWebDomElementInsertBefore", "btrcWebDomElementRemoveChild", "btrcWebDomElementSetRect",
-	"btrcWebDomElementSetVisible", "btrcWebDomElementSetEnabled", "btrcWebDomElementSetCursor",
-	"btrcWebDomElementSetPixelCursor",
-	"btrcWebDomElementSetFont", "btrcWebDomElementSetText", "btrcWebDomElementSetPlaceholder", "btrcWebDomElementSetSearch",
-	"btrcWebDomElementSetTooltip", "btrcWebDomElementSetAccessibilityLabel", "btrcWebDomElementFocus",
-	"btrcWebDomElementSetButtonRole", "btrcWebDomElementSetButtonSymbol", "btrcWebDomElementButtonSize", "btrcWebDomElementSetMonospacedDigits", "btrcWebDomElementSetTextColor",
-	"btrcWebDomElementSetAlignment", "btrcWebDomElementSetSelected", "btrcWebDomElementSetCentered",
-	"btrcWebDomElementSetWrapping", "btrcWebDomElementSetSecondary", "btrcWebDomElementSetBordered",
-	"btrcWebDomElementSetTransparent", "btrcWebDomElementSetProgressColor",
-	"btrcWebDomElementSetSliderAccentColor", "btrcWebDomElementSetSliderTrackColor",
-	"btrcWebDomElementSetFlexLayout", "btrcWebDomElementSetPadding",
-	"btrcWebDomElementSetPanelStyle", "btrcWebDomElementSetPanelBorder", "btrcWebDomElementSetGridLayout",
-	"btrcWebDomElementSetGridTracks", "btrcWebDomElementSetGridCell",
-	"btrcWebDomElementSetScrollSize", "btrcWebDomElementSetScrollOffset", "btrcWebDomElementSetScrollBars",
-	"btrcWebDomElementSetRange", "btrcWebDomElementSetValue", "btrcWebDomElementSetSliderDefault",
-	"btrcWebDomElementClearOptions", "btrcWebDomElementAddOption", "btrcWebDomElementSetSelectedIndex",
-	"btrcWebDomElementSetOptionEnabled", "btrcWebDomElementSetOptionSymbol",
-	"btrcWebDomElementSetImageRGBA", "btrcWebDomElementSetImageSourceRect", "btrcWebDomElementSetIframeSrcDoc", "btrcWebDomElementSetIframeAllowedOrigins",
-	"btrcWebDomElementPostIframeMessage",
-	"btrcWebTelemetryStart", "btrcWebTelemetryStop", "btrcWebTelemetryIsRunning", "btrcWebTelemetryReset",
-	"btrcWebTelemetryPauseWatchdog", "btrcWebTelemetryResumeWatchdog",
-	"btrcWebTelemetryRecordInputEvent", "btrcWebTelemetryUpdateDisplayRefresh",
-	"btrcWebTelemetrySnapshotJson", "btrcWebTelemetryWriteSnapshot", "btrcWebTelemetryMaxHitchMs",
-	"btrcWebTelemetryHitches8Ms", "btrcWebTelemetryHitches16Ms", "btrcWebTelemetryHitches33Ms", "btrcWebTelemetryHitches100Ms", "btrcWebTelemetryHitches500Ms",
-	"btrcWebTelemetryFrameCount", "btrcWebTelemetryGpuErrorCount", "btrcWebTelemetryInputEventsReceived",
-	"btrcWebTelemetryDisplayRefreshHz", "btrcWebTelemetryPhysFootprintMb", "btrcWebTelemetryGpuAllocatedMb"
-]
-read-only-borrows = [
-	"btrcWebDomElementCreate.text", "btrcWebDomElementSetText.text", "btrcWebDomElementSetPlaceholder.placeholder",
-	"btrcWebDomElementSetTooltip.tooltip", "btrcWebDomElementSetAccessibilityLabel.label",
-	"btrcWebDomElementSetButtonSymbol.symbolName", "btrcWebDomElementSetButtonSymbol.svgMarkup",
-	"btrcWebDomElementSetGridTracks.columnTemplate", "btrcWebDomElementSetGridTracks.rowTemplate",
-	"btrcWebDomElementAddOption.key", "btrcWebDomElementAddOption.title",
-	"btrcWebDomElementSetOptionSymbol.symbolName", "btrcWebDomElementSetOptionSymbol.svgMarkup",
-	"btrcWebDomElementSetImageRGBA.pixels", "btrcWebDomElementSetPixelCursor.rgba", "btrcWebDomElementSetIframeSrcDoc.htmlDocument",
-	"btrcWebDomElementSetIframeAllowedOrigins.packedOrigins",
-	"btrcWebDomElementPostIframeMessage.json",
-	"btrcWebTelemetryWriteSnapshot.path"
-]
-os = ["web"]
-
-[[native.bindings]]
-module = "Web.WebGPUCanvas"
-header = "Web/WebDom.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"btrcWebDomDevicePixelRatio", "btrcWebDomElementSetRect", "btrcWebDomElementSetInputTransparent", "btrcWebDomElementIsInputTransparent", "btrcWebDomCanvasCreate",
-	"btrcWebDomCanvasSelector", "btrcWebDomCanvasSetPixelSize", "btrcWebDomCanvasPixelWidth",
-	"btrcWebDomCanvasPixelHeight", "btrcWebDomCanvasUse2D", "btrcWebDomCanvasConfigureWebGPU", "btrcWebDomCanvasIsWebGPUReady",
-	"btrcWebDomCanvasSupportsHDR", "btrcWebDomCanvasClearRGBA", "btrcWebDomCanvasPresentRGBA",
-	"btrcWebDomMonotonicNowNs",
-	"btrcWebTelemetryRecordGpuAcquire", "btrcWebTelemetryRecordGpuPresent",
-	"btrcWebTelemetryRecordGpuExecution", "btrcWebTelemetryRecordGpuError", "btrcWebTelemetryRecordGpuMemory"
-]
-read-only-borrows = ["btrcWebDomCanvasPresentRGBA.pixels"]
-os = ["web"]
-
-[[native.bindings]]
-module = "Web.WebWindow"
-header = "Web/WebDom.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"BTRC_WEB_DOM_ELEMENT_WINDOW", "btrcWebDomDevicePixelRatio", "btrcWebDomInputModality", "btrcWebDomSafeAreaInset", "btrcWebDomSetDocumentTitle",
-	"btrcWebDomViewportWidth", "btrcWebDomViewportHeight",
-	"btrcWebDomWindowSupportsMode", "btrcWebDomWindowRequestMode", "btrcWebDomWindowModeActive",
-	"btrcWebDomElementCreate", "btrcWebDomElementDestroy", "btrcWebDomElementMountRoot",
-	"btrcWebDomElementAppendChild", "btrcWebDomElementRemoveChild", "btrcWebDomElementSetRect",
-	"btrcWebDomElementSetVisible", "btrcWebDomElementSetText", "btrcWebDomAlert", "btrcWebDomConfirm",
-	"btrcWebDomConfirmButtons", "btrcWebDomPrompt", "btrcWebDomFreeString",
-	"btrcWebDomWindowPresentSheet", "btrcWebDomWindowDismissSheet", "btrcWebDomWindowIsSheet",
-	"btrcWebDomWindowSetAppearance", "btrcWebDomWindowSetDisplayFrameActive", "btrcWebDomWindowRefreshRateMillihertz",
-	"btrcWebDomWindowBeginBatchUpdates", "btrcWebDomWindowEndBatchUpdates",
-	"btrcWebDomCaptureElement", "btrcWebDomFreePixels"
-]
-read-only-borrows = [
-	"btrcWebDomSetDocumentTitle.title", "btrcWebDomElementCreate.text", "btrcWebDomElementSetText.text",
-	"btrcWebDomAlert.title", "btrcWebDomAlert.message", "btrcWebDomConfirm.title", "btrcWebDomConfirm.message",
-	"btrcWebDomConfirmButtons.title", "btrcWebDomConfirmButtons.message", "btrcWebDomConfirmButtons.packedButtons",
-	"btrcWebDomPrompt.title", "btrcWebDomPrompt.message", "btrcWebDomPrompt.defaultValue",
-	"btrcWebDomPrompt.placeholder", "btrcWebDomPrompt.confirmLabel", "btrcWebDomPrompt.cancelLabel"
-]
 os = ["web"]
 
 [[native.bindings]]
@@ -2425,76 +2946,159 @@ standard = "c11"
 symbols = ["btrcUiCurrentThreadToken"]
 os = ["android", "ios", "linux", "macos", "windows", "web"]
 
+# In-process app driver and telemetry host (MacOS/AppKitDriver.btrc). The
+# watchdog, pacing and driver socket are the shared Shim engine.
 [[native.bindings]]
-module = "UITelemetry"
-header = "MacOS/AppKitTelemetry.h"
-language = "c"
+module = "MacOS.AppKitDriver"
+header = "MacOS/AppKitDriverEvents.h"
+language = "objective-c"
 standard = "c11"
-symbols = [
-	"BtrcTelemetryBuffer",
-	"btrcTelemetryStart", "btrcTelemetryStop", "btrcTelemetryIsRunning", "btrcTelemetryReset",
-	"btrcTelemetryPauseWatchdog", "btrcTelemetryResumeWatchdog",
-	"btrcTelemetryRecordInputEvent", "btrcTelemetryUpdateDisplayRefresh",
-	"btrcTelemetrySnapshotJson", "btrcTelemetryWriteSnapshot", "btrcTelemetryWriteText",
-	"btrcTelemetryBufferText", "btrcTelemetryBufferRelease",
-	"btrcTelemetryMaxHitchMs", "btrcTelemetryHitches8Ms", "btrcTelemetryHitches16Ms", "btrcTelemetryHitches33Ms",
-	"btrcTelemetryHitches100Ms", "btrcTelemetryHitches500Ms",
-	"btrcTelemetryFrameCount", "btrcTelemetryGpuErrorCount", "btrcTelemetryInputEventsReceived",
-	"btrcTelemetryDisplayRefreshHz", "btrcTelemetryPhysFootprintMb", "btrcTelemetryGpuAllocatedMb",
-	"btrcTelemetryProcessId"
-]
-read-only-borrows = ["btrcTelemetryWriteSnapshot.path", "btrcTelemetryWriteText.path", "btrcTelemetryWriteText.text"]
 os = ["macos"]
+symbols = [
+	"+[BtrcDriverEvents installMonitorHook]", "+[BtrcDriverEvents dispatchEvent:mask:]",
+	"+[BtrcDriverEvents dispatchStandInOfType:window:location:modifierFlags:timestamp:buttonNumber:clickCount:keyCode:]",
+	"+[BtrcDriverEvents dispatchScrollInWindow:location:modifierFlags:timestamp:deltaX:deltaY:precise:phase:momentumPhase:]",
+	"+[BtrcDriverEvents dispatchMagnifyInWindow:location:modifierFlags:timestamp:magnification:phase:]",
+	"+[BtrcDriverEvents dispatchTouchesInWindow:location:modifierFlags:timestamp:phase:firstIdentity:firstX:firstY:secondIdentity:secondX:secondY:deviceWidth:deviceHeight:]",
+	"+[BtrcDriverEvents keyCodeNamed:]", "+[BtrcDriverEvents keyUsageNamed:]", "+[BtrcDriverEvents keyCanonicalName:]"
+]
 
 [[native.bindings]]
-module = "UIAppDriver"
-header = "MacOS/AppKitTelemetry.h"
+module = "MacOS.AppKitDriver"
+sdk-header = "AppKit/AppKit.h"
+language = "objective-c"
+standard = "c11"
+os = ["macos"]
+symbols = [
+	"+[NSThread isMainThread]", "+[NSApplication sharedApplication]", "-[NSApplication windows]", "-[NSApplication keyWindow]",
+	"-[NSArray count]", "-[NSArray objectAtIndex:]", "-[NSObject className]", "-[NSString length]", "-[NSString stringByAppendingString:]",
+	"-[NSWindow contentView]", "-[NSWindow title]", "-[NSWindow screen]", "-[NSWindow windowNumber]", "-[NSWindow backingScaleFactor]",
+	"-[NSWindow isVisible]", "-[NSWindow isKeyWindow]", "-[NSWindow firstResponder]", "-[NSWindow makeFirstResponder:]",
+	"+[NSScreen mainScreen]", "-[NSScreen maximumFramesPerSecond]",
+	"-[NSView bounds]", "-[NSView frame]", "-[NSView isFlipped]", "-[NSView superview]", "-[NSView subviews]", "-[NSView hitTest:]",
+	"-[NSView convertPoint:toView:]", "-[NSView convertPoint:fromView:]", "-[NSView convertRect:toView:]", "-[NSView isHidden]",
+	"-[NSView isHiddenOrHasHiddenAncestor]", "-[NSView layer]", "-[NSView toolTip]", "-[NSView accessibilityLabel]",
+	"-[NSControl isEnabled]", "-[NSControl doubleValue]", "-[NSControl setDoubleValue:]", "-[NSControl stringValue]",
+	"-[NSControl setStringValue:]", "-[NSControl target]", "-[NSControl action]", "-[NSControl sendAction:to:]",
+	"-[NSButton title]", "-[NSButton state]", "-[NSButton performClick:]", "-[NSPopUpButton titleOfSelectedItem]",
+	"-[NSPopUpButton indexOfSelectedItem]", "-[NSSwitch state]", "-[NSSegmentedControl selectedSegment]",
+	"-[NSSegmentedControl segmentCount]", "-[NSSegmentedControl labelForSegment:]", "-[NSSlider minValue]", "-[NSSlider maxValue]",
+	"-[NSTextField isEditable]", "-[NSTextField placeholderString]", "-[NSTextView isEditable]",
+	"-[NSTextView insertText:replacementRange:]", "-[NSScrollView contentView]", "-[NSScrollView documentView]",
+	"-[NSScrollView reflectScrolledClipView:]", "-[NSClipView scrollToPoint:]", "-[NSBox contentView]",
+	"NSSecureTextField", "NSStackView", "NSGridView", "NSImageView", "NSProgressIndicator", "NSLevelIndicator", "NSScroller", "CAMetalLayer",
+	"NSControlStateValueOn", "NSRange",
+	"+[NSEvent mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:]",
+	"+[NSEvent keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:]",
+	"-[NSEvent window]", "+[NSEvent addLocalMonitorForEventsMatchingMask:handler:]", "+[NSEvent removeMonitor:]",
+	"NSEventTypeMouseMoved", "NSEventTypeLeftMouseDown", "NSEventTypeLeftMouseUp", "NSEventTypeLeftMouseDragged",
+	"NSEventTypeRightMouseDown", "NSEventTypeRightMouseUp", "NSEventTypeRightMouseDragged", "NSEventTypeOtherMouseDown",
+	"NSEventTypeOtherMouseUp", "NSEventTypeOtherMouseDragged", "NSEventTypeKeyDown", "NSEventTypeKeyUp", "NSEventTypeFlagsChanged",
+	"NSEventMaskMouseMoved", "NSEventMaskLeftMouseDown", "NSEventMaskLeftMouseUp", "NSEventMaskLeftMouseDragged",
+	"NSEventMaskRightMouseDown", "NSEventMaskRightMouseUp", "NSEventMaskRightMouseDragged", "NSEventMaskOtherMouseDown",
+	"NSEventMaskOtherMouseUp", "NSEventMaskOtherMouseDragged", "NSEventMaskScrollWheel", "NSEventMaskMagnify", "NSEventMaskGesture",
+	"NSEventMaskKeyDown", "NSEventMaskKeyUp",
+	"NSEventModifierFlagShift", "NSEventModifierFlagControl", "NSEventModifierFlagOption", "NSEventModifierFlagCommand", "NSEventModifierFlagCapsLock",
+	"NSEventPhaseNone", "NSEventPhaseBegan", "NSEventPhaseChanged", "NSEventPhaseEnded", "NSEventPhaseCancelled", "NSEventPhaseMayBegin", "NSEventPhaseStationary",
+	"NSTouchPhaseBegan", "NSTouchPhaseMoved", "NSTouchPhaseStationary", "NSTouchPhaseEnded", "NSTouchPhaseCancelled",
+	"CACurrentMediaTime"
+]
+
+[native.bindings.callbacks."+[NSEvent addLocalMonitorForEventsMatchingMask:handler:].block"]
+interface = "IAppKitEventMonitor"
+lifetime = "stored"
+failure = "abort"
+executor = "caller"
+unregister = "+[NSEvent removeMonitor:]"
+activation-failure = "abort"
+cancellation = "entry-barrier"
+
+[[native.bindings]]
+module = "MacOS.AppKitDriver"
+sdk-header = "Carbon/Carbon.h"
 language = "c"
 standard = "c11"
-symbols = [
-	"BtrcTelemetryBuffer", "BtrcDriverWakeCallback",
-	"btrcTelemetryBufferText", "btrcTelemetryBufferRelease", "btrcTelemetryProcessId",
-	"btrcDriverStart", "btrcDriverStop", "btrcDriverIsRunning",
-	"btrcDriverTakePendingRequest", "btrcDriverCompleteResponse", "btrcDriverCompleteScreenshotResponse",
-	"btrcDriverInspectWindowsJson",
-	"btrcDriverInjectPointer", "btrcDriverInjectScroll", "btrcDriverInjectMagnify",
-	"btrcDriverInjectTwoFingerTouch", "btrcDriverInjectKey", "btrcDriverMonotonicSeconds"
-]
-read-only-borrows = [
-	"btrcDriverStart.socketPath",
-	"btrcDriverCompleteResponse.jsonResponse",
-	"btrcDriverCompleteScreenshotResponse.path",
-	"btrcDriverCompleteScreenshotResponse.rgba",
-	"btrcDriverInjectKey.keyName",
-	"btrcDriverInjectKey.text"
-]
 os = ["macos"]
+symbols = [
+	"kVK_Shift", "kVK_RightShift", "kVK_Control", "kVK_RightControl", "kVK_Option", "kVK_RightOption",
+	"kVK_Command", "kVK_RightCommand", "kVK_CapsLock"
+]
+
+[[native.bindings]]
+module = "MacOS.AppKitDriver"
+sdk-header = "IOKit/hidsystem/IOLLEvent.h"
+language = "c"
+standard = "c11"
+os = ["macos"]
+symbols = [
+	"NX_DEVICELSHIFTKEYMASK", "NX_DEVICERSHIFTKEYMASK", "NX_DEVICELCTLKEYMASK", "NX_DEVICERCTLKEYMASK",
+	"NX_DEVICELALTKEYMASK", "NX_DEVICERALTKEYMASK", "NX_DEVICELCMDKEYMASK", "NX_DEVICERCMDKEYMASK"
+]
+
+[[native.bindings]]
+module = "MacOS.AppKitDriver"
+sdk-header = "CoreGraphics/CoreGraphics.h"
+language = "c"
+standard = "c11"
+os = ["macos"]
+symbols = ["CGDisplayModeRef", "CGMainDisplayID", "CGDisplayCopyDisplayMode", "CGDisplayModeGetRefreshRate", "CGDisplayModeRetain", "CGDisplayModeRelease"]
+owned-results = ["CGDisplayCopyDisplayMode"]
+borrowed-parameters = ["CGDisplayModeGetRefreshRate.mode"]
+
+[native.bindings.resources.CGDisplayModeRef]
+ownership = "reference-counted"
+retain = "CGDisplayModeRetain"
+release = "CGDisplayModeRelease"
+
+[[native.bindings]]
+module = "MacOS.AppKitDriver"
+header = "MacOS/AppKitMainQueue.h"
+language = "c"
+standard = "c11"
+os = ["macos"]
+symbols = ["btrcMacOSTelemetryAttach"]
+
+[[native.bindings]]
+module = "MacOS.AppKitDriver"
+header = "Shim/ShimTelemetry.h"
+language = "c"
+standard = "c11"
+os = ["macos"]
+symbols = ["BtrcShimRefreshHzFn", "btrcShimTelemetrySetRefreshHzFn"]
 
 [[native.bindings]]
 module = "MacOS.MacOSApplication"
-header = "MacOS/AppKitTelemetry.h"
+header = "MacOS/AppKitMainQueue.h"
 language = "c"
 standard = "c11"
 symbols = ["BtrcMacOSUiDestroyFn", "btrcMacOSUiDestroyDispatch"]
 os = ["macos"]
 
-[[native.bindings]]
-module = "MacOS.MacOSWindow"
-header = "MacOS/AppKitTelemetry.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"BtrcDisplayLinkState", "BtrcDisplayLinkWakeFn",
-	"btrcDisplayLinkFromHandle", "btrcDisplayLinkSetWake",
-	"btrcDisplayLinkSetActive", "btrcDisplayLinkRefreshScreen", "btrcDisplayLinkDetach"
-]
-os = ["macos"]
-
 [[native.sources]]
-modules = ["UITelemetry", "UIAppDriver", "MacOS.MacOSApplication"]
-path = "MacOS/AppKitTelemetry.m"
+modules = ["MacOS.AppKitDriver"]
+path = "MacOS/AppKitDriverEvents.m"
 language = "objective-c"
 standard = "c11"
+os = ["macos"]
+
+[[native.frameworks]]
+name = "AppKit"
+modules = ["MacOS.AppKitDriver"]
+os = ["macos"]
+
+[[native.frameworks]]
+name = "QuartzCore"
+modules = ["MacOS.AppKitDriver"]
+os = ["macos"]
+
+[[native.frameworks]]
+name = "Carbon"
+modules = ["MacOS.AppKitDriver"]
+os = ["macos"]
+
+[[native.frameworks]]
+name = "CoreGraphics"
+modules = ["MacOS.AppKitDriver"]
 os = ["macos"]
 
 [[native.bindings]]
@@ -2516,7 +3120,7 @@ symbols = [
 	"btrcShimTelemetryProcessId"
 ]
 read-only-borrows = ["btrcShimTelemetryWriteSnapshot.path", "btrcShimTelemetryWriteText.path", "btrcShimTelemetryWriteText.text"]
-os = ["linux", "windows", "ios", "android"]
+os = ["linux", "windows", "ios", "android", "macos"]
 
 [[native.bindings]]
 module = "UIAppDriver"
@@ -2536,7 +3140,7 @@ read-only-borrows = [
 	"btrcShimDriverCompleteScreenshotResponse.path",
 	"btrcShimDriverCompleteScreenshotResponse.rgba"
 ]
-os = ["linux", "windows", "ios", "android"]
+os = ["linux", "windows", "ios", "android", "macos"]
 
 [[native.bindings]]
 module = "Shim.ShimApplication"
@@ -2550,14 +3154,14 @@ symbols = [
 	"btrcShimTelemetryRecordInputEvent", "btrcShimDriverMonotonicSeconds",
 	"btrcShimUiDestroyDispatch"
 ]
-os = ["linux", "windows", "ios", "android"]
+os = ["linux", "windows", "ios", "android", "macos"]
 
 [[native.sources]]
 modules = ["UITelemetry", "UIAppDriver", "Shim.ShimApplication"]
 path = "Shim/ShimTelemetry.c"
 language = "c"
 standard = "c11"
-os = ["linux", "windows", "ios", "android"]
+os = ["linux", "windows", "ios", "android", "macos"]
 
 [[native.libraries]]
 name = "pthread"
@@ -2583,135 +3187,6 @@ os = ["windows"]
 name = "kernel32"
 modules = ["UITelemetry", "UIAppDriver", "Shim.ShimApplication"]
 os = ["windows"]
-
-[[native.bindings]]
-module = "Web.WebApplication"
-header = "Web/WebDom.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"BTRC_WEB_DOM_MOD_SHIFT", "BTRC_WEB_DOM_MOD_CTRL", "BTRC_WEB_DOM_MOD_ALT", "BTRC_WEB_DOM_MOD_META",
-	"BTRC_WEB_DOM_EVENT_NONE", "BTRC_WEB_DOM_EVENT_QUIT", "BTRC_WEB_DOM_EVENT_RESIZE",
-	"BTRC_WEB_DOM_EVENT_POINTER_MOVE", "BTRC_WEB_DOM_EVENT_POINTER_DOWN", "BTRC_WEB_DOM_EVENT_POINTER_UP",
-	"BTRC_WEB_DOM_EVENT_POINTER_ENTER", "BTRC_WEB_DOM_EVENT_POINTER_LEAVE", "BTRC_WEB_DOM_EVENT_WHEEL",
-	"BTRC_WEB_DOM_EVENT_KEY_DOWN", "BTRC_WEB_DOM_EVENT_KEY_UP", "BTRC_WEB_DOM_EVENT_CLICK",
-	"BTRC_WEB_DOM_EVENT_INPUT", "BTRC_WEB_DOM_EVENT_COMMIT", "BTRC_WEB_DOM_EVENT_CANCEL",
-	"BTRC_WEB_DOM_EVENT_SLIDER_INPUT", "BTRC_WEB_DOM_EVENT_SLIDER_COMMIT", "BTRC_WEB_DOM_EVENT_SELECT_CHANGE",
-	"BTRC_WEB_DOM_EVENT_SCROLL", "BTRC_WEB_DOM_EVENT_WEB_MESSAGE", "BTRC_WEB_DOM_EVENT_WEB_NAVIGATION",
-	"BTRC_WEB_DOM_EVENT_FOCUS_GAINED", "BTRC_WEB_DOM_EVENT_FOCUS_LOST", "BTRC_WEB_DOM_EVENT_CLOSE_REQUESTED",
-	"BTRC_WEB_DOM_EVENT_MENU_CHOSEN", "BTRC_WEB_DOM_EVENT_MENU_DISMISSED",
-	"BTRC_WEB_DOM_EVENT_FILE_PICKER_DONE", "BTRC_WEB_DOM_EVENT_DIRECTORY_PICKER_DONE",
-	"BTRC_WEB_DOM_EVENT_DISPLAY_FRAME", "BTRC_WEB_DOM_EVENT_MAGNIFY", "BTRC_WEB_DOM_EVENT_TOUCH", "BTRC_WEB_DOM_EVENT_SLIDER_RESET",
-	"BTRC_WEB_DOM_EVENT_LIVE_RESIZE_START", "BTRC_WEB_DOM_EVENT_LIVE_RESIZE_END", "BTRC_WEB_DOM_EVENT_FRAME_AVAILABLE",
-	"BTRC_WEB_DOM_EVENT_WINDOW_MODE_CHANGED", "BTRC_WEB_DOM_EVENT_POINTER_MOTION_RELATIVE", "BTRC_WEB_DOM_EVENT_VIEW",
-	"BTRC_WEB_DOM_PICKER_PENDING", "BTRC_WEB_DOM_PICKER_SELECTED", "BTRC_WEB_DOM_PICKER_CANCELLED",
-	"BTRC_WEB_DOM_PICKER_FAILED", "BTRC_WEB_DOM_PICKER_UNAVAILABLE",
-	"btrcWebDomInit", "btrcWebDomShutdown", "btrcWebDomMonotonicNowNs", "btrcWebDomModifierState",
-	"btrcWebDomRequestWake", "btrcWebDomScheduleWakeAt", "btrcWebDomWaitForEvents", "btrcWebDomRequestQuit", "btrcWebDomQuitRequested",
-	"btrcWebDomClipboardWrite", "btrcWebDomClipboardRead", "btrcWebDomClipboardHasText", "btrcWebDomPollEvent",
-	"btrcWebDomEventTarget", "btrcWebDomEventX", "btrcWebDomEventY", "btrcWebDomEventDeltaX",
-	"btrcWebDomEventDeltaY", "btrcWebDomEventButton", "btrcWebDomEventKey", "btrcWebDomEventModifiers",
-	"btrcWebDomEventValue", "btrcWebDomEventIntData", "btrcWebDomEventText",
-	"btrcWebDomEventTimestampNs", "btrcWebDomEventTargetTimestampNs", "btrcWebDomEventSequence",
-	"btrcWebDomMenuCreate", "btrcWebDomMenuAddItem", "btrcWebDomMenuInstallBar",
-	"btrcWebDomMenuShowContext", "btrcWebDomMenuDestroy", "btrcWebDomMenuTriggerShortcut",
-	"btrcWebDomPerformStandardEdit",
-	"btrcWebDomChooseFileSync", "btrcWebDomChooseDirectorySync",
-	"btrcWebDomChooseFileAsync", "btrcWebDomChooseDirectoryAsync",
-	"btrcWebDomPickerState", "btrcWebDomPickerPathCount", "btrcWebDomPickerPathAt",
-	"btrcWebDomPickerError", "btrcWebDomPickerCancel", "btrcWebDomPickerRelease",
-	"btrcWebDomDownloadFile",
-	"btrcWebDomRasterizeText", "btrcWebDomCaptureSetLayerRGBA", "btrcWebDomCaptureClearLayers",
-	"btrcWebDomCaptureElement", "btrcWebDomFreePixels",
-	"btrcWebTelemetryStart", "btrcWebTelemetryStop", "btrcWebTelemetryIsRunning", "btrcWebTelemetryReset",
-	"btrcWebTelemetryPauseWatchdog", "btrcWebTelemetryResumeWatchdog",
-	"btrcWebTelemetrySnapshotJson", "btrcWebTelemetryRecordRafFrame",
-	"BtrcWebDriverCommandFn", "btrcWebDriverStart", "btrcWebDriverStop", "btrcWebDriverIsRunning",
-	"btrcWebDriverCurrentRequest", "btrcWebDriverSetResponse", "btrcWebDriverSendJson",
-	"btrcWebDriverInspectWindowsJson", "btrcWebDriverInjectPointer", "btrcWebDriverInjectScroll",
-	"btrcWebDriverInjectMagnify", "btrcWebDriverInjectTwoFingerTouch", "btrcWebDriverInjectKey",
-	"btrcWebDriverWritePng",
-	"BtrcWebUiDestroyFn", "btrcWebUiDestroyDispatch", "btrcWebUiDrainDestructors", "btrcWebUiPendingDestructorCount"
-]
-read-only-borrows = [
-	"btrcWebDomClipboardWrite.text",
-	"btrcWebDomMenuAddItem.title", "btrcWebDomMenuAddItem.key", "btrcWebDomMenuAddItem.shortcut",
-	"btrcWebDomChooseFileSync.title", "btrcWebDomChooseFileSync.initialDirectory",
-	"btrcWebDomChooseFileSync.defaultName", "btrcWebDomChooseFileSync.filters",
-	"btrcWebDomChooseDirectorySync.title", "btrcWebDomChooseDirectorySync.initialDirectory",
-	"btrcWebDomChooseFileAsync.title", "btrcWebDomChooseFileAsync.initialDirectory",
-	"btrcWebDomChooseFileAsync.defaultName", "btrcWebDomChooseFileAsync.filters",
-	"btrcWebDomChooseDirectoryAsync.title", "btrcWebDomChooseDirectoryAsync.initialDirectory",
-	"btrcWebDomDownloadFile.path",
-	"btrcWebDomRasterizeText.text", "btrcWebDomRasterizeText.family",
-	"btrcWebDomCaptureSetLayerRGBA.pixels",
-	"btrcWebDriverSetResponse.responseJson",
-	"btrcWebDriverSendJson.requestJson",
-	"btrcWebDriverInjectKey.keyName",
-	"btrcWebDriverInjectKey.text",
-	"btrcWebDriverWritePng.path",
-	"btrcWebDriverWritePng.rgba"
-]
-os = ["web"]
-
-[[native.sources]]
-path = "Web/WebDom.c"
-language = "c"
-standard = "c11"
-modules = ["Web.WebApplication", "Web.WebWindow", "Web.WebView", "Web.WebGPUCanvas"]
-os = ["web"]
-
-# The composite views on the web (Web/WebDomViews.h): semantic HTML with
-# ARIA, a recycled <tr> pool for tables, [popover] and <dialog>, and the
-# symbol drawings they show. Web.WebComposites binds them for the provider's
-# toolbar, split layout, table, popover, dialog and tab view modules.
-[[native.bindings]]
-module = "Web.WebComposites"
-header = "Web/WebDomViews.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"BTRC_WEB_DOM_VIEW_HOST_RESIZED", "BTRC_WEB_DOM_VIEW_TOOLBAR_ITEM", "BTRC_WEB_DOM_VIEW_TOOLBAR_TOGGLE", "BTRC_WEB_DOM_VIEW_TOOLBAR_SEARCH",
-	"BTRC_WEB_DOM_VIEW_SPLIT_RESIZED", "BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED", "BTRC_WEB_DOM_VIEW_SPLIT_ITEM", "BTRC_WEB_DOM_VIEW_TABLE_VISIBLE",
-	"BTRC_WEB_DOM_VIEW_TABLE_SELECTION", "BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED", "BTRC_WEB_DOM_VIEW_TABLE_SORT", "BTRC_WEB_DOM_VIEW_TABLE_EXPANDED",
-	"BTRC_WEB_DOM_VIEW_TABLE_EDITED", "BTRC_WEB_DOM_VIEW_TABLE_TOGGLED", "BTRC_WEB_DOM_VIEW_POPOVER_CLOSED", "BTRC_WEB_DOM_VIEW_DIALOG_CLOSED",
-	"BTRC_WEB_DOM_VIEW_TAB_SELECTED", "BTRC_WEB_DOM_VIEW_TAB_CLOSE_REQUESTED", "BTRC_WEB_DOM_VIEW_TAB_MOVED", "BTRC_WEB_DOM_VIEW_TAB_ADD_REQUESTED",
-	"btrcWebDomViewDestroy", "btrcWebDomHostWidth", "btrcWebDomHostHeight",
-	"btrcWebDomToolbarCreate", "btrcWebDomToolbarAddButton", "btrcWebDomToolbarAddToggle", "btrcWebDomToolbarAddMenu", "btrcWebDomToolbarAddSearch",
-	"btrcWebDomToolbarAddSpace", "btrcWebDomToolbarAddSeparator", "btrcWebDomToolbarSetItemEnabled", "btrcWebDomToolbarSetItemChecked",
-	"btrcWebDomToolbarSetItemLabel", "btrcWebDomToolbarSetSearchText", "btrcWebDomToolbarFocusSearch", "btrcWebDomToolbarContentInset",
-	"btrcWebDomSplitCreate", "btrcWebDomSplitPane", "btrcWebDomSplitSetWidths", "btrcWebDomSplitSetCollapsed", "btrcWebDomSplitCollapsed",
-	"btrcWebDomSplitWidth", "btrcWebDomSplitAddItem", "btrcWebDomSplitSelectItem",
-	"btrcWebDomTableCreate", "btrcWebDomTableAddColumn", "btrcWebDomTableSetRowCount", "btrcWebDomTableSetCell", "btrcWebDomTableReloadRows",
-	"btrcWebDomTableSetOutline", "btrcWebDomTableSetSelection", "btrcWebDomTableSelectedCount", "btrcWebDomTableSelected",
-	"btrcWebDomTableScrollToRow", "btrcWebDomTableSetSort",
-	"btrcWebDomPopoverCreate", "btrcWebDomPopoverSetSize", "btrcWebDomPopoverShow", "btrcWebDomPopoverClose",
-	"btrcWebDomDialogCreate", "btrcWebDomDialogSetButtons", "btrcWebDomDialogContent", "btrcWebDomDialogShow", "btrcWebDomDialogClose",
-	"btrcWebDomTabsCreate", "btrcWebDomTabsInsert", "btrcWebDomTabsRemove", "btrcWebDomTabsSelect", "btrcWebDomTabsSetLabel", "btrcWebDomTabsSetAddButton"
-]
-read-only-borrows = [
-	"btrcWebDomToolbarAddButton.label", "btrcWebDomToolbarAddButton.symbol", "btrcWebDomToolbarAddButton.toolTip",
-	"btrcWebDomToolbarAddToggle.label", "btrcWebDomToolbarAddToggle.symbol", "btrcWebDomToolbarAddMenu.label", "btrcWebDomToolbarAddMenu.symbol",
-	"btrcWebDomToolbarAddSearch.placeholder", "btrcWebDomToolbarSetItemLabel.label", "btrcWebDomToolbarSetSearchText.text", "btrcWebDomSplitAddItem.label", "btrcWebDomSplitAddItem.symbol",
-	"btrcWebDomTableAddColumn.title", "btrcWebDomTableSetCell.text", "btrcWebDomTableSetCell.symbol", "btrcWebDomDialogCreate.title",
-	"btrcWebDomDialogSetButtons.primary", "btrcWebDomDialogSetButtons.secondary", "btrcWebDomDialogSetButtons.close",
-	"btrcWebDomTabsInsert.label", "btrcWebDomTabsInsert.symbol", "btrcWebDomTabsSetLabel.label"
-]
-os = ["web"]
-
-[[native.sources]]
-path = "Web/WebDomViews.c"
-language = "c"
-standard = "c11"
-modules = ["Web.WebApplication", "Web.WebComposites"]
-os = ["web"]
-
-[[native.sources]]
-path = "SymbolDrawings.c"
-language = "c"
-standard = "c11"
-modules = ["Web.WebApplication", "Web.WebComposites"]
-os = ["web"]
 
 [[package.providers]]
 module = "AccessibilityBridge"
@@ -2748,6 +3223,31 @@ symbols = [
 read-only-borrows = ["btrcShimTextBytes.text", "btrcShimTextCharacters.text", "btrcShimAccessibilityAdd.label", "btrcShimAccessibilityAdd.value", "btrcShimAccessibilityAdd.hint", "btrcShimAccessibilityAnnounce.text", "btrcShimWindowDeliverText.text", "btrcShimWindowDeliverComposition.text", "btrcShimWindowDeliverCommand.name", "btrcShimWindowDeliverKey.characters"]
 os = ["linux", "windows", "android", "ios"]
 
+# Static names, and the reading the last btrcShimAccessibilityRead filled.
+[native.bindings.copied-results.btrcShimAccessibilityPlatformName]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.copied-results.btrcShimAccessibilityReadRole]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.copied-results.btrcShimAccessibilityReadSubrole]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.copied-results.btrcShimAccessibilityReadLabel]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.copied-results.btrcShimAccessibilityReadValue]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.copied-results.btrcShimTextInputPlatformName]
+kind = "string"
+lifetime = "static"
+
 [[native.sources]]
 path = "Shim/ShimAccessibility.c"
 language = "c"
@@ -2755,44 +3255,69 @@ standard = "c11"
 modules = ["Shim.Shim", "Shim.ShimAccessibility"]
 os = ["linux", "windows", "android", "ios"]
 
+# Drawn elements exposed to NSAccessibility as NSAccessibilityElement
+# subclasses (AccessibilityProvider); the NSAccessibility protocol handle
+# reads the view's tree back the way the accessibility server does.
 [[native.bindings]]
 module = "MacOS.AppKitAccessibility"
-header = "MacOS/AppKitAccessibility.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
-	"+[NSThread isMainThread]",
-	"+[BtrcAccessibilityHost new]", "-[BtrcAccessibilityHost setTarget:]", "-[BtrcAccessibilityHost target]", "-[BtrcAccessibilityHost setAction:]", "-[BtrcAccessibilityHost action]",
-	"-[BtrcAccessibilityHost attachToView:]", "-[BtrcAccessibilityHost begin]",
-	"-[BtrcAccessibilityHost addKey:parent:role:label:value:hint:x:y:width:height:state:minimum:maximum:current:]",
-	"-[BtrcAccessibilityHost commit]", "-[BtrcAccessibilityHost announce:assertive:]", "-[BtrcAccessibilityHost takeAction]",
-	"-[BtrcAccessibilityHost actionKey]", "-[BtrcAccessibilityHost actionKind]", "-[BtrcAccessibilityHost detach]",
-	"-[BtrcAccessibilityHost exposedCount]", "-[BtrcAccessibilityHost exposedRole:]", "-[BtrcAccessibilityHost exposedSubrole:]",
-	"-[BtrcAccessibilityHost exposedLabel:]", "-[BtrcAccessibilityHost exposedValue:]", "-[BtrcAccessibilityHost exposedDepth:]",
-	"-[BtrcAccessibilityHost exposedEnabled:]", "-[BtrcAccessibilityHost exposedFocused:]", "-[BtrcAccessibilityHost exposedX:]",
-	"-[BtrcAccessibilityHost exposedY:]", "-[BtrcAccessibilityHost exposedWidth:]", "-[BtrcAccessibilityHost exposedHeight:]",
-	"-[BtrcAccessibilityHost exposedPerform:action:]", "-[BtrcAccessibilityHost exposedKeyAtX:y:]"
+	"+[NSThread isMainThread]", "+[NSApplication sharedApplication]",
+	"-[NSAccessibilityElement init]", "-[NSAccessibilityElement accessibilityFrame]", "-[NSAccessibilityElement accessibilityParent]",
+	"-[NSAccessibilityElement accessibilityChildren]", "-[NSAccessibilityElement isAccessibilityElement]",
+	"-[NSAccessibilityElement isAccessibilityEnabled]", "-[NSAccessibilityElement isAccessibilityFocused]",
+	"-[NSAccessibilityElement isAccessibilitySelected]", "-[NSAccessibilityElement isAccessibilityExpanded]",
+	"-[NSAccessibilityElement accessibilityValue]", "-[NSAccessibilityElement accessibilityMinValue]", "-[NSAccessibilityElement accessibilityMaxValue]",
+	"-[NSAccessibilityElement accessibilityPerformPress]", "-[NSAccessibilityElement accessibilityPerformIncrement]",
+	"-[NSAccessibilityElement accessibilityPerformDecrement]", "-[NSAccessibilityElement accessibilityPerformCancel]",
+	"-[NSAccessibilityElement setAccessibilityFocused:]", "-[NSAccessibilityElement isAccessibilitySelectorAllowed:]",
+	"-[NSAccessibilityElement accessibilityHitTest:]",
+	"-[NSAccessibilityElement setAccessibilityRole:]", "-[NSAccessibilityElement setAccessibilitySubrole:]",
+	"-[NSAccessibilityElement setAccessibilityLabel:]", "-[NSAccessibilityElement setAccessibilityHelp:]",
+	"-[NSAccessibility accessibilityChildren]", "-[NSAccessibility accessibilityRole]", "-[NSAccessibility accessibilitySubrole]",
+	"-[NSAccessibility accessibilityLabel]", "-[NSAccessibility accessibilityValue]", "-[NSAccessibility isAccessibilityEnabled]",
+	"-[NSAccessibility isAccessibilityFocused]", "-[NSAccessibility accessibilityFrame]", "-[NSAccessibility accessibilityPerformPress]",
+	"-[NSAccessibility accessibilityPerformIncrement]", "-[NSAccessibility accessibilityPerformDecrement]",
+	"-[NSAccessibility accessibilityPerformCancel]", "-[NSAccessibility setAccessibilityFocused:]", "-[NSObject accessibilityHitTest:]",
+	"-[NSObject description]", "-[NSNumber stringValue]",
+	"-[NSView accessibilityChildren]", "-[NSView setAccessibilityChildren:]", "-[NSView window]", "-[NSView isFlipped]", "-[NSView bounds]",
+	"+[NSMutableArray new]", "-[NSMutableArray addObject:]", "-[NSMutableArray removeAllObjects]",
+	"+[NSArray arrayWithArray:]", "-[NSArray isEqualToArray:]", "-[NSArray count]", "-[NSArray objectAtIndex:]",
+	"+[NSNumber numberWithInt:]", "+[NSNumber numberWithInteger:]", "+[NSNumber numberWithDouble:]",
+	"+[NSMutableDictionary new]", "-[NSMutableDictionary setValue:forKey:]", "NSStringFromSelector",
+	"NSAccessibilityPostNotification", "NSAccessibilityPostNotificationWithUserInfo", "NSAccessibilityFrameInView",
+	"NSAccessibilityValueChangedNotification", "NSAccessibilityFocusedUIElementChangedNotification",
+	"NSAccessibilityUIElementDestroyedNotification", "NSAccessibilityLayoutChangedNotification",
+	"NSAccessibilityAnnouncementRequestedNotification", "NSAccessibilityAnnouncementKey", "NSAccessibilityPriorityKey",
+	"NSAccessibilityPriorityHigh", "NSAccessibilityPriorityMedium",
+	"NSAccessibilityButtonRole", "NSAccessibilityCheckBoxRole", "NSAccessibilityRadioButtonRole", "NSAccessibilitySliderRole",
+	"NSAccessibilityStaticTextRole", "NSAccessibilityTextFieldRole", "NSAccessibilityLinkRole", "NSAccessibilityImageRole",
+	"NSAccessibilityListRole", "NSAccessibilityGroupRole", "NSAccessibilityTabGroupRole", "NSAccessibilityMenuItemRole",
+	"NSAccessibilityScrollAreaRole", "NSAccessibilityProgressIndicatorRole",
+	"NSAccessibilitySwitchSubrole", "NSAccessibilityTabButtonSubrole", "NSAccessibilityDialogSubrole"
 ]
 os = ["macos"]
 
-[native.bindings.callbacks."-[BtrcAccessibilityHost setTarget:].target"]
-interface = "IAppKitAccessibilityActions"
-lifetime = "stored"
+[native.bindings.callbacks."-[NSAccessibilityElement init].self"]
+interface = "IAppKitAccessibleElement"
+lifetime = "instantiated"
+scope = "instance"
 failure = "abort"
 executor = "caller"
-unregister = "-[BtrcAccessibilityHost setTarget:]"
-slot-getter = "-[BtrcAccessibilityHost target]"
-action-setter = "-[BtrcAccessibilityHost setAction:]"
-action-getter = "-[BtrcAccessibilityHost action]"
-activation-failure = "abort"
-cancellation = "entry-barrier"
-
-[[native.sources]]
-path = "MacOS/AppKitAccessibility.m"
-language = "objective-c"
-standard = "c11"
-modules = ["MacOS.AppKitAccessibility"]
-os = ["macos"]
+superclass = "NSAccessibilityElement"
+overrides = [
+	"-[NSAccessibilityElement accessibilityFrame]", "-[NSAccessibilityElement accessibilityParent]",
+	"-[NSAccessibilityElement accessibilityChildren]", "-[NSAccessibilityElement isAccessibilityElement]",
+	"-[NSAccessibilityElement isAccessibilityEnabled]", "-[NSAccessibilityElement isAccessibilityFocused]",
+	"-[NSAccessibilityElement isAccessibilitySelected]", "-[NSAccessibilityElement isAccessibilityExpanded]",
+	"-[NSAccessibilityElement accessibilityValue]", "-[NSAccessibilityElement accessibilityMinValue]", "-[NSAccessibilityElement accessibilityMaxValue]",
+	"-[NSAccessibilityElement accessibilityPerformPress]", "-[NSAccessibilityElement accessibilityPerformIncrement]",
+	"-[NSAccessibilityElement accessibilityPerformDecrement]", "-[NSAccessibilityElement accessibilityPerformCancel]",
+	"-[NSAccessibilityElement setAccessibilityFocused:]", "-[NSAccessibilityElement isAccessibilitySelectorAllowed:]",
+	"-[NSAccessibilityElement accessibilityHitTest:]"
+]
 
 [[package.providers]]
 module = "TextInputBridge"
@@ -2809,42 +3334,53 @@ module = "TextInputBridge"
 implementation = "Web.WebTextInputProvider"
 os = ["web"]
 
+# Text input for a view that draws its own text: a transparent NSView
+# subclass over the host that adopts NSTextInputClient (TextInputProvider).
 [[native.bindings]]
 module = "MacOS.AppKitTextInput"
-header = "MacOS/AppKitTextInput.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
 	"+[NSThread isMainThread]",
-	"+[BtrcTextInputView new]", "-[BtrcTextInputView setTarget:]", "-[BtrcTextInputView target]", "-[BtrcTextInputView setAction:]", "-[BtrcTextInputView action]",
-	"-[BtrcTextInputView attachToView:]", "-[BtrcTextInputView detach]", "-[BtrcTextInputView activate]", "-[BtrcTextInputView deactivate]",
-	"-[BtrcTextInputView isActive]", "-[BtrcTextInputView setCaretX:y:width:height:]", "-[BtrcTextInputView takeEvent]",
-	"-[BtrcTextInputView eventKind]", "-[BtrcTextInputView eventText]", "-[BtrcTextInputView eventSelectionStart]", "-[BtrcTextInputView eventSelectionLength]",
-	"-[BtrcTextInputView sendInsert:]", "-[BtrcTextInputView sendMarked:selectionStart:length:]", "-[BtrcTextInputView sendUnmark]",
-	"-[BtrcTextInputView sendCommand:]", "-[BtrcTextInputView sendKeyCharacters:keyCode:]",
-	"-[BtrcTextInputView caretScreenX]", "-[BtrcTextInputView caretScreenY]", "-[BtrcTextInputView caretScreenHeight]",
-	"BtrcTextInputInsert", "BtrcTextInputMarked", "BtrcTextInputCommand"
+	"-[NSView initWithFrame:]", "-[NSView isFlipped]", "-[NSView acceptsFirstResponder]", "-[NSView hitTest:]", "-[NSView keyDown:]",
+	"-[NSTextInputClient insertText:replacementRange:]", "-[NSTextInputClient doCommandBySelector:]",
+	"-[NSTextInputClient setMarkedText:selectedRange:replacementRange:]", "-[NSTextInputClient unmarkText]",
+	"-[NSTextInputClient selectedRange]", "-[NSTextInputClient markedRange]", "-[NSTextInputClient hasMarkedText]",
+	"-[NSTextInputClient attributedSubstringForProposedRange:actualRange:]", "-[NSTextInputClient validAttributesForMarkedText]",
+	"-[NSTextInputClient firstRectForCharacterRange:actualRange:]", "-[NSTextInputClient characterIndexForPoint:]",
+	"-[NSView bounds]", "-[NSView setAutoresizingMask:]", "NSViewWidthSizable", "NSViewHeightSizable",
+	"-[NSView addSubview:]", "-[NSView removeFromSuperview]", "-[NSView window]", "-[NSView inputContext]", "-[NSView convertRect:toView:]",
+	"-[NSView interpretKeyEvents:]", "-[NSTextInputContext discardMarkedText]", "-[NSTextInputContext invalidateCharacterCoordinates]",
+	"-[NSWindow makeFirstResponder:]", "-[NSWindow firstResponder]", "-[NSWindow convertRectToScreen:]", "-[NSWindow windowNumber]",
+	"+[NSArray array]", "+[NSArray arrayWithObject:]", "-[NSAttributedString initWithString:]", "-[NSAttributedString string]",
+	"-[NSString length]", "-[NSString substringWithRange:]", "-[NSString substringToIndex:]",
+	"-[NSString rangeOfComposedCharacterSequencesForRange:]", "-[NSString rangeOfComposedCharacterSequenceAtIndex:]",
+	"-[NSString lengthOfBytesUsingEncoding:]", "NSUTF8StringEncoding", "NSNotFound", "NSStringFromSelector", "sel_registerName",
+	"+[NSEvent keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:]",
+	"NSEventTypeKeyDown", "+[NSProcessInfo processInfo]", "-[NSProcessInfo systemUptime]"
 ]
+text-parameters = ["sel_registerName.str"]
+# The input method passes a nullable NSRangePointer for the range it was
+# answered; the receiver returns it beside the result.
+output-parameters = ["-[NSTextInputClient attributedSubstringForProposedRange:actualRange:].actualRange", "-[NSTextInputClient firstRectForCharacterRange:actualRange:].actualRange"]
 os = ["macos"]
 
-[native.bindings.callbacks."-[BtrcTextInputView setTarget:].target"]
-interface = "IAppKitTextInputEvents"
-lifetime = "stored"
+[native.bindings.callbacks."-[NSView initWithFrame:].self"]
+interface = "IAppKitTextInputView"
+lifetime = "instantiated"
+scope = "instance"
 failure = "abort"
 executor = "caller"
-unregister = "-[BtrcTextInputView setTarget:]"
-slot-getter = "-[BtrcTextInputView target]"
-action-setter = "-[BtrcTextInputView setAction:]"
-action-getter = "-[BtrcTextInputView action]"
-activation-failure = "abort"
-cancellation = "entry-barrier"
-
-[[native.sources]]
-path = "MacOS/AppKitTextInput.m"
-language = "objective-c"
-standard = "c11"
-modules = ["MacOS.AppKitTextInput"]
-os = ["macos"]
+superclass = "NSView"
+methods = [
+	"-[NSTextInputClient insertText:replacementRange:]", "-[NSTextInputClient doCommandBySelector:]",
+	"-[NSTextInputClient setMarkedText:selectedRange:replacementRange:]", "-[NSTextInputClient unmarkText]",
+	"-[NSTextInputClient selectedRange]", "-[NSTextInputClient markedRange]", "-[NSTextInputClient hasMarkedText]",
+	"-[NSTextInputClient attributedSubstringForProposedRange:actualRange:]", "-[NSTextInputClient validAttributesForMarkedText]",
+	"-[NSTextInputClient firstRectForCharacterRange:actualRange:]", "-[NSTextInputClient characterIndexForPoint:]"
+]
+overrides = ["-[NSView isFlipped]", "-[NSView acceptsFirstResponder]", "-[NSView hitTest:]", "-[NSView keyDown:]"]
 
 # iOS and iPadOS: GCMouse gives the locked pointer's movement (IOS/UIKitShim.m).
 [[native.frameworks]]
@@ -2864,7 +3400,8 @@ module = "MacOS.MacOSCanvas2DView"
 header = "MacOS/AppKitCanvas.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[NSThread isMainThread]", "+[BTRCCanvasView makeView]", "-[BTRCCanvasView beginDrawing]", "-[BTRCCanvasView addNumber:]", "-[BTRCCanvasView addImage:width:height:]", "-[BTRCCanvasView endDrawing]"]
+symbols = ["+[NSThread isMainThread]", "+[BTRCCanvasView makeView]", "-[BTRCCanvasView beginDrawing]", "-[BTRCCanvasView addNumber:]", "-[BTRCCanvasView addImage:count:width:height:]", "-[BTRCCanvasView endDrawing]"]
+span-parameters = ["-[BTRCCanvasView addImage:count:width:height:].rgba:count"]
 os = ["macos"]
 
 [[native.sources]]
@@ -2971,32 +3508,6 @@ module = "Canvas2DView"
 implementation = "Web.WebCanvas2DView"
 os = ["web"]
 
-[[native.bindings]]
-module = "Web.WebCanvas2DView"
-header = "Web/WebDomCanvas2D.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"btrcWebDomCanvas2DCreate", "btrcWebDomCanvas2DRelease", "btrcWebDomCanvas2DBegin",
-	"btrcWebDomCanvas2DNumber", "btrcWebDomCanvas2DImage", "btrcWebDomCanvas2DEnd"
-]
-read-only-borrows = ["btrcWebDomCanvas2DImage.rgba"]
-os = ["web"]
-
-[[native.sources]]
-path = "Web/WebDomCanvas2D.c"
-language = "c"
-standard = "c11"
-modules = ["Web.WebCanvas2DView"]
-os = ["web"]
-
-[[native.sources]]
-path = "Canvas2DList.c"
-language = "c"
-standard = "c11"
-modules = ["Web.WebCanvas2DView"]
-os = ["web"]
-
 # Native translucent materials (MaterialView): AppKit's on macOS. The shim
 # platforms put the system's material beneath the window's drawn content and
 # present that content with premultiplied alpha (Shim/Material.h): UIKit's
@@ -3026,30 +3537,16 @@ implementation = "Unavailable.MaterialViewProvider"
 os = ["windows"]
 
 [[native.bindings]]
-module = "Web.WebMaterialView"
-header = "Web/WebDomMaterial.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"btrcWebDomMaterialLimitation", "btrcWebDomMaterialCreate", "btrcWebDomMaterialRelease",
-	"btrcWebDomMaterialSetTint", "btrcWebDomMaterialSetCornerRadius"
-]
-os = ["web"]
-
-[[native.sources]]
-path = "Web/WebDomMaterial.c"
-language = "c"
-standard = "c11"
-modules = ["Web.WebMaterialView"]
-os = ["web"]
-
-[[native.bindings]]
 module = "Shim.ShimMaterialView"
 header = "Shim/Material.h"
 language = "c"
 standard = "c11"
 symbols = ["btrcShimMaterialLimitation", "btrcShimMaterialCreate", "btrcShimMaterialIsGlass", "btrcShimMaterialSetTint", "btrcShimMaterialSetCornerRadius"]
 os = ["ios", "linux", "android"]
+
+[native.bindings.copied-results.btrcShimMaterialLimitation]
+kind = "string"
+lifetime = "static"
 
 [[native.sources]]
 modules = ["Shim.ShimMaterialView"]
@@ -3072,20 +3569,57 @@ language = "c"
 standard = "c11"
 os = ["android"]
 
+# System materials (MacOS/MacOSMaterialView.btrc): NSGlassEffectView on
+# macOS 26 and later, else NSVisualEffectView. Backdrops subclass the material
+# to refuse hit tests; a toolbar group's content view subclasses NSView to
+# draw top-down.
 [[native.bindings]]
 module = "MacOS.MacOSMaterialView"
-header = "MacOS/AppKitMaterial.h"
+header = "MacOS/QuartzCore.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[BTRCMaterialHost makeToolbarGroup]", "-[BTRCMaterialHost toolbarContent]", "+[BTRCMaterialHost makeViewWithKind:]", "+[BTRCMaterialHost showThrough:]", "-[BTRCMaterialHost isGlass]", "-[BTRCMaterialHost setTintRed:green:blue:alpha:]", "-[BTRCMaterialHost setMaterialCornerRadius:]"]
+symbols = [
+	"+[NSThread isMainThread]", "+[NSProcessInfo processInfo]", "-[NSProcessInfo isOperatingSystemAtLeastVersion:]", "NSOperatingSystemVersion",
+	"+[NSGlassEffectView new]", "-[NSGlassEffectView initWithFrame:]", "-[NSGlassEffectView hitTest:]",
+	"-[NSGlassEffectView setContentView:]", "-[NSGlassEffectView setCornerRadius:]", "-[NSGlassEffectView setTintColor:]",
+	"+[NSVisualEffectView new]", "-[NSVisualEffectView initWithFrame:]", "-[NSVisualEffectView hitTest:]",
+	"-[NSVisualEffectView setMaterial:]", "-[NSVisualEffectView setBlendingMode:]", "-[NSVisualEffectView setState:]",
+	"NSVisualEffectMaterialUnderWindowBackground", "NSVisualEffectMaterialSidebar", "NSVisualEffectMaterialTitlebar", "NSVisualEffectMaterialPopover", "NSVisualEffectMaterialSheet",
+	"NSVisualEffectBlendingModeBehindWindow", "NSVisualEffectBlendingModeWithinWindow", "NSVisualEffectStateFollowsWindowActiveState", "NSVisualEffectStateActive",
+	"-[NSView initWithFrame:]", "-[NSView isFlipped]", "-[NSView bounds]", "-[NSView setFrame:]", "-[NSView addSubview:]",
+	"-[NSView setAutoresizingMask:]", "NSViewWidthSizable", "NSViewHeightSizable", "-[NSView setWantsLayer:]", "-[NSView layer]",
+	"-[NSView setPostsFrameChangedNotifications:]", "NSViewFrameDidChangeNotification",
+	"+[NSColor colorWithSRGBRed:green:blue:alpha:]", "-[CALayer setCornerRadius:]", "-[CALayer setMasksToBounds:]", "-[CALayer setOpaque:]"
+]
+main-thread-globals = ["NSViewFrameDidChangeNotification"]
 os = ["macos"]
 
-[[native.sources]]
-modules = ["MacOS.MacOSMaterialView"]
-path = "MacOS/AppKitMaterial.m"
-language = "objective-c"
-standard = "c11"
-os = ["macos"]
+[native.bindings.callbacks."-[NSGlassEffectView initWithFrame:].self"]
+interface = "IAppKitPassiveGlass"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSGlassEffectView"
+overrides = ["-[NSGlassEffectView hitTest:]"]
+
+[native.bindings.callbacks."-[NSVisualEffectView initWithFrame:].self"]
+interface = "IAppKitPassiveEffect"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSVisualEffectView"
+overrides = ["-[NSVisualEffectView hitTest:]"]
+
+[native.bindings.callbacks."-[NSView initWithFrame:].self"]
+interface = "IAppKitFlippedContent"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSView"
+overrides = ["-[NSView isFlipped]"]
 
 [[native.bindings]]
 module = "Clipboard"
@@ -3162,43 +3696,100 @@ language = "c"
 standard = "c11"
 os = ["android"]
 
+# RecycledViewList over a view-based NSTableView (MacOSRecycledTable): the
+# scroll view and cells are AppKit subclasses with admitted overrides, and one
+# NSObject subclass is the table's data source and delegate.
 [[native.bindings]]
 module = "MacOS.MacOSRecycledTable"
-header = "MacOS/AppKitRecycledTable.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
-	"+[NSThread isMainThread]",
-	"+[BTRCRecycledTable new]", "-[BTRCRecycledTable setTarget:]", "-[BTRCRecycledTable target]", "-[BTRCRecycledTable setAction:]", "-[BTRCRecycledTable action]",
-	"-[BTRCRecycledTable view]", "-[BTRCRecycledTable setRowCount:]", "-[BTRCRecycledTable reloadRowsFrom:count:]", "-[BTRCRecycledTable insertRowsAt:count:]",
-	"-[BTRCRecycledTable removeRowsAt:count:]", "-[BTRCRecycledTable moveRowFrom:to:]", "-[BTRCRecycledTable scrollToRow:alignment:]",
-	"-[BTRCRecycledTable layoutRows]", "-[BTRCRecycledTable setPreferredWidth:height:]", "-[BTRCRecycledTable firstVisibleRow]", "-[BTRCRecycledTable endVisibleRow]", "-[BTRCRecycledTable noteHeightChangedForRow:]",
-	"-[BTRCRecycledTable accessibleRowCount]", "-[BTRCRecycledTable rowCount]", "-[BTRCRecycledTable cellView:]", "-[BTRCRecycledTable takeRequest]",
-	"-[BTRCRecycledTable requestCell]", "-[BTRCRecycledTable requestRow]", "-[BTRCRecycledTable requestKind]", "-[BTRCRecycledTable requestWidth]",
-	"-[BTRCRecycledTable requestHeight]", "-[BTRCRecycledTable answerKind:]", "-[BTRCRecycledTable answerHeight:]", "-[BTRCRecycledTable close]",
-	"BtrcRecycledRequestKind", "BtrcRecycledRequestHeight", "BtrcRecycledRequestCreate", "BtrcRecycledRequestBind", "BtrcRecycledRequestUnbind",
-	"BtrcRecycledRequestLayout"
+	"+[NSThread isMainThread]", "-[NSObject init]",
+	"-[NSScrollView initWithFrame:]", "-[NSScrollView layout]", "-[NSScrollView viewDidMoveToWindow]",
+	"-[NSTableCellView initWithFrame:]", "-[NSTableCellView isFlipped]", "-[NSTableCellView viewDidMoveToWindow]", "-[NSTableCellView setFrameSize:]",
+	"-[NSTableViewDataSource numberOfRowsInTableView:]", "-[NSTableViewDelegate tableView:heightOfRow:]",
+	"-[NSTableViewDelegate tableView:viewForTableColumn:row:]", "-[NSTableViewDelegate tableView:didAddRowView:forRow:]",
+	"-[NSTableViewDelegate tableView:didRemoveRowView:forRow:]",
+	"-[NSScrollView setHasVerticalScroller:]", "-[NSScrollView setHasHorizontalScroller:]", "-[NSScrollView setAutohidesScrollers:]",
+	"-[NSScrollView setAutomaticallyAdjustsContentInsets:]", "-[NSScrollView setDrawsBackground:]", "-[NSScrollView setDocumentView:]",
+	"-[NSScrollView contentSize]", "-[NSScrollView contentView]", "-[NSScrollView reflectScrolledClipView:]",
+	"-[NSScrollView layoutSubtreeIfNeeded]", "-[NSScrollView window]", "-[NSScrollView setNeedsLayout:]",
+	"-[NSScrollView widthAnchor]", "-[NSScrollView heightAnchor]",
+	"-[NSLayoutDimension constraintLessThanOrEqualToConstant:]", "-[NSLayoutDimension constraintGreaterThanOrEqualToConstant:]",
+	"-[NSLayoutConstraint setPriority:]", "-[NSLayoutConstraint setConstant:]", "-[NSLayoutConstraint setActive:]",
+	"-[NSClipView bounds]", "-[NSClipView scrollToPoint:]",
+	"-[NSTableView initWithFrame:]", "-[NSTableView addTableColumn:]", "-[NSTableView setHeaderView:]", "-[NSTableView setColumnAutoresizingStyle:]",
+	"-[NSTableView setIntercellSpacing:]", "-[NSTableView setStyle:]", "-[NSTableView setBackgroundColor:]", "-[NSTableView setUsesAutomaticRowHeights:]",
+	"-[NSTableView setAccessibilityLabel:]", "-[NSTableView setDataSource:]", "-[NSTableView setDelegate:]", "-[NSTableView reloadData]",
+	"-[NSTableView viewAtColumn:row:makeIfNecessary:]", "-[NSTableView rectOfRow:]", "-[NSTableView rowAtPoint:]", "-[NSTableView visibleRect]",
+	"-[NSTableView frame]", "-[NSTableView rowsInRect:]", "-[NSTableView layoutSubtreeIfNeeded]",
+	"-[NSTableView enumerateAvailableRowViewsUsingBlock:]", "-[NSTableView noteHeightOfRowsWithIndexesChanged:]",
+	"-[NSTableView reloadDataForRowIndexes:columnIndexes:]", "-[NSTableView insertRowsAtIndexes:withAnimation:]",
+	"-[NSTableView removeRowsAtIndexes:withAnimation:]", "-[NSTableView moveRowAtIndex:toIndex:]",
+	"-[NSTableView accessibilityRowCount]", "-[NSTableView accessibilityRows]",
+	"NSTableViewUniformColumnAutoresizingStyle", "NSTableViewStylePlain", "NSTableViewAnimationEffectNone",
+	"-[NSTableColumn initWithIdentifier:]", "-[NSTableColumn setResizingMask:]", "-[NSTableColumn width]", "-[NSTableColumn setWidth:]",
+	"NSTableColumnAutoresizingMask", "-[NSTableRowView numberOfColumns]", "-[NSTableRowView viewAtColumn:]",
+	"-[NSView frame]", "-[NSView superview]", "-[NSView removeFromSuperview]", "-[NSView window]", "-[NSWindow setAcceptsMouseMovedEvents:]",
+	"+[NSColor clearColor]", "+[NSMutableIndexSet new]", "-[NSMutableIndexSet addIndex:]", "-[NSMutableIndexSet removeAllIndexes]",
+	"-[NSIndexSet count]", "+[NSIndexSet indexSetWithIndex:]", "+[NSIndexSet indexSetWithIndexes:]", "+[NSIndexSet indexSetWithIndexesInRange:]",
+	"-[NSArray count]", "+[NSTimer scheduledTimerWithTimeInterval:repeats:block:]", "-[NSTimer invalidate]"
 ]
 os = ["macos"]
 
-[native.bindings.callbacks."-[BTRCRecycledTable setTarget:].target"]
-interface = "IAppKitRecycledTableRequests"
+[native.bindings.callbacks."-[NSScrollView initWithFrame:].self"]
+interface = "IAppKitRecycledScroll"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSScrollView"
+overrides = ["-[NSScrollView layout]", "-[NSScrollView viewDidMoveToWindow]"]
+cancellation = "entry-barrier"
+super-admission = { "-[NSScrollView layout]" = { before = "beforeLayout", after = "afterLayout" }, "-[NSScrollView viewDidMoveToWindow]" = { before = "beforeViewDidMoveToWindow", after = "afterViewDidMoveToWindow" } }
+
+[native.bindings.callbacks."-[NSTableCellView initWithFrame:].self"]
+interface = "IAppKitRecycledCell"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSTableCellView"
+overrides = ["-[NSTableCellView isFlipped]", "-[NSTableCellView viewDidMoveToWindow]", "-[NSTableCellView setFrameSize:]"]
+cancellation = "entry-barrier"
+super-admission = { "-[NSTableCellView isFlipped]" = { before = "beforeIsFlipped", after = "afterIsFlipped", refused-result = true }, "-[NSTableCellView viewDidMoveToWindow]" = { before = "beforeViewDidMoveToWindow", after = "afterViewDidMoveToWindow" }, "-[NSTableCellView setFrameSize:]" = { before = "beforeSetFrameSize", after = "afterSetFrameSize" } }
+
+# The data source and delegate adopt both table protocols; the table is
+# handed them as protocol inputs through checked casts.
+[native.bindings.callbacks."-[NSObject init].self"]
+interface = "IAppKitRecycledTableSource"
+lifetime = "instantiated"
+scope = "instance"
+failure = "abort"
+executor = "caller"
+superclass = "NSObject"
+methods = [
+	"-[NSTableViewDataSource numberOfRowsInTableView:]", "-[NSTableViewDelegate tableView:heightOfRow:]",
+	"-[NSTableViewDelegate tableView:viewForTableColumn:row:]", "-[NSTableViewDelegate tableView:didAddRowView:forRow:]",
+	"-[NSTableViewDelegate tableView:didRemoveRowView:forRow:]"
+]
+method-names = { "-[NSTableViewDelegate tableView:heightOfRow:]" = "heightOfRow", "-[NSTableViewDelegate tableView:viewForTableColumn:row:]" = "viewForRow", "-[NSTableViewDelegate tableView:didAddRowView:forRow:]" = "didAddRowView", "-[NSTableViewDelegate tableView:didRemoveRowView:forRow:]" = "didRemoveRowView" }
+
+[native.bindings.callbacks."-[NSTableView enumerateAvailableRowViewsUsingBlock:].handler"]
+interface = "IAppKitRowViewVisitor"
+lifetime = "call"
+failure = "abort"
+executor = "caller"
+
+[native.bindings.callbacks."+[NSTimer scheduledTimerWithTimeInterval:repeats:block:].block"]
+interface = "IAppKitRowHeightFlush"
 lifetime = "stored"
 failure = "abort"
 executor = "caller"
-unregister = "-[BTRCRecycledTable setTarget:]"
-slot-getter = "-[BTRCRecycledTable target]"
-action-setter = "-[BTRCRecycledTable setAction:]"
-action-getter = "-[BTRCRecycledTable action]"
+unregister = "-[NSTimer invalidate]"
 activation-failure = "abort"
 cancellation = "entry-barrier"
-
-[[native.sources]]
-modules = ["MacOS.MacOSRecycledTable"]
-path = "MacOS/AppKitRecycledTable.m"
-language = "objective-c"
-standard = "c11"
-os = ["macos"]
 
 # The Linux toolkit modules (docs/design/native-and-themed-ui.md, section 8):
 # shared libraries the link plan builds beside the program, which the shim's

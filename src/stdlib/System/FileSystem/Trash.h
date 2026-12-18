@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - declares the result each system's btrcMoveToTrash returns, which Portable.TrashProvider binds. */
 #ifndef BTRC_FILESYSTEM_TRASH_H
 #define BTRC_FILESYSTEM_TRASH_H
 

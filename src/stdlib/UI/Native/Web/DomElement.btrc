@@ -1,0 +1,1617 @@
+//! The web provider's elements. A `DomElement` is one element of the page
+//! with the state the provider reads back, the styles and attributes its
+//! views set, and the listeners that turn the element's browser events into
+//! `WebDocument` events. Elements are found by their `WebDocument` id, so
+//! modules that only keep ids reach the same element.
+//!
+//!     var button = DomElement.create(BTRC_WEB_DOM_ELEMENT_BUTTON, "Save");
+//!     button.setRect(16.0, 16.0, 96.0, 32.0);
+//!     window.appendChild(button.id());
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.Media.Image;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+
+/// How many children one element keeps; more are refused.
+const int DOM_MAX_CHILDREN = 256;
+
+/// The largest image or canvas side the provider draws, in pixels.
+const int DOM_MAX_RASTER_SIDE = 4096;
+
+/// How many contacts one touch event reports.
+const int DOM_TOUCH_CONTACT_LIMIT = 24;
+
+// What a listener reports. Each element listens once per event type.
+const int DOM_ON_POINTER_MOVE = 0;
+const int DOM_ON_POINTER_DOWN = 1;
+const int DOM_ON_POINTER_UP = 2;
+const int DOM_ON_POINTER_ENTER = 3;
+const int DOM_ON_POINTER_LEAVE = 4;
+const int DOM_ON_WHEEL = 5;
+const int DOM_ON_GESTURE_START = 6;
+const int DOM_ON_GESTURE_CHANGE = 7;
+const int DOM_ON_GESTURE_END = 8;
+const int DOM_ON_TOUCH_START = 9;
+const int DOM_ON_TOUCH_MOVE = 10;
+const int DOM_ON_TOUCH_END = 11;
+const int DOM_ON_TOUCH_CANCEL = 12;
+const int DOM_ON_BUTTON_CLICK = 13;
+const int DOM_ON_SWITCH_CHANGE = 14;
+const int DOM_ON_TEXT_INPUT = 15;
+const int DOM_ON_TEXT_KEY = 16;
+const int DOM_ON_TEXT_BLUR = 17;
+const int DOM_ON_SLIDER_KEY = 18;
+const int DOM_ON_SLIDER_INPUT = 19;
+const int DOM_ON_SLIDER_CHANGE = 20;
+const int DOM_ON_SLIDER_DOUBLE_CLICK = 21;
+const int DOM_ON_SLIDER_POINTER_DOWN = 22;
+const int DOM_ON_SELECT_CHANGE = 23;
+const int DOM_ON_SCROLL = 24;
+const int DOM_ON_SEGMENT_CLICK = 25;
+
+/// CSS text for the numbers and colors the provider writes into styles.
+class WebCss {
+	/// A CSS number with at most four decimals and no exponent, which
+	/// `%g` would write for large values.
+	public static string number(double value) {
+		if (!(value == value) || value > 1000000000000.0 || value < -1000000000000.0) { return "0"; }
+		bool negative = value < 0.0;
+		double magnitude = negative ? -value : value;
+		long long scaled = (long long)(magnitude * 10000.0 + 0.5);
+		long long whole = scaled / 10000LL;
+		long long fraction = scaled % 10000LL;
+		string text = f"{whole}";
+		if (fraction != 0LL) {
+			string digits = f"{fraction + 10000LL}".substring(1, 5);
+			while (digits.length > 0 && digits.charAt(digits.length - 1) == '0') {
+				digits = digits.substring(0, digits.length - 1);
+			}
+			text = f"{text}.{digits}";
+		}
+		return negative && scaled != 0LL ? f"-{text}" : text;
+	}
+
+	/// `value` CSS pixels, as `12.5px`.
+	public static string px(double value) { return f"{WebCss.number(value)}px"; }
+
+	/// Clamps a color channel to 0 through 255.
+	public static int channel(int value) {
+		if (value < 0) { return 0; }
+		return value > 255 ? 255 : value;
+	}
+
+	/// `rgba(r,g,b,a)` with alpha scaled from 0 to 255 down to 0 to 1.
+	public static string rgba(RGBA color) {
+		int red = WebCss.channel(color.red);
+		int green = WebCss.channel(color.green);
+		int blue = WebCss.channel(color.blue);
+		double alpha = (double)WebCss.channel(color.alpha) / 255.0;
+		return f"rgba({red},{green},{blue},{WebCss.number(alpha)})";
+	}
+
+	/// The CSS cursor keyword for a `BTRC_WEB_DOM_CURSOR_*` kind.
+	public static string cursor(int kind) {
+		if (kind == BTRC_WEB_DOM_CURSOR_TEXT) { return "text"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_POINTER) { return "pointer"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_CROSSHAIR) { return "crosshair"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_RESIZE_EW) { return "ew-resize"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_RESIZE_NS) { return "ns-resize"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_OPEN_HAND) { return "grab"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_CLOSED_HAND) { return "grabbing"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_RESIZE_NWSE) { return "nwse-resize"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_RESIZE_NESW) { return "nesw-resize"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_COPY) { return "copy"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_MOVE) { return "move"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_NOT_ALLOWED) { return "not-allowed"; }
+		if (kind == BTRC_WEB_DOM_CURSOR_NONE) { return "none"; }
+		return "default";
+	}
+
+	/// The smallest integer not below `value`, 0 for anything not above 0.
+	public static int ceilPositive(double value) {
+		if (!(value > 0.0)) { return 0; }
+		if (value >= 2147483647.0) { return 2147483647; }
+		int whole = (int)value;
+		return (double)whole < value ? whole + 1 : whole;
+	}
+
+	/// A raster side clamped to 1 through `DOM_MAX_RASTER_SIDE`.
+	public static int rasterSide(int value) {
+		if (value < 1) { return 1; }
+		return value > DOM_MAX_RASTER_SIDE ? DOM_MAX_RASTER_SIDE : value;
+	}
+}
+
+/// What the provider reads from browser input events.
+class DomInput {
+	private class int _modifiers = 0;
+	private class int _pointerLockWindow = 0;
+
+	/// A number field of `event`, or 0 when it is missing.
+	public static double number(JSRef event, string name) {
+		double value = event.number(name);
+		return value == value ? value : 0.0;
+	}
+
+	/// The modifier mask of a keyboard, mouse, pointer, wheel or touch event.
+	/// It is also what events without modifier keys report.
+	public static int modifiers(JSRef event) {
+		int mask = 0;
+		if (event.flag("shiftKey")) { mask = mask | 1; }
+		if (event.flag("ctrlKey")) { mask = mask | 2; }
+		if (event.flag("altKey")) { mask = mask | 4; }
+		if (event.flag("metaKey")) { mask = mask | 8; }
+		DomInput._modifiers = mask;
+		return mask;
+	}
+
+	/// The modifiers the last input event carried, for change and input
+	/// events, which carry none.
+	public static int lastModifiers() { return DomInput._modifiers; }
+
+	/// The window holding the pointer lock, or 0. Pointer moves are not
+	/// reported while a window holds it: the lock reports relative motion.
+	public static int pointerLockWindow() { return DomInput._pointerLockWindow; }
+
+	public static void setPointerLockWindow(int windowId) { DomInput._pointerLockWindow = windowId; }
+
+	/// Appends `,x.xx` to `text`, rounding to two decimals.
+	public static void appendCoordinate(StringBuilder text, double value) {
+		text.appendChar(',');
+		if (value < 0.0) {
+			text.appendChar('-');
+			value = -value;
+		}
+		if (!(value >= 0.0 && value < 1000000000000.0)) { value = 0.0; }
+		long long whole = (long long)value;
+		long long fraction = (long long)((value - (double)whole) * 100.0 + 0.5);
+		if (fraction == 100LL) {
+			whole++;
+			fraction = 0LL;
+		}
+		text.append(f"{whole}.");
+		if (fraction < 10LL) { text.appendChar('0'); }
+		text.append(f"{fraction}");
+	}
+
+	/// One contact, `id,phase,x,y`, after a `;` when it is not the first.
+	public static void appendContact(StringBuilder text, long long identifier, int phase, double x, double y) {
+		if (!text.isEmpty()) { text.appendChar(';'); }
+		text.append(f"{identifier},{phase}");
+		DomInput.appendCoordinate(text, x);
+		DomInput.appendCoordinate(text, y);
+	}
+}
+
+/// A measured size in CSS pixels.
+class DomSize {
+	public int width;
+	public int height;
+
+	public DomSize(int width, int height) {
+		self.width = width;
+		self.height = height;
+	}
+}
+
+/// One element event type delivered into its element.
+class DomListener implements IJSReceiver {
+	private int _element;
+	private int _what;
+	private int _index;
+
+	public DomListener(int element, int what, int index) {
+		self._element = element;
+		self._what = what;
+		self._index = index;
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		var element = DomElementTable.shared().get(self._element);
+		if (element == null) { return JS_HANDLED; }
+		return element.handleEvent(self._what, self._index, value, number);
+	}
+}
+
+/// The page's `message` events, handed to the iframe that sent them.
+class DomMessageListener implements IJSReceiver {
+	public DomMessageListener() {}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		return DomElementTable.shared().deliverMessage(value);
+	}
+}
+
+/// The elements by id. It drops an element when the document forgets it.
+class DomElementTable implements IWebDocumentObserver {
+	private class DomElementTable? _shared = null;
+	private Vector<DomElement?> _elements = [];
+	private Vector<int> _frames = [];
+	private JSListener? _messages = null;
+
+	public DomElementTable() {}
+
+	public static DomElementTable shared() {
+		var table = DomElementTable._shared;
+		if (table == null) {
+			table = DomElementTable();
+			DomElementTable._shared = table;
+			WebDocument.shared().observe(table);
+		}
+		return table;
+	}
+
+	/// The element registered under `id`, or null.
+	public DomElement? get(int id) {
+		if (id <= 0 || id >= self._elements.length) { return null; }
+		return self._elements.get(id);
+	}
+
+	public void put(DomElement element) {
+		int id = element.id();
+		while (self._elements.length <= id) { self._elements.push(null); }
+		self._elements.set(id, element);
+		if (element.kind() == BTRC_WEB_DOM_ELEMENT_IFRAME) { self.watchFrame(id); }
+	}
+
+	public void forgotten(int id) {
+		var element = self.get(id);
+		if (element == null) { return; }
+		element.release();
+		self._elements.set(id, null);
+		self._frames.removeAll(id);
+	}
+
+	// One listener serves every iframe: a frame's messages come to the window.
+	private void watchFrame(int id) {
+		if (!self._frames.contains(id)) { self._frames.push(id); }
+		if (self._messages != null) { return; }
+		int channel = JSHost.open(DomMessageListener());
+		self._messages = JSHost.listen(WebDocument.shared().window(), "message", channel, JS_LISTEN_DEFAULT);
+	}
+
+	/// Hands a `message` event to the iframe whose window sent it, when its
+	/// origin is opaque or allowed.
+	public int deliverMessage(JSRef event) {
+		var source = event.get("source");
+		if (source == null) { return JS_HANDLED; }
+		for id in self._frames {
+			var frame = self.get(id);
+			if (frame == null) { continue; }
+			var content = frame.node().get("contentWindow");
+			if (content == null || !content.same(source)) { continue; }
+			string origin = (event.text("origin") ?? "").toLower();
+			if (!origin.isEmpty() && origin != "null" && !frame.allowsOrigin(origin)) { return JS_HANDLED; }
+			string payload = "null";
+			var data = event.get("data");
+			if (data != null) {
+				if (data.type() == JS_TEXT) {
+					payload = data.asText();
+				} else {
+					var json = JSRef.global().require("JSON");
+					payload = json.call("stringify").ref(data).asText() ?? "";
+				}
+			}
+			WebDocument.shared().push(BTRC_WEB_DOM_EVENT_WEB_MESSAGE, id, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, payload);
+			return JS_WAKE;
+		}
+		return JS_HANDLED;
+	}
+}
+
+/// One element of the page and what the provider set on it.
+class DomElement {
+	private int _id;
+	private int _kind;
+	private JSRef _node;
+	private JSRef _style;
+	private bool _owned;
+	private bool _open = true;
+
+	private int _parent = 0;
+	private Vector<int> _children = [];
+
+	private double _x = 0.0;
+	private double _y = 0.0;
+	private double _width = 0.0;
+	private double _height = 0.0;
+	private bool _visible = true;
+	private bool _enabled = true;
+	private bool _inputTransparent = false;
+	private bool _bordered = true;
+	private string _text = "";
+	private bool _search = false;
+
+	private int _cursorKind = BTRC_WEB_DOM_CURSOR_DEFAULT;
+	private bool _pixelCursor = false;
+	private double _pixelCursorWidth = 0.0;
+	private double _pixelCursorHeight = 0.0;
+
+	private double _minimum = 0.0;
+	private double _maximum = 100.0;
+	private double _value = 0.0;
+	private bool _hasDefault = false;
+	private double _defaultValue = 0.0;
+	private bool _sliderStart = true;
+	private string _sliderAccent = "";
+	private string _sliderTrack = "";
+	private double _gestureScale = 1.0;
+
+	private int _optionCount = 0;
+	private int _selectedIndex = -1;
+
+	private double _scrollWidth = 0.0;
+	private double _scrollHeight = 0.0;
+	private double _scrollX = 0.0;
+	private double _scrollY = 0.0;
+
+	private JSRef? _source = null;
+	private JSRef? _context = null;
+	private int _imageWidth = 0;
+	private int _imageHeight = 0;
+	private bool _cropActive = false;
+	private double _cropX = 0.0;
+	private double _cropY = 0.0;
+	private double _cropW = 1.0;
+	private double _cropH = 1.0;
+
+	private Vector<string> _origins = [];
+
+	private Vector<JSListener> _listeners = [];
+	private Vector<int> _channels = [];
+	private Vector<JSListener> _segmentListeners = [];
+	private Vector<int> _segmentChannels = [];
+
+	private DomElement(int id, int kind, JSRef node, bool owned) {
+		self._id = id;
+		self._kind = kind;
+		self._node = node;
+		self._style = node.require("style");
+		self._owned = owned;
+	}
+
+	/// A new element of the given `BTRC_WEB_DOM_ELEMENT_*` kind, not yet in
+	/// the page, listening for its events.
+	public static DomElement create(int kind, string text = "") {
+		var document = WebDocument.shared();
+		var node = document.create(DomElement.tagFor(kind));
+		int id = document.adopt(node, kind);
+		var element = DomElement(id, kind, node, true);
+		element._text = text == null ? "" : text;
+		element.initialize();
+		DomElementTable.shared().put(element);
+		element.bindEvents();
+		return element;
+	}
+
+	/// The element behind `id`, also one another module made through
+	/// `WebDocument`; null when there is none. Elements this module did not
+	/// make are styled here but report no events from here.
+	public static DomElement? find(int id) {
+		var table = DomElementTable.shared();
+		var known = table.get(id);
+		if (known != null) { return known; }
+		var document = WebDocument.shared();
+		var node = document.node(id);
+		if (node == null) { return null; }
+		var element = DomElement(id, document.kind(id), node, false);
+		table.put(element);
+		return element;
+	}
+
+	/// The element behind `id`; throws when there is none.
+	public static DomElement of(int id) {
+		var element = DomElement.find(id);
+		if (element == null) { throw f"DomElement: no element {id}"; }
+		return element;
+	}
+
+	private static string tagFor(int kind) {
+		if (kind == BTRC_WEB_DOM_ELEMENT_BUTTON) { return "button"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_LABEL) { return "span"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_TEXT_INPUT || kind == BTRC_WEB_DOM_ELEMENT_SLIDER || kind == BTRC_WEB_DOM_ELEMENT_SWITCH) { return "input"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_CANVAS || kind == BTRC_WEB_DOM_ELEMENT_IMAGE) { return "canvas"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_PROGRESS) { return "progress"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_METER) { return "meter"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_SELECT) { return "select"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_IFRAME) { return "iframe"; }
+		return "div";
+	}
+
+	private void initialize() {
+		var node = self._node;
+		var style = self._style;
+		int kind = self._kind;
+		style.setText("boxSizing", "border-box");
+		if (kind == BTRC_WEB_DOM_ELEMENT_TEXT_INPUT) {
+			node.setText("type", "text");
+			node.setText("value", self._text);
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_SWITCH) {
+			node.setText("type", "checkbox");
+			self.attribute("role", "switch");
+			self.attribute("aria-checked", "false");
+			node.setText("className", "btrc-switch");
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_SEGMENTED) {
+			self.attribute("role", "radiogroup");
+			node.setText("className", "btrc-segmented");
+			style.setText("display", "flex");
+			style.setText("alignItems", "stretch");
+			style.setText("minHeight", "44px");
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_PROGRESS) {
+			node.setText("className", "btrc-progress");
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_SLIDER) {
+			node.setText("type", "range");
+			node.setText("className", "btrc-slider");
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_CANVAS) {
+			node.setText("id", f"btrc-gpu-canvas-{self._id}");
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_BUTTON || kind == BTRC_WEB_DOM_ELEMENT_LABEL) {
+			node.setText("textContent", self._text);
+		}
+		if (kind == BTRC_WEB_DOM_ELEMENT_WINDOW) {
+			style.setText("position", "relative");
+			style.setText("overflow", "hidden");
+			self.attribute("data-btrc-theme", "system");
+		} else {
+			style.setText("position", "absolute");
+		}
+	}
+
+	/// The element's `WebDocument` id.
+	public int id() { return self._id; }
+
+	/// The element's `BTRC_WEB_DOM_ELEMENT_*` kind.
+	public int kind() { return self._kind; }
+
+	/// The element itself.
+	public JSRef node() { return self._node; }
+
+	/// The element's inline style.
+	public JSRef style() { return self._style; }
+
+	/// Whether the element is still in the document's table.
+	public bool isOpen() { return self._open; }
+
+	/// `#btrc-gpu-canvas-<id>` for a canvas, the selector WebGPU code finds it by.
+	public string selector() { return self._kind == BTRC_WEB_DOM_ELEMENT_CANVAS ? f"#btrc-gpu-canvas-{self._id}" : ""; }
+
+	private void attribute(string name, string value) {
+		self._node.call("setAttribute").text(name).text(value).run();
+	}
+
+	private void dropAttribute(string name) {
+		self._node.call("removeAttribute").text(name).run();
+	}
+
+	private void toggleClass(string name, bool on) {
+		self._node.require("classList").call("toggle").text(name).flag(on).run();
+	}
+
+	// Lifetime
+
+	/// Removes the element from its parent and the page and forgets it.
+	/// Its children stay in it, without a parent.
+	public void destroy() {
+		if (!self._open) { return; }
+		if (self._parent > 0) {
+			var parent = DomElementTable.shared().get(self._parent);
+			if (parent != null) { parent.removeChild(self._id); }
+		}
+		WebDocument.shared().forget(self._id);
+		self.release();
+	}
+
+	/// Drops listeners, tree links and pixel sources once the document forgot
+	/// the element.
+	public void release() {
+		if (!self._open) { return; }
+		self._open = false;
+		self.closeSegmentListeners();
+		for listener in self._listeners { listener.close(); }
+		self._listeners.clear();
+		for channel in self._channels { JSHost.close(channel); }
+		self._channels.clear();
+		var table = DomElementTable.shared();
+		if (self._parent > 0) {
+			var parent = table.get(self._parent);
+			if (parent != null) { parent._children.removeAll(self._id); }
+			self._parent = 0;
+		}
+		for childId in self._children {
+			var child = table.get(childId);
+			if (child != null && child._parent == self._id) { child._parent = 0; }
+		}
+		self._children.clear();
+		self._source = null;
+		self._context = null;
+	}
+
+	// Tree
+
+	/// The parent's id, or 0.
+	public int parentId() { return self._parent; }
+
+	public int childCount() { return self._children.length; }
+
+	/// The ids of the children in order.
+	public Vector<int> childIds() { return self._children.copy(); }
+
+	/// Whether `id` is this element or one of its ancestors.
+	public bool hasAncestor(int id) {
+		var table = DomElementTable.shared();
+		int at = self._id;
+		for (int depth = 0; at != 0 && depth < 65536; depth++) {
+			if (at == id) { return true; }
+			var element = table.get(at);
+			if (element == null) { return false; }
+			at = element._parent;
+		}
+		return false;
+	}
+
+	/// Adds `childId` as the last child.
+	public void appendChild(int childId) { self.insertChild(childId, self._children.length); }
+
+	/// Puts `childId` at `index` among the children, moving it from its old
+	/// parent. A cycle, or a parent with `DOM_MAX_CHILDREN` children, is refused.
+	public void insertChild(int childId, int index) {
+		if (!self._open) { return; }
+		var child = DomElement.find(childId);
+		if (child == null || !child._open) { return; }
+		if (self._children.length >= DOM_MAX_CHILDREN && child._parent != self._id) { return; }
+		if (self.hasAncestor(childId)) { return; }
+		if (child._parent > 0) {
+			var previous = DomElementTable.shared().get(child._parent);
+			if (previous != null) { previous.removeChild(childId); }
+		}
+		int clamped = index < 0 ? 0 : (index > self._children.length ? self._children.length : index);
+		self._children.insert(clamped, childId);
+		child._parent = self._id;
+		var children = self._node.require("children");
+		int domCount = (int)children.number("length");
+		if (clamped >= domCount) {
+			self._node.call("appendChild").ref(child._node).run();
+		} else {
+			var before = children.at(clamped);
+			self._node.call("insertBefore").ref(child._node).ref(before).run();
+		}
+	}
+
+	/// Removes `childId` when it is a child of this element.
+	public void removeChild(int childId) {
+		var child = DomElementTable.shared().get(childId);
+		if (child == null || child._parent != self._id) { return; }
+		self._children.removeAll(childId);
+		child._parent = 0;
+		var parentNode = child._node.get("parentNode");
+		if (parentNode != null && parentNode.same(self._node)) {
+			self._node.call("removeChild").ref(child._node).run();
+		}
+	}
+
+	// Geometry and state
+
+	public double x() { return self._x; }
+	public double y() { return self._y; }
+	public double width() { return self._width; }
+	public double height() { return self._height; }
+
+	/// Places the element at `x`, `y` with the given size in CSS pixels.
+	public void setRect(double x, double y, double width, double height) {
+		self._x = x;
+		self._y = y;
+		self._width = width > 0.0 ? width : 0.0;
+		self._height = height > 0.0 ? height : 0.0;
+		self._style.setText("left", WebCss.px(self._x));
+		self._style.setText("top", WebCss.px(self._y));
+		self._style.setText("width", WebCss.px(self._width));
+		self._style.setText("height", WebCss.px(self._height));
+	}
+
+	public bool isVisible() { return self._visible; }
+
+	public void setVisible(bool visible) {
+		self._visible = visible;
+		self._style.setText("visibility", visible ? "visible" : "hidden");
+	}
+
+	/// Shows the element as a window root in the page, or takes it out of
+	/// the layout.
+	public void mountRoot(bool visible) {
+		self._visible = visible;
+		if (visible) {
+			if (self._node.get("parentNode") == null) {
+				WebDocument.shared().body().call("appendChild").ref(self._node).run();
+			}
+			self._style.setText("display", "");
+		} else {
+			self._style.setText("display", "none");
+		}
+	}
+
+	public bool isEnabled() { return self._enabled; }
+
+	public void setEnabled(bool enabled) {
+		self._enabled = enabled;
+		self._node.setFlag("disabled", !enabled);
+		self._style.setText("pointerEvents", enabled ? "" : "none");
+	}
+
+	public bool isInputTransparent() { return self._inputTransparent; }
+
+	/// Lets pointer input pass through to what is under the element.
+	public void setInputTransparent(bool transparent) {
+		self._inputTransparent = transparent;
+		self._style.setText("pointerEvents", transparent ? "none" : "");
+	}
+
+	// Cursor
+
+	public int cursorKind() { return self._cursorKind; }
+
+	/// Shows a standard `BTRC_WEB_DOM_CURSOR_*` cursor over the element.
+	public void setCursor(int kind) {
+		self._cursorKind = kind;
+		self._pixelCursor = false;
+		self._style.setText("cursor", WebCss.cursor(kind));
+	}
+
+	/// Whether a pixel cursor shows, and its drawn size in CSS pixels.
+	public bool hasPixelCursor() { return self._pixelCursor; }
+	public double pixelCursorWidth() { return self._pixelCursor ? self._pixelCursorWidth : 0.0; }
+	public double pixelCursorHeight() { return self._pixelCursor ? self._pixelCursorHeight : 0.0; }
+
+	/// Draws the cursor from straight-alpha RGBA pixels, `width / scale` by
+	/// `height / scale` CSS pixels with the hotspot at `hotX`, `hotY` image
+	/// pixels. An image over 256 pixels or a drawn cursor over 128 CSS pixels
+	/// on a side is refused, as browsers ignore those, and so is an image the
+	/// browser does not take; the standard cursor stays then.
+	public bool setPixelCursor(Span<const unsigned char> rgba, int width, int height, int hotX, int hotY, double scale) {
+		var axisX = DomCursorAxis.of(width, hotX, scale);
+		var axisY = DomCursorAxis.of(height, hotY, scale);
+		JSRef? canvas = null;
+		if (axisX != null && axisY != null && (long long)rgba.length >= (long long)width * (long long)height * 4LL) {
+			canvas = DomPixels.canvas(width, height, rgba);
+		}
+		if (axisX == null) { return self.refuseCursor(); }
+		if (axisY == null) { return self.refuseCursor(); }
+		if (canvas == null) { return self.refuseCursor(); }
+		string fallback = WebCss.cursor(self._cursorKind);
+		string url = canvas.call("toDataURL").text("image/png").asText() ?? "";
+		bool taken = false;
+		if (scale == 1.0) {
+			taken = self.takeCursor(f"url(\"{url}\") {axisX.imageHot} {axisY.imageHot}, {fallback}");
+		} else {
+			string tail = f"(url(\"{url}\") {WebCss.number(scale)}x) {axisX.drawnHot} {axisY.drawnHot}, {fallback}";
+			taken = self.takeCursor(f"image-set{tail}") || self.takeCursor(f"-webkit-image-set{tail}");
+			if (!taken) {
+				var small = DomPixels.resample(canvas, axisX.size, axisY.size);
+				if (small != null) {
+					string smallUrl = small.call("toDataURL").text("image/png").asText() ?? "";
+					taken = self.takeCursor(f"url(\"{smallUrl}\") {axisX.drawnHot} {axisY.drawnHot}, {fallback}");
+				}
+			}
+		}
+		if (!taken) { return self.refuseCursor(); }
+		self._pixelCursor = true;
+		self._pixelCursorWidth = axisX.drawn;
+		self._pixelCursorHeight = axisY.drawn;
+		return true;
+	}
+
+	private bool refuseCursor() {
+		self.setCursor(self._cursorKind);
+		return false;
+	}
+
+	private bool takeCursor(string value) {
+		self._style.setText("cursor", "");
+		self._style.setText("cursor", value);
+		return !(self._style.text("cursor") ?? "").isEmpty();
+	}
+
+	// Text and labels
+
+	public string text() { return self._text; }
+
+	public void setFont(double sizePoints, bool bold) {
+		self._style.setText("fontSize", f"{WebCss.number(sizePoints)}pt");
+		self._style.setText("fontWeight", bold ? "700" : "400");
+	}
+
+	/// The field's value, a symbol button's label, or the text content.
+	public void setText(string text) {
+		self._text = text == null ? "" : text;
+		if (self._kind == BTRC_WEB_DOM_ELEMENT_TEXT_INPUT) {
+			self._node.setText("value", self._text);
+			return;
+		}
+		if (self._kind == BTRC_WEB_DOM_ELEMENT_BUTTON && self._node.call("hasAttribute").text("data-btrc-symbol").asFlag()) {
+			var found = self._node.call("querySelector").text(".btrc-btn-label").value();
+			if (self._text.isEmpty()) {
+				if (found != null) { found.call("remove").run(); }
+				return;
+			}
+			if (found != null) {
+				found.setText("textContent", self._text);
+				return;
+			}
+			var label = WebDocument.shared().create("span");
+			label.setText("className", "btrc-btn-label");
+			label.setText("textContent", self._text);
+			self._node.call("appendChild").ref(label).run();
+			return;
+		}
+		self._node.setText("textContent", self._text);
+	}
+
+	public void setPlaceholder(string text) { self._node.setText("placeholder", text == null ? "" : text); }
+
+	/// Makes a text field a search field. A decorated one gets the browser's
+	/// own search styling; either way Escape clears it.
+	public void setSearch(bool decorated) {
+		self._search = true;
+		self.attribute("data-btrc-search", "1");
+		self._node.setText("type", decorated ? "search" : "text");
+		if (!decorated) { self.attribute("role", "searchbox"); }
+		self.attribute("enterkeyhint", "search");
+	}
+
+	public bool isSearch() { return self._search; }
+
+	public void setTooltip(string text) { self._node.setText("title", text == null ? "" : text); }
+
+	/// Names the element for assistive technology. A composite wrapper names
+	/// the control it marks as `btrcLabelTarget`.
+	public void setAccessibilityLabel(string label) {
+		var target = self._node.get("btrcLabelTarget") ?? self._node;
+		if (label != null && !label.isEmpty()) {
+			target.call("setAttribute").text("aria-label").text(label).run();
+		} else {
+			target.call("removeAttribute").text("aria-label").run();
+		}
+	}
+
+	public void focus() { self._node.call("focus").tryRun(); }
+
+	public void setMonospacedDigits(bool enabled) { self._style.setText("fontVariantNumeric", enabled ? "tabular-nums" : ""); }
+
+	/// A text color, or null for the theme's.
+	public void setTextColor(RGBA? color) { self._style.setText("color", color == null ? "" : WebCss.rgba((RGBA)color)); }
+
+	/// 0 leading, 1 centered, 2 trailing.
+	public void setAlignment(int alignment) {
+		int resolved = alignment >= 0 && alignment <= 2 ? alignment : 0;
+		self._style.setText("textAlign", resolved == 1 ? "center" : (resolved == 2 ? "right" : "left"));
+	}
+
+	public void setCentered(bool centered) { self.setAlignment(centered ? 1 : 0); }
+
+	public void setWrapping(bool wrapping) { self._style.setText("whiteSpace", wrapping ? "normal" : "nowrap"); }
+
+	public void setSecondary(bool secondary) { self._style.setText("opacity", secondary ? "0.68" : ""); }
+
+	// Buttons
+
+	/// 0 default, 1 primary, 2 destructive, 3 subtle, 4 record.
+	public void setButtonRole(int role) {
+		string name = "default";
+		if (role == 1) { name = "primary"; }
+		else if (role == 2) { name = "destructive"; }
+		else if (role == 3) { name = "subtle"; }
+		else if (role == 4) { name = "record"; }
+		self.attribute("data-btrc-role", name);
+		self._style.setText("overflow", "hidden");
+		self._style.setText("textOverflow", "ellipsis");
+		self._style.setText("whiteSpace", "nowrap");
+	}
+
+	/// Shows the symbol's SVG before the button's text.
+	public void setButtonSymbol(string name, string svg) {
+		var document = WebDocument.shared();
+		self.attribute("data-btrc-symbol", name == null ? "" : name);
+		self._style.setText("display", "inline-flex");
+		self._style.setText("alignItems", "center");
+		self._style.setText("justifyContent", "center");
+		self._style.setText("gap", "5px");
+		self._node.setText("textContent", "");
+		if (svg != null && !svg.isEmpty()) {
+			var icon = document.create("span");
+			icon.setText("className", "btrc-btn-icon");
+			icon.call("setAttribute").text("aria-hidden").text("true").run();
+			var iconStyle = icon.require("style");
+			iconStyle.setText("display", "inline-flex");
+			iconStyle.setText("alignItems", "center");
+			var parser = JSRef.global().get("DOMParser");
+			if (parser != null) {
+				var parsed = parser.construct().object().call("parseFromString").text(svg).text("image/svg+xml").value();
+				var root = parsed?.get("documentElement");
+				if (root != null && (root.text("tagName") ?? "").toLower() == "svg") {
+					var imported = document.document().call("importNode").ref(root).flag(true).object();
+					icon.call("appendChild").ref(imported).run();
+				}
+			}
+			self._node.call("appendChild").ref(icon).run();
+		}
+		if (!self._text.isEmpty()) {
+			var label = document.create("span");
+			label.setText("className", "btrc-btn-label");
+			label.setText("textContent", self._text);
+			self._node.call("appendChild").ref(label).run();
+		}
+	}
+
+	/// The button's natural size, measured on a hidden copy so the live
+	/// element keeps its frame, focus and visibility.
+	public DomSize? measureButton() {
+		if (self._kind != BTRC_WEB_DOM_ELEMENT_BUTTON) { return null; }
+		var document = WebDocument.shared();
+		var sample = self._node.call("cloneNode").flag(true).object();
+		sample.call("removeAttribute").text("id").run();
+		sample.setFlag("hidden", false);
+		sample.call("setAttribute").text("aria-hidden").text("true").run();
+		sample.setNumber("tabIndex", -1.0);
+		var style = sample.require("style");
+		style.setText("position", "absolute");
+		style.setText("visibility", "hidden");
+		style.setText("pointerEvents", "none");
+		style.setText("left", "0");
+		style.setText("top", "0");
+		style.setText("transform", "none");
+		style.setText("whiteSpace", "nowrap");
+		style.setText("width", "max-content");
+		style.setText("height", "max-content");
+		document.body().call("appendChild").ref(sample).run();
+		try {
+			var rect = sample.call("getBoundingClientRect").object();
+			return DomSize(WebCss.ceilPositive(rect.number("width")), WebCss.ceilPositive(rect.number("height")));
+		} finally {
+			sample.call("remove").tryRun();
+		}
+	}
+
+	/// `aria-pressed` on a button, the checked state on a switch.
+	public void setSelected(bool selected) {
+		if (self._kind == BTRC_WEB_DOM_ELEMENT_SWITCH) {
+			self._node.setFlag("checked", selected);
+			self.attribute("aria-checked", selected ? "true" : "false");
+		} else {
+			self.attribute("aria-pressed", selected ? "true" : "false");
+		}
+	}
+
+	public bool isBordered() { return self._bordered; }
+
+	public void setBordered(bool bordered) {
+		self._bordered = bordered;
+		self.toggleClass("btrc-borderless", !bordered);
+	}
+
+	public void setTransparent(bool transparent) {
+		self.toggleClass("btrc-transparent", transparent);
+		self._style.setText("background", transparent ? "transparent" : "");
+	}
+
+	// Indicator and slider colors
+
+	/// Tints a progress indicator, or with null restores the theme's tint.
+	public void setProgressColor(RGBA? color) {
+		if (color == null) {
+			self._style.call("removeProperty").text("--btrc-spinner-color").run();
+			self._style.setText("accentColor", "");
+			self._style.setText("color", "");
+			return;
+		}
+		string css = WebCss.rgba((RGBA)color);
+		self._style.call("setProperty").text("--btrc-spinner-color").text(css).run();
+		self._style.setText("accentColor", css);
+		self._style.setText("color", css);
+	}
+
+	public void setSliderAccentColor(RGBA? color) {
+		if (color == null) {
+			self._sliderAccent = "";
+			self._style.setText("accentColor", "");
+			self.dropAttribute("data-btrc-slider-accent");
+		} else {
+			self._sliderAccent = WebCss.rgba((RGBA)color);
+			self._style.setText("accentColor", self._sliderAccent);
+			self.attribute("data-btrc-slider-accent", self._sliderAccent);
+		}
+		self.updateSliderTrack();
+	}
+
+	public void setSliderTrackColor(RGBA? color) {
+		if (color == null) {
+			self._sliderTrack = "";
+			self.dropAttribute("data-btrc-slider-track");
+		} else {
+			self._sliderTrack = WebCss.rgba((RGBA)color);
+			self.attribute("data-btrc-slider-track", self._sliderTrack);
+		}
+		self.updateSliderTrack();
+	}
+
+	// A custom track draws the filled part as a gradient that follows the value.
+	private void updateSliderTrack() {
+		if (self._sliderAccent.isEmpty() && self._sliderTrack.isEmpty()) {
+			self._style.call("removeProperty").text("--btrc-slider-bg").run();
+			return;
+		}
+		double value = self._node.number("valueAsNumber");
+		if (!(value == value)) { value = self._value; }
+		double percent = 0.0;
+		if (self._maximum > self._minimum) {
+			percent = (value - self._minimum) / (self._maximum - self._minimum) * 100.0;
+			percent = percent < 0.0 ? 0.0 : (percent > 100.0 ? 100.0 : percent);
+		}
+		string accent = self._sliderAccent.isEmpty() ? "#0a84ff" : self._sliderAccent;
+		string track = self._sliderTrack.isEmpty() ? "#d2d2d7" : self._sliderTrack;
+		string at = WebCss.number(percent);
+		string gradient = f"linear-gradient(to right,{accent} 0%,{accent} {at}%,{track} {at}%,{track} 100%)";
+		self._style.call("setProperty").text("--btrc-slider-bg").text(gradient).run();
+	}
+
+	// Layout
+
+	/// A flex row or column. Alignment 0 is start, 1 center, 2 end.
+	public void setFlexLayout(bool vertical, double spacing, int alignment) {
+		self._style.setText("display", "flex");
+		self._style.setText("flexDirection", vertical ? "column" : "row");
+		self._style.setText("gap", WebCss.px(spacing));
+		self._style.setText("alignItems", alignment == 1 ? "center" : (alignment == 2 ? "flex-end" : "flex-start"));
+	}
+
+	public void setPadding(double top, double right, double bottom, double left) {
+		self._style.setText("padding", f"{WebCss.px(top)} {WebCss.px(right)} {WebCss.px(bottom)} {WebCss.px(left)}");
+	}
+
+	/// A panel's fill, corner radius and `BTRC_WEB_DOM_APPEARANCE_*` theme.
+	public void setPanelStyle(RGBA fill, double radius, int appearance) {
+		self._style.setText("backgroundColor", WebCss.rgba(fill));
+		self._style.setText("borderRadius", WebCss.px(radius));
+		if (appearance == BTRC_WEB_DOM_APPEARANCE_DARK) {
+			self._style.setText("colorScheme", "dark");
+			self.attribute("data-btrc-theme", "dark");
+		} else if (appearance == BTRC_WEB_DOM_APPEARANCE_LIGHT) {
+			self._style.setText("colorScheme", "light");
+			self.attribute("data-btrc-theme", "light");
+		} else {
+			self._style.setText("colorScheme", "");
+			self.dropAttribute("data-btrc-theme");
+		}
+	}
+
+	/// A solid border, or none for a width that is not above 0.
+	public void setPanelBorder(RGBA color, double width) {
+		self._style.setText("border", width > 0.0 ? f"{WebCss.px(width)} solid {WebCss.rgba(color)}" : "none");
+	}
+
+	/// A grid of `columns` by `rows` auto-sized tracks; 0 leaves that axis as is.
+	public void setGridLayout(int columns, int rows, double columnSpacing, double rowSpacing) {
+		self.setGridTracks(columns > 0 ? f"repeat({columns}, auto)" : "", rows > 0 ? f"repeat({rows}, auto)" : "");
+		self._style.setText("columnGap", WebCss.px(columnSpacing));
+		self._style.setText("rowGap", WebCss.px(rowSpacing));
+	}
+
+	/// CSS grid track lists; an empty list leaves that axis as is.
+	public void setGridTracks(string columns, string rows) {
+		self._style.setText("display", "grid");
+		if (columns != null && !columns.isEmpty()) { self._style.setText("gridTemplateColumns", columns); }
+		if (rows != null && !rows.isEmpty()) { self._style.setText("gridTemplateRows", rows); }
+	}
+
+	/// Places the element in its grid parent's cell, zero-based. A hidden cell
+	/// keeps its place in the view tree.
+	public void setGridCell(int column, int row, bool hidden) {
+		self._style.setText("position", "relative");
+		self._style.setText("left", "");
+		self._style.setText("top", "");
+		self._style.setText("gridColumn", f"{column + 1}");
+		self._style.setText("gridRow", f"{row + 1}");
+		self._node.setFlag("hidden", hidden);
+	}
+
+	// Scrolling
+
+	public double scrollWidth() { return self._scrollWidth; }
+	public double scrollHeight() { return self._scrollHeight; }
+
+	/// The content size the provider laid out; the browser measures its own.
+	public void setScrollSize(double width, double height) {
+		self._scrollWidth = width > 0.0 ? width : 0.0;
+		self._scrollHeight = height > 0.0 ? height : 0.0;
+	}
+
+	public void setScrollOffset(double x, double y) {
+		self._scrollX = x > 0.0 ? x : 0.0;
+		self._scrollY = y > 0.0 ? y : 0.0;
+		self._style.setText("overflow", "auto");
+		self._node.setNumber("scrollLeft", self._scrollX);
+		self._node.setNumber("scrollTop", self._scrollY);
+	}
+
+	public void setScrollBars(bool horizontal, bool vertical, bool autoHide) {
+		string shown = autoHide ? "auto" : "scroll";
+		self._style.setText("overflowX", horizontal ? shown : "hidden");
+		self._style.setText("overflowY", vertical ? shown : "hidden");
+	}
+
+	// Ranges
+
+	/// A range's bounds and step; a step that is not above 0 allows any value.
+	public void setRange(double minimum, double maximum, double step) {
+		self._minimum = minimum;
+		self._maximum = maximum;
+		self._node.setNumber("min", minimum);
+		self._node.setNumber("max", maximum);
+		if (step > 0.0) { self._node.setNumber("step", step); }
+		else { self._node.setText("step", "any"); }
+		self.updateSliderTrack();
+	}
+
+	public void setValue(double value) {
+		self._value = value;
+		self._node.setNumber("value", value);
+		self.updateSliderTrack();
+	}
+
+	/// The value double-click and Option-click reset a slider to.
+	public void setSliderDefault(bool hasDefault, double value) {
+		self._hasDefault = hasDefault;
+		self._defaultValue = hasDefault ? value : 0.0;
+		self.attribute("data-btrc-has-default", hasDefault ? "1" : "0");
+		self.attribute("data-btrc-default-value", WebCss.number(self._defaultValue));
+	}
+
+	// Options and segments
+
+	public int optionCount() { return self._optionCount; }
+
+	public int selectedIndex() { return self._selectedIndex; }
+
+	public void clearOptions() {
+		self.closeSegmentListeners();
+		self._optionCount = 0;
+		self._selectedIndex = -1;
+		if (self._kind == BTRC_WEB_DOM_ELEMENT_SELECT) { self._node.setNumber("selectedIndex", -1.0); }
+		self._node.setText("innerHTML", "");
+	}
+
+	/// Adds a `<select>` option, or a segment button to a segmented control.
+	public void addOption(string key, string title, bool enabled) {
+		var document = WebDocument.shared();
+		string label = title == null ? "" : title;
+		int index = self._optionCount;
+		self._optionCount++;
+		if (self._kind == BTRC_WEB_DOM_ELEMENT_SEGMENTED) {
+			var segment = document.create("button");
+			segment.setText("type", "button");
+			segment.call("setAttribute").text("role").text("radio").run();
+			segment.call("setAttribute").text("aria-checked").text("false").run();
+			segment.setText("className", "btrc-segment");
+			var style = segment.require("style");
+			style.setText("flex", "1 1 0");
+			style.setText("minHeight", "44px");
+			segment.setFlag("disabled", !enabled);
+			segment.call("setAttribute").text("data-btrc-segment-index").text(f"{index}").run();
+			segment.call("setAttribute").text("data-btrc-segment-label").text(label).run();
+			segment.setText("textContent", label);
+			int channel = JSHost.open(DomListener(self._id, DOM_ON_SEGMENT_CLICK, index));
+			self._segmentChannels.push(channel);
+			self._segmentListeners.push(JSHost.listen(segment, "click", channel, JS_LISTEN_DEFAULT));
+			self._node.call("appendChild").ref(segment).run();
+			return;
+		}
+		var option = document.create("option");
+		option.setText("value", key == null ? "" : key);
+		option.setText("textContent", label);
+		option.setFlag("disabled", !enabled);
+		self._node.call("appendChild").ref(option).run();
+	}
+
+	public void setSelectedIndex(int index) {
+		if (self._kind == BTRC_WEB_DOM_ELEMENT_SEGMENTED) {
+			self.selectSegment(index);
+			return;
+		}
+		self._selectedIndex = index;
+		self._node.setNumber("selectedIndex", (double)index);
+	}
+
+	public void setOptionEnabled(int index, bool enabled) {
+		var option = self.optionAt(index);
+		if (option != null) { option.setFlag("disabled", !enabled); }
+	}
+
+	/// Shows a symbol's SVG before a segment's label, or only the label for
+	/// empty SVG.
+	public void setOptionSymbol(int index, string name, string svg) {
+		var segment = self.optionAt(index);
+		if (segment == null) { return; }
+		string label = segment.call("getAttribute").text("data-btrc-segment-label").asText() ?? "";
+		segment.call("setAttribute").text("data-btrc-symbol").text(name == null ? "" : name).run();
+		if (svg == null || svg.isEmpty()) {
+			segment.setText("textContent", label);
+			return;
+		}
+		var document = WebDocument.shared();
+		var icon = document.create("span");
+		icon.setText("className", "btrc-segment-icon");
+		icon.setText("innerHTML", svg);
+		segment.setText("textContent", "");
+		segment.call("appendChild").ref(icon).run();
+		if (!label.isEmpty()) {
+			var text = document.create("span");
+			text.setText("textContent", label);
+			segment.call("appendChild").ref(text).run();
+		}
+	}
+
+	private JSRef? optionAt(int index) {
+		if (index < 0 || index >= self._optionCount) { return null; }
+		return self._node.require("children").at(index);
+	}
+
+	private void selectSegment(int index) {
+		var children = self._node.require("children");
+		JSRef? previous = self._selectedIndex >= 0 ? children.at(self._selectedIndex) : null;
+		JSRef? next = index >= 0 ? children.at(index) : null;
+		if (previous == null && next == null) { return; }
+		if (previous != null && next != null && previous.same(next)) { return; }
+		if (previous != null) {
+			previous.call("setAttribute").text("aria-checked").text("false").run();
+			previous.require("classList").call("remove").text("btrc-segment-selected").run();
+		}
+		if (next != null) {
+			next.call("setAttribute").text("aria-checked").text("true").run();
+			next.require("classList").call("add").text("btrc-segment-selected").run();
+		}
+		self._selectedIndex = next != null ? index : -1;
+	}
+
+	private void closeSegmentListeners() {
+		for listener in self._segmentListeners { listener.close(); }
+		self._segmentListeners.clear();
+		for channel in self._segmentChannels { JSHost.close(channel); }
+		self._segmentChannels.clear();
+	}
+
+	// Images
+
+	public int imageWidth() { return self._imageWidth; }
+	public int imageHeight() { return self._imageHeight; }
+
+	/// Shows straight-alpha RGBA pixels on an image canvas. The pixels go to a
+	/// source canvas once; source rectangles redraw from it.
+	public void setImage(int width, int height, Span<const unsigned char> rgba) {
+		if (self._kind != BTRC_WEB_DOM_ELEMENT_IMAGE && self._kind != BTRC_WEB_DOM_ELEMENT_CANVAS) { return; }
+		if (width < 1 || height < 1 || width > DOM_MAX_RASTER_SIDE || height > DOM_MAX_RASTER_SIDE) { return; }
+		if ((long long)rgba.length < (long long)width * (long long)height * 4LL) { return; }
+		var source = self._source;
+		if (source == null) {
+			source = WebDocument.shared().create("canvas");
+			self._source = source;
+		}
+		if (!DomPixels.upload(source, width, height, rgba)) { return; }
+		self._imageWidth = width;
+		self._imageHeight = height;
+		self.drawImage();
+	}
+
+	/// Drops the image and its source canvas, leaving a 1 by 1 canvas.
+	public void clearImage() {
+		self._source = null;
+		self._imageWidth = 0;
+		self._imageHeight = 0;
+		self._node.setNumber("width", 1.0);
+		self._node.setNumber("height", 1.0);
+	}
+
+	/// Shows a normalized part of the image, or all of it when not `active`.
+	/// The part survives image replacement.
+	public void setImageSourceRect(bool active, double x, double y, double width, double height) {
+		self._cropActive = active;
+		self._cropX = active ? x : 0.0;
+		self._cropY = active ? y : 0.0;
+		self._cropW = active ? width : 1.0;
+		self._cropH = active ? height : 1.0;
+		if (self._imageWidth > 0) { self.drawImage(); }
+	}
+
+	private static int imageExtent(double pixels) {
+		if (!(pixels >= 1.0)) { return 1; }
+		if (pixels >= (double)DOM_MAX_RASTER_SIDE) { return DOM_MAX_RASTER_SIDE; }
+		return (int)(pixels + 0.5);
+	}
+
+	private void drawImage() {
+		var source = self._source;
+		if (source == null) { return; }
+		double width = (double)self._imageWidth;
+		double height = (double)self._imageHeight;
+		double x = self._cropX * width;
+		double y = self._cropY * height;
+		double w = self._cropActive ? self._cropW * width : width;
+		double h = self._cropActive ? self._cropH * height : height;
+		int outW = DomElement.imageExtent(w);
+		int outH = DomElement.imageExtent(h);
+		if ((int)self._node.number("width") != outW) { self._node.setNumber("width", (double)outW); }
+		if ((int)self._node.number("height") != outH) { self._node.setNumber("height", (double)outH); }
+		var context = self._context;
+		if (context == null) {
+			context = self._node.call("getContext").text("2d").value();
+			if (context == null) { return; }
+			self._context = context;
+		}
+		context.call("clearRect").integer(0).integer(0).integer(outW).integer(outH).run();
+		context.call("drawImage").ref(source).number(x).number(y).number(w).number(h)
+			.integer(0).integer(0).integer(outW).integer(outH).run();
+	}
+
+	// Embedded pages
+
+	/// Loads `html` into the sandboxed iframe, scripts allowed.
+	public void setIframeDocument(string html) {
+		self.attribute("sandbox", "allow-scripts");
+		self._node.setText("srcdoc", html == null ? "" : html);
+	}
+
+	/// The origins whose messages the iframe may send, lowercase.
+	public void setAllowedOrigins(Vector<string> origins) {
+		Vector<string> kept = [];
+		for origin in origins {
+			string normalized = origin.trim().toLower();
+			if (!normalized.isEmpty()) { kept.push(normalized); }
+		}
+		self._origins = kept;
+	}
+
+	public bool allowsOrigin(string origin) { return self._origins.contains(origin); }
+
+	/// Posts `json` to the iframe's window, addressed to its one allowed
+	/// origin when it loaded a URL, else to any.
+	public void postMessage(string json) {
+		var content = self._node.get("contentWindow");
+		if (content == null) { return; }
+		string source = self._node.text("src") ?? "";
+		string target = !source.isEmpty() && self._origins.length == 1 ? self._origins.get(0) : "*";
+		content.call("postMessage").text(json == null ? "null" : json).text(target).run();
+	}
+
+	// Events
+
+	private void listen(string type, int what, int options) {
+		int channel = JSHost.open(DomListener(self._id, what, 0));
+		self._channels.push(channel);
+		self._listeners.push(JSHost.listen(self._node, type, channel, options));
+	}
+
+	private void bindEvents() {
+		int kind = self._kind;
+		if (kind == BTRC_WEB_DOM_ELEMENT_BUTTON) {
+			self.listen("click", DOM_ON_BUTTON_CLICK, JS_LISTEN_DEFAULT);
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_SWITCH) {
+			self.listen("change", DOM_ON_SWITCH_CHANGE, JS_LISTEN_DEFAULT);
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_TEXT_INPUT) {
+			self.listen("input", DOM_ON_TEXT_INPUT, JS_LISTEN_DEFAULT);
+			self.listen("keydown", DOM_ON_TEXT_KEY, JS_LISTEN_DEFAULT);
+			self.listen("blur", DOM_ON_TEXT_BLUR, JS_LISTEN_DEFAULT);
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_SLIDER) {
+			self.listen("keydown", DOM_ON_SLIDER_KEY, JS_LISTEN_DEFAULT);
+			self.listen("input", DOM_ON_SLIDER_INPUT, JS_LISTEN_DEFAULT);
+			self.listen("change", DOM_ON_SLIDER_CHANGE, JS_LISTEN_DEFAULT);
+			self.listen("dblclick", DOM_ON_SLIDER_DOUBLE_CLICK, JS_LISTEN_DEFAULT);
+			self.listen("pointerdown", DOM_ON_SLIDER_POINTER_DOWN, JS_LISTEN_DEFAULT);
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_SELECT) {
+			self.listen("change", DOM_ON_SELECT_CHANGE, JS_LISTEN_DEFAULT);
+		} else if (kind == BTRC_WEB_DOM_ELEMENT_CONTAINER) {
+			self.listen("scroll", DOM_ON_SCROLL, JS_LISTEN_DEFAULT);
+		}
+		self.listen("pointermove", DOM_ON_POINTER_MOVE, JS_LISTEN_DEFAULT);
+		self.listen("pointerdown", DOM_ON_POINTER_DOWN, JS_LISTEN_DEFAULT);
+		self.listen("pointerup", DOM_ON_POINTER_UP, JS_LISTEN_DEFAULT);
+		self.listen("pointerenter", DOM_ON_POINTER_ENTER, JS_LISTEN_DEFAULT);
+		self.listen("pointerleave", DOM_ON_POINTER_LEAVE, JS_LISTEN_DEFAULT);
+		self.listen("wheel", DOM_ON_WHEEL, JS_LISTEN_DEFAULT);
+		self.listen("gesturestart", DOM_ON_GESTURE_START, JS_LISTEN_DEFAULT);
+		self.listen("gesturechange", DOM_ON_GESTURE_CHANGE, JS_LISTEN_DEFAULT);
+		self.listen("gestureend", DOM_ON_GESTURE_END, JS_LISTEN_DEFAULT);
+		self.listen("touchstart", DOM_ON_TOUCH_START, JS_LISTEN_PASSIVE);
+		self.listen("touchmove", DOM_ON_TOUCH_MOVE, JS_LISTEN_PASSIVE);
+		self.listen("touchend", DOM_ON_TOUCH_END, JS_LISTEN_PASSIVE);
+		self.listen("touchcancel", DOM_ON_TOUCH_CANCEL, JS_LISTEN_PASSIVE);
+	}
+
+	private void push(int kind, double x, double y, double deltaX, double deltaY, int button, int keyCode,
+		int modifiers, double value, int intData, string text) {
+		WebDocument.shared().push(kind, self._id, x, y, deltaX, deltaY, button, keyCode, modifiers, value, intData, text);
+	}
+
+	/// Reports one browser event of this element; returns `JSDeliveryResult` flags.
+	public int handleEvent(int what, int index, JSRef event, double timeStamp) {
+		if (!self._open) { return JS_HANDLED; }
+		if (what <= DOM_ON_POINTER_LEAVE) { return self.onPointer(what, event); }
+		if (what == DOM_ON_WHEEL) { return self.onWheel(event); }
+		if (what <= DOM_ON_GESTURE_END) { return self.onGesture(what - DOM_ON_GESTURE_START + 1, event); }
+		if (what <= DOM_ON_TOUCH_CANCEL) {
+			int phase = what == DOM_ON_TOUCH_START ? 0 : (what == DOM_ON_TOUCH_MOVE ? 1 : (what == DOM_ON_TOUCH_END ? 3 : 4));
+			return self.onTouch(phase, event, timeStamp);
+		}
+		if (what == DOM_ON_BUTTON_CLICK) {
+			self.push(BTRC_WEB_DOM_EVENT_CLICK, 0.0, 0.0, 0.0, 0.0, 0, 0, DomInput.modifiers(event), 0.0, 0, "");
+			return JS_WAKE;
+		}
+		if (what == DOM_ON_SWITCH_CHANGE) {
+			bool checked = self._node.flag("checked");
+			self.attribute("aria-checked", checked ? "true" : "false");
+			self.push(BTRC_WEB_DOM_EVENT_CLICK, 0.0, 0.0, 0.0, 0.0, 0, 0, DomInput.lastModifiers(), checked ? 1.0 : 0.0, checked ? 1 : 0, "");
+			return JS_WAKE;
+		}
+		if (what == DOM_ON_TEXT_INPUT) {
+			self.push(BTRC_WEB_DOM_EVENT_INPUT, 0.0, 0.0, 0.0, 0.0, 0, 0, DomInput.lastModifiers(), 0.0, 0, self._node.text("value") ?? "");
+			return JS_WAKE;
+		}
+		if (what == DOM_ON_TEXT_KEY) { return self.onTextKey(event); }
+		if (what == DOM_ON_TEXT_BLUR) {
+			self.textAction(0, false, DomInput.lastModifiers());
+			return JS_WAKE;
+		}
+		if (what == DOM_ON_SLIDER_KEY) {
+			self.slider(0, 0.0, true, DomInput.modifiers(event));
+			return JS_HANDLED;
+		}
+		if (what == DOM_ON_SLIDER_INPUT || what == DOM_ON_SLIDER_CHANGE) {
+			self.updateSliderTrack();
+			double value = self._node.number("valueAsNumber");
+			int kind = what == DOM_ON_SLIDER_INPUT ? BTRC_WEB_DOM_EVENT_SLIDER_INPUT : BTRC_WEB_DOM_EVENT_SLIDER_COMMIT;
+			self.slider(kind, value == value ? value : 0.0, false, DomInput.lastModifiers());
+			return JS_WAKE;
+		}
+		if (what == DOM_ON_SLIDER_DOUBLE_CLICK) {
+			self.slider(BTRC_WEB_DOM_EVENT_SLIDER_RESET, 0.0, false, DomInput.modifiers(event));
+			return JS_WAKE;
+		}
+		if (what == DOM_ON_SLIDER_POINTER_DOWN) {
+			int modifiers = DomInput.modifiers(event);
+			int kind = event.flag("altKey") ? BTRC_WEB_DOM_EVENT_SLIDER_RESET : 0;
+			if (self.slider(kind, 0.0, true, modifiers)) { return (int)JS_WAKE | (int)JS_PREVENT_DEFAULT; }
+			return JS_HANDLED;
+		}
+		if (what == DOM_ON_SELECT_CHANGE) {
+			int selected = (int)DomInput.number(self._node, "selectedIndex");
+			if (selected < -1 || selected >= self._optionCount) { return JS_HANDLED; }
+			self._selectedIndex = selected;
+			self.push(BTRC_WEB_DOM_EVENT_SELECT_CHANGE, 0.0, 0.0, 0.0, 0.0, 0, 0, DomInput.lastModifiers(), 0.0, selected, "");
+			return JS_WAKE;
+		}
+		if (what == DOM_ON_SCROLL) {
+			self._scrollX = DomInput.number(self._node, "scrollLeft");
+			self._scrollY = DomInput.number(self._node, "scrollTop");
+			self.push(BTRC_WEB_DOM_EVENT_SCROLL, self._scrollX, self._scrollY, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
+			return JS_WAKE;
+		}
+		if (what == DOM_ON_SEGMENT_CLICK) { return self.onSegmentClick(index, event); }
+		return JS_HANDLED;
+	}
+
+	private int onPointer(int what, JSRef event) {
+		if (what == DOM_ON_POINTER_MOVE && DomInput.pointerLockWindow() != 0) { return JS_HANDLED; }
+		var rect = self._node.call("getBoundingClientRect").object();
+		double x = DomInput.number(event, "clientX") - rect.number("left");
+		double y = DomInput.number(event, "clientY") - rect.number("top");
+		int button = (int)DomInput.number(event, "button");
+		int direct = event.text("pointerType") == "touch" ? 1 : 0;
+		int kind = BTRC_WEB_DOM_EVENT_POINTER_MOVE + what;
+		self.push(kind, x, y, 0.0, 0.0, button, 0, DomInput.modifiers(event), 0.0, direct, "");
+		return JS_WAKE;
+	}
+
+	// Control-wheel reports magnification before any concurrent horizontal
+	// scroll. The browser's own handling stops only for magnification.
+	private int onWheel(JSRef event) {
+		var rect = self._node.call("getBoundingClientRect").object();
+		double x = DomInput.number(event, "clientX") - rect.number("left");
+		double y = DomInput.number(event, "clientY") - rect.number("top");
+		double deltaX = DomInput.number(event, "deltaX");
+		double deltaY = DomInput.number(event, "deltaY");
+		int modifiers = DomInput.modifiers(event);
+		bool precise = DomInput.number(event, "deltaMode") == 0.0;
+		bool zoom = event.flag("ctrlKey");
+		if (zoom) {
+			double amount = -deltaY * 0.01;
+			amount = amount < -0.5 ? -0.5 : (amount > 0.5 ? 0.5 : amount);
+			self.push(BTRC_WEB_DOM_EVENT_MAGNIFY, x, y, 0.0, 0.0, 0, 0, modifiers, amount, 2, "");
+			if (deltaX >= -0.01 && deltaX <= 0.01) { return (int)JS_WAKE | (int)JS_PREVENT_DEFAULT; }
+			deltaY = 0.0;
+		}
+		self.push(BTRC_WEB_DOM_EVENT_WHEEL, x, y, deltaX, deltaY, 0, 0, modifiers, 0.0, precise ? 1 : 0, "");
+		return zoom ? (int)JS_WAKE | (int)JS_PREVENT_DEFAULT : (int)JS_WAKE;
+	}
+
+	// Safari's pinch: phase 1 starts, 2 changes, 3 ends. Each event reports
+	// the scale change since the last one.
+	private int onGesture(int phase, JSRef event) {
+		var rect = self._node.call("getBoundingClientRect").object();
+		double x = DomInput.number(event, "clientX") - rect.number("left");
+		double y = DomInput.number(event, "clientY") - rect.number("top");
+		double scale = event.number("scale");
+		if (!(scale == scale)) { scale = 1.0; }
+		double delta = phase == 1 ? 0.0 : scale - self._gestureScale;
+		self._gestureScale = phase == 3 ? 1.0 : scale;
+		self.push(BTRC_WEB_DOM_EVENT_MAGNIFY, x, y, 0.0, 0.0, 0, 0, DomInput.modifiers(event), delta, phase, "");
+		return (int)JS_WAKE | (int)JS_PREVENT_DEFAULT;
+	}
+
+	// Contacts pack as `id,phase,x,y` joined by `;`, relative to the element.
+	// Held contacts that did not change report phase 2. An ended or cancelled
+	// contact is no longer among the touches, so it is added after them.
+	private int onTouch(int phase, JSRef event, double timeStamp) {
+		var rect = self._node.call("getBoundingClientRect").object();
+		double left = rect.number("left");
+		double top = rect.number("top");
+		var active = event.require("touches");
+		var changed = event.require("changedTouches");
+		int activeCount = (int)DomInput.number(active, "length");
+		int changedCount = (int)DomInput.number(changed, "length");
+		Vector<long long> changedIds = [];
+		for (int index = 0; index < changedCount; index++) {
+			var touch = changed.at(index);
+			if (touch != null) { changedIds.push((long long)DomInput.number(touch, "identifier")); }
+		}
+		Vector<long long> activeIds = [];
+		var packed = StringBuilder();
+		int packedCount = 0;
+		for (int index = 0; index < activeCount && packedCount < DOM_TOUCH_CONTACT_LIMIT; index++) {
+			var touch = active.at(index);
+			if (touch == null) { continue; }
+			long long identifier = (long long)DomInput.number(touch, "identifier");
+			activeIds.push(identifier);
+			int state = changedIds.contains(identifier) ? phase : 2;
+			DomInput.appendContact(packed, identifier, state,
+				DomInput.number(touch, "clientX") - left, DomInput.number(touch, "clientY") - top);
+			packedCount++;
+		}
+		if (phase == 3 || phase == 4) {
+			for (int index = 0; index < changedCount && packedCount < DOM_TOUCH_CONTACT_LIMIT; index++) {
+				var touch = changed.at(index);
+				if (touch == null) { continue; }
+				long long identifier = (long long)DomInput.number(touch, "identifier");
+				if (activeIds.contains(identifier)) { continue; }
+				DomInput.appendContact(packed, identifier, phase,
+					DomInput.number(touch, "clientX") - left, DomInput.number(touch, "clientY") - top);
+				packedCount++;
+			}
+		}
+		self.push(BTRC_WEB_DOM_EVENT_TOUCH, rect.number("width"), rect.number("height"), 0.0, 0.0, 0, 0,
+			DomInput.modifiers(event), timeStamp * 0.001, phase, packed.toString());
+		return JS_WAKE;
+	}
+
+	private int onTextKey(JSRef event) {
+		string key = event.text("key") ?? "";
+		if (key != "Enter" && key != "Escape") { return JS_HANDLED; }
+		int modifiers = DomInput.modifiers(event);
+		if (self.textAction(key == "Enter" ? 13 : 27, event.flag("isComposing"), modifiers)) {
+			self._node.setText("value", "");
+			return (int)JS_WAKE | (int)JS_PREVENT_DEFAULT;
+		}
+		return JS_WAKE;
+	}
+
+	// Enter commits and Escape cancels a plain field. A search field commits
+	// on Enter only, and Escape clears it, reported as input of empty text.
+	// True when the field should be cleared.
+	private bool textAction(int key, bool composing, int modifiers) {
+		string text = self._node.text("value") ?? "";
+		if (self._search && (key == 0 || composing)) { return false; }
+		if (self._search && key == 27) {
+			if (!text.isEmpty()) {
+				self.push(BTRC_WEB_DOM_EVENT_INPUT, 0.0, 0.0, 0.0, 0.0, 0, 0, modifiers, 0.0, 0, "");
+			}
+			return true;
+		}
+		int kind = key == 27 ? BTRC_WEB_DOM_EVENT_CANCEL : BTRC_WEB_DOM_EVENT_COMMIT;
+		self.push(kind, 0.0, 0.0, 0.0, 0.0, 0, key, modifiers, 0.0, 0, key == 27 ? "" : text);
+		return false;
+	}
+
+	// A drag starts at a key or pointer press; the first input after it is
+	// marked. True for a reset, which the browser should not also handle.
+	private bool slider(int kind, double value, bool start, int modifiers) {
+		if (start) { self._sliderStart = true; }
+		int first = 0;
+		if (kind == BTRC_WEB_DOM_EVENT_SLIDER_INPUT) {
+			first = self._sliderStart ? 1 : 0;
+			self._sliderStart = false;
+		} else if (kind == BTRC_WEB_DOM_EVENT_SLIDER_RESET) {
+			if (!self._hasDefault) { return false; }
+			value = self._defaultValue;
+		} else if (kind != BTRC_WEB_DOM_EVENT_SLIDER_COMMIT) {
+			return false;
+		}
+		self.push(kind, 0.0, 0.0, 0.0, 0.0, 0, 0, modifiers, value, first, "");
+		return kind == BTRC_WEB_DOM_EVENT_SLIDER_RESET;
+	}
+
+	private int onSegmentClick(int index, JSRef event) {
+		var segment = self.optionAt(index);
+		var target = event.get("currentTarget");
+		if (segment == null || target == null || !segment.same(target)) { return JS_HANDLED; }
+		if (segment.flag("disabled")) { return JS_HANDLED; }
+		if ((self._node.call("getAttribute").text("aria-disabled").asText() ?? "") == "true") { return JS_HANDLED; }
+		self.selectSegment(index);
+		self.push(BTRC_WEB_DOM_EVENT_SELECT_CHANGE, 0.0, 0.0, 0.0, 0.0, 0, 0, DomInput.modifiers(event), (double)index, index, "");
+		return JS_WAKE;
+	}
+}
+
+/// One axis of a pixel cursor: its drawn size and hotspot.
+class DomCursorAxis {
+	public double drawn;
+	public int size;
+	public int imageHot;
+	public int drawnHot;
+
+	public DomCursorAxis(double drawn, int size, int imageHot, int drawnHot) {
+		self.drawn = drawn;
+		self.size = size;
+		self.imageHot = imageHot;
+		self.drawnHot = drawnHot;
+	}
+
+	/// Null when browsers would ignore the cursor: an image over 256 pixels
+	/// or a drawn side outside 1 through 128 CSS pixels.
+	public static DomCursorAxis? of(int pixels, int hot, double scale) {
+		if (pixels < 1 || pixels > 256 || !(scale > 0.0)) { return null; }
+		double drawn = (double)pixels / scale;
+		if (!(drawn >= 1.0 && drawn <= 128.0)) { return null; }
+		int size = (int)(drawn + 0.5);
+		int imageHot = hot < 0 ? 0 : (hot >= pixels ? pixels - 1 : hot);
+		int position = (int)((double)imageHot / scale + 0.5);
+		return DomCursorAxis(drawn, size, imageHot, position < size ? position : size - 1);
+	}
+}
+
+/// Moves RGBA pixels between btrc memory and 2D canvases.
+class DomPixels {
+	/// Puts straight-alpha RGBA pixels into `canvas`, sized to them. The
+	/// pixels are copied during the call.
+	public static bool upload(JSRef canvas, int width, int height, Span<const unsigned char> rgba) {
+		if ((int)canvas.number("width") != width) { canvas.setNumber("width", (double)width); }
+		if ((int)canvas.number("height") != height) { canvas.setNumber("height", (double)height); }
+		var context = canvas.call("getContext").text("2d").value();
+		if (context == null) { return false; }
+		var image = context.call("createImageData").integer(width).integer(height).object();
+		image.require("data").call("set").view(JS_UINT8_CLAMPED, rgba).run();
+		context.call("putImageData").ref(image).integer(0).integer(0).run();
+		return true;
+	}
+
+	/// A new canvas holding the pixels, or null when the browser has no 2D canvas.
+	public static JSRef? canvas(int width, int height, Span<const unsigned char> rgba) {
+		var canvas = WebDocument.shared().create("canvas");
+		return DomPixels.upload(canvas, width, height, rgba) ? canvas : null;
+	}
+
+	/// A copy of `source` drawn at `width` by `height`.
+	public static JSRef? resample(JSRef source, int width, int height) {
+		var canvas = WebDocument.shared().create("canvas");
+		canvas.setNumber("width", (double)width);
+		canvas.setNumber("height", (double)height);
+		var context = canvas.call("getContext").text("2d").value();
+		if (context == null) { return null; }
+		context.call("drawImage").ref(source).integer(0).integer(0).integer(width).integer(height).run();
+		return canvas;
+	}
+
+	/// Reads a canvas's pixels into `destination`, which holds
+	/// `width * height * 4` bytes.
+	public static bool read(JSRef context, int width, int height, Span<unsigned char> destination) {
+		var image = context.call("getImageData").integer(0).integer(0).integer(width).integer(height).value();
+		if (image == null) { return false; }
+		var data = image.require("data");
+		return data.readBytes(0.0, destination) == width * height * 4;
+	}
+}

@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware — Android opens LE credit-based channels only as BluetoothSocket streams, which this class pumps into a socket pair for LowEnergy.c to read. */
 package dev.btrc.hardware;
 
 import android.bluetooth.*;

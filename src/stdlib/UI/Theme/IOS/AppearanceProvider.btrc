@@ -19,13 +19,28 @@ class PlatformAppearance {
 	/// @returns a short name for logs and reports
 	class string source() { return "UITraitCollection"; }
 
+	/// The traits of the foreground window scene, else of the last window
+	/// scene, else the current ones.
+	private class UITraitCollection traits() {
+		UITraitCollection? found = null;
+		var scenes = UIApplication.sharedApplication().connectedScenes().allObjects();
+		unsigned long count = scenes.count();
+		for (unsigned long index = 0UL; index < count; index++) {
+			var scene = (UIWindowScene?)scenes.objectAtIndex(index);
+			if (scene == null) { continue; }
+			if (found == null || scene.activationState() == UISceneActivationStateForegroundActive) { found = scene.traitCollection(); }
+		}
+		return found ?? UITraitCollection.currentTraitCollection();
+	}
+
 	/// The current settings.
 	///
 	/// @returns a new reading
 	public SystemAppearance read() {
-		var reading = SystemAppearance(BtrcIOSAppearance.isDark() ? COLOR_SCHEME_DARK : COLOR_SCHEME_LIGHT);
-		reading.highContrast = BtrcIOSAppearance.highContrast();
-		reading.reducedTransparency = BtrcIOSAppearance.reducedTransparency();
+		bool dark = PlatformAppearance.traits().userInterfaceStyle() == UIUserInterfaceStyleDark;
+		var reading = SystemAppearance(dark ? COLOR_SCHEME_DARK : COLOR_SCHEME_LIGHT);
+		reading.highContrast = UIAccessibilityDarkerSystemColorsEnabled();
+		reading.reducedTransparency = UIAccessibilityIsReduceTransparencyEnabled();
 		self._last = reading;
 		return reading;
 	}

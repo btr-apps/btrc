@@ -7,6 +7,8 @@ exports = ["Gamepad", "GamepadEvdev", "GamepadHub", "GamepadTypes"]
 [dependencies]
 Core = { path = "../../Core" }
 System_FileSystem = { path = "../../System/FileSystem" }
+Interop_Java = { path = "../../Interop/Java" }
+Interop_Web = { path = "../../Interop/Web" }
 
 [[package.providers]]
 module = "GamepadHub"
@@ -16,42 +18,76 @@ os = ["linux"]
 [[package.providers]]
 module = "GamepadHub"
 implementation = "Native.GamepadProvider"
-os = ["macos", "ios", "windows", "android", "web"]
+os = ["macos", "ios"]
 
+[[package.providers]]
+module = "GamepadHub"
+implementation = "Windows.GamepadProvider"
+os = ["windows"]
+
+[[package.providers]]
+module = "GamepadHub"
+implementation = "Web.GamepadProvider"
+os = ["web"]
+
+[[package.providers]]
+module = "GamepadHub"
+implementation = "Android.GamepadProvider"
+os = ["android"]
+
+# Linux/Evdev.h selects the kernel's open, read, ioctl and inotify headers
+# and adds one adapter per evdev ioctl; the provider owns every decision.
 [[native.bindings]]
 module = "Linux.GamepadProvider"
 header = "Linux/Evdev.h"
 language = "c"
 standard = "c11"
 symbols = [
-    "btrcEvdevNodes",
+    "BTRC_EVDEV_EVENT_BYTES",
+    "BTRC_EVDEV_AT_TYPE",
+    "BTRC_EVDEV_AT_CODE",
+    "BTRC_EVDEV_AT_VALUE",
+    "BTRC_EVDEV_WATCH_MASK",
     "btrcEvdevOpen",
-    "btrcEvdevClose",
-    "btrcEvdevCanWrite",
+    "btrcEvdevDrain",
     "btrcEvdevIdentity",
     "btrcEvdevName",
     "btrcEvdevBits",
-    "btrcEvdevProperties",
     "btrcEvdevKeys",
+    "btrcEvdevProperties",
     "btrcEvdevAxis",
-    "btrcEvdevRead",
     "btrcEvdevGrab",
-    "btrcEvdevRumble",
-    "btrcEvdevRumbleStop",
-    "btrcEvdevWatch",
-    "btrcEvdevWatchChanged",
+    "btrcEvdevUpload",
+    "btrcEvdevErase",
+    "btrcEvdevPlay",
+    "close",
+    "inotify_init1",
+    "inotify_add_watch",
+    "IN_NONBLOCK",
+    "IN_CLOEXEC",
+    "EAGAIN",
+    "EWOULDBLOCK",
+    "EINTR",
 ]
-read-only-borrows = ["btrcEvdevOpen.path"]
+text-parameters = ["btrcEvdevOpen.path", "inotify_add_watch.__name"]
+span-parameters = [
+    "btrcEvdevDrain.bytes:capacity",
+    "btrcEvdevBits.bits:capacity",
+    "btrcEvdevKeys.bits:capacity",
+    "btrcEvdevProperties.bits:capacity",
+    "btrcEvdevAxis.info:bytes",
+]
 os = ["linux"]
 
-[[native.sources]]
-path = "Linux/Evdev.c"
-language = "c"
-standard = "c11"
-modules = ["Linux.GamepadProvider"]
-os = ["linux"]
+[native.bindings.text-outputs."btrcEvdevName.name:capacity"]
+length = "nul"
 
-# glibc declares O_CLOEXEC, strdup and inotify_init1 only under a feature macro.
+[native.bindings.status.btrcEvdevName]
+success = "nonnegative"
+error = "errno"
+failure = "optional"
+
+# glibc declares O_CLOEXEC and inotify_init1 only under a feature macro.
 [[native.defines]]
 name = "_GNU_SOURCE"
 value = "1"
@@ -82,14 +118,14 @@ symbols = [
     "btrcGamepadBatteryLevel",
     "btrcGamepadBatteryStatus",
 ]
-os = ["macos", "ios", "windows", "android", "web"]
+os = ["macos", "ios"]
 
 [[native.sources]]
 path = "Native/Slots.c"
 language = "c"
 standard = "c11"
 modules = ["Native.GamepadProvider"]
-os = ["macos", "ios", "windows", "android", "web"]
+os = ["macos", "ios"]
 
 [[native.sources]]
 path = "Apple/GameController.m"
@@ -113,28 +149,73 @@ name = "CoreHaptics"
 modules = ["Native.GamepadProvider"]
 os = ["macos", "ios"]
 
-[[native.sources]]
-path = "Windows/XInput.c"
+# XInput's four ports, read directly. Windows/XInput.h adds one adapter for
+# XInputSetState's mutable vibration record.
+[[native.bindings]]
+module = "Windows.GamepadProvider"
+header = "Windows/XInput.h"
 language = "c"
 standard = "c11"
-modules = ["Native.GamepadProvider"]
+symbols = [
+    "XINPUT_STATE", "XINPUT_GAMEPAD", "XINPUT_CAPABILITIES", "XINPUT_VIBRATION", "XINPUT_BATTERY_INFORMATION",
+    "XInputGetState", "XInputGetCapabilities", "XInputGetBatteryInformation", "btrcXInputVibrate",
+    "XUSER_MAX_COUNT", "XINPUT_FLAG_GAMEPAD", "ERROR_SUCCESS", "DWORD", "WORD",
+    "XINPUT_DEVSUBTYPE_WHEEL", "XINPUT_DEVSUBTYPE_ARCADE_STICK", "XINPUT_DEVSUBTYPE_FLIGHT_STICK",
+    "XINPUT_DEVSUBTYPE_DANCE_PAD", "XINPUT_DEVSUBTYPE_GUITAR", "XINPUT_DEVSUBTYPE_DRUM_KIT",
+    "BATTERY_DEVTYPE_GAMEPAD", "BATTERY_TYPE_ALKALINE", "BATTERY_TYPE_NIMH",
+    "BATTERY_LEVEL_FULL", "BATTERY_LEVEL_MEDIUM", "BATTERY_LEVEL_LOW",
+]
+output-parameters = [
+    "XInputGetState.pState",
+    "XInputGetCapabilities.pCapabilities",
+    "XInputGetBatteryInformation.pBatteryInformation",
+]
 os = ["windows"]
+
+[native.bindings.status.XInputGetState]
+success = "zero"
+error = "return"
+failure = "optional"
+
+[native.bindings.status.XInputGetCapabilities]
+success = "zero"
+error = "return"
+failure = "optional"
+
+[native.bindings.status.XInputGetBatteryInformation]
+success = "zero"
+error = "return"
+failure = "optional"
 
 [[native.libraries]]
 name = "xinput1_4"
-modules = ["Native.GamepadProvider"]
+modules = ["Windows.GamepadProvider"]
 os = ["windows"]
 
-[[native.sources]]
-path = "Android/Gamepads.c"
-language = "c"
-standard = "c11"
-modules = ["Native.GamepadProvider"]
+# Android: the provider drains what dev.btrc.hardware.Gamepads
+# (Android/Gamepads.java) queues from the host activity's key and motion
+# events and the input-device listener, and reads each pad through InputDevice.
+[[native.bindings]]
+module = "Android.GamepadProvider"
+language = "java"
+symbols = [
+    "dev.btrc.hardware.Gamepads",
+    "dev.btrc.hardware.Gamepads.start([I)Z",
+    "dev.btrc.hardware.Gamepads.stop()V",
+    "dev.btrc.hardware.Gamepads.devices()[I",
+    "dev.btrc.hardware.Gamepads.drain([I[F)I",
+    "dev.btrc.hardware.Gamepads.rescan()Z",
+    "dev.btrc.hardware.Gamepads.pad(I)Z",
+    "dev.btrc.hardware.Gamepads.hasAxis(II)Z",
+    "dev.btrc.hardware.Gamepads.motors(I)I",
+    "dev.btrc.hardware.Gamepads.vibrate(IIII)Z",
+    "dev.btrc.hardware.Gamepads.cancel(I)Z",
+    "dev.btrc.hardware.Gamepads.battery(I[F)Z",
+    "android.view.InputDevice",
+    "android.view.InputDevice.getDevice(I)Landroid/view/InputDevice;",
+    "android.view.InputDevice.getName()Ljava/lang/String;",
+    "android.view.InputDevice.getVendorId()I",
+    "android.view.InputDevice.getProductId()I",
+    "android.view.InputDevice.hasKeys([I)[Z",
+]
 os = ["android"]
-
-[[native.sources]]
-path = "Web/WebGamepad.c"
-language = "c"
-standard = "c11"
-modules = ["Native.GamepadProvider"]
-os = ["web"]

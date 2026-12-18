@@ -1,0 +1,527 @@
+//! The kernel's ALSA sequencer through /dev/snd/seq, with no ALSA library.
+//!
+//! Each `AlsaSequencer` is one sequencer client with its own descriptor.
+//! Listing ports, an input, an output and a device watch each open one, so a
+//! client's ports, its reader thread and its descriptor end together. A
+//! reader thread stamps every event with CLOCK_MONOTONIC, the clock the
+//! Linux audio providers stamp their periods with, and converts it back to
+//! MIDI 1.0 bytes. Sequencer.h holds the ioctl adapters and the event layout.
+
+import Library.Core.Bytes;
+import Library.Core.Text.Strings;
+import Library.Media.MIDI.MidiDevice;
+import Library.Media.MIDI.MidiMessage;
+import Library.System.Concurrency.NativeWorker;
+
+import ../Native/MidiStream.btrc;
+
+/// A port another client offers, as the sequencer describes it.
+struct AlsaPortName {
+	int client;
+	int port;
+	unsigned int capability;
+	bool user;
+};
+
+/// What a reader hands on: MIDI bytes for its port, and announcements that
+/// clients or ports came or went. Both run on the reader thread.
+interface IAlsaEvents {
+	void midi(Span<const unsigned char> bytes, unsigned long long timestamp);
+	void announced();
+	/// After each batch the kernel returned.
+	void settled();
+}
+
+class AlsaSequencer {
+	private int _descriptor = -1;
+	private int _wake = -1;
+	private int _client = -1;
+	private Bytes _name = Bytes.zeros(BTRC_SEQ_NAME_BYTES);
+	private Bytes _owner = Bytes.zeros(BTRC_SEQ_NAME_BYTES);
+	private Bytes _wire = Bytes.zeros(BTRC_SEQ_EVENT_BYTES + 16);
+	private NativeWorker? _reader = null;
+
+	private AlsaSequencer() {}
+
+	/// Opens a client named "btrc MIDI".
+	///
+	/// @returns the client, or why the sequencer could not be reached
+	class AlsaSequencerOpen open() {
+		var sequencer = AlsaSequencer();
+		int descriptor = btrcSeqOpen();
+		if (descriptor < 0) {
+			bool denied = descriptor == -BTRC_SEQ_EACCES || descriptor == -BTRC_SEQ_EPERM;
+			return AlsaSequencerOpen.Failed(denied ? MIDI_PERMISSION_DENIED : MIDI_UNAVAILABLE);
+		}
+		sequencer._descriptor = descriptor;
+		sequencer._client = btrcSeqClientId(descriptor);
+		sequencer._wake = btrcSeqWakeOpen();
+		if (sequencer._client < 0 || sequencer._wake < 0) {
+			sequencer.close();
+			return AlsaSequencerOpen.Failed(MIDI_FAILED);
+		}
+		btrcSeqNameClient(descriptor, sequencer._client, "btrc MIDI");
+		return AlsaSequencerOpen.Opened(sequencer);
+	}
+
+	public int client() { return self._client; }
+
+	/// Creates a port. An input's local end receives writes; only a virtual
+	/// port invites other clients to subscribe.
+	///
+	/// @returns the port number, or -1
+	public int createPort(string name, bool input, bool shared) {
+		unsigned int capability = input ? (unsigned int)BTRC_SEQ_CAP_WRITE : (unsigned int)BTRC_SEQ_CAP_READ;
+		if (!shared) { capability = capability | (unsigned int)BTRC_SEQ_CAP_PRIVATE; }
+		else { capability = capability | (input ? (unsigned int)BTRC_SEQ_CAP_SUBSCRIBE_WRITE : (unsigned int)BTRC_SEQ_CAP_SUBSCRIBE_READ); }
+		int port = btrcSeqCreatePort(self._descriptor, self._client, MidiText.cut(name, BTRC_SEQ_NAME_BYTES - 1), capability);
+		return port < 0 ? -1 : port;
+	}
+
+	/// Routes `client:port` into one of this client's ports.
+	public MidiStatus subscribe(int client, int port, int local) {
+		int error = btrcSeqSubscribe(self._descriptor, client, port, self._client, local);
+		if (error == 0) { return MIDI_OK; }
+		if (error == -BTRC_SEQ_EPERM || error == -BTRC_SEQ_EACCES) { return MIDI_PERMISSION_DENIED; }
+		return error == -BTRC_SEQ_EBUSY ? MIDI_BUSY : MIDI_FAILED;
+	}
+
+	/// Subscribes a new private port to the system's announcements.
+	///
+	/// @returns the port, or -1
+	public int watchAnnouncements() {
+		int port = self.createPort("announcements", true, false);
+		if (port < 0 || self.subscribe(BTRC_SEQ_SYSTEM_CLIENT, BTRC_SEQ_ANNOUNCE_PORT, port) != MIDI_OK) { return -1; }
+		return port;
+	}
+
+	/// Every port of every other client but the system's that another client
+	/// can see.
+	///
+	/// Call it from the one thread using the client: the control thread
+	/// before a reader starts, or the reader itself.
+	public MidiDeviceListResult list() {
+		Vector<MidiDeviceInfo> devices = [];
+		int client = -1;
+		while (true) {
+			var next = btrcSeqNextClient(self._descriptor, client, self._owner.asSpan());
+			if (next.0 < 0) { break; }
+			client = next.0;
+			if (client == BTRC_SEQ_SYSTEM_CLIENT) { continue; }
+			string owner = MidiText.field(self._owner);
+			bool user = next.1 != BTRC_SEQ_KERNEL_CLIENT;
+			int port = -1;
+			while (true) {
+				var found = btrcSeqNextPort(self._descriptor, client, port, self._name.asSpan());
+				if (found.0 < 0) { break; }
+				port = found.0;
+				// Discovery skips private ports. Opening by ID still asks
+				// the kernel to authorize a known address.
+				if ((found.1 & (unsigned int)BTRC_SEQ_CAP_PRIVATE) != 0u) { continue; }
+				struct AlsaPortName name = {client, port, found.1, user};
+				var device = AlsaSequencer.describe(name, owner, MidiText.field(self._name));
+				if (device.isInput() || device.isOutput()) { devices.push(device); }
+			}
+		}
+		return MidiDeviceListResult.Listed(devices);
+	}
+
+	/// Describes one port of another client.
+	public MidiDeviceInfo? lookup(int client, int port) {
+		var owner = btrcSeqClientInfo(self._descriptor, client, self._owner.asSpan());
+		var source = btrcSeqPortInfo(self._descriptor, client, port, self._name.asSpan());
+		if (owner.0 != 0 || source.0 != 0) { return null; }
+		struct AlsaPortName name = {client, port, source.1, owner.1 != BTRC_SEQ_KERNEL_CLIENT};
+		return AlsaSequencer.describe(name, MidiText.field(self._owner), MidiText.field(self._name));
+	}
+
+	/// A program's port already has its public display name. A kernel port
+	/// usually includes its card name; prepend the card only when missing.
+	class MidiDeviceInfo describe(struct AlsaPortName port, string owner, string name) {
+		unsigned int source = (unsigned int)BTRC_SEQ_CAP_READ | (unsigned int)BTRC_SEQ_CAP_SUBSCRIBE_READ;
+		unsigned int sink = (unsigned int)BTRC_SEQ_CAP_WRITE | (unsigned int)BTRC_SEQ_CAP_SUBSCRIBE_WRITE;
+		bool readable = (port.capability & source) == source;
+		bool writable = (port.capability & sink) == sink;
+		string shown = port.user || name.startsWith(owner) ? name : f"{owner} {name}";
+		return MidiDeviceInfo(AlsaSequencer.id(port.client, port.port), shown, "", readable, writable, port.user);
+	}
+
+	class string id(int client, int port) { return f"alsa:{client}:{port}"; }
+
+	/// The client and port an ID names. Any other text gives client -1.
+	class struct AlsaPortName parse(string id) {
+		struct AlsaPortName name = {-1, -1, 0u, false};
+		if (!id.startsWith("alsa:")) { return name; }
+		var parts = Strings.split(id.removePrefix("alsa:"), ":");
+		if (parts.length != 2) { return name; }
+		int client = AlsaSequencer.number(parts[0]);
+		int port = AlsaSequencer.number(parts[1]);
+		if (client < 0 || port < 0) { return name; }
+		name.client = client;
+		name.port = port;
+		return name;
+	}
+
+	// An unsigned decimal from 0 to 255, rejected before it can overflow.
+	private class int number(string text) {
+		if (text.isEmpty()) { return -1; }
+		int value = 0;
+		for (int index = 0; index < text.length; index++) {
+			char digit = text.charAt(index);
+			if (!Strings.isDigit(digit)) { return -1; }
+			value = value * 10 + (int)(digit - '0');
+			if (value > 255) { return -1; }
+		}
+		return value;
+	}
+
+	/// Writes one record to `client:port` from `local`, on the sending thread.
+	public MidiStatus send(int local, int client, int port, struct MidiMessage record) {
+		if (record.length == 0u) { return MIDI_OK; }
+		self._wire.fill(0);
+		AlsaSequencer.putByte(self._wire, BTRC_SEQ_AT_QUEUE, BTRC_SEQ_QUEUE_DIRECT);
+		AlsaSequencer.putByte(self._wire, BTRC_SEQ_AT_SOURCE_CLIENT, self._client);
+		AlsaSequencer.putByte(self._wire, BTRC_SEQ_AT_SOURCE_PORT, local);
+		AlsaSequencer.putByte(self._wire, BTRC_SEQ_AT_DEST_CLIENT, client);
+		AlsaSequencer.putByte(self._wire, BTRC_SEQ_AT_DEST_PORT, port);
+		int length = BTRC_SEQ_EVENT_BYTES;
+		if ((record.flags & (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE) != 0u) {
+			AlsaSequencer.putByte(self._wire, BTRC_SEQ_AT_TYPE, BTRC_SEQ_SYSEX);
+			AlsaSequencer.putByte(self._wire, BTRC_SEQ_AT_FLAGS, BTRC_SEQ_LENGTH_VARIABLE);
+			AlsaSequencer.putWord(self._wire, BTRC_SEQ_AT_EXT_LEN, record.length);
+			for (uint index = 0u; index < record.length && index < 16u; index++) { self._wire.set(length + (int)index, (int)record.bytes[index]); }
+			length = length + (int)record.length;
+		} else {
+			var status = AlsaEvents.encode(record, self._wire);
+			if (status != MIDI_OK) { return status == MIDI_INVALID_ARGUMENT ? status : MIDI_OK; }
+		}
+		return self.write(self._wire.asConstSpan().sliceOrEmpty((size_t)0, (size_t)length));
+	}
+
+	// The reader never writes, so only the sending thread retries here.
+	private MidiStatus write(Span<const unsigned char> wire) {
+		for (int attempt = 0; attempt < 2000; attempt++) {
+			int wrote = btrcSeqWrite(self._descriptor, wire);
+			if (wrote == (int)wire.length) { return MIDI_OK; }
+			if (wrote >= 0) { return MIDI_FAILED; }
+			if (wrote == -BTRC_SEQ_EINTR) { continue; }
+			if (wrote == -BTRC_SEQ_EAGAIN) {
+				btrcSeqWaitWritable(self._descriptor);
+				continue;
+			}
+			return wrote == -BTRC_SEQ_ENODEV || wrote == -BTRC_SEQ_ENOENT ? MIDI_DEVICE_NOT_FOUND : MIDI_FAILED;
+		}
+		return MIDI_BUSY;
+	}
+
+	/// Starts the reader thread for events addressed to `port`. Watching
+	/// readers hand on announcements; the others hand on MIDI bytes.
+	public bool startReader(int port, bool watching, IAlsaEvents events) {
+		if (self._reader != null) { return false; }
+		var worker = NativeWorker();
+		var body = AlsaReader(self._descriptor, self._wake, port, watching, events);
+		if (worker.start(body) != NATIVE_WORKER_STARTED) { return false; }
+		self._reader = worker;
+		return true;
+	}
+
+	/// Whether a started reader has stopped on its own.
+	public bool readerStopped() {
+		var reader = self._reader;
+		return reader != null && !reader.running();
+	}
+
+	/// Stops the reader and returns once no delivery is running or can start.
+	@blocking(threadWait)
+	public bool stopReader() {
+		var reader = self._reader;
+		if (reader == null) { return true; }
+		btrcSeqWake(self._wake);
+		if (!reader.join()) { return false; }
+		self._reader = null;
+		return true;
+	}
+
+	/// Closes the client. Closing its descriptor removes its ports and their
+	/// subscriptions.
+	@blocking(threadWait)
+	public bool close() {
+		if (!self.stopReader()) { return false; }
+		if (self._descriptor >= 0) { closeDescriptor(self._descriptor); }
+		if (self._wake >= 0) { closeDescriptor(self._wake); }
+		self._descriptor = -1;
+		self._wake = -1;
+		return true;
+	}
+
+	public void __del__() { self.close(); }
+
+	private class void putByte(Bytes wire, int at, int value) { wire.set(at, value & 0xFF); }
+
+	private class void putWord(Bytes wire, int at, uint value) {
+		for (int index = 0; index < 4; index++) { wire.set(at + index, (int)((value >> (uint)(index * 8)) & 0xFFu)); }
+	}
+}
+
+/// How opening a client went.
+class AlsaSequencerOpen {
+	private MidiStatus _status;
+	private AlsaSequencer? _sequencer;
+
+	private AlsaSequencerOpen(MidiStatus status, AlsaSequencer? sequencer) {
+		self._status = status;
+		self._sequencer = sequencer;
+	}
+
+	class AlsaSequencerOpen Opened(AlsaSequencer sequencer) { return AlsaSequencerOpen(MIDI_OK, sequencer); }
+
+	class AlsaSequencerOpen Failed(MidiStatus status) { return AlsaSequencerOpen(status, null); }
+
+	public MidiStatus status() { return self._status; }
+
+	public AlsaSequencer? sequencer() { return self._sequencer; }
+}
+
+/// One client's reader thread. It owns the read buffer and stops when the
+/// client's wake descriptor fires or the sequencer fails.
+class AlsaReader implements INativeWorkerBody {
+	private int _descriptor;
+	private int _wake;
+	private int _port;
+	private bool _watching;
+	private IAlsaEvents _events;
+	private Bytes _buffer = Bytes.zeros(65536);
+	private Bytes _scratch = Bytes.zeros(12);
+
+	public AlsaReader(int descriptor, int wake, int port, bool watching, IAlsaEvents events) {
+		self._descriptor = descriptor;
+		self._wake = wake;
+		self._port = port;
+		self._watching = watching;
+		self._events = events;
+	}
+
+	@blocking(io)
+	public int workLoop() {
+		btrcSeqRaisePriority();
+		while (true) {
+			int ready = btrcSeqWait(self._descriptor, self._wake);
+			if (ready < 0) { return 0; }
+			if (ready == 0) { continue; }
+			int got = btrcSeqRead(self._descriptor, self._buffer.asSpan());
+			if (got == -BTRC_SEQ_EAGAIN || got == -BTRC_SEQ_EINTR || got == -BTRC_SEQ_ENOSPC) { continue; }
+			if (got < 0) { return 1; }
+			self.receive(got, AlsaClock.now());
+			self._events.settled();
+		}
+		return 0;
+	}
+
+	// The kernel pads a variable-length payload to whole event records, even
+	// when the last record is partial. The top two length bits are flags.
+	private void receive(int count, unsigned long long stamp) {
+		int header = BTRC_SEQ_EVENT_BYTES;
+		int at = 0;
+		while (count - at >= header) {
+			int kind = self._buffer.get(at + BTRC_SEQ_AT_TYPE);
+			int flags = self._buffer.get(at + BTRC_SEQ_AT_FLAGS);
+			int destination = self._buffer.get(at + BTRC_SEQ_AT_DEST_PORT);
+			long long payload = 0LL;
+			if ((flags & BTRC_SEQ_LENGTH_MASK) == BTRC_SEQ_LENGTH_VARIABLE) {
+				payload = (long long)(self._buffer.readU32LE(at + BTRC_SEQ_AT_EXT_LEN) & 0x3FFFFFFFu);
+			}
+			int event = at;
+			at = at + header;
+			long long padded = (payload + (long long)header - 1LL) / (long long)header * (long long)header;
+			if (padded > (long long)(count - at)) { break; }
+			int data = at;
+			at = at + (int)padded;
+			if (destination != self._port) { continue; }
+			if (self._watching) {
+				if (kind >= BTRC_SEQ_CLIENT_START && kind <= BTRC_SEQ_PORT_CHANGE) { self._events.announced(); }
+				continue;
+			}
+			if (kind == BTRC_SEQ_SYSEX) {
+				if (payload > 0LL) { self._events.midi(self._buffer.asConstSpan().sliceOrEmpty((size_t)data, (size_t)payload), stamp); }
+				continue;
+			}
+			int length = AlsaEvents.decode(self._buffer, event, self._scratch.asSpan());
+			if (length > 0) { self._events.midi(self._scratch.asConstSpan().sliceOrEmpty((size_t)0, (size_t)length), stamp); }
+		}
+	}
+}
+
+/// The host clock the Linux audio providers stamp their periods with.
+class AlsaClock {
+	@realtime
+	class unsigned long long now() {
+		var reading = clock_gettime(CLOCK_MONOTONIC);
+		if (reading.0 != 0 || reading.1.tv_sec < 0) { return 0ULL; }
+		return (unsigned long long)reading.1.tv_sec * 1000000000ULL + (unsigned long long)reading.1.tv_nsec;
+	}
+}
+
+/// Conversion between sequencer events and MIDI 1.0 bytes, including split
+/// 14-bit controllers and registered parameter changes.
+class AlsaEvents {
+	class bool note(int kind) { return kind == BTRC_SEQ_NOTE_ON || kind == BTRC_SEQ_NOTE_OFF || kind == BTRC_SEQ_KEY_PRESSURE; }
+
+	/// Writes the MIDI bytes of the short event at `event` into `bytes`, at
+	/// most 12.
+	///
+	/// @returns how many bytes it wrote; 0 for an event with no MIDI form
+	class int decode(Bytes buffer, int event, Span<unsigned char> bytes) {
+		int kind = buffer.get(event + BTRC_SEQ_AT_TYPE);
+		int channel;
+		unsigned int parameter;
+		int value;
+		if (AlsaEvents.note(kind)) {
+			channel = buffer.get(event + BTRC_SEQ_AT_NOTE_CHANNEL);
+			parameter = (unsigned int)buffer.get(event + BTRC_SEQ_AT_NOTE_NOTE);
+			value = buffer.get(event + BTRC_SEQ_AT_NOTE_VELOCITY);
+		} else {
+			channel = buffer.get(event + BTRC_SEQ_AT_CONTROL_CHANNEL);
+			parameter = buffer.readU32LE(event + BTRC_SEQ_AT_CONTROL_PARAM);
+			value = (int)buffer.readU32LE(event + BTRC_SEQ_AT_CONTROL_VALUE);
+		}
+		return AlsaEvents.bytes(kind, channel & 15, parameter, value, bytes);
+	}
+
+	private class int controller(Span<unsigned char> bytes, int channel, unsigned int number, int value) {
+		bytes.trySet(0, (unsigned char)(0xB0 | channel));
+		bytes.trySet(1, (unsigned char)(number & 127u));
+		bytes.trySet(2, (unsigned char)(value & 127));
+		return 3;
+	}
+
+	private class int bytes(int kind, int channel, unsigned int parameter, int value, Span<unsigned char> bytes) {
+		if (AlsaEvents.note(kind)) {
+			int status = kind == BTRC_SEQ_NOTE_ON ? 0x90 : (kind == BTRC_SEQ_NOTE_OFF ? 0x80 : 0xA0);
+			bytes.trySet(0, (unsigned char)(status | channel));
+			bytes.trySet(1, (unsigned char)(parameter & 127u));
+			bytes.trySet(2, (unsigned char)(value & 127));
+			return 3;
+		}
+		if (kind == BTRC_SEQ_CONTROLLER) { return AlsaEvents.controller(bytes, channel, parameter, value); }
+		if (kind == BTRC_SEQ_PROGRAM || kind == BTRC_SEQ_CHANNEL_PRESSURE) {
+			bytes.trySet(0, (unsigned char)((kind == BTRC_SEQ_PROGRAM ? 0xC0 : 0xD0) | channel));
+			bytes.trySet(1, (unsigned char)(value & 127));
+			return 2;
+		}
+		if (kind == BTRC_SEQ_PITCH_BEND || kind == BTRC_SEQ_SONG_POSITION) {
+			int word = value;
+			// Clamp the signed bend first, then add the 14-bit centre.
+			if (kind == BTRC_SEQ_PITCH_BEND) { word = value < -8192 ? 0 : (value > 8191 ? 16383 : value + 8192); }
+			bytes.trySet(0, (unsigned char)(kind == BTRC_SEQ_PITCH_BEND ? 0xE0 | channel : 0xF2));
+			bytes.trySet(1, (unsigned char)(word & 127));
+			bytes.trySet(2, (unsigned char)((word >> 7) & 127));
+			return 3;
+		}
+		if (kind == BTRC_SEQ_CONTROL14) {
+			if (parameter >= 32u) { return AlsaEvents.controller(bytes, channel, parameter, value); }
+			AlsaEvents.controller(bytes, channel, parameter, value >> 7);
+			return 3 + AlsaEvents.controller(bytes.sliceFromOrEmpty(3), channel, parameter + 32u, value);
+		}
+		if (kind == BTRC_SEQ_NONREGISTERED || kind == BTRC_SEQ_REGISTERED) {
+			unsigned int high = kind == BTRC_SEQ_NONREGISTERED ? 99u : 101u;
+			AlsaEvents.controller(bytes, channel, high, (int)(parameter >> 7));
+			AlsaEvents.controller(bytes.sliceFromOrEmpty(3), channel, high - 1u, (int)(parameter & 127u));
+			AlsaEvents.controller(bytes.sliceFromOrEmpty(6), channel, 6u, value >> 7);
+			return 9 + AlsaEvents.controller(bytes.sliceFromOrEmpty(9), channel, 38u, value);
+		}
+		if (kind == BTRC_SEQ_SONG_SELECT || kind == BTRC_SEQ_QUARTER_FRAME) {
+			bytes.trySet(0, (unsigned char)(kind == BTRC_SEQ_SONG_SELECT ? 0xF3 : 0xF1));
+			bytes.trySet(1, (unsigned char)(value & 127));
+			return 2;
+		}
+		int status = AlsaEvents.systemStatus(kind);
+		if (status == 0) { return 0; }
+		bytes.trySet(0, (unsigned char)status);
+		return 1;
+	}
+
+	private class int systemStatus(int kind) {
+		if (kind == BTRC_SEQ_TUNE_REQUEST) { return 0xF6; }
+		if (kind == BTRC_SEQ_CLOCK) { return 0xF8; }
+		if (kind == BTRC_SEQ_START) { return 0xFA; }
+		if (kind == BTRC_SEQ_CONTINUE) { return 0xFB; }
+		if (kind == BTRC_SEQ_STOP) { return 0xFC; }
+		if (kind == BTRC_SEQ_SENSING) { return 0xFE; }
+		if (kind == BTRC_SEQ_RESET) { return 0xFF; }
+		return 0;
+	}
+
+	private class int systemKind(int status) {
+		if (status == 0xF6) { return BTRC_SEQ_TUNE_REQUEST; }
+		if (status == 0xF8) { return BTRC_SEQ_CLOCK; }
+		if (status == 0xFA) { return BTRC_SEQ_START; }
+		if (status == 0xFB) { return BTRC_SEQ_CONTINUE; }
+		if (status == 0xFC) { return BTRC_SEQ_STOP; }
+		if (status == 0xFE) { return BTRC_SEQ_SENSING; }
+		if (status == 0xFF) { return BTRC_SEQ_RESET; }
+		return -1;
+	}
+
+	/// The bytes a short message needs, status included.
+	class uint shortLength(int status) {
+		if (status < 0xF0) { return (status & 0xE0) == 0xC0 ? 2u : 3u; }
+		if (status == 0xF2) { return 3u; }
+		return status == 0xF1 || status == 0xF3 ? 2u : 1u;
+	}
+
+	/// Fills the type and data of the event in `wire` for one short message.
+	///
+	/// @returns `MIDI_OK`; `MIDI_INVALID_ARGUMENT` for a message shorter than
+	/// its status needs; `MIDI_UNSUPPORTED` for a message the sequencer has no
+	/// event for, which the caller skips
+	class MidiStatus encode(struct MidiMessage record, Bytes wire) {
+		int status = (int)record.bytes[0];
+		if (record.length < AlsaEvents.shortLength(status)) { return MIDI_INVALID_ARGUMENT; }
+		int first = (int)record.bytes[1];
+		int second = (int)record.bytes[2];
+		int kind = -1;
+		int channel = 0;
+		unsigned int parameter = 0u;
+		int value = 0;
+		if (status < 0xF0) {
+			channel = status & 15;
+			int operation = status & 0xF0;
+			if (operation == 0x80 || operation == 0x90 || operation == 0xA0 || operation == 0xB0) {
+				if (operation == 0x80) { kind = BTRC_SEQ_NOTE_OFF; }
+				else if (operation == 0x90) { kind = BTRC_SEQ_NOTE_ON; }
+				else if (operation == 0xA0) { kind = BTRC_SEQ_KEY_PRESSURE; }
+				else { kind = BTRC_SEQ_CONTROLLER; }
+				parameter = (unsigned int)first;
+				value = second;
+			} else if (operation == 0xC0 || operation == 0xD0) {
+				kind = operation == 0xC0 ? BTRC_SEQ_PROGRAM : BTRC_SEQ_CHANNEL_PRESSURE;
+				value = first;
+			} else if (operation == 0xE0) {
+				kind = BTRC_SEQ_PITCH_BEND;
+				value = ((second << 7) | first) - 8192;
+			}
+		} else if (status == 0xF1 || status == 0xF3) {
+			kind = status == 0xF1 ? BTRC_SEQ_QUARTER_FRAME : BTRC_SEQ_SONG_SELECT;
+			value = first;
+		} else if (status == 0xF2) {
+			kind = BTRC_SEQ_SONG_POSITION;
+			value = (second << 7) | first;
+		} else {
+			kind = AlsaEvents.systemKind(status);
+		}
+		if (kind < 0) { return MIDI_UNSUPPORTED; }
+		wire.set(BTRC_SEQ_AT_TYPE, kind);
+		if (AlsaEvents.note(kind)) {
+			wire.set(BTRC_SEQ_AT_NOTE_CHANNEL, channel);
+			wire.set(BTRC_SEQ_AT_NOTE_NOTE, (int)(parameter & 0xFFu));
+			wire.set(BTRC_SEQ_AT_NOTE_VELOCITY, value & 0xFF);
+		} else {
+			wire.set(BTRC_SEQ_AT_CONTROL_CHANNEL, channel);
+			for (int index = 0; index < 4; index++) {
+				wire.set(BTRC_SEQ_AT_CONTROL_PARAM + index, (int)((parameter >> (uint)(index * 8)) & 0xFFu));
+				wire.set(BTRC_SEQ_AT_CONTROL_VALUE + index, (int)(((uint)value >> (uint)(index * 8)) & 0xFFu));
+			}
+		}
+		return MIDI_OK;
+	}
+}

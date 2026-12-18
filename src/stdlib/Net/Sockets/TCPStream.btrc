@@ -286,12 +286,7 @@ class TCPStream {
 	/// @returns the two handles, which the caller closes
 	/// @throws "Cannot create a local stream pair" when the system cannot make
 	/// them
-	class Vector<int> openRawPair() {
-		int firstDescriptor = -1;
-		int secondDescriptor = -1;
-		TCPStreamProvider.openPair(&firstDescriptor, &secondDescriptor);
-		return [firstDescriptor, secondDescriptor];
-	}
+	class Vector<int> openRawPair() { return TCPStreamProvider.openPair(); }
 
 	/// Makes two connected streams inside this process, both nonblocking and
 	/// not inherited by child processes.
@@ -433,28 +428,27 @@ class TCPStream {
 	/// Reads what has arrived into a buffer, waiting at most
 	/// `timeoutMilliseconds` for the first byte.
 	///
-	/// @param buffer memory that holds at least `capacity` bytes
+	/// @param buffer where the bytes go; at most its length is read
 	/// @param timeoutMilliseconds how long to wait, at most a day; 0 or less
 	/// does not wait
 	/// @returns the byte count, or a `TCPStreamRead` value: closed (0), timed
-	/// out (-1) or failed (-2, also for a closed stream or a null buffer)
-	public int read(unsigned char* buffer, int capacity, int timeoutMilliseconds) { return TCPStreamProvider.readRaw(self.descriptor, buffer, capacity, timeoutMilliseconds); }
+	/// out (-1) or failed (-2, also for a closed stream or an empty buffer)
+	public int read(Span<uint8_t> buffer, int timeoutMilliseconds) { return TCPStreamProvider.readRaw(self.descriptor, buffer, timeoutMilliseconds); }
 
 	/// Fills a whole buffer before the deadline.
 	///
-	/// @param buffer memory that holds at least `length` bytes
-	/// @returns true when all `length` bytes arrived; false when the peer
-	/// closed, time ran out or the connection failed first, and the bytes read
-	/// until then are in `buffer` but not counted
-	public bool readExactly(unsigned char* buffer, int length, int timeoutMilliseconds) {
-		if (self.descriptor < 0 || buffer == NULL || length < 0) { return false; }
+	/// @returns true when every byte of `buffer` arrived (also for an empty
+	/// one); false when the peer closed, time ran out or the connection failed
+	/// first, and the bytes read until then are in `buffer` but not counted
+	public bool readExactly(Span<uint8_t> buffer, int timeoutMilliseconds) {
+		if (self.descriptor < 0) { return false; }
 		long long deadline = TCPStream.deadlineAfter(timeoutMilliseconds);
-		int received = 0;
-		while (received < length) {
+		size_t received = (size_t)0;
+		while (received < buffer.length) {
 			long long remaining = MonotonicClock.remaining(deadline);
-			int count = self.read(buffer + received, length - received, remaining > 0LL ? (int)remaining : 0);
+			int count = self.read(buffer.sliceFrom(received), remaining > 0LL ? (int)remaining : 0);
 			if (count <= 0) { return false; }
-			received += count;
+			received += (size_t)count;
 		}
 		return true;
 	}
@@ -468,10 +462,11 @@ class TCPStream {
 	public Bytes readBytes(int maximum, int timeoutMilliseconds) {
 		Bytes result = Bytes();
 		if (maximum <= 0) { return result; }
-		unsigned char chunk[4096];
+		uint8_t chunk[4096];
 		int capacity = maximum < 4096 ? maximum : 4096;
-		int count = self.read(chunk, capacity, timeoutMilliseconds);
-		if (count > 0) { result.appendRaw((char*)chunk, count); }
+		Span<uint8_t> window = Span(chunk).slice((size_t)0, (size_t)capacity);
+		int count = self.read(window, timeoutMilliseconds);
+		if (count > 0) { result.appendSpan(window.slice((size_t)0, (size_t)count)); }
 		return result;
 	}
 
@@ -485,14 +480,15 @@ class TCPStream {
 		Bytes result = Bytes();
 		if (length == 0) { return result; }
 		long long deadline = TCPStream.deadlineAfter(timeoutMilliseconds);
-		unsigned char chunk[4096];
+		uint8_t chunk[4096];
 		while (result.length < length) {
 			int needed = length - result.length;
 			if (needed > 4096) { needed = 4096; }
 			long long remaining = MonotonicClock.remaining(deadline);
-			int count = self.read(chunk, needed, remaining > 0LL ? (int)remaining : 0);
+			Span<uint8_t> window = Span(chunk).slice((size_t)0, (size_t)needed);
+			int count = self.read(window, remaining > 0LL ? (int)remaining : 0);
 			if (count <= 0) { return null; }
-			result.appendRaw((char*)chunk, count);
+			result.appendSpan(window.slice((size_t)0, (size_t)count));
 		}
 		return result;
 	}
@@ -506,10 +502,11 @@ class TCPStream {
 	/// less)
 	public int readInto(Bytes out, int maximum, int timeoutMilliseconds) {
 		if (out == null || maximum <= 0) { return TCP_STREAM_READ_FAILED; }
-		unsigned char chunk[16384];
+		uint8_t chunk[16384];
 		int capacity = maximum < 16384 ? maximum : 16384;
-		int count = self.read(chunk, capacity, timeoutMilliseconds);
-		if (count > 0) { out.appendRaw((char*)chunk, count); }
+		Span<uint8_t> window = Span(chunk).slice((size_t)0, (size_t)capacity);
+		int count = self.read(window, timeoutMilliseconds);
+		if (count > 0) { out.appendSpan(window.slice((size_t)0, (size_t)count)); }
 		return count;
 	}
 
@@ -520,11 +517,11 @@ class TCPStream {
 
 	/// Sends every byte of a buffer before the deadline.
 	///
-	/// @param data memory that holds at least `length` bytes
-	/// @returns true when every byte was handed to the system (also for a
-	/// length of 0); false when the peer closed, time ran out or the
-	/// connection failed first, in which case some bytes may have been sent
-	public bool write(unsigned char* data, int length, int timeoutMilliseconds) { return TCPStreamProvider.writeRaw(self.descriptor, data, length, timeoutMilliseconds); }
+	/// @returns true when every byte was handed to the system (also for an
+	/// empty buffer); false on a closed stream, or when the peer closed, time
+	/// ran out or the connection failed first, in which case some bytes may
+	/// have been sent
+	public bool write(Span<const uint8_t> data, int timeoutMilliseconds) { return TCPStreamProvider.writeRaw(self.descriptor, data, timeoutMilliseconds); }
 
 	/// Sends every byte of `data` before the deadline.
 	///
@@ -535,18 +532,7 @@ class TCPStream {
 	public bool writeBytes(Bytes data, int timeoutMilliseconds) {
 		if (self.descriptor < 0 || data == null) { return false; }
 		if (data.length <= 0) { return true; }
-		unsigned char chunk[4096];
-		int offset = 0;
-		long long deadline = TCPStream.deadlineAfter(timeoutMilliseconds);
-		while (offset < data.length) {
-			int piece = data.length - offset;
-			if (piece > 4096) { piece = 4096; }
-			for (int index = 0; index < piece; index++) { chunk[index] = (unsigned char)data.get(offset + index); }
-			long long remaining = MonotonicClock.remaining(deadline);
-			if (!self.write(chunk, piece, remaining > 0LL ? (int)remaining : 0)) { return false; }
-			offset += piece;
-		}
-		return true;
+		return self.write(data.asConstSpan(), timeoutMilliseconds);
 	}
 
 	/// Tells the peer no more bytes are coming; it reads end of input after

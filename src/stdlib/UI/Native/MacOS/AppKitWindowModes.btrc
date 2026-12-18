@@ -1,0 +1,479 @@
+//! Full screen, pointer lock and keyboard grab for one AppKit window, with
+//! the meaning of `WindowMode`. Main thread only.
+//!
+//! Changes and pointer movement are queued here and the window takes them
+//! in its next turn, after the wake notification it named. Nothing queued
+//! allocates: the change ring and the motion record are preallocated.
+//!
+//! Full screen is the system's own (`toggleFullScreen:`), which moves the
+//! window to a Space of its own. A request made while the application is
+//! not active waits until it is, so a program that is starting, or one in
+//! the background, never takes the screen from the app the person is using.
+//!
+//! Pointer lock detaches the pointer from the mouse
+//! (`CGAssociateMouseAndMouseCursorPosition`) and hides it; movement is the
+//! mouse events' deltaX and deltaY, which carry the system's acceleration.
+//! Only the key window of the active application can take it.
+//!
+//! Keyboard grab is an event tap on the session's keyboard events, which
+//! needs the Accessibility permission (`CGPreflightPostEventAccess`). While
+//! the window is key every key event is taken from the system, so the
+//! shortcuts it keeps (Command-Tab, Command-Space, Mission Control keys) do
+//! not act, and is posted to this application as an ordinary key event. The
+//! tap cannot take what the system handles before the session
+//! (Control-Command-Q, the power button, the force quit window in some
+//! releases) or anything while secure input is on.
+//!
+//! The lock and the grab end with FOCUS_LOST when the window stops being key
+//! or the application stops being active, and do not come back by themselves.
+
+import Library.Interop.Callback;
+import Library.UI.Native.IWindow;
+
+/// One queued mode change.
+class AppKitModeChange {
+	public WindowMode mode = WINDOW_MODE_FULL_SCREEN;
+	public bool active = false;
+	public WindowModeChangeReason reason = WINDOW_MODE_CHANGE_REQUESTED;
+	public AppKitModeChange() {}
+}
+
+/// Which observed notification arrived.
+enum class AppKitModeNotice { TransitionStarted, EnteredFullScreen, ExitedFullScreen, LostFocus, BecameActive }
+
+/// Forwards one window or application notification to the modes.
+class AppKitModeObserver implements IAppKitWindowModeNotice {
+	private weak AppKitWindowModes? _owner;
+	private AppKitModeNotice _notice;
+	public AppKitModeObserver(AppKitWindowModes owner, AppKitModeNotice notice) { self._owner = owner; self._notice = notice; }
+	public void invoke(NSNotification notification) {
+		var owner = self._owner;
+		if (owner != null) { owner.notice(self._notice); }
+	}
+}
+
+/// Takes mouse movement while the pointer is locked.
+class AppKitPointerLockMonitor implements IAppKitEventMonitor {
+	private weak AppKitWindowModes? _owner;
+	public AppKitPointerLockMonitor(AppKitWindowModes owner) { self._owner = owner; }
+	public NSEvent? invoke(NSEvent event) {
+		var owner = self._owner;
+		if (owner == null || !owner.isActive(WINDOW_MODE_POINTER_LOCK)) { return event; }
+		owner.addMotion(event.deltaX(), event.deltaY(), event.timestamp());
+		/* Absolute movement does not reach the views while the lock is on. */
+		return null;
+	}
+}
+
+/// Takes the session's key events while the keyboard is grabbed.
+class AppKitKeyboardTap implements IAppKitKeyboardTap {
+	private weak AppKitWindowModes? _owner;
+	public AppKitKeyboardTap(AppKitWindowModes owner) { self._owner = owner; }
+	public CGEventRef? invoke(CGEventTapProxy proxy, CGEventType type, CGEventRef event) {
+		var owner = self._owner;
+		if (owner == null) { return event; }
+		return owner.tapped(type, event);
+	}
+}
+
+/// Expires a full-screen transition the system never started or finished.
+class AppKitFullScreenDeadline implements IAppKitModeDeadline {
+	private weak AppKitWindowModes? _owner;
+	private unsigned long long _generation;
+	private bool _started;
+	public AppKitFullScreenDeadline(AppKitWindowModes owner, unsigned long long generation, bool started) {
+		self._owner = owner;
+		self._generation = generation;
+		self._started = started;
+	}
+	public void invoke(NSTimer timer) {
+		var owner = self._owner;
+		if (owner != null) { owner.deadline(self._generation, self._started); }
+	}
+}
+
+/// The mode state of one AppKit window.
+class AppKitWindowModes {
+	/// The newest change has replaced the oldest once this many wait.
+	class int queueCapacity() { return 64; }
+
+	/// The change taken by the last successful `takeChange`.
+	public AppKitModeChange taken = AppKitModeChange();
+	/// The movement taken by the last successful `takeMotion`.
+	public double motionX = 0.0;
+	public double motionY = 0.0;
+	public unsigned long long motionTimestampNs = 0ULL;
+
+	private NSWindow? _window;
+	private NSString? _wake = null;
+	private bool _fullScreen = false;
+	private bool _pointerLock = false;
+	private bool _keyboardGrab = false;
+	private Vector<AppKitModeChange> _queue = [];
+	private int _head = 0;
+	private int _count = 0;
+	private double _pendingX = 0.0;
+	private double _pendingY = 0.0;
+	private unsigned long long _pendingTimestampNs = 0ULL;
+	private bool _moved = false;
+	private bool _wanted = false;
+	private bool _asked = false;
+	private bool _deferred = false;
+	private bool _transitioning = false;
+	private unsigned long long _generation = 0ULL;
+	private CallbackScope _scope = CallbackScope();
+	private ICallbackRegistration? _deadline = null;
+	private ICallbackRegistration? _motionMonitor = null;
+	private bool _cursorHidden = false;
+	private bool _acceptedMouseMoved = false;
+	private ICallbackRegistration? _tapRegistration = null;
+	private CFMachPortRef? _tap = null;
+	private CFRunLoopSourceRef? _tapSource = null;
+
+	/// Starts watching `window`. The person may already have made it full screen.
+	public AppKitWindowModes(NSWindow window) {
+		if (!NSThread.isMainThread()) { throw "Window modes require the main thread"; }
+		self._window = window;
+		for (int index = 0; index < AppKitWindowModes.queueCapacity(); index++) { self._queue.push(AppKitModeChange()); }
+		bool full = AppKitWindowModes.isFullScreen(window);
+		self._fullScreen = full;
+		self._wanted = full;
+		var center = NSNotificationCenter.defaultCenter();
+		var main = NSOperationQueue.mainQueue();
+		center.addObserverForName(NSWindowWillEnterFullScreenNotification, window, main, AppKitModeObserver(self, AppKitModeNotice.TransitionStarted), self._scope);
+		center.addObserverForName(NSWindowWillExitFullScreenNotification, window, main, AppKitModeObserver(self, AppKitModeNotice.TransitionStarted), self._scope);
+		center.addObserverForName(NSWindowDidEnterFullScreenNotification, window, main, AppKitModeObserver(self, AppKitModeNotice.EnteredFullScreen), self._scope);
+		center.addObserverForName(NSWindowDidExitFullScreenNotification, window, main, AppKitModeObserver(self, AppKitModeNotice.ExitedFullScreen), self._scope);
+		center.addObserverForName(NSWindowDidResignKeyNotification, window, main, AppKitModeObserver(self, AppKitModeNotice.LostFocus), self._scope);
+		center.addObserverForName(NSWindowDidMiniaturizeNotification, window, main, AppKitModeObserver(self, AppKitModeNotice.LostFocus), self._scope);
+		center.addObserverForName(NSApplicationDidResignActiveNotification, null, main, AppKitModeObserver(self, AppKitModeNotice.LostFocus), self._scope);
+		center.addObserverForName(NSApplicationDidBecomeActiveNotification, null, main, AppKitModeObserver(self, AppKitModeNotice.BecameActive), self._scope);
+	}
+
+	/// Whether this system offers `mode` at all.
+	class bool supports(WindowMode mode) {
+		if (mode == WINDOW_MODE_KEYBOARD_GRAB) { return CGPreflightPostEventAccess(); }
+		return true;
+	}
+
+	/// Whether `window` is in full screen now.
+	class bool isFullScreen(NSWindow window) { return (window.styleMask() & NSWindowStyleMaskFullScreen) != 0UL; }
+
+	/// Names the notification posted after each queued change; null wakes nobody.
+	public void setWake(NSString? wake) { self._wake = wake; }
+
+	/// Whether `mode` is on.
+	public bool isActive(WindowMode mode) {
+		if (mode == WINDOW_MODE_FULL_SCREEN) { return self._fullScreen; }
+		if (mode == WINDOW_MODE_POINTER_LOCK) { return self._pointerLock; }
+		return self._keyboardGrab;
+	}
+
+	private void setActive(WindowMode mode, bool on) {
+		if (mode == WINDOW_MODE_FULL_SCREEN) { self._fullScreen = on; }
+		else if (mode == WINDOW_MODE_POINTER_LOCK) { self._pointerLock = on; }
+		else { self._keyboardGrab = on; }
+	}
+
+	/// Asks for `mode` on or off. A change made at once is queued.
+	public void request(WindowMode mode, bool on) {
+		if (self._window == null) { return; }
+		if (mode != WINDOW_MODE_FULL_SCREEN) {
+			self.setInput(mode, on, WINDOW_MODE_CHANGE_REQUESTED);
+			return;
+		}
+		bool pending = self._asked || self._deferred;
+		if (self._wanted == on && (pending || self._fullScreen == on)) { return; }
+		self._wanted = on;
+		if (self._deferred && !on) {
+			self._deferred = false;
+			return;
+		}
+		if (self._asked) { return; }
+		self.startFullScreen();
+	}
+
+	/// Moves the oldest queued change into `taken`; false when none waits.
+	public bool takeChange() {
+		if (self._count == 0) { return false; }
+		var slot = self._queue.get(self._head);
+		self.taken.mode = slot.mode;
+		self.taken.active = slot.active;
+		self.taken.reason = slot.reason;
+		self._head = (self._head + 1) % AppKitWindowModes.queueCapacity();
+		self._count--;
+		return true;
+	}
+
+	/// Moves the movement gathered since the last take into the motion fields.
+	public bool takeMotion() {
+		if (!self._moved) { return false; }
+		self.motionX = self._pendingX;
+		self.motionY = self._pendingY;
+		self.motionTimestampNs = self._pendingTimestampNs;
+		if (self.motionTimestampNs == 0ULL) { self.motionTimestampNs = AppKitWindowModes.uptimeNs(NSProcessInfo.processInfo().systemUptime()); }
+		self.resetMotion();
+		return true;
+	}
+
+	/// Ends every mode this object holds and stops watching the window.
+	public void end() {
+		if (self._pointerLock) { self.unlockPointer(); }
+		self.ungrab();
+		self._scope.cancel();
+		self._deadline = null;
+		self._fullScreen = false;
+		self._pointerLock = false;
+		self._keyboardGrab = false;
+		self._asked = false;
+		self._deferred = false;
+		self._wanted = false;
+		self._transitioning = false;
+		self._count = 0;
+		self._moved = false;
+		self._window = null;
+		self._wake = null;
+	}
+
+	class unsigned long long uptimeNs(double seconds) {
+		return seconds > 0.0 && seconds < 18446744073.0 ? (unsigned long long)(seconds * 1000000000.0) : 0ULL;
+	}
+
+	// The newest change replaces the oldest when the window falls behind.
+	private void note(WindowMode mode, bool active, WindowModeChangeReason reason) {
+		if (self._window == null) { return; }
+		self.setActive(mode, active);
+		int capacity = AppKitWindowModes.queueCapacity();
+		if (self._count == capacity) {
+			self._head = (self._head + 1) % capacity;
+			self._count--;
+		}
+		var slot = self._queue.get((self._head + self._count) % capacity);
+		slot.mode = mode;
+		slot.active = active;
+		slot.reason = reason;
+		self._count++;
+		self.wakeHost();
+	}
+
+	private void wakeHost() {
+		var wake = self._wake;
+		if (wake != null && wake.length() > 0UL) { NSNotificationCenter.defaultCenter().postNotificationName(wake, null); }
+	}
+
+	private void resetMotion() {
+		self._pendingX = 0.0;
+		self._pendingY = 0.0;
+		self._pendingTimestampNs = 0ULL;
+		self._moved = false;
+	}
+
+	/// Adds locked-pointer movement for the next take.
+	public void addMotion(double dx, double dy, double seconds) {
+		self._pendingX += dx;
+		self._pendingY += dy;
+		self._pendingTimestampNs = AppKitWindowModes.uptimeNs(seconds);
+		self._moved = true;
+		self.wakeHost();
+	}
+
+	private void setInput(WindowMode mode, bool on, WindowModeChangeReason reason) {
+		if (self.isActive(mode) == on) { return; }
+		bool active = self.applyInput(mode, on);
+		self.note(mode, active, active == on ? reason : WINDOW_MODE_CHANGE_REFUSED);
+	}
+
+	private bool canHoldInput() {
+		var window = self._window;
+		return window != null && NSApplication.sharedApplication().isActive() && window.isKeyWindow() && window.isVisible() && !window.isMiniaturized();
+	}
+
+	private bool applyInput(WindowMode mode, bool on) {
+		if (mode == WINDOW_MODE_POINTER_LOCK) {
+			if (on) { return self.canHoldInput() && self.lockPointer(); }
+			self.unlockPointer();
+		} else {
+			if (on) { return CGPreflightPostEventAccess() && self.canHoldInput() && self.grab(); }
+			self.ungrab();
+		}
+		return false;
+	}
+
+	/* Pointer lock. */
+
+	private bool lockPointer() {
+		var window = self._window;
+		if (window == null) { return false; }
+		var content = window.contentView();
+		if (content == null) { return false; }
+		/* Hold the pointer over the middle of the content, so buttons pressed
+		 * while it is locked land in this window. */
+		var onScreen = window.convertRectToScreen(content.convertRect(content.bounds(), null));
+		var screens = NSScreen.screens();
+		if (screens.count() == 0UL) { return false; }
+		var primary = (NSScreen?)screens.objectAtIndex(0UL);
+		if (primary == null) { return false; }
+		var top = primary.frame();
+		CGPoint middle;
+		middle.x = onScreen.origin.x + onScreen.size.width * 0.5;
+		middle.y = top.origin.y + top.size.height - (onScreen.origin.y + onScreen.size.height * 0.5);
+		if (CGWarpMouseCursorPosition(middle) != kCGErrorSuccess) { return false; }
+		if (CGAssociateMouseAndMouseCursorPosition(0u) != kCGErrorSuccess) { return false; }
+		self._acceptedMouseMoved = window.acceptsMouseMovedEvents();
+		window.setAcceptsMouseMovedEvents(true);
+		NSCursor.hide();
+		self._cursorHidden = true;
+		var mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged;
+		self._motionMonitor = NSEvent.addLocalMonitorForEventsMatchingMask(mask, AppKitPointerLockMonitor(self), self._scope);
+		return true;
+	}
+
+	private void unlockPointer() {
+		var monitor = self._motionMonitor;
+		self._motionMonitor = null;
+		if (monitor != null) { monitor.cancel(); }
+		CGAssociateMouseAndMouseCursorPosition(1u);
+		if (self._cursorHidden) {
+			NSCursor.unhide();
+			self._cursorHidden = false;
+		}
+		var window = self._window;
+		if (window != null) { window.setAcceptsMouseMovedEvents(self._acceptedMouseMoved); }
+		self.resetMotion();
+	}
+
+	/* Keyboard grab. */
+
+	/// Handles one event from the session tap: the event to pass on, or null to take it.
+	public CGEventRef? tapped(CGEventType type, CGEventRef event) {
+		if (type == kCGEventTapDisabledByTimeout) {
+			var tap = self._tap;
+			if (tap != null) { CGEventTapEnable(tap, true); }
+			return event;
+		}
+		if (type == kCGEventTapDisabledByUserInput) { return event; }
+		if (!self._keyboardGrab || !self.canHoldInput()) { return event; }
+		if (type != kCGEventKeyDown && type != kCGEventKeyUp && type != kCGEventFlagsChanged) { return event; }
+		var key = NSEvent.eventWithCGEvent(event);
+		if (key == null) { return event; }
+		NSApplication.sharedApplication().postEvent(key, false);
+		return null;
+	}
+
+	private bool grab() {
+		CGEventMask mask = (1ULL << (unsigned long long)kCGEventKeyDown) | (1ULL << (unsigned long long)kCGEventKeyUp) | (1ULL << (unsigned long long)kCGEventFlagsChanged);
+		CFMachPortRef? tap = null;
+		/* A refused tap registers nothing and throws. */
+		try {
+			var started = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, AppKitKeyboardTap(self), self._scope);
+			self._tapRegistration = started.request;
+			tap = started.value;
+		} catch (string refused) { return false; }
+		if (tap == null) {
+			self.ungrab();
+			return false;
+		}
+		self._tap = tap;
+		var source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0L);
+		if (source == null) {
+			self.ungrab();
+			return false;
+		}
+		self._tapSource = source;
+		CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+		CGEventTapEnable(tap, true);
+		return true;
+	}
+
+	private void ungrab() {
+		var source = self._tapSource;
+		self._tapSource = null;
+		if (source != null) { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes); }
+		var tap = self._tap;
+		self._tap = null;
+		if (tap != null) { CGEventTapEnable(tap, false); }
+		var registration = self._tapRegistration;
+		self._tapRegistration = null;
+		/* Cancellation invalidates the mach port before the receiver goes. */
+		if (registration != null) { registration.cancel(); }
+	}
+
+	/* Full screen. */
+
+	private void startFullScreen() {
+		var window = self._window;
+		if (window == null || AppKitWindowModes.isFullScreen(window) == self._wanted) {
+			self._asked = false;
+			return;
+		}
+		if (self._wanted && !NSApplication.sharedApplication().isActive()) {
+			self._deferred = true;
+			return;
+		}
+		self._asked = true;
+		self._transitioning = false;
+		self._generation++;
+		if (self._wanted) { window.setCollectionBehavior(window.collectionBehavior() | NSWindowCollectionBehaviorFullScreenPrimary); }
+		window.toggleFullScreen(null);
+		self.armDeadline(false);
+	}
+
+	// One deadline for AppKit to start the animation, another to finish it.
+	// Changing phase or starting a later request replaces the old timer.
+	private void armDeadline(bool started) {
+		var previous = self._deadline;
+		self._deadline = null;
+		if (previous != null) { previous.cancel(); }
+		double delay = started ? 6.0 : 2.0;
+		self._deadline = NSTimer.scheduledTimerWithTimeInterval(delay, false, AppKitFullScreenDeadline(self, self._generation, started), self._scope);
+	}
+
+	/// The deadline armed for `generation` in phase `started` passed.
+	public void deadline(unsigned long long generation, bool started) {
+		var window = self._window;
+		if (window == null || !self._asked || self._generation != generation || self._transitioning != started) { return; }
+		bool current = AppKitWindowModes.isFullScreen(window);
+		self._asked = false;
+		self._transitioning = false;
+		if (current != self._fullScreen) {
+			self.note(WINDOW_MODE_FULL_SCREEN, current, current == self._wanted ? WINDOW_MODE_CHANGE_REQUESTED : WINDOW_MODE_CHANGE_REFUSED);
+		} else if (self._wanted && !current) {
+			self.note(WINDOW_MODE_FULL_SCREEN, false, WINDOW_MODE_CHANGE_REFUSED);
+		}
+	}
+
+	private void fullScreenChanged(bool active) {
+		bool requested = self._asked;
+		self._asked = false;
+		self._transitioning = false;
+		if (!requested) {
+			// The window button or system shortcut supersedes any deferred request.
+			self._wanted = active;
+			self._deferred = false;
+		}
+		if (self._fullScreen != active) { self.note(WINDOW_MODE_FULL_SCREEN, active, requested ? WINDOW_MODE_CHANGE_REQUESTED : WINDOW_MODE_CHANGE_USER); }
+		// A request made during the animation is applied after it completes.
+		if (self._wanted != active && !self._deferred && !self._asked) { self.startFullScreen(); }
+	}
+
+	/// One observed notification.
+	public void notice(AppKitModeNotice notice) {
+		if (self._window == null) { return; }
+		if (notice == AppKitModeNotice.TransitionStarted) {
+			if (!self._asked || self._transitioning) { return; }
+			self._transitioning = true;
+			self.armDeadline(true);
+		} else if (notice == AppKitModeNotice.EnteredFullScreen) {
+			self.fullScreenChanged(true);
+		} else if (notice == AppKitModeNotice.ExitedFullScreen) {
+			self.fullScreenChanged(false);
+		} else if (notice == AppKitModeNotice.LostFocus) {
+			self.setInput(WINDOW_MODE_POINTER_LOCK, false, WINDOW_MODE_CHANGE_FOCUS_LOST);
+			self.setInput(WINDOW_MODE_KEYBOARD_GRAB, false, WINDOW_MODE_CHANGE_FOCUS_LOST);
+		} else {
+			bool deferred = self._deferred;
+			self._deferred = false;
+			if (deferred) { self.startFullScreen(); }
+		}
+	}
+}

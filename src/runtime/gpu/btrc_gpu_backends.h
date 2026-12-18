@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the per-platform list of backend C tables, selected by the preprocessor for each target. */
 /* btrc native GPU driver: which backends a build links, per platform.
  *
  * Included by btrc_gpu.c and nothing else. This file is data: the front

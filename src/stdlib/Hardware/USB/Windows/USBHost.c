@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - SetupAPI interface details are variable-length records stamped with cbSize and WinUSB setup packets are records, which no projection builds yet; WinUsbPolicy.btrc owns the decisions. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <setupapi.h>

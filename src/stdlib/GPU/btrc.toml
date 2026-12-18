@@ -10,6 +10,7 @@ media_image = { path = "../Media/Image" }
 media_realtime = { path = "../Media/Realtime" }
 system_concurrency = { path = "../System/Concurrency" }
 interop_callback = { path = "../Interop/Callback" }
+interop_web = { path = "../Interop/Web" }
 
 # Desktop GL interop shares the caller's current context and driver.
 [[native.sources]]
@@ -112,15 +113,6 @@ standard = "c11"
 modules = ["Driver"]
 os = ["windows"]
 
-# A browser's navigator.gpu, bound with EM_JS. The link plan adds Asyncify so
-# fence waits can block on the page's promises.
-[[native.sources]]
-path = "Web/WebGPUDriver.c"
-language = "c"
-standard = "c11"
-modules = ["Driver"]
-os = ["web"]
-
 # A page's <canvas> named for the WebGPU backend (BtrcGpuSurfaceSource).
 [[native.sources]]
 path = "Web/WebCanvasSurface.c"
@@ -144,35 +136,6 @@ language = "c"
 standard = "c11"
 modules = ["Driver"]
 os = ["linux", "windows"]
-
-[[native.sources]]
-path = "Cuda/CudaCollective.c"
-language = "c"
-standard = "c11"
-modules = ["Cuda.CollectiveBinding"]
-os = ["macos", "ios", "linux", "android", "windows"]
-
-[[native.bindings]]
-module = "Cuda.CollectiveBinding"
-header = "Cuda/CudaCollective.h"
-language = "c"
-standard = "c11"
-symbols = [
-    "BtrcCudaCollectiveHandle", "btrcCudaCollectiveCreate", "btrcCudaCollectiveClose",
-    "btrcCudaCollectiveAddDevice", "btrcCudaCollectiveConnect", "btrcCudaCollectiveDeviceCount",
-    "btrcCudaCollectiveSetBuffer", "btrcCudaCollectiveAllReduceSum", "btrcCudaCollectiveBroadcast", "btrcCudaCollectiveError",
-]
-owned-results = ["btrcCudaCollectiveCreate"]
-borrowed-parameters = [
-    "btrcCudaCollectiveAddDevice.collective", "btrcCudaCollectiveConnect.collective",
-    "btrcCudaCollectiveDeviceCount.collective", "btrcCudaCollectiveSetBuffer.collective",
-    "btrcCudaCollectiveAllReduceSum.collective", "btrcCudaCollectiveBroadcast.collective", "btrcCudaCollectiveError.collective",
-]
-os = ["macos", "ios", "linux", "android", "windows"]
-
-[native.bindings.resources.BtrcCudaCollectiveHandle]
-ownership = "unique"
-release = "btrcCudaCollectiveClose"
 
 [[native.bindings]]
 module = "Driver"

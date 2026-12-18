@@ -1,0 +1,337 @@
+//! How the Win32 toolkit's windows and controls look on the Windows they run
+//! on: the system's UI font for each monitor's DPI (Segoe UI Variable on
+//! Windows 11), the dark theme of the common controls, the title bar's dark
+//! mode and system backdrop, and the wheel's lines per notch.
+//!
+//! The toolkit's C reaches these through the names in Win32ShimPrivate.h,
+//! which the functions at the end of this file export. Everything here runs
+//! on the UI thread; the cached fonts and brushes live as long as the
+//! program.
+
+import Library.Core.Text.Strings;
+
+/* The optical sizes of Segoe UI Variable. */
+enum { WIN32_FACE_SMALL = 0, WIN32_FACE_TEXT = 1, WIN32_FACE_DISPLAY = 2 };
+/* Win32ShimPrivate.h's control themes. */
+enum { WIN32_THEME_NONE = 0, WIN32_THEME_EXPLORER = 1, WIN32_THEME_FIELD = 2 };
+/* DWM attributes, spelled out for SDKs that predate them. */
+enum {
+	WIN32_DWM_DARK_MODE = 20,      /* DWMWA_USE_IMMERSIVE_DARK_MODE, build 18985 */
+	WIN32_DWM_BACKDROP_TYPE = 38,  /* DWMWA_SYSTEMBACKDROP_TYPE, build 22621 */
+	WIN32_DWM_BACKDROP_MICA = 2    /* DWMSBT_MAINWINDOW */
+};
+/* Distinct monitor DPIs whose default font the toolkit keeps. */
+enum { WIN32_DEFAULT_FONTS = 16 };
+
+/* A window whose backdrop the program chose (Win32Views.c). */
+class Win32Backdrop {
+	public HWND window;
+	public int type;
+
+	public Win32Backdrop(HWND window, int type) {
+		self.window = window;
+		self.type = type;
+	}
+}
+
+/* One default font per DPI. */
+class Win32DefaultFont {
+	public unsigned int dpi;
+	public HFONT font;
+
+	public Win32DefaultFont(unsigned int dpi, HFONT font) {
+		self.dpi = dpi;
+		self.font = font;
+	}
+}
+
+/* Stops EnumFontFamiliesExW at the first family it reports: any report
+ * means the face is installed. */
+class Win32FaceFound implements IWin32FontFamilies {
+	public bool found = false;
+
+	public int invoke(const LOGFONTW& font, const TEXTMETRICW& metrics, DWORD type) {
+		self.found = true;
+		return 0;
+	}
+}
+
+/// The Win32 toolkit's fonts, themes and window chrome.
+class Win32Look {
+	private class unsigned int installedBuild = 0U;
+	private class int variableFaces = -1;
+	private class Vector<Win32DefaultFont> defaultFonts = [];
+	private class HBRUSH lightField = null;
+	private class HBRUSH darkField = null;
+	private class Vector<Win32Backdrop> backdrops = [];
+
+	/// The installed build of Windows. GetVersionEx answers what the
+	/// program's manifest claims; ntdll answers what is installed.
+	///
+	/// @returns the build number, or 1 when ntdll does not say
+	class unsigned int build() {
+		if (Win32Look.installedBuild != 0U) { return Win32Look.installedBuild; }
+		OSVERSIONINFOW? version = RtlGetVersion();
+		unsigned int build = version != null ? (unsigned int)version.dwBuildNumber : 0U;
+		Win32Look.installedBuild = build != 0U ? build : 1U;
+		return Win32Look.installedBuild;
+	}
+
+	/// Windows 10 1809 added dark variants of the Explorer and common file
+	/// dialog themes; earlier builds keep the light ones.
+	class bool darkControls(unsigned int build) { return build >= 17763U; }
+
+	/// The title bar's dark mode attribute. Builds before 18985 used the
+	/// attribute before it.
+	///
+	/// @returns the attribute, or 0 where the title bar has no dark mode
+	class unsigned int darkAttribute(unsigned int build) {
+		if (!Win32Look.darkControls(build)) { return 0U; }
+		return build >= 18985U ? (unsigned int)WIN32_DWM_DARK_MODE : (unsigned int)WIN32_DWM_DARK_MODE - 1U;
+	}
+
+	/// Windows 11 22H2 and later draw a system backdrop behind the title bar.
+	class bool hasBackdrop(unsigned int build) { return build >= 22621U; }
+
+	class unsigned int fontDpi(unsigned int dpi) { return dpi == 0U ? 96U : dpi; }
+
+	/// A font height for `size` points of 1/96 inch, or the message font's
+	/// height for 0.
+	class int fontHeight(double size, unsigned int dpi, int messageHeight) {
+		return size > 0.0 ? -(int)(size * (double)dpi / 96.0 + 0.5) : messageHeight;
+	}
+
+	/// Segoe UI Variable's optical size: Small below 12 pixels, Display from
+	/// 20, Text between.
+	class int fontFace(int height, unsigned int dpi) {
+		double logical = (height < 0 ? -(double)height : (double)height) * 96.0 / (double)dpi;
+		if (logical < 12.0) { return WIN32_FACE_SMALL; }
+		return logical >= 20.0 ? WIN32_FACE_DISPLAY : WIN32_FACE_TEXT;
+	}
+
+	/// What one wheel notch scrolls, in multiples of the default three lines.
+	/// Page scrolling counts as ten notches.
+	class double wheelNotch(bool known, unsigned int lines, bool page) {
+		if (!known) { return 1.0; }
+		return page ? 10.0 : (double)lines / 3.0;
+	}
+
+	/// Writes `face` into a font's fixed UTF-16 face name, truncated to fit
+	/// with its terminating U+0000.
+	class void setFace(LOGFONTW& font, string face) {
+		int capacity = LF_FACESIZE - 1;
+		int units = 0;
+		int offset = 0;
+		while (offset < face.length) {
+			var scalar = UTF8.scalarAt(face, face.length, offset);
+			int width = scalar.width > 0 ? scalar.width : 1;
+			int point = scalar.width > 0 ? scalar.codePoint : 0xFFFD;
+			int needed = point >= 0x10000 ? 2 : 1;
+			if (units + needed > capacity) { break; }
+			if (needed == 2) {
+				int rest = point - 0x10000;
+				font.lfFaceName[units] = (WCHAR)(0xD800 + (rest >> 10));
+				font.lfFaceName[units + 1] = (WCHAR)(0xDC00 + (rest & 0x3FF));
+			} else {
+				font.lfFaceName[units] = (WCHAR)point;
+			}
+			units += needed;
+			offset += width;
+		}
+		font.lfFaceName[units] = (WCHAR)0;
+	}
+
+	/* Whether a font family is installed. */
+	private class bool hasFace(string face) {
+		LOGFONTW query = {};
+		query.lfCharSet = DEFAULT_CHARSET;
+		Win32Look.setFace(query, face);
+		HDC screen = GetDC(null);
+		if (screen == null) { return false; }
+		var visitor = Win32FaceFound();
+		EnumFontFamiliesExW(screen, query, visitor, 0U);
+		ReleaseDC(null, screen);
+		return visitor.found;
+	}
+
+	/// Windows 11's UI font in the optical size for `face`, or null where
+	/// only the message font's face exists.
+	class string? variableFace(int face) {
+		if (Win32Look.variableFaces < 0) { Win32Look.variableFaces = Win32Look.hasFace("Segoe UI Variable Text") ? 1 : 0; }
+		if (Win32Look.variableFaces == 0) { return null; }
+		if (face == WIN32_FACE_SMALL) { return "Segoe UI Variable Small"; }
+		if (face == WIN32_FACE_DISPLAY) { return "Segoe UI Variable Display"; }
+		return "Segoe UI Variable Text";
+	}
+
+	/// The system's message font at a DPI, or Segoe UI at 12 pixels per 96
+	/// DPI when Windows does not say.
+	class LOGFONTW messageFont(unsigned int dpi) {
+		NONCLIENTMETRICSW? metrics = SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, (UINT)sizeof(NONCLIENTMETRICSW), 0U, dpi);
+		if (metrics != null) { return metrics.lfMessageFont; }
+		LOGFONTW font = {};
+		Win32Look.setFace(font, "Segoe UI");
+		font.lfHeight = -MulDiv(12, (int)dpi, 96);
+		return font;
+	}
+
+	/// The system's UI font at a DPI, in Segoe UI Variable's optical size
+	/// where Windows 11 has it. The caller owns the font.
+	class HFONT font(double size, bool bold, unsigned int dpi) {
+		unsigned int density = Win32Look.fontDpi(dpi);
+		LOGFONTW font = Win32Look.messageFont(density);
+		font.lfHeight = Win32Look.fontHeight(size, density, font.lfHeight);
+		string? face = Win32Look.variableFace(Win32Look.fontFace(font.lfHeight, density));
+		if (face != null) { Win32Look.setFace(font, face); }
+		font.lfWeight = bold ? FW_SEMIBOLD : FW_NORMAL;
+		font.lfQuality = CLEARTYPE_NATURAL_QUALITY;
+		return CreateFontIndirectW(font);
+	}
+
+	/// The default UI font at a DPI. The toolkit keeps one per DPI it has
+	/// met for the life of the program; past that many, it makes a font the
+	/// caller cannot tell from a kept one, as the C did.
+	class HFONT defaultFont(unsigned int dpi) {
+		unsigned int density = Win32Look.fontDpi(dpi);
+		for entry in Win32Look.defaultFonts {
+			if (entry.dpi == density) { return entry.font; }
+		}
+		HFONT font = Win32Look.font(0.0, false, density);
+		if (font != null && Win32Look.defaultFonts.length < WIN32_DEFAULT_FONTS) {
+			Win32Look.defaultFonts.push(Win32DefaultFont(density, font));
+		}
+		return font;
+	}
+
+	/// The backdrop the program chose for a window, or Mica behind the title
+	/// bar. Entries of destroyed windows go as new choices arrive.
+	class int backdrop(HWND window) {
+		for entry in Win32Look.backdrops {
+			if (entry.window == window) { return entry.type; }
+		}
+		return WIN32_DWM_BACKDROP_MICA;
+	}
+
+	/// Records the backdrop the program chose, so appearance changes keep it.
+	class void chooseBackdrop(HWND window, int type) {
+		Vector<Win32Backdrop> live = [];
+		for entry in Win32Look.backdrops {
+			if (entry.window != window && IsWindow(entry.window)) { live.push(entry); }
+		}
+		live.push(Win32Backdrop(window, type));
+		Win32Look.backdrops = live;
+	}
+
+	/// Sets a 32-bit DWM attribute.
+	///
+	/// @returns the HRESULT
+	class int setAttribute(HWND window, unsigned int attribute, int value) {
+		var bytes = Bytes();
+		bytes.appendU32LE((unsigned int)value);
+		return DwmSetWindowAttribute(window, attribute, bytes.asConstSpan());
+	}
+
+	/// A top-level window's title bar: dark or light, with the chosen
+	/// backdrop on Windows 11 22H2 and later. The client area is the
+	/// program's.
+	class void window(HWND window, bool dark) {
+		unsigned int build = Win32Look.build();
+		unsigned int attribute = Win32Look.darkAttribute(build);
+		if (attribute != 0U) { Win32Look.setAttribute(window, attribute, dark ? 1 : 0); }
+		if (Win32Look.hasBackdrop(build)) {
+			Win32Look.setAttribute(window, (unsigned int)WIN32_DWM_BACKDROP_TYPE, Win32Look.backdrop(window));
+		}
+	}
+
+	/// A common control's visual style, dark or light where Windows has both.
+	class void control(HWND control, int theme, bool dark) {
+		if (theme == WIN32_THEME_NONE || !Win32Look.darkControls(Win32Look.build())) { return; }
+		if (theme == WIN32_THEME_FIELD) { SetWindowTheme(control, dark ? "DarkMode_CFD" : "CFD", null); }
+		else { SetWindowTheme(control, dark ? "DarkMode_Explorer" : "Explorer", null); }
+	}
+
+	/// The background of a text field and a list.
+	class COLORREF fieldColour(bool dark) {
+		if (dark) { return (COLORREF)(45U | (45U << 8) | (48U << 16)); }
+		return GetSysColor(COLOR_WINDOW);
+	}
+
+	/// The field background's brush, owned by the toolkit.
+	class HBRUSH fieldBrush(bool dark) {
+		if (dark) {
+			if (Win32Look.darkField == null) { Win32Look.darkField = CreateSolidBrush(Win32Look.fieldColour(true)); }
+			return Win32Look.darkField;
+		}
+		if (Win32Look.lightField == null) { Win32Look.lightField = CreateSolidBrush(Win32Look.fieldColour(false)); }
+		return Win32Look.lightField;
+	}
+
+	/// What one wheel notch scrolls, in multiples of the default three
+	/// lines, after the person's own setting.
+	class double wheel(bool horizontal) {
+		UINT? lines = SystemParametersInfoW(horizontal ? SPI_GETWHEELSCROLLCHARS : SPI_GETWHEELSCROLLLINES, 0U, 0U);
+		if (lines == null) { return Win32Look.wheelNotch(false, 0U, false); }
+		unsigned int count = (unsigned int)lines;
+		return Win32Look.wheelNotch(true, count, count == WHEEL_PAGESCROLL);
+	}
+}
+
+/* The C names Win32ShimPrivate.h declares for the rest of the toolkit. A
+ * failure inside, which only running out of memory causes, answers what the
+ * C answered when Windows refused: no font, no brush, the default notch. */
+
+@noThrow
+@export("btrcWinBuild")
+DWORD win32LookBuild() {
+	try { return (DWORD)Win32Look.build(); } catch (string error) { return (DWORD)1U; }
+}
+
+@noThrow
+@export("btrcWinLookFont")
+HFONT win32LookFont(double size, bool bold, UINT dpi) {
+	try { return Win32Look.font(size, bold, (unsigned int)dpi); } catch (string error) { return null; }
+}
+
+@noThrow
+@export("btrcWinLookDefaultFont")
+HFONT win32LookDefaultFont(UINT dpi) {
+	try { return Win32Look.defaultFont((unsigned int)dpi); } catch (string error) { return null; }
+}
+
+@noThrow
+@export("btrcWinLookWindow")
+void win32LookWindow(HWND handle, bool dark) {
+	if (handle == null) { return; }
+	try { Win32Look.window(handle, dark); } catch (string error) {}
+}
+
+@noThrow
+@export("btrcWinLookControl")
+void win32LookControl(HWND handle, int theme, bool dark) {
+	if (handle == null) { return; }
+	try { Win32Look.control(handle, theme, dark); } catch (string error) {}
+}
+
+/* Applies the backdrop the program chose (Win32Views.c) and keeps it for
+ * later appearance changes. Returns the HRESULT. */
+@noThrow
+@export("btrcWinLookBackdrop")
+int win32LookBackdrop(HWND handle, int type) {
+	try {
+		int result = Win32Look.setAttribute(handle, (unsigned int)WIN32_DWM_BACKDROP_TYPE, type);
+		if (result >= 0) { Win32Look.chooseBackdrop(handle, type); }
+		return result;
+	} catch (string error) { return (int)E_OUTOFMEMORY; }
+}
+
+@noThrow
+@export("btrcWinLookFieldColour")
+COLORREF win32LookFieldColour(bool dark) { return Win32Look.fieldColour(dark); }
+
+@noThrow
+@export("btrcWinLookFieldBrush")
+HBRUSH win32LookFieldBrush(bool dark) { return Win32Look.fieldBrush(dark); }
+
+@noThrow
+@export("btrcWinWheelNotch")
+double win32LookWheelNotch(bool horizontal) { return Win32Look.wheel(horizontal); }

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — implements part of the shim's C contract for a platform's toolkit table. */
 /* The composite view families (ShimViews.h) on a single-toolkit platform
  * whose toolkit does not have them yet: every family is absent, as the
  * dispatcher answers for a table without it. Creators answer null, queries

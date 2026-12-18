@@ -6,6 +6,8 @@ exports = ["DynamicLibrary", "Locale", "Platform"]
 
 [dependencies]
 Core = { path = "../../Core" }
+interop_web = { path = "../../Interop/Web" }
+interop_java = { path = "../../Interop/Java" }
 
 [[package.providers]]
 module = "Platform"
@@ -54,42 +56,63 @@ module = "Locale"
 implementation = "Web.LocaleProvider"
 os = ["web"]
 
+# Core Foundation's preference list. A tag that does not fit the copy buffer is
+# skipped, as one that cannot be encoded is.
 [[native.bindings]]
-module = "Web.PlatformProvider"
-header = "Web/WebPlatform.h"
+module = "Apple.LocaleProvider"
+sdk-header = "CoreFoundation/CoreFoundation.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcWebPlatformIsAppleUserAgent", "btrcWebPlatformCpuCount"]
-os = ["web"]
+symbols = [
+	"CFArrayRef", "CFStringRef", "CFTypeRef", "CFIndex", "CFRetain", "CFRelease", "CFGetTypeID", "CFStringGetTypeID",
+	"CFLocaleCopyPreferredLanguages", "CFArrayGetCount", "CFArrayGetValueAtIndex", "CFStringGetCString",
+	"kCFStringEncodingUTF8",
+]
+owned-results = ["CFLocaleCopyPreferredLanguages"]
+borrowed-parameters = ["CFArrayGetCount.theArray", "CFArrayGetValueAtIndex.theArray", "CFStringGetCString.theString", "CFGetTypeID.cf"]
+text-outputs = ["CFStringGetCString.buffer:bufferSize"]
+os = ["ios", "macos"]
 
-[[native.bindings]]
-module = "Web.LocaleProvider"
-header = "Web/WebPlatform.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcWebPlatformPreferredLanguage"]
-os = ["web"]
+[native.bindings.resources.CFArrayRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
 
-[[native.sources]]
-path = "Web/WebPlatform.c"
-language = "c"
-standard = "c11"
-modules = ["Web.PlatformProvider", "Web.LocaleProvider"]
-os = ["web"]
+[native.bindings.resources.CFTypeRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
 
+[native.bindings.resources.CFStringRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "CFStringGetTypeID"
+
+[native.bindings.resource-results]
+CFArrayGetValueAtIndex = "CFTypeRef"
+
+[native.bindings.borrowed-results]
+CFArrayGetValueAtIndex = "theArray"
+
+[native.bindings.text-outputs."CFStringGetCString.buffer:bufferSize"]
+length = "nul"
+
+[native.bindings.status.CFStringGetCString]
+success = "true"
+error = "none"
+failure = "optional"
+
+# Android: LocaleList through the Java projection. Platform alone uses the class.
 [[native.bindings]]
 module = "Android.LocaleProvider"
-header = "Android/AndroidLocale.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcAndroidPreferredLanguages"]
-os = ["android"]
-
-[[native.sources]]
-path = "Android/AndroidLocale.c"
-language = "c"
-standard = "c11"
-modules = ["Android.LocaleProvider"]
+language = "java"
+symbols = [
+	"android.os.LocaleList",
+	"android.os.LocaleList.getAdjustedDefault()Landroid/os/LocaleList;",
+	"android.os.LocaleList.toLanguageTags()Ljava/lang/String;",
+]
 os = ["android"]
 
 [[package.providers]]

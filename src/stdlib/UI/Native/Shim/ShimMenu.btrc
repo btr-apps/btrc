@@ -19,7 +19,7 @@ class ShimMenuDelivery implements IApplicationWork {
 class ShimMenuSession implements ICallbackRegistration {
 	public int token;
 	public bool bar;
-	private BtrcShimMenu* tree;
+	private BtrcShimMenuRef tree;
 	private IMenuHandler? handler;
 	private MenuSelection? selection;
 	private bool calling = false;
@@ -62,7 +62,7 @@ class ShimMenuSession implements ICallbackRegistration {
 	}
 
 	/* The tree a toolbar item shows; it stays until `unhold`. */
-	public BtrcShimMenu* nativeTree() { return self.tree; }
+	public BtrcShimMenuRef nativeTree() { return self.tree; }
 
 	public void hold() { self.held = true; }
 
@@ -72,7 +72,7 @@ class ShimMenuSession implements ICallbackRegistration {
 		if (self.cancelled && self.tree != null) { btrcShimMenuDestroy(self.tree); self.tree = null; }
 	}
 
-	public void present(BtrcShimWindow* window, double x, double y) {
+	public void present(BtrcShimWindowRef window, double x, double y) {
 		if (!btrcShimMenuPresent(self.tree, window, x, y)) { throw "Cannot present native menu"; }
 	}
 

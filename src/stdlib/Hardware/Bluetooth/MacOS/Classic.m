@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - IOBluetoothL2CAPChannel delegates on the shared run-loop thread and socketpair bridging to integer descriptors; ClassicPolicy.btrc owns the decisions. */
 #import <Foundation/Foundation.h>
 #import <IOBluetooth/IOBluetooth.h>
 #include <errno.h>

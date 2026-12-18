@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the shim's C contract, which every platform toolkit implements and the BTRC providers bind. */
 #ifndef BTRC_SHIM_ACCESSIBILITY_H
 #define BTRC_SHIM_ACCESSIBILITY_H
 /* Accessibility and text input for views that draw their own elements
@@ -87,7 +88,7 @@ typedef struct BtrcShimAccessible {
  * slots. Both generations live until the callback returns, even when a
  * notification synchronously closes the window. */
 typedef struct BtrcShimAccessibleView {
-	BtrcShimWindow* window;
+	BtrcShimWindowRef window;
 	unsigned int view;
 	float x;
 	float y;
@@ -120,16 +121,16 @@ typedef struct BtrcShimExposed {
 
 /* Called from BTRC. The frame of `view` and each element's frame are in
  * points: the view's in the window, the elements' in the view. */
-void btrcShimAccessibilityBegin(BtrcShimWindow* window, unsigned int view, float x, float y, float width, float height);
-void btrcShimAccessibilityAdd(BtrcShimWindow* window, unsigned int view, long long key, long long parent, int role, const char* label, const char* value, const char* hint, float x, float y, float width, float height, unsigned int state, double minimum, double maximum, double current);
-bool btrcShimAccessibilityCommit(BtrcShimWindow* window, unsigned int view);
-void btrcShimAccessibilityAnnounce(BtrcShimWindow* window, const char* text, bool assertive);
-void btrcShimAccessibilityRemove(BtrcShimWindow* window, unsigned int view);
+void btrcShimAccessibilityBegin(BtrcShimWindowRef window, unsigned int view, float x, float y, float width, float height);
+void btrcShimAccessibilityAdd(BtrcShimWindowRef window, unsigned int view, long long key, long long parent, int role, const char* label, const char* value, const char* hint, float x, float y, float width, float height, unsigned int state, double minimum, double maximum, double current);
+bool btrcShimAccessibilityCommit(BtrcShimWindowRef window, unsigned int view);
+void btrcShimAccessibilityAnnounce(BtrcShimWindowRef window, const char* text, bool assertive);
+void btrcShimAccessibilityRemove(BtrcShimWindowRef window, unsigned int view);
 /* The platform API's name, as "AT-SPI2". */
 const char* btrcShimAccessibilityPlatformName(void);
-int btrcShimAccessibilityExposedCount(BtrcShimWindow* window, unsigned int view);
+int btrcShimAccessibilityExposedCount(BtrcShimWindowRef window, unsigned int view);
 /* Reads exposed element `index` into the reading the getters return. */
-bool btrcShimAccessibilityRead(BtrcShimWindow* window, unsigned int view, int index);
+bool btrcShimAccessibilityRead(BtrcShimWindowRef window, unsigned int view, int index);
 const char* btrcShimAccessibilityReadRole(void);
 const char* btrcShimAccessibilityReadSubrole(void);
 const char* btrcShimAccessibilityReadLabel(void);
@@ -141,33 +142,33 @@ double btrcShimAccessibilityReadX(void);
 double btrcShimAccessibilityReadY(void);
 double btrcShimAccessibilityReadWidth(void);
 double btrcShimAccessibilityReadHeight(void);
-bool btrcShimAccessibilityPerform(BtrcShimWindow* window, unsigned int view, int index, int action);
+bool btrcShimAccessibilityPerform(BtrcShimWindowRef window, unsigned int view, int index, int action);
 /* x and y in view points. */
-long long btrcShimAccessibilityKeyAt(BtrcShimWindow* window, unsigned int view, double x, double y);
+long long btrcShimAccessibilityKeyAt(BtrcShimWindowRef window, unsigned int view, double x, double y);
 
 /* Text input test drivers: each runs the backend's own input-method path,
  * as the platform's input method would, inside the process. */
-bool btrcShimWindowDeliverText(BtrcShimWindow* window, const char* text);
-bool btrcShimWindowDeliverComposition(BtrcShimWindow* window, const char* text, int start, int length);
-bool btrcShimWindowDeliverCommand(BtrcShimWindow* window, const char* name);
-bool btrcShimWindowDeliverKey(BtrcShimWindow* window, const char* characters, int keyCode);
+bool btrcShimWindowDeliverText(BtrcShimWindowRef window, const char* text);
+bool btrcShimWindowDeliverComposition(BtrcShimWindowRef window, const char* text, int start, int length);
+bool btrcShimWindowDeliverCommand(BtrcShimWindowRef window, const char* name);
+bool btrcShimWindowDeliverKey(BtrcShimWindowRef window, const char* characters, int keyCode);
 /* The caret rectangle the backend gave the input method, in the platform's
  * own coordinates: component 0 x, 1 y, 2 width, 3 height. */
-double btrcShimWindowTextInputCaret(BtrcShimWindow* window, int component);
+double btrcShimWindowTextInputCaret(BtrcShimWindowRef window, int component);
 /* The platform text input protocol's name, as "text-input-v3". */
 const char* btrcShimTextInputPlatformName(void);
 
 /* Shared helpers for the backends. */
-BtrcShimAccessibleView* btrcShimAccessibleViews(BtrcShimWindow* window);
-BtrcShimAccessibleView* btrcShimAccessibleViewOf(BtrcShimWindow* window, unsigned int view);
+BtrcShimAccessibleView* btrcShimAccessibleViews(BtrcShimWindowRef window);
+BtrcShimAccessibleView* btrcShimAccessibleViewOf(BtrcShimWindowRef window, unsigned int view);
 /* The committed element with `key` in the view, or NULL. */
 BtrcShimAccessible* btrcShimAccessibleNode(BtrcShimAccessibleView* view, long long key);
 /* The innermost element whose frame holds the window point, or NULL. */
 BtrcShimAccessible* btrcShimAccessibleHit(BtrcShimAccessibleView* view, double x, double y);
 /* Pushes the action event through the backend's queue. */
-bool btrcShimAccessibilityRequest(BtrcShimWindow* window, unsigned int view, long long key, int action);
+bool btrcShimAccessibilityRequest(BtrcShimWindowRef window, unsigned int view, long long key, int action);
 /* Drops every view of a window that is being destroyed. */
-void btrcShimAccessibilityForget(BtrcShimWindow* window);
+void btrcShimAccessibilityForget(BtrcShimWindowRef window);
 /* Copies at most `size - 1` bytes of `text`, cut at a character boundary. */
 void btrcShimAccessibleCopy(char* target, size_t size, const char* text);
 /* The shim's TEXT_EDITING offsets count characters (code points); the
@@ -181,12 +182,12 @@ int btrcShimTextCharacters(const char* text, int bytes);
 bool btrcShimAccessibleTakes(const BtrcShimAccessible* node, int action);
 
 /* Implemented by each backend. */
-void btrcShimAccessibilityPublished(BtrcShimWindow* window, BtrcShimAccessibleView* view, bool removed);
-void btrcShimAccessibilitySpeak(BtrcShimWindow* window, const char* text, bool assertive);
-bool btrcShimAccessibilityPushAction(BtrcShimWindow* window, unsigned int view, long long key, int action);
-int btrcShimAccessibilityPlatformCount(BtrcShimWindow* window, BtrcShimAccessibleView* view);
-bool btrcShimAccessibilityPlatformRead(BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, BtrcShimExposed* out);
-bool btrcShimAccessibilityPlatformPerform(BtrcShimWindow* window, BtrcShimAccessibleView* view, int index, int action);
+void btrcShimAccessibilityPublished(BtrcShimWindowRef window, BtrcShimAccessibleView* view, bool removed);
+void btrcShimAccessibilitySpeak(BtrcShimWindowRef window, const char* text, bool assertive);
+bool btrcShimAccessibilityPushAction(BtrcShimWindowRef window, unsigned int view, long long key, int action);
+int btrcShimAccessibilityPlatformCount(BtrcShimWindowRef window, BtrcShimAccessibleView* view);
+bool btrcShimAccessibilityPlatformRead(BtrcShimWindowRef window, BtrcShimAccessibleView* view, int index, BtrcShimExposed* out);
+bool btrcShimAccessibilityPlatformPerform(BtrcShimWindowRef window, BtrcShimAccessibleView* view, int index, int action);
 /* x and y in window points. */
-long long btrcShimAccessibilityPlatformKeyAt(BtrcShimWindow* window, BtrcShimAccessibleView* view, double x, double y);
+long long btrcShimAccessibilityPlatformKeyAt(BtrcShimWindowRef window, BtrcShimAccessibleView* view, double x, double y);
 #endif

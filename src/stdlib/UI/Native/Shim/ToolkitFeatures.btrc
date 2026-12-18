@@ -21,7 +21,7 @@ class ShimFeatures {
 
 	class ISelect createSelect(ShimContext context) { return ShimSelect(context); }
 
-	class void showAlert(BtrcShimWindow* window, string title, string message) { btrcShimWindowShowMessage(window, title, message); }
+	class void showAlert(BtrcShimWindowRef window, string title, string message) { btrcShimWindowShowMessage(window, title, message); }
 
 	class Vector<string>? chooseFile(ShimWindow? window, IShimDialogPump pump, FilePickerRequest request) { return ShimFilePicker(window, pump).chooseFile(request); }
 

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — hosts the C front's atomic owners, worker thread, file mappings and NEON or SSE pixel shuffles until DriverPolicy owns typed noncopyable records. */
 /* Native adapters for DriverPolicy.btrc. The btrc front end owns driver
  * dispatch and object lifetimes. Native code handles host synchronization,
  * file mappings, ABI layout and SIMD. */

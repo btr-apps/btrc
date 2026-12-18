@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — implements part of the shim's C contract for a platform's toolkit table. */
 /* The web view on Linux: the embedded engine registers here, and its view is
  * an external control of whichever toolkit runs (ShimExternal.h). */
 #include "../EmbeddedWebHost/BtrcEmbeddedWebHost.h"

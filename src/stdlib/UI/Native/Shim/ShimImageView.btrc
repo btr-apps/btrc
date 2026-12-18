@@ -65,7 +65,7 @@ class ShimImageHandle implements IShimImageHandle {
 /* Aspect-preserving presentation of one image handle: a GTK picture. */
 @RequireNodeOpen(self.node())
 class ShimImageView extends ShimNodeView implements IImageView {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private IShimImageHandle? _handle = null;
 	private int _imageWidth = 0;
 	private int _imageHeight = 0;
@@ -82,7 +82,7 @@ class ShimImageView extends ShimNodeView implements IImageView {
 		if (self._control == null) { throw "Cannot create native image view"; }
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Native image view is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Native image view is closed"; } return self._control; }
 
 	@skip(RequireNodeOpen)
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }

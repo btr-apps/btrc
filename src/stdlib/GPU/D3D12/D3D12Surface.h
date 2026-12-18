@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — creates DXGI flip-model swapchains over Win32, CoreWindow and composition targets. */
 /* Surfaces of the Direct3D 12 backend: flip-model DXGI swapchains.
  *
  * Private to D3D12Driver.c, which includes it after D3D12Batch.h. Two

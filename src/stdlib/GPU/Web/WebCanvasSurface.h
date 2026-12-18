@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — declares the BtrcGpuSurfaceSource constructor for a page's <canvas>, whose untyped selector pointer safe btrc cannot write. */
 #ifndef BTRC_GPU_WEB_CANVAS_SURFACE_H
 #define BTRC_GPU_WEB_CANVAS_SURFACE_H
 /* The GPU driver's record for a page's <canvas> (docs/design/gpu-native.md,

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the shim's C contract, which every platform toolkit implements and the BTRC providers bind. */
 #ifndef BTRC_SHIM_WEB_H
 #define BTRC_SHIM_WEB_H
 /* The provider places each web view among the window's native controls.
@@ -31,18 +32,18 @@ static inline bool btrcShimWebInstalled(void) { return true; }
  * carries, as `text`, the JSON of a value the page passed to
  * window.btrc.post; BTRC_SHIM_EVENT_CONTROL_WEB_NAVIGATION carries the address
  * of a navigation as `text` and what became of it as data1. */
-BtrcShimControl* btrcShimWebCreate(unsigned int id);
+BtrcShimControlRef btrcShimWebCreate(unsigned int id);
 /* The bundle is this directory's files, */
-void btrcShimWebServeDirectory(BtrcShimControl* web, const char* directory);
+void btrcShimWebServeDirectory(BtrcShimControlRef web, const char* directory);
 /* or these files, each added under its path from the origin (copied). Either
  * replaces what was served before. */
-void btrcShimWebServeFiles(BtrcShimControl* web);
-void btrcShimWebServeFile(BtrcShimControl* web, const char* path, const unsigned char* bytes, unsigned long long length);
+void btrcShimWebServeFiles(BtrcShimControlRef web);
+void btrcShimWebServeFile(BtrcShimControlRef web, const char* path, const unsigned char* bytes, unsigned long long length);
 /* Let pages load from, and navigate to, this origin too ("https://host"). */
-void btrcShimWebAllowOrigin(BtrcShimControl* web, const char* origin);
+void btrcShimWebAllowOrigin(BtrcShimControlRef web, const char* origin);
 /* Show the bundle's file at this path from the origin. */
-void btrcShimWebLoad(BtrcShimControl* web, const char* entryPath);
+void btrcShimWebLoad(BtrcShimControlRef web, const char* entryPath);
 /* Hand the page a JSON value: window.btrc.onMessage is called with it, once
  * the page has loaded. */
-void btrcShimWebPost(BtrcShimControl* web, const char* json);
+void btrcShimWebPost(BtrcShimControlRef web, const char* json);
 #endif

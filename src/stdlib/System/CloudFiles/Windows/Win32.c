@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - loads CldApi.dll at run time and copies its procedure addresses into a function table, since MinGW has no import library for Cloud Files. */
 #include "CloudApi.h"
 #include "Session.h"
 #include "../../../Net/Sockets/Windows/Win32Sockets.h"

@@ -1,5 +1,5 @@
+/* btrc-native-justification: abi - ProjectedFS calls back on its own thread pool, so Windows requests cross to the step thread through this mutex, condition variable and socket-pair signal; neither Stored C registrations nor Unique C callback tables deliver off the creating thread. */
 #include "Host.h"
-#ifdef _WIN32
 #include "../../../Net/Sockets/Windows/Win32Sockets.h"
 static int openPipe(int pair[2]) {
     if (!btrcWinSocketPair(btrcWinSocketDefaultRegistry(), &pair[0], &pair[1]))
@@ -22,25 +22,6 @@ static int writeSignal(int token, const char *bytes, int length) {
     return -1;
 }
 static void closeSignal(int token) { btrcWinSocketClose(btrcWinSocketDefaultRegistry(), token); }
-#else
-#include <fcntl.h>
-#include <unistd.h>
-static int openPipe(int fds[2]) {
-    if (pipe(fds) != 0)
-        return -1;
-    if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) || fcntl(fds[1], F_SETFD, FD_CLOEXEC)) {
-        int saved = errno;
-        close(fds[0]);
-        close(fds[1]);
-        errno = saved;
-        return -1;
-    }
-    return 0;
-}
-#define readSignal read
-#define writeSignal write
-#define closeSignal close
-#endif
 
 BtrcFSHost btrcFSCreate(int *status) {
     BtrcFSHost host = calloc(1, sizeof(*host));

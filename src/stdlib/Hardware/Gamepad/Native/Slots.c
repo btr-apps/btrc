@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - storage for the slot table GamepadSlotsPolicy.btrc answers from. */
 #include "Slots.h"
 #include <stdlib.h>
 #include <string.h>

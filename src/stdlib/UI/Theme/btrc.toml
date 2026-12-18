@@ -18,6 +18,8 @@ exports = [
 core = { path = "../../Core" }
 interop_callback = { path = "../../Interop/Callback" }
 interop_dbus = { path = "../../Interop/DBus" }
+interop_java = { path = "../../Interop/Java" }
+interop_web = { path = "../../Interop/Web" }
 
 [[package.providers]]
 module = "AppearanceMonitor"
@@ -51,31 +53,46 @@ os = ["web"]
 
 [[native.bindings]]
 module = "MacOS.AppearanceProvider"
-header = "MacOS/Appearance.h"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
 symbols = [
-	"+[NSThread isMainThread]",
-	"+[BtrcAppearanceCenter shared]", "-[BtrcAppearanceCenter addObserverUsingBlock:]", "-[BtrcAppearanceCenter removeObserver:]",
-	"-[BtrcAppearanceCenter isDark]", "-[BtrcAppearanceCenter accentRGBA]", "-[BtrcAppearanceCenter highContrast]", "-[BtrcAppearanceCenter reducedTransparency]",
+	"+[NSThread isMainThread]", "+[NSString stringWithUTF8String:]", "-[NSString isEqualToString:]",
+	"+[NSMutableArray new]", "-[NSMutableArray addObject:]",
+	"+[NSApplication sharedApplication]", "-[NSApplication effectiveAppearance]",
+	"-[NSAppearance bestMatchFromAppearancesWithNames:]", "-[NSAppearance performAsCurrentDrawingAppearance:]",
+	"NSAppearanceNameAqua", "NSAppearanceNameDarkAqua",
+	"+[NSColor controlAccentColor]", "-[NSColor colorUsingColorSpace:]", "+[NSColorSpace sRGBColorSpace]",
+	"-[NSColor redComponent]", "-[NSColor greenComponent]", "-[NSColor blueComponent]",
+	"+[NSWorkspace sharedWorkspace]", "-[NSWorkspace notificationCenter]",
+	"-[NSWorkspace accessibilityDisplayShouldIncreaseContrast]", "-[NSWorkspace accessibilityDisplayShouldReduceTransparency]",
+	"+[NSNotificationCenter defaultCenter]", "+[NSDistributedNotificationCenter defaultCenter]", "+[NSOperationQueue mainQueue]",
+	"-[NSNotificationCenter addObserverForName:object:queue:usingBlock:]", "-[NSNotificationCenter removeObserver:]",
+	"NSSystemColorsDidChangeNotification", "NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification",
 ]
+text-parameters = ["+[NSString stringWithUTF8String:].nullTerminatedCString"]
+main-thread-globals = ["NSSystemColorsDidChangeNotification"]
 os = ["macos"]
 
-[native.bindings.callbacks."-[BtrcAppearanceCenter addObserverUsingBlock:].block"]
+# Every notification that may change a reading, delivered on the main queue.
+# Cancelling the scope removes the observers and admits no later delivery,
+# including ones the main queue already holds.
+[native.bindings.callbacks."-[NSNotificationCenter addObserverForName:object:queue:usingBlock:].block"]
 interface = "IMacOSAppearanceNotification"
 lifetime = "stored"
 failure = "abort"
 executor = "main"
-unregister = "-[BtrcAppearanceCenter removeObserver:]"
+unregister = "-[NSNotificationCenter removeObserver:]"
 activation-failure = "abort"
 cancellation = "entry-barrier"
 
-[[native.sources]]
-path = "MacOS/Appearance.m"
-language = "objective-c"
-standard = "c11"
-modules = ["MacOS.AppearanceProvider"]
-os = ["macos"]
+# The accent is a dynamic colour; it resolves under the application's
+# appearance only inside this noescape block.
+[native.bindings.callbacks."-[NSAppearance performAsCurrentDrawingAppearance:].block"]
+interface = "IMacOSAppearanceDrawing"
+lifetime = "call"
+failure = "abort"
+executor = "caller"
 
 [[native.frameworks]]
 name = "AppKit"
@@ -118,17 +135,15 @@ os = ["windows"]
 
 [[native.bindings]]
 module = "IOS.AppearanceProvider"
-header = "IOS/Appearance.h"
+sdk-header = "UIKit/UIKit.h"
 language = "objective-c"
 standard = "c11"
-symbols = ["+[BtrcIOSAppearance isDark]", "+[BtrcIOSAppearance highContrast]", "+[BtrcIOSAppearance reducedTransparency]"]
-os = ["ios"]
-
-[[native.sources]]
-path = "IOS/Appearance.m"
-language = "objective-c"
-standard = "c11"
-modules = ["IOS.AppearanceProvider"]
+symbols = [
+	"+[UIApplication sharedApplication]", "-[UIApplication connectedScenes]", "-[NSSet allObjects]", "-[NSArray count]", "-[NSArray objectAtIndex:]",
+	"-[UIScene activationState]", "UISceneActivationStateForegroundActive", "-[UIWindowScene traitCollection]",
+	"+[UITraitCollection currentTraitCollection]", "-[UITraitCollection userInterfaceStyle]", "UIUserInterfaceStyleDark",
+	"UIAccessibilityDarkerSystemColorsEnabled", "UIAccessibilityIsReduceTransparencyEnabled",
+]
 os = ["ios"]
 
 [[native.frameworks]]
@@ -141,38 +156,17 @@ name = "Foundation"
 modules = ["IOS.AppearanceProvider"]
 os = ["ios"]
 
-# dev.btrc.theme.Appearance (Android/Appearance.java) is the Java half; the
-# host activity compiles it into the application, installs it and passes it
-# each configuration change.
+# Android: the provider reads the configuration through the framework classes
+# Library.Interop.Java.AndroidFramework selects. dev.btrc.theme.Appearance
+# (Android/Appearance.java) is compiled into the app; the host activity installs
+# it and passes it each configuration change, and it hands out the Context.
 [[native.bindings]]
 module = "Android.AppearanceProvider"
-header = "Android/Appearance.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcAndroidAppearanceDark", "btrcAndroidAppearanceAccent", "btrcAndroidAppearanceHighContrast", "btrcAndroidAppearanceChanges"]
-os = ["android"]
-
-[[native.sources]]
-path = "Android/Appearance.c"
-language = "c"
-standard = "c11"
-modules = ["Android.AppearanceProvider"]
-os = ["android"]
-
-[[native.bindings]]
-module = "Web.AppearanceProvider"
-header = "Web/Appearance.h"
-language = "c"
-standard = "c11"
+language = "java"
 symbols = [
-	"btrcWebAppearanceDark", "btrcWebAppearanceAccent", "btrcWebAppearanceHighContrast", "btrcWebAppearanceReducedTransparency",
-	"btrcWebAppearanceWatch", "btrcWebAppearanceUnwatch", "btrcWebAppearanceChanges",
+	"dev.btrc.theme.Appearance",
+	"dev.btrc.theme.Appearance.context()Landroid/content/Context;",
+	"dev.btrc.theme.Appearance.changes()I",
+	"dev.btrc.theme.Appearance.highContrast()Z",
 ]
-os = ["web"]
-
-[[native.sources]]
-path = "Web/Appearance.c"
-language = "c"
-standard = "c11"
-modules = ["Web.AppearanceProvider"]
-os = ["web"]
+os = ["android"]

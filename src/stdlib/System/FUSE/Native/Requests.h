@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the request and reply records that ProjectedFS callbacks fill and the FSKit module sends over its session; both ends compile this layout. */
 #ifndef BTRC_USERSPACE_REQUESTS_H
 #define BTRC_USERSPACE_REQUESTS_H
 typedef struct BtrcFSHostState *BtrcFSHost;

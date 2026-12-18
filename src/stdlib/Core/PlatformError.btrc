@@ -1,0 +1,63 @@
+//! A failed platform call, as a projected native call reports it.
+//!
+//! A native binding whose `[native.bindings.status.<function>]` table says
+//! `failure = "throw"` raises the text
+//! `PlatformError: <function> (<code>): <message>`. The message comes from
+//! strerror for errno codes and from FormatMessageW for Win32 errors and
+//! HRESULTs. `PlatformError.parse` turns a caught exception back into the
+//! three parts.
+//!
+//!     try { file.open(path); }
+//!     catch (string error) {
+//!         var failure = PlatformError.parse(error);
+//!         if (failure != null && failure.code == 2) { return null; }
+//!         throw error;
+//!     }
+
+/// A failed platform call: the C function, its error code and the system's text for it.
+///
+/// `function` is a reserved word, so the function's name is `functionName`.
+class PlatformError {
+	/// The C function that failed, such as "CreateFileW".
+	public string functionName;
+	/// errno, a Win32 error, an HRESULT or the returned status; 0 when the call reports none.
+	public long code;
+	/// The system's description of `code`, or "failed" when there is no code.
+	public string message;
+
+	/// Builds an error from its parts.
+	///
+	/// @param functionName the C function; null becomes ""
+	/// @param code the error code
+	/// @param message the description; null becomes ""
+	public PlatformError(string functionName, long code, string message) {
+		self.functionName = functionName == null ? "" : functionName;
+		self.code = code;
+		self.message = message == null ? "" : message;
+	}
+
+	/// The exception text a projected call throws for this error.
+	///
+	/// @returns `PlatformError: <function> (<code>): <message>`
+	public string describe() {
+		return f"PlatformError: {self.functionName} ({self.code}): {self.message}";
+	}
+
+	/// Reads the text a projected call threw.
+	///
+	/// @param error a caught exception
+	/// @returns the error, or null when the text did not come from a projected call
+	class PlatformError? parse(string? error) {
+		string prefix = "PlatformError: ";
+		if (error == null || !error.startsWith(prefix)) { return null; }
+		string rest = error.substring(prefix.length, error.length - prefix.length);
+		int open = rest.indexOf(" (");
+		if (open <= 0) { return null; }
+		string tail = rest.substring(open + 2, rest.length - open - 2);
+		int close = tail.indexOf("): ");
+		if (close <= 0) { return null; }
+		var code = Strings.parseInt64(tail.substring(0, close));
+		if (!code.ok) { return null; }
+		return PlatformError(rest.substring(0, open), (long)code.value, tail.substring(close + 3, tail.length - close - 3));
+	}
+}

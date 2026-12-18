@@ -55,7 +55,8 @@ which depends on `Crypto/Primitives` and `Crypto/Hash`, so the graph is acyclic:
   (`serverAuth`), `nameConstraints` (DNS and IP permitted/excluded), RFC 9525
   SAN-only hostname/IP matching (no CN fallback), and OpenSSL `TRUSTED
   CERTIFICATE` explicit distrust matching both full DER and signed TBS bytes.
-- Trust anchor selection on Linux (`Linux/TrustFiles.btrc`): explicit
+- Trust anchor selection (`TrustFiles.btrc`, with `Linux/TrustFiles.btrc` for
+  the Linux defaults): explicit
   `CURL_CA_BUNDLE` (isolated, never merges system CAs), or explicit
   `SSL_CERT_FILE` and/or `SSL_CERT_DIR` (isolated, never merges system CAs), or
   the system default CA bundle (`/etc/ssl/certs/ca-certificates.crt`,
@@ -63,7 +64,10 @@ which depends on `Crypto/Primitives` and `Crypto/Hash`, so the graph is acyclic:
   `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`, `/etc/ssl/ca-bundle.pem`,
   `/etc/ssl/cert.pem`) and `/etc/ssl/certs`. HTTPS proxy connections use the
   system store independently of origin CA environment overrides. Unreadable or
-  empty configured stores fail closed.
+  empty configured stores fail closed. macOS and iOS fall back to the
+  Security.framework anchors (`MacOS/SystemAnchors.btrc`,
+  `IOS/SystemAnchors.btrc`) and Windows to the ROOT certificate store
+  (`Windows/RootStore.btrc`).
 - **Behavioral differences from curl on Linux**: SOCKS5 GSSAPI (Kerberos) and
   non-HTTP/HTTPS/SOCKS proxy schemes (such as `ftp://`) fail closed instead of
   spawning `curl`; `Proxy-Authorization` headers are sent only to HTTP/HTTPS

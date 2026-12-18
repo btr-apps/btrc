@@ -1,3 +1,6 @@
+/* btrc-native-justification: abi — these leaves fill and read target records (rlimit, sigaction, sigset_t, kevent, stat, dirent, posix_spawn state), pass argv vectors to exec and decode wait status macros, which no runtime projection expresses yet. */
+/* ProcessPolicy.btrc owns the launch sequencing, descriptor sweeps, signal
+ * reset order and status reporting. Each leaf here is one target call. */
 /* btrc-runtime-helper:begin __btrc_process_native_limit */
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
@@ -84,6 +87,7 @@ static int __btrc_process_restore_error(int error) {
 #include <spawn.h>
 #endif
 static int __btrc_process_fd_action(void* destination, int source, int target) {
+    /* destination is NULL on the fork path, else posix_spawn_file_actions_t. */
 #if defined(__APPLE__) && defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
     if (destination == NULL) return dup2(source, target) < 0 ? -1 : 0;
     posix_spawn_file_actions_t* actions = (posix_spawn_file_actions_t*)destination;
@@ -151,8 +155,10 @@ static int __btrc_process_watch_signal(int process, int force) {
 }
 /* btrc-runtime-helper:end __btrc_process_watch_signal */
 /* btrc-runtime-helper:begin __btrc_process_write_native */
-static int __btrc_process_write_native(int descriptor, const void* buffer, int size) {
-    ssize_t written = write(descriptor, buffer, (size_t)size);
+static int __btrc_process_write_native(int descriptor, int value, int width) {
+    unsigned char byte = (unsigned char)value;
+    const void* buffer = width == 1 ? (const void*)&byte : (const void*)&value;
+    ssize_t written = write(descriptor, buffer, width == 1 ? sizeof(byte) : sizeof(value));
     return written < 0 && errno == EINTR ? -2 : (int)written;
 }
 /* btrc-runtime-helper:end __btrc_process_write_native */
@@ -162,9 +168,12 @@ static int __btrc_process_wait_native(int child) {
 }
 /* btrc-runtime-helper:end __btrc_process_wait_native */
 /* btrc-runtime-helper:begin __btrc_process_read_native */
-static int __btrc_process_read_native(int descriptor, void* output, int count) {
-    ssize_t got = read(descriptor, output, (size_t)count);
-    return got < 0 && errno == EINTR ? -2 : (int)got;
+static BtrcStatusRead __btrc_process_read_native(int descriptor, int width) {
+    unsigned char byte = 0;
+    int value = 0;
+    ssize_t got = width == 1 ? read(descriptor, &byte, sizeof(byte)) : read(descriptor, &value, sizeof(value));
+    BtrcStatusRead status = {got < 0 && errno == EINTR ? -2 : (int)got, width == 1 ? (int)byte : value};
+    return status;
 }
 /* btrc-runtime-helper:end __btrc_process_read_native */
 /* btrc-runtime-helper:begin __btrc_process_spawn_directory */
@@ -195,8 +204,9 @@ static int __btrc_process_spawn_directory(void* actions, const char* directory) 
 #define __btrc_process_attributes_destroy posix_spawnattr_destroy
 /* btrc-runtime-helper:end __btrc_process_attributes_destroy */
 /* btrc-runtime-helper:begin __btrc_process_apple_start */
-static int __btrc_process_apple_start(const BtrcProcessLaunch* launch,
-        void* files, void* options, int* child) {
+static BtrcSpawnResult __btrc_process_apple_start(BtrcProcessLaunch launch,
+        void* files, void* options) {
+    BtrcSpawnResult result = {0, -1};
 #if defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
     posix_spawn_file_actions_t* actions = (posix_spawn_file_actions_t*)files;
     posix_spawnattr_t* attributes = (posix_spawnattr_t*)options;
@@ -206,11 +216,16 @@ static int __btrc_process_apple_start(const BtrcProcessLaunch* launch,
     if (error == 0) error = posix_spawnattr_setsigdefault(attributes, &defaults);
     if (error == 0) error = posix_spawnattr_setflags(attributes,
         (short)(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF));
-    if (error != 0) return error;
-    return posix_spawn(child, launch->executable, actions, attributes, launch->argv, launch->envp);
+    pid_t child = -1;
+    if (error == 0) error = posix_spawn(&child, launch.executable, actions, attributes,
+        (char* const*)launch.argv, (char* const*)launch.envp);
+    result.error = error;
+    result.child = (int)child;
+    return result;
 #else
-    (void)launch; (void)files; (void)options; (void)child;
-    return ENOTSUP;
+    (void)launch; (void)files; (void)options;
+    result.error = ENOTSUP;
+    return result;
 #endif
 }
 /* btrc-runtime-helper:end __btrc_process_apple_start */
@@ -233,7 +248,11 @@ static int __btrc_process_monitor_sink(void) {
 #define __btrc_process_monitor_queue kqueue
 /* btrc-runtime-helper:end __btrc_process_monitor_queue */
 /* btrc-runtime-helper:begin __btrc_process_pipe */
-#define __btrc_process_pipe pipe
+static BtrcDescriptorPair __btrc_process_pipe(void) {
+    int ends[2] = {-1, -1};
+    BtrcDescriptorPair pair = {pipe(ends), ends[0], ends[1]};
+    return pair;
+}
 /* btrc-runtime-helper:end __btrc_process_pipe */
 /* btrc-runtime-helper:begin __btrc_process_set_group */
 static int __btrc_process_set_group(int process) {
@@ -246,12 +265,21 @@ static int __btrc_process_arm_parent_watch(void) {
     return prctl(PR_SET_PDEATHSIG, SIGTERM) == 0 ? (int)getppid() : -1;
 }
 /* btrc-runtime-helper:end __btrc_process_arm_parent_watch */
-/* btrc-runtime-helper:begin __btrc_process_exec_image */
-static int __btrc_process_exec_image(const BtrcProcessLaunch* launch, const void* previous) {
-    if (sigprocmask(SIG_SETMASK, (const sigset_t*)previous, NULL) != 0) return -1;
-    return execve(launch->executable, launch->argv, launch->envp);
+/* btrc-runtime-helper:begin __btrc_process_execve */
+static int __btrc_process_execve(const char* executable, void* argv, void* envp) {
+    return execve(executable, (char* const*)argv, (char* const*)envp);
 }
-/* btrc-runtime-helper:end __btrc_process_exec_image */
+/* btrc-runtime-helper:end __btrc_process_execve */
+/* btrc-runtime-helper:begin __btrc_process_last_error */
+static int __btrc_process_last_error(void) {
+    return errno;
+}
+/* btrc-runtime-helper:end __btrc_process_last_error */
+/* btrc-runtime-helper:begin __btrc_process_signal_limit */
+static int __btrc_process_signal_limit(void) {
+    return NSIG;
+}
+/* btrc-runtime-helper:end __btrc_process_signal_limit */
 /* btrc-runtime-helper:begin __btrc_posix_spawn_cloexec */
 #if defined(__APPLE__)
 #include <spawn.h>
@@ -266,10 +294,9 @@ static pid_t __btrc_posix_spawn_cloexec(
 #if defined(__APPLE__) && defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attributes;
-    return (pid_t)__btrc_process_spawn_apple(&launch, &actions, &attributes, &errno);
+    return (pid_t)__btrc_process_spawn_apple(launch, &actions, &attributes);
 #elif defined(__linux__)
-    sigset_t previous;
-    return (pid_t)__btrc_process_spawn_linux(&launch, &previous, &errno, NSIG, EPERM, ENOEXEC);
+    return (pid_t)__btrc_process_spawn_linux(launch, EPERM, ENOEXEC);
 #else
     (void)launch;
     return (pid_t)-2;
@@ -313,35 +340,39 @@ static int __btrc_enter_working_directory_descriptor(int descriptor) {
 }
 /* btrc-runtime-helper:end __btrc_enter_working_directory_descriptor */
 /* btrc-runtime-helper:begin __btrc_exec_signal_guard_begin */
-static int __btrc_exec_signal_guard_begin(
-        sigset_t* previous_mask) {
-    if (previous_mask == NULL) { errno = EINVAL; return -1; }
+/* The saved mask travels by value in BtrcSignalGuard.mask. */
+_Static_assert(sizeof(sigset_t) <= sizeof(((BtrcSignalGuard*)0)->mask), "sigset_t fits BtrcSignalGuard");
+static BtrcSignalGuard __btrc_exec_signal_guard_begin(void) {
+    BtrcSignalGuard guard;
+    memset(&guard, 0, sizeof(guard));
     sigset_t blocked;
-    if (sigfillset(&blocked) != 0) return -1;
-    int error = pthread_sigmask(SIG_BLOCK, &blocked, previous_mask);
-    if (error != 0) { errno = error; return -1; }
-    return 0;
+    sigset_t previous;
+    if (sigfillset(&blocked) != 0) { guard.status = -1; return guard; }
+    int error = pthread_sigmask(SIG_BLOCK, &blocked, &previous);
+    if (error != 0) { errno = error; guard.status = -1; return guard; }
+    memcpy(guard.mask, &previous, sizeof(previous));
+    return guard;
 }
 /* btrc-runtime-helper:end __btrc_exec_signal_guard_begin */
 /* btrc-runtime-helper:begin __btrc_exec_signal_guard_parent_end */
-static int __btrc_exec_signal_guard_parent_end(
-        const sigset_t* previous_mask) {
-    if (previous_mask == NULL) { errno = EINVAL; return -1; }
-    int error = pthread_sigmask(SIG_SETMASK, previous_mask, NULL);
+static int __btrc_exec_signal_guard_parent_end(BtrcSignalGuard guard) {
+    if (guard.status != 0) { errno = EINVAL; return -1; }
+    sigset_t previous;
+    memcpy(&previous, guard.mask, sizeof(previous));
+    int error = pthread_sigmask(SIG_SETMASK, &previous, NULL);
     if (error != 0) { errno = error; return -1; }
     return 0;
 }
 /* btrc-runtime-helper:end __btrc_exec_signal_guard_parent_end */
-/* btrc-runtime-helper:begin __btrc_exec_signal_guard_child_end */
-static int __btrc_exec_signal_guard_child_end(
-        const sigset_t* previous_mask) {
-    if (previous_mask == NULL) { errno = EINVAL; return -1; }
-    if (__btrc_process_reset_signals(NSIG, 1) != 0) return -1;
-    if (sigprocmask(SIG_SETMASK, previous_mask, NULL) != 0)
-        return -1;
-    return 0;
+/* btrc-runtime-helper:begin __btrc_exec_signal_mask_restore */
+/* Child side only: after fork the process has one thread. */
+static int __btrc_exec_signal_mask_restore(BtrcSignalGuard guard) {
+    if (guard.status != 0) { errno = EINVAL; return -1; }
+    sigset_t previous;
+    memcpy(&previous, guard.mask, sizeof(previous));
+    return sigprocmask(SIG_SETMASK, &previous, NULL) != 0 ? -1 : 0;
 }
-/* btrc-runtime-helper:end __btrc_exec_signal_guard_child_end */
+/* btrc-runtime-helper:end __btrc_exec_signal_mask_restore */
 /* btrc-runtime-helper:begin __btrc_exec_executable_descriptor */
 static int __btrc_exec_executable_descriptor(
         int descriptor, char** argv, char** envp) {

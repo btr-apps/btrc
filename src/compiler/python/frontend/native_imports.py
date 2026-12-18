@@ -621,6 +621,13 @@ class NativeDeclarationImporter:
             for spec in binding.spans:
                 ptr_key, len_name = spec.split(":", 1)
                 self._state.spans[ptr_key] = len_name
+            self._state.span_kinds = dict(binding.span_kinds)
+            self._state.output_parameters = set(binding.output_parameters)
+            self._state.text_parameters = set(binding.text_parameters)
+            self._state.wide_text_parameters = set(binding.wide_text_parameters)
+            self._state.text_outputs = {output.key.split(".", 1)[0]: output for output in binding.text_outputs}
+            self._state.statuses = {status.function: status for status in binding.statuses}
+            self._state.windows_target = "-windows" in target
             self._state.realtime = set(binding.realtime_safe)
             self._state.strip_prefix = binding.strip_prefix
             self._state.rename = dict(binding.rename)
@@ -720,6 +727,19 @@ class NativeDeclarationImporter:
                 if self._state.spans:
                     raise NativeImportError(
                         f"spans names unknown function or parameter: {sorted(self._state.spans)[0]}"
+                    )
+                safe_leftover = sorted(
+                    {
+                        *self._state.output_parameters,
+                        *self._state.text_parameters,
+                        *self._state.wide_text_parameters,
+                        *self._state.text_outputs,
+                        *self._state.statuses,
+                    }
+                )
+                if safe_leftover:
+                    raise NativeImportError(
+                        f"safe projections name an unknown function or parameter: {safe_leftover[0]}"
                     )
                 if self._state.realtime:
                     raise NativeImportError(

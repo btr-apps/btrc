@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — shared by the GTK and Qt toolkit modules, which build only native sources. */
 /* The display link of a toolkit window's GPU surface on Wayland, on a
  * thread of its own. While the surface presents, each beat is the
  * compositor's word that its last frame is on screen; while it presents

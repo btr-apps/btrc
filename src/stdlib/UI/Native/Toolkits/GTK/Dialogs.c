@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 /* Alerts and file choosers: libadwaita's alert dialog, attached to its
  * window as GNOME shows one, and GTK's file dialog, which goes through the
  * desktop portal where there is one. An alert runs the loop until it is

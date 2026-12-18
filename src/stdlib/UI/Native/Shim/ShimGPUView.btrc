@@ -45,8 +45,8 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView, IGPUViewOverlay,
 		self._content = content;
 	}
 
-	private BtrcShimChildSurface* _childSurface = null;
-	private BtrcShimWindow* _childWindow = null;
+	private BtrcShimChildSurfaceRef _childSurface = null;
+	private BtrcShimWindowRef _childWindow = null;
 	private bool _childPlaced = false;
 	private double _childX = 0.0;
 	private double _childY = 0.0;
@@ -241,10 +241,10 @@ class ShimGPUView extends ShimNodeView implements IShimGPUView, IGPUViewOverlay,
 	 * Returns false when unavailable so the caller falls back cleanly. */
 	private bool makeDirectSurface(ShimViewHost host, GPUDevice device) {
 		if (self._showsThrough || self._capture || host.window == null || btrcShimWindowShowsPictures(host.window)) { return false; }
-		BtrcShimChildSurface* child = btrcShimChildSurfaceCreate(host.window);
+		BtrcShimChildSurfaceRef child = btrcShimChildSurfaceCreate(host.window);
 		if (child == null) { return false; }
-		BtrcGpuSurfaceSource source = {0u};
-		if (!btrcShimChildSurfaceSource(child, &source)) {
+		var source = btrcShimChildSurfaceSource(child);
+		if (source == null) {
 			btrcShimChildSurfaceDestroy(child);
 			return false;
 		}

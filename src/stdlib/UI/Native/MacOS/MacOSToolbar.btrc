@@ -367,7 +367,7 @@ class MacOSToolbarItem implements IAppKitToolbarAction, IAppKitToolbarSearch {
 	}
 
 	public void setLabel(NSString label) {
-		self.native.btrcSetLabel(label);
+		MacOSToolbarBar.applyLabel(self.native, label);
 		var action = self._overflow;
 		if (action != null) { action.setTitle(label); }
 		// Localized navigation can change the reserved width while the
@@ -525,13 +525,163 @@ class MacOSToolbarSubscription {
 	}
 }
 
+/// The toolbar's delegate. AppKit asks it for each item as the provider
+/// appends one. It never offers a default set, so no customization
+/// persisted from an earlier run reappears.
+class MacOSToolbarItems implements IAppKitToolbarDelegate, IAppKitToolbarDelegateFactory {
+	private Map<string, NSToolbarItem> _items = {};
+	private Vector<string> _order = [];
+
+	public MacOSToolbarItems() {}
+
+	public IAppKitToolbarDelegate create() { return self; }
+
+	public NSArray allowedItemIdentifiers(NSToolbar toolbar) {
+		var identifiers = NSMutableArray.new();
+		for identifier in self._order { identifiers.addObject(AppKitText.nativeValue(identifier)); }
+		return identifiers;
+	}
+
+	public NSArray defaultItemIdentifiers(NSToolbar toolbar) { return NSArray.array(); }
+
+	public NSToolbarItem? itemForIdentifier(NSToolbar toolbar, NSString identifier, bool willBeInserted) {
+		string key = AppKitText.ownedValue(identifier);
+		return self._items.has(key) ? self._items.get(key) : null;
+	}
+
+	public void add(string identifier, NSToolbarItem item) {
+		if (!self._items.has(identifier)) { self._order.push(identifier); }
+		self._items.put(identifier, item);
+	}
+
+	public void clear() {
+		self._items.clear();
+		self._order.clear();
+	}
+}
+
+/// One window's NSToolbar. Each window has its own list, independent of
+/// other windows. Every item is the provider's own and AppKit never
+/// validates it.
+class MacOSToolbarBar {
+	private NSToolbar _toolbar;
+	// NSToolbar holds its delegate weakly.
+	private NSObject _delegate;
+	private MacOSToolbarItems _items;
+
+	private MacOSToolbarBar(NSToolbar toolbar, NSObject delegate, MacOSToolbarItems items) {
+		self._toolbar = toolbar;
+		self._delegate = delegate;
+		self._items = items;
+	}
+
+	/// @throws when the window already has a toolbar or AppKit refuses one
+	class MacOSToolbarBar attach(NSWindow window) {
+		if (window.toolbar() != null) { throw "This window already has a toolbar"; }
+		var items = MacOSToolbarItems();
+		var delegate = NSObject.init(items);
+		if (delegate == null) { throw "Cannot create an AppKit toolbar delegate"; }
+		var conforming = (NSToolbarDelegate?)delegate;
+		if (conforming == null) { throw "The AppKit toolbar delegate does not adopt NSToolbarDelegate"; }
+		var toolbar = NSToolbar.initWithIdentifier(NSUUID.UUID().UUIDString());
+		if (toolbar == null) { throw "Cannot create an AppKit toolbar"; }
+		toolbar.setDelegate(conforming);
+		toolbar.setDisplayMode(NSToolbarDisplayModeIconOnly);
+		window.setToolbar(toolbar);
+		toolbar.setVisible(true);
+		return MacOSToolbarBar(toolbar, delegate, items);
+	}
+
+	public void detach(NSWindow window) {
+		var current = window.toolbar();
+		if (current != null && current == self._toolbar) { window.setToolbar(null); }
+		self._toolbar.setDelegate(null);
+		self._items.clear();
+	}
+
+	public void append(NSToolbarItem item) {
+		item.setAutovalidates(false);
+		var identifier = item.itemIdentifier();
+		self._items.add(AppKitText.ownedValue(identifier), item);
+		self._toolbar.insertItemWithItemIdentifier(identifier, (long)self._toolbar.items().count());
+	}
+
+	public void appendSpace(bool flexible) {
+		self._toolbar.insertItemWithItemIdentifier(flexible ? NSToolbarFlexibleSpaceItemIdentifier : NSToolbarSpaceItemIdentifier, (long)self._toolbar.items().count());
+	}
+
+	/// A command, or a toggle that is a one-segment group. SelectAny lets a
+	/// single toggle turn back off independently of every other selected
+	/// item in the same toolbar.
+	class NSToolbarItem command(NSString identifier, NSString label, NSImage? image, bool toggle) {
+		if (toggle) {
+			var group = NSToolbarItemGroup.groupWithItemIdentifier(identifier, NSArray.arrayWithObject(label), NSToolbarItemGroupSelectionModeSelectAny, NSArray.arrayWithObject(label), null, null);
+			if (group == null) { throw "Cannot create a toolbar item"; }
+			var segment = (NSToolbarItem?)group.subitems().firstObject();
+			if (segment != null && image != null) {
+				segment.setImage(image);
+				segment.setTitle(AppKitText.nativeValue(""));
+			}
+			MacOSToolbarBar.applyLabel(group, label);
+			return group;
+		}
+		var item = NSToolbarItem.initWithItemIdentifier(identifier);
+		if (item == null) { throw "Cannot create a toolbar item"; }
+		item.setImage(image);
+		MacOSToolbarBar.applyLabel(item, label);
+		return item;
+	}
+
+	/// Sets an item's label and the text that follows it: automatic help,
+	/// the alternatives AppKit measures, a search field's placeholder and
+	/// a toggle's segment.
+	class void applyLabel(NSToolbarItem item, NSString label) {
+		NSString previous = item.label();
+		var search = (NSSearchToolbarItem?)item;
+		NSSearchField? field = search == null ? null : search.searchField();
+		// Keep automatic help in sync when the locale or action changes.
+		// Preserve custom help, including any keyboard shortcut.
+		if (field == null) {
+			var help = item.toolTip();
+			if (help == null || help.length() == 0UL || help.isEqualToString(previous)) { item.setToolTip(label); }
+		}
+		// Keep alternating text actions stable without keeping every earlier
+		// localization. AppKit measures the two labels.
+		if (field == null && item.image() == null && previous.length() != 0UL && !previous.isEqualToString(label)) {
+			var labels = NSMutableSet.new();
+			labels.addObject(previous);
+			labels.addObject(label);
+			item.setPossibleLabels(labels);
+		}
+		item.setLabel(label);
+		item.setPaletteLabel(label);
+		if (field != null) {
+			field.setPlaceholderString(label);
+			NSView fieldView = field;
+			fieldView.setAccessibilityLabel(label);
+			return;
+		}
+		var group = (NSToolbarItemGroup?)item;
+		if (group != null) {
+			var segment = (NSToolbarItem?)group.subitems().firstObject();
+			if (segment == null) { return; }
+			segment.setLabel(label);
+			segment.setPaletteLabel(label);
+			segment.setToolTip(item.toolTip());
+			if (segment.image() == null) { segment.setTitle(label); }
+		} else if (item.image() == null) {
+			item.setTitle(label);
+		}
+	}
+}
+
 class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarget {
 	private weak IApplication? _application;
 	private NSWindow? _window;
 	private bool _ownsSearchRow = false;
 	private Vector<MacOSToolbarItem> _commands = [];
 	private bool _navigationAvailable = false;
-	private BTRCWindowToolbar _bar;
+	private MacOSToolbarBar _bar;
 	private MacOSViewContext _context;
 	private ControlEventQueue _queue;
 	private CallbackScope _scope = CallbackScope();
@@ -543,9 +693,7 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 	private Set<long long> _current = {};
 
 	public MacOSToolbar(IApplication application, NSWindow window, MacOSViewContext context, ControlEventQueue queue) {
-		var bar = BTRCWindowToolbar.new();
-		if (bar == null) { throw "Cannot create an AppKit toolbar"; }
-		if (!bar.attachToWindow(window)) { throw "This window already has a toolbar"; }
+		var bar = MacOSToolbarBar.attach(window);
 		self._application = application;
 		self._context = context;
 		self._queue = queue;
@@ -611,7 +759,7 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 		// menu. NSMenuToolbarItem already owns its own submenu.
 		if (menu == null) { target.installOverflow(self._scope); }
 		self.renew(target);
-		self._bar.appendItem(item);
+		self._bar.append(item);
 		self._items.put(id, target);
 		if (search == null) {
 			self._commands.push(target);
@@ -620,13 +768,13 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 	}
 
 	public void addButton(string id, string label, string symbol, string toolTip) {
-		var item = NSToolbarItem.btrcCommand(self.identifier(id), AppKitText.nativeValue(label), MacOSToolbar.symbolImage(symbol, label), false);
+		var item = MacOSToolbarBar.command(self.identifier(id), AppKitText.nativeValue(label), MacOSToolbar.symbolImage(symbol, label), false);
 		if (toolTip != null && !toolTip.isEmpty()) { item.setToolTip(AppKitText.nativeValue(toolTip)); }
 		self.append(id, item, TOOLBAR_ITEM_PRESSED);
 	}
 
 	public void addToggle(string id, string label, string symbol, bool checked) {
-		var item = NSToolbarItem.btrcCommand(self.identifier(id), AppKitText.nativeValue(label), MacOSToolbar.symbolImage(symbol, label), true);
+		var item = MacOSToolbarBar.command(self.identifier(id), AppKitText.nativeValue(label), MacOSToolbar.symbolImage(symbol, label), true);
 		self.append(id, item, TOOLBAR_TOGGLE_CHANGED, checked=checked);
 	}
 
@@ -645,7 +793,7 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 			item.setMenu(session.build(menu, true));
 			NSToolbarItem command = item;
 			command.setImage(MacOSToolbar.symbolImage(symbol, label));
-			command.btrcSetLabel(AppKitText.nativeValue(label));
+			MacOSToolbarBar.applyLabel(command, AppKitText.nativeValue(label));
 			self.append(id, command, TOOLBAR_ITEM_PRESSED, session);
 		} catch (string error) { session.cancel(); throw error; }
 		return session;
@@ -670,7 +818,7 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 		var window = self._window;
 		if (window == null) { throw "The toolbar is closed"; }
 		NSToolbarItem command = item;
-		command.btrcSetLabel(AppKitText.nativeValue(placeholder));
+		MacOSToolbarBar.applyLabel(command, AppKitText.nativeValue(placeholder));
 		var search = MacOSToolbarSearch(self, item, window, self._scope);
 		self.append(id, command, TOOLBAR_SEARCH_CHANGED, search=search);
 		self._searches.push(search);
@@ -805,7 +953,7 @@ class MacOSToolbar implements IToolbar, ICallbackRegistration, IControlEventTarg
 			for search in self._searches { search.deactivate(); }
 		} finally {
 			try {
-				self._bar.detachFromWindow(window);
+				self._bar.detach(window);
 				if (self._ownsSearchRow && window.toolbarStyle() == NSWindowToolbarStyleExpanded) {
 					window.setToolbarStyle(NSWindowToolbarStyleAutomatic);
 				}

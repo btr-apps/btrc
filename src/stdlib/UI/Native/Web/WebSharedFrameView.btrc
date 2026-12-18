@@ -1,32 +1,289 @@
-//! Shared-frame view for `web-wasm32`: a `<canvas>` that shows frames another same-origin browsing context posts to the page.
+//! Shared-frame view for `web-wasm32`: a `<canvas>` that shows frames another
+//! same-origin browsing context posts to the page.
+//!
+//! The producer is an iframe, a window this page opened or was opened by, or
+//! a script on the page itself (which may relay what a worker posts to it).
+//! It posts one message for each frame to the window that hosts the view:
+//!
+//!     target.postMessage({ btrcFrame: address, frame: frame }, origin, [frame]);
+//!
+//! `address` is what `listen` returned and `frame` is a `VideoFrame` or an
+//! `ImageBitmap`, transferred, so nothing is copied. The view takes a message
+//! only when the event's origin is the page's own, the address names its
+//! current session and the frame is no larger than 16,384 pixels on a side
+//! and 35,389,440 pixels in all. A browser has no process identifiers to
+//! check: the origin and the unguessable address are the check.
+//!
+//! postMessage cannot refuse a sender, so the view answers each message from
+//! its own origin on the event's source:
+//!
+//!     { btrcFrameReply: address, accepted: true | false }
+//!
+//! `accepted` is false when two frames already wait, the address is not
+//! current or the frame is not one the view takes. A refused frame is
+//! closed. The producer sends its next frame after the reply and sends a
+//! refused one again later; that is how it learns the consumer is behind.
+//!
+//! While a handler listens, each accepted frame is counted once and wakes
+//! the application with `BTRC_WEB_DOM_EVENT_FRAME_AVAILABLE` for the view's
+//! element; `dispatchFrameAvailable` hands the count over one frame at a time.
 
-import Library.Core.Text.Strings;
 import Library.Interop.Callback;
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
 import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.ISharedFrameView;
+import Library.UI.Native.Web.DomElement;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebEventRoute;
 import Library.UI.Native.Web.WebView;
 
-/// Browser `<canvas>` implementing `ISharedFrameView`. The producer posts each
-/// frame to the page's window as a transferred `VideoFrame` or `ImageBitmap`
-/// (see `WebDomFrame.h` for the message and its reply). Two frames wait at
+/// How many frame views a page can have.
+const int WEB_FRAME_VIEW_LIMIT = 64;
+/// How many accepted frames wait in one view.
+const int WEB_FRAME_HELD_LIMIT = 2;
+/// The longest side a frame may have, in pixels.
+const int WEB_FRAME_SIDE_LIMIT = 16384;
+/// The most pixels a frame may have.
+const long long WEB_FRAME_PIXEL_LIMIT = 35389440LL;
+/// Addresses are shorter than this.
+const int WEB_FRAME_ADDRESS_LIMIT = 48;
+/// How long a wake the full event queue refused waits before it is tried again.
+const double WEB_FRAME_WAKE_RETRY_MS = 4.0;
+
+/// What the page-wide mailbox listens to.
+enum WebFrameRoute {
+	WEB_FRAME_ROUTE_MESSAGE = 1,
+	WEB_FRAME_ROUTE_RETRY = 2
+};
+
+/// The page's one `message` listener. It finds the view an address names,
+/// lets the view decide, closes refused frames and replies to the sender.
+class WebFrameMailbox implements IWebEventSink {
+	private class WebFrameMailbox? _shared = null;
+
+	private Vector<WebSharedFrameView> _views = [];
+	private string _origin;
+	private JSRef? _videoFrame;
+	private JSRef? _imageBitmap;
+	private WebEventRoute _messages;
+	private WebEventRoute _retry;
+	private int _retryTimer = 0;
+
+	private WebFrameMailbox(WebDocument page) {
+		var window = page.window();
+		self._origin = window.require("location").text("origin") ?? "";
+		self._videoFrame = window.get("VideoFrame");
+		self._imageBitmap = window.get("ImageBitmap");
+		self._messages = WebEventRoute.listen(window, "message", self, WEB_FRAME_ROUTE_MESSAGE, JS_LISTEN_DEFAULT);
+		self._retry = WebEventRoute(self, WEB_FRAME_ROUTE_RETRY);
+	}
+
+	/// The page's mailbox, made with the first view.
+	public static WebFrameMailbox shared() {
+		var mailbox = WebFrameMailbox._shared;
+		if (mailbox == null) {
+			mailbox = WebFrameMailbox(WebDocument.shared());
+			WebFrameMailbox._shared = mailbox;
+		}
+		return mailbox;
+	}
+
+	/// Whether another view fits.
+	public bool hasRoom() { return self._views.length < WEB_FRAME_VIEW_LIMIT; }
+
+	public void join(WebSharedFrameView view) {
+		if (!self.hasRoom()) { throw f"A page shows at most {WEB_FRAME_VIEW_LIMIT} shared frame views"; }
+		self._views.push(view);
+	}
+
+	public void leave(WebSharedFrameView view) {
+		for (int index = self._views.length - 1; index >= 0; index--) {
+			if (self._views.get(index) == view) { self._views.remove(index); }
+		}
+	}
+
+	/// Tries a refused wake again shortly.
+	public void retryLater() {
+		if (self._retryTimer == 0) { self._retryTimer = JSHost.timeout(self._retry.channel(), WEB_FRAME_WAKE_RETRY_MS); }
+	}
+
+	/* Puts the frame's width and height in `size`; false for anything that
+	 * is not a VideoFrame or an ImageBitmap. */
+	private bool measure(JSRef? frame, Vector<int> size) {
+		if (frame == null) { return false; }
+		var videoFrame = self._videoFrame;
+		if (videoFrame != null && frame.instanceOf(videoFrame)) {
+			size.set(0, (int)frame.number("displayWidth"));
+			size.set(1, (int)frame.number("displayHeight"));
+			return true;
+		}
+		var imageBitmap = self._imageBitmap;
+		if (imageBitmap != null && frame.instanceOf(imageBitmap)) {
+			size.set(0, (int)frame.number("width"));
+			size.set(1, (int)frame.number("height"));
+			return true;
+		}
+		return false;
+	}
+
+	public int webEvent(int tag, JSRef event, JSDeliveryKind kind, double number) {
+		if (tag == WEB_FRAME_ROUTE_RETRY) {
+			self._retryTimer = 0;
+			for view in self._views { view.retryWake(); }
+			return JS_WAKE;
+		}
+		var data = event.get("data");
+		if (data == null || data.type() != JS_OBJECT) { return JS_HANDLED; }
+		var address = data.get("btrcFrame");
+		if (address == null || address.type() != JS_TEXT) { return JS_HANDLED; }
+		string name = address.asText();
+		var frame = data.get("frame");
+		Vector<int> size = [0, 0];
+		bool isFrame = self.measure(frame, size);
+		bool own = (event.text("origin") ?? "") == self._origin;
+		bool accepted = false;
+		if (isFrame && frame != null && name.length < WEB_FRAME_ADDRESS_LIMIT) {
+			for view in self._views {
+				if (view.address() == name) {
+					accepted = view.offer(own, size.get(0), size.get(1), frame);
+					break;
+				}
+			}
+		}
+		if (!accepted && isFrame && frame != null) { frame.call("close").tryRun(); }
+		if (own) { self.reply(event, address, accepted); }
+		return accepted ? JS_WAKE : JS_HANDLED;
+	}
+
+	/* A source that takes no target origin, such as a port, gets the same
+	 * answer without one. */
+	private void reply(JSRef event, JSRef address, bool accepted) {
+		var source = event.get("source");
+		if (source == null) { return; }
+		var post = source.get("postMessage");
+		if (post == null || post.type() != JS_FUNCTION) { return; }
+		var answer = JSRef.newObject();
+		answer.set("btrcFrameReply", address);
+		answer.setFlag("accepted", accepted);
+		if (!source.call("postMessage").ref(answer).text(self._origin).tryRun()) {
+			source.call("postMessage").ref(answer).tryRun();
+		}
+	}
+}
+
+/// Browser `<canvas>` implementing `ISharedFrameView`. Two frames wait at
 /// most; the reply tells the producer when a frame was refused.
 class WebSharedFrameView extends WebDomView implements ISharedFrameView, ISharedFrameMirrorView {
 	private ISharedFrameHandler? _handler = null;
 	private WebCallbackRegistration? _registration = null;
 	private long long _sequence = 0LL;
+	private WebFrameMailbox _mailbox;
+	private JSRef _canvas;
+	private string _address = "";
+	private Vector<JSRef?> _held = [];
+	private Vector<int> _heldWidths = [];
+	private Vector<int> _heldHeights = [];
+	private int _first = 0;
+	private int _heldCount = 0;
+	private int _width = 0;
+	private int _height = 0;
+	private bool _announcing = false;
+	private int _announcements = 0;
+	private bool _wakeOwed = false;
 
-	/// Creates the `<canvas>` element and its frame bookkeeping.
-	public WebSharedFrameView() { self.adoptElement(btrcWebDomFrameCreate()); }
+	/// Creates the `<canvas>` element and its frame queue.
+	public WebSharedFrameView() {
+		var mailbox = WebFrameMailbox.shared();
+		if (!mailbox.hasRoom()) { throw f"A page shows at most {WEB_FRAME_VIEW_LIMIT} shared frame views"; }
+		self._mailbox = mailbox;
+		for (int index = 0; index < WEB_FRAME_HELD_LIMIT; index++) {
+			self._held.push(null);
+			self._heldWidths.push(0);
+			self._heldHeights.push(0);
+		}
+		var element = DomElement.create(BTRC_WEB_DOM_ELEMENT_IMAGE);
+		var canvas = element.node();
+		self._canvas = canvas;
+		self.adoptElement(element.id());
+		mailbox.join(self);
+	}
 
-	/* A cancelled registration returns the view to polling. Frames it already
-	 * holds stay first in line for presentPending. */
+	/// The current session's address, or "" between sessions.
+	public string address() { return self._address; }
+
+	/// Takes `frame` when it is from the page's own origin, fits the limits
+	/// and a place is free. The mailbox closes a refused frame.
+	public bool offer(bool sameOrigin, int width, int height, JSRef frame) {
+		if (!sameOrigin || self._address == "") { return false; }
+		if (width <= 0 || height <= 0 || width > WEB_FRAME_SIDE_LIMIT || height > WEB_FRAME_SIDE_LIMIT) { return false; }
+		if ((long long)width * (long long)height > WEB_FRAME_PIXEL_LIMIT) { return false; }
+		if (self._heldCount == WEB_FRAME_HELD_LIMIT) { return false; }
+		int next = (self._first + self._heldCount) % WEB_FRAME_HELD_LIMIT;
+		self._held.set(next, frame.retain());
+		self._heldWidths.set(next, width);
+		self._heldHeights.set(next, height);
+		self._heldCount++;
+		if (self._announcing) {
+			self._announcements++;
+			self.wake();
+		}
+		return true;
+	}
+
+	/* A full event queue refuses the wake; the mailbox asks again later. */
+	private void wake() {
+		var page = WebDocument.shared();
+		self._wakeOwed = !page.push(BTRC_WEB_DOM_EVENT_FRAME_AVAILABLE, self.elementId(), 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
+		if (self._wakeOwed) { self._mailbox.retryLater(); }
+	}
+
+	/// Sends a wake the event queue refused before.
+	public void retryWake() {
+		if (self._wakeOwed && self.isOpen()) { self.wake(); }
+	}
+
+	/* Closes the frames that wait and forgets the session. */
+	private void drop(bool clearPicture) {
+		for (int index = 0; index < WEB_FRAME_HELD_LIMIT; index++) {
+			var frame = self._held.get(index);
+			if (frame != null) { frame.call("close").tryRun(); }
+			self._held.set(index, null);
+		}
+		if (clearPicture) {
+			self._canvas.setNumber("width", 1.0);
+			self._canvas.setNumber("height", 1.0);
+			var context = self._canvas.call("getContext").text("2d").tryValue();
+			if (context != null) { context.call("clearRect").number(0.0).number(0.0).number(1.0).number(1.0).tryRun(); }
+			self._width = 0;
+			self._height = 0;
+		}
+		self._first = 0;
+		self._heldCount = 0;
+		self._announcements = 0;
+		self._wakeOwed = false;
+		self._address = "";
+	}
+
+	/* Cancelling the registration returns the view to polling. Frames it
+	 * already holds stay first in line for presentPending. */
 	private void settle() {
 		var registration = self._registration;
 		if (registration != null && !registration.isOpen()) {
 			self._registration = null;
 			self._handler = null;
-			btrcWebDomFrameAnnounce(self.elementId(), false);
+			self.announce(false);
 		}
+	}
+
+	/* Announcing counts the frames that arrived before anyone listened. */
+	private void announce(bool announcing) {
+		if (self._announcing == announcing) { return; }
+		self._announcing = announcing;
+		self._wakeOwed = false;
+		self._announcements = announcing ? self._heldCount : 0;
+		if (self._announcements > 0) { self.wake(); }
 	}
 
 	/// Starts a new session and returns the address the producer puts in each message.
@@ -34,23 +291,60 @@ class WebSharedFrameView extends WebDomView implements ISharedFrameView, IShared
 	/// takes frames only from its own origin and only for this unguessable address.
 	public SharedFrameEndpoint listen(int producerPid) {
 		self.requireOpen();
-		var address = btrcWebDomFrameListen(self.elementId());
-		if (address == null) { throw "Cannot open a shared frame session: the browser has no secure random numbers"; }
+		self.drop(true);
+		var crypto = JSRef.global().get("crypto");
+		if (crypto == null || !crypto.has("getRandomValues")) {
+			throw "Cannot open a shared frame session: the browser has no secure random numbers";
+		}
+		var random = JSRef.global().require("Uint8Array").construct().integer(16).object();
+		if (!crypto.call("getRandomValues").ref(random).tryRun()) {
+			throw "Cannot open a shared frame session: the browser has no secure random numbers";
+		}
+		self._address = f"btrc-frame-{random.readAll().toHex()}";
 		self._sequence = 0LL;
-		return SharedFrameEndpoint("postmessage", Strings.copy((char*)address));
+		return SharedFrameEndpoint("postmessage", self._address);
 	}
 
 	/// Ends the session, closes the frames that wait and clears the picture.
 	public void disconnect() {
 		self.requireOpen();
-		btrcWebDomFrameDisconnect(self.elementId());
+		self.drop(true);
 	}
 
-	/// Draws the oldest waiting frame. False when none waits or the browser could not draw it.
+	/// Draws the oldest waiting frame, aspect-fit, and closes it. False when
+	/// none waits or the browser could not draw it.
 	public bool presentPending() {
 		self.requireOpen();
 		self.settle();
-		return btrcWebDomFramePresent(self.elementId());
+		if (self._heldCount == 0) { return false; }
+		int at = self._first;
+		var frame = self._held.get(at);
+		int width = self._heldWidths.get(at);
+		int height = self._heldHeights.get(at);
+		self._held.set(at, null);
+		self._first = (self._first + 1) % WEB_FRAME_HELD_LIMIT;
+		self._heldCount--;
+		bool drawn = false;
+		if (frame != null) {
+			drawn = self.draw(frame, width, height);
+			frame.call("close").tryRun();
+		}
+		if (drawn) {
+			self._width = width;
+			self._height = height;
+		}
+		if (self._wakeOwed) { self.wake(); }
+		return drawn;
+	}
+
+	private bool draw(JSRef frame, int width, int height) {
+		if (self._canvas.number("width") != (double)width) { self._canvas.setNumber("width", (double)width); }
+		if (self._canvas.number("height") != (double)height) { self._canvas.setNumber("height", (double)height); }
+		self._canvas.require("style").setText("objectFit", "contain");
+		var context = self._canvas.call("getContext").text("2d").tryValue();
+		if (context == null) { return false; }
+		if (!context.call("clearRect").number(0.0).number(0.0).integer(width).integer(height).tryRun()) { return false; }
+		return context.call("drawImage").ref(frame).number(0.0).number(0.0).integer(width).integer(height).tryRun();
 	}
 
 	/// Registers the one handler told about each frame the view accepts, in order.
@@ -63,20 +357,20 @@ class WebSharedFrameView extends WebDomView implements ISharedFrameView, IShared
 		self._handler = handler;
 		self._registration = registration;
 		self._sequence = 0LL;
-		btrcWebDomFrameAnnounce(self.elementId(), true);
+		self.announce(true);
 		return registration;
 	}
 
 	/// Width in pixels of the frame last presented.
 	public int frameWidth() {
 		self.requireOpen();
-		return btrcWebDomFrameWidth(self.elementId());
+		return self._width;
 	}
 
 	/// Height in pixels of the frame last presented.
 	public int frameHeight() {
 		self.requireOpen();
-		return btrcWebDomFrameHeight(self.elementId());
+		return self._height;
 	}
 
 	/// Producer buffer identifier (unavailable on browser postMessage streams, returns `0`).
@@ -93,7 +387,8 @@ class WebSharedFrameView extends WebDomView implements ISharedFrameView, IShared
 			var handler = self._handler;
 			var registration = self._registration;
 			if (handler == null || registration == null || !registration.isOpen()) { self.settle(); return; }
-			if (!btrcWebDomFrameTakeAnnouncement(self.elementId())) { return; }
+			if (self._announcements == 0) { return; }
+			self._announcements--;
 			self._sequence++;
 			handler.frameAvailable(self._sequence);
 		}
@@ -105,7 +400,11 @@ class WebSharedFrameView extends WebDomView implements ISharedFrameView, IShared
 		self._registration = null;
 		self._handler = null;
 		if (registration != null) { registration.cancel(); }
-		if (self.isOpen()) { btrcWebDomFrameRelease(self.elementId()); }
+		if (self.isOpen()) {
+			self.drop(true);
+			self._announcing = false;
+			self._mailbox.leave(self);
+		}
 		self.closeOwnElement();
 	}
 

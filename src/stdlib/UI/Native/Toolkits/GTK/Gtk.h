@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 #ifndef BTRC_TOOLKIT_GTK_H
 #define BTRC_TOOLKIT_GTK_H
 /* What the GTK toolkit module's sources share (docs/design/native-and-themed-ui.md,

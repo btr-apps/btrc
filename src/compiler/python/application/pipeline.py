@@ -56,6 +56,7 @@ from ..ir.verifier import IRVerifier
 from ..lexer.lexer import Lexer, LexerError
 from ..parser.parser import ParseError, Parser
 from ..runtime.catalog import RuntimeHelperCatalog
+from ..runtime.primitives import runtime_provider_file
 from ..syntax.ast.generated import Program
 from .modular import ModularCompiler, PrebuiltStdlib
 from .modules import (
@@ -880,6 +881,7 @@ class CompilationPipeline:
             numeric_literals=self._literal_semantics(target),
             type_identity=self.type_identity,
             runtime_catalog=self.runtime_catalog,
+            target=target.row if target is not None else None,
         )
 
     @staticmethod
@@ -1044,7 +1046,7 @@ class CompilationPipeline:
         external_borrow_only=None,
         verification_runner: ForkedVerificationChecks | None = None,
         bootstrap_runtime_imports: tuple[str, ...] = (),
-        provider_abi: bool = False,
+        runtime_primitives: bool = False,
         unsafe: bool = False,
     ):
         """Analyze for ``target``'s data model, the host's when unset."""
@@ -1052,7 +1054,7 @@ class CompilationPipeline:
         analyzed = self._new_analyzer(target).analyze(
             program,
             bootstrap_runtime_imports=bootstrap_runtime_imports,
-            provider_abi=provider_abi,
+            runtime_primitives=runtime_primitives,
             unsafe=unsafe,
             stdlib_root=self.frontend.stdlib.directory(),
             prune_stdlib=prune_stdlib,
@@ -1216,6 +1218,17 @@ class CompilationPipeline:
                 if contract.adapter_symbol(declaration.name) != declaration.name:
                     module.realtime_safe_externals.add("__builtin_trap")
 
+    def _runtime_provider(self, options: CompilerOptions, source, input_path: str | None) -> bool:
+        """Only a bootstrap source in the SDK runtime tree may use runtime primitives.
+
+        The same rule holds for the generator and a direct invocation. No
+        option, manifest or generator switch can grant it to another file.
+        """
+        if not options.bootstrap_runtime:
+            return False
+        path = getattr(source, "root_source_path", None) or input_path
+        return runtime_provider_file(path, self.frontend.stdlib.directory())
+
     def optimize(
         self,
         module,
@@ -1224,6 +1237,7 @@ class CompilationPipeline:
         target: str | None = None,
         *,
         for_archive: bool = False,
+        runtime_provider: bool = False,
     ):
         """Stage five; with ``target``, the surviving code must use only names its row declares."""
         start = time.perf_counter()
@@ -1247,7 +1261,7 @@ class CompilationPipeline:
             validator.verify_after(optimized, self.runtime_catalog, for_archive=for_archive)
         if options.bootstrap_runtime:
             IROptimizer.refresh_type_declarations(optimized)
-            prepare_bootstrap_provider(optimized, options.runtime_imports, provider_abi=options._provider_abi)
+            prepare_bootstrap_provider(optimized, options.runtime_imports, runtime_provider=runtime_provider)
             IRVerifier(optimized).validate()
         else:
             self._finalize_optimized_ir(optimized)
@@ -1618,7 +1632,7 @@ class CompilationPipeline:
                 source.native_plan.target,
                 verification_runner=ForkedVerificationChecks(options.module_jobs, profile),
                 bootstrap_runtime_imports=options.runtime_imports if options.bootstrap_runtime else (),
-                provider_abi=options.bootstrap_runtime and options._provider_abi,
+                runtime_primitives=self._runtime_provider(options, source, input_path),
                 unsafe=options.unsafe,
                 prune_stdlib=options.dce and not options.stdlib_strict and not uses_archive,
                 report_ui_escapes=options.report_ui_escapes,
@@ -1812,7 +1826,13 @@ class CompilationPipeline:
             # An archive build keeps every archive-owned function until the archive
             # takes its own, so its program is checked after the partition.
             label = source.native_plan.target.label
-            module = self.optimize(module, options, profile, None if uses_archive else label)
+            module = self.optimize(
+                module,
+                options,
+                profile,
+                None if uses_archive else label,
+                runtime_provider=self._runtime_provider(options, source, input_path),
+            )
             if options.output in (CompilerOutput.OPTIMIZED_IR, CompilerOutput.ERROR_EFFECTS, CompilerOutput.GPU_IR):
                 return self._result(source, options, profile, ir_module=module, **common)
             if uses_archive:

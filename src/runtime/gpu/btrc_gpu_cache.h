@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the pipeline cache file helpers the native Metal, Vulkan and Direct3D 12 backends call before their driver objects exist in btrc. */
 /* Persistent on-disk GPU pipeline cache helpers.
  *
  * Shared by the Metal (MTLBinaryArchive), Vulkan (VkPipelineCache), and

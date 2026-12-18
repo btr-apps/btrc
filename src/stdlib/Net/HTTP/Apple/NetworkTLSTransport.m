@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - Network.framework delivers connection state, send, receive, TLS verification and framer callbacks on a private dispatch queue, the verify block receives a completion block and the framer parse block lends a raw buffer; no callback projection expresses these. */
 #import <Foundation/Foundation.h>
 #import <Network/Network.h>
 #import <Security/Security.h>
@@ -12,9 +13,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "NetworkTLSTransport.h"
+#include "AppleTransport.h"
 #include "NetworkTLSPolicy.generated.h"
-#include "URLSessionTransport.h"
+
+/* URLSessionTransport.m owns the anchor storage. */
+CFArrayRef btrcAppleAnchorsArray(BtrcAppleAnchors anchors);
+
+struct BtrcAppleTLSStreamStorage {
+    void *object;
+};
 
 /* Retained wrapper around a CFArrayRef of SecCertificateRef anchors so
  * Objective-C blocks manage its lifetime cleanly under both MRC and ARC. */
@@ -277,16 +284,16 @@ static nw_protocol_options_t makeTlsOptions(const char *host, BTRCAppleAnchors *
     return tls;
 }
 
-int btrcAppleTLSOpen(const char *connectHost, int connectPort,
-                     const char *outerTlsHost, const char *innerTlsHost,
-                     const char *bundlePath, const char *certDirPath,
-                     int tunnelKind,
-                     char *step1, int step1Length,
-                     char *step2, int step2Length,
-                     char *step3, int step3Length,
-                     long long remainingMs,
-                     void **streamOut) {
-    *streamOut = NULL;
+BtrcAppleTLSStream btrcAppleTLSCreate(void) {
+    return calloc(1, sizeof(struct BtrcAppleTLSStreamStorage));
+}
+
+int btrcAppleTLSOpen(BtrcAppleTLSStream handle, const char *connectHost, int connectPort,
+                     const char *outerTlsHost, const char *innerTlsHost, BtrcAppleAnchors _Nullable trustAnchors,
+                     int tunnelKind, const unsigned char *step1, int step1Length,
+                     const unsigned char *step2, int step2Length,
+                     const unsigned char *step3, int step3Length, long long remainingMs) {
+    if (!handle || handle->object) return -4;
     if (!connectHost || !*connectHost || connectPort <= 0 || connectPort > 65535) return -4;
     if (remainingMs <= 0) return -1;
 
@@ -294,12 +301,9 @@ int btrcAppleTLSOpen(const char *connectHost, int connectPort,
         dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, remainingMs * NSEC_PER_MSEC);
 
         BTRCAppleAnchors *anchors = nil;
-        if ((bundlePath && *bundlePath) || (certDirPath && *certDirPath)) {
-            void *rawAnchors = NULL;
-            int loadStatus = btrcAppleLoadTrustStore(bundlePath, certDirPath, remainingMs, &rawAnchors);
-            if (loadStatus != 0) return loadStatus;
+        if (trustAnchors) {
             anchors = [[BTRCAppleAnchors alloc] init];
-            anchors->array = (CFArrayRef)rawAnchors;
+            anchors->array = (CFArrayRef)CFRetain(btrcAppleAnchorsArray(trustAnchors));
         }
 
         dispatch_queue_t queue = dispatch_queue_create("btrc.http.apple.tls", DISPATCH_QUEUE_SERIAL);
@@ -412,15 +416,16 @@ int btrcAppleTLSOpen(const char *connectHost, int connectPort,
         stream->queue = queue;
 #if !__has_feature(objc_arc)
         [openBox release];
-        *streamOut = (void *)stream;
+        handle->object = (void *)stream;
 #else
-        *streamOut = (__bridge_retained void *)stream;
+        handle->object = (__bridge_retained void *)stream;
 #endif
         return 0;
     }
 }
 
-int btrcAppleTLSSend(void *rawStream, char *data, int length, long long remainingMs) {
+int btrcAppleTLSSend(BtrcAppleTLSStream handle, const unsigned char *data, int length, long long remainingMs) {
+    void *rawStream = handle ? handle->object : NULL;
     if (!rawStream || length < 0) return -2;
     if (length == 0) return 0;
     if (remainingMs <= 0) return -1;
@@ -451,7 +456,8 @@ int btrcAppleTLSSend(void *rawStream, char *data, int length, long long remainin
     }
 }
 
-int btrcAppleTLSReceive(void *rawStream, char *buffer, int maximum, long long remainingMs) {
+int btrcAppleTLSReceive(BtrcAppleTLSStream handle, unsigned char *buffer, int maximum, long long remainingMs) {
+    void *rawStream = handle ? handle->object : NULL;
     if (!rawStream || !buffer || maximum <= 0) return -2;
     @autoreleasepool {
         BTRCAppleTLSStream *stream = (__bridge BTRCAppleTLSStream *)rawStream;
@@ -485,7 +491,7 @@ int btrcAppleTLSReceive(void *rawStream, char *buffer, int maximum, long long re
                 dispatch_data_apply(box->content, ^bool(dispatch_data_t region, size_t offset, const void *bytes, size_t size) {
                     (void)region;
                     (void)offset;
-                    copied += tlsCopyInput(buffer + copied, maximum - copied, bytes, size);
+                    copied += tlsCopyInput((char *)buffer + copied, maximum - copied, bytes, size);
                     return copied < maximum;
                 });
             }
@@ -498,25 +504,24 @@ int btrcAppleTLSReceive(void *rawStream, char *buffer, int maximum, long long re
     }
 }
 
-extern int btrcHttpSocksAddress(const char *host, int local, int onlyIPv4, long long deadline, char *output);
-
-int btrcAppleSocksAddress(const char *host, int local, int onlyIPv4, long long deadline, char *output) {
-    return btrcHttpSocksAddress(host, local, onlyIPv4, deadline, output);
-}
-
-void btrcAppleTLSClose(void *rawStream) {
-    if (!rawStream) return;
-    @autoreleasepool {
+void btrcAppleTLSRelease(BtrcAppleTLSStream handle) {
+    if (!handle) return;
+    void *rawStream = handle->object;
+    handle->object = NULL;
+    if (rawStream) {
+        @autoreleasepool {
 #if !__has_feature(objc_arc)
-        BTRCAppleTLSStream *stream = (BTRCAppleTLSStream *)rawStream;
-        nw_connection_set_state_changed_handler(stream->conn, NULL);
-        nw_connection_cancel(stream->conn);
-        [stream release];
+            BTRCAppleTLSStream *stream = (BTRCAppleTLSStream *)rawStream;
+            nw_connection_set_state_changed_handler(stream->conn, NULL);
+            nw_connection_cancel(stream->conn);
+            [stream release];
 #else
-        BTRCAppleTLSStream *stream = (__bridge_transfer BTRCAppleTLSStream *)rawStream;
-        nw_connection_set_state_changed_handler(stream->conn, NULL);
-        nw_connection_cancel(stream->conn);
-        (void)stream;
+            BTRCAppleTLSStream *stream = (__bridge_transfer BTRCAppleTLSStream *)rawStream;
+            nw_connection_set_state_changed_handler(stream->conn, NULL);
+            nw_connection_cancel(stream->conn);
+            (void)stream;
 #endif
+        }
     }
+    free(handle);
 }

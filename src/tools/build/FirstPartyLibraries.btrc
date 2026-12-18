@@ -1,0 +1,268 @@
+//! The one declaration of which libraries a safe build may link or load.
+//!
+//! A safe build links and loads only operating system libraries, GPU drivers,
+//! platform SDK frameworks, the desktop toolkits the SDK targets (#272) and
+//! btrc's own program modules. Every other library is a third-party runtime
+//! and fails the build: cuBLAS, NCCL and their kind included. The static
+//! dependency audit and the native residue inventory both read this table.
+
+import Library.Core.Text.Glob;
+
+/// Why the allowlist admits a library.
+enum LibraryOrigin {
+	LIBRARY_OPERATING_SYSTEM = 0,
+	LIBRARY_GPU_DRIVER = 1,
+	LIBRARY_PLATFORM_SDK = 2,
+	LIBRARY_DESKTOP_TOOLKIT = 3,
+	LIBRARY_PROGRAM = 4,
+	LIBRARY_TEST_ORACLE = 5
+};
+
+/// A library reference reduced to the form the allowlist names.
+///
+/// `family` is `library` for a shared library or import library, `framework`
+/// for an Apple framework and `pkg-config` for a pkg-config package. `stem` is
+/// lower case, without directory, `lib` prefix, suffix or version.
+class LibraryName {
+	public string family;
+	public string stem;
+	public string spelling;
+
+	public LibraryName(string family, string stem, string spelling) {
+		self.family = family;
+		self.stem = stem;
+		self.spelling = spelling;
+	}
+
+	/// A library a linker names: `-lNAME` or a Windows import library.
+	class LibraryName linked(string name) { return LibraryName("library", name.trim().toLower(), name); }
+
+	/// An Apple framework by name.
+	class LibraryName framework(string name) { return LibraryName("framework", name.trim().toLower(), name); }
+
+	/// A pkg-config package by name.
+	class LibraryName pkgConfig(string name) { return LibraryName("pkg-config", name.trim().toLower(), name); }
+
+	/// A name in `family`: `library`, `framework` or `pkg-config`.
+	class LibraryName named(string family, string name) {
+		if (family == "framework") { return LibraryName.framework(name); }
+		if (family == "pkg-config") { return LibraryName.pkgConfig(name); }
+		return LibraryName.linked(name);
+	}
+
+	/// A library file or path as a loader receives it.
+	///
+	/// @returns null when the text does not name a shared library, an import
+	/// library or a framework
+	class LibraryName? fromFile(string reference) {
+		string text = reference.trim();
+		if (text.isEmpty() || text.length > 512) { return null; }
+		string slashed = text.replace("\\", "/");
+		string lower = slashed.toLower();
+		int marker = lower.find(".framework", 0);
+		int after = marker + 10;
+		if (marker > 0 && (after == lower.length || lower[after] == '/')) {
+			int start = Strings.rfind(slashed.substring(0, marker), "/") + 1;
+			string name = slashed.substring(start, marker - start);
+			if (name.isEmpty() || name.contains(" ")) { return null; }
+			return LibraryName("framework", name.toLower(), text);
+		}
+		int slash = Strings.rfind(lower, "/");
+		string base = slash >= 0 ? lower.substring(slash + 1, lower.length - slash - 1) : lower;
+		if (base.isEmpty() || base.contains(" ")) { return null; }
+		string stem = "";
+		int shared = LibraryName.sharedSuffix(base);
+		if (shared > 0) {
+			stem = base.substring(0, shared);
+		} else if (base.endsWith(".dll") && base.length > 4) {
+			stem = base.substring(0, base.length - 4);
+		} else if (base.endsWith(".dylib") && base.length > 6) {
+			stem = LibraryName.withoutVersion(base.substring(0, base.length - 6));
+		} else {
+			return null;
+		}
+		if (stem.startsWith("lib") && stem.length > 3) { stem = stem.substring(3, stem.length - 3); }
+		if (stem.isEmpty()) { return null; }
+		return LibraryName("library", stem, text);
+	}
+
+	/* Where `.so` begins when it ends the name or only a version follows. */
+	private class int sharedSuffix(string base) {
+		int search = 0;
+		while (search < base.length) {
+			int hit = base.find(".so", search);
+			if (hit <= 0) { return -1; }
+			int after = hit + 3;
+			if (after == base.length) { return hit; }
+			if (base[after] == '.') {
+				bool version = true;
+				for (int index = after; index < base.length; index++) {
+					char letter = base[index];
+					if (letter != '.' && !Strings.isDigit(letter)) { version = false; }
+				}
+				if (version) { return hit; }
+			}
+			search = hit + 3;
+		}
+		return -1;
+	}
+
+	/* Drop trailing version parts: `objc.a` and `vulkan.1` name `objc` and `vulkan`. */
+	private class string withoutVersion(string stem) {
+		string current = stem;
+		bool trimming = true;
+		while (trimming) {
+			int dot = Strings.rfind(current, ".");
+			if (dot <= 0) {
+				trimming = false;
+			} else {
+				string part = current.substring(dot + 1, current.length - dot - 1);
+				bool digits = !part.isEmpty();
+				for (int index = 0; index < part.length; index++) {
+					if (!Strings.isDigit(part[index])) { digits = false; }
+				}
+				bool letter = part.length == 1 && Strings.isAlpha(part[0]);
+				if (digits || letter) {
+					current = current.substring(0, dot);
+				} else {
+					trimming = false;
+				}
+			}
+		}
+		return current;
+	}
+
+	/// The reference as a diagnostic names it.
+	public string describe() { return f"{self.family} '{self.spelling}'"; }
+
+	/// Whether a format placeholder or wildcard computes part of the name,
+	/// as in `lib{name}.so` or `%s.dll`.
+	public bool computed() {
+		for marker in ["{", "%", "$", "*", "<"] {
+			if (self.stem.contains(marker)) { return true; }
+		}
+		return false;
+	}
+}
+
+/// One allowlist row: names in one family that match any of `patterns`.
+class LibraryRule {
+	public string family;
+	public Vector<string> patterns;
+	public LibraryOrigin origin;
+	public string reason;
+
+	public LibraryRule(string family, Vector<string> patterns, LibraryOrigin origin, string reason) {
+		self.family = family;
+		self.patterns = patterns;
+		self.origin = origin;
+		self.reason = reason;
+	}
+
+	/// Whether the rule admits `name`.
+	public bool admits(LibraryName name) { return name.family == self.family && Glob.anyMatches(self.patterns, name.stem); }
+}
+
+/// A third-party runtime, named so a failure says what the audit found.
+///
+/// `libraries` are stem patterns and `symbols` are entry point prefixes that
+/// only that runtime exports.
+class ForeignRuntime {
+	public string name;
+	public Vector<string> libraries;
+	public Vector<string> symbols;
+
+	public ForeignRuntime(string name, Vector<string> libraries, Vector<string> symbols) {
+		self.name = name;
+		self.libraries = libraries;
+		self.symbols = symbols;
+	}
+}
+
+/// The allowlist and the verdicts the dependency audit reports.
+class FirstPartyLibraries {
+	private Vector<LibraryRule> rules;
+	private Vector<ForeignRuntime> foreign;
+
+	public FirstPartyLibraries() {
+		self.rules = FirstPartyLibraries.allowed();
+		self.foreign = FirstPartyLibraries.forbidden();
+	}
+
+	/// Every library a safe build may link or load.
+	class Vector<LibraryRule> allowed() {
+		return [
+			LibraryRule("library", ["c", "m", "dl", "pthread", "rt", "util", "resolv", "mvec", "ld-linux*", "c++", "c++abi", "stdc++", "gcc_s", "objc", "system", "bsm"], LIBRARY_OPERATING_SYSTEM, "C runtime and POSIX libraries of the operating system"),
+			LibraryRule("library", ["android", "log", "aaudio", "amidi", "jnigraphics", "mediandk", "camera2ndk", "nativewindow", "opensles"], LIBRARY_OPERATING_SYSTEM, "Android NDK system libraries"),
+			LibraryRule("library", ["kernel32", "kernelbase", "ntdll", "user32", "gdi32", "advapi32", "shell32", "shlwapi", "shcore", "ole32", "oleaut32", "uuid", "combase", "comctl32", "comdlg32", "dwmapi", "uxtheme", "imm32", "winmm", "avrt", "mmdevapi", "ksuser", "mf", "mfplat", "mfreadwrite", "mfuuid", "bcrypt", "ncrypt", "crypt32", "secur32", "ws2_32", "iphlpapi", "winhttp", "setupapi", "cfgmgr32", "winusb", "hid", "bthprops", "xinput1_4", "windowscodecs", "d2d1", "dwrite", "dcomp", "uiautomationcore", "powrprof", "cldapi", "projectedfslib", "propsys", "rometadata", "wintypes", "runtimeobject", "synchronization", "pathcch", "userenv", "version", "wtsapi32", "dbghelp", "msvcrt", "ucrtbase", "vcruntime*", "api-ms-win-*"], LIBRARY_OPERATING_SYSTEM, "Windows system libraries"),
+			LibraryRule("library", ["cuda", "nvcuda", "nvidia-*", "vulkan", "vulkan-1", "egl", "gl", "glx", "gldispatch", "glesv1_cm", "glesv2", "glesv3", "opengl32", "d3d11", "d3d12", "dxgi", "dxguid", "d3dcompiler_47", "drm", "gbm"], LIBRARY_GPU_DRIVER, "GPU drivers, their loaders and the OS graphics stack"),
+			LibraryRule("library", ["wayland-client", "wayland-cursor", "wayland-egl", "xkbcommon", "x11", "x11-xcb", "xcb", "xcb-*", "gtk-4", "adwaita-1", "qt6*", "webkitgtk-6.0", "javascriptcoregtk-6.0", "glib-2.0", "gobject-2.0", "gio-2.0", "dbus-1", "pipewire-0.3", "asound", "pulse", "fontconfig", "freetype", "udev", "systemd"], LIBRARY_DESKTOP_TOOLKIT, "Linux desktop platform and the GTK 4 and Qt 6 toolkits (#272)"),
+			LibraryRule("library", ["microsoft.windowsappruntime*", "microsoft.internal.frameworkudk", "microsoft.ui.xaml", "embeddedbrowserwebview"], LIBRARY_PLATFORM_SDK, "Windows App SDK for WinUI 3 and the WebView2 runtime"),
+			LibraryRule("library", ["btrcprogram", "btrc-*", "btrc_*"], LIBRARY_PROGRAM, "modules btrc builds for the program itself"),
+			LibraryRule("library", ["moltenvk"], LIBRARY_TEST_ORACLE, "MoltenVK runs only as the Vulkan test oracle on macOS"),
+			LibraryRule("framework", ["accelerate", "appkit", "applicationservices", "audiotoolbox", "audiounit", "avfaudio", "avfoundation", "avkit", "carbon", "cfnetwork", "cocoa", "coreaudio", "coreaudiokit", "corebluetooth", "coredata", "corefoundation", "coregraphics", "corehaptics", "coreimage", "corelocation", "coremedia", "coremidi", "coreml", "coremotion", "coreservices", "coretext", "corevideo", "diskarbitration", "fskit", "foundation", "gamecontroller", "imageio", "iobluetooth", "iokit", "iosurface", "iousbhost", "localauthentication", "metal", "metalkit", "metalperformanceshaders", "metalperformanceshadersgraph", "network", "photos", "quartzcore", "screencapturekit", "security", "servicemanagement", "systemconfiguration", "uikit", "uniformtypeidentifiers", "usernotifications", "videotoolbox", "vision", "webkit"], LIBRARY_PLATFORM_SDK, "Apple platform SDK frameworks"),
+			LibraryRule("pkg-config", ["gtk4", "libadwaita-1", "wayland-client", "wayland-cursor", "wayland-egl", "wayland-protocols", "xkbcommon", "x11", "xcb", "webkitgtk-6.0", "javascriptcoregtk-6.0", "glib-2.0", "gobject-2.0", "gio-2.0", "gio-unix-2.0", "dbus-1", "libpipewire-0.3", "alsa", "libpulse", "fontconfig", "freetype2", "libudev", "libsystemd", "qt6*"], LIBRARY_DESKTOP_TOOLKIT, "Linux desktop platform and the GTK 4 and Qt 6 toolkits (#272)"),
+			LibraryRule("pkg-config", ["egl", "gl", "glesv2", "vulkan", "libdrm", "gbm"], LIBRARY_GPU_DRIVER, "GPU drivers, their loaders and the OS graphics stack"),
+		];
+	}
+
+	/// Runtimes the SDK replaces with first-party btrc. A library or entry
+	/// point of one of them fails a safe build even when its name is computed.
+	class Vector<ForeignRuntime> forbidden() {
+		return [
+			ForeignRuntime("cuBLAS", ["cublas*"], ["cublas"]),
+			ForeignRuntime("NCCL", ["nccl*"], ["nccl"]),
+			ForeignRuntime("cuDNN", ["cudnn*"], ["cudnn"]),
+			ForeignRuntime("cuFFT", ["cufft*"], ["cufft"]),
+			ForeignRuntime("cuRAND", ["curand*"], ["curand"]),
+			ForeignRuntime("cuSOLVER", ["cusolver*"], ["cusolver"]),
+			ForeignRuntime("cuSPARSE", ["cusparse*"], ["cusparse"]),
+			ForeignRuntime("the CUDA runtime", ["cudart*"], []),
+			ForeignRuntime("NVRTC", ["nvrtc*"], ["nvrtc"]),
+			ForeignRuntime("SQLite", ["sqlite3*"], ["sqlite3_"]),
+			ForeignRuntime("libvncclient", ["vncclient", "vncserver"], []),
+			ForeignRuntime("OpenSSL", ["ssl", "crypto", "ssl-*", "crypto-*"], []),
+			ForeignRuntime("a BLAS or LAPACK runtime", ["openblas*", "mkl*", "lapack*", "blas"], []),
+			ForeignRuntime("SDL or GLFW", ["sdl2*", "sdl3*", "glfw*"], []),
+			ForeignRuntime("FFmpeg", ["avcodec*", "avformat*", "avutil*", "swscale*", "swresample*"], []),
+		];
+	}
+
+	/// The rule that admits `name`, or null.
+	public LibraryRule? admit(LibraryName name) {
+		for rule in self.rules {
+			if (rule.admits(name)) { return rule; }
+		}
+		return null;
+	}
+
+	/// The third-party runtime a library belongs to, or "".
+	public string foreignLibrary(LibraryName name) {
+		if (name.family != "library") { return ""; }
+		for runtime in self.foreign {
+			if (Glob.anyMatches(runtime.libraries, name.stem)) { return runtime.name; }
+		}
+		return "";
+	}
+
+	/// The third-party runtime whose entry point `symbol` names, or "".
+	public string foreignSymbol(string symbol) {
+		for runtime in self.foreign {
+			for prefix in runtime.symbols {
+				if (symbol.startsWith(prefix) && symbol.length > prefix.length) { return runtime.name; }
+			}
+		}
+		return "";
+	}
+
+	/// Why `name` fails a safe build, or "" when the allowlist admits it.
+	///
+	/// A computed name passes unless its literal part already names a
+	/// third-party runtime; the audit checks the parts where they are spelled.
+	public string refusal(LibraryName name) {
+		string runtime = self.foreignLibrary(name);
+		if (!runtime.isEmpty()) { return f"{name.describe()} is {runtime}, a third-party runtime"; }
+		if (self.admit(name) != null || name.computed()) { return ""; }
+		return f"{name.describe()} is not a first-party system, GPU driver, platform SDK or toolkit library";
+	}
+}

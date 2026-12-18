@@ -48,28 +48,95 @@ module = "SystemSymbols"
 implementation = "Portable.SymbolProvider"
 os = ["android", "web"]
 
+# The bitmap a symbol is drawn into, and its pixels read back as owned bytes.
 [[native.bindings]]
 module = "Apple.SymbolProvider"
-header = "Apple/AppleSymbols.h"
+sdk-header = "CoreGraphics/CoreGraphics.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcIconsRenderAppleSymbol"]
-read-only-borrows = ["btrcIconsRenderAppleSymbol.name"]
+symbols = [
+	"CGContextRef", "CGColorSpaceRef", "CGImageRef", "CGDataProviderRef", "CFDataRef", "CFRetain", "CFRelease",
+	"CGColorSpaceCreateDeviceRGB", "CGBitmapContextCreate", "CGBitmapContextCreateImage", "CGContextFlush",
+	"CGContextTranslateCTM", "CGContextScaleCTM", "kCGImageAlphaPremultipliedLast", "kCGBitmapByteOrder32Big",
+	"CGImageGetBytesPerRow", "CGImageGetDataProvider", "CGDataProviderCopyData", "CFDataGetLength", "CFDataGetBytePtr",
+]
+owned-results = ["CGColorSpaceCreateDeviceRGB", "CGBitmapContextCreate", "CGBitmapContextCreateImage", "CGDataProviderCopyData"]
+borrowed-parameters = [
+	"CGBitmapContextCreate.space", "CGBitmapContextCreateImage.context", "CGContextFlush.c", "CGContextTranslateCTM.c", "CGContextScaleCTM.c",
+	"CGImageGetBytesPerRow.image", "CGImageGetDataProvider.image", "CGDataProviderCopyData.provider", "CFDataGetLength.theData", "CFDataGetBytePtr.theData",
+]
 os = ["macos", "ios"]
 
-[[native.sources]]
-path = "Apple/AppKitSymbols.m"
+[native.bindings.borrowed-results]
+CGImageGetDataProvider = "image"
+
+# CoreGraphics allocates the bitmap (data is null); its bytes reach BTRC only
+# as an owned copy, never as a pointer.
+[native.bindings.copied-results.CFDataGetBytePtr]
+kind = "bytes"
+owner = "theData"
+length-function = "CFDataGetLength"
+length-arguments = ["theData"]
+length-preserves-result = true
+
+[native.bindings.resources.CGContextRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CGColorSpaceRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CGImageRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CGDataProviderRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFDataRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[[native.bindings]]
+module = "Apple.SymbolProvider"
+sdk-header = "AppKit/AppKit.h"
 language = "objective-c"
 standard = "c11"
-modules = ["Apple.SymbolProvider"]
+symbols = [
+	"+[NSString stringWithUTF8String:]", "+[NSImage imageWithSystemSymbolName:accessibilityDescription:]",
+	"+[NSImageSymbolConfiguration configurationWithPointSize:weight:scale:]", "NSFontWeightRegular", "NSImageSymbolScaleMedium",
+	"-[NSImage imageWithSymbolConfiguration:]", "-[NSImage size]", "-[NSImage drawInRect:fromRect:operation:fraction:]", "NSCompositingOperationSourceOver",
+	"+[NSGraphicsContext graphicsContextWithCGContext:flipped:]", "+[NSGraphicsContext saveGraphicsState]", "+[NSGraphicsContext restoreGraphicsState]",
+	"+[NSGraphicsContext setCurrentContext:]",
+]
+text-parameters = ["+[NSString stringWithUTF8String:].nullTerminatedCString"]
 os = ["macos"]
 
-[[native.sources]]
-path = "Apple/UIKitSymbols.m"
+[native.bindings.resource-parameters]
+"+[NSGraphicsContext graphicsContextWithCGContext:flipped:].graphicsPort" = "CGContextRef"
+
+[[native.bindings]]
+module = "Apple.SymbolProvider"
+sdk-header = "UIKit/UIKit.h"
 language = "objective-c"
 standard = "c11"
-modules = ["Apple.SymbolProvider"]
+symbols = [
+	"+[NSString stringWithUTF8String:]", "+[UIImageSymbolConfiguration configurationWithPointSize:weight:scale:]",
+	"UIImageSymbolWeightRegular", "UIImageSymbolScaleMedium", "+[UIImage systemImageNamed:withConfiguration:]",
+	"-[UIImage size]", "-[UIImage drawInRect:]", "UIGraphicsPushContext", "UIGraphicsPopContext",
+]
+text-parameters = ["+[NSString stringWithUTF8String:].nullTerminatedCString"]
 os = ["ios"]
+
+[native.bindings.resource-parameters]
+"UIGraphicsPushContext.context" = "CGContextRef"
 
 [[native.frameworks]]
 name = "AppKit"

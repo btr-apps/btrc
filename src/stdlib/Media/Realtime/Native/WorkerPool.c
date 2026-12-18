@@ -1,4 +1,6 @@
-/* Native ABI and atomic storage for RealtimeWorkerPool.
+/* btrc-native-justification: abi — the cache-line-separated atomic storage a realtime run shares across threads, the worker entry trampoline and the cpu pause hint; no btrc type yet gives atomics a stable, noncopyable array owner.
+ *
+ * Native ABI and atomic storage for RealtimeWorkerPool.
  * WorkerPoolPolicy.btrc owns the dependency graph, range selection,
  * ready list, dispatch and thread lifetime. */
 #include "WorkerPool.h"
@@ -195,3 +197,32 @@ BtrcRealtimePool btrcRealtimePoolOpen(int workers, long long periodNanoseconds) 
 int btrcRealtimePoolWorkers(BtrcRealtimePool pool) { return pool != NULL ? pool->workerCount : 0; }
 
 long long btrcRealtimePoolPeriodNanoseconds(BtrcRealtimePool pool) { return pool != NULL ? pool->periodNanoseconds : 0; }
+
+/* ---- service promotion ---- */
+
+static inline WorkerRecord *startedRecord(BtrcRealtimePool pool, int index) {
+    if (pool == NULL || index < 1 || index > pool->workerCount) { return NULL; }
+    WorkerRecord *worker = recordAt(pool, index);
+    /* The worker publishes its startup state with this release. */
+    return atomic_load_explicit(&worker->began, memory_order_acquire) ? worker : NULL;
+}
+
+int btrcRealtimePoolWorkerThreadId(BtrcRealtimePool pool, int index) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    return startedRecord(pool, index) != NULL ? btrcRealtimePlatformThreadId(pool->platform, index) : 0;
+#else
+    (void)pool;
+    (void)index;
+    return 0;
+#endif
+}
+
+int btrcRealtimePoolWorkerPromoted(BtrcRealtimePool pool, int index) {
+    WorkerRecord *worker = startedRecord(pool, index);
+    return worker != NULL ? atomic_load_explicit(&worker->promoted, memory_order_relaxed) : 0;
+}
+
+void btrcRealtimePoolMarkPromoted(BtrcRealtimePool pool, int index) {
+    WorkerRecord *worker = startedRecord(pool, index);
+    if (worker != NULL) { atomic_store_explicit(&worker->promoted, 1, memory_order_relaxed); }
+}

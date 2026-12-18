@@ -9,6 +9,7 @@ Core = { path = "../../Core" }
 Hardware_HID = { path = "../HID" }
 Interop_DBus = { path = "../../Interop/DBus" }
 Net_Sockets = { path = "../../Net/Sockets" }
+Interop_Java = { path = "../../Interop/Java" }
 
 [[package.providers]]
 module = "L2CAP"
@@ -28,7 +29,17 @@ os = ["linux"]
 [[package.providers]]
 module = "BluetoothAdapter"
 implementation = "Native.BluetoothAdapterProvider"
-os = ["macos", "ios", "android", "windows"]
+os = ["macos", "ios"]
+
+[[package.providers]]
+module = "BluetoothAdapter"
+implementation = "Windows.BluetoothAdapterProvider"
+os = ["windows"]
+
+[[package.providers]]
+module = "BluetoothAdapter"
+implementation = "Android.BluetoothAdapterProvider"
+os = ["android"]
 
 [[native.bindings]]
 module = "L2CAP"
@@ -75,7 +86,78 @@ header = "Poll.h"
 language = "c"
 standard = "c11"
 symbols = ["pollfd"]
-os = ["macos", "ios", "android", "windows"]
+os = ["macos", "ios"]
+
+[[native.bindings]]
+module = "Windows.BluetoothAdapterProvider"
+header = "Poll.h"
+language = "c"
+standard = "c11"
+symbols = ["pollfd"]
+os = ["windows"]
+
+# Windows/Radio.h selects bluetoothapis.h and adapts the calls whose records
+# the caller stamps with dwSize; the provider owns every decision.
+[[native.bindings]]
+module = "Windows.BluetoothAdapterProvider"
+header = "Windows/Radio.h"
+language = "c"
+standard = "c11"
+symbols = [
+    "BtrcWinRadio", "BtrcWinRadioSearch", "btrcWinRadioClose", "btrcWinRadioSearchClose",
+    "btrcWinRadioSearchOpen", "btrcWinRadioSearchNext", "btrcWinRadioAddress", "btrcWinRadioName",
+    "btrcWinRadioPeer", "btrcWinRadioForget", "btrcWinRadioPowered", "btrcWinRadioDiscoverable",
+    "btrcWinRadioConnectable", "btrcWinRadioSetDiscoverable", "btrcWinRadioSetConnectable", "ERROR_SUCCESS",
+]
+owned-results = ["btrcWinRadioSearchOpen", "btrcWinRadioSearchNext"]
+borrowed-parameters = [
+    "btrcWinRadioSearchNext.search", "btrcWinRadioAddress.radio", "btrcWinRadioName.radio", "btrcWinRadioPeer.radio",
+    "btrcWinRadioPowered.radio", "btrcWinRadioDiscoverable.radio", "btrcWinRadioConnectable.radio",
+    "btrcWinRadioSetDiscoverable.radio", "btrcWinRadioSetConnectable.radio",
+]
+span-parameters = ["btrcWinRadioAddress.octets:count", "btrcWinRadioPeer.octets:count", "btrcWinRadioForget.octets:count"]
+os = ["windows"]
+
+[native.bindings.resources.BtrcWinRadio]
+ownership = "unique"
+release = "btrcWinRadioClose"
+
+[native.bindings.resources.BtrcWinRadioSearch]
+ownership = "unique"
+release = "btrcWinRadioSearchClose"
+
+[native.bindings.wide-text-outputs."btrcWinRadioName.name:capacity"]
+length = "nul"
+
+[native.bindings.status.btrcWinRadioName]
+success = "zero"
+error = "return"
+failure = "optional"
+
+[[native.bindings]]
+module = "Android.BluetoothAdapterProvider"
+header = "Poll.h"
+language = "c"
+standard = "c11"
+symbols = ["pollfd"]
+os = ["android"]
+
+# Android: the provider reaches the adapter through dev.btrc.hardware.BluetoothRadio
+# (Android/BluetoothRadio.java), which the host activity installs.
+[[native.bindings]]
+module = "Android.BluetoothAdapterProvider"
+language = "java"
+symbols = [
+    "dev.btrc.hardware.BluetoothRadio",
+    "dev.btrc.hardware.BluetoothRadio.present()Z",
+    "dev.btrc.hardware.BluetoothRadio.name()Ljava/lang/String;",
+    "dev.btrc.hardware.BluetoothRadio.address()Ljava/lang/String;",
+    "dev.btrc.hardware.BluetoothRadio.enabled()Z",
+    "dev.btrc.hardware.BluetoothRadio.scanMode()I",
+    "dev.btrc.hardware.BluetoothRadio.rename(Ljava/lang/String;)Z",
+    "dev.btrc.hardware.BluetoothRadio.bondState(Ljava/lang/String;)I",
+]
+os = ["android"]
 
 [[native.bindings]]
 module = "MacOS.L2CAPProvider"
@@ -135,7 +217,7 @@ language = "c"
 standard = "c11"
 symbols = ["btrcBluetoothRadioOpen", "btrcBluetoothRadioClose", "btrcBluetoothRadioAvailable", "btrcBluetoothRadioText", "btrcBluetoothRadioFlag", "btrcBluetoothRadioSetText", "btrcBluetoothRadioSetFlag", "btrcBluetoothRadioDeviceFlag", "btrcBluetoothRadioForget"]
 read-only-borrows = ["btrcBluetoothRadioOpen.name", "btrcBluetoothRadioText.property", "btrcBluetoothRadioFlag.property", "btrcBluetoothRadioSetText.property", "btrcBluetoothRadioSetText.value", "btrcBluetoothRadioSetFlag.property", "btrcBluetoothRadioDeviceFlag.address", "btrcBluetoothRadioDeviceFlag.property", "btrcBluetoothRadioForget.address"]
-os = ["macos", "ios", "android", "windows"]
+os = ["macos", "ios"]
 
 [[native.sources]]
 path = "Apple/Radio.m"
@@ -143,20 +225,6 @@ language = "objective-c"
 standard = "c11"
 modules = ["Native.BluetoothAdapterProvider"]
 os = ["macos", "ios"]
-
-[[native.sources]]
-path = "Windows/Radio.c"
-language = "c"
-standard = "c11"
-modules = ["Native.BluetoothAdapterProvider"]
-os = ["windows"]
-
-[[native.sources]]
-path = "Android/Radio.c"
-language = "c"
-standard = "c11"
-modules = ["Native.BluetoothAdapterProvider"]
-os = ["android"]
 
 [[native.frameworks]]
 name = "Foundation"
@@ -175,7 +243,7 @@ os = ["macos"]
 
 [[native.libraries]]
 name = "bthprops"
-modules = ["Native.BluetoothAdapterProvider"]
+modules = ["Windows.BluetoothAdapterProvider"]
 os = ["windows"]
 
 [[native.libraries]]
@@ -248,17 +316,17 @@ standard = "c11"
 modules = ["LowEnergy"]
 os = ["linux"]
 
+# Windows/RFCOMM.h selects Winsock and ws2bth.h and adapts the AF_BTH calls;
+# WindowsRFCOMM.btrc owns sockets, Winsock references and deadlines.
 [[native.bindings]]
 module = "WindowsRFCOMM"
 header = "Windows/RFCOMM.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcRFCOMMAvailable", "btrcRFCOMMConnect", "btrcRFCOMMListen", "btrcRFCOMMAccept", "btrcRFCOMMRead", "btrcRFCOMMWrite", "btrcRFCOMMClose"]
-os = ["windows"]
-
-[[native.sources]]
-path = "Windows/RFCOMM.c"
-language = "c"
-standard = "c11"
-modules = ["WindowsRFCOMM"]
+symbols = [
+    "SOCKET", "INVALID_SOCKET", "WSACleanup", "closesocket",
+    "btrcRfStartup", "btrcRfSocket", "btrcRfSecure", "btrcRfPoll", "btrcRfConnect", "btrcRfConnected",
+    "btrcRfListen", "btrcRfAccept", "btrcRfPeer", "btrcRfExchange",
+]
+span-parameters = ["btrcRfExchange.data:size"]
 os = ["windows"]

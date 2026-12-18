@@ -1,3 +1,6 @@
+/* btrc-native-justification: abi - CoreMIDI calls its receive block on its own thread
+ * with an event-list pointer of variable length, which neither stored C registrations
+ * nor realtime callbacks project. */
 /* CoreMIDI for macOS, iOS and iPadOS, through the MIDI 1.0 protocol event-list
  * API. One thread owns the client and runs its run loop: CoreMIDI updates a
  * process's endpoint list and sends its notifications only through the run

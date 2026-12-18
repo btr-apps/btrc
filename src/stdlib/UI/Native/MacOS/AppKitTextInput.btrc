@@ -1,2 +1,3 @@
-/* The text input view declarations selected by the GUI manifest. No application policy. */
+/* The AppKit text input declarations selected by the GUI manifest: an NSView
+ * subclass adopting NSTextInputClient. No application policy. */
 import Library.Interop.Callback;

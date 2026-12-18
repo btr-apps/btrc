@@ -1,27 +1,67 @@
+//! Android application directories: the Context's files, cache and
+//! no-backup directories, which `dev.btrc.filesystem.MediaTrash`
+//! (`MediaTrash.java`) hands out once the host activity installs it.
+//!
+//! A process without an application VM, or before the activity installs the
+//! class, reads absolute paths from `BTRC_ANDROID_FILES_DIR`,
+//! `BTRC_ANDROID_CACHE_DIR` and the optional `BTRC_ANDROID_CONFIG_DIR`.
+//! A missing no-backup directory, as on releases without one, falls back to
+//! the files directory.
+
 import Library.Core.Collections.Vector;
-import Library.Core.Text.Strings;
+import Library.Interop.Java.JavaVirtualMachine;
 import Library.System.FileSystem.FileSystemTypes;
 import Library.System.FileSystem.FileSystemHandles;
 
+/// The three directories of one resolution, before any length check.
+class AndroidAppDirectories {
+	public string state;
+	public string cache;
+	public string config;
+
+	public AndroidAppDirectories(string state, string cache, string config) {
+		self.state = state;
+		self.cache = cache;
+		self.config = config;
+	}
+
+	/// The Context's directories; null without a VM, before the activity
+	/// installs `MediaTrash`, or when Android reports no files or cache
+	/// directory.
+	class AndroidAppDirectories? fromContext() {
+		if (!JavaVirtualMachine.running()) { return null; }
+		try {
+			string? state = MediaTrash.directory(0);
+			string? cache = MediaTrash.directory(1);
+			if (state == null || cache == null) { return null; }
+			string? config = MediaTrash.directory(2);
+			return AndroidAppDirectories(state, cache, config ?? state);
+		} catch (string error) {
+			return null;
+		}
+	}
+
+	/// The directories the environment names; null unless the files and
+	/// cache paths are absolute.
+	class AndroidAppDirectories? fromEnvironment() {
+		string files = __btrc_os_environment("BTRC_ANDROID_FILES_DIR") ?? "";
+		string cache = __btrc_os_environment("BTRC_ANDROID_CACHE_DIR") ?? "";
+		if (!files.startsWith("/") || !cache.startsWith("/")) { return null; }
+		string config = __btrc_os_environment("BTRC_ANDROID_CONFIG_DIR") ?? "";
+		return AndroidAppDirectories(files, cache, config.startsWith("/") ? config : files);
+	}
+}
+
 class PlatformAppDirectoriesProvider {
 	class NativeAppDirResolve resolveAndroid(int maximumBytes) {
-		char stateBuf[4096];
-		char cacheBuf[4096];
-		char configBuf[4096];
-		int rc = btrcAndroidResolveAppDirs(stateBuf, (size_t)4096, cacheBuf, (size_t)4096, configBuf, (size_t)4096);
-		if (rc == 0) {
+		AndroidAppDirectories? found = AndroidAppDirectories.fromContext() ?? AndroidAppDirectories.fromEnvironment();
+		if (found == null) {
 			return NativeAppDirResolve.Err(FileSystemError(FS_UNSUPPORTED, "resolve application directories", "", 0, "Android application Context is not bound."));
 		}
-		if (rc < 0) {
-			return NativeAppDirResolve.Err(FileSystemError(FS_INVALID_ARGUMENT, "resolve application directories", "", 36, "Android application directory path exceeds buffer."));
-		}
-		string state = Strings.copy(stateBuf);
-		string cache = Strings.copy(cacheBuf);
-		string config = Strings.copy(configBuf);
-		if (state.length > maximumBytes || cache.length > maximumBytes || config.length > maximumBytes) {
+		if (found.state.length > maximumBytes || found.cache.length > maximumBytes || found.config.length > maximumBytes) {
 			return NativeAppDirResolve.Err(FileSystemError(FS_INVALID_ARGUMENT, "resolve application directories", "", 36, "Android application directory path exceeds configured limit."));
 		}
-		return NativeAppDirResolve.Ok(state, config, cache);
+		return NativeAppDirResolve.Ok(found.state, found.config, found.cache);
 	}
 
 	/* Only the Web keeps roots in browser storage. */

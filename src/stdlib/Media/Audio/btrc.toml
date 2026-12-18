@@ -12,6 +12,8 @@ system_concurrency = { path = "../../System/Concurrency" }
 system_filesystem = { path = "../../System/FileSystem" }
 system_ipc = { path = "../../System/IPC" }
 system_platform = { path = "../../System/Platform" }
+interop_com = { path = "../../Interop/COM" }
+interop_web = { path = "../../Interop/Web" }
 
 [[package.providers]]
 module = "AudioUnitHost"
@@ -106,8 +108,10 @@ language = "c"
 standard = "c11"
 symbols = [
 	"btrcConfiguredOpen", "btrcConfiguredTransfer", "btrcConfiguredClose",
-	"btrcAlsaHostNanoseconds", "btrcAlsaRealtimePriority"
+	"pthread_t", "pthread_self", "pthread_setschedparam", "sched_get_priority_max", "sched_param", "SCHED_FIFO"
 ]
+# Pending projection (#420): a const POD record input passed by value.
+record-parameters = ["pthread_setschedparam.param"]
 os = ["linux"]
 
 [[native.bindings]]
@@ -135,7 +139,7 @@ language = "c"
 standard = "c11"
 symbols = ["btrcAudioClear", "btrcAudioCopyFrames"]
 realtime-safe = ["btrcAudioClear", "btrcAudioCopyFrames"]
-os = ["ios", "windows", "android"]
+os = ["ios", "android"]
 
 [[native.bindings]]
 module = "MacOS.MacOSAudioDevice"
@@ -425,6 +429,39 @@ release = "CFRelease"
 type-query = "CFGetTypeID"
 type-tag = "CFDataGetTypeID"
 
+# Device-change listeners for AudioDeviceWatcher. Each watcher registers its
+# own listeners on its own thread and cancels them there; the HAL delivers on
+# its notification thread, and successful removal is the entry barrier.
+[[native.bindings]]
+module = "MacOS.DeviceListeners"
+header = "MacOS/Hardware.h"
+language = "c"
+standard = "c11"
+os = ["macos"]
+symbols = [
+	"AudioObjectID", "OSStatus", "UInt32", "AudioObjectPropertyAddress", "AudioObjectPropertySelector",
+	"AudioObjectPropertyListenerProc", "AudioObjectAddPropertyListener", "AudioObjectRemovePropertyListener",
+	"kAudioObjectSystemObject", "kAudioObjectPropertyScopeGlobal", "kAudioObjectPropertyElementMain",
+	"kAudioHardwarePropertyDevices", "kAudioHardwarePropertyDefaultInputDevice", "kAudioHardwarePropertyDefaultOutputDevice"
+]
+# The HAL copies the address at registration and matches it by value on removal.
+record-parameters = ["AudioObjectAddPropertyListener.inAddress", "AudioObjectRemovePropertyListener.inAddress"]
+span-parameters = ["AudioObjectPropertyListenerProc.inAddresses:inNumberAddresses"]
+
+[native.bindings.callbacks."AudioObjectAddPropertyListener.inListener"]
+interface = "ICoreAudioPropertyListener"
+context = "inClientData"
+context-index = 3
+lifetime = "stored"
+executor = "any"
+failure = "abort"
+registration-status = "zero"
+activation-failure = "unpublished"
+unregister = "AudioObjectRemovePropertyListener"
+unregister-status = "zero"
+captured-handles = ["inObjectID", "inAddress"]
+cancellation = "entry-barrier"
+
 [[native.frameworks]]
 name = "CoreFoundation"
 modules = ["MacOS.MacOSAudioDevice", "MacOS.AudioThreadGroup", "MacOS.ClapBundle", "MacOS.AudioUnitProvider"]
@@ -432,7 +469,7 @@ os = ["macos"]
 
 [[native.frameworks]]
 name = "CoreAudio"
-modules = ["MacOS.MacOSAudioDevice", "MacOS.AudioThreadGroup", "Changes.AudioChanges"]
+modules = ["MacOS.MacOSAudioDevice", "MacOS.AudioThreadGroup", "MacOS.DeviceListeners"]
 os = ["macos"]
 
 [[native.frameworks]]
@@ -443,14 +480,14 @@ os = ["macos"]
 [[package.providers]]
 module = "Audio"
 implementation = "Native.AudioProvider"
-os = ["ios", "windows", "android"]
+os = ["ios", "android"]
 
 [[native.bindings]]
 module = "Native.AudioProvider"
 header = "Native/Device.h"
 language = "c"
 standard = "c11"
-os = ["ios", "windows", "android"]
+os = ["ios", "android"]
 symbols = [
     "BtrcAudioInventory", "BtrcAudioSession", "BtrcAudioDeviceRow", "BtrcAudioPeriod", "BtrcAudioCallback",
     "btrcAudioEnumerate", "btrcAudioFreeDevices", "btrcAudioDeviceCount", "btrcAudioDeviceAt", "btrcAudioOpen",
@@ -501,7 +538,7 @@ path = "Native/Device.c"
 language = "c"
 standard = "c11"
 modules = ["Native.AudioProvider"]
-os = ["ios", "windows", "android"]
+os = ["ios", "android"]
 
 [[native.sources]]
 path = "IOS/RemoteIO.m"
@@ -525,26 +562,375 @@ name = "Foundation"
 modules = ["Native.AudioProvider", "Changes.AudioChanges"]
 os = ["ios"]
 
-[[native.sources]]
-path = "Windows/WASAPI.c"
+[[package.providers]]
+module = "Audio"
+implementation = "Windows.AudioProvider"
+os = ["windows"]
+
+# WASAPI and MMDevice through the SDK's own COM tables. Every interface lives
+# on the session worker or the watcher thread, each in the multithreaded
+# apartment; the sink is called on a system thread in that apartment.
+[[native.bindings]]
+module = "Windows.WasapiDevice"
+header = "Windows/WASAPI.h"
 language = "c"
 standard = "c11"
-modules = ["Native.AudioProvider"]
 os = ["windows"]
+symbols = [
+	"HRESULT", "DWORD", "WORD", "UINT", "UINT32", "UINT64", "REFERENCE_TIME", "HANDLE", "BOOL", "TRUE", "FALSE", "INFINITE", "WAIT_OBJECT_0",
+	"S_OK", "E_ACCESSDENIED", "E_OUTOFMEMORY", "RPC_E_CHANGED_MODE", "ERROR_NOT_FOUND", "COINIT_MULTITHREADED", "CLSCTX_ALL", "STGM_READ",
+	"CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CreateEventW", "SetEvent", "CloseHandle", "WaitForSingleObject", "WaitForMultipleObjects",
+	"AvSetMmThreadCharacteristicsW", "AvRevertMmThreadCharacteristics",
+	"IUnknown", "IID_IUnknown", "IMMDeviceEnumerator", "IID_IMMDeviceEnumerator", "CLSID_MMDeviceEnumerator", "IMMDeviceCollection", "IID_IMMDeviceCollection",
+	"IMMDevice", "IID_IMMDevice", "IPropertyStore", "IID_IPropertyStore", "IAudioClient", "IID_IAudioClient", "IAudioClient3", "IID_IAudioClient3",
+	"IAudioCaptureClient", "IID_IAudioCaptureClient", "IAudioRenderClient", "IID_IAudioRenderClient", "IAudioClock", "IID_IAudioClock",
+	"IMMNotificationClient", "IID_IMMNotificationClient", "PROPERTYKEY", "PKEY_Device_FriendlyName", "PKEY_AudioEngine_DeviceFormat",
+	"EDataFlow", "ERole", "eRender", "eCapture", "eConsole", "DEVICE_STATE_ACTIVE",
+	"WAVEFORMATEX", "WAVEFORMATEXTENSIBLE", "WAVE_FORMAT_PCM", "WAVE_FORMAT_IEEE_FLOAT", "WAVE_FORMAT_EXTENSIBLE",
+	"KSDATAFORMAT_SUBTYPE_PCM", "KSDATAFORMAT_SUBTYPE_IEEE_FLOAT", "SPEAKER_FRONT_CENTER", "SPEAKER_FRONT_LEFT", "SPEAKER_FRONT_RIGHT",
+	"AUDCLNT_SHAREMODE_SHARED", "AUDCLNT_SHAREMODE_EXCLUSIVE", "AUDCLNT_STREAMFLAGS_EVENTCALLBACK", "AUDCLNT_STREAMFLAGS_NOPERSIST",
+	"AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM", "AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY", "AUDCLNT_BUFFERFLAGS_SILENT",
+	"AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY", "AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR", "AUDCLNT_S_BUFFER_EMPTY",
+	"AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED", "AUDCLNT_E_DEVICE_INVALIDATED", "AUDCLNT_E_UNSUPPORTED_FORMAT", "AUDCLNT_E_INVALID_DEVICE_PERIOD",
+	"AUDCLNT_E_DEVICE_IN_USE", "AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED"
+]
+wide-text-parameters = ["AvSetMmThreadCharacteristicsW.TaskName", "IMMDeviceEnumerator.getDevice.pwstrId"]
+output-parameters = [
+	"AvSetMmThreadCharacteristicsW.TaskIndex",
+	"IMMDeviceCollection.getCount.pcDevices", "IAudioClient.getDevicePeriod.phnsDefaultDevicePeriod", "IAudioClient.getDevicePeriod.phnsMinimumDevicePeriod",
+	"IAudioClient.getBufferSize.pNumBufferFrames", "IAudioClient.getStreamLatency.phnsLatency", "IAudioClient.getCurrentPadding.pNumPaddingFrames",
+	"IAudioClient3.getSharedModeEnginePeriod.pDefaultPeriodInFrames", "IAudioClient3.getSharedModeEnginePeriod.pFundamentalPeriodInFrames",
+	"IAudioClient3.getSharedModeEnginePeriod.pMinPeriodInFrames", "IAudioClient3.getSharedModeEnginePeriod.pMaxPeriodInFrames",
+	"IAudioClient3.getCurrentSharedModeEnginePeriod.pCurrentPeriodInFrames",
+	"IAudioCaptureClient.getBuffer.pNumFramesToRead", "IAudioCaptureClient.getBuffer.pdwFlags", "IAudioCaptureClient.getBuffer.pu64DevicePosition",
+	"IAudioCaptureClient.getBuffer.pu64QPCPosition", "IAudioClock.getFrequency.pu64Frequency", "IAudioClock.getPosition.pu64Position",
+	"IAudioClock.getPosition.pu64QPCPosition"
+]
+span-parameters = ["WaitForMultipleObjects.lpHandles:nCount"]
+borrowed-parameters = ["SetEvent.hEvent", "WaitForSingleObject.hHandle", "IAudioClient.setEventHandle.eventHandle"]
+# Pending projections (#420): a const POD record input passed by value, a
+# CoTaskMemAlloc record output copied and freed, a device buffer output
+# sized by a caller's frame bytes, a closest-match output freed or passed as
+# NULL for exclusive mode, IID-typed void** outputs with a hidden null
+# pUnkOuter, a VT_LPWSTR PROPVARIANT copied and cleared, and per-thread MTA
+# apartments for COM resources and sinks (executor = "any").
+record-parameters = [
+	"IAudioClient.isFormatSupported.pFormat", "IAudioClient.initialize.pFormat", "IAudioClient3.getSharedModeEnginePeriod.pFormat",
+	"IAudioClient3.initializeSharedAudioStream.pFormat", "IPropertyStore.getValue.key"
+]
+# The period path: each call is one COM table dispatch with no allocation,
+# lock or wait in the audio engine's client.
+realtime-safe = [
+	"IAudioClient.getCurrentPadding", "IAudioRenderClient.getBuffer", "IAudioRenderClient.releaseBuffer",
+	"IAudioCaptureClient.getBuffer", "IAudioCaptureClient.releaseBuffer", "IAudioClock.getPosition"
+]
+
+[native.bindings.status.CreateEventW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+
+[native.bindings.copied-record-outputs."IAudioClient.getMixFormat.ppDeviceFormat"]
+record = "WAVEFORMATEXTENSIBLE"
+length = "Format.cbSize"
+free = "CoTaskMemFree"
+
+[native.bindings.copied-record-outputs."IAudioClient3.getCurrentSharedModeEnginePeriod.ppFormat"]
+record = "WAVEFORMATEXTENSIBLE"
+length = "Format.cbSize"
+free = "CoTaskMemFree"
+
+[native.bindings.discarded-outputs."IAudioClient.isFormatSupported.ppClosestMatch"]
+free = "CoTaskMemFree"
+null-when = "ShareMode.AUDCLNT_SHAREMODE_EXCLUSIVE"
+
+[native.bindings.buffer-outputs."IAudioCaptureClient.getBuffer.ppData"]
+frames = "pNumFramesToRead"
+frame-bytes = "argument"
+
+[native.bindings.buffer-outputs."IAudioRenderClient.getBuffer.ppData"]
+frames = "NumFramesRequested"
+frame-bytes = "argument"
+
+[native.bindings.iid-outputs."CoCreateInstance.ppv"]
+name = "openDeviceEnumerator"
+clsid = "CLSID_MMDeviceEnumerator"
+context = "CLSCTX_ALL"
+resource = "IMMDeviceEnumerator"
+result = "DeviceEnumeratorOpen"
+status = "hresult"
+hidden-null = ["pUnkOuter"]
+
+[native.bindings.iid-outputs."IMMDevice.activate.ppInterface"]
+resources = ["IAudioClient"]
+result = "AudioClientOpen"
+status = "hresult"
+hidden-null = ["pActivationParams"]
+
+[native.bindings.iid-outputs."IAudioClient.getService.ppv"]
+resources = ["IAudioCaptureClient", "IAudioRenderClient", "IAudioClock"]
+result = "AudioServiceOpen"
+status = "hresult"
+
+[native.bindings.copied-outputs."IMMDevice.getId.ppstrId"]
+encoding = "utf-16"
+free = "CoTaskMemFree"
+
+[native.bindings.copied-outputs."IPropertyStore.getValue.pv"]
+encoding = "utf-16"
+variant = "VT_LPWSTR"
+free = "PropVariantClear"
+
+[native.bindings.status-results]
+"IMMDevice.getId" = "hresult"
+"IPropertyStore.getValue" = "hresult"
+
+[native.bindings.owned-outputs."IMMDeviceEnumerator.getDefaultAudioEndpoint.ppEndpoint"]
+result = "DeviceOpen"
+status = "hresult"
+
+[native.bindings.owned-outputs."IMMDeviceEnumerator.getDevice.ppDevice"]
+result = "DeviceOpen"
+status = "hresult"
+
+[native.bindings.owned-outputs."IMMDeviceEnumerator.enumAudioEndpoints.ppDevices"]
+result = "DeviceCollectionOpen"
+status = "hresult"
+
+[native.bindings.owned-outputs."IMMDeviceCollection.item.ppDevice"]
+result = "DeviceOpen"
+status = "hresult"
+
+[native.bindings.owned-outputs."IMMDevice.openPropertyStore.ppProperties"]
+result = "PropertyStoreOpen"
+status = "hresult"
+
+[native.bindings.resources.IUnknown]
+ownership = "com"
+iid = "IID_IUnknown"
+release-executor = "apartment"
+
+[native.bindings.resources.IMMDeviceEnumerator]
+ownership = "com"
+iid = "IID_IMMDeviceEnumerator"
+release-executor = "apartment"
+
+[native.bindings.resources.IMMDeviceEnumerator.dispatch]
+table = "lpVtbl"
+executor = "apartment"
+failure = "abort"
+
+[native.bindings.resources.IMMDeviceEnumerator.dispatch.methods]
+enumAudioEndpoints = "EnumAudioEndpoints"
+getDefaultAudioEndpoint = "GetDefaultAudioEndpoint"
+getDevice = "GetDevice"
+registerEndpointNotificationCallback = "RegisterEndpointNotificationCallback"
+unregisterEndpointNotificationCallback = "UnregisterEndpointNotificationCallback"
+
+[native.bindings.resources.IMMDeviceCollection]
+ownership = "com"
+iid = "IID_IMMDeviceCollection"
+release-executor = "apartment"
+
+[native.bindings.resources.IMMDeviceCollection.dispatch]
+table = "lpVtbl"
+executor = "apartment"
+failure = "abort"
+
+[native.bindings.resources.IMMDeviceCollection.dispatch.methods]
+getCount = "GetCount"
+item = "Item"
+
+[native.bindings.resources.IMMDevice]
+ownership = "com"
+iid = "IID_IMMDevice"
+release-executor = "apartment"
+
+[native.bindings.resources.IMMDevice.dispatch]
+table = "lpVtbl"
+executor = "apartment"
+failure = "abort"
+
+[native.bindings.resources.IMMDevice.dispatch.methods]
+activate = "Activate"
+openPropertyStore = "OpenPropertyStore"
+getId = "GetId"
+
+[native.bindings.resources.IPropertyStore]
+ownership = "com"
+iid = "IID_IPropertyStore"
+release-executor = "apartment"
+
+[native.bindings.resources.IPropertyStore.dispatch]
+table = "lpVtbl"
+executor = "apartment"
+failure = "abort"
+
+[native.bindings.resources.IPropertyStore.dispatch.methods]
+getValue = "GetValue"
+
+[native.bindings.resources.IAudioClient]
+ownership = "com"
+iid = "IID_IAudioClient"
+release-executor = "apartment"
+
+[native.bindings.resources.IAudioClient.dispatch]
+table = "lpVtbl"
+executor = "apartment"
+failure = "abort"
+
+[native.bindings.resources.IAudioClient.dispatch.methods]
+initialize = "Initialize"
+getBufferSize = "GetBufferSize"
+getStreamLatency = "GetStreamLatency"
+getCurrentPadding = "GetCurrentPadding"
+isFormatSupported = "IsFormatSupported"
+getMixFormat = "GetMixFormat"
+getDevicePeriod = "GetDevicePeriod"
+start = "Start"
+stop = "Stop"
+setEventHandle = "SetEventHandle"
+getService = "GetService"
+
+[native.bindings.resources.IAudioClient3]
+ownership = "com"
+iid = "IID_IAudioClient3"
+base = "IAudioClient"
+release-executor = "apartment"
+
+[native.bindings.resources.IAudioClient3.dispatch]
+table = "lpVtbl"
+executor = "apartment"
+failure = "abort"
+
+[native.bindings.resources.IAudioClient3.dispatch.methods]
+getSharedModeEnginePeriod = "GetSharedModeEnginePeriod"
+getCurrentSharedModeEnginePeriod = "GetCurrentSharedModeEnginePeriod"
+initializeSharedAudioStream = "InitializeSharedAudioStream"
+
+[native.bindings.resources.IAudioCaptureClient]
+ownership = "com"
+iid = "IID_IAudioCaptureClient"
+release-executor = "apartment"
+
+[native.bindings.resources.IAudioCaptureClient.dispatch]
+table = "lpVtbl"
+executor = "apartment"
+failure = "abort"
+
+[native.bindings.resources.IAudioCaptureClient.dispatch.methods]
+getBuffer = "GetBuffer"
+releaseBuffer = "ReleaseBuffer"
+
+[native.bindings.resources.IAudioRenderClient]
+ownership = "com"
+iid = "IID_IAudioRenderClient"
+release-executor = "apartment"
+
+[native.bindings.resources.IAudioRenderClient.dispatch]
+table = "lpVtbl"
+executor = "apartment"
+failure = "abort"
+
+[native.bindings.resources.IAudioRenderClient.dispatch.methods]
+getBuffer = "GetBuffer"
+releaseBuffer = "ReleaseBuffer"
+
+[native.bindings.resources.IAudioClock]
+ownership = "com"
+iid = "IID_IAudioClock"
+release-executor = "apartment"
+
+[native.bindings.resources.IAudioClock.dispatch]
+table = "lpVtbl"
+executor = "apartment"
+failure = "abort"
+
+[native.bindings.resources.IAudioClock.dispatch.methods]
+getFrequency = "GetFrequency"
+getPosition = "GetPosition"
+
+# The endpoint notification sink, for the device watcher and for a running
+# stream's removal check.
+[[native.bindings]]
+module = "Windows.EndpointChanges"
+header = "Windows/WASAPI.h"
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"HRESULT", "DWORD", "S_OK", "CLSCTX_ALL", "CoCreateInstance", "CO_MTA_USAGE_COOKIE", "CoIncrementMTAUsage", "CoDecrementMTAUsage",
+	"IUnknown", "IID_IUnknown", "IMMDeviceEnumerator", "IID_IMMDeviceEnumerator", "CLSID_MMDeviceEnumerator",
+	"IMMNotificationClient", "IID_IMMNotificationClient", "PROPERTYKEY", "PKEY_Device_FriendlyName", "PKEY_AudioEngine_DeviceFormat",
+	"EDataFlow", "ERole", "eConsole", "DEVICE_STATE_ACTIVE"
+]
+output-parameters = ["CoIncrementMTAUsage.pCookie"]
+
+[native.bindings.iid-outputs."CoCreateInstance.ppv"]
+name = "openDeviceEnumerator"
+clsid = "CLSID_MMDeviceEnumerator"
+context = "CLSCTX_ALL"
+resource = "IMMDeviceEnumerator"
+result = "DeviceEnumeratorOpen"
+status = "hresult"
+hidden-null = ["pUnkOuter"]
+
+[native.bindings.resources.IUnknown]
+ownership = "com"
+iid = "IID_IUnknown"
+release-executor = "apartment"
+
+[native.bindings.resources.IMMDeviceEnumerator]
+ownership = "com"
+iid = "IID_IMMDeviceEnumerator"
+release-executor = "apartment"
+
+[native.bindings.resources.IMMDeviceEnumerator.dispatch]
+table = "lpVtbl"
+executor = "apartment"
+failure = "abort"
+
+[native.bindings.resources.IMMDeviceEnumerator.dispatch.methods]
+enumAudioEndpoints = "EnumAudioEndpoints"
+getDefaultAudioEndpoint = "GetDefaultAudioEndpoint"
+getDevice = "GetDevice"
+registerEndpointNotificationCallback = "RegisterEndpointNotificationCallback"
+unregisterEndpointNotificationCallback = "UnregisterEndpointNotificationCallback"
+
+[native.bindings.resources.IMMNotificationClient]
+ownership = "com"
+iid = "IID_IMMNotificationClient"
+release-executor = "apartment"
+
+# Registered without a cookie: unregistering passes the same sink.
+[native.bindings.com-sinks.IMMNotificationClient]
+name = "makeEndpointNotifications"
+interface = "IMMNotificationHandler"
+register = "IMMDeviceEnumerator.registerEndpointNotificationCallback"
+unregister = "IMMDeviceEnumerator.unregisterEndpointNotificationCallback"
+executor = "any"
+failure = "abort"
+activation-failure = "unpublished"
+cancellation = "entry-barrier"
+wide-text-arguments = ["pwstrDeviceId", "pwstrDefaultDeviceId"]
 
 [[native.libraries]]
 name = "ole32"
-modules = ["Native.AudioProvider", "Changes.AudioChanges"]
+modules = ["Windows.WasapiDevice", "Windows.EndpointChanges"]
 os = ["windows"]
 
 [[native.libraries]]
 name = "avrt"
-modules = ["Native.AudioProvider"]
+modules = ["Windows.WasapiDevice"]
 os = ["windows"]
 
 [[native.libraries]]
 name = "uuid"
-modules = ["Native.AudioProvider"]
+modules = ["Windows.WasapiDevice", "Windows.EndpointChanges"]
 os = ["windows"]
 
 [[native.sources]]
@@ -561,9 +947,9 @@ standard = "c11"
 modules = ["Native.AudioProvider"]
 os = ["android"]
 
-# AAudio is resolved from libaaudio.so at open so loading the program can report API levels below 26.
+# AAudio is API 26 and the stdlib targets API 29, so it links directly.
 [[native.libraries]]
-name = "dl"
+name = "aaudio"
 modules = ["Native.AudioProvider"]
 os = ["android"]
 
@@ -572,78 +958,17 @@ module = "Audio"
 implementation = "Web.AudioProvider"
 os = ["web"]
 
-[[native.bindings]]
-module = "Web.AudioProvider"
-header = "Native/AudioBlocks.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcAudioClear", "btrcAudioCopyFrames"]
-realtime-safe = ["btrcAudioClear", "btrcAudioCopyFrames"]
-os = ["web"]
-
-[[native.bindings]]
-module = "Web.AudioProvider"
-header = "Web/WebAudio.h"
-language = "c"
-standard = "c11"
-os = ["web"]
-symbols = [
-    "BtrcWebAudioSessionRef", "BtrcWebAudioPeriod", "BtrcWebAudioCallback",
-    "btrcWebAudioSampleRate", "btrcWebAudioBaseLatencySeconds", "btrcWebAudioOutputLatencySeconds",
-    "btrcWebAudioInputSupported", "btrcWebAudioTestSetLatency", "btrcWebAudioTestResetLatency",
-    "btrcWebAudioOpen", "btrcWebAudioSetCallback", "btrcWebAudioStart", "btrcWebAudioStop",
-    "btrcWebAudioFault", "btrcWebAudioEpoch", "btrcWebAudioInputLatencyFrames",
-    "btrcWebAudioOutputLatencyFrames", "btrcWebAudioClose"
-]
-borrowed-parameters = [
-    "btrcWebAudioSetCallback.session", "btrcWebAudioStart.session", "btrcWebAudioStop.session",
-    "btrcWebAudioFault.session", "btrcWebAudioEpoch.session", "btrcWebAudioInputLatencyFrames.session",
-    "btrcWebAudioOutputLatencyFrames.session"
-]
-realtime-safe = ["btrcWebAudioEpoch"]
-
-[native.bindings.resources.BtrcWebAudioSessionRef]
-ownership = "unique"
-release = "btrcWebAudioClose"
-release-consumption = "success-or-indeterminate"
-cleanup-status = "abort"
-[native.bindings.owned-outputs."btrcWebAudioOpen.session"]
-result = "WebAudioOpenResult"
-
-[native.bindings.callbacks."btrcWebAudioSetCallback.data"]
-name = "installWebAudioRender"
-record = "BtrcWebAudioCallback"
-field = "process"
-context = "context"
-context-index = 0
-size = "size"
-interface = "IWebAudioRender"
-invocation = "WebAudioInvocation"
-lifetime = "stored"
-executor = "realtime"
-failure = "abort"
-owner = "session"
-unregister = "btrcWebAudioStop"
-cancellation = "entry-barrier"
-activation-failure = "abort"
-[native.bindings.callbacks."btrcWebAudioSetCallback.data".operations]
-epoch = "btrcWebAudioEpoch.session"
-
-[[native.sources]]
-path = "Web/WebAudio.c"
-language = "c"
-standard = "c11"
-modules = ["Web.AudioProvider"]
-os = ["web"]
-
-# The system's device-change reports an AudioDeviceWatcher waits on. Linux
-# reads its sound server and /dev/snd in Linux/DeviceChanges.btrc instead.
+# The process-wide device-change count that the iOS and Android providers
+# report into. The web counts devicechange in btrc (Web/DeviceChanges.btrc),
+# macOS (MacOS/DeviceListeners.btrc) and Windows (Windows/EndpointChanges.btrc)
+# register per-watcher listeners in btrc, and Linux reads its sound server and
+# /dev/snd in Linux/DeviceChanges.btrc.
 [[native.bindings]]
 module = "Changes.AudioChanges"
 header = "Changes/AudioChanges.h"
 language = "c"
 standard = "c11"
-os = ["macos", "ios", "windows", "android", "web"]
+os = ["ios", "android"]
 symbols = ["btrcAudioChangesWatch", "btrcAudioChangesAwait", "btrcAudioChangesUnwatch"]
 
 [[native.sources]]
@@ -651,14 +976,7 @@ path = "Changes/AudioChanges.c"
 language = "c"
 standard = "c11"
 modules = ["Changes.AudioChanges"]
-os = ["macos", "ios", "windows", "android", "web"]
-
-[[native.sources]]
-path = "MacOS/DeviceListeners.c"
-language = "c"
-standard = "c11"
-modules = ["Changes.AudioChanges"]
-os = ["macos"]
+os = ["ios", "android"]
 
 [[native.sources]]
 path = "IOS/RouteChanges.m"
@@ -666,13 +984,6 @@ language = "objective-c"
 standard = "c11"
 modules = ["Changes.AudioChanges"]
 os = ["ios"]
-
-[[native.sources]]
-path = "Windows/EndpointChanges.c"
-language = "c"
-standard = "c11"
-modules = ["Changes.AudioChanges"]
-os = ["windows"]
 
 # dev.btrc.media.AudioDeviceChanges (Android/AudioDeviceChanges.java) is the
 # Java half; the host activity compiles it into the application and installs it.
@@ -682,10 +993,3 @@ language = "c"
 standard = "c11"
 modules = ["Changes.AudioChanges"]
 os = ["android"]
-
-[[native.sources]]
-path = "Web/DeviceChanges.c"
-language = "c"
-standard = "c11"
-modules = ["Changes.AudioChanges"]
-os = ["web"]

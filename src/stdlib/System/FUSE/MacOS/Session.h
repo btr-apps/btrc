@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the wire records and peer authentication the FSKit module (Extension/FileSystem.m) compiles against; the host side speaks the same layout from FSKitUserspace.btrc. */
 #ifndef BTRC_FSKIT_SESSION_H
 #define BTRC_FSKIT_SESSION_H
 #include "../Native/Host.h"

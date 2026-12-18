@@ -10,11 +10,12 @@
 //! (docs/design/native-interop-ownership.md section 2.4). A program with COM
 //! resources must import this module.
 //!
-//! The apartment, its thread and both counts are process-wide state in
-//! `COMRuntime.c`, guarded by one mutex, so the queries are safe from any
-//! thread. Misuse that would corrupt COM state (a second apartment, leaving
-//! from the wrong thread, leaving with live claims) prints a
-//! `Library.COM: ...` line to stderr and aborts instead of throwing.
+//! The apartment's thread and both counts are process-wide atomics in this
+//! module, so the queries are safe from any thread. Generated adapters reach
+//! them through the C names in `COM.h`, which the functions at the end of
+//! this file export. Misuse that would corrupt COM state (a second
+//! apartment, leaving from the wrong thread, leaving with live claims)
+//! prints a `Library.COM: ...` line to stderr and aborts instead of throwing.
 //!
 //! Typical use on Windows, with a generated binding's interfaces released
 //! before the apartment is left:
@@ -26,6 +27,40 @@
 //! // ... create and use COM interfaces ...
 //! COMApartment.uninitialize();
 //! ```
+
+import Library.System.Concurrency.ThreadId;
+
+/* CoInitializeEx's model for a single-threaded apartment. */
+enum { COM_APARTMENT_THREADED = 2 };
+
+/* The apartment's owner: 0 with no apartment, COM_APARTMENT_CHANGING while
+ * one thread enters or leaves it, else the owning thread's number. Thread
+ * numbers are never 0 and never negative. */
+enum { COM_APARTMENT_CHANGING = -1 };
+
+static Atomic<long long> comApartmentThread;
+/* Interface claims btrc values hold. Generated adapters change it only on
+ * the apartment's thread, after their apartment check. */
+static Atomic<long long> comLiveClaims;
+/* Generated sink holders allocated and not yet freed. A source may keep a
+ * sink past its registration, so this only reports. */
+static Atomic<long long> comLiveSinks;
+
+/* Terminates with a `Library.COM:` line. Misuse of the apartment would
+ * corrupt COM state, so it is not an exception. */
+@noThrow
+void comAbort(string message) {
+	fputs(f"Library.COM: {message}\n", stderr);
+	fflush(stderr);
+	abort();
+}
+
+/* Whether the calling thread owns the apartment. */
+@noThrow
+bool comOnApartment() {
+	long long owner = comApartmentThread.load(MemoryOrder.ACQUIRE);
+	return owner > 0LL && owner == ThreadId.currentNumber();
+}
 
 /// The single-threaded COM apartment of the process, with the counts that
 /// keep it from closing under live interfaces.
@@ -39,13 +74,14 @@ class COMApartment {
 	/// The calling thread becomes the apartment's thread: every COM call,
 	/// and `uninitialize`, must come from it. `S_FALSE` (COM was already
 	/// initialized on this thread outside btrc) counts as success. Calling
-	/// it while this module's apartment is active prints "Library.COM: a COM
-	/// apartment is already initialized" and aborts the process.
+	/// it while this module's apartment is active, or while another thread is
+	/// entering or leaving it, prints "Library.COM: a COM apartment is
+	/// already initialized" and aborts the process.
 	///
 	/// @throws "COMApartment: CoInitializeEx failed with HRESULT <status>"
 	/// when `CoInitializeEx` returns a failure; no apartment is entered
 	class void initialize() {
-		int status = btrcCOMInitialize();
+		int status = comInitialize();
 		if (status < 0) { throw f"COMApartment: CoInitializeEx failed with HRESULT {status}"; }
 	}
 
@@ -53,7 +89,7 @@ class COMApartment {
 	///
 	/// @returns true between a successful `initialize` and `uninitialize`,
 	/// from any thread
-	class bool initialized() { return btrcCOMInitialized() != 0; }
+	class bool initialized() { return comApartmentThread.load(MemoryOrder.ACQUIRE) > 0LL; }
 
 	/// The number of COM interface pointers that btrc values hold in the
 	/// apartment.
@@ -62,7 +98,7 @@ class COMApartment {
 	/// each `Release` ends one. `uninitialize` requires this to be 0.
 	///
 	/// @returns the live claim count, 0 when nothing is held
-	class long long liveClaims() { return btrcCOMLiveClaims(); }
+	class long long liveClaims() { return comLiveClaims.load(MemoryOrder.ACQUIRE); }
 
 	/// The number of compiler-generated COM sink holders that are not freed
 	/// yet.
@@ -72,7 +108,7 @@ class COMApartment {
 	/// count only reports: `uninitialize` does not check it.
 	///
 	/// @returns the live sink count
-	class long long liveSinks() { return btrcCOMLiveSinks(); }
+	class long long liveSinks() { return comLiveSinks.load(MemoryOrder.ACQUIRE); }
 
 	/// Leaves the apartment through `CoUninitialize`, after every interface
 	/// has been released.
@@ -82,5 +118,83 @@ class COMApartment {
 	/// the COM apartment's thread" and aborts; called while `liveClaims` is
 	/// not 0, it prints "Library.COM: uninitialize with <n> live COM claims"
 	/// and aborts.
-	class void uninitialize() { btrcCOMUninitialize(); }
+	class void uninitialize() { comUninitialize(); }
+}
+
+/* The apartment is claimed before CoInitializeEx runs, so a second thread
+ * cannot enter it at the same time, and published once it succeeded. */
+@noThrow
+@export("btrcCOMInitialize")
+int comInitialize() {
+	long long vacant = 0LL;
+	if (!comApartmentThread.compareExchangeStrong(&vacant, (long long)COM_APARTMENT_CHANGING, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) {
+		comAbort("a COM apartment is already initialized");
+	}
+	int status = CoInitializeEx(null, COM_APARTMENT_THREADED);
+	comApartmentThread.store(status >= 0 ? ThreadId.currentNumber() : 0LL, MemoryOrder.RELEASE);
+	return status;
+}
+
+@noThrow
+@export("btrcCOMInitialized")
+int comInitialized() { return COMApartment.initialized() ? 1 : 0; }
+
+@noThrow
+@export("btrcCOMLiveClaims")
+long long comClaims() { return comLiveClaims.load(MemoryOrder.ACQUIRE); }
+
+@noThrow
+@export("btrcCOMLiveSinks")
+long long comSinks() { return comLiveSinks.load(MemoryOrder.ACQUIRE); }
+
+/* Only the apartment's thread changes the claims, so the count checked here
+ * stays 0 until CoUninitialize returns. */
+@noThrow
+@export("btrcCOMUninitialize")
+void comUninitialize() {
+	long long owner = ThreadId.currentNumber();
+	if (!comApartmentThread.compareExchangeStrong(&owner, (long long)COM_APARTMENT_CHANGING, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE)) {
+		comAbort("uninitialize outside the COM apartment's thread");
+	}
+	long long claims = comLiveClaims.load(MemoryOrder.ACQUIRE);
+	if (claims != 0LL) { comAbort(f"uninitialize with {claims} live COM claims"); }
+	CoUninitialize();
+	comApartmentThread.store(0LL, MemoryOrder.RELEASE);
+}
+
+/* For generated adapters. Every COM call, AddRef and Release first checks
+ * that it runs on the apartment's thread; each interface pointer btrc adopts
+ * or AddRefs is one claim, and each Release ends one. */
+@noThrow
+@export("btrcCOMRequireApartment")
+void comRequireApartment() {
+	if (!comOnApartment()) { comAbort("COM call outside its apartment"); }
+}
+
+@noThrow
+@export("btrcCOMClaim")
+void comClaim() { comLiveClaims.fetchAdd(1LL, MemoryOrder.ACQ_REL); }
+
+@noThrow
+@export("btrcCOMUnclaim")
+void comUnclaim() {
+	if (comLiveClaims.fetchSub(1LL, MemoryOrder.ACQ_REL) <= 0LL) {
+		comLiveClaims.fetchAdd(1LL, MemoryOrder.ACQ_REL);
+		comAbort("COM release without a claim");
+	}
+}
+
+/* For generated sink holders: one call when a holder is allocated, one when
+ * it frees itself. */
+@noThrow
+@export("btrcCOMSinkOpened")
+void comSinkOpened() { comLiveSinks.fetchAdd(1LL, MemoryOrder.ACQ_REL); }
+
+@noThrow
+@export("btrcCOMSinkClosed")
+void comSinkClosed() {
+	if (comLiveSinks.fetchSub(1LL, MemoryOrder.ACQ_REL) <= 0LL) {
+		comLiveSinks.fetchAdd(1LL, MemoryOrder.ACQ_REL);
+		comAbort("COM sink freed twice");
+	}
 }

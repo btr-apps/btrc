@@ -11,7 +11,7 @@ class RuntimeHelperCatalog {
 	private Map<string, int> indices;
 	private Map<string, int> intrinsicIndices;
 	private Map<string, string> realtimeIntrinsicTargets;
-	private Map<string, bool> intrinsicTargets;
+	private Map<string, string> intrinsicTargets;
 	private Map<string, string> typeProviders;
 	private Map<string, string> objectProviders;
 	private Map<string, string> materializedSources;
@@ -74,7 +74,13 @@ class RuntimeHelperCatalog {
 				exit(1);
 			}
 			self.intrinsicIndices.put(effect.provenance, index);
-			if (effect.cCallee != "") { self.intrinsicTargets.put(effect.cCallee, true); }
+			if (effect.cCallee != "") {
+				if (self.intrinsicTargets.has(effect.cCallee)) {
+					Console.error(f"internal compiler error: compiler intrinsic C callee '{effect.cCallee}' is owned by both '{self.intrinsicTargets.get(effect.cCallee)}' and '{effect.provenance}'");
+					exit(1);
+				}
+				self.intrinsicTargets.put(effect.cCallee, effect.provenance);
+			}
 			if (effect.realtimeEffect == "safe" && effect.cCallee != "") {
 				if (self.realtimeIntrinsicTargets.has(effect.cCallee)) {
 					Console.error(f"internal compiler error: compiler intrinsic C callee '{effect.cCallee}' is owned by both '{self.realtimeIntrinsicTargets.get(effect.cCallee)}' and '{effect.provenance}'");
@@ -91,6 +97,11 @@ class RuntimeHelperCatalog {
 	/* Whether name is the C11 form a typed compiler intrinsic lowers to. Such
 	 * a call runs no btrc code, so error returns never guard it. */
 	public bool intrinsicTarget(string name) { return self.intrinsicTargets.has(name); }
+
+	/* The one provenance that may call C target `name`, or "". The bootstrap
+	 * checker admits a call only when lowering stamped exactly this origin.
+	 * The realtime map is the subset whose effect is safe. */
+	public string intrinsicCertificate(string name) { return self.intrinsicTargets.has(name) ? self.intrinsicTargets.get(name) : ""; }
 
 	/* Whether a call to helper `name` may be evaluated after a later
 	 * operand's call: checked integer division and remainder read their

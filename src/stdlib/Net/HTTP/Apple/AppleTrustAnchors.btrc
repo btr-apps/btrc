@@ -1,0 +1,347 @@
+/* Custom trust anchors for the Apple transports: a PEM CA bundle and the
+ * directories of an SSL_CERT_DIR list, read into Security.framework
+ * certificates.
+ *
+ * A CA file or directory can live on a stalled network mount, so the reads
+ * run as blocking work on the trust pool (four at a time) and share the
+ * request's deadline. A bundle must parse whole; a directory file that does
+ * not parse is skipped. PEM blocks may be CERTIFICATE or OpenSSL TRUSTED
+ * CERTIFICATE; a trusted certificate whose auxiliary trust excludes TLS
+ * server authentication is left out. */
+import Library.Core.Bytes;
+import Library.Core.Bytes.Base64;
+import Library.Core.Collections.Vector;
+import Library.Core.Collections.Set;
+import Library.Core.Text.StringBuilder;
+import Library.Core.Text.Strings;
+import Library.Net.HTTP.Unix.HTTPBlockingWork;
+import Library.System.FileSystem;
+
+/* One definite-length DER element inside [offset, end) of a buffer. */
+class AppleDerElement {
+	public int tag = 0;
+	public int value = 0;
+	public int length = 0;
+	public int next = 0;
+
+	public AppleDerElement() {}
+
+	public bool read(Bytes data, int offset, int end) {
+		if (offset < 0 || end > data.length || end - offset < 2) { return false; }
+		int position = offset;
+		int tag = data.get(position);
+		int first = data.get(position + 1);
+		position += 2;
+		long long length = 0LL;
+		if (first < 0x80) {
+			length = (long long)first;
+		} else if (first == 0x80 || first == 0xFF) {
+			return false;
+		} else {
+			int count = first & 0x7F;
+			if (count > 4 || count > end - position) { return false; }
+			for (int index = 0; index < count; index++) {
+				length = (length << 8) | (long long)data.get(position);
+				position++;
+			}
+		}
+		if (length > (long long)(end - position)) { return false; }
+		self.tag = tag;
+		self.value = position;
+		self.length = (int)length;
+		self.next = position + (int)length;
+		return true;
+	}
+}
+
+/* What one PEM file gave: its certificates, or a failure. */
+class AppleAnchorFile {
+	public Vector<Bytes> certificates = [];
+	public bool valid = true;
+
+	public AppleAnchorFile() {}
+}
+
+/* The anchors of a bundle and a directory list, built on a trust worker. */
+class AppleTrustRead implements IHTTPBlockingWork {
+	private string bundle;
+	private string directories;
+	public BtrcAppleAnchors? anchors = null;
+
+	public AppleTrustRead(string bundle, string directories) {
+		self.bundle = bundle;
+		self.directories = directories;
+	}
+
+	public void perform() { self.anchors = AppleTrustAnchors.readStore(self.bundle, self.directories); }
+}
+
+/* Why no anchors came back. */
+enum AppleTrustLoadKind {
+	/* No path was configured: use the system trust store. */
+	APPLE_TRUST_SYSTEM,
+	/* The anchors were read. */
+	APPLE_TRUST_LOADED,
+	/* The deadline passed first. */
+	APPLE_TRUST_TIMED_OUT,
+	/* The files could not be read or held no usable certificate. */
+	APPLE_TRUST_FAILED
+};
+
+class AppleTrustLoad {
+	public AppleTrustLoadKind kind;
+	public BtrcAppleAnchors? anchors;
+
+	public AppleTrustLoad(AppleTrustLoadKind kind, BtrcAppleAnchors? anchors) {
+		self.kind = kind;
+		self.anchors = anchors;
+	}
+}
+
+class AppleTrustAnchors {
+	class int anchorLimit() { return 4096; }
+
+	/* The anchors of `bundle` and the `directories` list before the deadline. */
+	class AppleTrustLoad load(string bundle, string directories, long long deadline) {
+		if (bundle.isEmpty() && directories.isEmpty()) { return AppleTrustLoad(APPLE_TRUST_SYSTEM, null); }
+		var read = AppleTrustRead(bundle, directories);
+		HTTPWorkOutcome outcome = HTTPWorkPool.trust().run(read, deadline);
+		if (outcome == HTTP_WORK_TIMED_OUT) { return AppleTrustLoad(APPLE_TRUST_TIMED_OUT, null); }
+		BtrcAppleAnchors? anchors = read.anchors;
+		if (outcome != HTTP_WORK_DONE || anchors == null) { return AppleTrustLoad(APPLE_TRUST_FAILED, null); }
+		return AppleTrustLoad(APPLE_TRUST_LOADED, anchors);
+	}
+
+	/* Runs on a trust worker. Null when the bundle fails or nothing loads. */
+	class BtrcAppleAnchors? readStore(string bundle, string directories) {
+		if (directories.isEmpty()) { return bundle.isEmpty() ? null : AppleTrustAnchors.readFile(bundle); }
+		BtrcAppleAnchors? combined = btrcAppleAnchorsCreate();
+		if (combined == null) { return null; }
+		if (!bundle.isEmpty() && !AppleTrustAnchors.appendFile(combined, bundle)) { return null; }
+		AppleTrustAnchors.scanDirectories(combined, directories);
+		return btrcAppleAnchorsCount(combined) == 0 ? null : combined;
+	}
+
+	/* Appends one file's anchors, up to the limit; false when the file fails
+	 * or did not fit. */
+	class bool appendFile(BtrcAppleAnchors combined, string path) {
+		BtrcAppleAnchors? source = AppleTrustAnchors.readFile(path);
+		if (source == null) { return false; }
+		int room = AppleTrustAnchors.anchorLimit() - btrcAppleAnchorsCount(combined);
+		int count = btrcAppleAnchorsCount(source);
+		btrcAppleAnchorsAppend(combined, source, count < room ? count : room);
+		return count <= room;
+	}
+
+	/* OpenSSL c_rehash names are eight hex digits, a dot and a decimal
+	 * suffix; other certificates end in .pem, .crt or .cer. */
+	class bool certificateName(string name) {
+		if (name.isEmpty() || name[0] == '.') { return false; }
+		bool hashed = name.length >= 10 && name[8] == '.';
+		for (int index = 0; hashed && index < name.length; index++) {
+			char c = name[index];
+			if (index < 8) { hashed = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); }
+			else if (index > 8) { hashed = c >= '0' && c <= '9'; }
+		}
+		if (hashed) { return true; }
+		int dot = name.lastIndexOf(".");
+		if (dot < 0 || name.length - dot != 4) { return false; }
+		string suffix = name.substring(dot + 1, 3).toLower();
+		return suffix == "pem" || suffix == "crt" || suffix == "cer";
+	}
+
+	/* Every directory of a colon-separated list, sharing one budget: 8192
+	 * names a directory, 4096 distinct files, 16 MiB a file and 32 MiB in
+	 * all. Several names of one file count once. */
+	class void scanDirectories(BtrcAppleAnchors combined, string list) {
+		Set<string> seen = {};
+		int distinct = 0;
+		long long total = 0LL;
+		for directory in list.split(":") {
+			if (btrcAppleAnchorsCount(combined) >= AppleTrustAnchors.anchorLimit()) { return; }
+			if (directory.isEmpty() || directory.length >= 4096) { continue; }
+			string prefix = directory.endsWith("/") ? directory : directory + "/";
+			Vector<string> names = FileSystem.listDir(directory);
+			for (int index = 0; index < names.length && index < 8192; index++) {
+				if (btrcAppleAnchorsCount(combined) >= AppleTrustAnchors.anchorLimit()) { return; }
+				string name = names.get(index);
+				if (!AppleTrustAnchors.certificateName(name)) { continue; }
+				string path = prefix + name;
+				FileSnapshot? file = FileSystem.inspect(path, true);
+				if (file == null || file.kind() != FILE_REGULAR) { continue; }
+				long long size = file.size();
+				if (size <= 0LL || size > 16777216LL || size > 33554432LL - total) { continue; }
+				string identity = f"{file.device()}:{file.inode()}";
+				if (seen.contains(identity)) { continue; }
+				if (distinct >= AppleTrustAnchors.anchorLimit()) { return; }
+				seen.add(identity);
+				distinct++;
+				total += size;
+				if (path.length >= 4096) { continue; }
+				AppleTrustAnchors.appendFile(combined, path);
+			}
+		}
+	}
+
+	/* The anchors of one PEM file, links followed; null when it is not a
+	 * regular file of 1 byte to 16 MiB, a block is malformed, or it holds no
+	 * certificate. */
+	class BtrcAppleAnchors? readFile(string path) {
+		FileSnapshot? file = FileSystem.inspect(path, true);
+		if (file == null || file.kind() != FILE_REGULAR || file.size() <= 0LL || file.size() > 16777216LL) { return null; }
+		string resolved = FileSystem.realPath(path);
+		if (resolved.isEmpty()) { return null; }
+		Bytes contents = FileSystem.readBytes(resolved);
+		if (contents.isEmpty() || contents.length > 16777216) { return null; }
+		AppleAnchorFile parsed = AppleTrustAnchors.parse(contents);
+		if (!parsed.valid || parsed.certificates.isEmpty()) { return null; }
+		BtrcAppleAnchors? anchors = btrcAppleAnchorsCreate();
+		if (anchors == null) { return null; }
+		for certificate in parsed.certificates {
+			if (btrcAppleAnchorsAdd(anchors, certificate.asConstSpan()) == 0) { return null; }
+		}
+		return anchors;
+	}
+
+	class bool isBlank(int value) { return value == ' ' || value == '\t'; }
+
+	/* Whether contents[start, start + length) is exactly `label`. */
+	class bool lineIs(Bytes contents, int start, int length, Bytes label) { return length == label.length && contents.matchesBytes(start, label); }
+
+	/* The certificates of a PEM file. Text between blocks, UTF-8 labels
+	 * included, is ignored. */
+	class AppleAnchorFile parse(Bytes contents) {
+		var result = AppleAnchorFile();
+		Bytes beginPlain = Bytes.fromString("-----BEGIN CERTIFICATE-----");
+		Bytes beginTrusted = Bytes.fromString("-----BEGIN TRUSTED CERTIFICATE-----");
+		Bytes endPlain = Bytes.fromString("-----END CERTIFICATE-----");
+		Bytes endTrusted = Bytes.fromString("-----END TRUSTED CERTIFICATE-----");
+		int mode = 0;
+		var encoded = StringBuilder();
+		int encodedLength = 0;
+		int cursor = 0;
+		while (cursor < contents.length) {
+			int start = cursor;
+			while (cursor < contents.length && contents.get(cursor) != '\n' && contents.get(cursor) != '\r') { cursor++; }
+			int end = cursor;
+			if (cursor < contents.length && contents.get(cursor) == '\r') { cursor++; }
+			if (cursor < contents.length && contents.get(cursor) == '\n') { cursor++; }
+			while (start < end && AppleTrustAnchors.isBlank(contents.get(start))) { start++; }
+			while (end > start && AppleTrustAnchors.isBlank(contents.get(end - 1))) { end--; }
+			if (start == end) { continue; }
+			int length = end - start;
+			if (mode == 0) {
+				bool plain = AppleTrustAnchors.lineIs(contents, start, length, beginPlain);
+				if (plain || AppleTrustAnchors.lineIs(contents, start, length, beginTrusted)) {
+					if (result.certificates.length >= AppleTrustAnchors.anchorLimit()) {
+						result.valid = false;
+						return result;
+					}
+					mode = plain ? 1 : 2;
+					encoded = StringBuilder();
+					encodedLength = 0;
+				}
+				continue;
+			}
+			if (AppleTrustAnchors.lineIs(contents, start, length, mode == 1 ? endPlain : endTrusted)) {
+				Bytes? der = Base64.decode(encoded.toString());
+				if (der == null || der.isEmpty()) {
+					result.valid = false;
+					return result;
+				}
+				Bytes certificate = der;
+				bool include = true;
+				if (mode == 2) {
+					int certificateLength = AppleTrustAnchors.trustedCertificateLength(der);
+					if (certificateLength <= 0) {
+						result.valid = false;
+						return result;
+					}
+					include = AppleTrustAnchors.servesTLS(der, certificateLength);
+					certificate = der.slice(0, certificateLength);
+				}
+				if (include) { result.certificates.push(certificate); }
+				mode = 0;
+				continue;
+			}
+			if (length > 1048576 || encodedLength > 1048576 - length) {
+				result.valid = false;
+				return result;
+			}
+			for (int index = start; index < end; index++) {
+				int value = contents.get(index);
+				if (value == 0 || value >= 0x80) {
+					result.valid = false;
+					return result;
+				}
+			}
+			encoded.appendSpan(contents.asConstSpan().slice((size_t)start, (size_t)length));
+			encodedLength += length;
+		}
+		if (mode != 0) { result.valid = false; }
+		return result;
+	}
+
+	/* The length of the X.509 SEQUENCE that leads a TRUSTED CERTIFICATE
+	 * block, checking that at most one auxiliary SEQUENCE follows; 0 when the
+	 * DER is malformed. */
+	class int trustedCertificateLength(Bytes der) {
+		var element = AppleDerElement();
+		if (!element.read(der, 0, der.length) || element.tag != 0x30) { return 0; }
+		int certificateLength = element.next;
+		if (certificateLength == der.length) { return certificateLength; }
+		var auxiliary = AppleDerElement();
+		if (!auxiliary.read(der, certificateLength, der.length) || auxiliary.tag != 0x30 || auxiliary.next != der.length) { return 0; }
+		var field = AppleDerElement();
+		int position = auxiliary.value;
+		int end = auxiliary.value + auxiliary.length;
+		while (position < end) {
+			if (!field.read(der, position, end)) { return 0; }
+			if ((field.tag == 0x30 || field.tag == 0xA0) && AppleTrustAnchors.matchesServerAuth(der, field.value, field.value + field.length) < 0) { return 0; }
+			position = field.next;
+		}
+		return certificateLength;
+	}
+
+	/* Whether the auxiliary trust admits TLS server authentication: a
+	 * rejection of it, or a trust list without it, leaves the certificate out. */
+	class bool servesTLS(Bytes der, int certificateLength) {
+		if (certificateLength == der.length) { return true; }
+		var auxiliary = AppleDerElement();
+		if (!auxiliary.read(der, certificateLength, der.length)) { return false; }
+		var field = AppleDerElement();
+		int position = auxiliary.value;
+		int end = auxiliary.value + auxiliary.length;
+		bool listed = false;
+		bool trusted = false;
+		bool rejected = false;
+		while (position < end && field.read(der, position, end)) {
+			int matched = AppleTrustAnchors.matchesServerAuth(der, field.value, field.value + field.length);
+			if (field.tag == 0x30) {
+				listed = true;
+				if (matched > 0) { trusted = true; }
+			} else if (field.tag == 0xA0 && matched > 0) {
+				rejected = true;
+			}
+			position = field.next;
+		}
+		return !rejected && (!listed || trusted);
+	}
+
+	/* 1 when an OID list names serverAuth (1.3.6.1.5.5.7.3.1) or
+	 * anyExtendedKeyUsage (2.5.29.37.0), 0 when it does not, -1 when it is
+	 * malformed. */
+	class int matchesServerAuth(Bytes der, int offset, int end) {
+		Bytes serverAuth = Bytes.fromHex("2B06010505070301") ?? Bytes();
+		Bytes anyUsage = Bytes.fromHex("551D2500") ?? Bytes();
+		var oid = AppleDerElement();
+		int position = offset;
+		int matched = 0;
+		while (position < end) {
+			if (!oid.read(der, position, end) || oid.tag != 0x06) { return -1; }
+			if ((oid.length == 8 && der.matchesBytes(oid.value, serverAuth)) || (oid.length == 4 && der.matchesBytes(oid.value, anyUsage))) { matched = 1; }
+			position = oid.next;
+		}
+		return matched;
+	}
+}

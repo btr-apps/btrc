@@ -54,6 +54,7 @@ from .models import (
     NativeStringViewProjection,
     NativeVtableCall,
 )
+from .projections import SafeProjectionImporter
 
 if TYPE_CHECKING:
     from .callbacks import NativeCallbackImporter
@@ -83,6 +84,7 @@ class CNativeImporter:
         self._callback_importer = callbacks
         self._com = com
         self._objc = objc
+        self._safe = SafeProjectionImporter(state, types)
 
     def prepare_record_fields(self, binding):
         self._state.record_private_fields = {}
@@ -2220,6 +2222,9 @@ class CNativeImporter:
             owned_output = self._project_owned_output(declaration, parameter_names)
             copied_input = self._project_copied_input(declaration, parameter_names)
             copied_result = self._project_copied_result(declaration, parameter_names)
+            safe, safe_result = self._safe.project(declaration, parameter_names, signature, resource_result)
+            safe_hidden = safe.hidden if safe is not None else frozenset()
+            safe_texts = {text.parameter_index: text for text in safe.text_parameters} if safe is not None else {}
             borrowed_owner = self._state.borrowed_results.get(declaration.name)
             borrowed_owner_index = -1
             if borrowed_owner is not None:
@@ -2343,10 +2348,17 @@ class CNativeImporter:
                     pointee_native = pointee_native.underlying
                 if pointee_native.qualifiers.is_const:
                     is_const = True
+                span_kind = self._state.span_kinds.pop(key, "")
                 if isinstance(pointee_native, NativeBuiltin) and pointee_native.name == "void":
+                    if span_kind == "span":
+                        raise NativeImportError(
+                            "span-parameters requires a typed element pointer; use byte-span-parameters for void*"
+                        )
                     is_void_pointer = True
                     element_type = ast.TypeExpr(base="unsigned char", is_const=is_const)
                 else:
+                    if span_kind == "bytes":
+                        raise NativeImportError("byte-span-parameters requires a void* or const void* pointer")
                     is_void_pointer = False
                     projected_ptr = self._types.call_type(ptr_native, parameter=True)
                     if projected_ptr.pointer_depth != 1 or projected_ptr.is_array or projected_ptr.base == "__fn_ptr":
@@ -2385,6 +2397,7 @@ class CNativeImporter:
                     is_void_pointer=is_void_pointer,
                     is_const=is_const,
                     nonnull_data=nonnull_data,
+                    overflow_throws=bool(span_kind) and declaration.name not in self._state.realtime,
                 )
                 span_elements[index] = element_type
                 span_lengths.add(len_index)
@@ -2396,8 +2409,17 @@ class CNativeImporter:
             ):
                 name = parameter_names[index]
                 key = f"{declaration.name}.{name}"
-                if owned_output and owned_output.hides(index):
+                if (owned_output and owned_output.hides(index)) or index in safe_hidden:
                     parameters.append(ast.Param(type=ast.TypeExpr(base="void", pointer_depth=1), name=name))
+                    resource_parameters.append("")
+                    borrows.append(False)
+                    transparent.append(False)
+                    continue
+                if index in safe_texts:
+                    # A projected string: no raw pointer, borrow or resource mapping.
+                    parameters.append(
+                        ast.Param(type=ast.TypeExpr(base="string", is_nullable=safe_texts[index].nullable), name=name)
+                    )
                     resource_parameters.append("")
                     borrows.append(False)
                     transparent.append(False)
@@ -2470,6 +2492,22 @@ class CNativeImporter:
                 )
             if bound_parameter >= 0 and (borrows[bound_parameter] or resource_parameters[bound_parameter]):
                 raise NativeImportError("variadic-calls selector cannot carry a resource or borrow mapping")
+            if safe is not None and (
+                callbacks
+                or owned_output
+                or copied_input
+                or copied_result
+                or variadic_arguments
+                or bound_parameter >= 0
+                or borrowed_owner is not None
+                or any(transparent)
+            ):
+                raise NativeImportError(
+                    "safe projections cannot combine with callbacks, owned outputs, copied buffers, "
+                    "borrowed results, variadic calls or transparent unions"
+                )
+            if safe is not None and (span_lengths | set(span_by_ptr)) & safe_hidden:
+                raise NativeImportError("a span parameter cannot also be an output or text output")
             if any(transparent) and (
                 callbacks
                 or owned_output
@@ -2494,6 +2532,7 @@ class CNativeImporter:
                 if index != bound_parameter
                 and index not in callback_contexts
                 and index not in span_lengths
+                and index not in safe_hidden
                 and not (owned_output and owned_output.hides(index))
             ]
             imported = ast.FunctionDecl(
@@ -2504,6 +2543,8 @@ class CNativeImporter:
                 if owned_output
                 else ast.TypeExpr(base="string" if copied_result.kind == "string" else "Bytes", is_nullable=True)
                 if copied_result
+                else safe_result
+                if safe is not None
                 else self._types.resource_call_type(signature.return_type, resource_result),
                 params=[parameters[index] for index in visible],
                 body=None,
@@ -2534,6 +2575,7 @@ class CNativeImporter:
                 copied_input=copied_input,
                 transparent_parameters=tuple(transparent[index] for index in visible),
                 span_parameters=tuple(span_by_ptr[index] for index in sorted(span_by_ptr)),
+                safe_projection=safe,
             )
             if any(getattr(callback, "registration_contexts", ()) for callback in callbacks):
                 # A stored C registration returns its managed registration; the

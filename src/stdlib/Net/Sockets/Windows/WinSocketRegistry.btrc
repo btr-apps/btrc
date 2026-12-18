@@ -1,0 +1,866 @@
+//! The Winsock socket registry behind Library.Net.Sockets on Windows.
+//!
+//! Callers hold generation-tagged tokens, never a `SOCKET`. One lock protects
+//! publication, pending network events and borrower counts, and no caller
+//! holds it across a network wait, a name lookup or a connection. A token
+//! that another thread closes stays usable until its last borrower returns,
+//! and closing wakes every wait on it. Winsock starts with the first socket
+//! or lookup and stops again when none is open.
+//!
+//! `Windows/Winsock.h` only selects SDK declarations, builds `sockaddr_in`
+//! records and keeps the event handles `WaitForMultipleObjects` needs in one
+//! array; every decision is here.
+
+import Library.Core.Collections.Vector;
+import Library.System.Concurrency.ConcurrentQueue;
+
+/// Registry limits, slot states and the readiness bits callers pass.
+enum {
+	WIN_SOCKET_SLOTS = 1024, WIN_SOCKET_SLOT_BITS = 10, WIN_SOCKET_LAST_GENERATION = 1048575,
+	WIN_SOCKET_MAX_WAIT = 64,
+	WIN_SOCKET_FREE = 0, WIN_SOCKET_OPEN = 1, WIN_SOCKET_CLOSING = 2, WIN_SOCKET_RETIRED = 3, WIN_SOCKET_RESERVED = 4,
+	WIN_SOCKET_READABLE = 1, WIN_SOCKET_WRITABLE = 4, WIN_SOCKET_EXCEPTION = 8,
+	WIN_SOCKET_LISTENER = 0, WIN_SOCKET_CLIENT = 1, WIN_SOCKET_DATAGRAM = 2,
+	/// A transfer or accept that the socket cannot take now.
+	WIN_SOCKET_WOULD_BLOCK = -1,
+	/// A transfer or accept that failed.
+	WIN_SOCKET_FAILED = -2
+};
+
+/// Registry failures that are not Winsock errors. They map to errno values.
+enum {
+	WIN_SOCKET_INVALID = -1, WIN_SOCKET_BAD_TOKEN = -2, WIN_SOCKET_NO_MEMORY = -3, WIN_SOCKET_LIMIT = -4,
+	WIN_SOCKET_CANCELLED = -5, WIN_SOCKET_TIMED_OUT = -6, WIN_SOCKET_NOT_CONNECTED = -7
+};
+
+/// Winsock values MinGW headers may lack, with the values of the Windows ABI.
+enum {
+	/// `TCP_MAXRT` from ws2ipdef.h.
+	WIN_SOCKET_TCP_MAXRT = 5,
+	/// `TCP_KEEPCNT` from ws2ipdef.h (Windows 10 1709 and later).
+	WIN_SOCKET_TCP_KEEPCNT = 16
+};
+
+/// One slot: a published socket, its generation and its pending events.
+class WinSocketSlot {
+	public SOCKET socket = INVALID_SOCKET;
+	public int generation = 0;
+	public int state = WIN_SOCKET_FREE;
+	public bool listener = false;
+	public int borrowers = 0;
+	public int pending = 0;
+
+	public WinSocketSlot() {}
+}
+
+/// Guards the one-time creation of the process registry.
+static Atomic<int> btrcWinSocketRegistryGate;
+
+/// The process's Winsock sockets, addressed by token.
+class WinSocketRegistry {
+	private class WinSocketRegistry? _shared = null;
+
+	private MutexLock lock;
+	private BtrcWinSocketEvents events;
+	private Vector<WinSocketSlot> slots = [];
+	private int live = 0;
+	private int opening = 0;
+	private int startups = 0;
+	private int cleanups = 0;
+	private int cursor = 0;
+
+	private WinSocketRegistry() {
+		self.lock = MutexLock();
+		var table = btrcWinSocketEventsOpen();
+		if (table == null) { throw "Winsock registry out of memory"; }
+		self.events = table;
+		for (int index = 0; index < WIN_SOCKET_SLOTS; index++) { self.slots.push(WinSocketSlot()); }
+	}
+
+	/// The registry of this process, created on first use.
+	class WinSocketRegistry shared() {
+		while (btrcWinSocketRegistryGate.exchange(1, MemoryOrder.ACQUIRE) != 0) {}
+		try {
+			var registry = WinSocketRegistry._shared;
+			if (registry == null) {
+				registry = WinSocketRegistry();
+				WinSocketRegistry._shared = registry;
+			}
+			return registry;
+		} finally {
+			btrcWinSocketRegistryGate.store(0, MemoryOrder.RELEASE);
+		}
+	}
+
+	// ---- errors ----
+
+	/// The POSIX errno a Winsock, Win32 or registry error means.
+	class int errnoFor(int error) {
+		if (error == WIN_SOCKET_INVALID) { return EINVAL; }
+		if (error == WIN_SOCKET_BAD_TOKEN) { return EBADF; }
+		if (error == WIN_SOCKET_NO_MEMORY) { return ENOMEM; }
+		if (error == WIN_SOCKET_LIMIT) { return EMFILE; }
+		if (error == WIN_SOCKET_CANCELLED) { return ECANCELED; }
+		if (error == WIN_SOCKET_TIMED_OUT) { return ETIMEDOUT; }
+		if (error == WIN_SOCKET_NOT_CONNECTED) { return ENOTCONN; }
+		if (error == WSAEINTR) { return EINTR; }
+		if (error == WSAEBADF) { return EBADF; }
+		if (error == WSAEACCES) { return EACCES; }
+		if (error == WSAEFAULT) { return EFAULT; }
+		if (error == WSAEINVAL) { return EINVAL; }
+		if (error == WSAEMFILE) { return EMFILE; }
+		if (error == WSAEWOULDBLOCK) { return EWOULDBLOCK; }
+		if (error == WSAEINPROGRESS) { return EINPROGRESS; }
+		if (error == WSAEALREADY) { return EALREADY; }
+		if (error == WSAENOTSOCK) { return ENOTSOCK; }
+		if (error == WSAEDESTADDRREQ) { return EDESTADDRREQ; }
+		if (error == WSAEMSGSIZE) { return EMSGSIZE; }
+		if (error == WSAEPROTOTYPE) { return EPROTOTYPE; }
+		if (error == WSAENOPROTOOPT) { return ENOPROTOOPT; }
+		if (error == WSAEPROTONOSUPPORT) { return EPROTONOSUPPORT; }
+		if (error == WSAEOPNOTSUPP) { return EOPNOTSUPP; }
+		if (error == WSAEAFNOSUPPORT) { return EAFNOSUPPORT; }
+		if (error == WSAEADDRINUSE) { return EADDRINUSE; }
+		if (error == WSAEADDRNOTAVAIL) { return EADDRNOTAVAIL; }
+		if (error == WSAENETDOWN) { return ENETDOWN; }
+		if (error == WSAENETUNREACH) { return ENETUNREACH; }
+		if (error == WSAENETRESET) { return ENETRESET; }
+		if (error == WSAECONNABORTED) { return ECONNABORTED; }
+		if (error == WSAECONNRESET) { return ECONNRESET; }
+		if (error == WSAENOBUFS) { return ENOBUFS; }
+		if (error == WSAEISCONN) { return EISCONN; }
+		if (error == WSAENOTCONN) { return ENOTCONN; }
+		// A send after shutdown(SD_SEND) is POSIX's EPIPE.
+		if (error == WSAESHUTDOWN) { return EPIPE; }
+		if (error == WSAETIMEDOUT) { return ETIMEDOUT; }
+		if (error == WSAECONNREFUSED) { return ECONNREFUSED; }
+		if (error == WSAEHOSTUNREACH) { return EHOSTUNREACH; }
+		if (error == WSAEPROCLIM) { return EAGAIN; }
+		if (error == WSASYSNOTREADY || error == WSAVERNOTSUPPORTED || error == WSANOTINITIALISED) { return ENETDOWN; }
+		if (error == ERROR_ACCESS_DENIED) { return EACCES; }
+		if (error == ERROR_INVALID_HANDLE) { return EBADF; }
+		if (error == ERROR_INVALID_PARAMETER) { return EINVAL; }
+		if (error == ERROR_NOT_ENOUGH_MEMORY || error == ERROR_OUTOFMEMORY) { return ENOMEM; }
+		if (error == ERROR_MOD_NOT_FOUND || error == ERROR_PROC_NOT_FOUND) { return ENOSYS; }
+		return EIO;
+	}
+
+	/// The system's text for an errno value.
+	class string describe(int code) { return strerror(code) ?? f"error {code}"; }
+
+	// `SIO_KEEPALIVE_VALS` and `SIO_UDP_CONNRESET`, `_WSAIOW(IOC_VENDOR, 4)`
+	// and `_WSAIOW(IOC_VENDOR, 12)`, which MinGW headers may lack.
+	private class DWORD keepAliveControl() { return (DWORD)0x98000004u; }
+
+	private class DWORD connectionResetControl() { return (DWORD)0x9800000Cu; }
+
+	private class bool retry(int error) { return error == WSAEWOULDBLOCK || error == WSAEINTR; }
+
+	// ---- startup and slots ----
+
+	// Winsock stays started while an operation opens a socket or resolves a
+	// name, even if another thread closes the last published token meanwhile.
+	private int begin() {
+		int error = 0;
+		self.lock.lock();
+		if (self.live == 0 && self.opening == 0) {
+			var started = WSAStartup((WORD)0x0202);
+			error = started.0;
+			if (error == 0) { self.startups++; }
+		}
+		if (error == 0) { self.opening++; }
+		self.lock.unlock();
+		return error;
+	}
+
+	private void cleanupLocked() {
+		if (self.live == 0 && self.opening == 0) {
+			WSACleanup();
+			self.cleanups++;
+		}
+	}
+
+	private void end() {
+		self.lock.lock();
+		self.opening--;
+		self.cleanupLocked();
+		self.lock.unlock();
+	}
+
+	// A slot claimed for a socket that is not published yet; its event can
+	// be created and waited on before the token exists.
+	private int reserveLocked() {
+		for (int step = 0; step < WIN_SOCKET_SLOTS; step++) {
+			int index = (self.cursor + step) & (WIN_SOCKET_SLOTS - 1);
+			var slot = self.slots.get(index);
+			if (slot.state != WIN_SOCKET_FREE) { continue; }
+			self.cursor = (index + 1) & (WIN_SOCKET_SLOTS - 1);
+			slot.state = WIN_SOCKET_RESERVED;
+			return index;
+		}
+		return -1;
+	}
+
+	private int admitLocked(int index, SOCKET socket, bool listener) {
+		var slot = self.slots.get(index);
+		slot.generation++;
+		slot.socket = socket;
+		slot.state = WIN_SOCKET_OPEN;
+		slot.listener = listener;
+		slot.borrowers = 0;
+		slot.pending = 0;
+		self.live++;
+		return (slot.generation << WIN_SOCKET_SLOT_BITS) | index;
+	}
+
+	private int lookupLocked(int token) {
+		if (token < WIN_SOCKET_SLOTS) { return -1; }
+		int index = token & (WIN_SOCKET_SLOTS - 1);
+		var slot = self.slots.get(index);
+		if (slot.state != WIN_SOCKET_OPEN || slot.generation != (token >> WIN_SOCKET_SLOT_BITS)) { return -1; }
+		return index;
+	}
+
+	private void finishLocked(int index) {
+		var slot = self.slots.get(index);
+		if (slot.socket != INVALID_SOCKET) { closesocket(slot.socket); }
+		btrcWinSocketEventClose(self.events, index);
+		slot.socket = INVALID_SOCKET;
+		slot.pending = 0;
+		slot.state = slot.generation >= WIN_SOCKET_LAST_GENERATION ? WIN_SOCKET_RETIRED : WIN_SOCKET_FREE;
+		self.live--;
+		self.cleanupLocked();
+	}
+
+	private int borrow(int token) {
+		self.lock.lock();
+		int index = self.lookupLocked(token);
+		if (index >= 0) { self.slots.get(index).borrowers++; }
+		self.lock.unlock();
+		return index;
+	}
+
+	private void giveBack(int index) {
+		self.lock.lock();
+		var slot = self.slots.get(index);
+		slot.borrowers--;
+		if (slot.state == WIN_SOCKET_CLOSING && slot.borrowers == 0) { self.finishLocked(index); }
+		self.lock.unlock();
+	}
+
+	/// Closes a token. A borrower still using it keeps the socket until it
+	/// returns; every wait on it wakes.
+	///
+	/// @returns 0, or -1 for an unknown token
+	public int close(int token) {
+		self.lock.lock();
+		int index = self.lookupLocked(token);
+		if (index >= 0) {
+			self.slots.get(index).state = WIN_SOCKET_CLOSING;
+			// A full wait set has room only for the network events, so the
+			// close wakes waiters through that event.
+			btrcWinSocketEventSignal(self.events, index);
+			if (self.slots.get(index).borrowers == 0) { self.finishLocked(index); }
+		}
+		self.lock.unlock();
+		return index >= 0 ? 0 : -1;
+	}
+
+	// ---- waits ----
+
+	// Single-token waits consume the pending events they asked for. FD_CLOSE
+	// stays pending for every borrower, including waits for write readiness.
+	private int wantedEvents(int index, int events) {
+		int bits = FD_CLOSE;
+		if ((events & WIN_SOCKET_READABLE) != 0) { bits |= self.slots.get(index).listener ? FD_ACCEPT : FD_READ; }
+		if ((events & WIN_SOCKET_WRITABLE) != 0) { bits |= FD_WRITE; }
+		return bits;
+	}
+
+	private class unsigned long long deadlineAfter(int milliseconds) {
+		return GetTickCount64() + (unsigned long long)(milliseconds > 0 ? milliseconds : 0);
+	}
+
+	private class int remaining(unsigned long long deadline) {
+		unsigned long long now = GetTickCount64();
+		return now >= deadline ? 0 : (int)(deadline - now);
+	}
+
+	/// Waits until one token is ready for `events` or the time runs out.
+	///
+	/// @returns 1 when ready, 0 at the timeout, -1 when the token is unknown,
+	/// closed meanwhile or the wait failed
+	public int wait(int token, int events, int milliseconds) {
+		int index = self.borrow(token);
+		if (index < 0) { return -1; }
+		var slot = self.slots.get(index);
+		int asked = self.wantedEvents(index, events);
+		unsigned long long deadline = WinSocketRegistry.deadlineAfter(milliseconds);
+		int waiting[1];
+		waiting[0] = index;
+		int error = 0;
+		int ready = 0;
+		bool collect = false;
+		while (true) {
+			self.lock.lock();
+			if (slot.state != WIN_SOCKET_OPEN) {
+				error = WIN_SOCKET_CANCELLED;
+			} else {
+				if (collect) {
+					var happened = btrcWinSocketEventCollect(self.events, index, slot.socket);
+					error = happened.0;
+					if (error == 0) { slot.pending |= happened.1; }
+				}
+				ready = slot.pending & asked;
+				slot.pending &= ~(ready & ~FD_CLOSE);
+			}
+			self.lock.unlock();
+			if (error != 0 || ready != 0) { break; }
+			int left = WinSocketRegistry.remaining(deadline);
+			if (left == 0) { break; }
+			var waited = btrcWinSocketEventWait(self.events, Span(waiting), (DWORD)left);
+			error = (int)waited.0;
+			if (error != 0) { break; }
+			collect = waited.1 == 0;
+		}
+		self.giveBack(index);
+		if (error != 0) { return -1; }
+		return ready != 0 ? 1 : 0;
+	}
+
+	/// Waits until any of up to 64 tokens is ready.
+	///
+	/// One socket may appear several times with different masks; each entry
+	/// gets its own result. A peer that closed or failed counts as readable.
+	///
+	/// @param masks per token: 1 readable, 4 writable, or both
+	/// @param milliseconds how long to wait; negative waits without limit
+	/// @param observed per token, the readiness found; may be empty
+	/// @returns how many entries are ready, 0 at the timeout, -1 on failure
+	/// or for an unknown token (whose entry reports readable)
+	public int waitReady(Span<const int> tokens, Span<const int> masks, int milliseconds, Span<int> observed) {
+		int count = (int)tokens.length;
+		if (count <= 0) { return 0; }
+		if (count > WIN_SOCKET_MAX_WAIT || (int)masks.length < count) { return -1; }
+		observed.fill(0);
+		int pinned[64];
+		int first[64];
+		int wanted[64];
+		int interest[64];
+		int pending[64];
+		int level[64];
+		int waiting[64];
+		SOCKET sockets[64];
+		// Borrow every slot before probing. A concurrent close may invalidate
+		// a token but cannot release its socket or event until this returns.
+		self.lock.lock();
+		for (int i = 0; i < count; i++) {
+			int index = self.lookupLocked(tokens.getOr((size_t)i, -1));
+			if (index < 0) {
+				self.lock.unlock();
+				observed.trySet((size_t)i, WIN_SOCKET_READABLE);
+				return -1;
+			}
+			pinned[i] = index;
+		}
+		for (int i = 0; i < count; i++) { self.slots.get(pinned[i]).borrowers++; }
+		self.lock.unlock();
+		int waitCount = 0;
+		for (int i = 0; i < count; i++) {
+			wanted[i] = self.wantedEvents(pinned[i], masks.getOr((size_t)i, 0));
+			first[i] = i;
+			for (int j = 0; j < i; j++) {
+				if (pinned[j] == pinned[i]) {
+					first[i] = j;
+					break;
+				}
+			}
+			if (first[i] != i) {
+				interest[first[i]] |= wanted[i];
+			} else {
+				interest[i] = wanted[i];
+				waiting[waitCount] = pinned[i];
+				waitCount++;
+			}
+		}
+		unsigned long long deadline = WinSocketRegistry.deadlineAfter(milliseconds);
+		int result = 0;
+		int error = 0;
+		while (true) {
+			result = self.probe(Span(pinned), Span(first), Span(wanted), Span(interest), Span(pending), Span(level), Span(sockets), masks, count, observed);
+			if (result > 0 || milliseconds == 0) { break; }
+			int left = milliseconds < 0 ? -1 : WinSocketRegistry.remaining(deadline);
+			if (left == 0) { break; }
+			var waited = btrcWinSocketEventWait(self.events, Span(waiting).slice((size_t)0, (size_t)waitCount), (DWORD)left);
+			error = (int)waited.0;
+			if (error != 0 || waited.1 < 0) { break; }
+		}
+		for (int i = 0; i < count; i++) { self.giveBack(pinned[i]); }
+		return error == 0 ? result : -1;
+	}
+
+	// Collects each distinct socket's network events, then asks WSAPoll for
+	// level readiness, since an event already consumed by another waiter
+	// must still show a socket that has data.
+	private int probe(Span<int> pinned, Span<int> first, Span<int> wanted, Span<int> interest, Span<int> pending, Span<int> level, Span<SOCKET> sockets, Span<const int> masks, int count, Span<int> observed) {
+		for (int i = 0; i < count; i++) {
+			if (first[i] != i) { continue; }
+			int index = pinned[i];
+			var slot = self.slots.get(index);
+			self.lock.lock();
+			if (slot.state == WIN_SOCKET_OPEN) {
+				var happened = btrcWinSocketEventCollect(self.events, index, slot.socket);
+				if (happened.0 == 0) { slot.pending |= happened.1; }
+				pending[i] = slot.pending & interest[i];
+				// Consume the observed events under the same lock. An event
+				// arriving during the poll survives for the next waiter.
+				slot.pending &= ~(pending[i] & ~FD_CLOSE);
+				sockets[i] = slot.socket;
+			} else {
+				pending[i] = FD_CLOSE;
+				sockets[i] = INVALID_SOCKET;
+			}
+			self.lock.unlock();
+		}
+		int polled = self.pollLevels(first, interest, level, sockets, count);
+		int ready = 0;
+		for (int i = 0; i < count; i++) {
+			int owner = first[i];
+			int requested = masks.getOr((size_t)i, 0);
+			int found = pending[owner] & wanted[i];
+			int mask = 0;
+			if ((found & (FD_READ | FD_ACCEPT | FD_CLOSE)) != 0) { mask |= WIN_SOCKET_READABLE; }
+			if ((found & FD_WRITE) != 0) { mask |= WIN_SOCKET_WRITABLE; }
+			if (polled > 0) {
+				// A socket is polled once, even when several entries watch it
+				// with different masks. Errors always wake the reader.
+				mask |= level[owner] & requested & (WIN_SOCKET_READABLE | WIN_SOCKET_WRITABLE);
+				if ((level[owner] & WIN_SOCKET_EXCEPTION) != 0) { mask |= WIN_SOCKET_READABLE; }
+			}
+			observed.trySet((size_t)i, mask);
+			if (mask != 0) { ready++; }
+		}
+		return ready;
+	}
+
+	// Level readiness of each distinct open socket, without waiting. One
+	// WSAPoll covers the set; when Winsock refuses a set that mixes
+	// providers (an AF_UNIX socket and a TCP one), each socket is polled
+	// alone.
+	private int pollLevels(Span<int> first, Span<int> interest, Span<int> level, Span<SOCKET> sockets, int count) {
+		WSAPOLLFD probes[64];
+		int owners[64];
+		int active = 0;
+		for (int i = 0; i < count; i++) {
+			level[i] = 0;
+			if (first[i] != i || sockets[i] == INVALID_SOCKET) { continue; }
+			int events = 0;
+			if ((interest[i] & (FD_READ | FD_ACCEPT)) != 0) { events |= POLLRDNORM; }
+			if ((interest[i] & FD_WRITE) != 0) { events |= POLLWRNORM; }
+			probes[active].fd = sockets[i];
+			probes[active].events = (short)events;
+			probes[active].revents = (short)0;
+			owners[active] = i;
+			active++;
+		}
+		if (active == 0) { return 0; }
+		int polled = WSAPoll(Span(probes).slice((size_t)0, (size_t)active), 0);
+		if (polled < 0) {
+			polled = 0;
+			for (int n = 0; n < active; n++) {
+				probes[n].revents = (short)0;
+				if (WSAPoll(Span(probes).slice((size_t)n, (size_t)1), 0) > 0) { polled++; }
+			}
+		}
+		if (polled <= 0) { return polled; }
+		for (int n = 0; n < active; n++) {
+			int revents = (int)probes[n].revents;
+			int found = 0;
+			if ((revents & POLLRDNORM) != 0) { found |= WIN_SOCKET_READABLE; }
+			if ((revents & POLLWRNORM) != 0) { found |= WIN_SOCKET_WRITABLE; }
+			if ((revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) { found |= WIN_SOCKET_EXCEPTION; }
+			level[owners[n]] = found;
+		}
+		return polled;
+	}
+
+	// ---- opening ----
+
+	private int setOption(SOCKET socket, bool tcp, int option, int value) {
+		int values[1];
+		values[0] = value;
+		if (setsockopt(socket, tcp ? IPPROTO_TCP : SOL_SOCKET, option, Span(values).asBytes()) == SOCKET_ERROR) { return WSAGetLastError(); }
+		return 0;
+	}
+
+	// Waits on the slot's event for FD_CONNECT. Returns 0 or the error.
+	private int connectTo(SOCKET socket, int index, unsigned int host, int port, int milliseconds) {
+		int error = btrcWinSocketEventSelect(self.events, index, socket, FD_CONNECT | FD_READ | FD_WRITE | FD_CLOSE);
+		if (error != 0) { return error; }
+		error = btrcWinSocketConnectIPv4(socket, host, port) == SOCKET_ERROR ? WSAGetLastError() : 0;
+		if (!WinSocketRegistry.retry(error) && error != WSAEINPROGRESS) { return error; }
+		unsigned long long deadline = WinSocketRegistry.deadlineAfter(milliseconds);
+		int waiting[1];
+		waiting[0] = index;
+		while (true) {
+			var waited = btrcWinSocketEventWait(self.events, Span(waiting), (DWORD)WinSocketRegistry.remaining(deadline));
+			if (waited.0 != 0) { return (int)waited.0; }
+			if (waited.1 < 0) { return WIN_SOCKET_TIMED_OUT; }
+			var happened = btrcWinSocketEventCollect(self.events, index, socket);
+			if (happened.0 != 0) { return happened.0; }
+			if ((happened.1 & FD_CONNECT) != 0) { return happened.2; }
+			if (WinSocketRegistry.remaining(deadline) == 0) { break; }
+		}
+		return WIN_SOCKET_TIMED_OUT;
+	}
+
+	// Consumes the socket (which may be INVALID_SOCKET after a failure) and
+	// the opening reference. A listener is already bound; only an outgoing
+	// stream connects first.
+	//
+	// Returns the token, or -errno.
+	private int publish(SOCKET socket, int failure, bool listener, bool client, unsigned int host, int port, int milliseconds) {
+		int error = failure;
+		int index = -1;
+		if (error == 0) {
+			self.lock.lock();
+			index = self.reserveLocked();
+			self.lock.unlock();
+			if (index < 0) { error = WIN_SOCKET_LIMIT; }
+		}
+		if (error == 0) { error = (int)btrcWinSocketEventCreate(self.events, index); }
+		if (error == 0 && client) { error = self.connectTo(socket, index, host, port, milliseconds); }
+		if (error == 0) {
+			int bits = listener ? (FD_ACCEPT | FD_CLOSE) : (FD_READ | FD_WRITE | FD_CLOSE);
+			error = btrcWinSocketEventSelect(self.events, index, socket, bits);
+		}
+		int token = -1;
+		self.lock.lock();
+		if (error == 0) {
+			token = self.admitLocked(index, socket, listener);
+		} else if (index >= 0) {
+			btrcWinSocketEventClose(self.events, index);
+			self.slots.get(index).state = WIN_SOCKET_FREE;
+		}
+		self.lock.unlock();
+		if (error != 0 && socket != INVALID_SOCKET) { closesocket(socket); }
+		self.end();
+		return error == 0 ? token : -WinSocketRegistry.errnoFor(error);
+	}
+
+	/// Opens and publishes a socket: a listener on `host:port`, a stream
+	/// connected to it within `milliseconds`, or a datagram socket bound to
+	/// it. Listeners and datagram sockets take the address exclusively.
+	///
+	/// @param kind 0 listener, 1 client stream, 2 datagram
+	/// @returns the token, or -errno
+	public int open(long long host, int port, int kind, int backlog, int milliseconds) {
+		bool client = kind == WIN_SOCKET_CLIENT;
+		bool datagram = kind == WIN_SOCKET_DATAGRAM;
+		if (port < 0 || port > 65535 || (client && port == 0) || (kind == WIN_SOCKET_LISTENER && backlog < 1)) {
+			return -WinSocketRegistry.errnoFor(WIN_SOCKET_INVALID);
+		}
+		int error = self.begin();
+		if (error != 0) { return -WinSocketRegistry.errnoFor(error); }
+		unsigned int address = (unsigned int)(host & 0xFFFFFFFFLL);
+		SOCKET socket = WSASocketW(AF_INET, datagram ? SOCK_DGRAM : SOCK_STREAM, datagram ? IPPROTO_UDP : IPPROTO_TCP, null, (GROUP)0, (DWORD)WSA_FLAG_NO_HANDLE_INHERIT);
+		if (socket == INVALID_SOCKET) { error = WSAGetLastError(); }
+		if (error == 0 && !client) {
+			if (datagram) {
+				// An ICMP port unreachable must not fail the next receive.
+				int report[1];
+				report[0] = 0;
+				btrcWinSocketControl(socket, WinSocketRegistry.connectionResetControl(), Span(report).asBytes());
+			} else {
+				error = self.setOption(socket, false, SO_EXCLUSIVEADDRUSE, 1);
+			}
+			if (error == 0 && btrcWinSocketBindIPv4(socket, address, port) == SOCKET_ERROR) { error = WSAGetLastError(); }
+			if (error == 0 && kind == WIN_SOCKET_LISTENER && listen(socket, backlog) == SOCKET_ERROR) { error = WSAGetLastError(); }
+		}
+		return self.publish(socket, error, kind == WIN_SOCKET_LISTENER, client, address, port, milliseconds);
+	}
+
+	/// Publishes a socket made elsewhere, such as an AF_UNIX socket, after
+	/// clearing its inherit flag. The registry owns it from here, also on
+	/// failure.
+	///
+	/// @returns the token, or -errno
+	public int adoptNative(SOCKET socket, bool listener) {
+		int error = self.begin();
+		if (error != 0) {
+			closesocket(socket);
+			return -WinSocketRegistry.errnoFor(error);
+		}
+		error = btrcWinSocketKeepPrivate(socket);
+		return self.publish(socket, error, listener, false, 0u, 0, 0);
+	}
+
+	/// Accepts one waiting connection of a listener without publishing it.
+	///
+	/// @returns the new socket, which the caller owns, or `INVALID_SOCKET`
+	public SOCKET acceptNative(int listener) {
+		int index = self.borrow(listener);
+		if (index < 0) { return INVALID_SOCKET; }
+		var slot = self.slots.get(index);
+		SOCKET accepted = slot.listener ? btrcWinSocketAcceptAny(slot.socket) : INVALID_SOCKET;
+		self.giveBack(index);
+		return accepted;
+	}
+
+	/// Accepts and publishes one waiting connection.
+	///
+	/// @param peer receives the peer's host-order IPv4 address at 0
+	/// @returns the token, `WIN_SOCKET_WOULD_BLOCK` when none is waiting, or
+	/// `WIN_SOCKET_FAILED`
+	public int accept(int listener, Span<long long> peer) {
+		peer.trySet((size_t)0, 0LL);
+		int index = self.borrow(listener);
+		if (index < 0) { return WIN_SOCKET_FAILED; }
+		var slot = self.slots.get(index);
+		if (!slot.listener) {
+			self.giveBack(index);
+			return WIN_SOCKET_FAILED;
+		}
+		var accepted = btrcWinSocketAcceptIPv4(slot.socket);
+		if (accepted.0 == INVALID_SOCKET) {
+			int error = WSAGetLastError();
+			self.giveBack(index);
+			// A peer may reset a pending connection before it is accepted.
+			if (WinSocketRegistry.retry(error) || error == WSAECONNRESET) { return WIN_SOCKET_WOULD_BLOCK; }
+			return WIN_SOCKET_FAILED;
+		}
+		int token = self.adoptNative(accepted.0, false);
+		self.giveBack(index);
+		if (token < 0) { return WIN_SOCKET_FAILED; }
+		peer.trySet((size_t)0, (long long)accepted.1);
+		return token;
+	}
+
+	/// The local port of a token.
+	///
+	/// @returns the port, or -1
+	public int localPort(int token) {
+		int index = self.borrow(token);
+		if (index < 0) { return -1; }
+		var port = btrcWinSocketPortIPv4(self.slots.get(index).socket);
+		self.giveBack(index);
+		return port.0 == 0 ? port.1 : -1;
+	}
+
+	/// Two connected loopback TCP streams.
+	///
+	/// @returns the two tokens, or null
+	public Vector<int>? pair() {
+		int listener = self.open(0x7F000001LL, 0, WIN_SOCKET_LISTENER, 1, 0);
+		if (listener < 0) { return null; }
+		int port = self.localPort(listener);
+		if (port < 1) {
+			self.close(listener);
+			return null;
+		}
+		int client = self.open(0x7F000001LL, port, WIN_SOCKET_CLIENT, 0, 5000);
+		if (client < 0) {
+			self.close(listener);
+			return null;
+		}
+		long long peer[1];
+		int accepted = -1;
+		for (int attempt = 0; attempt < 10; attempt++) {
+			int status = self.accept(listener, Span(peer));
+			if (status >= 0) {
+				accepted = status;
+				break;
+			}
+			if (status != WIN_SOCKET_WOULD_BLOCK) { break; }
+			if (self.wait(listener, WIN_SOCKET_READABLE, 1000) <= 0) { break; }
+		}
+		self.close(listener);
+		if (accepted < 0) {
+			self.close(client);
+			return null;
+		}
+		return [client, accepted];
+	}
+
+	/// The distinct IPv4 addresses of a host, in the resolver's order.
+	///
+	/// @returns at most `capacity` host-order addresses; empty when the name
+	/// does not resolve
+	public Vector<long long> resolve(string host, int capacity) {
+		Vector<long long> found = [];
+		if (host == null || host.isEmpty() || capacity <= 0) { return found; }
+		if (self.begin() != 0) { return found; }
+		unsigned int raw[128];
+		int count = btrcWinSocketResolveIPv4(host, Span(raw));
+		self.end();
+		for (int index = 0; index < count && found.length < capacity; index++) {
+			long long address = (long long)raw[index];
+			if (!found.contains(address)) { found.push(address); }
+		}
+		return found;
+	}
+
+	// ---- transfers ----
+
+	/// One receive without waiting on a connected stream.
+	///
+	/// @returns the byte count (0 when the peer closed),
+	/// `WIN_SOCKET_WOULD_BLOCK` or `WIN_SOCKET_FAILED`
+	public int receiveStream(int token, Span<uint8_t> buffer) {
+		if (buffer.length == 0) { return WIN_SOCKET_FAILED; }
+		int index = self.borrow(token);
+		if (index < 0) { return WIN_SOCKET_FAILED; }
+		var slot = self.slots.get(index);
+		if (slot.listener) {
+			self.giveBack(index);
+			return WIN_SOCKET_FAILED;
+		}
+		int count = recv(slot.socket, buffer, 0);
+		int error = count < 0 ? WSAGetLastError() : 0;
+		self.giveBack(index);
+		return WinSocketRegistry.transferred(count, error);
+	}
+
+	/// One send without waiting on a connected stream.
+	///
+	/// @returns the bytes sent, `WIN_SOCKET_WOULD_BLOCK` or
+	/// `WIN_SOCKET_FAILED`
+	public int sendStream(int token, Span<const uint8_t> data) {
+		if (data.length == 0) { return WIN_SOCKET_FAILED; }
+		int index = self.borrow(token);
+		if (index < 0) { return WIN_SOCKET_FAILED; }
+		var slot = self.slots.get(index);
+		if (slot.listener) {
+			self.giveBack(index);
+			return WIN_SOCKET_FAILED;
+		}
+		int count = send(slot.socket, data, 0);
+		int error = count < 0 ? WSAGetLastError() : 0;
+		self.giveBack(index);
+		return WinSocketRegistry.transferred(count, error);
+	}
+
+	/// One datagram to `host:port` without waiting.
+	///
+	/// @returns the bytes sent, `WIN_SOCKET_WOULD_BLOCK` or
+	/// `WIN_SOCKET_FAILED`
+	public int sendTo(int token, Span<const uint8_t> data, long long host, int port) {
+		if (port < 0 || port > 65535) { return WIN_SOCKET_FAILED; }
+		int index = self.borrow(token);
+		if (index < 0) { return WIN_SOCKET_FAILED; }
+		int count = btrcWinSocketSendToIPv4(self.slots.get(index).socket, data, (unsigned int)(host & 0xFFFFFFFFLL), port);
+		int error = count < 0 ? WSAGetLastError() : 0;
+		self.giveBack(index);
+		return WinSocketRegistry.transferred(count, error);
+	}
+
+	/// One datagram without waiting.
+	///
+	/// @param peer receives the sender's host-order address at 0 and its port
+	/// at 1
+	/// @returns the byte count, `WIN_SOCKET_WOULD_BLOCK` or
+	/// `WIN_SOCKET_FAILED`
+	public int receiveFrom(int token, Span<uint8_t> buffer, Span<long long> peer) {
+		peer.fill(0LL);
+		if (buffer.length == 0) { return WIN_SOCKET_FAILED; }
+		int index = self.borrow(token);
+		if (index < 0) { return WIN_SOCKET_FAILED; }
+		var received = btrcWinSocketReceiveFromIPv4(self.slots.get(index).socket, buffer);
+		int error = received.0 < 0 ? WSAGetLastError() : 0;
+		self.giveBack(index);
+		if (received.0 >= 0) {
+			peer.trySet((size_t)0, (long long)received.1);
+			peer.trySet((size_t)1, (long long)received.2);
+		}
+		return WinSocketRegistry.transferred(received.0, error);
+	}
+
+	private class int transferred(int count, int error) {
+		if (count >= 0) { return count; }
+		return WinSocketRegistry.retry(error) ? WIN_SOCKET_WOULD_BLOCK : WIN_SOCKET_FAILED;
+	}
+
+	// ---- options and state ----
+
+	/// Shuts down the sending side.
+	///
+	/// @returns 0, or -1
+	public int shutdownSend(int token) {
+		int index = self.borrow(token);
+		if (index < 0) { return -1; }
+		int status = shutdown(self.slots.get(index).socket, SD_SEND);
+		self.giveBack(index);
+		return status == SOCKET_ERROR ? -1 : 0;
+	}
+
+	/// Sets one integer option: `TCP_NODELAY`, `TCP_MAXRT` and `TCP_KEEPCNT`
+	/// at the TCP level, any other at the socket level.
+	///
+	/// @returns 0, or -1
+	public int option(int token, int name, int value) {
+		int index = self.borrow(token);
+		if (index < 0) { return -1; }
+		bool tcp = name == TCP_NODELAY || name == WIN_SOCKET_TCP_MAXRT || name == WIN_SOCKET_TCP_KEEPCNT;
+		int error = self.setOption(self.slots.get(index).socket, tcp, name, value);
+		self.giveBack(index);
+		return error == 0 ? 0 : -1;
+	}
+
+	/// Turns keep-alive on with an idle time and interval in seconds, then
+	/// sets the probe count where Windows supports it.
+	///
+	/// @returns 0, or -1
+	public int keepAliveTiming(int token, int idleSeconds, int intervalSeconds, int probes) {
+		if (idleSeconds <= 0 || intervalSeconds <= 0 || probes <= 0) { return -1; }
+		int index = self.borrow(token);
+		if (index < 0) { return -1; }
+		SOCKET socket = self.slots.get(index).socket;
+		// struct tcp_keepalive: onoff, keepalivetime, keepaliveinterval.
+		unsigned int values[3];
+		values[0] = 1u;
+		values[1] = (unsigned int)idleSeconds * 1000u;
+		values[2] = (unsigned int)intervalSeconds * 1000u;
+		int error = btrcWinSocketControl(socket, WinSocketRegistry.keepAliveControl(), Span(values).asBytes());
+		if (error == 0) {
+			error = self.setOption(socket, true, WIN_SOCKET_TCP_KEEPCNT, probes);
+			if (error == WSAENOPROTOOPT) { error = 0; }
+		}
+		self.giveBack(index);
+		return error == 0 ? 0 : -1;
+	}
+
+	/// Whether child processes would inherit a token's socket.
+	///
+	/// @returns 1, 0, or -1 for an unknown token or unreadable flags
+	public int inheritable(int token) {
+		int index = self.borrow(token);
+		if (index < 0) { return -1; }
+		int value = btrcWinSocketInherits(self.slots.get(index).socket);
+		self.giveBack(index);
+		return value;
+	}
+
+	/// Whether a token names an open socket.
+	public bool isOpen(int token) {
+		int index = self.borrow(token);
+		if (index < 0) { return false; }
+		self.giveBack(index);
+		return true;
+	}
+
+	/// How many sockets are open.
+	public int liveCount() { return self.metric(0); }
+
+	/// How many times Winsock was started.
+	public int startupCount() { return self.metric(1); }
+
+	/// How many times Winsock was shut down again.
+	public int cleanupCount() { return self.metric(2); }
+
+	private int metric(int which) {
+		self.lock.lock();
+		int value = which == 0 ? self.live : (which == 1 ? self.startups : self.cleanups);
+		self.lock.unlock();
+		return value;
+	}
+}

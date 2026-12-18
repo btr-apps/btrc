@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — C helpers the generated driver and telemetry policy headers include. */
 #ifndef BTRC_SHIM_TELEMETRY_IO_H
 #define BTRC_SHIM_TELEMETRY_IO_H
 

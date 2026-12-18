@@ -1,0 +1,446 @@
+/* Call adapters for the safe C projections (package-manifest.md, "Safe C projections"). */
+
+import ../../../analyzer/ownership/Values.btrc;
+import ../../../frontend/Models.btrc;
+import ../../../generated/ast/Node.btrc;
+import ../../Model.btrc;
+import ../Context.btrc;
+import ../Types.btrc;
+import ./Boundary.btrc;
+
+/* The adapter converts text arguments, declares output storage, calls the C
+ * function (in a retry loop when a text output grows), tests the declared
+ * status and assembles the BTRC result. A failing failure = "throw" status
+ * raises "PlatformError: <function> (<code>): <message>", which
+ * PlatformError.parse reads back. Python's SafeProjectionLowerer
+ * (src/compiler/python/ir/lowering/native/projections.py) builds the same IR
+ * in the same order, so both emit byte-identical C. The generic C adapter
+ * owns leases, spans and records. */
+class IrSafeProjectionLowerer {
+	/* Units of the call-scoped scratch a text argument or output starts with. */
+	private string wideScratchUnits = "512";
+	private string textScratchUnits = "256";
+	/* Retries a growing text output allows before it gives up. */
+	private string textGrowAttempts = "8";
+	private string utf8CodePage = "65001";
+	private ManagedValueSemantics managedValues;
+	private LoweringContext context;
+	private CTypeLowerer cTypes;
+	private NativeBoundaryLowerer boundary;
+
+	public IrSafeProjectionLowerer(ManagedValueSemantics managedValues, LoweringContext context, CTypeLowerer cTypes, NativeBoundaryLowerer boundary) {
+		self.managedValues = managedValues;
+		self.context = context;
+		self.cTypes = cTypes;
+		self.boundary = boundary;
+	}
+
+	/* Adapter locals, kept clear of the parameter names in one fixed order. */
+	public Map<string, string> names(Map<string, bool> parameterNames, FeNativeSafeProjection projection) {
+		Map<string, bool> taken = {};
+		for name in parameterNames.keys() { taken.put(name, true); }
+		Vector<string> stems = [];
+		for text in projection.textParameters {
+			if (!text.wide) { continue; }
+			for suffix in ["", "_storage", "_units", "_bytes"] { stems.push(f"wide_{text.parameterIndex}{suffix}"); }
+		}
+		for output in projection.outputs { stems.push(f"output_{output.parameterIndex}"); }
+		if (projection.textOutput != null) {
+			for suffix in ["", "_storage", "_capacity", "_reported", "_size", "_attempt", "_need", "_grown", "_length", "_bytes", "_result"] { stems.push("text" + suffix); }
+		}
+		for stem in ["native_value", "native_code", "native_ok", "native_message", "native_wide_message", "native_system_message", "native_message_units", "native_message_bytes", "native_values"] { stems.push(stem); }
+		Map<string, string> names = {};
+		for stem in stems {
+			string name = "__btrc_" + stem;
+			while (taken.has(name)) { name = name + "_"; }
+			taken.put(name, true);
+			names.put(stem, name);
+		}
+		return names;
+	}
+
+	/* Convert text arguments and point hidden positions at adapter storage.
+	 * Returns the statements that release call-scoped scratch after the call. */
+	public Vector<IRNode> inputs(Node declaration, FeNativeCallContract contract, Vector<IRNode> nativeArguments, Map<string, string> names, Vector<IRNode> statements, IRModule module) {
+		FeNativeSafeProjection projection = self.projectionOf(contract);
+		bool realtime = contract.realtimeSafe;
+		string function = contract.nativeCallee.isEmpty() ? declaration.name : contract.nativeCallee;
+		Vector<string> parameterNames = projection.parameterNames;
+		Vector<IRNode> scratch = [];
+		/* Every embedded-NUL check runs before any scratch is allocated, so a
+		 * throw leaves nothing to free. */
+		if (!realtime) {
+			for text in projection.textParameters {
+				IRNode value = nativeArguments.get(text.parameterIndex);
+				self.context.referenceHelper("__btrc_string_length");
+				IRNode embedded = IRNode.binary(self.invoke("strlen", [value]), "!=", IRNode.cast("size_t", self.invoke("__btrc_string_length", [value])));
+				statements.push(self.when(IRNode.binary(IRNode.binary(value, "!=", IRNode.literal("NULL")), "&&", embedded), [self.raiseText(f"Native call {function}: text argument {parameterNames.get(text.parameterIndex)} holds U+0000")]));
+			}
+		}
+		bool anyWide = false;
+		for text in projection.textParameters { if (text.wide) { anyWide = true; } }
+		if (realtime && anyWide) {
+			for external in ["strlen", "MultiByteToWideChar", "__builtin_trap"] { module.realtimeSafeExternals.put(external, true); }
+		}
+		for text in projection.textParameters {
+			if (!text.wide) { continue; }
+			int index = text.parameterIndex;
+			IRNode value = nativeArguments.get(index);
+			string wideName = names.get(f"wide_{index}");
+			string storage = names.get(f"wide_{index}_storage");
+			string unitsName = names.get(f"wide_{index}_units");
+			string lengthName = names.get(f"wide_{index}_bytes");
+			IRNode wide = IRNode.variable(wideName);
+			IRNode units = IRNode.variable(unitsName);
+			IRNode length = IRNode.variable(lengthName);
+			IRNode overflow = IRNode.block([IRNode.expressionStatement(self.trap())]);
+			if (!realtime) {
+				IRNode bytes = IRNode.binary(IRNode.binary(IRNode.cast("size_t", units), "+", IRNode.literal("1")), "*", IRNode.sizeofType("wchar_t"));
+				overflow = IRNode.block([
+					IRNode.assignment(wide, IRNode.cast("wchar_t*", self.invoke("malloc", [bytes]))),
+					self.when(IRNode.binary(wide, "==", IRNode.literal("NULL")), [self.raiseText(f"Native call {function}: out of memory converting {parameterNames.get(index)}")])
+				]);
+			}
+			statements.push(IRNode.arrayDeclaration("wchar_t", storage, IRNode.literal(self.wideScratchUnits), null));
+			statements.push(IRNode.variableDeclaration("wchar_t*", wideName, IRNode.variable(storage)));
+			statements.push(IRNode.variableDeclaration("int", unitsName, IRNode.literal("0")));
+			statements.push(self.when(IRNode.binary(value, "!=", IRNode.literal("NULL")), [
+				IRNode.variableDeclaration("int", lengthName, IRNode.cast("int", self.invoke("strlen", [value]))),
+				self.when(IRNode.binary(length, "!=", IRNode.literal("0")), [IRNode.assignment(units, self.invoke("MultiByteToWideChar", [IRNode.literal(self.utf8CodePage), IRNode.literal("0"), value, length, IRNode.literal("NULL"), IRNode.literal("0")]))]),
+				IRNode.ifStatement(IRNode.binary(units, ">=", IRNode.literal(self.wideScratchUnits)), overflow, null),
+				self.when(IRNode.binary(units, "!=", IRNode.literal("0")), [IRNode.expressionStatement(self.invoke("MultiByteToWideChar", [IRNode.literal(self.utf8CodePage), IRNode.literal("0"), value, length, wide, units]))]),
+				IRNode.assignment(IRNode.indexAccess(wide, units), IRNode.literal("0"))
+			]));
+			nativeArguments.set(index, IRNode.ternary(IRNode.binary(value, "!=", IRNode.literal("NULL")), IRNode.cast("const void*", wide), IRNode.literal("NULL")));
+			if (!realtime) { scratch.push(self.when(IRNode.binary(wide, "!=", IRNode.variable(storage)), [IRNode.expressionStatement(self.invoke("free", [wide]))])); }
+		}
+		for output in projection.outputs {
+			string name = names.get(f"output_{output.parameterIndex}");
+			string spelling = self.boundary.nativeSpellings.has(output.resource) ? self.boundary.nativeSpellings.get(output.resource) : "";
+			IRNode init = IRNode.literal("NULL");
+			if (output.resource.isEmpty()) {
+				spelling = self.cTypes.lower(output.valueType);
+				Vector<IRNode> none = [];
+				init = output.isRecord ? IRNode.initializerList(none) : IRNode.literal("0");
+			}
+			statements.push(IRNode.variableDeclaration(spelling, name, init));
+			nativeArguments.set(output.parameterIndex, IRNode.addressOf(IRNode.variable(name)));
+		}
+		FeNativeTextOutput? textOutput = projection.textOutput;
+		if (textOutput != null) {
+			FeNativeTextOutput text = textOutput;
+			string unit = text.wide ? "wchar_t" : "char";
+			IRNode buffer = IRNode.variable(names.get("text"));
+			IRNode capacity = IRNode.variable(names.get("text_capacity"));
+			statements.push(IRNode.variableDeclaration("size_t", names.get("text_capacity"), IRNode.literal(self.textScratchUnits)));
+			statements.push(IRNode.arrayDeclaration(unit, names.get("text_storage"), IRNode.literal(self.textScratchUnits), null));
+			statements.push(IRNode.variableDeclaration(unit + "*", names.get("text"), IRNode.variable(names.get("text_storage"))));
+			nativeArguments.set(text.bufferIndex, text.wide ? IRNode.cast("void*", buffer) : buffer);
+			if (text.capacityInOut) {
+				statements.push(IRNode.variableDeclaration(self.cTypes.lower(text.capacityType), names.get("text_size"), IRNode.literal("0")));
+				nativeArguments.set(text.capacityIndex, IRNode.addressOf(IRNode.variable(names.get("text_size"))));
+			} else {
+				nativeArguments.set(text.capacityIndex, IRNode.cast(self.cTypes.lower(text.capacityType), capacity));
+			}
+			if (text.length == "parameter" && text.lengthIndex != text.capacityIndex) {
+				statements.push(IRNode.variableDeclaration(self.cTypes.lower(text.lengthType), names.get("text_reported"), IRNode.literal("0")));
+				nativeArguments.set(text.lengthIndex, IRNode.addressOf(IRNode.variable(names.get("text_reported"))));
+			}
+		}
+		return scratch;
+	}
+
+	/* Call, test the status and return the projected result. */
+	public void call(Node declaration, FeNativeCallContract contract, string callee, Vector<IRNode> arguments, Map<string, string> names, Vector<IRNode> scratch, Vector<IRNode> statements, Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup) {
+		FeNativeSafeProjection projection = self.projectionOf(contract);
+		FeNativeStatusProjection? status = projection.status;
+		FeNativeTextOutput? text = projection.textOutput;
+		string function = contract.nativeCallee.isEmpty() ? declaration.name : contract.nativeCallee;
+		Vector<string> parameterNames = projection.parameterNames;
+		IRNode value = IRNode.variable(names.get("native_value"));
+		IRNode ok = IRNode.variable(names.get("native_ok"));
+		string nativeReturn = self.nativeReturn(contract);
+		string error = "";
+		string failure = "";
+		if (status != null) { error = status.error; failure = status.failure; }
+		IRNode textResult = IRNode.literal("NULL");
+		if (text != null) {
+			self.context.referenceHelper("__btrc_string_alloc");
+			Node textType = Node();
+			textType.kind = NK_TYPE_EXPR;
+			textType.base = "string";
+			IRNode slot = IRNode.variableDeclaration(self.cTypes.lower(textType), names.get("text_result"), IRNode.literal("NULL"));
+			statements.push(slot);
+			statements.push(self.boundary.protectSlot(slot, self.managedValues.stringRuntimeType()));
+			textResult = IRNode.variable(names.get("text_result"));
+		}
+		bool capturesCode = error == "errno" || error == "last-error";
+		if (capturesCode) { statements.push(IRNode.variableDeclaration("long long", names.get("native_code"), IRNode.literal("0"))); }
+		IRNode invocation = IRNode.call(callee, arguments);
+		Vector<IRNode> textFree = [];
+		if (text != null) { textFree.push(self.when(IRNode.binary(IRNode.variable(names.get("text")), "!=", IRNode.variable(names.get("text_storage"))), [IRNode.expressionStatement(self.invoke("free", [IRNode.variable(names.get("text"))]))])); }
+		if (text != null && text.grow) {
+			if (!nativeReturn.isEmpty()) { statements.push(IRNode.variableDeclaration(nativeReturn, names.get("native_value"), self.zero(projection))); }
+			IRNode need = IRNode.variable(names.get("text_need"));
+			IRNode capacity = IRNode.variable(names.get("text_capacity"));
+			IRNode attempt = IRNode.variable(names.get("text_attempt"));
+			IRNode grown = IRNode.variable(names.get("text_grown"));
+			string unit = text.wide ? "wchar_t" : "char";
+			statements.push(IRNode.variableDeclaration("int", names.get("text_attempt"), IRNode.literal("0")));
+			/* A reported length that fills the buffer is truncated text; one
+			 * that equals it after a failed call is the failure's own report. */
+			IRNode retry = IRNode.binary(need, ">", IRNode.cast("long long", capacity));
+			if (status != null) {
+				retry = IRNode.binary(retry, "||", IRNode.binary(IRNode.binary(need, "==", IRNode.cast("long long", capacity)), "&&", self.success(status, value)));
+			} else {
+				retry = IRNode.binary(retry, "||", IRNode.binary(need, "==", IRNode.cast("long long", capacity)));
+			}
+			Vector<IRNode> loop = self.callStatements(false, text, status, names, invocation, value, nativeReturn, capturesCode);
+			loop.push(IRNode.variableDeclaration("long long", names.get("text_need"), IRNode.cast("long long", self.reported(text, value, names))));
+			loop.push(self.when(IRNode.unary("!", retry, true), [IRNode.breakStatement()]));
+			loop.push(IRNode.assignment(attempt, IRNode.binary(attempt, "+", IRNode.literal("1"))));
+			loop.push(self.when(IRNode.binary(IRNode.binary(attempt, "==", IRNode.literal(self.textGrowAttempts)), "||", IRNode.binary(need, ">=", IRNode.literal("2147483647"))), self.fail(scratch, textFree, f"Native call {function}: text output kept growing")));
+			loop.push(IRNode.variableDeclaration("size_t", names.get("text_grown"), IRNode.binary(capacity, "*", IRNode.literal("2"))));
+			loop.push(self.when(IRNode.binary(IRNode.cast("long long", grown), "<=", need), [IRNode.assignment(grown, IRNode.binary(IRNode.cast("size_t", need), "+", IRNode.literal("1")))]));
+			loop.extend(textFree);
+			loop.push(IRNode.assignment(IRNode.variable(names.get("text")), IRNode.cast(unit + "*", self.invoke("malloc", [IRNode.binary(grown, "*", IRNode.sizeofType(unit))]))));
+			loop.push(self.when(IRNode.binary(IRNode.variable(names.get("text")), "==", IRNode.literal("NULL")), self.fail(scratch, textFree, f"Native call {function}: out of memory growing {parameterNames.get(text.bufferIndex)}")));
+			loop.push(IRNode.assignment(capacity, grown));
+			statements.push(IRNode.whileStatement(IRNode.literal("1"), IRNode.block(loop)));
+		} else {
+			statements.extend(self.callStatements(true, text, status, names, invocation, value, nativeReturn, capturesCode));
+		}
+		statements.extend(scratch);
+		if (status != null) {
+			statements.push(IRNode.variableDeclaration("bool", names.get("native_ok"), self.success(status, value)));
+			if (status.failure == "throw") {
+				Vector<IRNode> failing = [];
+				failing.extend(textFree);
+				failing.extend(self.platformError(function, status, value, IRNode.variable(names.get("native_code")), names));
+				statements.push(self.when(IRNode.unary("!", ok, true), failing));
+			}
+		}
+		if (text != null) {
+			Vector<IRNode> convert = self.textResult(text, value, names, textResult);
+			if (failure == "optional") { statements.push(self.when(ok, convert)); }
+			else { statements.extend(convert); }
+			statements.extend(textFree);
+		}
+		self.result(declaration, contract, projection, value, ok, names, textResult, statements, releases, cleanup);
+	}
+
+	private Vector<IRNode> callStatements(bool declare, FeNativeTextOutput? text, FeNativeStatusProjection? status, Map<string, string> names, IRNode invocation, IRNode value, string nativeReturn, bool capturesCode) {
+		Vector<IRNode> body = [];
+		if (text != null && text.capacityInOut) {
+			body.push(IRNode.assignment(IRNode.variable(names.get("text_size")), IRNode.cast(self.cTypes.lower(text.capacityType), IRNode.variable(names.get("text_capacity")))));
+		}
+		if (nativeReturn.isEmpty()) { body.push(IRNode.expressionStatement(invocation)); }
+		else if (declare) { body.push(IRNode.variableDeclaration(nativeReturn, names.get("native_value"), invocation)); }
+		else { body.push(IRNode.assignment(value, invocation)); }
+		if (capturesCode && status != null) {
+			Vector<IRNode> none = [];
+			IRNode code = status.error == "errno" ? IRNode.variable("errno") : IRNode.call("GetLastError", none);
+			body.push(IRNode.assignment(IRNode.variable(names.get("native_code")), IRNode.cast("long long", code)));
+		}
+		return body;
+	}
+
+	private Vector<IRNode> fail(Vector<IRNode> scratch, Vector<IRNode> textFree, string message) {
+		Vector<IRNode> statements = [];
+		statements.extend(scratch);
+		statements.extend(textFree);
+		statements.push(self.raiseText(message));
+		return statements;
+	}
+
+	private void result(Node declaration, FeNativeCallContract contract, FeNativeSafeProjection projection, IRNode value, IRNode ok, Map<string, string> names, IRNode textResult, Vector<IRNode> statements, Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup) {
+		FeNativeStatusProjection? status = projection.status;
+		bool optional = false;
+		if (status != null) { optional = status.failure == "optional"; }
+		string returnType = self.cTypes.lower(declaration.returnType);
+		Vector<IRNode> values = [];
+		Vector<string> resources = [];
+		Vector<string> outputNames = [];
+		Vector<bool> texts = [];
+		if (projection.keepsReturn) { values.push(value); resources.push(contract.resourceResult); outputNames.push(""); texts.push(false); }
+		Map<int, FeNativeOutputParameter> outputs = {};
+		for output in projection.outputs { outputs.put(output.parameterIndex, output); }
+		for index in projection.resultPositions() {
+			if (outputs.has(index)) {
+				values.push(IRNode.variable(names.get(f"output_{index}")));
+				resources.push(outputs.get(index).resource);
+				outputNames.push(projection.parameterNames.get(index));
+				texts.push(false);
+			} else {
+				values.push(textResult); resources.push(""); outputNames.push(""); texts.push(true);
+			}
+		}
+		if (values.length == 0) {
+			self.finish(releases, cleanup, statements);
+			if (optional) { statements.push(IRNode.returnStatement(ok)); }
+			return;
+		}
+		if (values.length == 1) {
+			IRNode single = values.get(0);
+			string resource = resources.get(0);
+			string outputName = outputNames.get(0);
+			if (!resource.isEmpty()) {
+				IRNode raw = optional ? IRNode.ternary(ok, single, IRNode.literal("NULL")) : single;
+				if (!outputName.isEmpty() && !optional) {
+					string function = contract.nativeCallee.isEmpty() ? declaration.name : contract.nativeCallee;
+					statements.push(self.boundary.nativeNullGuard(single, f"Native call {function}: null output {outputName}"));
+				}
+				if (self.boundary.uniqueResource(resource)) {
+					self.unique(declaration, resource, raw, statements, releases, cleanup);
+					return;
+				}
+				self.finish(releases, cleanup, statements);
+				statements.push(IRNode.returnStatement(IRNode.cast(returnType, self.boundary.nativeValue(raw, self.boundary.nativeSpellings.get(resource)))));
+				return;
+			}
+			IRNode result = optional && !texts.get(0) ? IRNode.ternary(ok, single, IRNode.literal("NULL")) : single;
+			self.finish(releases, cleanup, statements);
+			statements.push(IRNode.returnStatement(result));
+			return;
+		}
+		IRNode tupleValue = IRNode.variable(names.get("native_values"));
+		Vector<IRNode> none = [];
+		statements.push(IRNode.variableDeclaration(returnType, names.get("native_values"), IRNode.initializerList(none)));
+		for position in range(values.length) { statements.push(IRNode.assignment(IRNode.fieldAccess(tupleValue, f"_{position}", false), values.get(position))); }
+		self.finish(releases, cleanup, statements);
+		statements.push(IRNode.returnStatement(tupleValue));
+	}
+
+	/* Adopt a unique resource into its ARC owner, as an owned factory result does. */
+	private void unique(Node declaration, string resource, IRNode raw, Vector<IRNode> statements, Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup) {
+		string prefix = "__btrc_unique_" + resource;
+		string name = "__btrc_unique_result";
+		bool taken = true;
+		while (taken) {
+			taken = false;
+			for parameter in declaration.params() { if (parameter.name == name) { taken = true; } }
+			if (taken) { name = name + "_"; }
+		}
+		Vector<IRNode> none = [];
+		IRNode slot = IRNode.variableDeclaration(self.cTypes.lower(declaration.returnType), name, IRNode.call(prefix + "_new", none));
+		IRNode result = IRNode.variable(name);
+		IRNode owned = IRNode.fieldAccess(result, "value", true);
+		statements.push(slot);
+		statements.push(self.boundary.protectSlot(slot, self.managedValues.runtimeType(declaration.returnType)));
+		statements.push(IRNode.assignment(owned, self.boundary.nativeValue(raw, self.boundary.nativeSpellings.get(resource))));
+		statements.push(self.when(IRNode.binary(owned, "==", IRNode.literal("NULL")), [IRNode.expressionStatement(IRNode.call("__btrc_native_" + resource + "_release", [result])), IRNode.assignment(result, IRNode.literal("NULL"))]));
+		self.finish(releases, cleanup, statements);
+		statements.push(IRNode.returnStatement(result));
+	}
+
+	private Vector<IRNode> textResult(FeNativeTextOutput text, IRNode value, Map<string, string> names, IRNode textResult) {
+		IRNode buffer = IRNode.variable(names.get("text"));
+		IRNode capacity = IRNode.variable(names.get("text_capacity"));
+		IRNode length = IRNode.variable(names.get("text_length"));
+		Vector<IRNode> convert = [IRNode.variableDeclaration("size_t", names.get("text_length"), IRNode.literal("0"))];
+		IRNode limit = capacity;
+		if (text.length != "nul") {
+			IRNode reported = self.reported(text, value, names);
+			IRNode clamped = IRNode.ternary(IRNode.binary(IRNode.cast("long long", reported), ">", IRNode.cast("long long", capacity)), capacity, IRNode.cast("size_t", reported));
+			limit = IRNode.ternary(IRNode.binary(IRNode.cast("long long", reported), "<", IRNode.literal("0")), IRNode.literal("0"), clamped);
+		}
+		convert.push(IRNode.whileStatement(IRNode.binary(IRNode.binary(length, "<", limit), "&&", IRNode.binary(IRNode.indexAccess(buffer, length), "!=", IRNode.literal("0"))), IRNode.block([IRNode.assignment(length, IRNode.binary(length, "+", IRNode.literal("1")))])));
+		if (text.wide) {
+			IRNode count = IRNode.variable(names.get("text_bytes"));
+			IRNode measured = self.invoke("WideCharToMultiByte", [IRNode.literal(self.utf8CodePage), IRNode.literal("0"), buffer, IRNode.cast("int", length), IRNode.literal("NULL"), IRNode.literal("0"), IRNode.literal("NULL"), IRNode.literal("NULL")]);
+			convert.push(IRNode.variableDeclaration("int", names.get("text_bytes"), IRNode.ternary(IRNode.binary(length, "==", IRNode.literal("0")), IRNode.literal("0"), measured)));
+			convert.push(IRNode.assignment(textResult, self.invoke("__btrc_string_alloc", [count])));
+			convert.push(self.when(IRNode.binary(count, "!=", IRNode.literal("0")), [IRNode.expressionStatement(self.invoke("WideCharToMultiByte", [IRNode.literal(self.utf8CodePage), IRNode.literal("0"), buffer, IRNode.cast("int", length), textResult, count, IRNode.literal("NULL"), IRNode.literal("NULL")]))]));
+		} else {
+			convert.push(IRNode.assignment(textResult, self.invoke("__btrc_string_alloc", [IRNode.cast("int", length)])));
+			convert.push(IRNode.expressionStatement(self.invoke("memcpy", [textResult, buffer, length])));
+		}
+		return convert;
+	}
+
+	private IRNode reported(FeNativeTextOutput text, IRNode value, Map<string, string> names) {
+		if (text.length == "return") { return value; }
+		if (text.capacityInOut) { return IRNode.variable(names.get("text_size")); }
+		return IRNode.variable(names.get("text_reported"));
+	}
+
+	private IRNode success(FeNativeStatusProjection status, IRNode value) {
+		if (status.success == "zero") { return IRNode.binary(value, "==", IRNode.literal("0")); }
+		if (status.success == "nonzero" || status.success == "true") { return IRNode.binary(value, "!=", IRNode.literal("0")); }
+		if (status.success == "nonnegative" || status.success == "hresult-ok") { return IRNode.binary(value, ">=", IRNode.literal("0")); }
+		if (status.success == "nonnull") { return IRNode.binary(value, "!=", IRNode.literal("NULL")); }
+		return IRNode.binary(IRNode.binary(value, "!=", IRNode.literal("NULL")), "&&", IRNode.binary(IRNode.cast("intptr_t", value), "!=", IRNode.cast("intptr_t", IRNode.literal("-1"))));
+	}
+
+	/* Format "PlatformError: <function> (<code>): <message>" and raise it. */
+	private Vector<IRNode> platformError(string function, FeNativeStatusProjection status, IRNode value, IRNode code, Map<string, string> names) {
+		IRNode message = IRNode.variable(names.get("native_message"));
+		string prefix = f"PlatformError: {function} (%lld): ";
+		Vector<IRNode> statements = [IRNode.arrayDeclaration("char", names.get("native_message"), IRNode.literal("512"), null)];
+		if (status.error == "none") {
+			statements.push(IRNode.expressionStatement(self.invoke("snprintf", [message, IRNode.sizeofExpression(message), IRNode.literal("\"" + prefix + "failed\""), IRNode.literal("0LL")])));
+		} else {
+			IRNode number = status.error == "errno" || status.error == "last-error" ? code : IRNode.cast("long long", value);
+			IRNode text = IRNode.literal("NULL");
+			if (status.messages == "strerror") {
+				text = self.invoke("strerror", [IRNode.cast("int", number)]);
+			} else {
+				IRNode wide = IRNode.variable(names.get("native_wide_message"));
+				IRNode system = IRNode.variable(names.get("native_system_message"));
+				IRNode units = IRNode.variable(names.get("native_message_units"));
+				IRNode count = IRNode.variable(names.get("native_message_bytes"));
+				statements.push(IRNode.arrayDeclaration("wchar_t", names.get("native_wide_message"), IRNode.literal("256"), null));
+				statements.push(IRNode.arrayDeclaration("char", names.get("native_system_message"), IRNode.literal("384"), null));
+				statements.push(IRNode.variableDeclaration("unsigned long", names.get("native_message_units"), self.invoke("FormatMessageW", [IRNode.literal("0x00001200"), IRNode.literal("NULL"), IRNode.cast("unsigned long", number), IRNode.literal("0"), wide, IRNode.literal("256"), IRNode.literal("NULL")])));
+				statements.push(IRNode.variableDeclaration("int", names.get("native_message_bytes"), IRNode.literal("0")));
+				statements.push(self.when(IRNode.binary(units, "!=", IRNode.literal("0")), [IRNode.assignment(count, self.invoke("WideCharToMultiByte", [IRNode.literal(self.utf8CodePage), IRNode.literal("0"), wide, IRNode.cast("int", units), system, IRNode.literal("383"), IRNode.literal("NULL"), IRNode.literal("NULL")]))]));
+				IRNode trailing = IRNode.binary(IRNode.cast("unsigned char", IRNode.indexAccess(system, IRNode.binary(count, "-", IRNode.literal("1")))), "<=", IRNode.literal("32"));
+				statements.push(IRNode.whileStatement(IRNode.binary(IRNode.binary(count, ">", IRNode.literal("0")), "&&", trailing), IRNode.block([IRNode.assignment(count, IRNode.binary(count, "-", IRNode.literal("1")))])));
+				statements.push(IRNode.assignment(IRNode.indexAccess(system, count), IRNode.literal("0")));
+				text = IRNode.ternary(IRNode.binary(count, ">", IRNode.literal("0")), system, IRNode.literal("\"unknown error\""));
+			}
+			statements.push(IRNode.expressionStatement(self.invoke("snprintf", [message, IRNode.sizeofExpression(message), IRNode.literal("\"" + prefix + "%s\""), number, text])));
+		}
+		statements.push(IRNode.expressionStatement(self.boundary.throwCall(message)));
+		return statements;
+	}
+
+	/* The C spelling of the call's return, or "" for void. */
+	private string nativeReturn(FeNativeCallContract contract) {
+		if (!contract.resourceResult.isEmpty()) { return self.boundary.nativeSpellings.get(contract.resourceResult); }
+		FeNativeSafeProjection projection = self.projectionOf(contract);
+		Node? returnType = projection.returnType;
+		if (returnType == null) { return ""; }
+		return self.cTypes.lower(returnType);
+	}
+
+	private IRNode zero(FeNativeSafeProjection projection) {
+		Vector<IRNode> none = [];
+		return projection.returnIsRecord ? IRNode.initializerList(none) : IRNode.literal("0");
+	}
+
+	private FeNativeSafeProjection projectionOf(FeNativeCallContract contract) {
+		FeNativeSafeProjection? projection = contract.safeProjection;
+		if (projection == null) { throw "safe projection adapter requires its projection"; }
+		return projection;
+	}
+
+	/* Releases run in reverse lease order, then the adapter's cleanup. */
+	private void finish(Vector<Vector<IRNode>> releases, Vector<IRNode> cleanup, Vector<IRNode> statements) {
+		for (int index = releases.length - 1; index >= 0; index--) { statements.extend(releases.get(index)); }
+		statements.extend(cleanup);
+	}
+
+	private IRNode when(IRNode condition, Vector<IRNode> body) { return IRNode.ifStatement(condition, IRNode.block(body), null); }
+
+	private IRNode invoke(string callee, Vector<IRNode> arguments) { return IRNode.call(callee, arguments); }
+
+	private IRNode raiseText(string message) { return IRNode.expressionStatement(self.boundary.throwCall(IRNode.literal("\"" + message + "\""))); }
+
+	private IRNode trap() {
+		Vector<IRNode> none = [];
+		IRNode trap = IRNode.call("__builtin_trap", none);
+		((IRCallPayload)trap.payload).neverReturns = true;
+		return trap;
+	}
+}

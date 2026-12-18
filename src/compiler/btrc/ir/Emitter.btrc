@@ -1648,7 +1648,8 @@ class CEmitter {
 		if (declaration.isStatic && !self.sharedLinkage) { storage = "static "; }
 		if (declaration.cLinkage) { self.requireCpp(); if (declaration.isStatic) { throw "C language linkage requires a nonstatic C++ adapter function"; } storage = "extern \"C\" "; }
 		if (self.exported.has(declaration.name)) { storage = "__BTRC_EXPORT "; }
-		self.line(storage + declaration.returnType + " " + declaration.name + "(" + self.paramList(declaration.params) + ");");
+		string attributes = declaration.attributes.isEmpty() ? "" : " " + declaration.attributes;
+		self.line(storage + declaration.returnType + " " + declaration.name + "(" + self.paramList(declaration.params) + ")" + attributes + ";");
 	}
 
 	/* --- struct emission (matches emitter.py _emit_struct) --- */

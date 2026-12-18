@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — implements the C driver table over Metal, QuartzCore and MetalPerformanceShaders Objective-C objects. */
 /* The Metal backend of the btrc GPU driver (docs/design/gpu-native.md,
  * section 5): one BtrcGpuDriver table over Metal.framework, QuartzCore and
  * MetalPerformanceShaders.

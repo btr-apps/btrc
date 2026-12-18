@@ -3,7 +3,73 @@
 
 #if defined(_WIN32)
 import Library.Core.Bytes;
+import Library.Core.Time.Timer;
 import Library.Hardware.Bluetooth.BluetoothAddress;
+
+/// One RFCOMM socket and the Winsock reference it holds. Both end together,
+/// on every path, when the socket is released.
+class RfcommSocket {
+	public SOCKET handle;
+
+	private RfcommSocket(SOCKET handle) { self.handle = handle; }
+
+	/// A nonblocking RFCOMM socket, optionally authenticated and encrypted.
+	class RfcommSocket? open(bool secure) {
+		if (btrcRfStartup() != 0) { return null; }
+		SOCKET handle = btrcRfSocket();
+		if (handle == INVALID_SOCKET) {
+			WSACleanup();
+			return null;
+		}
+		RfcommSocket socket = RfcommSocket(handle);
+		return !secure || btrcRfSecure(handle) != 0 ? socket : null;
+	}
+
+	/// Adopts an accepted socket, taking its own Winsock reference.
+	class RfcommSocket? adopt(SOCKET handle) {
+		if (handle == INVALID_SOCKET) { return null; }
+		if (btrcRfStartup() != 0) {
+			closesocket(handle);
+			return null;
+		}
+		return RfcommSocket(handle);
+	}
+
+	/// Waits until the socket is ready, retrying interrupted waits until the
+	/// deadline: 1 ready, 0 timed out, -1 failed.
+	public int ready(bool writing, int timeoutMilliseconds) {
+		long long deadline = MonotonicClock.milliseconds() + (long long)timeoutMilliseconds;
+		while (true) {
+			long long now = MonotonicClock.milliseconds();
+			int remaining = deadline > now ? (int)(deadline - now) : 0;
+			int status = btrcRfPoll(self.handle, writing ? 1 : 0, remaining);
+			if (status != -2) { return status; }
+		}
+	}
+
+	public void release() {
+		if (self.handle == INVALID_SOCKET) { return; }
+		closesocket(self.handle);
+		WSACleanup();
+		self.handle = INVALID_SOCKET;
+	}
+
+	public void __del__() { self.release(); }
+
+	/// A Winsock BTH_ADDR holds the address's wire bytes, low byte first.
+	class unsigned long long number(BluetoothAddress address) {
+		Bytes wire = address.wireBytes();
+		unsigned long long value = 0ULL;
+		for (int index = 5; index >= 0; index--) { value = (value << 8) | (unsigned long long)wire.get(index); }
+		return value;
+	}
+
+	class BluetoothAddress address(unsigned long long value) {
+		Bytes wire = Bytes();
+		for (int index = 0; index < 6; index++) { wire.append((int)((value >> (unsigned long long)(index * 8)) & 255ULL)); }
+		return BluetoothAddress.fromWireBytes(wire) ?? BluetoothAddress.any();
+	}
+}
 
 /// A Windows RFCOMM socket. A listening socket accepts connected streams.
 ///
@@ -23,13 +89,13 @@ import Library.Hardware.Bluetooth.BluetoothAddress;
 /// }
 /// ```
 class WindowsRFCOMM {
-	private long long native = -1;
+	private RfcommSocket? socket;
 	private int number;
 	private BluetoothAddress remote;
 	private bool listening;
 
-	private WindowsRFCOMM(long long handle, int number, BluetoothAddress remote, bool listening) {
-		self.native = handle;
+	private WindowsRFCOMM(RfcommSocket socket, int number, BluetoothAddress remote, bool listening) {
+		self.socket = socket;
 		self.number = number;
 		self.remote = remote;
 		self.listening = listening;
@@ -37,7 +103,11 @@ class WindowsRFCOMM {
 
 	/// Checks the Windows Bluetooth stack.
 	/// @returns whether Winsock can create an RFCOMM socket
-	class bool supported() { return btrcRFCOMMAvailable() != 0; }
+	class bool supported() {
+		RfcommSocket? probe = RfcommSocket.open(false);
+		probe?.release();
+		return probe != null;
+	}
 
 	/// Connects to a remote RFCOMM serial port (1 through 30).
 	/// @param peer the remote Bluetooth address
@@ -48,11 +118,14 @@ class WindowsRFCOMM {
 	/// @throws when the timeout expires or Winsock cannot connect
 	class WindowsRFCOMM connect(BluetoothAddress peer, int port, bool secure, int timeoutMilliseconds) {
 		if (peer == null || peer.isAny() || port < 1 || port > 30 || timeoutMilliseconds < 0 || timeoutMilliseconds > 86400000) { throw "Invalid RFCOMM connection"; }
-		unsigned char address[6];
-		peer.toWire(address);
-		long long handle = btrcRFCOMMConnect(address, port, secure ? 1 : 0, timeoutMilliseconds);
-		if (handle < 0) { throw "Cannot connect RFCOMM socket"; }
-		return WindowsRFCOMM(handle, port, peer, false);
+		RfcommSocket? socket = RfcommSocket.open(secure);
+		if (socket == null) { throw "Cannot connect RFCOMM socket"; }
+		int status = btrcRfConnect(socket.handle, RfcommSocket.number(peer), port);
+		if (status < 0 || (status > 0 && (socket.ready(true, timeoutMilliseconds) <= 0 || btrcRfConnected(socket.handle) == 0))) {
+			socket.release();
+			throw "Cannot connect RFCOMM socket";
+		}
+		return WindowsRFCOMM(socket, port, peer, false);
 	}
 
 	/// Binds a local RFCOMM port. Port zero asks Windows to assign one.
@@ -63,10 +136,14 @@ class WindowsRFCOMM {
 	/// @throws when Windows cannot bind or listen
 	class WindowsRFCOMM listen(int port, bool secure) {
 		if (port < 0 || port > 30) { throw "Invalid RFCOMM listen port"; }
-		int assigned = 0;
-		long long handle = btrcRFCOMMListen(port, secure ? 1 : 0, &assigned);
-		if (handle < 0) { throw "Cannot listen on RFCOMM socket"; }
-		return WindowsRFCOMM(handle, assigned, BluetoothAddress.any(), true);
+		RfcommSocket? socket = RfcommSocket.open(secure);
+		if (socket == null) { throw "Cannot listen on RFCOMM socket"; }
+		int assigned = btrcRfListen(socket.handle, port, 4);
+		if (assigned < 0) {
+			socket.release();
+			throw "Cannot listen on RFCOMM socket";
+		}
+		return WindowsRFCOMM(socket, assigned, BluetoothAddress.any(), true);
 	}
 
 	/// Identifies the bound service.
@@ -81,10 +158,12 @@ class WindowsRFCOMM {
 	/// @param timeoutMilliseconds maximum wait, from zero through one day
 	/// @returns the connected stream, or null on timeout or failure
 	public WindowsRFCOMM? accept(int timeoutMilliseconds) {
-		if (self.native < 0 || !self.listening || timeoutMilliseconds < 0 || timeoutMilliseconds > 86400000) { return null; }
-		unsigned char address[6];
-		long long handle = btrcRFCOMMAccept(self.native, address, timeoutMilliseconds);
-		return handle < 0 ? null : WindowsRFCOMM(handle, self.number, BluetoothAddress.fromWire(address), false);
+		RfcommSocket? listener = self.socket;
+		if (listener == null || !self.listening || timeoutMilliseconds < 0 || timeoutMilliseconds > 86400000) { return null; }
+		if (listener.ready(false, timeoutMilliseconds) <= 0) { return null; }
+		RfcommSocket? accepted = RfcommSocket.adopt(btrcRfAccept(listener.handle));
+		if (accepted == null) { return null; }
+		return WindowsRFCOMM(accepted, self.number, RfcommSocket.address(btrcRfPeer(accepted.handle)), false);
 	}
 
 	/// Appends bytes from the stream.
@@ -93,11 +172,14 @@ class WindowsRFCOMM {
 	/// @param timeoutMilliseconds maximum wait, from zero through one day
 	/// @returns bytes read, zero at EOF, -1 on timeout, or -2 on failure
 	public int read(Bytes output, int capacity, int timeoutMilliseconds) {
-		if (self.native < 0 || self.listening || output == null || capacity < 1 || capacity > 4096 || timeoutMilliseconds < 0 || timeoutMilliseconds > 86400000) { return -2; }
-		unsigned char data[4096];
-		int count = btrcRFCOMMRead(self.native, data, capacity, timeoutMilliseconds);
+		RfcommSocket? socket = self.socket;
+		if (socket == null || self.listening || output == null || capacity < 1 || capacity > 4096 || timeoutMilliseconds < 0 || timeoutMilliseconds > 86400000) { return -2; }
+		int ready = socket.ready(false, timeoutMilliseconds);
+		if (ready <= 0) { return ready == 0 ? -1 : -2; }
+		Bytes data = Bytes.zeros(capacity);
+		int count = btrcRfExchange(socket.handle, data.asSpan(), 0);
 		if (count > capacity) { return -2; }
-		if (count > 0) { output.appendRaw((char*)data, count); }
+		if (count > 0) { output.appendSpan(data.asConstSpan().slice((size_t)0, (size_t)count)); }
 		return count;
 	}
 
@@ -106,17 +188,18 @@ class WindowsRFCOMM {
 	/// @param timeoutMilliseconds maximum wait, from zero through one day
 	/// @returns bytes consumed, -1 on timeout, or -2 on failure
 	public int write(Bytes bytes, int timeoutMilliseconds) {
-		if (self.native < 0 || self.listening || bytes == null || bytes.length > 4096 || timeoutMilliseconds < 0 || timeoutMilliseconds > 86400000) { return -2; }
+		RfcommSocket? socket = self.socket;
+		if (socket == null || self.listening || bytes == null || bytes.length > 4096 || timeoutMilliseconds < 0 || timeoutMilliseconds > 86400000) { return -2; }
 		if (bytes.length == 0) { return 0; }
-		unsigned char data[4096];
-		for (int n = 0; n < bytes.length; n++) { data[n] = (unsigned char)bytes.get(n); }
-		return btrcRFCOMMWrite(self.native, data, bytes.length, timeoutMilliseconds);
+		int ready = socket.ready(true, timeoutMilliseconds);
+		if (ready <= 0) { return ready == 0 ? -1 : -2; }
+		return btrcRfExchange(socket.handle, bytes.asSpan(), 1);
 	}
 
 	/// Closes the socket. Accepted channels keep their own sockets.
 	public void close() {
-		if (self.native >= 0) { btrcRFCOMMClose(self.native); }
-		self.native = -1;
+		self.socket?.release();
+		self.socket = null;
 	}
 
 	public void __del__() { self.close(); }

@@ -1,0 +1,48 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+
+import ../X509Certificate.btrc;
+
+/* Security.framework evaluation of a presented chain against the operating
+ * system's trust settings. The last certificate of the verified chain is the
+ * anchor the system chose for it. */
+class AppleSystemTrust {
+	/* @param at the verification time in Unix seconds
+	 * @returns the DER of the anchor that completes the chain, or null when
+	 * the system does not trust it */
+	class Bytes? evaluatedAnchor(Vector<X509Certificate> peers, string host, long long at) {
+		var chain = CFArrayCreateMutable(kCFAllocatorDefault, 0L, &kCFTypeArrayCallBacks);
+		if (chain == null) { return null; }
+		int count = 0;
+		for peer in peers {
+			if (count >= 18) { break; }
+			if (peer == null) { continue; }
+			var der = peer.derBytes();
+			if (der.length <= 0 || der.length > 196608) { continue; }
+			var data = CFDataCreate(kCFAllocatorDefault, der.asConstSpan());
+			if (data == null) { continue; }
+			var certificate = SecCertificateCreateWithData(kCFAllocatorDefault, data);
+			if (certificate == null) { continue; }
+			CFArrayAppendValue(chain, certificate);
+			count++;
+		}
+		if (count == 0) { return null; }
+		CFStringRef? name = host.isEmpty() ? null : CFStringCreateWithCString(kCFAllocatorDefault, host, kCFStringEncodingUTF8);
+		var policy = SecPolicyCreateSSL(true, name);
+		if (policy == null) { return null; }
+		var trust = SecTrustCreateWithCertificates(chain, policy);
+		if (trust == null) { return null; }
+		// CFAbsoluteTime counts seconds from 2001-01-01 UTC.
+		var date = CFDateCreate(kCFAllocatorDefault, (double)at - 978307200.0);
+		if (date != null) { SecTrustSetVerifyDate(trust, date); }
+		if (!SecTrustEvaluateWithError(trust, null)) { return null; }
+		var verified = SecTrustCopyCertificateChain(trust);
+		if (verified == null) { return null; }
+		CFIndex length = CFArrayGetCount(verified);
+		if (length <= 0L) { return null; }
+		var anchor = (SecCertificateRef?)CFArrayGetValueAtIndex(verified, length - 1L);
+		if (anchor == null) { return null; }
+		var encoded = SecCertificateCopyData(anchor);
+		return encoded == null ? null : CFDataGetBytePtr(encoded);
+	}
+}

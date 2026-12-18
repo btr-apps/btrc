@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 #ifndef BTRC_TOOLKIT_QT_H
 #define BTRC_TOOLKIT_QT_H
 /* What the Qt toolkit module's sources share (docs/design/native-and-themed-ui.md,

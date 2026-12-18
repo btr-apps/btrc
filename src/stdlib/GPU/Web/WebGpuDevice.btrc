@@ -1,0 +1,663 @@
+//! A browser's GPUDevice and the resources made from it: buffers with their
+//! host mirrors, textures and their cached views, samplers and occlusion
+//! query sets.
+//!
+//! Storage. A browser never shares memory with the GPU, so every buffer
+//! with host bytes (SHARED, UPLOAD, READBACK) keeps a mirror in wasm memory.
+//! `didModify` widens the buffer's dirty range, and the batch that next uses
+//! the buffer writes that range to the GPUBuffer before its commands. What a
+//! batch writes on the device is copied back into the mirror after its
+//! commands, so the host reads it once the fence signals.
+//!
+//! Lifetime. A batch holds every resource it records. Destroying one hands
+//! its browser object to the device, which destroys it once no batch that
+//! recorded it is open or running and the work submitted before it is done,
+//! as the Metal and Vulkan backends do.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import ./GpuBackend.btrc;
+import ./WebGpuNames.btrc;
+
+/// How many uniform chunks and staging buffers of one size a device keeps
+/// for reuse.
+const int WEBGPU_UNIFORM_POOL = 16;
+const int WEBGPU_STAGING_POOL = 4;
+
+/// The smallest readback staging buffer; larger ones double from here.
+const int WEBGPU_STAGING_MINIMUM = 4096;
+
+/// A buffer the browser maps for reading, from the device's pools.
+class WebGpuStaging {
+	public JSRef buffer;
+	public int level;
+
+	public WebGpuStaging(JSRef buffer, int level) {
+		self.buffer = buffer;
+		self.level = level;
+	}
+}
+
+/// One open GPUDevice and what it pools.
+class WebGpuDevice implements IJSReceiver {
+	public JSRef device;
+	public JSRef queue;
+	public GpuDeviceInfo info;
+	/// `minStorageBufferOffsetAlignment` minus one.
+	public int alignmentMask;
+	/// The format DEPTH32_FLOAT_STENCIL8 maps to: `depth32float-stencil8`
+	/// where the device has it, else `depth24plus-stencil8`, which has the
+	/// same stencil and a coarser depth.
+	public string depthStencil;
+	/// The samplers a sampled texture binds when the call names none.
+	public JSRef linear;
+	public JSRef nearest;
+	/// Shader modules by WGSL source, and the mipmap pipelines by format.
+	public Map<string, JSRef> modules = {};
+	public Map<string, JSRef> mipPipelines = {};
+	public Map<string, JSRef> mipLayouts = {};
+
+	private string? _lost = null;
+	private bool _closed = false;
+	private bool _hasPending = false;
+	private GpuDriverStatus _pendingStatus = GPU_DRIVER_INTERNAL;
+	private string _pendingMessage = "";
+	private long long _submitted = 0LL;
+	private Vector<long long> _inFlight = [];
+	private Vector<JSRef> _releases = [];
+	private Vector<long long> _releaseAfter = [];
+	private Vector<JSRef> _uniformPool = [];
+	private Vector<Vector<WebGpuStaging>> _staging = [];
+	private int _canvasSpaces = -1;
+	private int _channel = 0;
+	private JSListener? _errors = null;
+
+	public WebGpuDevice(JSRef device, GpuDeviceInfo info) {
+		self.device = device;
+		self.queue = device.require("queue");
+		self.info = info;
+		self.alignmentMask = 255;
+		var features = device.require("features");
+		self.depthStencil = features.call("has").text("depth32float-stencil8").asFlag() ? "depth32float-stencil8" : "depth24plus-stencil8";
+		var linear = JSRef.newObject();
+		linear.setText("minFilter", "linear");
+		linear.setText("magFilter", "linear");
+		linear.setText("mipmapFilter", "linear");
+		self.linear = device.call("createSampler").ref(linear).object();
+		self.nearest = device.call("createSampler").ref(JSRef.newObject()).object();
+		self._channel = JSHost.open(self);
+		JSHost.settle(device.require("lost"), self._channel);
+		self._errors = JSHost.listen(device, "uncapturederror", self._channel, JS_LISTEN_DEFAULT);
+	}
+
+	/// The device's `lost` promise and its `uncapturederror` events. An error
+	/// raised outside a batch fails the next fence that completes.
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		if (kind == JS_EVENT) {
+			if (!self._hasPending) {
+				var error = value.get("error");
+				self._hasPending = true;
+				self._pendingStatus = WebGpuAsync.status(error);
+				self._pendingMessage = f"WebGPU: {WebGpuAsync.reason(error)}";
+			}
+			return JS_HANDLED;
+		}
+		if (kind == JS_FULFILLED && !self._closed) {
+			var message = value.text("message");
+			string cause = message != null && !message.isEmpty() ? message : "the browser gave no reason";
+			self._lost = f"WebGPU: the device was lost: {cause}";
+		}
+		return JS_WAKE;
+	}
+
+	/// Why the device was lost, or null while it works.
+	public string? lost() { return self._lost; }
+
+	public bool closed() { return self._closed; }
+
+	/// Throws with `status` and the loss message when the device was lost.
+	public void requireAlive(GpuDriverStatus status) {
+		var lost = self._lost;
+		if (lost != null) { throw GpuFailure.raise(status, lost); }
+	}
+
+	/// Takes the error the device raised outside a batch, if any.
+	public bool takePending() {
+		bool pending = self._hasPending;
+		self._hasPending = false;
+		return pending;
+	}
+
+	public GpuDriverStatus pendingStatus() { return self._pendingStatus; }
+
+	public string pendingMessage() { return self._pendingMessage; }
+
+	/// The WebGPU name of a driver texture format on this device.
+	public string? format(int value) {
+		if (value == GPU_DRIVER_FORMAT_DEPTH32_FLOAT_STENCIL8) { return self.depthStencil; }
+		return WebGpuNames.format(value);
+	}
+
+	/// Which `BtrcGpuColorSpace` values this browser's canvases take, as
+	/// bits, or -1 before `setCanvasSpaces`.
+	public int canvasSpaces() { return self._canvasSpaces; }
+
+	public void setCanvasSpaces(int spaces) { self._canvasSpaces = spaces; }
+
+	/// Numbers the next submission and counts it in flight.
+	public long long beginWork() {
+		self._submitted++;
+		self._inFlight.push(self._submitted);
+		return self._submitted;
+	}
+
+	/// Marks submission `serial` done and destroys what waited for it.
+	public void finishWork(long long serial) {
+		int at = self._inFlight.indexOf(serial);
+		if (at >= 0) { self._inFlight.remove(at); }
+		long long oldest = self._inFlight.length > 0 ? self._inFlight.get(0) : 0x7FFFFFFFFFFFFFFFLL;
+		int index = 0;
+		while (index < self._releases.length) {
+			if (self._releaseAfter.get(index) < oldest) {
+				WebGpuAsync.destroy(self._releases.get(index));
+				self._releases.remove(index);
+				self._releaseAfter.remove(index);
+			} else {
+				index++;
+			}
+		}
+	}
+
+	public bool idle() { return self._inFlight.isEmpty(); }
+
+	/// Destroys `object` once the work submitted so far has completed.
+	public void release(JSRef? object) {
+		if (object == null) { return; }
+		if (self._inFlight.isEmpty()) {
+			WebGpuAsync.destroy(object);
+			return;
+		}
+		self._releases.push(object);
+		self._releaseAfter.push(self._submitted);
+	}
+
+	/// Waits until no submission is in flight. False when the time ran out.
+	public bool waitIdle(double milliseconds) {
+		double deadline = milliseconds < 0.0 ? -1.0 : JSHost.now() + milliseconds;
+		while (!self._inFlight.isEmpty()) {
+			double left = -1.0;
+			if (deadline >= 0.0) {
+				left = deadline - JSHost.now();
+				if (left <= 0.0) { return false; }
+			}
+			if (!WebGpuAsync.sleep(left)) { return false; }
+		}
+		return true;
+	}
+
+	/// A chunk for uniform blocks: from the pool, or a new one of `size` bytes.
+	public JSRef takeUniformChunk(double size) {
+		if (!self._uniformPool.isEmpty()) { return self._uniformPool.pop(); }
+		return self.createBuffer("btrc uniform chunk", size, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_DST);
+	}
+
+	public void returnUniformChunk(JSRef chunk) {
+		if (self._uniformPool.length < WEBGPU_UNIFORM_POOL && !self._closed) { self._uniformPool.push(chunk); } else { WebGpuAsync.destroy(chunk); }
+	}
+
+	/// A mappable buffer of at least `size` bytes, sized in powers of two.
+	public WebGpuStaging takeStaging(long long size) {
+		long long bucket = (long long)WEBGPU_STAGING_MINIMUM;
+		int level = 0;
+		while (bucket < size) {
+			bucket = bucket * 2LL;
+			level++;
+		}
+		while (self._staging.length <= level) {
+			Vector<WebGpuStaging> pool = [];
+			self._staging.push(pool);
+		}
+		var pool = self._staging.get(level);
+		if (!pool.isEmpty()) { return pool.pop(); }
+		var buffer = self.createBuffer("btrc readback staging", (double)bucket, WEBGPU_BUFFER_MAP_READ | WEBGPU_BUFFER_COPY_DST);
+		return WebGpuStaging(buffer, level);
+	}
+
+	public void returnStaging(WebGpuStaging staging) {
+		var pool = self._staging.get(staging.level);
+		if (pool.length < WEBGPU_STAGING_POOL && !self._closed) { pool.push(staging); } else { WebGpuAsync.destroy(staging.buffer); }
+	}
+
+	/// `device.createBuffer` with a label, a size and GPUBufferUsage flags.
+	public JSRef createBuffer(string label, double size, int usage) {
+		var descriptor = JSRef.newObject();
+		descriptor.setText("label", label);
+		descriptor.setNumber("size", size);
+		descriptor.setNumber("usage", (double)usage);
+		return self.device.call("createBuffer").ref(descriptor).object();
+	}
+
+	/// Destroys the browser device. Its lost promise then arrives on a
+	/// closed channel and is dropped.
+	public void close() {
+		if (self._closed) { return; }
+		self._closed = true;
+		self.device.call("destroy").tryRun();
+		var errors = self._errors;
+		if (errors != null) { errors.close(); }
+		self._errors = null;
+		JSHost.close(self._channel);
+		self._channel = 0;
+		self._uniformPool.clear();
+		self._staging.clear();
+		self._releases.clear();
+		self._releaseAfter.clear();
+	}
+}
+
+/// When a resource's browser object may be destroyed: never while a batch
+/// that recorded it is open or running.
+class WebGpuLifetime {
+	private WebGpuDevice _device;
+	private JSRef? _first;
+	private JSRef? _second;
+	private int _holds = 0;
+	private bool _doomed = false;
+	/// The batch that last held this, so a batch holds it once.
+	public long long heldBy = 0LL;
+
+	public WebGpuLifetime(WebGpuDevice device, JSRef? first, JSRef? second) {
+		self._device = device;
+		self._first = first;
+		self._second = second;
+	}
+
+	public int holds() { return self._holds; }
+
+	public void hold() { self._holds++; }
+
+	public void unhold() {
+		self._holds--;
+		if (self._holds == 0 && self._doomed) { self.doom(); }
+	}
+
+	/// Hands the browser objects to the device once no batch holds them.
+	public void doom() {
+		if (self._holds > 0) {
+			self._doomed = true;
+			return;
+		}
+		self._doomed = false;
+		self._device.release(self._first);
+		self._device.release(self._second);
+		self._first = null;
+		self._second = null;
+	}
+}
+
+/// A GPUBuffer and, for host-visible storage, its mirror.
+class WebGpuBuffer {
+	public WebGpuDevice device;
+	public JSRef gpu;
+	public long long size;
+	/// The host bytes, whole words long; null for DEVICE storage and after
+	/// the buffer is destroyed.
+	public Bytes? mirror;
+	/// The word-aligned range the host changed since the last upload.
+	public long long dirtyBegin = 0LL;
+	public long long dirtyEnd = 0LL;
+	/// How much of the buffer a batch reads back after writing it.
+	public long long readbackLimit;
+	public bool alive = true;
+	public WebGpuLifetime lifetime;
+	/// The handle, which keys a batch's record of its uses.
+	public int handle = 0;
+
+	public WebGpuBuffer(WebGpuDevice device, JSRef gpu, long long size, Bytes? mirror) {
+		self.device = device;
+		self.gpu = gpu;
+		self.size = size;
+		self.mirror = mirror;
+		self.readbackLimit = size;
+		self.lifetime = WebGpuLifetime(device, gpu, null);
+	}
+
+	public static WebGpuBuffer create(WebGpuDevice device, GpuBufferSpec spec) {
+		if (spec.size < 0LL || spec.size > 0x7FFFFFFFFFFFFFFFLL - 3LL) {
+			throw GpuFailure.raise(GPU_DRIVER_OUT_OF_MEMORY, "WebGPU: buffer size exceeds the aligned address range");
+		}
+		long long aligned = WebGpuNames.wordSize(spec.size);
+		Bytes? mirror = null;
+		if (spec.storage != GPU_DRIVER_STORAGE_DEVICE) {
+			// Whole words, zeroed like the GPUBuffer, so an upload may read
+			// to the padded end.
+			if (aligned > 0x7FFFFFFFLL) {
+				throw GpuFailure.raise(GPU_DRIVER_OUT_OF_MEMORY, f"WebGPU: out of memory for the host copy of a {spec.size}-byte buffer");
+			}
+			mirror = Bytes.zeros((int)aligned);
+		}
+		device.requireAlive(GPU_DRIVER_DEVICE_LOST);
+		JSRef? gpu = null;
+		try {
+			gpu = device.createBuffer(spec.label ?? "", (double)aligned, WebGpuNames.bufferUsage(spec.usage));
+		} catch (string error) {
+			throw GpuFailure.raise(GPU_DRIVER_OUT_OF_MEMORY, f"WebGPU: cannot create a buffer of {spec.size} bytes: {error}");
+		}
+		if (gpu == null) { throw GpuFailure.raise(GPU_DRIVER_OUT_OF_MEMORY, f"WebGPU: cannot create a buffer of {spec.size} bytes"); }
+		return WebGpuBuffer(device, gpu, spec.size, mirror);
+	}
+
+	/// Records that the host changed `size` bytes from `offset`.
+	public void didModify(long long offset, long long size) {
+		if (self.mirror == null || size == 0LL || offset >= self.size) { return; }
+		long long end = size > self.size - offset ? self.size : offset + size;
+		long long begin = offset & ~3LL;
+		long long last = WebGpuNames.wordSize(end);
+		bool empty = self.dirtyEnd <= self.dirtyBegin;
+		if (empty || begin < self.dirtyBegin) { self.dirtyBegin = begin; }
+		if (empty || last > self.dirtyEnd) { self.dirtyEnd = last; }
+	}
+
+	/// Sends the host's changes to the device.
+	public void flush() {
+		var mirror = self.mirror;
+		if (mirror == null) { return; }
+		long long begin = self.dirtyBegin;
+		long long end = self.dirtyEnd;
+		self.dirtyBegin = 0LL;
+		self.dirtyEnd = 0LL;
+		if (end <= begin) { return; }
+		var changed = mirror.asConstSpan().slice((size_t)begin, (size_t)(end - begin));
+		self.device.queue.call("writeBuffer").ref(self.gpu).number((double)begin).view(JS_UINT8, changed).run();
+	}
+
+	public void setReadbackLimit(long long limit) {
+		if (self.mirror == null) { return; }
+		self.readbackLimit = limit < self.size ? limit : self.size;
+	}
+
+	/// A batch that recorded the buffer still gets the host's last bytes;
+	/// the mirror goes now.
+	public void destroy() {
+		if (self.lifetime.holds() > 0) { self.flush(); }
+		self.alive = false;
+		self.mirror = null;
+		self.lifetime.doom();
+	}
+}
+
+/// A GPUTexture, or the frame texture of a canvas, which is the canvas's
+/// current texture at the moment a batch is encoded.
+class WebGpuTexture {
+	public WebGpuDevice device;
+	public JSRef? gpu;
+	/// The canvas context of a frame texture, else null.
+	public JSRef? context;
+	public int format;
+	public int dimension;
+	public int width;
+	public int height;
+	public int layers;
+	public int mips;
+	public bool depth;
+	public bool stencil;
+	public WebGpuLifetime lifetime;
+	private Map<int, JSRef> _views = {};
+
+	public WebGpuTexture(WebGpuDevice device, JSRef? gpu, JSRef? context, int format, int dimension, int width, int height, int layers, int mips, bool depth, bool stencil) {
+		self.device = device;
+		self.gpu = gpu;
+		self.context = context;
+		self.format = format;
+		self.dimension = dimension;
+		self.width = width;
+		self.height = height;
+		self.layers = layers;
+		self.mips = mips;
+		self.depth = depth;
+		self.stencil = stencil;
+		self.lifetime = WebGpuLifetime(device, gpu, null);
+	}
+
+	public static WebGpuTexture create(WebGpuDevice device, GpuTextureSpec spec) {
+		device.requireAlive(GPU_DRIVER_DEVICE_LOST);
+		if (spec.sampleCount != 1 && spec.sampleCount != 4) {
+			throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, f"WebGPU: a texture has 1 or 4 samples, not {spec.sampleCount}");
+		}
+		if (spec.dimension == GPU_DRIVER_TEXTURE_1D_ARRAY) {
+			throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, "WebGPU: 1D array textures are not supported");
+		}
+		int format = spec.format;
+		bool stencil = format == GPU_DRIVER_FORMAT_DEPTH32_FLOAT_STENCIL8;
+		bool depth = stencil || format == GPU_DRIVER_FORMAT_DEPTH32_FLOAT;
+		bool integer = format == GPU_DRIVER_FORMAT_R16_UINT || format == GPU_DRIVER_FORMAT_R32_UINT || format == GPU_DRIVER_FORMAT_R32_SINT;
+		int usage = spec.usage;
+		// generateMipmaps renders each level from the one above it.
+		if (spec.mipLevels > 1 && !depth && !integer && spec.dimension != GPU_DRIVER_TEXTURE_1D) {
+			usage |= GPU_DRIVER_TEXTURE_SAMPLED | GPU_DRIVER_TEXTURE_RENDER_TARGET;
+		}
+		var size = JSRef.newObject();
+		size.setNumber("width", (double)spec.width);
+		size.setNumber("height", (double)spec.height);
+		size.setNumber("depthOrArrayLayers", (double)spec.depthOrLayers);
+		var descriptor = JSRef.newObject();
+		descriptor.setText("label", spec.label ?? "");
+		descriptor.setText("dimension", spec.dimension == GPU_DRIVER_TEXTURE_3D ? "3d" : spec.dimension == GPU_DRIVER_TEXTURE_1D ? "1d" : "2d");
+		var name = device.format(format);
+		if (name != null) { descriptor.setText("format", name); }
+		descriptor.set("size", size);
+		descriptor.setNumber("mipLevelCount", (double)spec.mipLevels);
+		descriptor.setNumber("sampleCount", (double)spec.sampleCount);
+		descriptor.setNumber("usage", (double)WebGpuNames.textureUsage(usage));
+		JSRef? gpu = null;
+		try {
+			gpu = device.device.call("createTexture").ref(descriptor).object();
+		} catch (string error) {
+			throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, f"WebGPU: cannot create the texture: {error}");
+		}
+		return WebGpuTexture(device, gpu, null, format, spec.dimension, spec.width, spec.height, spec.depthOrLayers, spec.mipLevels, depth, stencil);
+	}
+
+	/// The GPUTexture to use now: the canvas's current texture for a frame.
+	public JSRef current() {
+		var context = self.context;
+		if (context != null) { return context.call("getCurrentTexture").object(); }
+		var gpu = self.gpu;
+		if (gpu == null) { throw "WebGPU: the texture has no browser texture"; }
+		return gpu;
+	}
+
+	private JSRef view(int key, JSRef descriptor) {
+		if (self.context != null) { return self.current().call("createView").ref(descriptor).object(); }
+		if (self._views.has(key)) { return self._views.get(key); }
+		var view = self.current().call("createView").ref(descriptor).object();
+		self._views.put(key, view);
+		return view;
+	}
+
+	/// The view a shader binds: every level, or level 0 for a storage
+	/// texture, and the depth aspect of a depth texture.
+	public JSRef bindingView(bool storage) {
+		var descriptor = JSRef.newObject();
+		var dimension = WebGpuNames.viewDimension(self.dimension);
+		if (dimension != null) { descriptor.setText("dimension", dimension); }
+		if (storage) {
+			descriptor.setNumber("baseMipLevel", 0.0);
+			descriptor.setNumber("mipLevelCount", 1.0);
+		}
+		if (self.depth) { descriptor.setText("aspect", "depth-only"); }
+		return self.view(storage ? 1 : 0, descriptor);
+	}
+
+	/// The view a render pass draws to: one level of one layer, or one level
+	/// of a 3D texture, whose slice the attachment names.
+	public JSRef attachmentView(int layer, int mip) {
+		var descriptor = JSRef.newObject();
+		descriptor.setNumber("baseMipLevel", (double)mip);
+		descriptor.setNumber("mipLevelCount", 1.0);
+		if (self.dimension == GPU_DRIVER_TEXTURE_3D) {
+			descriptor.setText("dimension", "3d");
+			return self.view(3 * 65536 * 32 + mip, descriptor);
+		}
+		descriptor.setText("dimension", "2d");
+		descriptor.setNumber("baseArrayLayer", (double)layer);
+		descriptor.setNumber("arrayLayerCount", 1.0);
+		return self.view((4 * 65536 + layer) * 32 + mip, descriptor);
+	}
+
+	/// The view of a depth and stencil attachment.
+	public JSRef depthView() { return self.view(2, JSRef.newObject()); }
+
+	public void destroy() { self.lifetime.doom(); }
+}
+
+/// A GPUSampler.
+class WebGpuSampler {
+	public WebGpuDevice device;
+	public JSRef gpu;
+
+	public WebGpuSampler(WebGpuDevice device, JSRef gpu) {
+		self.device = device;
+		self.gpu = gpu;
+	}
+
+	public static WebGpuSampler create(WebGpuDevice device, GpuSamplerSpec spec) {
+		device.requireAlive(GPU_DRIVER_DEVICE_LOST);
+		// Anisotropy needs linear filtering everywhere; WebGPU caps it at 16.
+		bool linear = spec.minFilter == GPU_DRIVER_FILTER_LINEAR && spec.magFilter == GPU_DRIVER_FILTER_LINEAR && spec.mipFilter == GPU_DRIVER_FILTER_LINEAR;
+		int anisotropy = linear && spec.maxAnisotropy > 1 ? spec.maxAnisotropy : 1;
+		var descriptor = JSRef.newObject();
+		WebGpuSampler.name(descriptor, "minFilter", WebGpuNames.filter(spec.minFilter));
+		WebGpuSampler.name(descriptor, "magFilter", WebGpuNames.filter(spec.magFilter));
+		WebGpuSampler.name(descriptor, "mipmapFilter", WebGpuNames.filter(spec.mipFilter));
+		WebGpuSampler.name(descriptor, "addressModeU", WebGpuNames.addressMode(spec.addressU));
+		WebGpuSampler.name(descriptor, "addressModeV", WebGpuNames.addressMode(spec.addressV));
+		WebGpuSampler.name(descriptor, "addressModeW", WebGpuNames.addressMode(spec.addressW));
+		descriptor.setNumber("maxAnisotropy", (double)(anisotropy > 16 ? 16 : anisotropy));
+		return WebGpuSampler(device, device.device.call("createSampler").ref(descriptor).object());
+	}
+
+	private static void name(JSRef descriptor, string key, string? value) {
+		if (value != null) { descriptor.setText(key, value); }
+	}
+}
+
+/// WebGPU limits a query set to 4096 slots.
+const int WEBGPU_QUERY_LIMIT = 4096;
+
+/// An occlusion GPUQuerySet, the buffer its results resolve into and the
+/// host's copy of them, eight bytes a slot.
+class WebGpuOcclusionPool {
+	public WebGpuDevice device;
+	public JSRef querySet;
+	public JSRef resolve;
+	public int count;
+	public Bytes? mirror;
+	public bool alive = true;
+	public WebGpuLifetime lifetime;
+
+	public WebGpuOcclusionPool(WebGpuDevice device, JSRef querySet, JSRef resolve, int count) {
+		self.device = device;
+		self.querySet = querySet;
+		self.resolve = resolve;
+		self.count = count;
+		self.mirror = Bytes.zeros(count * 8);
+		self.lifetime = WebGpuLifetime(device, querySet, resolve);
+	}
+
+	public static WebGpuOcclusionPool create(WebGpuDevice device, int count) {
+		if (count <= 0 || count > WEBGPU_QUERY_LIMIT) {
+			throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, f"WebGPU: a query set requires 1 to {WEBGPU_QUERY_LIMIT} slots");
+		}
+		device.requireAlive(GPU_DRIVER_DEVICE_LOST);
+		JSRef? querySet = null;
+		JSRef? resolve = null;
+		try {
+			var descriptor = JSRef.newObject();
+			descriptor.setText("type", "occlusion");
+			descriptor.setNumber("count", (double)count);
+			querySet = device.device.call("createQuerySet").ref(descriptor).object();
+			resolve = device.createBuffer("btrc occlusion resolve", (double)count * 8.0, WEBGPU_BUFFER_QUERY_RESOLVE | WEBGPU_BUFFER_COPY_SRC);
+		} catch (string error) {
+			WebGpuAsync.destroy(querySet);
+			WebGpuAsync.destroy(resolve);
+			throw GpuFailure.raise(GPU_DRIVER_OUT_OF_MEMORY, f"WebGPU: cannot create an occlusion query pool: {error}");
+		}
+		if (querySet == null || resolve == null) { throw GpuFailure.raise(GPU_DRIVER_OUT_OF_MEMORY, "WebGPU: cannot create an occlusion query pool"); }
+		return WebGpuOcclusionPool(device, querySet, resolve, count);
+	}
+
+	/// Throws unless `[first, first + count)` lies in this pool of `device`.
+	public void requireRange(WebGpuDevice device, int first, int count) {
+		if (self.device != device || first < 0 || count < 0 || first > self.count || count > self.count - first) {
+			throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, "WebGPU: invalid occlusion query range");
+		}
+	}
+
+	/// Zeroes the host's copy of the slots.
+	public void reset(int first, int count) {
+		var mirror = self.mirror;
+		if (mirror != null && count > 0) { mirror.fill(0, first * 8, count * 8); }
+	}
+
+	/// Copies samples into `samples`, which holds at least `count`.
+	public void read(int first, int count, Span<unsigned long long> samples) {
+		var mirror = self.mirror;
+		if (mirror == null) { return; }
+		for (int index = 0; index < count; index++) { samples[(size_t)index] = mirror.readU64LE((first + index) * 8); }
+	}
+
+	public void destroy() {
+		self.alive = false;
+		self.mirror = null;
+		self.lifetime.doom();
+	}
+}
+
+/// Bytes a batch copies back into a mirror once its work is done, or, with
+/// no staging, the occlusion slots a batch resets at that point in order.
+class WebGpuDownload {
+	public WebGpuBuffer? buffer;
+	public WebGpuOcclusionPool? pool;
+	public WebGpuStaging? staging;
+	/// Where the staging copy starts in the source, whole words.
+	public long long offset;
+	/// The exact bytes the mirror receives.
+	public long long begin;
+	public long long end;
+	/// The staging copy's length, whole words.
+	public long long length;
+	public bool mapped = false;
+
+	public WebGpuDownload(WebGpuBuffer? buffer, WebGpuOcclusionPool? pool, WebGpuStaging? staging, long long offset, long long begin, long long end, long long length) {
+		self.buffer = buffer;
+		self.pool = pool;
+		self.staging = staging;
+		self.offset = offset;
+		self.begin = begin;
+		self.end = end;
+		self.length = length;
+	}
+
+	public Bytes? mirror() {
+		var buffer = self.buffer;
+		if (buffer != null) { return buffer.mirror; }
+		var pool = self.pool;
+		return pool != null ? pool.mirror : null;
+	}
+
+	public bool alive() {
+		var buffer = self.buffer;
+		if (buffer != null) { return buffer.alive; }
+		var pool = self.pool;
+		return pool != null && pool.alive;
+	}
+
+	public JSRef source() {
+		var buffer = self.buffer;
+		if (buffer != null) { return buffer.gpu; }
+		var pool = self.pool;
+		if (pool == null) { throw "WebGPU: a readback has no source"; }
+		return pool.resolve;
+	}
+}

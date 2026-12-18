@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — declarations shared by the Android shim C files above. */
 #ifndef BTRC_ANDROID_SHIM_PRIVATE_H
 #define BTRC_ANDROID_SHIM_PRIVATE_H
 /* What the Android shim's source files share. Nothing here is the

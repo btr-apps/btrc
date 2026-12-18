@@ -1,3 +1,6 @@
+/* btrc-native-justification: abi - this is the installed C interface that injected and
+ * no-stdlib C libraries include without the btrc runtime; the codec itself is
+ * generated from ImageDecodePolicy.btrc. */
 #ifndef BTRC_MEDIA_IMAGE_DECODE_H
 #define BTRC_MEDIA_IMAGE_DECODE_H
 

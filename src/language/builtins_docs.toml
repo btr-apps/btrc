@@ -2,7 +2,8 @@
 #
 # No /// comment can describe these, so they are documented here: the
 # keywords, the free functions every program may call, and the members of
-# string, Atomic, Span and the collection intrinsics. The LSP catalog generator
+# string, Atomic, Span, the runtime primitives (ObjectRef, TypeRef, FieldSlot,
+# NativeBlock, ThreadLocal) and the collection intrinsics. The LSP catalog generator
 # (src/compiler/codegen/builtins.py) reads this file and requires an entry for
 # each of them; a member declared in stdlib source is documented there
 # instead, and btrcdoc carries its text into src/tools/lsp/catalog/docs.toml.
@@ -649,6 +650,131 @@ doc = "Checked zero-copy reinterpretation as a span of another realtime POD type
 type = "Span"
 name = "tryReinterpret"
 doc = "Non-throwing checked zero-copy reinterpretation; writes validity into ok"
+
+[[members]]
+type = "ObjectRef"
+name = "typeRef"
+doc = "The object's runtime type, or null before its constructor installs one"
+
+[[members]]
+type = "ObjectRef"
+name = "identity"
+doc = "The header address as an integer, for hashing and ordering only"
+
+[[members]]
+type = "ObjectRef"
+name = "strong"
+doc = "The header's strong count as an Atomic<int> in place"
+
+[[members]]
+type = "ObjectRef"
+name = "edges"
+doc = "The header's count of edges from other managed objects, as an Atomic<int> in place"
+
+[[members]]
+type = "ObjectRef"
+name = "flags"
+doc = "The header's state word as an Atomic<int> in place"
+
+[[members]]
+type = "TypeRef"
+name = "isLeaf"
+doc = "Whether instances hold no managed fields, so tracing skips them"
+
+[[members]]
+type = "TypeRef"
+name = "traces"
+doc = "Whether the type has a visit function for the cycle collector"
+
+[[members]]
+type = "TypeRef"
+name = "destroys"
+doc = "Whether the type has a destroy function"
+
+[[members]]
+type = "TypeRef"
+name = "destroy"
+doc = "Run the type's destroy function on an object of this type"
+
+[[members]]
+type = "TypeRef"
+name = "hooks"
+doc = "Whether the type has a release hook"
+
+[[members]]
+type = "TypeRef"
+name = "hook"
+doc = "Run the type's release hook on an object of this type"
+
+[[members]]
+type = "TypeRef"
+name = "interfaceCount"
+doc = "Number of interface tables the type carries"
+
+[[members]]
+type = "TypeRef"
+name = "identity"
+doc = "The type record's address as an integer, for hashing and ordering only"
+
+[[members]]
+type = "FieldSlot"
+name = "load"
+doc = "Load the managed reference stored in the slot, or null"
+
+[[members]]
+type = "FieldSlot"
+name = "exchange"
+doc = "Replace the slot's reference if it still holds expected; returns the previous reference"
+
+[[members]]
+type = "FieldSlot"
+name = "identity"
+doc = "The slot's storage address as an integer, for hashing and ordering only"
+
+[[members]]
+type = "FieldSlot"
+name = "offset"
+doc = "Byte offset of the slot within its owner object"
+
+[[members]]
+type = "NativeBlock"
+name = "allocate"
+doc = "Allocate zeroed bytes at a power-of-two alignment, or null on failure"
+
+[[members]]
+type = "NativeBlock"
+name = "size"
+doc = "Usable size of the block in bytes"
+
+[[members]]
+type = "NativeBlock"
+name = "bytes"
+doc = "The block's bytes as a bounds-checked span"
+
+[[members]]
+type = "NativeBlock"
+name = "resize"
+doc = "Grow or shrink the block in place of the handle, keeping its prefix; false on failure"
+
+[[members]]
+type = "NativeBlock"
+name = "release"
+doc = "Free the block and set the handle to null"
+
+[[members]]
+type = "NativeBlock"
+name = "view"
+doc = "The block as one record of type T, checked against its size and alignment"
+
+[[members]]
+type = "ThreadLocal"
+name = "get"
+doc = "Read this thread's value"
+
+[[members]]
+type = "ThreadLocal"
+name = "set"
+doc = "Write this thread's value"
 
 [[members]]
 type = "Map"

@@ -1,0 +1,340 @@
+//! BSD-socket calls shared by the Unix providers.
+//!
+//! Every call here retries `EINTR` itself. Transfers report a byte count or
+//! one of `UnixSocketTransfer`, so the providers above hold only deadlines,
+//! readiness and messages. Addresses and ports are host order.
+
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.System.FileSystem.IO;
+
+/// What a transfer reports instead of a byte count.
+enum UnixSocketTransfer {
+	/// The socket cannot take or give bytes now (`EAGAIN`).
+	UNIX_SOCKET_WOULD_BLOCK = -1,
+	/// The call failed for any other reason.
+	UNIX_SOCKET_FAILED = -2
+};
+
+/// The most descriptors one `pollMany` call waits on, and the most
+/// addresses one lookup keeps.
+enum { UNIX_SOCKET_MAX_POLL = 64, UNIX_SOCKET_MAX_ADDRESSES = 64 };
+
+class UnixSocket {
+	/// Whether a failed call only means "not now".
+	class bool wouldBlock(long long code) { return code == (long long)EAGAIN || code == (long long)EWOULDBLOCK; }
+
+	/// Text for an errno value.
+	class string describe(int code) { return strerror(code) ?? f"error {code}"; }
+
+	/// A new nonblocking, close-on-exec IPv4 socket of `type` (`SOCK_STREAM`
+	/// or `SOCK_DGRAM`).
+	///
+	/// @returns the descriptor, or -1 when the system gives none or it
+	/// cannot be configured
+	class int openSocket(int type) {
+		int descriptor = -1;
+		try {
+			descriptor = socket(AF_INET, type, 0);
+		} catch (PlatformError error) {
+			return -1;
+		}
+		if (!DescriptorFlags.configure(descriptor, true)) {
+			UnixSocket.release(descriptor);
+			return -1;
+		}
+		return descriptor;
+	}
+
+	/// Closes a descriptor; a negative one is ignored.
+	class void release(int descriptor) {
+		if (descriptor >= 0) { close(descriptor); }
+	}
+
+	/// Shuts down one or both directions.
+	///
+	/// @returns whether the system accepted it
+	class bool shutdownSide(int descriptor, int how) { return descriptor >= 0 && shutdown(descriptor, how); }
+
+	/// Sets an integer socket option.
+	///
+	/// @returns whether the system accepted it
+	class bool setOption(int descriptor, int level, int name, int value) {
+		if (descriptor < 0) { return false; }
+		int word[1] = {value};
+		return setsockopt(descriptor, level, name, Span(word).asBytes());
+	}
+
+	/// The poll mask for readable.
+	class int readable() { return (int)POLLIN; }
+
+	/// The poll mask for writable.
+	class int writable() { return (int)POLLOUT; }
+
+	/// Stops sending; the peer reads end of input after what was sent.
+	class bool shutdownSend(int descriptor) { return UnixSocket.shutdownSide(descriptor, SHUT_WR); }
+
+	/// Stops both directions, so the peer sees the end even when another
+	/// process holds a copy of the socket.
+	class void shutdownBoth(int descriptor) { UnixSocket.shutdownSide(descriptor, SHUT_RDWR); }
+
+	/// Sets `TCP_NODELAY`.
+	class bool setNoDelay(int descriptor, bool enabled) { return UnixSocket.setOption(descriptor, IPPROTO_TCP, TCP_NODELAY, enabled ? 1 : 0); }
+
+	/// Sets `SO_KEEPALIVE`.
+	class bool setKeepAlive(int descriptor, bool enabled) { return UnixSocket.setOption(descriptor, SOL_SOCKET, SO_KEEPALIVE, enabled ? 1 : 0); }
+
+	/// Sets `SO_BROADCAST`.
+	class bool setBroadcast(int descriptor, bool enabled) { return UnixSocket.setOption(descriptor, SOL_SOCKET, SO_BROADCAST, enabled ? 1 : 0); }
+
+	/// Sets the keep-alive idle time, probe interval and probe count.
+	class bool setKeepAliveTiming(int descriptor, int idleSeconds, int intervalSeconds, int probes) {
+		return UnixSocket.setOption(descriptor, IPPROTO_TCP, TCPTuning.keepIdleOption(), idleSeconds)
+			&& UnixSocket.setOption(descriptor, IPPROTO_TCP, TCP_KEEPINTVL, intervalSeconds)
+			&& UnixSocket.setOption(descriptor, IPPROTO_TCP, TCP_KEEPCNT, probes);
+	}
+
+	/// Drops the connection when sent data stays unacknowledged that long.
+	class bool setUnacknowledgedTimeout(int descriptor, int milliseconds) {
+		return UnixSocket.setOption(descriptor, IPPROTO_TCP, TCPTuning.unacknowledgedOption(), TCPTuning.unacknowledgedValue(milliseconds));
+	}
+
+	/// A new nonblocking stream socket.
+	///
+	/// @returns the descriptor, or -1
+	class int openStream() { return UnixSocket.openSocket(SOCK_STREAM); }
+
+	/// A new nonblocking datagram socket.
+	///
+	/// @returns the descriptor, or -1
+	class int openDatagram() { return UnixSocket.openSocket(SOCK_DGRAM); }
+
+	/// Binds a socket to a host-order IPv4 address and port.
+	///
+	/// @returns 0, or the errno value of the failure
+	class int bindAddress(int descriptor, long long host, int port) {
+		try {
+			btrcSocketBindIPv4(descriptor, (uint32_t)host, port);
+			return 0;
+		} catch (PlatformError error) {
+			return (int)error.code;
+		}
+	}
+
+	/// Binds a stream socket with `SO_REUSEADDR` and starts listening.
+	///
+	/// @returns 0, or the errno value of the failure
+	class int listenOn(int descriptor, long long host, int port, int backlog) {
+		int word[1] = {1};
+		try {
+			if (!setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, Span(word).asBytes())) { return (int)EINVAL; }
+			btrcSocketBindIPv4(descriptor, (uint32_t)host, port);
+			listen(descriptor, backlog);
+			return 0;
+		} catch (PlatformError error) {
+			return (int)error.code;
+		}
+	}
+
+	/// Connects a nonblocking stream socket, waiting until the deadline.
+	///
+	/// @returns 0 when connected, or the errno value of the failure
+	/// (`ETIMEDOUT` when the deadline passed)
+	class int connectTo(int descriptor, long long host, int port, long long deadline) {
+		try {
+			btrcSocketConnectIPv4(descriptor, (uint32_t)host, port);
+			return 0;
+		} catch (PlatformError error) {
+			if (error.code != (long long)EINPROGRESS && error.code != (long long)EINTR) { return (int)error.code; }
+		}
+		if (!UnixSocket.waitFor(descriptor, UnixSocket.writable(), deadline)) { return (int)ETIMEDOUT; }
+		return UnixSocket.pendingError(descriptor);
+	}
+
+	/// The local port of a socket.
+	///
+	/// @returns the port, or -1 when the system cannot say
+	class int localPort(int descriptor) {
+		if (descriptor < 0) { return -1; }
+		return btrcSocketLocalPort(descriptor) ?? -1;
+	}
+
+	/// The error a nonblocking connect finished with, 0 for success.
+	class int pendingError(int descriptor) { return btrcSocketPendingError(descriptor); }
+
+	/// Waits for `events` on one descriptor.
+	///
+	/// @returns the ready count (0 or 1), -1 on failure, or -2 when a signal
+	/// interrupted the wait
+	class int pollOne(int descriptor, int events, int timeoutMilliseconds) {
+		struct pollfd entry[1];
+		entry[0].fd = descriptor;
+		entry[0].events = (short)events;
+		entry[0].revents = (short)0;
+		try {
+			return poll(Span(entry), timeoutMilliseconds);
+		} catch (PlatformError error) {
+			return error.code == (long long)EINTR ? -2 : -1;
+		}
+	}
+
+	/// Waits until `events` are ready on a descriptor or the deadline passes.
+	///
+	/// A deadline already in the past still checks once.
+	class bool waitFor(int descriptor, int events, long long deadline) {
+		while (true) {
+			long long remaining = MonotonicClock.remaining(deadline);
+			int waitMilliseconds = remaining <= 0LL ? 0 : (remaining > 2147483647LL ? 2147483647 : (int)remaining);
+			int ready = UnixSocket.pollOne(descriptor, events, waitMilliseconds);
+			if (ready == -2) { continue; }
+			return ready > 0;
+		}
+		return false;
+	}
+
+	/// Waits on up to 64 descriptors at once.
+	///
+	/// @returns the ready count, 0 when the time ran out or a signal
+	/// interrupted the wait, -1 on failure
+	class int pollMany(Vector<int> descriptors, Vector<int> eventMasks, int timeoutMilliseconds) {
+		struct pollfd entries[UNIX_SOCKET_MAX_POLL];
+		int count = descriptors.length < UNIX_SOCKET_MAX_POLL ? descriptors.length : UNIX_SOCKET_MAX_POLL;
+		for (int index = 0; index < count; index++) {
+			entries[index].fd = descriptors.get(index);
+			entries[index].events = (short)eventMasks.get(index);
+			entries[index].revents = (short)0;
+		}
+		try {
+			return poll(Span(entries).slice((size_t)0, (size_t)count), timeoutMilliseconds);
+		} catch (PlatformError error) {
+			return error.code == (long long)EINTR ? 0 : -1;
+		}
+	}
+
+	/// Receives what has arrived, without waiting.
+	///
+	/// @returns the byte count (0 when the peer closed), or a
+	/// `UnixSocketTransfer` value
+	class int receive(int descriptor, Span<uint8_t> buffer) {
+		while (true) {
+			try {
+				return (int)recv(descriptor, buffer, 0);
+			} catch (PlatformError error) {
+				if (error.code == (long long)EINTR) { continue; }
+				return UnixSocket.wouldBlock(error.code) ? UNIX_SOCKET_WOULD_BLOCK : UNIX_SOCKET_FAILED;
+			}
+		}
+		return UNIX_SOCKET_FAILED;
+	}
+
+	/// Sends what the socket accepts now, without raising `SIGPIPE`.
+	///
+	/// @returns the bytes sent, or a `UnixSocketTransfer` value
+	class int sendSome(int descriptor, Span<const uint8_t> data) {
+		while (true) {
+			try {
+				return (int)send(descriptor, data, MSG_NOSIGNAL);
+			} catch (PlatformError error) {
+				if (error.code == (long long)EINTR) { continue; }
+				return UnixSocket.wouldBlock(error.code) ? UNIX_SOCKET_WOULD_BLOCK : UNIX_SOCKET_FAILED;
+			}
+		}
+		return UNIX_SOCKET_FAILED;
+	}
+
+	/// Sends one datagram to an IPv4 address and port, without waiting.
+	///
+	/// @returns the bytes sent, or a `UnixSocketTransfer` value
+	class int sendTo(int descriptor, Span<const uint8_t> data, long long host, int port) {
+		while (true) {
+			try {
+				return (int)btrcSocketSendToIPv4(descriptor, data, MSG_NOSIGNAL, (uint32_t)host, port);
+			} catch (PlatformError error) {
+				if (error.code == (long long)EINTR) { continue; }
+				return UnixSocket.wouldBlock(error.code) ? UNIX_SOCKET_WOULD_BLOCK : UNIX_SOCKET_FAILED;
+			}
+		}
+		return UNIX_SOCKET_FAILED;
+	}
+
+	/// Receives one datagram, without waiting.
+	///
+	/// @param peer receives the sender's address at 0 and port at 1 when a
+	/// datagram arrived; left alone otherwise
+	/// @returns the byte count, or a `UnixSocketTransfer` value
+	class int receiveFrom(int descriptor, Span<uint8_t> buffer, Span<long long> peer) {
+		while (true) {
+			try {
+				var received = btrcSocketRecvFromIPv4(descriptor, buffer);
+				peer.trySet((size_t)0, (long long)received.1);
+				peer.trySet((size_t)1, (long long)received.2);
+				return (int)received.0;
+			} catch (PlatformError error) {
+				if (error.code == (long long)EINTR) { continue; }
+				return UnixSocket.wouldBlock(error.code) ? UNIX_SOCKET_WOULD_BLOCK : UNIX_SOCKET_FAILED;
+			}
+		}
+		return UNIX_SOCKET_FAILED;
+	}
+
+	/// Takes one waiting connection, without waiting. `ECONNABORTED` (the
+	/// peer gave up first) is skipped.
+	///
+	/// @param peer receives the peer's address at 0
+	/// @returns the connected descriptor, or a `UnixSocketTransfer` value
+	class int acceptOne(int descriptor, Span<long long> peer) {
+		while (true) {
+			try {
+				var accepted = btrcSocketAcceptIPv4(descriptor);
+				peer.trySet((size_t)0, (long long)accepted.1);
+				return accepted.0;
+			} catch (PlatformError error) {
+				if (error.code == (long long)EINTR || error.code == (long long)ECONNABORTED) { continue; }
+				return UnixSocket.wouldBlock(error.code) ? UNIX_SOCKET_WOULD_BLOCK : UNIX_SOCKET_FAILED;
+			}
+		}
+		return UNIX_SOCKET_FAILED;
+	}
+
+	/// Two connected `AF_UNIX` stream sockets.
+	///
+	/// @throws "Cannot create a local stream pair" when the system cannot
+	/// make them
+	class Vector<int> pair() {
+		try {
+			var made = btrcSocketPair();
+			return [made.0, made.1];
+		} catch (PlatformError error) {
+			throw "Cannot create a local stream pair";
+		}
+	}
+
+	/// The host-order IPv4 addresses of a host, in resolver order, without
+	/// repeats.
+	///
+	/// @param maximum the most addresses to return, at most 64
+	/// @returns the addresses; empty when the name does not resolve
+	class Vector<long long> resolve(string host, int maximum) {
+		Vector<long long> results = [];
+		if (host == null || host.isEmpty() || maximum <= 0) { return results; }
+		uint32_t found[UNIX_SOCKET_MAX_ADDRESSES];
+		int count = 0;
+		try {
+			count = btrcSocketResolveIPv4(host, Span(found)) ?? 0;
+		} catch (PlatformError error) {
+			return results;
+		}
+		for (int index = 0; index < count && results.length < maximum; index++) {
+			long long number = (long long)found[index];
+			bool repeated = false;
+			for (long long seen in results) {
+				if (seen == number) {
+					repeated = true;
+					break;
+				}
+			}
+			if (!repeated) { results.push(number); }
+		}
+		return results;
+	}
+}

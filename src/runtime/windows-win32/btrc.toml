@@ -1,0 +1,1135 @@
+manifest-version = 1
+
+# The Win32 runtime: launches, the daemon supervisor and its bootstrap,
+# daemon storage, path services and host facts. Every module calls the
+# Windows SDK directly through the projections below; there is no C.
+# The portable modules (LaunchError, LaunchTypes, WideText, CommandLine,
+# DaemonProtocol) build and test on every host. The Windows modules are
+# selected only on Windows, and their stdlib callers sit behind
+# os-selected providers, so other targets need no refusal surface.
+[package]
+name = "btrc_runtime_windows_win32"
+exports = ["LaunchError", "LaunchTypes", "WideText", "CommandLine", "DaemonProtocol", "Windows.Kernel", "Windows.Security", "Windows.Process", "Windows.ChildLaunch", "Windows.Bootstrap", "Windows.Supervisor", "Windows.Files", "Windows.DaemonFiles", "Windows.DaemonImage", "Windows.Host"]
+
+[dependencies]
+Core = { path = "../../stdlib/Core" }
+
+[[native.bindings]]
+module = "Windows.Kernel"
+sdk-header = "windows.h"
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"CancelIoEx",
+	"CreateEventW",
+	"CreateFileW",
+	"DUPLICATE_SAME_ACCESS",
+	"DWORD",
+	"DuplicateHandle",
+	"FALSE",
+	"FILE_ATTRIBUTE_REPARSE_POINT",
+	"FILE_FLAG_OPEN_REPARSE_POINT",
+	"FILE_NAME_NORMALIZED",
+	"FILE_TYPE_DISK",
+	"FileAttributeTagInfo",
+	"FileBasicInfo",
+	"FileIdInfo",
+	"FileStandardInfo",
+	"FlushFileBuffers",
+	"GetCurrentProcessId",
+	"GetFileInformationByHandle",
+	"GetFileInformationByHandleEx",
+	"GetFileType",
+	"GetFinalPathNameByHandleW",
+	"GetHandleInformation",
+	"GetLastError",
+	"GetOverlappedResult",
+	"GetTickCount64",
+	"HANDLE_FLAG_INHERIT",
+	"OVERLAPPED",
+	"OpenProcess",
+	"PROCESS_DUP_HANDLE",
+	"PROCESS_QUERY_LIMITED_INFORMATION",
+	"ReadFile",
+	"ResetEvent",
+	"SYNCHRONIZE",
+	"SetHandleInformation",
+	"Sleep",
+	"SwitchToThread",
+	"TRUE",
+	"ULONG_PTR",
+	"VOLUME_NAME_DOS",
+	"WAIT_OBJECT_0",
+	"WAIT_TIMEOUT",
+	"WaitForMultipleObjects",
+	"WaitForSingleObject",
+	"WriteFile",
+]
+owned-records = ["OVERLAPPED"]
+wide-text-parameters = ["CreateFileW.lpFileName", "CreateEventW.lpName"]
+wide-text-outputs = [
+	{ parameter = "GetFinalPathNameByHandleW.lpszFilePath", length = "return", grow = true },
+]
+output-parameters = ["DuplicateHandle.lpTargetHandle", "GetHandleInformation.lpdwFlags", "GetOverlappedResult.lpNumberOfBytesTransferred", "ReadFile.lpNumberOfBytesRead", "WriteFile.lpNumberOfBytesWritten"]
+byte-span-parameters = ["ReadFile.lpBuffer:nNumberOfBytesToRead", "WriteFile.lpBuffer:nNumberOfBytesToWrite", "GetFileInformationByHandleEx.lpFileInformation:dwBufferSize"]
+record-inputs = ["CreateFileW.lpSecurityAttributes", "ReadFile.lpOverlapped", "WriteFile.lpOverlapped"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "success-or-indeterminate"
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.DuplicateHandle]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetHandleInformation]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.SetHandleInformation]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetOverlappedResult]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.ReadFile]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.WriteFile]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.FlushFileBuffers]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CancelIoEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.ResetEvent]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetFileInformationByHandle]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetFileInformationByHandleEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CreateEventW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.OpenProcess]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetFinalPathNameByHandleW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[[native.bindings]]
+module = "Windows.Security"
+sdk-header = "windows.h"
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"DACL_SECURITY_INFORMATION",
+	"DWORD",
+	"FALSE",
+	"GetKernelObjectSecurity",
+	"GetTokenInformation",
+	"OWNER_SECURITY_INFORMATION",
+	"OpenProcessToken",
+	"SECURITY_ATTRIBUTES",
+	"TOKEN_QUERY",
+]
+output-parameters = ["OpenProcessToken.TokenHandle", "GetTokenInformation.ReturnLength", "GetKernelObjectSecurity.lpnLengthNeeded"]
+byte-span-parameters = ["GetTokenInformation.TokenInformation:TokenInformationLength", "GetKernelObjectSecurity.pSecurityDescriptor:nLength"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "success-or-indeterminate"
+
+[native.bindings.status.OpenProcessToken]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetTokenInformation]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetKernelObjectSecurity]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[[native.bindings]]
+module = "Windows.Process"
+sdk-header = "windows.h"
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"CREATE_BREAKAWAY_FROM_JOB",
+	"CREATE_NEW_PROCESS_GROUP",
+	"CREATE_NO_WINDOW",
+	"CREATE_SUSPENDED",
+	"CREATE_UNICODE_ENVIRONMENT",
+	"CSTR_EQUAL",
+	"CSTR_GREATER_THAN",
+	"CSTR_LESS_THAN",
+	"CompareStringOrdinal",
+	"CreateFileW",
+	"CreateJobObjectW",
+	"CreateProcessW",
+	"DETACHED_PROCESS",
+	"DWORD",
+	"DeleteProcThreadAttributeList",
+	"EXTENDED_STARTUPINFO_PRESENT",
+	"FALSE",
+	"FILE_ATTRIBUTE_DIRECTORY",
+	"FILE_ATTRIBUTE_NORMAL",
+	"FILE_ATTRIBUTE_REPARSE_POINT",
+	"FILE_FLAG_OPEN_REPARSE_POINT",
+	"FILE_READ_ATTRIBUTES",
+	"FILE_SHARE_DELETE",
+	"FILE_SHARE_READ",
+	"FILE_SHARE_WRITE",
+	"FileAttributeTagInfo",
+	"GENERIC_READ",
+	"GetConsoleWindow",
+	"GetCurrentDirectoryW",
+	"GetEnvironmentStringsW",
+	"GetExitCodeProcess",
+	"GetFileAttributesW",
+	"GetFileInformationByHandleEx",
+	"GetFileSizeEx",
+	"GetFullPathNameW",
+	"GetLastError",
+	"HandleToULong",
+	"INVALID_FILE_ATTRIBUTES",
+	"InitializeProcThreadAttributeList",
+	"IsProcessInJob",
+	"IsWow64Process2",
+	"JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE",
+	"JobObjectBasicAccountingInformation",
+	"JobObjectExtendedLimitInformation",
+	"OPEN_EXISTING",
+	"PROC_THREAD_ATTRIBUTE_HANDLE_LIST",
+	"PROC_THREAD_ATTRIBUTE_LIST",
+	"QueryInformationJobObject",
+	"STARTF_USESTDHANDLES",
+	"STARTUPINFOEXW",
+	"STILL_ACTIVE",
+	"SetInformationJobObject",
+	"TRUE",
+	"UpdateProcThreadAttribute",
+]
+owned-records = ["STARTUPINFOEXW"]
+wide-text-parameters = ["CreateFileW.lpFileName", "CreateProcessW.lpApplicationName", "CreateProcessW.lpCurrentDirectory", "CreateJobObjectW.lpName", "GetFileAttributesW.lpFileName", "CompareStringOrdinal.lpString1", "CompareStringOrdinal.lpString2", "GetFullPathNameW.lpFileName"]
+wide-text-outputs = [
+	{ parameter = "GetFullPathNameW.lpBuffer", length = "return", grow = true },
+	{ parameter = "GetCurrentDirectoryW.lpBuffer", length = "return", grow = true },
+]
+output-parameters = ["GetExitCodeProcess.lpExitCode", "IsProcessInJob.Result", "IsWow64Process2.pProcessMachine", "IsWow64Process2.pNativeMachine", "GetFileSizeEx.lpFileSize", "CreateProcessW.lpProcessInformation", "InitializeProcThreadAttributeList.lpSize", "QueryInformationJobObject.lpJobObjectInformation"]
+byte-span-parameters = ["GetFileInformationByHandleEx.lpFileInformation:dwBufferSize", "SetInformationJobObject.lpJobObjectInformation:cbJobObjectInformationLength"]
+record-inputs = ["CreateFileW.lpSecurityAttributes", "CreateProcessW.lpStartupInfo"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "success-or-indeterminate"
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetExitCodeProcess]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.IsProcessInJob]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.IsWow64Process2]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetFileSizeEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CreateProcessW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.InitializeProcThreadAttributeList]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.UpdateProcThreadAttribute]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.QueryInformationJobObject]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.SetInformationJobObject]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetFileInformationByHandleEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CreateJobObjectW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetFullPathNameW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetCurrentDirectoryW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[[native.bindings]]
+module = "Windows.ChildLaunch"
+sdk-header = "windows.h"
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"AssignProcessToJobObject",
+	"CreateFileW",
+	"CreateNamedPipeW",
+	"DWORD",
+	"FILE_ATTRIBUTE_NORMAL",
+	"FILE_FLAG_FIRST_PIPE_INSTANCE",
+	"FILE_FLAG_OVERLAPPED",
+	"FILE_READ_ATTRIBUTES",
+	"FILE_SHARE_READ",
+	"FILE_SHARE_WRITE",
+	"FILE_WRITE_ATTRIBUTES",
+	"GENERIC_READ",
+	"GENERIC_WRITE",
+	"GetCurrentProcessId",
+	"GetLastError",
+	"GetNamedPipeClientProcessId",
+	"GetStdHandle",
+	"OPEN_EXISTING",
+	"PIPE_ACCESS_INBOUND",
+	"PIPE_ACCESS_OUTBOUND",
+	"PIPE_READMODE_BYTE",
+	"PIPE_REJECT_REMOTE_CLIENTS",
+	"PIPE_TYPE_BYTE",
+	"PIPE_WAIT",
+	"ResumeThread",
+	"STD_ERROR_HANDLE",
+	"STD_INPUT_HANDLE",
+	"STD_OUTPUT_HANDLE",
+	"TerminateJobObject",
+	"TerminateProcess",
+]
+wide-text-parameters = ["CreateFileW.lpFileName", "CreateNamedPipeW.lpName"]
+output-parameters = ["GetNamedPipeClientProcessId.ClientProcessId"]
+record-inputs = ["CreateFileW.lpSecurityAttributes", "CreateNamedPipeW.lpSecurityAttributes"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "success-or-indeterminate"
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CreateNamedPipeW]
+success = "valid-handle"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetNamedPipeClientProcessId]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.AssignProcessToJobObject]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.TerminateJobObject]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.TerminateProcess]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[[native.bindings]]
+module = "Windows.Bootstrap"
+sdk-header = "windows.h"
+sdk-headers = ["winternl.h"]
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"CancelIoEx",
+	"CreateFileW",
+	"CreateNamedPipeW",
+	"DUPLICATE_CLOSE_SOURCE",
+	"DUPLICATE_SAME_ACCESS",
+	"DWORD",
+	"DuplicateHandle",
+	"FALSE",
+	"FILE_FLAG_FIRST_PIPE_INSTANCE",
+	"FILE_FLAG_OVERLAPPED",
+	"FILE_READ_ATTRIBUTES",
+	"FILE_TYPE_CHAR",
+	"FILE_TYPE_PIPE",
+	"FileModeInformation",
+	"GENERIC_WRITE",
+	"GetCommandLineW",
+	"GetCurrentProcessId",
+	"GetFileType",
+	"GetLastError",
+	"GetModuleFileNameW",
+	"GetNamedPipeClientProcessId",
+	"GetNamedPipeInfo",
+	"GetStdHandle",
+	"GetTickCount64",
+	"NtQueryInformationFile",
+	"NtQueryObject",
+	"OPEN_EXISTING",
+	"ObjectBasicInformation",
+	"PIPE_ACCESS_INBOUND",
+	"PIPE_READMODE_BYTE",
+	"PIPE_REJECT_REMOTE_CLIENTS",
+	"PIPE_TYPE_BYTE",
+	"PIPE_WAIT",
+	"READ_CONTROL",
+	"STD_ERROR_HANDLE",
+	"STD_INPUT_HANDLE",
+	"STD_OUTPUT_HANDLE",
+	"ULongToHandle",
+]
+wide-text-parameters = ["CreateFileW.lpFileName", "CreateNamedPipeW.lpName"]
+wide-text-outputs = [
+	{ parameter = "GetModuleFileNameW.lpFilename", length = "return", grow = true },
+]
+output-parameters = ["DuplicateHandle.lpTargetHandle", "GetNamedPipeClientProcessId.ClientProcessId", "GetNamedPipeInfo.lpFlags", "NtQueryObject.ReturnLength", "NtQueryInformationFile.IoStatusBlock"]
+byte-span-parameters = ["NtQueryObject.ObjectInformation:ObjectInformationLength", "NtQueryInformationFile.FileInformation:Length"]
+record-inputs = ["CreateFileW.lpSecurityAttributes", "CreateNamedPipeW.lpSecurityAttributes"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "success-or-indeterminate"
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CreateNamedPipeW]
+success = "valid-handle"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.DuplicateHandle]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetNamedPipeClientProcessId]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetNamedPipeInfo]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CancelIoEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetModuleFileNameW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[[native.bindings]]
+module = "Windows.Supervisor"
+sdk-header = "windows.h"
+sdk-headers = ["io.h", "fcntl.h", "stdio.h"]
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"AssignProcessToJobObject",
+	"DWORD",
+	"GetCurrentProcessId",
+	"GetStdHandle",
+	"GetTickCount64",
+	"ResumeThread",
+	"STD_ERROR_HANDLE",
+	"STD_INPUT_HANDLE",
+	"STD_OUTPUT_HANDLE",
+	"SetStdHandle",
+	"Sleep",
+	"TerminateJobObject",
+	"TerminateProcess",
+	"_close",
+	"_dup",
+	"_dup2",
+	"_get_osfhandle",
+	"_open_osfhandle",
+	"fflush",
+]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "success-or-indeterminate"
+
+[native.bindings.status.AssignProcessToJobObject]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.TerminateJobObject]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.TerminateProcess]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.SetStdHandle]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[[native.bindings]]
+module = "Windows.Files"
+sdk-header = "windows.h"
+sdk-headers = ["winternl.h"]
+sdk-headers = ["winternl.h", "bcrypt.h"]
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"BCRYPT_USE_SYSTEM_PREFERRED_RNG",
+	"BCryptGenRandom",
+	"CreateDirectoryW",
+	"CreateSymbolicLinkW",
+	"DWORD",
+	"DeviceIoControl",
+	"FILE_ATTRIBUTE_DIRECTORY",
+	"FILE_ATTRIBUTE_NORMAL",
+	"FILE_ATTRIBUTE_READONLY",
+	"FILE_DIRECTORY_FILE",
+	"FILE_DISPOSITION_FLAG_DELETE",
+	"FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE",
+	"FILE_DISPOSITION_FLAG_POSIX_SEMANTICS",
+	"FILE_FLAG_BACKUP_SEMANTICS",
+	"FILE_FLAG_OPEN_REPARSE_POINT",
+	"FILE_NON_DIRECTORY_FILE",
+	"FILE_OPEN_FOR_BACKUP_INTENT",
+	"FILE_OPEN_REPARSE_POINT",
+	"FILE_READ_ATTRIBUTES",
+	"FILE_RENAME_FLAG_POSIX_SEMANTICS",
+	"FILE_RENAME_FLAG_REPLACE_IF_EXISTS",
+	"FILE_SHARE_DELETE",
+	"FILE_SHARE_READ",
+	"FILE_SHARE_WRITE",
+	"FILE_SUPPORTS_POSIX_UNLINK_RENAME",
+	"FILE_SYNCHRONOUS_IO_NONALERT",
+	"FORMAT_MESSAGE_FROM_SYSTEM",
+	"FORMAT_MESSAGE_IGNORE_INSERTS",
+	"FSCTL_GET_REPARSE_POINT",
+	"FileBasicInfo",
+	"FileDispositionInfo",
+	"FileDispositionInfoEx",
+	"FileIdExtdDirectoryInfo",
+	"FileIdExtdDirectoryRestartInfo",
+	"FileRenameInformation",
+	"FileRenameInformationEx",
+	"FormatMessageW",
+	"GetFileAttributesW",
+	"GetFileInformationByHandleEx",
+	"GetFullPathNameW",
+	"GetLongPathNameW",
+	"GetTempPathW",
+	"GetVolumeInformationByHandleW",
+	"HandleToULong",
+	"INVALID_FILE_ATTRIBUTES",
+	"IO_REPARSE_TAG_MOUNT_POINT",
+	"IO_REPARSE_TAG_SYMLINK",
+	"LOCKFILE_EXCLUSIVE_LOCK",
+	"LOCKFILE_FAIL_IMMEDIATELY",
+	"LockFileEx",
+	"NTSTATUS",
+	"NtCreateFile",
+	"NtSetInformationFile",
+	"OBJ_CASE_INSENSITIVE",
+	"OPEN_EXISTING",
+	"READ_CONTROL",
+	"RemoveDirectoryW",
+	"RtlGetLastNtStatus",
+	"RtlNtStatusToDosError",
+	"SHAPE_ANY",
+	"SHAPE_DIRECTORY",
+	"SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE",
+	"SYMBOLIC_LINK_FLAG_DIRECTORY",
+	"SYNCHRONIZE",
+	"SetFileInformationByHandle",
+	"UnlockFileEx",
+]
+owned-records = ["OVERLAPPED"]
+wide-text-parameters = ["GetFileAttributesW.lpFileName", "GetFullPathNameW.lpFileName", "GetLongPathNameW.lpszShortPath", "CreateDirectoryW.lpPathName", "RemoveDirectoryW.lpPathName", "CreateSymbolicLinkW.lpSymlinkFileName", "CreateSymbolicLinkW.lpTargetFileName"]
+wide-text-outputs = [
+	{ parameter = "GetFullPathNameW.lpBuffer", length = "return", grow = true },
+	{ parameter = "GetTempPathW.lpBuffer", length = "return", grow = true },
+	{ parameter = "GetLongPathNameW.lpszLongPath", length = "return", grow = true },
+	{ parameter = "FormatMessageW.lpBuffer", length = "return" },
+	{ parameter = "GetVolumeInformationByHandleW.lpFileSystemNameBuffer", length = "nul" },
+]
+output-parameters = ["DeviceIoControl.lpBytesReturned", "GetVolumeInformationByHandleW.lpFileSystemFlags", "NtCreateFile.FileHandle", "NtCreateFile.IoStatusBlock", "NtSetInformationFile.IoStatusBlock"]
+byte-span-parameters = ["GetFileInformationByHandleEx.lpFileInformation:dwBufferSize", "SetFileInformationByHandle.lpFileInformation:dwBufferSize", "DeviceIoControl.lpInBuffer:nInBufferSize", "DeviceIoControl.lpOutBuffer:nOutBufferSize", "NtSetInformationFile.FileInformation:Length", "BCryptGenRandom.pbBuffer:cbBuffer"]
+record-inputs = ["CreateDirectoryW.lpSecurityAttributes", "LockFileEx.lpOverlapped", "UnlockFileEx.lpOverlapped", "NtCreateFile.ObjectAttributes"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "success-or-indeterminate"
+
+[native.bindings.status.GetFileInformationByHandleEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.SetFileInformationByHandle]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.DeviceIoControl]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.LockFileEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.UnlockFileEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CreateDirectoryW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.RemoveDirectoryW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CreateSymbolicLinkW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetVolumeInformationByHandleW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetFullPathNameW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetTempPathW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetLongPathNameW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.FormatMessageW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[[native.bindings]]
+module = "Windows.DaemonFiles"
+sdk-header = "windows.h"
+sdk-headers = ["winternl.h"]
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"DELETE",
+	"FILE_APPEND_DATA",
+	"FILE_ATTRIBUTE_READONLY",
+	"FILE_CREATE",
+	"FILE_LIST_DIRECTORY",
+	"FILE_OPEN",
+	"FILE_OPEN_IF",
+	"FILE_READ_ATTRIBUTES",
+	"FILE_READ_DATA",
+	"FILE_SHARE_DELETE",
+	"FILE_SHARE_READ",
+	"FILE_SHARE_WRITE",
+	"FILE_TRAVERSE",
+	"FILE_WRITE_DATA",
+	"OPEN_EXISTING",
+	"READ_CONTROL",
+	"SHAPE_ANY",
+	"SHAPE_DIRECTORY",
+	"SYNCHRONIZE",
+]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "success-or-indeterminate"
+
+[[native.bindings]]
+module = "Windows.DaemonImage"
+sdk-header = "windows.h"
+sdk-headers = ["bcrypt.h"]
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"AssignProcessToJobObject",
+	"BCRYPT_HASH_HANDLE",
+	"BCRYPT_SHA256_ALGORITHM",
+	"BCRYPT_USE_SYSTEM_PREFERRED_RNG",
+	"BCryptCloseAlgorithmProvider",
+	"BCryptCreateHash",
+	"BCryptDestroyHash",
+	"BCryptFinishHash",
+	"BCryptGenRandom",
+	"BCryptHashData",
+	"BCryptOpenAlgorithmProvider",
+	"BTRC_WINDOWS_TARGET_ABI",
+	"CreateFileW",
+	"DWORD",
+	"FILE_ATTRIBUTE_NORMAL",
+	"FILE_FLAG_BACKUP_SEMANTICS",
+	"FILE_OPEN",
+	"FILE_READ_ATTRIBUTES",
+	"FILE_READ_DATA",
+	"FILE_SHARE_DELETE",
+	"FILE_SHARE_READ",
+	"FILE_SHARE_WRITE",
+	"FILE_TRAVERSE",
+	"GetModuleFileNameW",
+	"GetTickCount64",
+	"IsProcessInJob",
+	"OPEN_EXISTING",
+	"QueryFullProcessImageNameW",
+	"ResumeThread",
+	"SHAPE_DIRECTORY",
+	"SYNCHRONIZE",
+	"Sleep",
+	"TerminateJobObject",
+	"TerminateProcess",
+]
+wide-text-parameters = ["CreateFileW.lpFileName", "BCryptOpenAlgorithmProvider.pszAlgId", "BCryptOpenAlgorithmProvider.pszImplementation"]
+wide-text-outputs = [
+	{ parameter = "GetModuleFileNameW.lpFilename", length = "return", grow = true },
+	{ parameter = "QueryFullProcessImageNameW.lpExeName", length = "QueryFullProcessImageNameW.lpdwSize", grow = true },
+]
+output-parameters = ["IsProcessInJob.Result", "BCryptOpenAlgorithmProvider.phAlgorithm", "BCryptCreateHash.phHash"]
+byte-span-parameters = ["BCryptGenRandom.pbBuffer:cbBuffer", "BCryptHashData.pbInput:cbInput", "BCryptFinishHash.pbOutput:cbOutput", "BCryptCreateHash.pbHashObject:cbHashObject", "BCryptCreateHash.pbSecret:cbSecret"]
+record-inputs = ["CreateFileW.lpSecurityAttributes"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "success-or-indeterminate"
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.IsProcessInJob]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.AssignProcessToJobObject]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.TerminateJobObject]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.TerminateProcess]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.QueryFullProcessImageNameW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetModuleFileNameW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[[native.bindings]]
+module = "Windows.Host"
+sdk-header = "windows.h"
+sdk-headers = ["shlobj.h", "shellapi.h"]
+language = "c"
+standard = "c11"
+os = ["windows"]
+symbols = [
+	"AssignProcessToJobObject",
+	"COINIT_APARTMENTTHREADED",
+	"COINIT_DISABLE_OLE1DDE",
+	"CREATE_ALWAYS",
+	"CREATE_NEW",
+	"CTRL_BREAK_EVENT",
+	"CoInitializeEx",
+	"CoUninitialize",
+	"ComputerNameDnsHostname",
+	"ComputerNamePhysicalNetBIOS",
+	"CreateDirectoryW",
+	"CreateFileW",
+	"CreateJobObjectW",
+	"CreatePipe",
+	"DELETE",
+	"DWORD",
+	"DeleteFileW",
+	"EnumWindows",
+	"FALSE",
+	"FILE_ATTRIBUTE_DIRECTORY",
+	"FILE_ATTRIBUTE_NORMAL",
+	"FILE_ATTRIBUTE_READONLY",
+	"FILE_ATTRIBUTE_REPARSE_POINT",
+	"FILE_BEGIN",
+	"FILE_FLAG_OPEN_REPARSE_POINT",
+	"FILE_LIST_DIRECTORY",
+	"FILE_OPEN",
+	"FILE_READ_ATTRIBUTES",
+	"FILE_SHARE_DELETE",
+	"FILE_SHARE_READ",
+	"FILE_SHARE_WRITE",
+	"FILE_TRAVERSE",
+	"FILE_TYPE_DISK",
+	"FILE_WRITE_ATTRIBUTES",
+	"FOLDERID_LocalAppData",
+	"FOLDERID_RoamingAppData",
+	"GENERIC_READ",
+	"GENERIC_WRITE",
+	"GenerateConsoleCtrlEvent",
+	"GetComputerNameExW",
+	"GetConsoleWindow",
+	"GetExitCodeProcess",
+	"GetFileAttributesW",
+	"GetFileType",
+	"GetFullPathNameW",
+	"GetSystemInfo",
+	"GetUserDefaultLocaleName",
+	"GetUserPreferredUILanguages",
+	"GetVolumeInformationByHandleW",
+	"GetWindowThreadProcessId",
+	"GlobalMemoryStatusEx",
+	"INVALID_FILE_ATTRIBUTES",
+	"LPARAM",
+	"MOVEFILE_REPLACE_EXISTING",
+	"MOVEFILE_WRITE_THROUGH",
+	"MUI_LANGUAGE_NAME",
+	"MoveFileExW",
+	"OPEN_ALWAYS",
+	"OPEN_EXISTING",
+	"OpenProcess",
+	"PCUITEMID_CHILD",
+	"PROCESS_QUERY_LIMITED_INFORMATION",
+	"PROCESS_TERMINATE",
+	"PeekNamedPipe",
+	"PostMessageW",
+	"READ_CONTROL",
+	"ReadFile",
+	"RemoveDirectoryW",
+	"ResumeThread",
+	"SHAPE_ANY",
+	"SHAPE_DIRECTORY",
+	"SHGetKnownFolderPath",
+	"SHOpenFolderAndSelectItems",
+	"SHParseDisplayName",
+	"START_INVALID",
+	"START_NOT_FOUND",
+	"START_OK",
+	"START_REDIRECT",
+	"SW_SHOWNORMAL",
+	"SYNCHRONIZE",
+	"SetEndOfFile",
+	"SetFileAttributesW",
+	"SetFilePointerEx",
+	"ShellExecuteW",
+	"Sleep",
+	"TerminateJobObject",
+	"TerminateProcess",
+	"UINT",
+	"WPARAM",
+]
+owned-records = ["MEMORYSTATUSEX"]
+wide-text-parameters = ["CreateFileW.lpFileName", "CreateJobObjectW.lpName", "GetFileAttributesW.lpFileName", "SetFileAttributesW.lpFileName", "GetFullPathNameW.lpFileName", "CreateDirectoryW.lpPathName", "RemoveDirectoryW.lpPathName", "DeleteFileW.lpFileName", "MoveFileExW.lpExistingFileName", "MoveFileExW.lpNewFileName", "ShellExecuteW.lpOperation", "ShellExecuteW.lpFile", "ShellExecuteW.lpParameters", "ShellExecuteW.lpDirectory", "SHParseDisplayName.pszName"]
+wide-text-outputs = [
+	{ parameter = "GetFullPathNameW.lpBuffer", length = "return", grow = true },
+	{ parameter = "GetComputerNameExW.lpBuffer", length = "GetComputerNameExW.nSize", grow = true },
+	{ parameter = "GetUserDefaultLocaleName.lpLocaleName", length = "return" },
+	{ parameter = "GetVolumeInformationByHandleW.lpFileSystemNameBuffer", length = "nul" },
+	{ parameter = "SHGetKnownFolderPath.ppszPath", length = "nul" },
+]
+output-parameters = ["GetExitCodeProcess.lpExitCode", "ReadFile.lpNumberOfBytesRead", "CreatePipe.hReadPipe", "CreatePipe.hWritePipe", "PeekNamedPipe.lpBytesRead", "PeekNamedPipe.lpTotalBytesAvail", "PeekNamedPipe.lpBytesLeftThisMessage", "GetVolumeInformationByHandleW.lpFileSystemFlags", "SHParseDisplayName.ppidl", "SHParseDisplayName.psfgaoOut", "SHGetKnownFolderPath.ppszPath", "GetWindowThreadProcessId.lpdwProcessId", "SetFilePointerEx.lpNewFilePointer", "GlobalMemoryStatusEx.lpBuffer", "GetSystemInfo.lpSystemInfo", "GetUserPreferredUILanguages.pulNumLanguages"]
+byte-span-parameters = ["ReadFile.lpBuffer:nNumberOfBytesToRead", "PeekNamedPipe.lpBuffer:nBufferSize"]
+record-inputs = ["CreateFileW.lpSecurityAttributes", "CreateDirectoryW.lpSecurityAttributes", "ReadFile.lpOverlapped", "CreatePipe.lpPipeAttributes", "GlobalMemoryStatusEx.lpBuffer"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "success-or-indeterminate"
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetExitCodeProcess]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.ReadFile]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.AssignProcessToJobObject]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.TerminateJobObject]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.TerminateProcess]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CreatePipe]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.PeekNamedPipe]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.SetEndOfFile]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.SetFilePointerEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.MoveFileExW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CreateDirectoryW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.RemoveDirectoryW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.DeleteFileW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.SetFileAttributesW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetVolumeInformationByHandleW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GlobalMemoryStatusEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetUserPreferredUILanguages]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.PostMessageW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GenerateConsoleCtrlEvent]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.OpenProcess]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.CreateJobObjectW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetFullPathNameW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetComputerNameExW]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetUserDefaultLocaleName]
+success = "nonnull"
+error = "last-error"
+failure = "optional"
+
+[[native.libraries]]
+name = "advapi32"
+modules = ["Windows.Security", "Windows.Bootstrap", "Windows.DaemonFiles", "Windows.DaemonImage", "Windows.Supervisor", "Windows.Files", "Windows.Host"]
+os = ["windows"]
+
+[[native.libraries]]
+name = "bcrypt"
+modules = ["Windows.DaemonImage", "Windows.Files"]
+os = ["windows"]
+
+[[native.libraries]]
+name = "ntdll"
+modules = ["Windows.Bootstrap", "Windows.Files", "Windows.DaemonFiles", "Windows.DaemonImage", "Windows.Supervisor", "Windows.Host"]
+os = ["windows"]
+
+[[native.libraries]]
+name = "shell32"
+modules = ["Windows.Host"]
+os = ["windows"]
+
+[[native.libraries]]
+name = "ole32"
+modules = ["Windows.Host"]
+os = ["windows"]
+
+[[native.libraries]]
+name = "user32"
+modules = ["Windows.Host"]
+os = ["windows"]

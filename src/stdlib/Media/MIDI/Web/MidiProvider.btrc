@@ -1,0 +1,555 @@
+//! MIDI on the web through the Web MIDI API, on the page's main thread.
+//!
+//! The page asks for access once, with System Exclusive first and without it
+//! when that is refused, and counts each grant, refusal and `statechange` so
+//! a watcher knows when to list again. Ports are listed from a fresh snapshot
+//! each time, with ids prefixed `web:`. An input's `midimessage` events are
+//! parsed into its queue as they arrive. An output sends each message whole
+//! and holds a System Exclusive message until its last byte arrives, because
+//! `MIDIOutput.send` takes only complete messages.
+
+import Library.Core.Bytes;
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.Media.MIDI.MidiDevice;
+import Library.Media.MIDI.MidiMessage;
+import Library.Media.Realtime.SPSC;
+
+import ../Native/MidiStream.btrc;
+
+/// Where the page's request for MIDI access stands.
+enum WebMidiPermission {
+	WEB_MIDI_IDLE = 0,
+	WEB_MIDI_PENDING = 1,
+	WEB_MIDI_GRANTED = 2,
+	WEB_MIDI_DENIED = 3,
+	WEB_MIDI_ABSENT = 4
+};
+
+/// How many ports of each direction may be open at once.
+const int WEB_MIDI_PORTS = 63;
+/// The bytes of one incoming message copied out of the browser at a time.
+const int WEB_MIDI_SCRATCH = 1024;
+
+/// The page's clock in the nanoseconds the queue stamps messages with.
+class WebMidiClock {
+	@realtime
+	class unsigned long long nanoseconds(double milliseconds) {
+		return milliseconds > 0.0 ? (unsigned long long)(milliseconds * 1000000.0) : 0ULL;
+	}
+}
+
+/// Swallows the outcome of promises nobody waits for, such as
+/// `MIDIPort.open`, so a refusal is not reported as unhandled.
+class WebMidiDiscard implements IJSReceiver {
+	private class int _channel = 0;
+
+	public WebMidiDiscard() {}
+
+	class void settle(JSRef? promise) {
+		if (promise == null) { return; }
+		if (WebMidiDiscard._channel == 0) { WebMidiDiscard._channel = JSHost.open(WebMidiDiscard()); }
+		JSHost.settle(promise, WebMidiDiscard._channel);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) { return JS_HANDLED; }
+}
+
+/// One live port found by its `web:` id, with its description.
+class WebMidiPort {
+	public JSRef port;
+	public MidiDeviceInfo device;
+
+	public WebMidiPort(JSRef port, MidiDeviceInfo device) {
+		self.port = port;
+		self.device = device;
+	}
+}
+
+/// The page's MIDIAccess and the count of changes to it.
+class WebMidiAccess implements IJSReceiver {
+	private class WebMidiAccess? _shared = null;
+
+	private WebMidiPermission _state = WEB_MIDI_IDLE;
+	private JSRef? _access = null;
+	private JSListener? _states = null;
+	private bool _askedSysex = false;
+	private bool _sysex = false;
+	private unsigned long long _changes = 0ULL;
+	private int _channel = 0;
+
+	/// Open inputs and outputs, each up to `WEB_MIDI_PORTS`.
+	public int openInputs = 0;
+	public int openOutputs = 0;
+
+	public WebMidiAccess() {}
+
+	/// The one instance. Its channel stays open for the life of the page.
+	class WebMidiAccess shared() {
+		var shared = WebMidiAccess._shared;
+		if (shared == null) {
+			shared = WebMidiAccess();
+			shared._channel = JSHost.open(shared);
+			WebMidiAccess._shared = shared;
+		}
+		return shared;
+	}
+
+	/// Asks for access the first time and reports the state without waiting.
+	/// A request the user has not answered yet lists no ports and is not a
+	/// failure.
+	public MidiStatus start() {
+		if (self._state == WEB_MIDI_IDLE) { self.request(); }
+		if (self._state == WEB_MIDI_ABSENT) { return MIDI_UNAVAILABLE; }
+		if (self._state == WEB_MIDI_DENIED) { return MIDI_PERMISSION_DENIED; }
+		return MIDI_OK;
+	}
+
+	/// Grants, refusals and `statechange` events so far.
+	public unsigned long long changes() { return self._changes; }
+
+	/// Whether the page may send System Exclusive.
+	public bool sysex() { return self._sysex; }
+
+	private void request() {
+		var navigator = JSRef.global().get("navigator");
+		var request = navigator == null ? null : navigator.get("requestMIDIAccess");
+		if (navigator == null || request == null || request.type() != JS_FUNCTION) {
+			self._state = WEB_MIDI_ABSENT;
+			return;
+		}
+		self._state = WEB_MIDI_PENDING;
+		if (!self.ask(navigator, true)) { self._state = WEB_MIDI_DENIED; }
+	}
+
+	private bool ask(JSRef navigator, bool sysex) {
+		var options = JSRef.newObject();
+		options.setFlag("sysex", sysex);
+		var promise = navigator.call("requestMIDIAccess").ref(options).tryValue();
+		if (promise == null) { return false; }
+		self._askedSysex = sysex;
+		JSHost.settle(promise, self._channel);
+		return true;
+	}
+
+	/// A request's answer, or a `statechange` on the access.
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		if (kind == JS_EVENT) {
+			self._changes++;
+			return JS_HANDLED;
+		}
+		if (self._state != WEB_MIDI_PENDING) { return JS_HANDLED; }
+		if (kind == JS_FULFILLED) {
+			self.granted(value.retain());
+			return JS_HANDLED;
+		}
+		var navigator = JSRef.global().get("navigator");
+		if (self._askedSysex && navigator != null && self.ask(navigator, false)) { return JS_HANDLED; }
+		self._state = WEB_MIDI_DENIED;
+		self._changes++;
+		return JS_HANDLED;
+	}
+
+	private void granted(JSRef access) {
+		self._access = access;
+		self._sysex = self._askedSysex;
+		self._state = WEB_MIDI_GRANTED;
+		self._changes++;
+		try {
+			self._states = JSHost.listen(access, "statechange", self._channel, JS_LISTEN_DEFAULT);
+		} catch (string error) {
+			self._states = null;
+		}
+	}
+
+	/// The connected ports, inputs first. Empty until access is granted.
+	public Vector<MidiDeviceInfo> list(bool inputs, bool outputs) {
+		Vector<MidiDeviceInfo> devices = [];
+		var access = self._access;
+		if (access == null) { return devices; }
+		if (inputs) {
+			for port in WebMidiAccess.live(access, true) { devices.push(port.device); }
+		}
+		if (outputs) {
+			for port in WebMidiAccess.live(access, false) { devices.push(port.device); }
+		}
+		return devices;
+	}
+
+	/// The connected port of one direction whose id is `id`, or null.
+	public WebMidiPort? find(string id, bool input) {
+		var access = self._access;
+		if (access == null) { return null; }
+		for port in WebMidiAccess.live(access, input) {
+			if (port.device.id() == id) { return port; }
+		}
+		return null;
+	}
+
+	/// Every port of one direction that is not disconnected.
+	private class Vector<WebMidiPort> live(JSRef access, bool input) {
+		Vector<WebMidiPort> found = [];
+		var map = access.require(input ? "inputs" : "outputs");
+		var ports = JSRef.global().require("Array").call("from").ref(map.call("values").object()).object();
+		double length = ports.number("length");
+		int count = Math.isFinite(length) && length > 0.0 ? (int)length : 0;
+		for (int index = 0; index < count; index++) {
+			var port = ports.at(index);
+			if (port == null || port.text("state") == "disconnected") { continue; }
+			found.push(WebMidiPort(port, WebMidiAccess.describe(port, input)));
+		}
+		return found;
+	}
+
+	/// Ids keep 199 bytes after the prefix and names 255, cut on a UTF-8
+	/// boundary, as the native rows do.
+	private class MidiDeviceInfo describe(JSRef port, bool input) {
+		string id = MidiText.cut(port.text("id") ?? "", 199);
+		string name = MidiText.cut(port.text("name") ?? "", 255);
+		string maker = MidiText.cut(port.text("manufacturer") ?? "", 255);
+		return MidiDeviceInfo(f"web:{id}", name, maker, input, !input, false);
+	}
+}
+
+/// Feeds one input's `midimessage` events to its queue. It holds only the
+/// feed, so the page keeps nothing alive that owns the input.
+class WebMidiInputEvents implements IJSReceiver {
+	private MidiInputFeed _feed;
+	private Bytes _scratch = Bytes.zeros(WEB_MIDI_SCRATCH);
+
+	public WebMidiInputEvents(MidiInputFeed feed) { self._feed = feed; }
+
+	/// Copies the event's bytes out in runs of `WEB_MIDI_SCRATCH`, so a long
+	/// dump needs no larger buffer. The event's time stamps every record.
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		var data = value.get("data");
+		if (data == null) { return JS_HANDLED; }
+		int length = data.byteLength();
+		if (length <= 0) { return JS_HANDLED; }
+		unsigned long long stamp = WebMidiClock.nanoseconds(number > 0.0 ? number : JSHost.now());
+		var scratch = self._scratch.asSpan();
+		for (int at = 0; at < length; at += WEB_MIDI_SCRATCH) {
+			int piece = length - at < WEB_MIDI_SCRATCH ? length - at : WEB_MIDI_SCRATCH;
+			int copied = data.readBytes((double)at, scratch.sliceOrEmpty((size_t)0, (size_t)piece));
+			if (copied <= 0) { break; }
+			self._feed.deliver(self._scratch.asConstSpan().sliceOrEmpty((size_t)0, (size_t)copied), stamp);
+		}
+		return JS_HANDLED;
+	}
+}
+
+class WebMidiInput implements IMidiInput {
+	private JSListener? _listener;
+	private int _channel;
+	private MidiInputFeed _feed;
+	private MidiDeviceInfo _device;
+	private MidiSystemExclusiveAssembler _assembler = MidiSystemExclusiveAssembler();
+
+	public WebMidiInput(JSListener? listener, int channel, MidiInputFeed feed, MidiDeviceInfo device) {
+		self._listener = listener;
+		self._channel = channel;
+		self._feed = feed;
+		self._device = device;
+	}
+
+	public MidiDeviceInfo device() { return self._device; }
+
+	public bool isOpen() { return self._listener != null; }
+
+	public struct MidiRealtimeQueue realtimeQueue() {
+		struct MidiRealtimeQueue queue = {null};
+		if (self._listener != null) { queue.storage = self._feed.queue().storage(); }
+		return queue;
+	}
+
+	public bool tryReceive(struct MidiMessage* message) { return self._listener != null && message != null && self._feed.queue().tryPop(message); }
+
+	public int dispatch(IMidiReceiver receiver) {
+		if (self._listener == null || receiver == null) { return 0; }
+		var queue = self._feed.queue();
+		int calls = 0;
+		// A bound, so a source that never pauses cannot hold the caller here.
+		for (int taken = 0; taken < 65536; taken++) {
+			struct MidiMessage message = {};
+			if (!queue.tryPop(&message)) { break; }
+			if ((message.flags & (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE) != 0u) {
+				if (self._assembler.accept(message)) {
+					receiver.onMidiSystemExclusive(self._assembler.message(), self._assembler.timestampNanoseconds());
+					calls++;
+				}
+			} else {
+				receiver.onMidiMessage(message);
+				calls++;
+			}
+		}
+		return calls;
+	}
+
+	public unsigned long long droppedMessages() { return self._feed.dropped(); }
+
+	/// Removes the listener; the port itself stays open for other inputs on
+	/// the same device.
+	public MidiStatus close() {
+		var listener = self._listener;
+		if (listener == null) { return MIDI_OK; }
+		self._listener = null;
+		listener.close();
+		JSHost.close(self._channel);
+		self._channel = 0;
+		WebMidiAccess.shared().openInputs--;
+		return MIDI_OK;
+	}
+
+	public void __del__() { self.close(); }
+}
+
+class WebMidiOutput implements IMidiOutput, IMidiRecordSink {
+	private JSRef? _port;
+	private MidiDeviceInfo _device;
+	private MidiStreamParser _parser = MidiStreamParser();
+	private Bytes _pending = Bytes();
+	private MidiStatus _status = MIDI_OK;
+
+	public WebMidiOutput(JSRef port, MidiDeviceInfo device) {
+		self._port = port;
+		self._device = device;
+	}
+
+	public MidiDeviceInfo device() { return self._device; }
+
+	public bool isOpen() { return self._port != null; }
+
+	public MidiStatus send(struct MidiMessage message) {
+		if (self._port == null) { return MIDI_CLOSED; }
+		if (message.length > 16u) { return MIDI_INVALID_ARGUMENT; }
+		return self.parse(Span(message.bytes).sliceOrEmpty((size_t)0, (size_t)message.length));
+	}
+
+	public MidiStatus sendBytes(Bytes bytes) {
+		if (self._port == null) { return MIDI_CLOSED; }
+		if (bytes == null) { return MIDI_INVALID_ARGUMENT; }
+		return self.parse(bytes.asConstSpan());
+	}
+
+	/// Running status carries over from the previous call.
+	private MidiStatus parse(Span<const unsigned char> bytes) {
+		if (bytes.length == (size_t)0) { return MIDI_OK; }
+		self._status = MIDI_OK;
+		self._parser.parse(bytes, 0ULL, self);
+		return self._status;
+	}
+
+	/// One parsed record. System Realtime bytes pass a pending dump; an
+	/// aborted dump is dropped; the held bytes keep their capacity until the
+	/// output closes. After a failure the rest of the call is parsed but not
+	/// sent.
+	public void accept(struct MidiMessage record) {
+		if (self._port == null || self._status != MIDI_OK) { return; }
+		uint flags = record.flags;
+		if ((flags & (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE) == 0u) {
+			if (record.length == 0u) { return; }
+			self._status = self.post(Span(record.bytes).sliceOrEmpty((size_t)0, (size_t)record.length));
+			return;
+		}
+		if ((flags & (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE_ABORTED) != 0u) {
+			self._pending.clear();
+			return;
+		}
+		if ((flags & (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE_START) != 0u) { self._pending.clear(); }
+		for (uint index = 0u; index < record.length; index++) { self._pending.append((int)record.bytes[index]); }
+		if ((flags & (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE_END) == 0u) { return; }
+		self._status = self.post(self._pending.asConstSpan());
+		self._pending.clear();
+	}
+
+	/// `MIDIOutput.send` copies the bytes before it returns, so it reads them
+	/// in place. A page without System Exclusive access gets
+	/// `MIDI_PERMISSION_DENIED`.
+	private MidiStatus post(Span<const unsigned char> bytes) {
+		var port = self._port;
+		if (port == null) { return MIDI_CLOSED; }
+		try {
+			port.call("send").view(JS_UINT8, bytes).run();
+		} catch (string error) {
+			if (error.startsWith("send: InvalidAccessError") || error.startsWith("send: NotAllowedError")) { return MIDI_PERMISSION_DENIED; }
+			return MIDI_FAILED;
+		}
+		return MIDI_OK;
+	}
+
+	public MidiStatus close() {
+		if (self._port == null) { return MIDI_OK; }
+		self._port = null;
+		self._pending = Bytes();
+		WebMidiAccess.shared().openOutputs--;
+		return MIDI_OK;
+	}
+
+	public void __del__() { self.close(); }
+}
+
+/// Lists again when the access's change count moves. The page has one
+/// thread, so the owner's own calls do the listing.
+class WebMidiWatcher implements IMidiDeviceWatcher {
+	private Vector<MidiDeviceInfo> _devices;
+	private Vector<MidiDeviceInfo> _latest;
+	private unsigned long long _seen;
+	private bool _changed = false;
+	private bool _failed = false;
+	private bool _open = true;
+
+	public WebMidiWatcher(Vector<MidiDeviceInfo> devices, unsigned long long seen) {
+		self._devices = devices;
+		self._latest = devices;
+		self._seen = seen;
+	}
+
+	public bool isOpen() { return self._open; }
+
+	public Vector<MidiDeviceInfo> devices() { return self._devices; }
+
+	public Vector<MidiDeviceInfo> latest() {
+		if (!self._open) { return self._latest; }
+		unsigned long long changes = WebMidiAccess.shared().changes();
+		if (changes == self._seen) { return self._latest; }
+		var listed = MidiProvider.list(true, true);
+		self._failed = !listed.succeeded();
+		if (!self._failed) {
+			self._seen = changes;
+			self._latest = listed.devices();
+			self._changed = true;
+		}
+		return self._latest;
+	}
+
+	public int poll(IMidiDeviceListener listener) {
+		if (!self._open || listener == null) { return -1; }
+		Vector<MidiDeviceInfo> current = self.latest();
+		if (self._failed) { return -1; }
+		if (!self._changed) { return 0; }
+		Vector<MidiDeviceInfo> previous = self._devices;
+		self._devices = current;
+		self._changed = false;
+		int calls = 0;
+		for device in previous {
+			if (!WebMidiWatcher.holds(current, device)) {
+				listener.onMidiDeviceRemoved(device);
+				calls++;
+			}
+		}
+		for device in current {
+			if (!WebMidiWatcher.holds(previous, device)) {
+				listener.onMidiDeviceAdded(device);
+				calls++;
+			}
+		}
+		return calls;
+	}
+
+	class bool holds(Vector<MidiDeviceInfo> devices, MidiDeviceInfo device) {
+		for candidate in devices {
+			if (candidate == device) { return true; }
+		}
+		return false;
+	}
+
+	public MidiStatus close() {
+		self._open = false;
+		return MIDI_OK;
+	}
+}
+
+class MidiProvider {
+	class string backendName() { return "Web MIDI"; }
+
+	class bool supportsVirtualPorts() { return false; }
+
+	class MidiDeviceListResult list(bool inputs, bool outputs) {
+		var access = WebMidiAccess.shared();
+		var status = access.start();
+		if (status != MIDI_OK) { return MidiDeviceListResult.Failed(status); }
+		try {
+			return MidiDeviceListResult.Listed(access.list(inputs, outputs));
+		} catch (string error) {
+			return MidiDeviceListResult.Failed(MIDI_FAILED, error);
+		}
+	}
+
+	class MidiInputOpenResult openInput(string id, string name, int capacity) {
+		uint slots = MidiInputFeed.slotsFor(capacity);
+		if (slots == 0u) { return MidiInputOpenResult.Failed(MIDI_INVALID_ARGUMENT, "a MIDI input queue holds 1 to 65536 messages"); }
+		if (id.isEmpty() == name.isEmpty()) { return MidiInputOpenResult.Failed(MIDI_INVALID_ARGUMENT); }
+		if (!name.isEmpty()) { return MidiInputOpenResult.Failed(MIDI_UNSUPPORTED); }
+		var access = WebMidiAccess.shared();
+		var status = access.start();
+		if (status != MIDI_OK) { return MidiInputOpenResult.Failed(status); }
+		if (!id.startsWith("web:")) { return MidiInputOpenResult.Failed(MIDI_DEVICE_NOT_FOUND); }
+		try {
+			var found = access.find(id, true);
+			if (found == null) { return MidiInputOpenResult.Failed(MIDI_DEVICE_NOT_FOUND); }
+			if (access.openInputs >= WEB_MIDI_PORTS) { return MidiInputOpenResult.Failed(MIDI_BUSY); }
+			var feed = MidiInputFeed(slots);
+			int channel = JSHost.open(WebMidiInputEvents(feed));
+			JSListener? listener = null;
+			try {
+				listener = JSHost.listen(found.port, "midimessage", channel, JS_LISTEN_DEFAULT);
+			} catch (string error) {
+				JSHost.close(channel);
+				return MidiInputOpenResult.Failed(MIDI_FAILED, error);
+			}
+			access.openInputs++;
+			// A listener does not open the port by itself.
+			WebMidiDiscard.settle(found.port.call("open").tryValue());
+			return MidiInputOpenResult.Opened(WebMidiInput(listener, channel, feed, found.device));
+		} catch (string error) {
+			return MidiInputOpenResult.Failed(MIDI_FAILED, error);
+		}
+	}
+
+	class MidiOutputOpenResult openOutput(string id, string name) {
+		if (id.isEmpty() == name.isEmpty()) { return MidiOutputOpenResult.Failed(MIDI_INVALID_ARGUMENT); }
+		if (!name.isEmpty()) { return MidiOutputOpenResult.Failed(MIDI_UNSUPPORTED); }
+		var access = WebMidiAccess.shared();
+		var status = access.start();
+		if (status != MIDI_OK) { return MidiOutputOpenResult.Failed(status); }
+		if (!id.startsWith("web:")) { return MidiOutputOpenResult.Failed(MIDI_DEVICE_NOT_FOUND); }
+		try {
+			var found = access.find(id, false);
+			if (found == null) { return MidiOutputOpenResult.Failed(MIDI_DEVICE_NOT_FOUND); }
+			if (access.openOutputs >= WEB_MIDI_PORTS) { return MidiOutputOpenResult.Failed(MIDI_BUSY); }
+			access.openOutputs++;
+			WebMidiDiscard.settle(found.port.call("open").tryValue());
+			return MidiOutputOpenResult.Opened(WebMidiOutput(found.port, found.device));
+		} catch (string error) {
+			return MidiOutputOpenResult.Failed(MIDI_FAILED, error);
+		}
+	}
+
+	/// Reads the change count before the first listing, so a change during
+	/// it is listed again.
+	class MidiDeviceWatcherOpenResult watch() {
+		var access = WebMidiAccess.shared();
+		var status = access.start();
+		if (status != MIDI_OK) { return MidiDeviceWatcherOpenResult.Failed(status); }
+		unsigned long long changes = access.changes();
+		var listed = MidiProvider.list(true, true);
+		if (!listed.succeeded()) { return MidiDeviceWatcherOpenResult.Failed(listed.status(), listed.message()); }
+		return MidiDeviceWatcherOpenResult.Opened(WebMidiWatcher(listed.devices(), changes));
+	}
+
+	@realtime
+	class bool tryPop(struct MidiRealtimeQueue queue, struct MidiMessage* message) { return SPSCQueues.tryPopBorrowed(queue.storage, message); }
+
+	@realtime
+	class struct MidiMessage receive(struct MidiRealtimeQueue queue) {
+		struct MidiMessage message = {};
+		SPSCQueues.tryPopBorrowed(queue.storage, &message);
+		return message;
+	}
+
+	@realtime
+	class uint pending(struct MidiRealtimeQueue queue) { return SPSCQueues.lengthBorrowed(queue.storage); }
+
+	@realtime
+	class unsigned long long now() { return WebMidiClock.nanoseconds(JSHost.now()); }
+}

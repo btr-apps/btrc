@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - ProjectedFS is loaded at run time from ProjectedFSLib.dll and calls back on its own thread pool with the instance context inside PRJ_CALLBACK_DATA and record-pointer payloads, which no binding projection delivers; its policy is ProjectedFSPolicy.btrc. */
 #include "../Native/Host.h"
 #include "ProjectedFS.h"
 #include <aclapi.h>

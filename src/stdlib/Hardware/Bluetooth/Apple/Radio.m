@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - CBCentralManager state and IOBluetoothHostController reads need delegate adapters not projected yet. */
 #import <Foundation/Foundation.h>
 #import <TargetConditionals.h>
 #import <CoreBluetooth/CoreBluetooth.h>

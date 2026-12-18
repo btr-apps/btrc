@@ -26,11 +26,11 @@ def test_raw_pointers_and_calls_require_a_marked_caller() -> None:
     assert any("Use of an @unsafe callable requires @unsafe" in e for e in errors)
 
 
-def test_provider_abi_does_not_authorize_unsafe_calls() -> None:
+def test_runtime_provider_does_not_authorize_unsafe_calls() -> None:
     source = "@unsafe int load() { return 42; } int main() { return load(); }"
     program = Parser(Lexer(source, "<provider>").tokenize()).parse()
-    errors = SemanticAnalyzer().analyze(program, unsafe=True, provider_abi=True).errors
-    assert any("@unsafe is forbidden in the standard library" in error for error in errors)
+    errors = SemanticAnalyzer().analyze(program, unsafe=True, runtime_primitives=True).errors
+    assert any("@unsafe is forbidden in protected code" in error for error in errors)
     assert any("Use of an @unsafe callable requires @unsafe" in error for error in errors)
 
 
@@ -134,7 +134,9 @@ def test_class_span_projects_only_an_external_record_buffer() -> None:
     assert any("Raw pointer use requires @unsafe" in error for error in _errors(pointer.replace("BODY", body)))
     projection = pointer.replace("BODY", body)
     program = Parser(Lexer(projection, "<abi-record>").tokenize()).parse()
-    assert SemanticAnalyzer().analyze(program, provider_abi=True).errors == []
+    # A runtime provider has typed primitives, not a raw pointer privilege.
+    errors = SemanticAnalyzer().analyze(program, runtime_primitives=True).errors
+    assert any("Raw pointer use requires @unsafe" in error for error in errors)
     for invalid in (
         template.replace("FIELD", "float values[4];").replace("BODY", body),
         pointer.replace("BODY", "float local[4]; return Span(local, 4);"),

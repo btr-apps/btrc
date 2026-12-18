@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — implements the shared Shim C ABI (../Shim) over Android views through JNI; a btrc provider needs the Shim API split into per-OS btrc providers plus Java projection support for class hierarchy, nested listener interfaces and running btrc on the main Looper thread, none of which exist yet (btrc#420). */
 /* The Android shim's material control; ../Shim/Material.h is the contract.
  * The window's drawn content is on a SurfaceView, whose surface lies behind
  * the window holding it, so no view can lie beneath that content. What can

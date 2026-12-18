@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 #ifndef BTRC_WAYLAND_CLIPBOARD_H
 #define BTRC_WAYLAND_CLIPBOARD_H
 #include "Client.h"

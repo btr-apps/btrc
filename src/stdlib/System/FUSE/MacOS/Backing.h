@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - Darwin opens backing nodes with O_EVTONLY and O_SYMLINK and lists them through DIR streams that return struct dirent pointers; no binding projection fills a byte span from readdir. */
 #pragma once
 
 #include <dirent.h>

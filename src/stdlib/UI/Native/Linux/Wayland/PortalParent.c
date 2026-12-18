@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 /* The portal family of the Wayland toolkit: a native xdg-foreign export. */
 #include "../../Shim/ShimBuiltinNames.h"
 #include "Platform.h"

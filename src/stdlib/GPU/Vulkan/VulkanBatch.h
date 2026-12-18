@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — encodes Vulkan command buffers through loader-resolved function pointers and records that carry pointers to arrays. */
 /* Batches of the btrc Vulkan backend: recording, encoding with barriers,
  * submission and fences.
  *

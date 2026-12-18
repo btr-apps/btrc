@@ -1,0 +1,200 @@
+//! A detached start on Android, Linux and macOS: a double fork. The two
+//! children run in `DetachedFork.h`, which makes only async-signal-safe calls.
+//! Everything the parent does before and after the fork is here: the program's
+//! environment, its standard streams, the reports from the children and the
+//! reason a start failed. The parent owns all storage, so neither child
+//! allocates.
+
+import Library.Core.Collections.Set;
+import Library.Core.Collections.Vector;
+
+/// The step of a detached start that failed. `DetachedProcess` names each.
+enum DetachedStage {
+	DETACHED_STARTED = 0, DETACHED_OUTPUT = 1, DETACHED_ERROR = 2, DETACHED_DIRECTORY = 3,
+	DETACHED_START = 4, DETACHED_EXECUTE = 5, DETACHED_ARGUMENTS = 6
+};
+
+/// A started program's process id, or the step that failed and the system's
+/// reason.
+class DetachedStart {
+	public int pid;
+	public int stage;
+	public string reason;
+
+	public DetachedStart(int pid, int stage, string reason) {
+		self.pid = pid;
+		self.stage = stage;
+		self.reason = reason;
+	}
+}
+
+class DetachedProvider {
+	/// Starts `path` with `arguments` (the first is the program's own name),
+	/// the inherited environment less `unset` and with the `NAME=value`
+	/// `overrides`, in `directory` (empty for the caller's). An empty output
+	/// or error path is the null device; equal paths share one open file.
+	///
+	/// Returns only once the program has run `execve` or failed to: an exec
+	/// failure is reported here, not by an exit status.
+	class DetachedStart start(string path, Vector<string> arguments, Vector<string> overrides, Vector<string> unset,
+			string directory, string outputPath, string errorPath) {
+		if (arguments.isEmpty()) { return DetachedProvider.failed(DETACHED_ARGUMENTS, EINVAL); }
+		var argv = btrcDetachedTableCreate(DetachedProvider.pack(arguments).asConstSpan());
+		Bytes? environment = DetachedProvider.environment(overrides, unset);
+		if (argv == null || environment == null) { return DetachedProvider.failed(DETACHED_ARGUMENTS, ENOMEM); }
+		var envp = btrcDetachedTableCreate(environment.asConstSpan());
+		if (envp == null) { return DetachedProvider.failed(DETACHED_ARGUMENTS, ENOMEM); }
+		int input = -1;
+		int output = -1;
+		int error = -1;
+		try {
+			try {
+				input = DetachedProvider.openStream("", true);
+			} catch (PlatformError failure) {
+				return DetachedProvider.failed(DETACHED_START, (int)failure.code);
+			}
+			try {
+				output = DetachedProvider.openStream(outputPath, false);
+			} catch (PlatformError failure) {
+				return DetachedProvider.failed(DETACHED_OUTPUT, (int)failure.code);
+			}
+			if (errorPath == outputPath) {
+				error = output;
+			} else {
+				try {
+					error = DetachedProvider.openStream(errorPath, false);
+				} catch (PlatformError failure) {
+					return DetachedProvider.failed(DETACHED_ERROR, (int)failure.code);
+				}
+			}
+			(int, int) forked = (0, -1);
+			try {
+				forked = btrcDetachedFork(path, argv, envp, directory, input, output, error);
+			} catch (PlatformError failure) {
+				return DetachedProvider.failed(DETACHED_START, (int)failure.code);
+			}
+			DetachedProvider.reap(forked.0);
+			DetachedStart result = DetachedProvider.collect(forked.1);
+			close(forked.1);
+			return result;
+		} finally {
+			if (error >= 0 && error != output) { close(error); }
+			if (output >= 0) { close(output); }
+			if (input >= 0) { close(input); }
+		}
+	}
+
+	// Each entry followed by one NUL, the form DetachedFork.h reads.
+	private class Bytes pack(Vector<string> entries) {
+		Bytes packed = Bytes();
+		for entry in entries {
+			packed.appendBytes(Bytes.fromString(entry));
+			packed.push(0);
+		}
+		return packed;
+	}
+
+	// The inherited entries whose names are neither unset nor overridden,
+	// then the overrides. Entries are compared and copied as bytes. Null when
+	// the environment is too large to hold.
+	private class Bytes? environment(Vector<string> overrides, Vector<string> unset) {
+		Set<string> replaced = Set<string>();
+		for name in unset { replaced.add(name); }
+		for pair in overrides {
+			int equals = pair.indexOf("=");
+			replaced.add(equals < 0 ? pair : pair.substring(0, equals));
+		}
+		Bytes? inherited = DetachedProvider.inherited();
+		if (inherited == null) { return null; }
+		Bytes packed = Bytes();
+		int start = 0;
+		while (start < inherited.length) {
+			int end = inherited.findByte(0, start);
+			if (end < 0) { break; }
+			int equals = inherited.findByte((int)'=', start, end);
+			string name = inherited.slice(start, equals < 0 ? end : equals).toStringLossy();
+			if (!replaced.contains(name)) { packed.appendSlice(inherited, start, end - start + 1); }
+			start = end + 1;
+		}
+		for pair in overrides {
+			packed.appendBytes(Bytes.fromString(pair));
+			packed.push(0);
+		}
+		return packed;
+	}
+
+	// The environment can change between the size query and the copy, so
+	// the copy repeats until it fits.
+	private class Bytes? inherited() {
+		Bytes buffer = Bytes();
+		while (true) {
+			size_t needed = btrcDetachedEnvironment(buffer.asSpan());
+			if (needed <= (size_t)buffer.length) { return buffer.slice(0, (int)needed); }
+			if (needed > (size_t)2147483646) { return null; }
+			buffer = Bytes.zeros((int)needed);
+		}
+	}
+
+	// The null device when the path is empty, otherwise a file opened for
+	// appending and created with mode 0600. Kept above standard error, which
+	// the program's dup2 overwrites.
+	private class int openStream(string path, bool input) {
+		int descriptor = path.isEmpty()
+			? open("/dev/null", (input ? O_RDONLY : O_WRONLY) | O_CLOEXEC, 0)
+			: open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600);
+		if (descriptor > 2) { return descriptor; }
+		try {
+			return fcntl(descriptor, F_DUPFD_CLOEXEC, 3);
+		} finally {
+			close(descriptor);
+		}
+	}
+
+	private class void reap(int pid) {
+		while (true) {
+			try {
+				waitpid(pid, 0);
+				return;
+			} catch (PlatformError failure) {
+				if (failure.code != (long)EINTR) { return; }
+			}
+		}
+	}
+
+	// The process id and an exec failure can arrive in either order. Drain
+	// reports until close-on-exec or exit, keeping the process id to reap a
+	// failed adoptee.
+	private class DetachedStart collect(int reader) {
+		int pid = 0;
+		int failedStage = DETACHED_STARTED;
+		int failedValue = 0;
+		Bytes report = Bytes.zeros(8);
+		while (true) {
+			ssize_t got = (ssize_t)0;
+			try {
+				got = read(reader, report.asSpan());
+			} catch (PlatformError failure) {
+				if (failure.code == (long)EINTR) { continue; }
+				break;
+			}
+			if (got != (ssize_t)8) { break; }
+			int stage = (int)report.loadU32LE(0LL);
+			int value = (int)report.loadU32LE(4LL);
+			if (stage == DETACHED_STARTED) {
+				pid = value;
+			} else if (failedStage == DETACHED_STARTED) {
+				failedStage = stage;
+				failedValue = value;
+			}
+		}
+		if (failedStage != DETACHED_STARTED) {
+			if (pid > 0) { DetachedProvider.reap(pid); }
+			return DetachedProvider.failed(failedStage, failedValue);
+		}
+		return pid > 0 ? DetachedStart(pid, DETACHED_STARTED, "") : DetachedProvider.failed(DETACHED_START, ECHILD);
+	}
+
+	private class DetachedStart failed(int stage, int error) {
+		return DetachedStart(0, stage, btrcDetachedErrorText(error) ?? "unknown error");
+	}
+}

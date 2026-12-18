@@ -1,0 +1,455 @@
+//! An ordinary Windows child: started suspended in a kill-on-close job,
+//! with its collected streams drained through overlapped named pipes.
+//!
+//! The launch owns one deadline. Partial I/O and later waits never restart
+//! it, and a bounded wait that reaches it kills the whole job. A pending
+//! pipe operation owns its OVERLAPPED record and buffer until its completion
+//! is observed, including after cancellation, so nothing the kernel might
+//! still write is freed early. A close that times out keeps the owner and
+//! its job for a later close.
+
+import CommandLine;
+import LaunchError;
+import LaunchTypes;
+import Windows.Kernel;
+import Windows.Process;
+
+enum {
+	PIPE_CHUNK = 65536,
+	REAP_MS = 10000,
+	PIPE_ATTEMPTS = 8
+};
+
+/// The bytes kept from one collected stream, up to its limit.
+class Capture {
+	public Bytes retained;
+	public long limit;
+	public uint64_t seen;
+	public bool exceeded;
+
+	public Capture(long limit) {
+		self.retained = Bytes();
+		self.limit = limit;
+		self.seen = 0ULL;
+		self.exceeded = false;
+	}
+
+	/// Counts every drained byte, even past the limit, and keeps the prefix.
+	public void retain(Span<const uint8_t> data) {
+		var count = (uint64_t)data.length;
+		self.seen = 0xffffffffffffffffULL - self.seen < count ? 0xffffffffffffffffULL : self.seen + count;
+		var room = self.limit - (long)self.retained.length;
+		var kept = data;
+		if ((long)data.length > room) {
+			self.exceeded = true;
+			kept = data.slice((size_t)0, (size_t)room);
+		}
+		if (kept.length > (size_t)0) { self.retained.appendSpan(kept); }
+	}
+}
+
+/// One end of a pipe to the child, with its overlapped operation.
+class Channel {
+	public HANDLE? server;
+	public Overlapped? operation;
+
+	public Channel() {
+		self.server = null;
+		self.operation = null;
+	}
+
+	public bool pending() { return self.operation != null && self.operation.pending; }
+
+	/// Cancels and drains a pending operation, then closes the pipe.
+	public void shut() {
+		if (self.server != null && self.operation != null) { self.operation.drain(self.server); }
+		Win32.release(self.server);
+		self.server = null;
+	}
+
+	public void dispose() {
+		self.shut();
+		if (self.operation != null) {
+			var ignored = LaunchError();
+			self.operation.release(ignored, LAUNCH_STAGE_PIPE);
+			self.operation = null;
+		}
+	}
+}
+
+class LaunchPipes {
+	private static Atomic<uint> serial;
+
+	/// A connected pipe pair: an overlapped server this process keeps and a
+	/// synchronous client for the child. A name can collide before the
+	/// client opens; once a server exists, neither handle is published
+	/// until the system confirms the peer is this process.
+	class bool connect(bool reading, Channel channel, Vector<HANDLE?> clients, int index, LaunchError error) {
+		var pid = GetCurrentProcessId();
+		for (int attempt = 0; attempt < PIPE_ATTEMPTS; attempt++) {
+			var number = LaunchPipes.serial.fetchAdd(1u, MemoryOrder.RELAXED) + 1u;
+			var name = f"\\\\.\\pipe\\btrc-launch-{pid}-{number}-{GetTickCount64()}";
+			var access = (reading ? PIPE_ACCESS_INBOUND : PIPE_ACCESS_OUTBOUND) | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE;
+			var server = CreateNamedPipeW(name, access, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+				(DWORD)1, (DWORD)PIPE_CHUNK, (DWORD)PIPE_CHUNK, (DWORD)0, null);
+			if (server == null) {
+				var code = GetLastError();
+				if (code == (uint32_t)WIN32_ACCESS_DENIED || code == (uint32_t)WIN32_PIPE_BUSY) { continue; }
+				return error.win32(LAUNCH_STAGE_STDIO, code);
+			}
+			var clientAccess = reading ? GENERIC_WRITE | FILE_READ_ATTRIBUTES : GENERIC_READ | FILE_WRITE_ATTRIBUTES;
+			var client = CreateFileW(name, clientAccess, (DWORD)0, null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null);
+			if (client == null) {
+				var code = GetLastError();
+				Win32.release(server);
+				return error.win32(LAUNCH_STAGE_STDIO, code);
+			}
+			var peer = GetNamedPipeClientProcessId(server);
+			if (peer.0 == 0 || peer.1 != pid) {
+				Win32.release(client);
+				Win32.release(server);
+				return error.win32(LAUNCH_STAGE_STDIO, (uint32_t)WIN32_PIPE_CONNECTED);
+			}
+			channel.server = server;
+			clients.set(index, client);
+			return true;
+		}
+		return error.win32(LAUNCH_STAGE_STDIO, (uint32_t)WIN32_PIPE_BUSY);
+	}
+
+	/// A handle the launch owns for an uncollected stream: a private copy of
+	/// this process's stream, or NUL. GUI parents may have no usable stream.
+	class HANDLE? standard(int index, bool inherit) {
+		if (inherit) {
+			var parent = GetStdHandle(index == STREAM_INPUT ? STD_INPUT_HANDLE : index == STREAM_OUTPUT ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+			if (parent != null) {
+				var copy = Win32.duplicate(parent, false);
+				if (copy != null) { return copy; }
+			}
+		}
+		return LaunchPipes.nul(index != STREAM_INPUT);
+	}
+
+	class HANDLE? nul(bool writable) {
+		return CreateFileW("NUL", writable ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null);
+	}
+
+	/// Whether a pipe error means the other end closed.
+	class bool ended(uint32_t code) {
+		return code == (uint32_t)WIN32_BROKEN_PIPE || code == (uint32_t)WIN32_NO_DATA || code == (uint32_t)WIN32_HANDLE_EOF;
+	}
+}
+
+class ChildLaunch {
+	private WosProcess? child;
+	private HANDLE? job;
+	private Vector<Channel> streams;
+	private Capture output;
+	private Capture errors;
+	private int inputSize;
+	private int inputOffset;
+	private bool exited;
+	private uint32_t exitCode;
+	private LaunchState state;
+	private uint64_t deadline;
+
+	private ChildLaunch(LaunchOptions options) {
+		self.child = null;
+		self.job = null;
+		self.streams = [Channel(), Channel(), Channel()];
+		self.output = Capture(options.outputLimit);
+		self.errors = Capture(options.errorLimit);
+		self.inputSize = 0;
+		self.inputOffset = 0;
+		self.exited = false;
+		self.exitCode = 0u;
+		self.state = LAUNCH_RUNNING;
+		self.deadline = 0ULL;
+	}
+
+	/// Starts a child, or returns null with the first failure in `error`.
+	/// Nothing is retained after a failed start.
+	@blocking(spawn)
+	class ChildLaunch? start(LaunchOptions options, LaunchError error) {
+		error.clear();
+		var invalid = options.invalid();
+		if (invalid != null) {
+			error.validation(LAUNCH_STAGE_VALIDATION, invalid);
+			return null;
+		}
+		var launch = ChildLaunch(options);
+		Vector<HANDLE?> handles = [null, null, null];
+		var started = launch.begin(options, handles, error);
+		for (var handle in handles) { Win32.release(handle); }
+		if (!started) {
+			launch.dispose();
+			error.ownership = OWNERSHIP_NONE;
+			return null;
+		}
+		return launch;
+	}
+
+	private bool connect(int index, LaunchOutput mode, LaunchOptions options, Vector<HANDLE?> handles, LaunchError error) {
+		if (index == STREAM_ERRORS && mode == OUTPUT_COMBINE) { return true; }
+		bool reading = index != STREAM_INPUT;
+		bool pipe = reading ? mode == OUTPUT_COLLECT : options.input != null && options.input.length > 0;
+		if (!pipe) {
+			var inherit = reading ? mode == OUTPUT_INHERIT : options.inputMode == INPUT_INHERIT;
+			var handle = LaunchPipes.standard(index, inherit);
+			if (handle == null) { return error.win32(LAUNCH_STAGE_STDIO, Win32.lastError()); }
+			handles.set(index, handle);
+			return true;
+		}
+		var channel = self.streams.get(index);
+		if (!LaunchPipes.connect(reading, channel, handles, index, error)) { return false; }
+		var operation = Overlapped.create(reading ? PIPE_CHUNK : options.input.length);
+		if (operation == null) { return error.win32(LAUNCH_STAGE_STDIO, Win32.lastError()); }
+		channel.operation = operation;
+		if (!reading) {
+			operation.buffer.bytes().copyFrom(options.input.asConstSpan());
+			self.inputSize = options.input.length;
+		}
+		return true;
+	}
+
+	/// The child stays suspended until it belongs to the job. A failed
+	/// assignment leaves only the root to terminate; a failed resume leaves
+	/// the job.
+	private bool begin(LaunchOptions options, Vector<HANDLE?> handles, LaunchError error) {
+		var quoted = CommandLine.quote(options.arguments);
+		if (quoted.tag == QuotedCommand.Invalid) { return error.validation(LAUNCH_STAGE_VALIDATION, quoted.data.Invalid.reason); }
+		var command = quoted.data.Ready.text;
+		var built = ChildEnvironment.build(options.overrides, options.unsets);
+		if (built.tag == EnvironmentResult.Invalid) { return error.validation(LAUNCH_STAGE_VALIDATION, built.data.Invalid.reason); }
+		if (built.tag == EnvironmentResult.Unavailable) { return error.win32(LAUNCH_STAGE_ENVIRONMENT, built.data.Unavailable.code); }
+		var environment = built.data.Ready.block;
+		var directory = ExecutableSearch.directory(options.cwd, error);
+		if (directory == null) { return false; }
+		var application = ExecutableSearch.resolve(options.executable, directory, environment.path, error);
+		if (application == null) { return false; }
+		if (!self.connect(STREAM_INPUT, OUTPUT_COLLECT, options, handles, error)
+			|| !self.connect(STREAM_OUTPUT, options.outputMode, options, handles, error)
+			|| !self.connect(STREAM_ERRORS, options.errorMode, options, handles, error)) { return false; }
+		self.job = Jobs.create(true, error);
+		if (self.job == null) { return false; }
+		var request = SpawnRequest(application, command);
+		request.environment = environment;
+		request.directory = options.cwd != null && !options.cwd.isEmpty() ? directory : null;
+		request.sources = handles;
+		request.optional = true;
+		var process = ProcessSpawner.spawn(request, error);
+		environment.wipe();
+		if (process == null) { return false; }
+		self.child = process;
+		bool ok = true;
+		if (AssignProcessToJobObject(self.job, process.process) == 0) {
+			ok = error.win32(LAUNCH_STAGE_ASSIGN, Win32.lastError());
+			TerminateProcess(process.process, 1u);
+		} else if (ResumeThread(process.thread) == (DWORD)0xffffffffu) {
+			ok = error.win32(LAUNCH_STAGE_RESUME, Win32.lastError());
+			TerminateJobObject(self.job, 1u);
+		}
+		var ignored = LaunchError();
+		process.dropThread(ignored, LAUNCH_STAGE_CREATE);
+		if (!ok) { Win32.wait(process.process, (uint32_t)REAP_MS); }
+		return ok;
+	}
+
+	/// Issues the next operation on a stream. An operation that finished at
+	/// once still retires through `complete`, since its event is signaled.
+	private bool submit(int index) {
+		var channel = self.streams.get(index);
+		if (channel.server == null || channel.pending()) { return true; }
+		long result = 0L;
+		if (index == STREAM_INPUT) {
+			if (self.inputOffset >= self.inputSize) {
+				channel.shut();
+				return true;
+			}
+			var size = self.inputSize - self.inputOffset;
+			if (size > PIPE_CHUNK) { size = PIPE_CHUNK; }
+			result = channel.operation.writeSlice(channel.server, self.inputOffset, size);
+		} else {
+			result = channel.operation.read(channel.server, PIPE_CHUNK, 0ULL);
+		}
+		if (result < -1L) {
+			channel.shut();
+			return LaunchPipes.ended((uint32_t)(-2L - result));
+		}
+		channel.operation.pending = true;
+		return true;
+	}
+
+	private LaunchState complete(int index) {
+		var channel = self.streams.get(index);
+		var received = channel.operation.poll(channel.server);
+		if (received == -1L) { return LAUNCH_RUNNING; }
+		if (received < -1L) {
+			channel.shut();
+			return LaunchPipes.ended((uint32_t)(-2L - received)) ? LAUNCH_RUNNING : LAUNCH_CAPTURE_FAILED;
+		}
+		if (index == STREAM_INPUT) {
+			self.inputOffset += (int)received;
+			return LAUNCH_RUNNING;
+		}
+		var capture = index == STREAM_OUTPUT ? self.output : self.errors;
+		capture.retain(channel.operation.buffer.bytes().slice((size_t)0, (size_t)received));
+		return capture.exceeded ? LAUNCH_CAPTURE_LIMIT : LAUNCH_RUNNING;
+	}
+
+	private void markExited() {
+		self.exited = true;
+		self.exitCode = self.child?.exitCode() ?? 0u;
+	}
+
+	private void drainAll() {
+		for (var channel in self.streams) { channel.shut(); }
+	}
+
+	/// Kills the job, drains every pipe and waits at most `bound` for the
+	/// root. Returns false when the root is still running.
+	private bool stop(uint32_t code, uint32_t bound) {
+		if (self.job != null) { TerminateJobObject(self.job, code); }
+		self.drainAll();
+		if (!self.exited && self.child?.process != null) {
+			if (Win32.wait(self.child.process, bound) != WAIT_SIGNALED) { return false; }
+			self.markExited();
+		}
+		return true;
+	}
+
+	private void abort(LaunchState state) {
+		uint32_t code = state == LAUNCH_TIMED_OUT ? 124u : state == LAUNCH_CAPTURE_LIMIT ? 125u : 127u;
+		self.stop(code, (uint32_t)REAP_MS);
+		self.state = state;
+	}
+
+	private bool drained() {
+		return self.exited && self.streams.get(STREAM_OUTPUT).server == null && self.streams.get(STREAM_ERRORS).server == null;
+	}
+
+	private bool run(LaunchWaitMode mode, LaunchError error) {
+		while (self.state == LAUNCH_RUNNING) {
+			if (self.drained()) {
+				self.streams.get(STREAM_INPUT).shut();
+				self.state = LAUNCH_EXITED;
+				// A descendant that released both pipes may outlive a normal run.
+				var ok = Jobs.limit(self.job, false, error);
+				Win32.close(self.job, error, LAUNCH_STAGE_JOB);
+				self.job = null;
+				return ok;
+			}
+			if (!self.submit(STREAM_OUTPUT) || !self.submit(STREAM_ERRORS) || !self.submit(STREAM_INPUT)) {
+				self.abort(LAUNCH_CAPTURE_FAILED);
+				break;
+			}
+			if (self.drained()) { continue; }
+			Vector<HANDLE> handles = [];
+			Vector<int> indices = [];
+			if (!self.exited) {
+				handles.push(self.child.process);
+				indices.push(-1);
+			}
+			// Drain stdout and stderr before sending the next stdin chunk.
+			for (int position = 0; position < STREAM_COUNT; position++) {
+				int index = position == 2 ? STREAM_INPUT : position + 1;
+				var channel = self.streams.get(index);
+				if (!channel.pending()) { continue; }
+				handles.push(channel.operation.event);
+				indices.push(index);
+			}
+			uint32_t wait = mode == LAUNCH_POLL ? 0u : 0xffffffffu;
+			if (mode != LAUNCH_POLL && self.deadline != 0ULL) {
+				wait = Win32.remaining(self.deadline);
+				if (wait == 0u) {
+					self.abort(LAUNCH_TIMED_OUT);
+					break;
+				}
+			}
+			var ready = Win32.waitAny(handles, wait);
+			if (ready == -1) {
+				if (mode == LAUNCH_POLL) { break; }
+				continue;
+			}
+			if (ready < 0) {
+				error.win32(LAUNCH_STAGE_WAIT, Win32.lastError());
+				self.abort(LAUNCH_CAPTURE_FAILED);
+				return false;
+			}
+			var index = indices.get(ready);
+			if (index < 0) {
+				self.markExited();
+				continue;
+			}
+			var state = self.complete(index);
+			if (state != LAUNCH_RUNNING) { self.abort(state); }
+		}
+		return true;
+	}
+
+	/// Waits by `mode`. A bounded wait needs a nonzero timeout, which sets
+	/// the launch deadline the first time only.
+	@blocking(threadWait)
+	public LaunchResult? wait(LaunchWaitMode mode, uint64_t timeout, LaunchError error) {
+		error.clear();
+		if (mode == LAUNCH_BOUNDED && timeout == 0ULL) {
+			error.argument(LAUNCH_STAGE_VALIDATION);
+			return null;
+		}
+		if (mode == LAUNCH_BOUNDED && self.deadline == 0ULL) {
+			self.deadline = Win32.deadline(timeout);
+			if (self.deadline == 0ULL) {
+				error.argument(LAUNCH_STAGE_VALIDATION);
+				return null;
+			}
+		}
+		var ok = self.run(mode, error);
+		var result = LaunchResult();
+		result.state = self.state;
+		if (self.exited && self.state == LAUNCH_EXITED) { result.exitCode = self.exitCode; }
+		result.outputSeen = self.output.seen;
+		result.errorSeen = self.errors.seen;
+		result.outputRetained = (long)self.output.retained.length;
+		result.errorRetained = (long)self.errors.retained.length;
+		return ok ? result : null;
+	}
+
+	/// The bytes kept from stdout (1) or stderr (2), once the launch ended.
+	public Bytes? captured(int stream) {
+		if (self.state == LAUNCH_RUNNING || (stream != STREAM_OUTPUT && stream != STREAM_ERRORS)) { return null; }
+		return stream == STREAM_OUTPUT ? self.output.retained : self.errors.retained;
+	}
+
+	/// Kills the whole job. Harmless after the launch ended.
+	public bool terminate(uint32_t code, LaunchError error) {
+		error.clear();
+		if (self.job != null && TerminateJobObject(self.job, code) == 0) { return error.win32(LAUNCH_STAGE_TERMINATE, Win32.lastError()); }
+		return true;
+	}
+
+	/// Stops a running launch within `timeout` ms and releases everything.
+	/// A timeout keeps the owner and its kill-on-close job, reported as
+	/// retained ownership, so the caller can close again.
+	public bool close(uint64_t timeout, LaunchError error) {
+		error.clear();
+		var bound = timeout > (uint64_t)WAIT_CEILING_MS ? (uint32_t)WAIT_CEILING_MS : (uint32_t)timeout;
+		if (self.state == LAUNCH_RUNNING && !self.stop(1u, bound)) {
+			error.win32(LAUNCH_STAGE_TERMINATE, (uint32_t)WIN32_WAIT_TIMEOUT);
+			error.retain(OWNERSHIP_RETAINED);
+			return false;
+		}
+		self.dispose();
+		return true;
+	}
+
+	private void dispose() {
+		for (var channel in self.streams) { channel.dispose(); }
+		var ignored = LaunchError();
+		self.child?.release(ignored, LAUNCH_STAGE_TERMINATE);
+		self.child = null;
+		Win32.release(self.job);
+		self.job = null;
+		self.output.retained.wipe();
+		self.errors.retained.wipe();
+	}
+}

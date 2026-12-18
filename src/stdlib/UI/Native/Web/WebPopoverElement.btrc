@@ -1,0 +1,164 @@
+//! A popover on the page: a `[popover]` element in the top layer, light
+//! dismissed, placed beside its anchor and flipped to the other side when it
+//! does not fit.
+
+import Library.Interop.Web.JSHost;
+import Library.Interop.Web.JSRef;
+import Library.UI.Native.Web.WebCompositePage;
+import Library.UI.Native.Web.WebDomIds;
+
+/// A popover's place in the viewport.
+class WebPopoverPlace {
+	public double x = 0.0;
+	public double y = 0.0;
+
+	public WebPopoverPlace() {}
+
+	/// Places a `width` by `height` popover beside the rectangle at `left`,
+	/// `top` of `across` by `down` CSS pixels, in a viewport `viewportWidth`
+	/// by `viewportHeight`. `edge` is 0 below, 1 above, 2 leading, 3
+	/// trailing; the requested edge wins unless only the other side fits.
+	public void place(double left, double top, double across, double down, double width, double height,
+			double viewportWidth, double viewportHeight, int edge, bool rightToLeft) {
+		double px = left + (across - width) / 2.0;
+		double py = top + (down - height) / 2.0;
+		if (edge <= 1) {
+			double above = top - 4.0 - height;
+			double below = top + down + 4.0;
+			bool fitsBelow = below + height <= viewportHeight;
+			bool fitsAbove = above >= 0.0;
+			py = (fitsBelow == fitsAbove ? edge == 0 : fitsBelow) ? below : above;
+		} else {
+			double before = left - 4.0 - width;
+			double after = left + across + 4.0;
+			bool fitsBefore = before >= 0.0;
+			bool fitsAfter = after + width <= viewportWidth;
+			px = (fitsBefore == fitsAfter ? (edge == 2) != rightToLeft : fitsBefore) ? before : after;
+		}
+		self.x = WebPopoverPlace.fit(px, width, viewportWidth);
+		self.y = WebPopoverPlace.fit(py, height, viewportHeight);
+	}
+
+	/* Keeps 8 CSS pixels between the popover and the viewport's edges. */
+	private static double fit(double value, double extent, double viewport) {
+		double end = viewport - 8.0 - extent;
+		return value < 8.0 || end < 8.0 ? 8.0 : value > end ? end : value;
+	}
+}
+
+/// A popover element. Closed by the program it says nothing; dismissed by
+/// a person it raises `BTRC_WEB_DOM_VIEW_POPOVER_CLOSED`.
+class WebPopoverElement implements IWebViewReceiver, IWebViewResize {
+	private WebCompositePage _page;
+	private int _element;
+	private JSRef _node;
+	private WebViewWiring _wiring;
+	private double _width = 320.0;
+	private double _height = 240.0;
+	private int _window = 0;
+	private bool _shown = false;
+	private WebPopoverPlace _place = WebPopoverPlace();
+
+	/// A popover, or null when the page made none.
+	public static WebPopoverElement? create() {
+		try { return WebPopoverElement(WebCompositePage.shared()); }
+		catch (string error) { return null; }
+	}
+
+	/// Builds the popover and starts listening.
+	public WebPopoverElement(WebCompositePage page) {
+		self._page = page;
+		self._element = page.create("div");
+		self._node = page.node(self._element);
+		self._wiring = WebViewWiring(self);
+		try {
+			WebCompositePage.attribute(self._node, "popover", "auto");
+			self._node.setText("className", "btrc-popover");
+			WebCompositePage.attribute(self._node, "role", "dialog");
+			self._node.require("style").setText("position", "fixed");
+			self._wiring.listen(self._node, "toggle", 0, JS_LISTEN_DEFAULT);
+			self._wiring.observe(self._element, self);
+		} catch (string error) {
+			self.destroy();
+			throw error;
+		}
+	}
+
+	/// The popover's element, which hosts its content.
+	public int element() { return self._element; }
+
+	/// Sets the popover's size in CSS pixels, at least 1 by 1.
+	public void setSize(double width, double height) {
+		self._width = width > 1.0 ? width : 1.0;
+		self._height = height > 1.0 ? height : 1.0;
+	}
+
+	/// Shows the popover beside the element `anchor`, or beside the
+	/// rectangle at `x`, `y` of `width` by `height` in the window element
+	/// `window` when there is no anchor. False when neither is on the page.
+	public bool show(int anchor, int window, double x, double y, double width, double height, int edge) {
+		if (self._element <= 0 || (anchor <= 0 && window <= 0)) { return false; }
+		/* A window may have closed since and its id gone to another. */
+		if (window > 0 && (!self._shown || self._window != window)) {
+			self._page.append(window, self._element);
+			self._window = window;
+		}
+		var target = self._page.document().node(anchor > 0 ? anchor : window);
+		if (target == null || !target.flag("isConnected")) { return false; }
+		var rect = target.call("getBoundingClientRect").object();
+		var view = self._page.document().window();
+		self._place.place(rect.number("left") + (anchor > 0 ? 0.0 : x), rect.number("top") + (anchor > 0 ? 0.0 : y),
+			anchor > 0 ? rect.number("width") : width, anchor > 0 ? rect.number("height") : height,
+			self._width, self._height, view.number("innerWidth"), view.number("innerHeight"),
+			edge < 0 || edge > 3 ? 0 : edge, self._page.rightToLeft());
+		var style = self._node.require("style");
+		style.setText("left", f"{self._place.x}px");
+		style.setText("top", f"{self._place.y}px");
+		style.setText("width", f"{self._width}px");
+		style.setText("height", f"{self._height}px");
+		if (!self._node.flag("isConnected")) { self._page.document().body().call("appendChild").ref(self._node).run(); }
+		if (!self.open()) { self._node.call("showPopover").run(); }
+		self._shown = true;
+		return true;
+	}
+
+	/// Whether the program shows the popover.
+	public bool shown() { return self._shown; }
+
+	/// Hides the popover without raising an event.
+	public void close() {
+		if (!self._shown) { return; }
+		self._shown = false;
+		self.hide();
+	}
+
+	private bool open() { return self._node.call("matches").text(":popover-open").asFlag(); }
+
+	private void hide() {
+		if (self._element > 0 && self.open()) { self._node.call("hidePopover").tryRun(); }
+	}
+
+	/// The page closed the popover: a person clicked outside or pressed Escape.
+	public int deliver(int tag, JSRef value, JSDeliveryKind kind, double number) {
+		/* A queued close can arrive after the popover opened again. */
+		if ((value.text("newState") ?? "") != "closed" || self.open() || !self._shown) { return JS_HANDLED; }
+		self._shown = false;
+		self._page.push(self._element, BTRC_WEB_DOM_VIEW_POPOVER_CLOSED, 1, 0, 0.0, 0.0, false, "");
+		return JS_HANDLED;
+	}
+
+	/// The popover's content size from the page.
+	public void resized(int element, double width, double height) {
+		self._page.push(self._element, BTRC_WEB_DOM_VIEW_HOST_RESIZED, 0, 0, width, height, false, "");
+	}
+
+	/// Hides and removes the popover.
+	public void destroy() {
+		if (self._element <= 0) { return; }
+		self._wiring.close();
+		self._shown = false;
+		self.hide();
+		self._page.destroy(self._element);
+		self._element = 0;
+	}
+}

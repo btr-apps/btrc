@@ -1,3 +1,6 @@
+/* btrc-native-justification: abi - midiInOpen passes its callback as a DWORD_PTR and
+ * calls it on a WinMM thread with a MIDIHDR pointer, which no btrc callback projection
+ * admits. */
 /* WinMM: the multimedia MIDI functions every Windows release carries. Each
  * open input runs the system's callback on a thread WinMM owns; the callback
  * stamps the message with the performance counter and queues it. */

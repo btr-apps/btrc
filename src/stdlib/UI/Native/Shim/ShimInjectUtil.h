@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — C helpers the generated driver and telemetry policy headers include. */
 #ifndef BTRC_SHIM_INJECT_UTIL_H
 #define BTRC_SHIM_INJECT_UTIL_H
 /* Platform scan-code namespace and the app driver callback ABI. */

@@ -1,4 +1,6 @@
-/* The worker pool on Windows.
+/* btrc-native-justification: abi — CreateThread entry, WaitOnAddress on the pool's atomic wake word and the MMCSS registration each worker makes on its own thread before any btrc frame exists.
+ *
+ * The worker pool on Windows.
  *
  * Every worker registers with MMCSS under the "Pro Audio" task, the task WASAPI
  * audio threads use, at critical priority. The first worker's registration

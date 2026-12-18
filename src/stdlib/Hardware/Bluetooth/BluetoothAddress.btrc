@@ -87,6 +87,30 @@ class BluetoothAddress {
 		return BluetoothAddress(octets);
 	}
 
+	/// Makes an address from the six bytes as the kernel and Windows order
+	/// them: last written byte first.
+	///
+	/// @param wire at least six bytes; only the first six are read
+	/// @returns the address, or null when `wire` is shorter than six bytes
+	/// @see wireBytes
+	class BluetoothAddress? fromWireBytes(Bytes wire) {
+		if (wire.length < 6) { return null; }
+		Bytes octets = Bytes();
+		for (int index = 5; index >= 0; index--) { octets.append(wire.get(index)); }
+		return BluetoothAddress(octets);
+	}
+
+	/// The six bytes as the kernel and Windows order them: last written byte
+	/// first.
+	///
+	/// @returns a new six-byte buffer
+	/// @see fromWireBytes
+	public Bytes wireBytes() {
+		Bytes wire = Bytes();
+		for (int index = 5; index >= 0; index--) { wire.append(self.octets.get(index)); }
+		return wire;
+	}
+
 	/// Writes the six bytes as the kernel orders them: last written byte
 	/// first.
 	///

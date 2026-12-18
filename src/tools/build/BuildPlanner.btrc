@@ -118,6 +118,9 @@ class Toolchain {
 	public ToolInvocation nativePlan;
 	public ToolInvocation formatter;
 	public string btrcHome;
+	/// The SDK data directory holding `stdlib` and `runtime`: `BTRC_HOME`,
+	/// a checkout's `src`, or the compiler's `../share/btrc`; "" when unknown.
+	public string sdkDir = "";
 	public string cc;
 	public string cxx;
 	public string pkgConfig;
@@ -196,6 +199,12 @@ class Toolchain {
 				btrcRoot = parent;
 				if (tc.btrcHome.isEmpty()) { tc.btrcHome = PathTools.join(parent, "src"); }
 			}
+		}
+
+		tc.sdkDir = tc.btrcHome;
+		if (tc.sdkDir.isEmpty() && !compilerDir.isEmpty()) {
+			string installed = PathTools.join(PathTools.join(PathTools.dirname(compilerDir), "share"), "btrc");
+			if (FileSystem.isDir(PathTools.join(installed, "stdlib"))) { tc.sdkDir = installed; }
 		}
 
 		string pythonBin = Environment.get("BTRC_PYTHON", "");
@@ -391,6 +400,10 @@ class CompileTargetPlan {
 	public bool sanitized;
 	public ProcessCommand compileCmd;
 	public ProcessCommand linkCmd;
+	/// The native link plan the compile step writes and the link step reads.
+	public string linkPlanPath = "";
+	/// The primary C file the compile step writes.
+	public string generatedC = "";
 
 	public CompileTargetPlan(string name, string entryPath, string packageDir, string generatedDir, string outputBin, bool sanitized, ProcessCommand compileCmd, ProcessCommand linkCmd) {
 		self.name = name;
@@ -943,7 +956,10 @@ class BuildPlanner {
 		link.args.push("--pkg-config");
 		link.args.push(self.toolchain.pkgConfig);
 
-		return CompileTargetPlan(displayName, absEntry, pkgDir, genSubdir, outBin, hasSanitizers, compile, link);
+		CompileTargetPlan plan = CompileTargetPlan(displayName, absEntry, pkgDir, genSubdir, outBin, hasSanitizers, compile, link);
+		plan.linkPlanPath = outPlan;
+		plan.generatedC = outC;
+		return plan;
 	}
 
 	/// Builds a `ProcessCommand` to run `btrc-format check <files...>`.

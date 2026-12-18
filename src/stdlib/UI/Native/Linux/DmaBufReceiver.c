@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware — receives DMA-BUF descriptors over SCM_RIGHTS and is also built into the C++ Qt module, which cannot link BTRC. */
 /* Plain C11 that also compiles as C++, so a toolkit module written in C++
  * builds it into itself (Toolkits/Qt/SharedFrame.cpp). */
 #ifndef _GNU_SOURCE

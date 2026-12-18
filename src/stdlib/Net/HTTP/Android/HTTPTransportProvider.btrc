@@ -1,8 +1,17 @@
-/* HTTPClient's transport provider on Android, using JSSE for TLS and BSD sockets for plain HTTP. */
+//! HTTPClient's transport on Android: JSSE for HTTPS and BSD sockets for
+//! plain HTTP.
+//!
+//! Java's TLS socket supplies the platform trust store, certificate
+//! validation and hostname verification. btrc frames the HTTP exchange, so a
+//! request never consults the application's process-wide cookie handler or
+//! authenticator. HTTPS needs the application's VM; without one a request
+//! fails with "HTTPS on Android requires an Android application VM".
 import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.Core.Time.Timer;
 import Library.Interop.Java.JavaVirtualMachine;
+import Library.Net.HTTP.Android.JSSE;
+import Library.Net.HTTP.Android.JSSESocket;
 import Library.Net.HTTP.HTTPExchange;
 import Library.Net.HTTP.Unix.HTTPConnect;
 import Library.Net.HTTP.Unix.HTTPPlainTransport;
@@ -10,75 +19,98 @@ import Library.Net.HTTP.Unix.HTTPProxy;
 import Library.Net.HTTP.Unix.HTTPSocks;
 import Library.System.Platform;
 
-/* Java's TLS socket supplies the platform trust store, certificate validation
- * and hostname verification. BTRC frames the HTTP exchange so it never
- * consults the application's process-wide cookie handler or authenticator. */
+/// One HTTPS exchange over a JSSE connection, through the configured or the
+/// platform's proxy when there is one.
 class AndroidJSSEStream implements IHTTPByteStream {
+	/// The CA file curl and OpenSSL name: `CURL_CA_BUNDLE`, else
+	/// `SSL_CERT_FILE`.
 	class string bundle() {
 		string path = Environment.get("CURL_CA_BUNDLE", "");
 		return path.isEmpty() ? Environment.get("SSL_CERT_FILE", "") : path;
 	}
 
+	/// The hashed CA directories OpenSSL names: `SSL_CERT_DIR`.
 	class string directories() { return Environment.get("SSL_CERT_DIR", ""); }
 
-	private void* connection;
-	private int failure;
+	private JSSEConnection? _connection = null;
+	private int _failure = 0;
 
-	public AndroidJSSEStream() { self.connection = NULL; self.failure = 0; }
+	public AndroidJSSEStream() {}
 
 	public void close() {
-		if (self.connection != NULL) { btrcJSSEClose(self.connection); self.connection = NULL; }
+		JSSEConnection? connection = self._connection;
+		self._connection = null;
+		if (connection != null) { connection.close(); }
 	}
 
 	public void __del__() { self.close(); }
 
 	public bool send(Bytes data, long long deadline) {
-		if (data == null || self.connection == NULL) { return false; }
-		char chunk[16384];
+		JSSEConnection? connection = self._connection;
+		if (data == null || connection == null) { return false; }
 		int offset = 0;
 		while (offset < data.length) {
-			int count = data.length - offset;
-			if (count > 16384) { count = 16384; }
-			for (int i = 0; i < count; i++) { chunk[i] = (char)data.get(offset + i); }
-			int sent = btrcJSSESend(self.connection, chunk, count);
-			if (sent != count) { self.failure = sent; return false; }
+			int count = data.length - offset < JSSE_BLOCK ? data.length - offset : JSSE_BLOCK;
+			int sent = connection.send(data, offset, count);
+			if (sent != count) {
+				self._failure = sent;
+				return false;
+			}
 			offset += count;
 		}
 		return true;
 	}
 
-	public int receive(Bytes data, int maximum, long long deadline) {
-		char buffer[16384];
-		int count = btrcJSSERead(self.connection, buffer, maximum < 16384 ? maximum : 16384);
-		if (count > 0) { data.appendRaw(buffer, count); }
-		if (count < 0) { self.failure = count; }
+	public int receive(Bytes into, int maximum, long long deadline) {
+		JSSEConnection? connection = self._connection;
+		if (connection == null) { return JSSE_FAILED; }
+		int count = connection.receive(into, maximum);
+		if (count < 0) { self._failure = count; }
 		return count;
 	}
 
+	private int handshake(bool proxy) {
+		JSSEConnection? connection = self._connection;
+		return connection == null ? JSSE_FAILED : connection.handshake(proxy);
+	}
+
+	/// Connects, sets up the proxy's tunnel, runs TLS with the origin and
+	/// exchanges one request.
+	///
+	/// @param proxy the configured proxy, or null to let Android's
+	/// `ProxySelector` route a request that no setting or bypass covers
+	/// @param socks the SOCKS scheme of `proxy`, or ""
+	/// @returns the response, "request timed out" once the deadline passed,
+	/// or "HTTPS request failed"
 	public HTTPExchangeResult exchange(string method, HTTPClientAddress origin, HTTPClientAddress? proxy, Vector<string> headers, string body, long long deadline, int limit, string socks = "") {
 		HTTPClientAddress endpoint = origin;
 		if (proxy != null) { endpoint = proxy; }
-		void* handle = NULL;
 		string selectionUrl = "";
 		if (proxy == null && HTTPProxy.configured(origin).isEmpty() && !HTTPProxy.bypasses(origin)) {
 			selectionUrl = "https://" + origin.authority() + origin.target;
 		}
+		var request = JSSERequest(endpoint.resolvable(), endpoint.port, origin.resolvable(), origin.port, selectionUrl,
+			origin.secure ? AndroidJSSEStream.bundle() : "", origin.secure ? AndroidJSSEStream.directories() : "", deadline);
+		JSSEConnection? connection = JSSEConnection.create(request);
+		self._failure = connection == null ? JSSE_FAILED : connection.connect();
 		int systemTunnel = 0;
-		self.failure = btrcJSSEConnect(endpoint.resolvable(), endpoint.port, origin.resolvable(), origin.port, selectionUrl, origin.secure ? AndroidJSSEStream.bundle() : "", origin.secure ? AndroidJSSEStream.directories() : "", deadline, &handle, &systemTunnel);
-		self.connection = handle;
-		if (self.failure == 0 && proxy != null && proxy.secure) { self.failure = btrcJSSEHandshake(self.connection, 1); }
-		if (systemTunnel == 2) { socks = "socks5h"; }
-		if (self.failure == 0 && !socks.isEmpty()) {
+		if (self._failure == JSSE_OK && connection != null) {
+			self._connection = connection;
+			systemTunnel = connection.systemTunnel();
+		}
+		if (self._failure == JSSE_OK && proxy != null && proxy.secure) { self._failure = self.handshake(true); }
+		if (systemTunnel == JSSE_ROUTE_SOCKS) { socks = "socks5h"; }
+		if (self._failure == JSSE_OK && !socks.isEmpty()) {
 			string credentials = proxy != null ? proxy.userInfo : "";
-			if (!HTTPSocks.connect(self, origin, credentials, socks, deadline) && self.failure == 0) { self.failure = -2; }
+			if (!HTTPSocks.connect(self, origin, credentials, socks, deadline) && self._failure == JSSE_OK) { self._failure = JSSE_FAILED; }
 		}
-		if (self.failure == 0 && socks.isEmpty() && origin.secure && (proxy != null || systemTunnel == 1)) {
+		if (self._failure == JSSE_OK && socks.isEmpty() && origin.secure && (proxy != null || systemTunnel == JSSE_ROUTE_HTTP)) {
 			string error = HTTPConnect.establish(self, origin, proxy, headers, deadline);
-			if (!error.isEmpty() && self.failure == 0) { self.failure = -2; }
+			if (!error.isEmpty() && self._failure == JSSE_OK) { self._failure = JSSE_FAILED; }
 		}
-		if (self.failure == 0 && origin.secure) { self.failure = btrcJSSEHandshake(self.connection, 0); }
+		if (self._failure == JSSE_OK && origin.secure) { self._failure = self.handshake(false); }
 		HTTPExchangeResult result = HTTPExchangeResult.failed("HTTPS request failed");
-		if (self.failure == 0) {
+		if (self._failure == JSSE_OK) {
 			if (!origin.secure && proxy != null && socks.isEmpty()) {
 				var target = HTTPPlainTransport.forwardAddress(origin);
 				var fields = HTTPPlainTransport.forwardHeaders(headers, proxy);
@@ -88,7 +120,7 @@ class AndroidJSSEStream implements IHTTPByteStream {
 			}
 		}
 		self.close();
-		if (self.failure == -1 || MonotonicClock.remaining(deadline) <= 0LL) { return HTTPExchangeResult.failed("request timed out"); }
+		if (self._failure == JSSE_TIMEOUT || MonotonicClock.remaining(deadline) <= 0LL) { return HTTPExchangeResult.failed("request timed out"); }
 		return result;
 	}
 }

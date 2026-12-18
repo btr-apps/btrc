@@ -1,12 +1,13 @@
 //! CUDA allocation, binding and execution policy. The caller holds the
 //! device lock and current context while submitting or reclaiming work.
-//! Native code supplies the driver and cuBLAS calls, mutexes and clock.
+//! Native code supplies the driver calls, mutexes and clock. Matrix
+//! products run as portable kernels (Library.GPU.Blas), so no vendor
+//! library is loaded.
 
 struct CUmod_st;
 struct CUfunc_st;
 struct CUstream_st;
 struct CUctx_st;
-struct cublasContext;
 struct CUevent_st;
 struct CudaSubmission;
 
@@ -20,7 +21,6 @@ enum {
     CUDA_FUSED_THREAD_SHIFT = 6,
     CUDA_COMMAND_DISPATCH = 1,
     CUDA_COMMAND_COPY = 2,
-    CUDA_COMMAND_GEMM = 3,
     CUDA_POOL_OOM = 2
 };
 
@@ -124,7 +124,6 @@ struct CudaCopy {
 union CudaCommandPayload {
     struct CudaDispatch dispatch;
     struct CudaCopy copy;
-    struct BtrcGpuBlasGemm gemm;
 };
 
 struct CudaCommand {
@@ -173,8 +172,6 @@ struct CudaSymbol {
 struct CudaLibraries {
     bool driverAttempted;
     bool driverUsable;
-    bool blasAttempted;
-    bool blasUsable;
     int deviceCount;
     char unavailableReason[160];
 };
@@ -186,7 +183,6 @@ struct CudaState {
     struct CUctx_st* context;
     struct CUstream_st* computeStream;
     struct CUstream_st* transferStream;
-    struct cublasContext* blas;
     struct BtrcGpuDeviceInfo info;
     struct CudaQueue queue;
     struct CudaPool pool;
@@ -221,8 +217,7 @@ struct CudaState {
 @noThrow int cudaPush(struct CUctx_st* context);
 @noThrow void cudaPop();
 
-// CUDA and cuBLAS use separate status spaces. The named constants are
-// projected directly from the driver ABI.
+// The named constants are projected directly from the driver ABI.
 @noThrow const char* cudaDriverStatus(int code, uint32_t* status) {
     switch (code) {
     case CUDA_SUCCESS: return "CUDA_SUCCESS";
@@ -326,44 +321,24 @@ struct CudaState {
     }
 }
 
-@noThrow const char* cudaBlasStatus(int code, uint32_t* status) {
-    switch (code) {
-    case CUBLAS_STATUS_SUCCESS: return "CUBLAS_STATUS_SUCCESS";
-    case CUBLAS_STATUS_NOT_INITIALIZED: return "CUBLAS_STATUS_NOT_INITIALIZED";
-    case CUBLAS_STATUS_ALLOC_FAILED: *status = BTRC_GPU_OUT_OF_MEMORY; return "CUBLAS_STATUS_ALLOC_FAILED";
-    case CUBLAS_STATUS_INVALID_VALUE: return "CUBLAS_STATUS_INVALID_VALUE";
-    case CUBLAS_STATUS_ARCH_MISMATCH: return "CUBLAS_STATUS_ARCH_MISMATCH";
-    case CUBLAS_STATUS_MAPPING_ERROR: return "CUBLAS_STATUS_MAPPING_ERROR";
-    case CUBLAS_STATUS_EXECUTION_FAILED: return "CUBLAS_STATUS_EXECUTION_FAILED";
-    case CUBLAS_STATUS_INTERNAL_ERROR: return "CUBLAS_STATUS_INTERNAL_ERROR";
-    case CUBLAS_STATUS_NOT_SUPPORTED: return "CUBLAS_STATUS_NOT_SUPPORTED";
-    case CUBLAS_STATUS_LICENSE_ERROR: return "CUBLAS_STATUS_LICENSE_ERROR";
-    default: return (const char*)0;
-    }
-}
-
-@noThrow const char* cudaResultName(int code, bool blas, uint32_t* status, char* scratch, size_t size) {
+@noThrow const char* cudaResultName(int code, uint32_t* status, char* scratch, size_t size) {
     *status = BTRC_GPU_INTERNAL;
-    const char* name = blas ? cudaBlasStatus(code, status) : cudaDriverStatus(code, status);
+    const char* name = cudaDriverStatus(code, status);
     if (name != null) { return name; }
     driver_format1(scratch, size, "error %d", driver_signed(code));
     return scratch;
 }
 
-@noThrow bool cudaCheckResult(struct BtrcGpuError* error, int code, const char* operation, bool blas) {
+@noThrow bool cudaCheck(struct BtrcGpuError* error, int code, const char* operation) {
     if (code == 0) { return true; }
     char scratch[32];
     uint32_t status = BTRC_GPU_INTERNAL;
-    const char* name = cudaResultName(code, blas, &status, scratch, sizeof(scratch));
-    if (blas || (code != CUDA_EVENT_BUSY && code != CUDA_EVENT_TIMEOUT)) {
+    const char* name = cudaResultName(code, &status, scratch, sizeof(scratch));
+    if (code != CUDA_EVENT_BUSY && code != CUDA_EVENT_TIMEOUT) {
         cudaReportError((int32_t)status);
     }
     driver_error2(error, status, "%s: %s", driver_string(operation), driver_string(name));
     return false;
-}
-
-@noThrow bool cudaCheck(struct BtrcGpuError* error, int code, const char* operation) {
-    return cudaCheckResult(error, code, operation, false);
 }
 
 @noThrow bool cudaEnter(struct BtrcGpuDevice* device, struct BtrcGpuError* error) {
@@ -649,7 +624,7 @@ struct CudaState {
 }
 
 
-/* One submitted batch, or one piece of external stream work. */
+/* One submitted batch. */
 struct CudaSubmission {
     uint64_t serial;
     struct CUevent_st* startEvent;  /* optional timing start event when telemetry is active */
@@ -660,7 +635,6 @@ struct CudaSubmission {
     uint32_t commandCount;
     struct CudaReadbackHint* readbackHints;
     uint32_t readbackHintCount;
-    struct BtrcGpuBuffer* external;
     uint32_t state; /* struct BtrcGpuFenceState */
     bool failed;    /* a command could not be issued; reported when the event completes */
     struct BtrcGpuError error;
@@ -675,9 +649,6 @@ struct BtrcGpuFence {
 
 struct CudaLimits {
     uint32_t maxGrid[3];
-    bool blas;
-    bool blasFloat16;
-    bool blasBFloat16;
 };
 
 @noThrow struct CudaLimits* cudaLimits(struct BtrcGpuDevice* device);
@@ -711,7 +682,7 @@ struct CudaLimits {
 
     char scratch[32];
     uint32_t status = BTRC_GPU_INTERNAL;
-    const char* reason = cudaResultName(code, false, &status, scratch, sizeof(scratch));
+    const char* reason = cudaResultName(code, &status, scratch, sizeof(scratch));
     if (loaded || status == BTRC_GPU_INTERNAL) { status = BTRC_GPU_SHADER_REJECTED; }
     cudaReportError((int32_t)status);
     if (loaded) {
@@ -1227,14 +1198,6 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     cudaBufferRelease(buffer->device, buffer);
 }
 
-@noThrow bool cudaHasBuffer(const struct BtrcGpuBuffer* first, const struct BtrcGpuBuffer* candidate) {
-    while (first != null) {
-        if (candidate == first) { return true; }
-        first = first->next;
-    }
-    return false;
-}
-
 @noThrow void cudaInclude(uint64_t* first, uint64_t* last, uint64_t begin, uint64_t end) {
     if (begin < *first) { *first = begin; }
     if (end > *last) { *last = end; }
@@ -1465,41 +1428,6 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     return true;
 }
 
-@noThrow bool cudaBlasGemm(struct BtrcGpuBatch* batch, const struct BtrcGpuBlasGemm* gemm, struct BtrcGpuError* error) {
-    struct BtrcGpuDevice* device = batch->device;
-    const struct CudaLimits* limits = cudaLimits(device);
-    if (!limits->blas) {
-        driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "cuBLAS is not installed");
-        return false;
-    }
-    if ((gemm->type == BTRC_GPU_BLAS_FLOAT16 && !limits->blasFloat16) ||
-            (gemm->type == BTRC_GPU_BLAS_BFLOAT16 && !limits->blasBFloat16)) {
-        if (gemm->type == BTRC_GPU_BLAS_FLOAT16) {
-            driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "this cuBLAS does not multiply Float16 matrices");
-        } else {
-            driver_error_plain(error, BTRC_GPU_UNSUPPORTED, "this cuBLAS does not multiply BFloat16 matrices");
-        }
-        return false;
-    }
-    uint64_t mask = gemm->type == BTRC_GPU_BLAS_FLOAT ? (uint64_t)3 : (uint64_t)1;
-    if (gemm->batchCount > 1u && ((gemm->a.batchStride | gemm->b.batchStride | gemm->c.batchStride) & mask) != 0u) {
-        driver_error_plain(error, BTRC_GPU_INVALID_ARGUMENT, "a GEMM batch stride is not a whole number of elements");
-        return false;
-    }
-    struct CudaCommand* command = cudaBatchAppend(batch, error);
-    if (command == null) { return false; }
-    command->kind = CUDA_COMMAND_GEMM;
-    struct BtrcGpuBlasGemm* product = &command->payload.gemm;
-    *product = *gemm;
-    batch->count++;
-    cudaLock(device);
-    product->a.buffer->references++;
-    product->b.buffer->references++;
-    product->c.buffer->references++;
-    cudaUnlock(device);
-    return true;
-}
-
 
 /* Replaying a batch. The two host transfer calls take only a validated,
  * nonempty byte range. All dependency ordering is done before each call. */
@@ -1597,83 +1525,6 @@ void cudaPtxAppend(struct CudaPtxWriter* out, Span<const char> bytes) {
     return cudaIssued(submission, result, "cuLaunchKernel");
 }
 
-// cuBLAS reads column-major storage. C^T uses B first then A and swaps
-// output dimensions. Strides are in elements, not bytes.
-struct CudaMatrix {
-    unsigned long long address;
-    long long stride;
-    int leading;
-    int operation;
-};
-
-struct CudaDimensions {
-    struct CudaMatrix left;
-    struct CudaMatrix right;
-    struct CudaMatrix output;
-    int rows;
-    int inner;
-    int columns;
-    int type;
-    int batches;
-    float alpha;
-    float beta;
-};
-
-@noThrow int cudaSgemm(struct cublasContext* blas, const struct CudaDimensions* dims);
-@noThrow int cudaSgemmBatched(struct cublasContext* blas, const struct CudaDimensions* dims);
-@noThrow int cudaGemmEx(struct cublasContext* blas, const struct CudaDimensions* dims);
-@noThrow int cudaGemmBatchedEx(struct cublasContext* blas, const struct CudaDimensions* dims);
-
-// The capability probe and normal execution must use identical BLAS types.
-@noThrow int cudaBlasType(uint32_t type) {
-    if (type == BTRC_GPU_BLAS_FLOAT) { return CUDA_R_32F; }
-    return type == BTRC_GPU_BLAS_FLOAT16 ? CUDA_R_16F : CUDA_R_16BF;
-}
-
-@noThrow struct CudaMatrix cudaMatrix(const struct BtrcGpuBlasOperand* operand, uint32_t type) {
-    struct CudaMatrix matrix;
-    matrix.address = operand->buffer->block->address + operand->offset;
-    matrix.stride = (long long)(type == BTRC_GPU_BLAS_FLOAT ? operand->batchStride >> 2u : operand->batchStride >> 1u);
-    matrix.leading = (int)(operand->rowStride != 0u ? operand->rowStride : operand->columns);
-    matrix.operation = operand->transpose ? CUBLAS_OP_T : CUBLAS_OP_N;
-    return matrix;
-}
-
-@noThrow bool cudaIssueGemm(struct BtrcGpuDevice* device, struct CudaSubmission* submission, struct BtrcGpuBlasGemm* gemm) {
-    struct BtrcGpuBlasOperand* a = &gemm->a;
-    struct BtrcGpuBlasOperand* b = &gemm->b;
-    struct BtrcGpuBlasOperand* c = &gemm->c;
-    if (!cudaComputeReady(device, submission, a->buffer) || !cudaComputeReady(device, submission, b->buffer) ||
-        !cudaComputeReady(device, submission, c->buffer)) { return false; }
-    cudaMarkWritten(c->buffer, c->offset, c->buffer->size);
-    struct CudaDimensions dims;
-    dims.left = cudaMatrix(b, gemm->type);
-    dims.right = cudaMatrix(a, gemm->type);
-    dims.output = cudaMatrix(c, gemm->type);
-    dims.rows = (int)(b->transpose ? b->rows : b->columns);
-    dims.inner = (int)(a->transpose ? a->rows : a->columns);
-    dims.columns = (int)(a->transpose ? a->columns : a->rows);
-    dims.type = cudaBlasType(gemm->type);
-    dims.batches = (int)gemm->batchCount;
-    dims.alpha = gemm->alpha;
-    dims.beta = gemm->beta;
-    struct cublasContext* blas = cudaState(device)->blas;
-    bool batched = dims.batches > 1;
-    const char* call = (const char*)0;
-    int status = 0;
-    if (gemm->type == BTRC_GPU_BLAS_FLOAT) {
-        if (batched) { call = "cublasSgemmStridedBatched"; } else { call = "cublasSgemm"; }
-        status = batched ? cudaSgemmBatched(blas, &dims) : cudaSgemm(blas, &dims);
-    } else {
-        if (batched) { call = "cublasGemmStridedBatchedEx"; } else { call = "cublasGemmEx"; }
-        status = batched ? cudaGemmBatchedEx(blas, &dims) : cudaGemmEx(blas, &dims);
-    }
-    if (status == 0) { return true; }
-    struct BtrcGpuError* error = submission->failed ? (struct BtrcGpuError*)0 : &submission->error;
-    submission->failed = true;
-    return cudaCheckResult(error, status, call, true);
-}
-
 @noThrow @realtime
 uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuffer*> buffers) {
     uint32_t kind = command->kind;
@@ -1688,13 +1539,6 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
         buffers[0] = copy->source;
         buffers[1] = copy->destination;
         return 2u;
-    }
-    if (kind == CUDA_COMMAND_GEMM) {
-        struct BtrcGpuBlasGemm* product = &command->payload.gemm;
-        buffers[0] = product->a.buffer;
-        buffers[1] = product->b.buffer;
-        buffers[2] = product->c.buffer;
-        return 3u;
     }
     return 0u;
 }
@@ -1720,7 +1564,7 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
 @noThrow void cudaReplay(struct BtrcGpuDevice* device, struct CudaSubmission* submission) {
     struct BtrcGpuBuffer* buffers[BTRC_GPU_MAX_BINDING_SLOTS];
     bool issuing = true;
-    /* Device memory for everything a kernel or cuBLAS addresses, and for a
+    /* Device memory for everything a kernel addresses, and for a
      * copy between two host-only buffers, which goes through its destination. */
     for (uint32_t index = 0u; issuing && index < submission->commandCount; index++) {
         struct CudaCommand* command = &submission->commands[index];
@@ -1744,9 +1588,6 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
             break;
         case CUDA_COMMAND_COPY:
             issuing = cudaIssueCopy(device, submission, &command->payload.copy);
-            break;
-        case CUDA_COMMAND_GEMM:
-            issuing = cudaIssueGemm(device, submission, &command->payload.gemm);
             break;
         default:
             break;
@@ -1844,10 +1685,6 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
     submission->commandCount = 0u;
     submission->readbackHints = null;
     submission->readbackHintCount = 0u;
-    if (submission->external != null) {
-        cudaBufferRelease(device, submission->external);
-        submission->external = null;
-    }
 }
 
 // Completion is ordered on the compute stream. After both streams have
@@ -2150,10 +1987,6 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
 }
 
 
-@noThrow int gpu_cuda_device_ordinal(struct BtrcGpuDevice* device) {
-    return cudaState(device)->ordinal;
-}
-
 @noThrow void gpu_cuda_device_statistics(struct BtrcGpuDevice* device, struct BtrcGpuCudaStatistics* statistics) {
     struct BtrcGpuError ignored;
     if (cudaEnter(device, &ignored)) {
@@ -2184,20 +2017,6 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
     if (windows) { return cudaOpenLibrary("nvcuda.dll"); }
     void* library = cudaOpenLibrary("libcuda.so.1");
     if (library == null) { library = cudaOpenLibrary("libcuda.so"); }
-    return library;
-}
-
-@noThrow void* cudaOpenBlasLibrary(bool windows) {
-    if (windows) {
-        void* dll = cudaOpenLibrary("cublas64_13.dll");
-        if (dll == null) { dll = cudaOpenLibrary("cublas64_12.dll"); }
-        if (dll == null) { dll = cudaOpenLibrary("cublas64_11.dll"); }
-        return dll;
-    }
-    void* library = cudaOpenLibrary("libcublas.so.13");
-    if (library == null) { library = cudaOpenLibrary("libcublas.so.12"); }
-    if (library == null) { library = cudaOpenLibrary("libcublas.so.11"); }
-    if (library == null) { library = cudaOpenLibrary("libcublas.so"); }
     return library;
 }
 
@@ -2239,22 +2058,12 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
     return true;
 }
 
-@noThrow bool cudaLoadBlas(struct CudaLibraries* state, bool windows, void* api, const struct CudaSymbol* symbols, size_t count) {
-    if (!state->blasAttempted) {
-        state->blasAttempted = true;
-        void* library = cudaOpenBlasLibrary(windows);
-        state->blasUsable = library != null && cudaResolveAll(library, api, Span(symbols, count)) == null;
-    }
-    return state->blasUsable;
-}
-
 /* Opening and closing a device */
 
 @noThrow const struct CudaLibraries* cudaDriverLibraries();
 
 @noThrow bool cudaAvailable() { return cudaDriverLibraries()->driverUsable; }
 
-@noThrow bool cudaEnsureBlasLibrary();
 @noThrow struct BtrcGpuDevice* cudaNewDevice();
 @noThrow void cudaDeleteDevice(struct BtrcGpuDevice* device);
 @noThrow struct BtrcGpuDevice** cudaLockDevices();
@@ -2268,9 +2077,6 @@ uint32_t cudaCommandBuffers(struct CudaCommand* command, Span<struct BtrcGpuBuff
 @noThrow int cudaNewStream(struct CUstream_st** stream);
 @noThrow void cudaSyncStream(struct CUstream_st* stream);
 @noThrow void cudaDestroyStream(struct CUstream_st* stream);
-@noThrow int cudaNewBlas(struct cublasContext** blas);
-@noThrow int cudaBlasStream(struct cublasContext* blas, struct CUstream_st* stream);
-@noThrow void cudaDestroyBlas(struct cublasContext* blas);
 
 enum {
     CUDA_THREADS = 1,
@@ -2312,61 +2118,14 @@ enum {
     return found;
 }
 
-@noThrow bool gpu_cuda_owns_buffer(struct BtrcGpuDevice* device, const struct BtrcGpuBuffer* buffer) {
-    cudaLock(device);
-    bool found = cudaHasBuffer(cudaState(device)->buffers, buffer);
-    cudaUnlock(device);
-    return found;
-}
-
 @noThrow bool cudaAttribute(struct BtrcGpuError* error, int handle, int attribute, const char* what, int* value) {
     int code = cudaGetAttribute(value, attribute, handle);
     if (code == 0) { return true; }
     char scratch[32];
     uint32_t status = BTRC_GPU_INTERNAL;
-    const char* reason = cudaResultName(code, false, &status, scratch, sizeof(scratch));
+    const char* reason = cudaResultName(code, &status, scratch, sizeof(scratch));
     driver_error2(error, status, "cuDeviceGetAttribute(%s): %s", driver_string(what), driver_string(reason));
     return false;
-}
-
-// cuBLAS validates a one-element product before queueing it.
-@noThrow bool cudaBlasProbe(struct BtrcGpuDevice* device, uint32_t type) {
-    struct BtrcGpuError ignored;
-    struct CudaBlock* block = cudaPoolAllocate(device, CUDA_BLOCK_ALIGNMENT, &ignored);
-    if (block == null) { return false; }
-    struct CudaDimensions dims = {};
-    dims.type = cudaBlasType(type);
-    dims.alpha = 1.0f;
-    dims.rows = 1;
-    dims.columns = 1;
-    dims.inner = 1;
-    dims.batches = 1;
-    dims.left.leading = 1;
-    dims.left.operation = CUBLAS_OP_N;
-    dims.left.address = block->address;
-    dims.right = dims.left;
-    dims.right.address += 64u;
-    dims.output = dims.left;
-    dims.output.address += 128u;
-    bool supported = cudaBlockZero(device, block, block->size) == 0 &&
-        cudaGemmEx(cudaState(device)->blas, &dims) == CUBLAS_STATUS_SUCCESS;
-    cudaPoolRelease(device, block);
-    return supported;
-}
-
-@noThrow void cudaEnableBlas(struct BtrcGpuDevice* device) {
-    struct CudaState* state = cudaState(device);
-    if (!cudaEnsureBlasLibrary() || cudaNewBlas(&state->blas) != 0) { return; }
-    if (cudaBlasStream(state->blas, state->computeStream) != 0) {
-        cudaDestroyBlas(state->blas);
-        state->blas = null;
-        return;
-    }
-    struct CudaLimits* limits = cudaLimits(device);
-    state->info.features |= BTRC_GPU_FEATURE_BLAS;
-    limits->blas = true;
-    limits->blasFloat16 = cudaBlasProbe(device, BTRC_GPU_BLAS_FLOAT16);
-    limits->blasBFloat16 = cudaBlasProbe(device, BTRC_GPU_BLAS_BFLOAT16);
 }
 
 @noThrow void cudaDeviceClose(struct BtrcGpuDevice* device) {
@@ -2381,7 +2140,6 @@ enum {
         }
         cudaDrainSubmissions(device, true);
         cudaEventsDestroy(&state->queue.looseEvents);
-        if (state->blas != null) { cudaDestroyBlas(state->blas); }
         cudaPoolDestroy(device);
         if (state->transferStream != null) { cudaDestroyStream(state->transferStream); }
         if (state->computeStream != null) { cudaDestroyStream(state->computeStream); }
@@ -2425,7 +2183,6 @@ enum {
     if (cudaGetName(info->name, (int)sizeof(info->name), state->handle) != 0) {
         driver_format1(info->name, sizeof(info->name), "CUDA device %d", driver_signed(state->ordinal));
     }
-    cudaEnableBlas(device);
     uint32_t missing = required & ~info->features;
     if (missing == 0u) { return true; }
     driver_error1(error, BTRC_GPU_UNSUPPORTED, "the CUDA device lacks required features 0x%x", driver_number(missing));
@@ -2474,56 +2231,6 @@ enum {
 @noThrow void cudaDeviceInfo(struct BtrcGpuDevice* device, struct BtrcGpuDeviceInfo* info) { *info = cudaState(device)->info; }
 
 @noThrow void* cudaBufferContents(struct BtrcGpuBuffer* buffer) { return buffer->host; }
-
-// Reserve the serial of the next submission. The caller holds the lock
-// across the external operation but does not inherit the current context.
-@noThrow bool gpu_cuda_external_begin(struct BtrcGpuDevice* device, struct BtrcGpuBuffer* buffer, struct CUstream_st** stream,
-        unsigned long long* address, uint64_t* byteCount, struct BtrcGpuError* error) {
-    if (!cudaEnter(device, error)) { return false; }
-    cudaReap(device);
-    if (cudaRefuseLost(device, error)) {
-        cudaLeave(device);
-        return false;
-    }
-    struct CudaState* state = cudaState(device);
-    struct CudaSubmission scratch;
-    memset(&scratch, 0, sizeof(struct CudaSubmission));
-    scratch.serial = state->queue.submitSerial + 1u;
-    if (!cudaEnsureDeviceMemory(device, &scratch, buffer) || !cudaUploadDirty(device, &scratch, buffer) ||
-        !cudaComputeReady(device, &scratch, buffer)) {
-        if (error != null) { *error = scratch.error; }
-        cudaLeave(device);
-        return false;
-    }
-    *stream = state->computeStream;
-    *address = buffer->block->address;
-    *byteCount = buffer->size;
-    cudaPop();
-    return true;
-}
-
-@noThrow struct BtrcGpuFence* gpu_cuda_external_end(struct BtrcGpuDevice* device, struct BtrcGpuBuffer* buffer,
-        bool wrote, uint64_t byteCount, struct BtrcGpuError* error) {
-    struct CudaState* state = cudaState(device);
-    struct CudaSubmission* submission = (struct CudaSubmission*)calloc((size_t)1, sizeof(struct CudaSubmission));
-    if (submission == null || !cudaCheck(error, cudaPush(state->context), "cuCtxPushCurrent")) {
-        if (submission == null) { driver_error_plain(error, BTRC_GPU_OUT_OF_MEMORY, "out of host memory for a CUDA submission"); }
-        free(submission);
-        cudaUnlock(device);
-        return (struct BtrcGpuFence*)0;
-    }
-    state->queue.submitSerial++;
-    submission->serial = state->queue.submitSerial;
-    submission->external = buffer;
-    buffer->references++;
-    if (wrote) {
-        cudaMarkWritten(buffer, 0u, byteCount);
-        cudaDownloadWritten(device, submission, buffer);
-    }
-    struct BtrcGpuFence* fence = cudaSubmissionFinish(device, submission, error);
-    cudaLeave(device);
-    return fence;
-}
 
 /* Unsupported operations on a compute-only device. */
 

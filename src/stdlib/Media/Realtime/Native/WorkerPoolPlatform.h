@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the hooks each platform's worker thread file supplies to the native pool core. */
 #ifndef BTRC_REALTIME_WORKER_POOL_PLATFORM_H
 #define BTRC_REALTIME_WORKER_POOL_PLATFORM_H
 
@@ -33,10 +34,16 @@ int btrcRealtimePlatformWorkerBegin(BtrcRealtimePlatform *platform, int index);
 void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform *platform, int index);
 
 /* Control thread, once every worker has begun: whatever the platform does for
- * the workers from outside (RealtimeKit on Linux, a performance hint session on
- * Android). `promoted[index - 1]` is 1 for each worker that is realtime and is
- * set for the ones this call promotes. */
+ * the workers from outside (a performance hint session on Android).
+ * `promoted[index - 1]` is 1 for each worker that is realtime and is set for
+ * the ones this call promotes. RealtimeKit on Linux is asked afterwards, by
+ * the managed pool (Linux/WorkerElevation.btrc). */
 void btrcRealtimePlatformAfterStart(BtrcRealtimePlatform *platform, int workers, int *promoted);
+
+#if defined(__linux__) && !defined(__ANDROID__)
+/* Control thread: the kernel id worker `index` published when it began. */
+int btrcRealtimePlatformThreadId(BtrcRealtimePlatform *platform, int index);
+#endif
 
 /* Worker thread, while idle and outside a run: joins the pool's workgroup if it
  * changed, and lets the platform do idle work (Android reports durations). */

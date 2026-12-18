@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 #ifndef BTRC_WAYLAND_SHARED_FRAME_GLES_H
 #define BTRC_WAYLAND_SHARED_FRAME_GLES_H
 #include "../DmaBufReceiver.h"

@@ -1,7 +1,8 @@
 /* GamepadHub on Linux: pads read straight from evdev. The provider scans
  * `/dev/input/event*`, keeps every node `GamepadEvdevMapping` reads as a
  * controller open, and feeds each node's events to a `GamepadEvdevDecoder`.
- * `Evdev.h` holds the SDK includes and one adapter per evdev request. */
+ * `Evdev.h` holds one adapter per evdev ioctl; the open, read and inotify
+ * calls and every decision about them are here. */
 
 import Library.Core.Collections.Vector;
 import Library.Core.Text.Strings;
@@ -11,9 +12,120 @@ import Library.Hardware.Gamepad.GamepadTypes;
 import Library.System.FileSystem;
 import Library.System.FileSystem.IO;
 
+/* One open event node. The descriptor closes with the node. */
+class EvdevNode {
+	public int fd;
+	/* Opened read-write, which rumble needs. */
+	public bool writable;
+
+	private EvdevNode(int fd, bool writable) {
+		self.fd = fd;
+		self.writable = writable;
+	}
+
+	/* Read-write first, then read-only; null when neither is permitted. */
+	class EvdevNode? open(string path) {
+		int fd = btrcEvdevOpen(path, 1);
+		if (fd >= 0) { return EvdevNode(fd, true); }
+		fd = btrcEvdevOpen(path, 0);
+		return fd >= 0 ? EvdevNode(fd, false) : null;
+	}
+
+	public void release() {
+		if (self.fd < 0) { return; }
+		close(self.fd);
+		self.fd = -1;
+	}
+
+	public void __del__() { self.release(); }
+
+	/* The bitmap of one event type, or of held keys when `keys` is set, as the
+	 * bytes the kernel filled; empty on failure. */
+	public int bitmap(int type, bool keys, Bytes bits) {
+		bits.fill(0);
+		int filled = keys ? btrcEvdevKeys(self.fd, bits.asSpan()) : btrcEvdevBits(self.fd, type, bits.asSpan());
+		return filled < 0 ? 0 : (filled > bits.length ? bits.length : filled);
+	}
+
+	public string name() { return btrcEvdevName(self.fd) ?? ""; }
+
+	/* Value, minimum, maximum, fuzz and flat of one axis, or null. */
+	public Bytes? axis(int code, Bytes info) {
+		return btrcEvdevAxis(self.fd, code, info.asSpan()) == 0 ? info : null;
+	}
+
+	/* The input properties as a bit set of the first 31. */
+	public int properties() {
+		Bytes bits = Bytes.zeros(4);
+		if (btrcEvdevProperties(self.fd, bits.asSpan()) < 0) { return 0; }
+		return bits.get(0) | (bits.get(1) << 8) | (bits.get(2) << 16) | ((bits.get(3) & 127) << 24);
+	}
+
+	/* Bytes read, 0 when nothing is pending, -1 when the device is gone. */
+	public int read(Bytes records) {
+		int got = btrcEvdevDrain(self.fd, records.asSpan());
+		if (got > 0) { return got; }
+		if (got == 0) { return -1; }
+		return got == -EAGAIN || got == -EWOULDBLOCK || got == -EINTR ? 0 : -1;
+	}
+
+	/* Uploads an FF_RUMBLE effect, replacing `effect` unless it is -1, and
+	 * plays it. The effect's id, or -1. */
+	public int rumble(int effect, int strong, int weak, int milliseconds) {
+		int uploaded = btrcEvdevUpload(self.fd, effect < 0 ? -1 : effect, EvdevNode.clamp(strong), EvdevNode.clamp(weak), EvdevNode.clamp(milliseconds));
+		if (uploaded < 0) { return -1; }
+		if (btrcEvdevPlay(self.fd, uploaded, 1) != 0) { return uploaded; }
+		btrcEvdevErase(self.fd, uploaded);
+		return -1;
+	}
+
+	public void stopRumble(int effect) {
+		if (effect >= 0) { btrcEvdevPlay(self.fd, effect, 0); }
+	}
+
+	public bool grab(bool exclusive) { return btrcEvdevGrab(self.fd, exclusive ? 1 : 0) == 0; }
+
+	private class int clamp(int value) { return value < 0 ? 0 : (value > 65535 ? 65535 : value); }
+}
+
+/* An inotify descriptor reporting nodes created, removed or re-permissioned
+ * in /dev/input. */
+class EvdevWatch {
+	private int _fd;
+	private Bytes _buffer;
+
+	private EvdevWatch(int fd) {
+		self._fd = fd;
+		self._buffer = Bytes.zeros(4096);
+	}
+
+	class EvdevWatch? open() {
+		int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+		if (fd < 0) { return null; }
+		if (inotify_add_watch(fd, "/dev/input", (uint32_t)BTRC_EVDEV_WATCH_MASK) >= 0) { return EvdevWatch(fd); }
+		close(fd);
+		return null;
+	}
+
+	/* Drains the queue; true when anything was reported. */
+	public bool changed() {
+		bool changed = false;
+		while (self._fd >= 0 && btrcEvdevDrain(self._fd, self._buffer.asSpan()) > 0) { changed = true; }
+		return changed;
+	}
+
+	public void release() {
+		if (self._fd < 0) { return; }
+		close(self._fd);
+		self._fd = -1;
+	}
+
+	public void __del__() { self.release(); }
+}
+
 class GamepadEvdevPad {
 	public int id;
-	public int fd;
+	public EvdevNode device;
 	public string node;
 	public GamepadInfo info;
 	public GamepadEvdevDescriptor descriptor;
@@ -23,9 +135,9 @@ class GamepadEvdevPad {
 	public bool exclusive;
 	public bool gone;
 
-	public GamepadEvdevPad(int id, int fd, string node, GamepadInfo info, GamepadEvdevDescriptor descriptor, GamepadEvdevMapping mapping, GamepadEvdevDecoder decoder) {
+	public GamepadEvdevPad(int id, EvdevNode device, string node, GamepadInfo info, GamepadEvdevDescriptor descriptor, GamepadEvdevMapping mapping, GamepadEvdevDecoder decoder) {
 		self.id = id;
-		self.fd = fd;
+		self.device = device;
 		self.node = node;
 		self.info = info;
 		self.descriptor = descriptor;
@@ -40,24 +152,31 @@ class GamepadEvdevPad {
 class GamepadProvider {
 	private Vector<GamepadEvdevPad> _pads;
 	private Vector<string> _others;
-	private int _watch;
+	private EvdevWatch? _watch;
 	private long long _nextScan;
 	private int _nextId;
 	private bool _started;
+	/* Reused by every scan, resync and drain on the polling thread. */
+	private Bytes _bits;
+	private Bytes _axis;
+	private Bytes _records;
 
 	public GamepadProvider() {
 		self._pads = [];
 		self._others = [];
-		self._watch = -1;
+		self._watch = null;
 		self._nextScan = 0LL;
 		self._nextId = 1;
 		self._started = false;
+		self._bits = Bytes.zeros(96);
+		self._axis = Bytes.zeros(20);
+		self._records = Bytes.zeros(64 * BTRC_EVDEV_EVENT_BYTES);
 	}
 
 	/* A machine without `/dev/input` has no pads; that is not a failure. */
 	public bool start() {
 		if (self._started) { return true; }
-		self._watch = btrcEvdevWatch();
+		self._watch = EvdevWatch.open();
 		self._nextScan = 0LL;
 		self._started = true;
 		return true;
@@ -66,13 +185,13 @@ class GamepadProvider {
 	public void stop() {
 		if (!self._started) { return; }
 		for pad in self._pads {
-			if (pad.effect >= 0) { btrcEvdevRumbleStop(pad.fd, pad.effect); }
-			btrcEvdevClose(pad.fd);
+			pad.device.stopRumble(pad.effect);
+			pad.device.release();
 		}
 		self._pads = [];
 		self._others = [];
-		btrcEvdevClose(self._watch);
-		self._watch = -1;
+		self._watch?.release();
+		self._watch = null;
 		self._started = false;
 	}
 
@@ -92,65 +211,71 @@ class GamepadProvider {
 
 	private class string supply(string node) { return f"/sys/class/input/{node}/device/device/power_supply"; }
 
-	private class GamepadEvdevDescriptor describe(int fd, string node) {
-		unsigned char bits[96];
-		int axis[5];
-		char* text = btrcEvdevName(fd);
-		string label = text == null ? "" : __btrc_string_adopt(text);
-		GamepadEvdevDescriptor device = GamepadEvdevDescriptor(label, btrcEvdevIdentity(fd, 0), btrcEvdevIdentity(fd, 1), btrcEvdevIdentity(fd, 2), btrcEvdevIdentity(fd, 3));
-		int count = btrcEvdevBits(fd, 1, bits, 96);
+	private class bool bit(Bytes bits, int code) { return (bits.get(code / 8) & (1 << (code % 8))) != 0; }
+
+	private class int word(Bytes info, int field) { return (int)info.loadU32LE((long long)(field * 4)); }
+
+	private GamepadEvdevDescriptor describe(EvdevNode node, string name) {
+		Bytes bits = self._bits;
+		GamepadEvdevDescriptor device = GamepadEvdevDescriptor(node.name(), btrcEvdevIdentity(node.fd, 0), btrcEvdevIdentity(node.fd, 1), btrcEvdevIdentity(node.fd, 2), btrcEvdevIdentity(node.fd, 3));
+		int count = node.bitmap(1, false, bits);
 		for (int code = 0; code < count * 8; code++) {
-			if ((bits[code / 8] & (1 << (code % 8))) != 0) { device.addKey(code); }
+			if (GamepadProvider.bit(bits, code)) { device.addKey(code); }
 		}
-		count = btrcEvdevBits(fd, 3, bits, 8);
+		Bytes absolute = Bytes.zeros(8);
+		count = node.bitmap(3, false, absolute);
 		for (int code = 0; code < count * 8; code++) {
-			if ((bits[code / 8] & (1 << (code % 8))) != 0 && btrcEvdevAxis(fd, code, axis) == 0) { device.addAxis(code, axis[1], axis[2], axis[3], axis[4], axis[0]); }
+			if (!GamepadProvider.bit(absolute, code)) { continue; }
+			Bytes? info = node.axis(code, self._axis);
+			if (info != null) { device.addAxis(code, GamepadProvider.word(info, 1), GamepadProvider.word(info, 2), GamepadProvider.word(info, 3), GamepadProvider.word(info, 4), GamepadProvider.word(info, 0)); }
 		}
-		int properties = btrcEvdevProperties(fd);
+		int properties = node.properties();
 		for (int property = 0; property < 31; property++) {
 			if ((properties & (1 << property)) != 0) { device.addProperty(property); }
 		}
 		/* FF_RUMBLE is bit 0x50 of the EV_FF bitmap. */
-		count = btrcEvdevBits(fd, 0x15, bits, 16);
-		device.setRumble(count > 10 && (bits[10] & 1) != 0 && btrcEvdevCanWrite(fd) != 0);
-		device.setDriver(GamepadProvider.driver(node));
+		Bytes effects = Bytes.zeros(16);
+		count = node.bitmap(0x15, false, effects);
+		device.setRumble(count > 10 && (effects.get(10) & 1) != 0 && node.writable);
+		device.setDriver(GamepadProvider.driver(name));
 		return device;
 	}
 
 	/* A node that cannot be opened is tried again on the next scan: udev
 	 * grants access a moment after the node appears. */
-	private void tryOpen(string node, Vector<GamepadEvent> events) {
-		unsigned char held[96];
-		string path = f"/dev/input/{node}";
-		int fd = btrcEvdevOpen(path);
-		if (fd < 0) { return; }
-		GamepadEvdevDescriptor device = GamepadProvider.describe(fd, node);
+	private void tryOpen(string name, Vector<GamepadEvent> events) {
+		string path = f"/dev/input/{name}";
+		EvdevNode? node = EvdevNode.open(path);
+		if (node == null) { return; }
+		GamepadEvdevDescriptor device = self.describe(node, name);
 		GamepadEvdevMapping? mapping = GamepadEvdevMapping.forDevice(device);
 		if (mapping == null) {
-			btrcEvdevClose(fd);
-			self._others.push(node);
+			node.release();
+			self._others.push(name);
 			return;
 		}
 		GamepadEvdevDecoder decoder = GamepadEvdevDecoder(device, mapping);
-		int count = btrcEvdevKeys(fd, held, 96);
+		int count = node.bitmap(0, true, self._bits);
 		for (int code = 0; code < count * 8; code++) {
-			if ((held[code / 8] & (1 << (code % 8))) != 0) { decoder.seedKey(code); }
+			if (GamepadProvider.bit(self._bits, code)) { decoder.seedKey(code); }
 		}
 		int id = self._nextId;
 		self._nextId++;
 		GamepadInfo info = GamepadInfo(id, device.name(), device.vendor(), device.product(), mapping.layout(), path);
-		info.setCapabilities(mapping.buttons(), mapping.axes(), device.hasRumble(), FileSystem.isDir(GamepadProvider.supply(node)), true);
-		self._pads.push(GamepadEvdevPad(id, fd, node, info, device, mapping, decoder));
+		info.setCapabilities(mapping.buttons(), mapping.axes(), device.hasRumble(), FileSystem.isDir(GamepadProvider.supply(name)), true);
+		self._pads.push(GamepadEvdevPad(id, node, name, info, device, mapping, decoder));
 		events.push(GamepadEvent(GAMEPAD_EVENT_CONNECTED, id, 0, 0.0f));
 	}
 
 	private void scan(Vector<GamepadEvent> events) {
-		char* listed = btrcEvdevNodes();
-		if (listed == null) { return; }
-		Vector<string> nodes = Strings.split(__btrc_string_adopt(listed), "\n");
+		if (!FileSystem.isDir("/dev/input")) { return; }
+		Vector<string> nodes = [];
+		for entry in FileSystem.listDir("/dev/input") {
+			if (entry.startsWith("event")) { nodes.push(entry); }
+		}
 		nodes.sort();
 		for node in nodes {
-			if (node.isEmpty() || self._others.contains(node)) { continue; }
+			if (self._others.contains(node)) { continue; }
 			bool open = false;
 			for pad in self._pads {
 				if (pad.node == node && !pad.gone) { open = true; }
@@ -162,32 +287,33 @@ class GamepadProvider {
 	/* After SYN_DROPPED the kernel's queue no longer adds up to the pad's
 	 * state, so read the state again and feed it as ordinary events. */
 	private void resync(GamepadEvdevPad pad, Vector<GamepadEvent> events) {
-		unsigned char held[96];
-		int axis[5];
 		pad.decoder.beginResync();
-		int count = btrcEvdevKeys(pad.fd, held, 96);
+		int count = pad.device.bitmap(0, true, self._bits);
 		for (int code = 0; code < count * 8; code++) {
-			if (pad.mapping.button(code) >= 0) { pad.decoder.feed(pad.id, 1, code, (held[code / 8] & (1 << (code % 8))) != 0 ? 1 : 0, events); }
+			if (pad.mapping.button(code) >= 0) { pad.decoder.feed(pad.id, 1, code, GamepadProvider.bit(self._bits, code) ? 1 : 0, events); }
 		}
 		for described in pad.descriptor.axes() {
-			if (btrcEvdevAxis(pad.fd, described.code(), axis) == 0) { pad.decoder.feed(pad.id, 3, described.code(), axis[0], events); }
+			Bytes? info = pad.device.axis(described.code(), self._axis);
+			if (info != null) { pad.decoder.feed(pad.id, 3, described.code(), GamepadProvider.word(info, 0), events); }
 		}
 	}
 
+	/* Ignore the kernel's variable-width timestamp: each record is read at
+	 * the offsets Evdev.h reports for this target. */
 	private void drain(GamepadEvdevPad pad, Vector<GamepadEvent> events) {
-		unsigned char records[512];
+		Bytes records = self._records;
 		while (true) {
-			int got = btrcEvdevRead(pad.fd, records, 512);
+			int got = pad.device.read(records);
 			if (got < 0) {
 				pad.gone = true;
 				return;
 			}
 			if (got == 0) { break; }
-			for (int offset = 0; offset + 8 <= got; offset += 8) {
-				int type = records[offset] | (records[offset + 1] << 8);
-				int code = records[offset + 2] | (records[offset + 3] << 8);
-				unsigned int raw = (unsigned int)records[offset + 4] | ((unsigned int)records[offset + 5] << 8) | ((unsigned int)records[offset + 6] << 16) | ((unsigned int)records[offset + 7] << 24);
-				pad.decoder.feed(pad.id, type, code, (int)raw, events);
+			for (int offset = 0; offset + BTRC_EVDEV_EVENT_BYTES <= got; offset += BTRC_EVDEV_EVENT_BYTES) {
+				int type = records.readU16LE(offset + BTRC_EVDEV_AT_TYPE);
+				int code = records.readU16LE(offset + BTRC_EVDEV_AT_CODE);
+				int value = (int)records.loadU32LE((long long)(offset + BTRC_EVDEV_AT_VALUE));
+				pad.decoder.feed(pad.id, type, code, value, events);
 			}
 		}
 		if (pad.decoder.needsResync()) { self.resync(pad, events); }
@@ -199,8 +325,8 @@ class GamepadProvider {
 	public void update(Vector<GamepadEvent> events) {
 		if (!self._started) { return; }
 		long long now = MonotonicClock.milliseconds();
-		bool changed = self._watch >= 0 && btrcEvdevWatchChanged(self._watch) != 0;
-		if (changed || self._watch < 0) { self._others = []; }
+		bool changed = self._watch?.changed() ?? false;
+		if (changed || self._watch == null) { self._others = []; }
 		if (changed || now >= self._nextScan) {
 			self.scan(events);
 			self._nextScan = now + 1500LL;
@@ -214,7 +340,7 @@ class GamepadProvider {
 			}
 			pad.decoder.state().letGo(pad.id, events);
 			events.push(GamepadEvent(GAMEPAD_EVENT_DISCONNECTED, pad.id, 0, 0.0f));
-			btrcEvdevClose(pad.fd);
+			pad.device.release();
 		}
 		self._pads = staying;
 	}
@@ -241,10 +367,10 @@ class GamepadProvider {
 		GamepadEvdevPad? found = self.find(pad);
 		if (found == null || !found.descriptor.hasRumble()) { return false; }
 		if (milliseconds == 0 || (low <= 0.0f && high <= 0.0f)) {
-			if (found.effect >= 0) { btrcEvdevRumbleStop(found.fd, found.effect); }
+			found.device.stopRumble(found.effect);
 			return true;
 		}
-		int effect = btrcEvdevRumble(found.fd, found.effect, (int)(low * 65535.0f), (int)(high * 65535.0f), milliseconds);
+		int effect = found.device.rumble(found.effect, (int)(low * 65535.0f), (int)(high * 65535.0f), milliseconds);
 		if (effect < 0) { return false; }
 		found.effect = effect;
 		return true;
@@ -269,7 +395,7 @@ class GamepadProvider {
 		GamepadEvdevPad? found = self.find(pad);
 		if (found == null) { return false; }
 		if (found.exclusive == exclusive) { return true; }
-		if (btrcEvdevGrab(found.fd, exclusive ? 1 : 0) == 0) { return false; }
+		if (!found.device.grab(exclusive)) { return false; }
 		found.exclusive = exclusive;
 		return true;
 	}

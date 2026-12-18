@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — backend interop and test hooks that name driver objects behind C handles. */
 /* btrc native GPU driver: what the front offers a backend besides the table.
  *
  * `btrc_gpu_driver.h` is the whole contract between generated C, Library.GPU

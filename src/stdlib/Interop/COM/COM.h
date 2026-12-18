@@ -1,15 +1,30 @@
-/* COM for Library.COM. The manifest binds the btrcCOM* functions below to
- * COMApartment.btrc, and compiler-generated COM adapters call the claim,
- * apartment, sink and text functions by name
- * (docs/design/native-interop-ownership.md section 2.4). COMRuntime.c owns
- * the apartment, its claim count and its sink count, because that state is
- * process-wide. */
+/* btrc-native-justification: abi — compiler-generated COM adapters call these
+ * C names, and the apartment calls CoInitializeEx and CoUninitialize, which
+ * only Windows declares.
+ *
+ * COM for Library.COM (docs/design/native-interop-ownership.md section 2.4).
+ * COMApartment.btrc defines the apartment, claim and sink functions with
+ * @export; COMText.c defines the UTF-16 text functions. */
 #ifndef BTRC_COM_H
 #define BTRC_COM_H
 
-/* The apartment, for COMApartment.btrc. Initialization enters a
- * single-threaded apartment on the calling thread and returns CoInitializeEx's
- * HRESULT: S_OK, S_FALSE, or a failure that leaves no apartment. */
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <objbase.h>
+#else
+#include <stdint.h>
+/* Elsewhere the program supplies these with the Windows ABI's types, as the
+ * proxy COM fixtures do. */
+int32_t CoInitializeEx(void* reserved, uint32_t model);
+void CoUninitialize(void);
+#endif
+
+/* The apartment. Initialization enters a single-threaded apartment on the
+ * calling thread and returns CoInitializeEx's HRESULT: S_OK, S_FALSE, or a
+ * failure that leaves no apartment. */
 int btrcCOMInitialize(void);
 int btrcCOMInitialized(void);
 long long btrcCOMLiveClaims(void);

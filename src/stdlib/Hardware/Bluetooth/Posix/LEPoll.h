@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the poll, recv and send errno handling Linux/LowEnergy.c shares with ChannelPolicy.btrc. */
 #ifndef BTRC_BLUETOOTH_LE_POLL_H
 #define BTRC_BLUETOOTH_LE_POLL_H
 #include <errno.h>

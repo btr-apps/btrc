@@ -1,0 +1,725 @@
+//! Windows host services for the stdlib: pipe and background processes,
+//! executable lookup, desktop open and reveal, platform facts and the
+//! path-based file operations built on the handle-relative layer.
+
+import CommandLine;
+import LaunchError;
+import WideText;
+import Windows.ChildLaunch;
+import Windows.Files;
+import Windows.Kernel;
+import Windows.Process;
+import Windows.Security;
+
+enum {
+	PIPE_PAGE = 65536,
+	BACKGROUND_SLOTS = 256,
+	PEEK_STEP_MS = 5,
+	RELEASE_WAIT_MS = 5000,
+	EXIT_KILLED = 137,
+	EXIT_TERMINATED = 143,
+	WM_CLOSE_MESSAGE = 16,
+	/// sizeof(MEMORYSTATUSEX)
+	MEMORYSTATUSEX_BYTES = 64
+};
+
+/// Why a pipe or background start failed: 1 not found, 2 a redirect
+/// failed, 3 bad input or exhaustion, 4 creation failed.
+enum HostStart { START_OK, START_NOT_FOUND, START_REDIRECT, START_INVALID, START_SPAWN };
+
+/// A resolved command, its packed environment and directory.
+class HostLaunch {
+	public string image;
+	public string command;
+	public EnvironmentBlock environment;
+	public string? directory;
+
+	public HostLaunch(string image, string command, EnvironmentBlock environment, string? directory) {
+		self.image = image;
+		self.command = command;
+		self.environment = environment;
+		self.directory = directory;
+	}
+
+	/// Resolves `executable` with PATHEXT through the child's own PATH, and
+	/// quotes the arguments. Returns the start status when it fails.
+	class (HostStart, HostLaunch?) prepare(string executable, Vector<string> arguments, string? cwd, Vector<string> overrides, Vector<string> unsets) {
+		if (executable.isEmpty()) { return (START_NOT_FOUND, null); }
+		var built = ChildEnvironment.build(overrides, unsets);
+		if (built.tag != EnvironmentResult.Ready) { return (START_INVALID, null); }
+		var environment = built.data.Ready.block;
+		string? directory = cwd == null || cwd.isEmpty() ? null : cwd;
+		var image = HostLaunch.search(executable, directory, environment);
+		if (image == null) {
+			environment.wipe();
+			return (START_NOT_FOUND, null);
+		}
+		if (arguments.isEmpty()) {
+			environment.wipe();
+			return (START_INVALID, null);
+		}
+		var quoted = CommandLine.quote(arguments);
+		if (quoted.tag != QuotedCommand.Ready) {
+			environment.wipe();
+			return (START_INVALID, null);
+		}
+		return (START_OK, HostLaunch(image, quoted.data.Ready.text, environment, directory));
+	}
+
+	private class bool file(string name) {
+		var attributes = GetFileAttributesW(name);
+		return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0u;
+	}
+
+	/// The exact name first, then each PATHEXT suffix. Absolute on success.
+	private class string? probe(string candidate, Vector<string> extensions) {
+		if (HostLaunch.file(candidate)) { return GetFullPathNameW(candidate) ?? candidate; }
+		for (var suffix in extensions) {
+			var named = candidate + suffix;
+			if (HostLaunch.file(named)) { return GetFullPathNameW(named) ?? named; }
+		}
+		return null;
+	}
+
+	/// PATH entries or PATHEXT suffixes: nonempty, optionally unquoted.
+	private class Vector<string> parts(string? list, bool unquote) {
+		Vector<string> parts = [];
+		if (list == null) { return parts; }
+		for (var part in list.split(";")) {
+			var text = part;
+			if (unquote && text.length >= 2 && text[0] == '"' && text[text.length - 1] == '"') { text = text.substring(1, text.length - 2); }
+			if (!text.isEmpty()) { parts.push(text); }
+		}
+		return parts;
+	}
+
+	class string? search(string name, string? directory, EnvironmentBlock environment) {
+		var extensions = HostLaunch.parts(environment.value("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD", false);
+		if (ExecutableSearch.qualified(name)) {
+			bool rooted = WindowsPaths.separator(name[0]) || (name.length > 1 && name[1] == ':');
+			var base = !rooted && directory != null ? directory + (WindowsPaths.separator(directory[directory.length - 1]) ? "" : "\\") : "";
+			return HostLaunch.probe(base + name, extensions);
+		}
+		for (var entry in HostLaunch.parts(environment.path, true)) {
+			var base = WindowsPaths.separator(entry[entry.length - 1]) ? entry : entry + "\\";
+			var found = HostLaunch.probe(base + name, extensions);
+			if (found != null) { return found; }
+		}
+		return null;
+	}
+
+	public void wipe() { self.environment.wipe(); }
+}
+
+/// A started child and, best effort, its job.
+class HostChild {
+	public HANDLE? process;
+	public HANDLE? job;
+	public int pid;
+
+	public HostChild() {
+		self.process = null;
+		self.job = null;
+		self.pid = 0;
+	}
+
+	public void close() {
+		Win32.release(self.process);
+		Win32.release(self.job);
+		self.process = null;
+		self.job = null;
+	}
+
+	/// Spawns suspended, joins a job when possible, then resumes. A child
+	/// that cannot resume is terminated and never published.
+	class HostChild? spawn(HostLaunch launch, HANDLE? input, HANDLE? output, HANDLE? errors, bool killOnDrop) {
+		var request = SpawnRequest(launch.image, launch.command);
+		request.environment = launch.environment;
+		request.directory = launch.directory;
+		request.sources = [input, output, errors];
+		request.optional = true;
+		var ignored = LaunchError();
+		var process = ProcessSpawner.spawn(request, ignored);
+		if (process == null) { return null; }
+		var child = HostChild();
+		child.pid = (int)process.pid;
+		child.process = process.process;
+		child.job = killOnDrop ? Jobs.create(true, ignored) : CreateJobObjectW(null, null);
+		if (child.job != null && AssignProcessToJobObject(child.job, child.process) == 0) {
+			Win32.release(child.job);
+			child.job = null;
+		}
+		if (ResumeThread(process.thread) == (DWORD)0xffffffffu) {
+			TerminateProcess(child.process, (uint32_t)EXIT_KILLED);
+			Win32.release(process.thread);
+			child.close();
+			return null;
+		}
+		Win32.release(process.thread);
+		return child;
+	}
+
+	/// 1 when the process was told to terminate.
+	public int terminate(bool wholeJob) {
+		var code = wholeJob ? (uint32_t)EXIT_KILLED : (uint32_t)EXIT_TERMINATED;
+		if (wholeJob && self.job != null) { TerminateJobObject(self.job, code); }
+		return self.process != null && TerminateProcess(self.process, code) != 0 ? 1 : 0;
+	}
+
+	/// 1 exited (with its code), 0 still running, -1 failed. A failed code
+	/// query never retires the child.
+	class (int, int) wait(HANDLE process, int timeoutMs) {
+		var state = Win32.wait(process, timeoutMs < 0 ? 0xffffffffu : (uint32_t)timeoutMs);
+		if (state == WAIT_EXPIRED) { return (0, 0); }
+		if (state != WAIT_SIGNALED) { return (-1, 0); }
+		var code = GetExitCodeProcess(process);
+		if (code.0 == 0) { return (-1, 0); }
+		return (1, (int)code.1);
+	}
+}
+
+/// A child with a pipe to its stdin and from its stdout.
+class PipeProcess {
+	private HostChild child;
+	private HANDLE? writer;
+	private HANDLE? reader;
+	private int exitCode;
+	private bool waited;
+	private Bytes page;
+	public int length;
+
+	private PipeProcess(HostChild child, HANDLE writer, HANDLE reader) {
+		self.child = child;
+		self.writer = writer;
+		self.reader = reader;
+		self.exitCode = 0;
+		self.waited = false;
+		self.page = Bytes.zeros(PIPE_PAGE);
+		self.length = 0;
+	}
+
+	class (HostStart, PipeProcess?) open(string executable, Vector<string> arguments, string? errorLog, string? cwd, Vector<string> overrides, Vector<string> unsets) {
+		var prepared = HostLaunch.prepare(executable, arguments, cwd, overrides, unsets);
+		if (prepared.1 == null) { return (prepared.0, null); }
+		var launch = prepared.1;
+		var input = CreatePipe(null, (DWORD)0);
+		var output = CreatePipe(null, (DWORD)0);
+		HANDLE? errors = null;
+		HostStart status = START_OK;
+		if (input.0 == 0 || output.0 == 0) {
+			status = START_INVALID;
+		} else if (errorLog != null && !errorLog.isEmpty()) {
+			errors = CreateFileW(errorLog, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, null, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, null);
+			if (errors == null) { status = START_REDIRECT; }
+		} else {
+			errors = LaunchPipes.standard(2, true);
+			if (errors == null) { status = START_INVALID; }
+		}
+		HostChild? child = null;
+		if (status == START_OK) {
+			child = HostChild.spawn(launch, input.1, output.2, errors, true);
+			if (child == null) { status = START_SPAWN; }
+		}
+		launch.wipe();
+		Win32.release(input.1);
+		Win32.release(output.2);
+		Win32.release(errors);
+		if (status != START_OK) {
+			Win32.release(input.2);
+			Win32.release(output.1);
+			return (status, null);
+		}
+		return (START_OK, PipeProcess(child, input.2, output.1));
+	}
+
+	public int pid() { return self.waited || self.child.process == null ? -1 : self.child.pid; }
+
+	/// Writes everything, or -1; -2 once input is closed.
+	public int write(Span<const uint8_t> bytes) {
+		if (self.writer == null) { return -2; }
+		return Win32.writeAll(self.writer, bytes) == 0u ? (int)bytes.length : -1;
+	}
+
+	private class int readError() {
+		var code = Win32.lastError();
+		return code == (uint32_t)WIN32_PIPE_NOT_CONNECTED || code == (uint32_t)WIN32_BROKEN_PIPE || code == (uint32_t)WIN32_NO_DATA || code == (uint32_t)WIN32_HANDLE_EOF ? 0 : -2;
+	}
+
+	/// Reads one page: bytes read, 0 at end, -1 on timeout, -2 on failure.
+	@blocking(io)
+	public int read(int timeoutMs) {
+		if (self.reader == null) { return 0; }
+		self.length = 0;
+		if (timeoutMs >= 0) {
+			var deadline = Win32.deadline((uint64_t)timeoutMs);
+			while (true) {
+				var peeked = PeekNamedPipe(self.reader, Span<uint8_t>());
+				if (peeked.0 == 0) { return PipeProcess.readError(); }
+				if (peeked.2 != 0u) { break; }
+				var remaining = Win32.remaining(deadline);
+				if (remaining == 0u) { return -1; }
+				Sleep(remaining < (uint32_t)PEEK_STEP_MS ? remaining : (uint32_t)PEEK_STEP_MS);
+			}
+		}
+		var result = ReadFile(self.reader, self.page.asSpan(), null);
+		if (result.0 == 0) { return PipeProcess.readError(); }
+		self.length = (int)result.1;
+		return self.length;
+	}
+
+	/// The bytes of the last read.
+	public Bytes received() { return self.page.slice(0, self.length); }
+
+	/// The exit code, -2 on timeout, -1 on failure.
+	@blocking(threadWait)
+	public int wait(int timeoutMs) {
+		if (self.waited) { return self.exitCode; }
+		if (self.child.process == null) { return 0; }
+		var result = HostChild.wait(self.child.process, timeoutMs);
+		if (result.0 != 1) { return result.0 == 0 ? -2 : -1; }
+		self.child.close();
+		self.waited = true;
+		self.exitCode = result.1;
+		return result.1;
+	}
+
+	public void closeInput() {
+		Win32.release(self.writer);
+		self.writer = null;
+	}
+
+	public void kill() { self.child.terminate(true); }
+
+	public void release() {
+		self.closeInput();
+		Win32.release(self.reader);
+		self.reader = null;
+		if (self.child.process != null) {
+			self.kill();
+			HostChild.wait(self.child.process, RELEASE_WAIT_MS);
+		}
+		self.child.close();
+	}
+}
+
+/// How a background child's streams are wired.
+class BackgroundStreams {
+	public LaunchOutput output;
+	public LaunchOutput errors;
+	public bool inheritInput;
+	public bool killOnDrop;
+	public string? outputPath;
+	public string? errorPath;
+	public string? inputPath;
+	public long inputOffset;
+
+	public BackgroundStreams() {
+		self.output = OUTPUT_INHERIT;
+		self.errors = OUTPUT_INHERIT;
+		self.inheritInput = true;
+		self.killOnDrop = false;
+		self.outputPath = null;
+		self.errorPath = null;
+		self.inputPath = null;
+		self.inputOffset = 0L;
+	}
+}
+
+/// Background children in a fixed table. The table owns their handles;
+/// no caller blocks with its lock held or uses a handle a concurrent reap
+/// closed, because each caller works on its own duplicates.
+class BackgroundProcesses {
+	private static SpinLock tableLock;
+	private static Vector<HostChild> table;
+
+	private class HostChild? slot(int pid) {
+		if (BackgroundProcesses.table.isEmpty()) {
+			for (int i = 0; i < BACKGROUND_SLOTS; i++) { BackgroundProcesses.table.push(HostChild()); }
+		}
+		for (var child in BackgroundProcesses.table) {
+			if (child.pid == pid) { return child; }
+		}
+		return null;
+	}
+
+	/// Opens a redirect file. Outputs must be private single-link files;
+	/// inputs seek to `offset` within their length. Never a directory or
+	/// reparse point.
+	private class HANDLE? redirect(string path, bool output, long offset) {
+		int leaf = path.length;
+		while (leaf > 0 && !WindowsPaths.separator(path[leaf - 1])) { leaf--; }
+		if (!WindowsPaths.validComponent(path.substring(leaf, path.length - leaf))) { return null; }
+		var wide = WindowsPaths.resolve(path, true);
+		if (wide == null) { return null; }
+		var file = Win32.openPath(wide, output ? GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES : GENERIC_READ, FILE_SHARE_READ,
+			output ? OPEN_ALWAYS : OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, output ? PrivateObjects.attributes(false) : null);
+		if (file == null) { return null; }
+		var facts = Win32.describe(file);
+		bool valid = GetFileType(file) == FILE_TYPE_DISK && facts != null && (facts.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0u;
+		if (valid && output) { valid = facts.links == 1u && PrivateObjects.check(file, false) == 0; }
+		if (valid && !output) { valid = offset >= 0L && (uint64_t)offset <= facts.size && SetFilePointerEx(file, offset, FILE_BEGIN).0 != 0; }
+		if (!valid) {
+			Win32.release(file);
+			return null;
+		}
+		return file;
+	}
+
+	/// Opens every file before truncating any. COMBINE leaves stderr null
+	/// so the child shares stdout.
+	private class (HostStart, Vector<HANDLE?>) streams(BackgroundStreams wiring) {
+		Vector<HANDLE?> handles = [null, null, null];
+		bool fileIn = wiring.inputPath != null && !wiring.inputPath.isEmpty();
+		bool fileOut = wiring.outputPath != null && !wiring.outputPath.isEmpty();
+		bool fileErr = wiring.errorPath != null && !wiring.errorPath.isEmpty();
+		if ((!fileIn && wiring.inputOffset != 0L) || wiring.inputOffset < 0L) { return (START_REDIRECT, handles); }
+		handles.set(0, fileIn ? BackgroundProcesses.redirect(wiring.inputPath, false, wiring.inputOffset) : LaunchPipes.standard(0, wiring.inheritInput));
+		if (handles.get(0) == null) { return (fileIn ? START_REDIRECT : START_INVALID, handles); }
+		handles.set(1, fileOut ? BackgroundProcesses.redirect(wiring.outputPath, true, 0L) : LaunchPipes.standard(1, wiring.output != OUTPUT_SUPPRESS));
+		if (handles.get(1) == null) { return (fileOut ? START_REDIRECT : START_INVALID, handles); }
+		if (fileErr || wiring.errors != OUTPUT_COMBINE) {
+			handles.set(2, fileErr ? BackgroundProcesses.redirect(wiring.errorPath, true, 0L) : LaunchPipes.standard(2, wiring.errors != OUTPUT_SUPPRESS));
+			if (handles.get(2) == null) { return (fileErr ? START_REDIRECT : START_INVALID, handles); }
+		}
+		if ((fileOut && SetEndOfFile(handles.get(1)) == 0) || (fileErr && SetEndOfFile(handles.get(2)) == 0)) { return (START_REDIRECT, handles); }
+		return (START_OK, handles);
+	}
+
+	/// Starts a child and records it. A slot is reserved before anything is
+	/// truncated or started, so a full table never drops a kill-on-close job.
+	class (HostStart, int) start(string executable, Vector<string> arguments, string? cwd, Vector<string> overrides, Vector<string> unsets, BackgroundStreams wiring) {
+		var prepared = HostLaunch.prepare(executable, arguments, cwd, overrides, unsets);
+		if (prepared.1 == null) { return (prepared.0, -1); }
+		var launch = prepared.1;
+		BackgroundProcesses.tableLock.lock();
+		var slot = BackgroundProcesses.slot(0);
+		if (slot != null) { slot.pid = -1; }
+		BackgroundProcesses.tableLock.unlock();
+		if (slot == null) {
+			launch.wipe();
+			return (START_INVALID, -1);
+		}
+		var opened = BackgroundProcesses.streams(wiring);
+		HostChild? child = null;
+		var status = opened.0;
+		if (status == START_OK) {
+			child = HostChild.spawn(launch, opened.1.get(0), opened.1.get(1), opened.1.get(2), wiring.killOnDrop);
+			if (child == null) { status = START_SPAWN; }
+		}
+		for (var handle in opened.1) { Win32.release(handle); }
+		launch.wipe();
+		BackgroundProcesses.tableLock.lock();
+		slot.pid = child == null ? 0 : child.pid;
+		slot.process = child?.process;
+		slot.job = child?.job;
+		BackgroundProcesses.tableLock.unlock();
+		return (status, child == null ? -1 : child.pid);
+	}
+
+	/// Duplicates a tracked child's handles, or opens an untracked pid.
+	/// 1 tracked, 0 opened by pid, -1 failed.
+	private class (int, HostChild) acquire(int pid, bool terminating, bool wholeJob) {
+		var copy = HostChild();
+		copy.pid = pid;
+		BackgroundProcesses.tableLock.lock();
+		var current = BackgroundProcesses.slot(pid);
+		if (current == null) {
+			BackgroundProcesses.tableLock.unlock();
+			copy.process = OpenProcess(terminating ? PROCESS_TERMINATE : SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+			return (0, copy);
+		}
+		copy.process = Win32.duplicate(current.process, false);
+		bool needJob = wholeJob && current.job != null;
+		if (needJob) { copy.job = Win32.duplicate(current.job, false); }
+		BackgroundProcesses.tableLock.unlock();
+		if (copy.process == null || (needJob && copy.job == null)) {
+			copy.close();
+			return (-1, copy);
+		}
+		return (1, copy);
+	}
+
+	/// 1 reaped (with its raw status), 0 running, -1 failed.
+	@blocking(threadWait)
+	class (int, int) reap(int pid, bool blocking) {
+		if (pid <= 0) { return (-1, 0); }
+		var acquired = BackgroundProcesses.acquire(pid, false, false);
+		if (acquired.0 < 0) { return (-1, 0); }
+		var child = acquired.1;
+		var result = child.process == null ? (1, 0) : HostChild.wait(child.process, blocking ? -1 : 0);
+		if (result.0 == 1 && acquired.0 == 1) {
+			var retired = HostChild();
+			BackgroundProcesses.tableLock.lock();
+			var slot = BackgroundProcesses.slot(pid);
+			if (slot != null) {
+				retired.process = slot.process;
+				retired.job = slot.job;
+				slot.pid = 0;
+				slot.process = null;
+				slot.job = null;
+			}
+			BackgroundProcesses.tableLock.unlock();
+			retired.close();
+		}
+		child.close();
+		return result;
+	}
+
+	/// 0 terminate, 1 kill the whole job, 2 ask politely.
+	class int signal(int pid, int kind) {
+		if (pid <= 0) { return 0; }
+		if (kind == 2) { return BackgroundProcesses.requestStop((uint32_t)pid); }
+		var acquired = BackgroundProcesses.acquire(pid, true, kind != 0);
+		if (acquired.0 < 0) { return 0; }
+		var result = acquired.1.terminate(kind != 0);
+		acquired.1.close();
+		return result;
+	}
+
+	@blocking(threadWait)
+	class void killAndReap(int pid) {
+		BackgroundProcesses.signal(pid, 1);
+		BackgroundProcesses.reap(pid, true);
+	}
+
+	/// Windows has no signal to send, so the child is asked both ways a
+	/// Windows program can be: WM_CLOSE to each of its top-level windows,
+	/// and CTRL_BREAK_EVENT to its process group. 1 when either went out.
+	class int requestStop(uint32_t pid) {
+		int asked = 0;
+		var windows = EnumWindows();
+		for (var window in windows) {
+			var owner = GetWindowThreadProcessId(window);
+			if (owner.1 == pid && PostMessageW(window, (UINT)WM_CLOSE_MESSAGE, (WPARAM)0, (LPARAM)0) != 0) { asked = 1; }
+		}
+		if (GetConsoleWindow() != null && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0) { asked = 1; }
+		return asked;
+	}
+}
+
+/// Platform facts.
+class WindowsPlatform {
+	/// The DNS host name, else the NetBIOS name.
+	class string? hostname() { return GetComputerNameExW(ComputerNameDnsHostname) ?? GetComputerNameExW(ComputerNamePhysicalNetBIOS); }
+
+	/// The user's preferred UI languages, newline separated, else the
+	/// default locale name. Only complete, nonempty tags are kept.
+	class string languages() {
+		var preferred = GetUserPreferredUILanguages(MUI_LANGUAGE_NAME);
+		if (preferred != null && !preferred.isEmpty()) {
+			var joined = StringBuilder();
+			for (var tag in preferred) {
+				if (tag.isEmpty()) { break; }
+				if (joined.length() > 0) { joined.append("\n"); }
+				joined.append(tag);
+			}
+			if (joined.length() > 0) { return joined.toString(); }
+		}
+		return GetUserDefaultLocaleName() ?? "";
+	}
+
+	class int cpuCount() {
+		var info = GetSystemInfo();
+		var count = info.dwNumberOfProcessors;
+		return count > 0u && count <= 0x7fffffffu ? (int)count : 1;
+	}
+
+	class uint64_t totalMemory() {
+		var status = MEMORYSTATUSEXInput();
+		status.dwLength = (DWORD)MEMORYSTATUSEX_BYTES;
+		var result = GlobalMemoryStatusEx(status);
+		return result.0 != 0 ? result.1.ullTotalPhys : 0ULL;
+	}
+
+	/// LocalAppData (0) or RoamingAppData (1).
+	class (int, string?) knownFolder(int which) {
+		var id = which == 0 ? FOLDERID_LocalAppData : FOLDERID_RoamingAppData;
+		var result = SHGetKnownFolderPath(id, (DWORD)0, null);
+		if (result.0 < 0) {
+			var code = (int)((uint32_t)result.0 & 0xffffu);
+			return (code == 0 ? (int)WIN32_PATH_NOT_FOUND : code, null);
+		}
+		return (0, result.1);
+	}
+
+	/// Opens a document with its handler, or reveals it in Explorer.
+	class bool desktopOpen(string path, bool reveal) {
+		if (path.isEmpty() || !WideText.valid(path)) { return false; }
+		var target = reveal ? GetFullPathNameW(path) : path;
+		if (target == null || GetFileAttributesW(target) == INVALID_FILE_ATTRIBUTES) { return false; }
+		if (!reveal) { return (long)ShellExecuteW(null, "open", target, null, null, SW_SHOWNORMAL) > 32L; }
+		// The caller may already have an apartment: balance only successful
+		// initialization, including a repeated one.
+		bool initialized = CoInitializeEx(null, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) >= 0;
+		var item = SHParseDisplayName(target, null, 0u);
+		bool selected = item.0 >= 0 && SHOpenFolderAndSelectItems(item.1, Span<const PCUITEMID_CHILD>(), 0u) >= 0;
+		if (initialized) { CoUninitialize(); }
+		return selected;
+	}
+}
+
+/// Path-based services built on the handle-relative layer.
+class WindowsPathServices {
+	class bool exists(string path, bool allowShort) {
+		var wide = WindowsPaths.resolve(path, true);
+		if (wide == null && allowShort && WideText.valid(path)) { wide = path; }
+		return wide != null && GetFileAttributesW(wide) != INVALID_FILE_ATTRIBUTES;
+	}
+
+	/// The final path of an existing object, else its full path if it exists.
+	class string? realPath(string path) {
+		if (path.isEmpty()) { return null; }
+		var opened = WindowsFiles.openPath(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, false);
+		if (opened.0 == 0) {
+			var resolved = WindowsPaths.final(opened.1);
+			Win32.release(opened.1);
+			if (resolved != null) { return resolved; }
+		}
+		var full = WindowsPaths.resolve(path, false);
+		return full != null && WindowsPathServices.exists(full, false) ? full : null;
+	}
+
+	private class int removeName(string path, bool directory) {
+		var removed = directory ? RemoveDirectoryW(path) : DeleteFileW(path);
+		return removed != 0 ? 0 : (int)Win32.lastError();
+	}
+
+	/// 0 chmod (owner write bit 128 clears read-only), 1 mkdir, 2 unlink.
+	/// Unlink refuses a real directory with -4.
+	class int change(string path, int action, int mode) {
+		var wide = WindowsPaths.resolve(path, true);
+		if (wide == null) { return FILES_INVALID; }
+		if (action == 1) { return CreateDirectoryW(wide, null) != 0 ? 0 : (int)Win32.lastError(); }
+		var attributes = GetFileAttributesW(wide);
+		if (attributes == INVALID_FILE_ATTRIBUTES) { return (int)Win32.lastError(); }
+		if (action == 2) {
+			bool directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+			if (directory && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0u) { return PRIVATE_INSECURE; }
+			var status = WindowsPathServices.removeName(wide, directory);
+			if (status == (int)WIN32_ACCESS_DENIED && (attributes & FILE_ATTRIBUTE_READONLY) != 0u) {
+				SetFileAttributesW(wide, attributes & ~FILE_ATTRIBUTE_READONLY);
+				status = WindowsPathServices.removeName(wide, directory);
+			}
+			return status;
+		}
+		var next = (mode & 128) != 0 ? attributes & ~FILE_ATTRIBUTE_READONLY : attributes | FILE_ATTRIBUTE_READONLY;
+		return next == attributes || SetFileAttributesW(wide, next) != 0 ? 0 : (int)Win32.lastError();
+	}
+
+	class bool rename(string source, string destination) {
+		var from = WindowsPaths.resolve(source, true);
+		var to = WindowsPaths.resolve(destination, true);
+		return from != null && to != null && MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	}
+
+	/// Writes `data` to a new `candidate`, flushes it, then renames it over
+	/// `path`. Any failure removes the candidate.
+	class bool writeReplacement(string path, string candidate, Span<const uint8_t> data) {
+		var wide = WindowsPaths.resolve(candidate, true);
+		if (wide == null) { return false; }
+		var file = Win32.openPath(wide, GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, (DWORD)0, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, null);
+		if (file == null) { return false; }
+		bool ready = (data.length == (size_t)0 || Win32.writeAll(file, data) == 0u) && Win32.flush(file) == 0u;
+		if (!ready) { WindowsFiles.delete(file, true); }
+		Win32.release(file);
+		if (!ready) { return false; }
+		if (WindowsPathServices.rename(candidate, path)) { return true; }
+		WindowsPathServices.change(candidate, 2, 0);
+		return false;
+	}
+
+	/// Removes a tree without following links. Each level holds its
+	/// directory and its unfinished page; a failure deletes no ancestor.
+	class bool removeTree(string path) {
+		if (path.isEmpty()) { return false; }
+		var full = WindowsPaths.resolve(path, false);
+		if (full == null) { return false; }
+		int root = WindowsPaths.rootLength(full);
+		if (root <= 0) { return false; }
+		var opened = WindowsFiles.openPath(full.substring(0, root), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, false);
+		if (opened.0 != 0) { return false; }
+		var parent = opened.1;
+		Vector<string> parts = [];
+		for (var part in full.substring(root, full.length - root).replace("/", "\\").split("\\")) {
+			if (!part.isEmpty()) { parts.push(part); }
+		}
+		if (parts.isEmpty()) {
+			Win32.release(parent);
+			return false;
+		}
+		for (int i = 0; i < parts.length; i++) {
+			bool last = i == parts.length - 1;
+			var child = WindowsFiles.openAt(parent, parts.get(i), WindowsPathServices.relative(last));
+			Win32.release(parent);
+			if (child.0 != 0) { return last && WindowsPathServices.missing(child.0); }
+			if (last) { return WindowsPathServices.removeHeld(child.1); }
+			parent = child.1;
+		}
+		return false;
+	}
+
+	private class bool missing(int status) { return status == (int)WIN32_FILE_NOT_FOUND || status == (int)WIN32_PATH_NOT_FOUND; }
+
+	private class OpenPlan relative(bool removing) {
+		var plan = OpenPlan();
+		plan.shape = removing ? SHAPE_ANY : SHAPE_DIRECTORY;
+		plan.access = removing ? DELETE | FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_WRITE_ATTRIBUTES : FILE_LIST_DIRECTORY | FILE_TRAVERSE;
+		plan.share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+		plan.disposition = FILE_OPEN;
+		plan.create = false;
+		plan.directory = false;
+		return plan;
+	}
+
+	private class bool removeHeld(HANDLE first) {
+		Vector<HANDLE> directories = [];
+		Vector<DirectoryCursor> cursors = [];
+		HANDLE? child = first;
+		int status = 0;
+		while (status == 0) {
+			if (child != null) {
+				var facts = Win32.describe(child);
+				if (facts == null) {
+					status = -1;
+					break;
+				}
+				if (facts.directory()) {
+					directories.push(child);
+					cursors.push(DirectoryCursor(child));
+				} else {
+					status = WindowsFiles.delete(child, true);
+					Win32.release(child);
+				}
+				child = null;
+			}
+			if (status != 0 || directories.isEmpty()) { break; }
+			var top = directories.length - 1;
+			var entry = cursors.get(top).next();
+			if (entry.0 != 0) {
+				status = entry.0;
+				break;
+			}
+			if (entry.1 == null) {
+				status = WindowsFiles.delete(directories.get(top), true);
+				Win32.release(directories.get(top));
+				directories.remove(top);
+				cursors.remove(top);
+			} else {
+				var opened = WindowsFiles.openAt(directories.get(top), entry.1, WindowsPathServices.relative(true));
+				status = WindowsPathServices.missing(opened.0) ? 0 : opened.0;
+				child = opened.1;
+			}
+		}
+		Win32.release(child);
+		for (var held in directories) { Win32.release(held); }
+		return status == 0;
+	}
+
+	/// Flushes a directory only on NTFS, where the flush is known to persist.
+	class int flushDirectory(HANDLE handle) {
+		var info = GetVolumeInformationByHandleW(handle);
+		if (info.0 == 0) { return (int)Win32.lastError(); }
+		if (ChildEnvironment.ordinal(info.2, "NTFS", true) != 0) { return FILES_UNSUPPORTED; }
+		return (int)Win32.flush(handle);
+	}
+}

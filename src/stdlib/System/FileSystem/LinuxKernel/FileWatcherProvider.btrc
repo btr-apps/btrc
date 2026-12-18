@@ -1,39 +1,178 @@
-/* Linux inotify provider for Library.System.FileSystem.FileWatcher. */
+/* Linux inotify provider for Library.System.FileSystem.FileWatcher.
+ *
+ * inotify assigns one descriptor per directory. The session maps those
+ * descriptors to paths and walks new subtrees with a work list, keeping at
+ * most one enumeration open and avoiding recursion through the directory
+ * depth. Event records decode from the read buffer as bytes. */
 
 import Library.Core.Bytes;
+import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
+import Library.System.FileSystem.DirectoryEnumerator;
 import Library.System.FileSystem.FileWatcher;
 
+enum InotifyRecord {
+	/* struct inotify_event: wd, mask, cookie and len, then len name bytes
+	 * padded with NULs. */
+	INOTIFY_MASK_AT = 4,
+	INOTIFY_LENGTH_AT = 12,
+	INOTIFY_HEADER_BYTES = 16,
+	INOTIFY_PAGE_BYTES = 16384,
+	/* More events than this in one poll collapse into one rescan. */
+	INOTIFY_MAXIMUM_EVENTS = 65536
+};
+
 class LinuxFileWatchSession implements IFileWatchSession {
-	private BtrcLinuxFileWatcher? _handle;
+	private int _descriptor;
+	private string _root;
+	/* Watch descriptor to the directory it watches, and the walk that last
+	 * bound it. A renamed directory keeps its watch descriptor. */
+	private Map<int, string> _paths = {};
+	private Map<int, long long> _walks = {};
+	private long long _walk = 0LL;
+	private Vector<FileWatchEvent> _events = [];
+	private bool _rescan = false;
+	private Bytes _page = Bytes.zeros(INOTIFY_PAGE_BYTES);
 
-	public LinuxFileWatchSession(BtrcLinuxFileWatcher handle) { self._handle = handle; }
+	public LinuxFileWatchSession(int descriptor, string root) {
+		self._descriptor = descriptor;
+		self._root = root;
+	}
 
-	public bool isOpen() { return self._handle != null; }
+	/// Whether any directory is watched.
+	public bool watching() { return !self._paths.isEmpty(); }
 
-	public void close() { self._handle = null; }
+	public bool isOpen() { return self._descriptor >= 0; }
+
+	/// Closing the inotify descriptor drops every watch.
+	public void close() {
+		if (self._descriptor < 0) { return; }
+		close(self._descriptor);
+		self._descriptor = -1;
+		self._paths.clear();
+		self._walks.clear();
+	}
+
+	public void __del__() { self.close(); }
+
+	private class string join(string base, string leaf) {
+		if (leaf.length == 0) { return base; }
+		if (base.length == 0 || base.endsWith("/")) { return base + leaf; }
+		return f"{base}/{leaf}";
+	}
+
+	/* Watches `path` and queues it for a walk unless this walk already bound
+	 * it, which a mount cycle would otherwise repeat forever. */
+	private void schedule(Vector<string> pending, string path) {
+		int watch = -1;
+		try {
+			watch = inotify_add_watch(self._descriptor, path, (unsigned int)(IN_CREATE | IN_MODIFY | IN_CLOSE_WRITE |
+				IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF));
+		} catch (PlatformError ignored) {
+			return;
+		}
+		if (self._paths.has(watch) && (self._walks.get(watch) == self._walk || self._paths.get(watch) == path)) { return; }
+		self._paths.put(watch, path);
+		self._walks.put(watch, self._walk);
+		pending.push(path);
+	}
+
+	/* Watches `path` and every directory under it, not following links. */
+	public void watchTree(string path) {
+		Vector<string> pending = [];
+		self._walk++;
+		self.schedule(pending, path);
+		var entry = EnumeratedEntry();
+		while (pending.length > 0) {
+			string directory = pending.pop();
+			var children = DirectoryEnumerator.open(directory, false);
+			while (children.next(entry)) {
+				if (entry.isDirectory()) { self.schedule(pending, LinuxFileWatchSession.join(directory, entry.name)); }
+			}
+			children.close();
+		}
+	}
+
+	private void dispatch(int watch, unsigned int mask, string name) {
+		if ((mask & (unsigned int)IN_Q_OVERFLOW) != 0U) {
+			self._rescan = true;
+			return;
+		}
+		bool known = self._paths.has(watch);
+		string base = known ? self._paths.get(watch) : self._root;
+		bool directory = (mask & (unsigned int)IN_ISDIR) != 0U;
+		bool created = (mask & (unsigned int)IN_CREATE) != 0U;
+		bool arrived = (mask & (unsigned int)IN_MOVED_TO) != 0U;
+		FileWatchEventKind kind = FILE_WATCH_MODIFIED;
+		if ((mask & (unsigned int)(IN_DELETE | IN_DELETE_SELF)) != 0U) { kind = FILE_WATCH_REMOVED; }
+		else if ((mask & (unsigned int)(IN_MOVED_FROM | IN_MOVED_TO)) != 0U) { kind = FILE_WATCH_RENAMED; }
+		else if (created) { kind = FILE_WATCH_CREATED; }
+		if (self._events.length >= INOTIFY_MAXIMUM_EVENTS) {
+			self._rescan = true;
+		} else if (!self._rescan) {
+			self._events.push(FileWatchEvent(kind, LinuxFileWatchSession.join(base, name), directory));
+		}
+		if ((mask & (unsigned int)IN_IGNORED) != 0U && known) {
+			self._paths.remove(watch);
+			self._walks.remove(watch);
+		} else if (directory && (created || arrived) && name.length > 0) {
+			self.watchTree(LinuxFileWatchSession.join(base, name));
+		}
+	}
+
+	/* A short or unterminated record means the stream is out of step. */
+	private bool decode(int bytes) {
+		int offset = 0;
+		while (offset < bytes) {
+			if (bytes - offset < INOTIFY_HEADER_BYTES) { return false; }
+			int watch = (int)self._page.readU32LE(offset);
+			unsigned int mask = self._page.readU32LE(offset + INOTIFY_MASK_AT);
+			unsigned int length = self._page.readU32LE(offset + INOTIFY_LENGTH_AT);
+			offset += INOTIFY_HEADER_BYTES;
+			if ((long long)length > (long long)(bytes - offset)) { return false; }
+			int used = 0;
+			if (length > 0U) {
+				used = self._page.findByte(0, offset, offset + (int)length);
+				if (used < 0) { return false; }
+				used -= offset;
+			}
+			string name = used == 0 ? "" : Strings.fromSpan(self._page.asConstSpan().slice((size_t)offset, (size_t)used));
+			self.dispatch(watch, mask, name);
+			offset += (int)length;
+		}
+		return true;
+	}
 
 	public Vector<FileWatchEvent> poll(int timeoutMs) {
 		Vector<FileWatchEvent> out = [];
-		if (self._handle == null) { return out; }
-		int count = btrcLinuxWatcherWaitCount(self._handle, timeoutMs);
-		if (count <= 0) { return out; }
-		char buf[4096];
-		int kindCode = 0;
-		int isDir = 0;
-		size_t len = 0;
-		while (btrcLinuxWatcherPop(self._handle, &kindCode, &isDir, buf, 4096, &len) != 0) {
-			int actualLen = (int)len;
-			if (actualLen > 4095) { actualLen = 4095; }
-			Bytes slice = actualLen > 0 ? Bytes.fromRaw(buf, actualLen) : Bytes();
-			FileWatchEventKind kind = FILE_WATCH_MODIFIED;
-			if (kindCode == 0) { kind = FILE_WATCH_CREATED; }
-			else if (kindCode == 1) { kind = FILE_WATCH_MODIFIED; }
-			else if (kindCode == 2) { kind = FILE_WATCH_REMOVED; }
-			else if (kindCode == 3) { kind = FILE_WATCH_RENAMED; }
-			else { kind = FILE_WATCH_RESCAN; }
-			out.push(FileWatchEvent(kind, slice.toString(), isDir != 0));
+		if (self._descriptor < 0) { return out; }
+		struct pollfd ready[1];
+		ready[0].fd = self._descriptor;
+		ready[0].events = (short)POLLIN;
+		ready[0].revents = (short)0;
+		try {
+			if (poll(Span(ready), timeoutMs < 0 ? 0 : timeoutMs) <= 0) { return out; }
+		} catch (PlatformError ignored) {
+			return out;
 		}
+		while (true) {
+			long long bytes = (long long)read(self._descriptor, self._page.asSpan());
+			if (bytes <= 0LL) { break; }
+			if (!self.decode((int)bytes)) {
+				self._rescan = true;
+				break;
+			}
+		}
+		/* One root rescan supersedes the batch. */
+		if (self._rescan) {
+			self._rescan = false;
+			self._events.clear();
+			out.push(FileWatchEvent(FILE_WATCH_RESCAN, self._root, true));
+			return out;
+		}
+		out = self._events;
+		self._events = [];
 		return out;
 	}
 }
@@ -43,8 +182,26 @@ class FileWatcherProvider {
 
 	class IFileWatchSession open(string rootPath, int latencyMs) {
 		if (latencyMs < 0) { throw "Invalid latency"; }
-		var handle = btrcLinuxWatcherOpen(rootPath);
-		if (handle == null) { throw "Linux FileWatcher failed to initialize inotify"; }
-		return LinuxFileWatchSession(handle);
+		bool directory = false;
+		if (rootPath != null && rootPath.length > 0) {
+			try {
+				var info = stat(rootPath);
+				directory = (info.st_mode & S_IFMT) == S_IFDIR;
+			} catch (PlatformError ignored) {}
+		}
+		if (!directory) { throw "Linux FileWatcher failed to initialize inotify"; }
+		int descriptor = -1;
+		try {
+			descriptor = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+		} catch (PlatformError ignored) {
+			throw "Linux FileWatcher failed to initialize inotify";
+		}
+		var session = LinuxFileWatchSession(descriptor, rootPath);
+		session.watchTree(rootPath);
+		if (!session.watching()) {
+			session.close();
+			throw "Linux FileWatcher failed to initialize inotify";
+		}
+		return session;
 	}
 }

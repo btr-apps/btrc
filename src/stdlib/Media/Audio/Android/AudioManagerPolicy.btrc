@@ -39,7 +39,6 @@ struct ManagerFrame {
 @noThrow bool managerDirection(void* env, void* device, void* method);
 @noThrow void managerBytes(void* env, void* bytes, int count, char* name);
 @noThrow int managerValue(void* env, void* list, int index);
-@noThrow int btrcAAudioAvailable();
 @noThrow int btrcAAudioInventory(void* rows, int count, void* devices, bool record);
 
 @noThrow
@@ -225,7 +224,5 @@ int btrcAudioAndroidCanRecord() {
 
 @noThrow
 int managerEnumerate(void* devices) {
-	int status = btrcAAudioAvailable();
-	if (status != AM_OK) { return status; }
 	return managerCall(vmForControl(), AM_INVENTORY, devices);
 }

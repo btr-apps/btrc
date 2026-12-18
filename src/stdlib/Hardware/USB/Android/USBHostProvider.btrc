@@ -1,0 +1,107 @@
+//! USBHost on Android: UsbManager's devices, opened with the user's
+//! permission on hardware that has USB host mode.
+//!
+//! `dev.btrc.hardware.USBHostConnections` (`USBHostConnections.java`) holds
+//! the Context the host activity installs and every open connection, named by
+//! a positive number that is the device's handle here. It runs each
+//! connection's claims and transfers one at a time. This provider checks the
+//! arguments, copies the bytes through a Java array of exactly the transfer's
+//! length and turns every failure into an errno: -19 (ENODEV) without a Java
+//! VM, -5 (EIO) when Java throws or reports a count the buffer cannot hold.
+//! Android has no USB/IP host controller.
+
+import Library.Interop.Java.JavaVirtualMachine;
+
+/// The errno values the provider returns itself.
+enum AndroidUSBStatus {
+	/// No Java VM, so no device can be reached (ENODEV).
+	ANDROID_USB_NO_DEVICE = -19,
+	/// Java failed the request or reported an impossible count (EIO).
+	ANDROID_USB_FAILED = -5
+};
+
+class USBHostProvider {
+	class bool supported() {
+		if (!JavaVirtualMachine.running()) { return false; }
+		try { return USBHostConnections.available(); }
+		catch (string error) { return false; }
+	}
+
+	/* The usbfs path of the first device with this identity, such as
+	 * "/dev/bus/usb/001/002"; empty when there is none. */
+	class string find(int vendor, int product) {
+		if (vendor < 0 || vendor > 65535 || product < 0 || product > 65535) { return ""; }
+		if (!JavaVirtualMachine.running()) { return ""; }
+		try { return USBHostConnections.find(vendor, product) ?? ""; }
+		catch (string error) { return ""; }
+	}
+
+	/* -1 when the device is gone, the user has not allowed it, or Android
+	 * refused to open it. */
+	class long long open(string location) {
+		if (!JavaVirtualMachine.running()) { return -1; }
+		try {
+			int handle = USBHostConnections.open(location);
+			return handle < 0 ? -1 : (long long)handle;
+		} catch (string error) {
+			return -1;
+		}
+	}
+
+	class void close(long long handle) {
+		if (!JavaVirtualMachine.running()) { return; }
+		try { USBHostConnections.release((int)handle); }
+		catch (string error) {}
+	}
+
+	class bool claim(long long handle, int number) {
+		if (number < 0 || number > 255 || !JavaVirtualMachine.running()) { return false; }
+		try { return USBHostConnections.claim((int)handle, number); }
+		catch (string error) { return false; }
+	}
+
+	class bool unclaim(long long handle, int number) {
+		if (number < 0 || number > 255 || !JavaVirtualMachine.running()) { return false; }
+		try { return USBHostConnections.unclaim((int)handle, number); }
+		catch (string error) { return false; }
+	}
+
+	class int control(long long handle, int requestType, int request, int value, int index, Span<unsigned char> data, int timeoutMilliseconds) {
+		return USBHostProvider.exchange(handle, true, requestType, request, value, index, data, timeoutMilliseconds);
+	}
+
+	class int transfer(long long handle, int endpoint, Span<unsigned char> data, int timeoutMilliseconds) {
+		return USBHostProvider.exchange(handle, false, endpoint, 0, 0, 0, data, timeoutMilliseconds);
+	}
+
+	/* The request travels in a Java array of exactly `data.length` bytes,
+	 * because UsbDeviceConnection takes the array's length as the transfer's.
+	 * Only the prefix Java reports as done comes back into `data`. An IN
+	 * request starts from zeros, as a new Java array would. */
+	private class int exchange(long long handle, bool control, int type, int request, int value, int index, Span<unsigned char> data, int timeout) {
+		if (data.length > (size_t)2147483647) { return ANDROID_USB_FAILED; }
+		if (!JavaVirtualMachine.running()) { return ANDROID_USB_NO_DEVICE; }
+		bool input = (type & 0x80) != 0;
+		if (input) { data.fill((unsigned char)0); }
+		try {
+			JavaByteArray buffer = JavaByteArray.create(data.reinterpret<signed char>());
+			int count = control ? USBHostConnections.control((int)handle, type, request, value, index, buffer, timeout)
+				: USBHostConnections.transfer((int)handle, type, buffer, timeout);
+			if (count == -1) { return ANDROID_USB_FAILED; }
+			if (count <= 0) { return count; }
+			if ((size_t)count > data.length) { return ANDROID_USB_FAILED; }
+			if (input) { buffer.read(0, data.slice((size_t)0, (size_t)count).reinterpret<signed char>()); }
+			return count;
+		} catch (string error) {
+			return ANDROID_USB_FAILED;
+		}
+	}
+
+	class int attach(int socket, long long deviceId, int speed) { throw "USB/IP kernel attachment requires Linux vhci_hcd"; }
+
+	class bool busy(int port) { return false; }
+
+	class bool detach(int port) { return false; }
+
+	class int detachDevice(long long deviceId) { return 0; }
+}

@@ -1,0 +1,681 @@
+//! The browser's storage behind the page's in-memory files.
+//!
+//! A Web program's files live in Emscripten's in-memory file system and end
+//! with the page. Directories registered with `PersistentStore.restore` are
+//! kept in the origin private file system (OPFS) where the browser has a
+//! writable one, else in IndexedDB: registering one copies what was saved
+//! under it back into memory, and `PersistentStore.save`, which fsync calls
+//! on the Web, saves what a descriptor names. Both wait for the browser
+//! (`JSHost.await`, which needs Asyncify) and so may not run inside a
+//! JSHost delivery.
+//!
+//! Each saved entry is named by its absolute path: in OPFS as nested
+//! directories and files, in IndexedDB as one record a path in the store
+//! "entries" of the database "btrc-files", `{dir: true}` or
+//! `{dir: false, data: bytes}`. A file is written again only when its inode,
+//! size, mode or modification time changed since it was last saved or
+//! restored. Saving never opens storage on its own: until a root is
+//! registered, fsync stays in memory.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.System.FileSystem.FileSystem;
+import Library.System.FileSystem.FileSystemHandles;
+import Library.System.FileSystem.IO;
+
+/// The storage `PersistentStore` uses.
+enum PersistentBackend {
+	/// Nothing has been registered yet.
+	STORE_UNOPENED = 0,
+	STORE_OPFS = 1,
+	STORE_INDEXED_DB = 2,
+	/// The browser has neither, or refused both.
+	STORE_UNAVAILABLE = 3
+};
+
+/// What a synced descriptor names.
+enum StoredKind {
+	/// Nothing to save: outside every root, unlinked, replaced, or neither a
+	/// file nor a directory.
+	STORED_IGNORE = 0,
+	STORED_FILE = 1,
+	STORED_DIRECTORY = 2,
+	/// The descriptor could not be examined.
+	STORED_FAILED = 3
+};
+
+/// One entry read back from storage.
+class SavedEntry {
+	public string path;
+	public bool directory;
+	public Bytes data;
+
+	public SavedEntry(string path, bool directory, Bytes data) {
+		self.path = path;
+		self.directory = directory;
+		self.data = data;
+	}
+}
+
+/// Saved entries in one kind of browser storage. Every method waits for the
+/// browser and throws the browser's error as text.
+interface ISavedEntries {
+	/// Writes a file's bytes, making its parents.
+	void put(string path, Bytes data);
+	/// Makes a directory and its parents.
+	void makeDirectory(string path);
+	/// The names saved directly under `path`; empty when it has none.
+	Vector<string> list(string path);
+	/// Removes `path` and everything under it; missing is not an error.
+	void remove(string path);
+	/// Every entry under `root`, each directory before what it holds.
+	Vector<SavedEntry> walk(string root);
+}
+
+/// A promise's outcome, with the error it rejected with kept as a value:
+/// `JSHost.await` reports a rejection only as text.
+class PromiseOutcome {
+	public bool fulfilled;
+	public JSRef? value;
+	public JSRef? reason;
+
+	public PromiseOutcome(bool fulfilled, JSRef? value, JSRef? reason) {
+		self.fulfilled = fulfilled;
+		self.value = value;
+		self.reason = reason;
+	}
+
+	/// Waits for `promise` through `Promise.allSettled`, which never rejects.
+	class PromiseOutcome of(JSRef promise) {
+		var list = JSRef.newArray();
+		list.setAt(0, promise);
+		var all = JSRef.global().require("Promise").call("allSettled").ref(list).object();
+		var settled = JSHost.await(all)?.at(0);
+		if (settled == null) { return PromiseOutcome(false, null, null); }
+		if (settled.text("status") == "fulfilled") { return PromiseOutcome(true, settled.get("value"), null); }
+		return PromiseOutcome(false, null, settled.get("reason"));
+	}
+
+	/// The `name` of the error, such as "NotFoundError".
+	public string errorName() { return JSHostError.name(self.reason); }
+
+	public string describe() { return JSHostError.describe(self.reason); }
+}
+
+/// A pending promise and the functions that settle it, for the request and
+/// transaction events of IndexedDB, which has no promises of its own.
+class PromiseSource implements IJSReceiver {
+	private JSRef? _promise = null;
+	private JSRef? _resolve = null;
+	private JSRef? _reject = null;
+
+	public PromiseSource() {}
+
+	/// A new promise. Its executor runs synchronously inside the constructor
+	/// call and hands over `resolve` and `reject`.
+	class PromiseSource make() {
+		var source = PromiseSource();
+		int channel = JSHost.open(source);
+		try {
+			var executor = JSHost.callback(channel);
+			source._promise = JSRef.global().require("Promise").construct().ref(executor).object();
+		} finally {
+			JSHost.close(channel);
+		}
+		if (source._resolve == null || source._reject == null) { throw "Promise: the executor did not run"; }
+		return source;
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		if (kind == JS_CALLBACK) {
+			self._resolve = value.at(0);
+			self._reject = value.at(1);
+		}
+		return JS_HANDLED;
+	}
+
+	public JSRef promise() {
+		var promise = self._promise;
+		if (promise == null) { throw "Promise: none was made"; }
+		return promise;
+	}
+
+	public JSRef? resolve() { return self._resolve; }
+
+	public JSRef? reject() { return self._reject; }
+}
+
+/// Path text shared by the stores.
+class StorePaths {
+	/// The non-empty components of an absolute path.
+	class Vector<string> segments(string path) {
+		Vector<string> parts = [];
+		for part in Strings.split(path, "/") {
+			if (!part.isEmpty()) { parts.push(part); }
+		}
+		return parts;
+	}
+
+	/// The directory holding `path`; "/" for a top-level name.
+	class string parent(string path) {
+		int cut = path.lastIndexOf("/");
+		return cut <= 0 ? "/" : path.substring(0, cut);
+	}
+
+	/// Whether `path` is one of `roots` or lies under one.
+	class bool under(Vector<string> roots, string path) {
+		for root in roots {
+			if (path == root || path.startsWith(f"{root}/")) { return true; }
+		}
+		return false;
+	}
+}
+
+/// Saved entries in the origin private file system.
+class OpfsEntries implements ISavedEntries {
+	private JSRef _root;
+
+	public OpfsEntries(JSRef root) { self._root = root; }
+
+	/// The writable OPFS root, or null when the browser has none or refuses it.
+	class OpfsEntries? open() {
+		var global = JSRef.global();
+		var handle = global.get("FileSystemFileHandle");
+		if (handle == null || !(handle.get("prototype")?.has("createWritable") ?? false)) { return null; }
+		try {
+			var storage = global.get("navigator")?.get("storage");
+			if (storage == null) { return null; }
+			var root = JSHost.await(storage.call("getDirectory").object());
+			return root == null ? null : OpfsEntries(root);
+		} catch (string refused) {
+			return null;
+		}
+	}
+
+	private class JSRef options(bool create, bool recursive) {
+		var options = JSRef.newObject();
+		if (recursive) { options.setFlag("recursive", true); }
+		else { options.setFlag("create", create); }
+		return options;
+	}
+
+	/// The directory named by the first `count` of `parts`, made when `create`.
+	private JSRef directory(Vector<string> parts, int count, bool create) {
+		var directory = self._root;
+		for (int index = 0; index < count; index++) {
+			var next = JSHost.await(directory.call("getDirectoryHandle").text(parts.get(index)).ref(OpfsEntries.options(create, false)).object());
+			if (next == null) { throw f"getDirectoryHandle: {parts.get(index)} gave nothing"; }
+			directory = next;
+		}
+		return directory;
+	}
+
+	public void put(string path, Bytes data) {
+		var parts = StorePaths.segments(path);
+		if (parts.isEmpty()) { throw f"OPFS: {path} names no file"; }
+		var directory = self.directory(parts, parts.length - 1, true);
+		var handle = JSHost.await(directory.call("getFileHandle").text(parts.get(parts.length - 1)).ref(OpfsEntries.options(true, false)).object());
+		if (handle == null) { throw f"getFileHandle: {path} gave nothing"; }
+		var writer = JSHost.await(handle.call("createWritable").object());
+		if (writer == null) { throw f"createWritable: {path} gave nothing"; }
+		JSHost.await(writer.call("write").copy(JS_UINT8, data.asConstSpan()).object());
+		JSHost.await(writer.call("close").object());
+	}
+
+	public void makeDirectory(string path) {
+		var parts = StorePaths.segments(path);
+		self.directory(parts, parts.length, true);
+	}
+
+	public Vector<string> list(string path) {
+		Vector<string> names = [];
+		JSRef? directory = null;
+		try {
+			var parts = StorePaths.segments(path);
+			directory = self.directory(parts, parts.length, false);
+		} catch (string missing) {
+			return names;
+		}
+		if (directory == null) { return names; }
+		var keys = directory.call("keys").object();
+		while (true) {
+			var next = JSHost.await(keys.call("next").object());
+			if (next == null || next.flag("done")) { break; }
+			names.push(next.text("value") ?? "");
+		}
+		return names;
+	}
+
+	public void remove(string path) {
+		var parts = StorePaths.segments(path);
+		if (parts.isEmpty()) { return; }
+		var directory = self._root;
+		for (int index = 0; index < parts.length - 1; index++) {
+			var found = PromiseOutcome.of(directory.call("getDirectoryHandle").text(parts.get(index)).ref(OpfsEntries.options(false, false)).object());
+			if (!found.fulfilled) {
+				if (found.errorName() == "NotFoundError") { return; }
+				throw f"getDirectoryHandle: {found.describe()}";
+			}
+			var next = found.value;
+			if (next == null) { return; }
+			directory = next;
+		}
+		var removed = PromiseOutcome.of(directory.call("removeEntry").text(parts.get(parts.length - 1)).ref(OpfsEntries.options(false, true)).object());
+		if (!removed.fulfilled && removed.errorName() != "NotFoundError") { throw f"removeEntry: {removed.describe()}"; }
+	}
+
+	public Vector<SavedEntry> walk(string root) {
+		Vector<SavedEntry> found = [];
+		JSRef? start = null;
+		try {
+			var parts = StorePaths.segments(root);
+			start = self.directory(parts, parts.length, false);
+		} catch (string missing) {
+			return found;
+		}
+		if (start == null) { return found; }
+		Vector<string> paths = [root];
+		Vector<JSRef?> handles = [start];
+		for (int index = 0; index < paths.length; index++) {
+			var handle = handles.get(index);
+			handles.set(index, null);
+			if (handle == null) { continue; }
+			var entries = handle.call("entries").object();
+			while (true) {
+				var next = JSHost.await(entries.call("next").object());
+				if (next == null || next.flag("done")) { break; }
+				var pair = next.require("value");
+				string name = pair.at(0)?.asText() ?? "";
+				string path = f"{paths.get(index)}/{name}";
+				var child = pair.at(1);
+				if (child == null) { continue; }
+				if (child.text("kind") == "directory") {
+					found.push(SavedEntry(path, true, Bytes()));
+					paths.push(path);
+					handles.push(child);
+				} else {
+					var file = JSHost.await(child.call("getFile").object());
+					if (file == null) { throw f"getFile: {path} gave nothing"; }
+					var buffer = JSHost.await(file.call("arrayBuffer").object());
+					found.push(SavedEntry(path, false, buffer?.readAll() ?? Bytes()));
+				}
+			}
+		}
+		return found;
+	}
+}
+
+/// Saved entries in IndexedDB, for browsers without a writable OPFS.
+class IndexedDbEntries implements ISavedEntries {
+	private JSRef _db;
+	/// The registered roots, shared with `PersistentStore`: a parent gets a
+	/// directory record only when it lies under one.
+	private Vector<string> _roots;
+
+	public IndexedDbEntries(JSRef db, Vector<string> roots) {
+		self._db = db;
+		self._roots = roots;
+	}
+
+	/// The database "btrc-files", made with its store "entries" on first use,
+	/// or null when the browser has no IndexedDB or refuses it.
+	class IndexedDbEntries? open(Vector<string> roots) {
+		var factory = JSRef.global().get("indexedDB");
+		if (factory == null) { return null; }
+		int channel = JSHost.open(IndexedDbUpgrade());
+		try {
+			var request = factory.call("open").text("btrc-files").integer(1L).object();
+			var source = PromiseSource.make();
+			request.set("onupgradeneeded", JSHost.callback(channel));
+			request.set("onsuccess", source.resolve());
+			request.set("onerror", source.reject());
+			if (!PromiseOutcome.of(source.promise()).fulfilled) { return null; }
+			var db = request.get("result");
+			return db == null ? null : IndexedDbEntries(db, roots);
+		} catch (string refused) {
+			return null;
+		} finally {
+			JSHost.close(channel);
+		}
+	}
+
+	/// The store "entries" in a new transaction of `mode`.
+	private JSRef begin(string mode) { return self._db.call("transaction").text("entries").text(mode).object(); }
+
+	/// Waits for `transaction` to commit; throws its error when it fails or aborts.
+	private class void complete(JSRef transaction) {
+		var source = PromiseSource.make();
+		transaction.set("oncomplete", source.resolve());
+		transaction.set("onerror", source.reject());
+		transaction.set("onabort", source.reject());
+		if (PromiseOutcome.of(source.promise()).fulfilled) { return; }
+		string reason = JSHostError.describe(transaction.get("error"));
+		throw f"IndexedDB: {reason}";
+	}
+
+	private class JSRef store(JSRef transaction) { return transaction.call("objectStore").text("entries").object(); }
+
+	/// The keys strictly under `path`.
+	private class JSRef below(string path) {
+		var highest = JSRef.global().require("String").call("fromCharCode").integer(65535L).object();
+		var upper = JSRef.fromText(f"{path}/").call("concat").ref(highest).object();
+		return JSRef.global().require("IDBKeyRange").call("bound").text(f"{path}/").ref(upper).object();
+	}
+
+	private class JSRef record(bool directory, Bytes? data) {
+		var record = JSRef.newObject();
+		record.setFlag("dir", directory);
+		if (data != null) { record.set("data", JSRef.fromBytes(JS_UINT8, data.asConstSpan())); }
+		return record;
+	}
+
+	/// Directory records for the parents of `path` that lie under a root.
+	private void parents(JSRef store, string path) {
+		var parts = StorePaths.segments(path);
+		string prefix = "";
+		for (int index = 0; index + 1 < parts.length; index++) {
+			prefix = f"{prefix}/{parts.get(index)}";
+			if (StorePaths.under(self._roots, prefix)) { store.call("put").ref(IndexedDbEntries.record(true, null)).text(prefix).run(); }
+		}
+	}
+
+	public void put(string path, Bytes data) {
+		var transaction = self.begin("readwrite");
+		var store = IndexedDbEntries.store(transaction);
+		self.parents(store, path);
+		store.call("put").ref(IndexedDbEntries.record(false, data)).text(path).run();
+		IndexedDbEntries.complete(transaction);
+	}
+
+	public void makeDirectory(string path) {
+		var transaction = self.begin("readwrite");
+		var store = IndexedDbEntries.store(transaction);
+		self.parents(store, path);
+		store.call("put").ref(IndexedDbEntries.record(true, null)).text(path).run();
+		IndexedDbEntries.complete(transaction);
+	}
+
+	public Vector<string> list(string path) {
+		var transaction = self.begin("readonly");
+		var request = IndexedDbEntries.store(transaction).call("getAllKeys").ref(IndexedDbEntries.below(path)).object();
+		IndexedDbEntries.complete(transaction);
+		Vector<string> names = [];
+		var keys = request.get("result");
+		if (keys == null) { return names; }
+		string prefix = f"{path}/";
+		int count = (int)keys.number("length");
+		for (int index = 0; index < count; index++) {
+			string key = keys.at(index)?.asText() ?? "";
+			if (!key.startsWith(prefix)) { continue; }
+			string name = key.substring(prefix.length, key.length - prefix.length);
+			if (!name.isEmpty() && !name.contains("/")) { names.push(name); }
+		}
+		return names;
+	}
+
+	public void remove(string path) {
+		var transaction = self.begin("readwrite");
+		var store = IndexedDbEntries.store(transaction);
+		store.call("delete").text(path).run();
+		store.call("delete").ref(IndexedDbEntries.below(path)).run();
+		IndexedDbEntries.complete(transaction);
+	}
+
+	public Vector<SavedEntry> walk(string root) {
+		var transaction = self.begin("readonly");
+		var store = IndexedDbEntries.store(transaction);
+		var keysRequest = store.call("getAllKeys").ref(IndexedDbEntries.below(root)).object();
+		var valuesRequest = store.call("getAll").ref(IndexedDbEntries.below(root)).object();
+		IndexedDbEntries.complete(transaction);
+		Vector<SavedEntry> found = [];
+		var keys = keysRequest.get("result");
+		var values = valuesRequest.get("result");
+		if (keys == null || values == null) { return found; }
+		int count = (int)keys.number("length");
+		for (int index = 0; index < count; index++) {
+			string path = keys.at(index)?.asText() ?? "";
+			var value = values.at(index);
+			if (value == null) { throw f"IndexedDB: the saved entry {path} has no record"; }
+			if (value.flag("dir")) {
+				found.push(SavedEntry(path, true, Bytes()));
+			} else {
+				var data = value.get("data");
+				if (data == null) { throw f"IndexedDB: the saved file {path} has no data"; }
+				found.push(SavedEntry(path, false, data.readAll()));
+			}
+		}
+		return found;
+	}
+}
+
+/// Makes the store "entries" when the database is new: `upgradeneeded`
+/// must be answered before the browser's event returns.
+class IndexedDbUpgrade implements IJSReceiver {
+	public IndexedDbUpgrade() {}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		var db = value.at(0)?.get("target")?.get("result");
+		db?.call("createObjectStore").text("entries").tryRun();
+		return JS_HANDLED;
+	}
+}
+
+/// The registered roots, the storage behind them and what was last saved.
+class PersistentStore {
+	private class PersistentBackend _backend = STORE_UNOPENED;
+	private class ISavedEntries? _entries = null;
+	private class Vector<string>? _roots = null;
+	/// The `FileSnapshot.cacheToken` of each file as last saved or restored.
+	private class Map<string, Bytes>? _stamps = null;
+
+	private class Vector<string> roots() {
+		var roots = PersistentStore._roots;
+		if (roots == null) {
+			roots = [];
+			PersistentStore._roots = roots;
+		}
+		return roots;
+	}
+
+	private class Map<string, Bytes> stamps() {
+		var stamps = PersistentStore._stamps;
+		if (stamps == null) {
+			stamps = {};
+			PersistentStore._stamps = stamps;
+		}
+		return stamps;
+	}
+
+	/// Chooses the storage the first time: OPFS, else IndexedDB.
+	/// @returns whether the page has storage
+	private class bool open() {
+		if (PersistentStore._backend != STORE_UNOPENED) { return PersistentStore._backend != STORE_UNAVAILABLE; }
+		var opfs = OpfsEntries.open();
+		if (opfs != null) {
+			PersistentStore._entries = opfs;
+			PersistentStore._backend = STORE_OPFS;
+			return true;
+		}
+		var indexed = IndexedDbEntries.open(PersistentStore.roots());
+		if (indexed != null) {
+			PersistentStore._entries = indexed;
+			PersistentStore._backend = STORE_INDEXED_DB;
+			return true;
+		}
+		PersistentStore._backend = STORE_UNAVAILABLE;
+		return false;
+	}
+
+	/// Registers `root`, an absolute directory, for saving, and copies the
+	/// files and directories saved under it into memory, directories with
+	/// mode 0700 and files 0600. Registering a root again copies nothing.
+	///
+	/// @returns how many entries it copied, or -1 when the browser has no
+	/// storage, refused it, or a copy failed
+	class int restore(string root) {
+		if (root.isEmpty() || !root.startsWith("/") || !PersistentStore.open()) { return -1; }
+		var entries = PersistentStore._entries;
+		var roots = PersistentStore.roots();
+		if (entries == null) { return -1; }
+		if (roots.contains(root)) { return 0; }
+		BlockingGuard.enterAllowed();
+		try {
+			var saved = entries.walk(root);
+			for entry in saved {
+				if (entry.directory) {
+					PersistentStore.makeTree(entry.path);
+				} else {
+					PersistentStore.makeTree(StorePaths.parent(entry.path));
+					if (!FileSystem.writeBytes(entry.path, entry.data)) { throw f"cannot write {entry.path}"; }
+					if (FileSystem.chmod(entry.path, 0o600) != 0) { throw f"cannot set the mode of {entry.path}"; }
+					PersistentStore.remember(entry.path);
+				}
+			}
+			roots.push(root);
+			return saved.length;
+		} catch (string failure) {
+			return -1;
+		} finally {
+			BlockingGuard.leaveAllowed();
+		}
+	}
+
+	/// Saves the file or directory `descriptor` is open on when it lies under
+	/// a registered root: a file's bytes, or a directory's entries, removing
+	/// the saved entries it no longer has and adding its subdirectories.
+	///
+	/// @returns true when it was saved or lies outside every root; false when
+	/// the browser failed
+	class bool save(int descriptor) {
+		if (PersistentStore._backend == STORE_UNOPENED || PersistentStore._backend == STORE_UNAVAILABLE) { return true; }
+		var entries = PersistentStore._entries;
+		if (entries == null) { return true; }
+		BlockingGuard.enterAllowed();
+		try {
+			string path = PersistentStore.pathOf(descriptor);
+			StoredKind kind = PersistentStore.kindOf(descriptor, path);
+			if (kind == STORED_IGNORE) { return true; }
+			if (kind == STORED_FAILED) { return false; }
+			if (kind == STORED_DIRECTORY) { PersistentStore.saveDirectory(entries, path); }
+			else { PersistentStore.saveFile(entries, path); }
+			return true;
+		} catch (string failure) {
+			return false;
+		} finally {
+			BlockingGuard.leaveAllowed();
+		}
+	}
+
+	/// The storage in use: "opfs", "indexeddb", "none", or "" before the
+	/// first `restore`.
+	class string backend() {
+		if (PersistentStore._backend == STORE_OPFS) { return "opfs"; }
+		if (PersistentStore._backend == STORE_INDEXED_DB) { return "indexeddb"; }
+		if (PersistentStore._backend == STORE_UNAVAILABLE) { return "none"; }
+		return "";
+	}
+
+	/// The path `descriptor` was opened with, which Emscripten reports as the
+	/// target of /proc/self/fd/N; "" for a descriptor it does not know.
+	private class string pathOf(int descriptor) {
+		if (PersistentStore.roots().isEmpty() || descriptor < 0) { return ""; }
+		return FileSystem.readLink(f"/proc/self/fd/{descriptor}");
+	}
+
+	/// What to save for `descriptor`: nothing unless its path lies under a
+	/// root and still names the very file or directory it is open on.
+	private class StoredKind kindOf(int descriptor, string path) {
+		if (path.isEmpty() || !StorePaths.under(PersistentStore.roots(), path)) { return STORED_IGNORE; }
+		FileSnapshot? named = null;
+		try {
+			named = FileSystem.inspect(path);
+		} catch (string failure) {
+			return STORED_FAILED;
+		}
+		if (named == null) { return STORED_IGNORE; }
+		try {
+			var opened = fstat(descriptor);
+			if ((unsigned long long)opened.st_ino != named.inode() || (unsigned long long)opened.st_dev != named.device()) { return STORED_IGNORE; }
+		} catch (PlatformError error) {
+			return STORED_FAILED;
+		}
+		if (named.kind() == FILE_DIRECTORY) { return STORED_DIRECTORY; }
+		if (named.kind() == FILE_REGULAR) { return STORED_FILE; }
+		return STORED_IGNORE;
+	}
+
+	/// Saves a file unless it is unchanged since it was last saved or restored.
+	private class void saveFile(ISavedEntries entries, string path) {
+		FileSnapshot? current = FileSystem.inspect(path);
+		if (current == null) { throw f"{path} is gone"; }
+		var stamps = PersistentStore.stamps();
+		if (stamps.has(path) && stamps.get(path) == current.cacheToken()) { return; }
+		RegularFileSnapshotOpen opened = FileSystem.openRegularFileSnapshot(path, 2147483647LL);
+		if (!opened.ok()) { throw f"cannot open {path}: {opened.error().message()}"; }
+		RegularFileSnapshot snapshot = opened.value();
+		FileSnapshot revision = snapshot.revision();
+		ExactBytesRead read = snapshot.readExactAt(0LL, (int)revision.size());
+		snapshot.close();
+		if (!read.ok()) { throw f"cannot read {path}: {read.error().message()}"; }
+		entries.put(path, read.value());
+		stamps.put(path, revision.cacheToken());
+	}
+
+	/// Saves a directory's entries: removes what it no longer holds, adds its
+	/// subdirectories and saves its files.
+	private class void saveDirectory(ISavedEntries entries, string path) {
+		entries.makeDirectory(path);
+		Directory listing = Directory(path);
+		Vector<string> names = listing.entries();
+		if (listing.failed()) { throw f"cannot list {path}"; }
+		Vector<string> saved = entries.list(path);
+		Set<string> present = {};
+		for name in names { present.add(name); }
+		Set<string> persisted = {};
+		for name in saved {
+			persisted.add(name);
+			if (!present.contains(name)) {
+				entries.remove(f"{path}/{name}");
+				PersistentStore.forget(f"{path}/{name}");
+			}
+		}
+		for name in names {
+			string child = f"{path}/{name}";
+			FileSnapshot? entry = FileSystem.inspect(child);
+			if (entry == null) { throw f"{child} is gone"; }
+			if (entry.kind() == FILE_DIRECTORY) {
+				if (!persisted.contains(name)) { entries.makeDirectory(child); }
+			} else if (entry.kind() == FILE_REGULAR) {
+				PersistentStore.saveFile(entries, child);
+			}
+		}
+	}
+
+	/// Makes `path` and its missing parents with mode 0700.
+	private class void makeTree(string path) {
+		string prefix = "";
+		for part in StorePaths.segments(path) {
+			prefix = f"{prefix}/{part}";
+			if (FileSystem.mkdirOne(prefix, 0o700) != 0) { throw f"cannot make {prefix}"; }
+		}
+	}
+
+	/// Records the restored file's current version as saved.
+	private class void remember(string path) {
+		FileSnapshot? current = FileSystem.inspect(path);
+		if (current != null) { PersistentStore.stamps().put(path, current.cacheToken()); }
+	}
+
+	/// Forgets what was saved at `path` and under it.
+	private class void forget(string path) {
+		var stamps = PersistentStore.stamps();
+		Vector<string> gone = [];
+		string prefix = f"{path}/";
+		for key, value in stamps {
+			if (key == path || key.startsWith(prefix)) { gone.push(key); }
+		}
+		for key in gone { stamps.remove(key); }
+	}
+}

@@ -1,0 +1,616 @@
+//! The Windows daemon supervisor: it admits the bootstrap pipes from its
+//! launcher, prepares the service from INIT, answers READY, waits for
+//! COMMIT, publishes and verifies its control record, sends ACK, and then
+//! runs the managed child in a kill-on-close job.
+//!
+//! Startup and shutdown share one owner. An uncertain native close poisons
+//! it: every later launch is refused, including a restart, and the owner is
+//! kept for process teardown. A lost ACK still lets the supervisor run,
+//! because COMMIT already happened; the launcher reports the outcome as
+//! indeterminate.
+
+import CommandLine;
+import DaemonProtocol;
+import LaunchError;
+import Windows.Bootstrap;
+import Windows.DaemonFiles;
+import Windows.Kernel;
+import Windows.Process;
+
+enum {
+	MANAGED_POLL_MS = 10
+};
+
+/// The supervised child and the job its whole tree runs in.
+class ManagedChild {
+	public HANDLE? job;
+	public WosProcess? process;
+	public uint32_t exitCode;
+	public bool started;
+	public bool assigned;
+	public bool terminated;
+	public bool done;
+
+	public ManagedChild() {
+		self.job = null;
+		self.process = null;
+		self.exitCode = 0u;
+		self.started = false;
+		self.assigned = false;
+		self.terminated = false;
+		self.done = false;
+	}
+}
+
+/// The resolved restart command. CreateProcessW may edit its command
+/// buffer, so each spawn passes a fresh copy and this one never changes.
+class ServiceCommand {
+	public string application;
+	public string directory;
+	public string line;
+	public EnvironmentBlock environment;
+
+	public ServiceCommand(string application, string directory, string line, EnvironmentBlock environment) {
+		self.application = application;
+		self.directory = directory;
+		self.line = line;
+		self.environment = environment;
+	}
+
+	public void wipe() { self.environment.wipe(); }
+}
+
+/// This process's stdout and stderr redirected into the service log, and
+/// the saved descriptors that restore them. Stdio and the Win32 standard
+/// handles always agree before any launch leaves the spawn lock.
+class Diagnostics {
+	private int savedOutput;
+	private int savedErrors;
+	private int logDescriptor;
+	private bool changed;
+
+	public Diagnostics() {
+		self.savedOutput = -1;
+		self.savedErrors = -1;
+		self.logDescriptor = -1;
+		self.changed = false;
+	}
+
+	private class bool privateDescriptor(int fd) {
+		var handle = _get_osfhandle(fd);
+		return handle != null && Win32.setInheritable(handle, false);
+	}
+
+	private class bool sync() {
+		var output = _get_osfhandle(1);
+		var errors = _get_osfhandle(2);
+		return output != null && errors != null && Win32.setInheritable(output, false) && Win32.setInheritable(errors, false)
+			&& SetStdHandle(STD_OUTPUT_HANDLE, output) != 0 && SetStdHandle(STD_ERROR_HANDLE, errors) != 0;
+	}
+
+	public bool restore() {
+		if (self.changed) {
+			if (fflush(null) != 0 || _dup2(self.savedOutput, 1) != 0 || _dup2(self.savedErrors, 2) != 0 || !Diagnostics.sync()) { return false; }
+			self.changed = false;
+		}
+		if (self.savedOutput >= 0) {
+			if (_close(self.savedOutput) != 0) { return false; }
+			self.savedOutput = -1;
+		}
+		if (self.savedErrors >= 0) {
+			if (_close(self.savedErrors) != 0) { return false; }
+			self.savedErrors = -1;
+		}
+		if (self.logDescriptor >= 0) {
+			if (_close(self.logDescriptor) != 0) { return false; }
+			self.logDescriptor = -1;
+		}
+		return true;
+	}
+
+	private bool install(HANDLE log) {
+		self.savedOutput = _dup(1);
+		self.savedErrors = _dup(2);
+		if (self.savedOutput < 0 || self.savedErrors < 0 || !Diagnostics.privateDescriptor(self.savedOutput) || !Diagnostics.privateDescriptor(self.savedErrors)) { return false; }
+		var copy = Win32.duplicate(log, false);
+		if (copy == null) { return false; }
+		// The CRT descriptor takes ownership of the duplicate.
+		var fd = _open_osfhandle(copy, _O_APPEND | _O_BINARY);
+		if (fd < 0) { return false; }
+		self.logDescriptor = fd;
+		if (fflush(null) != 0 || _dup2(fd, 1) != 0) { return false; }
+		self.changed = true;
+		return _dup2(fd, 2) == 0 && Diagnostics.sync();
+	}
+
+	/// Sends stdout and stderr to `log`. A redirect that cannot be undone
+	/// poisons the owner.
+	public bool redirect(HANDLE log, LaunchError error) {
+		ProcessSpawner.lock();
+		bool ok = true;
+		if (!self.install(log)) {
+			ok = error.refusal(LAUNCH_STAGE_STDIO, (uint32_t)WIN32_OPEN_FAILED);
+			if (!self.restore()) {
+				error.retain(OWNERSHIP_POISONED);
+				ProcessSpawner.unlock();
+				return error.refusal(LAUNCH_STAGE_STDIO, (uint32_t)WIN32_INVALID_HANDLE);
+			}
+		} else if (_close(self.logDescriptor) != 0) {
+			ok = error.refusal(LAUNCH_STAGE_STDIO, (uint32_t)WIN32_INVALID_HANDLE);
+			error.retain(OWNERSHIP_POISONED);
+		} else {
+			self.logDescriptor = -1;
+		}
+		ProcessSpawner.unlock();
+		return ok;
+	}
+}
+
+class Supervisor {
+	private BootstrapPipe? request;
+	private BootstrapPipe? reply;
+	private DaemonMessage? startup;
+	private DaemonHandshake handshake;
+	private uint64_t deadline;
+	private ManagedChild managed;
+	private DaemonFile? log;
+	private DaemonFile? record;
+	private ServiceCommand? command;
+	private Diagnostics diagnostics;
+	private bool closing;
+	private bool poisoned;
+
+	private Supervisor(uint64_t deadline) {
+		self.request = null;
+		self.reply = null;
+		self.startup = null;
+		self.handshake = DaemonHandshake();
+		self.deadline = deadline;
+		self.managed = ManagedChild();
+		self.log = null;
+		self.record = null;
+		self.command = null;
+		self.diagnostics = Diagnostics();
+		self.closing = false;
+		self.poisoned = false;
+	}
+
+	private Ownership ownership() { return self.poisoned ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED; }
+
+	private bool refuse(LaunchError error) {
+		error.argument(LAUNCH_STAGE_VALIDATION);
+		error.retain(self.ownership());
+		return false;
+	}
+
+	/// Admits the bootstrap pipes and receives INIT within `timeout` ms.
+	/// The deadline then shrinks to the time INIT grants. On failure, the
+	/// owner is returned only when something it holds is still live.
+	@blocking(io)
+	class Supervisor? accept(uint64_t timeout, LaunchError error) {
+		error.clear();
+		var deadline = Win32.deadline(timeout);
+		if (deadline == 0ULL) {
+			Bootstrap.fail(error, BOOT_INVALID, OWNERSHIP_NONE);
+			return null;
+		}
+		var owner = Supervisor(deadline);
+		if (owner.admit(error)) { return owner; }
+		var rollback = LaunchError();
+		if (owner.shutdown(deadline, rollback)) { return null; }
+		error.retain(rollback.ownership);
+		return owner;
+	}
+
+	private bool admit(LaunchError error) {
+		var endpoints = BootstrapEndpoints.admit(error);
+		self.request = endpoints.reader;
+		self.reply = endpoints.writer;
+		if (error.failed()) { return false; }
+		if (!self.handshake.start(DAEMON_SUPERVISOR, GetCurrentProcessId(), 0u, null)) { return Bootstrap.fail(error, BOOT_BAD_START, OWNERSHIP_NONE); }
+		self.startup = BootstrapChannel.receive(self.request, self.handshake, self.deadline, error);
+		if (self.startup == null) { return false; }
+		var now = GetTickCount64();
+		if (now >= self.deadline) { return Bootstrap.fail(error, BOOT_LATE, OWNERSHIP_NONE); }
+		var granted = self.startup.frame.startup.remainingStartupMs;
+		var left = self.deadline - now;
+		self.deadline = now + (left < granted ? left : granted);
+		return true;
+	}
+
+	/// The INIT payload without its 16-byte header, for the caller to read.
+	public Bytes? startupBytes(LaunchError error) {
+		error.clear();
+		if (self.closing || self.handshake.failed || self.poisoned || self.startup == null || self.startup.bytes.length < DAEMON_HEADER_BYTES) {
+			self.refuse(error);
+			return null;
+		}
+		return self.startup.bytes.slice(DAEMON_HEADER_BYTES, self.startup.bytes.length);
+	}
+
+	/// Plans the service, opens its job and log and redirects diagnostics.
+	@blocking(io)
+	public bool prepare(LaunchError error) {
+		error.clear();
+		if (self.closing || self.poisoned || !self.handshake.startupReady(false)) { return self.refuse(error); }
+		if (!self.prepareService(error)) {
+			self.handshake.failed = true;
+			error.retain(self.ownership());
+			return false;
+		}
+		self.handshake.markPrepared();
+		return true;
+	}
+
+	private bool prepareService(LaunchError error) {
+		if (GetTickCount64() >= self.deadline) { return error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT); }
+		var service = self.startup.frame.startup;
+		if (!Supervisor.serviceName(service.name)) { return error.argument(LAUNCH_STAGE_VALIDATION); }
+		if (DaemonFiles.rootLength(service.controlPath) < 0 || DaemonFiles.rootLength(service.logPath) < 0) { return error.argument(LAUNCH_STAGE_DIRECTORY); }
+		if (!Supervisor.distinctPaths(service.controlPath, service.logPath) || DaemonFiles.rootLength(service.cwd) <= 0 || service.executable.isEmpty()) {
+			return error.argument(LAUNCH_STAGE_VALIDATION);
+		}
+		var directory = ExecutableSearch.directory(service.cwd, error);
+		if (directory == null) { return false; }
+		var snapshot = ChildEnvironment.snapshot(service.environment);
+		if (snapshot.tag == EnvironmentResult.Invalid) { return error.validation(LAUNCH_STAGE_ENVIRONMENT, snapshot.data.Invalid.reason); }
+		var environment = snapshot.data.Ready.block;
+		var application = ExecutableSearch.resolve(service.executable, directory, environment.path, error);
+		if (application == null) {
+			environment.wipe();
+			return false;
+		}
+		var quoted = CommandLine.quote(service.arguments);
+		if (quoted.tag == QuotedCommand.Invalid) {
+			environment.wipe();
+			return error.validation(LAUNCH_STAGE_VALIDATION, quoted.data.Invalid.reason);
+		}
+		self.command = ServiceCommand(application, directory, quoted.data.Ready.text, environment);
+		self.managed.job = Jobs.create(true, error);
+		if (self.managed.job == null) { return false; }
+		var opened = DaemonFiles.logOpen(service.logPath, error);
+		if (opened == null) {
+			if (error.poisoned()) { self.poisoned = true; }
+			return false;
+		}
+		self.log = opened;
+		if (GetTickCount64() >= self.deadline) { return error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT); }
+		if (!self.diagnostics.redirect(opened.handle(), error)) {
+			if (error.poisoned()) { self.poisoned = true; }
+			return false;
+		}
+		return true;
+	}
+
+	/// Sends READY and waits for COMMIT. Before COMMIT there is no child,
+	/// so a failure restores diagnostics and drops the job.
+	@blocking(io)
+	public bool readyWaitCommit(LaunchError error) {
+		error.clear();
+		if (self.closing || self.poisoned || !self.handshake.startupReady(true)) { return self.refuse(error); }
+		var ok = BootstrapChannel.sendSignal(self.reply, self.handshake, self.handshake.reply(false), self.deadline, error);
+		if (ok) {
+			var commit = BootstrapChannel.receive(self.request, self.handshake, self.deadline, error);
+			ok = commit != null;
+			commit?.release();
+		}
+		if (!ok) {
+			self.handshake.failed = true;
+			var cleanup = LaunchError();
+			if (!self.releaseService(cleanup)) {
+				error.clear();
+				error.absorb(cleanup);
+			}
+			error.retain(self.ownership());
+		}
+		return ok;
+	}
+
+	/// Publishes and verifies the control record, sends ACK, then closes
+	/// both pipes and the record. A failed ACK write does not take back
+	/// COMMIT: the result reports whether ACK was delivered. An uncertain
+	/// release is terminal.
+	@blocking(io)
+	public bool? ack(LaunchError error) {
+		error.clear();
+		if (self.closing || self.poisoned || !self.handshake.canAck()) {
+			self.refuse(error);
+			return null;
+		}
+		var opened = DaemonFiles.recordOpen(self.startup.frame.startup.controlPath, self.handshake.token, self.handshake.supervisorPid, error);
+		if (opened.tag != RecordOpen.Verified) {
+			self.handshake.failed = true;
+			if (opened.tag == RecordOpen.Retained) {
+				self.record = opened.data.Retained.file;
+				self.poisoned = true;
+			}
+			error.retain(self.ownership());
+			return null;
+		}
+		self.record = opened.data.Verified.file;
+		self.handshake.markRecordVerified();
+		var ignored = LaunchError();
+		var sent = BootstrapChannel.sendSignal(self.reply, self.handshake, self.handshake.reply(true), self.deadline, ignored);
+		var cleanup = LaunchError();
+		var retained = self.closePipes(self.deadline, cleanup);
+		var closed = DaemonFiles.close(self.record, retained ? LaunchError() : cleanup);
+		if (closed) { self.record = null; }
+		self.forget();
+		if (retained || !closed) {
+			self.poisoned = true;
+			self.handshake.failed = true;
+			error.absorb(cleanup);
+			error.retain(OWNERSHIP_POISONED);
+			return null;
+		}
+		self.handshake.markBootstrapClosed();
+		return sent;
+	}
+
+	private void forget() {
+		self.startup?.release();
+		self.startup = null;
+		self.handshake.wipe();
+	}
+
+	/// Closes both pipes, keeping the first failure and the strongest
+	/// ownership. Returns true when either is still held.
+	private bool closePipes(uint64_t deadline, LaunchError error) {
+		bool retained = false;
+		var cleanup = LaunchError();
+		if (self.request != null) {
+			if (self.request.close(deadline, cleanup)) { self.request = null; } else { retained = true; }
+		}
+		if (self.reply != null) {
+			if (self.reply.close(deadline, cleanup)) { self.reply = null; } else { retained = true; }
+		}
+		if (retained) {
+			error.absorb(cleanup);
+			error.retain(cleanup.poisoned() ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED);
+		}
+		return retained;
+	}
+
+	/// Restores diagnostics and releases the job, record, log and command.
+	private bool releaseService(LaunchError error) {
+		ProcessSpawner.lock();
+		var restored = self.diagnostics.restore();
+		ProcessSpawner.unlock();
+		if (!restored) {
+			self.poisoned = true;
+			error.refusal(LAUNCH_STAGE_STDIO, (uint32_t)WIN32_INVALID_HANDLE);
+			error.retain(OWNERSHIP_POISONED);
+			return false;
+		}
+		if (!self.release(self.managed.job, LAUNCH_STAGE_JOB, error)) { return false; }
+		self.managed.job = null;
+		if (self.record != null) {
+			if (!DaemonFiles.close(self.record, error)) {
+				self.poisoned = true;
+				return false;
+			}
+			self.record = null;
+		}
+		if (self.log != null) {
+			if (!DaemonFiles.close(self.log, error)) {
+				self.poisoned = true;
+				return false;
+			}
+			self.log = null;
+		}
+		self.command?.wipe();
+		self.command = null;
+		return true;
+	}
+
+	/// Closes a handle the supervisor owns. A failed close poisons the whole
+	/// supervisor and replaces any earlier diagnostic with the close failure.
+	private bool release(HANDLE? handle, LaunchStage stage, LaunchError error) {
+		var cleanup = LaunchError();
+		if (Win32.close(handle, cleanup, stage)) { return true; }
+		self.poisoned = true;
+		error.clear();
+		error.absorb(cleanup);
+		return false;
+	}
+
+	/// Stops everything and frees the owner. A poisoned owner refuses and
+	/// stays for process teardown.
+	private bool shutdown(uint64_t deadline, LaunchError error) {
+		self.closing = true;
+		if (self.poisoned) { return Bootstrap.fail(error, BOOT_RELEASE, OWNERSHIP_POISONED); }
+		var retained = self.closePipes(deadline, error);
+		var cleanup = LaunchError();
+		if (!self.closeManaged(deadline, cleanup) || !self.releaseService(cleanup)) {
+			if (self.poisoned) { cleanup.retain(OWNERSHIP_POISONED); }
+			if (!retained) { error.absorb(cleanup); }
+			error.retain(cleanup.ownership == OWNERSHIP_POISONED ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED);
+			retained = true;
+		}
+		self.forget();
+		if (retained) {
+			self.poisoned = error.ownership == OWNERSHIP_POISONED;
+			return false;
+		}
+		return true;
+	}
+
+	/// Closes the supervisor within `timeout` ms.
+	@blocking(io)
+	public bool close(uint64_t timeout, LaunchError error) {
+		error.clear();
+		var deadline = Win32.deadline(timeout);
+		if (deadline == 0ULL) { return self.refuse(error); }
+		return self.shutdown(deadline, error);
+	}
+
+	/// Spawn, poll and terminate require a committed, live supervisor.
+	private bool admitted(LaunchError error) {
+		error.clear();
+		if (self.closing || self.poisoned || self.log == null || !self.handshake.canRun()) { return self.refuse(error); }
+		return true;
+	}
+
+	/// Starts a new generation of the managed child.
+	@blocking(spawn)
+	public bool spawnManaged(LaunchError error) {
+		if (!self.admitted(error)) { return false; }
+		var ok = self.restart(error);
+		if (!ok) { error.retain(self.ownership()); }
+		return ok;
+	}
+
+	/// Whether the managed tree still runs, and the root's exit code once
+	/// the whole job is empty.
+	public (bool, uint32_t)? pollManaged(LaunchError error) {
+		if (!self.admitted(error)) { return null; }
+		if (!self.managed.started) {
+			error.argument(LAUNCH_STAGE_VALIDATION);
+			error.retain(self.ownership());
+			return null;
+		}
+		var running = self.reap(error);
+		if (running == null) {
+			error.retain(self.ownership());
+			return null;
+		}
+		return (running, running ? 0u : self.managed.exitCode);
+	}
+
+	public bool terminateManaged(uint32_t code, LaunchError error) {
+		if (!self.admitted(error)) { return false; }
+		var ok = self.stop(code, error);
+		if (!ok) { error.retain(self.ownership()); }
+		return ok;
+	}
+
+	/// Reaps the root and keeps its exit code while descendants still run.
+	/// Only an empty job admits a new generation. Null on failure.
+	private bool? reap(LaunchError error) {
+		var child = self.managed;
+		if (!child.started || child.done) { return false; }
+		if (child.process?.process != null) {
+			var state = Win32.wait(child.process.process, 0u);
+			if (state == WAIT_EXPIRED) { return true; }
+			var code = child.process.exitCode();
+			if (state != WAIT_SIGNALED || code == null) {
+				error.win32(LAUNCH_STAGE_WAIT, Win32.lastError());
+				return null;
+			}
+			child.exitCode = code;
+			if (!self.release(child.process.thread, LAUNCH_STAGE_WAIT, error)) { return null; }
+			child.process.thread = null;
+			if (!self.release(child.process.process, LAUNCH_STAGE_WAIT, error)) { return null; }
+			child.process = null;
+		}
+		var active = Jobs.active(child.job);
+		if (active < 0L) {
+			error.win32(LAUNCH_STAGE_JOB, Win32.lastError());
+			return null;
+		}
+		if (active != 0L) { return true; }
+		if (!self.release(child.job, LAUNCH_STAGE_JOB, error)) { return null; }
+		child.job = null;
+		child.done = true;
+		child.assigned = false;
+		return false;
+	}
+
+	private bool stop(uint32_t code, LaunchError error) {
+		var child = self.managed;
+		if (!child.started || child.done || child.terminated) { return true; }
+		if (child.assigned) {
+			if (TerminateJobObject(child.job, code) == 0) { return error.win32(LAUNCH_STAGE_TERMINATE, Win32.lastError()); }
+		} else if (child.process?.process != null) {
+			var state = Win32.wait(child.process.process, 0u);
+			if (state == WAIT_FAILED) { return error.win32(LAUNCH_STAGE_WAIT, Win32.lastError()); }
+			if (state == WAIT_EXPIRED && TerminateProcess(child.process.process, code) == 0) { return error.win32(LAUNCH_STAGE_TERMINATE, Win32.lastError()); }
+		}
+		child.terminated = true;
+		return true;
+	}
+
+	private bool closeManaged(uint64_t deadline, LaunchError error) {
+		if (!self.stop(1u, error)) { return false; }
+		while (true) {
+			var running = self.reap(error);
+			if (running == null) { return false; }
+			if (!running) { return true; }
+			var remaining = Win32.remaining(deadline);
+			if (remaining == 0u) { return error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT); }
+			// Job accounting has no waitable empty-tree event.
+			Sleep(remaining < (uint32_t)MANAGED_POLL_MS ? remaining : (uint32_t)MANAGED_POLL_MS);
+		}
+		return false;
+	}
+
+	/// One generation: reap, refuse while running, make a job if needed,
+	/// spawn suspended with stdin and the log as stdout and stderr, assign,
+	/// resume. Any failure still tries to stop what started.
+	private bool restart(LaunchError error) {
+		var child = self.managed;
+		var running = self.reap(error);
+		if (running == null) { return false; }
+		if (running) { return error.argument(LAUNCH_STAGE_VALIDATION); }
+		if (child.job == null) {
+			child.job = Jobs.create(true, error);
+			if (child.job == null) { return false; }
+		}
+		var command = self.command;
+		var request = SpawnRequest(command.application, command.line);
+		request.environment = command.environment;
+		request.directory = command.directory;
+		var log = self.log.handle();
+		request.sources = [GetStdHandle(STD_INPUT_HANDLE), log, log];
+		var process = ProcessSpawner.spawn(request, error);
+		// An inherited copy whose close failed precludes every later launch.
+		if (error.poisoned()) { self.poisoned = true; }
+		bool ok = process != null;
+		if (ok) {
+			child.started = true;
+			child.assigned = false;
+			child.terminated = false;
+			child.done = false;
+			child.exitCode = 0u;
+			// Publish the root before assigning it, so a failed assignment
+			// leaves it where cleanup can stop it.
+			child.process = process;
+			if (AssignProcessToJobObject(child.job, process.process) == 0) {
+				ok = error.win32(LAUNCH_STAGE_ASSIGN, Win32.lastError());
+			} else {
+				child.assigned = true;
+				if (ResumeThread(process.thread) == (DWORD)0xffffffffu) {
+					ok = error.win32(LAUNCH_STAGE_RESUME, Win32.lastError());
+				} else if (!self.release(process.thread, LAUNCH_STAGE_RESUME, error)) {
+					ok = false;
+				} else {
+					process.thread = null;
+				}
+			}
+		}
+		if (!ok) {
+			var termination = LaunchError();
+			if (!self.stop(1u, termination) && !self.poisoned) {
+				error.clear();
+				error.absorb(termination);
+			}
+		}
+		return ok;
+	}
+
+	/// [A-Za-z0-9._-], and neither "." nor "..".
+	class bool serviceName(string name) {
+		if (name.isEmpty() || name == "." || name == "..") { return false; }
+		for (int i = 0; i < name.length; i++) {
+			var c = name[i];
+			if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')) { return false; }
+		}
+		return true;
+	}
+
+	/// The control and log paths differ even ignoring case and slash style.
+	class bool distinctPaths(string control, string log) {
+		var comparison = ChildEnvironment.ordinal(control.replace("/", "\\"), log.replace("/", "\\"), true);
+		return comparison == 1 || comparison == -1;
+	}
+}

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — force-included on Windows to give generated C the POSIX names and types MinGW and the UCRT lack. */
 /* btrc Windows compatibility layer (force-included via `-include` on Windows
    builds only; POSIX builds never see this file).
 

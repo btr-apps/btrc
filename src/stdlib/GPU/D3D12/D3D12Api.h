@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — loads d3d12.dll and dxgi.dll at run time and declares the interface identifiers of the system driver. */
 /* The Windows side of the btrc Direct3D 12 backend: headers, interface
  * identifiers, and the run-time loader of d3d12.dll and dxgi.dll.
  *

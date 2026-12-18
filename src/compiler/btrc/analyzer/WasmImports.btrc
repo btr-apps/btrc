@@ -1,0 +1,240 @@
+/* Web imports: @wasmImport declarations and @wasmHandle handle structs.
+ *
+ * A standard-library module compiled for target web reaches the browser by
+ * importing a WebAssembly function by its module and name:
+ *
+ *     @wasmHandle struct DomNode { int id; };
+ *     @wasmImport("btrc_dom", "create") DomNode domCreate(string tag, bool visible);
+ *
+ * @wasmImport takes exactly two string literals, the import module and the
+ * import name, each matching [A-Za-z_][A-Za-z0-9_.$-]*. It marks a top-level
+ * bodyless function in the standard library and is valid only when the
+ * selected target's operating system is web. Parameters may be bool, integer
+ * and floating scalars, string (a borrowed pointer and its byte length),
+ * Span<T> or Span<const T> of a scalar or handle element (a pointer and an
+ * element count) and @wasmHandle structs (their int32 field). Results may be
+ * void, bool, a scalar or a handle struct.
+ *
+ * @wasmHandle marks a standard-library struct with exactly one int or int32_t
+ * field. It stays an ordinary value type; only at a wasm import boundary does
+ * it become that int32.
+ *
+ * Mirrors wasm_imports.py's WasmImportAnalyzer: the same checks in the same
+ * order with the same messages. */
+
+import ../frontend/Models.btrc;
+import ../frontend/SourceIo.btrc;
+import ../generated/ast/Node.btrc;
+import ./HostedAbi.btrc;
+import ./Models.btrc;
+import ./Types.btrc;
+
+/// Checks every @wasmImport function and @wasmHandle struct of one program.
+class WasmImportValidator {
+	private Analyzed analyzed;
+	private HostedAbiRepository hostedAbi;
+	private SemanticTypeSystem types;
+	private string sdkDirectory;
+	private int stdlibLineCount;
+	private Vector<FeLine> userLines;
+	private string targetOperatingSystem;
+	private FeSourcePathPolicy? paths = null;
+
+	/// Creates a validator for a program compiled for `targetOperatingSystem`.
+	public WasmImportValidator(Analyzed analyzed, HostedAbiRepository hostedAbi, SemanticTypeSystem types, string sdkDirectory, int stdlibLineCount, Vector<FeLine> userLines, string targetOperatingSystem) {
+		self.analyzed = analyzed;
+		self.hostedAbi = hostedAbi;
+		self.types = types;
+		self.sdkDirectory = sdkDirectory;
+		self.stdlibLineCount = stdlibLineCount;
+		self.userLines = userLines;
+		self.targetOperatingSystem = targetOperatingSystem;
+	}
+
+	/// The quoted literal's text when it is a valid import name, or "".
+	class string importName(Node argument) {
+		if (argument.kind != NK_STRING_LITERAL) { return ""; }
+		string quoted = argument.valueString;
+		if (quoted.length < 3 || quoted[0] != '"' || quoted[quoted.length - 1] != '"') { return ""; }
+		for index in range(1, quoted.length - 1) {
+			char c = quoted[index];
+			bool letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+			bool digit = c >= '0' && c <= '9';
+			if (index == 1 && !letter) { return ""; }
+			if (!letter && !digit && c != '.' && c != '$' && c != '-') { return ""; }
+		}
+		return quoted.substring(1, quoted.length - 2);
+	}
+
+	/// The checked [module, name] of an import, or an empty vector for any other function.
+	class Vector<string> importNames(Node decl) {
+		Vector<string> names = [];
+		for decorator in decl.decorators() {
+			if (decorator.name != "wasmImport" || decorator.args().length != 2) { continue; }
+			for argument in decorator.args() {
+				string name = WasmImportValidator.importName(argument);
+				if (name.isEmpty()) { Vector<string> none = []; return none; }
+				names.push(name);
+			}
+			return names;
+		}
+		return names;
+	}
+
+	/// Whether a struct declaration is marked @wasmHandle.
+	class bool isHandle(Node? record) {
+		if (record == null || record.kind != NK_STRUCT_DECL) { return false; }
+		for decorator in record.decorators() { if (decorator.name == "wasmHandle") { return true; } }
+		return false;
+	}
+
+	/// The @wasmHandle struct a by-value type names, or null.
+	public Node? handleRecord(Node? typeExpr) {
+		Node? canonical = self.types.canonical(typeExpr);
+		if (canonical == null || canonical.pointerDepth != 0 || canonical.isArray || canonical.isNullable) { return null; }
+		string name = SemanticTypeSystem.recordTagName(canonical.base);
+		if (!self.analyzed.structTable.has(name)) { return null; }
+		Node record = self.analyzed.structTable.get(name);
+		return WasmImportValidator.isHandle(record) ? record : null;
+	}
+
+	private string declaringFile(Node owner) {
+		int index = owner.line - self.stdlibLineCount - 1;
+		if (index < 0 || index >= self.userLines.length) { return ""; }
+		return self.userLines.get(index).sourceFile;
+	}
+
+	/* The same ownership answer the @unsafe library rule gives. */
+	private bool standardLibrary(Node owner) {
+		if (self.hostedAbi.compilerStdlibNode(owner)) { return true; }
+		if (owner.line <= 0) { return false; }
+		if (owner.line <= self.stdlibLineCount) { return true; }
+		string file = self.declaringFile(owner);
+		if (self.sdkDirectory.isEmpty() || file.isEmpty()) { return false; }
+		FeSourcePathPolicy? paths = self.paths;
+		if (paths == null) { paths = FeSourcePathPolicy(); self.paths = paths; }
+		return FeSourcePathPolicy.rootOwns(paths.identity(file), paths.identity(self.sdkDirectory));
+	}
+
+	/// Fails at the first invalid import or handle in program order.
+	public void validate(Node program) {
+		Map<string, string> imported = {};
+		for decl in program.declarations() {
+			if (decl.kind == NK_IMPORT_DECL) { continue; }
+			if (decl.kind == NK_STRUCT_DECL) {
+				self.checkHandle(decl);
+			} else if (decl.kind == NK_FUNCTION_DECL) {
+				Vector<string> names = self.checkImport(decl);
+				if (names.length == 0) { continue; }
+				/* Import names never contain a space. */
+				string key = names.get(0) + " " + names.get(1);
+				if (!imported.has(key)) { imported.put(key, decl.name); }
+				string owner = imported.get(key);
+				if (owner != decl.name) {
+					FeDiagnosticSources.fail("@wasmImport \"" + names.get(0) + "\" \"" + names.get(1) + "\" is already imported by function '" + owner + "'", decl.line, decl.col);
+				}
+			}
+		}
+	}
+
+	private void checkHandle(Node decl) {
+		Vector<Node> decorators = [];
+		for decorator in decl.decorators() { if (decorator.name == "wasmHandle") { decorators.push(decorator); } }
+		if (decorators.length == 0) { return; }
+		if (decorators.length > 1) { FeDiagnosticSources.fail(f"struct '{decl.name}' is marked @wasmHandle twice", decorators.get(1).line, decorators.get(1).col); }
+		Node decorator = decorators.get(0);
+		if (decorator.args().length > 0) { FeDiagnosticSources.fail("@wasmHandle takes no arguments", decorator.line, decorator.col); }
+		if (!self.standardLibrary(decl)) { FeDiagnosticSources.fail("@wasmHandle is reserved for the standard library", decorator.line, decorator.col); }
+		Vector<Node> fields = decl.fields();
+		bool valid = !decl.isUnion && !decl.isForward && fields.length == 1;
+		if (valid) {
+			Node field = fields.get(0);
+			Node? fieldType = field.type;
+			valid = field.kind == NK_FIELD_DEF && fieldType != null &&
+				(fieldType.base == "int" || fieldType.base == "int32_t") && fieldType.pointerDepth == 0 && !fieldType.isArray && !fieldType.isNullable;
+		}
+		if (!valid) { FeDiagnosticSources.fail(f"@wasmHandle struct '{decl.name}' must have exactly one int or int32_t field", decl.line, decl.col); }
+	}
+
+	/* The checked (module, name), or an empty vector for any other function. */
+	private Vector<string> checkImport(Node decl) {
+		Vector<string> names = [];
+		Vector<Node> decorators = [];
+		for decorator in decl.decorators() { if (decorator.name == "wasmImport") { decorators.push(decorator); } }
+		if (decorators.length == 0) { return names; }
+		Node decorator = decorators.get(0);
+		if (decorators.length > 1) { FeDiagnosticSources.fail(f"function '{decl.name}' is marked @wasmImport twice", decorators.get(1).line, decorators.get(1).col); }
+		if (!self.standardLibrary(decl)) { FeDiagnosticSources.fail("@wasmImport is reserved for the standard library", decorator.line, decorator.col); }
+		if (self.targetOperatingSystem != "web") { FeDiagnosticSources.fail("@wasmImport requires target web", decorator.line, decorator.col); }
+		bool named = false;
+		for argumentName in decorator.argNames() { if (!argumentName.isEmpty()) { named = true; } }
+		if (decorator.args().length != 2 || named) { FeDiagnosticSources.fail("@wasmImport takes two string literals: the import module and the import name", decorator.line, decorator.col); }
+		for index in range(2) {
+			string role = index == 0 ? "module" : "name";
+			Node argument = decorator.args().get(index);
+			if (argument.kind == NK_STRING_CONCAT) { FeDiagnosticSources.fail(f"@wasmImport {role} must be one string literal, not a concatenation", argument.line, argument.col); }
+			if (argument.kind != NK_STRING_LITERAL) { FeDiagnosticSources.fail("@wasmImport takes two string literals: the import module and the import name", decorator.line, decorator.col); }
+			string name = WasmImportValidator.importName(argument);
+			if (name.isEmpty()) { FeDiagnosticSources.fail(f"@wasmImport {role} {argument.valueString} is not a valid import name", argument.line, argument.col); }
+			names.push(name);
+		}
+		if (decl.bodyNode != null) { FeDiagnosticSources.fail(f"@wasmImport function '{decl.name}' must be bodyless", decl.line, decl.col); }
+		string combined = WasmImportValidator.combinedAnnotation(decl);
+		if (!combined.isEmpty()) { FeDiagnosticSources.fail(f"@wasmImport function '{decl.name}' cannot be combined with {combined}", decl.line, decl.col); }
+		for parameter in decl.params() {
+			if (parameter.default_ != null) { FeDiagnosticSources.fail(f"@wasmImport function '{decl.name}': parameter '{parameter.name}' cannot have a default value", parameter.line, parameter.col); }
+			if (!self.parameterType(parameter.type)) { FeDiagnosticSources.fail(f"@wasmImport function '{decl.name}': parameter '{parameter.name}' has no wasm type", parameter.line, parameter.col); }
+		}
+		if (!self.resultType(decl.returnType)) { FeDiagnosticSources.fail(f"@wasmImport function '{decl.name}': its return type has no wasm type", decl.line, decl.col); }
+		return names;
+	}
+
+	/* The first annotation an import cannot carry. @noThrow and @noreturn
+	 * are flags, not decorators, and stay allowed. */
+	private class string combinedAnnotation(Node decl) {
+		for decorator in decl.decorators() {
+			if (decorator.name != "wasmImport") { return "@" + decorator.name; }
+		}
+		if (decl.gpu != null) { return "@gpu"; }
+		if (decl.isRealtime) { return "@realtime"; }
+		if (!decl.dspMode.isEmpty()) { return "@dsp"; }
+		if (decl.isUi) { return "@ui"; }
+		if (!decl.uiEffect.isEmpty()) { return "@blocking"; }
+		if (decl.requiresClauses().length > 0) { return "@requires"; }
+		if (decl.ensuresClauses().length > 0) { return "@ensures"; }
+		return "";
+	}
+
+	private bool scalar(Node? typeExpr) {
+		Node? canonical = self.types.canonical(typeExpr);
+		if (canonical == null || canonical.pointerDepth != 0 || canonical.isArray || canonical.isNullable) { return false; }
+		return WasmImportValidator.scalarBase(canonical.base) && canonical.genericArgs().length == 0;
+	}
+
+	/* C scalars a wasm import passes as one i32, i64, f32 or f64; the same
+	 * list as WASM_SCALAR_TYPES in wasm_imports.py. */
+	private class bool scalarBase(string base) {
+		return base == "bool" || base == "char" || base == "signed char" || base == "unsigned char" || base == "short" || base == "unsigned short" ||
+			base == "int" || base == "unsigned int" || base == "unsigned" || base == "uint" || base == "long" || base == "unsigned long" ||
+			base == "long long" || base == "unsigned long long" || base == "int8_t" || base == "uint8_t" || base == "int16_t" || base == "uint16_t" ||
+			base == "int32_t" || base == "uint32_t" || base == "int64_t" || base == "uint64_t" || base == "size_t" || base == "float" || base == "double";
+	}
+
+	private bool parameterType(Node? typeExpr) {
+		if (self.scalar(typeExpr) || self.handleRecord(typeExpr) != null) { return true; }
+		Node? canonical = self.types.canonical(typeExpr);
+		if (canonical == null || canonical.pointerDepth != 0 || canonical.isArray || canonical.isNullable) { return false; }
+		if (canonical.base == "string") { return canonical.genericArgs().length == 0; }
+		if (canonical.base == "Span" && canonical.genericArgs().length == 1) {
+			Node element = canonical.genericArgs().get(0);
+			return self.scalar(element) || self.handleRecord(element) != null;
+		}
+		return false;
+	}
+
+	private bool resultType(Node? typeExpr) {
+		Node? canonical = self.types.canonical(typeExpr);
+		if (canonical != null && canonical.base == "void" && canonical.pointerDepth == 0) { return true; }
+		return self.scalar(typeExpr) || self.handleRecord(typeExpr) != null;
+	}
+}

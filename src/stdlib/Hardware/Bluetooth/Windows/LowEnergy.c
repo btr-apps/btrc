@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - Windows has no LE credit-based L2CAP channel API, so the LE.h entry points LowEnergy.btrc binds on every target report unsupported here. */
 #include "../LE.h"
 #include <stddef.h>
 

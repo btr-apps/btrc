@@ -41,6 +41,8 @@ from src.compiler.python.syntax.ast.generated import (
     TypeExpr,
 )
 
+from .projections import SafeProjectionLowerer
+
 if TYPE_CHECKING:
     from src.compiler.python.analyzer.program import AnalyzedProgram
 
@@ -81,6 +83,7 @@ class CNativeLowerer:
         self._com = com
         self._java = java
         self._objc = objc
+        self._safe = SafeProjectionLowerer(session, types, exceptions, boundary)
 
     def emit_native_adapter(self, declaration):
         contract = declaration.source_file.call_contract
@@ -132,7 +135,12 @@ class CNativeLowerer:
         releases = []
         cleanup = []
         contexts = {callback.context_index for callback in contract.callbacks}
+        safe = contract.safe_projection
+        safe_names = self._safe.names(parameters, safe) if safe is not None else {}
+        safe_scratch = []
         hidden = contexts | {span.length_index for span in contract.span_parameters}
+        if safe is not None:
+            hidden |= safe.hidden
         visible = [index for index in range(len(arguments) + len(hidden)) if index not in hidden]
         leases = {index for index, resource in enumerate(contract.resource_parameters) if resource}
         leases.update(visible.index(callback.parameter_index) for callback in contract.callbacks)
@@ -181,7 +189,7 @@ class CNativeLowerer:
                         target_type=CType(text=self._boundary.native_spellings[resource]), expr=arguments[index]
                     )
                 )
-        if contract.callbacks or contract.span_parameters:
+        if contract.callbacks or contract.span_parameters or safe is not None:
             native_arguments = dict(zip(visible, arguments, strict=True))
             bound_lengths: dict[int, IRVar] = {}
             for span_proj in contract.span_parameters:
@@ -221,10 +229,16 @@ class CNativeLowerer:
                     statements.append(mismatch_guard)
                 else:
                     if span_proj.length_max:
-                        range_guard = self._boundary.native_null_guard(
-                            IRLiteral(text="NULL"),
-                            f"Native call {declaration.name}: span length out of range for {param_name}",
-                            contract.realtime_safe,
+                        message = f"Native call {declaration.name}: span length out of range for {param_name}"
+                        range_guard = (
+                            IRIf(
+                                IRLiteral("NULL"),
+                                IRBlock([IRExprStmt(self._boundary.throw_call(IRLiteral(json.dumps(message))))]),
+                            )
+                            if span_proj.overflow_throws
+                            else self._boundary.native_null_guard(
+                                IRLiteral(text="NULL"), message, contract.realtime_safe
+                            )
                         )
                         range_guard.condition = IRBinOp(
                             left=length,
@@ -253,6 +267,8 @@ class CNativeLowerer:
                 )
                 native_arguments[callback.context_index] = context
                 native_arguments[callback.parameter_index] = thunk
+            if safe is not None:
+                safe_scratch = self._safe.inputs(declaration, contract, native_arguments, safe_names, statements)
             arguments = [native_arguments[index] for index in range(len(native_arguments))]
         if contract.bound_parameter >= 0:
             arguments.insert(contract.bound_parameter, IRVar(name=contract.bound_constant))
@@ -260,7 +276,12 @@ class CNativeLowerer:
         if contract.realtime_safe and contract.native_callee:
             self._session.module.realtime_safe_externals.add(contract.native_callee)
         call = IRCall(callee=callee_name, args=arguments)
-        if contract.copied_input:
+        if safe is not None:
+            self._safe.call(
+                declaration, contract, callee_name, arguments, safe_names, safe_scratch, statements, releases, cleanup
+            )
+            call = None
+        elif contract.copied_input:
             self._native_copied_input(
                 declaration, contract.copied_input, arguments, parameters, statements, releases, cleanup
             )

@@ -23,6 +23,15 @@ class NativeBindingState:
         self.expanded_records = set()
         self.borrows = set()
         self.spans = {}
+        # Safe C projections of the current binding, consumed as each
+        # function is imported (see NativeSafeProjection).
+        self.span_kinds = {}
+        self.output_parameters = set()
+        self.text_parameters = set()
+        self.wide_text_parameters = set()
+        self.text_outputs = {}
+        self.statuses = {}
+        self.windows_target = False
         self.realtime = set()
         self.layout_identities = {}
         self.interfaces = {}

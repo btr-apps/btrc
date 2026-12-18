@@ -1,0 +1,635 @@
+/* Winsock AF_UNIX stream sockets for LocalApplicationChannel and LocalSession
+ * on Windows: nonblocking transfers, WSAPoll, handles duplicated into the
+ * peer's process (found through the socket's peer process id) and a
+ * same-account check on both ends, by the user SID of each process's token.
+ * Every policy lives here; Windows/LocalSocket.h only selects SDK
+ * declarations and converts the shapes no projection expresses. */
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+
+/// The system error code of the last failed call, written by the provider.
+class LocalSocketError {
+	/// A Winsock or Win32 error code, an `errno` value, or 0.
+	public int code = 0;
+
+	/// No error yet.
+	public LocalSocketError() {}
+}
+
+/// What an endpoint check found at a path.
+class LocalSocketFile {
+	/// 1 when the file is there and qualifies, 0 when nothing is there, -1
+	/// when something else is there or the check failed.
+	public int status = -1;
+	/// The error when `status` is not 1.
+	public int error = 0;
+	/// The volume serial number, once known.
+	public unsigned long long device = 0ULL;
+	/// The file index, once known.
+	public unsigned long long inode = 0ULL;
+
+	/// A check that found nothing yet.
+	public LocalSocketFile() {}
+}
+
+/// The peer's process, opened to duplicate handles into it. A session
+/// without one still carries bytes; only a send with handles fails.
+class LocalSocketPeer {
+	private unsigned long long process = 0ULL;
+
+	/// Holds `process`, which may be 0.
+	public LocalSocketPeer(unsigned long long process) { self.process = process; }
+
+	/// Duplicates `handle` into the peer's process.
+	///
+	/// @returns the handle's value in the peer, or -1 with the error
+	public long long share(long long handle, LocalSocketError error) {
+		if (self.process == 0ULL) {
+			error.code = ERROR_ACCESS_DENIED;
+			return -1LL;
+		}
+		unsigned long long? remote = btrcIpcWinDuplicateInto(self.process, (unsigned long long)handle);
+		if (remote == null) {
+			error.code = (int)GetLastError();
+			return -1LL;
+		}
+		return (long long)remote;
+	}
+
+	/// Closes a handle shared into the peer that it will never see.
+	public void unshare(long long remote) {
+		if (self.process != 0ULL) { btrcIpcWinCloseRemote(self.process, (unsigned long long)remote); }
+	}
+
+	/// Releases the peer's process handle.
+	public void close() {
+		if (self.process != 0ULL) { btrcIpcWinCloseHandle(self.process); }
+		self.process = 0ULL;
+	}
+
+	public void __del__() { self.close(); }
+}
+
+class LocalSocketProvider {
+	// ---- error codes ----
+
+	/// The channel's error category of a code: 1 missing, 2 access, 3 timed
+	/// out, 4 refused, 5 invalid, 6 I/O, 7 overflow, 8 memory, 0 other.
+	class int classify(int code) {
+		if (code == ENOENT || code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) { return 1; }
+		if (code == EACCES || code == ERROR_ACCESS_DENIED || code == WSAEACCES) { return 2; }
+		if (code == ETIMEDOUT || code == WSAETIMEDOUT) { return 3; }
+		if (code == ECONNREFUSED || code == WSAECONNREFUSED) { return 4; }
+		if (code == EINVAL || code == WSAEINVAL || code == ERROR_INVALID_PARAMETER) { return 5; }
+		if (code == EIO) { return 6; }
+		if (code == EOVERFLOW) { return 7; }
+		if (code == ENOMEM || code == WSA_NOT_ENOUGH_MEMORY || code == ERROR_NOT_ENOUGH_MEMORY) { return 8; }
+		return 0;
+	}
+
+	/// The `errno` value of a category from `classify`.
+	class int errnoValue(int category) {
+		if (category == 1) { return ENOENT; }
+		if (category == 2) { return EACCES; }
+		if (category == 3) { return ETIMEDOUT; }
+		if (category == 4) { return ECONNREFUSED; }
+		if (category == 5) { return EINVAL; }
+		if (category == 7) { return EOVERFLOW; }
+		if (category == 8) { return ENOMEM; }
+		return EIO;
+	}
+
+	// ---- paths and identity ----
+
+	/// Bytes of a handle in a session frame: the sender writes the 64-bit
+	/// value it duplicated into the receiver.
+	class int handleBytes() { return 8; }
+
+	/// Winsock checks access on connect, and both ends check the peer's SID.
+	class bool requiresPrivateDirectory() { return false; }
+
+	/// The socket address's path capacity, terminator included.
+	class int pathCapacity() { return btrcIpcWinPathCapacity(); }
+
+	/// An absolute path (`/`, `\` or a drive) of at least two bytes, without a
+	/// trailing separator, that fits the socket address.
+	class bool pathFits(string path) {
+		if (path == null) { return false; }
+		int length = path.length;
+		if (length < 2 || length >= btrcIpcWinPathCapacity()) { return false; }
+		bool absolute = path[0] == '/' || path[0] == '\\' || (length >= 3 && path[1] == ':' && (path[2] == '/' || path[2] == '\\'));
+		return absolute && path[length - 1] != '/' && path[length - 1] != '\\';
+	}
+
+	/// The user SID of a process's token, or empty bytes.
+	class Bytes processSid(unsigned long long process) {
+		var sid = Bytes();
+		unsigned long long? token = btrcIpcWinProcessToken(process);
+		if (token == null) { return sid; }
+		uint8_t storage[68];
+		int length = (int)btrcIpcWinTokenSid(token, Span(storage));
+		btrcIpcWinCloseHandle(token);
+		if (length > 0) { sid.appendSpan(Span(storage).slice((size_t)0, (size_t)length)); }
+		return sid;
+	}
+
+	/// A number for this process's account: the FNV-1a hash of its user SID.
+	class unsigned long long currentUser() {
+		unsigned long long hash = 1469598103934665603ULL;
+		var sid = LocalSocketProvider.processSid(btrcIpcWinCurrentProcess());
+		for (int i = 0; i < sid.length; i++) {
+			hash = hash ^ (unsigned long long)sid.get(i);
+			hash = hash * 1099511628211ULL;
+		}
+		return hash;
+	}
+
+	private class LocalSocketFile identify(string path, bool directory) {
+		var file = LocalSocketFile();
+		uint attributes = (uint)GetFileAttributesW(path);
+		if (attributes == (uint)INVALID_FILE_ATTRIBUTES) {
+			int error = (int)GetLastError();
+			bool missing = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+			file.error = missing ? ENOENT : error;
+			file.status = missing ? 0 : -1;
+			return file;
+		}
+		bool isDirectory = (attributes & (uint)FILE_ATTRIBUTE_DIRECTORY) != 0u;
+		if (directory != isDirectory) {
+			file.error = directory ? EACCES : EEXIST;
+			return file;
+		}
+		var identity = btrcIpcWinFileIdentity(path);
+		if (identity != null) {
+			file.device = identity.0;
+			file.inode = identity.1;
+		}
+		file.status = 1;
+		return file;
+	}
+
+	/// Checks the kind of file at `path`; Windows has no private modes here.
+	///
+	/// @returns status 1 with the identity, 0 when missing, -1 with `EACCES`
+	/// for a directory or `EEXIST` for a socket of the wrong kind
+	class LocalSocketFile inspect(string path, bool directory, unsigned long long user) { return LocalSocketProvider.identify(path, directory); }
+
+	/// Like `inspect` for a socket.
+	class LocalSocketFile inspectSocket(string path, unsigned long long user) { return LocalSocketProvider.identify(path, false); }
+
+	/// Removes the socket at `path` while it is still the file with this
+	/// identity (when one was recorded); a missing file counts as removed.
+	///
+	/// @returns 0, or the error
+	class int unlinkEndpoint(string path, unsigned long long user, unsigned long long device, unsigned long long inode) {
+		var found = LocalSocketProvider.identify(path, false);
+		if (found.status == 0) { return 0; }
+		if (found.status < 0) { return found.error; }
+		if ((device != 0ULL || inode != 0ULL) && (found.device != device || found.inode != inode)) { return 0; }
+		if (DeleteFileW(path) != 0) { return 0; }
+		int error = (int)GetLastError();
+		return error == ERROR_FILE_NOT_FOUND ? 0 : error;
+	}
+
+	// ---- sockets ----
+
+	private class bool configure(int descriptor) { return btrcIpcWinNonblocking((SOCKET)descriptor) == 0; }
+
+	/// A new nonblocking stream socket that child processes do not inherit.
+	///
+	/// @returns the socket, or -1 with the error
+	class int openStream(LocalSocketError error) {
+		SOCKET handle = WSASocketW(AF_UNIX, SOCK_STREAM, 0, null, (GROUP)0, (DWORD)WSA_FLAG_NO_HANDLE_INHERIT);
+		if (handle == INVALID_SOCKET && WSAGetLastError() == WSANOTINITIALISED) {
+			// Winsock starts on first use; its reference count makes a second
+			// start from another thread harmless.
+			WSADATA? started = WSAStartup((WORD)0x0202);
+			if (started != null) { handle = WSASocketW(AF_UNIX, SOCK_STREAM, 0, null, (GROUP)0, (DWORD)WSA_FLAG_NO_HANDLE_INHERIT); }
+		}
+		if (handle == INVALID_SOCKET) {
+			error.code = WSAGetLastError();
+			return -1;
+		}
+		if (LocalSocketProvider.configure((int)handle)) { return (int)handle; }
+		error.code = WSAGetLastError();
+		closesocket(handle);
+		return -1;
+	}
+
+	/// Starts connecting to `path`.
+	///
+	/// @returns 1 when connected, 0 while in progress, -1 with the error
+	class int connectStart(int descriptor, string path, LocalSocketError error) {
+		if (!LocalSocketProvider.pathFits(path)) {
+			error.code = EINVAL;
+			return -1;
+		}
+		if (btrcIpcWinConnect((SOCKET)descriptor, path) == 0) { return 1; }
+		int code = WSAGetLastError();
+		if (code == WSAEWOULDBLOCK || code == WSAEINPROGRESS) { return 0; }
+		error.code = code;
+		return -1;
+	}
+
+	/// The outcome of a connection that was in progress.
+	///
+	/// @returns 0 when connected, -1 with the socket's error
+	class int finishConnect(int descriptor, LocalSocketError error) {
+		int? pending = btrcIpcWinSocketError((SOCKET)descriptor);
+		if (pending == null) {
+			error.code = WSAGetLastError();
+			return -1;
+		}
+		if (pending == 0) { return 0; }
+		error.code = pending;
+		return -1;
+	}
+
+	/// Whether something accepts at `path`, waiting up to 250 ms.
+	///
+	/// @returns 1 when connected, 0 otherwise
+	class int probe(int descriptor, string path, LocalSocketError error) {
+		int started = LocalSocketProvider.connectStart(descriptor, path, error);
+		if (started == 1) { return 1; }
+		if (started < 0) { return 0; }
+		if (LocalSocketProvider.pollOne(descriptor, true, 250, error) != 1) { return 0; }
+		return LocalSocketProvider.finishConnect(descriptor, error) == 0 ? 1 : 0;
+	}
+
+	/// Binds to `path` and listens; the file's identity is recorded.
+	///
+	/// @returns status 1 on success, -1 with the error
+	class LocalSocketFile bindAndSecure(int descriptor, string path, int backlog, unsigned long long user) {
+		var file = LocalSocketFile();
+		if (!LocalSocketProvider.pathFits(path)) {
+			file.error = EINVAL;
+			return file;
+		}
+		if (btrcIpcWinBind((SOCKET)descriptor, path) != 0 || listen((SOCKET)descriptor, backlog > 0 ? backlog : 16) != 0) {
+			file.error = WSAGetLastError();
+			return file;
+		}
+		var bound = LocalSocketProvider.identify(path, false);
+		file.device = bound.device;
+		file.inode = bound.inode;
+		file.status = 1;
+		return file;
+	}
+
+	/// Accepts one waiting connection without waiting.
+	///
+	/// @returns the socket, unconfigured; -1 with error 0 when nobody waits,
+	/// otherwise -1 with the error
+	class int acceptPending(int descriptor, LocalSocketError error) {
+		SOCKET peer = accept((SOCKET)descriptor, null, null);
+		if (peer != INVALID_SOCKET) { return (int)peer; }
+		int code = WSAGetLastError();
+		error.code = code == WSAEWOULDBLOCK || code == WSAEINTR ? 0 : code;
+		return -1;
+	}
+
+	/// Makes an accepted socket nonblocking.
+	class bool configureAccepted(int descriptor) { return LocalSocketProvider.configure(descriptor); }
+
+	/// The peer's process, when it runs as this process's account.
+	///
+	/// @param access rights beyond `PROCESS_QUERY_LIMITED_INFORMATION`; when
+	/// they are refused the process is opened without them
+	/// @returns the process handle, or 0; `foreign` is set when the peer runs
+	/// as another account
+	class unsigned long long peerProcess(int descriptor, uint access, LocalSocketError foreign) {
+		foreign.code = 0;
+		unsigned long? pid = btrcIpcWinPeerProcessId((SOCKET)descriptor);
+		if (pid == null || pid == 0UL) { return 0ULL; }
+		unsigned long long process = btrcIpcWinOpenProcess((DWORD)((uint)PROCESS_QUERY_LIMITED_INFORMATION | access), (DWORD)pid);
+		if (process == 0ULL && access != 0u) { process = btrcIpcWinOpenProcess((DWORD)PROCESS_QUERY_LIMITED_INFORMATION, (DWORD)pid); }
+		if (process == 0ULL) { return 0ULL; }
+		var mine = LocalSocketProvider.processSid(btrcIpcWinCurrentProcess());
+		var theirs = LocalSocketProvider.processSid(process);
+		if (mine.isEmpty() || mine != theirs) {
+			foreign.code = 1;
+			btrcIpcWinCloseHandle(process);
+			return 0ULL;
+		}
+		return process;
+	}
+
+	/// Winsock AF_UNIX has no numeric peer user.
+	class long peerUid(int descriptor) { return -1L; }
+
+	/// Whether the other end runs as this process's account.
+	class bool peerTrusted(int descriptor) {
+		var foreign = LocalSocketError();
+		unsigned long long process = LocalSocketProvider.peerProcess(descriptor, 0u, foreign);
+		if (process == 0ULL) { return false; }
+		btrcIpcWinCloseHandle(process);
+		return true;
+	}
+
+	/// Polls one socket once.
+	///
+	/// @returns 1 ready, 0 timed out, -1 failure
+	class int pollOne(int descriptor, bool writing, int waitMilliseconds, LocalSocketError error) {
+		WSAPOLLFD entry[1];
+		entry[0].fd = (SOCKET)descriptor;
+		entry[0].events = (short)(writing ? POLLWRNORM : POLLRDNORM);
+		entry[0].revents = (short)0;
+		int ready = WSAPoll(Span(entry), waitMilliseconds);
+		if (ready < 0) {
+			error.code = WSAGetLastError();
+			return -1;
+		}
+		if (ready == 0) { return 0; }
+		if (((int)entry[0].revents & POLLNVAL) != 0) {
+			error.code = EINVAL;
+			return -1;
+		}
+		return 1;
+	}
+
+	/// One receive without waiting.
+	///
+	/// @returns the byte count, 0 at the end of the stream, -2 when nothing
+	/// arrived, -1 with the error
+	class int receive(int descriptor, Span<uint8_t> buffer, LocalSocketError error) {
+		int count = recv((SOCKET)descriptor, buffer, 0);
+		if (count >= 0) { return count; }
+		int code = WSAGetLastError();
+		if (code == WSAEWOULDBLOCK) { return -2; }
+		error.code = code;
+		return -1;
+	}
+
+	/// Sequenced packets are Linux only.
+	class int recvPacket(int descriptor, Span<uint8_t> buffer) { return -1; }
+
+	/// One send without waiting.
+	///
+	/// @returns the bytes sent, -2 when the socket takes nothing now, -1 with
+	/// the error
+	class int transmit(int descriptor, Span<const uint8_t> data, LocalSocketError error) {
+		int count = send((SOCKET)descriptor, data, 0);
+		if (count >= 0) { return count; }
+		int code = WSAGetLastError();
+		if (code == WSAEWOULDBLOCK) { return -2; }
+		error.code = code;
+		return -1;
+	}
+
+	/// Shuts the connection down both ways.
+	class void shutdownSocket(int descriptor) {
+		if (descriptor >= 0) { shutdown((SOCKET)descriptor, SD_BOTH); }
+	}
+
+	/// Closes the socket.
+	class void releaseSocket(int descriptor) {
+		if (descriptor >= 0) { closesocket((SOCKET)descriptor); }
+	}
+
+	/// Closes the socket.
+	class void closeSocket(int descriptor) {
+		if (descriptor >= 0) { closesocket((SOCKET)descriptor); }
+	}
+
+	// ---- sessions ----
+
+	/// Whether a connection failure means nobody serves the path.
+	class bool endpointAbsent(int code) {
+		return code == WSAECONNREFUSED || code == WSAENETDOWN || code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND || code == WSAEWOULDBLOCK;
+	}
+
+	/// Winsock checks access on connect; the peer SID is checked on both ends.
+	class int checkPath(string path, int parentLength, bool listening, LocalSocketError error) { return 0; }
+
+	/// An AF_UNIX socket file is a reparse point that is not a directory.
+	///
+	/// @returns status 1 for a socket file, 0 when missing, -1 otherwise
+	class LocalSocketFile inspectEndpoint(string path) {
+		var file = LocalSocketFile();
+		uint attributes = (uint)GetFileAttributesW(path);
+		if (attributes == (uint)INVALID_FILE_ATTRIBUTES) {
+			file.status = 0;
+			return file;
+		}
+		bool socketFile = (attributes & (uint)FILE_ATTRIBUTE_REPARSE_POINT) != 0u && (attributes & (uint)FILE_ATTRIBUTE_DIRECTORY) == 0u;
+		file.status = socketFile ? 1 : -1;
+		return file;
+	}
+
+	/// Removes the endpoint file.
+	///
+	/// @returns 0, or -1 with the error
+	class int removeEndpoint(string path, LocalSocketFile identity, LocalSocketError error) {
+		if (DeleteFileW(path) != 0) { return 0; }
+		error.code = (int)GetLastError();
+		return -1;
+	}
+
+	/// Binds and listens. A temporary endpoint (no identity) is removed again
+	/// when listening fails.
+	///
+	/// @returns 0, or -1 with the error
+	class int bindEndpoint(int descriptor, string path, int backlog, LocalSocketFile? identity, LocalSocketError error) {
+		if (btrcIpcWinBind((SOCKET)descriptor, path) != 0) {
+			error.code = WSAGetLastError();
+			return -1;
+		}
+		if (listen((SOCKET)descriptor, backlog) != 0) {
+			error.code = WSAGetLastError();
+			if (identity == null) { DeleteFileW(path); }
+			return -1;
+		}
+		return 0;
+	}
+
+	/// The session check of a connected peer.
+	///
+	/// @returns an endpoint kind: 0 OK, 7 foreign peer, 8 system error
+	class int checkPeer(int descriptor, LocalSocketError error) {
+		var foreign = LocalSocketError();
+		unsigned long long process = LocalSocketProvider.peerProcess(descriptor, (uint)PROCESS_DUP_HANDLE, foreign);
+		if (process == 0ULL) {
+			error.code = foreign.code != 0 ? 0 : (int)GetLastError();
+			return foreign.code != 0 ? 7 : 8;
+		}
+		btrcIpcWinCloseHandle(process);
+		return 0;
+	}
+
+	/// Makes a connected session socket nonblocking and opens its peer's
+	/// process for handle duplication.
+	///
+	/// @returns the peer, or null with the error
+	class LocalSocketPeer? peerOpen(int descriptor, LocalSocketError error) {
+		if (!LocalSocketProvider.configure(descriptor)) {
+			error.code = WSAGetLastError();
+			return null;
+		}
+		var foreign = LocalSocketError();
+		return LocalSocketPeer(LocalSocketProvider.peerProcess(descriptor, (uint)PROCESS_DUP_HANDLE, foreign));
+	}
+
+	/// One gathered nonblocking send. Handles travel inside `first` on
+	/// Windows, so `descriptors` is unused.
+	///
+	/// @returns the bytes sent, -2 when the socket takes nothing now, -1 with
+	/// the error
+	class int sendFrame(int descriptor, Span<const uint8_t> first, Span<const uint8_t> second, Span<const int> descriptors, LocalSocketError error) {
+		int? sent = btrcIpcWinSendPieces((SOCKET)descriptor, first, second);
+		if (sent != null) { return sent; }
+		int code = WSAGetLastError();
+		if (code == WSAEWOULDBLOCK || code == WSAEINTR) { return -2; }
+		error.code = code;
+		return -1;
+	}
+
+	/// One nonblocking receive. A reset, shutdown or abort is the end of the
+	/// stream.
+	///
+	/// @returns the bytes read, 0 at the end, -2 when nothing arrived, -1
+	/// with the error
+	class int receiveFrame(int descriptor, Span<uint8_t> buffer, Vector<long long> pending, int room, LocalSocketError error) {
+		int count = recv((SOCKET)descriptor, buffer, 0);
+		if (count >= 0) { return count; }
+		int code = WSAGetLastError();
+		if (code == WSAEWOULDBLOCK || code == WSAEINTR) { return -2; }
+		if (code == WSAECONNRESET || code == WSAESHUTDOWN || code == WSAECONNABORTED) { return 0; }
+		error.code = code;
+		return -1;
+	}
+
+	/// Waits until the socket is readable or writable.
+	///
+	/// @param timeoutMilliseconds a negative value waits without limit
+	/// @returns 1 ready, 0 timed out, -1 with the error
+	class int waitReady(int descriptor, bool writing, int timeoutMilliseconds, LocalSocketError error) {
+		WSAPOLLFD entry[1];
+		entry[0].fd = (SOCKET)descriptor;
+		entry[0].events = (short)(writing ? POLLWRNORM : POLLRDNORM);
+		entry[0].revents = (short)0;
+		int ready = WSAPoll(Span(entry), timeoutMilliseconds < 0 ? -1 : timeoutMilliseconds);
+		if (ready < 0) {
+			error.code = WSAGetLastError();
+			return -1;
+		}
+		if (ready == 0) { return 0; }
+		if (((int)entry[0].revents & POLLNVAL) != 0) {
+			error.code = WSAENOTSOCK;
+			return -1;
+		}
+		return 1;
+	}
+
+	/// Waits on up to 63 sessions and the wake socket.
+	///
+	/// @returns the index of a readable slot, 64 plus the index of a writable
+	/// one, -1 when the time ran out, -2 when woken, -3 on failure
+	class int waitAny(Span<const int> descriptors, unsigned long long writable, int wakeReader, int timeoutMilliseconds) {
+		int count = (int)descriptors.length;
+		if (count < 0 || count >= 64) { return -3; }
+		WSAPOLLFD entries[64];
+		for (int i = 0; i < count; i++) {
+			entries[i].fd = (SOCKET)descriptors.getOr((size_t)i, -1);
+			entries[i].events = (short)(POLLRDNORM | ((writable & (1ULL << i)) != 0ULL ? POLLWRNORM : 0));
+			entries[i].revents = (short)0;
+		}
+		entries[count].fd = (SOCKET)wakeReader;
+		entries[count].events = (short)POLLRDNORM;
+		entries[count].revents = (short)0;
+		int ready = WSAPoll(Span(entries).slice((size_t)0, (size_t)(count + 1)), timeoutMilliseconds < 0 ? -1 : timeoutMilliseconds);
+		if (ready < 0) { return -3; }
+		if (ready == 0) { return -1; }
+		if ((int)entries[count].revents != 0) {
+			uint8_t drained[64];
+			while (recv((SOCKET)wakeReader, Span(drained), 0) > 0) {}
+			return -2;
+		}
+		int errors = POLLERR | POLLHUP | POLLNVAL;
+		for (int i = 0; i < count; i++) {
+			int events = (int)entries[i].revents;
+			if (events == 0) { continue; }
+			if ((events & errors) != 0) { return i; }
+			return (events & POLLWRNORM) != 0 ? 64 + i : i;
+		}
+		return -1;
+	}
+
+	/// Windows has no socketpair: a listener at a fresh temporary path, one
+	/// connection to it, and the path removed at once. Both ends come back
+	/// configured.
+	///
+	/// @returns false with the error
+	class bool openPair(Vector<int> into, LocalSocketError error) {
+		string? directory = GetTempPathW();
+		if (directory == null || directory.length > 60) {
+			error.code = (int)GetLastError();
+			return false;
+		}
+		long long stamp = MonotonicClock.milliseconds();
+		for (int attempt = 0; attempt < 16; attempt++) {
+			string path = f"{directory}btrc-{(uint)GetCurrentProcessId()}-{attempt}-{stamp}.sock";
+			if (path.length >= btrcIpcWinPathCapacity()) {
+				error.code = ERROR_FILENAME_EXCED_RANGE;
+				return false;
+			}
+			int server = LocalSocketProvider.openStream(error);
+			if (server < 0) { return false; }
+			if (LocalSocketProvider.bindEndpoint(server, path, 1, null, error) != 0) {
+				closesocket((SOCKET)server);
+				if (error.code == WSAEADDRINUSE) { continue; }
+				return false;
+			}
+			int client = LocalSocketProvider.openStream(error);
+			int accepted = -1;
+			if (client >= 0 && LocalSocketProvider.connectStart(client, path, error) >= 0) {
+				if (LocalSocketProvider.waitReady(server, false, 5000, error) == 1) {
+					accepted = LocalSocketProvider.acceptPending(server, error);
+					if (accepted >= 0 && !LocalSocketProvider.configure(accepted)) {
+						closesocket((SOCKET)accepted);
+						accepted = -1;
+					}
+				}
+			}
+			closesocket((SOCKET)server);
+			DeleteFileW(path);
+			if (accepted < 0) {
+				if (client >= 0) { closesocket((SOCKET)client); }
+				return false;
+			}
+			error.code = 0;
+			into.push(client);
+			into.push(accepted);
+			return true;
+		}
+		return false;
+	}
+
+	/// A connected socket pair: reader then writer.
+	class bool openWake(Vector<int> into) {
+		var error = LocalSocketError();
+		var pair = Vector<int>();
+		if (!LocalSocketProvider.openPair(pair, error)) { return false; }
+		into.push(pair.get(1));
+		into.push(pair.get(0));
+		return true;
+	}
+
+	/// Wakes a waiter.
+	class void signalWake(int writer) {
+		uint8_t one[1] = {1};
+		send((SOCKET)writer, Span(one), 0);
+	}
+
+	/// Closes a handle a session frame carried.
+	class void closeHandle(long long handle) {
+		if (handle != -1LL && handle != 0LL) { btrcIpcWinCloseHandle((unsigned long long)handle); }
+	}
+
+	/// A copy of one of this process's handles, or -1.
+	class long long duplicateHandle(long long handle) {
+		unsigned long long? copy = btrcIpcWinDuplicateLocal((unsigned long long)handle);
+		return copy == null ? -1LL : (long long)copy;
+	}
+}

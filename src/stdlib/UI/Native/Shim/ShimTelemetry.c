@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware — samples the UI thread's stack from a signal handler and reads thread register state, which no binding can express. */
 #if defined(__linux__) || defined(__ANDROID__)
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE 1

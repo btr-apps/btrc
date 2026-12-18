@@ -1,3 +1,6 @@
+/* btrc-native-justification: hardware — AMidiDevice_fromJava needs the JNI
+ * environment and a Java MidiDevice, and the ports feed the shared C MIDI queue
+ * behind MidiRealtimeQueue's raw storage, neither of which btrc can project. */
 /* AMidi (NDK, API level 29) for the ports and the Java MidiManager, through
  * dev.btrc.media.MidiBridge, for what only it can do: list the devices, open
  * one and say when one arrives or leaves. */

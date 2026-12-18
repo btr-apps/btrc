@@ -1,0 +1,758 @@
+//! The launcher side of a Windows daemon start.
+//!
+//! `SupervisorImage` verifies the supervisor next to the running executable
+//! and keeps the module, every ancestor directory and the image open for as
+//! long as it lives. `SupervisorTransfer` starts that image suspended in a
+//! kill-on-close job, checks that the started process runs the verified
+//! file, and drives INIT, READY, COMMIT and ACK over the bootstrap pipes.
+//!
+//! Before COMMIT, cleanup stops and reaps the whole tree. After COMMIT a
+//! failed write or a missing ACK cannot authorize a replacement, so cleanup
+//! neither stops the supervisor nor waits for it, and the outcome is
+//! indeterminate.
+
+import CommandLine;
+import DaemonProtocol;
+import LaunchError;
+import WideText;
+import Windows.Bootstrap;
+import Windows.ChildLaunch;
+import Windows.DaemonFiles;
+import Windows.Files;
+import Windows.Kernel;
+import Windows.Process;
+
+enum {
+	IMAGE_PROTOCOL = 1,
+	IMAGE_HASH_PAGE = 65536,
+	IMAGE_DIGEST_BYTES = 32,
+	IMAGE_NONCE_BYTES = 32,
+	IMAGE_REVISION = 1306,
+	IMAGE_CRC = 23,
+	IMAGE_LONG_PATH = 206,
+	/// Image path units left for the bootstrap suffix and two handle values.
+	IMAGE_COMMAND_RESERVE = 96
+};
+
+/// A held file and the identity it had when checked.
+class HeldFile {
+	public HANDLE? handle;
+	public FileFacts facts;
+
+	public HeldFile(HANDLE? handle) {
+		self.handle = handle;
+		self.facts = FileFacts();
+	}
+
+	/// A file of `kind` (0 regular, 1 directory), not pending delete.
+	public bool inspect(int kind, LaunchError error) {
+		var facts = Win32.describe(self.handle);
+		if (facts == null) { return error.win32(LAUNCH_STAGE_DIRECTORY, Win32.lastError()); }
+		if (facts.kind != kind || facts.deletePending) { return error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)WIN32_CANT_ACCESS_FILE); }
+		self.facts = facts;
+		return true;
+	}
+
+	/// Still the same object, of the same kind.
+	public bool same(LaunchError error) {
+		var facts = Win32.describe(self.handle);
+		if (facts == null) { return error.win32(LAUNCH_STAGE_DIRECTORY, Win32.lastError()); }
+		if (facts.kind != self.facts.kind || facts.deletePending) { return error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)WIN32_CANT_ACCESS_FILE); }
+		if (!facts.sameFile(self.facts) || facts.reparseTag != self.facts.reparseTag) { return error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)WIN32_FILE_INVALID); }
+		return true;
+	}
+}
+
+/// The build's record of its supervisor companion.
+class DaemonMetadata {
+	public string abi;
+	public uint32_t protocol;
+	public string basename;
+	public Bytes sha256;
+
+	/// The metadata linked into this executable, and this object's target
+	/// ABI. Both are build-time values.
+	class DaemonMetadata current() {
+		var linked = __btrc_windows_daemon_metadata;
+		var metadata = DaemonMetadata();
+		metadata.abi = linked.abi_utf8;
+		metadata.protocol = linked.protocol;
+		metadata.basename = linked.basename_utf8;
+		metadata.sha256 = Bytes.fromSpan(linked.sha256);
+		return metadata;
+	}
+}
+
+class SupervisorImage {
+	private HeldFile module;
+	private HeldFile image;
+	private Vector<HeldFile> chain;
+	public string path;
+	private uint16_t machine;
+	public bool poisoned;
+	public SupervisorTransfer? transfer;
+
+	private SupervisorImage() {
+		self.module = HeldFile(null);
+		self.image = HeldFile(null);
+		self.chain = [];
+		self.path = "";
+		self.machine = (uint16_t)0;
+		self.poisoned = false;
+		self.transfer = null;
+	}
+
+	/// Opens, checks and hashes the supervisor named by the metadata. On
+	/// failure the owner is returned only if a native release failed.
+	class SupervisorImage? verify(LaunchError error) {
+		error.clear();
+		var metadata = DaemonMetadata.current();
+		var image = SupervisorImage();
+		if (image.check(metadata, error)) { return image; }
+		var cleanup = LaunchError();
+		if (image.release(cleanup)) { return null; }
+		error.retain(cleanup.ownership);
+		return image;
+	}
+
+	private bool check(DaemonMetadata metadata, LaunchError error) {
+		if (metadata.protocol != (uint32_t)IMAGE_PROTOCOL || metadata.abi.isEmpty() || metadata.abi != BTRC_WINDOWS_TARGET_ABI) {
+			return error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)IMAGE_REVISION);
+		}
+		var suffix = ".btrc-supervisor.exe";
+		var name = metadata.basename;
+		if (!WindowsPaths.validComponent(name) || name.length <= suffix.length || name.substring(name.length - suffix.length, suffix.length) != suffix) {
+			return error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)WIN32_INVALID_NAME);
+		}
+		if (metadata.sha256.length != IMAGE_DIGEST_BYTES) { return error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)IMAGE_REVISION); }
+		return self.open(name, error) && self.pe(error) && self.hash(metadata.sha256, error) && self.recheck(error);
+	}
+
+	/// Holds this executable, resolves its final path through the held
+	/// handle, then walks and holds each directory down to the sibling.
+	private bool open(string basename, LaunchError error) {
+		var loaded = GetModuleFileNameW(null);
+		if (loaded == null) { return error.win32(LAUNCH_STAGE_DIRECTORY, Win32.lastError()); }
+		self.module.handle = CreateFileW(loaded, FILE_READ_ATTRIBUTES | FILE_READ_DATA | SYNCHRONIZE, FILE_SHARE_READ, null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null);
+		if (self.module.handle == null) { return error.win32(LAUNCH_STAGE_DIRECTORY, Win32.lastError()); }
+		if (!self.module.inspect(0, error)) { return false; }
+		// This object's own machine: an emulated x64 consumer still admits
+		// only its own x64 companion.
+		var machine = SupervisorImage.machineOf(self.module, error);
+		if (machine == null) { return false; }
+		self.machine = machine;
+		var names = WindowsPaths.final(self.module.handle);
+		if (names == null) { return error.win32(LAUNCH_STAGE_DIRECTORY, Win32.lastError()); }
+		int root = WindowsPaths.rootLength(names);
+		int parent = names.length;
+		while (parent > 0 && names[parent - 1] != '\\') { parent--; }
+		if (root <= 0 || parent < root) { return error.refusal(LAUNCH_STAGE_DIRECTORY, (uint32_t)WIN32_INVALID_NAME); }
+		var combined = names.substring(0, parent) + basename;
+		if (WideText.units(combined) + (long)IMAGE_COMMAND_RESERVE >= (long)COMMAND_LINE_UNITS) { return error.refusal(LAUNCH_STAGE_DIRECTORY, (uint32_t)IMAGE_LONG_PATH); }
+		self.path = combined;
+		HANDLE? held = null;
+		int begin = 0;
+		int end = root;
+		while (end <= parent && begin < parent) {
+			var component = combined.substring(begin, end - begin);
+			var opened = held == null
+				? WindowsFiles.openPath(component, FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, false)
+				: WindowsFiles.openAt(held, component, SupervisorImage.plan(true));
+			if (opened.0 != 0) { return DaemonFile.status(error, opened.0, OWNERSHIP_NONE); }
+			var directory = HeldFile(opened.1);
+			self.chain.push(directory);
+			if (!directory.inspect(1, error)) { return false; }
+			begin = held == null ? end : end + 1;
+			held = directory.handle;
+			end = begin;
+			while (end < parent && combined[end] != '\\') { end++; }
+		}
+		var leaf = WindowsFiles.openAt(held, basename, SupervisorImage.plan(false));
+		if (leaf.0 != 0) { return DaemonFile.status(error, leaf.0, OWNERSHIP_NONE); }
+		self.image.handle = leaf.1;
+		return self.image.inspect(0, error);
+	}
+
+	private class OpenPlan plan(bool directory) {
+		var plan = OpenPlan();
+		plan.shape = directory ? SHAPE_DIRECTORY : SHAPE_FILE;
+		plan.access = directory ? FILE_TRAVERSE : FILE_READ_DATA;
+		plan.share = FILE_SHARE_READ | (directory ? FILE_SHARE_WRITE : 0u);
+		plan.disposition = FILE_OPEN;
+		plan.create = false;
+		plan.directory = directory;
+		return plan;
+	}
+
+	private class Bytes? readExact(HeldFile file, uint64_t offset, int size, LaunchError error) {
+		var bytes = Bytes.zeros(size);
+		var count = Win32.readAt(file.handle, offset, bytes.asSpan());
+		if (count < 0L) {
+			error.win32(LAUNCH_STAGE_REFUSED, (uint32_t)(-count));
+			return null;
+		}
+		if (count != (long)size) {
+			error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)WIN32_BAD_EXE_FORMAT);
+			return null;
+		}
+		return bytes;
+	}
+
+	/// The COFF machine of a PE32+ executable, checked like the loader's
+	/// preflight: DOS offset, signature, executable and not a DLL, and an
+	/// optional header that fits the file.
+	private class uint16_t? machineOf(HeldFile file, LaunchError error) {
+		var dos = SupervisorImage.readExact(file, 0ULL, 64, error);
+		if (dos == null) { return null; }
+		var offset = dos.readU32LE(60);
+		var size = file.facts.size;
+		if (dos.get(0) != (uint8_t)'M' || dos.get(1) != (uint8_t)'Z' || offset < 64u || offset > 0x100000u || (uint64_t)offset + 26ULL > size) {
+			error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)WIN32_BAD_EXE_FORMAT);
+			return null;
+		}
+		var header = SupervisorImage.readExact(file, (uint64_t)offset, 26, error);
+		if (header == null) { return null; }
+		var optional = (uint32_t)header.readU16LE(20);
+		var flags = (uint32_t)header.readU16LE(22);
+		if (header.readU32LE(0) != 0x4550u || optional < 112u || (uint64_t)offset + 24ULL + (uint64_t)optional > size
+			|| (flags & 2u) == 0u || (flags & 0x2000u) != 0u || header.readU16LE(24) != (uint16_t)0x20B) {
+			error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)WIN32_BAD_EXE_FORMAT);
+			return null;
+		}
+		return header.readU16LE(4);
+	}
+
+	private bool pe(LaunchError error) {
+		var machine = SupervisorImage.machineOf(self.image, error);
+		if (machine == null) { return false; }
+		if (machine != self.machine) { return error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)WIN32_BAD_EXE_FORMAT); }
+		return true;
+	}
+
+	/// SHA-256 of the held image, compared in constant time. The provider
+	/// and hash objects are closed before the comparison; a failed close
+	/// poisons the owner.
+	private bool hash(Bytes expected, LaunchError error) {
+		var provider = BCryptOpenAlgorithmProvider(BCRYPT_SHA256_ALGORITHM, null, 0u);
+		if (provider.0 < 0) { return error.fail(LAUNCH_STAGE_REFUSED, LAUNCH_DOMAIN_NTSTATUS, (uint32_t)provider.0); }
+		var created = BCryptCreateHash(provider.1, Span<uint8_t>(), Span<const uint8_t>(), 0u);
+		bool ok = created.0 >= 0 ? self.digest(created.1, expected, error) : error.fail(LAUNCH_STAGE_REFUSED, LAUNCH_DOMAIN_NTSTATUS, (uint32_t)created.0);
+		if (created.0 >= 0) {
+			var destroyed = BCryptDestroyHash(created.1);
+			if (destroyed < 0) {
+				self.poisoned = true;
+				return error.fail(LAUNCH_STAGE_REFUSED, LAUNCH_DOMAIN_NTSTATUS, (uint32_t)destroyed);
+			}
+		}
+		var closed = BCryptCloseAlgorithmProvider(provider.1, 0u);
+		if (closed < 0) {
+			self.poisoned = true;
+			return error.fail(LAUNCH_STAGE_REFUSED, LAUNCH_DOMAIN_NTSTATUS, (uint32_t)closed);
+		}
+		return ok;
+	}
+
+	private bool digest(BCRYPT_HASH_HANDLE hasher, Bytes expected, LaunchError error) {
+		var page = Bytes.zeros(IMAGE_HASH_PAGE);
+		uint64_t offset = 0ULL;
+		while (true) {
+			var count = Win32.readAt(self.image.handle, offset, page.asSpan());
+			if (count < 0L) { return error.win32(LAUNCH_STAGE_REFUSED, (uint32_t)(-count)); }
+			if (count == 0L) { break; }
+			var status = BCryptHashData(hasher, page.asConstSpan().slice((size_t)0, (size_t)count), 0u);
+			if (status < 0) { return error.fail(LAUNCH_STAGE_REFUSED, LAUNCH_DOMAIN_NTSTATUS, (uint32_t)status); }
+			offset += (uint64_t)count;
+		}
+		page.wipe();
+		var digest = Bytes.zeros(IMAGE_DIGEST_BYTES);
+		var finished = BCryptFinishHash(hasher, digest.asSpan(), 0u);
+		if (finished < 0) { return error.fail(LAUNCH_STAGE_REFUSED, LAUNCH_DOMAIN_NTSTATUS, (uint32_t)finished); }
+		if (!DaemonCodec.bytesMatch(digest, expected)) { return error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)IMAGE_CRC); }
+		return true;
+	}
+
+	public bool recheck(LaunchError error) {
+		if (!self.module.same(error) || !self.image.same(error)) { return false; }
+		for (var directory in self.chain) {
+			if (!directory.same(error)) { return false; }
+		}
+		return true;
+	}
+
+	/// The started process must run the very file that was verified: a
+	/// path reopen can race a replacement, so both live identities compare.
+	public bool matches(HANDLE observed, LaunchError error) {
+		var expected = Win32.describe(self.image.handle);
+		var actual = Win32.describe(observed);
+		if (expected == null || actual == null) { return error.win32(LAUNCH_STAGE_DIRECTORY, Win32.lastError()); }
+		if (expected.kind != 0 || actual.kind != 0 || expected.deletePending || actual.deletePending || !expected.sameFile(actual) || expected.reparseTag != actual.reparseTag) {
+			return error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)WIN32_FILE_INVALID);
+		}
+		return true;
+	}
+
+	/// Closes any transfer, then the image, each directory and the module.
+	/// An uncertain release keeps everything and forbids a second attempt.
+	public bool release(LaunchError error) {
+		if (self.transfer != null) {
+			if (self.transfer.poisoned) { return self.refusePoisoned(error); }
+			if (!self.transfer.close(Win32.deadline(1ULL), error)) { return false; }
+			self.transfer = null;
+		}
+		if (self.poisoned) { return self.refusePoisoned(error); }
+		self.poisoned = true;
+		var cleanup = LaunchError();
+		if (!Win32.close(self.image.handle, cleanup, LAUNCH_STAGE_DIRECTORY)) { return self.lost(error, cleanup); }
+		self.image.handle = null;
+		while (!self.chain.isEmpty()) {
+			if (!Win32.close(self.chain.get(self.chain.length - 1).handle, cleanup, LAUNCH_STAGE_DIRECTORY)) { return self.lost(error, cleanup); }
+			self.chain.remove(self.chain.length - 1);
+		}
+		if (!Win32.close(self.module.handle, cleanup, LAUNCH_STAGE_DIRECTORY)) { return self.lost(error, cleanup); }
+		self.module.handle = null;
+		return true;
+	}
+
+	private bool lost(LaunchError error, LaunchError cleanup) {
+		error.absorb(cleanup);
+		error.retain(OWNERSHIP_POISONED);
+		return false;
+	}
+
+	private bool refusePoisoned(LaunchError error) {
+		error.retain(OWNERSHIP_POISONED);
+		return error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)WIN32_INVALID_HANDLE);
+	}
+
+	/// Starts the supervisor and completes the handshake within
+	/// `budget` ms. Returns the outcome, the supervisor's pid and whether
+	/// it inherited this process's job lifetime.
+	@blocking(spawn)
+	public (DaemonOutcome, uint32_t, uint32_t) start(DaemonStartup startup, LaunchCommandSpec command, Bytes token, uint64_t budget, LaunchError error) {
+		error.clear();
+		var failed = (DAEMON_FAILED_BEFORE_COMMIT, 0u, 0u);
+		if (token.length != DAEMON_TOKEN_BYTES) {
+			error.argument(LAUNCH_STAGE_VALIDATION);
+			error.retain(OWNERSHIP_RETAINED);
+			return failed;
+		}
+		if (self.poisoned || self.transfer != null) {
+			error.refusal(LAUNCH_STAGE_VALIDATION, (uint32_t)WIN32_INVALID_STATE);
+			error.retain(self.poisoned || (self.transfer != null && self.transfer.poisoned) ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED);
+			return failed;
+		}
+		var now = GetTickCount64();
+		if (budget == 0ULL || budget >= 0xffffffffffffffffULL - now) {
+			error.argument(LAUNCH_STAGE_VALIDATION);
+			error.retain(OWNERSHIP_RETAINED);
+			return failed;
+		}
+		var deadline = now + budget;
+		var session = LauncherSession(startup, token);
+		var outcome = DAEMON_FAILED_BEFORE_COMMIT;
+		uint32_t pid = 0u;
+		uint32_t lifetime = 0u;
+		var ok = session.snapshot(command, budget, error) && self.recheck(error);
+		if (ok) {
+			var nonces = Bytes.zeros(IMAGE_NONCE_BYTES);
+			if (BCryptGenRandom(null, nonces.asSpan(), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+				ok = error.fail(LAUNCH_STAGE_REFUSED, LAUNCH_DOMAIN_NTSTATUS, Win32.lastError());
+			} else {
+				self.transfer = SupervisorTransfer.open(self, nonces, deadline, error);
+				ok = self.transfer != null && !error.failed();
+			}
+			nonces.wipe();
+		}
+		if (ok) {
+			pid = self.transfer.pid;
+			lifetime = self.transfer.lifetime;
+			var exchanged = session.exchange(self.transfer, deadline, error);
+			outcome = exchanged.0;
+			ok = exchanged.1;
+		}
+		session.close();
+		if (self.transfer != null) {
+			var cleanup = LaunchError();
+			if (self.transfer.close(deadline, cleanup)) {
+				self.transfer = null;
+			} else {
+				if (ok || cleanup.poisoned()) {
+					error.clear();
+					error.absorb(cleanup);
+				}
+				ok = false;
+			}
+		}
+		if (ok && GetTickCount64() >= deadline) { ok = error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT); }
+		if (ok) {
+			error.clear();
+			return (DAEMON_CONFIRMED, pid, lifetime);
+		}
+		error.retain(self.transfer != null && self.transfer.poisoned ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED);
+		return (outcome, pid, lifetime);
+	}
+}
+
+/// The command half of a daemon start: what the supervisor will run.
+class LaunchCommandSpec {
+	public string executable;
+	public Vector<string> arguments;
+	public string? cwd;
+	public Vector<string> overrides;
+	public Vector<string> unsets;
+
+	public LaunchCommandSpec(string executable, Vector<string> arguments) {
+		self.executable = executable;
+		self.arguments = arguments;
+		self.cwd = null;
+		self.overrides = [];
+		self.unsets = [];
+	}
+}
+
+/// The launcher's handshake state for one start.
+class LauncherSession {
+	private DaemonStartup startup;
+	private Bytes token;
+	private StartupSnapshot? snapshotted;
+	private DaemonHandshake handshake;
+	private bool committed;
+
+	public LauncherSession(DaemonStartup startup, Bytes token) {
+		self.startup = startup;
+		self.token = token;
+		self.snapshotted = null;
+		self.handshake = DaemonHandshake();
+		self.committed = false;
+	}
+
+	/// The daemon supplies its own NUL input and verified append log, so
+	/// only the command, its directory and environment are snapshotted.
+	public bool snapshot(LaunchCommandSpec command, uint64_t budget, LaunchError error) {
+		self.startup.token = self.token;
+		self.startup.remainingStartupMs = budget;
+		self.startup.executable = command.executable;
+		self.startup.arguments = command.arguments;
+		self.snapshotted = StartupSnapshot.open(self.startup, command.overrides, command.unsets, command.cwd, error);
+		return self.snapshotted != null;
+	}
+
+	/// INIT, READY, COMMIT, ACK, then the control record check. From
+	/// COMMIT on the outcome is indeterminate unless everything succeeds.
+	public (DaemonOutcome, bool) exchange(SupervisorTransfer transfer, uint64_t deadline, LaunchError error) {
+		var before = DAEMON_FAILED_BEFORE_COMMIT;
+		var startup = self.snapshotted.startup;
+		startup.lifetime = transfer.lifetime;
+		if (!self.handshake.start(DAEMON_LAUNCHER, transfer.pid, transfer.lifetime, self.token)) {
+			error.refusal(LAUNCH_STAGE_VALIDATION, (uint32_t)WIN32_INVALID_DATA);
+			return (before, false);
+		}
+		if (!transfer.resume(error)) { return (before, false); }
+		if (!BootstrapChannel.sendInit(transfer.request, self.handshake, startup, deadline, error)) { return (before, false); }
+		if (!self.receive(transfer, deadline, error)) { return (before, false); }
+		if (!transfer.beginCommit(deadline, error)) { return (before, false); }
+		var unknown = DAEMON_INDETERMINATE;
+		var commit = self.handshake.commit();
+		var sent = BootstrapChannel.sendSignal(transfer.request, self.handshake, commit, deadline, error);
+		commit.wipe();
+		if (!sent) { return (unknown, false); }
+		self.committed = true;
+		if (!self.receive(transfer, deadline, error)) { return (unknown, false); }
+		if (GetTickCount64() >= deadline) {
+			error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT);
+			return (unknown, false);
+		}
+		var record = DaemonFiles.recordOpen(startup.controlPath, self.token, transfer.pid, error);
+		if (record.tag == RecordOpen.Verified) { transfer.record = record.data.Verified.file; }
+		if (record.tag == RecordOpen.Retained) { transfer.record = record.data.Retained.file; }
+		if (record.tag != RecordOpen.Verified) { return (unknown, false); }
+		if (GetTickCount64() >= deadline) {
+			error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT);
+			return (unknown, false);
+		}
+		self.handshake.markRecordVerified();
+		if (self.handshake.outcome() != DAEMON_CONFIRMED) {
+			error.refusal(LAUNCH_STAGE_PIPE, (uint32_t)WIN32_INVALID_DATA);
+			return (unknown, false);
+		}
+		return (unknown, true);
+	}
+
+	private bool receive(SupervisorTransfer transfer, uint64_t deadline, LaunchError error) {
+		var message = BootstrapChannel.receive(transfer.reply, self.handshake, deadline, error);
+		if (message == null) { return false; }
+		message.release();
+		return true;
+	}
+
+	public void close() {
+		self.snapshotted?.close();
+		self.snapshotted = null;
+		self.handshake.wipe();
+		self.startup.wipe();
+	}
+}
+
+/// A suspended supervisor in its job, and the bootstrap pipes to it.
+class SupervisorTransfer {
+	private BootstrapPipe? childRequest;
+	private BootstrapPipe? childReply;
+	public BootstrapPipe? request;
+	public BootstrapPipe? reply;
+	private WosProcess? process;
+	private HANDLE? job;
+	public DaemonFile? record;
+	private uint64_t deadline;
+	public uint32_t pid;
+	public uint32_t lifetime;
+	private bool assigned;
+	private bool resumed;
+	private bool committed;
+	private bool terminated;
+	public bool poisoned;
+
+	private SupervisorTransfer(uint64_t deadline) {
+		self.childRequest = null;
+		self.childReply = null;
+		self.request = null;
+		self.reply = null;
+		self.process = null;
+		self.job = null;
+		self.record = null;
+		self.deadline = deadline;
+		self.pid = 0u;
+		self.lifetime = 0u;
+		self.assigned = false;
+		self.resumed = false;
+		self.committed = false;
+		self.terminated = false;
+		self.poisoned = false;
+	}
+
+	private bool invalid(LaunchError error) {
+		error.retain(self.poisoned ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED);
+		return error.refusal(LAUNCH_STAGE_VALIDATION, (uint32_t)WIN32_INVALID_STATE);
+	}
+
+	/// Closes a handle this transfer owns. A failed close poisons it and
+	/// replaces any earlier diagnostic.
+	private bool drop(HANDLE? handle, LaunchError error) {
+		var cleanup = LaunchError();
+		if (Win32.close(handle, cleanup, LAUNCH_STAGE_CREATE)) { return true; }
+		self.poisoned = true;
+		error.clear();
+		error.absorb(cleanup);
+		error.retain(OWNERSHIP_POISONED);
+		return false;
+	}
+
+	/// Creates both pipe pairs, spawns the image suspended, assigns it and
+	/// checks its image. On failure the transfer is returned with the error
+	/// set only when cleanup left something live.
+	class SupervisorTransfer? open(SupervisorImage image, Bytes nonces, uint64_t deadline, LaunchError error) {
+		if (GetTickCount64() >= deadline) {
+			error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT);
+			return null;
+		}
+		var state = SupervisorTransfer(deadline);
+		var ok = state.prepare(image, nonces, error);
+		if (ok && GetTickCount64() >= deadline) { ok = error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT); }
+		if (ok) { return state; }
+		var cleanup = LaunchError();
+		if (state.close(deadline, cleanup)) { return null; }
+		error.retain(cleanup.ownership);
+		return state;
+	}
+
+	private bool prepare(SupervisorImage image, Bytes nonces, LaunchError error) {
+		// The supervisor reads requests; the launcher reads replies. Each
+		// pair publishes both ends even on failure, for close to release.
+		var requestPair = BootstrapEndpoints.pair(nonces.slice(0, 16), error);
+		self.childRequest = requestPair.reader;
+		self.request = requestPair.writer;
+		if (error.failed()) { return false; }
+		var replyPair = BootstrapEndpoints.pair(nonces.slice(16, 32), error);
+		self.reply = replyPair.reader;
+		self.childReply = replyPair.writer;
+		if (error.failed()) { return false; }
+		self.job = Jobs.create(true, error);
+		if (self.job == null) { return false; }
+		var inJob = Jobs.inJob();
+		if (inJob == null) { return error.win32(LAUNCH_STAGE_JOB, Win32.lastError()); }
+		// The supervisor gets NUL streams; it opens its own log after INIT.
+		Vector<HANDLE?> nulls = [LaunchPipes.standard(0, false), LaunchPipes.standard(1, false), LaunchPipes.standard(2, false)];
+		bool started = nulls.get(0) != null && nulls.get(1) != null && nulls.get(2) != null;
+		if (!started) {
+			error.win32(LAUNCH_STAGE_STDIO, Win32.lastError());
+		} else {
+			started = self.spawn(image, nulls, inJob, error);
+		}
+		for (var handle in nulls) {
+			if (!self.drop(handle, error)) { return false; }
+		}
+		if (!started) { return false; }
+		var child = self.process.pid;
+		if (!DaemonCodec.validPid(child)) { return self.invalid(error); }
+		var inherited = IsProcessInJob(self.process.process, null);
+		if (inherited.0 == 0) { return error.win32(LAUNCH_STAGE_JOB, Win32.lastError()); }
+		self.pid = child;
+		self.lifetime = inherited.1 != 0 ? 1u : 0u;
+		if (AssignProcessToJobObject(self.job, self.process.process) == 0) { return error.win32(LAUNCH_STAGE_ASSIGN, Win32.lastError()); }
+		self.assigned = true;
+		var observed = SupervisorTransfer.observe(self.process.process);
+		if (observed == null) { return error.win32(LAUNCH_STAGE_REFUSED, Win32.lastError()); }
+		var matched = image.matches(observed, error);
+		if (!self.drop(observed, error) || !matched) { return false; }
+		var cleanup = LaunchError();
+		if (!self.childRequest.close(self.deadline, cleanup)) { return self.pipeLost(cleanup, error); }
+		self.childRequest = null;
+		if (!self.childReply.close(self.deadline, cleanup)) { return self.pipeLost(cleanup, error); }
+		self.childReply = null;
+		return true;
+	}
+
+	/// Spawns suspended with breakaway when this process is in a job. If
+	/// the parent job forbids breakaway, retries without it, but only when
+	/// no child was created.
+	private bool spawn(SupervisorImage image, Vector<HANDLE?> nulls, bool breakaway, LaunchError error) {
+		var request = SpawnRequest(image.path, "");
+		request.sources = [nulls.get(0), nulls.get(1), nulls.get(2), self.childRequest.handle, self.childReply.handle];
+		request.detached = true;
+		request.breakaway = breakaway;
+		request.bootstrap = true;
+		self.process = ProcessSpawner.spawn(request, error);
+		if (self.process == null && breakaway && error.domain == LAUNCH_DOMAIN_WIN32 && error.code == (uint32_t)WIN32_ACCESS_DENIED && !error.poisoned()) {
+			error.clear();
+			request.breakaway = false;
+			self.process = ProcessSpawner.spawn(request, error);
+		}
+		if (error.poisoned()) { self.poisoned = true; }
+		return self.process != null;
+	}
+
+	/// Opens the file the started process runs, by its resolved path.
+	private class HANDLE? observe(HANDLE process) {
+		var path = QueryFullProcessImageNameW(process, (DWORD)0);
+		if (path == null) { return null; }
+		return CreateFileW(path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null);
+	}
+
+	private bool pipeLost(LaunchError cleanup, LaunchError error) {
+		if (cleanup.poisoned()) { self.poisoned = true; }
+		error.clear();
+		error.absorb(cleanup);
+		return false;
+	}
+
+	public bool resume(LaunchError error) {
+		if (self.poisoned || self.resumed || self.terminated || !self.assigned || self.childRequest != null || self.childReply != null) { return self.invalid(error); }
+		if (GetTickCount64() >= self.deadline) {
+			error.retain(OWNERSHIP_RETAINED);
+			return error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT);
+		}
+		if (ResumeThread(self.process.thread) == (DWORD)0xffffffffu) {
+			error.retain(OWNERSHIP_RETAINED);
+			return error.win32(LAUNCH_STAGE_RESUME, Win32.lastError());
+		}
+		self.resumed = true;
+		if (!self.drop(self.process.thread, error)) { return false; }
+		self.process.thread = null;
+		return true;
+	}
+
+	/// Clears kill-on-close so the committed supervisor outlives the job.
+	public bool beginCommit(uint64_t deadline, LaunchError error) {
+		if (self.poisoned || !self.resumed || self.terminated || self.committed) { return self.invalid(error); }
+		var now = GetTickCount64();
+		if (now >= deadline || now >= self.deadline) {
+			error.retain(OWNERSHIP_RETAINED);
+			return error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT);
+		}
+		var cleared = LaunchError();
+		if (!Jobs.limit(self.job, false, cleared)) {
+			error.retain(OWNERSHIP_RETAINED);
+			return error.win32(LAUNCH_STAGE_JOB, cleared.code);
+		}
+		self.committed = true;
+		return true;
+	}
+
+	private bool stop(LaunchError error) {
+		if (self.process?.process == null || self.terminated) { return true; }
+		var stopped = self.assigned ? TerminateJobObject(self.job, 1u) : TerminateProcess(self.process.process, 1u);
+		if (stopped == 0) {
+			var failure = Win32.lastError();
+			if (Win32.wait(self.process.process, 0u) != WAIT_SIGNALED) {
+				error.retain(self.poisoned ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED);
+				return error.win32(LAUNCH_STAGE_TERMINATE, failure);
+			}
+		}
+		self.terminated = true;
+		return true;
+	}
+
+	/// Before COMMIT: stop the tree and reap it. After COMMIT: neither.
+	/// Then the pipes, the record and the job, in that order.
+	public bool close(uint64_t deadline, LaunchError error) {
+		if (!self.committed && !self.stop(error)) { return false; }
+		if (self.poisoned) { return self.invalid(error); }
+		if (!self.committed && self.process?.process != null) {
+			var waited = Win32.wait(self.process.process, Win32.remaining(deadline));
+			if (waited != WAIT_SIGNALED) {
+				error.retain(OWNERSHIP_RETAINED);
+				return waited == WAIT_EXPIRED ? error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT) : error.win32(LAUNCH_STAGE_WAIT, Win32.lastError());
+			}
+		}
+		if (self.process != null) {
+			if (!self.drop(self.process.thread, error)) { return false; }
+			self.process.thread = null;
+			if (!self.drop(self.process.process, error)) { return false; }
+			self.process = null;
+		}
+		if (!self.committed && self.assigned) {
+			while (true) {
+				var active = Jobs.active(self.job);
+				if (active < 0L) {
+					error.retain(OWNERSHIP_RETAINED);
+					return error.win32(LAUNCH_STAGE_JOB, Win32.lastError());
+				}
+				if (active == 0L) { break; }
+				var remaining = Win32.remaining(deadline);
+				if (remaining == 0u) {
+					error.retain(OWNERSHIP_RETAINED);
+					return error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT);
+				}
+				Sleep(remaining < 10u ? remaining : 10u);
+			}
+		}
+		if (!self.closePipe(self.childRequest, deadline, error)) { return false; }
+		self.childRequest = null;
+		if (!self.closePipe(self.childReply, deadline, error)) { return false; }
+		self.childReply = null;
+		if (!self.closePipe(self.request, deadline, error)) { return false; }
+		self.request = null;
+		if (!self.closePipe(self.reply, deadline, error)) { return false; }
+		self.reply = null;
+		if (self.record != null) {
+			var recorded = LaunchError();
+			if (!DaemonFiles.close(self.record, recorded)) {
+				if (recorded.poisoned()) { self.poisoned = true; }
+				error.clear();
+				error.absorb(recorded);
+				error.retain(self.poisoned ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED);
+				return false;
+			}
+			self.record = null;
+		}
+		if (!self.drop(self.job, error)) { return false; }
+		self.job = null;
+		return true;
+	}
+
+	private bool closePipe(BootstrapPipe? pipe, uint64_t deadline, LaunchError error) {
+		if (pipe == null) { return true; }
+		var cleanup = LaunchError();
+		if (pipe.close(deadline, cleanup)) { return true; }
+		return self.pipeLost(cleanup, error);
+	}
+}

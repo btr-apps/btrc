@@ -8,6 +8,8 @@ import ../syntax/Identity.btrc;
 import ./HostedAbi.btrc;
 import ./Models.btrc;
 import ../frontend/Protected.btrc;
+import ../ir/runtime/Primitives.btrc;
+import ./Operators.btrc;
 import ./Types.btrc;
 
 class UnsafeSource {
@@ -65,7 +67,7 @@ class UnsafeSource {
 			if (dec.name != "unsafe") { continue; }
 			string file = self.declaringFile(owner);
 			if (self.inStandardLibrary(owner, file)) { FeDiagnosticSources.fail("@unsafe is forbidden in the standard library", dec.line, dec.col); }
-			if (self.protection.contains(file)) { FeDiagnosticSources.fail("@unsafe is forbidden in protected code", dec.line, dec.col); }
+			if (self.analyzed.runtimePrimitives || self.protection.contains(file)) { FeDiagnosticSources.fail("@unsafe is forbidden in protected code", dec.line, dec.col); }
 			if (!self.unsafeEnabled) { FeDiagnosticSources.fail("@unsafe requires --unsafe", dec.line, dec.col); }
 			if (!UnsafeSource.allowedTarget(owner, target)) {
 				FeDiagnosticSources.fail("@unsafe applies only to functions and methods", dec.line, dec.col);
@@ -84,6 +86,57 @@ class UnsafeSource {
 			(method != null && method.genericParams().contains(typeExpr.base))) { return false; }
 		Node? resolved = SemanticTypeSystem.resolveOuterTypedefType(typeExpr, self.analyzed.typedefTable);
 		return SemanticTypeSystem.rawPointerValue(resolved, self.analyzed);
+	}
+
+	/* Whether a bootstrap source is a provider the compiler itself owns. The
+	 * resolved file must be inside the resolved runtime root beside the SDK,
+	 * and the spelled file inside either spelling of it, so a link into the
+	 * tree or out of it never gains the privilege. No flag, manifest or
+	 * generator switch can widen the root. */
+	class bool runtimeProvider(string file, string sdkDirectory) {
+		if (file.isEmpty() || sdkDirectory.isEmpty() || (file.startsWith("<") && file.endsWith(">"))) { return false; }
+		FeSourcePathPolicy paths = FeSourcePathPolicy();
+		string root = paths.join(paths.directoryName(paths.identity(sdkDirectory)), "runtime");
+		string canonicalRoot = paths.identity(root);
+		if (!FeSourcePathPolicy.rootOwns(paths.identity(file), canonicalRoot)) { return false; }
+		string lexical = paths.absolute(file);
+		return FeSourcePathPolicy.rootOwns(lexical, paths.absolute(root)) || FeSourcePathPolicy.rootOwns(lexical, canonicalRoot);
+	}
+
+	private bool threadLocalPayload(Node payload) {
+		if (payload.isArray || payload.genericArgs().length > 0) { return false; }
+		if (RuntimePrimitives.isHandle(payload.base)) { return payload.pointerDepth == (payload.isNullable ? 1 : 0); }
+		return NumericSemantics.isType(payload, self.analyzed);
+	}
+
+	/* Admit the typed runtime primitives only in a compiler runtime provider.
+	 * No flag, path, manifest or generator switch grants raw pointers there.
+	 * A provider gets typed handles instead, and every other source neither. */
+	private void checkPrimitive(Node node, Node? threadLocalType) {
+		string base = node.base;
+		bool provider = self.analyzed.runtimePrimitives;
+		if (base == "__fn_ptr" && provider) {
+			// The parser already folded CFunction here. Only CallbackRef, which
+			// this pass rewrites before reaching its children, is a provider callback.
+			FeDiagnosticSources.fail(RuntimePrimitives.callbackSpelling(), node.line, node.col);
+		}
+		if (!RuntimePrimitives.isType(base) || self.analyzed.declaresTypeName(base)) { return; }
+		if (!provider) { FeDiagnosticSources.fail(RuntimePrimitives.privilege(base), node.line, node.col); }
+		if (base == "CallbackRef") {
+			if (node.genericArgs().length == 0) { FeDiagnosticSources.fail("CallbackRef<R, ...> requires a result type", node.line, node.col); }
+			// One C function word, with the same call, null and comparison rules
+			// as CFunction. Raw argument spellings fail as the walk reaches them.
+			node.base = "__fn_ptr";
+		} else if (base == "ThreadLocal") {
+			if (threadLocalType == null || threadLocalType != node || node.pointerDepth > 0 || node.isArray) {
+				FeDiagnosticSources.fail(RuntimePrimitives.threadLocalPlacement(), node.line, node.col);
+			}
+			if (node.genericArgs().length != 1 || !self.threadLocalPayload(node.genericArgs().get(0))) {
+				FeDiagnosticSources.fail(RuntimePrimitives.threadLocalPayload(), node.line, node.col);
+			}
+		} else if (node.genericArgs().length > 0) {
+			FeDiagnosticSources.fail(f"Type '{base}' expects 0 generic argument(s) but got {node.genericArgs().length}", node.line, node.col);
+		}
 	}
 
 	// Binding projection permits ABI types only. It cannot grant an unsafe
@@ -107,6 +160,11 @@ class UnsafeSource {
 			if (owner.name == "unsafe" && (owner.kind == NK_ANNOTATION_DECL || (owner.kind == NK_CLASS_DECL && owner.isAspect))) {
 				FeDiagnosticSources.fail("Cannot redeclare built-in annotation @unsafe", owner.line, owner.col);
 			}
+			if (self.analyzed.runtimePrimitives && RuntimePrimitives.isType(owner.name)) {
+				FeDiagnosticSources.fail(RuntimePrimitives.redeclared(owner.name), owner.line, owner.col);
+			}
+			// A thread-local is file-scope storage. No other position may spell it.
+			Node? threadLocalType = owner.kind == NK_VAR_DECL_STMT ? owner.type : null;
 			/* Each scope lasts until the worklist returns to its sibling.
 			 * Escaping lambdas never inherit an enclosing permission. */
 			int rawScope = -1;
@@ -122,6 +180,12 @@ class UnsafeSource {
 				if (node.kind == NK_METHOD_DECL) { methodScope = pending.length; method = node; }
 				if (node.decoratorsStorage != null && self.checkDecorators(owner, node)) { rawScope = pending.length; }
 				if (node.kind == NK_LAMBDA_EXPR && lambdaScope < 0) { lambdaScope = pending.length; }
+				if (node.kind == NK_TYPE_EXPR) {
+					self.checkPrimitive(node, threadLocalType);
+				} else if (node.kind == NK_FIELD_ACCESS_EXPR && !self.analyzed.runtimePrimitives && RuntimePrimitives.staticAllocation(node, self.analyzed.declaresTypeName("NativeBlock"))) {
+					// The one primitive a source can reach without spelling its type.
+					FeDiagnosticSources.fail(RuntimePrimitives.privilege("NativeBlock"), node.line, node.col);
+				}
 				if (rawScope < 0 || lambdaScope >= 0) {
 					if ((node.kind == NK_TYPE_EXPR && self.rawSpelling(node, owner, method)) ||
 						(node.kind == NK_UNARY_EXPR && (node.op == "*" || node.op == "&"))) {

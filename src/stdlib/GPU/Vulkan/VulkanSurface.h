@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — creates window-system surfaces and swapchains through loader-resolved Vulkan extension entry points. */
 /* Surfaces of the btrc Vulkan backend: a VkSurfaceKHR over a window system
  * object and the swapchain presented to it.
  *

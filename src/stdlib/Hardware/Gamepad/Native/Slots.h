@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the slot table record Apple/GameController.m fills under its lock. */
 #ifndef BTRC_STDLIB_GAMEPAD_SLOTS_H
 #define BTRC_STDLIB_GAMEPAD_SLOTS_H
 

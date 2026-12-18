@@ -1,4 +1,7 @@
-/* The CUDA backend of the btrc GPU driver: `btrc_gpu_cuda_driver`.
+/* btrc-native-justification: abi — the NVIDIA driver library is loaded at run
+ * time and its entry points are function pointers that safe btrc cannot call.
+ *
+ * The CUDA backend of the btrc GPU driver: `btrc_gpu_cuda_driver`.
  *
  * Compute only. The NVIDIA driver library is loaded at run time and every
  * entry point is declared by hand in CudaApi.h, so building this unit needs
@@ -9,10 +12,9 @@
  *
  *   Context.  A device uses the CUDA device's primary context, pushed around
  *             every call and popped before returning, so no thread owns a
- *             device (design decision 20). The primary context is also the
- *             one cuBLAS and NCCL use, which is why the backend does not
- *             create a context of its own.
- *   Streams.  Kernels, device-to-device copies and cuBLAS run in command
+ *             device (design decision 20). The backend does not create a
+ *             context of its own.
+ *   Streams.  Kernels and device-to-device copies run in command
  *             order on the device's compute stream. Copies between pinned
  *             host memory and device memory run on a second, transfer stream
  *             and are ordered against the compute stream with events only
@@ -120,7 +122,6 @@ static bool cudaResolve(void* library, const char* name, void* api, size_t offse
 /* Only platform and ABI operations cross this boundary. The generated
  * policy owns the memory pool, replay, dependencies and fence lifetime. */
 static BtrcCudaApi cuda;
-static BtrcCublasApi cublas;
 static CudaMutex cudaGlobalMutex = CUDA_MUTEX_INITIALIZER;
 static BtrcGpuDevice* cudaDevices;
 
@@ -180,9 +181,6 @@ static void cudaUnlockDevices(void) { cudaMutexUnlock(&cudaGlobalMutex); }
 #define cudaElapsed cuda.cuEventElapsedTime
 #define cudaGetKernel cuda.cuModuleGetFunction
 #define cudaUnload cuda.cuModuleUnload
-#define cudaNewBlas cublas.cublasCreate
-#define cudaBlasStream cublas.cublasSetStream
-#define cudaDestroyBlas cublas.cublasDestroy
 #include "../../../runtime/gpu/DriverDiagnostics.generated.h"
 #include "CudaPolicy.generated.h"
 #undef cudaReportError
@@ -216,9 +214,6 @@ static void cudaUnlockDevices(void) { cudaMutexUnlock(&cudaGlobalMutex); }
 #undef cudaElapsed
 #undef cudaGetKernel
 #undef cudaUnload
-#undef cudaNewBlas
-#undef cudaBlasStream
-#undef cudaDestroyBlas
 
 _Static_assert((int)CUDA_ERROR_OUT_OF_MEMORY == (int)CUDA_POOL_OOM, "CUDA memory status ABI");
 _Static_assert((int)CUDA_ERROR_NOT_READY == (int)CUDA_EVENT_BUSY, "CUDA query status ABI");
@@ -256,7 +251,6 @@ static void cudaDeleteDevice(BtrcGpuDevice* device) {
 static CudaLibraries cudaLibraries;
 
 #define CUDA_SYMBOL(member, exported) {exported, offsetof(BtrcCudaApi, member)}
-#define CUBLAS_SYMBOL(member, exported) {exported, offsetof(BtrcCublasApi, member)}
 
 static const CudaSymbol cudaSymbols[] = {
     CUDA_SYMBOL(cuInit, "cuInit"),
@@ -291,30 +285,12 @@ static const CudaSymbol cudaSymbols[] = {
     CUDA_SYMBOL(cuLaunchKernel, "cuLaunchKernel"),
 };
 
-static const CudaSymbol cublasSymbols[] = {
-    CUBLAS_SYMBOL(cublasCreate, "cublasCreate_v2"),
-    CUBLAS_SYMBOL(cublasDestroy, "cublasDestroy_v2"),
-    CUBLAS_SYMBOL(cublasSetStream, "cublasSetStream_v2"),
-    CUBLAS_SYMBOL(cublasSgemm, "cublasSgemm_v2"),
-    CUBLAS_SYMBOL(cublasSgemmStridedBatched, "cublasSgemmStridedBatched"),
-    CUBLAS_SYMBOL(cublasGemmEx, "cublasGemmEx"),
-    CUBLAS_SYMBOL(cublasGemmStridedBatchedEx, "cublasGemmStridedBatchedEx"),
-};
-
 static const CudaLibraries* cudaDriverLibraries(void) {
     cudaMutexLock(&cudaGlobalMutex);
     cudaLoadDriver(&cudaLibraries, CUDA_WINDOWS, &cuda, cudaSymbols, sizeof cudaSymbols / sizeof cudaSymbols[0],
                    &cuda.cuEventElapsedTime);
     cudaMutexUnlock(&cudaGlobalMutex);
     return &cudaLibraries;
-}
-
-static bool cudaEnsureBlasLibrary(void) {
-    cudaMutexLock(&cudaGlobalMutex);
-    bool usable = cudaLoadBlas(&cudaLibraries, CUDA_WINDOWS, &cublas, cublasSymbols,
-                              sizeof cublasSymbols / sizeof cublasSymbols[0]);
-    cudaMutexUnlock(&cudaGlobalMutex);
-    return usable;
 }
 
 static BtrcGpuBuffer* cudaBufferWrapHost(BtrcGpuDevice* device, const BtrcGpuBufferDescriptor* descriptor, void* bytes,
@@ -325,33 +301,6 @@ static BtrcGpuBuffer* cudaBufferWrapHost(BtrcGpuDevice* device, const BtrcGpuBuf
     (void)release;
     (void)context;
     return cudaRejectHostWrap(error);
-}
-
-static int cudaSgemm(cublasHandle_t blas, const CudaDimensions* dims) {
-    return (int)cublas.cublasSgemm(blas, dims->left.operation, dims->right.operation,
-        dims->rows, dims->columns, dims->inner, &dims->alpha, (const float*)(uintptr_t)dims->left.address, dims->left.leading,
-        (const float*)(uintptr_t)dims->right.address, dims->right.leading, &dims->beta, (float*)(uintptr_t)dims->output.address, dims->output.leading);
-}
-
-static int cudaSgemmBatched(cublasHandle_t blas, const CudaDimensions* dims) {
-    return (int)cublas.cublasSgemmStridedBatched(blas, dims->left.operation, dims->right.operation,
-        dims->rows, dims->columns, dims->inner, &dims->alpha, (const float*)(uintptr_t)dims->left.address, dims->left.leading, dims->left.stride,
-        (const float*)(uintptr_t)dims->right.address, dims->right.leading, dims->right.stride, &dims->beta, (float*)(uintptr_t)dims->output.address,
-        dims->output.leading, dims->output.stride, dims->batches);
-}
-
-static int cudaGemmEx(cublasHandle_t blas, const CudaDimensions* dims) {
-    return (int)cublas.cublasGemmEx(blas, dims->left.operation, dims->right.operation,
-        dims->rows, dims->columns, dims->inner, &dims->alpha, (const void*)(uintptr_t)dims->left.address, dims->type, dims->left.leading,
-        (const void*)(uintptr_t)dims->right.address, dims->type, dims->right.leading, &dims->beta, (void*)(uintptr_t)dims->output.address,
-        dims->type, dims->output.leading, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
-}
-
-static int cudaGemmBatchedEx(cublasHandle_t blas, const CudaDimensions* dims) {
-    return (int)cublas.cublasGemmStridedBatchedEx(blas, dims->left.operation, dims->right.operation,
-        dims->rows, dims->columns, dims->inner, &dims->alpha, (const void*)(uintptr_t)dims->left.address, dims->type, dims->left.leading, dims->left.stride,
-        (const void*)(uintptr_t)dims->right.address, dims->type, dims->right.leading, dims->right.stride, &dims->beta, (void*)(uintptr_t)dims->output.address,
-        dims->type, dims->output.leading, dims->output.stride, dims->batches, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
 }
 
 static BtrcGpuFenceState cudaFenceState(BtrcGpuFence* fence) { return (BtrcGpuFenceState)cudaFenceObserve(fence, NULL); }
@@ -413,7 +362,8 @@ static const BtrcGpuDriver cudaDriver = {
     .surface_acquire = cudaSurfaceAcquire,
     .surface_discard = cudaSurfaceDiscard,
     .surface_destroy = cudaSurfaceDestroy,
-    .blas_gemm = cudaBlasGemm,
+    /* Matrix products run as the portable kernels of Library.GPU.Blas. */
+    .blas_gemm = NULL,
     .fused_pipeline_create = cudaFusedPipelineCreate,
     .surface_capabilities = NULL,
     .fence_gpu_time = NULL,

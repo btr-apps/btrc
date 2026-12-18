@@ -1,7 +1,7 @@
-/* GamepadHub on macOS, iOS, Windows, Android and the Web: the pads the
- * platform's own controller service lists, read through `GamepadHost.h`.
- * Each platform's native source fills a table of slots; this provider turns
- * the table's changes into connection, button and axis events. */
+/* GamepadHub on macOS and iOS: the pads the GameController framework lists,
+ * read through `GamepadHost.h`. Apple/GameController.m fills a table of
+ * slots; this provider turns the table's changes into connection, button and
+ * axis events. */
 
 import Library.Core.Collections.Vector;
 import Library.Hardware.Gamepad.GamepadTypes;

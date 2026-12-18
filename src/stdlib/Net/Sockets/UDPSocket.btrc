@@ -134,7 +134,7 @@ class UDPSocket {
 	public int sendTo(IPv4Address address, int port, Bytes data, int timeoutMilliseconds = 5000) {
 		if (self.descriptor < 0 || address == null || data == null || port <= 0 || port > 65535) { return -1; }
 		long long deadline = TCPStream.deadlineAfter(timeoutMilliseconds);
-		return UDPSocketProvider.sendTo(self.descriptor, data.rawPointer(), data.length, address.number(), port, deadline);
+		return UDPSocketProvider.sendTo(self.descriptor, data.asConstSpan(), address.number(), port, deadline);
 	}
 
 	/// Sends one UDP datagram to `address:port` without waiting.
@@ -150,7 +150,7 @@ class UDPSocket {
 	/// `UDP_SOCKET_FAILED` (-2) when closed, invalid, or refused
 	public int trySendTo(IPv4Address address, int port, Bytes data) {
 		if (self.descriptor < 0 || address == null || data == null || port <= 0 || port > 65535) { return UDP_SOCKET_FAILED; }
-		return UDPSocketProvider.trySendTo(self.descriptor, data.rawPointer(), data.length, address.number(), port);
+		return UDPSocketProvider.trySendTo(self.descriptor, data.asConstSpan(), address.number(), port);
 	}
 
 	/// Sends a byte slice from `data` as one UDP datagram to `address:port`
@@ -167,8 +167,7 @@ class UDPSocket {
 	public int trySendSliceTo(IPv4Address address, int port, Bytes data, int offset, int length) {
 		if (self.descriptor < 0 || address == null || data == null || port <= 0 || port > 65535) { return UDP_SOCKET_FAILED; }
 		if (offset < 0 || length < 0 || offset > data.length - length) { return UDP_SOCKET_FAILED; }
-		char* payload = length > 0 ? data.rawPointer() + offset : null;
-		return UDPSocketProvider.trySendTo(self.descriptor, payload, length, address.number(), port);
+		return UDPSocketProvider.trySendTo(self.descriptor, data.asConstSpan().slice((size_t)offset, (size_t)length), address.number(), port);
 	}
 
 	/// Receives one queued UDP datagram into `into` without waiting, reusing
@@ -189,15 +188,17 @@ class UDPSocket {
 	public int tryRecvFromInto(UDPDatagram into, int maximumBytes = 65507) {
 		if (self.descriptor < 0 || into == null || into.data == null || maximumBytes <= 0) { return UDP_SOCKET_FAILED; }
 		int capacity = maximumBytes > 65535 ? 65535 : maximumBytes;
-		into.data.reserve(capacity);
-		long long peerHostOrder = 0LL;
-		int peerPort = 0;
-		int received = UDPSocketProvider.tryRecvFrom(self.descriptor, into.data.rawPointer(), capacity, &peerHostOrder, &peerPort);
-		if (received < 0) { return received; }
-		into.data.clear();
-		if (received > 0) { into.data.appendRaw(into.data.rawPointer(), received); }
-		if (into.address == null || into.address.number() != peerHostOrder) { into.address = IPv4Address(peerHostOrder); }
-		into.port = peerPort;
+		int kept = into.data.length;
+		into.data.resize(capacity);
+		long long peer[2] = {0LL, 0LL};
+		int received = UDPSocketProvider.tryRecvFrom(self.descriptor, into.data.asSpan(), Span(peer));
+		if (received < 0) {
+			into.data.resize(kept);
+			return received;
+		}
+		into.data.resize(received);
+		if (into.address == null || into.address.number() != peer[0]) { into.address = IPv4Address(peer[0]); }
+		into.port = (int)peer[1];
 		return received;
 	}
 
@@ -215,18 +216,16 @@ class UDPSocket {
 		if (self.descriptor < 0 || into == null || into.data == null || maximumBytes <= 0) { return false; }
 		int capacity = maximumBytes > 65535 ? 65535 : maximumBytes;
 		long long deadline = TCPStream.deadlineAfter(timeoutMilliseconds);
-		into.data.reserve(capacity);
-		long long peerHostOrder = 0LL;
-		int peerPort = 0;
-		int received = UDPSocketProvider.recvFrom(self.descriptor, into.data.rawPointer(), capacity, deadline, &peerHostOrder, &peerPort);
+		into.data.resize(capacity);
+		long long peer[2] = {0LL, 0LL};
+		int received = UDPSocketProvider.recvFrom(self.descriptor, into.data.asSpan(), deadline, Span(peer));
 		if (received < 0) {
 			into.data.clear();
 			return false;
 		}
-		into.data.clear();
-		if (received > 0) { into.data.appendRaw(into.data.rawPointer(), received); }
-		if (into.address == null || into.address.number() != peerHostOrder) { into.address = IPv4Address(peerHostOrder); }
-		into.port = peerPort;
+		into.data.resize(received);
+		if (into.address == null || into.address.number() != peer[0]) { into.address = IPv4Address(peer[0]); }
+		into.port = (int)peer[1];
 		return true;
 	}
 

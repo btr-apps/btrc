@@ -1,0 +1,711 @@
+//! Menus drawn in the page: the menu bar along the top, drop-down and
+//! context menus, and their submenus. The rows live in btrc; the page only
+//! shows them. A choice is queued as `BTRC_WEB_DOM_EVENT_MENU_CHOSEN` with
+//! the session's token, and a closed context menu as
+//! `BTRC_WEB_DOM_EVENT_MENU_DISMISSED`.
+//!
+//! Menu ids are never reused and every presentation of a menu gets a new
+//! generation, so a click on a popup built for a menu that was rebuilt,
+//! dismissed or destroyed since is ignored.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebEditing;
+import Library.UI.Native.Web.WebKeys;
+
+/// What a key does in an open menu. Positive results focus that one-based
+/// enabled row.
+const int WEB_MENU_PASS = 0;
+const int WEB_MENU_TAB = -1;
+const int WEB_MENU_CLOSE_CHILD = -2;
+const int WEB_MENU_ACTIVATE = -3;
+const int WEB_MENU_CONSUME = -4;
+const int WEB_MENU_DISMISS = -5;
+
+/// One row of a menu. Rows never change once added.
+class WebMenuRow {
+	public int kind;
+	public int actionId;
+	public string title;
+	/// False when the row or any row above it is disabled.
+	public bool enabled;
+	public bool checked;
+	public int keyCode;
+	public int modifiers;
+	public string shortcut;
+	public int standardAction;
+	/// The rows under this one, or null for a row without a submenu.
+	public Vector<int>? children;
+
+	public WebMenuRow(int kind, int actionId, string title, bool enabled, bool checked, int keyCode, int modifiers, string shortcut, int standardAction, bool branch) {
+		self.kind = kind;
+		self.actionId = actionId;
+		self.title = title;
+		self.enabled = enabled;
+		self.checked = checked;
+		self.keyCode = keyCode;
+		self.modifiers = modifiers;
+		self.shortcut = shortcut;
+		self.standardAction = standardAction;
+		self.children = branch ? [] : null;
+	}
+}
+
+/// A menu's rows and whether the page shows it.
+class WebMenuModel {
+	public int id;
+	public int token;
+	public bool isBar;
+	public bool presented = false;
+	public long long generation = 0LL;
+	public Vector<WebMenuRow> rows = [];
+	public Vector<int> roots = [];
+
+	public WebMenuModel(int id, int token, bool isBar) {
+		self.id = id;
+		self.token = token;
+		self.isBar = isBar;
+	}
+}
+
+/// One open drop-down, context menu or submenu: a `role="menu"` box whose
+/// rows hear the pointer and keyboard through listeners on the box.
+class WebMenuPopup implements IJSReceiver {
+	private WebMenus _menus;
+	private int _menuId;
+	private long long _generation;
+	private JSRef _box;
+	private Vector<JSRef> _rows = [];
+	private Vector<int> _rowItems = [];
+	private JSRef? _opener;
+	private WebMenuPopup? _parent;
+	private WebMenuPopup? _child = null;
+	private int _channel;
+	private Vector<JSListener> _listeners = [];
+
+	public WebMenuPopup(WebMenus menus, WebMenuModel model, Vector<int> items, bool context, JSRef? opener, WebMenuPopup? parent) {
+		self._menus = menus;
+		self._menuId = model.id;
+		self._generation = model.generation;
+		self._opener = opener;
+		self._parent = parent;
+		var document = WebDocument.shared();
+		var box = document.create("div");
+		box.call("setAttribute").text("role").text("menu").run();
+		box.setText("className", context ? "btrc-context-menu" : "btrc-menu-popup");
+		box.setNumber("tabIndex", -1.0);
+		self._box = box;
+		for index in items {
+			var row = model.rows.get(index);
+			if (row.kind == BTRC_WEB_DOM_MENU_ITEM_SEPARATOR) {
+				var separator = document.create("div");
+				separator.call("setAttribute").text("role").text("separator").run();
+				separator.setText("className", "btrc-menu-sep");
+				box.call("appendChild").ref(separator).run();
+				continue;
+			}
+			box.call("appendChild").ref(self.buildRow(document, row, index)).run();
+		}
+		self._channel = JSHost.open(self);
+		for type in ["keydown", "click", "mousemove", "mouseover", "focusin"] {
+			self._listeners.push(JSHost.listen(box, type, self._channel, JS_LISTEN_DEFAULT));
+		}
+	}
+
+	private JSRef buildRow(WebDocument document, WebMenuRow row, int index) {
+		var element = document.create("div");
+		element.call("setAttribute").text("role").text(row.checked ? "menuitemcheckbox" : "menuitem").run();
+		element.setText("className", "btrc-menu-item");
+		element.call("setAttribute").text("aria-label").text(row.title).run();
+		element.call("setAttribute").text("data-btrc-menu-row").integer(index).run();
+		if (!row.enabled) {
+			element.call("setAttribute").text("aria-disabled").text("true").run();
+		} else {
+			element.setNumber("tabIndex", -1.0);
+			self._rows.push(element);
+			self._rowItems.push(index);
+		}
+		if (row.checked) { element.call("setAttribute").text("aria-checked").text("true").run(); }
+		var check = document.create("span");
+		check.setText("className", "btrc-menu-check");
+		check.setText("textContent", row.checked ? "✓" : "");
+		var label = document.create("span");
+		label.setText("textContent", row.title);
+		element.call("appendChild").ref(check).run();
+		element.call("appendChild").ref(label).run();
+		if (row.children != null) {
+			var arrow = document.create("span");
+			arrow.setText("className", "btrc-menu-shortcut");
+			arrow.setText("textContent", "▸");
+			element.call("appendChild").ref(arrow).run();
+			element.call("setAttribute").text("aria-haspopup").text("menu").run();
+			element.call("setAttribute").text("aria-expanded").text("false").run();
+		} else if (!row.shortcut.isEmpty()) {
+			var shortcut = document.create("span");
+			shortcut.setText("className", "btrc-menu-shortcut");
+			shortcut.setText("textContent", row.shortcut);
+			element.call("appendChild").ref(shortcut).run();
+		}
+		return element;
+	}
+
+	public JSRef box() { return self._box; }
+
+	public JSRef? opener() { return self._opener; }
+
+	/// Focuses the first enabled row, or the last, or the box when none.
+	public void focusItem(bool last) {
+		if (self._rows.isEmpty()) {
+			self._box.call("focus").tryRun();
+			return;
+		}
+		self._rows.get(last ? self._rows.length - 1 : 0).call("focus").tryRun();
+	}
+
+	/// Closes the open submenu and the submenus under it.
+	public void closeChild() {
+		var child = self._child;
+		if (child == null) { return; }
+		self._child = null;
+		child.closeChild();
+		var opener = child.opener();
+		if (opener != null) { opener.call("setAttribute").text("aria-expanded").text("false").run(); }
+		child.remove();
+	}
+
+	/// Takes the box off the page and stops listening.
+	public void remove() {
+		for listener in self._listeners { listener.close(); }
+		self._listeners.clear();
+		if (self._channel != 0) {
+			JSHost.close(self._channel);
+			self._channel = 0;
+		}
+		self._box.call("remove").tryRun();
+		self._menus.forgetPopup(self);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		string type = value.text("type") ?? "";
+		if (type == "keydown") { return self.key(value); }
+		var target = value.get("target");
+		int item = self.rowItem(target);
+		if (type == "focusin") {
+			var child = self._child;
+			var row = self.rowElement(target);
+			if (child != null && row != null) {
+				var opener = child.opener();
+				if (opener == null || !opener.same(row)) { self.closeChild(); }
+			}
+			return JS_HANDLED;
+		}
+		if (item < 0) { return JS_HANDLED; }
+		var row = self.rowElement(target);
+		if (row == null) { return JS_HANDLED; }
+		if (type == "mousemove") {
+			var active = WebDocument.shared().document().get("activeElement");
+			if (self.enabledPosition(row) >= 0 && (active == null || !active.same(row))) { row.call("focus").tryRun(); }
+			return JS_HANDLED;
+		}
+		if (type == "mouseover") {
+			/* Only crossing into the row counts, as mouseenter would. */
+			var from = self.rowElement(value.get("relatedTarget"));
+			if (from != null && from.same(row)) { return JS_HANDLED; }
+			if (self._menus.rowOf(self._menuId, item)?.children != null) { self.openChild(row, item, false); }
+			else { self.closeChild(); }
+			return JS_HANDLED;
+		}
+		if (type == "click") {
+			self.click(row, item, true);
+			return JS_STOP_PROPAGATION;
+		}
+		return JS_HANDLED;
+	}
+
+	private JSRef? rowElement(JSRef? target) {
+		if (target == null || !target.has("closest")) { return null; }
+		var row = target.call("closest").text("[data-btrc-menu-row]").tryValue();
+		if (row == null || !self._box.call("contains").ref(row).asFlag()) { return null; }
+		return row;
+	}
+
+	private int rowItem(JSRef? target) {
+		var row = self.rowElement(target);
+		if (row == null) { return -1; }
+		var text = row.call("getAttribute").text("data-btrc-menu-row").asText();
+		return text != null ? text.toInt() : -1;
+	}
+
+	private int enabledPosition(JSRef? element) {
+		if (element == null) { return -1; }
+		for (int index = 0; index < self._rows.length; index++) {
+			if (self._rows.get(index).same(element)) { return index; }
+		}
+		return -1;
+	}
+
+	/* A submenu row opens its submenu, and a click moves the focus into
+	 * it; any other row closes every menu and makes its choice. */
+	private void click(JSRef row, int item, bool focusChild) {
+		var model = self._menus.rowOf(self._menuId, item);
+		if (model == null) { return; }
+		if (model.children != null) {
+			self.openChild(row, item, focusChild);
+			return;
+		}
+		if (!model.enabled || !self._box.flag("isConnected")) { return; }
+		int menuId = self._menuId;
+		long long generation = self._generation;
+		self._menus.closeAll(false);
+		self._menus.activateFromPopup(menuId, generation, item);
+	}
+
+	private void openChild(JSRef row, int item, bool focus) {
+		var menu = self._menus.model(self._menuId);
+		if (menu == null) { return; }
+		var entry = menu.rows.get(item);
+		var children = entry.children;
+		if (!entry.enabled || children == null || !self._box.flag("isConnected")) { return; }
+		var child = self._child;
+		var opener = child != null ? child.opener() : null;
+		if (child == null || opener == null || !opener.same(row)) {
+			self.closeChild();
+			var created = WebMenuPopup(self._menus, menu, children, false, row, self);
+			self._menus.rememberPopup(created);
+			self._child = created;
+			row.call("setAttribute").text("aria-expanded").text("true").run();
+			WebDocument.shared().body().call("appendChild").ref(created.box()).run();
+			var rect = row.call("getBoundingClientRect").object();
+			WebMenus.clamp(created.box(), rect.number("right") - 2.0, rect.number("top"));
+			child = created;
+		}
+		if (focus) { child.focusItem(false); }
+	}
+
+	private int key(JSRef event) {
+		if (!self._box.flag("isConnected")) { return JS_HANDLED; }
+		var active = WebDocument.shared().document().get("activeElement");
+		int index = self.enabledPosition(active);
+		bool submenu = active != null && index >= 0 && active.call("getAttribute").text("aria-haspopup").value() != null;
+		int action = WebMenus.menuKey(WebKeys.fromEvent(event, true), index, self._rows.length, self._opener != null, submenu);
+		if (action == WEB_MENU_PASS) { return JS_HANDLED; }
+		int flags = JS_STOP_PROPAGATION;
+		if (action != WEB_MENU_TAB) { flags |= JS_PREVENT_DEFAULT; }
+		if (action > 0) {
+			if (action - 1 < self._rows.length) { self._rows.get(action - 1).call("focus").tryRun(); }
+			else { self._box.call("focus").tryRun(); }
+		} else if (action == WEB_MENU_TAB || action == WEB_MENU_DISMISS) {
+			self._menus.closeAll(true);
+		} else if (action == WEB_MENU_CLOSE_CHILD) {
+			var parent = self._parent;
+			var opener = self._opener;
+			if (parent != null) { parent.closeChild(); }
+			if (opener != null) { opener.call("focus").tryRun(); }
+		} else if (action == WEB_MENU_ACTIVATE && active != null) {
+			self.click(active, self._rowItems.get(index), true);
+		}
+		return flags;
+	}
+}
+
+/// The menu bar: one button per top menu in a `role="menubar"` strip.
+class WebMenuBar implements IJSReceiver {
+	private WebMenus _menus;
+	private int _menuId;
+	private JSRef _nav;
+	private int _channel;
+	private Vector<JSListener> _listeners = [];
+
+	public WebMenuBar(WebMenus menus, WebMenuModel model) {
+		self._menus = menus;
+		self._menuId = model.id;
+		var document = WebDocument.shared();
+		var nav = document.create("nav");
+		nav.call("setAttribute").text("role").text("menubar").run();
+		nav.setText("className", "btrc-menubar");
+		for index in model.roots {
+			var row = model.rows.get(index);
+			var button = document.create("div");
+			button.call("setAttribute").text("role").text("menuitem").run();
+			button.call("setAttribute").text("aria-haspopup").text("true").run();
+			button.call("setAttribute").text("aria-expanded").text("false").run();
+			button.call("setAttribute").text("data-btrc-menu-row").integer(index).run();
+			button.setText("className", "btrc-menubar-btn");
+			button.setText("textContent", row.title);
+			if (!row.enabled) { button.call("setAttribute").text("aria-disabled").text("true").run(); }
+			else { button.setNumber("tabIndex", 0.0); }
+			nav.call("appendChild").ref(button).run();
+		}
+		self._nav = nav;
+		self._channel = JSHost.open(self);
+		for type in ["mousedown", "keydown", "click", "mouseover"] {
+			self._listeners.push(JSHost.listen(nav, type, self._channel, JS_LISTEN_DEFAULT));
+		}
+	}
+
+	public JSRef nav() { return self._nav; }
+
+	public int menuId() { return self._menuId; }
+
+	public void remove() {
+		for listener in self._listeners { listener.close(); }
+		self._listeners.clear();
+		if (self._channel != 0) {
+			JSHost.close(self._channel);
+			self._channel = 0;
+		}
+		self._nav.call("remove").tryRun();
+	}
+
+	private JSRef? button(JSRef? target) {
+		if (target == null || !target.has("closest")) { return null; }
+		var button = target.call("closest").text(".btrc-menubar-btn").tryValue();
+		if (button == null || !self._nav.call("contains").ref(button).asFlag()) { return null; }
+		return button;
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		var button = self.button(value.get("target"));
+		if (button == null) { return JS_HANDLED; }
+		var text = button.call("getAttribute").text("data-btrc-menu-row").asText();
+		int item = text != null ? text.toInt() : -1;
+		string type = value.text("type") ?? "";
+		/* A mouse-opened Edit command must find the editor still focused. */
+		if (type == "mousedown") { return JS_PREVENT_DEFAULT; }
+		if (type == "keydown") {
+			int direction = WebMenus.barKey(WebKeys.fromEvent(value, true));
+			if (direction == 0) { return JS_HANDLED; }
+			self._menus.openDrop(self._menuId, item, button, direction < 0);
+			return JS_PREVENT_DEFAULT | JS_STOP_PROPAGATION;
+		}
+		if (type == "click") {
+			if (self._menus.isOpenTop(button)) { self._menus.closeAll(false); }
+			else { self._menus.openDrop(self._menuId, item, button, false); }
+			return JS_STOP_PROPAGATION;
+		}
+		if (type == "mouseover") {
+			var from = self.button(value.get("relatedTarget"));
+			if (from != null && from.same(button)) { return JS_HANDLED; }
+			if (self._menus.hasOpenTop() && !self._menus.isOpenTop(button)) { self._menus.openDrop(self._menuId, item, button, false); }
+		}
+		return JS_HANDLED;
+	}
+}
+
+/// Every menu the program made, the bar and the open popups.
+class WebMenus {
+	private class WebMenus? _shared = null;
+
+	private Map<int, WebMenuModel> _menus = {};
+	private int _nextId = 1;
+	private long long _nextGeneration = 1LL;
+	private int _activeBar = 0;
+	private int _activeContext = 0;
+	private WebMenuBar? _bar = null;
+	private JSRef? _openTop = null;
+	private WebMenuPopup? _context = null;
+	private int _contextMenuId = 0;
+	private JSRef? _returnFocus = null;
+	private Vector<WebMenuPopup> _popups = [];
+
+	private WebMenus() {}
+
+	public static WebMenus shared() {
+		var menus = WebMenus._shared;
+		if (menus == null) {
+			menus = WebMenus();
+			WebMenus._shared = menus;
+		}
+		return menus;
+	}
+
+	/// What a key does in a menu with `count` enabled rows, the focus on
+	/// `index` (or -1), inside a submenu when `child`, on a submenu row
+	/// when `submenu`.
+	public static int menuKey(int key, int index, int count, bool child, bool submenu) {
+		if (key == 13 || key == 32 || key == 39) {
+			return index >= 0 && (key != 39 || submenu) ? WEB_MENU_ACTIVATE : WEB_MENU_CONSUME;
+		}
+		int last = count > 0 ? count : 1;
+		if (key == 9) { return WEB_MENU_TAB; }
+		if (key == 27) { return child ? WEB_MENU_CLOSE_CHILD : WEB_MENU_DISMISS; }
+		if (key == 37) { return child ? WEB_MENU_CLOSE_CHILD : WEB_MENU_PASS; }
+		if (key == 36) { return 1; }
+		if (key == 35) { return last; }
+		if (key == 38) { return index > 0 ? index : last; }
+		if (key == 40) { return index >= last - 1 ? 1 : index + 2; }
+		return WEB_MENU_PASS;
+	}
+
+	/// Up opens a bar menu at its last row; Enter, Space and Down at its
+	/// first. 0 for any other key.
+	public static int barKey(int key) {
+		if (key == 38) { return -1; }
+		return key == 13 || key == 32 || key == 40 ? 1 : 0;
+	}
+
+	/// Keeps `el` in the window: at (`x`, `y`) when it fits, moved in when
+	/// it would run off the right or bottom edge.
+	public static void clamp(JSRef element, double x, double y) {
+		var style = element.require("style");
+		style.setText("left", f"{Math.maxDouble(0.0, x)}px");
+		style.setText("top", f"{Math.maxDouble(0.0, y)}px");
+		var rect = element.call("getBoundingClientRect").object();
+		var window = WebDocument.shared().window();
+		double width = window.number("innerWidth");
+		double height = window.number("innerHeight");
+		if (!(width > 0.0)) { width = 1280.0; }
+		if (!(height > 0.0)) { height = 720.0; }
+		double maxX = Math.maxDouble(0.0, width - rect.number("width") - 4.0);
+		double maxY = Math.maxDouble(0.0, height - rect.number("height") - 4.0);
+		style.setText("left", f"{Math.maxDouble(0.0, Math.minDouble(x, maxX))}px");
+		style.setText("top", f"{Math.maxDouble(0.0, Math.minDouble(y, maxY))}px");
+	}
+
+	/// Starts an empty menu. Its choices are queued with `token`.
+	public int create(int token, bool isBar) {
+		int id = self._nextId++;
+		self._menus.put(id, WebMenuModel(id, token, isBar));
+		return id;
+	}
+
+	public WebMenuModel? model(int menuId) {
+		if (!self._menus.has(menuId)) { return null; }
+		return self._menus.get(menuId);
+	}
+
+	public WebMenuRow? rowOf(int menuId, int item) {
+		var model = self.model(menuId);
+		if (model == null || item < 0 || item >= model.rows.length) { return null; }
+		return model.rows.get(item);
+	}
+
+	/// Adds a row under row `parentRow` (one-based, 0 for the top) and
+	/// returns its one-based number, or 0 when the kind is unknown or the
+	/// parent is not a submenu. A bar's top rows always open a menu.
+	public int addItem(int menuId, int parentRow, int kind, int actionId, string title, bool enabled, bool checked,
+		string keyName, int modifiers, string shortcut, int standardAction) {
+		var model = self.model(menuId);
+		if (model == null || kind < BTRC_WEB_DOM_MENU_ITEM_ACTION || kind > BTRC_WEB_DOM_MENU_ITEM_STANDARD_EDIT) { return 0; }
+		if (parentRow < 0 || parentRow > model.rows.length) { return 0; }
+		WebMenuRow? parent = parentRow > 0 ? model.rows.get(parentRow - 1) : null;
+		if (parent != null && parent.kind != BTRC_WEB_DOM_MENU_ITEM_SUBMENU) { return 0; }
+		bool inherited = enabled && (parent == null || parent.enabled);
+		bool branch = kind == BTRC_WEB_DOM_MENU_ITEM_SUBMENU || (model.isBar && parentRow == 0);
+		var row = WebMenuRow(kind, actionId, title == null ? "" : title, inherited, checked, WebKeys.fromName(keyName),
+			modifiers, shortcut == null ? "" : shortcut, standardAction, branch);
+		int index = model.rows.length;
+		model.rows.push(row);
+		var siblings = parent != null ? parent.children : null;
+		if (parent == null) { model.roots.push(index); }
+		else if (siblings != null) { siblings.push(index); }
+		return model.rows.length;
+	}
+
+	/// Shows `menuId` as the page's menu bar, replacing any other.
+	public bool installBar(int menuId) {
+		var model = self.model(menuId);
+		if (model == null || !model.isBar) { return false; }
+		if (self._activeBar > 0 && self._activeBar != menuId) {
+			var previous = self.model(self._activeBar);
+			if (previous != null) { previous.presented = false; }
+		}
+		self._activeBar = menuId;
+		model.presented = true;
+		model.generation = self._nextGeneration++;
+		var old = self._bar;
+		self._bar = null;
+		if (old != null) { old.remove(); }
+		self.closeAll(false);
+		var bar = WebMenuBar(self, model);
+		var body = WebDocument.shared().body();
+		body.call("insertBefore").ref(bar.nav()).ref(body.get("firstChild")).run();
+		self._bar = bar;
+		return true;
+	}
+
+	/// Shows `menuId` as a context menu at (`x`, `y`) in element
+	/// `anchorId`, or in the page when the element is gone.
+	public bool showContext(int menuId, int anchorId, double x, double y) {
+		var model = self.model(menuId);
+		if (model == null || model.isBar) { return false; }
+		/* The menu shown before is dismissed first, even when it is this one. */
+		self.closeAll(true);
+		if (self._activeContext > 0 && self._activeContext != menuId) {
+			var previous = self.model(self._activeContext);
+			if (previous != null) { previous.presented = false; }
+		}
+		self._activeContext = menuId;
+		model.presented = true;
+		model.generation = self._nextGeneration++;
+		var document = WebDocument.shared();
+		double left = 0.0;
+		double top = 0.0;
+		var anchor = document.node(anchorId);
+		if (anchor != null) {
+			var rect = anchor.call("getBoundingClientRect").object();
+			left = rect.number("left");
+			top = rect.number("top");
+		}
+		var popup = WebMenuPopup(self, model, model.roots, true, null, null);
+		self.rememberPopup(popup);
+		document.body().call("appendChild").ref(popup.box()).run();
+		WebMenus.clamp(popup.box(), left + x, top + y);
+		self._context = popup;
+		self._contextMenuId = menuId;
+		self._returnFocus = self.focusOr(anchor);
+		popup.focusItem(false);
+		return true;
+	}
+
+	/// Opens top menu `item` of the bar under `button`, focused on its
+	/// first row, or its last when `last`.
+	public void openDrop(int menuId, int item, JSRef button, bool last) {
+		var row = self.rowOf(menuId, item);
+		var model = self.model(menuId);
+		if (row == null || model == null || !row.enabled) { return; }
+		var children = row.children;
+		if (children == null) { return; }
+		self.closeAll(true);
+		self._returnFocus = self.focusOr(button);
+		self._openTop = button;
+		button.call("setAttribute").text("aria-expanded").text("true").run();
+		var popup = WebMenuPopup(self, model, children, false, null, null);
+		self.rememberPopup(popup);
+		WebDocument.shared().body().call("appendChild").ref(popup.box()).run();
+		var rect = button.call("getBoundingClientRect").object();
+		WebMenus.clamp(popup.box(), rect.number("left"), rect.number("bottom") + 1.0);
+		popup.focusItem(last);
+	}
+
+	/* The element that had the focus, or `fallback` when the body had it. */
+	private JSRef? focusOr(JSRef? fallback) {
+		var document = WebDocument.shared().document();
+		var active = document.get("activeElement");
+		var body = document.get("body");
+		if (active == null || (body != null && active.same(body))) { return fallback; }
+		return active;
+	}
+
+	public bool hasOpenTop() { return self._openTop != null; }
+
+	public bool isOpenTop(JSRef button) {
+		var open = self._openTop;
+		return open != null && open.same(button);
+	}
+
+	public void rememberPopup(WebMenuPopup popup) { self._popups.push(popup); }
+
+	public void forgetPopup(WebMenuPopup popup) {
+		for (int index = self._popups.length - 1; index >= 0; index--) {
+			if (self._popups.get(index) == popup) { self._popups.remove(index); }
+		}
+	}
+
+	/// Closes every popup and the open bar menu and gives the focus back.
+	/// A closed context menu is reported as dismissed when `notifyContext`.
+	public void closeAll(bool notifyContext) {
+		for popup in self._popups.copy() { popup.remove(); }
+		self._popups.clear();
+		var open = self._openTop;
+		self._openTop = null;
+		if (open != null) { open.call("setAttribute").text("aria-expanded").text("false").run(); }
+		int context = self._contextMenuId;
+		var back = self._returnFocus;
+		self._context = null;
+		self._contextMenuId = 0;
+		self._returnFocus = null;
+		if (back != null && back.flag("isConnected")) {
+			var document = WebDocument.shared().document();
+			var active = document.get("activeElement");
+			var body = document.get("body");
+			if (active != null && body != null && active.same(body)) {
+				var options = JSRef.newObject();
+				options.setFlag("preventScroll", true);
+				back.call("focus").ref(options).tryRun();
+			}
+		}
+		if (notifyContext && context > 0) { self.dismissed(context); }
+	}
+
+	/* A context menu closed without a choice. */
+	private void dismissed(int menuId) {
+		var model = self.model(menuId);
+		if (model == null) { return; }
+		if (self._activeContext == menuId) {
+			self._activeContext = 0;
+			model.presented = false;
+		}
+		WebDocument.shared().push(BTRC_WEB_DOM_EVENT_MENU_DISMISSED, model.token, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
+	}
+
+	/// A row chosen in a popup. Ignored unless the menu still shows the
+	/// presentation the popup was built for.
+	public void activateFromPopup(int menuId, long long generation, int item) {
+		var model = self.model(menuId);
+		if (model == null || !model.presented || model.generation != generation) { return; }
+		if (item < 0 || item >= model.rows.length || !model.rows.get(item).enabled) { return; }
+		self.activate(model, item, 0, 0);
+	}
+
+	private bool activate(WebMenuModel model, int item, int keyCode, int modifiers) {
+		var row = model.rows.get(item);
+		if (row.kind == BTRC_WEB_DOM_MENU_ITEM_STANDARD_EDIT) { return WebEditing.shared().perform(row.standardAction); }
+		if (row.kind != BTRC_WEB_DOM_MENU_ITEM_ACTION || row.actionId <= 0) { return false; }
+		return WebDocument.shared().push(BTRC_WEB_DOM_EVENT_MENU_CHOSEN, model.token, 0.0, 0.0, 0.0, 0.0, 0, keyCode, modifiers, 0.0, row.actionId, "");
+	}
+
+	/// Runs the shown bar's enabled row bound to this key, if any.
+	public bool triggerShortcut(int keyCode, int modifiers) {
+		var bar = self.model(self._activeBar);
+		if (bar == null || !bar.presented || keyCode <= 0) { return false; }
+		for (int index = 0; index < bar.rows.length; index++) {
+			var row = bar.rows.get(index);
+			if (row.keyCode != keyCode || row.modifiers != modifiers) { continue; }
+			if (row.kind != BTRC_WEB_DOM_MENU_ITEM_STANDARD_EDIT && (row.kind != BTRC_WEB_DOM_MENU_ITEM_ACTION || row.actionId <= 0)) { continue; }
+			if (row.enabled) { return self.activate(bar, index, keyCode, modifiers); }
+		}
+		return false;
+	}
+
+	/// Hides `menuId` wherever the page shows it.
+	public void dismiss(int menuId) {
+		var model = self.model(menuId);
+		if (model == null) { return; }
+		model.presented = false;
+		model.generation = self._nextGeneration++;
+		if (self._activeBar == menuId) { self._activeBar = 0; }
+		if (self._activeContext == menuId) { self._activeContext = 0; }
+		var bar = self._bar;
+		if (bar != null && bar.menuId() == menuId) {
+			self.closeAll(false);
+			self._bar = null;
+			bar.remove();
+		}
+		if (self._contextMenuId == menuId) { self.closeAll(false); }
+	}
+
+	/// Hides and forgets `menuId`.
+	public void destroy(int menuId) {
+		if (!self._menus.has(menuId)) { return; }
+		self.dismiss(menuId);
+		self._menus.remove(menuId);
+	}
+
+	public bool isActive(int menuId) {
+		var model = self.model(menuId);
+		return model != null && model.presented;
+	}
+
+	public int activeBarId() { return self._activeBar; }
+
+	public int activeContextId() { return self._activeContext; }
+
+	/// Forgets every menu, for the page's shutdown.
+	public void shutdown() {
+		for id in self._menus.keys() { self.destroy(id); }
+		self.closeAll(false);
+	}
+}

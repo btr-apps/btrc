@@ -1,25 +1,27 @@
-/* Apple (macOS and iOS) preferred language provider via CoreFoundation. */
+//! Preferred languages on macOS and iOS, from Core Foundation's user
+//! preference list.
 
 import Library.Core.Collections.Vector;
 import Library.Core.Text.Plurals;
-import Library.Core.Text.Strings;
 
 class LocaleProvider {
+	/// The user's preferred language tags, normalized, in preference order and
+	/// without repeats.
+	///
+	/// @returns an empty list when Core Foundation has none
 	class Vector<string> preferredLanguages() {
 		Vector<string> result = [];
-		char buf[4096];
-		size_t n = __btrc_apple_preferred_languages(buf, sizeof(buf));
-		if (n == (size_t)0) { return result; }
-		string raw = Strings.copy(buf);
-		Vector<string> lines = Strings.split(raw, "\n");
-		for (int i = 0; i < lines.length; i++) {
-			string norm = Plurals.normalizeTag(lines.get(i));
-			if (norm.isEmpty()) { continue; }
-			bool dup = false;
-			for (int j = 0; j < result.length; j++) {
-				if (result.get(j) == norm) { dup = true; break; }
-			}
-			if (!dup) { result.push(norm); }
+		var languages = CFLocaleCopyPreferredLanguages();
+		if (languages == null) { return result; }
+		CFIndex count = CFArrayGetCount(languages);
+		for (CFIndex i = 0; i < count; i++) {
+			CFStringRef? item = (CFStringRef?)CFArrayGetValueAtIndex(languages, i);
+			if (item == null) { continue; }
+			string? tag = CFStringGetCString(item, kCFStringEncodingUTF8);
+			if (tag == null) { continue; }
+			string norm = Plurals.normalizeTag(tag);
+			if (norm.isEmpty() || result.contains(norm)) { continue; }
+			result.push(norm);
 		}
 		return result;
 	}

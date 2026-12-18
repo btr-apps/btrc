@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GPU value records, float bit transfers and libm calls must match the C layouts and functions the GPU lowering emits until GpuValues.btrc owns them. */
 /* btrc-runtime-helper:begin __btrc_gpu_index_check */
 static inline int __btrc_gpu_index_check(int index, int length) {
     if (index < 0 || index >= length) {

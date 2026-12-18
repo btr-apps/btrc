@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — supplies the POSIX <glob.h> interface MinGW lacks, backed by GlobPolicy.btrc. */
 /* POSIX directory expansion for the MinGW targets. Names are read through
    the wide UCRT directory API; the caller sees UTF-8 paths. */
 #pragma once

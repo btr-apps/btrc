@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - pollfd and WSAPoll records, and the dispatch of integer descriptors between sockets and IOBluetooth Classic channels. */
 #ifndef BTRC_STDLIB_HARDWARE_BLUETOOTH_POLL_H
 #define BTRC_STDLIB_HARDWARE_BLUETOOTH_POLL_H
 

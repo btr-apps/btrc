@@ -1,9 +1,10 @@
 /* Application directories on the Web: the page's in-memory roots, kept in
- * the browser's storage (PersistentStore.h). */
+ * the browser's storage (PersistentStore.btrc). */
 
 import Library.Core.Collections.Vector;
 import Library.System.FileSystem.FileSystemTypes;
 import Library.System.FileSystem.FileSystemHandles;
+import ./PersistentStore.btrc;
 
 class PlatformAppDirectoriesProvider {
 	class NativeAppDirResolve resolveAndroid(int maximumBytes) { return NativeAppDirResolve.Err(FileSystemError(FS_UNSUPPORTED, "resolve application directories", "", 0, "Android application directories are unavailable on this platform.")); }
@@ -12,7 +13,7 @@ class PlatformAppDirectoriesProvider {
 	 * an earlier visit saved under them; null on success. */
 	class FileSystemError? keepWeb(Vector<string> roots) {
 		for root in roots {
-			if (btrcWebStoreRestore(root) < 0) {
+			if (PersistentStore.restore(root) < 0) {
 				return FileSystemError(FS_UNSUPPORTED, "resolve application directories", root, 0, "The browser keeps no files for this page: it has neither the origin private file system nor IndexedDB, or refused them.");
 			}
 		}

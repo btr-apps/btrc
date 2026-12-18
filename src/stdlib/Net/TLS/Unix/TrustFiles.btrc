@@ -1,0 +1,74 @@
+import Library.Core.Bytes;
+import Library.Core.Time.Timer;
+
+import ../TrustFiles.btrc;
+
+/* POSIX trust file access for Linux, macOS and iOS. Distribution CA bundles
+ * commonly use symlinks, so the opened descriptor is what gets validated,
+ * and the nonblocking open keeps a configured FIFO from waiting for a
+ * writer. The handshake owns the overall deadline. */
+class UnixTrustFiles implements ITLSTrustFiles {
+	public UnixTrustFiles() {}
+
+	public Bytes? readRegular(string path, long long deadline) {
+		if (path == null || path.isEmpty() || !MonotonicClock.before(deadline)) { return null; }
+		int descriptor = -1;
+		try {
+			descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK, 0);
+		} catch (PlatformError error) {
+			return null;
+		}
+		var file = UnixTrustFiles.readOpened(descriptor, deadline);
+		close(descriptor);
+		return file;
+	}
+
+	public TLSTrustPath inspect(string path) {
+		if (path == null || path.isEmpty()) { return TLS_TRUST_PATH_UNREADABLE; }
+		try {
+			var info = fstatat(AT_FDCWD, path, 0);
+			return (info.st_mode & S_IFMT) == S_IFDIR ? TLS_TRUST_PATH_DIRECTORY : TLS_TRUST_PATH_ENTRY;
+		} catch (PlatformError error) {
+			return error.code == ENOENT || error.code == ENOTDIR ? TLS_TRUST_PATH_MISSING : TLS_TRUST_PATH_UNREADABLE;
+		}
+	}
+
+	private class Bytes? readOpened(int descriptor, long long deadline) {
+		long long size = 0LL;
+		try {
+			var info = fstat(descriptor);
+			if ((info.st_mode & S_IFMT) != S_IFREG) { return null; }
+			size = (long long)info.st_size;
+		} catch (PlatformError error) {
+			return null;
+		}
+		if (size <= 0LL || size > 16777216LL) { return null; }
+		int length = (int)size;
+		var file = Bytes();
+		file.resetZeros(length);
+		var target = file.asSpan();
+		int at = 0;
+		while (at < length) {
+			if (!MonotonicClock.before(deadline)) { return null; }
+			int left = length - at;
+			long got = UnixTrustFiles.readSome(descriptor, target.slice((size_t)at, (size_t)(left > 65536 ? 65536 : left)));
+			if (got <= 0L) { return null; }
+			at += (int)got;
+		}
+		uint8_t extra[1];
+		return UnixTrustFiles.readSome(descriptor, Span(extra)) == 0L ? file : null;
+	}
+
+	/* One read, retried when a signal interrupts it.
+	 * @returns the byte count, 0 at end of file, -1 on failure */
+	private class long readSome(int descriptor, Span<uint8_t> target) {
+		while (true) {
+			try {
+				return (long)read(descriptor, target);
+			} catch (PlatformError error) {
+				if (error.code != EINTR) { return -1L; }
+			}
+		}
+		return -1L;
+	}
+}

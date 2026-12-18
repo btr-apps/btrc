@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — a runtime-free C11 queue for injected and --no-stdlib hosts that cannot link the btrc runtime. */
 #ifndef BTRC_GPU_ASSET_RESIDENCY_H
 #define BTRC_GPU_ASSET_RESIDENCY_H
 

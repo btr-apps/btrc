@@ -1,0 +1,165 @@
+//! Text drawn by the browser's own fonts into RGBA images. A 2D canvas,
+//! offscreen where the browser has one, measures the ink and draws white
+//! glyphs; the alpha channel carries the coverage.
+
+import Library.Interop.Web.JSRef;
+import Library.Media.Image;
+
+/// The largest text image, in pixels on either side.
+const int WEB_TEXT_MAX_RASTER = 4096;
+
+/// The font the browser draws with when the program names none.
+class WebTextFamily {
+	public static string system() { return "system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, sans-serif"; }
+}
+
+/// Where the ink of a run sits in its image.
+class WebTextBounds {
+	public int width = 0;
+	public int height = 0;
+	public int left = 0;
+	public int baseline = 0;
+
+	public WebTextBounds() {}
+
+	/// The image for ink `left` and `right` of the origin, `advance` wide
+	/// and `ascent` and `descent` around the baseline. A missing ascent or
+	/// descent reads as 0.8 or 0.2 of the font size. A line taller than the
+	/// ink centers the ink in it.
+	public static WebTextBounds of(double left, double right, double advance, double ascent, double descent, double pixelSize, int lineHeight) {
+		var bounds = WebTextBounds();
+		double inkLeft = left > 0.0 ? left : 0.0;
+		double inkRight = right > advance ? right : advance;
+		double up = ascent != 0.0 ? ascent : pixelSize * 0.8;
+		double down = descent != 0.0 ? descent : pixelSize * 0.2;
+		bounds.width = WebTextBounds.dimension(WebTextBounds.ceilPositive(inkLeft + inkRight));
+		bounds.height = WebTextBounds.dimension(WebTextBounds.ceilPositive(up + down));
+		if (lineHeight > bounds.height) { bounds.height = lineHeight; }
+		bounds.left = WebTextBounds.ceilPositive(inkLeft);
+		double baseline = ((double)bounds.height - (up + down)) * 0.5 + up;
+		if (baseline >= 0.0 && baseline < 2147483647.0) { bounds.baseline = (int)(baseline + 0.5); }
+		else { bounds.baseline = -WebTextBounds.ceilPositive(-baseline - 0.5); }
+		return bounds;
+	}
+
+	/// The smallest whole number at least `value`; 0 for anything not
+	/// positive.
+	public static int ceilPositive(double value) {
+		if (!(value > 0.0)) { return 0; }
+		if (value >= 2147483647.0) { return 2147483647; }
+		int whole = (int)value;
+		return (double)whole < value ? whole + 1 : whole;
+	}
+
+	private static int dimension(int value) {
+		if (value < 1) { return 1; }
+		return value > WEB_TEXT_MAX_RASTER ? WEB_TEXT_MAX_RASTER : value;
+	}
+}
+
+/// A drawn run, and the widths that tell whether a named font was used.
+class WebTextRun {
+	/// The pixels, or null when the browser could not draw.
+	public Image? image = null;
+	/// The run's width in monospace, the font then monospace, serif, and
+	/// the font then serif. Equal pairs mean the browser fell back.
+	public double mono = 0.0;
+	public double namedMono = 0.0;
+	public double serif = 0.0;
+	public double namedSerif = 0.0;
+
+	public WebTextRun() {}
+}
+
+/// Draws text with the browser's fonts.
+class WebTextRaster {
+	/* A 2D context, offscreen when the browser has OffscreenCanvas. */
+	private static JSRef? context(int width, int height, bool readBack) {
+		var global = JSRef.global();
+		JSRef? canvas = null;
+		if (global.has("OffscreenCanvas")) {
+			canvas = global.require("OffscreenCanvas").construct().integer(width).integer(height).tryValue();
+		} else {
+			var document = global.get("document");
+			if (document == null) { return null; }
+			canvas = document.call("createElement").text("canvas").tryValue();
+		}
+		if (canvas == null) { return null; }
+		canvas.setNumber("width", (double)width);
+		canvas.setNumber("height", (double)height);
+		if (!readBack) { return canvas.call("getContext").text("2d").tryValue(); }
+		var options = JSRef.newObject();
+		options.setFlag("willReadFrequently", true);
+		return canvas.call("getContext").text("2d").ref(options).tryValue();
+	}
+
+	private static string font(int weight, double pixelSize, string family) { return f"{weight} {pixelSize}px {family}"; }
+
+	/// Draws `text` at `pixelSize` and `weight` in `family`, or the system
+	/// font for "". When `check` it also measures the fallback widths, and
+	/// returns no image when `document.fonts` says the font is missing.
+	public static WebTextRun draw(string text, string family, double pixelSize, int weight, int lineHeight, bool check) {
+		var run = WebTextRun();
+		if (text == null || text.isEmpty() || !(pixelSize > 0.0)) { return run; }
+		string face = family == null || family.isEmpty() ? WebTextFamily.system() : family;
+		var measure = WebTextRaster.context(1, 1, false);
+		if (measure == null) { return run; }
+		if (check) {
+			var global = JSRef.global();
+			var document = global.get("document");
+			var fonts = document != null ? document.get("fonts") : global.get("fonts");
+			if (fonts != null && fonts.has("check") && !fonts.call("check").text(WebTextRaster.font(weight, pixelSize, face)).text(text).asFlag()) {
+				return run;
+			}
+			run.mono = WebTextRaster.width(measure, WebTextRaster.font(weight, pixelSize, "monospace"), text);
+			run.namedMono = WebTextRaster.width(measure, WebTextRaster.font(weight, pixelSize, face + ", monospace"), text);
+			run.serif = WebTextRaster.width(measure, WebTextRaster.font(weight, pixelSize, "serif"), text);
+			run.namedSerif = WebTextRaster.width(measure, WebTextRaster.font(weight, pixelSize, face + ", serif"), text);
+		}
+		string font = WebTextRaster.font(weight, pixelSize, face);
+		measure.setText("font", font);
+		var metrics = measure.call("measureText").text(text).object();
+		var bounds = WebTextBounds.of(WebTextRaster.metric(metrics, "actualBoundingBoxLeft"), WebTextRaster.metric(metrics, "actualBoundingBoxRight"),
+			WebTextRaster.metric(metrics, "width"), WebTextRaster.metric(metrics, "actualBoundingBoxAscent"),
+			WebTextRaster.metric(metrics, "actualBoundingBoxDescent"), pixelSize, lineHeight);
+		if (bounds.width < 1 || bounds.height < 1 || bounds.width > WEB_TEXT_MAX_RASTER || bounds.height > WEB_TEXT_MAX_RASTER) { return run; }
+		var paint = WebTextRaster.context(bounds.width, bounds.height, true);
+		if (paint == null) { return run; }
+		paint.setText("font", font);
+		paint.setText("fillStyle", "#ffffff");
+		paint.setText("textBaseline", "alphabetic");
+		paint.call("fillText").text(text).integer(bounds.left).integer(bounds.baseline).run();
+		var data = paint.call("getImageData").integer(0).integer(0).integer(bounds.width).integer(bounds.height).object().require("data");
+		var image = Image(bounds.width, bounds.height);
+		var pixels = image.asSpan();
+		if (data.readBytes(0.0, pixels) != bounds.width * bounds.height * 4) { return run; }
+		WebTextRaster.whiten(pixels);
+		run.image = image;
+		return run;
+	}
+
+	/* `measureText(text).width` in `font`. */
+	private static double width(JSRef context, string font, string text) {
+		context.setText("font", font);
+		return WebTextRaster.metric(context.call("measureText").text(text).object(), "width");
+	}
+
+	/* A metric, or 0 when the browser leaves it out. */
+	private static double metric(JSRef metrics, string name) {
+		double value = metrics.number(name);
+		return Math.isFinite(value) ? value : 0.0;
+	}
+
+	/// Sets every pixel's color to white and keeps its alpha. Browsers
+	/// return transparent black where nothing was drawn, and white keeps the
+	/// edges' colors the same when the image is scaled.
+	public static void whiten(Span<unsigned char> rgba) {
+		size_t count = rgba.length >> (size_t)2;
+		for (size_t pixel = 0; pixel < count; pixel++) {
+			size_t at = pixel << (size_t)2;
+			rgba[at] = 255U;
+			rgba[at + (size_t)1] = 255U;
+			rgba[at + (size_t)2] = 255U;
+		}
+	}
+}

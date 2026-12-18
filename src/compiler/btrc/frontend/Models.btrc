@@ -1076,8 +1076,11 @@ class FeNativeSpanProjection {
 	public bool isVoidPointer;
 	public bool isConst;
 	public bool nonnullData;
+	/* span-parameters and byte-span-parameters throw when the count does not
+	 * fit the C length type; the older spans key and realtime calls abort. */
+	public bool overflowThrows;
 
-	public FeNativeSpanProjection(int parameterIndex, int lengthIndex, string lengthCType, string lengthMax, bool isVoidPointer, bool isConst, bool nonnullData = false) {
+	public FeNativeSpanProjection(int parameterIndex, int lengthIndex, string lengthCType, string lengthMax, bool isVoidPointer, bool isConst, bool nonnullData = false, bool overflowThrows = false) {
 		self.parameterIndex = parameterIndex;
 		self.lengthIndex = lengthIndex;
 		self.lengthCType = lengthCType;
@@ -1085,6 +1088,131 @@ class FeNativeSpanProjection {
 		self.isVoidPointer = isVoidPointer;
 		self.isConst = isConst;
 		self.nonnullData = nonnullData;
+		self.overflowThrows = overflowThrows;
+	}
+}
+
+/* A NUL-terminated C string parameter projected as a BTRC string. Narrow text
+ * is UTF-8 and passes the string's own bytes after an embedded NUL check. Wide
+ * text is UTF-16, converted into call-scoped scratch: a 512-unit stack
+ * buffer, with heap storage for longer text except on a realtime call, which
+ * traps instead. */
+class FeNativeTextParameter {
+	public int parameterIndex;
+	public bool wide;
+	public bool nullable;
+
+	public FeNativeTextParameter(int parameterIndex, bool wide = false, bool nullable = false) {
+		self.parameterIndex = parameterIndex;
+		self.wide = wide;
+		self.nullable = nullable;
+	}
+}
+
+/* A T* out-parameter whose value joins the call's result. `valueType` is the
+ * BTRC type of the pointee; `resource` names a declared resource the call
+ * hands over, which the result adopts. */
+class FeNativeOutputParameter {
+	public int parameterIndex;
+	public Node valueType;
+	public string resource;
+	public bool isRecord;
+
+	public FeNativeOutputParameter(int parameterIndex, Node valueType, string resource = "", bool isRecord = false) {
+		self.parameterIndex = parameterIndex;
+		self.valueType = valueType;
+		self.resource = resource;
+		self.isRecord = isRecord;
+	}
+}
+
+/* A caller buffer and capacity the call fills with text, returned as a
+ * string. `length` is "return" (the C return reports the length), "nul" (the
+ * text ends at its terminator) or "parameter" (`lengthIndex` names an integer
+ * out-parameter, which is the capacity itself when `capacityInOut`). With
+ * `grow` the call is retried with the larger of the reported length plus one
+ * and twice the capacity while it reports a length that does not fit. */
+class FeNativeTextOutput {
+	public int bufferIndex;
+	public int capacityIndex;
+	public bool wide;
+	public Node capacityType;
+	public string length;
+	public int lengthIndex;
+	public Node? lengthType;
+	public bool capacityInOut;
+	public bool grow;
+
+	public FeNativeTextOutput(int bufferIndex, int capacityIndex, bool wide, Node capacityType, string length, int lengthIndex = -1, Node? lengthType = null, bool capacityInOut = false, bool grow = false) {
+		self.bufferIndex = bufferIndex;
+		self.capacityIndex = capacityIndex;
+		self.wide = wide;
+		self.capacityType = capacityType;
+		self.length = length;
+		self.lengthIndex = lengthIndex;
+		self.lengthType = lengthType;
+		self.capacityInOut = capacityInOut;
+		self.grow = grow;
+	}
+}
+
+/* How a status-returning call reports failure and what the projection does
+ * with it. `messages` is "strerror" or "format-message" (Windows targets),
+ * the formatter for system codes that error = "return" carries. */
+class FeNativeStatusProjection {
+	public string success;
+	public string error;
+	public string failure;
+	public string messages;
+
+	public FeNativeStatusProjection(string success, string error, string failure, string messages = "strerror") {
+		self.success = success;
+		self.error = error;
+		self.failure = failure;
+		self.messages = messages;
+	}
+}
+
+/* The safe C projections of one function call. Text parameters become
+ * strings; output parameters and the text output join the result after the
+ * C return when `keepsReturn`; the status decides whether the call throws
+ * PlatformError or yields an optional. `returnType` is the C return as a BTRC
+ * type (null for void or a resource result) and `parameterNames` the native
+ * parameter names, which the adapter's locals and messages use. */
+class FeNativeSafeProjection {
+	public Vector<FeNativeTextParameter> textParameters = [];
+	public Vector<FeNativeOutputParameter> outputs = [];
+	public FeNativeTextOutput? textOutput = null;
+	public FeNativeStatusProjection? status = null;
+	public bool keepsReturn = true;
+	public bool returnsOwned = false;
+	public Node? returnType = null;
+	public bool returnIsRecord = false;
+	public Vector<string> parameterNames = [];
+
+	public FeNativeSafeProjection() {}
+
+	/* Native positions the BTRC signature omits. */
+	public Map<int, bool> hidden() {
+		Map<int, bool> positions = {};
+		for output in self.outputs { positions.put(output.parameterIndex, true); }
+		FeNativeTextOutput? text = self.textOutput;
+		if (text != null) {
+			positions.put(text.bufferIndex, true);
+			positions.put(text.capacityIndex, true);
+			if (text.lengthIndex >= 0) { positions.put(text.lengthIndex, true); }
+		}
+		return positions;
+	}
+
+	/* The native positions whose values follow the kept return, in parameter order. */
+	public Vector<int> resultPositions() {
+		Vector<int> positions = [];
+		for output in self.outputs { positions.push(output.parameterIndex); }
+		FeNativeTextOutput? text = self.textOutput;
+		if (text != null) { positions.push(text.bufferIndex); }
+		positions.sortBy((int left, int right) => left < right);
+		return positions;
 	}
 }
 
@@ -1142,6 +1270,7 @@ class FeNativeCallContract {
 	public Vector<FeNativeSpanProjection> spanParameters = [];
 	public string nativeCallee = "";
 	public FeNativeVtableCall? vtableCall = null;
+	public FeNativeSafeProjection? safeProjection = null;
 	public FeNativeCallContract() {
 		self.nonnullParameters = [];
 		self.readOnlyBorrows = [];
@@ -1164,6 +1293,8 @@ class FeNativeCallContract {
 		if (!self.resourceResult.isEmpty() || self.recordOutput != null || self.ownedOutput != null || self.copiedResult != null) { return true; }
 		FeNativeCxxProjection? cxxMethod = self.cxxMethod;
 		if (cxxMethod != null && !cxxMethod.factoryResult.isEmpty()) { return true; }
+		FeNativeSafeProjection? safe = self.safeProjection;
+		if (safe != null && safe.returnsOwned) { return true; }
 		for callback in self.callbacks { if (callback.oneShot || callback.realtime != null || callback.registrationContexts.length > 0) { return true; } }
 		return false;
 	}
@@ -1177,6 +1308,7 @@ class FeNativeCallContract {
 		if (self.spanParameters.length > 0) { return "__btrc_native_" + name; }
 		if (!self.nativeCallee.isEmpty()) { return "__btrc_native_" + name; }
 		if (self.vtableCall != null) { return "__btrc_native_" + name; }
+		if (self.safeProjection != null) { return "__btrc_native_" + name; }
 		if (self.recordOutput != null || self.ownedOutput != null || self.copiedResult != null || self.copiedInput != null) { return "__btrc_native_" + name; }
 		if (self.callbacks.length > 0) { return "__btrc_native_" + name; }
 		if (!self.resourceResult.isEmpty()) { return "__btrc_native_" + name; }

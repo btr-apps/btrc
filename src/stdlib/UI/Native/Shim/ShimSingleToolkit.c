@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — implements part of the shim's C contract for a platform's toolkit table. */
 /* Toolkit selection (ShimSelection.h) where the shim has exactly one
  * toolkit, linked in: UIKit on iOS and iPadOS, the framework's views on
  * Android. Choosing it by name succeeds; any other name is unavailable. */

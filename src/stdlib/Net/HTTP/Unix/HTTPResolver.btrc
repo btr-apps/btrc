@@ -1,0 +1,112 @@
+/* The system resolver under one deadline for the BSD-socket transports.
+ * getaddrinfo has no portable deadline, so each lookup runs as blocking
+ * work (HTTPBlockingWork) on a worker of its own, at most 32 at a time, and
+ * a caller that runs out of time leaves without waiting for it. */
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
+import Library.Core.Time.Timer;
+import Library.Net.HTTP.Unix.HTTPBlockingWork;
+import Library.Net.Sockets;
+
+/* One getaddrinfo call. Its answer is read only once the work finished. */
+class HTTPLookup implements IHTTPBlockingWork {
+	private string host;
+	private string service;
+	public BtrcHttpAddressList? found = null;
+
+	public HTTPLookup(string host, string service) {
+		self.host = host;
+		self.service = service;
+	}
+
+	public void perform() { self.found = btrcHttpLookup(self.host, self.service, 0); }
+}
+
+/* What a lookup gave its caller. */
+class HTTPResolution {
+	/* The addresses; null when the lookup failed or timed out. */
+	public BtrcHttpAddressList? addresses;
+	/* Whether the deadline passed first. */
+	public bool timedOut;
+
+	public HTTPResolution(BtrcHttpAddressList? addresses, bool timedOut) {
+		self.addresses = addresses;
+		self.timedOut = timedOut;
+	}
+}
+
+class HTTPResolver {
+	/* The stream addresses of `host` for `service`, a decimal port, before
+	 * the deadline. */
+	class HTTPResolution lookup(string host, string service, long long deadline) {
+		if (MonotonicClock.remaining(deadline) <= 0LL) { return HTTPResolution(null, true); }
+		if (host.isEmpty() || host.length >= 256 || service.isEmpty() || service.length >= 16) { return HTTPResolution(null, false); }
+		var lookup = HTTPLookup(host, service);
+		HTTPWorkOutcome outcome = HTTPWorkPool.resolver().run(lookup, deadline);
+		if (outcome != HTTP_WORK_DONE) { return HTTPResolution(null, outcome == HTTP_WORK_TIMED_OUT); }
+		return HTTPResolution(lookup.found, false);
+	}
+
+	/* A socket connected to the first address of `host` that answers before
+	 * the deadline, nonblocking and closed on exec; -1 when none does or time
+	 * runs out, -2 when the name does not resolve. */
+	class int connect(string host, int port, long long deadline) {
+		if (host.isEmpty() || port < 1 || port > 65535) { return -2; }
+		HTTPResolution resolution = HTTPResolver.lookup(host, Strings.fromInt(port), deadline);
+		BtrcHttpAddressList? addresses = resolution.addresses;
+		if (addresses == null) { return resolution.timedOut ? -1 : -2; }
+		int count = btrcHttpAddressCount(addresses);
+		for (int index = 0; index < count && MonotonicClock.remaining(deadline) > 0LL; index++) {
+			int descriptor = btrcHttpAddressSocket(addresses, index);
+			if (descriptor < 0) { continue; }
+			if (SocketPrimitives.configureDescriptor(descriptor) && HTTPResolver.attempt(descriptor, addresses, index, deadline)) { return descriptor; }
+			SocketPrimitives.closeConnection(descriptor);
+		}
+		return -1;
+	}
+
+	/* Connects a configured socket to entry `index`, waiting until the deadline. */
+	class bool attempt(int descriptor, BtrcHttpAddressList addresses, int index, long long deadline) {
+		try {
+			btrcHttpAddressConnect(descriptor, addresses, index);
+			return true;
+		} catch (PlatformError error) {
+			if (error.code != (long)EINPROGRESS && error.code != (long)EINTR) { return false; }
+		}
+		return SocketPrimitives.waitFor(descriptor, (short)4, deadline) && btrcHttpPendingError(descriptor) == 0;
+	}
+
+	/* The address a SOCKS request names `host` by: 4 or 16 bytes, empty when
+	 * the proxy should resolve the name itself, or null on failure. A literal
+	 * address is used as written; a name is resolved here only when `local`.
+	 * With `onlyIPv4`, only an IPv4 address will do. */
+	class Bytes? socksAddress(string host, bool local, bool onlyIPv4, long long deadline) {
+		BtrcHttpAddressList? literal = btrcHttpLookup(host, "0", 1);
+		if (literal != null) {
+			Bytes? written = HTTPResolver.firstAddress(literal, onlyIPv4);
+			return written;
+		}
+		if (!local) { return Bytes(); }
+		HTTPResolution resolution = HTTPResolver.lookup(host, "0", deadline);
+		BtrcHttpAddressList? addresses = resolution.addresses;
+		if (addresses == null) { return null; }
+		return HTTPResolver.firstAddress(addresses, onlyIPv4);
+	}
+
+	/* The first IPv4 address of a list, or with !onlyIPv4 its first IPv4 or
+	 * IPv6 address; null when there is none. */
+	class Bytes? firstAddress(BtrcHttpAddressList addresses, bool onlyIPv4) {
+		uint8_t address[16];
+		int count = btrcHttpAddressCount(addresses);
+		for (int index = 0; index < count; index++) {
+			int size = btrcHttpAddressBytes(addresses, index, Span(address));
+			if (size == 4 || (!onlyIPv4 && size == 16)) {
+				Bytes found = Bytes();
+				found.appendSpan(Span(address).slice((size_t)0, (size_t)size));
+				return found;
+			}
+		}
+		return null;
+	}
+}

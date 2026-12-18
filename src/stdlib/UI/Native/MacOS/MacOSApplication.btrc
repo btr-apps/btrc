@@ -59,6 +59,7 @@ import Library.UI.Native.GUICaptureLayer;
 import Library.UI.Native.UITelemetry;
 import Library.UI.Native.UIAppDriver;
 import Library.UI.Native.DriverBridge;
+import Library.UI.Native.MacOS.AppKitDriver;
 import Library.UI.Native.DriverScreenshotFile;
 import Library.UI.Native.MacOS.MacOSComposedCapture;
 import Library.Media.Image;
@@ -100,7 +101,7 @@ class MacOSActivation {
 	class bool activate() {
 		var app = NSApplication.sharedApplication();
 		app.unhide(null);
-		app.btrcRequestActivation();
+		app.activate();
 		var windows = app.orderedWindows();
 		NSWindow? minimized = null;
 		for (unsigned long i = 0UL; i < windows.count(); i++) {
@@ -449,7 +450,7 @@ interface IMacOSApplication extends IApplication {
 
 /* Bridges opt-in UIAppDriver commands into MacOSApplication without creating an
  * import cycle with the public GUI facade. Cleared before shutdown completes. */
-class MacOSDriverHost implements IUIAppDriverHost, IUIAppDriverScreenshotWriter {
+class MacOSDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
 	private MacOSApplication? _application;
 
 	public MacOSDriverHost(MacOSApplication application) { self._application = application; }
@@ -509,6 +510,28 @@ class MacOSDriverHost implements IUIAppDriverHost, IUIAppDriverScreenshotWriter 
 	}
 
 	public bool writeScreenshotPng(string path, Image pixels) { return DriverScreenshotFile.writePng(path, pixels); }
+
+	public string inspectWindowsJson() { return AppKitDriverInput.inspectWindowsJson(); }
+
+	public bool injectPointer(int windowIndex, int action, int button, double x, double y, int clickCount, unsigned int modifiers, double timestampSec) {
+		return AppKitDriverInput.injectPointer(windowIndex, action, button, x, y, clickCount, modifiers, timestampSec);
+	}
+
+	public bool injectScroll(int windowIndex, double x, double y, double deltaX, double deltaY, bool precise, int phase, int momentumPhase, unsigned int modifiers, double timestampSec) {
+		return AppKitDriverInput.injectScroll(windowIndex, x, y, deltaX, deltaY, precise, phase, momentumPhase, modifiers, timestampSec);
+	}
+
+	public bool injectMagnify(int windowIndex, double x, double y, double magnification, int phase, unsigned int modifiers, double timestampSec) {
+		return AppKitDriverInput.injectMagnify(windowIndex, x, y, magnification, phase, modifiers, timestampSec);
+	}
+
+	public bool injectTwoFingerTouch(int windowIndex, double x, double y, int touchPhase, long long id1, double normX1, double normY1, long long id2, double normX2, double normY2, double surfaceWidth, double surfaceHeight, unsigned int modifiers, double timestampSec) {
+		return AppKitDriverInput.injectTwoFingerTouch(windowIndex, x, y, touchPhase, id1, normX1, normY1, id2, normX2, normY2, surfaceWidth, surfaceHeight, modifiers, timestampSec);
+	}
+
+	public bool injectKey(int windowIndex, string keyName, unsigned int modifiers, string text) { return AppKitDriverInput.injectKey(windowIndex, keyName, modifiers, text); }
+
+	public double monotonicSeconds() { return AppKitDriverInput.monotonicSeconds(); }
 }
 
 /* One application owner on the main thread. Desktop run() configures AppKit;
@@ -551,9 +574,11 @@ class MacOSApplication implements IMacOSApplication, ISearchFieldProvider, ISecu
 		self._callbacks = CallbackScope();
 		try {
 			btrc_register_ui_destructor_dispatcher(MacOSApplication.dispatchUiDestroy, btrc_current_thread_token());
+			MacOSTelemetryHost.attach(self._callbacks);
 			self._signal.subscribe(self._events, self._callbacks, self._events);
 			self._signal.setDirectTurn(self._events);
 			if (Environment.has("BTRC_DRIVER_SOCK") || Environment.has("BTRC_DRIVER_ADDR")) {
+				AppKitDriverInput.install();
 				var driverHost = MacOSDriverHost(self);
 				if (UIAppDriver.configureFromEnvironment(driverHost)) {
 					self._driverHost = driverHost;

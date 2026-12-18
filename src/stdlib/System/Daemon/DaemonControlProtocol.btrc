@@ -64,16 +64,9 @@ class DaemonControlProtocol {
 	/// @returns 32 lowercase hex digits; "" when the system's random source
 	/// fails
 	class string randomToken() {
-		unsigned char bytes[16];
-		if (!DaemonRandomProvider.fill(bytes)) { return ""; }
-		const char* digits = "0123456789abcdef";
-		char* token = (char*)__btrc_safe_realloc(NULL, (size_t)33);
-		for (int i = 0; i < 16; i++) {
-			token[i * 2] = digits[(bytes[i] >> 4) & 15];
-			token[i * 2 + 1] = digits[bytes[i] & 15];
-		}
-		token[32] = '\0';
-		return __btrc_string_adopt(token);
+		Bytes bytes = Bytes.zeros(16);
+		if (!DaemonRandomProvider.fill(bytes.asSpan())) { return ""; }
+		return bytes.toHex();
 	}
 
 	/// Reads and parses a control record.

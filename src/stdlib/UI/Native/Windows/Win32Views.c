@@ -892,12 +892,8 @@ static WinBackdrop* winBackdropState(void) {
 	return &state;
 }
 
-static int winApplyBackdrop(void* handle, int type) {
-	HRESULT result = DwmSetWindowAttribute(handle, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &type, sizeof type);
-	/* Preserve the title bar material across appearance changes in Win32Look.c. */
-	if (SUCCEEDED(result)) { SetPropW(handle, L"BtrcWinBackdrop", (HANDLE)(INT_PTR)type); }
-	return (int)result;
-}
+/* Win32Look.btrc keeps the choice across appearance changes. */
+static int winApplyBackdrop(void* handle, int type) { return btrcWinLookBackdrop(handle, type); }
 
 /* ---- Windows of the views ----------------------------------------------- */
 

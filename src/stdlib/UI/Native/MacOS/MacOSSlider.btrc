@@ -66,12 +66,52 @@ class MacOSSliderAccessibilityFactory implements IAppKitSliderAccessibilityFacto
 	public IAppKitSliderAccessibility create() { return self._receiver; }
 }
 
+/* A tinted slider bar: a four point capsule with the travelled part in the
+ * accent color, dimmed when the slider is disabled. AppKit still draws the
+ * knob and tick marks. A missing color falls back to the system's own. */
+class MacOSAccentBar implements IAppKitAccentSliderCell {
+	public NSColor? accent = null;
+	public NSColor? track = null;
+	public NSSliderCell? cell = null;
+
+	public MacOSAccentBar() {}
+
+	public bool drawBar(CGRect rect, bool flipped) {
+		var cell = self.cell;
+		if (cell == null) { return true; }
+		var knob = cell.knobRectFlipped(flipped);
+		double height = 4.0;
+		double radius = height * 0.5;
+		double y = rect.origin.y + rect.size.height * 0.5 - radius;
+		double opacity = cell.isEnabled() ? 1.0 : 0.45;
+		double fill = knob.origin.x + knob.size.width * 0.5 - rect.origin.x;
+		if (fill > rect.size.width) { fill = rect.size.width; }
+		NSColor inactive = self.track ?? NSColor.colorWithSRGBRed(0.5, 0.5, 0.5, 0.35);
+		CGRect trackRect = {{rect.origin.x, y}, {rect.size.width, height}};
+		MacOSAccentBar.fill(trackRect, radius, inactive, opacity);
+		if (fill > 0.5) {
+			CGRect activeRect = {{rect.origin.x, y}, {fill, height}};
+			MacOSAccentBar.fill(activeRect, radius, self.accent ?? NSColor.controlAccentColor(), opacity);
+		}
+		return false;
+	}
+
+	public void finishBar(bool invokedSuper, bool nativeFailed) {}
+
+	private class void fill(CGRect rect, double radius, NSColor color, double opacity) {
+		color.colorWithAlphaComponent(color.alphaComponent() * opacity).setFill();
+		NSBezierPath.bezierPathWithRoundedRect(rect, radius, radius).fill();
+	}
+}
+
 /* AppKit draws the native control; the shared model owns value and tracking.
  * Consuming slider presses prevents NSSliderCell from entering a nested loop. */
 class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKitEventMonitor, IMacOSNativeSettlement, IMacOSControlTracking, IMacOSInputFocus {
 	private NSSlider? _slider;
 	private NSColor? _accent;
 	private NSColor? _track;
+	private MacOSAccentBar? _bar;
+	private CallbackScope? _barScope;
 	private MacOSView _view;
 	private SliderInteraction _interaction;
 	private SliderRange? _projectedRange;
@@ -239,18 +279,24 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 	 * needs the cell subclass that draws a different bar. Returning both
 	 * colors to the system restores a standard cell. */
 	private void updateCell(NSSlider slider, NSSliderCell old, NSColor? accent, NSColor? track, bool stale) {
-		var tinted = (BtrcAccentSliderCell?)old;
 		bool custom = accent != null || track != null;
+		var tinted = self._bar;
 		NSSliderCell? replacement = null;
+		CallbackScope? replacementScope = null;
 		if (stale || custom != (tinted != null)) {
 			if (custom) {
-				tinted = BtrcAccentSliderCell.new();
-				replacement = tinted;
+				tinted = MacOSAccentBar();
+				replacementScope = CallbackScope();
+				replacement = NSSliderCell.init(tinted, replacementScope);
+				tinted.cell = replacement;
 			} else {
 				tinted = null;
 				replacement = NSSliderCell.new();
 			}
-			if (replacement == null) { throw "Cannot replace native slider cell"; }
+			if (replacement == null) {
+				if (replacementScope != null) { replacementScope.cancel(); }
+				throw "Cannot replace native slider cell";
+			}
 			replacement.setSliderType(old.sliderType());
 			replacement.setControlSize(old.controlSize());
 			replacement.setMinValue(old.minValue());
@@ -263,14 +309,27 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 			replacement.setDoubleValue(old.doubleValue());
 		}
 		if (tinted != null) {
-			tinted.setHasAccent(accent != null);
-			tinted.setAccentColor(accent);
-			tinted.setHasTrack(track != null);
-			tinted.setTrackColor(track);
+			tinted.accent = accent;
+			tinted.track = track;
 		}
-		if (replacement != null) { slider.setCell(replacement); }
+		if (replacement != null) {
+			slider.setCell(replacement);
+			self.retireBar();
+			self._bar = tinted;
+			self._barScope = replacementScope;
+		}
 		NSView view = slider;
 		view.setNeedsDisplay(true);
+	}
+
+	/* The replaced cell's adapter stops reaching its receiver. */
+	private void retireBar() {
+		var bar = self._bar;
+		var scope = self._barScope;
+		self._bar = null;
+		self._barScope = null;
+		if (bar != null) { bar.cell = null; }
+		if (scope != null) { scope.cancel(); }
 	}
 
 	public void setRange(double minimum, double maximum, double step) {
@@ -620,7 +679,7 @@ class MacOSSlider implements ISlider, IMacOSView, IMacOSViewEligibility, IAppKit
 			self._closing = true;
 			try { self.cancelTracking(CONTROL_ORIGIN_SYSTEM, CONTROL_CANCEL_SOURCE_CLOSING); }
 			catch (string error) { var context = self.stateNode().context(); if (context != null) { context.recordNativeFailure(error); } }
-			try { self._native.cancel(); }
+			try { self.retireBar(); self._native.cancel(); }
 			finally { self._view.close(); }
 		}
 		return self.pollClose();

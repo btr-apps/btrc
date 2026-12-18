@@ -16,9 +16,9 @@ interface IShimStrokes {
 /* Draws a symbol into a native button, which shows it in its title's colour:
  * the colours the renderings pass are not used. */
 class ShimButtonSymbol implements IShimStrokes {
-	private BtrcShimControl* _button;
+	private BtrcShimControlRef _button;
 
-	public ShimButtonSymbol(BtrcShimControl* button, double size) { self._button = button; btrcShimButtonBeginSymbol(button, size); }
+	public ShimButtonSymbol(BtrcShimControlRef button, double size) { self._button = button; btrcShimButtonBeginSymbol(button, size); }
 
 	public void line(double x0, double y0, double x1, double y1, double width, RGBA color) { btrcShimButtonSymbolLine(self._button, x0, y0, x1, y1, width); }
 

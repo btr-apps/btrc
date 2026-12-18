@@ -4,23 +4,21 @@
 @noThrow
 unsigned int hash_real(long double value) {
 	if (value == (long double)0) { return 0U; }
-	// Hash bytes of a double, never padding in an extended register spill.
-	double canonical = (double)value;
-	const unsigned char* bytes = (const unsigned char*)&canonical;
+	// Hash the bytes of a double, never padding in an extended register spill.
+	double canonical[1] = {(double)value};
 	unsigned int hash = 2166136261U;
-	for (size_t i = 0; i < sizeof(double); i++) {
-		hash = (hash ^ (unsigned int)bytes[i]) * 16777619U;
+	for octet in Span(canonical).asBytes() {
+		hash = (hash ^ (unsigned int)octet) * 16777619U;
 	}
 	return hash;
 }
 
 @noThrow
-unsigned int hash_str(const char* text) {
-	if (text == (const char*)0) { return 0U; }
+unsigned int hash_str(string? text) {
+	if (text == null) { return 0U; }
 	unsigned int hash = 5381U;
-	while (*text != 0) {
-		hash = hash * 33U + (unsigned int)(unsigned char)*text;
-		text++;
+	for character in text {
+		hash = hash * 33U + (unsigned int)(unsigned char)character;
 	}
 	return hash;
 }

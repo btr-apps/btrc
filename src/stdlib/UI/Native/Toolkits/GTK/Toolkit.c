@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 /* The GTK toolkit module (libbtrc-toolkit-gtk.so): GTK 4 and libadwaita as
  * a shim provider table (Shim/ShimToolkit.h). It has every required family,
  * the canvas, shared frame, external control, portal and composite view

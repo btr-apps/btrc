@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - CoreBluetooth and IOBluetooth deliver delegate calls on a private run-loop thread, which no stored delegate projection here can own yet. */
 #import "RunLoop.h"
 
 /* Clang 21 arm64 UBSan traps inside Apple's inline dispatch_once macro; call

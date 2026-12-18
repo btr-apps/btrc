@@ -16,7 +16,7 @@ import Library.UI.Native.Shim.ShimControls;
  * after native dispatch. Setters only change model state. */
 @RequireNodeOpen(self.node())
 class ShimButton extends ShimNodeView implements IButton {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private string _title;
 	private ShimAction? _action;
 	private double _size = 13.0;
@@ -45,14 +45,14 @@ class ShimButton extends ShimNodeView implements IButton {
 		self._action = context.actions.bind(self.node());
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Native button is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Native button is closed"; } return self._control; }
 
 	@skip(RequireNodeOpen)
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
 	@skip(RequireNodeOpen)
-	public void controlEvent(BtrcShimEvent* event) {
-		if (event->type != (unsigned int)BTRC_SHIM_EVENT_CONTROL_ACTIVATED || !self._enabled || !self.node().effectiveEligible()) { return; }
+	public void controlEvent(BtrcShimEvent event) {
+		if (event.type != (unsigned int)BTRC_SHIM_EVENT_CONTROL_ACTIVATED || !self._enabled || !self.node().effectiveEligible()) { return; }
 		self.fire();
 	}
 

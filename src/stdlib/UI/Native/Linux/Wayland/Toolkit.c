@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 /* The first-party Wayland toolkit as a shim provider table
  * (Shim/ShimToolkit.h): the toolkit linked into every Linux program. */
 #ifndef _GNU_SOURCE

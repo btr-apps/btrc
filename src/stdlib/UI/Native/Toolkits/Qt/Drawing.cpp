@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 /* The canvas control of the Qt toolkit (Canvas2D.h): a widget that keeps
  * the recorded drawing and replays it through QPainter whenever Qt paints
  * it, at the window's scale. Text is Qt's, in the desktop's font. */

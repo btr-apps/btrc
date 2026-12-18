@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the private CoreBluetooth and IOBluetooth delegate thread the Apple adapters share. */
 #ifndef BTRC_BLUETOOTH_APPLE_RUN_LOOP_H
 #define BTRC_BLUETOOTH_APPLE_RUN_LOOP_H
 #import <Foundation/Foundation.h>

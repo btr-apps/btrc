@@ -1456,6 +1456,12 @@ class AspectWeaver {
 				if (!allowExport) { FeDiagnosticSources.fail("@export applies only to top-level functions or immutable data", dec.line, dec.col); }
 				continue;
 			}
+			if (dec.name == "wasmImport" || dec.name == "wasmHandle") {
+				/* WasmImportValidator checks the target, arguments and signature once types resolve. */
+				if (dec.name == "wasmImport" && !allowExport) { FeDiagnosticSources.fail("@wasmImport applies only to top-level bodyless functions", dec.line, dec.col); }
+				else if (dec.name == "wasmHandle" && !allowLayout) { FeDiagnosticSources.fail("@wasmHandle applies only to struct declarations", dec.line, dec.col); }
+				continue;
+			}
 			if (dec.name == "packed" || dec.name == "align") {
 				if (!allowLayout) { FeDiagnosticSources.fail(f"@{dec.name} applies only to struct and union declarations", dec.line, dec.col); }
 				continue;

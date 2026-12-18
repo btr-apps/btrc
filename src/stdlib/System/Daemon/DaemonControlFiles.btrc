@@ -9,9 +9,9 @@
 //! failure as false or "" instead of throwing. Applications use
 //! `DaemonController`; this module is exported beneath it.
 //!
-//! @platform windows unsupported Unix only: it calls the POSIX helpers in
-//! `Unix/PosixDaemon.h`, whose binding the package selects only for Android,
-//! iOS, Linux and macOS. The Windows controller keeps its control files in a
+//! @platform windows unsupported Unix only: it calls the POSIX file API
+//! that `Unix/PosixDaemon.h` selects, a binding the package declares only for
+//! Android, iOS, Linux and macOS. The Windows controller keeps its control files in a
 //! native store that checks handles, owners and access control lists instead.
 //!
 //! @example
@@ -29,7 +29,6 @@
 //!     if (!ok) { return 1; }
 
 import Library.Core.Bytes;
-import Library.Core.Text.Strings;
 import Library.System.Daemon.DaemonControl;
 import Library.System.FileSystem;
 import Library.System.Platform;
@@ -63,7 +62,19 @@ class DaemonControlFiles {
 	/// when it cannot be inspected
 	class bool ownedDirectory(string path, unsigned int mask, unsigned int required) {
 		if (!DaemonControlPaths.absolute(path)) { return false; }
-		return btrcPosixDaemonOwnedDir(path, mask, required) != 0;
+		try {
+			struct stat entry = lstat(path);
+			if (!DaemonControlFiles.hasKind(entry, S_IFDIR) || entry.st_uid != geteuid() ||
+				((unsigned int)entry.st_mode & mask) != required) {
+				return false;
+			}
+			string? canonical = btrcPosixDaemonRealpath(path);
+			if (canonical == null) { return false; }
+			struct stat resolved = stat(canonical);
+			return resolved.st_dev == entry.st_dev && resolved.st_ino == entry.st_ino;
+		} catch (PlatformError error) {
+			return false;
+		}
 	}
 
 	/// Whether a path is a private directory: owned by the effective user,
@@ -88,7 +99,12 @@ class DaemonControlFiles {
 	/// existing directory that is not private
 	class bool createPrivateDirectory(string path) {
 		if (!DaemonControlPaths.absolute(path)) { return false; }
-		return btrcPosixDaemonCreatePrivateDir(path) != 0;
+		try {
+			mkdir(path, 0o700);
+		} catch (PlatformError error) {
+			if (error.code != (long)EEXIST) { return false; }
+		}
+		return DaemonControlFiles.ownedDirectory(path, 0o777u, 0o700u);
 	}
 
 	/// Creates `DaemonControlPaths.defaultDirectory()`, and `$HOME/.btrc`
@@ -147,11 +163,9 @@ class DaemonControlFiles {
 		if (name.isEmpty() || name == "." || name == "..") {
 			return "";
 		}
-		char* canonical = btrcPosixDaemonRealpath(parent);
+		string? canonical = btrcPosixDaemonRealpath(parent);
 		if (canonical == null) { return ""; }
-		string result = PathTools.join(Strings.copy(canonical), name);
-		free(canonical);
-		return result;
+		return PathTools.join(canonical, name);
 	}
 
 	/// Reads a small owner-only file.
@@ -160,10 +174,30 @@ class DaemonControlFiles {
 	/// and the file is owner-only and holds 1 to 128 bytes
 	class string read(string path) {
 		if (!DaemonControlFiles.secureParent(path)) { return ""; }
-		char buffer[130];
-		int length = btrcPosixDaemonReadSmall(path, buffer, 130);
-		if (length < 1 || length > 128) { return ""; }
-		return Bytes.fromRaw(buffer, length).toString();
+		try {
+			struct stat inspected = lstat(path);
+			if (!DaemonControlFiles.ownerOnly(inspected) || inspected.st_size < 1 || inspected.st_size > 128) {
+				return "";
+			}
+			int descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0);
+			try {
+				// The open file must be the entry inspected above.
+				struct stat opened = fstat(descriptor);
+				if (opened.st_dev != inspected.st_dev || opened.st_ino != inspected.st_ino ||
+					!DaemonControlFiles.ownerOnly(opened)) {
+					return "";
+				}
+				// One byte past the limit tells a grown file from a full one.
+				Bytes buffer = Bytes.zeros(129);
+				int length = DaemonControlFiles.readFully(descriptor, buffer.asSpan());
+				if (length < 1 || length > 128) { return ""; }
+				return buffer.slice(0, length).toString();
+			} finally {
+				close(descriptor);
+			}
+		} catch (PlatformError error) {
+			return "";
+		}
 	}
 
 	/// Creates an owner-only file with the given text and flushes it to disk.
@@ -177,7 +211,19 @@ class DaemonControlFiles {
 		if (content == null || !DaemonControlFiles.secureParent(path)) {
 			return false;
 		}
-		return btrcPosixDaemonCreateFile(path, content, (size_t)content.length) != 0;
+		int descriptor = 0;
+		try {
+			descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600);
+		} catch (PlatformError error) {
+			return false;
+		}
+		bool durable = DaemonControlFiles.writeFully(descriptor, Bytes.fromString(content).asConstSpan()) && fsync(descriptor);
+		bool closed = close(descriptor);
+		if (!durable || !closed) {
+			unlink(path);
+			return false;
+		}
+		return true;
 	}
 
 	/// Removes an owner-only file.
@@ -186,7 +232,12 @@ class DaemonControlFiles {
 	/// the parent is not private or the entry is not an owner-only file
 	class bool remove(string path) {
 		if (!DaemonControlFiles.secureParent(path)) { return false; }
-		return btrcPosixDaemonRemoveFile(path) != 0;
+		try {
+			if (!DaemonControlFiles.ownerOnly(lstat(path))) { return false; }
+		} catch (PlatformError error) {
+			return error.code == (long)ENOENT;
+		}
+		return unlink(path);
 	}
 
 	/// Creates a log as an owner-only file for appending, or checks the one
@@ -196,14 +247,34 @@ class DaemonControlFiles {
 	/// when the parent is not private
 	class bool prepareLog(string path) {
 		if (!DaemonControlFiles.secureParent(path)) { return false; }
-		return btrcPosixDaemonPrepareLog(path) != 0;
+		int descriptor = 0;
+		try {
+			descriptor = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600);
+		} catch (PlatformError error) {
+			return false;
+		}
+		bool safe = false;
+		try {
+			safe = DaemonControlFiles.ownerOnly(fstat(descriptor));
+		} catch (PlatformError error) {
+			safe = false;
+		}
+		bool closed = close(descriptor);
+		return safe && closed;
 	}
 
 	/// Whether nothing at all is at a path, not even a dangling symbolic link.
 	///
 	/// @returns false when something is there and also when the path cannot
 	/// be inspected for another reason, such as a permission error
-	class bool absent(string path) { return btrcPosixDaemonPathAbsent(path) != 0; }
+	class bool absent(string path) {
+		try {
+			lstat(path);
+			return false;
+		} catch (PlatformError error) {
+			return error.code == (long)ENOENT;
+		}
+	}
 
 	/// Whether a log path can be used: nothing is there yet, or an
 	/// owner-only file in a private directory is.
@@ -211,6 +282,54 @@ class DaemonControlFiles {
 	/// @returns false for anything else at the path
 	class bool safeLogPath(string path) {
 		if (DaemonControlFiles.absent(path)) { return true; }
-		return DaemonControlFiles.secureParent(path) && btrcPosixDaemonSafeFile(path) != 0;
+		if (!DaemonControlFiles.secureParent(path)) { return false; }
+		try {
+			return DaemonControlFiles.ownerOnly(lstat(path));
+		} catch (PlatformError error) {
+			return false;
+		}
+	}
+
+	// File type bits compare whole: a socket's bits contain a regular file's.
+	private class bool hasKind(struct stat entry, int kind) {
+		return ((unsigned int)entry.st_mode & (unsigned int)S_IFMT) == (unsigned int)kind;
+	}
+
+	// A regular file owned by the effective user, with one link and mode 0600,
+	// judged from the entry itself and never from a link's target.
+	private class bool ownerOnly(struct stat entry) {
+		return DaemonControlFiles.hasKind(entry, S_IFREG) && entry.st_uid == geteuid() &&
+			entry.st_nlink == 1 && ((unsigned int)entry.st_mode & 0o777u) == 0o600u;
+	}
+
+	// Reads until the span is full or the file ends. An interrupted read is
+	// repeated; any other failure ends the read with what arrived.
+	private class int readFully(int descriptor, Span<uint8_t> target) {
+		size_t length = (size_t)0;
+		while (length < target.length) {
+			try {
+				ssize_t count = read(descriptor, target.sliceFrom(length));
+				if (count <= (ssize_t)0) { break; }
+				length += (size_t)count;
+			} catch (PlatformError error) {
+				if (error.code != (long)EINTR) { break; }
+			}
+		}
+		return (int)length;
+	}
+
+	// Writes every byte. An interrupted write is repeated.
+	private class bool writeFully(int descriptor, Span<const uint8_t> source) {
+		size_t offset = (size_t)0;
+		while (offset < source.length) {
+			try {
+				ssize_t count = write(descriptor, source.sliceFrom(offset));
+				if (count <= (ssize_t)0) { return false; }
+				offset += (size_t)count;
+			} catch (PlatformError error) {
+				if (error.code != (long)EINTR) { return false; }
+			}
+		}
+		return true;
 	}
 }

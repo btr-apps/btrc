@@ -1,0 +1,174 @@
+//! The clipboard and the standard edit commands (cut, copy, paste and select
+//! all) for the focused element. The browser's own commands come first, so
+//! an editor keeps its selection and undo history; a text field falls back
+//! to its selection when the browser refuses.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.UI.Native.Web.WebDomIds;
+
+/// Pastes clipboard text into a field once the browser hands it over.
+class WebPaste implements IJSReceiver {
+	private WebEditing _editing;
+	private JSRef _field;
+	private int _channel;
+
+	public WebPaste(WebEditing editing, JSRef field, JSRef promise) {
+		self._editing = editing;
+		self._field = field;
+		self._channel = JSHost.open(self);
+		JSHost.settle(promise, self._channel);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		JSHost.close(self._channel);
+		self._editing.finished(self);
+		if (kind != JS_FULFILLED) { return JS_HANDLED; }
+		var field = self._field;
+		var document = JSRef.global().require("document");
+		var active = document.get("activeElement");
+		if (!field.flag("isConnected") || active == null || !active.same(field)) { return JS_HANDLED; }
+		field.call("setRangeText").text(value.asText()).number(field.number("selectionStart")).number(field.number("selectionEnd")).text("end").tryRun();
+		WebEditing.notifyInput(field);
+		return JS_HANDLED;
+	}
+}
+
+/// Ignores the outcome of a promise nobody waits for.
+class WebIgnoredOutcome implements IJSReceiver {
+	public WebIgnoredOutcome() {}
+	public int receive(JSRef value, JSDeliveryKind kind, double number) { return JS_HANDLED; }
+}
+
+/// The page's clipboard and edit commands. Reads come from the text the
+/// program last copied: a page cannot read the system clipboard without
+/// asking the user.
+class WebEditing {
+	private class WebEditing? _shared = null;
+
+	private string _clipboard = "";
+	private bool _hasText = false;
+	private int _ignored;
+	private WebIgnoredOutcome _ignoredReceiver = WebIgnoredOutcome();
+	private Vector<WebPaste> _pastes = [];
+	private int _lastAction = 0;
+
+	private WebEditing() { self._ignored = JSHost.open(self._ignoredReceiver); }
+
+	public static WebEditing shared() {
+		var editing = WebEditing._shared;
+		if (editing == null) {
+			editing = WebEditing();
+			WebEditing._shared = editing;
+		}
+		return editing;
+	}
+
+	/// Keeps `text` and hands it to `navigator.clipboard`, which may refuse
+	/// without telling.
+	public bool write(string text) {
+		string value = text == null ? "" : text;
+		self.remember(value);
+		var navigator = JSRef.global().get("navigator");
+		var clipboard = navigator != null ? navigator.get("clipboard") : null;
+		if (clipboard != null && clipboard.has("writeText")) {
+			var promise = clipboard.call("writeText").text(value).tryValue();
+			if (promise != null) { JSHost.settle(promise, self._ignored); }
+		}
+		return true;
+	}
+
+	/// The text the program last copied, or "".
+	public string read() { return self._clipboard; }
+
+	public bool hasText() { return self._hasText || !self._clipboard.isEmpty(); }
+
+	/// The last standard edit the program asked for.
+	public int lastAction() { return self._lastAction; }
+
+	private void remember(string text) {
+		self._clipboard = text;
+		self._hasText = true;
+	}
+
+	/// Runs `BTRC_WEB_DOM_STANDARD_EDIT_*` on the focused element. False for
+	/// an unknown action or when nothing could perform it.
+	public bool perform(int action) {
+		if (action < BTRC_WEB_DOM_STANDARD_EDIT_CUT || action > BTRC_WEB_DOM_STANDARD_EDIT_SELECT_ALL) { return false; }
+		self._lastAction = action;
+		if (action == BTRC_WEB_DOM_STANDARD_EDIT_SELECT_ALL) {
+			return self.selectFocused() || WebEditing.exec("selectAll");
+		}
+		if (action == BTRC_WEB_DOM_STANDARD_EDIT_PASTE) {
+			return self.pasteFocused() || WebEditing.exec("paste");
+		}
+		bool cut = action == BTRC_WEB_DOM_STANDARD_EDIT_CUT;
+		if (WebEditing.exec(cut ? "cut" : "copy")) { return true; }
+		return self.copySelection(cut);
+	}
+
+	/// Drops a finished paste.
+	public void finished(WebPaste paste) {
+		for (int index = self._pastes.length - 1; index >= 0; index--) {
+			if (self._pastes.get(index) == paste) { self._pastes.remove(index); }
+		}
+	}
+
+	private static JSRef? focused() {
+		var document = JSRef.global().get("document");
+		return document != null ? document.get("activeElement") : null;
+	}
+
+	private static bool exec(string command) {
+		var document = JSRef.global().get("document");
+		if (document == null || !document.has("execCommand")) { return false; }
+		var done = document.call("execCommand").text(command).tryValue();
+		return done != null && done.asFlag();
+	}
+
+	private bool selectFocused() {
+		var element = WebEditing.focused();
+		if (element == null || !element.has("select")) { return false; }
+		element.call("select").tryRun();
+		return true;
+	}
+
+	private static bool editable(JSRef element) {
+		return element.get("selectionStart") != null && element.has("setRangeText");
+	}
+
+	private bool pasteFocused() {
+		var element = WebEditing.focused();
+		if (element == null || !WebEditing.editable(element)) { return false; }
+		var navigator = JSRef.global().get("navigator");
+		var clipboard = navigator != null ? navigator.get("clipboard") : null;
+		if (clipboard == null || !clipboard.has("readText")) { return false; }
+		var promise = clipboard.call("readText").tryValue();
+		if (promise == null) { return false; }
+		self._pastes.push(WebPaste(self, element, promise));
+		return true;
+	}
+
+	/* Copies a text field's selection itself, and cuts it from the field. */
+	private bool copySelection(bool cut) {
+		var element = WebEditing.focused();
+		if (element == null || !WebEditing.editable(element)) { return false; }
+		double start = element.number("selectionStart");
+		double end = element.number("selectionEnd");
+		string text = element.require("value").call("slice").number(start).number(end).asText() ?? "";
+		self.write(text);
+		if (cut && end > start) {
+			element.call("setRangeText").text("").number(start).number(end).text("start").tryRun();
+			WebEditing.notifyInput(element);
+		}
+		return true;
+	}
+
+	/// Tells the page that `element`'s value changed, as typing would.
+	public static void notifyInput(JSRef element) {
+		var init = JSRef.newObject();
+		init.setFlag("bubbles", true);
+		var event = JSRef.global().require("Event").construct().text("input").ref(init).object();
+		element.call("dispatchEvent").ref(event).tryRun();
+	}
+}

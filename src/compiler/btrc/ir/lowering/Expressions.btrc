@@ -20,6 +20,7 @@ import ../../syntax/Literals.btrc;
 import ../../syntax/Types.btrc;
 import ../gpu/Pipeline.btrc;
 import ../Model.btrc;
+import ../runtime/Primitives.btrc;
 import ./Aggregates.btrc;
 import ./Assignments.btrc;
 import ./CallableFlow.btrc;
@@ -917,8 +918,16 @@ class ExpressionLowerer {
 		if (call.callee == null || call.callee.kind != NK_FIELD_ACCESS_EXPR || call.callee.optional) {
 			return false;
 		}
+		if (!self.runtimePrimitiveShadowed(varTypes) && RuntimePrimitives.staticCall(call.callee, false) != null) { return true; }
 		Node? ot = self.resolvedExpressionType(call.callee.obj, varTypes);
+		// A runtime primitive is kept whole like an Atomic<T> operation.
+		if (self.analyzed.runtimePrimitives && RuntimePrimitives.receiverBase(ot) != "") { return true; }
 		return ot != null && ot.base == "Atomic" && ot.genericArgs().length > 0;
+	}
+
+	/* Whether `NativeBlock` names something other than the runtime primitive. */
+	private bool runtimePrimitiveShadowed(Map<string, Node> varTypes) {
+		return !self.analyzed.runtimePrimitives || varTypes.has("NativeBlock") || self.analyzed.declaresTypeName("NativeBlock");
 	}
 
 	public IRNode lowerCallWithOwnership(Node call, Map<string, Node> varTypes, CallableFlowState callableFlow) {
@@ -3830,6 +3839,11 @@ class ExpressionLowerer {
 		Node fa = node.callee;
 		string method = fa.field;
 		Node objNode = fa.obj;
+		if (!self.runtimePrimitiveShadowed(varTypes) && RuntimePrimitives.staticCall(fa, false) != null) {
+			Vector<IRNode> allocationArguments = [];
+			for argument in node.args() { allocationArguments.push(self.lowerExpr(argument, varTypes, callableFlow)); }
+			return self.concurrency.lowerRuntimeAllocation(allocationArguments);
+		}
 		CallTarget target = self.callTargets.resolve(node, varTypes, self.callableContext(varTypes, callableFlow));
 		Vector<IRNode> arguments = self.lowerResolvedCallArguments(target, node, varTypes, callableFlow);
 		if (target.kind == CALL_TARGET_CALLABLE_VALUE) {
@@ -3889,6 +3903,10 @@ class ExpressionLowerer {
 		if (ot != null && ot.base == "Atomic" && ot.genericArgs().length > 0) {
 			IRNode obj = self.lowerExpr(objNode, varTypes, callableFlow);
 			return self.concurrency.lowerAtomicMethod(obj, method, ot, arguments);
+		}
+		if (ot != null && self.analyzed.runtimePrimitives && RuntimePrimitives.receiverBase(ot) != "" && !self.analyzed.declaresTypeName(ot.base)) {
+			IRNode obj = self.lowerExpr(objNode, varTypes, callableFlow);
+			return self.concurrency.lowerRuntimePrimitive(obj, method, ot, arguments, self.resolvedExpressionType(node, varTypes));
 		}
 		if (objNode != null && objNode.kind == NK_GENERIC_TYPE_REF && ot != null && ot.base == "Span" && ot.genericArgs().length > 0) {
 			return self.lowerSpanStaticMethod(node, ot, method, arguments, varTypes);

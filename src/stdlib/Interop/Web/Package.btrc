@@ -1,0 +1,9 @@
+//! JavaScript from btrc on the web: values in the host's handle table
+//! (`JSRef`), calls with typed arguments and zero-copy byte views
+//! (`JSCall`), and what the page hands back, which are events, promise
+//! results, timers, animation frames and callbacks (`JSHost`).
+//!
+//! The host, BtrcWebHost.js, is the only JavaScript the stdlib ships. It is
+//! generic: providers for the DOM, WebGPU, Web Audio, Web MIDI, gamepads,
+//! storage and the rest are btrc over this package. Everything here runs on
+//! the page's main thread, where the module was instantiated.

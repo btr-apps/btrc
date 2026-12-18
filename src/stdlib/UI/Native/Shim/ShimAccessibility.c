@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — implements part of the shim's C contract for a platform's toolkit table. */
 /* ShimAccessibilityPolicy.btrc owns the store and public entry points.
  * This translation unit provides the event-loop storage and module ABI.
  *

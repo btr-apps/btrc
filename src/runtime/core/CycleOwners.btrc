@@ -1,164 +1,276 @@
-//! Candidate queues for thread-affine ARC. Only nonempty owners are
-//! linked. The host protects this directory with the suspect lock or
-//! the snapshot gate and supplies stable, zero-initialized owner records.
-//! Links are one-based so zero denotes an empty queue. They refer to
-//! rows, never to storage addresses that can change during growth.
+//! Candidate queues for thread-affine ARC. Each suspect row belongs to one
+//! owner: the biased thread that nominated it, or the unbound owner zero.
+//! Only owners with at least one row are linked into the directory. The
+//! suspect lock or the snapshot gate protects all of it.
+//!
+//! An owner is a thread id, never a context address. Row links are
+//! one-based so zero means an empty queue, and they name rows, never
+//! storage that moves when the suspect table grows.
 
-struct BtrcCycleOwner {
-	void* context;
-	struct BtrcCycleOwner* previous;
-	struct BtrcCycleOwner* next;
+enum {
+	OWNER_PAGE_BITS = 8,
+	OWNER_PAGE_ROWS = 256,
+	OWNER_PAGES = 2048
+};
+
+// One owner's queue and its place in the directory. previous and next
+// are owner ids plus one, so zero ends the list.
+struct BtrcCycleOwnerRow {
+	uint32_t previous;
+	uint32_t next;
 	int first;
 	int last;
 };
 
+struct BtrcCycleOwnerPage {
+	struct BtrcCycleOwnerRow rows[OWNER_PAGE_ROWS];
+};
+
+// One per suspect row. owner is the queue the row belongs to.
 struct BtrcCycleLink {
-	struct BtrcCycleOwner* owner;
+	uint32_t owner;
 	int previous;
 	int next;
 };
 
-struct BtrcCycleOwners {
-	struct BtrcCycleOwner* first;
-	struct BtrcCycleOwner* last;
-	struct BtrcCycleLink* links;
+// pages holds owner rows by thread id and is filled on first use. links
+// is sized with the suspect table and never shrinks while rows exist.
+@pinned
+struct BtrcCycleOwnerDirectory {
+	uint32_t first;
+	uint32_t last;
+	NativeBlock? pages[OWNER_PAGES];
+	NativeBlock? links;
+	int link_capacity;
 };
 
+static struct BtrcCycleOwnerDirectory cycleOwners;
+
 @noThrow
-void cycle_owner_push(struct BtrcCycleOwners* owners, struct BtrcCycleOwner* owner, int row) {
-	struct BtrcCycleLink* link = &owners->links[row];
-	link->owner = owner;
-	link->previous = owner->last;
-	link->next = 0;
-	if (owner->last != 0) {
-		owners->links[owner->last - 1].next = row + 1;
+NativeBlock block_rows(size_t count, size_t width, size_t align);
+@noThrow
+void block_grow(NativeBlock block, size_t count, size_t width);
+@noThrow
+void runtime_fatal(string message);
+
+// The directory is protected by the suspect lock, and a new page is rare,
+// so it is allocated in place under that lock.
+@noThrow
+void cycle_owner_page(uint32_t owner) {
+	size_t page = (size_t)(owner >> (uint32_t)OWNER_PAGE_BITS);
+	if (page >= (size_t)OWNER_PAGES) { runtime_fatal("btrc: cycle owner id out of range"); }
+	if (cycleOwners.pages[page] == null) {
+		cycleOwners.pages[page] = block_rows((size_t)1, sizeof(struct BtrcCycleOwnerPage), (size_t)8);
+	}
+}
+
+@noThrow
+size_t owner_page(uint32_t owner) {
+	return (size_t)(owner >> (uint32_t)OWNER_PAGE_BITS);
+}
+
+@noThrow
+size_t owner_slot(uint32_t owner) {
+	return (size_t)(owner & (uint32_t)(OWNER_PAGE_ROWS - 1));
+}
+
+@noThrow
+int owner_first(uint32_t owner) {
+	if (cycleOwners.pages[owner_page(owner)] == null) { return 0; }
+	return cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].first;
+}
+
+// The suspect table grows its rows first, then calls this so every row it
+// can hand out has a link.
+@noThrow
+void cycle_owner_reserve(int capacity) {
+	if (capacity <= cycleOwners.link_capacity) { return; }
+	if (cycleOwners.links == null) {
+		cycleOwners.links = block_rows((size_t)capacity, sizeof(struct BtrcCycleLink), (size_t)8);
 	} else {
-		owner->first = row + 1;
-		owner->previous = owners->last;
-		owner->next = (struct BtrcCycleOwner*)0;
-		if (owners->last != (struct BtrcCycleOwner*)0) { owners->last->next = owner; }
-		else { owners->first = owner; }
-		owners->last = owner;
+		block_grow(cycleOwners.links, (size_t)capacity, sizeof(struct BtrcCycleLink));
 	}
-	owner->last = row + 1;
+	cycleOwners.link_capacity = capacity;
 }
 
 @noThrow
-void cycle_owner_unlink(struct BtrcCycleOwners* owners, struct BtrcCycleOwner* owner) {
-	if (owner->previous != (struct BtrcCycleOwner*)0) { owner->previous->next = owner->next; }
-	else { owners->first = owner->next; }
-	if (owner->next != (struct BtrcCycleOwner*)0) { owner->next->previous = owner->previous; }
-	else { owners->last = owner->previous; }
-	owner->previous = (struct BtrcCycleOwner*)0;
-	owner->next = (struct BtrcCycleOwner*)0;
-	owner->first = 0;
-	owner->last = 0;
+void cycle_owner_push(uint32_t owner, int row) {
+	cycle_owner_page(owner);
+	Span<struct BtrcCycleLink> links = cycleOwners.links.rows<BtrcCycleLink>();
+	links[row].owner = owner;
+	links[row].previous = cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].last;
+	links[row].next = 0;
+	int last = links[row].previous;
+	if (last != 0) {
+		links[last - 1].next = row + 1;
+	} else {
+		cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].first = row + 1;
+		cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].previous = cycleOwners.last;
+		cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].next = 0u;
+		if (cycleOwners.last != 0u) {
+			uint32_t tail = cycleOwners.last - 1u;
+			cycleOwners.pages[owner_page(tail)].view<BtrcCycleOwnerPage>().rows[owner_slot(tail)].next = owner + 1u;
+		} else {
+			cycleOwners.first = owner + 1u;
+		}
+		cycleOwners.last = owner + 1u;
+	}
+	cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].last = row + 1;
 }
 
-// Mirror the dense swap performed by cycle_forget. Unlink before reading
-// the old tail since it might be the removed row's immediate neighbor.
 @noThrow
-void cycle_owner_remove(struct BtrcCycleOwners* owners, int row, int last) {
-	struct BtrcCycleLink* link = &owners->links[row];
-	struct BtrcCycleOwner* owner = link->owner;
-	if (link->previous != 0) { owners->links[link->previous - 1].next = link->next; }
-	else { owner->first = link->next; }
-	if (link->next != 0) { owners->links[link->next - 1].previous = link->previous; }
-	else { owner->last = link->previous; }
-	if (owner->first == 0) { cycle_owner_unlink(owners, owner); }
+void cycle_owner_unlink(uint32_t owner) {
+	uint32_t previous = cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].previous;
+	uint32_t next = cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].next;
+	if (previous != 0u) {
+		cycleOwners.pages[owner_page(previous - 1u)].view<BtrcCycleOwnerPage>().rows[owner_slot(previous - 1u)].next = next;
+	} else {
+		cycleOwners.first = next;
+	}
+	if (next != 0u) {
+		cycleOwners.pages[owner_page(next - 1u)].view<BtrcCycleOwnerPage>().rows[owner_slot(next - 1u)].previous = previous;
+	} else {
+		cycleOwners.last = previous;
+	}
+	cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].previous = 0u;
+	cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].next = 0u;
+	cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].first = 0;
+	cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].last = 0;
+}
+
+// Mirror the dense swap the suspect table performs: row takes the old
+// tail's contents. Unlink before reading the tail, since the tail can be
+// the removed row's immediate neighbor.
+@noThrow
+void cycle_owner_remove(int row, int last) {
+	Span<struct BtrcCycleLink> links = cycleOwners.links.rows<BtrcCycleLink>();
+	uint32_t owner = links[row].owner;
+	int previous = links[row].previous;
+	int next = links[row].next;
+	if (previous != 0) { links[previous - 1].next = next; }
+	else { cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].first = next; }
+	if (next != 0) { links[next - 1].previous = previous; }
+	else { cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].last = previous; }
+	if (owner_first(owner) == 0) { cycle_owner_unlink(owner); }
 	if (row != last) {
-		*link = owners->links[last];
-		if (link->previous != 0) { owners->links[link->previous - 1].next = row + 1; }
-		else { link->owner->first = row + 1; }
-		if (link->next != 0) { owners->links[link->next - 1].previous = row + 1; }
-		else { link->owner->last = row + 1; }
+		links[row] = links[last];
+		uint32_t moved = links[row].owner;
+		if (links[row].previous != 0) { links[links[row].previous - 1].next = row + 1; }
+		else { cycleOwners.pages[owner_page(moved)].view<BtrcCycleOwnerPage>().rows[owner_slot(moved)].first = row + 1; }
+		if (links[row].next != 0) { links[links[row].next - 1].previous = row + 1; }
+		else { cycleOwners.pages[owner_page(moved)].view<BtrcCycleOwnerPage>().rows[owner_slot(moved)].last = row + 1; }
 	}
-	owners->links[last].owner = (struct BtrcCycleOwner*)0;
+	links[last].owner = 0u;
+	links[last].previous = 0;
+	links[last].next = 0;
 }
 
-// A full drain drops whole queues. No need to visit their individual links.
+// A full drain drops whole queues without visiting their rows.
 @noThrow
-void cycle_owner_reset(struct BtrcCycleOwners* owners) {
-	while (owners->first != (struct BtrcCycleOwner*)0) {
-		cycle_owner_unlink(owners, owners->first);
+void cycle_owner_reset() {
+	while (cycleOwners.first != 0u) {
+		cycle_owner_unlink(cycleOwners.first - 1u);
 	}
 }
 
-// The owner directory and dense suspect table are stable under the same
-// gate. Only the owner's exit flag and the object header need native loads.
+// Teardown after the last suspect is gone. Owner pages stay: thread ids
+// are never reused, and the pages are small.
 @noThrow
-int cycle_owner_exited(void* context);
+void cycle_owner_release() {
+	cycle_owner_reset();
+	if (cycleOwners.links != null) { cycleOwners.links.release(); }
+	cycleOwners.links = null;
+	cycleOwners.link_capacity = 0;
+}
+
+// The owner's exit flag is the one fact this file cannot see.
 @noThrow
-int cycle_seed_row(void* graph, int row, int full);
+int cycle_owner_exited(uint32_t owner);
+@noThrow
+int cycle_seed_row(int row, int full);
 @noThrow
 int cycle_seed_limit(int count);
 @noThrow
-void forget_suspect(void* object);
+void cycle_forget_row(int row);
+// Read live: forgetting a row shrinks the table and moves its old tail.
+@noThrow
+int cycle_suspect_count();
 
 @noThrow
-bool cycle_eligible(void* owner, void* current) {
-	return owner == (void*)0 || owner == current || cycle_owner_exited(owner) != 0;
+bool cycle_eligible(uint32_t owner, uint32_t current) {
+	return owner == 0u || owner == current || cycle_owner_exited(owner) != 0;
 }
 
 @noThrow
-bool cycle_has_owner(struct BtrcCycleOwners* owners, struct BtrcCycleOwner* unbound,
-		struct BtrcCycleOwner* local, void* current) {
-	if (unbound->first != 0 || (local != null && local->first != 0)) { return true; }
-	for (struct BtrcCycleOwner* owner = owners->first; owner != (struct BtrcCycleOwner*)0; owner = owner->next) {
-		if (cycle_eligible(owner->context, current)) { return true; }
+bool cycle_has_owner(uint32_t current) {
+	if (owner_first(0u) != 0 || (current != 0u && owner_first(current) != 0)) { return true; }
+	for (uint32_t key = cycleOwners.first; key != 0u;
+			key = cycleOwners.pages[owner_page(key - 1u)].view<BtrcCycleOwnerPage>().rows[owner_slot(key - 1u)].next) {
+		if (cycle_eligible(key - 1u, current)) { return true; }
 	}
 	return false;
 }
 
+// What a selection did. full is 2 for a full drain, 1 for a bounded pass
+// and 0 for a pass that skipped a different living owner. retained counts
+// the roots a timed pass kept in the suspect table.
+struct BtrcCycleSelection {
+	int result;
+	int retained;
+};
+
 // A timed pass retains selected roots in the suspect table. Losing the
 // last external hold or invalidating a snapshot must not strand a seed.
-// The return value distinguishes a full drain (2), a bounded pass (1)
-// and a pass that skipped a different living owner (0).
+// tracked is false when the build has no owners.
 @noThrow
-int cycle_select(struct BtrcCycleOwners* owners, void* current, void* graph,
-		void** roots, int* remaining, int* retained, bool budgeted) {
-	int count = *remaining;
+struct BtrcCycleSelection cycle_select(bool tracked, uint32_t current, int retained, bool budgeted) {
+	struct BtrcCycleSelection selection = {};
+	selection.result = 1;
+	selection.retained = retained;
+	int remaining = cycle_suspect_count();
 	bool full = !budgeted;
-	if (full && owners != (struct BtrcCycleOwners*)0) {
-		for (struct BtrcCycleOwner* owner = owners->first; owner != (struct BtrcCycleOwner*)0; owner = owner->next) {
-			if (!cycle_eligible(owner->context, current)) { full = false; break; }
+	if (full && tracked) {
+		for (uint32_t key = cycleOwners.first; key != 0u;
+				key = cycleOwners.pages[owner_page(key - 1u)].view<BtrcCycleOwnerPage>().rows[owner_slot(key - 1u)].next) {
+			if (!cycle_eligible(key - 1u, current)) { full = false; break; }
 		}
 	}
 	if (full) {
-		for (int i = 0; i < count; i++) { cycle_seed_row(graph, i, 1); }
-		if (owners != (struct BtrcCycleOwners*)0) { cycle_owner_reset(owners); }
-		return 2;
+		for (int i = 0; i < remaining; i++) { cycle_seed_row(i, 1); }
+		if (tracked) { cycle_owner_reset(); }
+		selection.result = 2;
+		return selection;
 	}
-	int limit = budgeted ? cycle_seed_limit(count) : count;
-	if (owners == (struct BtrcCycleOwners*)0) {
+	int limit = budgeted ? cycle_seed_limit(remaining) : remaining;
+	if (!tracked) {
 		for (int i = 0; i < limit; i++) {
-			int row = *remaining - 1 - *retained;
-			if (cycle_seed_row(graph, row, 0) != 0) { *retained = *retained + 1; }
-			else { forget_suspect(roots[row]); }
+			int row = cycle_suspect_count() - 1 - selection.retained;
+			if (cycle_seed_row(row, 0) != 0) { selection.retained++; }
+			else { cycle_forget_row(row); }
 		}
-		return 1;
+		return selection;
 	}
-	int result = 1;
-	struct BtrcCycleOwner* owner = owners->first;
-	while (owner != (struct BtrcCycleOwner*)0 && limit > 0) {
-		struct BtrcCycleOwner* nextOwner = owner->next;
-		if (!cycle_eligible(owner->context, current)) { result = 0; }
+	uint32_t key = cycleOwners.first;
+	while (key != 0u && limit > 0) {
+		uint32_t owner = key - 1u;
+		uint32_t nextKey = cycleOwners.pages[owner_page(owner)].view<BtrcCycleOwnerPage>().rows[owner_slot(owner)].next;
+		if (!cycle_eligible(owner, current)) { selection.result = 0; }
 		else {
-			int row = owner->first - 1;
+			int row = owner_first(owner) - 1;
 			while (row >= 0 && limit > 0) {
-				int next = owners->links[row].next - 1;
-				int added = cycle_seed_row(graph, row, 0);
+				int next = cycleOwners.links.rows<BtrcCycleLink>()[row].next - 1;
+				int added = cycle_seed_row(row, 0);
 				limit--;
-				if (budgeted && added != 0) { *retained = *retained + 1; }
+				if (budgeted && added != 0) { selection.retained++; }
 				else {
-					forget_suspect(roots[row]);
+					cycle_forget_row(row);
 					// The old tail can move into the row just removed.
-					if (next == *remaining) { next = row; }
+					if (next == cycle_suspect_count()) { next = row; }
 				}
 				row = next;
 			}
 		}
-		owner = nextOwner;
+		key = nextKey;
 	}
-	return result;
+	return selection;
 }

@@ -1,0 +1,645 @@
+//! The seam between the GPU driver front and a backend written in btrc.
+//!
+//! `IGpuBackend` mirrors the operations of the C table `BtrcGpuDriver`
+//! (src/runtime/gpu/DriverTypes.btrc) with typed records in place of raw
+//! descriptors. Objects are named by handles: positive numbers the backend
+//! hands out and takes back, one numbering per kind. A destroyed handle's
+//! number is reused. The constants below carry the ABI values of
+//! DriverTypes.btrc so the front can pass its descriptor fields straight
+//! through.
+//!
+//! Errors. A failing call throws its message as a string and records the
+//! driver status first, which the front reads with `GpuFailure.take()`. A
+//! string thrown by anything else (a JavaScript exception, say) leaves the
+//! status at `GPU_DRIVER_INTERNAL`.
+
+/// Why a backend call failed. Values match `BtrcGpuStatus`.
+enum GpuDriverStatus {
+	GPU_DRIVER_OK = 0,
+	GPU_DRIVER_UNAVAILABLE = 1,
+	GPU_DRIVER_UNSUPPORTED = 2,
+	GPU_DRIVER_INVALID_ARGUMENT = 3,
+	GPU_DRIVER_OUT_OF_MEMORY = 4,
+	GPU_DRIVER_SHADER_REJECTED = 5,
+	GPU_DRIVER_DEVICE_LOST = 6,
+	GPU_DRIVER_SURFACE_OUTDATED = 7,
+	GPU_DRIVER_SURFACE_LOST = 8,
+	GPU_DRIVER_TIMEOUT = 9,
+	GPU_DRIVER_INTERNAL = 10
+};
+
+/// What a fence has reached. Values match `BtrcGpuFenceState`.
+enum GpuDriverFenceState {
+	GPU_DRIVER_FENCE_PENDING = 0,
+	GPU_DRIVER_FENCE_SIGNALED = 1,
+	GPU_DRIVER_FENCE_FAILED = 2
+};
+
+// `BtrcGpuBackend`.
+const int GPU_DRIVER_BACKEND_WEBGPU = 4;
+
+// `BtrcGpuFeature` bits.
+const int GPU_DRIVER_FEATURE_RENDER = 64;
+const int GPU_DRIVER_FEATURE_INDIRECT = 1024;
+
+// `BtrcGpuStage` bits.
+const int GPU_DRIVER_STAGE_COMPUTE = 1;
+const int GPU_DRIVER_STAGE_VERTEX = 2;
+const int GPU_DRIVER_STAGE_PIXEL = 4;
+
+// `BtrcGpuBindingKind`.
+const int GPU_DRIVER_BINDING_UNIFORM_BLOCK = 1;
+const int GPU_DRIVER_BINDING_BUFFER = 2;
+const int GPU_DRIVER_BINDING_TEXTURE = 3;
+const int GPU_DRIVER_BINDING_STORAGE_TEXTURE = 4;
+const int GPU_DRIVER_BINDING_SAMPLED_TEXTURE = 5;
+const int GPU_DRIVER_BINDING_SAMPLER = 6;
+
+// `BtrcGpuAccess`.
+const int GPU_DRIVER_ACCESS_READ = 1;
+
+// `BtrcGpuTextureDimension`.
+const int GPU_DRIVER_TEXTURE_2D = 1;
+const int GPU_DRIVER_TEXTURE_3D = 3;
+const int GPU_DRIVER_TEXTURE_1D = 4;
+const int GPU_DRIVER_TEXTURE_1D_ARRAY = 5;
+const int GPU_DRIVER_TEXTURE_2D_MS = 8;
+
+// `BtrcGpuTextureAspect`.
+const int GPU_DRIVER_ASPECT_STENCIL = 2;
+
+// `BtrcGpuSampleType`.
+const int GPU_DRIVER_SAMPLE_FLOAT = 1;
+const int GPU_DRIVER_SAMPLE_INT = 2;
+const int GPU_DRIVER_SAMPLE_UINT = 3;
+
+// `BtrcGpuFormat`.
+const int GPU_DRIVER_FORMAT_UNDEFINED = 0;
+const int GPU_DRIVER_FORMAT_RGBA8_UNORM = 3;
+const int GPU_DRIVER_FORMAT_BGRA8_UNORM = 5;
+const int GPU_DRIVER_FORMAT_R16_UINT = 8;
+const int GPU_DRIVER_FORMAT_RGBA16_FLOAT = 11;
+const int GPU_DRIVER_FORMAT_R32_UINT = 12;
+const int GPU_DRIVER_FORMAT_R32_SINT = 13;
+const int GPU_DRIVER_FORMAT_DEPTH32_FLOAT = 17;
+const int GPU_DRIVER_FORMAT_DEPTH32_FLOAT_STENCIL8 = 18;
+
+// `BtrcGpuBufferUsage` bits.
+const int GPU_DRIVER_BUFFER_STORAGE = 1;
+const int GPU_DRIVER_BUFFER_VERTEX = 2;
+const int GPU_DRIVER_BUFFER_INDEX = 4;
+const int GPU_DRIVER_BUFFER_INDIRECT = 8;
+
+// `BtrcGpuStorageMode`.
+const int GPU_DRIVER_STORAGE_DEVICE = 1;
+
+// `BtrcGpuTextureUsage` bits.
+const int GPU_DRIVER_TEXTURE_SAMPLED = 1;
+const int GPU_DRIVER_TEXTURE_STORAGE = 2;
+const int GPU_DRIVER_TEXTURE_RENDER_TARGET = 4;
+const int GPU_DRIVER_TEXTURE_COPY_SOURCE = 8;
+const int GPU_DRIVER_TEXTURE_COPY_DESTINATION = 16;
+
+// `BtrcGpuFilter`.
+const int GPU_DRIVER_FILTER_LINEAR = 2;
+
+// `BtrcGpuBlend` presets.
+const int GPU_DRIVER_BLEND_ALPHA = 2;
+const int GPU_DRIVER_BLEND_PREMULTIPLIED = 3;
+const int GPU_DRIVER_BLEND_ADDITIVE = 4;
+
+// `BtrcGpuBlendFactor`.
+const int GPU_DRIVER_BLEND_FACTOR_ZERO = 1;
+const int GPU_DRIVER_BLEND_FACTOR_ONE = 2;
+const int GPU_DRIVER_BLEND_FACTOR_SRC_ALPHA = 7;
+const int GPU_DRIVER_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA = 8;
+
+// `BtrcGpuBlendOp`.
+const int GPU_DRIVER_BLEND_OP_ADD = 1;
+const int GPU_DRIVER_BLEND_OP_MIN = 4;
+const int GPU_DRIVER_BLEND_OP_MAX = 5;
+
+// `BtrcGpuColorWriteMask`.
+const int GPU_DRIVER_COLOR_WRITE_ALL = 15;
+
+// `BtrcGpuTopology`, `BtrcGpuCullMode`, `BtrcGpuFrontFace`.
+const int GPU_DRIVER_TOPOLOGY_TRIANGLE_STRIP = 2;
+const int GPU_DRIVER_CULL_FRONT = 2;
+const int GPU_DRIVER_CULL_BACK = 3;
+const int GPU_DRIVER_FRONT_CLOCKWISE = 2;
+
+// `BtrcGpuIndexFormat`, `BtrcGpuLoadAction`, `BtrcGpuStoreAction`, `BtrcGpuVertexStep`.
+const int GPU_DRIVER_INDEX_UINT16 = 1;
+const int GPU_DRIVER_LOAD_KEEP = 2;
+const int GPU_DRIVER_STORE_DISCARD = 2;
+const int GPU_DRIVER_STEP_INSTANCE = 2;
+
+// `BtrcGpuSpecializationType`.
+const int GPU_DRIVER_SPECIALIZE_BOOL = 1;
+const int GPU_DRIVER_SPECIALIZE_I32 = 3;
+const int GPU_DRIVER_SPECIALIZE_I64 = 5;
+const int GPU_DRIVER_SPECIALIZE_U64 = 6;
+const int GPU_DRIVER_SPECIALIZE_F16 = 8;
+const int GPU_DRIVER_SPECIALIZE_BF16 = 9;
+
+// `BtrcGpuColorSpace`.
+const int GPU_DRIVER_COLOR_SPACE_DEFAULT = 0;
+const int GPU_DRIVER_COLOR_SPACE_SRGB = 1;
+const int GPU_DRIVER_COLOR_SPACE_DISPLAY_P3 = 2;
+const int GPU_DRIVER_COLOR_SPACE_REC2020 = 3;
+const int GPU_DRIVER_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16 = 4;
+
+// `BtrcGpuPresentMode`.
+const int GPU_DRIVER_PRESENT_VSYNC = 1;
+
+// Limits the compiler enforces (btrc_gpu_driver.h).
+const int GPU_DRIVER_MAX_BINDING_SLOTS = 32;
+const int GPU_DRIVER_MAX_COLOR_TARGETS = 8;
+const int GPU_DRIVER_MAX_VERTEX_BUFFERS = 8;
+const int GPU_DRIVER_MAX_VERTEX_ATTRIBUTES = 16;
+
+/// The status of the last failure a backend raised, read by the front when
+/// a call throws. Everything runs on one thread on the web, so one slot is
+/// enough.
+class GpuFailure {
+	private class GpuDriverStatus _status = GPU_DRIVER_INTERNAL;
+
+	/// Records `status` and returns `message`, for `throw GpuFailure.raise(...)`.
+	public static string raise(GpuDriverStatus status, string message) {
+		GpuFailure._status = status;
+		return message;
+	}
+
+	/// The status of the failure just thrown, then back to INTERNAL so a
+	/// string thrown by anything else does not inherit a stale status.
+	public static GpuDriverStatus take() {
+		var status = GpuFailure._status;
+		GpuFailure._status = GPU_DRIVER_INTERNAL;
+		return status;
+	}
+}
+
+/// `BtrcGpuDeviceDescriptor`, the parts a backend reads.
+class GpuDeviceRequest {
+	public bool preferLowPower = false;
+	/// The adapter ordinal, or -1 for the default.
+	public int deviceIndex = -1;
+
+	public GpuDeviceRequest() {}
+}
+
+/// `BtrcGpuDeviceInfo`: what an open device offers. Sizes are bytes.
+class GpuDeviceInfo {
+	public int backend = 0;
+	public int features = 0;
+	/// At most 127 bytes, which is what the C record holds.
+	public string name = "";
+	public long long maxBufferSize = 0LL;
+	public long long maxBufferBindingSize = 0LL;
+	public long long maxUniformBlockSize = 0LL;
+	public long long totalMemory = 0LL;
+	public int maxTextureDimension2D = 0;
+	public int maxTextureDimension3D = 0;
+	public int maxTextureArrayLayers = 0;
+	public int maxSampleCount = 0;
+	public int maxWorkgroupTotal = 0;
+	public int maxWorkgroupsPerDimension = 0;
+
+	public GpuDeviceInfo() {}
+}
+
+/// `BtrcGpuBufferDescriptor`.
+class GpuBufferSpec {
+	public long long size = 0LL;
+	public int usage = 0;
+	public int storage = GPU_DRIVER_STORAGE_DEVICE;
+	public string? label = null;
+
+	public GpuBufferSpec() {}
+}
+
+/// `BtrcGpuTextureDescriptor`.
+class GpuTextureSpec {
+	public int dimension = GPU_DRIVER_TEXTURE_2D;
+	public int format = GPU_DRIVER_FORMAT_UNDEFINED;
+	public int width = 1;
+	public int height = 1;
+	public int depthOrLayers = 1;
+	public int mipLevels = 1;
+	public int sampleCount = 1;
+	public int usage = 0;
+	public string? label = null;
+
+	public GpuTextureSpec() {}
+}
+
+/// `BtrcGpuSamplerDescriptor`.
+class GpuSamplerSpec {
+	public int minFilter = 1;
+	public int magFilter = 1;
+	public int mipFilter = 1;
+	public int addressU = 1;
+	public int addressV = 1;
+	public int addressW = 1;
+	public int maxAnisotropy = 1;
+
+	public GpuSamplerSpec() {}
+}
+
+/// `BtrcGpuBindingDescriptor`: one binding slot of one entry point.
+class GpuBindingSpec {
+	public string? name = null;
+	public int slot = 0;
+	public int kind = 0;
+	public int access = 0;
+	public int dimension = 0;
+	public int sampleType = 0;
+	public int format = 0;
+
+	public GpuBindingSpec() {}
+}
+
+/// `BtrcGpuVertexAttribute`.
+class GpuVertexAttributeSpec {
+	public int location = 0;
+	public int format = 0;
+	public int offset = 0;
+	public int buffer = 0;
+
+	public GpuVertexAttributeSpec() {}
+}
+
+/// `BtrcGpuVertexBufferLayout`.
+class GpuVertexBufferSpec {
+	public int stride = 0;
+	public int step = 0;
+
+	public GpuVertexBufferSpec() {}
+}
+
+/// `BtrcGpuShaderDescriptor`, with the payload the backend consumes already
+/// picked out: `wgsl` and `entry` are null when the descriptor carries no
+/// WGSL payload.
+class GpuShaderSpec {
+	public int stage = 0;
+	public string? name = null;
+	public string? wgsl = null;
+	public string? entry = null;
+	public Vector<GpuBindingSpec> bindings = [];
+	public int uniformSize = 0;
+	/// `specializationCount`; `specializationTypes` may hold fewer when the
+	/// descriptor named constants without types.
+	public int specializationCount = 0;
+	public Vector<int> specializationTypes = [];
+	/// The selected values, or empty for all zeros.
+	public Vector<long long> specializationValues = [];
+	public Vector<GpuVertexAttributeSpec> attributes = [];
+	public Vector<GpuVertexBufferSpec> vertexBuffers = [];
+
+	public GpuShaderSpec() {}
+}
+
+/// `BtrcGpuBlendState`.
+class GpuBlendSpec {
+	public bool blendEnable = false;
+	public int srcColor = 0;
+	public int dstColor = 0;
+	public int colorOp = 0;
+	public int srcAlpha = 0;
+	public int dstAlpha = 0;
+	public int alphaOp = 0;
+	public int colorWriteMask = GPU_DRIVER_COLOR_WRITE_ALL;
+
+	public GpuBlendSpec() {}
+}
+
+/// One color target of a render pipeline: its format and either a general
+/// blend state or one of the `BtrcGpuBlend` presets.
+class GpuColorTargetSpec {
+	public int format = 0;
+	public int blend = 0;
+	public GpuBlendSpec? state = null;
+
+	public GpuColorTargetSpec() {}
+}
+
+/// `BtrcGpuStencilFace`.
+class GpuStencilFaceSpec {
+	public int compare = 0;
+	public int fail = 0;
+	public int depthFail = 0;
+	public int pass = 0;
+
+	public GpuStencilFaceSpec() {}
+}
+
+/// `BtrcGpuRenderPipelineDescriptor`.
+class GpuRenderPipelineSpec {
+	public GpuShaderSpec vertex = GpuShaderSpec();
+	public GpuShaderSpec? pixel = null;
+	public Vector<GpuColorTargetSpec> colorTargets = [];
+	public int depthStencilFormat = 0;
+	public int depthCompare = 0;
+	public bool depthWrite = false;
+	public bool stencilEnabled = false;
+	public GpuStencilFaceSpec stencilFront = GpuStencilFaceSpec();
+	public GpuStencilFaceSpec stencilBack = GpuStencilFaceSpec();
+	public unsigned int stencilReadMask = 0u;
+	public unsigned int stencilWriteMask = 0u;
+	public int topology = 1;
+	public int cullMode = 1;
+	public int frontFace = 1;
+	public int sampleCount = 1;
+	public string? label = null;
+
+	public GpuRenderPipelineSpec() {}
+}
+
+/// `BtrcGpuBoundResource`: one resource a call binds. Handles are 0 where a
+/// kind binds nothing.
+class GpuBoundResource {
+	public int slot = 0;
+	public int stage = 0;
+	public int buffer = 0;
+	public int texture = 0;
+	public int sampler = 0;
+	public long long offset = 0LL;
+	/// Bound bytes; zero means to the end.
+	public long long size = 0LL;
+
+	public GpuBoundResource() {}
+}
+
+/// How many resources one call can bind: every slot of both stages.
+const int GPU_DRIVER_MAX_CALL_RESOURCES = 64;
+
+/// `BtrcGpuArguments`: the resources and uniform images of one typed call.
+/// The front keeps one and refills it for every call, so nothing here
+/// allocates once it is made.
+class GpuCallArguments {
+	private Vector<GpuBoundResource> _resources = [];
+	private int _count = 0;
+	private Vector<Bytes> _uniforms = [];
+	private Vector<int> _uniformLengths = [];
+
+	public GpuCallArguments() {
+		for (int index = 0; index < GPU_DRIVER_MAX_CALL_RESOURCES; index++) { self._resources.push(GpuBoundResource()); }
+		for (int stage = 0; stage < 2; stage++) {
+			self._uniforms.push(Bytes.zeros(0));
+			self._uniformLengths.push(0);
+		}
+	}
+
+	/// Forgets the previous call.
+	public void clear() {
+		self._count = 0;
+		self._uniformLengths.set(0, 0);
+		self._uniformLengths.set(1, 0);
+	}
+
+	/// Adds a resource. Throws past `GPU_DRIVER_MAX_CALL_RESOURCES`.
+	public void bind(int slot, int stage, int buffer, int texture, int sampler, long long offset, long long size) {
+		if (self._count >= GPU_DRIVER_MAX_CALL_RESOURCES) {
+			throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, f"WebGPU: a call binds more than {GPU_DRIVER_MAX_CALL_RESOURCES} resources");
+		}
+		var resource = self._resources.get(self._count);
+		resource.slot = slot;
+		resource.stage = stage;
+		resource.buffer = buffer;
+		resource.texture = texture;
+		resource.sampler = sampler;
+		resource.offset = offset;
+		resource.size = size;
+		self._count++;
+	}
+
+	public int count() { return self._count; }
+
+	public GpuBoundResource resource(int index) { return self._resources.get(index); }
+
+	/// Copies the uniform block image of stage `index`: 0 for compute or
+	/// vertex, 1 for pixel.
+	public void setUniforms(int index, Span<const unsigned char> image) {
+		var bytes = self._uniforms.get(index);
+		if (bytes.length < (int)image.length) {
+			bytes = Bytes.zeros((int)image.length);
+			self._uniforms.set(index, bytes);
+		}
+		bytes.asSpan().slice((size_t)0, image.length).copyFrom(image);
+		self._uniformLengths.set(index, (int)image.length);
+	}
+
+	/// The uniform block image of stage `index`, empty when the call has none.
+	public Span<const unsigned char> uniforms(int index) {
+		return self._uniforms.get(index).asConstSpan().slice((size_t)0, (size_t)self._uniformLengths.get(index));
+	}
+}
+
+/// `BtrcGpuTextureRegion`.
+class GpuTextureRegion {
+	public int texture = 0;
+	public int mipLevel = 0;
+	public int x = 0;
+	public int y = 0;
+	public int z = 0;
+	public int width = 0;
+	public int height = 0;
+	public int depth = 1;
+	public int aspect = 0;
+
+	public GpuTextureRegion() {}
+}
+
+/// `BtrcGpuTexelLayout`.
+class GpuTexelLayout {
+	public long long offset = 0LL;
+	public int bytesPerRow = 0;
+	public int rowsPerImage = 0;
+
+	public GpuTexelLayout() {}
+}
+
+/// `BtrcGpuColorAttachment`.
+class GpuColorAttachmentSpec {
+	public int texture = 0;
+	/// The single-sample target of an MSAA resolve, or 0.
+	public int resolve = 0;
+	public int layer = 0;
+	public int mipLevel = 0;
+	public int load = 0;
+	public int store = 0;
+	public float red = 0.0f;
+	public float green = 0.0f;
+	public float blue = 0.0f;
+	public float alpha = 0.0f;
+
+	public GpuColorAttachmentSpec() {}
+}
+
+/// `BtrcGpuRenderPassDescriptor`. Holds `GPU_DRIVER_MAX_COLOR_TARGETS`
+/// colors; `colorCount` says how many are in use.
+class GpuRenderPassSpec {
+	public int colorCount = 0;
+	public Vector<GpuColorAttachmentSpec> colors = [];
+	/// The depth and stencil texture, or 0.
+	public int depthTexture = 0;
+	public int depthLoad = 0;
+	public int depthStore = 0;
+	public int stencilLoad = 0;
+	public int stencilStore = 0;
+	public float clearDepth = 0.0f;
+	public int clearStencil = 0;
+	/// The occlusion query pool of the pass, or 0.
+	public int occlusionPool = 0;
+
+	public GpuRenderPassSpec() {
+		for (int index = 0; index < GPU_DRIVER_MAX_COLOR_TARGETS; index++) { self.colors.push(GpuColorAttachmentSpec()); }
+	}
+}
+
+/// `BtrcGpuSurfaceConfiguration`.
+class GpuSurfaceConfiguration {
+	public int width = 0;
+	public int height = 0;
+	public int format = GPU_DRIVER_FORMAT_UNDEFINED;
+	public int presentMode = GPU_DRIVER_PRESENT_VSYNC;
+	public bool extendedRange = false;
+	public bool readable = false;
+	public bool transparent = false;
+	public int colorSpace = GPU_DRIVER_COLOR_SPACE_DEFAULT;
+
+	public GpuSurfaceConfiguration() {}
+}
+
+/// `BtrcGpuSurfaceFrame`. `texture` is a texture handle the surface lends
+/// until the frame is presented or discarded.
+class GpuSurfaceFrame {
+	public int texture = 0;
+	public int width = 0;
+	public int height = 0;
+	public int format = 0;
+	public bool extendedRange = false;
+	public int presentMode = 0;
+	public int bufferAge = 0;
+	public int colorSpace = 0;
+
+	public GpuSurfaceFrame() {}
+
+	public GpuSurfaceFrame copy() {
+		var frame = GpuSurfaceFrame();
+		frame.texture = self.texture;
+		frame.width = self.width;
+		frame.height = self.height;
+		frame.format = self.format;
+		frame.extendedRange = self.extendedRange;
+		frame.presentMode = self.presentMode;
+		frame.bufferAge = self.bufferAge;
+		frame.colorSpace = self.colorSpace;
+		return frame;
+	}
+}
+
+/// `BtrcGpuSurfaceCapabilities`.
+class GpuSurfaceCapabilities {
+	/// Bit `1 << space` for each color space `surfaceConfigure` accepts.
+	public int colorSpaces = 3;
+	public bool transparent = false;
+
+	public GpuSurfaceCapabilities() {}
+}
+
+/// A GPU backend written in btrc, one method per `BtrcGpuDriver` member.
+/// The front has validated every argument, as it does for a C backend.
+/// Waits are in nanoseconds, and a negative wait has no bound (the front's
+/// `UINT64_MAX`). Members the C table leaves NULL for this backend
+/// (`blas_gemm`, `fused_pipeline_create`, `fence_gpu_time`,
+/// `texture_import_dmabuf`, `batch_present_damaged`,
+/// `texture_create_shared`, `batch_texture_share`) have no method.
+interface IGpuBackend {
+	/// The `BtrcGpuBackend` value.
+	int backend();
+
+	/// "webgpu" and the like.
+	string name();
+
+	/// Whether a device opens at all. Cheap after the first call.
+	bool available();
+
+	int deviceOpen(GpuDeviceRequest request);
+	void deviceClose(int device);
+	GpuDeviceInfo deviceInfo(int device);
+	/// Throws with GPU_DRIVER_TIMEOUT when the time runs out first.
+	void deviceWaitIdle(int device, long long timeoutNanoseconds);
+
+	int bufferCreate(int device, GpuBufferSpec spec);
+	/// Whether `buffer_wrap_host` can share host memory; when false the front
+	/// answers it with GPU_DRIVER_UNSUPPORTED and `wrapHostMessage()`.
+	bool wrapsHostMemory();
+	string wrapHostMessage();
+	void bufferDestroy(int buffer);
+	/// The host bytes of a SHARED, UPLOAD or READBACK buffer, stable for the
+	/// buffer's life; empty for DEVICE storage.
+	Span<unsigned char> bufferContents(int buffer);
+	void bufferDidModify(int buffer, long long offset, long long size);
+	void bufferSetReadbackLimit(int buffer, long long limit);
+
+	int textureCreate(int device, GpuTextureSpec spec);
+	void textureDestroy(int texture);
+	int samplerCreate(int device, GpuSamplerSpec spec);
+	void samplerDestroy(int sampler);
+
+	int computePipelineCreate(int device, GpuShaderSpec shader);
+	int renderPipelineCreate(int device, GpuRenderPipelineSpec spec);
+	void pipelineDestroy(int pipeline);
+
+	int batchBegin(int device);
+	void batchDiscard(int batch);
+	/// Consumes the batch, whether it succeeds or throws.
+	int batchSubmit(int batch);
+	void batchDispatch(int batch, int pipeline, GpuCallArguments arguments, int x, int y, int z);
+	void batchDispatchIndirect(int batch, int pipeline, GpuCallArguments arguments, int indirect, long long offset);
+	void batchCopyBuffer(int batch, int source, long long sourceOffset, int destination, long long destinationOffset, long long size);
+	void batchCopyTexture(int batch, GpuTextureRegion source, GpuTextureRegion destination);
+	void batchCopyBufferToTexture(int batch, int source, GpuTexelLayout layout, GpuTextureRegion destination);
+	void batchCopyTextureToBuffer(int batch, GpuTextureRegion source, int destination, GpuTexelLayout layout);
+	void batchGenerateMipmaps(int batch, int texture);
+	void batchRenderBegin(int batch, GpuRenderPassSpec pass);
+	void batchRenderEnd(int batch);
+	void batchSetViewport(int batch, float x, float y, float width, float height, float minDepth, float maxDepth);
+	void batchSetScissor(int batch, int x, int y, int width, int height);
+	/// `batch_set_stencil_reference` passes the same value twice.
+	void batchSetStencilReference(int batch, unsigned int front, unsigned int back);
+	void batchSetBlendConstants(int batch, float red, float green, float blue, float alpha);
+	void batchSetVertexBuffer(int batch, int index, int buffer, long long offset);
+	void batchSetIndexBuffer(int batch, int buffer, int format, long long offset);
+	void batchDraw(int batch, int pipeline, GpuCallArguments arguments, int vertexCount, int instanceCount, int firstVertex, int firstInstance);
+	void batchDrawIndexed(int batch, int pipeline, GpuCallArguments arguments, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance);
+	void batchDrawIndirect(int batch, int pipeline, GpuCallArguments arguments, int indirect, long long offset, int drawCount, int stride, bool indexed);
+	void batchPresent(int batch, int surface);
+	void batchNoteReadbackRange(int batch, int buffer, long long offset, long long size);
+
+	GpuDriverFenceState fenceState(int fence);
+	/// Returns the state reached; PENDING means the time ran out.
+	GpuDriverFenceState fenceWait(int fence, long long timeoutNanoseconds);
+	/// The status of a FAILED fence.
+	GpuDriverStatus fenceStatus(int fence);
+	/// The message of a FAILED fence.
+	string fenceMessage(int fence);
+	void fenceDestroy(int fence);
+
+	int surfaceCreate(int device, string selector);
+	void surfaceConfigure(int surface, GpuSurfaceConfiguration configuration);
+	GpuSurfaceFrame surfaceAcquire(int surface);
+	void surfaceDiscard(int surface);
+	void surfaceDestroy(int surface);
+	GpuSurfaceCapabilities surfaceCapabilities(int surface);
+
+	int occlusionPoolCreate(int device, int count);
+	void occlusionPoolDestroy(int pool);
+	void occlusionPoolReset(int device, int pool, int first, int count);
+	void batchOcclusionReset(int batch, int pool, int first, int count);
+	void batchOcclusionBegin(int batch, int pool, int slot, bool precise);
+	void batchOcclusionEnd(int batch, int pool, int slot);
+	/// Copies `count` samples from slot `first` into `samples`.
+	void occlusionPoolRead(int device, int pool, int first, int count, Span<unsigned long long> samples);
+}

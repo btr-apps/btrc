@@ -37,7 +37,7 @@ class ShimSelect extends ShimNodeView implements ISelect {
 	private double _size = 13.0;
 	private bool _open = false;
 	private int _highlight = -1;
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 
 	public ShimSelect(ShimContext context) {
 		self.adoptNode(ShimViewNode(context));
@@ -49,7 +49,7 @@ class ShimSelect extends ShimNodeView implements ISelect {
 		self.show();
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Native selection is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Native selection is closed"; } return self._control; }
 
 	/* Give GTK the items, the one that is chosen and the text the button shows. */
 	private void show() {
@@ -175,18 +175,18 @@ class ShimSelect extends ShimNodeView implements ISelect {
 
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
-	public void controlEvent(BtrcShimEvent* event) {
-		unsigned int type = event->type;
+	public void controlEvent(BtrcShimEvent event) {
+		unsigned int type = event.type;
 		if (type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_SELECT_OPENED) {
 			if (self._enabled) { self.openMenu(); }
 			/* A list that may not be open now is closed again. */
 			if (!self._open) { btrcShimSelectDismiss(self.control()); }
 		} else if (type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_SELECT_CANDIDATE) {
-			self.candidate(event->data1);
+			self.candidate(event.data1);
 		} else if (type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN) {
-			self.commit(event->data1);
+			self.commit(event.data1);
 		} else if (type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_SELECT_DISMISSED) {
-			self.cancelMenu(CONTROL_ORIGIN_USER, event->data1 != 0 ? CONTROL_CANCEL_ESCAPE : CONTROL_CANCEL_CAPTURE_LOSS);
+			self.cancelMenu(CONTROL_ORIGIN_USER, event.data1 != 0 ? CONTROL_CANCEL_ESCAPE : CONTROL_CANCEL_CAPTURE_LOSS);
 		}
 	}
 

@@ -1,10 +1,11 @@
+import Library.Core.Collections.Set;
 import Library.Core.Collections.Vector;
-import Library.Core.Text.Strings;
 import Library.Interop.Callback;
 import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.IApplication;
 import Library.UI.Native.IFilePicker;
 import Library.UI.Native.UIWatchdog;
+import Library.UI.Native.MacOS.AppKitText;
 
 class MacOSAsyncPickerShutdown implements ICallbackRegistration {
 	private MacOSAsyncFilePicker? _picker;
@@ -25,42 +26,66 @@ class MacOSAsyncPickerShutdown implements ICallbackRegistration {
 	}
 }
 
+/* The panel's completion block. AppKit calls it on the main thread once the
+ * sheet or window closes. */
+class MacOSPanelCompletion implements IAppKitPanelCompletion {
+	private MacOSAsyncFilePicker _picker;
+
+	public MacOSPanelCompletion(MacOSAsyncFilePicker picker) { self._picker = picker; }
+
+	public void invoke(long response) { self._picker.completed(response); }
+}
+
+/* One open or save panel shown without blocking. The panel's answer is read
+ * when it arrives and handed to the program from the application's own work
+ * queue, so the handler never runs inside AppKit's completion. */
 class MacOSAsyncFilePicker implements ICallbackRegistration, IApplicationWork {
 	private IApplication _application;
 	private IFilePickerHandler? _handler;
-	private BtrcMacFilePickerSession* _session;
-	private ICallbackRegistration? _poll;
+	private NSSavePanel? _panel;
+	private bool _multiple;
+	private int _maximumPathBytes;
+	private CallbackScope _scope = CallbackScope();
+	private ICallbackRegistration? _post;
+	private Vector<string>? _paths = null;
+	private string _failure = "";
+	private bool _done = false;
 	private bool _open = true;
 
-	public MacOSAsyncFilePicker(IApplication application, IFilePickerHandler handler, BtrcMacFilePickerSession* session) {
+	public MacOSAsyncFilePicker(IApplication application, IFilePickerHandler handler, NSSavePanel panel, bool multiple, int maximumPathBytes) {
 		self._application = application;
 		self._handler = handler;
-		self._session = session;
+		self._panel = panel;
+		self._multiple = multiple;
+		self._maximumPathBytes = maximumPathBytes;
 	}
 
-	public void schedulePoll(double delaySeconds) {
-		if (!self._open || self._session == null) { return; }
-		self._poll = self._application.postAfter(delaySeconds, self);
+	public void begin() {
+		var panel = self._panel;
+		if (panel == null) { return; }
+		panel.beginWithCompletionHandler(MacOSPanelCompletion(self), self._scope);
+	}
+
+	public void completed(long response) {
+		var panel = self._panel;
+		if (!self._open || self._done || panel == null) { return; }
+		self._done = true;
+		self._panel = null;
+		try { self._paths = MacOSFilePicker.collect(panel, self._multiple, self._maximumPathBytes, response); }
+		catch (string error) { self._failure = error; }
+		self._post = self._application.postAfter(0.0, self);
 	}
 
 	public void run() {
-		if (!self._open || self._session == null) { return; }
-		self._poll = null;
-		int state = btrcMacFilePickerAsyncState(self._session);
-		if (state == 0) {
-			self.schedulePoll(0.016);
-			return;
-		}
+		if (!self._open || !self._done) { return; }
+		self._post = null;
+		self._open = false;
+		self._scope.cancel();
 		var handler = self._handler;
 		self._handler = null;
-		Vector<string>? paths = null;
-		try {
-			paths = MacOSFilePicker.readResult(btrcMacFilePickerAsyncResult(self._session));
-		} finally {
-			btrcMacFilePickerAsyncRelease(self._session);
-			self._session = null;
-			self._open = false;
-		}
+		var paths = self._paths;
+		self._paths = null;
+		if (!self._failure.isEmpty()) { throw self._failure; }
 		if (handler != null) { self.notifyHandler(handler, paths); }
 	}
 
@@ -70,22 +95,27 @@ class MacOSAsyncFilePicker implements ICallbackRegistration, IApplicationWork {
 	public bool isOpen() { return self._open; }
 
 	public CallbackCancellation cancel() {
-		if (!self._open && self._session == null) { return CALLBACK_CANCELLATION_COMPLETE; }
+		if (!self._open) { return CALLBACK_CANCELLATION_COMPLETE; }
 		self._open = false;
-		var poll = self._poll;
-		self._poll = null;
-		if (poll != null) { poll.cancel(); }
-		if (self._session != null) {
-			btrcMacFilePickerAsyncRelease(self._session);
-			self._session = null;
-		}
+		var post = self._post;
+		self._post = null;
+		if (post != null) { post.cancel(); }
+		self._scope.cancel();
+		var panel = self._panel;
+		self._panel = null;
+		// Closing the panel answers its completion, which no longer reaches here.
+		if (panel != null && !self._done) { panel.cancel(null); }
 		self._handler = null;
+		self._paths = null;
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}
 
 	public CallbackCancellation pollCompletion() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
 }
 
+/* NSOpenPanel and NSSavePanel. Filters become content types by extension,
+ * folders stay choosable when a request takes both files and folders, and
+ * aliases resolve to their targets. */
 class MacOSFilePicker implements IFilePicker {
 	private string _prompt;
 	private int _maximumPathBytes;
@@ -99,9 +129,6 @@ class MacOSFilePicker implements IFilePicker {
 		self._appScope = appScope;
 	}
 
-	@AllowUIBlocking
-	private BtrcMacFilePickerResult* runModalPicker(FilePickerRequest request, string prompt, string filters) { return btrcMacFilePickerRun((int)request.mode, request.title, prompt, request.initialDirectory == null ? "" : request.initialDirectory, request.defaultName == null ? "" : request.defaultName, filters, request.canCreateDirectories, self._maximumPathBytes); }
-
 	private string prompt(FilePickerRequest request) {
 		if (request == null || !request.isValid() || self._prompt == null || self._prompt.isEmpty() || self._maximumPathBytes <= 0) {
 			throw "invalid file picker request or configuration";
@@ -110,30 +137,95 @@ class MacOSFilePicker implements IFilePicker {
 		return request.isSave() && self._prompt == "Choose" ? "Save" : self._prompt;
 	}
 
-	class Vector<string>? readResult(BtrcMacFilePickerResult* result) {
-		if (result == null) { throw "file picker could not allocate result"; }
-		int state = btrcMacFilePickerState(result);
-		if (state == 2) { return null; }
-		if (state != 1) {
-			string detail = Strings.copy((char*)btrcMacFilePickerError(result));
-			if (!detail.isEmpty()) { throw detail; }
-			throw state == 4 ? "file picker is unavailable" : "file picker failed";
+	/* A configured panel for `request`. */
+	private class NSSavePanel panel(FilePickerRequest request, string prompt) {
+		NSOpenPanel? open = request.isSave() ? null : NSOpenPanel.openPanel();
+		NSSavePanel? panel = open;
+		if (request.isSave()) { panel = NSSavePanel.savePanel(); }
+		if (panel == null) { throw "file picker is unavailable"; }
+		panel.setTitle(AppKitText.nativeValue(request.title));
+		panel.setPrompt(AppKitText.nativeValue(prompt));
+		panel.setCanCreateDirectories(request.canCreateDirectories);
+		var types = MacOSFilePicker.contentTypes(request);
+		if (types != null) { panel.setAllowedContentTypes(types); }
+		if (open != null) {
+			open.setCanChooseFiles(request.choosesFiles());
+			open.setCanChooseDirectories(request.choosesDirectories());
+			open.setAllowsMultipleSelection(request.allowsMultiple());
+			open.setResolvesAliases(true);
+		} else if (request.defaultName != null && !request.defaultName.isEmpty()) {
+			panel.setNameFieldStringValue(AppKitText.nativeValue(request.defaultName));
 		}
-		int count = btrcMacFilePickerPathCount(result);
-		if (count <= 0) { throw "file picker selected no path"; }
+		if (request.initialDirectory != null && !request.initialDirectory.isEmpty()) {
+			var directory = NSURL.fileURLWithPath(AppKitText.nativeValue(request.initialDirectory), true);
+			if (directory == null) { throw "initial directory could not be represented"; }
+			panel.setDirectoryURL(directory);
+		}
+		return panel;
+	}
+
+	/* Every distinct extension, lowercased, as a content type the system
+	 * knows; none means any file. */
+	private class NSMutableArray? contentTypes(FilePickerRequest request) {
+		if (request.filters == null || request.filters.isEmpty()) { return null; }
+		Set<string> seen = {};
+		var types = NSMutableArray.new();
+		bool any = false;
+		for filter in request.filters {
+			for extension in filter.extensions {
+				string lower = extension.toLower();
+				if (seen.contains(lower)) { continue; }
+				seen.add(lower);
+				var type = UTType.typeWithFilenameExtension(AppKitText.nativeValue(lower));
+				if (type != null) {
+					types.addObject(type);
+					any = true;
+				}
+			}
+		}
+		if (!any) { return null; }
+		if (request.choosesFiles() && request.choosesDirectories()) { types.addObject(UTTypeFolder); }
+		return types;
+	}
+
+	/* The chosen paths for an OK answer, null for cancel. */
+	class Vector<string>? collect(NSSavePanel panel, bool multiple, int maximumPathBytes, long response) {
+		// NSModalResponseOK, NSModalResponseCancel and NSModalResponseAbort.
+		if (response == 0L || response == 1001L) { return null; }
+		if (response != 1L) { throw "file picker returned an unknown response"; }
 		Vector<string> paths = [];
-		for (int index = 0; index < count; index++) {
-			string path = Strings.copy((char*)btrcMacFilePickerPathAt(result, index));
-			if (path.isEmpty()) { throw "file picker selected an empty path"; }
-			paths.push(path);
+		if (multiple) {
+			var open = (NSOpenPanel?)panel;
+			if (open == null) { throw "file picker selected no path"; }
+			var urls = open.URLs();
+			for (unsigned long index = 0UL; index < urls.count(); index++) {
+				var url = (NSURL?)urls.objectAtIndex(index);
+				if (url == null) { throw "file picker selected no path"; }
+				paths.push(MacOSFilePicker.path(url, maximumPathBytes));
+			}
+		} else {
+			var url = panel.URL();
+			if (url != null) { paths.push(MacOSFilePicker.path(url, maximumPathBytes)); }
 		}
+		if (paths.isEmpty()) { throw "file picker selected no path"; }
 		return paths;
 	}
 
+	private class string path(NSURL url, int maximumPathBytes) {
+		var native = url.path();
+		string path = native == null ? "" : AppKitText.ownedValue(native);
+		if (path.isEmpty() || path.length >= maximumPathBytes) { throw "selected path exceeds the path buffer or could not be represented"; }
+		return path;
+	}
+
+	@AllowUIBlocking
+	private long runModal(NSSavePanel panel) { return panel.runModal(); }
+
 	public Vector<string>? chooseFile(FilePickerRequest request) {
 		string prompt = self.prompt(request);
-		var result = self.runModalPicker(request, prompt, request.encodedFilters());
-		try { return MacOSFilePicker.readResult(result); } finally { btrcMacFilePickerRelease(result); }
+		var panel = MacOSFilePicker.panel(request, prompt);
+		long response = self.runModal(panel);
+		return MacOSFilePicker.collect(panel, request.allowsMultiple(), self._maximumPathBytes, response);
 	}
 
 	public ICallbackRegistration chooseFileAsync(FilePickerRequest request, IFilePickerHandler handler, CallbackScope owner) {
@@ -144,15 +236,13 @@ class MacOSFilePicker implements IFilePicker {
 		if (!owner.isOpen()) { throw "file picker callback scope is closing"; }
 		var boundApplication = self._application;
 		IApplication application = boundApplication != null ? boundApplication : GUIApplicationSlot.require();
-		string filters = request.encodedFilters();
-		var session = btrcMacFilePickerStartAsync((int)request.mode, request.title, prompt, request.initialDirectory == null ? "" : request.initialDirectory, request.defaultName == null ? "" : request.defaultName, filters, request.canCreateDirectories, self._maximumPathBytes);
-		if (session == null) { throw "file picker could not allocate async session"; }
-		var registration = MacOSAsyncFilePicker(application, handler, session);
+		var panel = MacOSFilePicker.panel(request, prompt);
+		var registration = MacOSAsyncFilePicker(application, handler, panel, request.allowsMultiple(), self._maximumPathBytes);
 		try {
 			owner.track(registration);
 			var appScope = self._appScope;
 			if (appScope != null && appScope.isOpen()) { appScope.track(MacOSAsyncPickerShutdown(registration)); }
-			registration.schedulePoll(0.0);
+			registration.begin();
 		} catch (string error) {
 			registration.cancel();
 			throw error;

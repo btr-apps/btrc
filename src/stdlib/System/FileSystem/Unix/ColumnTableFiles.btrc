@@ -1,0 +1,164 @@
+/* The Unix files under ColumnTable: one descriptor per table file, the
+ * writer's flock on it, its shared mapping, and the rename that installs a
+ * rewrite. */
+
+import Library.System.FileSystem.ColumnTable;
+
+/// One open table file and its mapping. A writer's descriptor holds an
+/// exclusive flock, which closing the descriptor gives up.
+class ColumnTableFile {
+	private int _descriptor = -1;
+	private BtrcMappedRegionRef? _region = null;
+	private int _status = TABLE_OK;
+	private int _system = 0;
+
+	private ColumnTableFile() {}
+
+	/// Opens `path`. With `create`, makes a new file of `bytes` and fails if
+	/// one exists.
+	///
+	/// @returns the file; `status()` says whether it opened
+	class ColumnTableFile openPath(string path, bool writable, bool create, long long bytes) {
+		var file = ColumnTableFile();
+		int flags = (writable ? O_RDWR : O_RDONLY) | O_CLOEXEC;
+		if (create) { flags = flags | O_CREAT | O_EXCL; }
+		try {
+			file._descriptor = open(path, flags, 0o644);
+		} catch (PlatformError error) {
+			return file.fail(error.code == ENOENT ? TABLE_ABSENT : TABLE_SYSTEM, error.code);
+		}
+		if (writable) {
+			try {
+				flock(file._descriptor, LOCK_EX | LOCK_NB);
+			} catch (PlatformError error) {
+				return file.fail(error.code == EWOULDBLOCK ? TABLE_LOCKED : TABLE_SYSTEM, error.code);
+			}
+		}
+		/* Windows extends a new file when it maps it instead. */
+		if (create) {
+			try {
+				ftruncate(file._descriptor, bytes);
+			} catch (PlatformError error) {
+				return file.fail(TABLE_SYSTEM, error.code);
+			}
+		}
+		return file;
+	}
+
+	/* Keep the error the call reported; closing may change errno. */
+	private ColumnTableFile fail(int status, long code) {
+		self._status = status;
+		self._system = (int)code;
+		self.closeFile();
+		return self;
+	}
+
+	/// `TABLE_OK`, or why the open failed.
+	public int status() { return self._status; }
+
+	/// The errno of the last failed call.
+	public int system() { return self._system; }
+
+	/// The file's size in bytes, or -1 with `system()` set.
+	public long long fileSize() {
+		try {
+			var info = fstat(self._descriptor);
+			return (long long)info.st_size;
+		} catch (PlatformError error) {
+			self._system = (int)error.code;
+			return -1LL;
+		}
+	}
+
+	/// Maps the first `bytes` of the file, shared with every other process.
+	///
+	/// @returns false with `system()` set when the system refused
+	public bool mapView(long long bytes, bool writable) {
+		var region = btrcMappedRegionMap(self._descriptor, bytes, writable ? 1 : 0);
+		if (region == null) {
+			self._system = btrcMappedRegionLastError();
+			return false;
+		}
+		self._region = region;
+		return true;
+	}
+
+	/// Copies mapped bytes at `at` into `into`.
+	///
+	/// @returns false when the range is not inside the mapping
+	public bool read(long long at, Span<uint8_t> into) {
+		var region = self._region;
+		return region != null && btrcMappedRegionRead(region, at, into) == 0;
+	}
+
+	/// Copies `from` into the mapping at `at`.
+	///
+	/// @returns false when the range is not inside the mapping
+	public bool write(long long at, Span<const uint8_t> from) {
+		var region = self._region;
+		return region != null && btrcMappedRegionWrite(region, at, from) == 0;
+	}
+
+	/// A sequentially consistent load of an aligned word; 0 outside the mapping.
+	public unsigned int load32(long long at) {
+		var region = self._region;
+		return region == null ? 0U : btrcMappedRegionLoad32(region, at);
+	}
+
+	/// A sequentially consistent load of an aligned word; 0 outside the mapping.
+	public unsigned long long load64(long long at) {
+		var region = self._region;
+		return region == null ? 0ULL : btrcMappedRegionLoad64(region, at);
+	}
+
+	/// A release store of an aligned word, or a sequentially consistent one.
+	public void store32(long long at, unsigned int value, bool sequential) {
+		var region = self._region;
+		if (region != null) { btrcMappedRegionStore32(region, at, value, sequential ? BTRC_MAPPED_SEQUENTIAL : BTRC_MAPPED_RELEASE); }
+	}
+
+	/// A release store of an aligned word.
+	public void store64(long long at, unsigned long long value) {
+		var region = self._region;
+		if (region != null) { btrcMappedRegionStore64(region, at, value, BTRC_MAPPED_RELEASE); }
+	}
+
+	/// Waits until the mapping's pages are on the disk.
+	///
+	/// @returns false with `system()` set when the system refused
+	public bool flushView() {
+		var region = self._region;
+		if (region == null) { return true; }
+		int code = btrcMappedRegionFlush(region);
+		if (code == 0) { return true; }
+		self._system = code;
+		return false;
+	}
+
+	/// Renames this open file, at `temporary`, over `path` in one step.
+	///
+	/// @returns false with `system()` set when the rename failed
+	public bool replacePath(string temporary, string path) {
+		try {
+			rename(temporary, path);
+			return true;
+		} catch (PlatformError error) {
+			self._system = (int)error.code;
+			return false;
+		}
+	}
+
+	/// Removes a leftover file; a missing one is not an error.
+	class void removePath(string path) { unlink(path); }
+
+	/// Unmaps the file and closes the descriptor, and with it a writer's
+	/// lock. Calling it again does nothing.
+	public void closeFile() {
+		self._region = null;
+		if (self._descriptor < 0) { return; }
+		close(self._descriptor);
+		self._descriptor = -1;
+	}
+
+	public void __del__() { self.closeFile(); }
+}

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — UTF-8 and UTF-16 conversion for the Android shim's hand-written JNI calls. */
 /* Java strings are UTF-16. JNI's NewStringUTF and GetStringUTFChars use
  * modified UTF-8, which spells a character outside the Basic Multilingual
  * Plane as two three-byte surrogates and U+0000 as two bytes, so the shim's

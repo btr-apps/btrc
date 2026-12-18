@@ -9,20 +9,81 @@ core = { path = "../../Core" }
 interop_callback = { path = "../../Interop/Callback" }
 media_realtime = { path = "../Realtime" }
 system_concurrency = { path = "../../System/Concurrency" }
+interop_web = { path = "../../Interop/Web" }
 
-# One provider for every platform: Native/Midi.h is the boundary, and each
-# platform supplies its implementation as a native source.
+# Linux speaks the kernel sequencer from btrc and the web speaks Web MIDI
+# from btrc. The other platforms still deliver through the shared native
+# core: Native/Midi.h is their boundary, and each supplies its implementation
+# as a native source.
+[[package.providers]]
+module = "MIDI"
+implementation = "Linux.AlsaMidiProvider"
+os = ["linux"]
+
+[[package.providers]]
+module = "MIDI"
+implementation = "Web.MidiProvider"
+os = ["web"]
+
 [[package.providers]]
 module = "MIDI"
 implementation = "Native.MidiProvider"
-os = ["macos", "ios", "linux", "windows", "android", "web"]
+os = ["macos", "ios", "windows", "android"]
+
+# Sequencer.h holds the ioctl adapters and the event layout. Each adapter
+# returns a nonnegative result or -errno.
+[[native.bindings]]
+module = "Linux.AlsaSequencer"
+header = "Linux/Sequencer.h"
+language = "c"
+standard = "c11"
+os = ["linux"]
+symbols = [
+	"btrcSeqOpen", "btrcSeqClientId", "btrcSeqNameClient", "btrcSeqCreatePort", "btrcSeqDeletePort",
+	"btrcSeqSubscribe", "btrcSeqNextClient", "btrcSeqNextPort", "btrcSeqClientInfo", "btrcSeqPortInfo",
+	"btrcSeqRead", "btrcSeqWrite", "btrcSeqWait", "btrcSeqWaitWritable", "btrcSeqWakeOpen", "btrcSeqWake",
+	"btrcSeqRaisePriority", "close", "clock_gettime", "CLOCK_MONOTONIC", "timespec",
+	"BTRC_SEQ_EVENT_BYTES", "BTRC_SEQ_AT_TYPE", "BTRC_SEQ_AT_FLAGS", "BTRC_SEQ_AT_QUEUE",
+	"BTRC_SEQ_AT_SOURCE_CLIENT", "BTRC_SEQ_AT_SOURCE_PORT", "BTRC_SEQ_AT_DEST_CLIENT", "BTRC_SEQ_AT_DEST_PORT",
+	"BTRC_SEQ_AT_NOTE_CHANNEL", "BTRC_SEQ_AT_NOTE_NOTE", "BTRC_SEQ_AT_NOTE_VELOCITY",
+	"BTRC_SEQ_AT_CONTROL_CHANNEL", "BTRC_SEQ_AT_CONTROL_PARAM", "BTRC_SEQ_AT_CONTROL_VALUE", "BTRC_SEQ_AT_EXT_LEN",
+	"BTRC_SEQ_NAME_BYTES", "BTRC_SEQ_LENGTH_MASK", "BTRC_SEQ_LENGTH_VARIABLE", "BTRC_SEQ_QUEUE_DIRECT",
+	"BTRC_SEQ_SYSTEM_CLIENT", "BTRC_SEQ_ANNOUNCE_PORT", "BTRC_SEQ_SUBSCRIBERS", "BTRC_SEQ_KERNEL_CLIENT",
+	"BTRC_SEQ_CAP_READ", "BTRC_SEQ_CAP_WRITE", "BTRC_SEQ_CAP_SUBSCRIBE_READ", "BTRC_SEQ_CAP_SUBSCRIBE_WRITE", "BTRC_SEQ_CAP_PRIVATE",
+	"BTRC_SEQ_NOTE_ON", "BTRC_SEQ_NOTE_OFF", "BTRC_SEQ_KEY_PRESSURE", "BTRC_SEQ_CONTROLLER", "BTRC_SEQ_PROGRAM",
+	"BTRC_SEQ_CHANNEL_PRESSURE", "BTRC_SEQ_PITCH_BEND", "BTRC_SEQ_CONTROL14", "BTRC_SEQ_NONREGISTERED", "BTRC_SEQ_REGISTERED",
+	"BTRC_SEQ_SONG_POSITION", "BTRC_SEQ_SONG_SELECT", "BTRC_SEQ_QUARTER_FRAME", "BTRC_SEQ_TUNE_REQUEST", "BTRC_SEQ_CLOCK",
+	"BTRC_SEQ_START", "BTRC_SEQ_CONTINUE", "BTRC_SEQ_STOP", "BTRC_SEQ_SENSING", "BTRC_SEQ_RESET", "BTRC_SEQ_SYSEX",
+	"BTRC_SEQ_CLIENT_START", "BTRC_SEQ_PORT_CHANGE",
+	"BTRC_SEQ_EINTR", "BTRC_SEQ_EAGAIN", "BTRC_SEQ_ENOSPC", "BTRC_SEQ_EPERM", "BTRC_SEQ_EACCES", "BTRC_SEQ_EBUSY",
+	"BTRC_SEQ_ENODEV", "BTRC_SEQ_ENOENT"
+]
+text-parameters = ["btrcSeqNameClient.name", "btrcSeqCreatePort.name"]
+span-parameters = [
+	"btrcSeqNextClient.name:capacity", "btrcSeqNextPort.name:capacity", "btrcSeqClientInfo.name:capacity",
+	"btrcSeqPortInfo.name:capacity", "btrcSeqRead.buffer:capacity", "btrcSeqWrite.bytes:length"
+]
+output-parameters = [
+	"btrcSeqNextClient.type", "btrcSeqNextPort.capability", "btrcSeqClientInfo.type", "btrcSeqPortInfo.capability",
+	"clock_gettime.tp"
+]
+# The host clock read: one vDSO call that neither locks nor blocks.
+realtime-safe = ["clock_gettime"]
+
+[native.bindings.rename]
+close = "closeDescriptor"
+
+[[native.libraries]]
+name = "pthread"
+modules = ["Linux.AlsaSequencer"]
+os = ["linux"]
 
 [[native.bindings]]
 module = "Native.MidiProvider"
 header = "Native/Midi.h"
 language = "c"
 standard = "c11"
-os = ["macos", "ios", "linux", "windows", "android", "web"]
+os = ["macos", "ios", "windows", "android"]
 symbols = [
 	"BtrcMidiInventory", "BtrcMidiWatch", "BtrcMidiInputPort", "BtrcMidiOutputPort", "BtrcMidiDeviceRow",
 	"BTRC_MIDI_BACKEND_COREMIDI", "BTRC_MIDI_BACKEND_ALSA", "BTRC_MIDI_BACKEND_WINMM", "BTRC_MIDI_BACKEND_AMIDI",
@@ -72,7 +133,7 @@ path = "Native/MidiCore.c"
 language = "c"
 standard = "c11"
 modules = ["Native.MidiProvider"]
-os = ["macos", "ios", "linux", "windows", "android", "web"]
+os = ["macos", "ios", "windows", "android"]
 
 [[native.sources]]
 path = "Apple/CoreMidi.m"
@@ -95,18 +156,6 @@ os = ["macos", "ios"]
 name = "Foundation"
 modules = ["Native.MidiProvider"]
 os = ["macos", "ios"]
-
-[[native.sources]]
-path = "Linux/AlsaSequencer.c"
-language = "c"
-standard = "c11"
-modules = ["Native.MidiProvider"]
-os = ["linux"]
-
-[[native.libraries]]
-name = "pthread"
-modules = ["Native.MidiProvider"]
-os = ["linux"]
 
 [[native.sources]]
 path = "Windows/WinMM.c"
@@ -133,10 +182,3 @@ os = ["android"]
 name = "amidi"
 modules = ["Native.MidiProvider"]
 os = ["android"]
-
-[[native.sources]]
-path = "Web/WebMidi.c"
-language = "c"
-standard = "c11"
-modules = ["Native.MidiProvider"]
-os = ["web"]

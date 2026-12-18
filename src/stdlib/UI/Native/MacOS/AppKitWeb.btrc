@@ -1,2 +1,4 @@
-/* The WebKit shim declarations selected by the GUI manifest. No application policy. */
+/* The WebKit declarations selected by the GUI manifest: a WKWebView
+ * subclass, the bridge object that adopts WebKit's handler protocols, and
+ * the protocol handles that reach it. No application policy. */
 import Library.Interop.Callback;

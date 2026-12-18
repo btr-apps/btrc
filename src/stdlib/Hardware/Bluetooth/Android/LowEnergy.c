@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware — LowEnergy.btrc binds LE.h on every target with no provider seam, so Android's LE CoC channels stay a C implementation of LE.h until LowEnergy gains a provider (btr-apps/btrc#412). */
 #include "../LE.h"
 #include "../Posix/LEPoll.h"
 #include "../../Android/JNI.h"

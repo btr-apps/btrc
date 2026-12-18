@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - CBPeripheralManager and CBL2CAPChannel stream delegates on the shared run-loop thread; ChannelQueuePolicy.btrc owns the queue decisions. */
 #import "RunLoop.h"
 #import <CoreBluetooth/CoreBluetooth.h>
 #include "../LE.h"

@@ -1,14 +1,16 @@
-/* Hand-written declarations of the NVIDIA entry points the CUDA backend loads
- * at run time.
+/* btrc-native-justification: abi — the NVIDIA driver API is reached only
+ * through the GPU driver library (libcuda.so.1, nvcuda.dll), whose header is
+ * not redistributable, so its types and entry points are restated here.
  *
- * NVIDIA's cuda.h and cublas_api.h are not redistributable, and the stdlib
- * takes no CUDA Toolkit dependency. Everything here restates an interface the
- * driver library (libcuda.so.1, nvcuda.dll) or cuBLAS exports: the same type
- * widths, enumerator values and parameter lists, so a call through one of
- * these pointers is the call NVIDIA's header would have compiled. The names
- * keep NVIDIA's spelling because that spelling is the contract.
+ * Hand-written declarations of the NVIDIA driver entry points the CUDA
+ * backend loads at run time. Everything here restates an interface the driver
+ * library exports: the same type widths, enumerator values and parameter
+ * lists, so a call through one of these pointers is the call NVIDIA's header
+ * would have compiled. The names keep NVIDIA's spelling because that spelling
+ * is the contract. No vendor runtime library (cuBLAS, NCCL) is declared:
+ * matrix products and collectives are first-party btrc.
  *
- * Only what CudaDriver.c and CudaCollective.c call is declared. Strict C11.
+ * Only what CudaDriver.c calls is declared. Strict C11.
  */
 #ifndef BTRC_GPU_CUDA_API_H
 #define BTRC_GPU_CUDA_API_H
@@ -212,125 +214,5 @@ typedef struct BtrcCudaApi {
                                               unsigned int blockDimX, unsigned int blockDimY, unsigned int blockDimZ,
                                               unsigned int sharedMemBytes, CUstream hStream, void** kernelParams, void** extra);
 } BtrcCudaApi;
-
-/* ------------------------------------------------------------------ */
-/* cublas_api.h and library_types.h                                    */
-/* ------------------------------------------------------------------ */
-
-typedef struct cublasContext* cublasHandle_t;
-
-typedef enum cublasStatus_t {
-    CUBLAS_STATUS_SUCCESS = 0,
-    CUBLAS_STATUS_NOT_INITIALIZED = 1,
-    CUBLAS_STATUS_ALLOC_FAILED = 3,
-    CUBLAS_STATUS_INVALID_VALUE = 7,
-    CUBLAS_STATUS_ARCH_MISMATCH = 8,
-    CUBLAS_STATUS_MAPPING_ERROR = 11,
-    CUBLAS_STATUS_EXECUTION_FAILED = 13,
-    CUBLAS_STATUS_INTERNAL_ERROR = 14,
-    CUBLAS_STATUS_NOT_SUPPORTED = 15,
-    CUBLAS_STATUS_LICENSE_ERROR = 16
-} cublasStatus_t;
-
-typedef enum cublasOperation_t {
-    CUBLAS_OP_N = 0,
-    CUBLAS_OP_T = 1,
-    CUBLAS_OP_C = 2
-} cublasOperation_t;
-
-/* library_types.h: `enum cudaDataType_t`, the real types used here. */
-typedef enum cudaDataType {
-    CUDA_R_16F = 2,
-    CUDA_R_32F = 0,
-    CUDA_R_16BF = 14
-} cudaDataType;
-
-typedef enum cublasComputeType_t {
-    CUBLAS_COMPUTE_16F = 64,
-    CUBLAS_COMPUTE_32F = 68,
-    CUBLAS_COMPUTE_64F = 70
-} cublasComputeType_t;
-
-typedef enum cublasGemmAlgo_t {
-    CUBLAS_GEMM_DEFAULT = -1
-} cublasGemmAlgo_t;
-
-/* cublas_api.h: `#define CUBLASAPI __stdcall` under _WIN32, as CUDAAPI. A
- * `cudaStream_t` is the driver API's `CUstream`: both are `struct CUstream_st*`. */
-typedef struct BtrcCublasApi {
-    cublasStatus_t (BTRC_CUDA_CALL* cublasCreate)(cublasHandle_t* handle);                   /* cublasCreate_v2 */
-    cublasStatus_t (BTRC_CUDA_CALL* cublasDestroy)(cublasHandle_t handle);                   /* cublasDestroy_v2 */
-    cublasStatus_t (BTRC_CUDA_CALL* cublasSetStream)(cublasHandle_t handle, CUstream streamId); /* cublasSetStream_v2 */
-    cublasStatus_t (BTRC_CUDA_CALL* cublasSgemm)(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
-                                                 int m, int n, int k, const float* alpha, const float* A, int lda,
-                                                 const float* B, int ldb, const float* beta, float* C, int ldc); /* cublasSgemm_v2 */
-    cublasStatus_t (BTRC_CUDA_CALL* cublasSgemmStridedBatched)(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
-                                                               int m, int n, int k, const float* alpha, const float* A, int lda,
-                                                               long long int strideA, const float* B, int ldb, long long int strideB,
-                                                               const float* beta, float* C, int ldc, long long int strideC, int batchCount);
-    cublasStatus_t (BTRC_CUDA_CALL* cublasGemmEx)(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
-                                                  int m, int n, int k, const void* alpha, const void* A, cudaDataType Atype, int lda,
-                                                  const void* B, cudaDataType Btype, int ldb, const void* beta, void* C,
-                                                  cudaDataType Ctype, int ldc, cublasComputeType_t computeType, cublasGemmAlgo_t algo);
-    cublasStatus_t (BTRC_CUDA_CALL* cublasGemmStridedBatchedEx)(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
-                                                                int m, int n, int k, const void* alpha, const void* A, cudaDataType Atype,
-                                                                int lda, long long int strideA, const void* B, cudaDataType Btype, int ldb,
-                                                                long long int strideB, const void* beta, void* C, cudaDataType Ctype,
-                                                                int ldc, long long int strideC, int batchCount,
-                                                                cublasComputeType_t computeType, cublasGemmAlgo_t algo);
-} BtrcCublasApi;
-
-/* ------------------------------------------------------------------ */
-/* nccl.h                                                              */
-/* ------------------------------------------------------------------ */
-
-typedef struct ncclComm* ncclComm_t;
-
-typedef enum ncclResult_t {
-    ncclSuccess = 0,
-    ncclUnhandledCudaError = 1,
-    ncclSystemError = 2,
-    ncclInternalError = 3,
-    ncclInvalidArgument = 4,
-    ncclInvalidUsage = 5,
-    ncclRemoteError = 6,
-    ncclInProgress = 7
-} ncclResult_t;
-
-typedef enum ncclRedOp_t {
-    ncclSum = 0,
-    ncclProd = 1,
-    ncclMax = 2,
-    ncclMin = 3,
-    ncclAvg = 4
-} ncclRedOp_t;
-
-typedef enum ncclDataType_t {
-    ncclInt8 = 0,
-    ncclUint8 = 1,
-    ncclInt32 = 2,
-    ncclUint32 = 3,
-    ncclInt64 = 4,
-    ncclUint64 = 5,
-    ncclFloat16 = 6,
-    ncclFloat32 = 7,
-    ncclFloat64 = 8,
-    ncclBfloat16 = 9 /* NCCL 2.10 and later */
-} ncclDataType_t;
-
-/* nccl.h prototypes these without a calling-convention macro: NCCL has no
- * Windows build. `cudaStream_t` is `CUstream`. */
-typedef struct BtrcNcclApi {
-    ncclResult_t (*ncclGetVersion)(int* version);
-    ncclResult_t (*ncclCommInitAll)(ncclComm_t* comm, int ndev, const int* devlist);
-    ncclResult_t (*ncclCommDestroy)(ncclComm_t comm);
-    const char* (*ncclGetErrorString)(ncclResult_t result);
-    ncclResult_t (*ncclGroupStart)(void);
-    ncclResult_t (*ncclGroupEnd)(void);
-    ncclResult_t (*ncclAllReduce)(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype, ncclRedOp_t op,
-                                  ncclComm_t comm, CUstream stream);
-    ncclResult_t (*ncclBroadcast)(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype, int root,
-                                  ncclComm_t comm, CUstream stream);
-} BtrcNcclApi;
 
 #endif /* BTRC_GPU_CUDA_API_H */

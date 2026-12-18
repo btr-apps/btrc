@@ -194,14 +194,14 @@ symbols = [
 	"CGImageRef", "CGImageRetain", "CGImageRelease", "CGImageCreate", "kCGRenderingIntentDefault", "kCGImageAlphaLast",
 	"kCGImageAlphaNoneSkipLast", "kCGImageByteOrder16Host", "kCGBitmapByteOrder32Big",
 	"CFURLRef", "CGImageDestinationCreateWithURL", "CGImageDestinationRef", "CGImageDestinationCreateWithData", "CGImageDestinationAddImage", "CGImageDestinationFinalize",
-	"kCGImageDestinationLossyCompressionQuality", "CVPixelBufferRef", "CVPixelBufferRetain", "CVPixelBufferRelease", "btrcCopyVisionMask",
+	"kCGImageDestinationLossyCompressionQuality", "CVPixelBufferRef", "CVPixelBufferRetain", "CVPixelBufferRelease",
 	"CVPixelBufferLockBaseAddress", "CVPixelBufferUnlockBaseAddress", "CVPixelBufferGetBaseAddress", "CVPixelBufferGetPixelFormatType",
 	"CVPixelBufferGetWidth", "CVPixelBufferGetHeight", "CVPixelBufferGetBytesPerRow", "CVPixelBufferGetDataSize",
 	"kCVPixelBufferLock_ReadOnly", "kCVPixelFormatType_OneComponent8", "kCVPixelFormatType_OneComponent32Float"
 ]
 owned-results = [
 	"CFStringCreateWithCString", "CFDictionaryCreateMutable", "CFNumberCreate", "CFDataCreateWithBytesNoCopy", "CFDataCreateMutable",
-	"CGColorSpaceCreateWithName", "CGDataProviderCreateWithCFData", "CGImageCreate", "CGImageDestinationCreateWithData", "CGImageDestinationCreateWithURL", "btrcCopyVisionMask"
+	"CGColorSpaceCreateWithName", "CGDataProviderCreateWithCFData", "CGImageCreate", "CGImageDestinationCreateWithData", "CGImageDestinationCreateWithURL"
 ]
 borrowed-parameters = [
 	"CFGetTypeID.cf", "CFDictionarySetValue.theDict", "CFDictionarySetValue.key", "CFDictionarySetValue.value", "CFDataGetLength.theData",
@@ -209,7 +209,7 @@ borrowed-parameters = [
 	"CGImageDestinationCreateWithURL.url", "CGImageDestinationCreateWithURL.type", "CGImageDestinationCreateWithURL.options",
 	"CGImageDestinationCreateWithData.data", "CGImageDestinationCreateWithData.type", "CGImageDestinationCreateWithData.options",
 	"CGImageDestinationAddImage.idst", "CGImageDestinationAddImage.image", "CGImageDestinationAddImage.properties", "CGImageDestinationFinalize.idst",
-	"btrcCopyVisionMask.image", "CVPixelBufferLockBaseAddress.pixelBuffer", "CVPixelBufferUnlockBaseAddress.pixelBuffer",
+	"CVPixelBufferLockBaseAddress.pixelBuffer", "CVPixelBufferUnlockBaseAddress.pixelBuffer",
 	"CVPixelBufferGetBaseAddress.pixelBuffer", "CVPixelBufferGetPixelFormatType.pixelBuffer", "CVPixelBufferGetWidth.pixelBuffer",
 	"CVPixelBufferGetHeight.pixelBuffer", "CVPixelBufferGetBytesPerRow.pixelBuffer", "CVPixelBufferGetDataSize.pixelBuffer"
 ]
@@ -293,12 +293,53 @@ ownership = "reference-counted"
 retain = "CVPixelBufferRetain"
 release = "CVPixelBufferRelease"
 
-[[native.sources]]
-path = "Apple/AppleVisionMask.m"
+# Vision's subject masks. Each adapter call drains its own autorelease pool,
+# so the request graph never outlives the call that made it.
+[[native.bindings]]
+module = "Apple.ImageCodecProvider"
+sdk-header = "Vision/Vision.h"
 language = "objective-c"
 standard = "c11"
-modules = ["Apple.ImageCodecProvider"]
 os = ["macos", "ios"]
+symbols = [
+	"+[NSDictionary dictionary]", "+[NSArray arrayWithObject:]", "-[NSArray firstObject]", "-[NSIndexSet count]",
+	"-[VNImageRequestHandler initWithCGImage:options:]", "-[VNImageRequestHandler performRequests:error:]",
+	"+[VNGenerateForegroundInstanceMaskRequest new]", "-[VNGenerateForegroundInstanceMaskRequest results]",
+	"-[VNInstanceMaskObservation allInstances]",
+	"-[VNInstanceMaskObservation generateScaledMaskForImageForInstances:fromRequestHandler:error:]",
+	"+[VNGeneratePersonSegmentationRequest new]", "-[VNGeneratePersonSegmentationRequest setQualityLevel:]",
+	"-[VNGeneratePersonSegmentationRequest setOutputPixelFormat:]", "-[VNGeneratePersonSegmentationRequest results]",
+	"VNGeneratePersonSegmentationRequestQualityLevelBalanced", "kCVPixelFormatType_OneComponent8",
+	"-[VNPixelBufferObservation pixelBuffer]",
+	"CGImageRef", "CGImageRetain", "CGImageRelease", "CVPixelBufferRef", "CVPixelBufferRetain", "CVPixelBufferRelease"
+]
+error-outputs = [
+	"-[VNImageRequestHandler performRequests:error:].error",
+	"-[VNInstanceMaskObservation generateScaledMaskForImageForInstances:fromRequestHandler:error:].error"
+]
+# The scaled mask is CF_RETURNS_RETAINED; the observation's buffer is borrowed
+# from the observation and retained before the call returns.
+owned-results = ["-[VNInstanceMaskObservation generateScaledMaskForImageForInstances:fromRequestHandler:error:]"]
+
+[native.bindings.resource-parameters]
+"-[VNImageRequestHandler initWithCGImage:options:].image" = "CGImageRef"
+
+[native.bindings.resource-results]
+"-[VNInstanceMaskObservation generateScaledMaskForImageForInstances:fromRequestHandler:error:]" = "CVPixelBufferRef"
+"-[VNPixelBufferObservation pixelBuffer]" = "CVPixelBufferRef"
+
+[native.bindings.borrowed-results]
+"-[VNPixelBufferObservation pixelBuffer]" = "self"
+
+[native.bindings.resources.CGImageRef]
+ownership = "reference-counted"
+retain = "CGImageRetain"
+release = "CGImageRelease"
+
+[native.bindings.resources.CVPixelBufferRef]
+ownership = "reference-counted"
+retain = "CVPixelBufferRetain"
+release = "CVPixelBufferRelease"
 
 [[native.frameworks]]
 name = "CoreFoundation"
@@ -419,16 +460,37 @@ name = "uuid"
 modules = ["Windows.SystemImageDecoderProvider"]
 os = ["windows"]
 
+# AImageDecoder (API 30) for an API 29 target: Android/ImageDecoder.c looks
+# its functions up in libjnigraphics.so, and the provider holds all policy.
+# The decoder reads the encoded bytes until it is deleted; the provider
+# closes it before the call that borrowed them returns.
 [[native.bindings]]
 module = "Android.SystemImageDecoderProvider"
-header = "Android/AndroidImageDecoder.h"
+header = "Android/ImageDecoder.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcAndroidDecodeRGBA8", "btrcAndroidImageFree"]
+symbols = [
+	"AImageDecoder", "ANDROID_IMAGE_DECODER_SUCCESS", "ANDROID_BITMAP_FORMAT_RGBA_8888",
+	"btrcImageDecoderAvailable", "btrcImageDecoderCreate", "btrcImageDecoderDelete", "btrcImageDecoderWidth",
+	"btrcImageDecoderHeight", "btrcImageDecoderSetFormat", "btrcImageDecoderSetTargetSize",
+	"btrcImageDecoderMinimumStride", "btrcImageDecoderDecode"
+]
+byte-span-parameters = ["btrcImageDecoderCreate.encoded:length", "btrcImageDecoderDecode.pixels:size"]
+borrowed-parameters = [
+	"btrcImageDecoderWidth.decoder", "btrcImageDecoderHeight.decoder", "btrcImageDecoderSetFormat.decoder",
+	"btrcImageDecoderSetTargetSize.decoder", "btrcImageDecoderMinimumStride.decoder", "btrcImageDecoderDecode.decoder"
+]
 os = ["android"]
 
+[native.bindings.resources.AImageDecoder]
+ownership = "unique"
+release = "btrcImageDecoderDelete"
+
+[native.bindings.owned-outputs."btrcImageDecoderCreate.decoder"]
+result = "AndroidImageDecoderOpen"
+
 [[native.sources]]
-path = "Android/AndroidImageDecoder.c"
+path = "Android/ImageDecoder.c"
 language = "c"
 standard = "c11"
 modules = ["Android.SystemImageDecoderProvider"]

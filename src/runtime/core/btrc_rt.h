@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the one header freestanding btrc output includes, mapping the runtime onto the target C environment. */
 /* btrc_rt.h — the single retargeting seam for --freestanding btrc output.
  *
  * Generated btrc code in --freestanding mode includes ONLY this header. It is

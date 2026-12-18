@@ -44,7 +44,7 @@ class ShimSwitchRegistration implements ICallbackRegistration {
  * a loaded module lacks the optional switch family. */
 @RequireNodeOpen(self.node())
 class ShimSwitch extends ShimNodeView implements ISwitch {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private bool _nativeSwitch = false;
 	private bool _on = false;
 	private bool _enabled = true;
@@ -68,7 +68,7 @@ class ShimSwitch extends ShimNodeView implements ISwitch {
 		}
 	}
 
-	private BtrcShimControl* control() {
+	private BtrcShimControlRef control() {
 		if (self._control == null) { throw "Native switch is closed"; }
 		return self._control;
 	}
@@ -77,9 +77,9 @@ class ShimSwitch extends ShimNodeView implements ISwitch {
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
 	@skip(RequireNodeOpen)
-	public void controlEvent(BtrcShimEvent* event) {
-		if (event->type != (unsigned int)BTRC_SHIM_EVENT_CONTROL_ACTIVATED || !self._enabled || !self.node().effectiveEligible()) { return; }
-		bool next = self._nativeSwitch ? (event->data1 != 0) : !self._on;
+	public void controlEvent(BtrcShimEvent event) {
+		if (event.type != (unsigned int)BTRC_SHIM_EVENT_CONTROL_ACTIVATED || !self._enabled || !self.node().effectiveEligible()) { return; }
+		bool next = self._nativeSwitch ? (event.data1 != 0) : !self._on;
 		self._on = next;
 		if (!self._nativeSwitch) { btrcShimButtonSetSelected(self.control(), next); }
 		var reg = self._registration;

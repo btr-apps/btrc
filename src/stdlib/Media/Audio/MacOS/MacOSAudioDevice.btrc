@@ -16,7 +16,7 @@ import Library.Media.Audio.AudioDevice;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Realtime.OwnedBuffer;
 
-import ../Changes/AudioChanges.btrc;
+import ./DeviceListeners.btrc;
 
 AudioDeviceStatus coreAudioStatus(OSStatus status) {
 	if (status == 0) { return AUDIO_DEVICE_OK; }
@@ -1139,5 +1139,5 @@ class CoreAudioPlatform implements IAudioDevicePlatform {
 }
 
 class MacOSAudioDevice {
-	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(CoreAudioPlatform(), SystemAudioDeviceFeed()); }
+	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(CoreAudioPlatform(), CoreAudioDeviceFeed.open()); }
 }

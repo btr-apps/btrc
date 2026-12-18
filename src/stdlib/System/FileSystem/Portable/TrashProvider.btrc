@@ -1,0 +1,19 @@
+/* The system trash on Apple platforms, Windows, Android and the web, through
+ * each one's btrcMoveToTrash. */
+
+class TrashProvider {
+	/// Moves `path` into the system's trash.
+	///
+	/// @returns the item's path in the trash, or null when the system does
+	/// not say
+	/// @throws "Could not allocate trash operation" when the result could not
+	/// be allocated
+	/// @throws "Could not trash <path>: <reason>" when the move failed
+	class string? move(string path) {
+		BtrcTrashResult? result = btrcMoveToTrash(path);
+		if (result == null) { throw "Could not allocate trash operation"; }
+		string? failure = btrcTrashError(result);
+		if (failure != null) { throw f"Could not trash {path}: {failure}"; }
+		return btrcTrashDestination(result);
+	}
+}

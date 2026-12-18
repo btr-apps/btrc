@@ -1,37 +1,211 @@
-//! Canvas view for `web-wasm32`: a `<canvas>` whose 2D context replays one recorded drawing.
+//! Canvas view for `web-wasm32`: a `<canvas>` whose 2D context replays one
+//! recorded drawing. The view keeps the checked drawing and redraws it when
+//! the element's size or the display's pixel ratio changes, so the program
+//! draws once. Coordinates are CSS pixels from the element's top-left
+//! corner; the backing store is sized in device pixels.
 
 import Library.Interop.Callback;
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
 import Library.Media.Image;
 import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.Canvas2D;
 import Library.UI.Native.ICanvas2DView;
+import Library.UI.Native.Web.DomElement;
+import Library.UI.Native.Web.WebCanvas2DReplay;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebEventRoute;
 import Library.UI.Native.Web.WebView;
 
-/// Browser `<canvas>` implementing `ICanvas2DView`. The page keeps the checked
-/// drawing and redraws it when the element's size or the display's pixel
-/// ratio changes (see `WebDomCanvas2D.h`).
-class WebCanvas2DView extends WebDomView implements ICanvas2DView {
-	/// Creates an empty, transparent `<canvas>` element.
-	public WebCanvas2DView() { self.adoptElement(btrcWebDomCanvas2DCreate()); }
+/// How many canvas views a page can have.
+const int WEB_CANVAS2D_VIEW_LIMIT = 256;
 
-	/// Replaces what the view shows; null empties it. The page copies the drawing now.
+/// What tells the page's canvas views to look at their size again.
+enum WebCanvas2DRoute {
+	WEB_CANVAS2D_ROUTE_RESIZE = 1,
+	WEB_CANVAS2D_ROUTE_OBSERVED = 2
+};
+
+/// The page's watchers for the canvas views: one `ResizeObserver` on their
+/// elements and the window's `resize`, which a change of zoom or a move to
+/// another display also causes.
+class WebCanvas2DPage implements IWebEventSink {
+	private class WebCanvas2DPage? _shared = null;
+
+	private Vector<WebCanvas2DView> _views = [];
+	private WebEventRoute _resize;
+	private WebEventRoute _observed;
+	private JSRef? _observer = null;
+
+	private WebCanvas2DPage(WebDocument page) {
+		var window = page.window();
+		self._resize = WebEventRoute.listen(window, "resize", self, WEB_CANVAS2D_ROUTE_RESIZE, JS_LISTEN_DEFAULT);
+		self._observed = WebEventRoute(self, WEB_CANVAS2D_ROUTE_OBSERVED);
+		var observer = window.get("ResizeObserver");
+		if (observer != null) {
+			self._observer = observer.construct().ref(JSHost.callback(self._observed.channel())).tryValue();
+		}
+	}
+
+	public static WebCanvas2DPage shared() {
+		var page = WebCanvas2DPage._shared;
+		if (page == null) {
+			page = WebCanvas2DPage(WebDocument.shared());
+			WebCanvas2DPage._shared = page;
+		}
+		return page;
+	}
+
+	public bool hasRoom() { return self._views.length < WEB_CANVAS2D_VIEW_LIMIT; }
+
+	public void join(WebCanvas2DView view, JSRef element) {
+		if (!self.hasRoom()) { throw f"A page shows at most {WEB_CANVAS2D_VIEW_LIMIT} canvas views"; }
+		self._views.push(view);
+		var observer = self._observer;
+		if (observer != null) { observer.call("observe").ref(element).tryRun(); }
+	}
+
+	public void leave(WebCanvas2DView view, JSRef element) {
+		var observer = self._observer;
+		if (observer != null) { observer.call("unobserve").ref(element).tryRun(); }
+		for (int index = self._views.length - 1; index >= 0; index--) {
+			if (self._views.get(index) == view) { self._views.remove(index); }
+		}
+	}
+
+	public int webEvent(int tag, JSRef value, JSDeliveryKind kind, double number) {
+		for view in self._views { view.redrawIfChanged(); }
+		return JS_HANDLED;
+	}
+}
+
+/// Browser `<canvas>` implementing `ICanvas2DView`. It keeps its own copy of
+/// the checked drawing, with each image in a canvas of its own, and redraws
+/// from it.
+class WebCanvas2DView extends WebDomView implements ICanvas2DView {
+	private WebCanvas2DPage _watch;
+	private JSRef _canvas;
+	private Vector<double> _numbers = [];
+	private Vector<JSRef> _images = [];
+	private double _cssWidth = -1.0;
+	private double _cssHeight = -1.0;
+	private double _ratio = 0.0;
+
+	/// Creates an empty, transparent `<canvas>` element.
+	public WebCanvas2DView() {
+		var watch = WebCanvas2DPage.shared();
+		if (!watch.hasRoom()) { throw f"A page shows at most {WEB_CANVAS2D_VIEW_LIMIT} canvas views"; }
+		self._watch = watch;
+		var element = DomElement.create(BTRC_WEB_DOM_ELEMENT_IMAGE);
+		var canvas = element.node();
+		self._canvas = canvas;
+		self.adoptElement(element.id());
+		watch.join(self, canvas);
+	}
+
+	/// Replaces what the view shows; null empties it. The view copies the
+	/// drawing now. A malformed or too large drawing empties the view and
+	/// throws.
 	public void setDrawing(Canvas2DDrawing? drawing) {
 		self.requireOpen();
-		int element = self.elementId();
-		btrcWebDomCanvas2DBegin(element);
-		if (drawing != null) {
-			for (int index = 0; index < drawing.imageCount(); index++) {
-				var image = drawing.image(index);
-				btrcWebDomCanvas2DImage(element, image.data, image.width, image.height);
-			}
-			for (int index = 0; index < drawing.numberCount(); index++) { btrcWebDomCanvas2DNumber(element, drawing.number(index)); }
+		self._numbers.clear();
+		self._images.clear();
+		bool accepted = drawing == null || self.copy(drawing);
+		if (!accepted) {
+			self._numbers.clear();
+			self._images.clear();
 		}
-		if (!btrcWebDomCanvas2DEnd(element)) { throw "Canvas view refused the drawing"; }
+		self.draw();
+		if (!accepted) { throw "Canvas view refused the drawing"; }
+	}
+
+	private bool copy(Canvas2DDrawing drawing) {
+		int count = drawing.numberCount();
+		int imageCount = drawing.imageCount();
+		if (count > WEB_CANVAS2D_NUMBER_LIMIT || imageCount > WEB_CANVAS2D_IMAGE_LIMIT) { return false; }
+		self._numbers.reserve(count);
+		for (int index = 0; index < count; index++) { self._numbers.push(drawing.number(index)); }
+		if (!WebCanvas2DReplay.check(self._numbers, imageCount)) { return false; }
+		for (int index = 0; index < imageCount; index++) {
+			var holder = WebCanvas2DView.holder(drawing.image(index));
+			if (holder == null) { return false; }
+			self._images.push(holder);
+		}
+		return true;
+	}
+
+	/* A canvas holding the image's pixels, which keeps straight alpha as it is. */
+	private static JSRef? holder(Image image) {
+		int width = image.width;
+		int height = image.height;
+		if (width <= 0 || height <= 0 || width > WEB_CANVAS2D_IMAGE_SIDE_LIMIT || height > WEB_CANVAS2D_IMAGE_SIDE_LIMIT) { return null; }
+		var pixels = image.asConstSpan();
+		if ((long long)pixels.length != (long long)width * (long long)height * 4LL) { return null; }
+		var holder = WebDocument.shared().create("canvas");
+		holder.setNumber("width", (double)width);
+		holder.setNumber("height", (double)height);
+		var context = holder.call("getContext").text("2d").tryValue();
+		if (context == null) { return null; }
+		var data = JSRef.global().require("ImageData").construct().copy(JS_UINT8_CLAMPED, pixels).integer(width).integer(height).tryValue();
+		if (data == null) { return null; }
+		if (!context.call("putImageData").ref(data).number(0.0).number(0.0).tryRun()) { return null; }
+		return holder;
+	}
+
+	/* The element's CSS size along one dimension: its layout box, or its
+	 * style before it is laid out. */
+	private double cssSize(JSRef box, string dimension) {
+		double measured = box.number(dimension);
+		if (measured > 0.0) { return measured; }
+		string styled = self._canvas.require("style").text(dimension) ?? "";
+		double parsed = JSRef.global().call("parseFloat").text(styled).asNumber();
+		return Math.isFinite(parsed) ? parsed : 0.0;
+	}
+
+	private static double pixelRatio() {
+		double ratio = JSRef.global().number("devicePixelRatio");
+		return ratio > 0.0 ? ratio : 1.0;
+	}
+
+	/* Sizing the backing store clears it, also to the size it had. */
+	private void draw() {
+		var box = self._canvas.call("getBoundingClientRect").object();
+		double width = self.cssSize(box, "width");
+		double height = self.cssSize(box, "height");
+		double ratio = WebCanvas2DView.pixelRatio();
+		self._cssWidth = width;
+		self._cssHeight = height;
+		self._ratio = ratio;
+		double pixelWidth = Math.maxDouble(1.0, Math.floorDouble(width * ratio + 0.5));
+		double pixelHeight = Math.maxDouble(1.0, Math.floorDouble(height * ratio + 0.5));
+		self._canvas.setNumber("width", pixelWidth);
+		self._canvas.setNumber("height", pixelHeight);
+		var context = self._canvas.call("getContext").text("2d").tryValue();
+		if (context == null || width <= 0.0 || height <= 0.0) { return; }
+		context.call("setTransform").number(pixelWidth / width).number(0.0).number(0.0).number(pixelHeight / height).number(0.0).number(0.0).run();
+		WebCanvas2DReplay.replay(self._numbers, self._images, context);
+		context.call("setTransform").number(1.0).number(0.0).number(0.0).number(1.0).number(0.0).number(0.0).run();
+	}
+
+	/// Redraws when the element's size or the pixel ratio changed since the
+	/// last drawing.
+	public void redrawIfChanged() {
+		if (!self.isOpen()) { return; }
+		var box = self._canvas.call("getBoundingClientRect").object();
+		double width = self.cssSize(box, "width");
+		double height = self.cssSize(box, "height");
+		double ratio = WebCanvas2DView.pixelRatio();
+		if (ratio != self._ratio || width != self._cssWidth || height != self._cssHeight) { self.draw(); }
 	}
 
 	/// Forgets the drawing before the `<canvas>` goes.
 	public void closeSubtree() {
-		if (self.isOpen()) { btrcWebDomCanvas2DRelease(self.elementId()); }
+		if (self.isOpen()) {
+			self._watch.leave(self, self._canvas);
+			self._numbers.clear();
+			self._images.clear();
+		}
 		self.closeOwnElement();
 	}
 

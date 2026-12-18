@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 /* The Qt toolkit module (libbtrc-toolkit-qt.so): Qt 6 Widgets as a shim
  * provider table (Shim/ShimToolkit.h). It has every required family, the
  * canvas, shared frame, external control, portal and composite view

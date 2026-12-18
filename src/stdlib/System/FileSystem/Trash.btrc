@@ -1,18 +1,8 @@
-import Library.Core.Text.Strings;
-
-/// The operating system's trash or recycle bin.
+/// The operating system's trash or recycle bin. Linux moves the item in
+/// btrc; the other systems call their own trash through the provider.
 class FileTrash {
 	class string? move(string path) {
 		if (path == null || path.isEmpty()) { throw "Cannot trash an empty path"; }
-		char* destinationRaw = NULL;
-		char* messageRaw = NULL;
-		int status = __btrc_trash_move(path, &destinationRaw, &messageRaw);
-		if (status < 0) { throw "Could not allocate trash operation"; }
-		if (status != 0) {
-			string message = messageRaw != NULL ? __btrc_string_adopt(messageRaw) : "Out of memory";
-			throw f"Could not trash {path}: {message}";
-		}
-		if (destinationRaw == NULL) { return null; }
-		return __btrc_string_adopt(destinationRaw);
+		return TrashProvider.move(path);
 	}
 }

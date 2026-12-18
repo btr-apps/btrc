@@ -51,6 +51,7 @@ from .calls import (
 )
 from .ownership import CycleReturnBoundaryLowerer, IterationBinding, OwnershipLowerer
 from .types import CTypeLowerer
+from .wasm_imports import WasmImportLowerer
 
 if TYPE_CHECKING:
     from src.compiler.python.analyzer.program import AnalyzedProgram
@@ -97,6 +98,7 @@ class FunctionLowerer:
         self._calls = calls
         self._control_flow = control_flow
         self._collections = collections
+        self._wasm_imports = WasmImportLowerer(session, analyzed, types)
         self._last_lambda_id = 0
         self._normalizing_void_main = False
 
@@ -394,6 +396,8 @@ class FunctionLowerer:
             self._session.module.function_decls.append(
                 IRFunctionDecl(name=c_name, return_type=CType(text=ret_type), params=params, is_static=is_static)
             )
+            # A web import is bodyless in btrc but defined in C: an adapter calls the wasm import.
+            self._wasm_imports.lower(decl, c_name, ret_type, params, is_static)
             return
         name = decl.name
         self._session.function_declarations = []

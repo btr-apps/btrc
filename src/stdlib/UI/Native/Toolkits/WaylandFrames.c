@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — shared by the GTK and Qt toolkit modules, which build only native sources. */
 /* The display link on a thread of its own (WaylandFrames.h).
  *
  * The thread reads the display alongside GTK or Qt, as libwayland lets

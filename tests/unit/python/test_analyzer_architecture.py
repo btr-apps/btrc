@@ -35,6 +35,7 @@ OWNER_MODULES = {
     "storage.py": "StorageModel",
     "types.py": "TypeSystem",
     "value_generics.py": "ValueGenericEvaluator",
+    "wasm_imports.py": "WasmImportAnalyzer",
 }
 EXPECTED_FILES = {"__init__.py", *OWNER_MODULES}
 

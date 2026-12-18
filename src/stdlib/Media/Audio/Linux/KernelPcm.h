@@ -1,4 +1,6 @@
-/* Linux UAPI layouts, bitfields and type-dependent ioctl request numbers. */
+/* btrc-native-justification: abi - Linux UAPI snd_pcm_hw_params mask and
+ * interval layouts, bitfields and type-dependent ioctl request numbers, which
+ * no C projection can express. KernelPcm.btrc owns the negotiation policy. */
 #ifndef BTRC_AUDIO_LINUX_KERNEL_PCM_H
 #define BTRC_AUDIO_LINUX_KERNEL_PCM_H
 

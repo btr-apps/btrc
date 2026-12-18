@@ -1,121 +1,307 @@
-import Library.Interop.Callback;
 import Library.UI.Native.IView;
 import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.AppKitTextInput;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.TextInputBridge;
 
-/* The input view's target: each report is taken at once and passed to the
- * client; a failure is kept for the next call to throw, never thrown into
- * AppKit. */
-class MacOSTextInputEvents implements IAppKitTextInputEvents {
-	private BtrcTextInputView _input;
+/* The kinds of report the input view hands the client. */
+enum TextInputReport { TEXT_INPUT_REPORT_INSERT, TEXT_INPUT_REPORT_MARKED, TEXT_INPUT_REPORT_COMMAND };
+
+/* The input view: a transparent NSView subclass over the host view that
+ * conforms to NSTextInputClient. While active it is the window's first
+ * responder and runs key events through the input method. The drawn text
+ * stays with the program, so only the composition is kept here. Each report
+ * goes to the client at once; a failure is kept for the next call to throw,
+ * never thrown into AppKit. */
+class MacOSTextInputView implements IAppKitTextInputView {
 	private ITextInputClient _client;
+	/* The generated view and its host. The host owns the view as a subview;
+	 * close clears both, which ends the cycle through the native view. */
+	public NSView? view = null;
+	public NSView? host = null;
 	public string failure = "";
 	public bool open = true;
+	private NSString _marked;
+	private NSRange _selection = {0UL, 0UL};
+	private CGRect _caret = {{0.0, 0.0}, {0.0, 0.0}};
 
-	public MacOSTextInputEvents(BtrcTextInputView input, ITextInputClient client) {
-		self._input = input;
+	public MacOSTextInputView(ITextInputClient client) {
 		self._client = client;
+		self._marked = AppKitText.nativeValue("");
 	}
 
-	public void invoke() {
-		var input = self._input;
-		while (input.takeEvent()) {
-			if (!self.open) { continue; }
-			var kind = input.eventKind();
-			string text = AppKitText.ownedValue(input.eventText());
-			try {
-				if (kind == BtrcTextInputInsert) {
-					self._client.insertText(text);
-				} else if (kind == BtrcTextInputMarked) {
-					self._client.composeText(text, (int)input.eventSelectionStart(), (int)input.eventSelectionLength());
-				} else if (kind == BtrcTextInputCommand) {
-					self._client.textCommand(TextInputBridge.commandOf(text), text);
-				}
-			} catch (string error) {
-				self.failure = error;
+	/* UTF-8 bytes before `units` UTF-16 units of `text`, rounded out to whole
+	 * characters: what the client is given. */
+	class long bytesBefore(NSString text, unsigned long units) {
+		unsigned long length = text.length();
+		if (units > length) { units = length; }
+		NSRange head = {0UL, units};
+		var whole = text.rangeOfComposedCharacterSequencesForRange(head);
+		return (long)text.substringToIndex(whole.length).lengthOfBytesUsingEncoding(NSUTF8StringEncoding);
+	}
+
+	/* UTF-16 units of `text` in its first `bytes` UTF-8 bytes. */
+	class unsigned long unitsIn(NSString text, long bytes) {
+		unsigned long unit = 0UL;
+		long counted = 0L;
+		unsigned long length = text.length();
+		while (unit < length && counted < bytes) {
+			var glyph = text.rangeOfComposedCharacterSequenceAtIndex(unit);
+			counted += (long)text.substringWithRange(glyph).lengthOfBytesUsingEncoding(NSUTF8StringEncoding);
+			unit = glyph.location + glyph.length;
+		}
+		return unit;
+	}
+
+	/* The plain text of an NSString or NSAttributedString argument. */
+	class NSString plain(id value) {
+		var attributed = (NSAttributedString?)value;
+		if (attributed != null) { return attributed.string(); }
+		var text = (NSString?)value;
+		if (text != null) { return text; }
+		return AppKitText.nativeValue("");
+	}
+
+	private void report(TextInputReport kind, NSString text, int start, int length) {
+		if (!self.open) { return; }
+		try {
+			string owned = AppKitText.ownedValue(text);
+			if (kind == TEXT_INPUT_REPORT_INSERT) {
+				self._client.insertText(owned);
+			} else if (kind == TEXT_INPUT_REPORT_MARKED) {
+				self._client.composeText(owned, start, length);
+			} else {
+				self._client.textCommand(TextInputBridge.commandOf(owned), owned);
 			}
+		} catch (string error) {
+			if (self.failure == "") { self.failure = error; }
 		}
 	}
+
+	private void clearMarked() {
+		self._marked = AppKitText.nativeValue("");
+		NSRange none = {0UL, 0UL};
+		self._selection = none;
+	}
+
+	public void setCaret(double x, double y, double width, double height) {
+		CGRect caret = {{x, y}, {width, height}};
+		self._caret = caret;
+		var view = self.view;
+		if (view != null) {
+			var context = view.inputContext();
+			if (context != null) { context.invalidateCharacterCoordinates(); }
+		}
+	}
+
+	public void discardComposition() {
+		var view = self.view;
+		if (view != null) {
+			var context = view.inputContext();
+			if (context != null) { context.discardMarkedText(); }
+		}
+		self.clearMarked();
+	}
+
+	/* NSView overrides. Flipped, so the caret counts from the top; never hit,
+	 * so clicks reach the host. */
+	public bool isFlipped() { return true; }
+
+	public bool acceptsFirstResponder() { return true; }
+
+	public NSView? hitTest(CGPoint point) { return null; }
+
+	public void keyDown(NSEvent event) {
+		var view = self.view;
+		if (view != null && self.open) { view.interpretKeyEvents(NSArray.arrayWithObject(event)); }
+	}
+
+	/* NSTextInputClient. */
+	public void insertText(id value, NSRange replacementRange) {
+		self.clearMarked();
+		self.report(TEXT_INPUT_REPORT_INSERT, MacOSTextInputView.plain(value), 0, 0);
+	}
+
+	public void doCommandBySelector(SEL selector) {
+		self.report(TEXT_INPUT_REPORT_COMMAND, NSStringFromSelector(selector), 0, 0);
+	}
+
+	public void setMarkedText(id value, NSRange selectedRange, NSRange replacementRange) {
+		var plain = MacOSTextInputView.plain(value);
+		self._marked = plain;
+		self._selection = selectedRange;
+		long start = MacOSTextInputView.bytesBefore(plain, selectedRange.location);
+		long end = MacOSTextInputView.bytesBefore(plain, selectedRange.location + selectedRange.length);
+		self.report(TEXT_INPUT_REPORT_MARKED, plain, (int)start, (int)(end - start));
+	}
+
+	public void unmarkText() {
+		var plain = self._marked;
+		self.clearMarked();
+		if (plain.length() > 0UL) { self.report(TEXT_INPUT_REPORT_INSERT, plain, 0, 0); }
+	}
+
+	public NSRange selectedRange() {
+		NSRange none = {0UL, 0UL};
+		return self._marked.length() > 0UL ? self._selection : none;
+	}
+
+	public NSRange markedRange() {
+		NSRange marked = {0UL, self._marked.length()};
+		NSRange none = {(unsigned long)NSNotFound, 0UL};
+		return self._marked.length() > 0UL ? marked : none;
+	}
+
+	public bool hasMarkedText() { return self._marked.length() > 0UL; }
+
+	/* The composition only; the actual range is the proposed one. */
+	public (NSAttributedString?, NSRange) attributedSubstringForProposedRange(NSRange range) {
+		if (range.location > self._marked.length() || range.length > self._marked.length() - range.location) { return (null, range); }
+		var text = NSAttributedString.initWithString(self._marked.substringWithRange(range));
+		return (text, range);
+	}
+
+	public NSArray validAttributesForMarkedText() { return NSArray.array(); }
+
+	/* The caret in screen points, which the input method places its
+	 * candidate window by. */
+	public (CGRect, NSRange) firstRectForCharacterRange(NSRange range) {
+		CGRect none = {{0.0, 0.0}, {0.0, 0.0}};
+		var view = self.view;
+		var host = self.host;
+		if (view == null || host == null) { return (none, range); }
+		var window = view.window();
+		if (window == null) { return (none, range); }
+		CGRect rect = self._caret;
+		if (!host.isFlipped()) { rect.origin.y = host.bounds().size.height - rect.origin.y - rect.size.height; }
+		return (window.convertRectToScreen(host.convertRect(rect, null)), range);
+	}
+
+	public unsigned long characterIndexForPoint(CGPoint point) { return (unsigned long)NSNotFound; }
+}
+
+/* Hands the generated NSView subclass its one receiver. */
+class MacOSTextInputViewFactory implements IAppKitTextInputViewFactory {
+	private MacOSTextInputView _receiver;
+	public MacOSTextInputViewFactory(MacOSTextInputView receiver) { self._receiver = receiver; }
+	public IAppKitTextInputView create() { return self._receiver; }
 }
 
 class MacOSTextInputHost implements ITextInputHost {
-	private BtrcTextInputView _input;
-	private MacOSTextInputEvents _events;
-	private CallbackScope _scope = CallbackScope();
+	private MacOSTextInputView _input;
+	private NSView? _view;
 	private bool _closed = false;
 
-	public MacOSTextInputHost(NSView view, ITextInputClient client) {
-		var input = BtrcTextInputView.new();
-		if (input == null) { throw "Cannot create the text input view"; }
+	public MacOSTextInputHost(NSView host, ITextInputClient client) {
+		var input = MacOSTextInputView(client);
+		CGRect frame = host.bounds();
+		var view = NSView.initWithFrame(MacOSTextInputViewFactory(input), frame);
+		if (view == null) { throw "Cannot create the text input view"; }
+		input.view = view;
+		input.host = host;
 		self._input = input;
-		self._events = MacOSTextInputEvents(input, client);
-		input.setTarget(self._events, self._scope);
-		input.attachToView(view);
+		self._view = view;
+		view.setAutoresizingMask(NSViewWidthSizable | NSViewHeightSizable);
+		host.addSubview(view);
 	}
 
-	private void check() {
+	private NSView live() {
 		if (self._closed) { throw "TextInputBridge: used after close"; }
-		string failure = self._events.failure;
+		string failure = self._input.failure;
 		if (failure != "") {
-			self._events.failure = "";
+			self._input.failure = "";
 			throw failure;
 		}
+		var view = self._view;
+		if (view == null) { throw "TextInputBridge: used after close"; }
+		return view;
 	}
 
 	public bool activate() {
-		self.check();
-		return self._input.activate();
+		var view = self.live();
+		var window = view.window();
+		if (window == null) { return false; }
+		return window.makeFirstResponder(view);
 	}
 
 	public void deactivate() {
-		self.check();
-		self._input.deactivate();
+		var view = self.live();
+		var window = view.window();
+		if (window != null && window.firstResponder() == view) { window.makeFirstResponder(self._input.host); }
+		self._input.discardComposition();
 	}
 
-	public bool isActive() { return !self._closed && self._input.isActive(); }
+	public bool isActive() {
+		var view = self._view;
+		if (self._closed || view == null) { return false; }
+		var window = view.window();
+		return window != null && window.firstResponder() == view;
+	}
 
 	public void setCaret(double x, double y, double width, double height) {
-		self.check();
-		self._input.setCaretX(x, y, width, height);
+		self.live();
+		self._input.setCaret(x, y, width, height);
 	}
 
 	public void close() {
 		if (self._closed) { return; }
+		var view = self._view;
+		if (view != null) {
+			var window = view.window();
+			if (window != null && window.firstResponder() == view) { window.makeFirstResponder(self._input.host); }
+			self._input.discardComposition();
+			view.removeFromSuperview();
+		}
 		self._closed = true;
-		self._events.open = false;
-		self._input.detach();
-		self._scope.cancel();
+		self._input.open = false;
+		self._input.view = null;
+		self._input.host = null;
+		self._view = null;
 	}
 
+	/* The deliver calls drive the NSTextInputClient methods the way the input
+	 * method does, then surface a failure the client raised. */
 	public void deliverText(string text) {
-		self.check();
-		self._input.sendInsert(AppKitText.nativeValue(text));
-		self.check();
+		self.live();
+		NSRange none = {(unsigned long)NSNotFound, 0UL};
+		self._input.insertText(AppKitText.nativeValue(text), none);
+		self.live();
 	}
 
 	public void deliverComposition(string text, int selectionStart, int selectionLength) {
-		self.check();
-		self._input.sendMarked(AppKitText.nativeValue(text), (long)selectionStart, (long)selectionLength);
-		self.check();
+		self.live();
+		var native = AppKitText.nativeValue(text);
+		unsigned long from = MacOSTextInputView.unitsIn(native, (long)selectionStart);
+		unsigned long to = MacOSTextInputView.unitsIn(native, (long)selectionStart + (long)selectionLength);
+		NSRange selection = {from, to - from};
+		NSRange none = {(unsigned long)NSNotFound, 0UL};
+		self._input.setMarkedText(native, selection, none);
+		self.live();
 	}
 
 	public void deliverCommand(string name) {
-		self.check();
-		self._input.sendCommand(AppKitText.nativeValue(name));
-		self.check();
+		self.live();
+		self._input.doCommandBySelector(sel_registerName(name));
+		self.live();
 	}
 
+	/* Runs a key with these characters through interpretKeyEvents:, as
+	 * keyDown: does. */
 	public void deliverKey(string characters, int keyCode) {
-		self.check();
-		self._input.sendKeyCharacters(AppKitText.nativeValue(characters), (long)keyCode);
-		self.check();
+		var view = self.live();
+		var window = view.window();
+		var native = AppKitText.nativeValue(characters);
+		CGPoint origin = {0.0, 0.0};
+		var event = NSEvent.keyEventWithType(NSEventTypeKeyDown, origin, (NSEventModifierFlags)0UL, NSProcessInfo.processInfo().systemUptime(),
+			window != null ? window.windowNumber() : 0L, null, native, native, false, (unsigned short)keyCode);
+		if (event != null) { self._input.keyDown(event); }
+		self.live();
 	}
 
 	public Float4 caretOnScreen() {
-		var input = self._input;
-		return Float4((float)input.caretScreenX(), (float)input.caretScreenY(), (float)input.caretScreenHeight(), 0.0f);
+		NSRange start = {0UL, 0UL};
+		var rect = self._input.firstRectForCharacterRange(start).0;
+		return Float4((float)rect.origin.x, (float)rect.origin.y, (float)rect.size.height, 0.0f);
 	}
 }
 

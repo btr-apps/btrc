@@ -1,6 +1,9 @@
 import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.Core.Text.Strings;
+import Library.Core.Text.StringBuilder;
+import Library.Core.Time.Timer;
+import Library.Net.HTTP.Apple.AppleTrustAnchors;
 import Library.Net.HTTP.HTTPExchange;
 
 class HTTPURLSession {
@@ -14,36 +17,39 @@ class HTTPURLSession {
 			if (HTTPExchange.framingField(header) || HTTPExchange.fieldName(header) == "proxy-authorization") { continue; }
 			fields.append(header + "\r\n");
 		}
-		char* received = NULL;
-		int length = 0;
 		string proxyHost = "";
 		int proxyPort = 0;
 		if (proxy != null) {
 			proxyHost = proxy.resolvable();
 			proxyPort = proxy.port;
 		}
-		int status = btrcURLSessionRequestWithTrust(method, "https://" + address.authority() + address.target, fields.toString(), body, body.length, timeoutSecs, maxResponseBytes, proxyHost, proxyPort, bundle, certDir, &received, &length);
-		if (status == -5) { return HTTPExchangeResult.failed("could not load CA bundle"); }
+		long long deadline = MonotonicClock.deadlineAfter((long long)(timeoutSecs > 0 ? timeoutSecs : 1) * 1000LL);
+		AppleTrustLoad trust = AppleTrustAnchors.load(bundle, certDir, deadline);
+		if (trust.kind == APPLE_TRUST_TIMED_OUT) { return HTTPExchangeResult.failed("request timed out"); }
+		if (trust.kind == APPLE_TRUST_FAILED) { return HTTPExchangeResult.failed("could not load CA bundle"); }
+		BtrcURLSessionResult? result = btrcURLSessionCreate();
+		if (result == null) { return HTTPExchangeResult.failed("out of memory"); }
+		long long left = MonotonicClock.remaining(deadline);
+		if (left <= 0LL) { return HTTPExchangeResult.failed("request timed out"); }
+		int seconds = (int)((left + 999LL) / 1000LL);
+		Bytes payload = Bytes.fromString(body);
+		int status = btrcURLSessionRun(result, method, "https://" + address.authority() + address.target, fields.toString(), payload.asConstSpan(), seconds, maxResponseBytes, proxyHost, proxyPort, trust.anchors);
 		if (status == -1) { return HTTPExchangeResult.failed("request timed out"); }
 		if (status == -2) { return HTTPExchangeResult.failed("response body is too large"); }
 		if (status == -3) { return HTTPExchangeResult.failed("out of memory"); }
 		if (status <= 0) { return HTTPExchangeResult.failed("HTTPS request failed"); }
-		Bytes content = Bytes();
-		if (length > 0 && received != NULL) { content.appendRaw(received, length); }
-		btrcURLSessionRelease(received);
-		return HTTPExchangeResult(status, content, "");
+		Bytes? content = btrcURLSessionBody(result);
+		return HTTPExchangeResult(status, content ?? Bytes(), "");
 	}
 
+	/* The system proxy for `url` as scheme://host:port, IPv6 hosts in
+	 * brackets; "" when none applies. */
 	class string systemProxy(string url) {
-		char* proxy = NULL;
-		int length = 0;
-		if (btrcAppleSystemProxy(url, &proxy, &length) == 0 || proxy == NULL || length <= 0) {
-			if (proxy != NULL) { btrcURLSessionRelease(proxy); }
-			return "";
-		}
-		Bytes content = Bytes();
-		content.appendRaw(proxy, length);
-		btrcURLSessionRelease(proxy);
-		return content.toStringLossy();
+		BtrcAppleProxy? proxy = btrcAppleSystemProxy(url);
+		if (proxy == null) { return ""; }
+		string host = btrcAppleProxyHost(proxy);
+		if (host.isEmpty()) { return ""; }
+		string authority = host.contains(":") ? "[" + host + "]" : host;
+		return f"{btrcAppleProxyScheme(proxy)}://{authority}:{btrcAppleProxyPort(proxy)}";
 	}
 }

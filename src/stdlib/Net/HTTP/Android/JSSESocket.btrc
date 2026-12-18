@@ -1,0 +1,643 @@
+//! One HTTPS connection over Java's blocking sockets, with every step held
+//! to the request's deadline.
+//!
+//! Java's name lookup, connect, certificate checks and writes take no
+//! deadline of their own, so a connection's Java calls run on a worker
+//! thread and the caller waits for each result until the request's absolute
+//! monotonic deadline. When the deadline passes, the caller closes the raw
+//! socket the worker published, which wakes a worker blocked in network
+//! I/O, and leaves. A worker still inside a name lookup keeps its thread
+//! until the lookup returns; at most 32 connections hold a worker at once,
+//! and a caller beyond that waits for one on its own deadline.
+//!
+//! The route is the caller's proxy when it chose one; otherwise Android's
+//! `ProxySelector`, whose routes are tried in order. A failed proxy never
+//! becomes permission to connect directly.
+import Library.Net.HTTP.Android.JSSE;
+import Library.Net.HTTP.Android.JSSETrust;
+import Library.Net.HTTP.Android.JSSETunnel;
+import Library.System.Concurrency.ConcurrentQueue;
+import Library.System.Concurrency.NativeWorker;
+import Library.System.Concurrency.WakeSignal;
+
+/// What the caller asks the worker to do next.
+enum JSSECommand {
+	/// Nothing; the worker waits.
+	JSSE_IDLE,
+	/// Load the trust, pick the route and connect.
+	JSSE_CONNECT,
+	/// Run TLS with the HTTPS proxy.
+	JSSE_PROXY_HANDSHAKE,
+	/// Run TLS with the origin.
+	JSSE_HANDSHAKE,
+	/// Read into the exchange array.
+	JSSE_READ,
+	/// Write from the exchange array.
+	JSSE_WRITE
+};
+
+/// The route Android's `ProxySelector` chose, as `systemTunnel` reports it.
+enum JSSERoute {
+	/// Straight to the origin.
+	JSSE_ROUTE_DIRECT = 0,
+	/// Through an HTTP proxy, which needs a CONNECT tunnel.
+	JSSE_ROUTE_HTTP = 1,
+	/// Through a SOCKS proxy, which needs a SOCKS5 handshake.
+	JSSE_ROUTE_SOCKS = 2,
+	/// A route type this transport does not use; it is skipped.
+	JSSE_ROUTE_UNKNOWN = 3
+};
+
+/// What one connection opens. It never changes, so both threads read it.
+class JSSERequest {
+	/// The host the socket connects to: the origin, or the caller's proxy.
+	public string endpoint;
+	/// Its port.
+	public int port;
+	/// The origin's name, which its certificate must carry.
+	public string identity;
+	/// The origin's port.
+	public int tlsPort;
+	/// The URL Android's `ProxySelector` routes; "" when the caller chose
+	/// the route.
+	public string selectionUrl;
+	/// The configured CA file; "" for none.
+	public string bundle;
+	/// The configured hashed CA directories; "" for none.
+	public string directories;
+	/// The request's absolute `MonotonicClock` deadline.
+	public long long deadline;
+
+	public JSSERequest(string endpoint, int port, string identity, int tlsPort, string selectionUrl, string bundle, string directories, long long deadline) {
+		self.endpoint = endpoint;
+		self.port = port;
+		self.identity = identity;
+		self.tlsPort = tlsPort;
+		self.selectionUrl = selectionUrl;
+		self.bundle = bundle;
+		self.directories = directories;
+		self.deadline = deadline;
+	}
+
+	/// Whether both ports are real ports and there is a deadline.
+	public bool valid() { return self.deadline > 0LL && self.port >= 1 && self.port <= 65535 && self.tlsPort >= 1 && self.tlsPort <= 65535; }
+
+	/// Milliseconds left; 0 once the deadline passed.
+	public int left() { return JSSEDeadline.left(self.deadline); }
+
+	/// Whether the request trusts its own roots instead of the platform's.
+	public bool customTrust() { return !self.bundle.isEmpty() || !self.directories.isEmpty(); }
+}
+
+/// One connection, shared by the caller and its worker.
+///
+/// The caller posts one command at a time and waits for its result; the
+/// worker runs it and posts the result. Everything below `_lock` is read and
+/// written only under it. Only the caller touches the exchange array between
+/// commands, and only the worker during one.
+class JSSEConnection {
+	private JSSERequest _request;
+	private JavaByteArray _exchange;
+	private MutexLock _lock = MutexLock();
+	private WakeSignal _changed = WakeSignal();
+	private JSSECommand _command = JSSE_CONNECT;
+	private int _result = 0;
+	private int _size = 0;
+	private bool _closed = false;
+	private bool _stopped = false;
+	private bool _running = false;
+	private int _systemTunnel = 0;
+	private Socket? _interruptible = null;
+
+	private JSSEConnection(JSSERequest request, JavaByteArray exchange) {
+		self._request = request;
+		self._exchange = exchange;
+	}
+
+	/// A connection for `request`, not yet connected.
+	///
+	/// @returns null when the request is invalid or Java cannot allocate the
+	/// exchange array
+	class JSSEConnection? create(JSSERequest request) {
+		if (!request.valid()) { return null; }
+		try { return JSSEConnection(request, JavaBytes.allocate(JSSE_BLOCK)); }
+		catch (string error) { return null; }
+		return null;
+	}
+
+	/// Hands the connection to a worker, which loads the trust, picks the
+	/// route and connects, before the request's deadline. A failure closes
+	/// the connection.
+	///
+	/// @returns `JSSE_OK`, `JSSE_TIMEOUT` or `JSSE_FAILED`
+	public int connect() {
+		int status = JSSEWorkers.shared().run(self, self._request.deadline);
+		if (status == JSSE_OK) {
+			self._lock.lock();
+			self._running = true;
+			self._lock.unlock();
+			status = self.await();
+		}
+		if (status != JSSE_OK) { self.close(); }
+		return status;
+	}
+
+	/// How the platform routed the connection: a `JSSERoute` value, 0 when
+	/// the caller chose the route.
+	public int systemTunnel() {
+		self._lock.lock();
+		int route = self._systemTunnel;
+		self._lock.unlock();
+		return route;
+	}
+
+	/// Runs TLS with the HTTPS proxy, or with the origin through whatever
+	/// the connection reaches.
+	///
+	/// @returns `JSSE_OK`, `JSSE_TIMEOUT` or `JSSE_FAILED`
+	public int handshake(bool proxy) { return self.operation(proxy ? JSSE_PROXY_HANDSHAKE : JSSE_HANDSHAKE, null, 0, 0); }
+
+	/// Sends `count` bytes of `data` from `offset`, at most `JSSE_BLOCK`.
+	///
+	/// @returns `count`, or `JSSE_TIMEOUT` or `JSSE_FAILED`
+	public int send(Bytes data, int offset, int count) { return self.operation(JSSE_WRITE, data, offset, count); }
+
+	/// Appends up to `maximum` bytes, at most `JSSE_BLOCK`, to `into`.
+	///
+	/// @returns the byte count, 0 at the end of the stream, or `JSSE_TIMEOUT`
+	/// or `JSSE_FAILED`
+	public int receive(Bytes into, int maximum) {
+		int count = maximum < JSSE_BLOCK ? maximum : JSSE_BLOCK;
+		int result = self.operation(JSSE_READ, null, 0, count);
+		if (result <= 0) { return result; }
+		if (result > count) { return JSSE_FAILED; }
+		try { JavaBytes.append(self._exchange, 0, result, into); }
+		catch (string error) { return JSSE_FAILED; }
+		return result;
+	}
+
+	/// Ends the connection. A worker blocked in network I/O is woken by
+	/// closing the raw socket; one in a name lookup finishes it first.
+	public void close() {
+		Socket? interrupt = null;
+		self._lock.lock();
+		if (self._command != JSSE_IDLE) { interrupt = self._interruptible; }
+		self._closed = true;
+		self._lock.unlock();
+		self._changed.notify();
+		JSSEPeer.close(interrupt);
+	}
+
+	public void __del__() { self.close(); }
+
+	private int operation(JSSECommand command, Bytes? data, int offset, int count) {
+		if (count < 0 || count > JSSE_BLOCK) { return JSSE_FAILED; }
+		if (self._request.left() == 0) { return JSSE_TIMEOUT; }
+		self._lock.lock();
+		bool ready = self._running && !self._stopped && !self._closed && self._command == JSSE_IDLE;
+		self._lock.unlock();
+		if (!ready) { return JSSE_FAILED; }
+		if (command == JSSE_WRITE) {
+			if (data == null) { return JSSE_FAILED; }
+			try { JavaBytes.put(self._exchange, 0, data, offset, count); }
+			catch (string error) { return JSSE_FAILED; }
+		}
+		self._lock.lock();
+		self._size = count;
+		self._command = command;
+		self._lock.unlock();
+		self._changed.notify();
+		return self.await();
+	}
+
+	/// Waits for the worker to finish the posted command.
+	private int await() {
+		while (true) {
+			int seen = self._changed.generation;
+			self._lock.lock();
+			bool finished = self._stopped || self._command == JSSE_IDLE;
+			bool idle = self._command == JSSE_IDLE;
+			int result = self._result;
+			self._lock.unlock();
+			int left = self._request.left();
+			if (left == 0) { return JSSE_TIMEOUT; }
+			if (finished) { return idle ? result : JSSE_FAILED; }
+			self._changed.parkFor(seen, left);
+		}
+		return JSSE_FAILED;
+	}
+
+	/// Runs the connection's commands until it closes, a command fails or
+	/// the deadline passes. A pool worker calls it.
+	@blocking(io, threadWait)
+	public void work() {
+		var session = JSSESession(self, self._request, self._exchange);
+		while (true) {
+			int seen = self._changed.generation;
+			self._lock.lock();
+			bool closed = self._closed;
+			JSSECommand command = self._command;
+			int size = self._size;
+			self._lock.unlock();
+			int left = self._request.left();
+			if (closed || left == 0) { break; }
+			if (command == JSSE_IDLE) {
+				self._changed.parkFor(seen, left);
+				continue;
+			}
+			int result = session.perform(command, size);
+			self._lock.lock();
+			self._result = result;
+			self._command = JSSE_IDLE;
+			self._lock.unlock();
+			self._changed.notify();
+			if (result < 0) { break; }
+		}
+		session.finish();
+		self._lock.lock();
+		self._interruptible = null;
+		self._stopped = true;
+		self._lock.unlock();
+		self._changed.notify();
+	}
+
+	/// Makes `raw` the socket `close` interrupts. The worker calls it before
+	/// each connect.
+	///
+	/// @returns false when the caller has already closed the connection
+	public bool publish(Socket raw) {
+		self._lock.lock();
+		bool open = !self._closed;
+		if (open) { self._interruptible = raw; }
+		self._lock.unlock();
+		return open;
+	}
+
+	/// Forgets the published socket after the worker abandoned it.
+	public void unpublish() {
+		self._lock.lock();
+		self._interruptible = null;
+		self._lock.unlock();
+	}
+
+	/// Records the route being tried.
+	public void route(int kind) {
+		self._lock.lock();
+		self._systemTunnel = kind;
+		self._lock.unlock();
+	}
+}
+
+/// The Java side of one connection, which only its worker touches.
+class JSSESession {
+	private JSSEConnection _connection;
+	private JSSERequest _request;
+	private JavaByteArray _exchange;
+	private SSLContext? _context = null;
+	private Socket? _raw = null;
+	private Socket? _proxy = null;
+	private Socket? _secure = null;
+	private InputStream? _input = null;
+	private OutputStream? _output = null;
+	private JSSETunnel? _tunnel = null;
+	private bool _opened = false;
+
+	public JSSESession(JSSEConnection connection, JSSERequest request, JavaByteArray exchange) {
+		self._connection = connection;
+		self._request = request;
+		self._exchange = exchange;
+	}
+
+	/// Runs one command.
+	///
+	/// @returns a byte count or `JSSE_OK`; `JSSE_FAILED` when it failed or
+	/// Java threw; `JSSE_TIMEOUT` when the deadline passed during a connect
+	@blocking(io)
+	public int perform(JSSECommand command, int size) {
+		try { return self.step(command, size); }
+		catch (string error) { return JSSE_FAILED; }
+		return JSSE_FAILED;
+	}
+
+	/// Closes every socket the connection opened.
+	public void finish() {
+		JSSEPeer.close(self._raw);
+		JSSEPeer.close(self._secure);
+		JSSEPeer.close(self._proxy);
+	}
+
+	@blocking(io)
+	private int step(JSSECommand command, int size) {
+		var request = self._request;
+		if (command == JSSE_CONNECT) {
+			self._context = JSSETrust.configured(request.bundle, request.directories);
+			if (self._context == null) { return JSSE_FAILED; }
+			if (!request.selectionUrl.isEmpty()) {
+				ProxySelector? selector = ProxySelector.getDefault();
+				if (selector != null) { return self.connectRoutes(selector); }
+			}
+			return self.connectAddress(request.endpoint, request.port);
+		}
+		if (command == JSSE_PROXY_HANDSHAKE) {
+			if (self._proxy != null) { return JSSE_FAILED; }
+			SSLContext? context = request.customTrust() ? JSSETrust.platform() : self._context;
+			return self.layer(true, context, request.endpoint, request.port);
+		}
+		if (command == JSSE_HANDSHAKE) {
+			if (self._proxy != null) { return self.openTunnel(); }
+			return self.layer(false, self._context, request.identity, request.tlsPort);
+		}
+		JSSETunnel? tunnel = self._tunnel;
+		if (command == JSSE_WRITE) {
+			if (tunnel != null) { return tunnel.send(self._exchange, size); }
+			OutputStream? output = self._output;
+			if (output == null) { return JSSE_FAILED; }
+			output.write(self._exchange, 0, size);
+			return size;
+		}
+		if (command != JSSE_READ) { return JSSE_FAILED; }
+		if (tunnel != null) { return tunnel.receive(self._exchange, size); }
+		InputStream? input = self._input;
+		if (input == null) { return JSSE_FAILED; }
+		int count = input.read(self._exchange, 0, size);
+		if (count == -1) { return 0; }
+		return count <= 0 || count > size ? JSSE_FAILED : count;
+	}
+
+	/// Tries the selector's routes in order, skipping types this transport
+	/// does not use. Once a route's socket connected, its failure ends the
+	/// attempt.
+	@blocking(io)
+	private int connectRoutes(ProxySelector selector) {
+		var request = self._request;
+		URI? destination = URI.create(request.selectionUrl);
+		if (destination == null) { return JSSE_FAILED; }
+		Iterator? routes = Tls.routes(selector, destination);
+		if (routes == null) { return JSSE_FAILED; }
+		while (routes.hasNext()) {
+			if (request.left() == 0) { return JSSE_TIMEOUT; }
+			Proxy? route = Tls.route(routes);
+			if (route == null) { return JSSE_FAILED; }
+			int kind = JSSESession.routeKind(Tls.routeType(route));
+			if (kind == JSSE_ROUTE_UNKNOWN) { continue; }
+			string host = request.endpoint;
+			int port = request.port;
+			if (kind != JSSE_ROUTE_DIRECT) {
+				SocketAddress? address = route.address();
+				if (address == null) { return JSSE_FAILED; }
+				InetSocketAddress? proxy = Tls.inetSocketAddress(address);
+				string? name = proxy?.getHostString();
+				if (proxy == null || name == null) { return JSSE_FAILED; }
+				host = name;
+				port = proxy.getPort();
+			}
+			self._connection.route(kind);
+			int status = self.connectAddress(host, port);
+			if (status == JSSE_OK || status == JSSE_TIMEOUT || self._opened) { return status; }
+		}
+		return JSSE_FAILED;
+	}
+
+	/// The `JSSERoute` a `Proxy.Type` name stands for.
+	class int routeKind(string? type) {
+		if (type == "DIRECT") { return JSSE_ROUTE_DIRECT; }
+		if (type == "HTTP") { return JSSE_ROUTE_HTTP; }
+		if (type == "SOCKS") { return JSSE_ROUTE_SOCKS; }
+		return JSSE_ROUTE_UNKNOWN;
+	}
+
+	/// Connects to `name` and opens the socket's streams. `_opened` turns
+	/// true once a socket connects, even when what follows fails.
+	@blocking(io)
+	private int connectAddress(string name, int port) {
+		int status = self.dial(name, port);
+		if (status != JSSE_OK && self._raw != null) { self.abandon(); }
+		Socket? raw = self._raw;
+		if (status != JSSE_OK) { return status; }
+		if (raw == null) { return JSSE_FAILED; }
+		try { return self.streams(raw); }
+		catch (string error) { return JSSE_FAILED; }
+		return JSSE_FAILED;
+	}
+
+	/// Tries each address `name` resolves to, in order, each with the time
+	/// left. A connected socket's reads time out at the deadline too.
+	@blocking(io)
+	private int dial(string name, int port) {
+		try {
+			Proxy? direct = Proxy.NO_PROXY();
+			Iterator? addresses = Tls.addresses(name);
+			if (direct == null || addresses == null) { return JSSE_FAILED; }
+			while (addresses.hasNext()) {
+				int remaining = self._request.left();
+				if (remaining == 0) { return JSSE_TIMEOUT; }
+				InetAddress? ip = Tls.address(addresses);
+				if (ip == null) { return JSSE_FAILED; }
+				InetSocketAddress? endpoint = InetSocketAddress.create(ip, port);
+				Socket? raw = Socket.create(direct);
+				if (endpoint == null || raw == null) { return JSSE_FAILED; }
+				self._raw = raw;
+				if (!self._connection.publish(raw)) { return JSSE_FAILED; }
+				if (JSSESession.connect(raw, endpoint, remaining)) {
+					self._opened = true;
+					int left = self._request.left();
+					if (left == 0) { return JSSE_TIMEOUT; }
+					raw.setSoTimeout(left);
+					return JSSE_OK;
+				}
+				self.abandon();
+			}
+			return JSSE_FAILED;
+		} catch (string error) {
+			return JSSE_FAILED;
+		}
+		return JSSE_FAILED;
+	}
+
+	/// One connect attempt.
+	@blocking(io)
+	class bool connect(Socket raw, InetSocketAddress endpoint, int timeout) {
+		try {
+			raw.connect(Tls.socketAddress(endpoint), timeout);
+			return true;
+		} catch (string error) {
+			return false;
+		}
+		return false;
+	}
+
+	/// Closes the raw socket and stops publishing it.
+	private void abandon() {
+		JSSEPeer.close(self._raw);
+		self._raw = null;
+		self._connection.unpublish();
+	}
+
+	/// Uses `socket`'s streams for the reads and writes that follow.
+	private int streams(Socket socket) {
+		self._input = socket.getInputStream();
+		self._output = socket.getOutputStream();
+		return self._input != null && self._output != null ? JSSE_OK : JSSE_FAILED;
+	}
+
+	/// Layers TLS over the raw socket and runs the handshake: to the HTTPS
+	/// proxy, or to the origin over whatever the raw socket reaches.
+	@blocking(io)
+	private int layer(bool proxy, SSLContext? context, string host, int port) {
+		Socket? raw = self._raw;
+		if (context == null || raw == null) { return JSSE_FAILED; }
+		SSLSocketFactory? factory = context.getSocketFactory();
+		if (factory == null) { return JSSE_FAILED; }
+		Socket? layered = factory.createSocket(raw, host, port, true);
+		if (layered == null) { return JSSE_FAILED; }
+		SSLSocket? secure = Tls.secureSocket(layered);
+		SSLParameters? parameters = secure?.getSSLParameters();
+		if (secure == null || parameters == null) { return JSSE_FAILED; }
+		JSSEPeer.require(parameters);
+		secure.setSSLParameters(parameters);
+		secure.startHandshake();
+		if (proxy) { self._proxy = layered; }
+		else { self._secure = layered; }
+		return self.streams(layered);
+	}
+
+	/// Runs the origin's TLS inside the proxy's, over the proxy's streams.
+	@blocking(io)
+	private int openTunnel() {
+		SSLContext? context = self._context;
+		InputStream? input = self._input;
+		OutputStream? output = self._output;
+		if (context == null || input == null || output == null) { return JSSE_FAILED; }
+		var request = self._request;
+		JSSETunnel? tunnel = JSSETunnel.open(context, request.identity, request.tlsPort, input, output, request.deadline);
+		if (tunnel == null) { return JSSE_FAILED; }
+		self._tunnel = tunnel;
+		return tunnel.negotiate();
+	}
+}
+
+/// Serializes creation of the process-wide worker pool.
+static Atomic<int> btrcJsseWorkersGuard;
+
+/// The threads that run connections' Java calls: started on demand, at
+/// most 32, and kept for the life of the process. They are never joined, so
+/// each keeps its `NativeWorker` and body alive, as `NativeWorker` documents
+/// for an unjoined thread.
+class JSSEWorkers {
+	private class JSSEWorkers? _shared = null;
+	private MutexLock _lock = MutexLock();
+	private WakeSignal _freed = WakeSignal();
+	private Vector<JSSEWorker> _idle = [];
+	private int _started = 0;
+
+	private JSSEWorkers() {}
+
+	/// The process's pool.
+	class JSSEWorkers shared() {
+		while (btrcJsseWorkersGuard.exchange(1, MemoryOrder.ACQUIRE) != 0) {}
+		try {
+			JSSEWorkers? current = JSSEWorkers._shared;
+			if (current == null) {
+				current = JSSEWorkers();
+				JSSEWorkers._shared = current;
+			}
+			return current;
+		} finally {
+			btrcJsseWorkersGuard.store(0, MemoryOrder.RELEASE);
+		}
+	}
+
+	/// The most connections that hold a worker at once.
+	class int capacity() { return 32; }
+
+	/// Hands `connection` to an idle worker, or to a new one while fewer than
+	/// `capacity` run, waiting for one to come free until the deadline.
+	///
+	/// @returns `JSSE_OK`; `JSSE_TIMEOUT` when the deadline passed first;
+	/// `JSSE_FAILED` when a thread could not be started
+	@blocking(threadWait)
+	public int run(JSSEConnection connection, long long deadline) {
+		while (true) {
+			int seen = self._freed.generation;
+			int left = JSSEDeadline.left(deadline);
+			if (left == 0) { return JSSE_TIMEOUT; }
+			JSSEWorker? worker = null;
+			bool start = false;
+			self._lock.lock();
+			if (self._idle.length > 0) { worker = self._idle.pop(); }
+			else if (self._started < JSSEWorkers.capacity()) {
+				self._started++;
+				start = true;
+			}
+			self._lock.unlock();
+			if (start) {
+				var fresh = JSSEWorker(self);
+				if (!fresh.start()) {
+					self._lock.lock();
+					self._started--;
+					self._lock.unlock();
+					self._freed.notify();
+					return JSSE_FAILED;
+				}
+				worker = fresh;
+			}
+			if (worker != null) {
+				worker.assign(connection);
+				return JSSE_OK;
+			}
+			self._freed.parkFor(seen, left);
+		}
+		return JSSE_FAILED;
+	}
+
+	/// Takes back a worker whose connection ended.
+	public void release(JSSEWorker worker) {
+		self._lock.lock();
+		self._idle.push(worker);
+		self._lock.unlock();
+		self._freed.notify();
+	}
+}
+
+/// One pool thread. It runs the connections it is handed, one at a time.
+class JSSEWorker implements INativeWorkerBody {
+	private JSSEWorkers _pool;
+	private NativeWorker _thread = NativeWorker();
+	private MutexLock _lock = MutexLock();
+	private WakeSignal _wake = WakeSignal();
+	private JSSEConnection? _job = null;
+
+	public JSSEWorker(JSSEWorkers pool) { self._pool = pool; }
+
+	/// Starts the thread. The pool keeps it for the life of the process, so
+	/// it is never joined.
+	public bool start() { return self._thread.start(self) == NATIVE_WORKER_STARTED; }
+
+	/// Hands the idle thread its next connection.
+	public void assign(JSSEConnection connection) {
+		self._lock.lock();
+		self._job = connection;
+		self._lock.unlock();
+		self._wake.notify();
+	}
+
+	@blocking(io, threadWait)
+	public int workLoop() {
+		while (true) {
+			int seen = self._wake.generation;
+			self._lock.lock();
+			JSSEConnection? job = self._job;
+			self._lock.unlock();
+			if (job == null) {
+				self._wake.park(seen);
+				continue;
+			}
+			job.work();
+			self._lock.lock();
+			self._job = null;
+			self._lock.unlock();
+			self._pool.release(self);
+		}
+		return 0;
+	}
+}

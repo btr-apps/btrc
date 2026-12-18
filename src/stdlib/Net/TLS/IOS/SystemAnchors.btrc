@@ -1,0 +1,16 @@
+import Library.Core.Collections.Vector;
+
+import ../Apple/SystemTrust.btrc;
+import ../TrustFiles.btrc;
+import ../X509Certificate.btrc;
+import ../X509TrustBundle.btrc;
+
+/* iOS cannot list its roots, so the system evaluates the presented chain and
+ * the anchor it chose becomes the only trusted certificate. */
+class AppleSystemAnchors {
+	class X509TrustBundle? load(Vector<X509Certificate> peers, string host, long long at, long long deadline) {
+		var collector = TLSAnchorCollector();
+		collector.add(AppleSystemTrust.evaluatedAnchor(peers, host, at));
+		return collector.bundleBefore(deadline);
+	}
+}

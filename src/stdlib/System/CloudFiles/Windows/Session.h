@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the session interface CloudFilesPolicy binds; each call wraps cfapi records and callbacks that run on Cloud Files threads. */
 #ifndef BTRC_CLOUD_SESSION_H
 #define BTRC_CLOUD_SESSION_H
 typedef struct BtrcCloudSession *BtrcCloudHost;

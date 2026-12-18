@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — picks swapchain formats from the VkSurfaceFormatKHR arrays the native Vulkan backend holds. */
 /* Swapchain color spaces of the btrc Vulkan backend: which VkColorSpaceKHR
  * presents a BtrcGpuColorSpace, and which VkSurfaceFormatKHR of a surface's
  * list a swapchain is created with.

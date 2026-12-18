@@ -1,4 +1,4 @@
-//! ImageIO encoding and Vision foreground masks. All SDK references are
+//! ImageIO encoding and Vision subject masks. All SDK references are
 //! local to one operation. The caller retains the raster through finalize.
 
 import Library.Core.Bytes;
@@ -110,8 +110,8 @@ class ImageCodecProvider {
 	class Bytes? subjectMask(Image image, int width, int height) {
 		var source = ImageCodecProvider.raster(image.data, image.width, image.height, false, true);
 		if (source == null) { return null; }
-		var buffer = btrcCopyVisionMask(source, 0);
-		if (buffer == null) { buffer = btrcCopyVisionMask(source, 1); }
+		var buffer = VisionMask.foreground(source);
+		if (buffer == null) { buffer = VisionMask.person(source); }
 		if (buffer == null || CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != 0) { return null; }
 		try {
 			uint kind = CVPixelBufferGetPixelFormatType(buffer);
@@ -125,6 +125,46 @@ class ImageCodecProvider {
 				w > stride / (floating ? 4 : 1) || h > CVPixelBufferGetDataSize(buffer) / stride) { return null; }
 			return MaskPlane.resize((const unsigned char*)data, stride, floating, (int)w, (int)h, width, height);
 		} finally { CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly); }
+	}
+}
+
+/// Vision's two subject masks. Each returns one owned reference to the
+/// system's own mask buffer, or null when Vision finds no subject or fails.
+/// Every Vision object lives only for the call.
+class VisionMask {
+	/// All foreground instances at the image's size, as 32-bit floats.
+	class CVPixelBufferRef? foreground(CGImageRef image) {
+		var handler = VNImageRequestHandler.initWithCGImage(image, NSDictionary.dictionary());
+		if (handler == null) { return null; }
+		var request = VNGenerateForegroundInstanceMaskRequest.new();
+		try {
+			if (!handler.performRequests(NSArray.arrayWithObject(request))) { return null; }
+			var results = request.results();
+			var mask = results == null ? null : (VNInstanceMaskObservation?)results.firstObject();
+			if (mask == null) { return null; }
+			var instances = mask.allInstances();
+			if (instances.count() == 0) { return null; }
+			return mask.generateScaledMaskForImageForInstances(instances, handler);
+		} catch (string failure) {
+			return null;
+		}
+	}
+
+	/// People only, at the balanced quality level, as 8-bit coverage.
+	class CVPixelBufferRef? person(CGImageRef image) {
+		var handler = VNImageRequestHandler.initWithCGImage(image, NSDictionary.dictionary());
+		if (handler == null) { return null; }
+		var request = VNGeneratePersonSegmentationRequest.new();
+		request.setQualityLevel(VNGeneratePersonSegmentationRequestQualityLevelBalanced);
+		request.setOutputPixelFormat(kCVPixelFormatType_OneComponent8);
+		try {
+			if (!handler.performRequests(NSArray.arrayWithObject(request))) { return null; }
+			var results = request.results();
+			var mask = results == null ? null : (VNPixelBufferObservation?)results.firstObject();
+			return mask == null ? null : mask.pixelBuffer();
+		} catch (string failure) {
+			return null;
+		}
 	}
 }
 

@@ -9,6 +9,7 @@ Core = { path = "../../Core" }
 Hardware_HID = { path = "../HID" }
 Net_Sockets = { path = "../../Net/Sockets" }
 System_FileSystem = { path = "../../System/FileSystem" }
+Interop_Java = { path = "../../Interop/Java" }
 
 [[package.providers]]
 module = "USBHost"
@@ -23,7 +24,12 @@ os = ["ios"]
 [[package.providers]]
 module = "USBHost"
 implementation = "Native.USBHostProvider"
-os = ["macos", "windows", "android"]
+os = ["macos", "windows"]
+
+[[package.providers]]
+module = "USBHost"
+implementation = "Android.USBHostProvider"
+os = ["android"]
 
 [[package.providers]]
 module = "USBGadget"
@@ -129,7 +135,7 @@ language = "c"
 standard = "c11"
 symbols = ["btrcUSBHostAvailable", "btrcUSBHostFind", "btrcUSBHostOpen", "btrcUSBHostClose", "btrcUSBHostClaim", "btrcUSBHostUnclaim", "btrcUSBHostControl", "btrcUSBHostTransfer"]
 read-only-borrows = ["btrcUSBHostOpen.location"]
-os = ["macos", "windows", "android"]
+os = ["macos", "windows"]
 
 [[native.sources]]
 path = "MacOS/USBHost.m"
@@ -180,9 +186,21 @@ name = "advapi32"
 modules = ["Native.USBHostProvider"]
 os = ["windows"]
 
-[[native.sources]]
-path = "Android/USBHost.c"
-language = "c"
-standard = "c11"
-modules = ["Native.USBHostProvider"]
+# Android: the provider opens and drives devices through
+# dev.btrc.hardware.USBHostConnections (Android/USBHostConnections.java), which
+# holds the Context dev.btrc.hardware.USBHost.install hands it.
+[[native.bindings]]
+module = "Android.USBHostProvider"
+language = "java"
+symbols = [
+    "dev.btrc.hardware.USBHostConnections",
+    "dev.btrc.hardware.USBHostConnections.available()Z",
+    "dev.btrc.hardware.USBHostConnections.find(II)Ljava/lang/String;",
+    "dev.btrc.hardware.USBHostConnections.open(Ljava/lang/String;)I",
+    "dev.btrc.hardware.USBHostConnections.claim(II)Z",
+    "dev.btrc.hardware.USBHostConnections.unclaim(II)Z",
+    "dev.btrc.hardware.USBHostConnections.release(I)V",
+    "dev.btrc.hardware.USBHostConnections.control(IIIII[BI)I",
+    "dev.btrc.hardware.USBHostConnections.transfer(II[BI)I",
+]
 os = ["android"]

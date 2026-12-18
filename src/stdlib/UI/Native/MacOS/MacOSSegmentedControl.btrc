@@ -76,8 +76,12 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 	public MacOSSegmentedControl(Vector<string> labels, int selectedIndex = 0) {
 		if (!NSThread.isMainThread()) { throw "Native segmented controls require the main thread"; }
 		if (labels == null) { throw "Segment labels are missing"; }
-		var control = NSSegmentedControl.btrcSegmentedControl();
+		var control = NSSegmentedControl.new();
 		if (control == null) { throw "Cannot create native segmented control"; }
+		control.setTrackingMode(NSSegmentSwitchTrackingSelectOne);
+		control.setSegmentStyle(NSSegmentStyleAutomatic);
+		control.setSegmentDistribution(NSSegmentDistributionFit);
+		control.setControlSize(NSControlSizeRegular);
 		self._segmented = control;
 		self._view = MacOSView(control);
 		try {
@@ -180,7 +184,7 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 		self._selected = index;
 		self._suppressAction = true;
 		try {
-			control.btrcSelectSegmentProgrammatic((long)index);
+			MacOSSegmentedControl.selectQuietly(control, index);
 		} finally {
 			self._suppressAction = false;
 		}
@@ -216,13 +220,13 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 		self._fittingValid = false;
 		self._suppressAction = true;
 		try {
-			control.btrcSetSegmentCount((long)count);
+			control.setSegmentCount((long)count);
 			for (int i = 0; i < count; i++) {
-				control.btrcSetLabel(AppKitText.nativeValue(nextLabels.get(i)), (long)i);
-				control.btrcSetSymbol(AppKitText.nativeValue(""), (long)i);
-				control.btrcSetEnabled(true, (long)i);
+				control.setLabel(AppKitText.nativeValue(nextLabels.get(i)), (long)i);
+				MacOSSegmentedControl.showSymbol(control, "", i);
+				control.setEnabled(true, (long)i);
 			}
-			control.btrcSelectSegmentProgrammatic((long)resolved);
+			MacOSSegmentedControl.selectQuietly(control, resolved);
 		} finally {
 			self._suppressAction = false;
 		}
@@ -241,7 +245,7 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 		if (next == self._icons.get(index)) { return; }
 		self._icons.set(index, next);
 		self._fittingValid = false;
-		control.btrcSetSymbol(AppKitText.nativeValue(next), (long)index);
+		MacOSSegmentedControl.showSymbol(control, next, index);
 	}
 
 	public bool isEnabled() {
@@ -254,7 +258,8 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 		if (enabled == self._enabled) { return; }
 		var state = self.stateNode();
 		state.setEnabled(enabled);
-		try { control.setEnabled(enabled); }
+		NSControl whole = control;
+		try { whole.setEnabled(enabled); }
 		catch (string error) { state.setEnabled(self._enabled); throw error; }
 		self._enabled = enabled;
 	}
@@ -270,13 +275,40 @@ class MacOSSegmentedControl implements ISegmentedControl, IMacOSView {
 		self.requireSegmentIndex(index);
 		if (enabled == self._segmentEnabled.get(index)) { return; }
 		self._segmentEnabled.set(index, enabled);
-		control.btrcSetEnabled(enabled, (long)index);
+		control.setEnabled(enabled, (long)index);
 	}
 
 	public bool selectSegment(int index) {
 		var control = self.control();
 		if (!self._enabled || index < 0 || index >= self._labels.length || !self._segmentEnabled.get(index)) { return false; }
-		return control.btrcActivateSegment((long)index);
+		NSControl whole = control;
+		if (!whole.isEnabled() || (long)index >= control.segmentCount() || !control.isEnabledForSegment((long)index)) { return false; }
+		control.setSelectedSegment((long)index);
+		// The provider is the control's only target; deliver as AppKit would.
+		if (self._target != null) { self.nativeSelected(); }
+		return true;
+	}
+
+	/* Selecting from the program never sends the action. Out of range
+	 * clears the selection. */
+	private class void selectQuietly(NSSegmentedControl control, int index) {
+		if (index < 0 || (long)index >= control.segmentCount()) {
+			control.setSelectedSegment(-1L);
+			return;
+		}
+		control.setSelected(true, (long)index);
+	}
+
+	/* An SF Symbol image, scaled down to fit; an empty name removes it. */
+	private class void showSymbol(NSSegmentedControl control, string symbolName, int index) {
+		if (index < 0 || (long)index >= control.segmentCount()) { return; }
+		if (symbolName.isEmpty()) {
+			control.setImage(null, (long)index);
+			return;
+		}
+		var image = NSImage.imageWithSystemSymbolName(AppKitText.nativeValue(symbolName), null);
+		control.setImage(image, (long)index);
+		if (image != null) { control.setImageScaling(NSImageScaleProportionallyDown, (long)index); }
 	}
 
 	@ui

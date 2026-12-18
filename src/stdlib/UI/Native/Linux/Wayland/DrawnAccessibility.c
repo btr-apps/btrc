@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 /* Drawn views on Wayland: their elements are published over AT-SPI2 by the
  * accessibility service (Accessibility.btrc), which enumerates them with
  * btrcWaylandDrawnChild, and their input-method events are the ones the

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — implements the shared Shim C ABI (../Shim) over Android views through JNI; a btrc provider needs the Shim API split into per-OS btrc providers plus Java projection support for class hierarchy, nested listener interfaces and running btrc on the main Looper thread, none of which exist yet (btrc#420). */
 /* The Android shim's web view; ../Shim/ShimWeb.h is the contract. The view
  * is the system's WebView, owned by dev.btrc.shim.ShimWeb. */
 #include "../Shim/ShimWeb.h"

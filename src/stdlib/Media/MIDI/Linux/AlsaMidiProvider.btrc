@@ -1,0 +1,369 @@
+//! MIDI on Linux through the kernel's ALSA sequencer. Every input, output,
+//! listing and watch opens its own sequencer client; see AlsaSequencer.btrc.
+//! An input's reader thread feeds its queue, and a watch's reader thread
+//! relists ports after each burst of announcements and publishes the list.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Array;
+import Library.Media.MIDI.MidiDevice;
+import Library.Media.MIDI.MidiMessage;
+import Library.Media.Realtime.SPSC;
+
+import ../Native/MidiStream.btrc;
+import ./AlsaSequencer.btrc;
+
+/// Hands an input's MIDI bytes to its feed. It holds only the feed, so the
+/// reader keeps nothing alive that owns the reader.
+class AlsaInputEvents implements IAlsaEvents {
+	private MidiInputFeed _feed;
+
+	public AlsaInputEvents(MidiInputFeed feed) { self._feed = feed; }
+
+	public void midi(Span<const unsigned char> bytes, unsigned long long timestamp) { self._feed.deliver(bytes, timestamp); }
+
+	public void announced() {}
+
+	public void settled() {}
+}
+
+class AlsaMidiInput implements IMidiInput {
+	private AlsaSequencer? _client;
+	private MidiInputFeed _feed;
+	private MidiDeviceInfo _device;
+	private MidiSystemExclusiveAssembler _assembler = MidiSystemExclusiveAssembler();
+
+	public AlsaMidiInput(AlsaSequencer client, MidiInputFeed feed, MidiDeviceInfo device) {
+		self._client = client;
+		self._feed = feed;
+		self._device = device;
+	}
+
+	public MidiDeviceInfo device() { return self._device; }
+
+	public bool isOpen() { return self._client != null; }
+
+	public struct MidiRealtimeQueue realtimeQueue() {
+		struct MidiRealtimeQueue queue = {null};
+		if (self._client != null) { queue.storage = self._feed.queue().storage(); }
+		return queue;
+	}
+
+	public bool tryReceive(struct MidiMessage* message) { return self._client != null && message != null && self._feed.queue().tryPop(message); }
+
+	public int dispatch(IMidiReceiver receiver) {
+		if (self._client == null || receiver == null) { return 0; }
+		var queue = self._feed.queue();
+		int calls = 0;
+		// A bound, so a source that never pauses cannot hold the caller here.
+		for (int taken = 0; taken < 65536; taken++) {
+			struct MidiMessage message = {};
+			if (!queue.tryPop(&message)) { break; }
+			if ((message.flags & (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE) != 0u) {
+				if (self._assembler.accept(message)) {
+					receiver.onMidiSystemExclusive(self._assembler.message(), self._assembler.timestampNanoseconds());
+					calls++;
+				}
+			} else {
+				receiver.onMidiMessage(message);
+				calls++;
+			}
+		}
+		return calls;
+	}
+
+	public unsigned long long droppedMessages() { return self._feed.dropped(); }
+
+	@blocking(threadWait)
+	public MidiStatus close() {
+		var client = self._client;
+		if (client == null) { return MIDI_OK; }
+		if (!client.close()) { return MIDI_BUSY; }
+		self._client = null;
+		return MIDI_OK;
+	}
+}
+
+class AlsaMidiOutput implements IMidiOutput, IMidiRecordSink {
+	private AlsaSequencer? _client;
+	private MidiDeviceInfo _device;
+	private int _port;
+	private int _targetClient;
+	private int _targetPort;
+	private MidiStreamParser _parser = MidiStreamParser();
+	private MidiStatus _status = MIDI_OK;
+
+	public AlsaMidiOutput(AlsaSequencer client, MidiDeviceInfo device, int port, int targetClient, int targetPort) {
+		self._client = client;
+		self._device = device;
+		self._port = port;
+		self._targetClient = targetClient;
+		self._targetPort = targetPort;
+	}
+
+	public MidiDeviceInfo device() { return self._device; }
+
+	public bool isOpen() { return self._client != null; }
+
+	public MidiStatus send(struct MidiMessage message) {
+		if (self._client == null) { return MIDI_CLOSED; }
+		if (message.length > 16u) { return MIDI_INVALID_ARGUMENT; }
+		var bytes = Bytes();
+		for (uint index = 0u; index < message.length; index++) { bytes.append((int)message.bytes[index]); }
+		return self.sendBytes(bytes);
+	}
+
+	public MidiStatus sendBytes(Bytes bytes) {
+		if (self._client == null) { return MIDI_CLOSED; }
+		if (bytes == null) { return MIDI_INVALID_ARGUMENT; }
+		self._status = MIDI_OK;
+		self._parser.parse(bytes.asConstSpan(), 0ULL, self);
+		return self._status;
+	}
+
+	// After a failure the rest of the call is parsed but not sent. A
+	// zero-length abort marker describes bytes already sent.
+	public void accept(struct MidiMessage record) {
+		var client = self._client;
+		if (client == null || self._status != MIDI_OK || record.length == 0u) { return; }
+		self._status = client.send(self._port, self._targetClient, self._targetPort, record);
+	}
+
+	@blocking(threadWait)
+	public MidiStatus close() {
+		var client = self._client;
+		if (client == null) { return MIDI_OK; }
+		client.close();
+		self._client = null;
+		return MIDI_OK;
+	}
+}
+
+/// A watch's reader side. After each batch with an announcement it relists
+/// on the reader thread and publishes the list through three slots: the
+/// reader and the owner each keep one private slot, and an atomic exchange
+/// hands over the newest completed list.
+class AlsaWatchEvents implements IAlsaEvents {
+	private AlsaSequencer _client;
+	private Array<MidiDeviceListResult?> _slots;
+	private Atomic<int> _published;
+	private int _reading = 0;
+	private int _writing = 1;
+	private bool _pending = false;
+
+	public AlsaWatchEvents(AlsaSequencer client) {
+		self._client = client;
+		self._slots = Array(3);
+		self._published.init(2);
+	}
+
+	public void midi(Span<const unsigned char> bytes, unsigned long long timestamp) {}
+
+	public void announced() { self._pending = true; }
+
+	@blocking(io)
+	public void settled() {
+		if (!self._pending) { return; }
+		self._pending = false;
+		self._slots[self._writing] = self._client.list();
+		self._writing = self._published.exchange(self._writing | 4, MemoryOrder.ACQ_REL) & 3;
+	}
+
+	/// The newest list since the last call, or null.
+	public MidiDeviceListResult? take() {
+		if (self._published.load(MemoryOrder.ACQUIRE) < 4) { return null; }
+		self._reading = self._published.exchange(self._reading, MemoryOrder.ACQ_REL) & 3;
+		return self._slots[self._reading];
+	}
+}
+
+class AlsaMidiWatcher implements IMidiDeviceWatcher {
+	private AlsaSequencer? _client;
+	private AlsaWatchEvents _events;
+	private Vector<MidiDeviceInfo> _devices;
+	private Vector<MidiDeviceInfo> _latest;
+	private bool _changed = false;
+	private bool _failed = false;
+
+	public AlsaMidiWatcher(AlsaSequencer client, AlsaWatchEvents events, Vector<MidiDeviceInfo> devices) {
+		self._client = client;
+		self._events = events;
+		self._devices = devices;
+		self._latest = devices;
+	}
+
+	public bool isOpen() { return self._client != null; }
+
+	public Vector<MidiDeviceInfo> devices() { return self._devices; }
+
+	public Vector<MidiDeviceInfo> latest() {
+		if (self._client == null) { return self._latest; }
+		var listed = self._events.take();
+		if (listed != null) {
+			self._failed = !listed.succeeded();
+			if (!self._failed) {
+				self._latest = listed.devices();
+				self._changed = true;
+			}
+		}
+		return self._latest;
+	}
+
+	public int poll(IMidiDeviceListener listener) {
+		var client = self._client;
+		if (client == null || listener == null || client.readerStopped()) { return -1; }
+		Vector<MidiDeviceInfo> current = self.latest();
+		if (self._failed) { return -1; }
+		if (!self._changed) { return 0; }
+		Vector<MidiDeviceInfo> previous = self._devices;
+		self._devices = current;
+		self._changed = false;
+		int calls = 0;
+		for device in previous {
+			if (!AlsaMidiWatcher.holds(current, device)) {
+				listener.onMidiDeviceRemoved(device);
+				calls++;
+			}
+		}
+		for device in current {
+			if (!AlsaMidiWatcher.holds(previous, device)) {
+				listener.onMidiDeviceAdded(device);
+				calls++;
+			}
+		}
+		return calls;
+	}
+
+	class bool holds(Vector<MidiDeviceInfo> devices, MidiDeviceInfo device) {
+		for candidate in devices {
+			if (candidate == device) { return true; }
+		}
+		return false;
+	}
+
+	@blocking(threadWait)
+	public MidiStatus close() {
+		var client = self._client;
+		if (client == null) { return MIDI_OK; }
+		if (!client.close()) { return MIDI_BUSY; }
+		self._client = null;
+		return MIDI_OK;
+	}
+
+	public void __del__() { self.close(); }
+}
+
+class MidiProvider {
+	class string backendName() { return "ALSA sequencer"; }
+
+	class bool supportsVirtualPorts() { return true; }
+
+	class MidiDeviceListResult list(bool inputs, bool outputs) {
+		var opened = AlsaSequencer.open();
+		var client = opened.sequencer();
+		if (client == null) { return MidiDeviceListResult.Failed(opened.status()); }
+		var listed = client.list();
+		client.close();
+		if (!listed.succeeded()) { return listed; }
+		Vector<MidiDeviceInfo> devices = [];
+		for device in listed.devices() {
+			if ((device.isInput() && inputs) || (device.isOutput() && outputs)) { devices.push(device); }
+		}
+		return MidiDeviceListResult.Listed(devices);
+	}
+
+	class MidiInputOpenResult openInput(string id, string name, int capacity) {
+		uint slots = MidiInputFeed.slotsFor(capacity);
+		if (slots == 0u) { return MidiInputOpenResult.Failed(MIDI_INVALID_ARGUMENT, "a MIDI input queue holds 1 to 65536 messages"); }
+		if (id.isEmpty() == name.isEmpty()) { return MidiInputOpenResult.Failed(MIDI_INVALID_ARGUMENT); }
+		var opened = AlsaSequencer.open();
+		var client = opened.sequencer();
+		if (client == null) { return MidiInputOpenResult.Failed(opened.status()); }
+		var feed = MidiInputFeed(slots);
+		MidiDeviceInfo? device = null;
+		int port = -1;
+		if (!id.isEmpty()) {
+			var address = AlsaSequencer.parse(id);
+			var remote = address.client < 0 ? null : client.lookup(address.client, address.port);
+			if (remote == null || !remote.isInput()) {
+				client.close();
+				return MidiInputOpenResult.Failed(MIDI_DEVICE_NOT_FOUND);
+			}
+			port = client.createPort("input", true, false);
+			var status = port < 0 ? MIDI_FAILED : client.subscribe(address.client, address.port, port);
+			if (status != MIDI_OK) {
+				client.close();
+				return MidiInputOpenResult.Failed(status);
+			}
+			device = remote;
+		} else {
+			string shown = MidiText.cut(name, 255);
+			port = client.createPort(shown, true, true);
+			if (port >= 0) { device = MidiDeviceInfo(AlsaSequencer.id(client.client(), port), shown, "", true, false, true); }
+		}
+		if (device == null || !client.startReader(port, false, AlsaInputEvents(feed))) {
+			client.close();
+			return MidiInputOpenResult.Failed(MIDI_FAILED);
+		}
+		return MidiInputOpenResult.Opened(AlsaMidiInput(client, feed, device));
+	}
+
+	class MidiOutputOpenResult openOutput(string id, string name) {
+		if (id.isEmpty() == name.isEmpty()) { return MidiOutputOpenResult.Failed(MIDI_INVALID_ARGUMENT); }
+		var opened = AlsaSequencer.open();
+		var client = opened.sequencer();
+		if (client == null) { return MidiOutputOpenResult.Failed(opened.status()); }
+		if (!id.isEmpty()) {
+			var address = AlsaSequencer.parse(id);
+			var remote = address.client < 0 ? null : client.lookup(address.client, address.port);
+			if (remote == null || !remote.isOutput()) {
+				client.close();
+				return MidiOutputOpenResult.Failed(MIDI_DEVICE_NOT_FOUND);
+			}
+			int port = client.createPort("output", false, false);
+			if (port < 0) {
+				client.close();
+				return MidiOutputOpenResult.Failed(MIDI_FAILED);
+			}
+			return MidiOutputOpenResult.Opened(AlsaMidiOutput(client, remote, port, address.client, address.port));
+		}
+		string shown = MidiText.cut(name, 255);
+		int port = client.createPort(shown, false, true);
+		if (port < 0) {
+			client.close();
+			return MidiOutputOpenResult.Failed(MIDI_FAILED);
+		}
+		var device = MidiDeviceInfo(AlsaSequencer.id(client.client(), port), shown, "", false, true, true);
+		return MidiOutputOpenResult.Opened(AlsaMidiOutput(client, device, port, BTRC_SEQ_SUBSCRIBERS, 0));
+	}
+
+	// Subscribe before the first listing, so a change during it is relisted.
+	class MidiDeviceWatcherOpenResult watch() {
+		var opened = AlsaSequencer.open();
+		var client = opened.sequencer();
+		if (client == null) { return MidiDeviceWatcherOpenResult.Failed(opened.status()); }
+		int port = client.watchAnnouncements();
+		var listed = client.list();
+		var events = AlsaWatchEvents(client);
+		if (port < 0 || !listed.succeeded() || !client.startReader(port, true, events)) {
+			client.close();
+			return MidiDeviceWatcherOpenResult.Failed(MIDI_FAILED, "Could not start MIDI device watcher");
+		}
+		return MidiDeviceWatcherOpenResult.Opened(AlsaMidiWatcher(client, events, listed.devices()));
+	}
+
+	@realtime
+	class bool tryPop(struct MidiRealtimeQueue queue, struct MidiMessage* message) { return SPSCQueues.tryPopBorrowed(queue.storage, message); }
+
+	@realtime
+	class struct MidiMessage receive(struct MidiRealtimeQueue queue) {
+		struct MidiMessage message = {};
+		SPSCQueues.tryPopBorrowed(queue.storage, &message);
+		return message;
+	}
+
+	@realtime
+	class uint pending(struct MidiRealtimeQueue queue) { return SPSCQueues.lengthBorrowed(queue.storage); }
+
+	@realtime
+	class unsigned long long now() { return AlsaClock.now(); }
+}

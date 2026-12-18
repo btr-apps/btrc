@@ -1,0 +1,512 @@
+//! A split layout on the page: two or three absolutely placed panes under a
+//! window's toolbar, with dividers that are `role="separator"` sliders. When
+//! the window is too narrow for every pane's minimum, the side panes become
+//! overlays over the content with a scrim. The sidebar can hold a `<nav>`
+//! of buttons in `<details>` groups.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Interop.Web.JSHost;
+import Library.Interop.Web.JSRef;
+import Library.UI.Native.Web.WebCompositePage;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebSymbolDrawings;
+import Library.UI.Native.Web.WebToolbarElement;
+
+/// The deliveries a split layout listens for. A divider's are numbered
+/// from its pane's: `WEB_SPLIT_DOWN + pane` and so on.
+enum WebSplitTag {
+	WEB_SPLIT_SCRIM = 1,
+	WEB_SPLIT_KEY = 2,
+	WEB_SPLIT_NAV = 3,
+	WEB_SPLIT_DOWN = 10,
+	WEB_SPLIT_MOVE = 20,
+	WEB_SPLIT_UP = 30,
+	WEB_SPLIT_DIVIDER_KEY = 40
+};
+
+/// One pane: its host, its widths and its divider.
+class WebSplitPane {
+	public int host;
+	public JSRef node;
+	public JSRef style;
+	public JSRef classes;
+	public double minimum;
+	public double preferred;
+	public double maximum;
+	/// The width a person dragged the pane to, or 0.
+	public double chosen = 0.0;
+	/// The width the last layout gave it.
+	public double laid = 0.0;
+	/// The width last reported in `BTRC_WEB_DOM_VIEW_SPLIT_RESIZED`.
+	public double reported = -1.0;
+	public bool collapsed = false;
+	/// Collapsed by the layout going narrow, and so expanded when it widens.
+	public bool folded = false;
+	public JSRef? divider = null;
+	public JSRef? dividerStyle = null;
+	public double hostWidth = 0.0;
+	public double hostHeight = 0.0;
+
+	public WebSplitPane(int host, JSRef node, double minimum, double preferred, double maximum) {
+		self.host = host;
+		self.node = node;
+		self.style = node.require("style");
+		self.classes = node.require("classList");
+		self.minimum = minimum;
+		self.preferred = preferred;
+		self.maximum = maximum;
+	}
+}
+
+/// One item of the sidebar's navigation list. A child can arrive before its
+/// parent: the parent's entry is reserved as a group and placed when the
+/// caller adds it.
+class WebNavEntry {
+	public int id;
+	public bool mounted = false;
+	public bool group = false;
+	public JSRef? item = null;
+	public JSRef? button = null;
+	public JSRef? label = null;
+	public JSRef? list = null;
+
+	public WebNavEntry(int id) { self.id = id; }
+}
+
+/// A split layout filling a window under its toolbar. A window has at most one.
+class WebSplitElement implements IWebViewReceiver, IWebViewResize {
+	private class Map<int, WebSplitElement>? _byWindow = null;
+
+	private WebCompositePage _page;
+	private int _element;
+	private int _window;
+	private JSRef _node;
+	private JSRef _classes;
+	private JSRef _scrim;
+	private Vector<WebSplitPane> _panes = [];
+	private WebViewWiring _wiring;
+	private double _width = 0.0;
+	private bool _overlay = false;
+	private bool _decided = false;
+	private Map<int, WebNavEntry> _nav = {};
+	private JSRef? _navList = null;
+	private int _selected = -1;
+	private int _dragging = -1;
+	private double _dragStartX = 0.0;
+	private double _dragStartWidth = 0.0;
+
+	/// A layout of `panes` panes, 2 or 3, filling the window element
+	/// `window`, or null when the window has one or the page made none.
+	public static WebSplitElement? create(int window, int panes) {
+		if (window <= 0 || panes < 2 || panes > 3 || WebSplitElement.windows().has(window)) { return null; }
+		try {
+			var split = WebSplitElement(WebCompositePage.shared(), window, panes);
+			WebSplitElement.windows().put(window, split);
+			return split;
+		} catch (string error) {
+			return null;
+		}
+	}
+
+	private static Map<int, WebSplitElement> windows() {
+		var windows = WebSplitElement._byWindow;
+		if (windows == null) {
+			windows = {};
+			WebSplitElement._byWindow = windows;
+		}
+		return windows;
+	}
+
+	/// Builds the layout in the window element `window`, under its toolbar.
+	public WebSplitElement(WebCompositePage page, int window, int panes) {
+		self._page = page;
+		self._window = window;
+		self._element = page.create("div");
+		self._node = page.node(self._element);
+		self._classes = self._node.require("classList");
+		self._scrim = page.element("div");
+		self._wiring = WebViewWiring(self);
+		try { self.build(panes); }
+		catch (string error) {
+			self.destroy();
+			throw error;
+		}
+	}
+
+	private void build(int panes) {
+		Vector<double> minimum = [200.0, 320.0, 240.0];
+		Vector<double> preferred = [280.0, 0.0, 300.0];
+		Vector<double> maximum = [400.0, 1.0e9, 420.0];
+		Vector<string> labels = ["Sidebar", "Content", "Inspector"];
+		for (int pane = 0; pane < panes; pane++) {
+			int host = self._page.create("div");
+			var entry = WebSplitPane(host, self._page.node(host), minimum.get(pane), preferred.get(pane), maximum.get(pane));
+			self._panes.push(entry);
+			self._page.append(self._element, host);
+		}
+		double top = WebToolbarElement.insetOf(self._window);
+		self._page.append(self._window, self._element);
+		self._node.setText("className", "btrc-split");
+		self._node.require("style").setText("top", f"{top}px");
+		for (int pane = 0; pane < panes; pane++) {
+			var entry = self._panes.get(pane);
+			string label = labels.get(pane);
+			entry.node.setText("className", pane == 1 ? "btrc-pane" : "btrc-pane btrc-side");
+			WebCompositePage.attribute(entry.node, "role", pane == 1 ? "region" : "complementary");
+			WebCompositePage.attribute(entry.node, "aria-label", label);
+			self._wiring.observe(entry.host, self);
+			if (pane == 1) { continue; }
+			var divider = self._page.element("div");
+			divider.setText("className", "btrc-divider");
+			WebCompositePage.attribute(divider, "role", "separator");
+			WebCompositePage.attribute(divider, "aria-orientation", "vertical");
+			WebCompositePage.attribute(divider, "aria-label", f"Resize {label}");
+			divider.setNumber("tabIndex", 0.0);
+			self._wiring.listen(divider, "pointerdown", WEB_SPLIT_DOWN + pane, JS_LISTEN_DEFAULT);
+			self._wiring.listen(divider, "pointermove", WEB_SPLIT_MOVE + pane, JS_LISTEN_DEFAULT);
+			self._wiring.listen(divider, "pointerup", WEB_SPLIT_UP + pane, JS_LISTEN_DEFAULT);
+			self._wiring.listen(divider, "pointercancel", WEB_SPLIT_UP + pane, JS_LISTEN_DEFAULT);
+			self._wiring.listen(divider, "keydown", WEB_SPLIT_DIVIDER_KEY + pane, JS_LISTEN_DEFAULT);
+			entry.divider = divider;
+			entry.dividerStyle = divider.require("style");
+			self._node.call("appendChild").ref(divider).run();
+		}
+		self._scrim.setText("className", "btrc-scrim");
+		self._scrim.setFlag("hidden", true);
+		self._wiring.listen(self._scrim, "click", WEB_SPLIT_SCRIM, JS_LISTEN_DEFAULT);
+		self._node.call("appendChild").ref(self._scrim).run();
+		self._wiring.listen(self._node, "keydown", WEB_SPLIT_KEY, JS_LISTEN_DEFAULT);
+		self._wiring.observe(self._element, self);
+	}
+
+	/// The layout's element.
+	public int element() { return self._element; }
+
+	/// The number of panes.
+	public int paneCount() { return self._panes.length; }
+
+	/// The host element of pane `pane`, or 0.
+	public int pane(int pane) { return pane < 0 || pane >= self._panes.length ? 0 : self._panes.get(pane).host; }
+
+	private bool side(int pane) { return pane != 1 && pane >= 0 && pane < self._panes.length; }
+
+	/// Sets a pane's least, preferred and greatest width. A greatest of 0 or
+	/// less means none. A width a person dragged to is forgotten.
+	public void setWidths(int pane, double minimum, double preferred, double maximum) {
+		if (pane < 0 || pane >= self._panes.length) { return; }
+		var entry = self._panes.get(pane);
+		entry.minimum = minimum < 0.0 ? 0.0 : minimum;
+		entry.preferred = preferred;
+		entry.maximum = maximum <= 0.0 ? 1.0e9 : (maximum < entry.minimum ? entry.minimum : maximum);
+		entry.chosen = 0.0;
+		if (self._width > 0.0) { self.layout(true); }
+	}
+
+	/// Collapses or expands a side pane without raising an event.
+	public void setCollapsed(int pane, bool collapsed) { self.collapse(pane, collapsed, false); }
+
+	/// Whether a side pane is collapsed.
+	public bool collapsed(int pane) { return self.side(pane) && self._panes.get(pane).collapsed; }
+
+	/// A pane's width now; 0 for a collapsed side pane.
+	public double width(int pane) {
+		if (pane < 0 || pane >= self._panes.length || self.collapsed(pane)) { return 0.0; }
+		return self._panes.get(pane).laid;
+	}
+
+	private double clampWidth(WebSplitPane pane, double wanted, double available) {
+		double high = pane.maximum < available ? pane.maximum : available;
+		double low = pane.minimum < available ? pane.minimum : available;
+		return wanted < low ? low : wanted > high ? high : wanted;
+	}
+
+	/* The panes' widths for the layout's width: side by side when every
+	 * minimum fits, otherwise overlays over the content. A layout the
+	 * program's setters cause is `quiet`: it raises nothing, since a setter
+	 * raises no event. */
+	private void layout(bool quiet) {
+		double needed = 0.0;
+		for pane in self._panes { needed += pane.minimum; }
+		bool narrow = self._width < needed;
+		if (!self._decided || narrow != self._overlay) {
+			bool first = !self._decided;
+			self._decided = true;
+			self._overlay = narrow;
+			for (int index = 0; index < self._panes.length; index++) {
+				var pane = self._panes.get(index);
+				if (self.side(index) && narrow && !pane.collapsed) {
+					pane.collapsed = true;
+					pane.folded = true;
+					if (!first && !quiet) { self.push(BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, index, 1, 0.0); }
+				} else if (!narrow && pane.folded) {
+					pane.folded = false;
+					pane.collapsed = false;
+					if (!quiet) { self.push(BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, index, 0, 0.0); }
+				}
+			}
+		}
+		double sides = 0.0;
+		var content = self._panes.get(1);
+		for (int index = 0; index < self._panes.length; index++) {
+			if (!self.side(index)) { continue; }
+			var pane = self._panes.get(index);
+			double limit = self._overlay ? self._width - 56.0 : self._width - sides - content.minimum;
+			if (!self._overlay && index == 0 && self._panes.length == 3 && !self._panes.get(2).collapsed) { limit -= self._panes.get(2).minimum; }
+			double wanted = pane.chosen > 0.0 ? pane.chosen : pane.preferred > 0.0 ? pane.preferred : pane.minimum;
+			pane.laid = self.clampWidth(pane, wanted, limit < 0.0 ? 0.0 : limit);
+			if (!self._overlay && !pane.collapsed) { sides += pane.laid; }
+		}
+		content.laid = self._overlay ? self._width : (self._width - sides < 0.0 ? 0.0 : self._width - sides);
+		self.apply();
+		for (int index = 0; index < self._panes.length; index++) {
+			var pane = self._panes.get(index);
+			double now = self.side(index) && pane.collapsed ? 0.0 : pane.laid;
+			if (now != pane.reported) {
+				pane.reported = now;
+				if (!quiet) { self.push(BTRC_WEB_DOM_VIEW_SPLIT_RESIZED, index, 0, now); }
+			}
+		}
+	}
+
+	/* One pass of writes per layout; it reads no box after changing the page,
+	 * so a drag lays out without forcing style. Lengths go as numbers. */
+	private void apply() {
+		double x = 0.0;
+		bool scrim = false;
+		self._classes.call("toggle").text("btrc-overlay").flag(self._overlay).asFlag();
+		for (int index = 0; index < self._panes.length; index++) {
+			var pane = self._panes.get(index);
+			bool hidden = self.side(index) && pane.collapsed;
+			double width = pane.laid;
+			double left = self._overlay ? (index == 2 ? self._width - width : 0.0) : x;
+			pane.style.call("setProperty").text("--btrc-w").number(width).run();
+			pane.style.call("setProperty").text("--btrc-x").number(left).run();
+			pane.classes.call("toggle").text("btrc-shift-start").flag(self._overlay && hidden && index == 0).asFlag();
+			pane.classes.call("toggle").text("btrc-shift-end").flag(self._overlay && hidden && index == 2).asFlag();
+			pane.style.setText("visibility", hidden && !self._overlay ? "hidden" : "");
+			pane.node.setFlag("inert", hidden);
+			WebCompositePage.attribute(pane.node, "aria-hidden", hidden ? "true" : "false");
+			var divider = pane.divider;
+			var dividerStyle = pane.dividerStyle;
+			if (divider != null && dividerStyle != null) {
+				divider.setFlag("hidden", self._overlay || hidden);
+				dividerStyle.call("setProperty").text("--btrc-x").number(index == 0 ? width : self._width - width).run();
+				divider.call("setAttribute").text("aria-valuenow").integer((long)(width + 0.5)).run();
+			}
+			if (!hidden) { x += width; }
+			if (self._overlay && self.side(index) && !hidden) { scrim = true; }
+		}
+		self._scrim.setFlag("hidden", !scrim);
+	}
+
+	private void collapse(int pane, bool collapsed, bool person) {
+		if (!self.side(pane)) { return; }
+		var entry = self._panes.get(pane);
+		entry.folded = false;
+		if (entry.collapsed == collapsed) { return; }
+		entry.collapsed = collapsed;
+		if (person) { self.push(BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, pane, collapsed ? 1 : 0, 0.0); }
+		self.layout(!person);
+	}
+
+	private void dragged(int pane, double width) {
+		if (!self.side(pane) || self._overlay) { return; }
+		var entry = self._panes.get(pane);
+		entry.chosen = self.clampWidth(entry, width, self._width - self._panes.get(1).minimum);
+		self.layout(false);
+	}
+
+	/* The scrim or Escape closes the overlays. */
+	private void dismiss() {
+		if (!self._overlay) { return; }
+		for (int index = 0; index < self._panes.length; index++) {
+			if (!self.side(index)) { continue; }
+			var pane = self._panes.get(index);
+			pane.folded = false;
+			if (pane.collapsed) { continue; }
+			pane.collapsed = true;
+			self.push(BTRC_WEB_DOM_VIEW_SPLIT_COLLAPSED, index, 1, 0.0);
+		}
+		self.layout(false);
+	}
+
+	private void push(int type, int first, int second, double x) {
+		self._page.push(self._element, type, first, second, x, 0.0, false, "");
+	}
+
+	/// Adds an item to the sidebar's navigation list, under the item
+	/// `parent` or at the top level when it is -1. A parent becomes a group.
+	public void addItem(int item, int parent, string? label, string? symbol) {
+		if (item == -1 || item == parent) { return; }
+		var entry = self.navEntry(item);
+		if (!entry.mounted && parent != -1) {
+			var group = self.navEntry(parent);
+			if (!group.group) {
+				group.group = true;
+				self.makeGroup(group);
+			}
+		}
+		entry.mounted = true;
+		self.place(entry, parent, label ?? "", symbol);
+	}
+
+	private WebNavEntry navEntry(int item) {
+		if (self._nav.has(item)) { return self._nav.get(item); }
+		var entry = WebNavEntry(item);
+		self._nav.put(item, entry);
+		return entry;
+	}
+
+	/* A group is a <details> whose summary is its label; it keeps its place. */
+	private void makeGroup(WebNavEntry entry) {
+		var item = entry.item ?? self._page.element("li");
+		var details = self._page.element("details");
+		details.setFlag("open", true);
+		var summary = self._page.element("summary");
+		var old = entry.label;
+		summary.setText("textContent", old == null ? "" : old.text("textContent") ?? "");
+		details.call("appendChild").ref(summary).run();
+		var list = self._page.element("ul");
+		details.call("appendChild").ref(list).run();
+		item.call("replaceChildren").ref(details).run();
+		entry.item = item;
+		entry.list = list;
+		entry.label = summary;
+		entry.button = null;
+	}
+
+	private void place(WebNavEntry entry, int parent, string label, string? symbol) {
+		if (entry.item == null) {
+			var row = self._page.element("li");
+			var button = self._page.element("button");
+			button.setText("type", "button");
+			button.call("setAttribute").text("data-btrc-item").integer(entry.id).run();
+			string drawing = WebSymbolDrawings.markup(symbol);
+			if (!drawing.isEmpty()) { button.call("insertAdjacentHTML").text("afterbegin").text(drawing).run(); }
+			var span = self._page.element("span");
+			button.call("appendChild").ref(span).run();
+			if (self._selected == entry.id) { WebCompositePage.attribute(button, "aria-current", "page"); }
+			row.call("appendChild").ref(button).run();
+			entry.item = row;
+			entry.button = button;
+			entry.label = span;
+		}
+		var caption = entry.label;
+		if (caption != null) { caption.setText("textContent", label); }
+		var item = entry.item;
+		if (item == null || item.get("parentNode") != null) { return; }
+		if (parent == -1 && self._navList == null) {
+			var nav = self._page.element("nav");
+			nav.setText("className", "btrc-nav");
+			WebCompositePage.attribute(nav, "aria-label", "Sidebar");
+			var top = self._page.element("ul");
+			nav.call("appendChild").ref(top).run();
+			self._panes.get(0).node.call("appendChild").ref(nav).run();
+			self._wiring.listen(nav, "click", WEB_SPLIT_NAV, JS_LISTEN_DEFAULT);
+			self._navList = top;
+		}
+		var list = parent == -1 ? self._navList : (self._nav.has(parent) ? self._nav.get(parent).list : null);
+		if (list == null || item.call("contains").ref(list).asFlag()) { return; }
+		list.call("appendChild").ref(item).run();
+	}
+
+	/// Marks a sidebar item as the current page without raising an event.
+	public void selectItem(int item) {
+		if (self._selected == item) { return; }
+		int previous = self._selected;
+		self._selected = item;
+		var old = self._nav.has(previous) ? self._nav.get(previous).button : null;
+		if (old != null) { old.call("removeAttribute").text("aria-current").run(); }
+		var next = self._nav.has(item) ? self._nav.get(item).button : null;
+		if (next != null) { WebCompositePage.attribute(next, "aria-current", "page"); }
+	}
+
+	private void chose(int item) {
+		self.selectItem(item);
+		self.push(BTRC_WEB_DOM_VIEW_SPLIT_ITEM, item, 0, 0.0);
+		if (self._overlay) { self.collapse(0, true, true); }
+	}
+
+	/// The layout's and its panes' sizes from the page.
+	public void resized(int element, double width, double height) {
+		if (element == self._element) {
+			if (self._decided && self._width == width) { return; }
+			self._width = width;
+			self.layout(false);
+			return;
+		}
+		for (int index = 0; index < self._panes.length; index++) {
+			var pane = self._panes.get(index);
+			if (pane.host != element) { continue; }
+			if (pane.hostWidth == width && pane.hostHeight == height) { return; }
+			pane.hostWidth = width;
+			pane.hostHeight = height;
+			self._page.push(self._element, BTRC_WEB_DOM_VIEW_HOST_RESIZED, index, 0, width, height, false, "");
+			return;
+		}
+	}
+
+	/// What a person does: drags or keys a divider, taps the scrim, presses
+	/// Escape or chooses a sidebar item.
+	public int deliver(int tag, JSRef value, JSDeliveryKind kind, double number) {
+		if (tag == WEB_SPLIT_SCRIM) {
+			self.dismiss();
+			return JS_HANDLED;
+		}
+		if (tag == WEB_SPLIT_KEY) {
+			if ((value.text("key") ?? "") == "Escape") { self.dismiss(); }
+			return JS_HANDLED;
+		}
+		if (tag == WEB_SPLIT_NAV) {
+			var button = WebCompositePage.closest(value, "button[data-btrc-item]");
+			if (button != null) { self.chose(WebCompositePage.datum(button, "btrcItem", -1)); }
+			return JS_HANDLED;
+		}
+		if (tag >= WEB_SPLIT_DIVIDER_KEY) { return self.dividerKey(tag - WEB_SPLIT_DIVIDER_KEY, value); }
+		if (tag >= WEB_SPLIT_UP) {
+			if (self._dragging == tag - WEB_SPLIT_UP) { self._dragging = -1; }
+			return JS_HANDLED;
+		}
+		if (tag >= WEB_SPLIT_MOVE) {
+			int moved = tag - WEB_SPLIT_MOVE;
+			if (self._dragging == moved) { self.adjust(moved, self._dragStartWidth, value.number("clientX") - self._dragStartX); }
+			return JS_HANDLED;
+		}
+		int pane = tag - WEB_SPLIT_DOWN;
+		if (pane < 0 || pane >= self._panes.length) { return JS_HANDLED; }
+		var divider = self._panes.get(pane).divider;
+		if (divider != null) { divider.call("setPointerCapture").number(value.number("pointerId")).tryRun(); }
+		self._dragging = pane;
+		self._dragStartX = value.number("clientX");
+		self._dragStartWidth = self._page.width(self._panes.get(pane).host);
+		return JS_HANDLED;
+	}
+
+	/* The arrows move a focused divider 16 CSS pixels. */
+	private int dividerKey(int pane, JSRef event) {
+		int key = WebCompositePage.keyOf(event);
+		int step = key == WEB_VIEW_KEY_LEFT ? -1 : key == WEB_VIEW_KEY_RIGHT ? 1 : 0;
+		if (step == 0 || pane < 0 || pane >= self._panes.length) { return JS_HANDLED; }
+		self.adjust(pane, self._page.width(self._panes.get(pane).host), (double)step * 16.0);
+		return JS_PREVENT_DEFAULT;
+	}
+
+	/* Moving the divider right widens the sidebar and narrows the inspector. */
+	private void adjust(int pane, double width, double delta) {
+		self.dragged(pane, width + (pane == 0 ? delta : -delta));
+	}
+
+	/// Removes the layout, its panes' hosts and its listeners.
+	public void destroy() {
+		if (self._element <= 0) { return; }
+		self._wiring.close();
+		var windows = WebSplitElement.windows();
+		if (windows.has(self._window) && windows.get(self._window) == self) { windows.remove(self._window); }
+		for pane in self._panes { self._page.destroy(pane.host); }
+		self._panes.clear();
+		self._nav.clear();
+		self._page.destroy(self._element);
+		self._element = 0;
+	}
+}

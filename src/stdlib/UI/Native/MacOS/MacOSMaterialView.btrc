@@ -1,25 +1,182 @@
+//! The system's own materials in AppKit: NSGlassEffectView (Liquid Glass) for
+//! bars, popovers and sheets on macOS 26 and later, whose own sheet material
+//! is opaque, and NSVisualEffectView otherwise. A backdrop never takes an
+//! event; a toolbar group's glass holds interactive controls.
+
+import Library.Interop.Callback;
 import Library.UI.Native.IMaterialView;
 import Library.UI.Native.MacOS.MacOSContainer;
+import Library.UI.Native.MacOS.MacOSRunLoop;
 import Library.UI.Native.MacOS.MacOSView;
 
-/* The glass owns its content view. MacOSContainer still manages the native
- * buttons and their usual attachment, eligibility and teardown. */
+/// A backdrop's answer to every hit test: nothing, so clicks reach the
+/// views behind it.
+class MacOSPassiveMaterial implements IAppKitPassiveEffect, IAppKitPassiveGlass {
+	public MacOSPassiveMaterial() {}
+
+	public NSView? hitTest(CGPoint point) { return null; }
+}
+
+class MacOSPassiveEffects implements IAppKitPassiveEffectFactory {
+	public MacOSPassiveEffects() {}
+
+	public IAppKitPassiveEffect create() { return MacOSPassiveMaterial(); }
+}
+
+class MacOSPassiveGlasses implements IAppKitPassiveGlassFactory {
+	public MacOSPassiveGlasses() {}
+
+	public IAppKitPassiveGlass create() { return MacOSPassiveMaterial(); }
+}
+
+/// A toolbar group's content view draws top-down, so child frames placed
+/// before the group has its first size keep their origin when glass lays out.
+class MacOSFlippedContent implements IAppKitFlippedContent, IAppKitFlippedContentFactory {
+	public MacOSFlippedContent() {}
+
+	public bool isFlipped() { return true; }
+
+	public IAppKitFlippedContent create() { return self; }
+}
+
+/// One system material view: glass where the system has it, else a visual
+/// effect view. Main thread only.
+class MacOSMaterial {
+	public NSView view;
+	private NSGlassEffectView? _glass = null;
+
+	private MacOSMaterial(NSView view, NSGlassEffectView? glass) {
+		self.view = view;
+		self._glass = glass;
+	}
+
+	/// NSGlassEffectView first shipped in macOS 26.
+	class bool glassAvailable() {
+		NSOperatingSystemVersion version = {26L, 0L, 0L};
+		return NSProcessInfo.processInfo().isOperatingSystemAtLeastVersion(version);
+	}
+
+	/// A material of `kind`. An interactive one passes hit testing to the
+	/// controls inside it; a backdrop never takes an event.
+	///
+	/// @throws when AppKit cannot create the view
+	class MacOSMaterial create(MaterialViewKind kind, bool interactive) {
+		int code = (int)kind;
+		if (code < 0 || code > 4) { throw "Unknown material view kind"; }
+		CGRect frame = {{0.0, 0.0}, {1.0, 1.0}};
+		if (code >= 2 && MacOSMaterial.glassAvailable()) {
+			NSGlassEffectView? glass = interactive ? NSGlassEffectView.new() : NSGlassEffectView.initWithFrame(MacOSPassiveGlasses(), frame);
+			if (glass != null) {
+				NSView glassView = glass;
+				glassView.setWantsLayer(true);
+				return MacOSMaterial(glassView, glass);
+			}
+		}
+		NSVisualEffectView? effect = interactive ? NSVisualEffectView.new() : NSVisualEffectView.initWithFrame(MacOSPassiveEffects(), frame);
+		if (effect == null) { throw "Cannot create native material view"; }
+		if (code == 0) {
+			effect.setMaterial(NSVisualEffectMaterialUnderWindowBackground);
+			effect.setBlendingMode(NSVisualEffectBlendingModeBehindWindow);
+		} else if (code == 1) {
+			effect.setMaterial(NSVisualEffectMaterialSidebar);
+			effect.setBlendingMode(NSVisualEffectBlendingModeBehindWindow);
+		} else if (code == 2) {
+			effect.setMaterial(NSVisualEffectMaterialTitlebar);
+			effect.setBlendingMode(NSVisualEffectBlendingModeWithinWindow);
+		} else if (code == 3) {
+			effect.setMaterial(NSVisualEffectMaterialPopover);
+			effect.setBlendingMode(NSVisualEffectBlendingModeWithinWindow);
+		} else {
+			effect.setMaterial(NSVisualEffectMaterialSheet);
+			effect.setBlendingMode(NSVisualEffectBlendingModeWithinWindow);
+		}
+		// A window background and a sidebar go flat in an inactive window,
+		// as AppKit's own do; bars, popovers and sheets stay translucent.
+		effect.setState(code <= 1 ? NSVisualEffectStateFollowsWindowActiveState : NSVisualEffectStateActive);
+		NSView effectView = effect;
+		effectView.setWantsLayer(true);
+		return MacOSMaterial(effectView, null);
+	}
+
+	public bool isGlass() { return self._glass != null; }
+
+	/// Puts `content` inside the material. Glass adjusts the contrast of
+	/// controls in its content view.
+	public void embed(NSView content) {
+		var glass = self._glass;
+		if (glass != null) {
+			glass.setContentView(content);
+			return;
+		}
+		content.setFrame(self.view.bounds());
+		content.setAutoresizingMask(NSViewWidthSizable | NSViewHeightSizable);
+		self.view.addSubview(content);
+	}
+
+	/// Tints glass and returns true; other materials have no tint.
+	public bool setTint(double red, double green, double blue, double alpha) {
+		var glass = self._glass;
+		if (glass == null) { return false; }
+		glass.setTintColor(alpha <= 0.0 ? null : NSColor.colorWithSRGBRed(red, green, blue, alpha));
+		return true;
+	}
+
+	public void setCornerRadius(double radius) {
+		double value = radius > 0.0 ? radius : 0.0;
+		var glass = self._glass;
+		if (glass != null) {
+			glass.setCornerRadius(value);
+			return;
+		}
+		self.view.setWantsLayer(true);
+		var layer = self.view.layer();
+		if (layer == null) { return; }
+		layer.setCornerRadius(value);
+		layer.setMasksToBounds(value > 0.0);
+	}
+
+	/// A toolbar group is a capsule at every size.
+	public void fitCapsule() {
+		var bounds = self.view.bounds();
+		double side = bounds.size.width < bounds.size.height ? bounds.size.width : bounds.size.height;
+		self.setCornerRadius(side * 0.5);
+	}
+}
+
+/// Keeps a toolbar group's capsule corners as AppKit resizes it. Holds only
+/// the material, so the layout that owns the observation can still be freed.
+class MacOSCapsuleObserver implements IAppKitNotificationObserver {
+	private MacOSMaterial _material;
+
+	public MacOSCapsuleObserver(MacOSMaterial material) { self._material = material; }
+
+	public void invoke(NSNotification notification) { self._material.fitCapsule(); }
+}
+
+/// The glass owns its content view. MacOSContainer still manages the native
+/// buttons and their usual attachment, eligibility and teardown.
 class MacOSToolbarLayout implements IMacOSContainerLayout {
-	private BTRCMaterialHost _host;
+	private MacOSMaterial _material;
+	private NSView _content;
+	private CallbackScope _scope = CallbackScope();
 
 	public MacOSToolbarLayout() {
-		var host = BTRCMaterialHost.makeToolbarGroup();
-		if (host == null) { throw "Cannot create native toolbar group"; }
-		self._host = host;
+		if (!NSThread.isMainThread()) { throw "Native toolbar groups require the main thread"; }
+		var material = MacOSMaterial.create(MATERIAL_VIEW_BAR, true);
+		var content = NSView.initWithFrame(MacOSFlippedContent(), material.view.bounds());
+		if (content == null) { throw "Cannot create native toolbar group content"; }
+		material.embed(content);
+		self._material = material;
+		self._content = content;
+		material.view.setPostsFrameChangedNotifications(true);
+		try { NSNotificationCenter.defaultCenter().addObserverForName(NSViewFrameDidChangeNotification, material.view, null, MacOSCapsuleObserver(material), self._scope); }
+		catch (string error) { self._scope.cancel(); throw error; }
+		material.fitCapsule();
 	}
 
-	public NSView nativeView() { return self._host; }
+	public NSView nativeView() { return self._material.view; }
 
-	public NSView childParent() {
-		var content = self._host.toolbarContent();
-		if (content == null) { throw "Native toolbar group has no content view"; }
-		return content;
-	}
+	public NSView childParent() { return self._content; }
 
 	public MacOSContainerPlacement captureChild(NSView child) { return MacOSContainerPlacement(); }
 
@@ -28,39 +185,47 @@ class MacOSToolbarLayout implements IMacOSContainerLayout {
 	public void placeChild(NSView child, int index, MacOSContainerPlacement placement) {}
 
 	public void forgetChild(NSView child) {}
+
+	public void __del__() {
+		if (NSThread.isMainThread()) { self._scope.cancel(); }
+	}
 }
 
-/* A system material in an AppKit view (AppKitMaterial.m). */
+/// A system material in an AppKit view.
 class MacOSMaterialView implements IMaterialView, IMacOSView {
-	private BTRCMaterialHost? _host;
+	private MacOSMaterial? _material;
 	private MacOSView _view;
 	private MaterialViewKind _kind;
 
 	public MacOSMaterialView(MaterialViewKind kind) {
-		var host = BTRCMaterialHost.makeViewWithKind((int)kind);
-		if (host == null) { throw "Cannot create native material view"; }
-		self._host = host;
+		if (!NSThread.isMainThread()) { throw "Native material views require the main thread"; }
+		var material = MacOSMaterial.create(kind, false);
+		self._material = material;
 		self._kind = kind;
-		self._view = MacOSView(host);
+		self._view = MacOSView(material.view);
 	}
 
-	private BTRCMaterialHost host() {
+	private MacOSMaterial material() {
 		self.nativeView();
-		var host = self._host;
-		if (host == null) { throw "Material view is closed"; }
-		return host;
+		var material = self._material;
+		if (material == null) { throw "Material view is closed"; }
+		return material;
 	}
 
-	/* Makes a view's layer composite with transparency. */
-	class void showThrough(NSView view) { BTRCMaterialHost.showThrough(view); }
+	/// Makes a view's layer composite with transparency.
+	class void showThrough(NSView view) {
+		view.setWantsLayer(true);
+		var layer = view.layer();
+		if (layer != null) { layer.setOpaque(false); }
+	}
 
 	public MaterialViewKind kind() { return self._kind; }
 
-	public bool isGlass() { return self.host().isGlass(); }
+	public bool isGlass() { return self.material().isGlass(); }
 
-	public bool setTint(double red, double green, double blue, double alpha) { return self.host().setTintRed(red, green, blue, alpha); }
+	public bool setTint(double red, double green, double blue, double alpha) { return self.material().setTint(red, green, blue, alpha); }
 
-	public void setCornerRadius(double radius) { self.host().setMaterialCornerRadius(radius); }
+	public void setCornerRadius(double radius) { self.material().setCornerRadius(radius); }
 
 	public MacOSViewState stateNode() { return self._view.stateNode(); }
 
@@ -114,7 +279,7 @@ class MacOSMaterialView implements IMaterialView, IMacOSView {
 
 	public CallbackCancellation close() {
 		var state = self._view.close();
-		self._host = null;
+		self._material = null;
 		return state;
 	}
 }

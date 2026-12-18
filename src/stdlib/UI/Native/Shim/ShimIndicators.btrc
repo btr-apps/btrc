@@ -10,7 +10,7 @@ import Library.UI.Native.Shim.ShimView;
 
 /* An indeterminate spinner: GTK's, which turns while it is running. */
 class ShimProgressIndicator extends ShimNodeView implements IProgressIndicator {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private bool _running = false;
 
 	public ShimProgressIndicator(ShimContext context) {
@@ -20,7 +20,7 @@ class ShimProgressIndicator extends ShimNodeView implements IProgressIndicator {
 		if (self._control == null) { throw "Cannot create native progress indicator"; }
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Native progress indicator is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Native progress indicator is closed"; } return self._control; }
 
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
@@ -62,7 +62,7 @@ class ShimProgressIndicator extends ShimNodeView implements IProgressIndicator {
 
 /* A read-only capacity bar with warning and critical thresholds: GTK's level bar. */
 class ShimLevelIndicator extends ShimNodeView implements ILevelIndicator {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private double _value = 0.0;
 
 	public ShimLevelIndicator(ShimContext context, double warning, double critical) {
@@ -73,7 +73,7 @@ class ShimLevelIndicator extends ShimNodeView implements ILevelIndicator {
 		if (self._control == null) { throw "Cannot create native level indicator"; }
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Native level indicator is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Native level indicator is closed"; } return self._control; }
 
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 

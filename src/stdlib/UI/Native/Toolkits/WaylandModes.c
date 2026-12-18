@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — pointer lock and keyboard grab for the GTK and Qt modules, which share the toolkits' own wl_display and need its C interface tables. */
 /* Pointer lock and keyboard grab on Wayland for the toolkit modules
  * (WaylandModes.h). The protocols are not in wayland-client, so their
  * interfaces are written out here from pointer-constraints-unstable-v1.xml,

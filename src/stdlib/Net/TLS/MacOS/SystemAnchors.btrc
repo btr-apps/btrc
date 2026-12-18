@@ -1,0 +1,46 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+
+import ../Apple/SystemTrust.btrc;
+import ../TrustFiles.btrc;
+import ../X509Certificate.btrc;
+import ../X509TrustBundle.btrc;
+
+/* macOS anchors: the system roots plus the certificates of the user, admin
+ * and system trust settings domains. When none of them parse, the system
+ * evaluates the presented chain instead, as on iOS. */
+class AppleSystemAnchors {
+	class X509TrustBundle? load(Vector<X509Certificate> peers, string host, long long at, long long deadline) {
+		var collector = TLSAnchorCollector();
+		var roots = SecTrustCopyAnchorCertificates();
+		bool room = roots == null || AppleSystemAnchors.collect(roots, collector);
+		if (room) {
+			var user = SecTrustSettingsCopyCertificates(kSecTrustSettingsDomainUser);
+			room = user == null || AppleSystemAnchors.collect(user, collector);
+		}
+		if (room) {
+			var admin = SecTrustSettingsCopyCertificates(kSecTrustSettingsDomainAdmin);
+			room = admin == null || AppleSystemAnchors.collect(admin, collector);
+		}
+		if (room) {
+			var system = SecTrustSettingsCopyCertificates(kSecTrustSettingsDomainSystem);
+			if (system != null) { AppleSystemAnchors.collect(system, collector); }
+		}
+		var bundle = collector.bundleBefore(deadline);
+		if (bundle != null) { return bundle; }
+		collector.add(AppleSystemTrust.evaluatedAnchor(peers, host, at));
+		return collector.bundleBefore(deadline);
+	}
+
+	/* @returns false once the collector is full */
+	private class bool collect(CFArrayRef certificates, TLSAnchorCollector collector) {
+		CFIndex count = CFArrayGetCount(certificates);
+		for (CFIndex index = 0L; index < count; index++) {
+			var certificate = (SecCertificateRef?)CFArrayGetValueAtIndex(certificates, index);
+			if (certificate == null) { continue; }
+			var encoded = SecCertificateCopyData(certificate);
+			if (encoded != null && !collector.add(CFDataGetBytePtr(encoded))) { return false; }
+		}
+		return true;
+	}
+}

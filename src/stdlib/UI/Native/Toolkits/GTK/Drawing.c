@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 /* The canvas control of the GTK toolkit (Canvas2D.h): a drawing area that
  * keeps the recorded drawing and replays it through cairo, with text
  * through Pango, whenever GTK draws it. GTK redraws it at the window's

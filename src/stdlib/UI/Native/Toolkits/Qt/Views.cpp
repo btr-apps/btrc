@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 /* The Qt toolkit's composite views (ShimViews.h) as KDE applications have
  * them: a QToolBar under the menu bar, QSplitter split views, a QTreeView
  * over BTRC's rows (as Dolphin's details view), Qt::Popup popovers, a

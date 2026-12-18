@@ -1,0 +1,17 @@
+manifest-version = 1
+
+[package]
+name = "btrc_stdlib_interop_web"
+exports = ["JSRef", "JSHost"]
+
+[dependencies]
+core = { path = "../../Core" }
+
+# The browser host every @wasmImport in JSHostImports.btrc resolves to: an
+# Emscripten JS library linked with --js-library. The link also exports
+# btrcWebDispatch and runs Asyncify for btrcWebWait and btrcWebAwait.
+[[native.sources]]
+path = "BtrcWebHost.js"
+language = "javascript"
+modules = ["JSRef", "JSHost"]
+os = ["web"]

@@ -1,4 +1,10 @@
-/* The system RNG fills one 128-bit capability; a failed call yields no token. */
+//! Capability tokens come from the system's preferred random generator.
+
 class DaemonRandomProvider {
-	class bool fill(unsigned char* bytes) { return BCryptGenRandom(null, bytes, (ULONG)16, (ULONG)BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0; }
+	/// Fills every byte from `BCryptGenRandom`.
+	///
+	/// @returns false when the call fails; the caller then issues no token
+	class bool fill(Span<uint8_t> bytes) {
+		return BCryptGenRandom(null, bytes, (ULONG)BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+	}
 }

@@ -1,3 +1,4 @@
+/* btrc-native-justification: bootstrap — the one Activity the app manifest declares: it loads libbtrcprogram.so, installs the stdlib's Java halves and forwards activity callbacks. */
 package dev.btrc.shim;
 
 import android.app.Activity;

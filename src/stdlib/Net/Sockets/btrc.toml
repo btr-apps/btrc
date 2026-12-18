@@ -2,10 +2,11 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_net_sockets"
-exports = ["DNSResolver", "IPv4Address", "Sockets", "TCPListener", "TCPStream", "UDPSocket"]
+exports = ["DNSResolver", "IPv4Address", "Sockets", "TCPListener", "TCPStream", "UDPSocket", "Windows.WinSocketRegistry"]
 
 [dependencies]
 Core = { path = "../../Core" }
+System_Concurrency = { path = "../../System/Concurrency" }
 System_FileSystem = { path = "../../System/FileSystem" }
 
 [[package.providers]]
@@ -48,192 +49,421 @@ module = "UDPSocket"
 implementation = "Windows.UDPSocketProvider"
 os = ["windows"]
 
+# Every Unix provider calls the SDK through Unix.UnixSocket. Unix/Sockets.h
+# selects the declarations and keeps only scalar sockaddr adapters (G2).
+[[package.providers]]
+module = "Unix.UnixSocket"
+implementation = "Linux.TCPTuning"
+os = ["linux", "android"]
+
+[[package.providers]]
+module = "Unix.UnixSocket"
+implementation = "Apple.TCPTuning"
+os = ["macos", "ios"]
+
+# glibc names the BSD calls' parameters.
 [[native.bindings]]
-module = "Unix.TCPStreamProvider"
+module = "Unix.UnixSocket"
 header = "Unix/Sockets.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"btrcSocketKeepAliveTiming",
-	"btrcSocketUnacknowledgedTimeout",
-	"btrcUnixSocketPair",
-	"btrcUnixSocketResolveIPv4",
-	"btrcUnixSocketOpen",
-	"btrcUnixSocketConnectStart",
-	"btrcUnixSocketFinishError",
-	"btrcUnixSocketPollOne",
-	"btrcUnixSocketPollMany",
-	"btrcUnixSocketSetBoolOption",
-	"btrcUnixSocketRecv",
-	"btrcUnixSocketSend",
-	"btrcUnixSocketShutdownSend",
-	"btrcUnixSocketShutdownBoth",
-	"btrcUnixSocketClose",
-	"btrcUnixSocketIsAgain",
-	"btrcUnixSocketIsIntr",
-	"btrcUnixSocketTimedOutErrno",
-	"btrcUnixSocketPollIn",
-	"btrcUnixSocketPollOut",
-	"btrcUnixSocketErrorText",
+	"socket", "close", "shutdown", "setsockopt", "listen", "poll",
+	"pollfd", "recv", "send", "strerror", "btrcSocketBindIPv4", "btrcSocketConnectIPv4",
+	"btrcSocketSendToIPv4", "btrcSocketRecvFromIPv4", "btrcSocketAcceptIPv4", "btrcSocketLocalPort", "btrcSocketPendingError", "btrcSocketPair",
+	"btrcSocketResolveIPv4", "AF_INET", "SOCK_STREAM", "SOCK_DGRAM", "SHUT_WR", "SHUT_RDWR",
+	"SOL_SOCKET", "IPPROTO_TCP", "TCP_NODELAY", "TCP_KEEPINTVL", "TCP_KEEPCNT", "SO_KEEPALIVE",
+	"SO_BROADCAST", "SO_REUSEADDR", "MSG_NOSIGNAL", "POLLIN", "POLLOUT", "EINTR",
+	"EAGAIN", "EWOULDBLOCK", "EINPROGRESS", "ECONNABORTED", "ETIMEDOUT", "EINVAL",
 ]
-read-only-borrows = ["btrcUnixSocketResolveIPv4.host"]
-os = ["linux", "macos", "ios", "android"]
+text-parameters = ["btrcSocketResolveIPv4.host"]
+span-parameters = ["poll.__fds:__nfds", "btrcSocketResolveIPv4.addresses:capacity"]
+byte-span-parameters = ["recv.__buf:__n", "send.__buf:__n", "setsockopt.__optval:__optlen", "btrcSocketSendToIPv4.data:length", "btrcSocketRecvFromIPv4.buffer:capacity"]
+output-parameters = ["btrcSocketRecvFromIPv4.host", "btrcSocketRecvFromIPv4.port", "btrcSocketAcceptIPv4.host", "btrcSocketLocalPort.port", "btrcSocketPair.first", "btrcSocketPair.second"]
+os = ["linux"]
 
+[native.bindings.copied-results.strerror]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.status.socket]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.shutdown]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.setsockopt]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.listen]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.poll]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.recv]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.send]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketBindIPv4]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketConnectIPv4]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketSendToIPv4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketRecvFromIPv4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketAcceptIPv4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketLocalPort]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.btrcSocketPair]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketResolveIPv4]
+success = "nonnegative"
+error = "none"
+failure = "optional"
+
+# Bionic names them too, with its own option and poll spellings.
 [[native.bindings]]
-module = "Unix.TCPListenerProvider"
+module = "Unix.UnixSocket"
 header = "Unix/Sockets.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"btrcUnixSocketOpen",
-	"btrcUnixSocketBindAndListen",
-	"btrcUnixSocketLocalPort",
-	"btrcUnixSocketAccept",
-	"btrcUnixSocketClose",
-	"btrcUnixSocketLastErrno",
-	"btrcUnixSocketIsIntr",
-	"btrcUnixSocketIsConnAborted",
-	"btrcUnixSocketIsAgain",
-	"btrcUnixSocketPollIn",
-	"btrcUnixSocketErrorText",
+	"socket", "close", "shutdown", "setsockopt", "listen", "poll",
+	"pollfd", "recv", "send", "strerror", "btrcSocketBindIPv4", "btrcSocketConnectIPv4",
+	"btrcSocketSendToIPv4", "btrcSocketRecvFromIPv4", "btrcSocketAcceptIPv4", "btrcSocketLocalPort", "btrcSocketPendingError", "btrcSocketPair",
+	"btrcSocketResolveIPv4", "AF_INET", "SOCK_STREAM", "SOCK_DGRAM", "SHUT_WR", "SHUT_RDWR",
+	"SOL_SOCKET", "IPPROTO_TCP", "TCP_NODELAY", "TCP_KEEPINTVL", "TCP_KEEPCNT", "SO_KEEPALIVE",
+	"SO_BROADCAST", "SO_REUSEADDR", "MSG_NOSIGNAL", "POLLIN", "POLLOUT", "EINTR",
+	"EAGAIN", "EWOULDBLOCK", "EINPROGRESS", "ECONNABORTED", "ETIMEDOUT", "EINVAL",
 ]
-os = ["linux", "macos", "ios", "android"]
+text-parameters = ["btrcSocketResolveIPv4.host"]
+span-parameters = ["poll.__fds:__count", "btrcSocketResolveIPv4.addresses:capacity"]
+byte-span-parameters = ["recv.__buf:__n", "send.__buf:__n", "setsockopt.__value:__value_length", "btrcSocketSendToIPv4.data:length", "btrcSocketRecvFromIPv4.buffer:capacity"]
+output-parameters = ["btrcSocketRecvFromIPv4.host", "btrcSocketRecvFromIPv4.port", "btrcSocketAcceptIPv4.host", "btrcSocketLocalPort.port", "btrcSocketPair.first", "btrcSocketPair.second"]
+os = ["android"]
 
+[native.bindings.copied-results.strerror]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.status.socket]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.shutdown]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.setsockopt]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.listen]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.poll]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.recv]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.send]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketBindIPv4]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketConnectIPv4]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketSendToIPv4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketRecvFromIPv4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketAcceptIPv4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketLocalPort]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.btrcSocketPair]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketResolveIPv4]
+success = "nonnegative"
+error = "none"
+failure = "optional"
+
+# Apple's SDK leaves the BSD calls unnamed.
 [[native.bindings]]
-module = "Unix.UDPSocketProvider"
+module = "Unix.UnixSocket"
 header = "Unix/Sockets.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"btrcUnixUdpSocketOpen",
-	"btrcUnixUdpSocketBind",
-	"btrcUnixUdpSocketSetBroadcast",
-	"btrcUnixUdpSocketSendTo",
-	"btrcUnixUdpSocketRecvFrom",
-	"btrcUnixSocketLocalPort",
-	"btrcUnixSocketClose",
-	"btrcUnixSocketLastErrno",
-	"btrcUnixSocketIsIntr",
-	"btrcUnixSocketIsAgain",
-	"btrcUnixSocketPollIn",
-	"btrcUnixSocketPollOut",
-	"btrcUnixSocketErrorText",
+	"socket", "close", "shutdown", "setsockopt", "listen", "poll",
+	"pollfd", "recv", "send", "strerror", "btrcSocketBindIPv4", "btrcSocketConnectIPv4",
+	"btrcSocketSendToIPv4", "btrcSocketRecvFromIPv4", "btrcSocketAcceptIPv4", "btrcSocketLocalPort", "btrcSocketPendingError", "btrcSocketPair",
+	"btrcSocketResolveIPv4", "AF_INET", "SOCK_STREAM", "SOCK_DGRAM", "SHUT_WR", "SHUT_RDWR",
+	"SOL_SOCKET", "IPPROTO_TCP", "TCP_NODELAY", "TCP_KEEPINTVL", "TCP_KEEPCNT", "SO_KEEPALIVE",
+	"SO_BROADCAST", "SO_REUSEADDR", "MSG_NOSIGNAL", "POLLIN", "POLLOUT", "EINTR",
+	"EAGAIN", "EWOULDBLOCK", "EINPROGRESS", "ECONNABORTED", "ETIMEDOUT", "EINVAL",
 ]
-read-only-borrows = ["btrcUnixUdpSocketSendTo.data"]
-os = ["linux", "macos", "ios", "android"]
+text-parameters = ["btrcSocketResolveIPv4.host"]
+span-parameters = ["poll.argument0:argument1", "btrcSocketResolveIPv4.addresses:capacity"]
+byte-span-parameters = ["recv.argument1:argument2", "send.argument1:argument2", "setsockopt.argument3:argument4", "btrcSocketSendToIPv4.data:length", "btrcSocketRecvFromIPv4.buffer:capacity"]
+output-parameters = ["btrcSocketRecvFromIPv4.host", "btrcSocketRecvFromIPv4.port", "btrcSocketAcceptIPv4.host", "btrcSocketLocalPort.port", "btrcSocketPair.first", "btrcSocketPair.second"]
+os = ["macos", "ios"]
+
+[native.bindings.copied-results.strerror]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.status.socket]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.shutdown]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.setsockopt]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.listen]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.poll]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.recv]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.send]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketBindIPv4]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketConnectIPv4]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketSendToIPv4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketRecvFromIPv4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketAcceptIPv4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketLocalPort]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.btrcSocketPair]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcSocketResolveIPv4]
+success = "nonnegative"
+error = "none"
+failure = "optional"
 
 [[native.bindings]]
-module = "Unix.DNSResolverProvider"
+module = "Linux.TCPTuning"
 header = "Unix/Sockets.h"
 language = "c"
 standard = "c11"
-symbols = [
-	"btrcUnixSocketResolveIPv4",
-	"btrcUnixSocketResolveAllIPv4",
-]
-read-only-borrows = ["btrcUnixSocketResolveIPv4.host", "btrcUnixSocketResolveAllIPv4.host"]
-os = ["linux", "macos", "ios", "android"]
+symbols = ["TCP_KEEPIDLE", "TCP_USER_TIMEOUT"]
+os = ["linux", "android"]
 
-# glibc declares the resolver only under a POSIX feature macro.
+[[native.bindings]]
+module = "Apple.TCPTuning"
+header = "Unix/Sockets.h"
+language = "c"
+standard = "c11"
+symbols = ["TCP_KEEPALIVE", "TCP_RXT_CONNDROPTIME"]
+os = ["macos", "ios"]
+
+# glibc declares the resolver and MSG_NOSIGNAL only under a feature macro.
 [[native.defines]]
 name = "_GNU_SOURCE"
 value = "1"
-modules = ["Unix.DNSResolverProvider", "Unix.TCPStreamProvider", "Unix.TCPListenerProvider", "Unix.UDPSocketProvider"]
+modules = ["Unix.UnixSocket", "Linux.TCPTuning"]
 os = ["linux"]
 
-[[native.sources]]
-path = "Windows/Win32Sockets.c"
-language = "c"
-standard = "c11"
-modules = ["Windows.DNSResolverProvider", "Windows.TCPStreamProvider", "Windows.TCPListenerProvider", "Windows.UDPSocketProvider"]
-os = ["windows"]
-
-[[native.include-directories]]
-path = "Windows"
-modules = ["Windows.DNSResolverProvider", "Windows.TCPStreamProvider", "Windows.TCPListenerProvider", "Windows.UDPSocketProvider"]
-os = ["windows"]
-
+# Winsock: every policy is btrc in Windows/WinSocketRegistry. Windows/Winsock.h
+# selects the SDK declarations and adds only the sockaddr_in, addrinfo,
+# SOCKET-as-HANDLE, WSAIoctl and event-array shapes no projection covers.
+# MinGW-w64 parameter names (s, buf, len, optval, optlen, fdArray, fds,
+# lpWSAData) follow the Windows SDK documentation.
 [[native.libraries]]
 name = "ws2_32"
-modules = ["Windows.DNSResolverProvider", "Windows.TCPStreamProvider", "Windows.TCPListenerProvider", "Windows.UDPSocketProvider"]
+modules = ["Windows.WinSocketRegistry", "Windows.DNSResolverProvider", "Windows.TCPStreamProvider", "Windows.TCPListenerProvider", "Windows.UDPSocketProvider"]
 os = ["windows"]
+
+[[native.bindings]]
+module = "Windows.WinSocketRegistry"
+header = "Windows/Winsock.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"SOCKET", "GROUP", "DWORD", "WORD", "WSADATA", "WSAPOLLFD", "BtrcWinSocketEvents",
+	"WSAStartup", "WSACleanup", "WSAGetLastError", "WSASocketW", "closesocket", "listen", "recv", "send",
+	"shutdown", "setsockopt", "WSAPoll", "GetTickCount64", "strerror",
+	"btrcWinSocketBindIPv4", "btrcWinSocketConnectIPv4", "btrcWinSocketAcceptIPv4", "btrcWinSocketAcceptAny",
+	"btrcWinSocketPortIPv4", "btrcWinSocketSendToIPv4", "btrcWinSocketReceiveFromIPv4", "btrcWinSocketResolveIPv4",
+	"btrcWinSocketInherits", "btrcWinSocketKeepPrivate", "btrcWinSocketControl",
+	"btrcWinSocketEventsOpen", "btrcWinSocketEventsRelease", "btrcWinSocketEventCreate", "btrcWinSocketEventClose",
+	"btrcWinSocketEventSignal", "btrcWinSocketEventSelect", "btrcWinSocketEventCollect", "btrcWinSocketEventWait",
+	"INVALID_SOCKET", "SOCKET_ERROR", "AF_INET", "SOCK_STREAM", "SOCK_DGRAM", "IPPROTO_TCP", "IPPROTO_UDP",
+	"SOL_SOCKET", "SO_EXCLUSIVEADDRUSE", "TCP_NODELAY", "SD_SEND", "WSA_FLAG_NO_HANDLE_INHERIT",
+	"FD_READ", "FD_WRITE", "FD_ACCEPT", "FD_CONNECT", "FD_CLOSE",
+	"POLLRDNORM", "POLLWRNORM", "POLLERR", "POLLHUP", "POLLNVAL",
+	"WSAEINTR", "WSAEBADF", "WSAEACCES", "WSAEFAULT", "WSAEINVAL", "WSAEMFILE", "WSAEWOULDBLOCK",
+	"WSAEINPROGRESS", "WSAEALREADY", "WSAENOTSOCK", "WSAEDESTADDRREQ", "WSAEMSGSIZE", "WSAEPROTOTYPE",
+	"WSAENOPROTOOPT", "WSAEPROTONOSUPPORT", "WSAEOPNOTSUPP", "WSAEAFNOSUPPORT", "WSAEADDRINUSE",
+	"WSAEADDRNOTAVAIL", "WSAENETDOWN", "WSAENETUNREACH", "WSAENETRESET", "WSAECONNABORTED", "WSAECONNRESET",
+	"WSAENOBUFS", "WSAEISCONN", "WSAENOTCONN", "WSAESHUTDOWN", "WSAETIMEDOUT", "WSAECONNREFUSED",
+	"WSAEHOSTUNREACH", "WSAEPROCLIM", "WSASYSNOTREADY", "WSAVERNOTSUPPORTED", "WSANOTINITIALISED",
+	"ERROR_ACCESS_DENIED", "ERROR_INVALID_HANDLE", "ERROR_INVALID_PARAMETER", "ERROR_NOT_ENOUGH_MEMORY",
+	"ERROR_OUTOFMEMORY", "ERROR_MOD_NOT_FOUND", "ERROR_PROC_NOT_FOUND",
+	"EINVAL", "EBADF", "ENOMEM", "EMFILE", "ECANCELED", "ETIMEDOUT", "ENOTCONN", "EINTR", "EACCES", "EFAULT",
+	"EWOULDBLOCK", "EINPROGRESS", "EALREADY", "ENOTSOCK", "EDESTADDRREQ", "EMSGSIZE", "EPROTOTYPE",
+	"ENOPROTOOPT", "EPROTONOSUPPORT", "EOPNOTSUPP", "EAFNOSUPPORT", "EADDRINUSE", "EADDRNOTAVAIL", "ENETDOWN",
+	"ENETUNREACH", "ENETRESET", "ECONNABORTED", "ECONNRESET", "ENOBUFS", "EISCONN", "EPIPE", "ECONNREFUSED",
+	"EHOSTUNREACH", "EAGAIN", "ENOSYS", "EIO",
+]
+owned-results = ["btrcWinSocketEventsOpen"]
+borrowed-parameters = [
+	"btrcWinSocketEventCreate.table", "btrcWinSocketEventClose.table", "btrcWinSocketEventSignal.table",
+	"btrcWinSocketEventSelect.table", "btrcWinSocketEventCollect.table", "btrcWinSocketEventWait.table",
+]
+text-parameters = ["btrcWinSocketResolveIPv4.host"]
+span-parameters = ["WSAPoll.fdArray:fds", "btrcWinSocketResolveIPv4.addresses:capacity", "btrcWinSocketEventWait.slots:count"]
+byte-span-parameters = [
+	"recv.buf:len", "send.buf:len", "setsockopt.optval:optlen", "btrcWinSocketSendToIPv4.data:length",
+	"btrcWinSocketReceiveFromIPv4.data:capacity", "btrcWinSocketControl.input:inputBytes",
+]
+output-parameters = [
+	"WSAStartup.lpWSAData", "btrcWinSocketAcceptIPv4.host", "btrcWinSocketPortIPv4.port",
+	"btrcWinSocketReceiveFromIPv4.host", "btrcWinSocketReceiveFromIPv4.port",
+	"btrcWinSocketEventCollect.bits", "btrcWinSocketEventCollect.connectError", "btrcWinSocketEventWait.signaled",
+]
+os = ["windows"]
+
+[native.bindings.resources.BtrcWinSocketEvents]
+ownership = "unique"
+release = "btrcWinSocketEventsRelease"
+
+[native.bindings.copied-results.strerror]
+kind = "string"
+lifetime = "static"
 
 [[native.bindings]]
 module = "Windows.TCPStreamProvider"
-header = "Windows/Win32Sockets.h"
+header = "Windows/Winsock.h"
 language = "c"
 standard = "c11"
-symbols = [
-	"btrcWinSocketDefaultRegistry",
-	"btrcWinSocketIsOpen",
-	"btrcWinSocketClose",
-	"btrcWinSocketShutdownSend",
-	"btrcWinSocketWait",
-	"btrcWinSocketWaitAny",
-	"btrcWinSocketPair",
-	"btrcWinSocketResolveIPv4",
-	"btrcWinSocketConnect",
-	"btrcWinSocketSetNoDelay",
-	"btrcWinSocketSetKeepAlive",
-	"btrcWinSocketSetKeepAliveTiming",
-	"btrcWinSocketSetUnacknowledgedTimeout",
-	"btrcWinSocketReceive",
-	"btrcWinSocketSend",
-	"btrcWinSocketLive",
-	"btrcWinSocketStartups",
-	"btrcWinSocketCleanups",
-	"btrcWinSocketInheritable",
-	"btrcWinSocketLastErrno",
-	"btrcWinSocketErrorText",
-]
-read-only-borrows = ["btrcWinSocketResolveIPv4.host"]
-os = ["windows"]
-
-[[native.bindings]]
-module = "Windows.TCPListenerProvider"
-header = "Windows/Win32Sockets.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"btrcWinSocketDefaultRegistry",
-	"btrcWinSocketListenAddress",
-	"btrcWinSocketListen",
-	"btrcWinSocketLocalPort",
-	"btrcWinSocketAcceptAddress",
-	"btrcWinSocketClose",
-	"btrcWinSocketLastErrno",
-	"btrcWinSocketErrorText",
-]
+symbols = ["TCP_NODELAY", "SO_KEEPALIVE"]
 os = ["windows"]
 
 [[native.bindings]]
 module = "Windows.UDPSocketProvider"
-header = "Windows/Win32Sockets.h"
+header = "Windows/Winsock.h"
 language = "c"
 standard = "c11"
-symbols = [
-	"btrcWinSocketDefaultRegistry",
-	"btrcWinSocketUdpOpen",
-	"btrcWinSocketLocalPort",
-	"btrcWinSocketSetBroadcast",
-	"btrcWinSocketSendTo",
-	"btrcWinSocketRecvFrom",
-	"btrcWinSocketClose",
-	"btrcWinSocketLastErrno",
-	"btrcWinSocketErrorText",
-]
-read-only-borrows = ["btrcWinSocketSendTo.data"]
-os = ["windows"]
-
-[[native.bindings]]
-module = "Windows.DNSResolverProvider"
-header = "Windows/Win32Sockets.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"btrcWinSocketDefaultRegistry",
-	"btrcWinSocketResolveIPv4",
-	"btrcWinSocketResolveAllIPv4",
-]
-read-only-borrows = ["btrcWinSocketResolveIPv4.host", "btrcWinSocketResolveAllIPv4.host"]
+symbols = ["SO_BROADCAST"]
 os = ["windows"]

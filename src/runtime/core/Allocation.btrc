@@ -1,53 +1,57 @@
-//! Both hosted and freestanding programs use the same allocation policy.
-//! The target supplies raw storage, a process-wide counter and diagnostics
-//! that can run without a working heap.
+//! Allocation policy for runtime storage. Sizes are checked before any
+//! request, growth is bounded, and failure is fatal with the size that
+//! failed. Storage is a NativeBlock, so no caller sees an address. The
+//! raw two-function allocator ABI that compiled collections call lives in
+//! the native residue and applies the same rules.
 
-@noThrow
-void storage_free(void* address);
-@noThrow
-void* storage_realloc(void* address, size_t bytes);
-@noThrow
-void* storage_calloc(size_t count, size_t width);
 @noThrow
 void allocation_record();
 @noThrow
-void allocation_failed(const char* operation, size_t bytes);
+void allocation_failed(string operation, size_t bytes);
 @noThrow
-void runtime_fatal(const char* message);
-@noThrow
-bool btrcBoundedSize(size_t count, size_t size, size_t available, size_t* result);
+void runtime_fatal(string message);
 
-// Releasing through realloc must never depend on the host's realloc(p, 0)
-// convention. Releases do not count as new heap blocks.
+// count * width, or a fatal error when the product does not fit.
 @noThrow
-void* safe_realloc(void* address, size_t bytes) {
-	if (bytes == (size_t)0) {
-		storage_free(address);
-		return (void*)0;
+size_t allocation_bytes(size_t count, size_t width) {
+	if (width != (size_t)0 && count > ~(size_t)0 / width) {
+		runtime_fatal("btrc: calloc size overflow");
 	}
-	void* block = storage_realloc(address, bytes);
-	if (block == (void*)0) {
-		allocation_failed("realloc", bytes);
-		return (void*)0;
-	}
+	return count * width;
+}
+
+// Zeroed rows for a pool. A zero-sized request still yields a block, so
+// the caller can resize it later without a null branch.
+@noThrow
+NativeBlock block_rows(size_t count, size_t width, size_t align) {
+	size_t bytes = allocation_bytes(count, width);
+	NativeBlock? block = NativeBlock.allocate(bytes, align);
+	if (block == null) { allocation_failed("calloc", bytes); }
 	allocation_record();
+	for (size_t i = (size_t)0; i < bytes; i++) { block.bytes[i] = (uint8_t)0; }
 	return block;
 }
 
-// A zero-sized calloc may return null or a freeable address. Both count
-// as successful requests, as on the existing hosted ABI.
+// Grow a pool in place. Rows past the old length are zeroed, so a new row
+// reads the same as one from block_rows.
 @noThrow
-void* safe_calloc(size_t count, size_t width) {
-	size_t bytes = (size_t)0;
-	if (!btrcBoundedSize(count, width, ~(size_t)0, &bytes)) {
-		runtime_fatal("btrc: calloc size overflow");
-		return (void*)0;
-	}
-	void* block = storage_calloc(count, width);
-	if (block == (void*)0 && bytes != (size_t)0) {
-		allocation_failed("calloc", bytes);
-		return (void*)0;
-	}
+void block_grow(NativeBlock block, size_t count, size_t width) {
+	size_t old = block.bytes.length;
+	size_t bytes = allocation_bytes(count, width);
+	if (bytes <= old) { return; }
+	if (!block.resize(bytes)) { allocation_failed("realloc", bytes); }
 	allocation_record();
-	return block;
+	for (size_t i = old; i < bytes; i++) { block.bytes[i] = (uint8_t)0; }
+}
+
+// Doubling growth from first, capped at limit. Returns zero when needed
+// exceeds limit, which callers treat as a fatal capacity error.
+@noThrow
+int next_capacity(int current, int needed, int first, int limit) {
+	if (needed > limit) { return 0; }
+	int capacity = current > 0 ? current : first;
+	while (capacity < needed) {
+		capacity = capacity > limit / 2 ? limit : capacity * 2;
+	}
+	return capacity;
 }

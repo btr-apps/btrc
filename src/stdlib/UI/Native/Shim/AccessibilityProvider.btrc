@@ -25,7 +25,7 @@ class ShimAccessibilityActions implements IShimAccessibilitySink {
 class ShimAccessibilityHost implements IAccessibilityHost {
 	private IShimView _view;
 	private ShimAccessibilityActions _sink;
-	private BtrcShimWindow* _window = null;
+	private BtrcShimWindowRef _window = null;
 	private bool _closed = false;
 
 	public ShimAccessibilityHost(IShimView view, IAccessibleActions actions) {
@@ -85,10 +85,10 @@ class ShimAccessibilityHost implements IAccessibilityHost {
 	public ExposedAccessible exposed(int index) {
 		var reading = ExposedAccessible();
 		if (self._window == null || !btrcShimAccessibilityRead(self._window, self.viewId(), index)) { throw f"AccessibilityBridge: no exposed element {index}"; }
-		reading.role = Strings.copy((char*)btrcShimAccessibilityReadRole());
-		reading.subrole = Strings.copy((char*)btrcShimAccessibilityReadSubrole());
-		reading.label = Strings.copy((char*)btrcShimAccessibilityReadLabel());
-		reading.value = Strings.copy((char*)btrcShimAccessibilityReadValue());
+		reading.role = btrcShimAccessibilityReadRole() ?? "";
+		reading.subrole = btrcShimAccessibilityReadSubrole() ?? "";
+		reading.label = btrcShimAccessibilityReadLabel() ?? "";
+		reading.value = btrcShimAccessibilityReadValue() ?? "";
 		reading.depth = btrcShimAccessibilityReadDepth();
 		reading.enabled = btrcShimAccessibilityReadEnabled();
 		reading.focused = btrcShimAccessibilityReadFocused();
@@ -105,7 +105,7 @@ class ShimAccessibilityHost implements IAccessibilityHost {
 }
 
 class AccessibilityHostProvider {
-	class string platformApi() { return Strings.copy((char*)btrcShimAccessibilityPlatformName()); }
+	class string platformApi() { return btrcShimAccessibilityPlatformName() ?? ""; }
 
 	class IAccessibilityHost? attach(IView view, IAccessibleActions actions) {
 		IShimView? drawn = (IShimView?)view;

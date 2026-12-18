@@ -1,58 +1,83 @@
+/* btrc-native-justification: abi - NSURLSession calls its delegate on a private operation queue and hands each challenge and response a completion block, CFArray anchors need kCFTypeArrayCallBacks by address, and CFNetwork proxy dictionaries hold untyped values; no projection expresses these. */
 #import <Foundation/Foundation.h>
 #import <TargetConditionals.h>
 #import <Security/Security.h>
 #import <CFNetwork/CFNetwork.h>
 #import <dispatch/dispatch.h>
-
-/* Call the out-of-line dispatch_once so clang 21 arm64 UBSan does not abort on
- * the SDK macro's __builtin_assume(*predicate == ~0l). */
-#undef dispatch_once
-#include <dirent.h>
-#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include "URLSessionTransport.h"
+#include "AppleTransport.h"
 
-/* A directory descriptor anchors metadata queries. Nonblocking opens keep
- * a FIFO or device from stalling directory traversal. */
-static void *certOpen(const char *path) {
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return NULL;
-    DIR *directory = fdopendir(fd);
-    if (!directory) close(fd);
-    return directory;
+struct BtrcAppleAnchorsStorage {
+    CFMutableArrayRef array;
+};
+
+BtrcAppleAnchors btrcAppleAnchorsCreate(void) {
+    BtrcAppleAnchors anchors = calloc(1, sizeof(*anchors));
+    if (!anchors) return NULL;
+    anchors->array = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    if (!anchors->array) {
+        free(anchors);
+        return NULL;
+    }
+    return anchors;
 }
 
-static const char *certNext(void *directory) {
-    struct dirent *entry = readdir((DIR *)directory);
-    return entry ? entry->d_name : NULL;
+int btrcAppleAnchorsAdd(BtrcAppleAnchors anchors, const unsigned char *der, int length) {
+    if (!anchors || length <= 0) return 0;
+    CFDataRef data = CFDataCreate(NULL, der, (CFIndex)length);
+    if (!data) return 0;
+    SecCertificateRef certificate = SecCertificateCreateWithData(NULL, data);
+    CFRelease(data);
+    if (!certificate) return 0;
+    CFArrayAppendValue(anchors->array, certificate);
+    CFRelease(certificate);
+    return 1;
 }
 
-static int64_t certInfo(void *directory, const char *name, uint64_t *device, uint64_t *inode) {
-    struct stat st;
-    if (fstatat(dirfd((DIR *)directory), name, &st, 0) != 0 || !S_ISREG(st.st_mode)) return -1;
-    *device = (uint64_t)st.st_dev;
-    *inode = (uint64_t)st.st_ino;
-    return st.st_size;
+int btrcAppleAnchorsCount(BtrcAppleAnchors anchors) { return anchors ? (int)CFArrayGetCount(anchors->array) : 0; }
+
+void btrcAppleAnchorsAppend(BtrcAppleAnchors target, BtrcAppleAnchors source, int limit) {
+    CFIndex count = CFArrayGetCount(source->array);
+    if (limit < 0) limit = 0;
+    if (count > (CFIndex)limit) count = (CFIndex)limit;
+    CFArrayAppendArray(target->array, source->array, CFRangeMake(0, count));
 }
 
-static void certClose(void *directory) { closedir((DIR *)directory); }
+CFArrayRef btrcAppleAnchorsArray(BtrcAppleAnchors anchors) { return anchors->array; }
 
-static void *anchorCreate(void) {
-    return CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+void btrcAppleAnchorsRelease(BtrcAppleAnchors anchors) {
+    if (!anchors) return;
+    CFRelease(anchors->array);
+    free(anchors);
 }
 
-static int anchorCount(void *array) { return (int)CFArrayGetCount((CFArrayRef)array); }
+struct BtrcURLSessionResultStorage {
+    void *body;
+};
 
-static void anchorAppend(void *target, void *source, int count) {
-    CFArrayAppendArray((CFMutableArrayRef)target, (CFArrayRef)source, CFRangeMake(0, count));
+BtrcURLSessionResult btrcURLSessionCreate(void) { return calloc(1, sizeof(struct BtrcURLSessionResultStorage)); }
+
+const void *btrcURLSessionBody(BtrcURLSessionResult result) {
+    return result && result->body ? ((__bridge NSData *)result->body).bytes : NULL;
 }
 
-static void anchorRelease(void *array) { CFRelease(array); }
+int btrcURLSessionBodyLength(BtrcURLSessionResult result) {
+    return result && result->body ? (int)((__bridge NSData *)result->body).length : 0;
+}
 
-#include "URLSessionPolicy.generated.h"
+void btrcURLSessionRelease(BtrcURLSessionResult result) {
+    if (!result) return;
+    if (result->body) {
+#if __has_feature(objc_arc)
+        NSData *body = (__bridge_transfer NSData *)result->body;
+        (void)body;
+#else
+        [(NSData *)result->body release];
+#endif
+    }
+    free(result);
+}
 
 /* Each request owns a serial delegate queue. Only that queue writes the result
  * until completion signals the waiting caller. NSURLSession retains its
@@ -61,20 +86,26 @@ static void anchorRelease(void *array) { CFRelease(array); }
 @public
     dispatch_semaphore_t finished;
     CFArrayRef trustAnchors;
-    URLResponseBody responseBody;
+    NSMutableData *body;
+    int status;
+    int error;
+    int limit;
 }
 @end
 
 @implementation BTRCURLSessionResponse
 - (instancetype)init {
     self = [super init];
-    if (self) finished = dispatch_semaphore_create(0);
+    if (self) {
+        finished = dispatch_semaphore_create(0);
+        body = [[NSMutableData alloc] init];
+    }
     return self;
 }
 - (void)dealloc {
-    free(responseBody.bytes);
     if (trustAnchors) CFRelease(trustAnchors);
 #if !__has_feature(objc_arc)
+    [body release];
     dispatch_release(finished);
     [super dealloc];
 #endif
@@ -102,16 +133,22 @@ didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSe
     (void)session;
     (void)task;
     if (![response isKindOfClass:[NSHTTPURLResponse class]]) {
-        responseBody.error = -4;
+        error = -4;
         completion(NSURLSessionResponseCancel);
         return;
     }
-    responseBody.status = (int)((NSHTTPURLResponse *)response).statusCode;
+    status = (int)((NSHTTPURLResponse *)response).statusCode;
     completion(NSURLSessionResponseAllow);
 }
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
     (void)session;
-    if (!responseAppend(&responseBody, data.bytes, data.length)) [task cancel];
+    if (error != 0) return;
+    if (data.length > (NSUInteger)limit - body.length) {
+        error = -2;
+        [task cancel];
+        return;
+    }
+    [body appendData:data];
 }
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
 willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)redirect
@@ -125,83 +162,18 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLReques
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)problem {
     (void)session;
     (void)task;
-    if (!responseBody.error && problem) {
-        responseBody.error = [problem.domain isEqualToString:NSURLErrorDomain] && problem.code == NSURLErrorTimedOut ? -1 : -4;
+    if (!error && problem) {
+        error = [problem.domain isEqualToString:NSURLErrorDomain] && problem.code == NSURLErrorTimedOut ? -1 : -4;
     }
     dispatch_semaphore_signal(finished);
 }
 @end
 
-@interface BTRCTrustLoadBox : NSObject {
-@public
-    CFArrayRef anchors;
-}
-@end
-
-@implementation BTRCTrustLoadBox
-- (void)dealloc {
-    if (anchors) CFRelease(anchors);
-#if !__has_feature(objc_arc)
-    [super dealloc];
-#endif
-}
-@end
-
-/* A CA file or directory can live on a stalled network mount. Bound
- * outstanding reads and share the request deadline with this preflight. A
- * copied block retains its box and paths even if the caller times out. */
-int btrcAppleLoadTrustStore(const char *bundlePath, const char *certDirPath,
-                            long long remainingMs, void **anchorsOut) {
-    *anchorsOut = NULL;
-    int hasBundle = bundlePath && *bundlePath;
-    int hasDir = certDirPath && *certDirPath;
-    if (!hasBundle && !hasDir) return 0;
-    if (remainingMs <= 0) return -1;
+int btrcURLSessionRun(BtrcURLSessionResult answer, const char *method, const char *url, const char *headers,
+                      const unsigned char *body, int length, int timeoutSeconds, int limit,
+                      const char *proxyHost, int proxyPort, BtrcAppleAnchors _Nullable anchors) {
+    if (!answer || answer->body) return -4;
     @autoreleasepool {
-        NSString *bundle = hasBundle ? [NSString stringWithUTF8String:bundlePath] : @"";
-        NSString *certDir = hasDir ? [NSString stringWithUTF8String:certDirPath] : @"";
-        if (!bundle || !certDir) return -5;
-
-        dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, remainingMs * NSEC_PER_MSEC);
-        static dispatch_semaphore_t slots;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{ slots = dispatch_semaphore_create(4); });
-        if (dispatch_semaphore_wait(slots, deadline)) return -1;
-
-        BTRCTrustLoadBox *box = [[BTRCTrustLoadBox alloc] init];
-        dispatch_group_t group = dispatch_group_create();
-        dispatch_group_async(group, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-            box->anchors = readTrustStoreSync(hasBundle ? bundle.UTF8String : "", hasDir ? certDir.UTF8String : "");
-            dispatch_semaphore_signal(slots);
-        });
-        long timedOut = dispatch_group_wait(group, deadline);
-#if !__has_feature(objc_arc)
-        dispatch_release(group);
-#endif
-        int status;
-        if (timedOut) {
-            status = -1;
-        } else if (box->anchors) {
-            *anchorsOut = (void *)box->anchors;
-            box->anchors = NULL;
-            status = 0;
-        } else {
-            status = -5;
-        }
-#if !__has_feature(objc_arc)
-        [box release];
-#endif
-        return status;
-    }
-}
-
-int btrcURLSessionRequestWithTrust(const char *method, const char *url, const char *headers, const char *body, int length,
-                                   int timeoutSeconds, int limit, const char *proxyHost, int proxyPort,
-                                   const char *bundle, const char *certDir, char **received, int *receivedLength) {
-    *received = NULL;
-    *receivedLength = 0;
-    @autoreleasepool {
-        int64_t totalMs = (int64_t)timeoutSeconds * 1000LL;
         dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeoutSeconds * NSEC_PER_SEC);
         NSURL *address = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
         if (!address) return -4;
@@ -250,18 +222,8 @@ int btrcURLSessionRequestWithTrust(const char *method, const char *url, const ch
         config.URLCredentialStorage = nil;
         config.HTTPCookieStorage = nil;
         BTRCURLSessionResponse *result = [[BTRCURLSessionResponse alloc] init];
-        result->responseBody.limit = limit;
-        if ((bundle && *bundle) || (certDir && *certDir)) {
-            void *anchors = NULL;
-            int status = btrcAppleLoadTrustStore(bundle, certDir, totalMs, &anchors);
-            if (status) {
-#if !__has_feature(objc_arc)
-                [result release];
-#endif
-                return status;
-            }
-            result->trustAnchors = (CFArrayRef)anchors;
-        }
+        result->limit = limit;
+        if (anchors) result->trustAnchors = (CFArrayRef)CFRetain(btrcAppleAnchorsArray(anchors));
         NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:result delegateQueue:nil];
         NSURLSessionDataTask *task = [session dataTaskWithRequest:request];
         [task resume];
@@ -270,7 +232,14 @@ int btrcURLSessionRequestWithTrust(const char *method, const char *url, const ch
             status = -1;
             [session invalidateAndCancel];
         } else {
-            status = responseTake(&result->responseBody, received, receivedLength);
+            status = result->error ? result->error : result->status;
+            if (!result->error && result->status > 0) {
+#if __has_feature(objc_arc)
+                answer->body = (__bridge_retained void *)result->body;
+#else
+                answer->body = [result->body retain];
+#endif
+            }
             [session finishTasksAndInvalidate];
         }
 #if !__has_feature(objc_arc)
@@ -280,26 +249,34 @@ int btrcURLSessionRequestWithTrust(const char *method, const char *url, const ch
     }
 }
 
-int btrcURLSessionRequest(const char *method, const char *url, const char *headers, const char *body, int length,
-                          int timeoutSeconds, int limit, const char *proxyHost, int proxyPort, const char *bundle, char **received, int *receivedLength) {
-    return btrcURLSessionRequestWithTrust(method, url, headers, body, length, timeoutSeconds, limit,
-                                          proxyHost, proxyPort, bundle, "", received, receivedLength);
+struct BtrcAppleProxyStorage {
+    const char *scheme;
+    char *host;
+    int port;
+};
+
+const char *btrcAppleProxyScheme(BtrcAppleProxy proxy) { return proxy->scheme; }
+const char *btrcAppleProxyHost(BtrcAppleProxy proxy) { return proxy->host; }
+int btrcAppleProxyPort(BtrcAppleProxy proxy) { return proxy->port; }
+
+void btrcAppleProxyRelease(BtrcAppleProxy proxy) {
+    if (!proxy) return;
+    free(proxy->host);
+    free(proxy);
 }
 
-int btrcAppleSystemProxy(const char *url, char **proxyOut, int *proxyLength) {
-    if (proxyOut != NULL) { *proxyOut = NULL; }
-    if (proxyLength != NULL) { *proxyLength = 0; }
-    if (url == NULL || url[0] == '\0' || proxyOut == NULL || proxyLength == NULL) { return 0; }
+BtrcAppleProxy btrcAppleSystemProxy(const char *url) {
+    if (url == NULL || url[0] == '\0') { return NULL; }
     @autoreleasepool {
         NSString *urlString = [NSString stringWithUTF8String:url];
         NSURL *target = urlString ? [NSURL URLWithString:urlString] : nil;
-        if (!target) { return 0; }
+        if (!target) { return NULL; }
         CFDictionaryRef settings = CFNetworkCopySystemProxySettings();
-        if (settings == NULL) { return 0; }
+        if (settings == NULL) { return NULL; }
         CFArrayRef proxies = CFNetworkCopyProxiesForURL((__bridge CFURLRef)target, settings);
         CFRelease(settings);
-        if (proxies == NULL) { return 0; }
-        int found = 0;
+        if (proxies == NULL) { return NULL; }
+        BtrcAppleProxy found = NULL;
         CFIndex count = CFArrayGetCount(proxies);
         for (CFIndex i = 0; i < count; i++) {
             CFDictionaryRef entry = (CFDictionaryRef)CFArrayGetValueAtIndex(proxies, i);
@@ -314,12 +291,19 @@ int btrcAppleSystemProxy(const char *url, char **proxyOut, int *proxyLength) {
             CFStringRef hostRef = (CFStringRef)CFDictionaryGetValue(entry, kCFProxyHostNameKey);
             CFNumberRef portRef = (CFNumberRef)CFDictionaryGetValue(entry, kCFProxyPortNumberKey);
             if (hostRef == NULL || portRef == NULL) { continue; }
-            NSString *hostStr = (__bridge NSString *)hostRef;
-            int portVal = 0;
-            if (!CFNumberGetValue(portRef, kCFNumberIntType, &portVal)) { continue; }
-            int status = proxyAddress(scheme, hostStr.UTF8String, portVal, proxyOut, proxyLength);
-            if (status == 0) { continue; }
-            found = status > 0;
+            const char *host = ((__bridge NSString *)hostRef).UTF8String;
+            int port = 0;
+            if (host == NULL || !CFNumberGetValue(portRef, kCFNumberIntType, &port) || port <= 0 || port > 65535) { continue; }
+            found = calloc(1, sizeof(*found));
+            if (found) {
+                found->scheme = scheme;
+                found->host = strdup(host);
+                found->port = port;
+                if (!found->host) {
+                    free(found);
+                    found = NULL;
+                }
+            }
             break;
         }
         CFRelease(proxies);

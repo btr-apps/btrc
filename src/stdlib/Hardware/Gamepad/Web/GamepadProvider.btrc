@@ -1,0 +1,378 @@
+/* GamepadHub on the web: the Gamepad API's pads, read by polling
+ * `navigator.getGamepads()` once per update on the page's main thread. A pad
+ * counts while it is connected and uses the standard mapping. Its first 18
+ * buttons are in the standard order and its first four axes are the sticks.
+ * An index whose pad changes identity reports a disconnect and then a new
+ * connection, with buttons already held at arrival taken as the start state. */
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
+import Library.Hardware.Gamepad.GamepadTypes;
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+
+/// How many indices of the browser's list are read.
+const int WEB_PAD_SLOTS = 16;
+/// The standard mapping's buttons this provider reads.
+const int WEB_PAD_BUTTONS = 18;
+/// The longest name kept, in UTF-8 bytes.
+const int WEB_PAD_NAME_BYTES = 127;
+
+/// What the last poll read at one index of the browser's list.
+class WebPadSlot {
+	/// 0 while empty, else a number no other connection in this process had.
+	public long long serial = 0LL;
+	public string name = "";
+	public int vendor = 0;
+	public int product = 0;
+	public unsigned long long controls = 0ULL;
+	public bool rumble = false;
+	public GamepadState state = GamepadState();
+
+	public WebPadSlot() {}
+
+	public void clear() {
+		self.serial = 0LL;
+		self.name = "";
+		self.vendor = 0;
+		self.product = 0;
+		self.controls = 0ULL;
+		self.rumble = false;
+		self.state = GamepadState();
+	}
+}
+
+/// One pad the hub has reported, tied to the slot and connection it came from.
+class WebPad {
+	public int id;
+	public int slot;
+	public long long serial;
+	public GamepadInfo info;
+	public GamepadState state;
+
+	public WebPad(int id, int slot, long long serial, GamepadInfo info, GamepadState state) {
+		self.id = id;
+		self.slot = slot;
+		self.serial = serial;
+		self.info = info;
+		self.state = state;
+	}
+}
+
+/// Turns the Gamepad API's values into the stdlib's numbering.
+class WebPadLayout {
+	/// The browser puts the stick clicks and the d-pad before Guide, which is
+	/// its button 16; 17 is the extra button. Every other number matches
+	/// `GamepadButton`.
+	class int button(int index) {
+		if (index < GAMEPAD_BUTTON_GUIDE || index == GAMEPAD_BUTTON_MISC) { return index; }
+		return index == 16 ? GAMEPAD_BUTTON_GUIDE : index + 1;
+	}
+
+	/// A `GamepadButton` entry's value, or the number an old browser lists in
+	/// its place. A pressed button that reports no travel counts as fully down.
+	class double buttonValue(JSRef? entry) {
+		if (entry == null) { return 0.0; }
+		double value = 0.0;
+		bool pressed = false;
+		if (entry.type() == JS_OBJECT) {
+			value = entry.number("value");
+			pressed = entry.flag("pressed");
+		} else {
+			value = entry.asNumber();
+		}
+		if (value != value) { value = 0.0; }
+		return pressed && value == 0.0 ? 1.0 : value;
+	}
+
+	class float stick(double value) {
+		if (!Math.isFinite(value)) { return 0.0f; }
+		return value < -1.0 ? -1.0f : (value > 1.0 ? 1.0f : (float)value);
+	}
+
+	class float travel(double value) {
+		if (!(value > 0.0)) { return 0.0f; }
+		return value > 1.0 ? 1.0f : (float)value;
+	}
+
+	/// The `length` of an array-like value, or 0.
+	class int length(JSRef? values) {
+		if (values == null) { return 0; }
+		double length = values.number("length");
+		return Math.isFinite(length) && length > 0.0 ? (int)length : 0;
+	}
+
+	/// `text` cut to at most `limit` bytes without splitting a UTF-8 sequence.
+	class string cut(string text, int limit) {
+		var bytes = Bytes.fromString(text);
+		if (bytes.length <= limit) { return text; }
+		int length = limit;
+		while (length > 0 && (bytes.get(length) & 0xC0) == 0x80) { length--; }
+		return Strings.fromSpan(bytes.asConstSpan().sliceOrEmpty((size_t)0, (size_t)length));
+	}
+
+	/// The USB vendor (field 0) or product (field 1) in a pad's id: Chrome
+	/// writes "Vendor: 045e Product: 028e", Firefox starts with "045e-028e-".
+	/// 0 when the id tells neither.
+	class int idNumber(string id, int field) {
+		string lower = id.toLower();
+		int at = lower.indexOf("vendor:");
+		while (at >= 0) {
+			int vendorAt = WebPadLayout.spaces(lower, at + 7);
+			int vendor = WebPadLayout.hex4(lower, vendorAt);
+			int after = vendorAt + 4;
+			int label = WebPadLayout.spaces(lower, after);
+			if (vendor >= 0 && label > after && label + 8 <= lower.length && lower.substring(label, 8) == "product:") {
+				int product = WebPadLayout.hex4(lower, WebPadLayout.spaces(lower, label + 8));
+				if (product >= 0) { return field == 0 ? vendor : product; }
+			}
+			at = lower.find("vendor:", at + 1);
+		}
+		if (lower.length >= 10 && lower.charAt(4) == '-' && lower.charAt(9) == '-') {
+			int vendor = WebPadLayout.hex4(lower, 0);
+			int product = WebPadLayout.hex4(lower, 5);
+			if (vendor >= 0 && product >= 0) { return field == 0 ? vendor : product; }
+		}
+		return 0;
+	}
+
+	private class int spaces(string text, int at) {
+		int index = at;
+		while (index < text.length && text.charAt(index) == ' ') { index++; }
+		return index;
+	}
+
+	private class int hex4(string text, int at) {
+		if (at < 0 || at + 4 > text.length) { return -1; }
+		int value = 0;
+		for (int index = at; index < at + 4; index++) {
+			char digit = text.charAt(index);
+			int nibble = -1;
+			if (digit >= '0' && digit <= '9') { nibble = (int)digit - (int)'0'; }
+			if (digit >= 'a' && digit <= 'f') { nibble = (int)digit - (int)'a' + 10; }
+			if (nibble < 0) { return -1; }
+			value = value * 16 + nibble;
+		}
+		return value;
+	}
+}
+
+/// Swallows the outcome of `playEffect`, so a refused effect is not reported
+/// as unhandled.
+class WebPadDiscard implements IJSReceiver {
+	private class int _channel = 0;
+
+	public WebPadDiscard() {}
+
+	class void settle(JSRef promise) {
+		if (WebPadDiscard._channel == 0) { WebPadDiscard._channel = JSHost.open(WebPadDiscard()); }
+		JSHost.settle(promise, WebPadDiscard._channel);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) { return JS_HANDLED; }
+}
+
+class GamepadProvider {
+	private class long long _serials = 0LL;
+
+	private Vector<WebPadSlot> _slots;
+	private Vector<WebPad> _pads;
+	private JSRef? _navigator;
+	private int _nextId;
+	private bool _started;
+
+	public GamepadProvider() {
+		self._slots = [];
+		for (int index = 0; index < WEB_PAD_SLOTS; index++) { self._slots.push(WebPadSlot()); }
+		self._pads = [];
+		self._navigator = null;
+		self._nextId = 1;
+		self._started = false;
+	}
+
+	/// A page without the Gamepad API lists no pads; that is not a failure.
+	public bool start() {
+		if (!self._started) {
+			self._navigator = JSRef.global().get("navigator");
+			self._started = true;
+		}
+		return true;
+	}
+
+	public void stop() {
+		if (!self._started) { return; }
+		for pad in self._pads { self.rumbleSlot(pad.slot, 0.0f, 0.0f, 0); }
+		self._pads = [];
+		for slot in self._slots { slot.clear(); }
+		self._navigator = null;
+		self._started = false;
+	}
+
+	public string name() { return "Gamepad API"; }
+
+	/// `navigator.getGamepads()`, or null when the page has none or it throws.
+	private JSRef? snapshot() {
+		var navigator = self._navigator;
+		if (navigator == null || navigator.get("getGamepads") == null) { return null; }
+		return navigator.call("getGamepads").tryValue();
+	}
+
+	/// Reads every index into its slot, emptying the slots of indices with
+	/// no usable pad.
+	private void refresh() {
+		var pads = self.snapshot();
+		int listed = WebPadLayout.length(pads);
+		for (int index = 0; index < WEB_PAD_SLOTS; index++) {
+			var slot = self._slots.get(index);
+			JSRef? pad = null;
+			if (pads != null && index < listed) { pad = pads.at(index); }
+			if (pad == null || !pad.flag("connected") || pad.text("mapping") != "standard") {
+				if (slot.serial != 0LL) { slot.clear(); }
+				continue;
+			}
+			self.sample(pad, slot);
+		}
+	}
+
+	private void sample(JSRef pad, WebPadSlot slot) {
+		string id = pad.text("id") ?? "";
+		string identity = WebPadLayout.cut(id, WEB_PAD_NAME_BYTES);
+		if (slot.serial == 0LL || slot.name != identity) {
+			slot.clear();
+			GamepadProvider._serials++;
+			slot.serial = GamepadProvider._serials;
+			slot.name = identity;
+			slot.vendor = WebPadLayout.idNumber(id, 0);
+			slot.product = WebPadLayout.idNumber(id, 1);
+		}
+		var buttons = pad.get("buttons") ?? JSRef.newArray();
+		int count = WebPadLayout.length(buttons);
+		if (count > WEB_PAD_BUTTONS) { count = WEB_PAD_BUTTONS; }
+		unsigned long long controls = 0ULL;
+		unsigned long long held = 0ULL;
+		double leftTrigger = 0.0;
+		double rightTrigger = 0.0;
+		for (int index = 0; index < count; index++) {
+			double value = WebPadLayout.buttonValue(buttons.at(index));
+			int number = WebPadLayout.button(index);
+			controls = controls | GamepadButtons.bit(number);
+			if (value >= 0.5) { held = held | GamepadButtons.bit(number); }
+			if (index == GAMEPAD_BUTTON_LEFT_TRIGGER) { leftTrigger = value; }
+			if (index == GAMEPAD_BUTTON_RIGHT_TRIGGER) { rightTrigger = value; }
+		}
+		slot.controls = controls;
+		var motor = pad.get("vibrationActuator");
+		var play = motor == null ? null : motor.get("playEffect");
+		slot.rumble = play != null && play.type() == JS_FUNCTION;
+		var state = slot.state;
+		for (int button = 0; button < GamepadButtons.count(); button++) { state.setButton(button, (held & GamepadButtons.bit(button)) != 0ULL); }
+		var axes = pad.get("axes");
+		// The browser's y axes grow downward.
+		state.setAxis(GAMEPAD_AXIS_LEFT_X, axes == null ? 0.0f : WebPadLayout.stick(axes.numberAt(0)));
+		state.setAxis(GAMEPAD_AXIS_LEFT_Y, axes == null ? 0.0f : -WebPadLayout.stick(axes.numberAt(1)));
+		state.setAxis(GAMEPAD_AXIS_RIGHT_X, axes == null ? 0.0f : WebPadLayout.stick(axes.numberAt(2)));
+		state.setAxis(GAMEPAD_AXIS_RIGHT_Y, axes == null ? 0.0f : -WebPadLayout.stick(axes.numberAt(3)));
+		state.setAxis(GAMEPAD_AXIS_LEFT_TRIGGER, WebPadLayout.travel(leftTrigger));
+		state.setAxis(GAMEPAD_AXIS_RIGHT_TRIGGER, WebPadLayout.travel(rightTrigger));
+	}
+
+	private GamepadInfo describe(int id, WebPadSlot slot) {
+		GamepadInfo info = GamepadInfo(id, slot.name, slot.vendor, slot.product, self.name(), "");
+		info.setCapabilities(slot.controls, 0x3F, slot.rumble, false, false);
+		return info;
+	}
+
+	/* Departures first, then arrivals, then what the remaining pads did. A
+	 * pad that arrives is seeded with its state at that moment, so buttons
+	 * already held are not reported as presses. */
+	public void update(Vector<GamepadEvent> events) {
+		if (!self._started) { return; }
+		self.refresh();
+		Vector<WebPad> staying = [];
+		for pad in self._pads {
+			if (self._slots.get(pad.slot).serial == pad.serial) {
+				staying.push(pad);
+				continue;
+			}
+			pad.state.letGo(pad.id, events);
+			events.push(GamepadEvent(GAMEPAD_EVENT_DISCONNECTED, pad.id, 0, 0.0f));
+		}
+		self._pads = staying;
+		for (int index = 0; index < WEB_PAD_SLOTS; index++) {
+			var slot = self._slots.get(index);
+			if (slot.serial == 0LL) { continue; }
+			bool known = false;
+			for pad in self._pads {
+				if (pad.slot == index) { known = true; }
+			}
+			if (known) { continue; }
+			int id = self._nextId;
+			self._nextId++;
+			self._pads.push(WebPad(id, index, slot.serial, self.describe(id, slot), slot.state.copy()));
+			events.push(GamepadEvent(GAMEPAD_EVENT_CONNECTED, id, 0, 0.0f));
+		}
+		for pad in self._pads { pad.state.moveTo(self._slots.get(pad.slot).state, pad.id, events); }
+	}
+
+	/* Whether the slot still holds the connection this pad was listed from. */
+	private bool present(WebPad pad) { return self._slots.get(pad.slot).serial == pad.serial; }
+
+	private WebPad? find(int pad) {
+		for candidate in self._pads {
+			if (candidate.id == pad) { return candidate; }
+		}
+		return null;
+	}
+
+	public GamepadInfo? info(int pad) {
+		WebPad? found = self.find(pad);
+		return found == null ? null : found.info;
+	}
+
+	public GamepadState? state(int pad) {
+		WebPad? found = self.find(pad);
+		return found == null ? null : found.state;
+	}
+
+	public bool rumble(int pad, float low, float high, int milliseconds) {
+		WebPad? found = self.find(pad);
+		if (found == null || !self.present(found)) { return false; }
+		return self.rumbleSlot(found.slot, low, high, milliseconds);
+	}
+
+	/// Plays a dual-rumble effect, or with zero strengths or no duration
+	/// stops the motors. False when the pad has none or the browser refuses.
+	private bool rumbleSlot(int index, float low, float high, int milliseconds) {
+		var slot = self._slots.get(index);
+		if (slot.serial == 0LL || !slot.rumble) { return false; }
+		int duration = milliseconds > 0 && (low > 0.0f || high > 0.0f) ? milliseconds : 0;
+		try {
+			var pads = self.snapshot();
+			var pad = pads == null ? null : pads.at(index);
+			var motor = pad == null ? null : pad.get("vibrationActuator");
+			var play = motor == null ? null : motor.get("playEffect");
+			if (motor == null || play == null || play.type() != JS_FUNCTION) { return false; }
+			var reset = motor.get("reset");
+			if (duration <= 0 && reset != null && reset.type() == JS_FUNCTION) {
+				motor.call("reset").run();
+				return true;
+			}
+			var effect = JSRef.newObject();
+			effect.setNumber("startDelay", 0.0);
+			effect.setNumber("duration", (double)duration);
+			effect.setNumber("strongMagnitude", duration <= 0 ? 0.0 : (double)WebPadLayout.travel((double)low));
+			effect.setNumber("weakMagnitude", duration <= 0 ? 0.0 : (double)WebPadLayout.travel((double)high));
+			var playing = motor.call("playEffect").text("dual-rumble").ref(effect).value();
+			if (playing != null && playing.has("then")) { WebPadDiscard.settle(playing); }
+		} catch (string error) {
+			return false;
+		}
+		return true;
+	}
+
+	/// The Gamepad API reports no battery.
+	public GamepadBattery? battery(int pad) { return null; }
+
+	public bool setExclusive(int pad, bool exclusive) { return false; }
+}

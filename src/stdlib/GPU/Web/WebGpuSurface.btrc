@@ -1,0 +1,183 @@
+//! A `<canvas>` as a GPU surface, found by its CSS selector.
+//!
+//! A canvas hands out its texture for the current frame with
+//! `getCurrentTexture`, and that texture is only good until the browser
+//! presents. So the frame texture a surface lends is resolved when the batch
+//! that draws to it is encoded, and a present records nothing: the browser
+//! shows the canvas when the task that submitted the batch ends. A canvas
+//! presents with the compositor, so there is no immediate mode, and it has
+//! no Rec. 2020 color space.
+
+import Library.Interop.Web.JSRef;
+import ./GpuBackend.btrc;
+import ./WebGpuNames.btrc;
+import ./WebGpuDevice.btrc;
+
+class WebGpuSurface {
+	public WebGpuDevice device;
+	public JSRef canvas;
+	public JSRef context;
+	/// The texture every acquired frame lends, and its handle.
+	public WebGpuTexture frame;
+	public int frameHandle = 0;
+	/// Bit `1 << space` for each color space this browser's canvases take.
+	public int colorSpaces;
+	public int preferredFormat;
+	private GpuSurfaceFrame _current = GpuSurfaceFrame();
+
+	public WebGpuSurface(WebGpuDevice device, JSRef canvas, JSRef context, int preferredFormat) {
+		self.device = device;
+		self.canvas = canvas;
+		self.context = context;
+		self.preferredFormat = preferredFormat;
+		self.frame = WebGpuTexture(device, null, context, GPU_DRIVER_FORMAT_UNDEFINED, GPU_DRIVER_TEXTURE_2D, 0, 0, 1, 1, false, false);
+		self.colorSpaces = WebGpuSurface.canvasSpaces(device);
+	}
+
+	/// The canvas `selector` names, with a WebGPU context.
+	public static WebGpuSurface create(WebGpuDevice device, string selector) {
+		device.requireAlive(GPU_DRIVER_DEVICE_LOST);
+		JSRef? canvas = null;
+		try {
+			canvas = JSRef.global().require("document").call("querySelector").text(selector).value();
+		} catch (string error) {
+			canvas = null;
+		}
+		if (canvas == null || canvas.get("getContext")?.type() != JS_FUNCTION) {
+			throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, f"WebGPU: no canvas matches the selector {selector}");
+		}
+		var context = canvas.call("getContext").text("webgpu").value();
+		if (context == null) {
+			throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, f"WebGPU: the canvas {selector} already draws with another context");
+		}
+		var preferred = JSRef.global().require("navigator").require("gpu").call("getPreferredCanvasFormat").asText() ?? "";
+		return WebGpuSurface(device, canvas, context, WebGpuNames.formatOf(preferred));
+	}
+
+	/// The color spaces this browser's canvases take, as a mask of
+	/// `1 << BtrcGpuColorSpace`, probed once a device. Each is tried on a
+	/// canvas of its own, and the configuration is read back where the
+	/// browser allows that, so a setting the browser ignores does not count.
+	private static int canvasSpaces(WebGpuDevice device) {
+		if (device.canvasSpaces() >= 0) { return device.canvasSpaces(); }
+		int mask = (1 << GPU_DRIVER_COLOR_SPACE_DEFAULT) | (1 << GPU_DRIVER_COLOR_SPACE_SRGB);
+		var preferred = JSRef.global().require("navigator").require("gpu").call("getPreferredCanvasFormat").asText() ?? "bgra8unorm";
+		if (WebGpuSurface.accepts(device, preferred, "display-p3", false)) { mask |= 1 << GPU_DRIVER_COLOR_SPACE_DISPLAY_P3; }
+		if (WebGpuSurface.accepts(device, "rgba16float", "srgb-linear", true)) { mask |= 1 << GPU_DRIVER_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16; }
+		device.setCanvasSpaces(mask);
+		return mask;
+	}
+
+	private static bool accepts(WebGpuDevice device, string format, string colorSpace, bool extended) {
+		try {
+			var canvas = JSRef.global().require("document").call("createElement").text("canvas").object();
+			var context = canvas.call("getContext").text("webgpu").value();
+			if (context == null) { return false; }
+			var configuration = JSRef.newObject();
+			configuration.set("device", device.device);
+			configuration.setText("format", format);
+			configuration.setText("colorSpace", colorSpace);
+			if (extended) {
+				var toneMapping = JSRef.newObject();
+				toneMapping.setText("mode", "extended");
+				configuration.set("toneMapping", toneMapping);
+			}
+			context.call("configure").ref(configuration).run();
+			JSRef? applied = null;
+			if (context.get("getConfiguration")?.type() == JS_FUNCTION) { applied = context.call("getConfiguration").value(); }
+			context.call("unconfigure").run();
+			if (applied == null) { return !extended; }
+			if (applied.text("colorSpace") != colorSpace) { return false; }
+			if (!extended) { return true; }
+			var mapping = applied.get("toneMapping");
+			return mapping != null && mapping.text("mode") == "extended";
+		} catch (string error) {
+			return false;
+		}
+	}
+
+	/// A named color space is required. The legacy `extendedRange` flag is a
+	/// preference and falls back to the browser's ordinary canvas.
+	public void configure(GpuSurfaceConfiguration configuration) {
+		int space = configuration.colorSpace;
+		bool hdr = (self.colorSpaces & (1 << GPU_DRIVER_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16)) != 0;
+		if (space == GPU_DRIVER_COLOR_SPACE_REC2020) {
+			throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, "WebGPU: a canvas has no Rec. 2020 color space");
+		}
+		if (space == GPU_DRIVER_COLOR_SPACE_DISPLAY_P3 && (self.colorSpaces & (1 << GPU_DRIVER_COLOR_SPACE_DISPLAY_P3)) == 0) {
+			throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, "WebGPU: this browser's canvases do not take the display-p3 color space");
+		}
+		if (space == GPU_DRIVER_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16 && !hdr) {
+			throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, "WebGPU: this browser's canvases do not take linear float16 with extended tone mapping");
+		}
+		bool extended = space == GPU_DRIVER_COLOR_SPACE_EXTENDED_LINEAR_FLOAT16 || (space == GPU_DRIVER_COLOR_SPACE_DEFAULT && configuration.extendedRange && hdr);
+		int format = configuration.format;
+		if (format == GPU_DRIVER_FORMAT_UNDEFINED) { format = extended ? GPU_DRIVER_FORMAT_RGBA16_FLOAT : self.preferredFormat; }
+		if (format != GPU_DRIVER_FORMAT_RGBA16_FLOAT && (extended || (format != GPU_DRIVER_FORMAT_BGRA8_UNORM && format != GPU_DRIVER_FORMAT_RGBA8_UNORM))) {
+			throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, f"WebGPU: incompatible canvas format {format} for the requested color space");
+		}
+		self.device.requireAlive(GPU_DRIVER_DEVICE_LOST);
+		if ((int)self.canvas.number("width") != configuration.width) { self.canvas.setNumber("width", (double)configuration.width); }
+		if ((int)self.canvas.number("height") != configuration.height) { self.canvas.setNumber("height", (double)configuration.height); }
+		// Extended range is linear sRGB in 16-bit float: 1.0 is SDR white and
+		// the browser maps values above it to the display's headroom. A
+		// transparent canvas lets the page beneath it show through: its
+		// pixels are premultiplied, as the frames drawn into it are.
+		var description = JSRef.newObject();
+		description.set("device", self.device.device);
+		var name = WebGpuNames.format(format);
+		if (name != null) { description.setText("format", name); }
+		description.setText("alphaMode", configuration.transparent ? "premultiplied" : "opaque");
+		description.setNumber("usage", (double)(WEBGPU_TEXTURE_RENDER_ATTACHMENT | (configuration.readable ? WEBGPU_TEXTURE_COPY_SRC : 0)));
+		description.setText("colorSpace", extended ? "srgb-linear" : space == GPU_DRIVER_COLOR_SPACE_DISPLAY_P3 ? "display-p3" : "srgb");
+		if (extended) {
+			var toneMapping = JSRef.newObject();
+			toneMapping.setText("mode", "extended");
+			description.set("toneMapping", toneMapping);
+		}
+		try {
+			self.context.call("configure").ref(description).run();
+		} catch (string error) {
+			throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, f"WebGPU: the canvas refused the configuration: {error}");
+		}
+		self.frame.format = format;
+		self.frame.width = configuration.width;
+		self.frame.height = configuration.height;
+		var current = GpuSurfaceFrame();
+		current.texture = self.frameHandle;
+		current.width = configuration.width;
+		current.height = configuration.height;
+		current.format = format;
+		current.extendedRange = extended;
+		current.colorSpace = space;
+		current.presentMode = GPU_DRIVER_PRESENT_VSYNC;
+		self._current = current;
+	}
+
+	/// The frame to draw. A canvas resized since it was configured must be
+	/// configured again.
+	public GpuSurfaceFrame acquire() {
+		self.device.requireAlive(GPU_DRIVER_SURFACE_LOST);
+		int width = (int)self.canvas.number("width");
+		int height = (int)self.canvas.number("height");
+		if (self._current.width != width || self._current.height != height) {
+			throw GpuFailure.raise(GPU_DRIVER_SURFACE_OUTDATED, f"WebGPU: the canvas was resized to {width} x {height} after it was configured");
+		}
+		return self._current.copy();
+	}
+
+	/// What the browser's canvases accept, which does not depend on the
+	/// display: the browser converts a wide-gamut or extended canvas for
+	/// whatever display shows it. Every canvas takes premultiplied alpha.
+	public GpuSurfaceCapabilities capabilities() {
+		self.device.requireAlive(GPU_DRIVER_DEVICE_LOST);
+		var capabilities = GpuSurfaceCapabilities();
+		capabilities.colorSpaces = self.colorSpaces;
+		capabilities.transparent = true;
+		return capabilities;
+	}
+
+	public void destroy() {
+		self.context.call("unconfigure").tryRun();
+	}
+}

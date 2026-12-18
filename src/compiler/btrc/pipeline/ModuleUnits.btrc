@@ -1484,6 +1484,7 @@ class ModularHeaderIndex {
 				IRFunctionDecl copied = IRFunctionDecl(fd.name, fd.returnType, false);
 				for p in fd.params { copied.params.push(p); }
 				copied.cLinkage = fd.cLinkage;
+				copied.attributes = fd.attributes;
 				headerMod.functionDecls.push(copied);
 				provided.get(6).put(fd.name, true);
 			}

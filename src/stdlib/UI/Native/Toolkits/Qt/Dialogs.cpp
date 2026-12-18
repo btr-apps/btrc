@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 /* Alerts and file choosers: Qt's message box and input dialog, modal over
  * their window, and Qt's file dialog, which the platform theme shows as the
  * desktop's own chooser: KDE's on Plasma, the desktop portal's where Qt is

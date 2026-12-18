@@ -1,0 +1,12 @@
+//! Linux and Android TCP option names for the Unix socket provider.
+
+class TCPTuning {
+	/// The option that sets the keep-alive idle time in seconds.
+	class int keepIdleOption() { return (int)TCP_KEEPIDLE; }
+
+	/// The option that drops a connection whose data stays unacknowledged.
+	class int unacknowledgedOption() { return (int)TCP_USER_TIMEOUT; }
+
+	/// `TCP_USER_TIMEOUT` takes milliseconds.
+	class int unacknowledgedValue(int milliseconds) { return milliseconds; }
+}

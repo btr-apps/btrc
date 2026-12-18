@@ -1,67 +1,63 @@
-/* Winsock provider for UDPSocket. */
+/* Winsock provider for UDPSocket. Handles are tokens of the process's
+ * WinSocketRegistry. */
 
-import Library.Core.Text.Strings;
 import Library.Core.Time.Timer;
 import Library.Net.Sockets.Windows.TCPStreamProvider;
+import Library.Net.Sockets.Windows.WinSocketRegistry;
 
 class UDPSocketProvider {
 	class int bindAddress(long long addressHostOrder, int port, string addressText) {
-		int token = -1;
-		if (btrcWinSocketUdpOpen(btrcWinSocketDefaultRegistry(), addressHostOrder, port, &token) != 0) {
-			int failure = btrcWinSocketLastErrno();
-			throw f"Cannot bind UDP socket on {addressText}:{port}: {Strings.copy(strerror(failure))}";
-		}
+		int token = WinSocketRegistry.shared().open(addressHostOrder, port, WIN_SOCKET_DATAGRAM, 0, 0);
+		if (token < 0) { throw f"Cannot bind UDP socket on {addressText}:{port}: {WinSocketRegistry.describe(-token)}"; }
 		return token;
 	}
 
 	class int localPort(int descriptor) {
 		if (descriptor < 0) { return -1; }
-		return btrcWinSocketLocalPort(btrcWinSocketDefaultRegistry(), descriptor);
+		return WinSocketRegistry.shared().localPort(descriptor);
 	}
 
-	class bool setBroadcast(int descriptor, bool enabled) { return descriptor >= 0 && btrcWinSocketSetBroadcast(btrcWinSocketDefaultRegistry(), descriptor, enabled ? 1 : 0) == 0; }
+	class bool setBroadcast(int descriptor, bool enabled) { return descriptor >= 0 && WinSocketRegistry.shared().option(descriptor, SO_BROADCAST, enabled ? 1 : 0) == 0; }
 
-	class int sendTo(int descriptor, char* data, int length, long long addressHostOrder, int port, long long deadline) {
-		if (descriptor < 0 || length < 0 || port < 0 || port > 65535) { return -1; }
+	class int sendTo(int descriptor, Span<const uint8_t> data, long long addressHostOrder, int port, long long deadline) {
+		if (descriptor < 0 || port < 0 || port > 65535) { return -1; }
+		var registry = WinSocketRegistry.shared();
 		while (true) {
-			int sent = 0;
-			int status = btrcWinSocketSendTo(btrcWinSocketDefaultRegistry(), descriptor, data, length, addressHostOrder, port, &sent);
-			if (status == 0) { return sent; }
-			if (status < 0) { return -1; }
-			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, 4, deadline)) { return -1; }
+			int sent = registry.sendTo(descriptor, data, addressHostOrder, port);
+			if (sent >= 0) { return sent; }
+			if (sent != WIN_SOCKET_WOULD_BLOCK) { return -1; }
+			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, WIN_SOCKET_WRITABLE, deadline)) { return -1; }
 		}
 		return -1;
 	}
 
-	class int recvFrom(int descriptor, char* buffer, int capacity, long long deadline, long long* peerHostOrder, int* peerPort) {
-		if (descriptor < 0 || capacity <= 0) { return -1; }
+	class int recvFrom(int descriptor, Span<uint8_t> buffer, long long deadline, Span<long long> peer) {
+		if (descriptor < 0 || buffer.length == 0) { return -1; }
+		var registry = WinSocketRegistry.shared();
 		while (true) {
-			int received = 0;
-			int status = btrcWinSocketRecvFrom(btrcWinSocketDefaultRegistry(), descriptor, buffer, capacity, &received, peerHostOrder, peerPort);
-			if (status == 0) { return received; }
-			if (status < 0) { return -1; }
-			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, 1, deadline)) { return -1; }
+			int received = registry.receiveFrom(descriptor, buffer, peer);
+			if (received >= 0) { return received; }
+			if (received != WIN_SOCKET_WOULD_BLOCK) { return -1; }
+			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, WIN_SOCKET_READABLE, deadline)) { return -1; }
 		}
 		return -1;
 	}
 
-	class int trySendTo(int descriptor, char* data, int length, long long addressHostOrder, int port) {
-		if (descriptor < 0 || length < 0 || port <= 0 || port > 65535) { return -2; }
-		int sent = 0;
-		int status = btrcWinSocketSendTo(btrcWinSocketDefaultRegistry(), descriptor, data, length, addressHostOrder, port, &sent);
-		if (status == 0) { return sent; }
-		return status > 0 ? -1 : -2;
+	class int trySendTo(int descriptor, Span<const uint8_t> data, long long addressHostOrder, int port) {
+		if (descriptor < 0 || port <= 0 || port > 65535) { return -2; }
+		int sent = WinSocketRegistry.shared().sendTo(descriptor, data, addressHostOrder, port);
+		if (sent >= 0) { return sent; }
+		return sent == WIN_SOCKET_WOULD_BLOCK ? -1 : -2;
 	}
 
-	class int tryRecvFrom(int descriptor, char* buffer, int capacity, long long* peerHostOrder, int* peerPort) {
-		if (descriptor < 0 || capacity <= 0) { return -2; }
-		int received = 0;
-		int status = btrcWinSocketRecvFrom(btrcWinSocketDefaultRegistry(), descriptor, buffer, capacity, &received, peerHostOrder, peerPort);
-		if (status == 0) { return received; }
-		return status > 0 ? -1 : -2;
+	class int tryRecvFrom(int descriptor, Span<uint8_t> buffer, Span<long long> peer) {
+		if (descriptor < 0 || buffer.length == 0) { return -2; }
+		int received = WinSocketRegistry.shared().receiveFrom(descriptor, buffer, peer);
+		if (received >= 0) { return received; }
+		return received == WIN_SOCKET_WOULD_BLOCK ? -1 : -2;
 	}
 
 	class void close(int descriptor) {
-		if (descriptor >= 0) { btrcWinSocketClose(btrcWinSocketDefaultRegistry(), descriptor); }
+		if (descriptor >= 0) { WinSocketRegistry.shared().close(descriptor); }
 	}
 }

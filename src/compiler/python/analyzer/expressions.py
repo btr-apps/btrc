@@ -22,6 +22,7 @@ from src.compiler.python.analyzer.types import (
 from src.compiler.python.analyzer.unsafe import check_call, raw_value, require_raw
 from src.compiler.python.frontend.native.models import NativeHeaderSource
 from src.compiler.python.lexer.lexer import LiteralDecoder
+from src.compiler.python.runtime import primitives
 from src.compiler.python.syntax.ast.generated import (
     AssignExpr,
     BinaryExpr,
@@ -3870,6 +3871,16 @@ class ExpressionAnalyzer:
             elif not call_target:
                 self.session.error(
                     f"Instance method 'Atomic.{expr.field}' cannot be used as a value without a call",
+                    expr.line,
+                    expr.col,
+                )
+            return
+        primitive = primitives.receiver_base(canonical_obj) if self.session.runtime_primitives else None
+        if primitive is not None:
+            # Runtime primitive members are operations, never stored values.
+            if not call_target:
+                self.session.error(
+                    f"Runtime primitive method '{primitive}.{expr.field}' cannot be used as a value without a call",
                     expr.line,
                     expr.col,
                 )

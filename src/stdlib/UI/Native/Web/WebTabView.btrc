@@ -1,4 +1,4 @@
-//! A browser tab view (`WebDomViews.h`): a `role="tablist"` over `role="tabpanel"` pages, each page a host for views.
+//! A browser tab view: a `role="tablist"` over `role="tabpanel"` pages, each page a host for views.
 
 import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
@@ -6,13 +6,15 @@ import Library.UI.Native.CompositeEvents;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.ITabView;
 import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebTabsElement;
 import Library.UI.Native.Web.WebView;
 
-/// One tab: the caller's id, the number `WebDomViews.h` knows it by and its page's host.
+/// One tab: the caller's id, the number the page knows it by and its page's host.
 class WebTabPage {
 	/// The caller's id of the tab.
 	public string id;
-	/// The tab's number for `WebDomViews.h`.
+	/// The tab's number on the page.
 	public int number;
 	/// The host of the tab's page.
 	public WebHostPane pane;
@@ -28,6 +30,7 @@ class WebTabPage {
 /// A tab view placed like any other view. Its pages belong to it: a
 /// container finds their views through it, and closing it closes them.
 class WebTabView extends WebDomView implements ITabView, IWebComposite {
+	private WebTabsElement? _tabs;
 	private Vector<WebTabPage> _pages;
 	private int _nextNumber;
 	private string? _selected;
@@ -38,14 +41,15 @@ class WebTabView extends WebDomView implements ITabView, IWebComposite {
 
 	/// A tab view, or null when the page made none.
 	class WebTabView? create(TabViewStyle style) {
-		int view = btrcWebDomTabsCreate(style == TAB_VIEW_PAGES ? 1 : 0);
-		if (view <= 0) { return null; }
-		return WebTabView(view);
+		var tabs = WebTabsElement.create(style == TAB_VIEW_PAGES ? 1 : 0);
+		if (tabs == null) { return null; }
+		return WebTabView(tabs);
 	}
 
-	/// Wraps the tab view element `view`, which `WebDomViews.c` owns.
-	public WebTabView(int view) {
-		self.adoptBorrowedElement(view);
+	/// Wraps `tabs`, which owns its element.
+	public WebTabView(WebTabsElement tabs) {
+		self.adoptBorrowedElement(tabs.element());
+		self._tabs = tabs;
 		self._pages = [];
 		self._nextNumber = 1;
 		self._selected = null;
@@ -58,9 +62,11 @@ class WebTabView extends WebDomView implements ITabView, IWebComposite {
 	/// Hands one event to one handler.
 	class void deliver(ITabViewHandler handler, TabViewEvent event) { handler.tabViewEvent(event); }
 
-	private int view() {
+	private WebTabsElement view() {
 		self.requireOpen();
-		return self.elementId();
+		var tabs = self._tabs;
+		if (tabs == null) { throw "The tab view is closed"; }
+		return tabs;
 	}
 
 	private int indexOf(string tabId) {
@@ -93,7 +99,7 @@ class WebTabView extends WebDomView implements ITabView, IWebComposite {
 		if (index < 0 || index > self._pages.length) { throw "The tab index is out of range"; }
 		if (self._nextNumber == 2147483647) { throw "Tab numbers are exhausted"; }
 		int number = self._nextNumber++;
-		var pane = WebHostPane(btrcWebDomTabsInsert(view, index, number, label, symbol, closable));
+		var pane = WebHostPane(view.insert(index, number, label, symbol, closable));
 		self._pages.insert(index, WebTabPage(tabId, number, pane));
 		if (self._selected == null) { self._selected = tabId; }
 		return pane;
@@ -107,7 +113,7 @@ class WebTabView extends WebDomView implements ITabView, IWebComposite {
 		page.pane.detachAll();
 		page.pane.closePane();
 		self._pages.remove(at);
-		btrcWebDomTabsRemove(view, page.number);
+		view.remove(page.number);
 		var selected = self._selected;
 		if (selected != null && selected == tabId) {
 			self._selected = self._pages.isEmpty() ? null : self._pages.get(at < self._pages.length ? at : self._pages.length - 1).id;
@@ -118,7 +124,7 @@ class WebTabView extends WebDomView implements ITabView, IWebComposite {
 	public void selectTab(string tabId) {
 		var view = self.view();
 		var page = self.page(tabId);
-		btrcWebDomTabsSelect(view, page.number);
+		view.select(page.number);
 		self._selected = tabId;
 	}
 
@@ -128,11 +134,11 @@ class WebTabView extends WebDomView implements ITabView, IWebComposite {
 	/// Replaces a tab's label.
 	public void setTabLabel(string tabId, string label) {
 		var view = self.view();
-		btrcWebDomTabsSetLabel(view, self.page(tabId).number, label);
+		view.setLabel(self.page(tabId).number, label);
 	}
 
 	/// Shows or hides the button that asks for a new tab.
-	public void setAddButton(bool shown) { btrcWebDomTabsSetAddButton(self.view(), shown); }
+	public void setAddButton(bool shown) { self.view().setAddButton(shown); }
 
 	/// The tabs' ids in display order.
 	public Vector<string> tabIds() {
@@ -193,7 +199,8 @@ class WebTabView extends WebDomView implements ITabView, IWebComposite {
 	/// Closes the pages and their views first; the tab view, which owns their hosts, goes last.
 	public void closeSubtree() {
 		if (!self.isOpen()) { return; }
-		int view = self.elementId();
+		var tabs = self._tabs;
+		self._tabs = null;
 		self._chosen.close();
 		self._closeRequests.close();
 		self._moved.close();
@@ -201,6 +208,6 @@ class WebTabView extends WebDomView implements ITabView, IWebComposite {
 		for page in self._pages { page.pane.closePane(); }
 		self._pages.clear();
 		self.closeOwnElement();
-		btrcWebDomViewDestroy(view);
+		tabs?.destroy();
 	}
 }

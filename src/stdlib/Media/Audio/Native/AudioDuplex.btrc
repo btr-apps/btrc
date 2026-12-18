@@ -1,4 +1,4 @@
-//! Interleaved capture and playback shared by WASAPI and AAudio.
+//! Interleaved capture and playback shared by AAudio and Web Audio.
 //! The devices publish their own cursors and invoke the client. All storage
 //! is reserved at open. Counts passed across the callback boundary are frames.
 

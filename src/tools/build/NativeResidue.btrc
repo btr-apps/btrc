@@ -1,0 +1,741 @@
+//! Native residue: the non-btrc files a program still compiles, and why each
+//! one exists.
+//!
+//! Every remaining native file starts with a first comment of the form
+//! `btrc-native-justification: abi | hardware | bootstrap — <one sentence>`.
+//! The inventory comes from a canonical native link plan and the runtime
+//! catalog, never from a hand-maintained list.
+
+import Library.Core.Data.JSON;
+import Library.Core.Data.TOML;
+import Library.System.FileSystem;
+
+import ./FirstPartyLibraries.btrc;
+
+/// The documented reason a native file exists, or why the file lacks one.
+///
+/// `kind` is `abi`, `hardware` or `bootstrap` when the first comment holds a
+/// valid justification, and "" otherwise; `problem` then says what is wrong.
+class NativeJustification {
+	public string kind;
+	public string reason;
+	public string problem;
+
+	public NativeJustification(string kind, string reason, string problem) {
+		self.kind = kind;
+		self.reason = reason;
+		self.problem = problem;
+	}
+
+	/// The tag that opens a justification.
+	class string marker() { return "btrc-native-justification:"; }
+
+	/// The reasons a native file may give.
+	class Vector<string> kinds() { return ["abi", "hardware", "bootstrap"]; }
+
+	/// Whether the first comment holds a valid justification.
+	public bool ok() { return !self.kind.isEmpty(); }
+
+	/// Reads the justification from the first comment of a native file.
+	///
+	/// Blank lines, a shebang and C preprocessor lines may come before the
+	/// comment; code may not.
+	class NativeJustification read(string path, string text) {
+		string comment = NativeJustification.firstComment(path, text);
+		string expected = "the first comment must be 'btrc-native-justification: abi | hardware | bootstrap — <one sentence>'";
+		if (comment.isEmpty()) { return NativeJustification("", "", f"{expected}; the file has no leading comment"); }
+		string marker = NativeJustification.marker();
+		if (!comment.startsWith(marker)) { return NativeJustification("", "", expected); }
+		string rest = comment.substring(marker.length, comment.length - marker.length).trim();
+		int end = 0;
+		while (end < rest.length && Strings.isAlpha(rest[end])) { end++; }
+		string kind = rest.substring(0, end).toLower();
+		if (!NativeJustification.kinds().contains(kind)) {
+			return NativeJustification("", "", f"unknown justification '{kind}'; use abi, hardware or bootstrap");
+		}
+		string reason = rest.substring(end, rest.length - end).trim();
+		bool separated = false;
+		for separator in ["—", "–", "-", ":"] {
+			if (!separated && reason.startsWith(separator)) {
+				reason = reason.substring(separator.length, reason.length - separator.length).trim();
+				separated = true;
+			}
+		}
+		if (!separated) { return NativeJustification("", "", f"separate the '{kind}' justification from its reason with '—'"); }
+		if (reason.length < 12 || !reason.contains(" ")) {
+			return NativeJustification("", "", f"give the '{kind}' justification a one-sentence reason");
+		}
+		return NativeJustification(kind, reason, "");
+	}
+
+	/// The text of the first comment, its delimiters and leading stars removed
+	/// and its lines joined by single spaces; "" when code comes first.
+	class string firstComment(string path, string text) {
+		string style = NativeLanguage.commentStyle(path);
+		Vector<string> lines = Strings.split(text.replace("\r\n", "\n"), "\n");
+		Vector<string> parts = [];
+		bool inBlock = false;
+		bool continued = false;
+		bool first = true;
+		for raw in lines {
+			string line = raw.trim();
+			bool wasFirst = first;
+			first = false;
+			if (inBlock) {
+				int close = line.find("*/", 0);
+				string body = close >= 0 ? line.substring(0, close) : line;
+				parts.push(NativeJustification.unstarred(body));
+				if (close >= 0) { return NativeJustification.joined(parts); }
+				continue;
+			}
+			if (!parts.isEmpty()) {
+				string? next = NativeJustification.lineComment(line, style);
+				if (next == null) { return NativeJustification.joined(parts); }
+				parts.push(next ?? "");
+				continue;
+			}
+			if (continued) {
+				continued = line.endsWith("\\");
+				continue;
+			}
+			if (line.isEmpty()) { continue; }
+			if (wasFirst && line.startsWith("#!")) { continue; }
+			if (style == "c" && line.startsWith("/*")) {
+				string body = line.substring(2, line.length - 2);
+				int close = body.find("*/", 0);
+				if (close >= 0) { return NativeJustification.joined([NativeJustification.unstarred(body.substring(0, close))]); }
+				parts.push(NativeJustification.unstarred(body));
+				inBlock = true;
+				continue;
+			}
+			string? opened = NativeJustification.lineComment(line, style);
+			if (opened != null) {
+				parts.push(opened ?? "");
+				continue;
+			}
+			if (style == "c" && line.startsWith("#")) {
+				continued = line.endsWith("\\");
+				continue;
+			}
+			return "";
+		}
+		return NativeJustification.joined(parts);
+	}
+
+	/* The body of a one-line comment in `style`, or null for any other line. */
+	private class string? lineComment(string line, string style) {
+		Vector<string> openers = ["#"];
+		if (style == "c") {
+			openers = ["//"];
+		} else if (style == "batch") {
+			openers = ["::", "REM ", "rem "];
+		} else if (style == "lua") {
+			openers = ["--"];
+		}
+		for opener in openers {
+			if (line.startsWith(opener)) {
+				string body = line.substring(opener.length, line.length - opener.length);
+				while (body.startsWith("/") || body.startsWith("#")) { body = body.substring(1, body.length - 1); }
+				return body.trim();
+			}
+		}
+		if (style == "batch" && (line == "REM" || line == "rem" || line == "::")) { return ""; }
+		return null;
+	}
+
+	private class string unstarred(string line) {
+		string body = line.trim();
+		while (body.startsWith("*")) { body = body.substring(1, body.length - 1).trim(); }
+		return body;
+	}
+
+	private class string joined(Vector<string> parts) {
+		Vector<string> words = [];
+		for part in parts {
+			for word in Strings.split(part, " ") {
+				string trimmed = word.trim();
+				if (!trimmed.isEmpty()) { words.push(trimmed); }
+			}
+		}
+		return words.join(" ");
+	}
+}
+
+/// A tree of native files the justification rule does not cover, and why.
+class NativeExemption {
+	public string prefix;
+	public string label;
+	public string reason;
+
+	public NativeExemption(string prefix, string label, string reason) {
+		self.prefix = prefix;
+		self.label = label;
+		self.reason = reason;
+	}
+}
+
+/// Language, comment syntax and exemptions of native source paths.
+class NativeLanguage {
+	/// The language of a native file, or "" for btrc and data.
+	class string of(string path) {
+		string ext = NativeLanguage.extension(path);
+		if (ext == ".c") { return "c"; }
+		if (ext == ".h") { return "c header"; }
+		if (ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".c++") { return "c++"; }
+		if (ext == ".hh" || ext == ".hpp" || ext == ".hxx" || ext == ".h++" || ext == ".ipp" || ext == ".inl" || ext == ".inc") { return "c++ header"; }
+		if (ext == ".m") { return "objective-c"; }
+		if (ext == ".mm") { return "objective-c++"; }
+		if (ext == ".swift") { return "swift"; }
+		if (ext == ".java") { return "java"; }
+		if (ext == ".kt" || ext == ".kts") { return "kotlin"; }
+		if (ext == ".js" || ext == ".jsx") { return "javascript"; }
+		if (ext == ".ts" || ext == ".tsx") { return "typescript"; }
+		if (ext == ".s" || ext == ".asm") { return "assembly"; }
+		if (ext == ".cu" || ext == ".cuh") { return "cuda"; }
+		if (ext == ".rs") { return "rust"; }
+		if (ext == ".zig") { return "zig"; }
+		if (ext == ".go") { return "go"; }
+		if (ext == ".cs") { return "c#"; }
+		if (ext == ".rc") { return "windows resource"; }
+		if (ext == ".metal" || ext == ".hlsl" || ext == ".wgsl" || ext == ".glsl") { return "shader"; }
+		if (ext == ".sh") { return "shell"; }
+		if (ext == ".bat" || ext == ".cmd") { return "batch"; }
+		if (ext == ".ps1") { return "powershell"; }
+		if (ext == ".lua") { return "lua"; }
+		if (ext == ".rb") { return "ruby"; }
+		if (ext == ".py") { return "python"; }
+		return "";
+	}
+
+	/// How the language writes a one-line comment: `c`, `hash`, `batch` or `lua`.
+	class string commentStyle(string path) {
+		string language = NativeLanguage.of(path);
+		if (language == "shell" || language == "powershell" || language == "ruby" || language == "python") { return "hash"; }
+		if (language == "batch") { return "batch"; }
+		if (language == "lua") { return "lua"; }
+		return "c";
+	}
+
+	/// Whether the language is C, C++ or Objective-C, which reach other files through `#include`.
+	class bool includes(string path) {
+		string language = NativeLanguage.of(path);
+		return language == "c" || language == "c header" || language == "c++" || language == "c++ header" || language == "objective-c" || language == "objective-c++" || language == "cuda";
+	}
+
+	/// The lower-case extension, without a trailing `.in` template suffix.
+	class string extension(string path) {
+		string lower = path.replace("\\", "/").toLower();
+		if (lower.endsWith(".in")) { lower = lower.substring(0, lower.length - 3); }
+		int slash = Strings.rfind(lower, "/");
+		int dot = Strings.rfind(lower, ".");
+		if (dot < 0 || dot < slash) { return ""; }
+		return lower.substring(dot, lower.length - dot);
+	}
+
+	/// Whether btrc generated the file from btrc declarations.
+	class bool generated(string path) {
+		string lower = path.toLower();
+		return lower.endsWith(".generated.h") || lower.endsWith(".generated.c") || lower.endsWith(".generated.h.in");
+	}
+
+	/// Native trees the justification rule exempts, relative to the SDK `src` directory.
+	class Vector<NativeExemption> exemptions() {
+		return [
+			NativeExemption("stdlib/GPU/Vulkan/khronos/", "vendored", "Khronos registry headers define the Vulkan driver ABI and stay byte-identical to upstream"),
+			NativeExemption("tools/vscode/", "editor", "the VS Code extension runs in the editor's extension host, outside every btrc program"),
+			NativeExemption("compiler/python/", "compiler", "btrcpy is the bootstrap compiler that btrcc must match byte for byte"),
+			NativeExemption("compiler/codegen/", "compiler", "the generator writes the checked-in generated files both compilers share"),
+		];
+	}
+
+	/// The exemption covering an SDK-relative path, or null.
+	class NativeExemption? exemption(string sdkRelative) {
+		string rel = sdkRelative.replace("\\", "/");
+		for entry in NativeLanguage.exemptions() {
+			if (rel.startsWith(entry.prefix)) { return entry; }
+		}
+		return null;
+	}
+
+	/// Whether a native file must carry a justification: a native language
+	/// that btrc neither generated nor exempts.
+	class bool needsJustification(string path, string sdkRelative) {
+		if (NativeLanguage.of(path).isEmpty() || NativeLanguage.generated(path)) { return false; }
+		return NativeLanguage.exemption(sdkRelative) == null;
+	}
+
+	/// `path` relative to `root` when inside it, else "".
+	class string inside(string path, string root) {
+		if (root.isEmpty()) { return ""; }
+		string base = root.replace("\\", "/");
+		string text = path.replace("\\", "/");
+		if (!base.endsWith("/")) { base = f"{base}/"; }
+		if (!text.startsWith(base)) { return ""; }
+		return text.substring(base.length, text.length - base.length);
+	}
+}
+
+/// One package of a link plan.
+class PlanPackage {
+	public string name;
+	public string root;
+
+	public PlanPackage(string name, string root) {
+		self.name = name;
+		self.root = root;
+	}
+}
+
+/// One native file a link plan or the runtime catalog contributes.
+///
+/// `role` is `unit`, `header`, `toolkit`, `runtime object` or `runtime helper`.
+class PlanFile {
+	public string path;
+	public string package;
+	public string language;
+	public string role;
+
+	public PlanFile(string path, string package, string language, string role) {
+		self.path = path;
+		self.package = package;
+		self.language = language;
+		self.role = role;
+	}
+}
+
+/// One native record a package contributes, for the ownership check.
+class PlanRecord {
+	public string package;
+	public string description;
+
+	public PlanRecord(string package, string description) {
+		self.package = package;
+		self.description = description;
+	}
+}
+
+/// One library a link plan links.
+class PlanLibrary {
+	public LibraryName name;
+	public string package;
+
+	public PlanLibrary(LibraryName name, string package) {
+		self.name = name;
+		self.package = package;
+	}
+}
+
+/// The parts of a canonical native link plan that the safety audit and the
+/// residue inventory read.
+class NativeLinkPlan {
+	public string path;
+	public Vector<PlanPackage> packages = [];
+	public Vector<PlanFile> files = [];
+	public Vector<PlanRecord> records = [];
+	public Vector<PlanLibrary> libraries = [];
+	public Vector<string> emittedUnits = [];
+	public Vector<string> generatedNames = [];
+	public Vector<string> generatedLanguages = [];
+	public Vector<string> generatedSources = [];
+
+	public NativeLinkPlan(string path) { self.path = path; }
+
+	/// Reads the plan the compiler wrote with `--emit-link-plan`.
+	///
+	/// @throws when the file is missing or is not a native link plan
+	class NativeLinkPlan read(string path) {
+		string text = FileSystem.readText(path);
+		if (text.isEmpty()) { throw f"cannot read native link plan '{path}'"; }
+		JSONValue root = JSONValue.parse(text);
+		if (!root.isObject() || !root.has("packages") || !root.has("units")) { throw f"'{path}' is not a native link plan"; }
+		NativeLinkPlan plan = NativeLinkPlan(path);
+		JSONValue packages = root.get("packages");
+		for (int index = 0; index < packages.length; index++) {
+			JSONValue entry = packages.at(index);
+			plan.packages.push(PlanPackage(entry.get("name").asString(), entry.get("root").asString()));
+		}
+		plan.readFiles(root, "units", "unit");
+		plan.readFiles(root, "headers", "header");
+		plan.readPaths(root, "include-directories", "include directory");
+		plan.readNames(root, "libraries", "library");
+		plan.readNames(root, "frameworks", "framework");
+		plan.readNames(root, "pkg-config", "pkg-config");
+		if (root.has("defines")) {
+			JSONValue defines = root.get("defines");
+			for (int index = 0; index < defines.length; index++) {
+				JSONValue entry = defines.at(index);
+				string defined = entry.get("name").asString();
+				plan.records.push(PlanRecord(entry.get("package").asString(), f"define {defined}"));
+			}
+		}
+		if (root.has("toolkits")) {
+			JSONValue toolkits = root.get("toolkits");
+			for (int index = 0; index < toolkits.length; index++) {
+				JSONValue toolkit = toolkits.at(index);
+				string package = toolkit.get("package").asString();
+				string language = toolkit.get("language").asString();
+				string toolkitName = toolkit.get("name").asString();
+				plan.records.push(PlanRecord(package, f"toolkit {toolkitName}"));
+				JSONValue sources = toolkit.get("sources");
+				for (int position = 0; position < sources.length; position++) {
+					plan.files.push(PlanFile(sources.at(position).asString(), package, language, "toolkit"));
+				}
+				JSONValue configs = toolkit.get("pkg-config");
+				for (int position = 0; position < configs.length; position++) {
+					plan.libraries.push(PlanLibrary(LibraryName.pkgConfig(configs.at(position).asString()), package));
+				}
+				JSONValue linked = toolkit.get("libraries");
+				for (int position = 0; position < linked.length; position++) {
+					plan.libraries.push(PlanLibrary(LibraryName.linked(linked.at(position).asString()), package));
+				}
+			}
+		}
+		if (root.has("emitted-units")) {
+			JSONValue emitted = root.get("emitted-units");
+			for (int index = 0; index < emitted.length; index++) { plan.emittedUnits.push(emitted.at(index).asString()); }
+		}
+		if (root.has("generated-units")) {
+			JSONValue generated = root.get("generated-units");
+			for (int index = 0; index < generated.length; index++) {
+				JSONValue unit = generated.at(index);
+				plan.generatedNames.push(unit.get("name").asString());
+				plan.generatedLanguages.push(unit.get("language").asString());
+				plan.generatedSources.push(unit.get("source").asString());
+			}
+		}
+		return plan;
+	}
+
+	private void readFiles(JSONValue root, string field, string role) {
+		if (!root.has(field)) { return; }
+		JSONValue entries = root.get(field);
+		for (int index = 0; index < entries.length; index++) {
+			JSONValue entry = entries.at(index);
+			string path = entry.get("path").asString();
+			string package = entry.get("package").asString();
+			string language = entry.has("language") ? entry.get("language").asString() : NativeLanguage.of(path);
+			self.files.push(PlanFile(path, package, language, role));
+			self.records.push(PlanRecord(package, f"native {role} {path}"));
+		}
+	}
+
+	private void readPaths(JSONValue root, string field, string description) {
+		if (!root.has(field)) { return; }
+		JSONValue entries = root.get(field);
+		for (int index = 0; index < entries.length; index++) {
+			JSONValue entry = entries.at(index);
+			string path = entry.get("path").asString();
+			self.records.push(PlanRecord(entry.get("package").asString(), f"{description} {path}"));
+		}
+	}
+
+	private void readNames(JSONValue root, string field, string family) {
+		if (!root.has(field)) { return; }
+		JSONValue entries = root.get(field);
+		for (int index = 0; index < entries.length; index++) {
+			JSONValue entry = entries.at(index);
+			string name = entry.get("name").asString();
+			string package = entry.get("package").asString();
+			LibraryName library = LibraryName.named(family, name);
+			self.libraries.push(PlanLibrary(library, package));
+			self.records.push(PlanRecord(package, library.describe()));
+		}
+	}
+
+	/// The root directory of `package`, or "".
+	public string rootOf(string package) {
+		for entry in self.packages {
+			if (entry.name == package) { return entry.root; }
+		}
+		return "";
+	}
+}
+
+/// The runtime catalog (`runtime/core/manifest.toml`): which native runtime
+/// files a program's emitted C retains.
+class RuntimeCatalog {
+	public string root;
+	public Vector<string> objectSources = [];
+	public Vector<string> objectDeclarations = [];
+	public Vector<Vector<string>> objectDependencies = [];
+	public Vector<Vector<string>> objectLibraries = [];
+	private Map<string, string> helperAssets = {};
+
+	public RuntimeCatalog(string root) { self.root = root; }
+
+	/// Loads the catalog under the SDK's `runtime` directory.
+	///
+	/// @throws when the catalog cannot be read
+	class RuntimeCatalog load(string runtimeRoot) {
+		RuntimeCatalog catalog = RuntimeCatalog(runtimeRoot);
+		string manifest = PathTools.join(PathTools.join(runtimeRoot, "core"), "manifest.toml");
+		if (!FileSystem.isFile(manifest)) { throw f"runtime catalog '{manifest}' does not exist"; }
+		TOMLTable document = TOMLDocument.load(manifest);
+		TOMLArray? helpers = document.optionalArray("helpers");
+		if (helpers != null) {
+			for (int index = 0; index < helpers.iterLen(); index++) {
+				TOMLTable helper = helpers.tableAt(index);
+				catalog.helperAssets.put(helper.requireString("name"), helper.optionalString("asset", ""));
+			}
+		}
+		TOMLArray? objects = document.optionalArray("external_objects");
+		if (objects != null) {
+			for (int index = 0; index < objects.iterLen(); index++) {
+				TOMLTable row = objects.tableAt(index);
+				catalog.objectSources.push(row.requireString("source"));
+				catalog.objectDeclarations.push(row.optionalString("declarations", ""));
+				Vector<string> dependencies = [];
+				TOMLArray? listed = row.optionalArray("dependencies");
+				if (listed != null) {
+					for (int position = 0; position < listed.iterLen(); position++) { dependencies.push(listed.stringAt(position)); }
+				}
+				catalog.objectDependencies.push(dependencies);
+				Vector<string> libraries = [];
+				TOMLArray? linked = row.optionalArray("libraries");
+				if (linked != null) {
+					for (int position = 0; position < linked.iterLen(); position++) {
+						TOMLArray? names = linked.tableAt(position).optionalArray("names");
+						if (names != null) {
+							for (int item = 0; item < names.iterLen(); item++) { libraries.push(names.stringAt(item)); }
+						}
+					}
+				}
+				catalog.objectLibraries.push(libraries);
+			}
+		}
+		return catalog;
+	}
+
+	/// The runtime file named `name`, found in the runtime's source directories, or "".
+	public string locate(string name) {
+		for directory in ["core", "windows-win32", "windows-posix", "gpu"] {
+			string candidate = PathTools.join(PathTools.join(self.root, directory), name);
+			if (FileSystem.isFile(candidate)) { return candidate; }
+		}
+		return "";
+	}
+
+	/// The native runtime files that emitted C units retain: the native assets
+	/// of the helpers they name and the external objects those helpers declare,
+	/// with the objects' own dependencies.
+	public Vector<PlanFile> retained(Vector<string> texts) {
+		Map<string, bool> present = {};
+		for text in texts { RuntimeCatalog.helperNames(text, self.helperAssets, present); }
+		Map<string, bool> assets = {};
+		for name in present.keys() { assets.put(self.helperAssets.get(name), true); }
+		Vector<PlanFile> files = [];
+		for asset in assets.keys() {
+			if (NativeLanguage.of(asset).isEmpty()) { continue; }
+			string path = self.locate(asset);
+			if (!path.isEmpty()) { files.push(PlanFile(path, "", NativeLanguage.of(asset), "runtime helper")); }
+		}
+		Map<string, bool> selected = {};
+		Vector<string> pending = [];
+		for (int index = 0; index < self.objectSources.length; index++) {
+			if (assets.has(self.objectDeclarations.get(index))) { pending.push(self.objectSources.get(index)); }
+		}
+		while (!pending.isEmpty()) {
+			string source = pending.get(pending.length - 1);
+			pending.remove(pending.length - 1);
+			if (selected.has(source)) { continue; }
+			selected.put(source, true);
+			for (int index = 0; index < self.objectSources.length; index++) {
+				if (self.objectSources.get(index) == source) {
+					for dependency in self.objectDependencies.get(index) { pending.push(dependency); }
+				}
+			}
+		}
+		for source in self.objectSources {
+			if (!selected.has(source)) { continue; }
+			string path = self.locate(source);
+			if (!path.isEmpty()) { files.push(PlanFile(path, "", NativeLanguage.of(source), "runtime object")); }
+		}
+		return files;
+	}
+
+	/* Collects the catalog helper names that `text` uses as identifiers,
+	 * skipping comments and string and character literals. */
+	private class void helperNames(string text, Map<string, string> helpers, Map<string, bool> present) {
+		int length = text.length;
+		int index = 0;
+		while (index < length) {
+			char letter = text[index];
+			if (letter == '/' && index + 1 < length && text[index + 1] == '/') {
+				while (index < length && text[index] != '\n') { index++; }
+				continue;
+			}
+			if (letter == '/' && index + 1 < length && text[index + 1] == '*') {
+				int close = text.find("*/", index + 2);
+				index = close < 0 ? length : close + 2;
+				continue;
+			}
+			if (letter == '"' || letter == '\'') {
+				index++;
+				while (index < length && text[index] != letter && text[index] != '\n') {
+					index += text[index] == '\\' ? 2 : 1;
+				}
+				index++;
+				continue;
+			}
+			if (Strings.isAlpha(letter) || letter == '_') {
+				int start = index;
+				while (index < length && (Strings.isAlnum(text[index]) || text[index] == '_')) { index++; }
+				if (text[start] == '_' || text[start] == 'b') {
+					string word = text.substring(start, index - start);
+					if (helpers.has(word)) { present.put(word, true); }
+				}
+				continue;
+			}
+			index++;
+		}
+	}
+}
+
+/// One file of the native residue inventory.
+class NativeResidueEntry {
+	public string path;
+	public string language;
+	public int lines;
+	public string justification;
+	public string role;
+
+	public NativeResidueEntry(string path, string language, int lines, string justification, string role) {
+		self.path = path;
+		self.language = language;
+		self.lines = lines;
+		self.justification = justification;
+		self.role = role;
+	}
+}
+
+/// The native files a program compiles, from its link plans and the runtime
+/// catalog, each with its line count and justification.
+class NativeResidueInventory {
+	public Vector<NativeResidueEntry> entries = [];
+	private string sdkDirectory;
+	private Map<string, bool> seen = {};
+
+	/// Creates an inventory that shows SDK files relative to `sdkDirectory`.
+	public NativeResidueInventory(string sdkDirectory) { self.sdkDirectory = sdkDirectory; }
+
+	/// Adds the native files of one link plan and the runtime files its emitted C retains.
+	///
+	/// @param generatedC the primary C file the compiler wrote beside the plan; "" when none
+	public void add(NativeLinkPlan plan, RuntimeCatalog? catalog, string generatedC) {
+		for file in plan.files { self.addFile(file); }
+		for (int index = 0; index < plan.generatedNames.length; index++) {
+			string name = f"<generated {plan.generatedNames.get(index)}>";
+			if (self.seen.has(name)) { continue; }
+			self.seen.put(name, true);
+			int lines = Strings.split(plan.generatedSources.get(index), "\n").length;
+			self.entries.push(NativeResidueEntry(name, plan.generatedLanguages.get(index), lines, "generated", "generated unit"));
+		}
+		if (catalog == null) { return; }
+		Vector<string> texts = [];
+		if (!generatedC.isEmpty() && FileSystem.isFile(generatedC)) { texts.push(FileSystem.readText(generatedC)); }
+		for unit in plan.emittedUnits { texts.push(FileSystem.readText(unit)); }
+		for file in catalog.retained(texts) { self.addFile(file); }
+	}
+
+	private void addFile(PlanFile file) {
+		string path = PathTools.absolute(file.path);
+		if (self.seen.has(path)) { return; }
+		self.seen.put(path, true);
+		string text = FileSystem.readText(path);
+		int lines = text.isEmpty() ? 0 : Strings.split(text, "\n").length - (text.endsWith("\n") ? 1 : 0);
+		string relative = NativeLanguage.inside(path, self.sdkDirectory);
+		string shown = relative.isEmpty() ? path : relative;
+		string justification = "missing";
+		NativeExemption? exempt = NativeLanguage.exemption(relative);
+		if (NativeLanguage.generated(path)) {
+			justification = "generated";
+		} else if (exempt != null) {
+			justification = exempt.label;
+		} else {
+			NativeJustification found = NativeJustification.read(path, text);
+			if (found.ok()) { justification = found.kind; }
+		}
+		string language = file.language.isEmpty() ? NativeLanguage.of(path) : file.language;
+		self.entries.push(NativeResidueEntry(shown, language, lines, justification, file.role));
+	}
+
+	/// The entries sorted by path.
+	public Vector<NativeResidueEntry> sorted() {
+		Vector<NativeResidueEntry> result = [];
+		for entry in self.entries { result.push(entry); }
+		result.sortBy((NativeResidueEntry left, NativeResidueEntry right) => Strings.lessThan(left.path, right.path));
+		return result;
+	}
+
+	/// The inventory as a table with totals by language and by justification.
+	public string table() {
+		Vector<string> rows = [];
+		rows.push("JUSTIFICATION  LANGUAGE            LINES  ROLE            PATH");
+		Map<string, int> linesByLanguage = {};
+		Map<string, int> filesByLanguage = {};
+		Map<string, int> linesByKind = {};
+		Map<string, int> filesByKind = {};
+		int total = 0;
+		for entry in self.sorted() {
+			rows.push(f"{NativeResidueInventory.pad(entry.justification, 13)}  {NativeResidueInventory.pad(entry.language, 18)}  {NativeResidueInventory.padLeft(Strings.fromInt(entry.lines), 5)}  {NativeResidueInventory.pad(entry.role, 14)}  {entry.path}");
+			linesByLanguage.put(entry.language, linesByLanguage.getOrDefault(entry.language, 0) + entry.lines);
+			filesByLanguage.put(entry.language, filesByLanguage.getOrDefault(entry.language, 0) + 1);
+			linesByKind.put(entry.justification, linesByKind.getOrDefault(entry.justification, 0) + entry.lines);
+			filesByKind.put(entry.justification, filesByKind.getOrDefault(entry.justification, 0) + 1);
+			total += entry.lines;
+		}
+		rows.push("");
+		rows.push("By language:");
+		Vector<string> languages = linesByLanguage.keys();
+		languages.sort();
+		for language in languages {
+			rows.push(f"  {NativeResidueInventory.pad(language, 18)}  {NativeResidueInventory.padLeft(Strings.fromInt(linesByLanguage.get(language)), 7)} lines in {filesByLanguage.get(language)} files");
+		}
+		rows.push("By justification:");
+		Vector<string> kinds = linesByKind.keys();
+		kinds.sort();
+		for kind in kinds {
+			rows.push(f"  {NativeResidueInventory.pad(kind, 18)}  {NativeResidueInventory.padLeft(Strings.fromInt(linesByKind.get(kind)), 7)} lines in {filesByKind.get(kind)} files");
+		}
+		rows.push(f"Total: {total} lines in {self.entries.length} files");
+		return rows.join("\n");
+	}
+
+	/// The inventory as a JSON array, one object per file.
+	public string json() {
+		JSONValue items = JSONValue.makeArray();
+		for entry in self.sorted() {
+			JSONValue item = JSONValue.makeObject();
+			item.set("justification", JSONValue.makeString(entry.justification));
+			item.set("language", JSONValue.makeString(entry.language));
+			item.set("lines", JSONValue.makeInt(entry.lines));
+			item.set("path", JSONValue.makeString(entry.path));
+			item.set("role", JSONValue.makeString(entry.role));
+			items.push(item);
+		}
+		return items.stringify();
+	}
+
+	/// The number of entries whose justification is missing.
+	public int missing() {
+		int count = 0;
+		for entry in self.entries {
+			if (entry.justification == "missing") { count++; }
+		}
+		return count;
+	}
+
+	private class string pad(string text, int width) {
+		StringBuilder out = StringBuilder();
+		out.append(text);
+		for (int index = text.length; index < width; index++) { out.appendChar(' '); }
+		return out.toString();
+	}
+
+	private class string padLeft(string text, int width) {
+		StringBuilder out = StringBuilder();
+		for (int index = text.length; index < width; index++) { out.appendChar(' '); }
+		out.append(text);
+		return out.toString();
+	}
+}

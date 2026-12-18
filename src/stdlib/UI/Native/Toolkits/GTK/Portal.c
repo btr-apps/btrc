@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 /* A GTK window named for the desktop portal's dialogs (ShimPortal.h): on
  * Wayland an xdg-foreign handle GDK exports for the toplevel, which comes
  * back asynchronously, and on X11 the window's id. */

@@ -1,6 +1,5 @@
 import Library.Interop.Callback;
 import Library.Core.Math;
-import Library.Core.Text.Strings;
 import Library.UI.Native.IMaterialView;
 import Library.UI.Native.Shim.ShimView;
 import Library.UI.Native.Shim.ShimContext;
@@ -12,7 +11,7 @@ import Library.UI.Native.Shim.ShimControls;
  * shows where the GPU views painted after it are transparent. */
 @RequireNodeOpen(self.node())
 class ShimMaterialView extends ShimNodeView implements IMaterialView {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private MaterialViewKind _kind;
 	private double _radius = 0.0;
 
@@ -25,13 +24,9 @@ class ShimMaterialView extends ShimNodeView implements IMaterialView {
 	}
 
 	/* Why windows here cannot show materials now, or null when they can. */
-	class string? limitation() {
-		const char* reason = btrcShimMaterialLimitation();
-		if (reason == null) { return null; }
-		return Strings.copy((char*)reason);
-	}
+	class string? limitation() { return btrcShimMaterialLimitation(); }
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Material view is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Material view is closed"; } return self._control; }
 
 	@skip(RequireNodeOpen)
 	public void paint(ShimPlacer painter, double x, double y) { painter.material(self.control(), x, y, self.node().width, self.node().height, self._radius); }

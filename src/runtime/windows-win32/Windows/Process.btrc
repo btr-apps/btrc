@@ -1,0 +1,743 @@
+//! Starting Windows processes: the child environment, executable search and
+//! image preflight, jobs, and the one place that calls CreateProcessW.
+//!
+//! Every launch path (ordinary children, pipe children, background children,
+//! the daemon transfer and the supervisor's managed child) builds a quoted
+//! command line within the shared limit and hands it to `ProcessSpawner`.
+//! The spawner owns the PROCESS_INFORMATION result and returns a
+//! `WosProcess`, the single owner of the new process and its thread. Every
+//! inheritable handle is created and closed under one process-wide lock, so
+//! a concurrent spawn never inherits another launch's handles.
+
+import CommandLine;
+import LaunchError;
+import WideText;
+import Windows.Kernel;
+
+enum {
+	STREAM_INPUT = 0,
+	STREAM_OUTPUT = 1,
+	STREAM_ERRORS = 2,
+	STREAM_COUNT = 3,
+	/// At most two bootstrap pipes join the three standard streams.
+	INHERITED_LIMIT = 5,
+	/// IMAGE_FILE_MACHINE values the preflight accepts.
+	MACHINE_I386 = 0x014c,
+	MACHINE_AMD64 = 0x8664,
+	MACHINE_ARM64 = 0xaa64,
+	MACHINE_ARM64EC = 0xa641,
+	MACHINE_ARM64X = 0xa64e,
+	REPARSE_APPEXECLINK = 0x8000001b
+};
+
+/// The process and thread of a created child. The only owner of both.
+class WosProcess {
+	public HANDLE? process;
+	public HANDLE? thread;
+	public uint32_t pid;
+
+	public WosProcess(HANDLE process, HANDLE thread, uint32_t pid) {
+		self.process = process;
+		self.thread = thread;
+		self.pid = pid;
+	}
+
+	/// Releases the thread handle once the child no longer needs resuming.
+	public bool dropThread(LaunchError error, LaunchStage stage) {
+		var ok = Win32.close(self.thread, error, stage);
+		self.thread = null;
+		return ok;
+	}
+
+	/// Releases both handles. A failed close keeps the error's ownership
+	/// poisoned and the handle parked.
+	public bool release(LaunchError error, LaunchStage stage) {
+		var thread = Win32.close(self.thread, error, stage);
+		var process = Win32.close(self.process, error, stage);
+		self.thread = null;
+		self.process = null;
+		return thread && process;
+	}
+
+	/// The exit code, or null while it runs or when it cannot be read.
+	public uint32_t? exitCode() {
+		if (self.process == null) { return null; }
+		var result = GetExitCodeProcess(self.process);
+		if (result.0 == 0 || result.1 == STILL_ACTIVE) { return null; }
+		return result.1;
+	}
+}
+
+/// One environment entry while a block is assembled.
+class EnvironmentEntry {
+	public string text;
+	public int name;
+	/// 0 inherited, 1 set, 2 unset.
+	public int kind;
+	public bool masked;
+
+	public EnvironmentEntry(string text, int kind) {
+		self.text = text;
+		self.kind = kind;
+		self.masked = false;
+		// Inherited drive entries such as "=C:=C:\dir" have the name "=C:".
+		self.name = text.length;
+		for (int i = 1; i < text.length; i++) {
+			if (text[i] == '=') {
+				self.name = i;
+				break;
+			}
+		}
+	}
+
+	public string nameText() { return self.text.substring(0, self.name); }
+}
+
+/// A packed double-NUL-terminated UTF-16 environment block and the PATH
+/// it carries, if any.
+class EnvironmentBlock {
+	public WideBuffer units;
+	public string? path;
+	public int count;
+
+	public EnvironmentBlock() {
+		self.units = WideBuffer();
+		self.path = null;
+		self.count = 0;
+	}
+
+	/// The value of `name` (matched ignoring case), or null.
+	public string? value(string name) {
+		var units = self.units.units();
+		size_t start = (size_t)0;
+		for (size_t index = (size_t)0; index < units.length; index++) {
+			if (units[index] != (uint16_t)0) { continue; }
+			if (index == start) { break; }
+			var entry = WideText.decode(units.slice(start, index - start));
+			start = index + (size_t)1;
+			if (entry == null || entry.length <= name.length || entry[name.length] != '=') { continue; }
+			if (ChildEnvironment.ordinal(entry.substring(0, name.length), name, true) == 0) { return entry.substring(name.length + 1, entry.length - name.length - 1); }
+		}
+		return null;
+	}
+
+	public void wipe() { self.units.wipe(); }
+}
+
+/// What an environment could not become.
+enum class EnvironmentResult {
+	Ready(EnvironmentBlock block),
+	Invalid(LaunchReason reason),
+	Unavailable(uint32_t code)
+}
+
+class ChildEnvironment {
+	/// Win32 ordinal order: -1, 0 or 1, or 2 when the comparison failed.
+	class int ordinal(string left, string right, bool ignoreCase) {
+		var result = CompareStringOrdinal(left, -1, right, -1, ignoreCase ? TRUE : FALSE);
+		if (result == CSTR_LESS_THAN) { return -1; }
+		if (result == CSTR_EQUAL) { return 0; }
+		if (result == CSTR_GREATER_THAN) { return 1; }
+		return 2;
+	}
+
+	private class int order(EnvironmentEntry left, EnvironmentEntry right) {
+		var names = ChildEnvironment.ordinal(left.nameText(), right.nameText(), true);
+		if (names != 0) { return names; }
+		return ChildEnvironment.ordinal(left.text, right.text, false);
+	}
+
+	/// Sorts in place with a heap, by name ignoring case and then by the
+	/// whole entry. Returns false when a comparison fails.
+	private class bool sort(Vector<EnvironmentEntry> items) {
+		int count = items.length;
+		int parent = count >> 1;
+		int end = count;
+		while (end > 1) {
+			if (parent != 0) {
+				parent--;
+			} else {
+				end--;
+				items.swap(0, end);
+			}
+			int node = parent;
+			while (node < (end >> 1)) {
+				int child = node * 2 + 1;
+				if (child + 1 < end) {
+					var order = ChildEnvironment.order(items.get(child), items.get(child + 1));
+					if (order == 2) { return false; }
+					if (order < 0) { child++; }
+				}
+				var comparison = ChildEnvironment.order(items.get(node), items.get(child));
+				if (comparison == 2) { return false; }
+				if (comparison >= 0) { break; }
+				items.swap(node, child);
+				node = child;
+			}
+		}
+		return true;
+	}
+
+	/// Groups equal names. Repeated unsets are harmless; two sets of one
+	/// name, or a set and an unset, cannot be resolved.
+	private class bool merge(Vector<EnvironmentEntry> items) {
+		if (!ChildEnvironment.sort(items)) { return false; }
+		int first = 0;
+		while (first < items.length) {
+			int end = first;
+			bool assigned = false;
+			bool removed = false;
+			while (end < items.length) {
+				if (end != first) {
+					var order = ChildEnvironment.ordinal(items.get(first).nameText(), items.get(end).nameText(), true);
+					if (order == 2) { return false; }
+					if (order != 0) { break; }
+				}
+				var kind = items.get(end).kind;
+				if (kind == 1) {
+					if (assigned) { return false; }
+					assigned = true;
+				}
+				if (kind == 2) { removed = true; }
+				end++;
+			}
+			if (assigned && removed) { return false; }
+			if (assigned || removed) {
+				for (int i = first; i < end; i++) { items.get(i).masked = items.get(i).kind != 1; }
+			}
+			first = end;
+		}
+		return true;
+	}
+
+	/// Packs the visible entries. The block is published only after every
+	/// entry, PATH included, is sized and validated.
+	private class EnvironmentResult pack(Vector<EnvironmentEntry> items) {
+		var block = EnvironmentBlock();
+		long units = 1L;
+		for (var item in items) {
+			if (item.masked) { continue; }
+			var length = WideText.units(item.text);
+			if (length < 0L) { return EnvironmentResult.Invalid(LAUNCH_REASON_UTF8); }
+			if (length > 2147483647L || length >= 2147483647L - units) {
+				block.wipe();
+				return EnvironmentResult.Invalid(LAUNCH_REASON_ENVIRONMENT);
+			}
+			if (block.path == null && item.name < item.text.length) {
+				var order = ChildEnvironment.ordinal(item.nameText(), "PATH", true);
+				if (order == 2) {
+					block.wipe();
+					return EnvironmentResult.Invalid(LAUNCH_REASON_ENVIRONMENT);
+				}
+				if (order == 0) { block.path = item.text.substring(item.name + 1, item.text.length - item.name - 1); }
+			}
+			WideText.append(block.units, item.text);
+			block.units.push(0);
+			units += length + 1L;
+			block.count++;
+		}
+		if (block.count == 0) { block.units.push(0); }
+		block.units.push(0);
+		return EnvironmentResult.Ready(block);
+	}
+
+	/// This process's environment with `overrides` ("NAME=value") and
+	/// `unsets` ("NAME") applied.
+	class EnvironmentResult build(Vector<string> overrides, Vector<string> unsets) {
+		var inherited = GetEnvironmentStringsW();
+		if (inherited == null) { return EnvironmentResult.Unavailable(Win32.lastError()); }
+		Vector<EnvironmentEntry> items = [];
+		for (var entry in inherited) { items.push(EnvironmentEntry(entry, 0)); }
+		for (var entry in overrides) {
+			if (WideText.units(entry) < 0L) { return EnvironmentResult.Invalid(LAUNCH_REASON_UTF8); }
+			items.push(EnvironmentEntry(entry, 1));
+		}
+		for (var entry in unsets) {
+			if (WideText.units(entry) < 0L) { return EnvironmentResult.Invalid(LAUNCH_REASON_UTF8); }
+			items.push(EnvironmentEntry(entry, 2));
+		}
+		if (!ChildEnvironment.merge(items)) { return EnvironmentResult.Invalid(LAUNCH_REASON_ENVIRONMENT); }
+		return ChildEnvironment.pack(items);
+	}
+
+	/// The supervisor's INIT snapshot, which must already be complete and
+	/// strictly sorted. It is never repaired or merged with this process's
+	/// environment, even when a name is missing.
+	class EnvironmentResult snapshot(Vector<string> entries) {
+		Vector<EnvironmentEntry> items = [];
+		for (int i = 0; i < entries.length; i++) {
+			var item = EnvironmentEntry(entries.get(i), 0);
+			if (item.name == 0 || item.name == item.text.length || (item.text[0] == '=' && item.name == 1)) {
+				return EnvironmentResult.Invalid(LAUNCH_REASON_ENVIRONMENT);
+			}
+			if (i != 0 && ChildEnvironment.ordinal(items.get(i - 1).nameText(), item.nameText(), true) != -1) {
+				return EnvironmentResult.Invalid(LAUNCH_REASON_ENVIRONMENT);
+			}
+			items.push(item);
+		}
+		return ChildEnvironment.pack(items);
+	}
+
+	/// Validates launch options: overrides need a nonempty name and '=',
+	/// unsets are names only, and neither may start with '='.
+	class bool validEntries(Vector<string> entries, bool assignments) {
+		for (var entry in entries) {
+			if (entry.isEmpty() || entry[0] == '=') { return false; }
+			bool equals = entry.indexOf("=") > 0;
+			if (assignments != equals) { return false; }
+		}
+		return true;
+	}
+}
+
+/// Executable search and image preflight with the child's own rules: a
+/// qualified name has one location, a bare name tries each nonempty PATH
+/// entry, and the first existing candidate decides.
+class ExecutableSearch {
+	class bool separator(char c) { return c == '\\' || c == '/'; }
+
+	class bool drive(string path) {
+		return path.length >= 2 && path[1] == ':' && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'));
+	}
+
+	/// A child cannot represent the per-drive directory "C:x" depends on.
+	class bool driveRelative(string path) {
+		return ExecutableSearch.drive(path) && (path.length == 2 || !ExecutableSearch.separator(path[2]));
+	}
+
+	class bool absolute(string path) {
+		return (path.length >= 3 && ExecutableSearch.drive(path) && ExecutableSearch.separator(path[2]))
+			|| (path.length >= 2 && ExecutableSearch.separator(path[0]) && ExecutableSearch.separator(path[1]));
+	}
+
+	class bool qualified(string path) {
+		for (int i = 0; i < path.length; i++) {
+			if (ExecutableSearch.separator(path[i]) || path[i] == ':') { return true; }
+		}
+		return false;
+	}
+
+	/// The final extension including its dot, or null.
+	class string? extension(string path) {
+		int dot = -1;
+		for (int i = 0; i < path.length; i++) {
+			if (ExecutableSearch.separator(path[i]) || path[i] == ':') { dot = -1; }
+			else if (path[i] == '.') { dot = i; }
+		}
+		return dot < 0 ? null : path.substring(dot, path.length - dot);
+	}
+
+	/// A root-relative name keeps the base's drive, extended drive or share.
+	class int rootLength(string base) {
+		if (ExecutableSearch.drive(base)) { return 2; }
+		if (base.length >= 6 && base.startsWith("\\\\?\\") && ExecutableSearch.drive(base.substring(4, base.length - 4))) { return 6; }
+		int separators = 0;
+		for (int i = 0; i < base.length; i++) {
+			if (ExecutableSearch.separator(base[i])) {
+				separators++;
+				if (separators == 4) { return i; }
+			}
+		}
+		return base.length;
+	}
+
+	private class string join(string prefix, string directory, string name) {
+		var path = prefix;
+		if (!directory.isEmpty()) {
+			if (!path.isEmpty() && !ExecutableSearch.separator(path[path.length - 1])) { path = path + "\\"; }
+			path = path + directory;
+		}
+		if (!path.isEmpty() && !ExecutableSearch.separator(path[path.length - 1])) { path = path + "\\"; }
+		return path + name;
+	}
+
+	/// Every candidate location in order.
+	class Vector<string> candidates(string name, string base, string? search) {
+		Vector<string> result = [];
+		if (ExecutableSearch.qualified(name)) {
+			if (ExecutableSearch.absolute(name)) {
+				result.push(name);
+			} else if (ExecutableSearch.separator(name[0])) {
+				result.push(ExecutableSearch.join(base.substring(0, ExecutableSearch.rootLength(base)), "", name.substring(1, name.length - 1)));
+			} else {
+				result.push(ExecutableSearch.join(base, "", name));
+			}
+			return result;
+		}
+		if (search == null) { return result; }
+		for (var entry in search.split(";")) {
+			var directory = entry;
+			if (directory.length >= 2 && directory[0] == '"' && directory[directory.length - 1] == '"') {
+				directory = directory.substring(1, directory.length - 2);
+			}
+			if (directory.isEmpty() || ExecutableSearch.driveRelative(directory)) { continue; }
+			result.push(ExecutableSearch.join(ExecutableSearch.absolute(directory) ? "" : base, directory, name));
+		}
+		return result;
+	}
+
+	/// The names to probe for one candidate: the name itself when it has an
+	/// extension, otherwise ".exe" and then ".com".
+	class Vector<string> probes(string candidate) {
+		if (ExecutableSearch.extension(candidate) != null) { return [candidate]; }
+		return [candidate + ".exe", candidate + ".com"];
+	}
+
+	class bool batch(string path) {
+		var extension = ExecutableSearch.extension(path);
+		if (extension == null) { return false; }
+		return ChildEnvironment.ordinal(extension, ".bat", true) == 0 || ChildEnvironment.ordinal(extension, ".cmd", true) == 0;
+	}
+
+	/// The full path of `path`, or of the current directory when null.
+	/// Reports the Win32 error captured before anything else ran.
+	class string? absolutePath(string? path, LaunchError error, LaunchStage stage) {
+		string? result = path == null ? GetCurrentDirectoryW() : GetFullPathNameW(path);
+		if (result == null) { error.win32(stage, Win32.lastError()); }
+		return result;
+	}
+
+	/// The child's working directory: the caller's cwd made absolute, or
+	/// this process's. An explicit cwd must exist and be a directory, and is
+	/// reported at the directory stage, never as a missing executable.
+	class string? directory(string? cwd, LaunchError error) {
+		bool current = cwd == null || cwd.isEmpty();
+		if (!current) {
+			if (WideText.units(cwd) < 0L) {
+				error.validation(LAUNCH_STAGE_UTF, LAUNCH_REASON_UTF8);
+				return null;
+			}
+			if (ExecutableSearch.driveRelative(cwd)) {
+				error.validation(LAUNCH_STAGE_VALIDATION, LAUNCH_REASON_DRIVE_RELATIVE);
+				return null;
+			}
+		}
+		var path = ExecutableSearch.absolutePath(current ? null : cwd, error, LAUNCH_STAGE_DIRECTORY);
+		if (path == null || current) { return path; }
+		var attributes = GetFileAttributesW(path);
+		if (attributes == INVALID_FILE_ATTRIBUTES) {
+			error.win32(LAUNCH_STAGE_DIRECTORY, Win32.lastError());
+			return null;
+		}
+		if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0u) {
+			error.win32(LAUNCH_STAGE_DIRECTORY, (uint32_t)WIN32_DIRECTORY);
+			return null;
+		}
+		return path;
+	}
+
+	/// The native machine of this host.
+	class uint32_t? hostMachine(LaunchError error) {
+		var process = Win32.currentProcess();
+		if (process == null) {
+			error.win32(LAUNCH_STAGE_UNSUPPORTED, Win32.lastError());
+			return null;
+		}
+		var result = IsWow64Process2(process);
+		if (result.0 == 0) {
+			error.win32(LAUNCH_STAGE_UNSUPPORTED, Win32.lastError());
+			return null;
+		}
+		return (uint32_t)result.2;
+	}
+
+	/// Resolves `executable` against `directory` and `path` and returns the
+	/// full path of the first launchable candidate. An existing refused file
+	/// stops the search.
+	class string? resolve(string executable, string directory, string? path, LaunchError error) {
+		var machine = ExecutableSearch.hostMachine(error);
+		if (machine == null) { return null; }
+		if (WideText.units(executable) < 0L) {
+			error.validation(LAUNCH_STAGE_UTF, LAUNCH_REASON_UTF8);
+			return null;
+		}
+		if (ExecutableSearch.driveRelative(executable)) {
+			error.validation(LAUNCH_STAGE_VALIDATION, LAUNCH_REASON_DRIVE_RELATIVE);
+			return null;
+		}
+		for (var candidate in ExecutableSearch.candidates(executable, directory, path)) {
+			for (var name in ExecutableSearch.probes(candidate)) {
+				var found = ExecutableSearch.probe(name, machine, error);
+				if (found == 0) { continue; }
+				if (found < 0) { return null; }
+				var full = ExecutableSearch.absolutePath(name, error, LAUNCH_STAGE_NOT_FOUND);
+				return full;
+			}
+		}
+		error.win32(LAUNCH_STAGE_NOT_FOUND, (uint32_t)WIN32_FILE_NOT_FOUND);
+		return null;
+	}
+
+	/// 1 when `name` is a launchable image, 0 when it does not exist or is a
+	/// directory, and -1 after recording why an existing file is refused.
+	class int probe(string name, uint32_t machine, LaunchError error) {
+		var attributes = GetFileAttributesW(name);
+		if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) { return 0; }
+		if (ExecutableSearch.batch(name)) {
+			error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)LAUNCH_REASON_BATCH);
+			return -1;
+		}
+		var share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+		if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+			var link = CreateFileW(name, FILE_READ_ATTRIBUTES, share, null, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, null);
+			if (link == null) {
+				error.win32(LAUNCH_STAGE_REFUSED, Win32.lastError());
+				return -1;
+			}
+			var tag = Bytes.zeros(FILE_ATTRIBUTE_TAG_BYTES);
+			var read = GetFileInformationByHandleEx(link, FileAttributeTagInfo, tag.asSpan());
+			var code = GetLastError();
+			Win32.release(link);
+			if (read == 0) {
+				error.win32(LAUNCH_STAGE_REFUSED, code);
+				return -1;
+			}
+			if ((tag.readU32LE(0) & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && tag.readU32LE(4) == (uint32_t)REPARSE_APPEXECLINK) {
+				error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)LAUNCH_REASON_ALIAS);
+				return -1;
+			}
+		}
+		var file = CreateFileW(name, GENERIC_READ, share, null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null);
+		if (file == null) {
+			error.win32(LAUNCH_STAGE_REFUSED, Win32.lastError());
+			return -1;
+		}
+		var size = GetFileSizeEx(file);
+		if (size.0 == 0) {
+			error.win32(LAUNCH_STAGE_REFUSED, Win32.lastError());
+			Win32.release(file);
+			return -1;
+		}
+		var reason = ExecutableSearch.imageReason(file, (uint64_t)size.1, machine);
+		Win32.release(file);
+		if (reason == 0) { return 1; }
+		if (reason < 0) {
+			error.refusal(LAUNCH_STAGE_UNSUPPORTED, (uint32_t)(-reason));
+		} else {
+			error.refusal(LAUNCH_STAGE_REFUSED, (uint32_t)reason);
+		}
+		return -1;
+	}
+
+	/// Reads the DOS header and then the PE signature, COFF header and
+	/// optional-header magic, checking the second range before reading it.
+	class int imageReason(HANDLE file, uint64_t size, uint32_t machine) {
+		var dos = Bytes.zeros(64);
+		if (size < 64ULL || Win32.readAt(file, 0ULL, dos.asSpan()) != 64L) { return (int)LAUNCH_REASON_NOT_IMAGE; }
+		var offset = ExecutableSearch.peOffset(dos, size);
+		if (offset == 0u) { return (int)LAUNCH_REASON_NOT_IMAGE; }
+		var header = Bytes.zeros(26);
+		if (Win32.readAt(file, (uint64_t)offset, header.asSpan()) != 26L) { return (int)LAUNCH_REASON_NOT_IMAGE; }
+		return ExecutableSearch.peReason(header, size - (uint64_t)offset, machine);
+	}
+
+	class uint32_t peOffset(Bytes dos, uint64_t size) {
+		if (dos.length < 64 || dos.readU16LE(0) != 0x5a4d) { return 0u; }
+		var offset = dos.readU32LE(60);
+		if (offset < 4u || offset > 0x100000u || (uint64_t)offset + 26ULL > size) { return 0u; }
+		return offset;
+	}
+
+	/// The refusal reason, negated for an unsupported host. A compatible
+	/// header is only a preflight; CreateProcessW remains the final loader.
+	class int peReason(Bytes header, uint64_t available, uint32_t host) {
+		if (header.length < 26 || available < 26ULL || header.readU16LE(0) != 0x4550 || header.readU16LE(2) != 0) {
+			return (int)LAUNCH_REASON_NOT_IMAGE;
+		}
+		var machine = (uint32_t)header.readU16LE(4);
+		var optional = header.readU16LE(20);
+		var flags = header.readU16LE(22);
+		var magic = header.readU16LE(24);
+		bool pe32 = magic == 0x010b && optional >= 96;
+		bool pe64 = magic == 0x020b && optional >= 112;
+		if ((uint64_t)optional + 24ULL > available || (flags & 0x2002) != 0x0002 || (!pe32 && !pe64)) { return (int)LAUNCH_REASON_NOT_IMAGE; }
+		if (host != (uint32_t)MACHINE_AMD64 && host != (uint32_t)MACHINE_ARM64) { return -(int)LAUNCH_REASON_MACHINE; }
+		if (pe32 && machine == (uint32_t)MACHINE_I386) { return 0; }
+		if (pe64 && machine == (uint32_t)MACHINE_AMD64) { return 0; }
+		// ARM64 also runs ARM64EC and ARM64X images.
+		if (host == (uint32_t)MACHINE_ARM64 && pe64 && (machine == (uint32_t)MACHINE_ARM64 || machine == (uint32_t)MACHINE_ARM64EC || machine == (uint32_t)MACHINE_ARM64X)) { return 0; }
+		return (int)LAUNCH_REASON_MACHINE;
+	}
+}
+
+/// How a child should start.
+class SpawnRequest {
+	public string application;
+	public string command;
+	public EnvironmentBlock? environment;
+	public string? directory;
+	/// Sources for the child's stdin, stdout and stderr, then any extra
+	/// handles it inherits. A null stderr shares stdout.
+	public Vector<HANDLE?> sources;
+	public bool detached;
+	public bool breakaway;
+	/// Ordinary launches let a missing source stay missing.
+	public bool optional;
+	/// Build the supervisor bootstrap command from the inherited values of
+	/// sources 3 and 4, once they exist under the spawn lock.
+	public bool bootstrap;
+
+	public SpawnRequest(string application, string command) {
+		self.application = application;
+		self.command = command;
+		self.environment = null;
+		self.directory = null;
+		self.sources = [];
+		self.detached = false;
+		self.breakaway = false;
+		self.optional = false;
+		self.bootstrap = false;
+	}
+}
+
+class ProcessSpawner {
+	private static SpinLock spawnLock;
+
+	@blocking(threadWait)
+	class void lock() { ProcessSpawner.spawnLock.lock(); }
+
+	class void unlock() { ProcessSpawner.spawnLock.unlock(); }
+
+	/// A suspended child. Every inheritable duplicate exists only while the
+	/// spawn lock is held and is closed before it is released.
+	@blocking(spawn)
+	class WosProcess? spawn(SpawnRequest request, LaunchError error) {
+		if (request.sources.length < STREAM_COUNT || request.sources.length > INHERITED_LIMIT) {
+			error.argument(LAUNCH_STAGE_ATTRIBUTES);
+			return null;
+		}
+		ProcessSpawner.lock();
+		Vector<HANDLE?> inherited = [];
+		WosProcess? process = null;
+		if (ProcessSpawner.inherit(request.sources, inherited, request.optional, error) && ProcessSpawner.bind(request, inherited, error)) {
+			process = ProcessSpawner.create(request, inherited, error);
+		}
+		for (var handle in inherited) { Win32.close(handle, error, LAUNCH_STAGE_STDIO); }
+		ProcessSpawner.unlock();
+		return process;
+	}
+
+	/// Writes the inherited pipe values into a bootstrap command.
+	private class bool bind(SpawnRequest request, Vector<HANDLE?> inherited, LaunchError error) {
+		if (!request.bootstrap) { return true; }
+		if (inherited.length != INHERITED_LIMIT) { return error.refusal(LAUNCH_STAGE_VALIDATION, (uint32_t)WIN32_INVALID_STATE); }
+		var command = CommandLine.bootstrapCommand(request.application, (uint32_t)HandleToULong(inherited.get(3)), (uint32_t)HandleToULong(inherited.get(4)));
+		if (command == null) { return error.refusal(LAUNCH_STAGE_VALIDATION, (uint32_t)WIN32_INVALID_STATE); }
+		request.command = command;
+		return true;
+	}
+
+	/// Inheritable duplicates of `sources`, in order. A missing required
+	/// source fails; a missing optional one stays null.
+	private class bool inherit(Vector<HANDLE?> sources, Vector<HANDLE?> inherited, bool optional, LaunchError error) {
+		for (var source in sources) {
+			if (source == null) {
+				if (!optional) { return error.argument(LAUNCH_STAGE_STDIO); }
+				inherited.push(null);
+				continue;
+			}
+			var copy = Win32.duplicate(source, true);
+			if (copy == null) { return error.win32(LAUNCH_STAGE_STDIO, Win32.lastError()); }
+			inherited.push(copy);
+		}
+		return true;
+	}
+
+	private class LaunchStage createStage(uint32_t code) {
+		if (code == (uint32_t)WIN32_DIRECTORY) { return LAUNCH_STAGE_DIRECTORY; }
+		if (code == (uint32_t)WIN32_FILE_NOT_FOUND || code == (uint32_t)WIN32_PATH_NOT_FOUND) { return LAUNCH_STAGE_NOT_FOUND; }
+		if (code == (uint32_t)WIN32_BAD_EXE_FORMAT || code == (uint32_t)WIN32_EXE_MACHINE_TYPE_MISMATCH) { return LAUNCH_STAGE_REFUSED; }
+		return LAUNCH_STAGE_CREATE;
+	}
+
+	/// Calls CreateProcessW with an explicit handle list. The list and the
+	/// handle array it borrows stay alive until creation returns.
+	private class WosProcess? create(SpawnRequest request, Vector<HANDLE?> inherited, LaunchError error) {
+		Vector<HANDLE> listed = [];
+		for (var handle in inherited) {
+			if (handle != null) { listed.push(handle); }
+		}
+		var sized = InitializeProcThreadAttributeList(null, (DWORD)1, (DWORD)0);
+		var list = NativeBlock.allocate((size_t)sized.1, (size_t)16);
+		if (list == null) {
+			error.win32(LAUNCH_STAGE_ATTRIBUTES, (uint32_t)WIN32_NOT_ENOUGH_MEMORY);
+			return null;
+		}
+		var attributes = list.view<PROC_THREAD_ATTRIBUTE_LIST>();
+		if (InitializeProcThreadAttributeList(attributes, (DWORD)1, (DWORD)0).0 == 0) {
+			error.win32(LAUNCH_STAGE_ATTRIBUTES, Win32.lastError());
+			list.release();
+			return null;
+		}
+		WosProcess? process = null;
+		if (UpdateProcThreadAttribute(attributes, (DWORD)0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, listed, null, null) == 0) {
+			error.win32(LAUNCH_STAGE_ATTRIBUTES, Win32.lastError());
+		} else {
+			var startup = STARTUPINFOEXWInput();
+			startup.StartupInfo.cb = (DWORD)sizeof(STARTUPINFOEXW);
+			startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+			startup.StartupInfo.hStdInput = inherited.get(STREAM_INPUT);
+			startup.StartupInfo.hStdOutput = inherited.get(STREAM_OUTPUT);
+			startup.StartupInfo.hStdError = inherited.get(STREAM_ERRORS) ?? inherited.get(STREAM_OUTPUT);
+			startup.lpAttributeList = list;
+			DWORD flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
+			if (request.detached) { flags |= DETACHED_PROCESS; }
+			if (request.breakaway) { flags |= CREATE_BREAKAWAY_FROM_JOB; }
+			if (!request.detached && GetConsoleWindow() == null) { flags |= CREATE_NO_WINDOW; }
+			var environment = request.environment?.units.units() ?? Span<const uint16_t>();
+			var created = CreateProcessW(request.application, request.command, null, null, TRUE, flags, environment, request.directory, startup);
+			if (created.0 == 0) {
+				var code = Win32.lastError();
+				error.win32(ProcessSpawner.createStage(code), code);
+			} else {
+				process = WosProcess(created.1.hProcess, created.1.hThread, (uint32_t)created.1.dwProcessId);
+			}
+		}
+		DeleteProcThreadAttributeList(attributes);
+		list.release();
+		return process;
+	}
+}
+
+/// Job objects: every child runs in one, so its whole tree can be stopped.
+class Jobs {
+	/// A new job, kill-on-close when `kill` is set.
+	class HANDLE? create(bool kill, LaunchError error) {
+		var job = CreateJobObjectW(null, null);
+		if (job == null) {
+			error.win32(LAUNCH_STAGE_JOB, Win32.lastError());
+			return null;
+		}
+		if (!Jobs.limit(job, kill, error)) {
+			Win32.close(job, error, LAUNCH_STAGE_JOB);
+			return null;
+		}
+		return job;
+	}
+
+	/// Sets or clears kill-on-close.
+	class bool limit(HANDLE job, bool kill, LaunchError error) {
+		var limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATIONInput();
+		limits.BasicLimitInformation.LimitFlags = kill ? JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE : (DWORD)0;
+		if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, limits) == 0) {
+			return error.win32(LAUNCH_STAGE_JOB, Win32.lastError());
+		}
+		return true;
+	}
+
+	/// The number of live processes in the job, or -1 when unknown.
+	class long active(HANDLE job) {
+		var accounting = QueryInformationJobObject(job, JobObjectBasicAccountingInformation);
+		if (accounting.0 == 0) { return -1L; }
+		return (long)accounting.1.ActiveProcesses;
+	}
+
+	/// Whether this process already runs inside a job.
+	class bool? inJob() {
+		var process = Win32.currentProcess();
+		if (process == null) { return null; }
+		var result = IsProcessInJob(process, null);
+		if (result.0 == 0) { return null; }
+		return result.1 != 0;
+	}
+}

@@ -38,7 +38,7 @@ class ShimFeatures {
 
 	class ISelect createSelect(ShimContext context) { return ShimSelect(context); }
 
-	class void showAlert(BtrcShimWindow* window, string title, string message) {
+	class void showAlert(BtrcShimWindowRef window, string title, string message) {
 		if (!ShimToolkits.firstParty()) {
 			btrcShimWindowShowMessage(window, title, message);
 			return;

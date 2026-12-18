@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — C helpers the generated driver and telemetry policy headers include. */
 #ifndef BTRC_NATIVE_JSON_BUFFER_H
 #define BTRC_NATIVE_JSON_BUFFER_H
 

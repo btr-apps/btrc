@@ -1,7 +1,15 @@
 /* The system interface font in a browser, which keeps no font file a page
- * can open: the page asks the browser for it (Web/SystemFont.c). */
+ * can open: the page asks the browser for it and waits for the answer.
+ *
+ * First the Local Font Access API, which a page may use once the user has
+ * granted it the local fonts permission, for the first of the platforms'
+ * interface fonts it has; then the page's own asset at
+ * `Module.btrcSystemFontUrl`, or "fonts/system-ui.ttf" beside the page. */
 
 import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
 
 class SystemFontProvider {
 	/* Null: a browser has no font file path. */
@@ -10,8 +18,58 @@ class SystemFontProvider {
 	/* The interface font through the Local Font Access API when the page may
 	 * use it, else the page's font asset; null when neither gives one. */
 	class Bytes? read() {
-		var font = btrcWebSystemFontLoad();
-		if (font == null) { return null; }
-		return btrcWebFontBytesData(font);
+		var font = SystemFontProvider.local() ?? SystemFontProvider.asset();
+		if (font == null || font.length < 4) { return null; }
+		return font;
+	}
+
+	/* The PostScript names of the platforms' interface fonts, most wanted first. */
+	private class Vector<string> names() {
+		return ["SFNS-Regular", ".SFNS-Regular", "SFProText-Regular", "SFUI-Regular", "SegoeUI", "Roboto-Regular", "Cantarell-Regular", "Ubuntu-Regular", "NotoSans-Regular", "DejaVuSans", "HelveticaNeue", "Helvetica", "ArialMT"];
+	}
+
+	/* The first interface font `queryLocalFonts` offers, or null when the
+	 * browser has no such API, the user refused it or it has none of them. */
+	private class Bytes? local() {
+		var window = JSRef.global().get("window");
+		if (window == null || !window.has("queryLocalFonts")) { return null; }
+		var names = SystemFontProvider.names();
+		try {
+			var wanted = JSRef.newArray();
+			for (int index = 0; index < names.length; index++) { wanted.setAt(index, JSRef.fromText(names.get(index))); }
+			var query = JSRef.newObject();
+			query.set("postscriptNames", wanted);
+			var fonts = JSHost.await(window.call("queryLocalFonts").ref(query).object());
+			if (fonts == null) { return null; }
+			int count = (int)fonts.number("length");
+			for name in names {
+				for (int index = 0; index < count; index++) {
+					var font = fonts.at(index);
+					if (font == null || font.text("postscriptName") != name) { continue; }
+					var blob = JSHost.await(font.call("blob").object());
+					if (blob == null) { return null; }
+					var buffer = JSHost.await(blob.call("arrayBuffer").object());
+					return buffer?.readAll();
+				}
+			}
+		} catch (string refused) {
+			return null;
+		}
+		return null;
+	}
+
+	/* The page's font asset, or null when it cannot be fetched. */
+	private class Bytes? asset() {
+		var global = JSRef.global();
+		if (!global.has("fetch")) { return null; }
+		string url = global.get("Module")?.text("btrcSystemFontUrl") ?? "fonts/system-ui.ttf";
+		try {
+			var response = JSHost.await(global.call("fetch").text(url).object());
+			if (response == null || !response.flag("ok")) { return null; }
+			var buffer = JSHost.await(response.call("arrayBuffer").object());
+			return buffer?.readAll();
+		} catch (string unreachable) {
+			return null;
+		}
 	}
 }

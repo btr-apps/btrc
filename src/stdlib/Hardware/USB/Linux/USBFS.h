@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware - usbfs ioctl numbers encode the size of their argument records, so each request is one adapter over scalars. */
 #pragma once
 
 #include <errno.h>

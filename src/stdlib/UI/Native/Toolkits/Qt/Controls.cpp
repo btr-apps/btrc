@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 /* The Qt toolkit's native controls (ShimControls.h) and where they sit.
  *
  * Each control is a Qt widget inside a slot: the slot is a child of the

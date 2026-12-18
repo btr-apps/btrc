@@ -1,0 +1,131 @@
+/* The MMDevice API's endpoint notifications, for two listeners: the device
+ * watcher, which counts endpoints arriving, leaving, changing state, becoming
+ * the console default and changing their name or engine format; and a running
+ * stream, which stops when one of its endpoints goes away. Windows calls the
+ * sink on a thread of its own, in the multithreaded apartment.
+ */
+
+import Library.Interop.Callback;
+import Library.Interop.COM.COMApartment;
+
+import ../Changes/ReportedChanges.btrc;
+
+bool sameEndpointProperty(PROPERTYKEY key, PROPERTYKEY expected) {
+	if (key.pid != expected.pid || key.fmtid.Data1 != expected.fmtid.Data1 || key.fmtid.Data2 != expected.fmtid.Data2 || key.fmtid.Data3 != expected.fmtid.Data3) { return false; }
+	for (int index = 0; index < 8; index++) {
+		if (key.fmtid.Data4[index] != expected.fmtid.Data4[index]) { return false; }
+	}
+	return true;
+}
+
+/* Reports every change the inventory can observe. */
+class EndpointChangeReports implements IMMNotificationHandler {
+	private AudioChangeSignal _signal;
+
+	public EndpointChangeReports(AudioChangeSignal signal) { self._signal = signal; }
+
+	public HRESULT onDeviceStateChanged(string id, DWORD state) { self._signal.report(); return S_OK; }
+
+	public HRESULT onDeviceAdded(string id) { self._signal.report(); return S_OK; }
+
+	public HRESULT onDeviceRemoved(string id) { self._signal.report(); return S_OK; }
+
+	/* The inventory reads the console default; the other roles would only
+	 * list the same snapshot again. */
+	public HRESULT onDefaultDeviceChanged(EDataFlow flow, ERole role, string id) {
+		if (role == eConsole) { self._signal.report(); }
+		return S_OK;
+	}
+
+	public HRESULT onPropertyValueChanged(string id, PROPERTYKEY key) {
+		if (sameEndpointProperty(key, PKEY_AudioEngine_DeviceFormat) || sameEndpointProperty(key, PKEY_Device_FriendlyName)) { self._signal.report(); }
+		return S_OK;
+	}
+}
+
+/// What a stream does when one of its endpoints goes away.
+interface IEndpointLoss {
+	void lost();
+}
+
+/* Signals a stream when its input or output endpoint is removed or stops
+ * being active. Holds only copied identifiers, never the stream. */
+class EndpointRemovalReports implements IMMNotificationHandler {
+	private string _input;
+	private string _output;
+	private IEndpointLoss _loss;
+
+	public EndpointRemovalReports(string input, string output, IEndpointLoss loss) {
+		self._input = input;
+		self._output = output;
+		self._loss = loss;
+	}
+
+	private void check(string id) {
+		if (id == self._output || (self._input != "" && id == self._input)) { self._loss.lost(); }
+	}
+
+	public HRESULT onDeviceStateChanged(string id, DWORD state) {
+		if ((state & (DWORD)DEVICE_STATE_ACTIVE) == (DWORD)0) { self.check(id); }
+		return S_OK;
+	}
+
+	public HRESULT onDeviceAdded(string id) { return S_OK; }
+
+	public HRESULT onDeviceRemoved(string id) { self.check(id); return S_OK; }
+
+	public HRESULT onDefaultDeviceChanged(EDataFlow flow, ERole role, string id) { return S_OK; }
+
+	public HRESULT onPropertyValueChanged(string id, PROPERTYKEY key) { return S_OK; }
+}
+
+/// Registers a stream's removal sink on the worker's enumerator.
+void watchEndpointRemoval(IMMDeviceEnumerator devices, string input, string output, IEndpointLoss loss, CallbackScope scope) {
+	makeEndpointNotifications(devices, EndpointRemovalReports(input, output, loss), scope);
+}
+
+/* Keeps the process's multithreaded apartment up while a watcher's sink is
+ * registered: the watcher thread joins it implicitly, so a later unwatch on
+ * the same thread still reaches the enumerator. The usage ends only after the
+ * sink has been unregistered and drained. */
+class EndpointWatch implements ICallbackRegistration {
+	private CallbackScope _sinks = CallbackScope();
+	private CO_MTA_USAGE_COOKIE _usage;
+	private bool _held = true;
+
+	public EndpointWatch(CO_MTA_USAGE_COOKIE usage) { self._usage = usage; }
+
+	public CallbackScope sinks() { return self._sinks; }
+
+	public bool isOpen() { return self._held && self._sinks.isOpen(); }
+
+	public CallbackCancellation cancel() { return self.advance(self._sinks.cancel()); }
+
+	public CallbackCancellation pollCompletion() { return self.advance(self._sinks.pollCompletion()); }
+
+	private CallbackCancellation advance(CallbackCancellation sinks) {
+		if (sinks != CALLBACK_CANCELLATION_COMPLETE || !self._held) { return sinks; }
+		CoDecrementMTAUsage(self._usage);
+		self._held = false;
+		return CALLBACK_CANCELLATION_COMPLETE;
+	}
+}
+
+class MMDeviceChangeSource implements IAudioChangeSource {
+	public MMDeviceChangeSource() {}
+
+	public bool register(AudioChangeSignal signal, CallbackScope scope) {
+		var usage = CoIncrementMTAUsage();
+		if (usage.0 < 0) { return false; }
+		var watch = EndpointWatch(usage.1);
+		scope.track(watch);
+		var opened = openDeviceEnumerator();
+		if (opened.value == null) { return false; }
+		makeEndpointNotifications(opened.value, EndpointChangeReports(signal), watch.sinks());
+		return true;
+	}
+}
+
+class MMDeviceChangeFeed {
+	class IAudioDeviceChangeFeed open() { return ReportedAudioDeviceFeed(MMDeviceChangeSource()); }
+}

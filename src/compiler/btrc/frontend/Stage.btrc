@@ -10,6 +10,7 @@ import ./native/Com.btrc;
 import ./native/Cpp.btrc;
 import ./native/Java.btrc;
 import ./native/Objc.btrc;
+import ./native/Projections.btrc;
 import ./native/C.btrc;
 import ./Packages.btrc;
 import ./SourceIo.btrc;

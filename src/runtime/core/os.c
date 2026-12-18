@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — these leaves call target APIs that take records, wide strings, dlopen handles and Objective-C message sends, which no runtime projection expresses yet. */
 /* btrc-runtime-helper:begin __btrc_os_open_wide */
 static inline void* __btrc_os_open_wide(const unsigned short* path, const unsigned short* mode) {
     return _wfopen((const wchar_t*)path, (const wchar_t*)mode);

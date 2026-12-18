@@ -1,3 +1,5 @@
+/* btrc-native-justification: abi - the C boundary between the native MIDI core and the
+ * CoreMIDI, WinMM, AMidi and Web MIDI backends; Linux no longer uses it. */
 #ifndef BTRC_NATIVE_MIDI_H
 #define BTRC_NATIVE_MIDI_H
 

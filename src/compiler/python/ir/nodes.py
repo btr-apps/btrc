@@ -484,6 +484,9 @@ class IRFunctionDecl(IRNode):
     c_linkage: bool = False
     # Solved in Stage 5: an error can leave this function.
     may_throw: bool = False
+    # GNU attributes written after the declarator, such as the
+    # `__attribute__((import_module(...), import_name(...)))` of a wasm import.
+    attributes: str = ""
 
 
 @dataclass(frozen=True)

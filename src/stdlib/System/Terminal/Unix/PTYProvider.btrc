@@ -1,0 +1,194 @@
+//! The POSIX pseudo-terminal behind `PTYProcess`. `PTYFork.h` forks the child
+//! onto the terminal; one bounded wait for each read and write, the terminal's
+//! echo flag, reaping and teardown are here.
+
+import Library.Core.Collections.Vector;
+
+/// A child process on the master side of a pseudo-terminal.
+///
+/// Stopping it, or releasing the last reference, kills the child's process group,
+/// closes the master and reaps the child. Use it from one thread at a time.
+class PTYSession {
+	private int master;
+	private int child;
+	private int status;
+
+	private PTYSession(int master, int child) {
+		self.master = master;
+		self.child = child;
+		self.status = -1;
+	}
+
+	public void __del__() { self.stop(); }
+
+	/// Starts `executable` with `arguments` as its `argv` and exactly
+	/// `environment` as its environment.
+	///
+	/// @returns null when the tables, the terminal or the child cannot be
+	/// created
+	class PTYSession? start(string executable, Vector<string> arguments, Vector<string> environment) {
+		var argv = btrcPTYTableCreate(PTYSession.pack(arguments).asConstSpan());
+		var envp = btrcPTYTableCreate(PTYSession.pack(environment).asConstSpan());
+		if (argv == null || envp == null) { return null; }
+		int child = 0;
+		int master = -1;
+		try {
+			var started = btrcPTYFork(executable, argv, envp);
+			child = started.0;
+			master = started.1;
+		} catch (PlatformError error) {
+			return null;
+		}
+		PTYSession session = PTYSession(master, child);
+		// The master must not leak into later children and must never block.
+		try {
+			int flags = fcntl(master, F_GETFL, 0);
+			fcntl(master, F_SETFD, FD_CLOEXEC);
+			fcntl(master, F_SETFL, flags | O_NONBLOCK);
+		} catch (PlatformError error) {
+			session.stop();
+			return null;
+		}
+		return session;
+	}
+
+	/// Waits at most `milliseconds` for output and reads what is there.
+	///
+	/// Data that arrives with a hangup is still read before the end is
+	/// reported.
+	///
+	/// @returns the bytes read into `into`; 0 when nothing arrived in time;
+	/// -1 at the end of output, on an error or after `close`; -2 when the
+	/// wait or read was interrupted, so the caller recomputes its deadline
+	public int receive(Span<uint8_t> into, int milliseconds) {
+		if (self.master < 0 || milliseconds <= 0) { return -1; }
+		int ready = self.ready(POLLIN, milliseconds);
+		if (ready <= 0) { return ready; }
+		try {
+			ssize_t count = read(self.master, into);
+			return count > (ssize_t)0 ? (int)count : -1;
+		} catch (PlatformError error) {
+			return PTYSession.retryable(error.code) ? -2 : -1;
+		}
+	}
+
+	/// Waits at most `milliseconds` for room and writes what fits.
+	///
+	/// @returns the bytes written; 0 when none could be written in time or
+	/// the call was interrupted; -1 on an error or after `close`
+	public int send(Span<const uint8_t> bytes, int milliseconds) {
+		if (self.master < 0 || bytes.length == (size_t)0 || milliseconds <= 0) { return -1; }
+		int ready = self.ready(POLLOUT, milliseconds);
+		if (ready == -2) { return 0; }
+		if (ready <= 0) { return ready; }
+		try {
+			ssize_t count = write(self.master, bytes);
+			return count > (ssize_t)0 ? (int)count : -1;
+		} catch (PlatformError error) {
+			return PTYSession.retryable(error.code) ? 0 : -1;
+		}
+	}
+
+	/// Whether the terminal's `ECHO` flag is clear.
+	public bool echoDisabled() {
+		if (self.master < 0) { return false; }
+		try {
+			struct termios attributes = tcgetattr(self.master);
+			return (attributes.c_lflag & (tcflag_t)ECHO) == (tcflag_t)0;
+		} catch (PlatformError error) {
+			return false;
+		}
+	}
+
+	/// Reaps the child if it has exited, without waiting.
+	///
+	/// @returns the exit status, or 128 plus the signal that ended it; -2
+	/// while it runs or when interrupted; -1 on an error
+	public int wait() {
+		if (self.child == 0) { return self.status; }
+		int reaped = 0;
+		int raw = 0;
+		try {
+			var waited = waitpid(self.child, WNOHANG);
+			reaped = (int)waited.0;
+			raw = waited.1;
+		} catch (PlatformError error) {
+			if (error.code == (long)EINTR) { return -2; }
+			// ECHILD means there is no owned child left to signal.
+			if (error.code == (long)ECHILD) { self.child = 0; }
+			return -1;
+		}
+		if (reaped == 0) { return -2; }
+		self.child = 0;
+		// The wait status layout every supported C library shares: the low
+		// seven bits are the terminating signal, zero for a normal exit, and
+		// the next byte is the exit status.
+		int signal = raw & 0x7f;
+		self.status = signal == 0 ? (raw >> 8) & 0xff : 128 + signal;
+		if (self.master >= 0) {
+			close(self.master);
+			self.master = -1;
+		}
+		return self.status;
+	}
+
+	/// Kills the child's process group, closes the master and reaps the
+	/// child. The master closes before the wait because macOS holds an exit
+	/// until the terminal's unread output is gone. Calling it again does
+	/// nothing.
+	public void stop() {
+		if (self.child > 0) {
+			kill(-self.child, SIGKILL);
+			kill(self.child, SIGKILL);
+		}
+		if (self.master >= 0) {
+			close(self.master);
+			self.master = -1;
+		}
+		if (self.child > 0) {
+			while (true) {
+				try {
+					waitpid(self.child, 0);
+					break;
+				} catch (PlatformError error) {
+					if (error.code != (long)EINTR) { break; }
+				}
+			}
+			self.child = 0;
+		}
+	}
+
+	/// Whether the session still has its terminal.
+	public bool isOpen() { return self.master >= 0; }
+
+	// 1 when ready, 0 on a timeout, -1 on an error, -2 when interrupted.
+	private int ready(int events, int milliseconds) {
+		struct pollfd waits[1];
+		waits[0].fd = self.master;
+		waits[0].events = (short)events;
+		waits[0].revents = (short)0;
+		int ready = 0;
+		try {
+			ready = poll(Span(waits), milliseconds);
+		} catch (PlatformError error) {
+			return error.code == (long)EINTR ? -2 : -1;
+		}
+		if (ready == 0) { return 0; }
+		if (events == POLLOUT && ((int)waits[0].revents & POLLOUT) == 0) { return -1; }
+		return 1;
+	}
+
+	private class bool retryable(long code) {
+		return code == (long)EINTR || code == (long)EAGAIN || code == (long)EWOULDBLOCK;
+	}
+
+	// Each entry followed by one NUL, the form PTYFork.h reads.
+	private class Bytes pack(Vector<string> entries) {
+		Bytes packed = Bytes();
+		for entry in entries {
+			packed.appendBytes(Bytes.fromString(entry));
+			packed.push(0);
+		}
+		return packed;
+	}
+}

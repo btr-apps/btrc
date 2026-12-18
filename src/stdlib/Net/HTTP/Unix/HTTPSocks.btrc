@@ -3,6 +3,7 @@
 import Library.Core.Bytes;
 import Library.Net.HTTP.HTTPExchange;
 import Library.Net.HTTP.HTTPUrl;
+import Library.Net.HTTP.Unix.HTTPResolver;
 
 class HTTPSocks {
 	class string scheme(string setting) {
@@ -29,9 +30,9 @@ class HTTPSocks {
 		request.appendU16BE(origin.port);
 		if (remote) { request.appendU32BE(1U); }
 		else {
-			char ip[16];
-			if (btrcHttpSocksAddress(origin.resolvable(), 1, 1, deadline, ip) != 4) { return false; }
-			request.appendRaw(ip, 4);
+			Bytes? address = HTTPResolver.socksAddress(origin.resolvable(), true, true, deadline);
+			if (address == null || address.length != 4) { return false; }
+			request.appendBytes(address);
 		}
 		request.appendBytes(Bytes.fromString(user));
 		request.append(0);
@@ -68,9 +69,9 @@ class HTTPSocks {
 
 	class bool version5(IHTTPByteStream stream, HTTPClientAddress origin, bool remote, long long deadline) {
 		string host = origin.resolvable();
-		char ip[16];
-		int size = btrcHttpSocksAddress(host, remote ? 0 : 1, 0, deadline, ip);
-		if (size < 0) { return false; }
+		Bytes? address = HTTPResolver.socksAddress(host, !remote, false, deadline);
+		if (address == null) { return false; }
+		int size = address.length;
 		Bytes request = Bytes();
 		request.append(5);
 		request.append(1);
@@ -81,7 +82,7 @@ class HTTPSocks {
 			request.appendBytes(Bytes.fromString(host));
 		} else {
 			request.append(size == 4 ? 1 : 4);
-			request.appendRaw(ip, size);
+			request.appendBytes(address);
 		}
 		request.appendU16BE(origin.port);
 		if (!stream.send(request, deadline)) { return false; }

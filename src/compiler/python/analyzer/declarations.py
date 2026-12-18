@@ -2868,6 +2868,13 @@ class AspectWeaver:
                 if not allow_export:
                     self.session.error("@export applies only to top-level functions or immutable data", dec.line, dec.col)
                 continue
+            if dec.name in {"wasmImport", "wasmHandle"}:
+                # WasmImportAnalyzer checks the target, arguments and signature once types resolve.
+                if dec.name == "wasmImport" and not allow_export:
+                    self.session.error("@wasmImport applies only to top-level bodyless functions", dec.line, dec.col)
+                elif dec.name == "wasmHandle" and not allow_layout:
+                    self.session.error("@wasmHandle applies only to struct declarations", dec.line, dec.col)
+                continue
             if dec.name in {"packed", "align"}:
                 if not allow_layout:
                     self.session.error(f"@{dec.name} applies only to struct and union declarations", dec.line, dec.col)

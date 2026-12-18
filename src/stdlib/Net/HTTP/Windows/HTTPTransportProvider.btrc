@@ -1,7 +1,13 @@
 /* HTTPClient's transport on Windows: WinHTTP, the system's own HTTP stack,
- * for both schemes (Windows/WinHttpTransport.c). The system resolves the
- * name, applies its proxy settings and verifies `https://` against its
- * certificate store. No process is started.
+ * for both schemes. The system resolves the name, applies its proxy settings
+ * and verifies `https://` against its certificate store. No process is
+ * started.
+ *
+ * The request is synchronous on the calling thread. WinHTTP has a timeout
+ * for each phase and none for the whole request, so every phase is given
+ * what is left of one deadline, and the body loop checks it between reads.
+ * Redirects, cookies and automatic authentication are off: the client
+ * reports the response it was sent and follows nothing.
  *
  * WinHTTP writes Host, Content-Length and Connection itself. The caller's
  * other fields replace the defaults of the same name. A credential in the
@@ -9,47 +15,128 @@
 import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.Core.Text.Strings;
+import Library.Core.Time.Timer;
 import Library.Net.HTTP.HTTPExchange;
 
+/* Why a request produced no response, in the words the other transports use. */
+enum WinHttpFailure {
+	WIN_HTTP_FAILED,
+	WIN_HTTP_TIMED_OUT,
+	WIN_HTTP_UNRESOLVED,
+	WIN_HTTP_UNCONNECTED,
+	WIN_HTTP_CONNECTION,
+	WIN_HTTP_CERTIFICATE,
+	WIN_HTTP_CLIENT_CERTIFICATE,
+	WIN_HTTP_INVALID_RESPONSE,
+	WIN_HTTP_INVALID_URL,
+	WIN_HTTP_INVALID_HEADER,
+	WIN_HTTP_TOO_LARGE
+};
+
 class HTTPTransportProvider {
-	/* The words for WinHttpTransport.h's reasons, as the other transports say them. */
-	class string reason(int failure) {
-		if (failure == 2) { return "request timed out"; }
-		if (failure == 3) { return "could not resolve host"; }
-		if (failure == 4) { return "could not connect"; }
-		if (failure == 5) { return "connection failed"; }
-		if (failure == 6) { return "the server's certificate was not accepted"; }
-		if (failure == 7) { return "the server requires a client certificate"; }
-		if (failure == 8) { return "invalid HTTP response"; }
-		if (failure == 9) { return "invalid URL"; }
-		if (failure == 10) { return "invalid HTTP header"; }
-		if (failure == 11) { return "response body is too large"; }
-		if (failure == 12) { return "out of memory"; }
-		return "request failed";
+	class string reason(WinHttpFailure failure) {
+		switch (failure) {
+			case WIN_HTTP_TIMED_OUT: return "request timed out";
+			case WIN_HTTP_UNRESOLVED: return "could not resolve host";
+			case WIN_HTTP_UNCONNECTED: return "could not connect";
+			case WIN_HTTP_CONNECTION: return "connection failed";
+			case WIN_HTTP_CERTIFICATE: return "the server's certificate was not accepted";
+			case WIN_HTTP_CLIENT_CERTIFICATE: return "the server requires a client certificate";
+			case WIN_HTTP_INVALID_RESPONSE: return "invalid HTTP response";
+			case WIN_HTTP_INVALID_URL: return "invalid URL";
+			case WIN_HTTP_INVALID_HEADER: return "invalid HTTP header";
+			case WIN_HTTP_TOO_LARGE: return "response body is too large";
+			default: return "request failed";
+		}
 	}
+
+	/* The failure a WinHTTP error code stands for. */
+	class WinHttpFailure classify(long code) {
+		if (code == (long)ERROR_WINHTTP_TIMEOUT) { return WIN_HTTP_TIMED_OUT; }
+		if (code == (long)ERROR_WINHTTP_NAME_NOT_RESOLVED) { return WIN_HTTP_UNRESOLVED; }
+		if (code == (long)ERROR_WINHTTP_CANNOT_CONNECT) { return WIN_HTTP_UNCONNECTED; }
+		if (code == (long)ERROR_WINHTTP_SECURE_FAILURE) { return WIN_HTTP_CERTIFICATE; }
+		if (code == (long)ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED) { return WIN_HTTP_CLIENT_CERTIFICATE; }
+		if (code == (long)ERROR_WINHTTP_INVALID_SERVER_RESPONSE) { return WIN_HTTP_INVALID_RESPONSE; }
+		if (code == (long)ERROR_WINHTTP_CONNECTION_ERROR) { return WIN_HTTP_CONNECTION; }
+		if (code == (long)ERROR_WINHTTP_INVALID_URL || code == (long)ERROR_WINHTTP_UNRECOGNIZED_SCHEME) { return WIN_HTTP_INVALID_URL; }
+		return WIN_HTTP_FAILED;
+	}
+
+	/* Gives every phase of `request` what is left of `deadline`; false once
+	 * nothing is left. */
+	class bool arm(HINTERNET request, long long deadline) {
+		long long left = MonotonicClock.remaining(deadline);
+		if (left <= 0LL) { return false; }
+		int timeout = left > 2147483647LL ? 2147483647 : (int)left;
+		return WinHttpSetTimeouts(request, timeout, timeout, timeout, timeout);
+	}
+
+	/* The caller's fields, each a line without its CRLF. */
+	class Vector<string> fields(HTTPClientAddress address, Vector<string> headers, string body) {
+		Vector<string> lines = ["Accept: */*"];
+		if (!address.userInfo.isEmpty() && !HTTPExchange.names(headers, "authorization")) { lines.push("Authorization: Basic " + HTTPExchange.base64(HTTPExchange.credentials(address.userInfo))); }
+		if (!body.isEmpty() && !HTTPExchange.names(headers, "content-type")) { lines.push("Content-Type: application/x-www-form-urlencoded"); }
+		for header in headers {
+			if (HTTPExchange.framingField(header) || HTTPExchange.fieldName(header) == "proxy-authorization") { continue; }
+			for line in header.split("\r\n") {
+				if (!line.isEmpty()) { lines.push(line); }
+			}
+		}
+		return lines;
+	}
+
+	/* The response with its whole body, read before the deadline; at most
+	 * `limit` body bytes. */
+	class HTTPExchangeResult readBody(HINTERNET request, int status, long long deadline, int limit) {
+		Bytes content = Bytes();
+		while (true) {
+			if (!HTTPTransportProvider.arm(request, deadline)) { return HTTPTransportProvider.failed(WIN_HTTP_TIMED_OUT); }
+			DWORD available = WinHttpQueryDataAvailable(request);
+			if (available == 0u) { break; }
+			int held = content.length;
+			if (limit < held || (long long)available > (long long)(limit - held)) { return HTTPTransportProvider.failed(WIN_HTTP_TOO_LARGE); }
+			if (!HTTPTransportProvider.arm(request, deadline)) { return HTTPTransportProvider.failed(WIN_HTTP_TIMED_OUT); }
+			content.resize(held + (int)available);
+			DWORD read = WinHttpReadData(request, content.asSpan().slice((size_t)held, (size_t)available));
+			if ((long long)read > (long long)available) { return HTTPTransportProvider.failed(WIN_HTTP_INVALID_RESPONSE); }
+			content.resize(held + (int)read);
+			if (read == 0u) { break; }
+		}
+		return HTTPExchangeResult(status, content, "");
+	}
+
+	class HTTPExchangeResult failed(WinHttpFailure failure) { return HTTPExchangeResult.failed(HTTPTransportProvider.reason(failure)); }
 
 	class HTTPExchangeResult request(string method, string url, Vector<string> headers, string body, int timeoutSecs, int maxResponseBytes) {
 		HTTPClientAddress? address = HTTPClientAddress.parse(url);
 		if (address == null) { return HTTPExchangeResult.failed("invalid URL"); }
-		var fields = StringBuilder();
-		fields.append("Accept: */*\r\n");
-		if (!address.userInfo.isEmpty() && !HTTPExchange.names(headers, "authorization")) { fields.append("Authorization: Basic " + HTTPExchange.base64(HTTPExchange.credentials(address.userInfo)) + "\r\n"); }
-		if (!body.isEmpty() && !HTTPExchange.names(headers, "content-type")) { fields.append("Content-Type: application/x-www-form-urlencoded\r\n"); }
-		for header in headers {
-			if (HTTPExchange.framingField(header) || HTTPExchange.fieldName(header) == "proxy-authorization") { continue; }
-			fields.append(header + "\r\n");
+		int timeoutMilliseconds = timeoutSecs * 1000;
+		long long deadline = MonotonicClock.deadlineAfter((long long)(timeoutMilliseconds > 0 ? timeoutMilliseconds : 1));
+		bool addingFields = false;
+		try {
+			/* WinHTTP is given no credential to act on: the URL's goes in a field. */
+			var session = WinHttpOpen("btrc", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null, null, 0u);
+			var connection = WinHttpConnect(session, address.host, (INTERNET_PORT)address.port, 0u);
+			var request = WinHttpOpenRequest(connection, method, address.target, null, null, null, address.secure ? WINHTTP_FLAG_SECURE : 0u);
+			DWORD disabled[1];
+			disabled[0] = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+			WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, Span(disabled).asBytes());
+			addingFields = true;
+			for line in HTTPTransportProvider.fields(address, headers, body) {
+				WinHttpAddRequestHeaders(request, line, 4294967295u, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+			}
+			addingFields = false;
+			if (!HTTPTransportProvider.arm(request, deadline)) { return HTTPTransportProvider.failed(WIN_HTTP_TIMED_OUT); }
+			Bytes payload = Bytes.fromString(body);
+			WinHttpSendRequest(request, null, 0u, payload.asSpan(), (DWORD)payload.length, 0u);
+			if (!HTTPTransportProvider.arm(request, deadline)) { return HTTPTransportProvider.failed(WIN_HTTP_TIMED_OUT); }
+			WinHttpReceiveResponse(request, null);
+			DWORD status = btrcWinHttpStatusCode(request);
+			if (status < 100u || status > 599u) { return HTTPTransportProvider.failed(WIN_HTTP_INVALID_RESPONSE); }
+			return HTTPTransportProvider.readBody(request, (int)status, deadline, maxResponseBytes);
+		} catch (PlatformError error) {
+			return HTTPTransportProvider.failed(addingFields ? WIN_HTTP_INVALID_HEADER : HTTPTransportProvider.classify(error.code));
 		}
-		/* The URL without its credential: WinHTTP is given none to act on. */
-		string scheme = address.secure ? "https://" : "http://";
-		string plain = scheme + address.host + ":" + Strings.fromInt(address.port) + address.target;
-		char* received = NULL;
-		int length = 0;
-		int failure = 0;
-		int status = btrcWinHttpRequest(method, plain, fields.toString(), body, body.length, timeoutSecs * 1000, maxResponseBytes, &received, &length, &failure);
-		if (status == 0) { return HTTPExchangeResult.failed(HTTPTransportProvider.reason(failure)); }
-		Bytes content = Bytes();
-		if (length > 0 && received != NULL) { content.appendRaw(received, length); }
-		btrcWinHttpRelease(received);
-		return HTTPExchangeResult(status, content, "");
 	}
 }

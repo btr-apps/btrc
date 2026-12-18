@@ -1,14 +1,126 @@
 import Library.Interop.Callback;
 import Library.Media.Image;
+import Library.Core.Collections.Vector;
 import Library.UI.Native.IProgressIndicator;
+import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSViewState;
+
+/* A tinted spinner: twelve spokes on the indicator's own layer, so hit
+ * testing still reaches the indicator. Core Animation steps their opacity
+ * every twelfth of a second; nothing runs on the main thread per frame.
+ * Geometry is in points and refits when the indicator is arranged. */
+class MacOSTintedSpinner {
+	private CALayer _root;
+	private Vector<CALayer> _spokes = [];
+	private bool _running = false;
+	private double _width = -1.0;
+	private double _height = -1.0;
+
+	public MacOSTintedSpinner(NSView host) {
+		host.setWantsLayer(true);
+		var hostLayer = host.layer();
+		if (hostLayer == null) { throw "Cannot tint a native progress indicator without a layer"; }
+		var root = CALayer.new();
+		root.setHidden(true);
+		for (int i = 0; i < 12; i++) {
+			var spoke = CALayer.new();
+			root.addSublayer(spoke);
+			self._spokes.push(spoke);
+		}
+		hostLayer.addSublayer(root);
+		self._root = root;
+	}
+
+	/* Sine at successive 30 degree steps; a quarter turn later gives cosine. */
+	private class double sine(int index) {
+		int step = index % 12;
+		int half = step >= 6 ? step - 6 : step;
+		double value = 0.0;
+		if (half == 1 || half == 5) { value = 0.5; }
+		if (half == 2 || half == 4) { value = 0.8660254037844386; }
+		if (half == 3) { value = 1.0; }
+		return step >= 6 ? -value : value;
+	}
+
+	/* The opacity of a spoke `age` ticks behind the brightest one. */
+	private class double opacity(int age) { return 1.0 - 0.78 * (double)age / 11.0; }
+
+	public void setColor(double red, double green, double blue, double alpha) {
+		var color = CGColorCreateSRGB(red, green, blue, alpha);
+		CATransaction.begin();
+		CATransaction.setDisableActions(true);
+		for spoke in self._spokes { spoke.setBackgroundColor(color); }
+		CATransaction.commit();
+	}
+
+	/* Each spoke runs from 0.22 to 0.44 of the shorter side out from the
+	 * centre, with a round cap and a stroke of 0.095 of the side, at least
+	 * 1.5 points. A side under 4 points draws nothing. */
+	public void fit(CGRect bounds) {
+		double width = bounds.size.width;
+		double height = bounds.size.height;
+		if (width == self._width && height == self._height) { return; }
+		self._width = width;
+		self._height = height;
+		double side = width < height ? width : height;
+		double stroke = side * 0.095 < 1.5 ? 1.5 : side * 0.095;
+		double inner = side * 0.22;
+		CATransaction.begin();
+		CATransaction.setDisableActions(true);
+		self._root.setFrame(bounds);
+		for (int i = 0; i < 12; i++) {
+			var spoke = self._spokes.get(i);
+			double cosine = MacOSTintedSpinner.sine(i + 3);
+			double sine = MacOSTintedSpinner.sine(i);
+			CGRect extent = {{0.0, 0.0}, {inner + stroke, stroke}};
+			CGPoint position = {width * 0.5 + 1.5 * inner * cosine, height * 0.5 + 1.5 * inner * sine};
+			CGAffineTransform turn = {cosine, sine, -sine, cosine, 0.0, 0.0};
+			spoke.setHidden(side < 4.0);
+			spoke.setBounds(extent);
+			spoke.setCornerRadius(stroke * 0.5);
+			spoke.setPosition(position);
+			spoke.setAffineTransform(turn);
+		}
+		CATransaction.commit();
+	}
+
+	public void setRunning(bool running) {
+		if (running == self._running) { return; }
+		self._running = running;
+		self._root.setHidden(!running);
+		for (int i = 0; i < 12; i++) {
+			var spoke = self._spokes.get(i);
+			if (!running) {
+				spoke.removeAllAnimations();
+				continue;
+			}
+			// One value per tick, held for the whole tick. Spoke i is the
+			// brightest on tick i and fades as the spokes after it lead.
+			var values = NSMutableArray.new();
+			for (int tick = 0; tick < 12; tick++) { values.addObject(NSNumber.numberWithDouble(MacOSTintedSpinner.opacity((12 - tick) % 12))); }
+			var steps = CAKeyframeAnimation.animationWithKeyPath(AppKitText.nativeValue("opacity"));
+			steps.setValues(values);
+			steps.setCalculationMode(kCAAnimationDiscrete);
+			steps.setDuration(1.0);
+			steps.setRepeatCount((float)3.0e38);
+			steps.setTimeOffset((double)((12 - i) % 12) / 12.0);
+			spoke.addAnimation(steps, AppKitText.nativeValue("btrc.spinner"));
+		}
+	}
+
+	public void remove() {
+		self.setRunning(false);
+		self._root.removeFromSuperlayer();
+	}
+}
 
 /* AppKit owns animation timing and drawing; this owner controls its lifetime. */
 class MacOSProgressIndicator implements IProgressIndicator, IMacOSView {
 	private NSProgressIndicator? _indicator;
 	private MacOSView _view;
 	private bool _running = false;
+	private MacOSTintedSpinner? _tint = null;
 
 	public MacOSProgressIndicator() {
 		if (!NSThread.isMainThread()) { throw "Native progress indicators require the main thread"; }
@@ -39,7 +151,18 @@ class MacOSProgressIndicator implements IProgressIndicator, IMacOSView {
 
 	public double fittingHeight() { return self._view.fittingHeight(); }
 
-	public void arrange(double x, double y, double width, double height) { self._view.arrange(x, y, width, height); }
+	public void arrange(double x, double y, double width, double height) {
+		self._view.arrange(x, y, width, height);
+		self.refitTint();
+	}
+
+	private void refitTint() {
+		var tint = self._tint;
+		var indicator = self._indicator;
+		if (tint == null || indicator == null) { return; }
+		NSView view = indicator;
+		tint.fit(view.bounds());
+	}
 
 	public bool isVisible() { return self._view.isVisible(); }
 
@@ -82,17 +205,38 @@ class MacOSProgressIndicator implements IProgressIndicator, IMacOSView {
 	public void setRunning(bool running) {
 		var indicator = self.control();
 		if (running == self._running) { return; }
-		indicator.btrcSyncIndicatorRunning(running);
 		self._running = running;
+		var tint = self._tint;
+		if (tint != null) {
+			indicator.stopAnimation(null);
+			self.refitTint();
+			tint.setRunning(running);
+		} else if (running) {
+			indicator.startAnimation(null);
+		} else {
+			indicator.stopAnimation(null);
+		}
 	}
 
 	public void setColor(RGBA? color) {
 		var indicator = self.control();
+		NSView view = indicator;
 		if (color == null) {
-			indicator.btrcSetIndicatorColorCustom(false, 0.0, 0.0, 0.0, 0.0);
+			var previous = self._tint;
+			self._tint = null;
+			if (previous != null) { previous.remove(); }
+			if (self._running) { indicator.startAnimation(null); }
+			else { indicator.stopAnimation(null); }
+			view.setNeedsDisplay(true);
 			return;
 		}
-		indicator.btrcSetIndicatorColorCustom(true, (double)color.red / 255.0, (double)color.green / 255.0, (double)color.blue / 255.0, (double)color.alpha / 255.0);
+		indicator.stopAnimation(null);
+		var tint = self._tint ?? MacOSTintedSpinner(view);
+		self._tint = tint;
+		self.refitTint();
+		tint.setColor((double)color.red / 255.0, (double)color.green / 255.0, (double)color.blue / 255.0, (double)color.alpha / 255.0);
+		tint.setRunning(self._running);
+		view.setNeedsDisplay(true);
 	}
 
 	public CallbackCancellation close() {
@@ -100,6 +244,9 @@ class MacOSProgressIndicator implements IProgressIndicator, IMacOSView {
 		if (!NSThread.isMainThread()) { throw "Native progress indicators require the main thread"; }
 		self._view.requireDetached();
 		self.setRunning(false);
+		var tint = self._tint;
+		self._tint = null;
+		if (tint != null) { tint.remove(); }
 		var state = self._view.close();
 		self._indicator = null;
 		return state;

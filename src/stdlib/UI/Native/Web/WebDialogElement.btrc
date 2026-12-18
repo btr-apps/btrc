@@ -1,0 +1,170 @@
+//! A dialog on the page: a `<dialog>` shown modal over its window, with a
+//! title, a content host and a footer of up to three buttons.
+
+import Library.Interop.Web.JSHost;
+import Library.Interop.Web.JSRef;
+import Library.UI.Native.Web.WebCompositePage;
+import Library.UI.Native.Web.WebDomIds;
+
+/// The deliveries a dialog listens for.
+enum WebDialogTag {
+	WEB_DIALOG_CANCEL = 1,
+	WEB_DIALOG_BUTTON = 2
+};
+
+/// A modal dialog element. Its buttons are numbered 0 to close, 1 for the
+/// primary and 2 for the secondary answer.
+class WebDialogElement implements IWebViewReceiver, IWebViewResize {
+	private WebCompositePage _page;
+	private int _element;
+	private int _window;
+	private int _content = 0;
+	private JSRef _node;
+	private JSRef _footer;
+	private WebViewWiring _wiring;
+	private string? _close = null;
+	private string? _primary = null;
+	private string? _secondary = null;
+	private bool _shown = false;
+	private double _contentWidth = 0.0;
+	private double _contentHeight = 0.0;
+
+	/// A dialog titled `title` over the window element `window`, or null
+	/// when there is no window or the page made none.
+	public static WebDialogElement? create(int window, string? title) {
+		if (window <= 0) { return null; }
+		try { return WebDialogElement(WebCompositePage.shared(), window, title ?? ""); }
+		catch (string error) { return null; }
+	}
+
+	/// Builds the dialog and starts listening.
+	public WebDialogElement(WebCompositePage page, int window, string title) {
+		self._page = page;
+		self._window = window;
+		self._element = page.track("dialog");
+		self._node = page.node(self._element);
+		self._footer = page.element("footer");
+		self._wiring = WebViewWiring(self);
+		try { self.build(title); }
+		catch (string error) {
+			self.destroy();
+			throw error;
+		}
+	}
+
+	private void build(string title) {
+		self._node.setText("className", "btrc-dialog");
+		var heading = self._page.element("h2");
+		string id = f"btrc-dialog-title-{self._element}";
+		heading.setText("id", id);
+		heading.setText("textContent", title);
+		WebCompositePage.attribute(self._node, "aria-labelledby", id);
+		self._node.call("appendChild").ref(heading).run();
+		self._content = self._page.create("div");
+		var body = self._page.node(self._content);
+		body.setText("className", "btrc-dialog-content");
+		body.require("style").setText("position", "relative");
+		self._node.call("appendChild").ref(body).run();
+		self._node.call("appendChild").ref(self._footer).run();
+		self._wiring.listen(self._node, "cancel", WEB_DIALOG_CANCEL, JS_LISTEN_DEFAULT);
+		self._wiring.listen(self._footer, "click", WEB_DIALOG_BUTTON, JS_LISTEN_DEFAULT);
+		self._wiring.observe(self._content, self);
+	}
+
+	/// The dialog's element.
+	public int element() { return self._element; }
+
+	/// The element that hosts the dialog's content.
+	public int content() { return self._content; }
+
+	/// Replaces the buttons. A null or empty label leaves its button out;
+	/// `preferred` (0, 1 or 2) is the default button, which takes the focus.
+	public void setButtons(string? primary, string? secondary, string? close, int preferred) {
+		self._primary = WebDialogElement.label(primary);
+		self._secondary = WebDialogElement.label(secondary);
+		self._close = WebDialogElement.label(close);
+		self._footer.setText("textContent", "");
+		self.addButton(2, self._secondary, preferred);
+		self.addButton(0, self._close, preferred);
+		self.addButton(1, self._primary, preferred);
+	}
+
+	private static string? label(string? text) { return text == null || text.isEmpty() ? null : text; }
+
+	private void addButton(int answer, string? label, int preferred) {
+		if (label == null) { return; }
+		var button = self._page.element("button");
+		button.setText("type", "button");
+		button.setText("textContent", label);
+		button.call("setAttribute").text("data-button").integer(answer).run();
+		if (answer == preferred) {
+			button.require("classList").call("add").text("btrc-default").run();
+			button.setFlag("autofocus", true);
+		}
+		self._footer.call("appendChild").ref(button).run();
+	}
+
+	/// Shows the dialog modal over its window. False when the window is gone.
+	public bool show() {
+		var root = self._page.document().node(self._window);
+		if (self._element <= 0 || root == null || !root.flag("isConnected")) { return false; }
+		var parent = self._node.get("parentNode");
+		if (parent == null || !parent.same(root)) { root.call("appendChild").ref(self._node).run(); }
+		if (!self._node.flag("open")) { self._node.call("showModal").run(); }
+		var preferred = self._node.call("querySelector").text(".btrc-default").value();
+		if (preferred != null) { preferred.call("focus").run(); }
+		self._shown = true;
+		return true;
+	}
+
+	/// Closes the dialog without raising an event.
+	public void close() {
+		if (!self._shown) { return; }
+		self._shown = false;
+		self.hide();
+	}
+
+	private void hide() {
+		if (self._element > 0 && self._node.flag("open")) { self._node.call("close").run(); }
+	}
+
+	/* A person answered: a button, or Escape for the close answer. */
+	private void answered(int button) {
+		if (!self._shown || button < 0 || button > 2) { return; }
+		if ((button == 1 && self._primary == null) || (button == 2 && self._secondary == null)) { return; }
+		self._shown = false;
+		self.hide();
+		self._page.push(self._element, BTRC_WEB_DOM_VIEW_DIALOG_CLOSED, button, 0, 0.0, 0.0, false, "");
+	}
+
+	/// Escape, which the dialog answers itself, and the buttons.
+	public int deliver(int tag, JSRef value, JSDeliveryKind kind, double number) {
+		if (tag == WEB_DIALOG_CANCEL) {
+			self.answered(0);
+			return JS_PREVENT_DEFAULT;
+		}
+		var button = WebCompositePage.closest(value, "button[data-button]");
+		if (button != null) { self.answered(WebCompositePage.datum(button, "button", -1)); }
+		return JS_HANDLED;
+	}
+
+	/// The content host's size from the page.
+	public void resized(int element, double width, double height) {
+		if (width == self._contentWidth && height == self._contentHeight) { return; }
+		self._contentWidth = width;
+		self._contentHeight = height;
+		self._page.push(self._element, BTRC_WEB_DOM_VIEW_HOST_RESIZED, 0, 0, width, height, false, "");
+	}
+
+	/// Closes and removes the dialog and its content host.
+	public void destroy() {
+		if (self._element <= 0) { return; }
+		self._wiring.close();
+		self._shown = false;
+		self.hide();
+		self._page.destroy(self._content);
+		self._content = 0;
+		self._page.destroy(self._element);
+		self._element = 0;
+	}
+}

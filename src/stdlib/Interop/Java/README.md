@@ -32,7 +32,9 @@ section 2.3).
 
 A library that a running VM loads adopts it instead of creating one: its
 `JNI_OnLoad` calls `btrcJavaAdopt(machine)` from C and returns
-`JNI_VERSION_1_6`. That is how an Android application, or `app_process`, runs
+`JNI_VERSION_1_6`. `JavaRuntime.c` defines a weak `JNI_OnLoad` that does just
+that, so a library of generated btrc code alone has a VM; an application's
+own `JNI_OnLoad`, such as the UI shim's, replaces it. That is how an Android application, or `app_process`, runs
 BTRC code, and a host `java` process that calls `System.load` does the same.
 The loading thread keeps the environment its VM gave it, other threads attach
 and detach as above, and the VM is never destroyed: `shutdown` on an adopted
@@ -47,6 +49,15 @@ every class then resolves through its `loadClass` on every thread, so a thread
 the runtime attached sees the application's classes; `FindClass` there would
 search the system class loader. A class that loader does not know falls back
 to `FindClass`.
+
+`AndroidFramework` selects the Android framework classes that several stdlib
+providers share (`android.content.Context`, `Intent`, `IntentFilter`,
+`BroadcastReceiver`, `Resources`, `Configuration`). A Java class may be
+selected by only one binding in a program, so a shared class and every member
+of it belongs to this binding; a class one package alone uses stays in that
+package's binding. Compiling an Android program that imports a provider with a
+Java binding needs `BTRC_JAVA_CLASSPATH` to hold the platform's `android.jar`
+and the compiled `dev.btrc.*` classes of the stdlib.
 
 The Android NDK sysroot supplies `jni.h`. The default desktop standard library
 has no JDK requirement.

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — supplies the POSIX <fnmatch.h> interface MinGW lacks, backed by FnmatchPolicy.btrc. */
 /* POSIX shell patterns for the Windows overlay, operating on C-locale bytes. */
 #pragma once
 

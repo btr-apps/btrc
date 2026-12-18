@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the telemetry hooks native GPU backends call from inside driver callbacks. */
 /* Portable zero-overhead C11 GPU telemetry bridge.
  *
  * Connects native GPU drivers (Vulkan, CUDA, Metal) to an optional consumer

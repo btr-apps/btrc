@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 /* Match ShimWindow's full-window painter and per-view GPU subsurfaces.
  * A transparent CPU overlay draws placed controls, and holes reveal the
  * driver's surfaces below it. Each surface is a Wayland subsurface on the

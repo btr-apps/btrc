@@ -2,7 +2,6 @@
 
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
-import Library.Core.Text.Strings;
 import Library.Core.Time.Timer;
 import Library.GPU.GPUPresentation;
 import Library.Interop.Callback;
@@ -14,8 +13,13 @@ import Library.UI.Native.IWindow;
 import Library.UI.Native.ViewportMetrics;
 import Library.UI.Native.RetiringScopeQueue;
 import Library.UI.Native.WindowModes;
+import Library.UI.Native.Web.DomElement;
+import Library.UI.Native.Web.WebCanvases;
 import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebDialogs;
+import Library.UI.Native.Web.WebDomIds;
 import Library.UI.Native.Web.WebView;
+import Library.UI.Native.Web.WebWindows;
 
 /// Pending close decision transaction for a `WebWindow`.
 class WebCloseTransaction implements IWindowCloseTransaction {
@@ -83,6 +87,7 @@ interface IWebWindow extends IWindow {
 /// Browser DOM viewport root implementing `IWindow`.
 class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	private int _elementId;
+	private DomElement? _element = null;
 	private string _title;
 	private double _width;
 	private double _height;
@@ -121,19 +126,26 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width <= 0.0 || height <= 0.0) {
 			throw "Window dimensions must be finite and positive";
 		}
-		self._elementId = btrcWebDomElementCreate(BTRC_WEB_DOM_ELEMENT_WINDOW, title);
-		if (self._elementId <= 0) { throw "Cannot create browser window root element"; }
+		var element = WebWindows.shared().create(title);
+		self._element = element;
+		self._elementId = element.id();
 		self._title = title;
 		self._width = width;
 		self._height = height;
 		self._scopeRetirer = scopeRetirer;
-		btrcWebDomSetDocumentTitle(title);
-		btrcWebDomElementSetRect(self._elementId, 0.0, 0.0, width, height);
-		btrcWebDomElementMountRoot(self._elementId, false);
+		WebViewport.setDocumentTitle(title);
+		element.setRect(0.0, 0.0, width, height);
+		element.mountRoot(false);
 	}
 
 	private void requireOpen() {
 		if (!self._open || self._elementId <= 0) { throw "Browser window is closed"; }
+	}
+
+	private DomElement element() {
+		var element = self._element;
+		if (element == null) { throw "Browser window is closed"; }
+		return element;
 	}
 
 	private void publishState(bool screenUpdated = false) {
@@ -180,7 +192,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		if (height < self._minHeight) { height = self._minHeight; }
 		self._width = width;
 		self._height = height;
-		btrcWebDomElementSetRect(self._elementId, 0.0, 0.0, width, height);
+		self.element().setRect(0.0, 0.0, width, height);
 		self.publishState(true);
 	}
 
@@ -230,34 +242,37 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	/* The browser draws a full-screen element over the whole screen whatever its style says, and entering or leaving
 	   full screen resizes the viewport. The content takes the viewport's size at once, so a mode handler already sees
 	   the new size; the viewport resize event that follows sets the same size again. */
-	private void followFullScreen() { self.handleResize(btrcWebDomViewportWidth(), btrcWebDomViewportHeight()); }
+	private void followFullScreen() { self.handleResize(WebViewport.width(), WebViewport.height()); }
 
 	private void requestMode(WindowMode mode, bool on, string name) {
 		self.requireOpen();
-		if (on && !btrcWebDomWindowSupportsMode(self._elementId, (int)mode)) { throw f"Window: this browser has no {name}"; }
-		btrcWebDomWindowRequestMode(self._elementId, (int)mode, on);
+		var modes = WebWindowModes.shared();
+		if (on && !modes.supports(self._elementId, (int)mode)) { throw f"Window: this browser has no {name}"; }
+		modes.request(self._elementId, (int)mode, on);
 	}
 
+	private bool modeActive(WindowMode mode) { return self.isOpen() && WebWindowModes.shared().active(self._elementId, (int)mode); }
+
 	/// Reports whether the browser has the mode's API and lets this document use it: the Fullscreen API, the Pointer Lock API, or for a keyboard grab the Keyboard Lock API together with the Fullscreen API.
-	public bool supportsMode(WindowMode mode) { self.requireOpen(); return btrcWebDomWindowSupportsMode(self._elementId, (int)mode); }
+	public bool supportsMode(WindowMode mode) { self.requireOpen(); return WebWindowModes.shared().supports(self._elementId, (int)mode); }
 
 	/// Asks the browser to show this window's root element in full screen, or to leave full screen. The browser grants it only from a click or key press; a request it declines is reported as off and refused.
 	public void setFullScreen(bool fullScreen) { self.requestMode(WINDOW_MODE_FULL_SCREEN, fullScreen, "full screen"); }
 
 	/// Reports whether the browser shows this window in full screen, as the last mode change said.
-	public bool isFullScreen() { return self.isOpen() && btrcWebDomWindowModeActive(self._elementId, (int)WINDOW_MODE_FULL_SCREEN); }
+	public bool isFullScreen() { return self.modeActive(WINDOW_MODE_FULL_SCREEN); }
 
 	/// Asks the browser to lock the pointer to this window's root element, without pointer acceleration where the browser can, or to let it go. The person's Escape ends the lock, and so does the document losing focus.
 	public void setPointerLock(bool locked) { self.requestMode(WINDOW_MODE_POINTER_LOCK, locked, "pointer lock"); }
 
 	/// Reports whether the pointer is locked to this window, as the last mode change said.
-	public bool isPointerLocked() { return self.isOpen() && btrcWebDomWindowModeActive(self._elementId, (int)WINDOW_MODE_POINTER_LOCK); }
+	public bool isPointerLocked() { return self.modeActive(WINDOW_MODE_POINTER_LOCK); }
 
 	/// Asks the browser to send the system's own key combinations to the page, or to stop. The browser holds the keys only for a document in full screen, so the grab is refused unless this window is in full screen, and it ends when the window leaves full screen or the document loses focus.
 	public void setKeyboardGrab(bool grabbed) { self.requestMode(WINDOW_MODE_KEYBOARD_GRAB, grabbed, "keyboard grab"); }
 
 	/// Reports whether the browser holds the keys for this window, as the last mode change said.
-	public bool isKeyboardGrabbed() { return self.isOpen() && btrcWebDomWindowModeActive(self._elementId, (int)WINDOW_MODE_KEYBOARD_GRAB); }
+	public bool isKeyboardGrabbed() { return self.modeActive(WINDOW_MODE_KEYBOARD_GRAB); }
 
 	/// Registers a scoped receiver for every change of a window mode, asked for or not.
 	public ICallbackRegistration onModeChanged(IWindowModeHandler handler, CallbackScope owner) { self.requireOpen(); return self._modes.onModeChanged(handler, owner, self.scope()); }
@@ -288,7 +303,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		if (!self._open || self._elementId <= 0) { return; }
 		self.pruneDisplayFrameHandlers();
 		bool shouldRun = self.needsDisplayFrame();
-		btrcWebDomWindowSetDisplayFrameActive(self._elementId, shouldRun);
+		WebWindows.shared().setDisplayFramesActive(self._elementId, shouldRun);
 	}
 
 	/// Delivers a display-frame tick to all live display-frame handlers on this window.
@@ -384,9 +399,8 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		var snapshot = WindowState();
 		snapshot.width = self._width;
 		snapshot.height = self._height;
-		double scale = btrcWebDomDevicePixelRatio();
-		snapshot.backingScale = scale > 0.0 ? scale : 1.0;
-		snapshot.refreshRateMillihertz = btrcWebDomWindowRefreshRateMillihertz(self._elementId);
+		snapshot.backingScale = WebViewport.devicePixelRatio();
+		snapshot.refreshRateMillihertz = WebWindows.shared().refreshRateMillihertz(self._elementId);
 		snapshot.displayId = 1LL;
 		snapshot.requestedVisible = self._visible;
 		snapshot.nativeVisible = self._open && self._visible;
@@ -398,11 +412,11 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		snapshot.presentable = self._open && self._visible && self._width > 0.0 && self._height > 0.0;
 		snapshot.stateRevision = self._stateRevision;
 		snapshot.liveResizing = self._open && self._liveResizing;
-		snapshot.safeAreaTop = btrcWebDomSafeAreaInset(0);
-		snapshot.safeAreaBottom = btrcWebDomSafeAreaInset(1);
-		snapshot.safeAreaLeft = btrcWebDomSafeAreaInset(2);
-		snapshot.safeAreaRight = btrcWebDomSafeAreaInset(3);
-		snapshot.inputModality = ViewportMetrics.modalityFromNativeCode(btrcWebDomInputModality());
+		snapshot.safeAreaTop = WebViewport.safeAreaInset(0);
+		snapshot.safeAreaBottom = WebViewport.safeAreaInset(1);
+		snapshot.safeAreaLeft = WebViewport.safeAreaInset(2);
+		snapshot.safeAreaRight = WebViewport.safeAreaInset(3);
+		snapshot.inputModality = ViewportMetrics.modalityFromNativeCode(WebViewport.inputModality());
 		return snapshot;
 	}
 
@@ -441,8 +455,8 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		self.requireOpen();
 		if (title == null) { throw "Window title is missing"; }
 		self._title = title;
-		btrcWebDomSetDocumentTitle(title);
-		btrcWebDomElementSetText(self._elementId, title);
+		WebViewport.setDocumentTitle(title);
+		self.element().setText(title);
 	}
 
 	/// Returns the logical content width of the window.
@@ -461,7 +475,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		if (height < self._minHeight) { height = self._minHeight; }
 		self._width = width;
 		self._height = height;
-		btrcWebDomElementSetRect(self._elementId, 0.0, 0.0, width, height);
+		self.element().setRect(0.0, 0.0, width, height);
 		self.publishState(false);
 	}
 
@@ -514,11 +528,11 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		var existing = self._root;
 		if (existing != null) {
 			existing.setAttached(false);
-			btrcWebDomElementRemoveChild(self._elementId, existing.elementId());
+			self.element().removeChild(existing.elementId());
 		}
 		self._root = webView;
 		webView.setAttached(true);
-		btrcWebDomElementAppendChild(self._elementId, webView.elementId());
+		self.element().appendChild(webView.elementId());
 	}
 
 	/// Detaches and returns the current root view without closing it.
@@ -528,7 +542,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		if (existing == null) { return null; }
 		self._root = null;
 		existing.setAttached(false);
-		btrcWebDomElementRemoveChild(self._elementId, existing.elementId());
+		self.element().removeChild(existing.elementId());
 		return existing;
 	}
 
@@ -536,8 +550,8 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	public void show() {
 		self.requireOpen();
 		self._visible = true;
-		btrcWebDomElementMountRoot(self._elementId, true);
-		btrcWebDomElementSetVisible(self._elementId, true);
+		self.element().mountRoot(true);
+		self.element().setVisible(true);
 		self.publishState(false);
 	}
 
@@ -549,30 +563,30 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		if (owner == null) { throw "Parent window belongs to another GUI provider"; }
 		if (owner.elementId() == self._elementId) { throw "Window cannot present itself as a sheet"; }
 		if (!owner.isOpen()) { throw "Parent window is closed"; }
-		if (!btrcWebDomWindowPresentSheet(self._elementId, owner.elementId())) {
+		if (!WebWindows.shared().presentSheet(self._elementId, owner.elementId())) {
 			throw "Cannot present browser modal sheet";
 		}
 		self._isSheet = true;
 		self._visible = true;
-		btrcWebDomElementSetVisible(self._elementId, true);
+		self.element().setVisible(true);
 		self.publishState(false);
 	}
 
 	/// Reports whether this window is currently presented as a modal sheet.
-	public bool isSheet() { return self._open && self._isSheet && btrcWebDomWindowIsSheet(self._elementId); }
+	public bool isSheet() { return self._open && self._isSheet && WebWindows.shared().isSheet(self._elementId); }
 
 	/// Explicitly sets dark or light native window appearance.
 	public void setDarkAppearance(bool dark) {
 		self.requireOpen();
-		self._appearance = dark ? 2 : 1;
-		btrcWebDomWindowSetAppearance(self._elementId, self._appearance);
+		self._appearance = dark ? BTRC_WEB_DOM_APPEARANCE_DARK : BTRC_WEB_DOM_APPEARANCE_LIGHT;
+		WebWindows.shared().setAppearance(self._elementId, self._appearance);
 	}
 
 	/// Restores the window appearance to follow the system theme.
 	public void inheritAppearance() {
 		self.requireOpen();
-		self._appearance = 0;
-		btrcWebDomWindowSetAppearance(self._elementId, 0);
+		self._appearance = BTRC_WEB_DOM_APPEARANCE_SYSTEM;
+		WebWindows.shared().setAppearance(self._elementId, BTRC_WEB_DOM_APPEARANCE_SYSTEM);
 	}
 
 	/// The DOM provider sets no backdrop: true only for `WINDOW_BACKDROP_NONE`, the plain background the window has.
@@ -584,20 +598,9 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	/// Composites this window's DOM subtree and canvases into an owned RGBA image.
 	public Image capture() {
 		self.requireOpen();
-		int width = 0;
-		int height = 0;
-		unsigned char* pixels = btrcWebDomCaptureElement(self._elementId, &width, &height);
-		if (pixels == null || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
-			if (pixels != null) { btrcWebDomFreePixels(pixels); }
-			throw "Browser window capture failed";
-		}
-		try {
-			var image = Image(width, height);
-			memcpy(image.data, pixels, (size_t)width * (size_t)height * (size_t)4);
-			return image;
-		} finally {
-			btrcWebDomFreePixels(pixels);
-		}
+		var image = WebCapture.element(self._elementId);
+		if (image == null) { throw "Browser window capture failed"; }
+		return image;
 	}
 
 	/// Hides the window root (dismissing any modal `<dialog>` sheet) while keeping its DOM tree alive.
@@ -605,10 +608,10 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		self.requireOpen();
 		if (self._isSheet) {
 			self._isSheet = false;
-			btrcWebDomWindowDismissSheet(self._elementId);
+			WebWindows.shared().dismissSheet(self._elementId);
 		}
 		self._visible = false;
-		btrcWebDomElementSetVisible(self._elementId, false);
+		self.element().setVisible(false);
 		self.publishState(false);
 	}
 
@@ -618,12 +621,12 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	/// Reports whether this window currently holds focus.
 	public bool isFocused() { return self._open && self._focused; }
 
-	/// Displays a browser `window.alert` dialog.
+	/// Displays a modal alert with one button.
 	@ui(allowBlocking)
 	@blocking(threadWait)
 	public void showAlert(string title, string message) {
 		self.requireOpen();
-		btrcWebDomAlert(title == null ? "" : title, message == null ? "" : message);
+		WebDialogs.alert(title == null ? "" : title, message == null ? "" : message);
 	}
 
 	/// Displays a modal HTML `<dialog>` confirmation with all supplied buttons and returns the exact chosen 0-based index, or -1 if dismissed.
@@ -632,13 +635,9 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	public int confirm(string title, string message, Vector<string> buttons) {
 		self.requireOpen();
 		if (buttons == null || buttons.isEmpty()) { throw "Confirm dialog requires at least one button"; }
-		string packed = "";
-		for (int index = 0; index < buttons.length; index++) {
-			if (index > 0) { packed = packed + "\x1f"; }
-			string label = buttons.get(index);
-			packed = packed + (label == null ? "" : label);
-		}
-		return btrcWebDomConfirmButtons(title == null ? "" : title, message == null ? "" : message, packed, buttons.length);
+		Vector<string> labels = [];
+		for label in buttons { labels.push(label == null ? "" : label); }
+		return WebDialogs.choose(title == null ? "" : title, message == null ? "" : message, labels);
 	}
 
 	/// Displays a modal HTML `<dialog>` text prompt and returns the entered text on confirm, or null on cancel.
@@ -646,17 +645,13 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	@blocking(threadWait)
 	public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
 		self.requireOpen();
-		char* raw = btrcWebDomPrompt(title == null ? "" : title, message == null ? "" : message, defaultValue == null ? "" : defaultValue, placeholder == null ? "" : placeholder, confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel, cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel);
-		if (raw == null) { return null; }
-		string entered = Strings.copy(raw);
-		btrcWebDomFreeString(raw);
-		return entered;
+		return WebDialogs.prompt(title == null ? "" : title, message == null ? "" : message, defaultValue == null ? "" : defaultValue, placeholder == null ? "" : placeholder, confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel, cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel);
 	}
 
 	/// Begins a nested batch of DOM view updates on this browser window.
 	public void beginBatchUpdates() {
 		self.requireOpen();
-		if (self._batchDepth == 0) { btrcWebDomWindowBeginBatchUpdates(self._elementId); }
+		if (self._batchDepth == 0) { WebWindows.shared().beginBatch(self._elementId); }
 		self._batchDepth++;
 	}
 
@@ -664,7 +659,7 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 	public void endBatchUpdates() {
 		if (self._batchDepth <= 0) { throw "Window batch updates are not active"; }
 		self._batchDepth--;
-		if (self._batchDepth == 0 && self._elementId > 0) { btrcWebDomWindowEndBatchUpdates(self._elementId); }
+		if (self._batchDepth == 0 && self._elementId > 0) { WebWindows.shared().endBatch(self._elementId); }
 	}
 
 	/// Runs `work` inside a balanced `beginBatchUpdates()` / `endBatchUpdates()` transaction.
@@ -693,14 +688,14 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		self._parts.clear();
 		if (self._isSheet && self._elementId > 0) {
 			self._isSheet = false;
-			btrcWebDomWindowDismissSheet(self._elementId);
+			WebWindows.shared().dismissSheet(self._elementId);
 		}
 		self._open = false;
 		self._visible = false;
 		self._focused = false;
 		self._displayFrameActive = false;
 		if (self._elementId > 0) {
-			btrcWebDomWindowSetDisplayFrameActive(self._elementId, false);
+			WebWindows.shared().setDisplayFramesActive(self._elementId, false);
 		}
 		for (int index = self._displayFrameRegistrations.length - 1; index >= 0; index--) {
 			self._displayFrameRegistrations.get(index).cancel();
@@ -731,7 +726,8 @@ class WebWindow implements IWebWindow, IDisplayFrameLifecycle {
 		if (root != null) { root.closeSubtree(); }
 		int id = self._elementId;
 		self._elementId = 0;
-		if (id > 0) { btrcWebDomElementDestroy(id); }
+		self._element = null;
+		if (id > 0) { WebWindows.shared().destroy(id); }
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}
 

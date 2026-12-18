@@ -1,0 +1,355 @@
+//! A window's toolbar on the page: a `role="toolbar"` across the top of the
+//! window of `<button>`s, `aria-pressed` toggles, menu buttons and an
+//! `<input type="search">`. It is one tab stop; the arrow keys, Home and End
+//! move between its enabled items.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Interop.Web.JSHost;
+import Library.Interop.Web.JSRef;
+import Library.UI.Native.Web.WebCompositePage;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebSymbolDrawings;
+
+/// What a toolbar item is.
+enum WebToolbarItemKind {
+	WEB_TOOLBAR_BUTTON = 0,
+	WEB_TOOLBAR_TOGGLE = 1,
+	WEB_TOOLBAR_MENU = 2,
+	WEB_TOOLBAR_SEARCH = 3,
+	WEB_TOOLBAR_SPACE = 4,
+	WEB_TOOLBAR_SEPARATOR = 5
+};
+
+/// The deliveries a toolbar listens for.
+enum WebToolbarTag {
+	WEB_TOOLBAR_KEY = 1,
+	WEB_TOOLBAR_CLICK = 2,
+	WEB_TOOLBAR_INPUT = 3
+};
+
+/// Shows the menu of a toolbar's menu item.
+interface IWebToolbarMenuShow {
+	/// Shows the menu under the item: `anchor` is the toolbar's element, `x`
+	/// and `y` the item's bottom left in the window's CSS pixels.
+	void showMenu(int anchor, double x, double y);
+}
+
+/// One item that takes focus: a button, toggle, menu button or search field.
+class WebToolbarItem {
+	public int id;
+	public WebToolbarItemKind kind;
+	public IWebToolbarMenuShow? menu;
+	public bool enabled = true;
+	public bool checked;
+	public string label;
+	public JSRef node;
+	public JSRef? text = null;
+
+	public WebToolbarItem(int id, WebToolbarItemKind kind, IWebToolbarMenuShow? menu, bool checked, string label, JSRef node) {
+		self.id = id;
+		self.kind = kind;
+		self.menu = menu;
+		self.checked = checked;
+		self.label = label;
+		self.node = node;
+	}
+}
+
+/// A window's toolbar element. A window has at most one.
+class WebToolbarElement implements IWebViewReceiver {
+	private class Map<int, WebToolbarElement>? _byWindow = null;
+
+	private WebCompositePage _page;
+	private int _element;
+	private int _window;
+	private JSRef _node;
+	private Vector<WebToolbarItem> _items = [];
+	private int _stop = -1;
+	private WebViewWiring _wiring;
+
+	/// A toolbar across the top of the window element `window`, or null when
+	/// the window has one or the page made none.
+	public static WebToolbarElement? create(int window) {
+		if (window <= 0 || WebToolbarElement.of(window) != null) { return null; }
+		try {
+			var toolbar = WebToolbarElement(WebCompositePage.shared(), window);
+			WebToolbarElement.windows().put(window, toolbar);
+			return toolbar;
+		} catch (string error) {
+			return null;
+		}
+	}
+
+	/// The toolbar of the window element `window`, or null.
+	public static WebToolbarElement? of(int window) {
+		var windows = WebToolbarElement.windows();
+		return windows.has(window) ? windows.get(window) : null;
+	}
+
+	private static Map<int, WebToolbarElement> windows() {
+		var windows = WebToolbarElement._byWindow;
+		if (windows == null) {
+			windows = {};
+			WebToolbarElement._byWindow = windows;
+		}
+		return windows;
+	}
+
+	/// Builds the bar in the window element `window`; `create` keeps one a window.
+	public WebToolbarElement(WebCompositePage page, int window) {
+		self._page = page;
+		self._window = window;
+		self._element = page.create("div");
+		self._node = page.node(self._element);
+		self._wiring = WebViewWiring(self);
+		try {
+			page.append(window, self._element);
+			self._node.setText("className", "btrc-toolbar");
+			WebCompositePage.attribute(self._node, "role", "toolbar");
+			var title = page.document().document().text("title") ?? "";
+			WebCompositePage.attribute(self._node, "aria-label", title.isEmpty() ? "Toolbar" : title);
+			self._wiring.listen(self._node, "keydown", WEB_TOOLBAR_KEY, JS_LISTEN_DEFAULT);
+			self._wiring.listen(self._node, "click", WEB_TOOLBAR_CLICK, JS_LISTEN_DEFAULT);
+			self._wiring.listen(self._node, "input", WEB_TOOLBAR_INPUT, JS_LISTEN_DEFAULT);
+		} catch (string error) {
+			self._wiring.close();
+			page.destroy(self._element);
+			throw error;
+		}
+	}
+
+	/// The toolbar's element.
+	public int element() { return self._element; }
+
+	/// Appends a button that raises `BTRC_WEB_DOM_VIEW_TOOLBAR_ITEM`.
+	public void addButton(int item, string label, string symbol, string toolTip) {
+		self.add(WEB_TOOLBAR_BUTTON, item, label, symbol, toolTip, false, null);
+	}
+
+	/// Appends a toggle, on when `checked`, that raises `BTRC_WEB_DOM_VIEW_TOOLBAR_TOGGLE`.
+	public void addToggle(int item, string label, string symbol, bool checked) {
+		self.add(WEB_TOOLBAR_TOGGLE, item, label, symbol, "", checked, null);
+	}
+
+	/// Appends a button that shows `menu` under it.
+	public void addMenu(int item, string label, string symbol, IWebToolbarMenuShow menu) {
+		self.add(WEB_TOOLBAR_MENU, item, label, symbol, "", false, menu);
+	}
+
+	/// Appends a search field that raises `BTRC_WEB_DOM_VIEW_TOOLBAR_SEARCH` as its text changes.
+	public void addSearch(int item, string placeholder) {
+		self.add(WEB_TOOLBAR_SEARCH, item, placeholder, "", placeholder, false, null);
+	}
+
+	/// Appends a space, flexible to push the items after it to the far end.
+	public void addSpace(bool flexible) {
+		var node = self._page.element("span");
+		var style = node.require("style");
+		style.setText("flex", flexible ? "1" : "none");
+		style.setText("width", flexible ? "" : "12px");
+		self._node.call("appendChild").ref(node).run();
+	}
+
+	/// Appends a vertical separator.
+	public void addSeparator() {
+		var node = self._page.element("div");
+		WebCompositePage.attribute(node, "role", "separator");
+		WebCompositePage.attribute(node, "aria-orientation", "vertical");
+		self._node.call("appendChild").ref(node).run();
+	}
+
+	private void add(WebToolbarItemKind kind, int item, string? label, string? symbol, string? extra, bool flag, IWebToolbarMenuShow? menu) {
+		if (self.itemOf(item) != null) { return; }
+		string text = label ?? "";
+		string tip = extra ?? "";
+		var entry = kind == WEB_TOOLBAR_SEARCH ? self.searchField(item, text, tip) : self.button(kind, item, text, symbol, tip, flag);
+		entry.menu = menu;
+		entry.node.call("setAttribute").text("data-btrc-item").integer(item).run();
+		entry.node.setNumber("tabIndex", self._stop < 0 ? 0.0 : -1.0);
+		self._items.push(entry);
+		if (self._stop < 0) { self._stop = self._items.length - 1; }
+		self._node.call("appendChild").ref(entry.node).run();
+	}
+
+	private WebToolbarItem searchField(int item, string text, string placeholder) {
+		var node = self._page.element("input");
+		node.setText("type", "search");
+		node.setText("placeholder", placeholder);
+		WebCompositePage.attribute(node, "aria-label", text.isEmpty() ? "Search" : text);
+		return WebToolbarItem(item, WEB_TOOLBAR_SEARCH, null, false, text, node);
+	}
+
+	/* A button shows its symbol and keeps its label for assistive technology, or shows the label when it has no symbol. */
+	private WebToolbarItem button(WebToolbarItemKind kind, int item, string text, string? symbol, string tip, bool checked) {
+		var node = self._page.element("button");
+		node.setText("type", "button");
+		string drawing = WebSymbolDrawings.markup(symbol);
+		if (!drawing.isEmpty()) { node.call("insertAdjacentHTML").text("afterbegin").text(drawing).run(); }
+		var caption = self._page.element("span");
+		caption.setText("className", "btrc-label");
+		caption.setText("textContent", text);
+		if (!drawing.isEmpty()) {
+			WebCompositePage.attribute(node, "aria-label", text);
+			caption.setFlag("hidden", true);
+		}
+		node.call("appendChild").ref(caption).run();
+		node.setText("title", tip.isEmpty() ? text : tip);
+		if (kind == WEB_TOOLBAR_TOGGLE) { WebCompositePage.attribute(node, "aria-pressed", checked ? "true" : "false"); }
+		if (kind == WEB_TOOLBAR_MENU) { WebCompositePage.attribute(node, "aria-haspopup", "menu"); }
+		var entry = WebToolbarItem(item, kind, null, checked, text, node);
+		entry.text = caption;
+		return entry;
+	}
+
+	private WebToolbarItem? itemOf(int item) {
+		for entry in self._items { if (entry.id == item) { return entry; } }
+		return null;
+	}
+
+	/// Enables or disables an item.
+	public void setEnabled(int item, bool enabled) {
+		var found = self.itemOf(item);
+		if (found == null || found.enabled == enabled) { return; }
+		found.enabled = enabled;
+		found.node.setFlag("disabled", !enabled);
+	}
+
+	/// Turns a toggle on or off without raising an event.
+	public void setChecked(int item, bool checked) {
+		var found = self.itemOf(item);
+		if (found == null || found.checked == checked) { return; }
+		found.checked = checked;
+		WebCompositePage.attribute(found.node, "aria-pressed", checked ? "true" : "false");
+	}
+
+	/// Focuses a search field unless it is disabled.
+	public void focusSearch(int item) {
+		var found = self.itemOf(item);
+		if (found == null || found.kind != WEB_TOOLBAR_SEARCH || !found.enabled) { return; }
+		found.node.call("focus").run();
+	}
+
+	/// Replaces a search field's text without raising an event.
+	public void setSearchText(int item, string? text) {
+		var found = self.itemOf(item);
+		if (found == null || found.kind != WEB_TOOLBAR_SEARCH) { return; }
+		string query = text ?? "";
+		var shown = found.node.text("value") ?? "";
+		if (shown != query) { found.node.setText("value", query); }
+	}
+
+	/// Replaces an item's label: a search field's placeholder, a button's text and its accessible name.
+	public void setLabel(int item, string? label) {
+		var found = self.itemOf(item);
+		string text = label ?? "";
+		if (found == null || found.label == text) { return; }
+		found.label = text;
+		if (found.kind == WEB_TOOLBAR_SEARCH) { found.node.setText("placeholder", text); }
+		var span = found.text;
+		if (span != null) { span.setText("textContent", text); }
+		if (found.node.call("hasAttribute").text("aria-label").asFlag()) { WebCompositePage.attribute(found.node, "aria-label", text); }
+	}
+
+	/// The CSS pixels the bar takes from the top of the window.
+	public double contentInset() { return self._page.height(self._element); }
+
+	/// The inset of the toolbar of the window element `window`, or 0 when it has none.
+	public static double insetOf(int window) {
+		var toolbar = WebToolbarElement.of(window);
+		return toolbar == null ? 0.0 : toolbar.contentInset();
+	}
+
+	/// What a person does on the bar.
+	public int deliver(int tag, JSRef value, JSDeliveryKind kind, double number) {
+		if (tag == WEB_TOOLBAR_KEY) { return self.keyed(value); }
+		if (tag == WEB_TOOLBAR_INPUT) {
+			var field = WebCompositePage.closest(value, "input[data-btrc-item]");
+			var found = self.itemOf(WebCompositePage.datum(field, "btrcItem", -1));
+			if (field != null && found != null && found.kind == WEB_TOOLBAR_SEARCH) {
+				self._page.push(self._element, BTRC_WEB_DOM_VIEW_TOOLBAR_SEARCH, found.id, 0, 0.0, 0.0, false, field.text("value") ?? "");
+			}
+			return JS_HANDLED;
+		}
+		var button = WebCompositePage.closest(value, "button[data-btrc-item]");
+		var found = self.itemOf(WebCompositePage.datum(button, "btrcItem", -1));
+		if (button == null || found == null || !found.enabled) { return JS_HANDLED; }
+		if (found.kind == WEB_TOOLBAR_MENU) { self.showMenu(found, button); }
+		else { self.activated(found); }
+		return JS_HANDLED;
+	}
+
+	private void activated(WebToolbarItem item) {
+		if (item.kind == WEB_TOOLBAR_TOGGLE) {
+			item.checked = !item.checked;
+			WebCompositePage.attribute(item.node, "aria-pressed", item.checked ? "true" : "false");
+			self._page.push(self._element, BTRC_WEB_DOM_VIEW_TOOLBAR_TOGGLE, item.id, item.checked ? 1 : 0, 0.0, 0.0, false, "");
+		} else if (item.kind == WEB_TOOLBAR_BUTTON) {
+			self._page.push(self._element, BTRC_WEB_DOM_VIEW_TOOLBAR_ITEM, item.id, 0, 0.0, 0.0, false, "");
+		}
+	}
+
+	/* The menu shows under the item, placed in the window's CSS pixels. */
+	private void showMenu(WebToolbarItem item, JSRef button) {
+		var menu = item.menu;
+		if (menu == null) { return; }
+		var rect = button.call("getBoundingClientRect").object();
+		double left = 0.0;
+		double top = 0.0;
+		var parent = self._node.get("parentElement");
+		if (parent != null) {
+			var root = parent.call("getBoundingClientRect").object();
+			left = root.number("left");
+			top = root.number("top");
+		}
+		menu.showMenu(self._element, rect.number("left") - left, rect.number("bottom") - top);
+	}
+
+	/* Roving focus: the arrows move it to the next enabled item, Home and End to the first and last. */
+	private int keyed(JSRef event) {
+		var target = event.get("target");
+		if (target != null && (target.text("tagName") ?? "") == "INPUT") { return JS_HANDLED; }
+		var active = self._page.document().document().get("activeElement");
+		int at = -1;
+		for (int index = 0; active != null && index < self._items.length; index++) {
+			if (self._items.get(index).node.same(active)) { at = index; }
+		}
+		int next = self.nextItem(at, WebCompositePage.keyOf(event));
+		if (next < 0) { return JS_HANDLED; }
+		if (self._stop >= 0 && self._stop < self._items.length) { self._items.get(self._stop).node.setNumber("tabIndex", -1.0); }
+		self._stop = next;
+		var node = self._items.get(next).node;
+		node.setNumber("tabIndex", 0.0);
+		node.call("focus").run();
+		return JS_PREVENT_DEFAULT;
+	}
+
+	private int nextItem(int at, int key) {
+		int count = self._items.length;
+		int step = key == WEB_VIEW_KEY_LEFT ? -1 : key == WEB_VIEW_KEY_RIGHT ? 1 : 0;
+		if (key == WEB_VIEW_KEY_HOME) {
+			at = -1;
+			step = 1;
+		}
+		if (key == WEB_VIEW_KEY_END) {
+			at = count;
+			step = -1;
+		}
+		if (step == 0) { return -1; }
+		for (int next = at + step; next >= 0 && next < count; next += step) {
+			if (self._items.get(next).enabled) { return next; }
+		}
+		return -1;
+	}
+
+	/// Removes the bar and its listeners; the window may have another.
+	public void destroy() {
+		if (self._element <= 0) { return; }
+		self._wiring.close();
+		var windows = WebToolbarElement.windows();
+		if (windows.has(self._window) && windows.get(self._window) == self) { windows.remove(self._window); }
+		self._items.clear();
+		self._page.destroy(self._element);
+		self._element = 0;
+	}
+}

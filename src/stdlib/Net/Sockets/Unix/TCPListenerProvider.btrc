@@ -1,68 +1,61 @@
-/* POSIX/BSD-socket provider for TCPListener. */
+//! BSD-socket provider for TCPListener.
 
-import Library.Core.Text.Strings;
 import Library.Core.Time.Timer;
-import Library.Net.Sockets.Unix.TCPStreamProvider;
+import Library.Net.Sockets.Unix.UnixSocket;
 import Library.System.FileSystem.IO;
 
 class TCPListenerProvider {
 	class int listenAddress(long long addressHostOrder, int port, string addressText) {
-		int descriptor = btrcUnixSocketOpen();
-		if (descriptor < 0 || !DescriptorFlags.configure(descriptor, true)) {
-			if (descriptor >= 0) { btrcUnixSocketClose(descriptor); }
-			throw "Cannot create a TCP socket";
-		}
-		if (btrcUnixSocketBindAndListen(descriptor, addressHostOrder, port, 16) != 0) {
-			int failure = btrcUnixSocketLastErrno();
-			btrcUnixSocketClose(descriptor);
-			throw f"Cannot listen on {addressText}:{port}: {Strings.copy(strerror(failure))}";
+		int descriptor = UnixSocket.openStream();
+		if (descriptor < 0) { throw "Cannot create a TCP socket"; }
+		int failure = UnixSocket.listenOn(descriptor, addressHostOrder, port, 16);
+		if (failure != 0) {
+			UnixSocket.release(descriptor);
+			throw f"Cannot listen on {addressText}:{port}: {UnixSocket.describe(failure)}";
 		}
 		return descriptor;
 	}
 
 	class int openListener(int port, bool bindAny) {
 		if (port < 0 || port > 65535) { return -1; }
-		int descriptor = btrcUnixSocketOpen();
-		if (descriptor < 0 || !DescriptorFlags.configure(descriptor, true)) {
-			if (descriptor >= 0) { btrcUnixSocketClose(descriptor); }
-			return -1;
-		}
+		int descriptor = UnixSocket.openStream();
+		if (descriptor < 0) { return -1; }
 		long long address = bindAny ? 0LL : 0x7F000001LL;
-		if (btrcUnixSocketBindAndListen(descriptor, address, port, 64) != 0) {
-			btrcUnixSocketClose(descriptor);
+		if (UnixSocket.listenOn(descriptor, address, port, 64) != 0) {
+			UnixSocket.release(descriptor);
 			return -1;
 		}
 		return descriptor;
 	}
 
-	class int localPort(int descriptor) {
-		if (descriptor < 0) { return -1; }
-		return btrcUnixSocketLocalPort(descriptor);
-	}
+	class int localPort(int descriptor) { return UnixSocket.localPort(descriptor); }
 
-	class int acceptAddress(int descriptor, long long deadline, long long* peerHostOrder) {
+	/// Takes the next connection before the deadline.
+	///
+	/// @param peer receives the peer's host-order address at 0
+	/// @returns the connection, or -1 when none arrived in time or accepting
+	/// failed
+	class int acceptAddress(int descriptor, long long deadline, Span<long long> peer) {
 		if (descriptor < 0) { return -1; }
 		while (true) {
-			int connection = btrcUnixSocketAccept(descriptor, peerHostOrder);
+			int connection = UnixSocket.acceptOne(descriptor, peer);
 			if (connection >= 0) { return connection; }
-			int err = btrcUnixSocketLastErrno();
-			if (btrcUnixSocketIsIntr(err) != 0 || btrcUnixSocketIsConnAborted(err) != 0) { continue; }
-			if (btrcUnixSocketIsAgain(err) == 0) { return -1; }
-			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, btrcUnixSocketPollIn(), deadline)) { return -1; }
+			if (connection != UNIX_SOCKET_WOULD_BLOCK) { return -1; }
+			if (!MonotonicClock.before(deadline) || !UnixSocket.waitFor(descriptor, UnixSocket.readable(), deadline)) { return -1; }
 		}
 		return -1;
 	}
 
 	class int acceptRaw(int descriptor, long long deadline) {
-		long long peer = 0LL;
-		int connection = TCPListenerProvider.acceptAddress(descriptor, deadline, &peer);
+		long long peer[1] = {0LL};
+		int connection = TCPListenerProvider.acceptAddress(descriptor, deadline, Span(peer));
 		if (connection < 0) { return -1; }
 		if (!DescriptorFlags.configure(connection, true)) {
-			btrcUnixSocketClose(connection);
+			UnixSocket.release(connection);
 			return -1;
 		}
 		return connection;
 	}
 
-	class void close(int descriptor) { btrcUnixSocketClose(descriptor); }
+	class void close(int descriptor) { UnixSocket.release(descriptor); }
 }

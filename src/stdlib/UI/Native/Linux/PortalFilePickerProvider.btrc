@@ -1,5 +1,4 @@
 import Library.Core.Collections.Vector;
-import Library.Core.Text.Strings;
 import Library.Core.Time.Timer;
 import Library.Interop.Callback;
 import Library.UI.Native.IApplication;
@@ -15,13 +14,13 @@ class PortalFileParentHandle implements ICallbackRegistration, IApplicationWork,
 	private FilePickerRequest _request;
 	private IFilePickerHandler? _handler;
 	private CallbackScope _owner;
-	private BtrcDialogParent* _exported;
+	private BtrcShimWindowExport? _exported;
 	private long long _deadline;
 	private ICallbackRegistration? _poll;
 	private ICallbackRegistration? _inner;
 	private bool _open = true;
 
-	public PortalFileParentHandle(ShimWindow parent, IShimDialogPump pump, IApplication application, FilePickerRequest request, IFilePickerHandler handler, CallbackScope owner, BtrcDialogParent* exported) {
+	public PortalFileParentHandle(ShimWindow parent, IShimDialogPump pump, IApplication application, FilePickerRequest request, IFilePickerHandler handler, CallbackScope owner, BtrcShimWindowExport exported) {
 		self._parent = parent;
 		self._pump = pump;
 		self._application = application;
@@ -38,26 +37,27 @@ class PortalFileParentHandle implements ICallbackRegistration, IApplicationWork,
 	}
 
 	private void releaseExported() {
-		if (self._exported != null) {
-			btrcDialogParentRelease(self._exported);
-			self._exported = null;
-		}
+		var exported = self._exported;
+		self._exported = null;
+		if (exported != null) { exported.close(); }
 	}
 
 	public void run() {
-		if (!self._open || self._exported == null || self._inner != null) { return; }
+		var exported = self._exported;
+		if (!self._open || exported == null || self._inner != null) { return; }
 		self._poll = null;
 		if (self._pump.quitRequested() || !self._parent.isOpen()) {
 			self.filePickerCompleted(null);
 			return;
 		}
-		var rawIdentifier = btrcDialogParentIdentifier(self._exported);
-		if (rawIdentifier == null && MonotonicClock.before(self._deadline)) {
+		string? named = btrcShimPortalIdentifier(exported);
+		if (named == null && MonotonicClock.before(self._deadline)) {
 			self.schedulePoll(0.010);
 			return;
 		}
-		string identifier = rawIdentifier == null ? "" : Strings.copy((char*)rawIdentifier);
-		if (rawIdentifier == null) { self.releaseExported(); }
+		// Past the deadline the chooser opens without a parent.
+		if (named == null) { self.releaseExported(); }
+		string identifier = named ?? "";
 		try {
 			var picker = PortalFilePicker(identifier, self._pump, self._application);
 			self._inner = picker.chooseFileAsync(self._request, self, self._owner);
@@ -98,24 +98,25 @@ class PortalFileParentHandle implements ICallbackRegistration, IApplicationWork,
 class PortalFilePickerProvider {
 	class Vector<string>? chooseFile(ShimWindow? parent, IShimDialogPump pump, FilePickerRequest request) {
 		if (parent == null) { return PortalFilePicker("", pump).chooseFile(request); }
-		var exported = btrcDialogParentOpen(parent.nativeWindow());
+		var exported = btrcShimPortalExport(parent.nativeWindow());
 		if (exported == null) { return PortalFilePicker("", pump).chooseFile(request); }
 		try {
 			long long deadline = MonotonicClock.deadlineAfter(1000LL);
-			while (btrcDialogParentIdentifier(exported) == null) {
+			string? identifier = btrcShimPortalIdentifier(exported);
+			while (identifier == null) {
 				if (pump.quitRequested() || !parent.isOpen()) { return null; }
 				if (!MonotonicClock.before(deadline)) { return PortalFilePicker("", pump).chooseFile(request); }
 				pump.pumpOnce(10);
+				identifier = btrcShimPortalIdentifier(exported);
 			}
-			string identifier = Strings.copy((char*)btrcDialogParentIdentifier(exported));
 			return PortalFilePicker(identifier, pump).chooseFile(request);
-		} finally { btrcDialogParentRelease(exported); }
+		} finally { exported.close(); }
 	}
 
 	class ICallbackRegistration chooseFileAsync(ShimWindow? parent, IShimDialogPump pump, IApplication application, FilePickerRequest request, IFilePickerHandler handler, CallbackScope owner) {
 		PortalFilePicker.validateAsync(request, handler, owner);
 		if (parent == null || !parent.isOpen()) { return PortalFilePicker("", pump, application).chooseFileAsync(request, handler, owner); }
-		var exported = btrcDialogParentOpen(parent.nativeWindow());
+		var exported = btrcShimPortalExport(parent.nativeWindow());
 		if (exported == null) { return PortalFilePicker("", pump, application).chooseFileAsync(request, handler, owner); }
 		var registration = PortalFileParentHandle(parent, pump, application, request, handler, owner, exported);
 		try {

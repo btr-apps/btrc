@@ -1,0 +1,801 @@
+/* Unix-domain stream sockets for LocalApplicationChannel, LocalSession and
+ * LocalRecordChannel on macOS, iOS, Linux and Android: endpoints in a
+ * directory private to the effective user, nonblocking transfers, poll,
+ * descriptors passed as SCM_RIGHTS and a pipe that wakes a wait. Every
+ * policy lives here; Unix/LocalSocket.h only selects SDK declarations and
+ * builds the records no projection expresses. */
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.Net.IPC.LocalPeerCredentials;
+import Library.System.FileSystem.IO;
+
+/// The system error code of the last failed call, written by the provider.
+class LocalSocketError {
+	/// An `errno` value, or 0.
+	public int code = 0;
+
+	/// No error yet.
+	public LocalSocketError() {}
+}
+
+/// What an endpoint check found at a path.
+class LocalSocketFile {
+	/// 1 when the file is there and qualifies, 0 when nothing is there, -1
+	/// when something else is there or the check failed.
+	public int status = -1;
+	/// The `errno` value when `status` is not 1.
+	public int error = 0;
+	/// The file's device, once known.
+	public unsigned long long device = 0ULL;
+	/// The file's inode, once known.
+	public unsigned long long inode = 0ULL;
+
+	/// A check that found nothing yet.
+	public LocalSocketFile() {}
+}
+
+/// The state a sender needs to share handles with its peer. Descriptors
+/// travel beside the bytes on Unix, so there is none.
+class LocalSocketPeer {
+	/// A peer with nothing to hold.
+	public LocalSocketPeer() {}
+
+	/// Handles are not copied into the peer on Unix.
+	///
+	/// @returns -1, which the session never asks for because `handleBytes` is 0
+	public long long share(long long handle, LocalSocketError error) {
+		error.code = EACCES;
+		return -1LL;
+	}
+
+	/// Nothing to take back on Unix.
+	public void unshare(long long remote) {}
+
+	/// Nothing to release on Unix.
+	public void close() {}
+}
+
+class LocalSocketProvider {
+	// ---- error codes ----
+
+	/// The channel's error category of an `errno` value: 1 missing, 2 access,
+	/// 3 timed out, 4 refused, 5 invalid, 6 I/O, 7 overflow, 8 memory, 0 other.
+	class int classify(int code) {
+		if (code == ENOENT) { return 1; }
+		if (code == EACCES) { return 2; }
+		if (code == ETIMEDOUT) { return 3; }
+		if (code == ECONNREFUSED) { return 4; }
+		if (code == EINVAL) { return 5; }
+		if (code == EIO) { return 6; }
+		if (code == EOVERFLOW) { return 7; }
+		if (code == ENOMEM) { return 8; }
+		return 0;
+	}
+
+	/// The `errno` value of a category from `classify`.
+	class int errnoValue(int category) {
+		if (category == 1) { return ENOENT; }
+		if (category == 2) { return EACCES; }
+		if (category == 3) { return ETIMEDOUT; }
+		if (category == 4) { return ECONNREFUSED; }
+		if (category == 5) { return EINVAL; }
+		if (category == 7) { return EOVERFLOW; }
+		if (category == 8) { return ENOMEM; }
+		return EIO;
+	}
+
+	private class bool retryable(int code) { return code == EINTR || code == EAGAIN || code == EWOULDBLOCK; }
+
+	// ---- paths ----
+
+	/// Bytes of a handle in a session frame: 0, descriptors travel as SCM_RIGHTS.
+	class int handleBytes() { return 0; }
+
+	/// Unix endpoints live in a directory private to the user.
+	class bool requiresPrivateDirectory() { return true; }
+
+	/// The socket address's path capacity, terminator included.
+	class int pathCapacity() { return btrcIpcUnixPathCapacity(); }
+
+	/// An absolute path of at least two bytes, without a trailing slash, that
+	/// fits the socket address.
+	class bool pathFits(string path) {
+		if (path == null) { return false; }
+		int length = path.length;
+		return length > 1 && length < btrcIpcUnixPathCapacity() && path[0] == '/' && path[length - 1] != '/';
+	}
+
+	/// The effective user.
+	class unsigned long long currentUser() { return (unsigned long long)geteuid(); }
+
+	/// Checks that `path` is a directory (or a socket) of `user` with no
+	/// permission for group or others. A symbolic link never qualifies.
+	///
+	/// @returns status 1 with the identity, 0 when missing, -1 with `EACCES`
+	/// for a directory or `EEXIST` for a socket that does not qualify
+	class LocalSocketFile inspect(string path, bool directory, unsigned long long user) {
+		var file = LocalSocketFile();
+		try {
+			struct stat found = lstat(path);
+			uint kind = (uint)found.st_mode & (uint)S_IFMT;
+			bool typeOk = directory ? kind == (uint)S_IFDIR : kind == (uint)S_IFSOCK;
+			if (!typeOk || (unsigned long long)found.st_uid != user) {
+				file.error = directory ? EACCES : EEXIST;
+				return file;
+			}
+			if (((uint)found.st_mode & (uint)0o077) != 0u) {
+				file.error = EACCES;
+				return file;
+			}
+			file.device = (unsigned long long)found.st_dev;
+			file.inode = (unsigned long long)found.st_ino;
+			file.status = 1;
+		} catch (PlatformError error) {
+			file.error = (int)error.code;
+			file.status = error.code == (long)ENOENT ? 0 : -1;
+		}
+		return file;
+	}
+
+	/// Checks that `path` is a socket of `user`, whatever its mode.
+	///
+	/// @returns status 1 with the identity, 0 when missing, -1 with `EEXIST`
+	/// for anything else
+	class LocalSocketFile inspectSocket(string path, unsigned long long user) {
+		var file = LocalSocketFile();
+		try {
+			struct stat found = lstat(path);
+			if (((uint)found.st_mode & (uint)S_IFMT) != (uint)S_IFSOCK || (unsigned long long)found.st_uid != user) {
+				file.error = EEXIST;
+				return file;
+			}
+			file.device = (unsigned long long)found.st_dev;
+			file.inode = (unsigned long long)found.st_ino;
+			file.status = 1;
+		} catch (PlatformError error) {
+			file.error = (int)error.code;
+			file.status = error.code == (long)ENOENT ? 0 : -1;
+		}
+		return file;
+	}
+
+	/// Removes the socket at `path` only while it is still the file with this
+	/// identity, owned by `user`.
+	///
+	/// @returns 0, or the `errno` value: `EAGAIN` when another file took its place
+	class int unlinkEndpoint(string path, unsigned long long user, unsigned long long device, unsigned long long inode) {
+		try {
+			struct stat found = lstat(path);
+			if (((uint)found.st_mode & (uint)S_IFMT) != (uint)S_IFSOCK || (unsigned long long)found.st_uid != user || (unsigned long long)found.st_dev != device || (unsigned long long)found.st_ino != inode) { return EAGAIN; }
+			unlink(path);
+			return 0;
+		} catch (PlatformError error) {
+			return (int)error.code;
+		}
+	}
+
+	/// Opens or creates the directory at `path` and makes it private (0o700)
+	/// to the effective user. The directory is opened first, without
+	/// following a symbolic link, so a replacement link never redirects the
+	/// mode change; a directory group or others can write to is refused.
+	class bool privateDirectory(string path) {
+		int flags = O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY;
+		int descriptor = -1;
+		try {
+			descriptor = open(path, flags, 0);
+		} catch (PlatformError missing) {
+			if (missing.code != (long)ENOENT) { return false; }
+			try {
+				mkdir(path, (mode_t)0o700);
+			} catch (PlatformError made) {
+				if (made.code != (long)EEXIST) { return false; }
+			}
+			try {
+				descriptor = open(path, flags, 0);
+			} catch (PlatformError again) {
+				return false;
+			}
+		}
+		bool ok = false;
+		try {
+			struct stat found = fstat(descriptor);
+			uint mode = (uint)found.st_mode;
+			ok = (mode & (uint)S_IFMT) == (uint)S_IFDIR && (unsigned long long)found.st_uid == LocalSocketProvider.currentUser() && (mode & (uint)0o022) == 0u;
+			if (ok && (mode & (uint)0o7777) != (uint)0o700) { fchmod(descriptor, (mode_t)0o700); }
+		} catch (PlatformError error) {
+			ok = false;
+		}
+		close(descriptor);
+		return ok;
+	}
+
+	// ---- sockets ----
+
+	private class bool configure(int descriptor) {
+		if (!DescriptorFlags.configure(descriptor, true)) { return false; }
+#if defined(__APPLE__)
+		int on[1] = {1};
+		try { setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, Span(on).asBytes()); } catch (PlatformError ignored) {}
+#endif
+		return true;
+	}
+
+	/// A new nonblocking stream socket that child processes do not inherit.
+	///
+	/// @returns the descriptor, or -1 with the error
+	class int openStream(LocalSocketError error) {
+		int descriptor = -1;
+		try {
+			descriptor = socket(AF_UNIX, SOCK_STREAM, 0);
+		} catch (PlatformError failed) {
+			error.code = (int)failed.code;
+			return -1;
+		}
+		if (LocalSocketProvider.configure(descriptor)) { return descriptor; }
+		error.code = EIO;
+		close(descriptor);
+		return -1;
+	}
+
+	/// A record socket: a stream for length-prefixed records, otherwise a
+	/// sequenced-packet socket on Linux. Apple's systems only have streams.
+	///
+	/// @returns the descriptor, or -1
+	class int openRecord(bool framed) {
+#if defined(__linux__)
+		int kind = framed ? SOCK_STREAM : SOCK_SEQPACKET;
+		try {
+			return socket(AF_UNIX, kind | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+		} catch (PlatformError failed) {
+			return -1;
+		}
+#else
+		if (!framed) { return -1; }
+		var error = LocalSocketError();
+		return LocalSocketProvider.openStream(error);
+#endif
+	}
+
+	/// Starts connecting to `path`.
+	///
+	/// @returns 1 when connected, 0 while in progress, -1 with the error
+	class int connectStart(int descriptor, string path, LocalSocketError error) {
+		if (!LocalSocketProvider.pathFits(path)) {
+			error.code = EINVAL;
+			return -1;
+		}
+		try {
+			btrcIpcUnixConnect(descriptor, path);
+			return 1;
+		} catch (PlatformError failed) {
+			error.code = (int)failed.code;
+			return failed.code == (long)EINPROGRESS ? 0 : -1;
+		}
+	}
+
+	/// The outcome of a connection that was in progress.
+	///
+	/// @returns 0 when connected, -1 with the socket's error
+	class int finishConnect(int descriptor, LocalSocketError error) {
+		try {
+			int pending = btrcIpcSocketError(descriptor);
+			if (pending == 0) { return 0; }
+			error.code = pending;
+		} catch (PlatformError failed) {
+			error.code = (int)failed.code;
+		}
+		return -1;
+	}
+
+	/// Tries once, without waiting, whether something accepts at `path`.
+	///
+	/// @returns 1 when something accepts or is accepting, 0 when refused or
+	/// nothing is there, -1 on any other failure
+	class int probe(int descriptor, string path, LocalSocketError error) {
+		if (!LocalSocketProvider.pathFits(path)) {
+			error.code = EINVAL;
+			return -1;
+		}
+		try {
+			btrcIpcUnixConnect(descriptor, path);
+			return 1;
+		} catch (PlatformError failed) {
+			int code = (int)failed.code;
+			error.code = code;
+			if (code == EINPROGRESS || code == EAGAIN || code == EWOULDBLOCK) { return 1; }
+			return code == ECONNREFUSED || code == ENOENT ? 0 : -1;
+		}
+	}
+
+	/// Binds to `path`, makes the file mode 0o600 and listens. After binding
+	/// the file must be a socket of `user`; after listening it must still be
+	/// the same file and private.
+	///
+	/// @returns status 1 on success; otherwise -1 with the error, and the
+	/// identity when the bind made a file
+	class LocalSocketFile bindAndSecure(int descriptor, string path, int backlog, unsigned long long user) {
+		var file = LocalSocketFile();
+		if (!LocalSocketProvider.pathFits(path)) {
+			file.error = EINVAL;
+			return file;
+		}
+		try {
+			btrcIpcUnixBind(descriptor, path);
+			struct stat bound = lstat(path);
+			if (((uint)bound.st_mode & (uint)S_IFMT) != (uint)S_IFSOCK || (unsigned long long)bound.st_uid != user) {
+				file.error = EACCES;
+				return file;
+			}
+			file.device = (unsigned long long)bound.st_dev;
+			file.inode = (unsigned long long)bound.st_ino;
+			chmod(path, (mode_t)0o600);
+			listen(descriptor, backlog);
+			struct stat secured = lstat(path);
+			if (((uint)secured.st_mode & (uint)S_IFMT) != (uint)S_IFSOCK || (unsigned long long)secured.st_uid != user || (unsigned long long)secured.st_dev != file.device || (unsigned long long)secured.st_ino != file.inode || ((uint)secured.st_mode & (uint)0o077) != 0u) {
+				file.error = EACCES;
+				return file;
+			}
+			file.status = 1;
+		} catch (PlatformError failed) {
+			file.error = (int)failed.code;
+		}
+		return file;
+	}
+
+	/// Accepts one waiting connection without waiting.
+	///
+	/// @returns the descriptor, unconfigured; -1 with error 0 when nobody
+	/// waits or a signal interrupted, otherwise -1 with the error
+	class int acceptPending(int descriptor, LocalSocketError error) {
+		try {
+			return accept(descriptor, null, null);
+		} catch (PlatformError failed) {
+			int code = (int)failed.code;
+			error.code = LocalSocketProvider.retryable(code) ? 0 : code;
+			return -1;
+		}
+	}
+
+	/// Accepts one record connection, nonblocking and close-on-exec.
+	///
+	/// @returns the descriptor, or -1
+	class int acceptRecord(int descriptor) {
+		try {
+#if defined(__linux__)
+			return accept4(descriptor, null, null, SOCK_NONBLOCK | SOCK_CLOEXEC);
+#else
+			return accept(descriptor, null, null);
+#endif
+		} catch (PlatformError failed) {
+			return -1;
+		}
+	}
+
+	/// Makes an accepted or adopted descriptor nonblocking and close-on-exec.
+	class bool configureAccepted(int descriptor) { return LocalSocketProvider.configure(descriptor); }
+
+	/// The user at the other end, or -1 when the kernel cannot say.
+	class long peerUid(int descriptor) { return LocalPeerCredentials.peerUid(descriptor); }
+
+	/// Whether the other end runs as the effective user.
+	class bool peerTrusted(int descriptor) {
+		long user = LocalPeerCredentials.peerUid(descriptor);
+		return user >= 0L && (unsigned long long)user == LocalSocketProvider.currentUser();
+	}
+
+	/// Polls one descriptor once.
+	///
+	/// @returns 1 ready, 0 timed out (error `ETIMEDOUT`), -2 interrupted by a
+	/// signal, -1 failure; a reader is also ready on hangup or a socket error,
+	/// which the following receive reports
+	class int pollOne(int descriptor, bool writing, int waitMilliseconds, LocalSocketError error) {
+		struct pollfd pending[1];
+		pending[0].fd = descriptor;
+		pending[0].events = (short)(writing ? POLLOUT : POLLIN);
+		pending[0].revents = (short)0;
+		int ready = 0;
+		try {
+			ready = poll(Span(pending), waitMilliseconds);
+		} catch (PlatformError failed) {
+			if (failed.code == (long)EINTR) { return -2; }
+			error.code = (int)failed.code;
+			return -1;
+		}
+		if (ready == 0) {
+			error.code = ETIMEDOUT;
+			return 0;
+		}
+		int events = (int)pending[0].revents;
+		if (!writing) {
+			if ((events & POLLNVAL) != 0) {
+				error.code = EBADF;
+				return -1;
+			}
+			if ((events & (POLLIN | POLLHUP | POLLERR)) != 0) { return 1; }
+		} else if ((events & POLLOUT) != 0) {
+			return 1;
+		}
+		error.code = EIO;
+		return -1;
+	}
+
+	/// One receive without waiting.
+	///
+	/// @returns the byte count, 0 at the end of the stream, -2 when nothing
+	/// arrived or a signal interrupted, -1 with the error
+	class int receive(int descriptor, Span<uint8_t> buffer, LocalSocketError error) {
+		try {
+			return (int)recv(descriptor, buffer, 0);
+		} catch (PlatformError failed) {
+			int code = (int)failed.code;
+			if (LocalSocketProvider.retryable(code)) { return -2; }
+			error.code = code;
+			return -1;
+		}
+	}
+
+	/// One packet without waiting; the original packet length when it did not
+	/// fit (Linux sequenced-packet sockets only).
+	///
+	/// @returns the length, -2 when nothing arrived, -1 on failure
+	class int recvPacket(int descriptor, Span<uint8_t> buffer) {
+#if defined(__linux__)
+		try {
+			return (int)recv(descriptor, buffer, MSG_TRUNC);
+		} catch (PlatformError failed) {
+			return LocalSocketProvider.retryable((int)failed.code) ? -2 : -1;
+		}
+#else
+		return -1;
+#endif
+	}
+
+	/// One send without waiting; never raises `SIGPIPE`.
+	///
+	/// @returns the bytes sent, -2 when the socket takes nothing now or a
+	/// signal interrupted, -1 with the error (`EIO` when nothing was sent)
+	class int transmit(int descriptor, Span<const uint8_t> data, LocalSocketError error) {
+		try {
+			int count = (int)send(descriptor, data, MSG_NOSIGNAL);
+			if (count > 0) { return count; }
+			error.code = EIO;
+			return -1;
+		} catch (PlatformError failed) {
+			int code = (int)failed.code;
+			if (LocalSocketProvider.retryable(code)) { return -2; }
+			error.code = code;
+			return -1;
+		}
+	}
+
+	/// Shuts the connection down both ways.
+	class void shutdownSocket(int descriptor) {
+		if (descriptor >= 0) { shutdown(descriptor, SHUT_RDWR); }
+	}
+
+	/// Closes this process's descriptor.
+	class void releaseSocket(int descriptor) {
+		if (descriptor >= 0) { close(descriptor); }
+	}
+
+	/// Shuts the connection down and closes the descriptor.
+	class void closeSocket(int descriptor) {
+		if (descriptor < 0) { return; }
+		shutdown(descriptor, SHUT_RDWR);
+		close(descriptor);
+	}
+
+	/// One poll of two record sockets and an external descriptor (any may be
+	/// -1). Bits 0 to 2 mark a slot readable or closed; bits 3 and 4 mark the
+	/// first or second socket writable when `writeFirst` or `writeSecond`
+	/// asked for it.
+	///
+	/// @returns the mask, 0 when nothing was ready, the time ran out or the
+	/// poll failed
+	class int waitRecords(int first, int second, int external, bool writeFirst, bool writeSecond, int milliseconds) {
+		struct pollfd endpoints[3];
+		endpoints[0].fd = first;
+		endpoints[1].fd = second;
+		endpoints[2].fd = external;
+		for (int i = 0; i < 3; i++) {
+			endpoints[i].events = (short)POLLIN;
+			endpoints[i].revents = (short)0;
+		}
+		if (writeFirst) { endpoints[0].events = (short)(POLLIN | POLLOUT); }
+		if (writeSecond) { endpoints[1].events = (short)(POLLIN | POLLOUT); }
+		try {
+			if (poll(Span(endpoints), milliseconds) <= 0) { return 0; }
+		} catch (PlatformError error) {
+			return 0;
+		}
+		int mask = 0;
+		for (int i = 0; i < 3; i++) {
+			int events = (int)endpoints[i].revents;
+			if ((events & POLLOUT) != 0) { mask |= 8 << i; }
+			if ((events & ~POLLOUT) != 0) { mask |= 1 << i; }
+		}
+		return mask;
+	}
+
+	// ---- sessions ----
+
+	/// Whether a connection failure means nobody serves the path.
+	class bool endpointAbsent(int code) { return code == ECONNREFUSED || code == ENOENT; }
+
+	/// The parent directory of a session endpoint must be private; a client
+	/// also needs the socket to be.
+	///
+	/// @returns an endpoint kind: 0 OK, 1 invalid, 2 insecure, 5 absent
+	class int checkPath(string path, int parentLength, bool listening, LocalSocketError error) {
+		if (parentLength < 1 || parentLength >= btrcIpcUnixPathCapacity()) { return 1; }
+		string parent = path.substring(0, parentLength);
+		unsigned long long user = LocalSocketProvider.currentUser();
+		var found = LocalSocketProvider.inspect(parent, true, user);
+		if (found.status == 1 && !listening) { found = LocalSocketProvider.inspect(path, false, user); }
+		error.code = found.status == 1 ? 0 : found.error;
+		if (found.status == 1) { return 0; }
+		return found.status == 0 && !listening ? 5 : 2;
+	}
+
+	/// What a session listener finds at its path before binding.
+	class LocalSocketFile inspectEndpoint(string path) { return LocalSocketProvider.inspectSocket(path, LocalSocketProvider.currentUser()); }
+
+	/// Removes the endpoint while it is still the file of `identity`.
+	///
+	/// @returns 0, or -1 with the error
+	class int removeEndpoint(string path, LocalSocketFile identity, LocalSocketError error) {
+		int code = LocalSocketProvider.unlinkEndpoint(path, LocalSocketProvider.currentUser(), identity.device, identity.inode);
+		if (code == 0) { return 0; }
+		error.code = code;
+		return -1;
+	}
+
+	/// Binds and listens, recording the new file in `identity`.
+	///
+	/// @returns 0, or -1 with the error
+	class int bindEndpoint(int descriptor, string path, int backlog, LocalSocketFile? identity, LocalSocketError error) {
+		var bound = LocalSocketProvider.bindAndSecure(descriptor, path, backlog, LocalSocketProvider.currentUser());
+		if (identity != null) {
+			identity.device = bound.device;
+			identity.inode = bound.inode;
+		}
+		if (bound.status == 1) { return 0; }
+		error.code = bound.error;
+		return -1;
+	}
+
+	/// The session check of a connected peer.
+	///
+	/// @returns an endpoint kind: 0 OK or 7 foreign peer
+	class int checkPeer(int descriptor, LocalSocketError error) { return LocalSocketProvider.peerTrusted(descriptor) ? 0 : 7; }
+
+	/// Configures a connected session descriptor. Unix needs no peer state.
+	///
+	/// @returns the peer, or null with the error
+	class LocalSocketPeer? peerOpen(int descriptor, LocalSocketError error) {
+		if (LocalSocketProvider.configure(descriptor)) { return LocalSocketPeer(); }
+		error.code = EIO;
+		return null;
+	}
+
+	/// One gathered nonblocking send of `first` then `second`, with
+	/// `descriptors` attached to the first byte.
+	///
+	/// @returns the bytes sent, -2 when the socket takes nothing now, -1 with
+	/// the error
+	class int sendFrame(int descriptor, Span<const uint8_t> first, Span<const uint8_t> second, Span<const int> descriptors, LocalSocketError error) {
+		while (true) {
+			try {
+				return (int)btrcIpcSendDescriptors(descriptor, first, second, descriptors, MSG_NOSIGNAL);
+			} catch (PlatformError failed) {
+				int code = (int)failed.code;
+				if (code == EINTR) { continue; }
+				if (code == EAGAIN || code == EWOULDBLOCK) { return -2; }
+				error.code = code;
+				return -1;
+			}
+		}
+		return -1;
+	}
+
+	/// One nonblocking receive. Descriptors that arrive are appended to
+	/// `pending`, at most `room` of them; the rest are closed and fail the
+	/// receive with `EMSGSIZE`.
+	///
+	/// @returns the bytes read, 0 at the end of the stream, -2 when nothing
+	/// arrived, -1 with the error
+	class int receiveFrame(int descriptor, Span<uint8_t> buffer, Vector<long long> pending, int room, LocalSocketError error) {
+		int arrived[253];
+		while (true) {
+			try {
+#if defined(__linux__)
+				var received = btrcIpcReceiveDescriptors(descriptor, buffer, Span(arrived), MSG_CMSG_CLOEXEC);
+#else
+				var received = btrcIpcReceiveDescriptors(descriptor, buffer, Span(arrived), 0);
+#endif
+				int count = received.1 < 253 ? received.1 : 253;
+				bool overflow = received.2 != 0;
+				for (int i = 0; i < count; i++) {
+					int value = arrived[i];
+#if !defined(__linux__)
+					try { fcntl(value, F_SETFD, FD_CLOEXEC); } catch (PlatformError ignored) {}
+#endif
+					if (i < room) { pending.push((long long)value); }
+					else {
+						close(value);
+						overflow = true;
+					}
+				}
+				if (overflow) {
+					error.code = EMSGSIZE;
+					return -1;
+				}
+				return (int)received.0;
+			} catch (PlatformError failed) {
+				int code = (int)failed.code;
+				if (code == EINTR) { continue; }
+				if (code == EAGAIN || code == EWOULDBLOCK) { return -2; }
+				error.code = code;
+				return -1;
+			}
+		}
+		return -1;
+	}
+
+	/// Waits until the socket is readable or writable. A signal resumes the
+	/// wait with the time that is left, never a fresh timeout.
+	///
+	/// @param timeoutMilliseconds a negative value waits without limit
+	/// @returns 1 ready, 0 timed out, -1 with the error
+	class int waitReady(int descriptor, bool writing, int timeoutMilliseconds, LocalSocketError error) {
+		long long deadline = MonotonicClock.deadlineAfter(timeoutMilliseconds > 0 ? (long long)timeoutMilliseconds : 0LL);
+		int budget = timeoutMilliseconds < 0 ? -1 : timeoutMilliseconds;
+		while (true) {
+			struct pollfd entry[1];
+			entry[0].fd = descriptor;
+			entry[0].events = (short)(writing ? POLLOUT : POLLIN);
+			entry[0].revents = (short)0;
+			try {
+				int ready = poll(Span(entry), budget);
+				if (ready <= 0) { return 0; }
+				if (((int)entry[0].revents & POLLNVAL) != 0) {
+					error.code = EBADF;
+					return -1;
+				}
+				return 1;
+			} catch (PlatformError failed) {
+				if (failed.code != (long)EINTR) {
+					error.code = (int)failed.code;
+					return -1;
+				}
+			}
+			if (budget < 0) { continue; }
+			if (budget == 0) { return 0; }
+			long long left = MonotonicClock.remaining(deadline);
+			if (left <= 0LL) { return 0; }
+			budget = (int)left;
+		}
+		return -1;
+	}
+
+	/// Waits on up to 63 sessions and the wake reader. The wake comes first,
+	/// then a hangup or error, then writability for the slots in `writable`.
+	///
+	/// @returns the index of a readable slot, 64 plus the index of a writable
+	/// one, -1 when the time ran out, -2 when woken, -3 on failure
+	class int waitAny(Span<const int> descriptors, unsigned long long writable, int wakeReader, int timeoutMilliseconds) {
+		int count = (int)descriptors.length;
+		if (count < 0 || count >= 64) { return -3; }
+		struct pollfd entries[64];
+		for (int i = 0; i < count; i++) {
+			entries[i].fd = descriptors.getOr((size_t)i, -1);
+			entries[i].events = (short)(POLLIN | ((writable & (1ULL << i)) != 0ULL ? POLLOUT : 0));
+			entries[i].revents = (short)0;
+		}
+		entries[count].fd = wakeReader;
+		entries[count].events = (short)POLLIN;
+		entries[count].revents = (short)0;
+		long long deadline = MonotonicClock.deadlineAfter(timeoutMilliseconds > 0 ? (long long)timeoutMilliseconds : 0LL);
+		int budget = timeoutMilliseconds < 0 ? -1 : timeoutMilliseconds;
+		int ready = 0;
+		while (true) {
+			try {
+				ready = poll(Span(entries).slice((size_t)0, (size_t)(count + 1)), budget);
+				break;
+			} catch (PlatformError failed) {
+				if (failed.code != (long)EINTR) { return -3; }
+			}
+			if (budget == 0) { return -1; }
+			if (budget > 0) {
+				long long left = MonotonicClock.remaining(deadline);
+				if (left <= 0LL) { return -1; }
+				budget = (int)left;
+			}
+		}
+		if (ready == 0) { return -1; }
+		if ((int)entries[count].revents != 0) {
+			uint8_t drained[64];
+			while (true) {
+				try {
+					if (read(wakeReader, Span(drained)) <= 0) { break; }
+				} catch (PlatformError ignored) {
+					break;
+				}
+			}
+			return -2;
+		}
+		int errors = POLLERR | POLLHUP | POLLNVAL;
+		for (int i = 0; i < count; i++) {
+			int events = (int)entries[i].revents;
+			if (events == 0) { continue; }
+			if ((events & errors) != 0) { return i; }
+			return (events & POLLOUT) != 0 ? 64 + i : i;
+		}
+		return -1;
+	}
+
+	/// Two connected, configured session descriptors.
+	///
+	/// @returns false with the error; neither end escapes unless both are ready
+	class bool openPair(Vector<int> into, LocalSocketError error) {
+		try {
+			var pair = btrcIpcSocketPair();
+			if (LocalSocketProvider.configure(pair.0) && LocalSocketProvider.configure(pair.1)) {
+				into.push(pair.0);
+				into.push(pair.1);
+				return true;
+			}
+			error.code = EIO;
+			close(pair.0);
+			close(pair.1);
+		} catch (PlatformError failed) {
+			error.code = (int)failed.code;
+		}
+		return false;
+	}
+
+	/// A nonblocking, close-on-exec pipe: reader then writer.
+	class bool openWake(Vector<int> into) {
+		try {
+			var pair = btrcIpcPipe();
+			if (DescriptorFlags.configure(pair.0, true) && DescriptorFlags.configure(pair.1, true)) {
+				into.push(pair.0);
+				into.push(pair.1);
+				return true;
+			}
+			close(pair.0);
+			close(pair.1);
+		} catch (PlatformError failed) {}
+		return false;
+	}
+
+	/// Wakes a waiter; a full pipe already wakes it.
+	class void signalWake(int writer) {
+		uint8_t one[1] = {1};
+		while (true) {
+			try {
+				write(writer, Span(one));
+				return;
+			} catch (PlatformError failed) {
+				if (failed.code != (long)EINTR) { return; }
+			}
+		}
+	}
+
+	/// Closes a descriptor a session frame carried.
+	class void closeHandle(long long handle) {
+		if (handle >= 0LL && handle <= 2147483647LL) { close((int)handle); }
+	}
+
+	/// A close-on-exec copy of a descriptor, or -1.
+	class long long duplicateHandle(long long handle) {
+		if (handle < 0LL || handle > 2147483647LL) { return -1LL; }
+		try {
+			return (long long)fcntl((int)handle, F_DUPFD_CLOEXEC, 0);
+		} catch (PlatformError failed) {
+			return -1LL;
+		}
+	}
+}

@@ -1,9 +1,11 @@
+import Library.Core.Collections.Map;
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.Interop.Callback;
 import Library.UI.Layout.ScrollExtents;
 import Library.UI.Native.IRecycledRows;
 import Library.UI.Native.IView;
+import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.MacOSContainer;
 import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSViewState;
@@ -35,54 +37,236 @@ class MacOSRecycledTableLayout implements IMacOSContainerLayout {
 	public void forgetChild(NSView child) {}
 }
 
-/* The table's target: AppKit sends it each request while it lays rows out,
- * and the backend answers before the send returns. A failure is kept for the
- * next call into the list to throw, never thrown into AppKit. */
-class MacOSRecycledTableRequests implements IAppKitRecycledTableRequests {
-	public MacOSRecycledTable? owner = null;
-	public string failure = "";
+/* A cell: the NSTableCellView subclass that shows rows of one kind and holds
+ * one slot for the table's life, numbered from 1. Flipped, so the slot's
+ * frames count from the top like the program's. The table reuses cells only
+ * through its own per-kind pool: they carry no identifier, so NSTableView
+ * never recycles them itself. */
+class MacOSRecycledCell implements IAppKitRecycledCell {
+	public int number;
+	public long kind;
+	public long row = -1L;
+	public bool pooled = false;
+	public NSTableCellView? view = null;
+	/* The row view hosting this cell, if any. */
+	public NSTableRowView? hostRowView = null;
+	public MacOSRecycledTable? table = null;
+	private CGSize _before = {0.0, 0.0};
+	private CGSize _requested = {0.0, 0.0};
 
-	public void invoke() {
-		var owner = self.owner;
-		if (owner == null) { return; }
-		try { owner.serve(); }
-		catch (string error) { if (self.failure == "") { self.failure = error; } }
+	public MacOSRecycledCell(int number, long kind, MacOSRecycledTable table) {
+		self.number = number;
+		self.kind = kind;
+		self.table = table;
+	}
+
+	public bool beforeIsFlipped() { return false; }
+
+	public void afterIsFlipped(bool invokedSuper, bool nativeFailed) {}
+
+	public bool beforeViewDidMoveToWindow() { return true; }
+
+	public void afterViewDidMoveToWindow(bool invokedSuper, bool nativeFailed) {
+		var view = self.view;
+		if (view == null) { return; }
+		var window = view.window();
+		if (window != null) { window.setAcceptsMouseMovedEvents(true); }
+	}
+
+	public bool beforeSetFrameSize(CGSize size) {
+		var view = self.view;
+		if (view != null) { self._before = view.frame().size; }
+		self._requested = size;
+		return true;
+	}
+
+	public void afterSetFrameSize(bool invokedSuper, bool nativeFailed) {
+		var table = self.table;
+		if (!invokedSuper || nativeFailed || table == null || self.row < 0L) { return; }
+		if (self._before.width == self._requested.width && self._before.height == self._requested.height) { return; }
+		table.cellResized(self, self._requested);
 	}
 }
 
-/* RecycledViewList over a view-based NSTableView (AppKitRecycledTable.h):
- * AppKit scrolls, reuses a cell per kind and reads the rows to VoiceOver;
- * each cell holds one slot for its life, attached to the list's container so
- * its controls take part in the window like any other view. Rows that
- * measure keep their measured heights in a ScrollExtents. */
+/* The scroll view holding the table: lays the rows out after every layout of
+ * its own, and again once it is in a window. */
+class MacOSRecycledScroll implements IAppKitRecycledScroll {
+	public MacOSRecycledTable? owner = null;
+
+	public bool beforeLayout() { return true; }
+
+	public void afterLayout(bool invokedSuper, bool nativeFailed) {
+		var owner = self.owner;
+		if (owner != null && invokedSuper) { owner.scrollViewDidLayout(); }
+	}
+
+	public bool beforeViewDidMoveToWindow() { return true; }
+
+	public void afterViewDidMoveToWindow(bool invokedSuper, bool nativeFailed) {
+		var owner = self.owner;
+		if (owner != null) { owner.scrollViewDidMoveToWindow(); }
+	}
+}
+
+/* The table's data source and delegate. AppKit asks it while it lays rows
+ * out; each answer comes from the backend before the call returns. */
+class MacOSRecycledTableSource implements IAppKitRecycledTableSource {
+	public MacOSRecycledTable? owner = null;
+
+	public long numberOfRowsInTableView(NSTableView tableView) {
+		var owner = self.owner;
+		return owner != null ? owner.rowCountForTable() : 0L;
+	}
+
+	public double heightOfRow(NSTableView tableView, long row) {
+		var owner = self.owner;
+		return owner != null ? owner.heightForTable(row) : 44.0;
+	}
+
+	public NSView? viewForRow(NSTableView tableView, NSTableColumn? column, long row) {
+		var owner = self.owner;
+		return owner != null ? owner.viewForTable(tableView, row) : null;
+	}
+
+	public void didAddRowView(NSTableView tableView, NSTableRowView rowView, long row) {
+		var owner = self.owner;
+		if (owner != null) { owner.rowViewAdded(rowView); }
+	}
+
+	public void didRemoveRowView(NSTableView tableView, NSTableRowView rowView, long row) {
+		var owner = self.owner;
+		if (owner != null) { owner.rowViewRemoved(rowView); }
+	}
+}
+
+class MacOSRecycledTableSourceFactory implements IAppKitRecycledTableSourceFactory {
+	private MacOSRecycledTableSource _receiver;
+	public MacOSRecycledTableSourceFactory(MacOSRecycledTableSource receiver) { self._receiver = receiver; }
+	public IAppKitRecycledTableSource create() { return self._receiver; }
+}
+
+/* Rows that kept their views moved: each cell learns its row again. */
+class MacOSRecycledRenumber implements IAppKitRowViewVisitor {
+	private MacOSRecycledTable _table;
+	public MacOSRecycledRenumber(MacOSRecycledTable table) { self._table = table; }
+	public void invoke(NSTableRowView rowView, long row) {
+		var cell = self._table.cellInRowView(rowView);
+		if (cell != null && cell.row >= 0L) { cell.row = row; }
+	}
+}
+
+/* Notes changed row heights on the next turn of the run loop, outside the
+ * layout pass that reported them. */
+class MacOSRecycledHeightFlush implements IAppKitRowHeightFlush {
+	private MacOSRecycledTable _table;
+	public MacOSRecycledHeightFlush(MacOSRecycledTable table) { self._table = table; }
+	public void invoke(NSTimer timer) { self._table.flushHeights(); }
+}
+
+/* The row at the top and how far into it the top is; row -1 is the very
+ * top, where rows inserted above show. */
+class MacOSRecycledAnchor {
+	public long row = -1L;
+	public double offset = 0.0;
+}
+
+/* RecycledViewList over a view-based NSTableView: one column, no header, in
+ * its own NSScrollView. AppKit scrolls, reuses a cell per kind and reads the
+ * rows to VoiceOver; each cell holds one slot for its life, attached to the
+ * list's container so its controls take part in the window like any other
+ * view. Rows that measure keep their measured heights in a ScrollExtents.
+ * The table keeps the row at the top where it is when rows are inserted,
+ * removed or moved around it. */
 class MacOSRecycledTable implements IRecycledListBackend {
 	private IRecycledRows _rows;
-	private BTRCRecycledTable _table;
+	private NSScrollView _scroll;
+	private NSTableView _table;
+	private NSTableColumn _column;
+	private MacOSRecycledScroll _scrollEvents = MacOSRecycledScroll();
+	private MacOSRecycledTableSource _source = MacOSRecycledTableSource();
+	private NSObject _sourceObject;
 	private MacOSRecycledTableLayout _layout;
 	private MacOSContainer _container;
-	private MacOSRecycledTableRequests _requests = MacOSRecycledTableRequests();
 	private CallbackScope _scope = CallbackScope();
+	private CallbackScope _flushScope = CallbackScope();
+	private ICallbackRegistration? _flush = null;
 	private RecycledSlots _slots;
 	private ScrollExtents _extents;
+	/* Every cell made, by number - 1, and each cell's slot by number. */
+	private Vector<MacOSRecycledCell> _cells = [];
 	private Vector<int> _cellSlots = [];
-	private Vector<double> _cellWidths = [];
+	/* Idle cells by kind, the last pooled first. */
+	private Map<long, Vector<int>> _pool = {};
+	private NSMutableIndexSet _changedHeights;
+	private NSLayoutConstraint _widthAtMost;
+	private NSLayoutConstraint _widthAtLeast;
+	private NSLayoutConstraint _heightAtMost;
+	private NSLayoutConstraint _heightAtLeast;
+	private long _rowCount = 0L;
+	private int _depth = 0;
+	private bool _flushPending = false;
+	private double _layoutWidth = 0.0;
+	private double _layoutHeight = 0.0;
 	private double _arrangedWidth = -1.0;
 	private double _arrangedHeight = -1.0;
+	private string _failure = "";
+	private bool _tableClosed = false;
 	private bool _closed = false;
 
 	public MacOSRecycledTable(IRecycledRows rows) {
 		if (!NSThread.isMainThread()) { throw "Recycled lists require the main thread"; }
-		var table = BTRCRecycledTable.new();
-		if (table == null) { throw "Cannot create the native table"; }
+		CGRect frame = {{0.0, 0.0}, {320.0, 480.0}};
+		var scroll = NSScrollView.initWithFrame(self._scrollEvents, self._scope, frame);
+		if (scroll == null) { throw "Cannot create the native table's scroll view"; }
+		var table = NSTableView.initWithFrame(frame);
+		var column = NSTableColumn.initWithIdentifier(AppKitText.nativeValue("btrc.rows"));
+		var source = NSObject.init(MacOSRecycledTableSourceFactory(self._source));
+		if (table == null || column == null || source == null) { throw "Cannot create the native table"; }
 		self._rows = rows;
+		self._scroll = scroll;
 		self._table = table;
+		self._column = column;
+		self._sourceObject = source;
+		self._changedHeights = NSMutableIndexSet.new();
 		self._slots = RecycledSlots(rows);
 		self._extents = self._slots.initialExtents();
-		self._layout = MacOSRecycledTableLayout(table.view());
+		scroll.setHasVerticalScroller(true);
+		scroll.setHasHorizontalScroller(false);
+		scroll.setAutohidesScrollers(true);
+		scroll.setAutomaticallyAdjustsContentInsets(false);
+		scroll.setDrawsBackground(false);
+		column.setResizingMask(NSTableColumnAutoresizingMask);
+		table.addTableColumn(column);
+		table.setHeaderView(null);
+		table.setColumnAutoresizingStyle(NSTableViewUniformColumnAutoresizingStyle);
+		CGSize noSpacing = {0.0, 0.0};
+		table.setIntercellSpacing(noSpacing);
+		table.setStyle(NSTableViewStylePlain);
+		table.setBackgroundColor(NSColor.clearColor());
+		table.setUsesAutomaticRowHeights(false);
+		table.setAccessibilityLabel(AppKitText.nativeValue("Rows"));
+		/* The preferred size Auto Layout containers read, as an intrinsic
+		 * size would give it: hugged at 250, resisting compression at 750. */
+		self._widthAtMost = scroll.widthAnchor().constraintLessThanOrEqualToConstant(0.0);
+		self._widthAtLeast = scroll.widthAnchor().constraintGreaterThanOrEqualToConstant(0.0);
+		self._heightAtMost = scroll.heightAnchor().constraintLessThanOrEqualToConstant(0.0);
+		self._heightAtLeast = scroll.heightAnchor().constraintGreaterThanOrEqualToConstant(0.0);
+		self._widthAtMost.setPriority(250.0f);
+		self._heightAtMost.setPriority(250.0f);
+		self._widthAtLeast.setPriority(750.0f);
+		self._heightAtLeast.setPriority(750.0f);
+		self._layout = MacOSRecycledTableLayout(scroll);
 		self._container = MacOSContainer(self._layout);
-		self._requests.owner = self;
-		table.setTarget(self._requests, self._scope);
-		table.setRowCount((long)self._extents.length);
+		self._scrollEvents.owner = self;
+		self._source.owner = self;
+		var dataSource = (NSTableViewDataSource?)source;
+		var delegate = (NSTableViewDelegate?)source;
+		if (dataSource == null || delegate == null) { throw "The native table source does not adopt its protocols"; }
+		table.setDataSource(dataSource);
+		table.setDelegate(delegate);
+		scroll.setDocumentView(table);
+		column.setWidth(scroll.contentSize().width);
+		self.setRowCount((long)self._extents.length);
 	}
 
 	public string name() { return "NSTableView"; }
@@ -92,71 +276,178 @@ class MacOSRecycledTable implements IRecycledListBackend {
 	public RecycledSlots slots() { return self._slots; }
 
 	private void rethrow() {
-		string failure = self._requests.failure;
+		string failure = self._failure;
 		if (failure != "") {
-			self._requests.failure = "";
+			self._failure = "";
 			throw failure;
 		}
 		if (self._closed) { throw "RecycledViewList is closed"; }
 	}
 
-	public void arrange(double x, double y, double width, double height) {
-		self.rethrow();
-		self._table.setPreferredWidth(width, height);
-		self._container.arrange(x, y, width, height);
-		if (width != self._arrangedWidth || height != self._arrangedHeight) {
-			self._arrangedWidth = width;
-			self._arrangedHeight = height;
-			self._table.layoutRows();
+	/* A request from AppKit's layout pass. A failure is kept for the next call
+	 * into the list to throw, never thrown into AppKit. Changed heights are
+	 * noted once the outermost request returns. */
+	private void enter() { self._depth++; }
+
+	private void leave() {
+		self._depth--;
+		if (self._depth != 0 || self._tableClosed || self._flushPending || self._changedHeights.count() == 0UL) { return; }
+		self._flushPending = true;
+		try { self._flush = NSTimer.scheduledTimerWithTimeInterval(0.0, false, MacOSRecycledHeightFlush(self), self._flushScope); }
+		catch (string error) { self._flushPending = false; self.fail(error); }
+	}
+
+	private void fail(string error) { if (self._failure == "") { self._failure = error; } }
+
+	/* Data source and delegate answers. */
+	public long rowCountForTable() { return self._rowCount; }
+
+	private long kindOf(long row) {
+		long kind = 0L;
+		self.enter();
+		try { if (!self._tableClosed) { kind = (long)self._rows.kind((int)row); } }
+		catch (string error) { self.fail(error); }
+		self.leave();
+		return kind < 0L ? 0L : kind;
+	}
+
+	/* A row's height: its own, or as measured, or the estimate until then. */
+	public double heightForTable(long row) {
+		double height = 44.0;
+		self.enter();
+		try {
+			if (!self._tableClosed) {
+				int index = (int)row;
+				height = self._rows.height(index);
+				if (height < 0.0) { height = index < self._extents.length ? self._extents.lengthOf(index) : self._extents.estimate; }
+			}
+		} catch (string error) { self.fail(error); height = 44.0; }
+		self.leave();
+		return height > 0.0 ? height : 1.0;
+	}
+
+	private MacOSRecycledCell? cellOf(NSView? view) {
+		if (view == null) { return null; }
+		for cell in self._cells {
+			var native = cell.view;
+			if (native != null && native == view) { return cell; }
 		}
-		self.rethrow();
+		return null;
 	}
 
-	public void update() {
-		self.rethrow();
-		self._table.layoutRows();
-		self.rethrow();
+	public MacOSRecycledCell? cellInRowView(NSTableRowView rowView) {
+		if (rowView.numberOfColumns() <= 0L) { return null; }
+		return self.cellOf((NSView?)rowView.viewAtColumn(0L));
 	}
 
-	/* Answers the table's request in progress. */
-	public void serve() {
-		var table = self._table;
-		var request = table.takeRequest();
-		int cell = (int)table.requestCell();
-		int row = (int)table.requestRow();
-		if (request == BtrcRecycledRequestKind) {
-			table.answerKind((long)self._rows.kind(row));
-		} else if (request == BtrcRecycledRequestHeight) {
-			table.answerHeight(self.heightOf(row));
-		} else if (request == BtrcRecycledRequestCreate) {
-			self.create(cell, (int)table.requestKind());
-		} else if (request == BtrcRecycledRequestBind) {
-			self.bind(cell, row, table.requestWidth(), table.requestHeight());
-		} else if (request == BtrcRecycledRequestUnbind) {
-			int slot = self.slotOf(cell);
+	private void unbindCell(MacOSRecycledCell cell) {
+		if (cell.row < 0L) { return; }
+		cell.row = -1L;
+		self.enter();
+		try {
+			int slot = self.slotOf(cell.number);
 			if (slot >= 0) { self._slots.unbind(slot); }
-		} else if (request == BtrcRecycledRequestLayout) {
-			int slot = self.slotOf(cell);
-			if (slot >= 0 && self._slots.rowOf(slot) >= 0) { self._slots.view(slot).arrange(0.0, 0.0, table.requestWidth(), table.requestHeight()); }
+		} catch (string error) { self.fail(error); }
+		self.leave();
+	}
+
+	/* Marked pooled before the unbind, so a nested removal cannot pool the
+	 * same cell twice. Detached from its row view at once, so AppKit never
+	 * reuses a row view with a stale cell still in it (#367). */
+	private void poolCell(MacOSRecycledCell cell) {
+		if (self._tableClosed || cell.pooled) { return; }
+		cell.pooled = true;
+		cell.hostRowView = null;
+		self.unbindCell(cell);
+		var view = cell.view;
+		if (view != null && view.superview() != null) { view.removeFromSuperview(); }
+		if (self._tableClosed) { return; }
+		if (!self._pool.has(cell.kind)) { self._pool.put(cell.kind, []); }
+		self._pool.get(cell.kind).push(cell.number);
+	}
+
+	private MacOSRecycledCell? popPooled(long kind) {
+		if (!self._pool.has(kind)) { return null; }
+		var idle = self._pool.get(kind);
+		if (idle.isEmpty()) { return null; }
+		var cell = self._cells.get(idle.pop() - 1);
+		cell.pooled = false;
+		cell.hostRowView = null;
+		var view = cell.view;
+		if (view != null && view.superview() != null) { view.removeFromSuperview(); }
+		return cell;
+	}
+
+	public NSView? viewForTable(NSTableView tableView, long row) {
+		if (self._tableClosed) { return null; }
+		long kind = self.kindOf(row);
+		/* The cell the row shows now, when reloadRowsFrom replaces it in place. */
+		var shown = self.cellOf((NSView?)tableView.viewAtColumn(0L, row, false));
+		var cell = self.popPooled(kind);
+		if (cell == null) {
+			var made = MacOSRecycledCell(self._cells.length + 1, kind, self);
+			CGRect frame = {{0.0, 0.0}, {self._column.width(), tableView.rectOfRow(row).size.height}};
+			var view = NSTableCellView.initWithFrame(made, self._scope, frame);
+			if (view == null) { self.fail("Cannot create a native table cell"); return null; }
+			made.view = view;
+			self._cells.push(made);
+			self.enter();
+			try { self.create(made.number, (int)kind); }
+			catch (string error) { self.fail(error); }
+			self.leave();
+			cell = made;
 		}
+		if (shown != null && shown != cell && shown.row == row) {
+			var shownView = shown.view;
+			var existing = shownView != null ? (NSTableRowView?)shownView.superview() : null;
+			self.poolCell(shown);
+			cell.hostRowView = existing;
+		}
+		self.unbindCell(cell);
+		var frame = tableView.rectOfRow(row);
+		var view = cell.view;
+		if (view == null) { return null; }
+		var size = view.frame().size;
+		if (size.width != frame.size.width || size.height != frame.size.height) { view.setFrameSize(frame.size); }
+		cell.row = row;
+		self.enter();
+		try { self.bind(cell.number, (int)row, frame.size.width, frame.size.height); }
+		catch (string error) { self.fail(error); }
+		self.leave();
+		return view;
+	}
+
+	public void rowViewAdded(NSTableRowView rowView) {
+		var cell = self.cellInRowView(rowView);
+		if (cell != null) { cell.hostRowView = rowView; }
+	}
+
+	public void rowViewRemoved(NSTableRowView rowView) {
+		var cell = self.cellInRowView(rowView);
+		if (cell == null) { return; }
+		var view = cell.view;
+		if (view == null) { return; }
+		var parent = view.superview();
+		var host = cell.hostRowView;
+		if ((parent != null && parent == rowView) || (parent == null && host != null && host == rowView)) { self.poolCell(cell); }
+	}
+
+	/* A bound cell changed size: its slot takes the new size. */
+	public void cellResized(MacOSRecycledCell cell, CGSize size) {
+		self.enter();
+		try {
+			int slot = self.slotOf(cell.number);
+			if (slot >= 0 && self._slots.rowOf(slot) >= 0) { self._slots.view(slot).arrange(0.0, 0.0, size.width, size.height); }
+		} catch (string error) { self.fail(error); }
+		self.leave();
 	}
 
 	private int slotOf(int cell) { return cell > 0 && cell < self._cellSlots.length ? self._cellSlots.get(cell) : -1; }
 
-	/* A row's height: its own, or as measured, or the estimate until then. */
-	private double heightOf(int row) {
-		double height = self._rows.height(row);
-		if (height >= 0.0) { return height; }
-		return row < self._extents.length ? self._extents.lengthOf(row) : self._extents.estimate;
-	}
-
 	private void create(int cell, int kind) {
-		while (self._cellSlots.length <= cell) {
-			self._cellSlots.push(-1);
-			self._cellWidths.push(0.0);
-		}
+		while (self._cellSlots.length <= cell) { self._cellSlots.push(-1); }
 		int slot = self._slots.create(kind);
-		self._layout.cell = self._table.cellView((long)cell);
+		self._layout.cell = self.cellView(cell);
 		try { self._container.attach(self._slots.view(slot)); }
 		finally { self._layout.cell = null; }
 		self._cellSlots.set(cell, slot);
@@ -174,11 +465,148 @@ class MacOSRecycledTable implements IRecycledListBackend {
 			view.arrange(0.0, 0.0, width, height);
 			double measured = Math.maxDouble(1.0, view.fittingHeight());
 			if (self._extents.setLength(row, measured) != 0.0 || measured != height) {
-				self._table.noteHeightChangedForRow((long)row);
+				self.noteHeightChanged((long)row);
 				height = measured;
 				view.arrange(0.0, 0.0, width, height);
 			}
 		}
+	}
+
+	/* A cell's view, which holds its slot; the table itself for no cell. */
+	private NSView cellView(int cell) {
+		if (cell < 1 || cell > self._cells.length) { return self._table; }
+		var view = self._cells.get(cell - 1).view;
+		if (view == null) { return self._table; }
+		return view;
+	}
+
+	/* Viewport geometry. */
+	private bool validRow(long row) { return row >= 0L && row < self._rowCount; }
+
+	private bool validRange(long first, long count) { return first >= 0L && count > 0L && count <= self._rowCount - first; }
+
+	private class bool changed(double before, double after) {
+		double delta = after - before;
+		return delta >= 0.5 || delta <= -0.5;
+	}
+
+	private MacOSRecycledAnchor anchor() {
+		var anchor = MacOSRecycledAnchor();
+		var visible = self._table.visibleRect();
+		if (visible.origin.y <= 0.0) { return anchor; }
+		CGPoint top = {visible.origin.x, visible.origin.y};
+		anchor.row = self._table.rowAtPoint(top);
+		if (anchor.row >= 0L) { anchor.offset = visible.origin.y - self._table.rectOfRow(anchor.row).origin.y; }
+		return anchor;
+	}
+
+	private bool scrollToTop(double top) {
+		var clip = self._scroll.contentView();
+		var bounds = clip.bounds();
+		double limit = self._table.frame().size.height - bounds.size.height;
+		if (top > limit) { top = limit; }
+		if (top < 0.0) { top = 0.0; }
+		if (!MacOSRecycledTable.changed(bounds.origin.y, top)) { return false; }
+		CGPoint point = {0.0, top};
+		clip.scrollToPoint(point);
+		self._scroll.reflectScrolledClipView(clip);
+		return true;
+	}
+
+	private void keepAnchor(MacOSRecycledAnchor anchor) {
+		if (!self.validRow(anchor.row)) { return; }
+		self.scrollToTop(self._table.rectOfRow(anchor.row).origin.y + anchor.offset);
+	}
+
+	private void renumber() {
+		self._table.enumerateAvailableRowViewsUsingBlock(MacOSRecycledRenumber(self));
+	}
+
+	/* Replaces every row with `count` rows of kinds and heights asked again.
+	 * Every cell is pooled before reloadData drops the old row views, so the
+	 * next layout reuses slots in place (#367). */
+	private void setRowCount(long count) {
+		self._rowCount = count < 0L ? 0L : count;
+		self._changedHeights.removeAllIndexes();
+		for cell in self._cells { self.poolCell(cell); }
+		self._table.reloadData();
+	}
+
+	/* Lays the rows out: the column follows the viewport's width, and the rows
+	 * are laid out again when the viewport changed or when forced. Not while a
+	 * request is answered, unless forced. */
+	private void layoutRowsForced(bool force) {
+		if (self._tableClosed || (!force && self._depth > 0)) { return; }
+		if (force) { self._scroll.layoutSubtreeIfNeeded(); }
+		var size = self._scroll.contentSize();
+		double width = size.width;
+		double height = size.height;
+		bool valid = width > 0.0 && height > 0.0;
+		bool resizeColumn = width > 0.0 && (valid || force) && MacOSRecycledTable.changed(self._column.width(), width);
+		bool layoutRows = force || (valid && (self._layoutWidth != width || self._layoutHeight != height));
+		if (valid) {
+			self._layoutWidth = width;
+			self._layoutHeight = height;
+		}
+		if (resizeColumn) { self._column.setWidth(width); }
+		if (layoutRows) { self._table.layoutSubtreeIfNeeded(); }
+	}
+
+	public void scrollViewDidLayout() { self.layoutRowsForced(false); }
+
+	public void scrollViewDidMoveToWindow() {
+		if (self._scroll.window() == null) { return; }
+		self._layoutWidth = 0.0;
+		self._layoutHeight = 0.0;
+		self._scroll.setNeedsLayout(true);
+	}
+
+	public void flushHeights() {
+		self._flushPending = false;
+		var flush = self._flush;
+		self._flush = null;
+		if (flush != null) { flush.cancel(); }
+		if (self._tableClosed || self._changedHeights.count() == 0UL) { return; }
+		var rows = NSIndexSet.indexSetWithIndexes(self._changedHeights);
+		self._changedHeights.removeAllIndexes();
+		self._table.noteHeightOfRowsWithIndexesChanged(rows);
+	}
+
+	/* The table asks for the row's height again after the request in
+	 * progress, or at once when none is. */
+	private void noteHeightChanged(long row) {
+		if (!self.validRow(row)) { return; }
+		self._changedHeights.addIndex((unsigned long)row);
+		if (self._depth == 0) { self.flushHeights(); }
+	}
+
+	private void setPreferredSize(double width, double height) {
+		self._widthAtMost.setConstant(width);
+		self._widthAtLeast.setConstant(width);
+		self._heightAtMost.setConstant(height);
+		self._heightAtLeast.setConstant(height);
+		self._widthAtMost.setActive(width > 0.0);
+		self._widthAtLeast.setActive(width > 0.0);
+		self._heightAtMost.setActive(height > 0.0);
+		self._heightAtLeast.setActive(height > 0.0);
+	}
+
+	public void arrange(double x, double y, double width, double height) {
+		self.rethrow();
+		self.setPreferredSize(width, height);
+		self._container.arrange(x, y, width, height);
+		if (width != self._arrangedWidth || height != self._arrangedHeight) {
+			self._arrangedWidth = width;
+			self._arrangedHeight = height;
+			self.layoutRowsForced(true);
+		}
+		self.rethrow();
+	}
+
+	public void update() {
+		self.rethrow();
+		self.layoutRowsForced(true);
+		self.rethrow();
 	}
 
 	/* A fixed-stride snapshot with unchanged resident identities needs
@@ -206,10 +634,12 @@ class MacOSRecycledTable implements IRecycledListBackend {
 		}
 		self._extents.resize(count);
 		self._extents.clearMeasurements();
-		self._table.setRowCount((long)count);
+		self.setRowCount((long)count);
 		self.rethrow();
 	}
 
+	/* Asks the kinds and heights of rows again; a shown row whose kind changed
+	 * gets a cell of its new kind. */
 	public void reloadRows(int first, int count) {
 		self.rethrow();
 		if (first < 0 || count < 0 || first + count > self._extents.length) { throw "RecycledViewList: reloaded rows outside the rows"; }
@@ -219,7 +649,17 @@ class MacOSRecycledTable implements IRecycledListBackend {
 			int row = self._slots.rowOf(slot);
 			if (row >= first && row < first + count && self._rows.kind(row) == self._slots.kindOf(slot)) { self._slots.bind(slot, row); }
 		}
-		self._table.reloadRowsFrom((long)first, (long)count);
+		if (self.validRange((long)first, (long)count)) {
+			var replaced = NSMutableIndexSet.new();
+			var resized = NSMutableIndexSet.new();
+			for (long row = (long)first; row < (long)(first + count); row++) {
+				var shown = self.cellOf((NSView?)self._table.viewAtColumn(0L, row, false));
+				if (shown != null && shown.kind != self.kindOf(row)) { replaced.addIndex((unsigned long)row); }
+				if (MacOSRecycledTable.changed(self.heightForTable(row), self._table.rectOfRow(row).size.height)) { resized.addIndex((unsigned long)row); }
+			}
+			if (resized.count() > 0UL) { self._table.noteHeightOfRowsWithIndexesChanged(resized); }
+			if (replaced.count() > 0UL) { self._table.reloadDataForRowIndexes(replaced, NSIndexSet.indexSetWithIndex(0UL)); }
+		}
 		self.rethrow();
 	}
 
@@ -233,13 +673,25 @@ class MacOSRecycledTable implements IRecycledListBackend {
 		}
 	}
 
+	private class NSIndexSet indexes(int index, int count) {
+		NSRange range = {(unsigned long)index, (unsigned long)count};
+		return NSIndexSet.indexSetWithIndexesInRange(range);
+	}
+
 	public void insertRows(int index, int count) {
 		self.rethrow();
 		if (index < 0 || index > self._extents.length) { throw "RecycledViewList: insert position outside the rows"; }
 		if (count <= 0) { return; }
 		self._extents.insert(index, count);
 		self.follow(index, count);
-		self._table.insertRowsAt((long)index, (long)count);
+		if ((long)index <= self._rowCount) {
+			var anchor = self.anchor();
+			self._rowCount += (long)count;
+			if (anchor.row >= (long)index) { anchor.row += (long)count; }
+			self._table.insertRowsAtIndexes(MacOSRecycledTable.indexes(index, count), NSTableViewAnimationEffectNone);
+			self.renumber();
+			self.keepAnchor(anchor);
+		}
 		self.rethrow();
 	}
 
@@ -255,7 +707,21 @@ class MacOSRecycledTable implements IRecycledListBackend {
 		}
 		self.follow(index + count, -count);
 		self._extents.remove(index, count);
-		self._table.removeRowsAt((long)index, (long)count);
+		if (self.validRange((long)index, (long)count)) {
+			var anchor = self.anchor();
+			long first = (long)index;
+			self._rowCount -= (long)count;
+			/* A removed anchor becomes the start of its successor, or the last row. */
+			if (anchor.row >= first + (long)count) {
+				anchor.row -= (long)count;
+			} else if (anchor.row >= first) {
+				anchor.row = first < self._rowCount ? first : self._rowCount - 1L;
+				anchor.offset = 0.0;
+			}
+			self._table.removeRowsAtIndexes(MacOSRecycledTable.indexes(index, count), NSTableViewAnimationEffectNone);
+			self.renumber();
+			self.keepAnchor(anchor);
+		}
 		self.rethrow();
 	}
 
@@ -275,42 +741,104 @@ class MacOSRecycledTable implements IRecycledListBackend {
 			int row = self._slots.rowOf(slot);
 			if (row >= 0) { self._slots.follow(slot, RecycledSlots.movedIndex(row, from, to)); }
 		}
-		self._table.moveRowFrom((long)from, (long)to);
+		if (self.validRow((long)from) && self.validRow((long)to)) {
+			var anchor = self.anchor();
+			long source = (long)from;
+			long target = (long)to;
+			if (anchor.row == source) { anchor.row = target; }
+			else if (anchor.row > source && anchor.row <= target) { anchor.row--; }
+			else if (anchor.row >= target && anchor.row < source) { anchor.row++; }
+			self._table.moveRowAtIndex(source, target);
+			self.renumber();
+			self.keepAnchor(anchor);
+		}
 		self.rethrow();
 	}
 
+	/* Where the row lands: its start, centre or end at the viewport's, or the
+	 * nearest edge that shows it all. */
 	public void scrollToRow(int row, RecycledRowAlignment alignment) {
 		self.rethrow();
 		if (row < 0 || row >= self._extents.length) { throw "RecycledViewList: scroll target outside the rows"; }
-		self._table.scrollToRow((long)row, (long)(int)alignment);
+		if (self.validRow((long)row)) {
+			var bounds = self._scroll.contentView().bounds();
+			var rect = self._table.rectOfRow((long)row);
+			double start = rect.origin.y;
+			double height = rect.size.height;
+			double current = bounds.origin.y;
+			double viewport = bounds.size.height;
+			double top = start;
+			if (alignment == RECYCLED_ROW_CENTER) { top = start - (viewport - height) * 0.5; }
+			else if (alignment == RECYCLED_ROW_END) { top = start + height - viewport; }
+			else if (alignment == RECYCLED_ROW_NEAREST) {
+				if (start < current) { top = start; }
+				else if (start + height > current + viewport) { top = start + height - viewport; }
+				else { top = current; }
+			}
+			if (self.scrollToTop(top)) { self.layoutRowsForced(true); }
+		}
 		self.rethrow();
 	}
 
-	public int firstRow() { return (int)self._table.firstVisibleRow(); }
+	public int firstRow() {
+		var rows = self._table.rowsInRect(self._table.visibleRect());
+		return rows.length == 0UL ? 0 : (int)rows.location;
+	}
 
-	public int endRow() { return (int)self._table.endVisibleRow(); }
+	public int endRow() {
+		var rows = self._table.rowsInRect(self._table.visibleRect());
+		return rows.length == 0UL ? 0 : (int)(rows.location + rows.length);
+	}
 
-	/* How many rows the table reports to VoiceOver. */
-	public int accessibleRowCount() { return (int)self._table.accessibleRowCount(); }
+	/* How many rows the table reports to VoiceOver, as AXRowCount, or else
+	 * as its AXRows. */
+	public int accessibleRowCount() {
+		long count = self._table.accessibilityRowCount();
+		if (count > 0L || self._rowCount == 0L) { return (int)count; }
+		var rows = self._table.accessibilityRows();
+		return rows != null ? (int)rows.count() : 0;
+	}
+
+	/* Lets every cell go of its row and asks AppKit no more. */
+	private void closeTable() {
+		if (self._tableClosed) { return; }
+		for cell in self._cells {
+			cell.hostRowView = null;
+			self.unbindCell(cell);
+		}
+		self._pool.clear();
+		self._tableClosed = true;
+		self._scrollEvents.owner = null;
+		self._source.owner = null;
+		var flush = self._flush;
+		self._flush = null;
+		if (flush != null) { flush.cancel(); }
+		self._table.setDataSource(null);
+		self._table.setDelegate(null);
+	}
 
 	/* Lets every slot go, detaches each from its cell and closes it, then
 	 * the container with the table. */
 	public CallbackCancellation close() {
 		if (self._closed) { return CALLBACK_CANCELLATION_COMPLETE; }
 		self._closed = true;
-		self._requests.owner = null;
-		self._scope.cancel();
-		self._table.close();
+		self.closeTable();
 		self._slots.unbindAll();
 		if (self._container.isOpen()) {
 			for (int cell = 1; cell < self._cellSlots.length; cell++) {
 				int slot = self._cellSlots.get(cell);
 				if (slot < 0) { continue; }
-				self._layout.cell = self._table.cellView((long)cell);
+				self._layout.cell = self.cellView(cell);
 				try { self._container.detach(self._slots.view(slot)); }
 				finally { self._layout.cell = null; }
 			}
 		}
+		for cell in self._cells {
+			cell.table = null;
+			cell.view = null;
+		}
+		self._scope.cancel();
+		self._flushScope.cancel();
 		var state = self._slots.closeViews();
 		if (!self._container.isOpen() || self._container.isAttached()) { return state; }
 		var closed = self._container.close();

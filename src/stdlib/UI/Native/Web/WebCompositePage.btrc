@@ -1,0 +1,395 @@
+//! What the web's composite views share on the page: their stylesheet, the
+//! one ResizeObserver that reports their hosts' sizes, the channels their
+//! listeners deliver on, the keys and modifiers of an event and the queue
+//! their events go to.
+//!
+//! A composite view is semantic HTML the provider builds over `JSRef`: a
+//! toolbar, a split layout, a table, a popover, a dialog or a tab view. Its
+//! elements are made through `WebDocument`, so their ids are the ids every
+//! other web view uses, and what a person does reaches the application as
+//! `BTRC_WEB_DOM_EVENT_VIEW` on the document's queue: the target is the
+//! view's element, `intData` the `BTRC_WEB_DOM_VIEW_*` number, `button` and
+//! `keyCode` its first and second numbers and `modifiers` its flag.
+
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Interop.Web.JSHost;
+import Library.Interop.Web.JSRef;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebSymbolDrawings;
+
+/// The keys composite views act on, numbered as `KeyboardEvent.keyCode`
+/// numbers them and as the application's key codes do.
+enum WebViewKey {
+	WEB_VIEW_KEY_NONE = 0,
+	WEB_VIEW_KEY_RETURN = 13,
+	WEB_VIEW_KEY_ESCAPE = 27,
+	WEB_VIEW_KEY_SPACE = 32,
+	WEB_VIEW_KEY_PAGE_UP = 33,
+	WEB_VIEW_KEY_PAGE_DOWN = 34,
+	WEB_VIEW_KEY_END = 35,
+	WEB_VIEW_KEY_HOME = 36,
+	WEB_VIEW_KEY_LEFT = 37,
+	WEB_VIEW_KEY_UP = 38,
+	WEB_VIEW_KEY_RIGHT = 39,
+	WEB_VIEW_KEY_DOWN = 40,
+	WEB_VIEW_KEY_DELETE = 46
+};
+
+/// A composite view's handler of what its channels deliver.
+interface IWebViewReceiver {
+	/// One delivery on the channel opened for `tag`. `value` is borrowed for
+	/// the call. Returns `JSDeliveryResult` flags.
+	int deliver(int tag, JSRef value, JSDeliveryKind kind, double number);
+}
+
+/// Told the new content size of an element it observes.
+interface IWebViewResize {
+	/// `element` is now `width` by `height` CSS pixels.
+	void resized(int element, double width, double height);
+}
+
+/// One channel to a composite view, which hears it with the channel's tag.
+class WebViewChannel implements IJSReceiver {
+	private IWebViewReceiver? _view;
+	private int _tag;
+
+	public WebViewChannel(IWebViewReceiver view, int tag) {
+		self._view = view;
+		self._tag = tag;
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		var view = self._view;
+		if (view == null) { return JS_HANDLED; }
+		return view.deliver(self._tag, value, kind, number);
+	}
+
+	/// Lets the view go, so a delivery already queued finds nobody.
+	public void release() { self._view = null; }
+}
+
+/// The channels, listeners and observed elements of one composite view, let
+/// go together when the view goes.
+class WebViewWiring {
+	private IWebViewReceiver? _view;
+	private Vector<int> _channels = [];
+	private Vector<WebViewChannel> _receivers = [];
+	private Vector<JSListener> _listeners = [];
+	private Vector<int> _observed = [];
+
+	public WebViewWiring(IWebViewReceiver view) { self._view = view; }
+
+	/// A channel on which the view hears deliveries with `tag`.
+	public int channel(int tag) {
+		var view = self._view;
+		if (view == null) { throw "The composite view is gone"; }
+		var receiver = WebViewChannel(view, tag);
+		int channel = JSHost.open(receiver);
+		self._channels.push(channel);
+		self._receivers.push(receiver);
+		return channel;
+	}
+
+	/// Listens for `type` on `target`; the view hears each event with `tag`.
+	public void listen(JSRef target, string type, int tag, int options) {
+		self._listeners.push(JSHost.listen(target, type, self.channel(tag), options));
+	}
+
+	/// Has `resize` hear the content size of `element`.
+	public void observe(int element, IWebViewResize resize) {
+		WebCompositePage.shared().observe(element, resize);
+		self._observed.push(element);
+	}
+
+	/// Stops observing `element`.
+	public void unobserve(int element) {
+		for (int index = self._observed.length - 1; index >= 0; index--) {
+			if (self._observed.get(index) == element) { self._observed.remove(index); }
+		}
+		WebCompositePage.shared().unobserve(element);
+	}
+
+	/// Removes every listener, closes every channel and stops observing.
+	public void close() {
+		for listener in self._listeners { listener.close(); }
+		self._listeners.clear();
+		for receiver in self._receivers { receiver.release(); }
+		self._receivers.clear();
+		for channel in self._channels { JSHost.close(channel); }
+		self._channels.clear();
+		var page = WebCompositePage.shared();
+		for element in self._observed { page.unobserve(element); }
+		self._observed.clear();
+		self._view = null;
+	}
+}
+
+/// The page's shared resources for composite views. There is one, made on
+/// first use; it holds the document, installs the stylesheet once and owns
+/// the ResizeObserver every host is observed with.
+class WebCompositePage implements IJSReceiver {
+	private class WebCompositePage? _shared = null;
+
+	private WebDocument _document;
+	private JSRef? _observer = null;
+	private int _resizeChannel = 0;
+	private Map<int, IWebViewResize> _sized = {};
+	private JSRef _quiet;
+
+	/// The page's composite resources. Throws outside a page.
+	public static WebCompositePage shared() {
+		var page = WebCompositePage._shared;
+		if (page == null) {
+			page = WebCompositePage();
+			WebCompositePage._shared = page;
+		}
+		return page;
+	}
+
+	public WebCompositePage() {
+		self._document = WebDocument.shared();
+		self._quiet = JSRef.newObject();
+		self._quiet.setFlag("preventScroll", true);
+		self.installStyles();
+		var constructor = self._document.window().get("ResizeObserver");
+		if (constructor != null && constructor.type() == JS_FUNCTION) {
+			self._resizeChannel = JSHost.open(self);
+			self._observer = constructor.construct().ref(JSHost.callback(self._resizeChannel)).object();
+		}
+	}
+
+	public WebDocument document() { return self._document; }
+
+	/// A new element `tag`, placed absolutely like every web view, which the
+	/// document knows as a container. Returns its id.
+	public int create(string tag) {
+		var node = self._document.create(tag);
+		var style = node.require("style");
+		style.setText("position", "absolute");
+		style.setText("boxSizing", "border-box");
+		return self._document.adopt(node, BTRC_WEB_DOM_ELEMENT_CONTAINER);
+	}
+
+	/// A new element `tag` the document knows as a container, left where the
+	/// page's own layout puts it, such as a `<dialog>`. Returns its id.
+	public int track(string tag) {
+		return self._document.adopt(self._document.create(tag), BTRC_WEB_DOM_ELEMENT_CONTAINER);
+	}
+
+	/// A plain element `tag` the document does not track, such as a cell.
+	public JSRef element(string tag) { return self._document.create(tag); }
+
+	/// The element behind `id`; throws when there is none.
+	public JSRef node(int id) { return self._document.require(id); }
+
+	/// Appends the element `child` to the element `parent`.
+	public void append(int parent, int child) {
+		self.node(parent).call("appendChild").ref(self.node(child)).run();
+	}
+
+	/// Removes the element `id` from the page and frees its id.
+	public void destroy(int id) {
+		if (id <= 0) { return; }
+		self.unobserve(id);
+		self._document.forget(id);
+	}
+
+	/// The options `{preventScroll: true}` for `focus`.
+	public JSRef quietFocus() { return self._quiet; }
+
+	/// The element's border box width in CSS pixels, or 0 when it is gone.
+	public double width(int id) { return self.box(id, "width"); }
+
+	/// The element's border box height in CSS pixels, or 0 when it is gone.
+	public double height(int id) { return self.box(id, "height"); }
+
+	private double box(int id, string side) {
+		var node = self._document.node(id);
+		if (node == null) { return 0.0; }
+		var rect = node.call("getBoundingClientRect").value();
+		if (rect == null) { return 0.0; }
+		double value = rect.number(side);
+		return value == value ? value : 0.0;
+	}
+
+	/// Whether the page lays text out right to left.
+	public bool rightToLeft() {
+		var root = self._document.document().get("documentElement");
+		if (root == null) { return false; }
+		var style = self._document.window().call("getComputedStyle").ref(root).tryValue();
+		var direction = style?.text("direction");
+		return direction != null && direction == "rtl";
+	}
+
+	/// Whether the pointer is coarse, a finger rather than a mouse.
+	public bool coarsePointer() {
+		var query = self._document.window().call("matchMedia").text("(pointer: coarse)").tryValue();
+		return query != null && query.flag("matches");
+	}
+
+	/// Queues a composite view's event for the application and wakes it.
+	public void push(int view, int type, int first, int second, double x, double y, bool down, string text) {
+		if (self._document.push(BTRC_WEB_DOM_EVENT_VIEW, view, x, y, 0.0, 0.0, first, second, down ? 1 : 0, 0.0, type, text)) {
+			JSHost.wake();
+		}
+	}
+
+	/// Has `resize` hear the content size of `element`. Without a
+	/// ResizeObserver nothing is heard.
+	public void observe(int element, IWebViewResize resize) {
+		var observer = self._observer;
+		if (observer == null || element <= 0) { return; }
+		self._sized.put(element, resize);
+		observer.call("observe").ref(self.node(element)).run();
+	}
+
+	/// Stops observing `element`.
+	public void unobserve(int element) {
+		var observer = self._observer;
+		if (observer == null || !self._sized.has(element)) { return; }
+		self._sized.remove(element);
+		var node = self._document.node(element);
+		if (node != null) { observer.call("unobserve").ref(node).tryRun(); }
+	}
+
+	/// The ResizeObserver's entries: each observed element's content box.
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		if (kind != JS_CALLBACK) { return JS_HANDLED; }
+		var entries = value.at(0);
+		if (entries == null) { return JS_HANDLED; }
+		int count = (int)entries.number("length");
+		for (int index = 0; index < count; index++) {
+			var entry = entries.at(index);
+			if (entry == null) { continue; }
+			int id = self._document.idOf(entry.get("target"));
+			if (id <= 0 || !self._sized.has(id)) { continue; }
+			var box = entry.get("contentRect");
+			if (box == null) { continue; }
+			self._sized.get(id).resized(id, box.number("width"), box.number("height"));
+		}
+		return JS_HANDLED;
+	}
+
+	/// The key of a `KeyboardEvent` among `WebViewKey`, or its legacy
+	/// `keyCode` for any other key.
+	public static int keyOf(JSRef event) {
+		var key = event.text("key") ?? "";
+		if (key == "Enter") { return WEB_VIEW_KEY_RETURN; }
+		if (key == " ") { return WEB_VIEW_KEY_SPACE; }
+		if (key == "Escape") { return WEB_VIEW_KEY_ESCAPE; }
+		if (key == "PageUp") { return WEB_VIEW_KEY_PAGE_UP; }
+		if (key == "PageDown") { return WEB_VIEW_KEY_PAGE_DOWN; }
+		if (key == "End") { return WEB_VIEW_KEY_END; }
+		if (key == "Home") { return WEB_VIEW_KEY_HOME; }
+		if (key == "ArrowLeft") { return WEB_VIEW_KEY_LEFT; }
+		if (key == "ArrowUp") { return WEB_VIEW_KEY_UP; }
+		if (key == "ArrowRight") { return WEB_VIEW_KEY_RIGHT; }
+		if (key == "ArrowDown") { return WEB_VIEW_KEY_DOWN; }
+		if (key == "Delete") { return WEB_VIEW_KEY_DELETE; }
+		double code = event.number("keyCode");
+		return code == code ? (int)code : WEB_VIEW_KEY_NONE;
+	}
+
+	/// The `BTRC_WEB_DOM_MOD_*` mask of a keyboard or mouse event.
+	public static int modifiersOf(JSRef event) {
+		int mask = 0;
+		if (event.flag("shiftKey")) { mask |= BTRC_WEB_DOM_MOD_SHIFT; }
+		if (event.flag("ctrlKey")) { mask |= BTRC_WEB_DOM_MOD_CTRL; }
+		if (event.flag("altKey")) { mask |= BTRC_WEB_DOM_MOD_ALT; }
+		if (event.flag("metaKey")) { mask |= BTRC_WEB_DOM_MOD_META; }
+		return mask;
+	}
+
+	/// The closest element from the event's target up that matches `selector`, or null.
+	public static JSRef? closest(JSRef event, string selector) {
+		var target = event.get("target");
+		if (target == null) { return null; }
+		return target.call("closest").text(selector).tryValue();
+	}
+
+	/// The number in the `data-` attribute `name` (`dataset` spelling) of `node`, or `missing`.
+	public static int datum(JSRef? node, string name, int missing) {
+		var data = node?.get("dataset");
+		if (data == null) { return missing; }
+		double value = data.number(name);
+		return value == value ? (int)value : missing;
+	}
+
+	/// Sets an attribute of `node`.
+	public static void attribute(JSRef node, string name, string value) {
+		node.call("setAttribute").text(name).text(value).run();
+	}
+
+	/// The SVG of a symbol by any of its names, set as `node`'s only content.
+	public static void symbol(JSRef node, string? name) {
+		node.setText("innerHTML", WebSymbolDrawings.markup(name));
+	}
+
+	/// The composite views' stylesheet, installed once in the document's head.
+	/// Lengths that change while a person drags or scrolls arrive as unitless
+	/// custom properties (`--btrc-x`, `--btrc-w`, `--btrc-row-y` and the like)
+	/// so the provider writes numbers, not text.
+	private void installStyles() {
+		var document = self._document.document();
+		var style = document.call("createElement").text("style").object();
+		style.setText("textContent",
+			".btrc-toolbar{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;gap:2px;padding:4px 8px;min-height:48px;box-sizing:border-box;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);border-bottom:1px solid var(--btrc-border,#d2d2d7);font:13px system-ui,sans-serif;z-index:2;}" +
+			".btrc-toolbar button{min-width:40px;min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 8px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;}" +
+			".btrc-toolbar button:hover{background:color-mix(in srgb,currentColor 10%,transparent);}" +
+			".btrc-toolbar button[aria-pressed=true]{background:color-mix(in srgb,var(--btrc-accent,#0a84ff) 22%,transparent);}" +
+			".btrc-toolbar button:disabled{opacity:0.38;}" +
+			".btrc-toolbar input[type=search]{min-height:32px;min-width:120px;flex:0 1 220px;padding:0 10px;border-radius:8px;border:1px solid var(--btrc-border,#d2d2d7);background:var(--btrc-bg,#f5f5f7);color:inherit;font:inherit;}" +
+			".btrc-toolbar [role=separator]{width:1px;align-self:stretch;margin:6px 4px;background:var(--btrc-border,#d2d2d7);}" +
+			".btrc-toolbar svg,.btrc-tabs svg,.btrc-grid svg,.btrc-nav svg{width:20px;height:20px;flex:none;}" +
+			"@media (pointer:coarse){.btrc-toolbar button,.btrc-tabs [role=tab],.btrc-tabs button,.btrc-nav button{min-width:48px;min-height:48px;}.btrc-grid tbody tr{height:48px!important;}}" +
+			".btrc-split{position:absolute;left:0;right:0;bottom:0;overflow:hidden;}" +
+			".btrc-pane{position:absolute;top:0;bottom:0;overflow:hidden;background:var(--btrc-bg,#f5f5f7);left:calc(var(--btrc-x,0)*1px);width:calc(var(--btrc-w,0)*1px);}" +
+			".btrc-pane.btrc-side{background:var(--btrc-surface,#fff);}" +
+			".btrc-pane.btrc-shift-start{transform:translateX(-105%);}.btrc-pane.btrc-shift-end{transform:translateX(105%);}" +
+			".btrc-split.btrc-overlay .btrc-side{box-shadow:0 8px 32px rgba(0,0,0,0.3);z-index:2;transition:transform 0.3s cubic-bezier(0.2,0,0,1);}" +
+			".btrc-scrim{position:absolute;inset:0;background:rgba(0,0,0,0.32);z-index:1;}" +
+			".btrc-divider{position:absolute;top:0;bottom:0;left:calc(var(--btrc-x,0)*1px);width:12px;margin-left:-6px;cursor:col-resize;z-index:1;touch-action:none;}" +
+			".btrc-divider::after{content:\"\";position:absolute;left:5.5px;top:0;bottom:0;width:1px;background:var(--btrc-border,#d2d2d7);}" +
+			".btrc-divider:focus-visible::after{width:3px;left:4.5px;background:var(--btrc-accent,#0a84ff);}" +
+			".btrc-nav{position:absolute;inset:0;overflow:auto;padding:8px;font:14px system-ui,sans-serif;color:var(--btrc-fg,#1d1d1f);}" +
+			".btrc-nav ul{list-style:none;margin:0;padding:0;}.btrc-nav summary{padding:8px 12px;font-weight:600;opacity:0.7;cursor:default;}" +
+			".btrc-nav button{width:100%;min-height:40px;display:flex;align-items:center;gap:12px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:inherit;font:inherit;text-align:start;}" +
+			".btrc-nav button[aria-current=page]{background:color-mix(in srgb,var(--btrc-accent,#0a84ff) 22%,transparent);font-weight:600;}" +
+			".btrc-grid{position:absolute;inset:0;overflow:auto;contain:strict;font:14px system-ui,sans-serif;color:var(--btrc-fg,#1d1d1f);background:var(--btrc-surface,#fff);outline:none;}" +
+			".btrc-grid table{border-collapse:collapse;table-layout:fixed;display:block;width:calc(var(--btrc-grid-w,0)*1px);outline:none;}" +
+			".btrc-grid thead{display:block;position:sticky;top:0;z-index:1;background:var(--btrc-surface,#fff);border-bottom:1px solid var(--btrc-border,#d2d2d7);}" +
+			".btrc-grid tbody{display:block;position:relative;height:calc(var(--btrc-grid-h,0)*1px);}" +
+			".btrc-grid tr{display:flex;align-items:center;}" +
+			".btrc-grid tbody tr{position:absolute;left:0;right:0;top:0;will-change:transform;contain:layout paint;transform:translateY(calc(var(--btrc-row-y,0)*1px));}" +
+			".btrc-grid th,.btrc-grid td{display:flex;align-items:center;gap:8px;padding:0 12px;box-sizing:border-box;flex:none;width:calc(var(--btrc-cell-w,120)*1px);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}" +
+			".btrc-grid tbody td:first-child{padding-inline-start:calc(var(--btrc-row-indent,12)*1px);}" +
+			".btrc-grid th{height:36px;font-weight:600;text-align:start;}" +
+			".btrc-grid th button{all:unset;display:flex;align-items:center;gap:4px;cursor:default;}" +
+			".btrc-grid tbody tr[aria-selected=true]{background:color-mix(in srgb,var(--btrc-accent,#0a84ff) 20%,transparent);}" +
+			".btrc-grid table:focus-visible tbody tr.btrc-anchor{outline:2px solid var(--btrc-accent,#0a84ff);outline-offset:-2px;}" +
+			".btrc-grid .btrc-expander{all:unset;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;transition:transform 0.15s;}" +
+			".btrc-grid tr[aria-expanded=true] .btrc-expander{transform:rotate(90deg);}" +
+			".btrc-grid tr:not([aria-expanded]) .btrc-expander{visibility:hidden;}" +
+			".btrc-tabs{display:flex;flex-direction:column;}" +
+			".btrc-tablist{display:flex;align-items:stretch;min-height:44px;border-bottom:1px solid var(--btrc-border,#d2d2d7);background:var(--btrc-surface,#fff);overflow-x:auto;scrollbar-width:none;font:14px system-ui,sans-serif;}" +
+			".btrc-tablist [role=tab]{position:relative;display:flex;align-items:center;gap:6px;min-height:44px;padding:0 4px 0 14px;border:0;background:transparent;color:inherit;font:inherit;opacity:0.72;}" +
+			".btrc-tablist [role=tab][aria-selected=true]{opacity:1;}" +
+			".btrc-tablist [role=tab][aria-selected=true]::after{content:\"\";position:absolute;left:8px;right:8px;bottom:0;height:3px;border-radius:3px 3px 0 0;background:var(--btrc-accent,#0a84ff);}" +
+			".btrc-tablist .btrc-tab-close,.btrc-tablist .btrc-tab-add{all:unset;min-width:32px;min-height:32px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;}" +
+			".btrc-tablist .btrc-tab-close:hover,.btrc-tablist .btrc-tab-add:hover{background:color-mix(in srgb,currentColor 10%,transparent);}" +
+			".btrc-tabs .btrc-page{position:relative;flex:1;}" +
+			".btrc-tabs .btrc-page[inert]{visibility:hidden;}" +
+			"[popover].btrc-popover{position:fixed;inset:auto;margin:0;padding:0;border:1px solid var(--btrc-border,#d2d2d7);border-radius:12px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 12px 32px rgba(0,0,0,0.24);overflow:hidden;}" +
+			"dialog.btrc-dialog{padding:0;border:0;border-radius:16px;min-width:320px;background:var(--btrc-surface,#fff);color:var(--btrc-fg,#1d1d1f);box-shadow:0 24px 48px rgba(0,0,0,0.3);font:14px system-ui,sans-serif;}" +
+			"dialog.btrc-dialog::backdrop{background:rgba(0,0,0,0.4);}" +
+			"dialog.btrc-dialog h2{margin:0;padding:20px 24px 8px;font-size:18px;}" +
+			"dialog.btrc-dialog .btrc-dialog-content{position:relative;width:448px;max-width:calc(100vw - 48px);height:200px;}" +
+			"dialog.btrc-dialog footer{display:flex;justify-content:flex-end;gap:8px;padding:12px 24px 20px;}" +
+			"dialog.btrc-dialog footer button{min-height:40px;min-width:72px;padding:0 16px;border-radius:999px;border:1px solid var(--btrc-border,#d2d2d7);background:transparent;color:inherit;font:inherit;}" +
+			"dialog.btrc-dialog footer button.btrc-default{background:var(--btrc-accent,#0a84ff);border-color:transparent;color:#fff;}");
+		var head = document.get("head") ?? document.require("documentElement");
+		head.call("appendChild").ref(style).run();
+	}
+}

@@ -1,6 +1,5 @@
 import Library.UI.Native.App;
 import Library.UI.Native.Shim.Features;
-import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
 import Library.Media.Image;
 import Library.UI.Native.IView;
@@ -54,7 +53,7 @@ class GUIProvider {
 	class IApplication createApplication(int workCapacity) {
 		if (!GUIProvider.toolkitReady) {
 			ShimToolkits.choose(Platform.osName().toLower(), GUIApplicationSlot.toolkitPreference);
-			if (!btrcShimInit()) { throw "Cannot initialize native windowing: " + Strings.copy((char*)btrcShimError()); }
+			if (!btrcShimInit()) { throw "Cannot initialize native windowing: " + (btrcShimError() ?? ""); }
 			ShimFeatures.initialize();
 			GUIProvider.toolkitReady = true;
 		}
@@ -70,7 +69,7 @@ class GUIProvider {
 
 	class AppTouchCapability touchCapability() {
 		int bits = btrcShimTouchCapability();
-		return AppTouchCapability((bits & (int)BTRC_SHIM_TOUCH_SUPPORTS_INDIRECT) != 0, (bits & (int)BTRC_SHIM_TOUCH_SUPPORTS_DIRECT) != 0, Strings.copy((char*)btrcShimTouchLimitation()));
+		return AppTouchCapability((bits & (int)BTRC_SHIM_TOUCH_SUPPORTS_INDIRECT) != 0, (bits & (int)BTRC_SHIM_TOUCH_SUPPORTS_DIRECT) != 0, btrcShimTouchLimitation() ?? "");
 	}
 
 	class bool supportsSystemSymbol(string name) { return ShimSymbols.symbol(name) >= 0; }
@@ -105,23 +104,14 @@ class GUIProvider {
 
 	/* The shim's picture of a run, copied into an image the caller owns. */
 	private class Image systemRaster(TextRun run) {
-		int width = 0;
-		int height = 0;
-		unsigned char* pixels = btrcShimRasterizeText(run.text(), (double)run.fontSize(), run.weight() >= 600, run.lineHeight(), &width, &height);
-		if (pixels == null) {
-			string detail = Strings.copy((char*)btrcShimError());
+		var raster = btrcShimRasterizeText(run.text(), (double)run.fontSize(), run.weight() >= 600, run.lineHeight());
+		if (raster.0 == null) {
+			string detail = btrcShimError() ?? "";
 			throw detail.isEmpty() ? "The selected system font cannot render this text run" : "System text cannot be drawn: " + detail;
 		}
-		if (width <= 0 || height <= 0 || width > 4096 || height > 4096) { btrcShimFreePixels(pixels); throw "System text exceeds raster limits"; }
-		return GUIProvider.copyRaster(pixels, width, height);
-	}
-
-	class Image copyRaster(unsigned char* pixels, int width, int height) {
-		try {
-			var image = Image(width, height);
-			memcpy(image.data, pixels, (size_t)width * (size_t)height * (size_t)4);
-			return image;
-		} finally { btrcShimFreePixels(pixels); }
+		var image = ShimOwnedCopies.pixels(raster.0, raster.1, raster.2, 4096);
+		if (image == null) { throw "System text exceeds raster limits"; }
+		return image;
 	}
 
 	class TextRunRasterizer workerTextRasterizer(TextFont? font = null) { return TextRunProvider.worker(font); }

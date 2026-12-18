@@ -7,13 +7,27 @@ exports = ["Power"]
 [dependencies]
 Core = { path = "../../Core" }
 interop_dbus = { path = "../../Interop/DBus" }
+interop_java = { path = "../../Interop/Java" }
+interop_web = { path = "../../Interop/Web" }
 system_platform = { path = "../Platform" }
 
 # Every C backend implements PowerNative.h and shares one provider module.
 [[package.providers]]
 module = "Power"
 implementation = "Native.PowerProvider"
-os = ["macos", "windows", "ios", "android", "web"]
+os = ["macos", "windows", "ios"]
+
+# The browser: the Screen Wake Lock and Battery Status APIs, from BTRC over
+# Library.Interop.Web.
+[[package.providers]]
+module = "Power"
+implementation = "Android.PowerProvider"
+os = ["android"]
+
+[[package.providers]]
+module = "Power"
+implementation = "Web.PowerProvider"
+os = ["web"]
 
 # Linux speaks D-Bus from BTRC: logind, UPower and the session's screen saver.
 [[package.providers]]
@@ -33,7 +47,7 @@ symbols = [
 	"btrcPowerSourceNow", "btrcPowerBatteryPercentNow",
 ]
 read-only-borrows = ["btrcWakeLockAcquire.reason"]
-os = ["macos", "windows", "ios", "android", "web"]
+os = ["macos", "windows", "ios"]
 
 # macOS: IOKit power assertions and notifications.
 [[native.sources]]
@@ -79,19 +93,24 @@ name = "Foundation"
 modules = ["Native.PowerProvider"]
 os = ["ios"]
 
-# Android: the keep-screen-on flag, a partial wake lock and broadcasts, through
-# Android/SystemPower.java, which the app packages and its activity installs.
-[[native.sources]]
-path = "Android/Power.c"
-language = "c"
-standard = "c11"
-modules = ["Native.PowerProvider"]
+# Android: dev.btrc.power.SystemPower (Android/SystemPower.java) holds the
+# Context the host activity installs, the window flags, the wake locks and a
+# log of power broadcasts; Android/PowerProvider.btrc reads the battery through
+# Library.Interop.Java.AndroidFramework and makes every decision.
+[[native.bindings]]
+module = "Android.PowerProvider"
+language = "java"
+symbols = [
+	"dev.btrc.power.SystemPower",
+	"dev.btrc.power.SystemPower.context()Landroid/content/Context;",
+	"dev.btrc.power.SystemPower.canHoldScreen()Z",
+	"dev.btrc.power.SystemPower.holdScreen()Z",
+	"dev.btrc.power.SystemPower.dropScreen()V",
+	"dev.btrc.power.SystemPower.holdSystem(Ljava/lang/String;)I",
+	"dev.btrc.power.SystemPower.dropSystem(I)V",
+	"dev.btrc.power.SystemPower.watch()Z",
+	"dev.btrc.power.SystemPower.unwatch()V",
+	"dev.btrc.power.SystemPower.position()J",
+	"dev.btrc.power.SystemPower.read(J[I)J",
+]
 os = ["android"]
-
-# The browser: the Screen Wake Lock and Battery Status APIs.
-[[native.sources]]
-path = "Web/Power.c"
-language = "c"
-standard = "c11"
-modules = ["Native.PowerProvider"]
-os = ["web"]

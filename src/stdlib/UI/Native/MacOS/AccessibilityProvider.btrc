@@ -1,4 +1,5 @@
-import Library.Interop.Callback;
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
 import Library.UI.Native.AccessibilityBridge;
 import Library.UI.Native.AccessibilityTree;
 import Library.UI.Native.IView;
@@ -6,97 +7,462 @@ import Library.UI.Native.MacOS.AppKitAccessibility;
 import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.MacOS.MacOSView;
 
-/* The host's target: AppKit sends it each assistive action on the main
- * thread. The actions are taken from the host at once and performed;
- * a failure is kept for the next update to throw, never thrown into
- * AppKit. */
-class MacOSAccessibilityActions implements IAppKitAccessibilityActions {
-	private BtrcAccessibilityHost _host;
-	private IAccessibleActions _actions;
-	public string failure = "";
-	public bool open = true;
+/* The state bits AccessibleNode.stateBits reports. */
+enum AppKitAccessibleState {
+	APPKIT_ACCESSIBLE_DISABLED = 1,
+	APPKIT_ACCESSIBLE_FOCUSED = 2,
+	APPKIT_ACCESSIBLE_SELECTED = 4,
+	APPKIT_ACCESSIBLE_CHECKED = 8,
+	APPKIT_ACCESSIBLE_MIXED = 16,
+	APPKIT_ACCESSIBLE_EXPANDED = 32,
+	APPKIT_ACCESSIBLE_NUMERIC = 128
+};
 
-	public MacOSAccessibilityActions(BtrcAccessibilityHost host, IAccessibleActions actions) {
-		self._host = host;
-		self._actions = actions;
+/* One drawn element exposed as an NSAccessibilityElement subclass. The
+ * element is reused across updates under its key, so assistive technology
+ * keeps its place. Its frame is kept in view points from the top left and
+ * converted to the screen when asked, so it follows the window. */
+class MacOSAccessibleElement implements IAppKitAccessibleElement {
+	public long long key;
+	public long long parentKey = -1LL;
+	public AccessibleRole role = ACCESSIBLE_GROUP;
+	public int state = 0;
+	public CGRect local = {{0.0, 0.0}, {0.0, 0.0}};
+	public double minimum = 0.0;
+	public double maximum = 0.0;
+	public double current = 0.0;
+	public string value = "";
+	public string label = "";
+	public bool seen = false;
+	/* Cleared when the element goes or the host detaches, which ends the
+	 * cycles through the native element. */
+	public MacOSAccessibilityHost? host = null;
+	public NSView? view = null;
+	public NSAccessibilityElement? element = null;
+	public Vector<MacOSAccessibleElement> kids = [];
+	public NSMutableArray kidElements;
+
+	public MacOSAccessibleElement(long long key) {
+		self.key = key;
+		self.kidElements = NSMutableArray.new();
 	}
 
-	public void invoke() {
-		while (self._host.takeAction()) {
-			if (!self.open) { continue; }
-			long long key = (long long)self._host.actionKey();
-			var action = (AccessibleAction)(int)self._host.actionKind();
-			try { self._actions.accessibleAction(key, action); }
-			catch (string error) { self.failure = error; }
+	private bool has(int bit) { return (self.state & bit) != 0; }
+
+	private void queue(AccessibleAction action) {
+		var host = self.host;
+		if (host != null) { host.perform(self.key, action); }
+	}
+
+	public CGRect accessibilityFrame() {
+		CGRect none = {{0.0, 0.0}, {0.0, 0.0}};
+		var owner = self.view;
+		if (owner == null || owner.window() == null) { return none; }
+		CGRect rect = self.local;
+		if (!owner.isFlipped()) { rect.origin.y = owner.bounds().size.height - rect.origin.y - rect.size.height; }
+		return NSAccessibilityFrameInView(owner, rect);
+	}
+
+	public id? accessibilityParent() {
+		var host = self.host;
+		if (self.parentKey >= 0LL && host != null) {
+			var parent = host.elementFor(self.parentKey);
+			if (parent != null && parent.element != null) { return parent.element; }
 		}
+		return self.view;
 	}
+
+	public NSArray? accessibilityChildren() { return self.kidElements; }
+
+	public bool isAccessibilityElement() { return self.role != ACCESSIBLE_GROUP || self.label.length > 0; }
+
+	public bool isAccessibilityEnabled() { return !self.has(APPKIT_ACCESSIBLE_DISABLED); }
+
+	public bool isAccessibilityFocused() { return self.has(APPKIT_ACCESSIBLE_FOCUSED); }
+
+	public bool isAccessibilitySelected() { return self.has(APPKIT_ACCESSIBLE_SELECTED); }
+
+	public bool isAccessibilityExpanded() { return self.has(APPKIT_ACCESSIBLE_EXPANDED); }
+
+	private bool toggles() {
+		return self.role == ACCESSIBLE_CHECKBOX || self.role == ACCESSIBLE_SWITCH || self.role == ACCESSIBLE_RADIO || self.role == ACCESSIBLE_TAB;
+	}
+
+	public id? accessibilityValue() {
+		if (self.toggles()) {
+			if (self.has(APPKIT_ACCESSIBLE_MIXED)) { return NSNumber.numberWithInt(2); }
+			return NSNumber.numberWithInt(self.has(APPKIT_ACCESSIBLE_CHECKED) || self.has(APPKIT_ACCESSIBLE_SELECTED) ? 1 : 0);
+		}
+		if (self.has(APPKIT_ACCESSIBLE_NUMERIC)) { return NSNumber.numberWithDouble(self.current); }
+		return self.value.length > 0 ? AppKitText.nativeValue(self.value) : null;
+	}
+
+	public id? accessibilityMinValue() { return self.has(APPKIT_ACCESSIBLE_NUMERIC) ? NSNumber.numberWithDouble(self.minimum) : null; }
+
+	public id? accessibilityMaxValue() { return self.has(APPKIT_ACCESSIBLE_NUMERIC) ? NSNumber.numberWithDouble(self.maximum) : null; }
+
+	public bool accessibilityPerformPress() {
+		if (self.has(APPKIT_ACCESSIBLE_DISABLED)) { return false; }
+		self.queue(ACCESSIBLE_ACTION_PRESS);
+		return true;
+	}
+
+	public bool accessibilityPerformIncrement() {
+		if (self.has(APPKIT_ACCESSIBLE_DISABLED)) { return false; }
+		self.queue(ACCESSIBLE_ACTION_INCREMENT);
+		return true;
+	}
+
+	public bool accessibilityPerformDecrement() {
+		if (self.has(APPKIT_ACCESSIBLE_DISABLED)) { return false; }
+		self.queue(ACCESSIBLE_ACTION_DECREMENT);
+		return true;
+	}
+
+	public bool accessibilityPerformCancel() {
+		self.queue(ACCESSIBLE_ACTION_CANCEL);
+		return true;
+	}
+
+	public void setAccessibilityFocused(bool focused) {
+		if (focused && !self.has(APPKIT_ACCESSIBLE_DISABLED)) { self.queue(ACCESSIBLE_ACTION_FOCUS); }
+	}
+
+	/* Increment and decrement only on sliders, press only on what can be
+	 * pressed; every other selector keeps the element's default. */
+	public bool isAccessibilitySelectorAllowed(SEL selector) {
+		string name = AppKitText.ownedValue(NSStringFromSelector(selector));
+		if (name == "accessibilityPerformIncrement" || name == "accessibilityPerformDecrement") { return self.role == ACCESSIBLE_SLIDER; }
+		if (name == "accessibilityPerformPress") {
+			return self.role == ACCESSIBLE_BUTTON || self.role == ACCESSIBLE_CHECKBOX || self.role == ACCESSIBLE_RADIO ||
+				self.role == ACCESSIBLE_SWITCH || self.role == ACCESSIBLE_LINK || self.role == ACCESSIBLE_TAB ||
+				self.role == ACCESSIBLE_MENU_ITEM || self.role == ACCESSIBLE_LIST_ITEM;
+		}
+		return true;
+	}
+
+	/* The deepest child under the point, the last drawn first. */
+	public id? accessibilityHitTest(CGPoint point) {
+		for (int index = self.kids.length - 1; index >= 0; index--) {
+			var child = self.kids.get(index);
+			var frame = child.accessibilityFrame();
+			if (point.x >= frame.origin.x && point.x < frame.origin.x + frame.size.width &&
+				point.y >= frame.origin.y && point.y < frame.origin.y + frame.size.height) { return child.accessibilityHitTest(point); }
+		}
+		return self.element;
+	}
+}
+
+/* Hands the generated NSAccessibilityElement subclass its one receiver. */
+class MacOSAccessibleElementFactory implements IAppKitAccessibleElementFactory {
+	private MacOSAccessibleElement _receiver;
+	public MacOSAccessibleElementFactory(MacOSAccessibleElement receiver) { self._receiver = receiver; }
+	public IAppKitAccessibleElement create() { return self._receiver; }
 }
 
 /* NSAccessibilityElement children of the view's NSView. */
 class MacOSAccessibilityHost implements IAccessibilityHost {
-	private BtrcAccessibilityHost _host;
-	private MacOSAccessibilityActions _target;
-	private CallbackScope _scope = CallbackScope();
+	/* Kept until close, which may come after the window closed the view. */
+	private NSView? _view;
+	private IAccessibleActions _actions;
+	private Map<long long, MacOSAccessibleElement> _elements = {};
+	private Vector<MacOSAccessibleElement> _roots = [];
+	private NSMutableArray _rootElements;
+	private bool _structureChanged = false;
+	private long long _focusedKey = -1LL;
+	private string _failure = "";
 	private bool _closed = false;
 
 	public MacOSAccessibilityHost(NSView view, IAccessibleActions actions) {
-		var host = BtrcAccessibilityHost.new();
-		if (host == null) { throw "Cannot create the accessibility host"; }
-		self._host = host;
-		self._target = MacOSAccessibilityActions(host, actions);
-		host.attachToView(view);
-		host.setTarget(self._target, self._scope);
+		self._view = view;
+		self._actions = actions;
+		self._rootElements = NSMutableArray.new();
+	}
+
+	public MacOSAccessibleElement? elementFor(long long key) { return self._elements.has(key) ? self._elements.get(key) : null; }
+
+	/* An assistive action, performed at once inside AppKit's dispatch. A
+	 * failure is kept for the next update to throw. */
+	public void perform(long long key, AccessibleAction action) {
+		if (self._closed) { return; }
+		try { self._actions.accessibleAction(key, action); }
+		catch (string error) { self._failure = error; }
+	}
+
+	private class NSString role(AccessibleRole role) {
+		if (role == ACCESSIBLE_BUTTON) { return NSAccessibilityButtonRole; }
+		if (role == ACCESSIBLE_CHECKBOX || role == ACCESSIBLE_SWITCH) { return NSAccessibilityCheckBoxRole; }
+		if (role == ACCESSIBLE_RADIO || role == ACCESSIBLE_TAB) { return NSAccessibilityRadioButtonRole; }
+		if (role == ACCESSIBLE_SLIDER) { return NSAccessibilitySliderRole; }
+		if (role == ACCESSIBLE_TEXT) { return NSAccessibilityStaticTextRole; }
+		if (role == ACCESSIBLE_TEXT_FIELD) { return NSAccessibilityTextFieldRole; }
+		if (role == ACCESSIBLE_LINK) { return NSAccessibilityLinkRole; }
+		if (role == ACCESSIBLE_IMAGE) { return NSAccessibilityImageRole; }
+		if (role == ACCESSIBLE_LIST) { return NSAccessibilityListRole; }
+		if (role == ACCESSIBLE_HEADING) { return AppKitText.nativeValue("AXHeading"); }
+		if (role == ACCESSIBLE_TAB_LIST) { return NSAccessibilityTabGroupRole; }
+		if (role == ACCESSIBLE_MENU_ITEM) { return NSAccessibilityMenuItemRole; }
+		if (role == ACCESSIBLE_SCROLL_AREA) { return NSAccessibilityScrollAreaRole; }
+		if (role == ACCESSIBLE_PROGRESS) { return NSAccessibilityProgressIndicatorRole; }
+		return NSAccessibilityGroupRole;
+	}
+
+	private class NSString? subrole(AccessibleRole role) {
+		if (role == ACCESSIBLE_SWITCH) { return NSAccessibilitySwitchSubrole; }
+		if (role == ACCESSIBLE_TAB) { return NSAccessibilityTabButtonSubrole; }
+		if (role == ACCESSIBLE_DIALOG) { return NSAccessibilityDialogSubrole; }
+		return null;
+	}
+
+	private void begin() {
+		for key, element in self._elements {
+			element.seen = false;
+			element.kids.clear();
+			element.kidElements.removeAllObjects();
+		}
+		self._roots.clear();
+		self._rootElements.removeAllObjects();
+		self._structureChanged = false;
+	}
+
+	private void add(AccessibleNode node, double x) {
+		long long key = node.key;
+		MacOSAccessibleElement? found = self.elementFor(key);
+		bool created = found == null;
+		MacOSAccessibleElement element;
+		if (found == null) {
+			element = MacOSAccessibleElement(key);
+			var native = NSAccessibilityElement.init(MacOSAccessibleElementFactory(element));
+			if (native == null) { throw "Cannot create an accessibility element"; }
+			element.element = native;
+			element.host = self;
+			self._elements.put(key, element);
+			self._structureChanged = true;
+		} else {
+			element = found;
+		}
+		var native = element.element;
+		if (native == null) { throw "Accessibility element is closed"; }
+		element.view = self._view;
+		if (element.parentKey != node.parent || element.role != node.role) { self._structureChanged = true; }
+		int state = node.stateBits();
+		bool numeric = (element.state & APPKIT_ACCESSIBLE_NUMERIC) != 0;
+		bool valueChanged = !created && (numeric ? element.current != node.current : element.value != node.value);
+		bool wasFocused = (element.state & APPKIT_ACCESSIBLE_FOCUSED) != 0;
+		element.parentKey = node.parent;
+		element.role = node.role;
+		element.state = state;
+		CGRect local = {{x, node.y}, {node.width, node.height}};
+		element.local = local;
+		element.minimum = node.minimum;
+		element.maximum = node.maximum;
+		element.current = node.current;
+		element.value = node.value;
+		element.label = node.label;
+		element.seen = true;
+		native.setAccessibilityRole(MacOSAccessibilityHost.role(node.role));
+		native.setAccessibilitySubrole(MacOSAccessibilityHost.subrole(node.role));
+		native.setAccessibilityLabel(node.label.length > 0 ? AppKitText.nativeValue(node.label) : null);
+		native.setAccessibilityHelp(node.hint.length > 0 ? AppKitText.nativeValue(node.hint) : null);
+		var owner = node.parent < 0LL ? null : self.elementFor(node.parent);
+		if (owner != null) {
+			owner.kids.push(element);
+			owner.kidElements.addObject(native);
+		} else {
+			self._roots.push(element);
+			self._rootElements.addObject(native);
+		}
+		if (valueChanged) { NSAccessibilityPostNotification(native, NSAccessibilityValueChangedNotification); }
+		if ((state & APPKIT_ACCESSIBLE_FOCUSED) != 0 && (!wasFocused || self._focusedKey != key)) {
+			self._focusedKey = key;
+			NSAccessibilityPostNotification(native, NSAccessibilityFocusedUIElementChangedNotification);
+		}
+	}
+
+	/* Sets the children and posts the notifications the changes need. */
+	private void commit() {
+		Vector<long long> gone = [];
+		for key, element in self._elements { if (!element.seen) { gone.push(key); } }
+		if (!gone.isEmpty()) { self._structureChanged = true; }
+		for key in gone {
+			var element = self._elements.get(key);
+			var native = element.element;
+			element.host = null;
+			element.view = null;
+			element.element = null;
+			if (native != null) { NSAccessibilityPostNotification(native, NSAccessibilityUIElementDestroyedNotification); }
+			self._elements.remove(key);
+		}
+		var view = self._view;
+		if (view == null) { return; }
+		var shown = view.accessibilityChildren();
+		if (self._structureChanged || shown == null || !shown.isEqualToArray(self._rootElements)) {
+			view.setAccessibilityChildren(NSArray.arrayWithArray(self._rootElements));
+			NSAccessibilityPostNotification(view, NSAccessibilityLayoutChangedNotification);
+		}
+	}
+
+	/* Asks assistive technology to speak text, from the window or else the
+	 * application. */
+	private void announce(string text, bool assertive) {
+		var view = self._view;
+		id source = NSApplication.sharedApplication();
+		if (view != null) {
+			var window = view.window();
+			if (window != null) { source = window; }
+		}
+		var info = NSMutableDictionary.new();
+		info.setValue(AppKitText.nativeValue(text), NSAccessibilityAnnouncementKey);
+		info.setValue(NSNumber.numberWithInteger(assertive ? (long)NSAccessibilityPriorityHigh : (long)NSAccessibilityPriorityMedium), NSAccessibilityPriorityKey);
+		NSAccessibilityPostNotificationWithUserInfo(source, NSAccessibilityAnnouncementRequestedNotification, info);
 	}
 
 	public void update(AccessibilityTree tree) {
 		if (self._closed) { throw "AccessibilityBridge: update after close"; }
-		string failure = self._target.failure;
+		string failure = self._failure;
 		if (failure != "") {
-			self._target.failure = "";
+			self._failure = "";
 			throw failure;
 		}
-		var host = self._host;
-		host.begin();
+		self.begin();
 		for (int index = 0; index < tree.length; index++) {
 			var node = tree.node(index);
-			double x = tree.mirrorWidth > 0.0 ? tree.mirrorWidth - node.x - node.width : node.x;
-			host.addKey(node.key, node.parent, (long)(int)node.role, AppKitText.nativeValue(node.label), AppKitText.nativeValue(node.value), AppKitText.nativeValue(node.hint), x, node.y, node.width, node.height, (long)node.stateBits(), node.minimum, node.maximum, node.current);
+			self.add(node, tree.mirrorWidth > 0.0 ? tree.mirrorWidth - node.x - node.width : node.x);
 		}
-		host.commit();
-		for (int index = 0; index < tree.announcementCount; index++) { host.announce(AppKitText.nativeValue(tree.announcement(index)), tree.isAssertive(index)); }
+		self.commit();
+		for (int index = 0; index < tree.announcementCount; index++) { self.announce(tree.announcement(index), tree.isAssertive(index)); }
 	}
 
+	/* Removes the elements from the view. */
 	public void close() {
 		if (self._closed) { return; }
 		self._closed = true;
-		self._target.open = false;
-		self._host.detach();
-		self._scope.cancel();
+		for key, element in self._elements {
+			element.host = null;
+			element.view = null;
+			element.element = null;
+			element.kids.clear();
+		}
+		self._elements.clear();
+		self._roots.clear();
+		self._rootElements.removeAllObjects();
+		var view = self._view;
+		if (view != null) {
+			view.setAccessibilityChildren(null);
+			if (view.window() != null) { NSAccessibilityPostNotification(view, NSAccessibilityLayoutChangedNotification); }
+		}
+		self._view = null;
 	}
 
-	public int exposedCount() { return (int)self._host.exposedCount(); }
+	/* The view's tree, depth first, read back through the NSAccessibility
+	 * protocol the system's accessibility server uses. */
+	private void collect(NSAccessibility node, int depth, Vector<NSAccessibility> nodes, Vector<int> depths) {
+		var children = node.accessibilityChildren();
+		if (children == null) { return; }
+		unsigned long count = children.count();
+		for (unsigned long index = 0UL; index < count; index++) {
+			var child = (NSAccessibility?)children.objectAtIndex(index);
+			if (child == null) { continue; }
+			nodes.push(child);
+			depths.push(depth);
+			self.collect(child, depth + 1, nodes, depths);
+		}
+	}
+
+	private NSAccessibility? exposedAt(int index, Vector<int> depths) {
+		var view = self._view;
+		if (view == null || index < 0) { return null; }
+		var root = (NSAccessibility?)view;
+		if (root == null) { return null; }
+		Vector<NSAccessibility> nodes = [];
+		self.collect(root, 0, nodes, depths);
+		return index < nodes.length ? nodes.get(index) : null;
+	}
+
+	private class string text(id? value) {
+		if (value == null) { return ""; }
+		var text = (NSString?)value;
+		if (text != null) { return AppKitText.ownedValue(text); }
+		var number = (NSNumber?)value;
+		if (number != null) { return AppKitText.ownedValue(number.stringValue()); }
+		var object = (NSObject?)value;
+		return object != null ? AppKitText.ownedValue(object.description()) : "";
+	}
+
+	public int exposedCount() {
+		var view = self._view;
+		if (view == null) { return 0; }
+		var root = (NSAccessibility?)view;
+		if (root == null) { return 0; }
+		Vector<NSAccessibility> nodes = [];
+		Vector<int> depths = [];
+		self.collect(root, 0, nodes, depths);
+		return nodes.length;
+	}
 
 	public ExposedAccessible exposed(int index) {
-		var host = self._host;
-		long at = (long)index;
+		Vector<int> depths = [];
 		var reading = ExposedAccessible();
-		reading.role = AppKitText.ownedValue(host.exposedRole(at));
-		reading.subrole = AppKitText.ownedValue(host.exposedSubrole(at));
-		reading.label = AppKitText.ownedValue(host.exposedLabel(at));
-		reading.value = AppKitText.ownedValue(host.exposedValue(at));
-		reading.depth = (int)host.exposedDepth(at);
-		reading.enabled = host.exposedEnabled(at);
-		reading.focused = host.exposedFocused(at);
-		reading.x = host.exposedX(at);
-		reading.y = host.exposedY(at);
-		reading.width = host.exposedWidth(at);
-		reading.height = host.exposedHeight(at);
+		var node = self.exposedAt(index, depths);
+		if (node == null) {
+			reading.depth = -1;
+			reading.enabled = false;
+			return reading;
+		}
+		reading.role = MacOSAccessibilityHost.text(node.accessibilityRole());
+		reading.subrole = MacOSAccessibilityHost.text(node.accessibilitySubrole());
+		reading.label = MacOSAccessibilityHost.text(node.accessibilityLabel());
+		reading.value = MacOSAccessibilityHost.text(node.accessibilityValue());
+		reading.depth = depths.get(index);
+		reading.enabled = node.isAccessibilityEnabled();
+		reading.focused = node.isAccessibilityFocused();
+		var frame = node.accessibilityFrame();
+		reading.x = frame.origin.x;
+		reading.y = frame.origin.y;
+		reading.width = frame.size.width;
+		reading.height = frame.size.height;
 		return reading;
 	}
 
-	public bool performExposed(int index, AccessibleAction action) { return self._host.exposedPerform((long)index, (long)(int)action); }
+	/* Performs an action the way assistive technology does. */
+	public bool performExposed(int index, AccessibleAction action) {
+		Vector<int> depths = [];
+		var node = self.exposedAt(index, depths);
+		if (node == null) { return false; }
+		if (action == ACCESSIBLE_ACTION_PRESS) { return node.accessibilityPerformPress(); }
+		if (action == ACCESSIBLE_ACTION_INCREMENT) { return node.accessibilityPerformIncrement(); }
+		if (action == ACCESSIBLE_ACTION_DECREMENT) { return node.accessibilityPerformDecrement(); }
+		if (action == ACCESSIBLE_ACTION_CANCEL) { return node.accessibilityPerformCancel(); }
+		if (action == ACCESSIBLE_ACTION_FOCUS) { node.setAccessibilityFocused(true); return true; }
+		return false;
+	}
 
-	public long long keyAt(double x, double y) { return (long long)self._host.exposedKeyAtX(x, y); }
+	/* The key of the element NSAccessibility hit testing finds at a point in
+	 * view points from the top left, or -1. */
+	public long long keyAt(double x, double y) {
+		var view = self._view;
+		if (view == null || view.window() == null) { return -1LL; }
+		CGRect local = {{x, y}, {0.0, 0.0}};
+		if (!view.isFlipped()) { local.origin.y = view.bounds().size.height - y; }
+		var point = NSAccessibilityFrameInView(view, local).origin;
+		var roots = view.accessibilityChildren();
+		if (roots == null) { return -1LL; }
+		id? hit = null;
+		for (long index = (long)roots.count() - 1L; index >= 0L; index--) {
+			var root = (NSObject?)roots.objectAtIndex((unsigned long)index);
+			var frame = (NSAccessibility?)root;
+			if (root == null || frame == null) { continue; }
+			var rect = frame.accessibilityFrame();
+			if (point.x >= rect.origin.x && point.x < rect.origin.x + rect.size.width &&
+				point.y >= rect.origin.y && point.y < rect.origin.y + rect.size.height) { hit = root.accessibilityHitTest(point); break; }
+		}
+		if (hit == null) { return -1LL; }
+		for key, element in self._elements {
+			id? native = element.element;
+			if (native != null && native == hit) { return key; }
+		}
+		return -1LL;
+	}
 }
 
 class AccessibilityHostProvider {

@@ -136,7 +136,8 @@ class StdlibArchiveManifest:
             and manifest.get("error_return") is True
             and manifest.get("safe_btrc") is True
             and manifest.get("schema") == self.SCHEMA
-            and isinstance(manifest.get("stdlib_source"), str)
+            # The source digest backs the safe_btrc claim; a bare string does not.
+            and self._valid_sha256(manifest.get("stdlib_source"))
             and isinstance(manifest.get("target"), str)
             and bool(manifest["target"])
             and self._valid_sha256(manifest.get("target_spec"))

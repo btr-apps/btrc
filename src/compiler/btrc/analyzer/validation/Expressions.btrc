@@ -4,6 +4,7 @@ import Library.Core.Text.Strings;
 
 import ../../generated/ast/Node.btrc;
 import ../../ir/gpu/Catalog.btrc;
+import ../../ir/runtime/Primitives.btrc;
 import ../../syntax/Identity.btrc;
 import ../../syntax/Literals.btrc;
 import ../../syntax/Types.btrc;
@@ -801,6 +802,11 @@ class ExpressionValidator implements ICallInitializerValidator {
 				TypeValidator.fail("Atomic<T> has no method '" + member + "'", expression);
 			}
 			TypeValidator.fail("Instance method 'Atomic." + member + "' cannot be used as a value without a call", expression);
+		}
+		// Runtime primitive members are operations, never stored values.
+		string primitive = self.state.analyzed.runtimePrimitives ? RuntimePrimitives.receiverBase(self.types.resolveAliases(receiver)) : "";
+		if (primitive != "") {
+			TypeValidator.fail("Runtime primitive method '" + primitive + "." + expression.field + "' cannot be used as a value without a call", expression);
 		}
 		if (receiver.base == "Span") {
 			string member = expression.field;

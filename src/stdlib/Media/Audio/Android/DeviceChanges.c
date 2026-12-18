@@ -1,3 +1,6 @@
+/* btrc-native-justification: abi — feeds the process-wide change count of the
+ * shared C core (Changes/AudioChanges.c) that Native.AudioProvider reads on
+ * Android and iOS, which only C can reach until Android has its own provider. */
 /* AudioManager's reports for AudioDeviceWatcher, through the Java class
  * dev.btrc.media.AudioDeviceChanges: an AudioDeviceCallback on a handler
  * thread of its own calls nativeChanged when devices arrive or leave. */

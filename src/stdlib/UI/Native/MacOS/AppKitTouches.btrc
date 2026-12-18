@@ -1,0 +1,140 @@
+//! One view's trackpad touches as plain values. AppKit names a touch by an
+//! opaque identity object; the tracker gives each touch a number when it
+//! begins and forgets it once the touch ends, so numbers are stable for a
+//! touch's life and never reused. Main thread only.
+
+/// One captured touch.
+class AppKitTouchRecord {
+	public long long identity = 0LL;
+	/// An AppTouchPhase: 0 began, 1 moved, 2 stationary, 3 ended, 4 cancelled.
+	public long phase = 4L;
+	/// A direct screen or Touch Bar contact rather than the trackpad.
+	public bool direct = false;
+	/// Normalized position with the origin at the trackpad's top-left.
+	public double x = 0.0;
+	public double y = 0.0;
+	public AppKitTouchRecord() {}
+}
+
+/// The number given to one live AppKit touch identity.
+class AppKitTouchIdentity {
+	public NSObject key;
+	public long long number;
+	public AppKitTouchIdentity(NSObject key, long long number) { self.key = key; self.number = number; }
+}
+
+/// Numbers and snapshots the touches of one view's events.
+class AppKitTouchTracker {
+	/// Touches taken from one event; more are ignored.
+	class long capacity() { return 16L; }
+
+	/// Live identities remembered at once. A stream that never reports its
+	/// ends cannot grow the table past this; the oldest is forgotten first.
+	class int identityCapacity() { return 64; }
+
+	private Vector<AppKitTouchRecord> _records = [];
+	private Vector<AppKitTouchIdentity> _identities = [];
+	private long long _next = 1LL;
+	private long _count = 0L;
+	private double _timestamp = 0.0;
+	private double _width = 0.0;
+	private double _height = 0.0;
+
+	public AppKitTouchTracker() {
+		for (long index = 0L; index < AppKitTouchTracker.capacity(); index++) { self._records.push(AppKitTouchRecord()); }
+	}
+
+	/// Lets `view` receive indirect (trackpad) touches. Resting touches stay off.
+	public void attachToView(NSView view) {
+		view.setAllowedTouchTypes(view.allowedTouchTypes() | NSTouchTypeMaskIndirect);
+		view.setWantsRestingTouches(false);
+	}
+
+	private class long phaseOf(unsigned long phase) {
+		if ((phase & NSTouchPhaseCancelled) != 0UL) { return 4L; }
+		if ((phase & NSTouchPhaseEnded) != 0UL) { return 3L; }
+		if ((phase & NSTouchPhaseBegan) != 0UL) { return 0L; }
+		if ((phase & NSTouchPhaseMoved) != 0UL) { return 1L; }
+		return 2L;
+	}
+
+	private class bool carriesTouches(NSEventType type) {
+		return type == NSEventTypeGesture || type == NSEventTypeBeginGesture || type == NSEventTypeEndGesture || type == NSEventTypeMagnify ||
+			type == NSEventTypeSmartMagnify || type == NSEventTypeSwipe || type == NSEventTypeRotate || type == NSEventTypeDirectTouch;
+	}
+
+	private long long numberFor(NSObject key, bool ended) {
+		for (int index = 0; index < self._identities.length; index++) {
+			var entry = self._identities.get(index);
+			if (entry.key.isEqual(key)) {
+				long long known = entry.number;
+				if (ended) { self._identities.remove(index); }
+				return known;
+			}
+		}
+		long long number = self._next++;
+		if (!ended) {
+			if (self._identities.length >= AppKitTouchTracker.identityCapacity()) { self._identities.remove(0); }
+			self._identities.push(AppKitTouchIdentity(key, number));
+		}
+		return number;
+	}
+
+	/// Snapshots the indirect or direct touches of `event` that target `view`,
+	/// falling back to the window's touches when the pointer is over a
+	/// descendant. Returns how many were taken, at most `capacity()`.
+	public long captureEvent(NSEvent event, NSView view) {
+		self._count = 0L;
+		if (!AppKitTouchTracker.carriesTouches(event.type())) { return 0L; }
+		self._timestamp = event.timestamp();
+		var touches = event.touchesMatchingPhase(NSTouchPhaseAny, view);
+		if (touches.count() == 0UL) { touches = event.touchesMatchingPhase(NSTouchPhaseAny, null); }
+		var all = touches.allObjects();
+		for (unsigned long index = 0UL; index < all.count(); index++) {
+			var touch = (NSTouch?)all.objectAtIndex(index);
+			if (touch == null) { continue; }
+			var type = touch.type();
+			if ((type != NSTouchTypeIndirect && type != NSTouchTypeDirect) || self._count >= AppKitTouchTracker.capacity()) { continue; }
+			var key = (NSObject?)touch.identity();
+			if (key == null) { continue; }
+			long phase = AppKitTouchTracker.phaseOf(touch.phase());
+			var record = self._records.get((int)self._count);
+			self._count++;
+			record.identity = self.numberFor(key, phase >= 3L);
+			record.phase = phase;
+			record.direct = type == NSTouchTypeDirect;
+			var position = touch.normalizedPosition();
+			record.x = position.x;
+			record.y = 1.0 - position.y;
+			var size = touch.deviceSize();
+			self._width = size.width;
+			self._height = size.height;
+		}
+		return self._count;
+	}
+
+	public double timestamp() { return self._timestamp; }
+
+	private AppKitTouchRecord? at(long index) { return index >= 0L && index < self._count ? self._records.get((int)index) : null; }
+
+	public long long identityAt(long index) { var record = self.at(index); return record != null ? record.identity : 0LL; }
+
+	public long phaseAt(long index) { var record = self.at(index); return record != null ? record.phase : 4L; }
+
+	public bool isDirectAt(long index) { var record = self.at(index); return record != null && record.direct; }
+
+	public double normalizedXAt(long index) { var record = self.at(index); return record != null ? record.x : 0.0; }
+
+	public double normalizedYAt(long index) { var record = self.at(index); return record != null ? record.y : 0.0; }
+
+	/// The trackpad's size in points, from the last capture.
+	public double surfaceWidth() { return self._width; }
+
+	public double surfaceHeight() { return self._height; }
+
+	/// Forgets every touch, as when the stream is cancelled.
+	public void forget() {
+		self._identities.clear();
+		self._count = 0L;
+	}
+}

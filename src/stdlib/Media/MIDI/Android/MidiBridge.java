@@ -1,3 +1,5 @@
+// btrc-native-justification: bootstrap — MidiManager's DeviceCallback and
+// OnDeviceOpenedListener must be Java subclasses created from the activity.
 package dev.btrc.media;
 
 import android.content.Context;

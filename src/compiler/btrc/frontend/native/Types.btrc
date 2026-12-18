@@ -111,6 +111,12 @@ class NativeTypeImporter {
 		return value.kind == NNK_NATIVE_BUILTIN && names.contains(value.name);
 	}
 
+	/* Plain old data a realtime call or a safe output projection may copy. */
+	public bool plainData(NativeNode native) {
+		Vector<string> seen = [];
+		return self.realtimePod(native, seen);
+	}
+
 	private bool realtimePod(NativeNode native, Vector<string> seen) {
 		if (!self.resourceName(native).isEmpty()) { return false; }
 		NativeNode value = self.unqualifiedNative(native);
@@ -762,8 +768,9 @@ class NativeTypeImporter {
 		for index in range(left.spanParameters.length) {
 			var a = left.spanParameters.get(index);
 			var b = right.spanParameters.get(index);
-			if (a.parameterIndex != b.parameterIndex || a.lengthIndex != b.lengthIndex || a.lengthCType != b.lengthCType || a.lengthMax != b.lengthMax || a.isVoidPointer != b.isVoidPointer || a.isConst != b.isConst || a.nonnullData != b.nonnullData) { return false; }
+			if (a.parameterIndex != b.parameterIndex || a.lengthIndex != b.lengthIndex || a.lengthCType != b.lengthCType || a.lengthMax != b.lengthMax || a.isVoidPointer != b.isVoidPointer || a.isConst != b.isConst || a.nonnullData != b.nonnullData || a.overflowThrows != b.overflowThrows) { return false; }
 		}
+		if (!self.sameSafeProjection(left.safeProjection, right.safeProjection)) { return false; }
 		if (left.nativeCallee != right.nativeCallee) { return false; }
 		if (left.vtableCall == null || right.vtableCall == null) {
 			if (left.vtableCall != right.vtableCall) { return false; }
@@ -787,6 +794,34 @@ class NativeTypeImporter {
 			else if (first.identity() != second.identity()) { return false; }
 		}
 		return true;
+	}
+
+	private bool sameOptionalType(Node? left, Node? right) {
+		if (left == null || right == null) { return left == right; }
+		return TypeIdentity.shapeKey(left) == TypeIdentity.shapeKey(right);
+	}
+
+	private bool sameSafeProjection(FeNativeSafeProjection? left, FeNativeSafeProjection? right) {
+		if (left == null || right == null) { return left == right; }
+		if (left.keepsReturn != right.keepsReturn || left.returnsOwned != right.returnsOwned || left.returnIsRecord != right.returnIsRecord || !self.sameOptionalType(left.returnType, right.returnType)) { return false; }
+		if (left.parameterNames.length != right.parameterNames.length || left.textParameters.length != right.textParameters.length || left.outputs.length != right.outputs.length) { return false; }
+		for index in range(left.parameterNames.length) { if (left.parameterNames.get(index) != right.parameterNames.get(index)) { return false; } }
+		for index in range(left.textParameters.length) {
+			var a = left.textParameters.get(index); var b = right.textParameters.get(index);
+			if (a.parameterIndex != b.parameterIndex || a.wide != b.wide || a.nullable != b.nullable) { return false; }
+		}
+		for index in range(left.outputs.length) {
+			var a = left.outputs.get(index); var b = right.outputs.get(index);
+			if (a.parameterIndex != b.parameterIndex || a.resource != b.resource || a.isRecord != b.isRecord || TypeIdentity.shapeKey(a.valueType) != TypeIdentity.shapeKey(b.valueType)) { return false; }
+		}
+		FeNativeTextOutput? firstText = left.textOutput;
+		FeNativeTextOutput? secondText = right.textOutput;
+		if (firstText == null || secondText == null) { if (firstText != secondText) { return false; } }
+		else if (firstText.bufferIndex != secondText.bufferIndex || firstText.capacityIndex != secondText.capacityIndex || firstText.wide != secondText.wide || firstText.length != secondText.length || firstText.lengthIndex != secondText.lengthIndex || firstText.capacityInOut != secondText.capacityInOut || firstText.grow != secondText.grow || TypeIdentity.shapeKey(firstText.capacityType) != TypeIdentity.shapeKey(secondText.capacityType) || !self.sameOptionalType(firstText.lengthType, secondText.lengthType)) { return false; }
+		FeNativeStatusProjection? firstStatus = left.status;
+		FeNativeStatusProjection? secondStatus = right.status;
+		if (firstStatus == null || secondStatus == null) { return firstStatus == secondStatus; }
+		return firstStatus.success == secondStatus.success && firstStatus.error == secondStatus.error && firstStatus.failure == secondStatus.failure && firstStatus.messages == secondStatus.messages;
 	}
 
 	private bool sameFieldContracts(FeNativeImportedDeclaration left, FeNativeImportedDeclaration right) {

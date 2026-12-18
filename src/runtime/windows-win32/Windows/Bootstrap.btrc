@@ -1,0 +1,582 @@
+//! The bootstrap pipes between a daemon launcher and its supervisor.
+//!
+//! Each direction is one overlapped byte pipe. A pipe owns every byte in
+//! flight until the kernel reports the operation complete, so a timed-out
+//! pipe admits only close, and close cancels and drains before releasing.
+//! A failed native close is terminal: the pipe is poisoned and kept.
+//!
+//! The launcher creates both pipes with a private descriptor and a random
+//! nonce in the name. The supervisor admits them from its command line and
+//! checks every inherited handle before it takes either pipe.
+
+import CommandLine;
+import DaemonProtocol;
+import LaunchError;
+import WideText;
+import Windows.Kernel;
+import Windows.Process;
+import Windows.Security;
+
+/// Why a bootstrap step failed. Each maps to one published diagnostic.
+enum BootstrapFault {
+	BOOT_INVALID,
+	BOOT_REJECTED,
+	BOOT_NO_MEMORY,
+	BOOT_POISONED,
+	BOOT_STATE,
+	BOOT_TIMEOUT,
+	BOOT_WAIT_ERROR,
+	BOOT_PIPE_ERROR,
+	BOOT_EOF,
+	BOOT_WRITE_FAULT,
+	BOOT_BAD_NAME,
+	BOOT_BAD_HANDLE,
+	BOOT_BAD_STREAM,
+	BOOT_ATTRIBUTES,
+	BOOT_NAME_OVERFLOW,
+	BOOT_UNTRUSTED,
+	BOOT_RELEASE,
+	BOOT_BAD_START,
+	BOOT_LATE,
+	BOOT_SMALL
+};
+
+enum {
+	PIPE_SERVER_END_FLAG = 1,
+	PIPE_MESSAGE_FLAG = 4,
+	ACCESS_READ_DATA = 1,
+	ACCESS_WRITE_DATA = 2,
+	/// FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT
+	MODE_SYNCHRONOUS = 48,
+	/// ERROR_PROC_NOT_FOUND: an NT query was unavailable.
+	QUERY_MISSING = 127,
+	/// PUBLIC_OBJECT_BASIC_INFORMATION: GrantedAccess at byte 4 of 56.
+	OBJECT_BASIC_BYTES = 56,
+	BOOTSTRAP_BUFFER = 4096
+};
+
+class Bootstrap {
+	/// Records `fault`. Native codes are read here, before anything else runs.
+	class bool fail(LaunchError error, BootstrapFault fault, Ownership ownership) {
+		var code = GetLastError();
+		var pipe = LAUNCH_STAGE_PIPE;
+		error.retain(ownership);
+		if (fault == BOOT_INVALID) { return error.argument(LAUNCH_STAGE_VALIDATION); }
+		if (fault == BOOT_REJECTED) { return error.refusal(pipe, (uint32_t)WIN32_INVALID_DATA); }
+		if (fault == BOOT_NO_MEMORY) { return error.win32(LAUNCH_STAGE_ALLOCATION, (uint32_t)WIN32_NOT_ENOUGH_MEMORY); }
+		if (fault == BOOT_POISONED) { return error.win32(pipe, (uint32_t)WIN32_INVALID_HANDLE); }
+		if (fault == BOOT_STATE) { return error.win32(pipe, (uint32_t)WIN32_INVALID_STATE); }
+		if (fault == BOOT_TIMEOUT) { return error.win32(LAUNCH_STAGE_WAIT, (uint32_t)WIN32_TIMEOUT); }
+		if (fault == BOOT_WAIT_ERROR) { return error.win32(LAUNCH_STAGE_WAIT, code); }
+		if (fault == BOOT_EOF) { return error.win32(pipe, (uint32_t)WIN32_BROKEN_PIPE); }
+		if (fault == BOOT_WRITE_FAULT) { return error.win32(pipe, (uint32_t)WIN32_WRITE_FAULT); }
+		if (fault == BOOT_BAD_NAME) { return error.refusal(LAUNCH_STAGE_VALIDATION, (uint32_t)WIN32_INVALID_NAME); }
+		if (fault == BOOT_BAD_HANDLE) { return error.refusal(LAUNCH_STAGE_VALIDATION, (uint32_t)WIN32_INVALID_HANDLE); }
+		if (fault == BOOT_BAD_STREAM) { return error.refusal(LAUNCH_STAGE_STDIO, (uint32_t)WIN32_INVALID_HANDLE); }
+		if (fault == BOOT_ATTRIBUTES) { return error.win32(LAUNCH_STAGE_ATTRIBUTES, code); }
+		if (fault == BOOT_NAME_OVERFLOW) { return error.win32(pipe, (uint32_t)WIN32_BUFFER_OVERFLOW); }
+		if (fault == BOOT_UNTRUSTED) { return error.refusal(pipe, (uint32_t)WIN32_ACCESS_DENIED); }
+		if (fault == BOOT_RELEASE) { return error.refusal(pipe, (uint32_t)WIN32_INVALID_HANDLE); }
+		if (fault == BOOT_BAD_START) { return error.refusal(LAUNCH_STAGE_VALIDATION, (uint32_t)WIN32_INVALID_DATA); }
+		if (fault == BOOT_LATE) { return error.win32(pipe, (uint32_t)WIN32_TIMEOUT); }
+		if (fault == BOOT_SMALL) { return error.argument(LAUNCH_STAGE_CAPACITY); }
+		return error.win32(pipe, code);
+	}
+
+	/// A peer's ERROR frame, reported as its own diagnostic.
+	class bool peer(LaunchError error, DaemonFrame frame, Ownership ownership) {
+		error.retain(ownership);
+		return error.fail((LaunchStage)(int)frame.stage, (LaunchDomain)(int)frame.domain, frame.code);
+	}
+}
+
+/// One direction of the bootstrap channel.
+class BootstrapPipe {
+	public HANDLE? handle;
+	private Overlapped? operation;
+	public bool reading;
+	public bool failed;
+	public bool cancelled;
+	public bool poisoned;
+
+	private BootstrapPipe(bool reading) {
+		self.handle = null;
+		self.operation = null;
+		self.reading = reading;
+		self.failed = false;
+		self.cancelled = false;
+		self.poisoned = false;
+	}
+
+	/// A pipe with its operation slot, ready to adopt a handle.
+	class BootstrapPipe? create(bool reading) {
+		var pipe = BootstrapPipe(reading);
+		pipe.operation = Overlapped.create(BOOTSTRAP_BUFFER);
+		return pipe.operation == null ? null : pipe;
+	}
+
+	private Ownership ownership() { return self.poisoned ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED; }
+
+	public bool fault(LaunchError error, BootstrapFault fault) {
+		self.failed = true;
+		return Bootstrap.fail(error, fault, self.ownership());
+	}
+
+	/// Waits for the pending operation. Polls first, even after the deadline.
+	/// A completed error releases the kernel's reference; an invalid handle
+	/// cannot prove that it did, so it poisons the pipe.
+	private long complete(uint64_t deadline, bool draining, LaunchError error) {
+		while (true) {
+			var result = self.operation.poll(self.handle);
+			if (result >= 0L) { return result; }
+			if (result < -1L) {
+				if (result == -2L - (long)WIN32_INVALID_HANDLE) {
+					self.poisoned = true;
+					self.operation.pending = true;
+				} else if (draining) {
+					return 0L;
+				}
+				self.fault(error, BOOT_PIPE_ERROR);
+				return -1L;
+			}
+			var remaining = Win32.remaining(deadline);
+			if (remaining == 0u) {
+				self.fault(error, BOOT_TIMEOUT);
+				return -1L;
+			}
+			var waited = Win32.wait(self.operation.event, remaining);
+			if (waited != WAIT_SIGNALED) {
+				self.fault(error, waited == WAIT_EXPIRED ? BOOT_TIMEOUT : BOOT_WAIT_ERROR);
+				return -1L;
+			}
+		}
+		return -1L;
+	}
+
+	/// Cancels once, drains, then closes the handle and its event. Any
+	/// failed close poisons the pipe for good.
+	public bool close(uint64_t deadline, LaunchError error) {
+		if (self.poisoned) { return self.fault(error, BOOT_POISONED); }
+		if (self.operation != null && self.operation.pending) {
+			if (!self.cancelled) {
+				self.cancelled = CancelIoEx(self.handle, self.operation.view()) != 0 || GetLastError() == (uint32_t)WIN32_NOT_FOUND;
+			}
+			if (self.complete(deadline, true, error) < 0L) { return false; }
+		}
+		var cleanup = LaunchError();
+		if (!Win32.close(self.handle, cleanup, LAUNCH_STAGE_PIPE)) {
+			self.poisoned = true;
+			return self.fault(error, BOOT_PIPE_ERROR);
+		}
+		self.handle = null;
+		if (self.operation != null) {
+			if (!self.operation.release(cleanup, LAUNCH_STAGE_PIPE)) {
+				self.poisoned = true;
+				return self.fault(error, BOOT_PIPE_ERROR);
+			}
+			self.operation = null;
+		}
+		return true;
+	}
+
+	/// Moves `size` bytes through the pipe before `deadline`. Writes copy the
+	/// caller's bytes into the pipe's own buffer first; reads copy out only
+	/// after every byte arrived. The buffer is wiped either way.
+	public Bytes? transfer(Bytes? source, int size, uint64_t deadline, LaunchError error) {
+		bool reading = source == null;
+		if (reading != self.reading || size < 0 || size > DaemonCodec.maximumBytes() || deadline == 0ULL || self.handle == null) {
+			self.fault(error, BOOT_INVALID);
+			return null;
+		}
+		if (self.failed || self.poisoned || self.operation.pending) {
+			self.fault(error, BOOT_STATE);
+			return null;
+		}
+		var result = Bytes();
+		if (size == 0) { return result; }
+		if (!self.operation.reserve(size)) {
+			self.fault(error, BOOT_NO_MEMORY);
+			return null;
+		}
+		var buffer = self.operation.buffer.bytes();
+		if (!reading) { buffer.slice((size_t)0, (size_t)size).copyFrom(source.asConstSpan()); }
+		int offset = 0;
+		while (offset < size) {
+			if (Win32.remaining(deadline) == 0u) {
+				self.fault(error, BOOT_TIMEOUT);
+				return null;
+			}
+			var count = size - offset;
+			var posted = reading ? self.operation.readSlice(self.handle, offset, count) : self.operation.writeSlice(self.handle, offset, count);
+			long transferred = posted;
+			if (posted < -1L) {
+				self.fault(error, BOOT_PIPE_ERROR);
+				return null;
+			}
+			if (posted == -1L) {
+				transferred = self.complete(deadline, false, error);
+				if (transferred < 0L) { return null; }
+			}
+			if (transferred == 0L || transferred > (long)count) {
+				self.fault(error, reading ? BOOT_EOF : BOOT_WRITE_FAULT);
+				buffer.fill((uint8_t)0);
+				return null;
+			}
+			offset += (int)transferred;
+		}
+		if (reading) { result.appendSpan(buffer.slice((size_t)0, (size_t)size)); }
+		buffer.fill((uint8_t)0);
+		return result;
+	}
+}
+
+/// A received frame and the bytes it was decoded from.
+class DaemonMessage {
+	public Bytes bytes;
+	public DaemonFrame frame;
+
+	public DaemonMessage(Bytes bytes, DaemonFrame frame) {
+		self.bytes = bytes;
+		self.frame = frame;
+	}
+
+	public void release() {
+		self.bytes.wipe();
+		self.frame.wipe();
+	}
+}
+
+/// Framed messages over a pipe pair, checked against the handshake.
+class BootstrapChannel {
+	/// Records the send in the handshake, then writes. From COMMIT on, a
+	/// failed write leaves the launcher's outcome indeterminate.
+	class bool send(BootstrapPipe pipe, DaemonHandshake state, Bytes bytes, uint64_t deadline, LaunchError error) {
+		var frame = DaemonCodec.decode(bytes);
+		if (frame == null || state.message(frame, true) != 0) {
+			state.failed = true;
+			return pipe.fault(error, BOOT_REJECTED);
+		}
+		var sent = pipe.transfer(bytes, bytes.length, deadline, error) != null;
+		frame.wipe();
+		if (!sent) { state.failed = true; }
+		return sent;
+	}
+
+	/// Sends INIT, never asking for more startup time than remains.
+	class bool sendInit(BootstrapPipe pipe, DaemonHandshake state, DaemonStartup startup, uint64_t deadline, LaunchError error) {
+		var now = GetTickCount64();
+		if (now >= deadline) {
+			state.failed = true;
+			return pipe.fault(error, BOOT_TIMEOUT);
+		}
+		startup.bound(deadline - now);
+		var bytes = DaemonCodec.encodeInit(startup);
+		if (bytes == null) {
+			state.failed = true;
+			return pipe.fault(error, BOOT_INVALID);
+		}
+		var sent = BootstrapChannel.send(pipe, state, bytes, deadline, error);
+		bytes.wipe();
+		return sent;
+	}
+
+	class bool sendSignal(BootstrapPipe pipe, DaemonHandshake state, DaemonFrame signal, uint64_t deadline, LaunchError error) {
+		var bytes = DaemonCodec.encodeSignal(signal);
+		if (bytes == null) {
+			state.failed = true;
+			return pipe.fault(error, BOOT_INVALID);
+		}
+		var sent = BootstrapChannel.send(pipe, state, bytes, deadline, error);
+		bytes.wipe();
+		return sent;
+	}
+
+	/// Reads one complete frame and records it. A peer's ERROR before COMMIT
+	/// fails with the peer's own diagnostic.
+	class DaemonMessage? receive(BootstrapPipe pipe, DaemonHandshake state, uint64_t deadline, LaunchError error) {
+		if (state.failed) {
+			pipe.fault(error, BOOT_INVALID);
+			return null;
+		}
+		var header = pipe.transfer(null, DAEMON_HEADER_BYTES, deadline, error);
+		if (header == null) {
+			state.failed = true;
+			return null;
+		}
+		var parsed = DaemonCodec.header(header);
+		if (parsed == null) {
+			state.failed = true;
+			pipe.fault(error, BOOT_REJECTED);
+			return null;
+		}
+		var payload = pipe.transfer(null, (int)parsed.payload, deadline, error);
+		if (payload == null) {
+			state.failed = true;
+			return null;
+		}
+		var bytes = header;
+		bytes.appendBytes(payload);
+		payload.wipe();
+		var frame = DaemonCodec.decode(bytes);
+		if (frame == null) {
+			bytes.wipe();
+			state.failed = true;
+			pipe.fault(error, BOOT_REJECTED);
+			return null;
+		}
+		var accepted = state.message(frame, false);
+		if (accepted == 0) { return DaemonMessage(bytes, frame); }
+		state.failed = true;
+		if (accepted == 1) {
+			pipe.failed = true;
+			Bootstrap.peer(error, frame, pipe.poisoned ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED);
+		} else {
+			pipe.fault(error, BOOT_REJECTED);
+		}
+		bytes.wipe();
+		frame.wipe();
+		return null;
+	}
+}
+
+/// A request and reply pipe. Failed cleanup can leave either live, so
+/// both slots are published even on failure for the caller to close.
+class BootstrapEndpoints {
+	public BootstrapPipe? reader;
+	public BootstrapPipe? writer;
+
+	public BootstrapEndpoints() {
+		self.reader = null;
+		self.writer = null;
+	}
+
+	private bool allocate(LaunchError error) {
+		self.reader = BootstrapPipe.create(true);
+		self.writer = BootstrapPipe.create(false);
+		if (self.reader == null || self.writer == null) {
+			self.reader = null;
+			self.writer = null;
+			return Bootstrap.fail(error, BOOT_NO_MEMORY, OWNERSHIP_NONE);
+		}
+		return true;
+	}
+
+	/// Closes both pipes after a failed construction, keeping the original
+	/// diagnostic and reporting retained ownership for any that stayed live.
+	private void abandon(LaunchError error) {
+		var cleanup = LaunchError();
+		if (self.reader != null && self.reader.close(0ULL, cleanup)) { self.reader = null; }
+		if (self.writer != null && self.writer.close(0ULL, cleanup)) { self.writer = null; }
+		if (self.reader != null || self.writer != null) { error.retain(cleanup.poisoned() ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED); }
+	}
+
+	/// The launcher's pair: a private inbound server named with `nonce`, and
+	/// an overlapped client to it. Both must be private and the client this
+	/// process.
+	class BootstrapEndpoints pair(Bytes nonce, LaunchError error) {
+		var endpoints = BootstrapEndpoints();
+		if (nonce.length != DAEMON_TOKEN_BYTES) {
+			Bootstrap.fail(error, BOOT_INVALID, OWNERSHIP_NONE);
+			return endpoints;
+		}
+		if (!endpoints.allocate(error)) { return endpoints; }
+		if (!endpoints.connect(nonce, error)) { endpoints.abandon(error); }
+		return endpoints;
+	}
+
+	private bool connect(Bytes nonce, LaunchError error) {
+		var attributes = PrivateObjects.attributes(false);
+		if (attributes == null) { return error.win32(LAUNCH_STAGE_PIPE, Win32.lastError()); }
+		var pid = GetCurrentProcessId();
+		var name = DaemonCodec.pipeName("\\\\.\\pipe\\btrc-daemon-", pid, nonce);
+		if (name.length >= 96) { return Bootstrap.fail(error, BOOT_NAME_OVERFLOW, OWNERSHIP_NONE); }
+		// PIPE_ACCESS_INBOUND grants READ_CONTROL, which is not itself a
+		// permitted open mode flag.
+		var server = CreateNamedPipeW(name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+			(DWORD)1, (DWORD)BOOTSTRAP_BUFFER, (DWORD)BOOTSTRAP_BUFFER, (DWORD)0, attributes);
+		if (server == null) { return Bootstrap.fail(error, BOOT_PIPE_ERROR, OWNERSHIP_NONE); }
+		self.reader.handle = server;
+		var client = CreateFileW(name, GENERIC_WRITE | FILE_READ_ATTRIBUTES | READ_CONTROL, (DWORD)0, null, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, null);
+		if (client == null) { return Bootstrap.fail(error, BOOT_PIPE_ERROR, OWNERSHIP_NONE); }
+		self.writer.handle = client;
+		var peer = GetNamedPipeClientProcessId(server);
+		if (peer.0 == 0 || peer.1 != pid || PrivateObjects.check(server, true) != 0 || PrivateObjects.check(client, true) != 0) {
+			return Bootstrap.fail(error, BOOT_UNTRUSTED, OWNERSHIP_NONE);
+		}
+		return true;
+	}
+
+	/// The supervisor's pair, from its own command line. The invocation must
+	/// name this very image; the request and reply pipes and the three
+	/// standard streams must all be inheritable and distinct, the streams
+	/// character devices and the pipes private one-way byte pipes. Only then
+	/// are the pipes taken and every one of the five made non-inheritable.
+	class BootstrapEndpoints admit(LaunchError error) {
+		var endpoints = BootstrapEndpoints();
+		var invocation = CommandLine.parseBootstrap(GetCommandLineW());
+		if (invocation == null) {
+			Bootstrap.fail(error, BOOT_INVALID, OWNERSHIP_NONE);
+			return endpoints;
+		}
+		var image = GetModuleFileNameW(null);
+		if (image == null || ChildEnvironment.ordinal(image, invocation.image, true) != 0) {
+			Bootstrap.fail(error, BOOT_BAD_NAME, OWNERSHIP_NONE);
+			return endpoints;
+		}
+		var request = ULongToHandle((unsigned long)invocation.request);
+		var reply = ULongToHandle((unsigned long)invocation.reply);
+		Vector<HANDLE?> handles = [request, reply, GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE)];
+		for (int i = 0; i < handles.length; i++) {
+			var handle = handles.get(i);
+			if (handle == null || Win32.inheritable(handle) != true) {
+				Bootstrap.fail(error, BOOT_BAD_HANDLE, OWNERSHIP_NONE);
+				return endpoints;
+			}
+			for (int j = 0; j < i; j++) {
+				if (handles.get(j) == handle) {
+					Bootstrap.fail(error, BOOT_BAD_HANDLE, OWNERSHIP_NONE);
+					return endpoints;
+				}
+			}
+			if (i >= 2 && GetFileType(handle) != FILE_TYPE_CHAR) {
+				Bootstrap.fail(error, BOOT_BAD_STREAM, OWNERSHIP_NONE);
+				return endpoints;
+			}
+		}
+		if (!BootstrapEndpoints.pipeKind(request, true, error) || !BootstrapEndpoints.pipeKind(reply, false, error) || !endpoints.allocate(error)) {
+			return endpoints;
+		}
+		for (int i = 2; i < handles.length; i++) {
+			if (!Win32.setInheritable(handles.get(i), false)) {
+				Bootstrap.fail(error, BOOT_ATTRIBUTES, OWNERSHIP_NONE);
+				endpoints.abandon(error);
+				return endpoints;
+			}
+		}
+		// Taking each pipe closes its inheritable original in the same call.
+		var process = Win32.currentProcess();
+		var reader = DuplicateHandle(process, request, process, (DWORD)0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
+		var writer = DuplicateHandle(process, reply, process, (DWORD)0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
+		if (reader.0 != 0) { endpoints.reader.handle = reader.1; }
+		if (writer.0 != 0) { endpoints.writer.handle = writer.1; }
+		if (reader.0 == 0 || writer.0 == 0) {
+			Bootstrap.fail(error, BOOT_ATTRIBUTES, OWNERSHIP_NONE);
+			endpoints.abandon(error);
+		}
+		return endpoints;
+	}
+
+	/// Rejects the wrong end before reading its mode. Bootstrap needs one-way
+	/// byte pipes whose operations can be cancelled at a deadline.
+	private class bool pipeKind(HANDLE handle, bool reading, LaunchError error) {
+		var info = GetNamedPipeInfo(handle);
+		if (GetFileType(handle) != FILE_TYPE_PIPE || info.0 == 0 || (info.1 & (DWORD)PIPE_MESSAGE_FLAG) != 0u
+			|| ((info.1 & (DWORD)PIPE_SERVER_END_FLAG) != 0u) != reading) {
+			return error.refusal(LAUNCH_STAGE_PIPE, (uint32_t)WIN32_INVALID_HANDLE);
+		}
+		var basic = Bytes.zeros(OBJECT_BASIC_BYTES);
+		var queried = NtQueryObject(handle, ObjectBasicInformation, basic.asSpan());
+		if (queried.0 != 0) { return error.fail(LAUNCH_STAGE_PIPE, LAUNCH_DOMAIN_NTSTATUS, (uint32_t)queried.0); }
+		var access = basic.readU32LE(4);
+		var required = reading ? (uint32_t)ACCESS_READ_DATA : (uint32_t)ACCESS_WRITE_DATA;
+		if ((access & (uint32_t)(ACCESS_READ_DATA | ACCESS_WRITE_DATA)) != required) {
+			return error.refusal(LAUNCH_STAGE_PIPE, (uint32_t)WIN32_ACCESS_DENIED);
+		}
+		var mode = Bytes.zeros(4);
+		var file = NtQueryInformationFile(handle, mode.asSpan(), FileModeInformation);
+		if (file.0 != 0) { return error.fail(LAUNCH_STAGE_PIPE, LAUNCH_DOMAIN_NTSTATUS, (uint32_t)file.0); }
+		if ((mode.readU32LE(0) & (uint32_t)MODE_SYNCHRONOUS) != 0u) {
+			return error.refusal(LAUNCH_STAGE_PIPE, (uint32_t)WIN32_INVALID_PARAMETER);
+		}
+		var security = PrivateObjects.check(handle, true);
+		return security == 0 ? true : error.win32(LAUNCH_STAGE_PIPE, (uint32_t)security);
+	}
+}
+
+/// The frozen command a launcher sends: encoded once, then decoded back so
+/// every field the supervisor will see has been through the codec.
+class StartupSnapshot {
+	public Bytes bytes;
+	public DaemonStartup startup;
+
+	private StartupSnapshot(Bytes bytes, DaemonStartup startup) {
+		self.bytes = bytes;
+		self.startup = startup;
+	}
+
+	/// Snapshots `startup` with this process's environment after the
+	/// overrides and unsets, and the working directory made absolute.
+	class StartupSnapshot? open(DaemonStartup startup, Vector<string> overrides, Vector<string> unsets, string? cwd, LaunchError error) {
+		error.clear();
+		if (startup.arguments.length > DAEMON_MAX_ITEMS || overrides.length > DAEMON_MAX_ITEMS || unsets.length > DAEMON_MAX_ITEMS) {
+			Bootstrap.fail(error, BOOT_INVALID, OWNERSHIP_NONE);
+			return null;
+		}
+		if (!ChildEnvironment.validEntries(overrides, true) || !ChildEnvironment.validEntries(unsets, false)) {
+			error.validation(LAUNCH_STAGE_VALIDATION, LAUNCH_REASON_ENVIRONMENT);
+			return null;
+		}
+		var built = ChildEnvironment.build(overrides, unsets);
+		if (built.tag == EnvironmentResult.Invalid) {
+			error.validation(LAUNCH_STAGE_VALIDATION, built.data.Invalid.reason);
+			return null;
+		}
+		if (built.tag == EnvironmentResult.Unavailable) {
+			error.win32(LAUNCH_STAGE_ENVIRONMENT, built.data.Unavailable.code);
+			return null;
+		}
+		var block = built.data.Ready.block;
+		var directory = ExecutableSearch.directory(cwd, error);
+		if (directory == null) {
+			block.wipe();
+			return null;
+		}
+		if (block.count > DAEMON_MAX_ITEMS) {
+			block.wipe();
+			Bootstrap.fail(error, BOOT_INVALID, OWNERSHIP_NONE);
+			return null;
+		}
+		var entries = StartupSnapshot.entries(block);
+		block.wipe();
+		if (entries == null) {
+			error.validation(LAUNCH_STAGE_UTF, LAUNCH_REASON_UTF8);
+			return null;
+		}
+		startup.cwd = directory;
+		startup.environment = entries;
+		var bytes = DaemonCodec.encodeInit(startup);
+		if (bytes == null) {
+			Bootstrap.fail(error, BOOT_INVALID, OWNERSHIP_NONE);
+			return null;
+		}
+		var frame = DaemonCodec.decode(bytes);
+		if (frame == null || frame.startup == null) {
+			bytes.wipe();
+			Bootstrap.fail(error, BOOT_INVALID, OWNERSHIP_NONE);
+			return null;
+		}
+		return StartupSnapshot(bytes, frame.startup);
+	}
+
+	/// The entries of a packed block, strictly decoded to UTF-8.
+	private class Vector<string>? entries(EnvironmentBlock block) {
+		Vector<string> entries = [];
+		var units = block.units.units();
+		size_t start = (size_t)0;
+		for (size_t index = (size_t)0; index < units.length; index++) {
+			if (units[index] != (uint16_t)0) { continue; }
+			if (index == start) { break; }
+			var text = WideText.decode(units.slice(start, index - start));
+			if (text == null) { return null; }
+			entries.push(text);
+			start = index + (size_t)1;
+		}
+		return entries;
+	}
+
+	public void close() {
+		self.bytes.wipe();
+		self.startup.wipe();
+	}
+}

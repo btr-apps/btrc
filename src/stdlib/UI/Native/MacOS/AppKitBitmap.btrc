@@ -1,17 +1,16 @@
 //! Copy an AppKit bitmap across the native lifetime boundary.
 
-import Library.Core.Bytes;
-import Library.Media.Realtime.OwnedBuffer;
-
 class AppKitBitmap {
+	/// The bitmap as TIFF bytes owned by BTRC.
+	///
+	/// @throws when AppKit cannot encode it or it exceeds `maximumBytes`
 	class Bytes tiff(NSBitmapImageRep bitmap, int maximumBytes) {
 		var data = bitmap.TIFFRepresentation();
 		if (data == null) { throw "Cannot encode the native bitmap"; }
 		unsigned long length = data.length();
 		if (maximumBytes <= 0 || length == 0UL || length > (unsigned long)maximumBytes) { throw "Native bitmap exceeds the encoded byte limit"; }
-		var buffer = new OwnedBuffer<char>((size_t)length);
-		if (!buffer.opened()) { throw "Cannot allocate native bitmap bytes"; }
-		data.getBytes(buffer.borrow(), length);
-		return Bytes.fromRaw(buffer.borrow(), (int)length);
+		var bytes = Bytes.zeros((int)length);
+		data.getBytes(bytes.asSpan());
+		return bytes;
 	}
 }

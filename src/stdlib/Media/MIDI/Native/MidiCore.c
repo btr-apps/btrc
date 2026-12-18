@@ -1,3 +1,7 @@
+/* btrc-native-justification: abi - CoreMIDI, WinMM, AMidi and Web MIDI deliver on
+ * threads they own, through callbacks whose packet pointers have no btrc projection,
+ * so their shared queue and refcounted start and stop stay behind this C boundary
+ * until those backends move. */
 /* Native records, atomics and typed provider calls for MidiPolicy.btrc. */
 #include "MidiCorePrivate.h"
 

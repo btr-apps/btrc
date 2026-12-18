@@ -1,17 +1,38 @@
-/* Browser preferred language provider via navigator.languages. */
+/* The browser's preferred languages: `navigator.languages`, or
+ * `navigator.language` in a browser without the list. Read on every call,
+ * since the user can change them while the page runs. */
 
 import Library.Core.Collections.Vector;
 import Library.Core.Text.Plurals;
-import Library.Core.Text.Strings;
+import Library.Interop.Web.JSRef;
 
 class LocaleProvider {
 	class Vector<string> preferredLanguages() {
 		Vector<string> result = [];
-		string raw = Strings.copy((char*)btrcWebPlatformPreferredLanguage());
-		if (!raw.isEmpty()) {
-			string norm = Plurals.normalizeTag(raw);
-			if (!norm.isEmpty()) { result.push(norm); }
+		var navigator = JSRef.global().get("navigator");
+		if (navigator == null) { return LocaleProvider.fallback(result); }
+		var languages = navigator.get("languages");
+		if (languages != null) {
+			double count = languages.number("length");
+			for (int index = 0; index < 64 && (double)index < count; index++) {
+				var tag = languages.at(index);
+				if (tag != null) { LocaleProvider.add(result, tag.asText()); }
+			}
 		}
+		if (result.isEmpty()) { LocaleProvider.add(result, navigator.text("language") ?? ""); }
+		return LocaleProvider.fallback(result);
+	}
+
+	/// Adds `raw` as a normalized tag unless it is empty or already there.
+	private class void add(Vector<string> result, string raw) {
+		if (raw.isEmpty()) { return; }
+		string tag = Plurals.normalizeTag(raw);
+		if (!tag.isEmpty() && !result.contains(tag)) { result.push(tag); }
+	}
+
+	/// English when the browser names no language.
+	private class Vector<string> fallback(Vector<string> result) {
+		if (result.isEmpty()) { result.push(Plurals.normalizeTag("en")); }
 		return result;
 	}
 }

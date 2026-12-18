@@ -16,6 +16,7 @@ import ../ownership/Lifetime.btrc;
 import ./Boundary.btrc;
 import ./Com.btrc;
 import ./Java.btrc;
+import ./Projections.btrc;
 
 /* C call, callback and resource adapters. A call contract that selects a COM
  * sink or Java natives is handed to that language's owner. */
@@ -30,6 +31,7 @@ class CNativeLowerer {
 	private NativeBoundaryLowerer boundary;
 	private ComNativeLowerer com;
 	private JavaNativeLowerer java;
+	private IrSafeProjectionLowerer safe;
 
 	public CNativeLowerer(Analyzed analyzed, ManagedValueSemantics managedValues, CycleSemantics cycles, LoweringContext context, ManagedLifetimeLowerer managedLifetime, CTypeLowerer cTypes, NativeBoundaryLowerer boundary, ComNativeLowerer com, JavaNativeLowerer java) {
 		self.analyzed = analyzed;
@@ -41,6 +43,7 @@ class CNativeLowerer {
 		self.boundary = boundary;
 		self.com = com;
 		self.java = java;
+		self.safe = IrSafeProjectionLowerer(managedValues, context, cTypes, boundary);
 	}
 
 	public void emitNativeAdapter(Node declaration, FeNativeCallContract contract, IRModule module) {
@@ -75,9 +78,14 @@ class CNativeLowerer {
 		Vector<IRNode> cleanup = [];
 		Map<int, bool> contexts = {};
 		for callback in contract.callbacks { contexts.put(callback.contextIndex, true); }
+		FeNativeSafeProjection? safe = contract.safeProjection;
+		Map<string, string> safeNames = {};
+		Vector<IRNode> safeScratch = [];
+		if (safe != null) { safeNames = self.safe.names(parameterNames, safe); }
 		Map<int, bool> hidden = {};
 		for idx in contexts.keys() { hidden.put(idx, true); }
 		for sp in contract.spanParameters { hidden.put(sp.lengthIndex, true); }
+		if (safe != null) { for idx in safe.hidden().keys() { hidden.put(idx, true); } }
 		Map<int, int> visible = {};
 		int argumentIndex = 0;
 		for index in range(arguments.length + hidden.length) {
@@ -114,7 +122,7 @@ class CNativeLowerer {
 				arguments.set(index, self.boundary.uniqueResource(resource) ? IRNode.ternary(IRNode.binary(owner, "==", IRNode.literal("NULL")), IRNode.literal("NULL"), IRNode.fieldAccess(owner, "value", true)) : IRNode.cast(self.boundary.nativeSpellings.get(resource), owner));
 			}
 		}
-		if (contract.callbacks.length > 0 || contract.spanParameters.length > 0) {
+		if (contract.callbacks.length > 0 || contract.spanParameters.length > 0 || safe != null) {
 			Vector<IRNode> nativeArguments = [];
 			for index in range(arguments.length + hidden.length) {
 				if (hidden.has(index)) { nativeArguments.push(IRNode.literal("NULL")); }
@@ -138,7 +146,8 @@ class CNativeLowerer {
 					statements.push(mismatchGuard);
 				} else {
 					if (!sp.lengthMax.isEmpty()) {
-						IRNode rangeGuard = self.boundary.nativeNullGuard(IRNode.literal("NULL"), f"Native call {declaration.name}: span length out of range for {paramName}", contract.realtimeSafe);
+						string message = f"Native call {declaration.name}: span length out of range for {paramName}";
+						IRNode rangeGuard = sp.overflowThrows ? IRNode.ifStatement(IRNode.literal("NULL"), IRNode.block([IRNode.expressionStatement(self.boundary.throwCall(IRNode.literal("\"" + message + "\"")))]), null) : self.boundary.nativeNullGuard(IRNode.literal("NULL"), message, contract.realtimeSafe);
 						((IRControlPayload)rangeGuard.payload).condition = IRNode.binary(length, ">", IRNode.cast("size_t", IRNode.literal(sp.lengthMax)));
 						statements.push(rangeGuard);
 					}
@@ -153,6 +162,7 @@ class CNativeLowerer {
 				nativeArguments.set(callback.contextIndex, context.get(1));
 				nativeArguments.set(callback.parameterIndex, context.get(0));
 			}
+			if (safe != null) { safeScratch = self.safe.inputs(declaration, contract, nativeArguments, safeNames, statements, module); }
 			arguments = nativeArguments;
 		}
 		if (contract.boundParameter >= 0) {
@@ -168,13 +178,15 @@ class CNativeLowerer {
 			module.realtimeSafeExternals.put(contract.nativeCallee, true);
 		}
 		IRNode call = IRNode.call(calleeName, arguments);
-		if (!contract.resourceResult.isEmpty()) {
+		if (!contract.resourceResult.isEmpty() && safe == null) {
 			call = self.boundary.nativeValue(call, self.boundary.nativeSpellings.get(contract.resourceResult));
 			/* A factory's interface pointer is one claim, counted against the apartment. */
 			if (self.boundary.comResource(contract.resourceResult) && contract.borrowedResultOwner < 0) { call = IRNode.call("__btrc_com_" + contract.resourceResult + "_adopt", [call]); }
 			call = IRNode.cast(adapter.returnType, call);
 		}
-		if (contract.copiedInput != null) {
+		if (safe != null) {
+			self.safe.call(declaration, contract, calleeName, arguments, safeNames, safeScratch, statements, releases, cleanup);
+		} else if (contract.copiedInput != null) {
 			self.nativeCopiedInput(declaration, contract.copiedInput, arguments, parameterNames, statements, releases, cleanup);
 		} else if (contract.recordSnapshot != null) {
 			self.nativeRecordSnapshot(declaration, contract.recordSnapshot, arguments, statements, releases, cleanup);

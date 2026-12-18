@@ -1671,6 +1671,142 @@ ordinary BTRC forwarding wrappers use the same borrow-effect proof. Erasing a
 function into a type without borrowing metadata does not grant permission to
 pass a managed value. Unannotated SDK calls remain conservative.
 
+### Safe C projections
+
+These C binding keys give a header function a BTRC signature without raw
+pointers, handwritten adapters or out-parameter structs. Each entry names an
+exact `function.parameter` of a selected function. A parameter takes at most
+one projection, spans included. Every key requires a C binding; the header
+types are checked when the binding is imported, and an entry naming no
+selected function or parameter fails.
+
+```toml
+[[native.bindings]]
+module = "Win32Files"
+header = "Win32Files.h"
+language = "c"
+standard = "c11"
+symbols = ["CreateFileW", "ReadFile", "CloseHandle", "GetEnvironmentVariableW", "GetCurrentDirectoryW"]
+owned-results = ["CreateFileW"]
+borrowed-parameters = ["ReadFile.hFile"]
+wide-text-parameters = ["CreateFileW.lpFileName", "GetEnvironmentVariableW.lpName"]
+byte-span-parameters = ["ReadFile.lpBuffer:nNumberOfBytesToRead"]
+output-parameters = ["ReadFile.lpNumberOfBytesRead"]
+wide-text-outputs = ["GetCurrentDirectoryW.lpBuffer:nBufferLength"]
+os = ["windows"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+
+[native.bindings.wide-text-outputs."GetEnvironmentVariableW.lpBuffer:nSize"]
+length = "return"
+grow = true
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+
+[native.bindings.status.ReadFile]
+success = "true"
+error = "last-error"
+```
+
+This projects `HANDLE CreateFileW(string, ...)`,
+`DWORD ReadFile(HANDLE, Span<uint8_t>, LPOVERLAPPED)` and
+`string GetEnvironmentVariableW(string)`.
+
+| Key | C shape | BTRC shape |
+| --- | --- | --- |
+| `span-parameters = ["f.data:count"]` | `T*` or `const T*` and an element count | `Span<T>` or `Span<const T>` |
+| `byte-span-parameters = ["f.data:bytes"]` | `void*` or `const void*` and a byte count | `Span<uint8_t>` or `Span<const uint8_t>` |
+| `output-parameters = ["f.p"]` | writable `T*` of a scalar, enum, plain struct or declared resource | joins the result |
+| `text-parameters = ["f.p"]` | NUL-terminated UTF-8 `const char*` | `string` |
+| `wide-text-parameters = ["f.p"]` | NUL-terminated UTF-16 `LPCWSTR`, `const wchar_t*` or `const unsigned short*` | `string` |
+| `text-outputs`, `wide-text-outputs` | caller buffer and capacity, `"f.buf:cap"` | `string` result |
+| `[native.bindings.status.f]` | status-returning call | throws `PlatformError` or yields an optional |
+
+**Spans.** `span-parameters` and `byte-span-parameters` are the documented
+forms of the older `spans` key, which keeps its meaning. `span-parameters`
+rejects a `void*` pointer and `byte-span-parameters` requires one. Spans that
+share a count must have equal lengths. The count is range-checked against
+the C length type: a span longer than it throws, except on a realtime-safe
+call, which traps, and under the older `spans` key, which aborts.
+
+**Text parameters.** The pointer must be const: a writable buffer is a text
+output. A `_Nullable` parameter projects as `string?` and passes null through.
+Like `read-only-borrows`, the key asserts that the callee does not keep the
+pointer after the call. Narrow text passes the string's own bytes; a string
+holding U+0000 throws, except on a realtime-safe call, where the registry
+check would lock and the callee sees the text up to the first NUL. Wide text
+needs 16-bit code units and a Windows target. It converts with
+`MultiByteToWideChar` into a 512-unit stack buffer, with heap storage for
+longer text; a realtime-safe call never allocates and traps on longer text.
+
+**Outputs.** Each output parameter is hidden and its value joins the result.
+The C return is consumed when it is void, when a status with success
+`"zero"`, `"nonzero"`, `"true"` or `"hresult-ok"` tests it, or when a text
+output reads its length from it. One remaining value is the result itself.
+Several values form a tuple: the unconsumed C return first, then the outputs
+in parameter order. A tuple holds plain values only, so a string or resource
+result must be the only one. A declared unique or reference-counted resource
+output is adopted like an owned result; with `failure = "throw"`, a null
+output after a successful call aborts.
+
+**Text outputs.** `text-outputs` and `wide-text-outputs` take an array of
+`"f.buf:cap"` pairs or a table of them with options. `length` is `"nul"` (the
+default: the text ends at its terminator), `"return"` (the C return reports
+the length) or `"f.len"`, a writable integer pointer the call fills. A
+capacity that is itself a writable integer pointer is set before the call and
+reports the length afterwards. The call writes into a 256-unit stack buffer.
+With `grow = true` and a reported length, the call is retried with the larger
+of the reported length plus one and twice the capacity while the report does
+not fit (equal to the capacity counts as truncated only after a successful
+call), up to 8 attempts. Wide text converts with `WideCharToMultiByte`. A
+function has at most one text output, and a realtime-safe function has none.
+
+**Status.** `success` is one of `"zero"`, `"nonzero"`, `"nonnegative"`,
+`"nonnull"`, `"valid-handle"` (not null and not `INVALID_HANDLE_VALUE`),
+`"hresult-ok"` or `"true"`. `error` is `"errno"` (the binding header must
+declare `errno`), `"last-error"`, `"return"` or `"none"`; it defaults to
+`"return"` for `"hresult-ok"` and `"none"` otherwise. `"last-error"` and
+`"hresult-ok"` need a Windows target. The code is read right after the call,
+before any cleanup. `failure` is `"throw"` (the default) or `"optional"`. A
+status needs a non-void return: a pointer for `"nonnull"` and
+`"valid-handle"`, a signed integer for `"nonnegative"` and `"hresult-ok"`,
+and an integer, enum or bool otherwise.
+
+`"throw"` raises `PlatformError: <function> (<code>): <message>`. The message
+is strerror's text for errno and, on Windows, FormatMessageW's for last-error,
+HRESULT and returned codes; `"none"` reports code 0 and "failed".
+`PlatformError` (Core prelude) has `functionName`, `code` and `message`, and
+`PlatformError.parse` reads a caught exception back. `function` is reserved,
+so the field is `functionName`. A realtime-safe call cannot throw.
+`"optional"` yields `bool` when the call has no result and `T?` for a string
+or resource result. A value result has no optional form, since `int?` is a
+pointer, so it needs `"throw"`.
+
+Safe projections do not combine with callbacks, owned outputs, copied results
+or inputs, borrowed results, variadic calls or transparent unions. Borrowed
+resource parameters, owned resource results and spans combine with them.
+
+#### WebAssembly imports
+
+A standard-library module compiled for target web imports a WebAssembly
+function with `@wasmImport("module", "name")` on a top-level bodyless
+function. Both arguments are single string literals matching
+`[A-Za-z_][A-Za-z0-9_.$-]*`. The import combines with no other annotation
+except `@noThrow` and `@noreturn`, and no two functions may import the same
+module and name. Parameters may be `bool`, integer or floating scalars,
+`string` (a borrowed pointer and its byte length), `Span<T>` or
+`Span<const T>` of a scalar or handle (a pointer and an int32 count; a longer
+span aborts) or a `@wasmHandle` struct. Results may be void, a scalar or a
+handle. `@wasmHandle` marks a standard-library struct with exactly one `int`
+or `int32_t` field; it stays a distinct value type and crosses the boundary
+as that int32. The compiler emits a prototype named `__btrc_wasm_<function>`
+with clang's `import_module` and `import_name` attributes and an adapter
+under the function's own C name.
+
 ### Realtime native calls
 
 ### Owning native record inputs

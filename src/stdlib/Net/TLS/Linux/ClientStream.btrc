@@ -6,7 +6,7 @@ import Library.Crypto.Primitives.ConstantTime;
 import Library.Net.TLS.TLS13Records;
 import Library.Net.TLS.TLSStream;
 
-import ./PeerIdentity.btrc;
+import ../PeerIdentity.btrc;
 import ./TrustFiles.btrc;
 import ../TLSAlert.btrc;
 import ../TLS13ClientHandshake.btrc;
@@ -159,7 +159,7 @@ class LinuxTLSStream implements ITLSByteStream {
 	}
 
 	class LinuxTLSStream? connect(ITLSByteStream transport, string host, long long deadline, bool proxyTrust = false) {
-		var name = LinuxPeerIdentity.parse(host);
+		var name = TLSPeerIdentity.parse(host);
 		if (name == null || !MonotonicClock.before(deadline)) { transport.close(); return null; }
 		string sni = name.serverName();
 		long long at = DateTime.nowUtc().toUnix();

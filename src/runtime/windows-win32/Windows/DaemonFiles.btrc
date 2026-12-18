@@ -1,0 +1,535 @@
+//! Daemon control and log files. A file keeps its whole directory chain
+//! open until close, and every operation revalidates the chain and the
+//! leaf by identity. A failed native release poisons the file: it stays
+//! held, and every later call refuses it.
+
+import DaemonProtocol;
+import LaunchError;
+import Windows.Files;
+import Windows.Kernel;
+import Windows.Security;
+
+/// What an open is for. Ancestor and probe opens are internal.
+enum DaemonAccess {
+	DAEMON_READ,
+	DAEMON_CREATE,
+	DAEMON_REMOVE,
+	DAEMON_LOG,
+	DAEMON_DIRECTORY,
+	DAEMON_MKDIR,
+	DAEMON_ANCESTOR,
+	DAEMON_PROBE
+};
+
+/// A directory entry's kind and identity.
+class DaemonEntry {
+	public uint32_t kind;
+	public uint64_t volume;
+	public Bytes fileId;
+
+	public DaemonEntry(uint32_t kind, uint64_t volume, Bytes fileId) {
+		self.kind = kind;
+		self.volume = volume;
+		self.fileId = fileId;
+	}
+}
+
+/// A held ancestor directory and the identity it had when opened.
+class HeldDirectory {
+	public HANDLE? handle;
+	public FileFacts facts;
+
+	public HeldDirectory(HANDLE? handle, FileFacts facts) {
+		self.handle = handle;
+		self.facts = facts;
+	}
+}
+
+/// The result of opening and checking the control record.
+enum class RecordOpen {
+	Verified(DaemonFile file),
+	Retained(DaemonFile file),
+	Failed()
+};
+
+class DaemonFile {
+	public HANDLE? leaf;
+	private Vector<HeldDirectory> chain;
+	private FileFacts facts;
+	private DaemonAccess access;
+	/// 0 present, 1 unlinked, 2 unknown after a failed unlink.
+	public uint32_t disposition;
+	private string? path;
+	private DirectoryCursor? cursor;
+	private string? pendingName;
+	private Bytes pendingId;
+	public bool poisoned;
+
+	public DaemonFile(DaemonAccess access) {
+		self.leaf = null;
+		self.chain = [];
+		self.facts = FileFacts();
+		self.access = access;
+		self.disposition = 0u;
+		self.path = null;
+		self.cursor = null;
+		self.pendingName = null;
+		self.pendingId = Bytes();
+		self.poisoned = false;
+	}
+
+	public HANDLE handle() { return self.leaf; }
+
+	private bool directory() { return (int)self.access >= (int)DAEMON_DIRECTORY; }
+
+	private Ownership ownership() { return self.poisoned ? OWNERSHIP_POISONED : OWNERSHIP_RETAINED; }
+
+	private bool reject(LaunchError error, LaunchDomain domain, uint32_t code) {
+		error.retain(self.ownership());
+		return error.fail(LAUNCH_STAGE_DIRECTORY, domain, code);
+	}
+
+	private bool refuse(LaunchError error, Win32Code code) { return self.reject(error, LAUNCH_DOMAIN_REFUSAL, (uint32_t)code); }
+
+	private bool invalid(LaunchError error) {
+		error.retain(self.ownership());
+		return error.argument(LAUNCH_STAGE_DIRECTORY);
+	}
+
+	/// Closes the leaf, then each parent up to the root.
+	public bool release(LaunchError error) {
+		if (self.poisoned) { return self.reject(error, LAUNCH_DOMAIN_WIN32, (uint32_t)WIN32_INVALID_HANDLE); }
+		if (self.leaf != null) {
+			if (Win32.release(self.leaf) != 0u) {
+				self.poisoned = true;
+				return self.reject(error, LAUNCH_DOMAIN_WIN32, Win32.lastError());
+			}
+			self.leaf = null;
+		}
+		while (!self.chain.isEmpty()) {
+			var held = self.chain.get(self.chain.length - 1);
+			if (held.handle != null && Win32.release(held.handle) != 0u) {
+				self.poisoned = true;
+				return self.reject(error, LAUNCH_DOMAIN_WIN32, Win32.lastError());
+			}
+			self.chain.remove(self.chain.length - 1);
+		}
+		self.cursor = null;
+		self.pendingName = null;
+		return true;
+	}
+
+	/// Status from the shared file helpers, as a directory diagnostic.
+	class bool status(LaunchError error, int status, Ownership ownership) {
+		error.retain(ownership);
+		if (status > 0) { return error.win32(LAUNCH_STAGE_DIRECTORY, (uint32_t)status); }
+		return error.argument(LAUNCH_STAGE_DIRECTORY);
+	}
+
+	/// A directory must be a directory and not a surrogate; a file must be
+	/// a regular, untagged file with one link. Neither may be pending delete.
+	private class bool inspect(HANDLE handle, bool directory, bool leaf, FileFacts? into, LaunchError error) {
+		var facts = Win32.describe(handle);
+		if (facts == null) { return DaemonFile.status(error, (int)Win32.lastError(), OWNERSHIP_NONE); }
+		if (leaf) {
+			var secure = PrivateObjects.check(handle, true);
+			if (secure != 0) { return DaemonFile.status(error, secure, OWNERSHIP_NONE); }
+		}
+		bool shape = directory ? facts.directory() : (facts.kind == 0 && facts.reparseTag == 0u && facts.links == 1u);
+		if (!shape || facts.deletePending) { return error.refusal(LAUNCH_STAGE_DIRECTORY, (uint32_t)WIN32_CANT_ACCESS_FILE); }
+		if (into != null) { into.copy(facts); }
+		return true;
+	}
+
+	/// Revalidates the leaf and every held ancestor by identity, and for a
+	/// file, that its parent is still private.
+	public bool check(LaunchError error) {
+		if (self.disposition != 0u) { return self.refuse(error, WIN32_DELETE_PENDING); }
+		if (self.poisoned || self.leaf == null) { return self.refuse(error, WIN32_INVALID_HANDLE); }
+		var current = FileFacts();
+		if (!DaemonFile.inspect(self.leaf, self.directory(), true, current, error)) {
+			error.retain(OWNERSHIP_RETAINED);
+			return false;
+		}
+		if (!current.sameFile(self.facts)) { return self.refuse(error, WIN32_FILE_INVALID); }
+		for (int i = 0; i < self.chain.length; i++) {
+			var held = self.chain.get(i);
+			var facts = FileFacts();
+			if (!DaemonFile.inspect(held.handle, true, false, facts, error)) {
+				error.retain(OWNERSHIP_RETAINED);
+				return false;
+			}
+			if (!facts.sameFile(held.facts)) { return self.refuse(error, WIN32_FILE_INVALID); }
+		}
+		if (!self.directory()) {
+			var secure = PrivateObjects.check(self.chain.get(self.chain.length - 1).handle, true);
+			if (secure != 0) { return DaemonFile.status(error, secure, OWNERSHIP_RETAINED); }
+		}
+		self.facts = current;
+		return true;
+	}
+
+	/// The open plan for each access kind.
+	class OpenPlan plan(DaemonAccess access) {
+		var plan = OpenPlan();
+		plan.shape = SHAPE_ANY;
+		plan.access = 0u;
+		plan.share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+		plan.disposition = FILE_OPEN;
+		plan.create = false;
+		plan.directory = false;
+		if (access == DAEMON_PROBE) { return plan; }
+		if (access == DAEMON_ANCESTOR || access == DAEMON_MKDIR || access == DAEMON_DIRECTORY) {
+			plan.shape = SHAPE_DIRECTORY;
+			plan.directory = true;
+			plan.access = FILE_TRAVERSE;
+			if (access != DAEMON_ANCESTOR) { plan.access |= FILE_LIST_DIRECTORY; }
+			if (access == DAEMON_MKDIR) {
+				plan.disposition = FILE_OPEN_IF;
+				plan.create = true;
+			}
+			return plan;
+		}
+		plan.shape = SHAPE_FILE;
+		if (access == DAEMON_LOG) {
+			plan.access = FILE_APPEND_DATA;
+			plan.disposition = FILE_OPEN_IF;
+			plan.create = true;
+			return plan;
+		}
+		plan.share = FILE_SHARE_READ | FILE_SHARE_DELETE;
+		plan.access = FILE_READ_DATA;
+		if (access == DAEMON_CREATE || access == DAEMON_REMOVE) { plan.access |= DELETE; }
+		if (access == DAEMON_CREATE) {
+			plan.access |= FILE_WRITE_DATA;
+			plan.disposition = FILE_CREATE;
+			plan.create = true;
+		}
+		return plan;
+	}
+
+	/// Validates every component, including UNC server and share names,
+	/// before anything is opened. Drive prefixes are not components.
+	class int rootLength(string path) {
+		int root = WindowsPaths.rootLength(path);
+		int size = path.length;
+		if (root <= 0 || root >= size) { return -1; }
+		int component = root;
+		if (WindowsPaths.separator(path[0])) {
+			component = size >= 8 && path[2] == '?' ? 8 : 2;
+			if (size >= 7 && path[2] == '?' && path[5] == ':') { component = root; }
+		}
+		for (int index = component; index <= size; index++) {
+			if (index != size && !WindowsPaths.separator(path[index])) { continue; }
+			if (!WindowsPaths.validComponent(path.substring(component, index - component))) { return -1; }
+			component = index + 1;
+		}
+		return root;
+	}
+
+	/// Opens and holds each directory from the root down; returns the leaf.
+	private string? walk(string path, LaunchError error) {
+		int root = DaemonFile.rootLength(path);
+		if (root < 0) {
+			error.argument(LAUNCH_STAGE_DIRECTORY);
+			return null;
+		}
+		int start = 0;
+		int split = root;
+		HANDLE? parent = null;
+		while (split < path.length) {
+			var name = path.substring(start, split - start);
+			var opened = parent == null
+				? WindowsFiles.openPath(name, FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, false)
+				: WindowsFiles.openAt(parent, name, DaemonFile.plan(DAEMON_ANCESTOR));
+			if (opened.0 != 0) {
+				DaemonFile.status(error, opened.0, OWNERSHIP_NONE);
+				return null;
+			}
+			var held = HeldDirectory(opened.1, FileFacts());
+			self.chain.push(held);
+			if (!DaemonFile.inspect(held.handle, true, false, held.facts, error)) { return null; }
+			start = parent == null ? split : split + 1;
+			parent = held.handle;
+			split = start;
+			while (split < path.length && !WindowsPaths.separator(path[split])) { split++; }
+		}
+		return path.substring(start, path.length - start);
+	}
+
+	/// Duplicates the parent's held chain and the parent itself.
+	private bool inherit(DaemonFile directory, string name, LaunchError error) {
+		if (!WindowsPaths.validComponent(name)) { return error.argument(LAUNCH_STAGE_DIRECTORY); }
+		for (int i = 0; i <= directory.chain.length; i++) {
+			var source = i < directory.chain.length ? directory.chain.get(i).handle : directory.leaf;
+			var facts = i < directory.chain.length ? directory.chain.get(i).facts : directory.facts;
+			var copy = Win32.duplicate(source, false);
+			if (copy == null) { return error.win32(LAUNCH_STAGE_DIRECTORY, Win32.lastError()); }
+			self.chain.push(HeldDirectory(copy, facts));
+		}
+		return true;
+	}
+
+	private bool openLeaf(string name, DaemonEntry? expected, LaunchError error) {
+		var parent = self.chain.get(self.chain.length - 1).handle;
+		if (!self.directory()) {
+			var secure = PrivateObjects.check(parent, true);
+			if (secure != 0) { return DaemonFile.status(error, secure, OWNERSHIP_NONE); }
+		}
+		var opened = WindowsFiles.openAt(parent, name, DaemonFile.plan(self.access));
+		if (opened.0 != 0) { return DaemonFile.status(error, opened.0, OWNERSHIP_NONE); }
+		self.leaf = opened.1;
+		var facts = Win32.describe(self.leaf);
+		if (facts == null) { return DaemonFile.status(error, (int)Win32.lastError(), OWNERSHIP_NONE); }
+		self.facts = facts;
+		if (!self.check(error)) { return false; }
+		if (self.directory()) {
+			self.path = WindowsPaths.final(self.leaf);
+			if (self.path == null) { return DaemonFile.status(error, (int)Win32.lastError(), OWNERSHIP_NONE); }
+		}
+		if (expected != null && (expected.volume != self.facts.volume || !expected.fileId.matchesBytes(0, self.facts.idBytes()))) {
+			return error.win32(LAUNCH_STAGE_DIRECTORY, (uint32_t)WIN32_FILE_INVALID);
+		}
+		return true;
+	}
+
+	/// Opens `name` (a path, or a leaf under `directory`). On failure the
+	/// file is returned only when something it holds stayed live.
+	class DaemonFile? open(DaemonFile? directory, string name, DaemonAccess access, DaemonEntry? expected, LaunchError error) {
+		if (directory != null) {
+			if (!directory.check(error)) { return null; }
+			if (!directory.directory()) {
+				error.argument(LAUNCH_STAGE_DIRECTORY);
+				return null;
+			}
+		}
+		var file = DaemonFile(access);
+		string? leaf = directory == null ? file.walk(name, error) : (file.inherit(directory, name, error) ? name : null);
+		if (leaf != null && file.openLeaf(leaf, expected, error)) { return file; }
+		var cleanup = LaunchError();
+		if (file.release(cleanup)) { return null; }
+		error.retain(file.ownership());
+		return file;
+	}
+
+	/// The checked final path of a held directory.
+	public string? directoryPath(LaunchError error) {
+		error.clear();
+		if (!self.check(error)) { return null; }
+		if (!self.directory() || self.path == null) {
+			self.invalid(error);
+			return null;
+		}
+		return self.path;
+	}
+
+	/// The leaf's kind, volume and 128-bit id.
+	public DaemonEntry? identity(LaunchError error) {
+		error.clear();
+		if (!self.check(error)) { return null; }
+		return DaemonEntry((uint32_t)self.facts.kind, self.facts.volume, self.facts.idBytes());
+	}
+
+	/// The next entry of a held directory. A name and its identity form one
+	/// pending result, so sizing and short buffers leave it pending. The
+	/// probe handle is released before anything is published.
+	public (string?, DaemonEntry?) next(bool restart, int capacity, LaunchError error) {
+		error.clear();
+		if (!self.check(error)) { return (null, null); }
+		if (!self.directory()) {
+			self.invalid(error);
+			return (null, null);
+		}
+		if (self.cursor == null) { self.cursor = DirectoryCursor(self.leaf); }
+		if (restart) {
+			self.pendingName = null;
+			self.cursor.restart();
+		}
+		if (self.pendingName == null) {
+			var step = self.cursor.next();
+			if (step.0 != 0) {
+				DaemonFile.status(error, step.0, OWNERSHIP_RETAINED);
+				return (null, null);
+			}
+			if (step.1 == null) { return (null, null); }
+			self.pendingName = step.1;
+			self.pendingId = step.2;
+		}
+		var name = self.pendingName;
+		if (!WindowsPaths.validComponent(name)) {
+			self.invalid(error);
+			return (null, null);
+		}
+		var probe = WindowsFiles.openAt(self.leaf, name, DaemonFile.plan(DAEMON_PROBE));
+		if (probe.0 != 0) {
+			DaemonFile.status(error, probe.0, self.ownership());
+			return (null, null);
+		}
+		var facts = Win32.describe(probe.1);
+		var failure = facts == null ? Win32.lastError() : 0u;
+		if (Win32.release(probe.1) != 0u) {
+			self.poisoned = true;
+			self.reject(error, LAUNCH_DOMAIN_WIN32, Win32.lastError());
+			return (null, null);
+		}
+		if (facts == null) {
+			DaemonFile.status(error, (int)failure, OWNERSHIP_RETAINED);
+			return (null, null);
+		}
+		if (facts.volume != self.facts.volume || !self.pendingId.matchesBytes(0, facts.idBytes())) {
+			error.win32(LAUNCH_STAGE_DIRECTORY, (uint32_t)WIN32_FILE_INVALID);
+			error.retain(self.ownership());
+			return (null, null);
+		}
+		if (facts.deletePending) {
+			self.reject(error, LAUNCH_DOMAIN_WIN32, (uint32_t)WIN32_DELETE_PENDING);
+			return (null, null);
+		}
+		var entry = DaemonEntry((uint32_t)facts.kind, self.facts.volume, self.pendingId);
+		if (capacity < name.length + 1) {
+			self.reject(error, LAUNCH_DOMAIN_WIN32, (uint32_t)WIN32_INSUFFICIENT_BUFFER);
+			return (name, entry);
+		}
+		self.pendingName = null;
+		return (name, entry);
+	}
+
+	/// Reads or writes at `offset`. Writes need a created file; logs and
+	/// directories refuse both.
+	public long transfer(uint64_t offset, Span<uint8_t> destination, Span<const uint8_t> source, bool writing, LaunchError error) {
+		error.clear();
+		var size = writing ? source.length : destination.length;
+		uint64_t limit = 0x7fffffffffffffffULL;
+		if (size > (size_t)0x7fffffff || offset > limit || (uint64_t)size > limit - offset) {
+			self.invalid(error);
+			return -1L;
+		}
+		if (!self.check(error)) { return -1L; }
+		if ((writing && self.access != DAEMON_CREATE) || (int)self.access >= (int)DAEMON_LOG) {
+			self.refuse(error, WIN32_ACCESS_DENIED);
+			return -1L;
+		}
+		if (size == (size_t)0) { return 0L; }
+		var count = writing ? Win32.writeAt(self.leaf, offset, source) : Win32.readAt(self.leaf, offset, destination);
+		if (count < 0L) {
+			DaemonFile.status(error, (int)(-count), OWNERSHIP_RETAINED);
+			return -1L;
+		}
+		return count;
+	}
+
+	public bool flush(LaunchError error) {
+		error.clear();
+		if (!self.check(error)) { return false; }
+		if (self.access != DAEMON_CREATE && self.access != DAEMON_LOG) { return self.refuse(error, WIN32_ACCESS_DENIED); }
+		var status = Win32.flush(self.leaf);
+		return status == 0u ? true : DaemonFile.status(error, (int)status, OWNERSHIP_RETAINED);
+	}
+
+	/// Unlinks the file with POSIX semantics. Only a refusal that proves
+	/// nothing happened keeps the disposition at 0.
+	public uint32_t? dispose(LaunchError error) {
+		error.clear();
+		if (!self.check(error)) { return null; }
+		if ((self.access != DAEMON_CREATE && self.access != DAEMON_REMOVE) || (self.facts.attributes & FILE_ATTRIBUTE_READONLY) != 0u) {
+			self.refuse(error, WIN32_ACCESS_DENIED);
+			return null;
+		}
+		var supported = WindowsFiles.posixSupported(self.leaf);
+		if (supported.0 != 0) {
+			DaemonFile.status(error, supported.0, OWNERSHIP_RETAINED);
+			return null;
+		}
+		if (!supported.1) {
+			self.refuse(error, WIN32_NOT_SUPPORTED);
+			return null;
+		}
+		var status = WindowsFiles.deletePosix(self.leaf, false);
+		if (status == 0) {
+			self.disposition = 1u;
+			return 1u;
+		}
+		if (!WindowsFiles.weakerAllowed(status)) { self.disposition = 2u; }
+		DaemonFile.status(error, status, OWNERSHIP_RETAINED);
+		return null;
+	}
+}
+
+/// The daemon storage operations the supervisor and controller use.
+class DaemonFiles {
+	class int rootLength(string path) { return DaemonFile.rootLength(path); }
+
+	private class bool validPath(string path, LaunchError error) {
+		if (DaemonCodec.pathValid(path)) { return true; }
+		return error.argument(LAUNCH_STAGE_VALIDATION);
+	}
+
+	/// Opens a directory; `create` makes it private when missing.
+	class DaemonFile? directoryOpen(string path, bool create, LaunchError error) {
+		error.clear();
+		if (!DaemonFiles.validPath(path, error)) { return null; }
+		return DaemonFile.open(null, path, create ? DAEMON_MKDIR : DAEMON_DIRECTORY, null, error);
+	}
+
+	class DaemonFile? controlOpen(string path, DaemonAccess access, LaunchError error) {
+		error.clear();
+		if ((int)access > (int)DAEMON_REMOVE) {
+			error.argument(LAUNCH_STAGE_DIRECTORY);
+			return null;
+		}
+		if (!DaemonFiles.validPath(path, error)) { return null; }
+		return DaemonFile.open(null, path, access, null, error);
+	}
+
+	/// Opens a control file under a held directory. An expected identity is
+	/// only allowed for an existing regular file.
+	class DaemonFile? controlOpenAt(DaemonFile directory, string name, DaemonAccess access, DaemonEntry? expected, LaunchError error) {
+		error.clear();
+		if ((int)access > (int)DAEMON_REMOVE || !DaemonCodec.pathValid(name) || (expected != null && (access == DAEMON_CREATE || expected.kind != 0u))) {
+			error.argument(LAUNCH_STAGE_DIRECTORY);
+			return null;
+		}
+		return DaemonFile.open(directory, name, access, expected, error);
+	}
+
+	class DaemonFile? logOpen(string path, LaunchError error) {
+		error.clear();
+		if (!DaemonFiles.validPath(path, error)) { return null; }
+		return DaemonFile.open(null, path, DAEMON_LOG, null, error);
+	}
+
+	/// Opens the control record and checks that it is exactly the record
+	/// for `token` and `pid`. One extra byte is read so a valid prefix with
+	/// trailing data is refused. The comparison takes constant time.
+	class RecordOpen recordOpen(string path, Bytes token, uint32_t pid, LaunchError error) {
+		error.clear();
+		if (token.length != DAEMON_TOKEN_BYTES || !DaemonCodec.validPid(pid)) {
+			error.argument(LAUNCH_STAGE_VALIDATION);
+			return RecordOpen.Failed();
+		}
+		var file = DaemonFiles.controlOpen(path, DAEMON_READ, error);
+		if (file == null) { return RecordOpen.Failed(); }
+		if (error.failed()) { return RecordOpen.Retained(file); }
+		var expected = DaemonCodec.record(token, pid) ?? Bytes();
+		var received = Bytes.zeros(expected.length + 1);
+		bool ok = !expected.isEmpty() || error.refusal(LAUNCH_STAGE_DIRECTORY, (uint32_t)WIN32_INVALID_DATA);
+		long got = ok ? file.transfer(0ULL, received.asSpan(), Span<const uint8_t>(), false, error) : -1L;
+		ok = ok && got >= 0L;
+		if (ok && (got != (long)expected.length || !DaemonCodec.bytesMatch(expected, received.slice(0, (int)got)))) {
+			ok = error.refusal(LAUNCH_STAGE_DIRECTORY, (uint32_t)WIN32_INVALID_DATA);
+		}
+		expected.wipe();
+		received.wipe();
+		if (ok) { return RecordOpen.Verified(file); }
+		var cleanup = LaunchError();
+		if (file.release(cleanup)) { return RecordOpen.Failed(); }
+		error.retain(OWNERSHIP_POISONED);
+		return RecordOpen.Retained(file);
+	}
+
+	/// Releases a file. A poisoned file refuses and stays held.
+	class bool close(DaemonFile? file, LaunchError error) {
+		if (file == null) { return true; }
+		return file.release(error);
+	}
+}

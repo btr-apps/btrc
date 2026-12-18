@@ -1,0 +1,395 @@
+/* Library.System.Power in the browser: the Screen Wake Lock API for a
+ * display WakeLock, and the Battery Status API for the monitor, the source
+ * and the charge. A browser without one of them reports what it would bring
+ * as unsupported. There is no system lock, and a page is not told about
+ * sleep, wake, the display or a lid.
+ *
+ * Both APIs answer through promises, which settle only once the program has
+ * returned to the browser's event loop, so nothing here waits for them. The
+ * answers and the events arrive on JSHost channels, on the page's main
+ * thread, which is the only thread this provider runs on; it needs no lock.
+ *
+ * What a held WakeLock means: the page asks the browser for a screen wake
+ * lock now, and again each time the page is shown and each time another
+ * WakeLock is taken, for as long as one is held. The browser gives its lock
+ * up whenever the page is hidden, and it may refuse a request (the page is
+ * not visible, a permissions policy forbids it, the device is saving power).
+ * A refusal arrives after the WakeLock constructor has returned, so it is
+ * not reported: the lock stays held, has no effect, and is asked for again
+ * as above.
+ *
+ * The battery: navigator.getBattery() is asked once, the first time the
+ * program uses Library.System.Power. Until the browser has answered, the
+ * source is unknown and the charge is -1. A browser reports a machine
+ * without a battery as fully charged on external power, and so does this.
+ *
+ * Each monitor keeps the newest 64 events, like the native backends. */
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.System.Power.PowerEventData;
+
+/// How many events a monitor keeps before it drops the oldest.
+const int WEB_POWER_QUEUE_SIZE = 64;
+
+// These values match WakeLockKind, PowerEventKind and PowerSource in Power.btrc.
+const int WEB_WAKE_LOCK_DISPLAY = 0;
+const int WEB_POWER_EVENT_ON_BATTERY = 6;
+const int WEB_POWER_EVENT_ON_EXTERNAL_POWER = 7;
+const int WEB_POWER_EVENT_BATTERY_LEVEL = 8;
+const int WEB_POWER_SOURCE_UNKNOWN = 0;
+const int WEB_POWER_SOURCE_EXTERNAL = 1;
+const int WEB_POWER_SOURCE_BATTERY = 2;
+
+/// One WakeLock the program holds.
+class NativeWakeLockState {
+	public int kind;
+	public bool held = true;
+
+	public NativeWakeLockState(int kind) { self.kind = kind; }
+}
+
+/// One subscription's queue: the newest `WEB_POWER_QUEUE_SIZE` events, in
+/// storage made when the subscription starts.
+class NativePowerMonitorState {
+	private Vector<int> _kinds = [];
+	private Vector<int> _percents = [];
+	private int _first = 0;
+	private int _count = 0;
+
+	public NativePowerMonitorState() {
+		for (int slot = 0; slot < WEB_POWER_QUEUE_SIZE; slot++) {
+			self._kinds.push(0);
+			self._percents.push(-1);
+		}
+	}
+
+	/// Queues an event, dropping the oldest when the queue is full.
+	public void push(int kind, int percent) {
+		int slot = (self._first + self._count) % WEB_POWER_QUEUE_SIZE;
+		self._kinds.set(slot, kind);
+		self._percents.set(slot, percent);
+		if (self._count == WEB_POWER_QUEUE_SIZE) {
+			self._first = (self._first + 1) % WEB_POWER_QUEUE_SIZE;
+		} else {
+			self._count++;
+		}
+	}
+
+	/// Takes the oldest event; `available` is false when there is none.
+	public struct NativePowerEvent pop() {
+		struct NativePowerEvent event = {};
+		if (self._count == 0) { return event; }
+		event.available = true;
+		event.kind = self._kinds.get(self._first);
+		event.batteryPercent = self._percents.get(self._first);
+		self._first = (self._first + 1) % WEB_POWER_QUEUE_SIZE;
+		self._count--;
+		return event;
+	}
+
+	/// Drops every waiting event.
+	public void clear() {
+		self._first = 0;
+		self._count = 0;
+	}
+}
+
+/// What arrived on one of the page power channels.
+enum WebPowerSignalKind {
+	/// `visibilitychange` on the document.
+	WEB_POWER_VISIBILITY = 0,
+	/// The answer to `navigator.wakeLock.request`.
+	WEB_POWER_WAKE_LOCK_ANSWER = 1,
+	/// `release` on the granted WakeLockSentinel.
+	WEB_POWER_WAKE_LOCK_RELEASED = 2,
+	/// The answer to `navigator.getBattery`.
+	WEB_POWER_BATTERY_ANSWER = 3,
+	/// `chargingchange` or `levelchange` on the BatteryManager.
+	WEB_POWER_BATTERY_CHANGED = 4
+};
+
+/// One channel of `BrowserPower`, which says what arrived on it.
+class WebPowerSignal implements IJSReceiver {
+	private BrowserPower _power;
+	private WebPowerSignalKind _kind;
+	private int _channel;
+
+	public WebPowerSignal(BrowserPower power, WebPowerSignalKind kind) {
+		self._power = power;
+		self._kind = kind;
+		self._channel = JSHost.open(self);
+	}
+
+	public int channel() { return self._channel; }
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		self._power.signal(self._kind, value, kind);
+		return JS_HANDLED;
+	}
+}
+
+/// The page's wake lock and battery, shared by every WakeLock and monitor.
+class BrowserPower {
+	private class BrowserPower? _shared = null;
+
+	private int _holders = 0;
+	/// The browser's lock while it is granted.
+	private JSRef? _sentinel = null;
+	private JSListener? _sentinelListener = null;
+	/// A request is unanswered.
+	private bool _pending = false;
+	private JSListener? _visibility = null;
+
+	private JSRef? _battery = null;
+	private Vector<JSListener> _batteryListeners = [];
+	private bool _batteryAsked = false;
+	private bool _batteryRefused = false;
+	private int _source = WEB_POWER_SOURCE_UNKNOWN;
+	private int _percent = -1;
+
+	private Vector<NativePowerMonitorState> _monitors = [];
+	private Vector<WebPowerSignal> _signals = [];
+
+	public BrowserPower() {}
+
+	/// The page's one instance, which asks for the battery when it is made.
+	class BrowserPower shared() {
+		var power = BrowserPower._shared;
+		if (power == null) {
+			power = BrowserPower();
+			BrowserPower._shared = power;
+			for (int kind = 0; kind <= (int)WEB_POWER_BATTERY_CHANGED; kind++) {
+				power._signals.push(WebPowerSignal(power, (WebPowerSignalKind)kind));
+			}
+		}
+		power.askBattery();
+		return power;
+	}
+
+	private int channel(WebPowerSignalKind kind) { return self._signals.get((int)kind).channel(); }
+
+	private class JSRef? navigator() { return JSRef.global().get("navigator"); }
+
+	private class JSRef? document() { return JSRef.global().get("document"); }
+
+	/// Whether `owner` has a method `name`.
+	private class bool hasMethod(JSRef? owner, string name) {
+		if (owner == null) { return false; }
+		var method = owner.get(name);
+		return method != null && method.type() == JS_FUNCTION;
+	}
+
+	/* --- Wake lock --- */
+
+	/// Whether the page may ask for a screen wake lock. Chromium tells ahead
+	/// of time when a permissions policy forbids it.
+	public bool hasWakeLock() {
+		var navigator = BrowserPower.navigator();
+		var document = BrowserPower.document();
+		if (navigator == null || document == null) { return false; }
+		if (!BrowserPower.hasMethod(navigator.get("wakeLock"), "request")) { return false; }
+		var policy = document.get("featurePolicy");
+		if (policy != null && BrowserPower.hasMethod(policy, "allowsFeature")) {
+			if (!(policy.call("allowsFeature").text("screen-wake-lock").tryValue()?.asFlag() ?? false)) { return false; }
+		}
+		return true;
+	}
+
+	/// Takes one hold and asks for the lock if the page has none.
+	public void hold() {
+		self._holders++;
+		if (self._visibility == null) {
+			var document = BrowserPower.document();
+			if (document != null) { self._visibility = JSHost.listen(document, "visibilitychange", self.channel(WEB_POWER_VISIBILITY), JS_LISTEN_DEFAULT); }
+		}
+		self.want();
+	}
+
+	/// Gives one hold back; the last gives the browser's lock back.
+	public void drop() {
+		if (self._holders <= 0) { return; }
+		self._holders--;
+		if (self._holders > 0) { return; }
+		var sentinel = self.forgetSentinel();
+		sentinel?.call("release").tryRun();
+	}
+
+	/// Asks for the lock while a hold is taken, none is granted or asked for,
+	/// and the page is visible.
+	private void want() {
+		if (self._holders <= 0 || self._sentinel != null || self._pending) { return; }
+		if (BrowserPower.document()?.text("visibilityState") != "visible") { return; }
+		var wakeLock = BrowserPower.navigator()?.get("wakeLock");
+		if (wakeLock == null) { return; }
+		var asked = wakeLock.call("request").text("screen").tryValue();
+		if (asked == null) { return; }
+		self._pending = true;
+		JSHost.settle(asked, self.channel(WEB_POWER_WAKE_LOCK_ANSWER));
+	}
+
+	/// The browser granted the lock: keep it, or give it back when every hold
+	/// went while the request was out.
+	private void granted(JSRef sentinel) {
+		self._pending = false;
+		if (self._holders <= 0) {
+			sentinel.call("release").tryRun();
+			return;
+		}
+		self._sentinel = sentinel;
+		self._sentinelListener = JSHost.listen(sentinel, "release", self.channel(WEB_POWER_WAKE_LOCK_RELEASED), JS_LISTEN_ONCE);
+	}
+
+	/// Clears the granted lock and stops listening for its release.
+	private JSRef? forgetSentinel() {
+		var sentinel = self._sentinel;
+		self._sentinel = null;
+		self._sentinelListener?.close();
+		self._sentinelListener = null;
+		return sentinel;
+	}
+
+	/* --- Battery --- */
+
+	/// Whether the browser has the Battery Status API and has not refused it.
+	public bool hasBattery() {
+		if (self._batteryRefused) { return false; }
+		return BrowserPower.hasMethod(BrowserPower.navigator(), "getBattery");
+	}
+
+	/// Asks for the BatteryManager once.
+	private void askBattery() {
+		if (self._batteryAsked || !self.hasBattery()) { return; }
+		self._batteryAsked = true;
+		var navigator = BrowserPower.navigator();
+		var asked = navigator?.call("getBattery").tryValue();
+		if (asked == null) {
+			self._batteryRefused = true;
+			return;
+		}
+		JSHost.settle(asked, self.channel(WEB_POWER_BATTERY_ANSWER));
+	}
+
+	/// The browser answered with its BatteryManager: take the baseline, then
+	/// listen for changes.
+	private void batteryArrived(JSRef battery) {
+		self._battery = battery;
+		self.read(false);
+		int changed = self.channel(WEB_POWER_BATTERY_CHANGED);
+		self._batteryListeners.push(JSHost.listen(battery, "chargingchange", changed, JS_LISTEN_PASSIVE));
+		self._batteryListeners.push(JSHost.listen(battery, "levelchange", changed, JS_LISTEN_PASSIVE));
+	}
+
+	/// Reads the BatteryManager. A reading that `changed` queues the
+	/// difference from the last one on every monitor, the source first; the
+	/// browser's answer and explicit reads only set the baseline.
+	public void read(bool changed) {
+		var battery = self._battery;
+		if (battery == null) { return; }
+		int source = battery.flag("charging") ? WEB_POWER_SOURCE_EXTERNAL : WEB_POWER_SOURCE_BATTERY;
+		double level = battery.number("level");
+		int percent = level >= 0.0 && level <= 1.0 ? (int)(level * 100.0 + 0.5) : -1;
+		if (changed) {
+			for monitor in self._monitors {
+				if (source != self._source && source != WEB_POWER_SOURCE_UNKNOWN) {
+					monitor.push(source == WEB_POWER_SOURCE_BATTERY ? WEB_POWER_EVENT_ON_BATTERY : WEB_POWER_EVENT_ON_EXTERNAL_POWER, percent);
+				}
+				if (percent != self._percent && percent >= 0) { monitor.push(WEB_POWER_EVENT_BATTERY_LEVEL, percent); }
+			}
+		}
+		self._source = source;
+		self._percent = percent;
+	}
+
+	public int source() { return self._source; }
+
+	public int percent() { return self._percent; }
+
+	/* --- Monitors --- */
+
+	public void watch(NativePowerMonitorState monitor) { self._monitors.push(monitor); }
+
+	public void unwatch(NativePowerMonitorState monitor) {
+		for (int index = 0; index < self._monitors.length; index++) {
+			if (self._monitors.get(index) == monitor) {
+				self._monitors.remove(index);
+				return;
+			}
+		}
+	}
+
+	/* --- Deliveries --- */
+
+	/// What a `WebPowerSignal` received. `value` is borrowed.
+	public void signal(WebPowerSignalKind what, JSRef value, JSDeliveryKind kind) {
+		if (what == WEB_POWER_VISIBILITY) {
+			self.want();
+		} else if (what == WEB_POWER_WAKE_LOCK_ANSWER) {
+			if (kind == JS_FULFILLED && value.type() == JS_OBJECT) {
+				self.granted(value.retain());
+			} else {
+				self._pending = false;
+			}
+		} else if (what == WEB_POWER_WAKE_LOCK_RELEASED) {
+			// The browser released it, as it does when the page is hidden.
+			self.forgetSentinel();
+		} else if (what == WEB_POWER_BATTERY_ANSWER) {
+			if (kind == JS_FULFILLED && value.type() == JS_OBJECT) {
+				self.batteryArrived(value.retain());
+			} else {
+				self._batteryRefused = true;
+			}
+		} else if (what == WEB_POWER_BATTERY_CHANGED) {
+			self.read(true);
+		}
+	}
+}
+
+class PowerProvider {
+	class bool wakeLockSupported(int kind) { return kind == WEB_WAKE_LOCK_DISPLAY && BrowserPower.shared().hasWakeLock(); }
+
+	class NativeWakeLockState acquireWakeLock(int kind, string reason) {
+		var power = BrowserPower.shared();
+		if (kind != WEB_WAKE_LOCK_DISPLAY) { throw "a browser has no such kind of wake lock"; }
+		if (!power.hasWakeLock()) { throw "the browser has no Screen Wake Lock API for this page"; }
+		power.hold();
+		return NativeWakeLockState(kind);
+	}
+
+	class void releaseWakeLock(NativeWakeLockState state) {
+		if (!state.held) { return; }
+		state.held = false;
+		BrowserPower.shared().drop();
+	}
+
+	class bool reportsEvent(int kind) {
+		bool battery = kind == WEB_POWER_EVENT_ON_BATTERY || kind == WEB_POWER_EVENT_ON_EXTERNAL_POWER || kind == WEB_POWER_EVENT_BATTERY_LEVEL;
+		return battery && BrowserPower.shared().hasBattery();
+	}
+
+	class NativePowerMonitorState startMonitor() {
+		var monitor = NativePowerMonitorState();
+		BrowserPower.shared().watch(monitor);
+		return monitor;
+	}
+
+	class struct NativePowerEvent nextEvent(NativePowerMonitorState state) { return state.pop(); }
+
+	class void stopMonitor(NativePowerMonitorState state) {
+		BrowserPower.shared().unwatch(state);
+		state.clear();
+	}
+
+	class int source() {
+		var power = BrowserPower.shared();
+		power.read(false);
+		return power.source();
+	}
+
+	class int batteryPercent() {
+		var power = BrowserPower.shared();
+		power.read(false);
+		return power.percent();
+	}
+}

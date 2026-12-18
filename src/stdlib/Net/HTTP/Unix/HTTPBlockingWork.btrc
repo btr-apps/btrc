@@ -1,0 +1,170 @@
+/* Blocking system calls under a caller's deadline.
+ *
+ * Some calls have no deadline of their own: getaddrinfo, and reads of a CA
+ * file or directory that can sit on a stalled network mount. Each runs on a
+ * worker thread of its own, and a caller that runs out of time leaves
+ * without waiting. The worker keeps the work, and any answer that arrives
+ * late, until the next caller that needs a slot joins the finished thread
+ * and drops them. Each pool bounds how many calls are outstanding; callers
+ * beyond that wait for a slot on their own deadline. */
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.System.Concurrency.ConcurrentQueue;
+import Library.System.Concurrency.NativeWorker;
+import Library.System.Concurrency.WakeSignal;
+
+/* A blocking call. `perform` runs once, on a worker thread; the caller reads
+ * what it produced only after `HTTPWorkPool.run` reports it done. */
+interface IHTTPBlockingWork {
+	void perform();
+}
+
+/* How a run ended for its caller. */
+enum HTTPWorkOutcome {
+	/* The work finished before the deadline. */
+	HTTP_WORK_DONE,
+	/* The deadline passed first; the work may still be running. */
+	HTTP_WORK_TIMED_OUT,
+	/* No worker thread could be started. */
+	HTTP_WORK_FAILED
+};
+
+/* The worker side of one run. The finished flag is published with release
+ * ordering after the work, even when it throws, and the pool's signal moves
+ * on after it. */
+class HTTPBlockingJob implements INativeWorkerBody {
+	private IHTTPBlockingWork work;
+	private WakeSignal changed;
+	private Atomic<bool> finished;
+
+	public HTTPBlockingJob(IHTTPBlockingWork work, WakeSignal changed) {
+		self.work = work;
+		self.changed = changed;
+		self.finished.init(false);
+	}
+
+	public int workLoop() {
+		try {
+			self.work.perform();
+		} finally {
+			self.finished.store(true, MemoryOrder.RELEASE);
+			self.changed.notify();
+		}
+		return 0;
+	}
+
+	public bool isFinished() { return self.finished.load(MemoryOrder.ACQUIRE); }
+}
+
+/// Serializes creation of the process-wide pools.
+static Atomic<int> btrcHttpWorkPoolGuard;
+
+class HTTPWorkPool {
+	private class HTTPWorkPool? resolverPool = null;
+	private class HTTPWorkPool? trustPool = null;
+	private int capacity;
+	private MutexLock lock = MutexLock();
+	private WakeSignal changed = WakeSignal();
+	private Vector<NativeWorker> workers = [];
+	private Vector<HTTPBlockingJob> jobs = [];
+
+	public HTTPWorkPool(int capacity) { self.capacity = capacity; }
+
+	/* The pool for name lookups: 32 at a time. */
+	class HTTPWorkPool resolver() {
+		while (btrcHttpWorkPoolGuard.exchange(1, MemoryOrder.ACQUIRE) != 0) {}
+		try {
+			HTTPWorkPool? current = HTTPWorkPool.resolverPool;
+			if (current == null) {
+				current = HTTPWorkPool(32);
+				HTTPWorkPool.resolverPool = current;
+			}
+			return current;
+		} finally {
+			btrcHttpWorkPoolGuard.store(0, MemoryOrder.RELEASE);
+		}
+	}
+
+	/* The pool for CA file and directory reads: 4 at a time. */
+	class HTTPWorkPool trust() {
+		while (btrcHttpWorkPoolGuard.exchange(1, MemoryOrder.ACQUIRE) != 0) {}
+		try {
+			HTTPWorkPool? current = HTTPWorkPool.trustPool;
+			if (current == null) {
+				current = HTTPWorkPool(4);
+				HTTPWorkPool.trustPool = current;
+			}
+			return current;
+		} finally {
+			btrcHttpWorkPoolGuard.store(0, MemoryOrder.RELEASE);
+		}
+	}
+
+	class int waitSlice(long long remaining) { return remaining > 2147483647LL ? 2147483647 : (int)remaining; }
+
+	/* Joins every worker whose job has finished. Hold the lock. */
+	private void reapLocked() {
+		for (int index = self.jobs.length - 1; index >= 0; index--) {
+			if (!self.jobs.get(index).isFinished()) { continue; }
+			self.workers.get(index).join();
+			self.workers.remove(index);
+			self.jobs.remove(index);
+		}
+	}
+
+	private void reap() {
+		self.lock.lock();
+		try {
+			self.reapLocked();
+		} finally {
+			self.lock.unlock();
+		}
+	}
+
+	/* Starts `job` once a slot is free, before the deadline. */
+	private HTTPWorkOutcome start(HTTPBlockingJob job, long long deadline) {
+		var worker = NativeWorker();
+		while (true) {
+			int seen = self.changed.generation;
+			NativeWorkerStartKind started = NATIVE_WORKER_START_INVALID;
+			bool full = false;
+			self.lock.lock();
+			try {
+				self.reapLocked();
+				full = self.workers.length >= self.capacity;
+				if (!full && MonotonicClock.remaining(deadline) > 0LL) {
+					started = worker.start(job);
+					if (started == NATIVE_WORKER_STARTED) {
+						self.workers.push(worker);
+						self.jobs.push(job);
+					}
+				}
+			} finally {
+				self.lock.unlock();
+			}
+			if (started == NATIVE_WORKER_STARTED) { return HTTP_WORK_DONE; }
+			long long left = MonotonicClock.remaining(deadline);
+			if (left <= 0LL) { return HTTP_WORK_TIMED_OUT; }
+			if (!full) { return HTTP_WORK_FAILED; }
+			self.changed.parkFor(seen, HTTPWorkPool.waitSlice(left));
+		}
+		return HTTP_WORK_FAILED;
+	}
+
+	/* Runs `work` on a worker and waits for it until the deadline. */
+	public HTTPWorkOutcome run(IHTTPBlockingWork work, long long deadline) {
+		if (MonotonicClock.remaining(deadline) <= 0LL) { return HTTP_WORK_TIMED_OUT; }
+		var job = HTTPBlockingJob(work, self.changed);
+		HTTPWorkOutcome started = self.start(job, deadline);
+		if (started != HTTP_WORK_DONE) { return started; }
+		while (!job.isFinished()) {
+			int seen = self.changed.generation;
+			if (job.isFinished()) { break; }
+			long long left = MonotonicClock.remaining(deadline);
+			if (left <= 0LL) { return HTTP_WORK_TIMED_OUT; }
+			self.changed.parkFor(seen, HTTPWorkPool.waitSlice(left));
+		}
+		self.reap();
+		return HTTP_WORK_DONE;
+	}
+}

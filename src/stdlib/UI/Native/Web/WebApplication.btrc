@@ -1,4 +1,7 @@
-//! Browser DOM application loop, menus, file pickers, text rasterization, capture and `GUIProvider` for `web-wasm32`.
+//! The browser application for `web-wasm32`: the run loop over the page's
+//! queued events, menu, picker and driver sessions, browser text, view
+//! capture and `GUIProvider`. The page, menus, pickers, clipboard, text and
+//! driver live in their own modules; this one ties them to `IApplication`.
 
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
@@ -14,6 +17,7 @@ import Library.UI.Native.ApplicationScheduler;
 import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.ContextInteraction;
 import Library.UI.Native.DriverBridge;
+import Library.UI.Native.DriverScreenshotFile;
 import Library.UI.Native.GUICaptureLayer;
 import Library.UI.Native.IApplication;
 import Library.UI.Native.IButton;
@@ -43,7 +47,18 @@ import Library.UI.Native.Menu;
 import Library.UI.Native.RetiringScopeQueue;
 import Library.UI.Native.UIAppDriver;
 import Library.UI.Native.UITelemetry;
+import Library.UI.Native.Web.WebCanvases;
+import Library.UI.Native.Web.WebAutomation;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebEditing;
 import Library.UI.Native.Web.WebGPUCanvas;
+import Library.UI.Native.Web.WebMenus;
+import Library.UI.Native.Web.WebPage;
+import Library.UI.Native.Web.WebPickers;
+import Library.UI.Native.Web.WebTelemetry;
+import Library.UI.Native.Web.WebTextRaster;
+import Library.UI.Native.Web.WebWindows;
 import Library.UI.Native.Web.WebAccessibilityProvider;
 import Library.UI.Native.Web.WebComposites;
 import Library.UI.Native.Web.WebContentDialog;
@@ -63,10 +78,10 @@ import Library.UI.Native.IContentDialog;
 import Library.UI.Native.ITabView;
 import Library.UI.Native.Unavailable.Views;
 
-/// Native wake hook signaling the browser DOM event loop.
+/// Wakes the run loop when work arrives.
 class WebNativeWake implements IApplicationNativeWake {
-	/// Signals the browser DOM bridge that pending work requires a UI turn.
-	public bool requestTurn() { return btrcWebDomRequestWake(); }
+	/// Queues a wake on the page; false before the page is set up.
+	public bool requestTurn() { return WebPage.initialized() && WebPage.shared().requestWake(); }
 }
 
 /// External event-loop attachment driving a `WebApplication` turn by turn.
@@ -117,12 +132,12 @@ class WebFilePicker implements IFilePicker {
 	/// Presents the browser file picker (File System Access API or `<input type="file">`) and returns MEMFS paths or null on cancel.
 	public Vector<string>? chooseFile(FilePickerRequest request) {
 		if (request == null || !request.isValid()) { throw "Invalid file picker request"; }
-		int requestId = btrcWebDomChooseFileSync((int)request.mode, request.title, request.initialDirectory == null ? "" : request.initialDirectory, request.defaultName == null ? "" : request.defaultName, request.encodedFilters(), request.canCreateDirectories);
-		if (requestId <= 0) { throw "Browser file picker could not allocate request"; }
+		var pickers = WebPickers.shared();
+		int requestId = pickers.choose((int)request.mode, request.defaultName ?? "", request.encodedFilters(), false);
 		try {
 			return WebFilePicker.decodeResult(requestId);
 		} finally {
-			btrcWebDomPickerRelease(requestId);
+			pickers.release(requestId);
 		}
 	}
 
@@ -135,20 +150,19 @@ class WebFilePicker implements IFilePicker {
 
 	/// Decodes a completed browser picker request into selected MEMFS paths, null on cancel, or throws on failure.
 	class Vector<string>? decodeResult(int requestId) {
-		int state = btrcWebDomPickerState(requestId);
+		var pickers = WebPickers.shared();
+		int state = pickers.state(requestId);
 		if (state == BTRC_WEB_DOM_PICKER_SELECTED) {
-			int count = btrcWebDomPickerPathCount(requestId);
 			Vector<string> paths = [];
-			for (int index = 0; index < count; index++) {
-				string path = Strings.copy((char*)btrcWebDomPickerPathAt(requestId, index));
-				if (path.isEmpty()) { throw "Browser file picker returned an empty path"; }
+			for path in pickers.paths(requestId) {
+				if (path == null || path.isEmpty()) { throw "Browser file picker returned an empty path"; }
 				paths.push(path);
 			}
 			if (paths.isEmpty()) { throw "Browser file picker selected no path"; }
 			return paths;
 		}
 		if (state == BTRC_WEB_DOM_PICKER_CANCELLED) { return null; }
-		string detail = Strings.copy((char*)btrcWebDomPickerError(requestId));
+		string detail = pickers.error(requestId);
 		if (state == BTRC_WEB_DOM_PICKER_UNAVAILABLE) {
 			throw detail.isEmpty() ? "Browser file picker is unavailable" : detail;
 		}
@@ -158,7 +172,7 @@ class WebFilePicker implements IFilePicker {
 	/// Flushes a staged MEMFS file written after a save-file dialog to the browser download stream or writable handle.
 	class bool flushDownload(string path) {
 		if (path == null || path.isEmpty()) { return false; }
-		return btrcWebDomDownloadFile(path);
+		return WebPickers.shared().download(path);
 	}
 }
 
@@ -172,12 +186,12 @@ class WebDirectoryPicker implements IDirectoryPicker {
 	/// Presents the browser directory picker (`showDirectoryPicker` or `webkitdirectory`) and returns the MEMFS root path or null on cancel.
 	public string? chooseDirectory(DirectoryPickerRequest request) {
 		if (request == null || !request.isValid()) { throw "Invalid directory picker request"; }
-		int requestId = btrcWebDomChooseDirectorySync(request.title, request.initialDirectory == null ? "" : request.initialDirectory);
-		if (requestId <= 0) { throw "Browser directory picker could not allocate request"; }
+		var pickers = WebPickers.shared();
+		int requestId = pickers.choose((int)FILE_PICKER_OPEN_DIRECTORY, "", "", false);
 		try {
 			return WebDirectoryPicker.decodeResult(requestId);
 		} finally {
-			btrcWebDomPickerRelease(requestId);
+			pickers.release(requestId);
 		}
 	}
 
@@ -226,17 +240,17 @@ class WebFilePickerSession implements ICallbackRegistration {
 		self._handler = null;
 		Vector<string>? paths = null;
 		try {
-			int state = btrcWebDomPickerState(id);
+			int state = WebPickers.shared().state(id);
 			if (state == BTRC_WEB_DOM_PICKER_SELECTED) {
 				paths = WebFilePicker.decodeResult(id);
 			}
 		} finally {
-			btrcWebDomPickerRelease(id);
+			WebPickers.shared().release(id);
 		}
 		if (handler != null) { handler.filePickerCompleted(paths); }
 	}
 
-	/// Cancels delivery for this picker request and releases its native slot.
+	/// Cancels delivery for this picker request and forgets it.
 	public CallbackCancellation cancel() {
 		if (!self._open) { return CALLBACK_CANCELLATION_COMPLETE; }
 		self._open = false;
@@ -244,8 +258,8 @@ class WebFilePickerSession implements ICallbackRegistration {
 		int id = self._requestId;
 		self._requestId = 0;
 		if (id > 0) {
-			btrcWebDomPickerCancel(id);
-			btrcWebDomPickerRelease(id);
+			WebPickers.shared().cancel(id);
+			WebPickers.shared().release(id);
 		}
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}
@@ -284,17 +298,17 @@ class WebDirectoryPickerSession implements ICallbackRegistration {
 		self._handler = null;
 		string? chosen = null;
 		try {
-			int state = btrcWebDomPickerState(id);
+			int state = WebPickers.shared().state(id);
 			if (state == BTRC_WEB_DOM_PICKER_SELECTED) {
 				chosen = WebDirectoryPicker.decodeResult(id);
 			}
 		} finally {
-			btrcWebDomPickerRelease(id);
+			WebPickers.shared().release(id);
 		}
 		if (handler != null) { handler.directoryPickerCompleted(chosen); }
 	}
 
-	/// Cancels delivery for this directory picker request and releases its native slot.
+	/// Cancels delivery for this directory picker request and forgets it.
 	public CallbackCancellation cancel() {
 		if (!self._open) { return CALLBACK_CANCELLATION_COMPLETE; }
 		self._open = false;
@@ -302,8 +316,8 @@ class WebDirectoryPickerSession implements ICallbackRegistration {
 		int id = self._requestId;
 		self._requestId = 0;
 		if (id > 0) {
-			btrcWebDomPickerCancel(id);
-			btrcWebDomPickerRelease(id);
+			WebPickers.shared().cancel(id);
+			WebPickers.shared().release(id);
 		}
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}
@@ -327,7 +341,7 @@ class WebMenuDelivery implements IApplicationWork {
 	public void run() { self._session.deliver(self._actionId); }
 }
 
-/// Scoped browser DOM menu bar, context menu or toolbar menu session backed by `WebDom`.
+/// A menu bar, context menu or toolbar menu shown through `WebMenus`.
 class WebMenuSession implements IWebToolbarMenu {
 	private int _token;
 	private bool _bar;
@@ -347,7 +361,7 @@ class WebMenuSession implements IWebToolbarMenu {
 		self._token = token;
 		self._bar = bar;
 		self._selection = MenuSelection(menu, handler);
-		self._menuId = btrcWebDomMenuCreate(token, bar);
+		self._menuId = WebMenus.shared().create(token, bar);
 		if (self._menuId <= 0) { throw "Cannot create browser DOM menu"; }
 		try {
 			self.appendItems(menu, 0);
@@ -381,7 +395,7 @@ class WebMenuSession implements IWebToolbarMenu {
 				if (chord.modifiers.alt) { modMask |= BTRC_WEB_DOM_MOD_ALT; }
 				if (chord.modifiers.command) { modMask |= BTRC_WEB_DOM_MOD_META; }
 			}
-			int row = btrcWebDomMenuAddItem(self._menuId, parentRow, (int)item.kind, item.id, item.title == null ? "" : item.title, item.enabled, item.checked, keyName, modMask, shortcut, item.standardAction);
+			int row = WebMenus.shared().addItem(self._menuId, parentRow, (int)item.kind, item.id, item.title == null ? "" : item.title, item.enabled, item.checked, keyName, modMask, shortcut, item.standardAction);
 			if (row <= 0) { throw "Cannot populate browser DOM menu item"; }
 			var submenu = item.submenu;
 			if (item.kind == MENU_ITEM_SUBMENU && submenu != null) {
@@ -396,7 +410,7 @@ class WebMenuSession implements IWebToolbarMenu {
 	/// Reports whether this session represents a persistent top menu bar.
 	public bool isBar() { return self._bar; }
 
-	/// Returns the underlying `WebDom` menu identifier.
+	/// Returns the `WebMenus` menu identifier.
 	public int menuId() { return self._menuId; }
 
 	/// Keeps the menu past a choice, a dismissal or a cancel, while a toolbar item shows it.
@@ -408,7 +422,7 @@ class WebMenuSession implements IWebToolbarMenu {
 		if (!self._open && self._menuId > 0) {
 			int id = self._menuId;
 			self._menuId = 0;
-			btrcWebDomMenuDestroy(id);
+			WebMenus.shared().destroy(id);
 		}
 	}
 
@@ -417,14 +431,14 @@ class WebMenuSession implements IWebToolbarMenu {
 
 	/// Installs this menu tree as the document's active `<nav role="menubar">`.
 	public void installBar() {
-		if (!self._open || !btrcWebDomMenuInstallBar(self._menuId)) {
+		if (!self._open || !WebMenus.shared().installBar(self._menuId)) {
 			throw "Cannot install browser DOM menu bar";
 		}
 	}
 
 	/// Presents this menu tree as a floating `<div role="menu">` anchored to `anchorElementId`.
 	public void showContext(int anchorElementId, double x, double y) {
-		if (!self._open || !btrcWebDomMenuShowContext(self._menuId, anchorElementId, x, y)) {
+		if (!self._open || !WebMenus.shared().showContext(self._menuId, anchorElementId, x, y)) {
 			throw "Cannot present browser DOM context menu";
 		}
 	}
@@ -461,73 +475,53 @@ class WebMenuSession implements IWebToolbarMenu {
 		if (self._held) { return CALLBACK_CANCELLATION_COMPLETE; }
 		int id = self._menuId;
 		self._menuId = 0;
-		if (id > 0) { btrcWebDomMenuDestroy(id); }
+		if (id > 0) { WebMenus.shared().destroy(id); }
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}
 
 	/// Reports teardown progress for this menu registration.
 	public CallbackCancellation pollCompletion() { return self._open ? CALLBACK_CANCELLATION_NOT_REQUESTED : CALLBACK_CANCELLATION_COMPLETE; }
 
-	/// Ensures native DOM menu state is released when the session is collected.
+	/// Forgets the menu when the session is collected.
 	public void __del__() {
 		if (self._menuId > 0) {
 			int id = self._menuId;
 			self._menuId = 0;
-			btrcWebDomMenuDestroy(id);
+			WebMenus.shared().destroy(id);
 		}
 	}
 }
 
-/// Browser clipboard backed by `WebDom` and `navigator.clipboard`.
+/// The page's clipboard: the text the program copied, also handed to
+/// `navigator.clipboard`.
 class WebClipboard implements IClipboard {
-	/// Reads UTF-8 text from the browser clipboard bridge, or null when empty.
+	/// The text the program last copied, or null before any.
 	public string? getText() {
-		if (!btrcWebDomClipboardHasText()) { return null; }
-		return Strings.copy((char*)btrcWebDomClipboardRead());
+		var editing = WebEditing.shared();
+		if (!editing.hasText()) { return null; }
+		return editing.read();
 	}
 
-	/// Writes UTF-8 text to the browser clipboard bridge.
 	public bool setText(string text) {
 		if (text == null) { return false; }
-		return btrcWebDomClipboardWrite(text);
+		return WebEditing.shared().write(text);
 	}
 
-	/// Reports whether text is available in the browser clipboard bridge.
-	public bool hasText() { return btrcWebDomClipboardHasText(); }
+	public bool hasText() { return WebEditing.shared().hasText(); }
 }
 
-/// Browser telemetry facade exposing `requestAnimationFrame` hitch buckets, GPU pacing, and WASM linear memory stats.
-class WebTelemetry {
-	/// Starts browser telemetry collection and registers the Web telemetry bridge on `UITelemetry`.
-	class bool start() {
-		UITelemetryBridgeSlot.set(WebTelemetryBridge());
-		return btrcWebTelemetryStart();
-	}
-
-	/// Stops browser telemetry collection.
-	class void stop() { btrcWebTelemetryStop(); }
-
-	/// Reports whether browser telemetry collection is active.
-	class bool isRunning() { return btrcWebTelemetryIsRunning(); }
-
-	/// Resets browser telemetry counters and frame rings.
-	class void reset() { btrcWebTelemetryReset(); }
-
-	/// Pauses browser hitch-watchdog accounting across harness-only work.
-	class void pauseWatchdog() { btrcWebTelemetryPauseWatchdog(); }
-
-	/// Resumes browser hitch-watchdog accounting after a matching `pauseWatchdog` call.
-	class void resumeWatchdog() { btrcWebTelemetryResumeWatchdog(); }
-
-	/// Returns the serialized JSON telemetry snapshot.
-	class string snapshotJson() { return Strings.copy((char*)btrcWebTelemetrySnapshotJson()); }
-
-	/// Records a single `requestAnimationFrame` interval into Web telemetry.
-	class void recordRafFrame(unsigned long long timestampNs, double intervalMs, int refreshRateMillihertz = 0) { btrcWebTelemetryRecordRafFrame((uint64_t)timestampNs, intervalMs, refreshRateMillihertz); }
+/// Hands the windows' frame and GPU timings to `WebTelemetry`.
+class WebTelemetryFeed implements IWebTelemetrySink {
+	public WebTelemetryFeed() {}
+	public void recordRafFrame(long long timestampNs, double intervalMs, int refreshRateMillihertz) { WebTelemetry.recordRafFrame(timestampNs, intervalMs, refreshRateMillihertz); }
+	public void recordGpuError() { WebTelemetry.recordGpuError(); }
+	public void recordGpuMemory(long long bytes) { WebTelemetry.recordGpuMemory(bytes); }
+	public void recordGpuPresent(double presentedSeconds) { WebTelemetry.recordGpuPresent(presentedSeconds); }
+	public void recordGpuAcquire(long long waitNs, bool retried) { WebTelemetry.recordGpuAcquire(waitNs, retried); }
 }
 
-/// Live in-process Web app-driver adapter backing `window.__btrcDriver.send(jsonRpc)` and `UIAppDriver`.
-class WebDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
+/// The app driver inside the page, behind `window.__btrcDriver.send(jsonRpc)` and `UIAppDriver`.
+class WebDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost, IWebDriverHandler {
 	private class WebDriverHost? _active = null;
 	private WebApplication? _application;
 
@@ -538,14 +532,14 @@ class WebDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
 	public bool install() {
 		WebDriverHost._active = self;
 		(void)UIAppDriver.start("web://window.__btrcDriver", self);
-		return btrcWebDriverStart(WebDriverHost.dispatchNativeCommand);
+		return WebAutomation.shared().start(self);
 	}
 
 	/// Detaches this driver host from `window.__btrcDriver` and `UIAppDriver`.
 	public void clear() {
 		if (WebDriverHost._active == self) {
 			WebDriverHost._active = null;
-			btrcWebDriverStop();
+			WebAutomation.shared().stop();
 		}
 		UIAppDriver.detachHost(self);
 		self._application = null;
@@ -560,17 +554,8 @@ class WebDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
 		return reply;
 	}
 
-	/// Native callback invoked by `btrcWebDriverSendJson` / `window.__btrcDriver.send`.
-	class void dispatchNativeCommand() {
-		var host = WebDriverHost._active;
-		if (host == null) {
-			btrcWebDriverSetResponse("{\"ok\":false,\"error\":\"web driver host is inactive\"}");
-			return;
-		}
-		string req = Strings.copy((char*)btrcWebDriverCurrentRequest());
-		string reply = host.sendJson(req);
-		btrcWebDriverSetResponse(reply);
-	}
+	/// A request from `window.__btrcDriver.send`.
+	public string handleDriverRequest(string requestJson) { return self.sendJson(requestJson); }
 
 	/// Returns all currently open `WebWindow` instances owned by the application.
 	public Vector<IWindow> openWindows() {
@@ -619,48 +604,37 @@ class WebDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost {
 				/* Fall through to direct window element capture. */
 			}
 		}
-		int width = 0;
-		int height = 0;
-		unsigned char* pixels = btrcWebDomCaptureElement(win.elementId(), &width, &height);
-		if (pixels == null || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
-			if (pixels != null) { btrcWebDomFreePixels(pixels); }
-			return null;
-		}
-		try {
-			var image = Image(width, height);
-			memcpy(image.data, pixels, (size_t)width * (size_t)height * (size_t)4);
-			return image;
-		} finally {
-			btrcWebDomFreePixels(pixels);
-		}
+		var image = WebCapture.element(win.elementId());
+		if (image == null || image.width <= 0 || image.height <= 0 || image.width > 4096 || image.height > 4096) { return null; }
+		return image;
 	}
 
 	/// Returns the serialized JSON array describing open browser windows and DOM view subtrees.
-	public string inspectWindowsJson() { return Strings.copy((char*)btrcWebDriverInspectWindowsJson()); }
+	public string inspectWindowsJson() { return WebAutomation.inspect(); }
 
 	/// Injects one low-level pointer event into the target browser window.
-	public bool injectPointer(int windowIndex, int action, int button, double x, double y, int clickCount, unsigned int modifiers, double timestampSec) { return btrcWebDriverInjectPointer(windowIndex, action, button, x, y, clickCount, modifiers); }
+	public bool injectPointer(int windowIndex, int action, int button, double x, double y, int clickCount, unsigned int modifiers, double timestampSec) { return WebAutomation.pointer(windowIndex, action, button, x, y, clickCount, (int)modifiers); }
 
 	/// Injects one scroll event into the target browser window.
-	public bool injectScroll(int windowIndex, double x, double y, double deltaX, double deltaY, bool precise, int phase, int momentumPhase, unsigned int modifiers, double timestampSec) { return btrcWebDriverInjectScroll(windowIndex, x, y, deltaX, deltaY, precise, modifiers); }
+	public bool injectScroll(int windowIndex, double x, double y, double deltaX, double deltaY, bool precise, int phase, int momentumPhase, unsigned int modifiers, double timestampSec) { return WebAutomation.scroll(windowIndex, x, y, deltaX, deltaY, precise, (int)modifiers); }
 
 	/// Injects one magnification gesture update into the target browser window.
-	public bool injectMagnify(int windowIndex, double x, double y, double magnification, int phase, unsigned int modifiers, double timestampSec) { return btrcWebDriverInjectMagnify(windowIndex, x, y, magnification, phase, modifiers); }
+	public bool injectMagnify(int windowIndex, double x, double y, double magnification, int phase, unsigned int modifiers, double timestampSec) { return WebAutomation.magnify(windowIndex, x, y, magnification, phase, (int)modifiers); }
 
 	/// Injects one two-finger touch update into the target browser window.
-	public bool injectTwoFingerTouch(int windowIndex, double x, double y, int touchPhase, long long id1, double normX1, double normY1, long long id2, double normX2, double normY2, double surfaceWidth, double surfaceHeight, unsigned int modifiers, double timestampSec) { return btrcWebDriverInjectTwoFingerTouch(windowIndex, x, y, touchPhase, id1, normX1, normY1, id2, normX2, normY2, surfaceWidth, surfaceHeight, modifiers, timestampSec); }
+	public bool injectTwoFingerTouch(int windowIndex, double x, double y, int touchPhase, long long id1, double normX1, double normY1, long long id2, double normX2, double normY2, double surfaceWidth, double surfaceHeight, unsigned int modifiers, double timestampSec) { return WebAutomation.touch(windowIndex, x, y, touchPhase, id1, normX1, normY1, id2, normX2, normY2, surfaceWidth, surfaceHeight, (int)modifiers, timestampSec); }
 
 	/// Injects one keyboard press/release event into the target browser window.
-	public bool injectKey(int windowIndex, string keyName, unsigned int modifiers, string text) { return btrcWebDriverInjectKey(windowIndex, keyName, modifiers, text); }
+	public bool injectKey(int windowIndex, string keyName, unsigned int modifiers, string text) { return WebAutomation.key(windowIndex, keyName, (int)modifiers, text); }
 
 	/// Returns the monotonic browser clock in seconds.
-	public double monotonicSeconds() { return (double)btrcWebDomMonotonicNowNs() / 1000000000.0; }
+	public double monotonicSeconds() { return (double)WebPage.nowNs() / 1000000000.0; }
 
 	/// Encodes and writes an RGBA screenshot image as a PNG file at `path`.
 	public bool writeScreenshotPng(string path, Image pixels) {
-		if (path == null || path.isEmpty() || pixels == null || pixels.isEmpty() || pixels.data == null) { return false; }
-		uint64_t hash = (uint64_t)0;
-		return btrcWebDriverWritePng(path, pixels.data, pixels.width, pixels.height, &hash);
+		if (path == null || path.isEmpty() || pixels == null || pixels.isEmpty()) { return false; }
+		if (pixels.width > 4096 || pixels.height > 4096) { return false; }
+		return DriverScreenshotFile.writePng(path, pixels);
 	}
 }
 
@@ -705,8 +679,8 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 	/// Creates a browser application with a bounded UI work queue.
 	public WebApplication(int workCapacity) {
 		self._scheduler = ApplicationScheduler(workCapacity);
-		UITelemetryBridgeSlot.set(WebTelemetryBridge());
-		btrc_register_ui_destructor_dispatcher(WebApplication.dispatchUiDestroy, btrc_current_thread_token());
+		UITelemetryBridgeSlot.set(WebTelemetryReport());
+		WebTelemetrySink.install(WebTelemetryFeed());
 		var driverHost = WebDriverHost(self);
 		if (driverHost.install()) {
 			self._driverHost = driverHost;
@@ -714,9 +688,6 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 			driverHost.clear();
 		}
 	}
-
-	/// Queues cross-thread `@ui` destructor execution onto the browser UI turn.
-	private class void dispatchUiDestroy(BtrcWebUiDestroyFn destroyFn, void* obj) { btrcWebUiDestroyDispatch(destroyFn, obj); }
 
 	/// Returns currently open windows for `WebDriverHost`.
 	public Vector<IWindow> driverWindows() {
@@ -994,19 +965,21 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 		return session;
 	}
 
-	/// Polls queued DOM events from `WebDom` and delivers them to target windows, menus, pickers and views.
+	/// Takes up to 128 of the page's queued events and delivers them to their windows, menus, pickers and views.
 	public void drainEvents() {
+		var document = WebDocument.shared();
 		for (int limit = 0; limit < 128; limit++) {
-			int kind = btrcWebDomPollEvent();
+			int kind = document.poll();
 			if (kind == BTRC_WEB_DOM_EVENT_NONE) { break; }
 			if (kind == BTRC_WEB_DOM_EVENT_QUIT) {
 				self._quitRequested = true;
 				break;
 			}
-			int targetId = btrcWebDomEventTarget();
+			var event = document.last();
+			int targetId = event.target;
 			if (kind == BTRC_WEB_DOM_EVENT_MENU_CHOSEN) {
 				var menuSession = self.findMenuSession(targetId);
-				if (menuSession != null) { menuSession.enqueue(self, btrcWebDomEventIntData()); }
+				if (menuSession != null) { menuSession.enqueue(self, event.intData); }
 				continue;
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_MENU_DISMISSED) {
@@ -1015,7 +988,7 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 				continue;
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_VIEW) {
-				self.routeComposite(WebViewEvent(targetId, btrcWebDomEventIntData(), btrcWebDomEventButton(), btrcWebDomEventKey(), btrcWebDomEventX(), btrcWebDomEventY(), btrcWebDomEventModifiers() != 0, Strings.copy((char*)btrcWebDomEventText())));
+				self.routeComposite(WebViewEvent(targetId, event.intData, event.button, event.keyCode, event.x, event.y, event.modifiers != 0, event.text));
 				continue;
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_FILE_PICKER_DONE) {
@@ -1028,7 +1001,7 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_RESIZE) {
 				var window = self.findWindow(targetId);
-				if (window != null) { window.handleResize(btrcWebDomEventX(), btrcWebDomEventY()); }
+				if (window != null) { window.handleResize(event.x, event.y); }
 				continue;
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_LIVE_RESIZE_START || kind == BTRC_WEB_DOM_EVENT_LIVE_RESIZE_END) {
@@ -1048,26 +1021,26 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_WINDOW_MODE_CHANGED) {
 				var window = self.windowOfElement(targetId);
-				if (window != null) { window.handleModeChanged(btrcWebDomEventIntData(), btrcWebDomEventButton() != 0, btrcWebDomEventKey()); }
+				if (window != null) { window.handleModeChanged(event.intData, event.button != 0, event.keyCode); }
 				continue;
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_POINTER_MOTION_RELATIVE) {
 				var window = self.windowOfElement(targetId);
-				if (window != null) { window.handlePointerMotion(btrcWebDomEventDeltaX(), btrcWebDomEventDeltaY(), (unsigned long long)btrcWebDomEventTimestampNs()); }
+				if (window != null) { window.handlePointerMotion(event.deltaX, event.deltaY, (unsigned long long)event.timestampNs); }
 				continue;
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_DISPLAY_FRAME) {
 				var window = self.findWindow(targetId);
 				if (window != null) {
-					var frame = DisplayFrameEvent((unsigned long long)btrcWebDomEventTimestampNs(), (unsigned long long)btrcWebDomEventTargetTimestampNs(), btrcWebDomEventIntData(), btrcWebDomEventValue(), (unsigned long long)btrcWebDomEventSequence());
+					var frame = DisplayFrameEvent((unsigned long long)event.timestampNs, (unsigned long long)event.targetTimestampNs, event.intData, event.value, (unsigned long long)event.sequence);
 					window.handleDisplayFrame(frame);
 				}
 				continue;
 			}
 			if (kind == BTRC_WEB_DOM_EVENT_KEY_DOWN || kind == BTRC_WEB_DOM_EVENT_KEY_UP) {
-				int rawKey = btrcWebDomEventKey();
-				int rawMods = btrcWebDomEventModifiers();
-				if (kind == BTRC_WEB_DOM_EVENT_KEY_DOWN && btrcWebDomMenuTriggerShortcut(rawKey, rawMods)) {
+				int rawKey = event.keyCode;
+				int rawMods = event.modifiers;
+				if (kind == BTRC_WEB_DOM_EVENT_KEY_DOWN && WebMenus.shared().triggerShortcut(rawKey, rawMods)) {
 					continue;
 				}
 				var window = self.findWindow(targetId);
@@ -1075,7 +1048,7 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 					var action = kind == BTRC_WEB_DOM_EVENT_KEY_DOWN ? APP_KEY_PRESSED : APP_KEY_RELEASED;
 					var keyEvent = AppKeyboardEvent(action, self.decodeKeyCode(rawKey), self.decodeModifiers(rawMods));
 					if (!window.handleKey(keyEvent) && action == APP_KEY_PRESSED) {
-						var ctxAction = self._contextDispatcher.feedKeyboard(keyEvent, window.contentWidth() * 0.5, window.contentHeight() * 0.5, (unsigned long long)btrcWebDomMonotonicNowNs());
+						var ctxAction = self._contextDispatcher.feedKeyboard(keyEvent, window.contentWidth() * 0.5, window.contentHeight() * 0.5, (unsigned long long)WebPage.nowNs());
 						if (ctxAction != null) {
 							var ctxView = self._lastPointerViewId > 0 ? WebDomView.findById(self._lastPointerViewId) : null;
 							if (ctxView == null) {
@@ -1095,51 +1068,51 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 			if ((kind == BTRC_WEB_DOM_EVENT_INPUT || kind == BTRC_WEB_DOM_EVENT_COMMIT || kind == BTRC_WEB_DOM_EVENT_CANCEL ||
 				kind == BTRC_WEB_DOM_EVENT_SLIDER_INPUT || kind == BTRC_WEB_DOM_EVENT_SLIDER_COMMIT ||
 				kind == BTRC_WEB_DOM_EVENT_SLIDER_RESET || kind == BTRC_WEB_DOM_EVENT_SELECT_CHANGE) &&
-				!view.acceptsInput((unsigned long long)btrcWebDomEventTimestampNs())) { continue; }
+				!view.acceptsInput((unsigned long long)event.timestampNs)) { continue; }
 			if (kind == BTRC_WEB_DOM_EVENT_CLICK) {
 				view.dispatchClick();
 			} else if (kind == BTRC_WEB_DOM_EVENT_INPUT) {
-				view.dispatchTextInput(Strings.copy((char*)btrcWebDomEventText()));
+				view.dispatchTextInput(event.text);
 			} else if (kind == BTRC_WEB_DOM_EVENT_COMMIT) {
-				view.dispatchTextCommit(Strings.copy((char*)btrcWebDomEventText()));
+				view.dispatchTextCommit(event.text);
 			} else if (kind == BTRC_WEB_DOM_EVENT_CANCEL) {
 				view.dispatchTextCancel();
 			} else if (kind == BTRC_WEB_DOM_EVENT_SLIDER_INPUT) {
-				view.dispatchSliderInput(btrcWebDomEventValue(), btrcWebDomEventIntData() != 0);
+				view.dispatchSliderInput(event.value, event.intData != 0);
 			} else if (kind == BTRC_WEB_DOM_EVENT_SLIDER_COMMIT) {
-				view.dispatchSliderCommit(btrcWebDomEventValue());
+				view.dispatchSliderCommit(event.value);
 			} else if (kind == BTRC_WEB_DOM_EVENT_SLIDER_RESET) {
 				view.dispatchSliderReset();
 			} else if (kind == BTRC_WEB_DOM_EVENT_SELECT_CHANGE) {
-				view.dispatchSelectChange(btrcWebDomEventIntData());
+				view.dispatchSelectChange(event.intData);
 			} else if (kind == BTRC_WEB_DOM_EVENT_SCROLL) {
-				view.dispatchScrollOffset(btrcWebDomEventX(), btrcWebDomEventY());
+				view.dispatchScrollOffset(event.x, event.y);
 			} else if (kind == BTRC_WEB_DOM_EVENT_WEB_MESSAGE) {
-				view.dispatchWebMessage(Strings.copy((char*)btrcWebDomEventText()));
+				view.dispatchWebMessage(event.text);
 			} else if (kind == BTRC_WEB_DOM_EVENT_FRAME_AVAILABLE) {
 				view.dispatchFrameAvailable();
 			} else if (kind == BTRC_WEB_DOM_EVENT_WEB_NAVIGATION) {
-				view.dispatchWebNavigation(Strings.copy((char*)btrcWebDomEventText()), btrcWebDomEventIntData());
+				view.dispatchWebNavigation(event.text, event.intData);
 			} else if (kind == BTRC_WEB_DOM_EVENT_WHEEL) {
-				bool precise = btrcWebDomEventIntData() != 0;
-				var scrollEvent = AppScrollEvent(btrcWebDomEventDeltaX(), btrcWebDomEventDeltaY(), btrcWebDomEventX(), btrcWebDomEventY(), precise, APP_SCROLL_CHANGED, APP_SCROLL_NONE, self.decodeModifiers(btrcWebDomEventModifiers()));
+				bool precise = event.intData != 0;
+				var scrollEvent = AppScrollEvent(event.deltaX, event.deltaY, event.x, event.y, precise, APP_SCROLL_CHANGED, APP_SCROLL_NONE, self.decodeModifiers(event.modifiers));
 				view.dispatchScroll(scrollEvent);
 			} else if (kind == BTRC_WEB_DOM_EVENT_MAGNIFY) {
-				var magnifyEvent = AppMagnifyEvent(btrcWebDomEventValue(), btrcWebDomEventX(), btrcWebDomEventY(), self.decodeGesturePhase(btrcWebDomEventIntData()), self.decodeModifiers(btrcWebDomEventModifiers()));
+				var magnifyEvent = AppMagnifyEvent(event.value, event.x, event.y, self.decodeGesturePhase(event.intData), self.decodeModifiers(event.modifiers));
 				view.dispatchMagnify(magnifyEvent);
 			} else if (kind == BTRC_WEB_DOM_EVENT_TOUCH) {
-				double surfaceW = btrcWebDomEventX();
-				double surfaceH = btrcWebDomEventY();
-				var touches = self.decodeTouches(Strings.copy((char*)btrcWebDomEventText()), surfaceW, surfaceH);
-				var mods = self.decodeModifiers(btrcWebDomEventModifiers());
-				var touchEvent = AppTouchEvent(btrcWebDomEventValue(), touches, surfaceW, surfaceH, mods);
+				double surfaceW = event.x;
+				double surfaceH = event.y;
+				var touches = self.decodeTouches(event.text, surfaceW, surfaceH);
+				var mods = self.decodeModifiers(event.modifiers);
+				var touchEvent = AppTouchEvent(event.value, touches, surfaceW, surfaceH, mods);
 				if (view.hasContextActionHandler()) {
 					if (self._longPressViewId != 0 && self._longPressViewId != targetId) {
 						self._contextDispatcher.reset();
 						self._longPressConsumedTouch = false;
 					}
 					self._longPressViewId = targetId;
-					double nowSec = (double)btrcWebDomMonotonicNowNs() / 1000000000.0;
+					double nowSec = (double)WebPage.nowNs() / 1000000000.0;
 					var synced = AppTouchEvent(nowSec, touches, surfaceW, surfaceH, mods);
 					var ctxAction = self._contextDispatcher.feedTouch(synced);
 					if (ctxAction != null && view.dispatchContextAction(ctxAction)) {
@@ -1157,10 +1130,10 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 				else if (kind == BTRC_WEB_DOM_EVENT_POINTER_UP) { action = APP_POINTER_RELEASED; }
 				else if (kind == BTRC_WEB_DOM_EVENT_POINTER_ENTER) { action = APP_POINTER_ENTERED; }
 				else if (kind == BTRC_WEB_DOM_EVENT_POINTER_LEAVE) { action = APP_POINTER_EXITED; }
-				unsigned long long ts = (unsigned long long)btrcWebDomEventTimestampNs();
-				if (ts == 0ULL) { ts = (unsigned long long)btrcWebDomMonotonicNowNs(); }
-				bool isDirectTouch = btrcWebDomEventIntData() != 0;
-				var pointerEvent = AppPointerEvent(action, self.decodeButton(btrcWebDomEventButton()), btrcWebDomEventX(), btrcWebDomEventY(), self.decodeModifiers(btrcWebDomEventModifiers()), 1, ts, isDirectTouch);
+				unsigned long long ts = (unsigned long long)event.timestampNs;
+				if (ts == 0ULL) { ts = (unsigned long long)WebPage.nowNs(); }
+				bool isDirectTouch = event.intData != 0;
+				var pointerEvent = AppPointerEvent(action, self.decodeButton(event.button), event.x, event.y, self.decodeModifiers(event.modifiers), 1, ts, isDirectTouch);
 				self._lastPointerViewId = targetId;
 				var ctxAction = self._contextDispatcher.feedPointer(pointerEvent);
 				if (self._longPressConsumedTouch && isDirectTouch && action == APP_POINTER_RELEASED) {
@@ -1178,7 +1151,6 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 	/// Executes one nonblocking UI turn: DOM events, publisher deliveries and scheduled work.
 	public void serviceTurn() {
 		if (self._closed) { return; }
-		btrcWebUiDrainDestructors(64);
 		self.drainEvents();
 		WebAccessibilityHost.pump();
 		WebTextInputHost.pump();
@@ -1186,14 +1158,13 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 		for publisher in self._publishers {
 			if (publisher.isOpen() && publisher.pending()) { publisher.deliverOne(); }
 		}
-		unsigned long long now = (unsigned long long)btrcWebDomMonotonicNowNs();
+		unsigned long long now = (unsigned long long)WebPage.nowNs();
 		self.pollLongPress(now);
 		self._scheduler.beginRound();
 		for (int step = 0; step < 64; step++) {
 			if (!self._scheduler.runOne(now)) { break; }
 		}
 		self._retiring.drain();
-		btrcWebUiDrainDestructors(64);
 		self.updateDeadline();
 	}
 
@@ -1233,18 +1204,23 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 		return deadline > now ? (double)(deadline - now) / 1000000.0 : 0.0;
 	}
 
+	/* Sets the page's wake timer; a negative delay clears it. */
+	private void scheduleWake(double delayMs) {
+		if (WebPage.initialized()) { WebPage.shared().scheduleWakeAt(delayMs); }
+	}
+
 	private void updateDeadline() {
 		if (self._closed) {
-			btrcWebDomScheduleWakeAt(-1.0);
+			self.scheduleWake(-1.0);
 			return;
 		}
 		unsigned long long deadline = self.nextDeadline();
 		if (deadline == 0ULL) {
-			btrcWebDomScheduleWakeAt(-1.0);
+			self.scheduleWake(-1.0);
 		} else {
-			unsigned long long now = (unsigned long long)btrcWebDomMonotonicNowNs();
+			unsigned long long now = (unsigned long long)WebPage.nowNs();
 			double delayMs = deadline > now ? (double)(deadline - now) / 1000000.0 : 0.0;
-			btrcWebDomScheduleWakeAt(delayMs);
+			self.scheduleWake(delayMs);
 		}
 		var host = self._host;
 		if (host != null) { host.scheduleTurn(deadline); }
@@ -1267,7 +1243,7 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 	public void retireScope(CallbackScope scope) {
 		self._retiring.retire(scope);
 		if (!self._closed) {
-			btrcWebDomRequestWake();
+			self._wake.requestTurn();
 			var host = self._host;
 			if (host != null) { host.requestTurn(); }
 		}
@@ -1279,22 +1255,22 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 		return self._clipboard;
 	}
 
-	/// Writes UTF-8 text to the browser clipboard bridge.
+	/// Copies text to the page's clipboard.
 	public bool clipboardWrite(string text) {
 		self.requireOpen();
-		return btrcWebDomClipboardWrite(text == null ? "" : text);
+		return WebEditing.shared().write(text == null ? "" : text);
 	}
 
-	/// Reads cached UTF-8 text from the browser clipboard bridge.
+	/// The text the program last copied.
 	public string clipboardRead() {
 		self.requireOpen();
-		return Strings.copy((char*)btrcWebDomClipboardRead());
+		return WebEditing.shared().read();
 	}
 
-	/// Executes a standard edit responder action (`1=Cut, 2=Copy, 3=Paste, 4=SelectAll`) on the focused input.
+	/// Runs a standard edit (`1=Cut, 2=Copy, 3=Paste, 4=SelectAll`) on the focused element.
 	public bool performStandardEdit(int action) {
 		self.requireOpen();
-		return btrcWebDomPerformStandardEdit(action);
+		return WebEditing.shared().perform(action);
 	}
 
 	/// Starts a non-blocking browser file picker and delivers its completion on a subsequent UI turn.
@@ -1302,8 +1278,7 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 		self.requireOpen();
 		if (request == null || !request.isValid()) { throw "Invalid file picker request"; }
 		if (handler == null || owner == null) { throw "Async file picker requires a handler and callback scope"; }
-		int requestId = btrcWebDomChooseFileAsync((int)request.mode, request.title, request.initialDirectory == null ? "" : request.initialDirectory, request.defaultName == null ? "" : request.defaultName, request.encodedFilters(), request.canCreateDirectories);
-		if (requestId <= 0) { throw "Browser file picker could not allocate async request"; }
+		int requestId = WebPickers.shared().choose((int)request.mode, request.defaultName ?? "", request.encodedFilters(), true);
 		var session = WebFilePickerSession(requestId, handler, owner);
 		self._filePickerSessions.push(session);
 		return session;
@@ -1314,8 +1289,7 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 		self.requireOpen();
 		if (request == null || !request.isValid()) { throw "Invalid directory picker request"; }
 		if (handler == null || owner == null) { throw "Async directory picker requires a handler and callback scope"; }
-		int requestId = btrcWebDomChooseDirectoryAsync(request.title, request.initialDirectory == null ? "" : request.initialDirectory);
-		if (requestId <= 0) { throw "Browser directory picker could not allocate async request"; }
+		int requestId = WebPickers.shared().choose((int)FILE_PICKER_OPEN_DIRECTORY, "", "", true);
 		var session = WebDirectoryPickerSession(requestId, handler, owner);
 		self._dirPickerSessions.push(session);
 		return session;
@@ -1335,12 +1309,12 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 	/// Schedules UI work after a delay in seconds with suspension and replacement policy.
 	public ICallbackRegistration? schedule(IApplicationWork work, double delaySeconds, WorkSuspensionPolicy policy, long long replacementKey) {
 		self.requireOpen();
-		unsigned long long now = (unsigned long long)btrcWebDomMonotonicNowNs();
+		unsigned long long now = (unsigned long long)WebPage.nowNs();
 		var registration = self._scheduler.schedule(work, now, delaySeconds, policy, replacementKey);
 		if (registration != null) {
 			self.updateDeadline();
 			if (delaySeconds <= 0.0 || self._scheduler.runnable(now)) {
-				btrcWebDomRequestWake();
+				self._wake.requestTurn();
 				var host = self._host;
 				if (host != null) { host.requestTurn(); }
 			}
@@ -1501,7 +1475,7 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 	/// Reports the keyboard modifier flags currently observed by the browser DOM.
 	public AppKeyModifiers modifierState() {
 		self.requireOpen();
-		return self.decodeModifiers(btrcWebDomModifierState());
+		return self.decodeModifiers(WebPage.shared().modifiers());
 	}
 
 	/// Sets the application display name used in document metadata and the DOM menu bar.
@@ -1588,9 +1562,10 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 		UITelemetry.configureFromEnvironment();
 		self._running = true;
 		try {
-			while (!self._quitRequested && !self._closed && !btrcWebDomQuitRequested()) {
+			var page = WebPage.shared();
+			while (!self._quitRequested && !self._closed && !page.quitRequested()) {
 				self.serviceTurn();
-				unsigned long long now = (unsigned long long)btrcWebDomMonotonicNowNs();
+				unsigned long long now = (unsigned long long)WebPage.nowNs();
 				bool hasWork = self._scheduler.runnable(now);
 				if (!hasWork) {
 					for publisher in self._publishers {
@@ -1600,11 +1575,9 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 				/* The page's events and animation frames reach the program
 				 * only while the browser has the thread, so every turn gives
 				 * it back: until the next event or deadline when there is
-				 * nothing to do, and for one browser task otherwise. The host
-				 * build has no browser and nothing can arrive, so the loop
-				 * ends once it is idle. */
+				 * nothing to do, and for one browser task otherwise. */
 				double timeoutMs = hasWork ? 0.0 : self.idleTimeoutMs(now);
-				if (!btrcWebDomWaitForEvents(timeoutMs) && !hasWork) { break; }
+				page.waitForEvents(timeoutMs);
 			}
 		} finally {
 			self._running = false;
@@ -1616,7 +1589,7 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 	public void requestQuit() {
 		self._quitRequested = true;
 		UITelemetry.finishApplicationSession();
-		btrcWebDomRequestQuit();
+		if (WebPage.initialized()) { WebPage.shared().requestQuit(); }
 	}
 
 	/// Closes all windows, menus, pickers, publishers, scheduler entries and browser DOM state.
@@ -1624,7 +1597,7 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 		if (self._closed) { return self.pollClose(); }
 		self._closed = true;
 		self._quitRequested = true;
-		btrcWebDomScheduleWakeAt(-1.0);
+		self.scheduleWake(-1.0);
 		UITelemetry.finishApplicationSession();
 		var driverHost = self._driverHost;
 		self._driverHost = null;
@@ -1651,11 +1624,12 @@ class WebApplication implements IApplication, ISearchFieldProvider, IWebApplicat
 		self._publishers.clear();
 		self._scheduler.close();
 		self._host = null;
-		btrcWebUiDrainDestructors(1024);
-		btrc_clear_ui_destructor_dispatcher();
 		UITelemetryBridgeSlot.set(null);
+		WebTelemetrySink.install(null);
 		WebDomView.clearRegistry();
-		btrcWebDomShutdown();
+		WebPickers.shared().shutdown();
+		WebMenus.shared().shutdown();
+		WebPage.shutdown();
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}
 
@@ -1725,9 +1699,9 @@ class GUIProvider {
 	/// Browser controls use the column's CSS box directly.
 	class void arrangeFormControl(IView view, double x, double y, double width, double height) { view.arrange(x, y, width, height); }
 
-	/// Initializes the browser DOM bridge and creates a `WebApplication`.
+	/// Sets up the page and creates a `WebApplication`.
 	class IApplication createApplication(int workCapacity) {
-		if (!btrcWebDomInit()) { throw "Cannot initialize browser DOM provider"; }
+		if (!WebPage.init()) { throw "Cannot initialize browser DOM provider"; }
 		return WebApplication(workCapacity);
 	}
 
@@ -1787,8 +1761,7 @@ class GUIProvider {
 			return;
 		}
 		string family = "";
-		double widths[4];
-		double* check = null;
+		bool check = false;
 		IWebTextFace? face = null;
 		if (!source.isSystem()) {
 			face = (IWebTextFace?)run.fontState;
@@ -1797,24 +1770,16 @@ class GUIProvider {
 				run.fontState = face;
 			}
 			family = face.family();
-			if (face.needsCheck(run)) { check = &widths[0]; }
+			check = face.needsCheck(run);
 		}
-		int width = 0;
-		int height = 0;
-		unsigned char* pixels = btrcWebDomRasterizeText(run.text(), family, (double)run.fontSize(), run.weight(), run.lineHeight(), &width, &height, check);
-		if (pixels == null || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
-			if (pixels != null) { btrcWebDomFreePixels(pixels); }
+		var drawn = WebTextRaster.draw(run.text(), family, (double)run.fontSize(), run.weight(), run.lineHeight(), check);
+		var image = drawn.image;
+		if (image == null || image.width <= 0 || image.height <= 0 || image.width > 4096 || image.height > 4096) {
 			if (face != null) { throw "Browser cannot render font: " + source.family(); }
 			throw "Browser DOM text rasterization failed";
 		}
-		try {
-			if (face != null && check != null) { face.verify(run.weight(), widths[0], widths[1], widths[2], widths[3]); }
-			var image = Image(width, height);
-			memcpy(image.data, pixels, (size_t)width * (size_t)height * (size_t)4);
-			request.complete(image);
-		} finally {
-			btrcWebDomFreePixels(pixels);
-		}
+		if (face != null && check) { face.verify(run.weight(), drawn.mono, drawn.namedMono, drawn.serif, drawn.namedSerif); }
+		request.complete(image);
 	}
 
 	/// Composites a browser DOM view subtree and optional GPU readback layers onto a 2D `<canvas>` and returns RGBA pixels.
@@ -1831,31 +1796,22 @@ class GUIProvider {
 			gpu.requireOpen();
 			if (!webRoot.containsElement(gpu.elementId())) { throw "Capture layer is outside the capture root"; }
 		}
-		btrcWebDomCaptureClearLayers();
+		WebCapture.clearLayers();
 		try {
 			for layer in layers {
 				var gpu = (IWebDomView?)layer.view;
 				var layerPixels = layer.pixels;
-				if (gpu != null && layerPixels != null && !layerPixels.isEmpty() && layerPixels.data != null) {
-					btrcWebDomCaptureSetLayerRGBA(gpu.elementId(), layerPixels.width, layerPixels.height, layerPixels.data);
+				if (gpu != null && layerPixels != null && !layerPixels.isEmpty()) {
+					WebCapture.setLayer(gpu.elementId(), layerPixels);
 				}
 			}
-			int width = 0;
-			int height = 0;
-			unsigned char* pixels = btrcWebDomCaptureElement(webRoot.elementId(), &width, &height);
-			if (pixels == null || width <= 0 || height <= 0 || width > 4096 || height > 4096) {
-				if (pixels != null) { btrcWebDomFreePixels(pixels); }
+			var image = WebCapture.element(webRoot.elementId());
+			if (image == null || image.width <= 0 || image.height <= 0 || image.width > 4096 || image.height > 4096) {
 				throw "Browser DOM view capture failed";
 			}
-			try {
-				var image = Image(width, height);
-				memcpy(image.data, pixels, (size_t)width * (size_t)height * (size_t)4);
-				return image;
-			} finally {
-				btrcWebDomFreePixels(pixels);
-			}
+			return image;
 		} finally {
-			btrcWebDomCaptureClearLayers();
+			WebCapture.clearLayers();
 		}
 	}
 }

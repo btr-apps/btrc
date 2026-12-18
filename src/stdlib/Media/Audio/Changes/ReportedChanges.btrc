@@ -1,0 +1,132 @@
+/* Device-change reports for one AudioDeviceWatcher thread.
+ *
+ * Each watcher registers its own system listeners while it watches, so there
+ * is no process-wide count, lock or registration to share between watchers.
+ * The system calls a listener on a thread of its own; the listener only moves
+ * the watcher's signal on. The watcher's thread registers, waits and cancels,
+ * so the callback scope never leaves the thread that created it.
+ */
+
+import Library.Core.Time.Timer;
+import Library.Interop.Callback;
+import Library.Media.Audio.AudioDevice;
+import Library.System.Concurrency.WakeSignal;
+
+/// A watcher's reports: listeners call `report` from any thread, and the
+/// watcher waits for the generation to move past the one it last saw.
+class AudioChangeSignal {
+	private WakeSignal _wake = WakeSignal();
+
+	public AudioChangeSignal() {}
+
+	/// Counts one report and wakes the watcher. Never waits for the watcher;
+	/// it takes the signal's lock only while the watcher is parked.
+	public void report() { self._wake.notify(); }
+
+	/// The number of reports so far. Wraps; compare for equality only.
+	public int generation() { return self._wake.generation; }
+
+	/// Waits until the generation differs from `seen` or the deadline passes.
+	/// A spurious or early wake never restarts the original timeout.
+	///
+	/// @returns the generation when the wait ended
+	public int awaitPast(int seen, long long deadline) {
+		while (self._wake.generation == seen) {
+			long long remaining = MonotonicClock.remaining(deadline);
+			if (remaining <= 0LL) { break; }
+			int slice = remaining > 2147483647LL ? 2147483647 : (int)remaining;
+			self._wake.parkFor(seen, slice);
+		}
+		return self._wake.generation;
+	}
+
+	public void close() { self._wake.close(); }
+}
+
+/// What a platform registers for one watcher.
+interface IAudioChangeSource {
+	/// Registers the system listeners in `scope`, each calling
+	/// `signal.report()` on every change.
+	///
+	/// @returns false when the platform cannot report; the scope may still
+	/// hold registrations made before the failure
+	bool register(AudioChangeSignal signal, CallbackScope scope);
+}
+
+/// The changes of a platform that reports through `IAudioChangeSource`.
+class ReportedAudioDeviceChanges implements IAudioDeviceChanges {
+	private IAudioChangeSource _source;
+	private AudioChangeSignal _signal = AudioChangeSignal();
+	private CallbackScope? _scope = null;
+	private Vector<CallbackScope> _retired = [];
+	private int _seen = 0;
+	private bool _watching = false;
+
+	public ReportedAudioDeviceChanges(IAudioChangeSource source) { self._source = source; }
+
+	/// Registers this watcher's listeners. The generation is read first, so
+	/// a report delivered during registration is not lost.
+	public bool watchChanges() {
+		if (self._watching) { return false; }
+		self._watching = true;
+		self._seen = self._signal.generation();
+		var scope = CallbackScope();
+		self._scope = scope;
+		bool reported = false;
+		try {
+			reported = self._source.register(self._signal, scope);
+		} catch (string error) {
+			reported = false;
+		}
+		return reported;
+	}
+
+	public bool awaitChange(int timeoutMillis) {
+		if (!self._watching) { return false; }
+		int generation = self._signal.generation();
+		if (generation == self._seen && timeoutMillis > 0) {
+			generation = self._signal.awaitPast(self._seen, MonotonicClock.deadlineAfter((long long)timeoutMillis));
+		}
+		if (generation == self._seen) { return false; }
+		self._seen = generation;
+		return true;
+	}
+
+	/// Unregisters and drains the listeners. A listener still running on the
+	/// system's thread keeps its scope alive until it returns; such a scope
+	/// is retired here and finished by a later unwatch or by destruction.
+	public void unwatchChanges() {
+		if (!self._watching) { return; }
+		self._watching = false;
+		var scope = self._scope;
+		self._scope = null;
+		if (scope != null) { self._retired.push(scope); }
+		self.finishRetired(1000);
+	}
+
+	private void finishRetired(int attempts) {
+		for (int attempt = 0; attempt < attempts && self._retired.length > 0; attempt++) {
+			int index = 0;
+			while (index < self._retired.length) {
+				var state = self._retired.get(index).cancel();
+				if (state == CALLBACK_CANCELLATION_COMPLETE) { self._retired.remove(index); continue; }
+				index++;
+			}
+			if (self._retired.length > 0) { Timer.sleepMillis(1); }
+		}
+	}
+
+	public void __del__() {
+		self.unwatchChanges();
+		self.finishRetired(5000);
+	}
+}
+
+/// Gives every watcher its own reports from one platform source.
+class ReportedAudioDeviceFeed implements IAudioDeviceChangeFeed {
+	private IAudioChangeSource _source;
+
+	public ReportedAudioDeviceFeed(IAudioChangeSource source) { self._source = source; }
+
+	public IAudioDeviceChanges subscribe() { return ReportedAudioDeviceChanges(self._source); }
+}

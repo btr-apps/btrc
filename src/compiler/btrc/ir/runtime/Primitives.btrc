@@ -1,0 +1,203 @@
+//! Typed runtime primitives for compiler-owned runtime providers.
+//!
+//! A runtime provider is a `--bootstrap-runtime` source under the SDK
+//! runtime root. It may name ObjectRef, TypeRef, FieldSlot, NativeBlock,
+//! CallbackRef and ThreadLocal, and no raw pointer. No other source can name
+//! them. Each operation lowers to one call of a C name from
+//! src/language/intrinsic_effects.toml, stamped with the Receiver.member
+//! provenance the bootstrap checker certifies. The hosted C bodies are the
+//! __btrc_runtime_primitives catalog helper. This file mirrors
+//! src/compiler/python/runtime/primitives.py row for row.
+
+import ../../generated/ast/Node.btrc;
+import ../Model.btrc;
+import ./Catalog.btrc;
+
+/* One typed operation. Spellings use T for a record view and P for a
+ * ThreadLocal payload. */
+class RuntimePrimitiveMember {
+	public string receiver;
+	public string name;
+	public Vector<string> parameters;
+	public string result;
+	/* The C form takes the receiver's address so it can replace the handle. */
+	public bool address;
+	public bool isStatic;
+
+	public RuntimePrimitiveMember(string receiver, string name, Vector<string> parameters, string result, bool address = false, bool isStatic = false) {
+		self.receiver = receiver;
+		self.name = name;
+		self.parameters = parameters;
+		self.result = result;
+		self.address = address;
+		self.isStatic = isStatic;
+	}
+
+	public string provenance() { return self.receiver + "." + self.name; }
+}
+
+class RuntimePrimitives {
+	class string privilege(string name) { return "Runtime primitive '" + name + "' is reserved for compiler runtime providers"; }
+	class string redeclared(string name) { return "Cannot redeclare runtime primitive '" + name + "'"; }
+	class string callbackSpelling() { return "Runtime providers spell C callbacks as CallbackRef<R, ...>"; }
+	class string threadLocalPlacement() { return "ThreadLocal<T> is only valid as the type of a file-scope variable"; }
+	class string threadLocalPayload() { return "ThreadLocal<T> payload must be a scalar, enum or runtime handle"; }
+	class string viewGeneric() { return "NativeBlock.view<T>() requires exactly one record type argument"; }
+
+	class bool isHandle(string base) { return base == "ObjectRef" || base == "TypeRef" || base == "FieldSlot" || base == "NativeBlock"; }
+
+	class bool isType(string base) { return RuntimePrimitives.isHandle(base) || base == "CallbackRef" || base == "ThreadLocal"; }
+
+	/* One C word per handle. ABI: these are the spellings the runtime's
+	 * native callers already pass, so a provider signature needs no adapter. */
+	class string handleSpelling(string base) {
+		if (base == "ObjectRef") { return "void*"; }
+		if (base == "TypeRef") { return "const __btrc_arc_type*"; }
+		if (base == "FieldSlot") { return "__btrc_rt_field_slot"; }
+		if (base == "NativeBlock") { return "uint8_t*"; }
+		return "";
+	}
+
+	class RuntimePrimitiveMember? member(string receiver, string name) {
+		Vector<string> none = [];
+		if (receiver == "ObjectRef") {
+			// The header type pointer, or null before a constructor installs one.
+			if (name == "typeRef") { return RuntimePrimitiveMember(receiver, name, none, "TypeRef?"); }
+			// Hashing and ordering only. It never reconstructs a reference.
+			if (name == "identity") { return RuntimePrimitiveMember(receiver, name, none, "uintptr_t"); }
+			// Header atomics in place: rc, edge_rc and state.
+			if (name == "strong" || name == "edges" || name == "flags") { return RuntimePrimitiveMember(receiver, name, none, "Atomic<int>"); }
+			return null;
+		}
+		if (receiver == "TypeRef") {
+			if (name == "isLeaf" || name == "traces" || name == "destroys" || name == "hooks") { return RuntimePrimitiveMember(receiver, name, none, "bool"); }
+			if (name == "destroy" || name == "hook") { return RuntimePrimitiveMember(receiver, name, ["ObjectRef"], "void"); }
+			if (name == "interfaceCount") { return RuntimePrimitiveMember(receiver, name, none, "size_t"); }
+			if (name == "identity") { return RuntimePrimitiveMember(receiver, name, none, "uintptr_t"); }
+			return null;
+		}
+		if (receiver == "FieldSlot") {
+			if (name == "load") { return RuntimePrimitiveMember(receiver, name, none, "ObjectRef?"); }
+			if (name == "exchange") { return RuntimePrimitiveMember(receiver, name, ["ObjectRef?", "ObjectRef?"], "ObjectRef?"); }
+			if (name == "identity") { return RuntimePrimitiveMember(receiver, name, none, "uintptr_t"); }
+			if (name == "offset") { return RuntimePrimitiveMember(receiver, name, ["ObjectRef"], "size_t"); }
+			return null;
+		}
+		if (receiver == "NativeBlock") {
+			if (name == "allocate") { return RuntimePrimitiveMember(receiver, name, ["size_t", "size_t"], "NativeBlock?", false, true); }
+			if (name == "size") { return RuntimePrimitiveMember(receiver, name, none, "size_t"); }
+			if (name == "bytes") { return RuntimePrimitiveMember(receiver, name, none, "Span<uint8_t>"); }
+			if (name == "resize") { return RuntimePrimitiveMember(receiver, name, ["size_t"], "bool", true); }
+			if (name == "release") { return RuntimePrimitiveMember(receiver, name, none, "void", true); }
+			if (name == "view") { return RuntimePrimitiveMember(receiver, name, none, "T"); }
+			return null;
+		}
+		if (receiver == "ThreadLocal") {
+			if (name == "get") { return RuntimePrimitiveMember(receiver, name, none, "P"); }
+			if (name == "set") { return RuntimePrimitiveMember(receiver, name, ["P"], "void"); }
+		}
+		return null;
+	}
+
+	/* The primitive a receiver value names, or "" for every other value. */
+	class string receiverBase(Node? t) {
+		if (t == null || t.isArray || !RuntimePrimitives.isType(t.base)) { return ""; }
+		if (t.pointerDepth != (t.isNullable ? 1 : 0)) { return ""; }
+		if (t.base == "ThreadLocal" && t.genericArgs().length != 1) { return ""; }
+		if (t.base == "CallbackRef") { return ""; }
+		return t.base;
+	}
+
+	/* A placeholder for a member the receiver lacks; its name is empty. */
+	class RuntimePrimitiveMember unknown(string receiver) {
+		Vector<string> none = [];
+		return RuntimePrimitiveMember(receiver, "", none, "");
+	}
+
+	/* `NativeBlock.member(...)` named through the type itself. Null unless
+	 * the callee spells it and no local shadows it; unknown() for a member
+	 * that isn't static. */
+	class RuntimePrimitiveMember? staticCall(Node? callee, bool shadowed) {
+		if (callee == null || callee.kind != NK_FIELD_ACCESS_EXPR || shadowed) { return null; }
+		Node? receiver = callee.obj;
+		if (receiver == null || receiver.kind != NK_IDENTIFIER || receiver.name != "NativeBlock") { return null; }
+		RuntimePrimitiveMember? found = RuntimePrimitives.member("NativeBlock", callee.field);
+		return found != null && found.isStatic ? found : RuntimePrimitives.unknown("NativeBlock");
+	}
+
+	/* `value.member(...)` on a primitive receiver. Null for every other
+	 * receiver; unknown() for a member the primitive lacks. */
+	class RuntimePrimitiveMember? instanceCall(Node? callee, Node? receiverType) {
+		string base = RuntimePrimitives.receiverBase(receiverType);
+		if (callee == null || base == "") { return null; }
+		RuntimePrimitiveMember? found = RuntimePrimitives.member(base, callee.field);
+		return found != null && !found.isStatic ? found : RuntimePrimitives.unknown(base);
+	}
+
+	/* `NativeBlock.allocate(...)` with the primitive, not a local or program
+	 * type, as receiver. The caller decides `shadowed`. */
+	class bool staticAllocation(Node? callee, bool shadowed) {
+		if (callee == null || callee.kind != NK_FIELD_ACCESS_EXPR || callee.field != "allocate") { return false; }
+		Node? receiver = callee.obj;
+		return receiver != null && receiver.kind == NK_IDENTIFIER && receiver.name == "NativeBlock" && !shadowed;
+	}
+
+	class Node typeNamed(string base) {
+		Node t = Node();
+		t.kind = NK_TYPE_EXPR;
+		t.base = base;
+		return t;
+	}
+
+	/* Build the semantic type of one table spelling. */
+	class Node spelled(string spelling, Node? receiver, Node? view) {
+		if (spelling == "T") {
+			if (view == null) { throw "internal compiler error: a record view needs its type"; }
+			return view;
+		}
+		if (spelling == "P") {
+			if (receiver == null || receiver.genericArgs().length == 0) { throw "internal compiler error: a thread-local needs its payload"; }
+			return receiver.genericArgs().get(0);
+		}
+		bool nullable = spelling.endsWith("?");
+		string base = nullable ? spelling.substring(0, spelling.length - 1) : spelling;
+		Node t = RuntimePrimitives.typeNamed(base);
+		int open = base.indexOf("<");
+		if (open >= 0) {
+			t.base = base.substring(0, open);
+			t.genericArgsMut().push(RuntimePrimitives.typeNamed(base.substring(open + 1, base.length - 1)));
+		}
+		if (nullable) {
+			t.pointerDepth = 1;
+			t.isNullable = true;
+		}
+		return t;
+	}
+
+	class Vector<Node> parameterTypes(RuntimePrimitiveMember found, Node? receiver) {
+		Vector<Node> types = [];
+		for parameter in found.parameters { types.push(RuntimePrimitives.spelled(parameter, receiver, null)); }
+		return types;
+	}
+
+	class Node resultType(RuntimePrimitiveMember found, Node? receiver, Node? view) {
+		return RuntimePrimitives.spelled(found.result, receiver, view);
+	}
+
+	/* Lower one validated operation to its certified C form. */
+	class IRNode lowerCall(RuntimeHelperCatalog catalog, RuntimePrimitiveMember found, IRNode? receiver, Vector<IRNode> args, string viewCType = "", string spanCType = "") {
+		string callee = catalog.intrinsicCallee(found.receiver, found.name);
+		if (callee == "") { throw "internal compiler error: unsupported runtime primitive '" + found.provenance() + "'"; }
+		Vector<IRNode> operands = [];
+		if (found.name == "view") { operands.push(IRNode.literal(viewCType)); }
+		else if (found.name == "bytes") { operands.push(IRNode.literal(spanCType)); }
+		if (!found.isStatic) {
+			if (receiver == null) { throw "internal compiler error: runtime primitive '" + found.provenance() + "' has no receiver"; }
+			operands.push(found.address ? IRNode.addressOf(receiver) : receiver);
+		}
+		for argument in args { operands.push(argument); }
+		IRNode call = IRNode.call(callee, operands);
+		((IRCallPayload)call.payload).realtimeProvenance = catalog.intrinsicProvenance(found.receiver, found.name);
+		return call;
+	}
+}

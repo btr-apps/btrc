@@ -36,6 +36,7 @@ from src.compiler.python.ir.nodes import (
     IRVar,
     IRVarDecl,
 )
+from src.compiler.python.runtime import primitives
 from src.compiler.python.syntax.ast.generated import (
     AssignExpr,
     BinaryExpr,
@@ -2004,6 +2005,12 @@ class ExpressionLowerer:
         return first if isinstance(first, CallExpr) else None
 
     def _lower_call_expression(self, node: CallExpr, provenance: CallableProvenance) -> IRExpr:
+        if isinstance(node.callee, FieldAccessExpr) and primitives.static_allocation(
+            node.callee, self._analyzed, self._session.local_is_declared
+        ):
+            return self._concurrency.lower_runtime_allocation(
+                [self.lower_expr(argument, provenance) for argument in node.args]
+            )
         if isinstance(node.callee, FieldAccessExpr):
             receiver_type = self._session.type_of(node.callee.obj)
             synchronization = self._concurrency.plan_sync_method(
@@ -2011,6 +2018,7 @@ class ExpressionLowerer:
                 node.callee.field,
             )
             if synchronization is not None:
+                synchronization = replace(synchronization, result_type=self._session.type_of(node))
                 if synchronization.receiver_type.base == "Mutex" and synchronization.method_name in {"get", "set"}:
                     sequenced = self._sequence_operands(
                         [node.callee.obj, *node.args],

@@ -1,21 +1,18 @@
-/* POSIX/BSD-socket provider for DNSResolver. */
+//! BSD-socket provider for DNSResolver.
 
 import Library.Core.Collections.Vector;
 import Library.Net.Sockets.IPv4Address;
+import Library.Net.Sockets.Unix.UnixSocket;
 
 class DNSResolverProvider {
 	class long long resolveIPv4(string host) {
-		long long address = -1LL;
-		if (btrcUnixSocketResolveIPv4(host, &address) != 0) { return -1LL; }
-		return address;
+		Vector<long long> found = UnixSocket.resolve(host, 1);
+		return found.isEmpty() ? -1LL : found.get(0);
 	}
 
 	class Vector<IPv4Address> resolveAllIPv4(string host) {
-		long long raw[64];
-		int count = btrcUnixSocketResolveAllIPv4(host, raw, 64);
 		Vector<IPv4Address> results = [];
-		if (count <= 0) { return results; }
-		for (int index = 0; index < count; index++) { results.push(IPv4Address(raw[index])); }
+		for (long long number in UnixSocket.resolve(host, 64)) { results.push(IPv4Address(number)); }
 		return results;
 	}
 }

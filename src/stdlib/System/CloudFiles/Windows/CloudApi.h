@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - MinGW ships no cfapi.h, so this declares the Cloud Files records and function table Win32.c loads from CldApi.dll at run time. */
 #ifndef BTRC_CLOUD_API_H
 #define BTRC_CLOUD_API_H
 

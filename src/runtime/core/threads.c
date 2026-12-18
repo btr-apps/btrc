@@ -1,33 +1,26 @@
+/* btrc-native-justification: abi — pthread_create needs a C start routine and pthread_t storage, and the result adapters reinterpret the compiler's erased thread values as boxes, strings or managed objects. */
+/* ThreadPolicy.btrc owns validation, the worker body, ownership transfer,
+ * joins and foreign entries. This file keeps the pthread calls and the
+ * three adapters the compiler names as result disposers. */
 /* btrc-runtime-helper:begin __btrc_thread_types */
 typedef void (*__btrc_thread_result_dispose)(void*, void*);
 typedef void (*__btrc_thread_arg_dispose)(void*);
 typedef struct {
-    /* ThreadPolicy owns this leading record and the copied descriptor
-     * immediately after the handle. Keep both maximally aligned. */
+    /* ThreadPolicy owns this leading record. The copied disposal
+     * descriptor follows the handle. Keep both maximally aligned. */
     _Alignas(max_align_t) BtrcThreadState state;
-    __btrc_raise_fn raise_worker;
     pthread_t handle;
 } __btrc_thread_t;
 /* btrc-runtime-helper:end __btrc_thread_types */
 
 /* btrc-runtime-helper:begin __btrc_thread_spawn */
-static void __btrc_thread_entry_thunk(void* raw) {
-    __btrc_thread_t* t = raw;
-    t->state.worker.value = t->state.entry(t->state.argument);
-}
-
 static void* __btrc_thread_wrapper(void* raw) {
-    __btrc_thread_t* t = raw;
-    /* A worker owns the TLS record until exit. The argument disposer and
-     * ARC cleanup are releases, so only the entry needs the error guard. */
-    __btrc_tls.native_entry_depth = 1;
-    int failed = __btrc_error_guard(__btrc_thread_entry_thunk, t,
-        t->state.worker.message, sizeof t->state.worker.message);
-    __btrc_thread_complete(t, failed);
-    __btrc_arc_thread_state_cleanup();
+    __btrc_thread_run(raw);
     return NULL;
 }
 
+/* The descriptor may be a caller's temporary, so the handle keeps a copy
+ * that lives exactly as long as the handle. */
 static __btrc_thread_t* __btrc_thread_spawn(
         void* (*fn)(void*), void* arg,
         __btrc_thread_arg_dispose dispose_arg,
@@ -35,8 +28,11 @@ static __btrc_thread_t* __btrc_thread_spawn(
         __btrc_thread_result_dispose dispose_result,
         __btrc_raise_fn raise_result) {
     __btrc_thread_t* t = __btrc_thread_prepare(sizeof(__btrc_thread_t), fn, arg,
-        dispose_arg, result_context, context_size, dispose_result, raise_result != NULL);
-    t->raise_worker = __btrc_error_raise;
+        dispose_arg, result_context != NULL, context_size, dispose_result, raise_result != NULL);
+    if (context_size != 0) {
+        unsigned char* tail = (unsigned char*)t + sizeof(__btrc_thread_t);
+        t->state.valueType = memcpy(tail, result_context, context_size);
+    }
     int err = pthread_create(&t->handle, NULL, __btrc_thread_wrapper, t);
     if (err != 0) {
         __btrc_thread_cancel_start(t);
@@ -48,7 +44,8 @@ static __btrc_thread_t* __btrc_thread_spawn(
 /* btrc-runtime-helper:end __btrc_thread_spawn */
 
 /* btrc-runtime-helper:begin __btrc_thread_finish */
-static void __btrc_thread_finish(__btrc_thread_t* t) {
+static void __btrc_thread_finish(void* raw) {
+    __btrc_thread_t* t = raw;
     int err = pthread_join(t->handle, NULL);
     if (err != 0) { fprintf(stderr, "btrc: pthread_join failed (%d)\n", err); exit(1); }
 #ifdef __BTRC_ARC_BIASED
@@ -57,15 +54,6 @@ static void __btrc_thread_finish(__btrc_thread_t* t) {
 }
 /* btrc-runtime-helper:end __btrc_thread_finish */
 
-/* btrc-runtime-helper:begin __btrc_thread_destroy_handle */
-static inline __btrc_raise_fn __btrc_thread_destroy_handle(
-        __btrc_thread_t* t, int discard, BtrcThreadOutcome* outcome) {
-    __btrc_thread_finish(t);
-    __btrc_raise_fn raise = t->raise_worker;
-    __btrc_thread_take(t, discard, outcome);
-    return raise;
-}
-/* btrc-runtime-helper:end __btrc_thread_destroy_handle */
 /* btrc-runtime-helper:begin __btrc_thread_box_dispose */
 static inline void __btrc_thread_box_dispose(
         void* result, void* context) {
@@ -88,43 +76,3 @@ static inline void __btrc_thread_string_dispose(
     __btrc_string_release((const char*)result);
 }
 /* btrc-runtime-helper:end __btrc_thread_string_dispose */
-/* btrc-runtime-helper:begin __btrc_thread_join */
-static void* __btrc_thread_join(__btrc_thread_t* t) {
-    if (!t) __btrc_runtime_fatal("btrc: cannot join a consumed thread handle");
-    BtrcThreadOutcome outcome;
-    __btrc_raise_fn raise = __btrc_thread_destroy_handle(t, 0, &outcome);
-    if (outcome.failed) __btrc_error_reraise(raise, outcome.message);
-    return outcome.value;
-}
-/* btrc-runtime-helper:end __btrc_thread_join */
-
-/* btrc-runtime-helper:begin __btrc_thread_free */
-static void __btrc_thread_free(void* raw) {
-    if (!raw) return;
-    BtrcThreadOutcome outcome;
-    __btrc_raise_fn raise = __btrc_thread_destroy_handle(raw, 1, &outcome);
-    if (outcome.failed) __btrc_error_reraise(raise, outcome.message);
-}
-/* btrc-runtime-helper:end __btrc_thread_free */
-
-/* btrc-runtime-helper:begin __btrc_native_thread_invoke */
-typedef struct {
-    int (*action)(void*);
-    void* context;
-    int value;
-} __btrc_native_thread_call;
-
-static void __btrc_native_thread_call_thunk(void* raw) {
-    __btrc_native_thread_call* call = raw;
-    call->value = call->action(call->context);
-}
-
-static int __btrc_native_thread_invoke(
-        int (*action)(void*), void* context, int* result) {
-    int* depth = &__btrc_tls.native_entry_depth;
-    if (!__btrc_thread_enter_foreign(action != NULL, result, depth, __btrc_tls.error_pending)) return 1;
-    __btrc_native_thread_call entry = {action, context, 0};
-    int failed = __btrc_error_guard(__btrc_native_thread_call_thunk, &entry, NULL, 0);
-    return __btrc_thread_leave_foreign(depth, failed, entry.value, result);
-}
-/* btrc-runtime-helper:end __btrc_native_thread_invoke */

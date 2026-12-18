@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — declares the GPU driver ABI conversion that MetalSurface.c implements. */
 #ifndef BTRC_MACOS_METAL_SURFACE_H
 #define BTRC_MACOS_METAL_SURFACE_H
 /* The GPU driver's record for a view's CAMetalLayer (docs/design/gpu-native.md,

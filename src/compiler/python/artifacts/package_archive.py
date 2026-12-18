@@ -284,7 +284,60 @@ class PackageArchiveManifest:
                 f"package archive '{package_name}' in '{archive_dir}' is stale (package sources changed); "
                 "regenerate it with --build-package"
             )
+        self.require_provenance(manifest, archive_dir)
         return manifest
+
+    def require_provenance(self, manifest: dict, archive_dir: str) -> None:
+        """Require the digests that back the archive's ``safe_btrc`` claim.
+
+        The recorded sources must be sorted, unique and non-empty, and must
+        include the package manifest and every native unit the archive links,
+        so no source the archive was compiled from can change unnoticed.
+        """
+
+        package_name = manifest["package"]
+        sources = manifest["source_files"]
+        if not sources or sources != sorted(set(sources)):
+            raise PackageArchiveError(
+                f"package archive '{package_name}' in '{archive_dir}' does not record its source digests; "
+                "regenerate it with --build-package"
+            )
+        recorded = set(sources)
+        if os.path.join(manifest["package_root"], "btrc.toml") not in recorded:
+            raise PackageArchiveError(
+                f"package archive '{package_name}' in '{archive_dir}' does not record the digest of its package "
+                "manifest; regenerate it with --build-package"
+            )
+        for unit in manifest["native_units"]:
+            if unit not in recorded:
+                raise PackageArchiveError(
+                    f"package archive '{package_name}' in '{archive_dir}' does not record the digest of native unit "
+                    f"{unit}; regenerate it with --build-package"
+                )
+
+    @staticmethod
+    def native_sources(link_plan_json: str) -> list[str]:
+        """The real paths of the native units, headers and toolkit sources a link plan compiles."""
+
+        try:
+            plan = json.loads(link_plan_json)
+        except ValueError:
+            return []
+        if not isinstance(plan, dict):
+            return []
+        paths: list[str] = []
+        for field in ("units", "headers"):
+            records = plan.get(field)
+            for record in records if isinstance(records, list) else []:
+                if isinstance(record, dict) and isinstance(record.get("path"), str):
+                    paths.append(record["path"])
+        toolkits = plan.get("toolkits")
+        for toolkit in toolkits if isinstance(toolkits, list) else []:
+            sources = toolkit.get("sources") if isinstance(toolkit, dict) else None
+            for source in sources if isinstance(sources, list) else []:
+                if isinstance(source, str):
+                    paths.append(source)
+        return sorted({os.path.realpath(path) for path in paths})
 
     def _valid_sha256(self, value) -> bool:
         return (
@@ -371,6 +424,20 @@ class PackageArtifactRepository:
         target: str,
     ) -> dict:
         header_name, impl_name, plan_name, manifest_name = PackageArchiveManifest.artifact_names(package_name)
+        # Native sources the plan compiles are part of the archive's provenance.
+        source_entries = dict(source_entries)
+        for path in PackageArchiveManifest.native_sources(link_plan_json):
+            if path in source_entries:
+                continue
+            try:
+                digest = self.manifest._artifact_hash(path, allow_empty=True)
+            except OSError:
+                digest = None
+            if digest is None:
+                raise ValueError(
+                    f"package archive for '{package_name}' cannot record the digest of native source {path}"
+                )
+            source_entries[path] = digest
         manifest = {
             **metadata,
             "artifacts": {

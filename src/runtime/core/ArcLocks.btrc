@@ -1,0 +1,45 @@
+//! Lock waiting and identity hashing shared by every ARC lock. Lock words
+//! live in pinned records owned by the subsystem that uses them; this file
+//! holds only the policy, so every spin loop backs off the same way.
+
+// One pause instruction, or nothing on a single-threaded target.
+@noThrow
+void cycle_pause();
+// Yield when nanoseconds is zero, otherwise sleep. Returns false when the
+// host could only pause, so the caller stops lengthening its delay.
+@noThrow
+int cycle_wait_host(int nanoseconds);
+
+// A lock first waits on the processor with 1, 2, 4 and then 8 pauses,
+// then yields to the scheduler, then sleeps from 50 microseconds,
+// doubling up to four times. Returns the next spin count.
+@noThrow
+uint32_t lock_wait(uint32_t spins) {
+	if (spins < 32u) {
+		int pauses = spins == 0u ? 1 : (spins == 1u ? 2 : (spins == 2u ? 4 : 8));
+		for (int i = 0; i < pauses; i++) { cycle_pause(); }
+		return spins + 1u;
+	}
+	int delay = 0;
+	if (spins >= 64u) {
+		delay = 50000;
+		for (uint32_t i = 64u; i < spins && i < 68u; i++) { delay *= 2; }
+	}
+	if (cycle_wait_host(delay) != 0 && spins < 68u) { return spins + 1u; }
+	return spins;
+}
+
+// Mixes the high bits of an object identity into the low bits that pick
+// a shard or bucket. Identities are aligned, so the low bits alone repeat.
+@noThrow
+size_t identity_hash(uintptr_t identity) {
+	uintptr_t value = identity ^ (identity >> (uintptr_t)17);
+	return (size_t)(value ^ (value >> (uintptr_t)9));
+}
+
+// The stripe for an edge slot. Slots are pointer-aligned fields, so the
+// hash skips the low four bits.
+@noThrow
+size_t slot_hash(uintptr_t slot, size_t mask) {
+	return (size_t)((slot >> (uintptr_t)4) ^ (slot >> (uintptr_t)13) ^ (slot >> (uintptr_t)22)) & mask;
+}

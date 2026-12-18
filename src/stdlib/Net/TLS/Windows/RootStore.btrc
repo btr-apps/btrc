@@ -1,0 +1,20 @@
+import Library.Core.Bytes;
+
+import ../TrustFiles.btrc;
+import ../X509TrustBundle.btrc;
+
+/* The certificates of the Windows ROOT store as trust anchors. */
+class WindowsRootStore {
+	class X509TrustBundle? anchors(long long deadline) {
+		var cursor = btrcTlsWinRootOpen();
+		if (cursor == null) { return null; }
+		var collector = TLSAnchorCollector();
+		while (true) {
+			int step = btrcTlsWinRootNext(cursor);
+			if (step == 0) { break; }
+			if (step < 0) { return null; }
+			if (!collector.add(btrcTlsWinRootBytes(cursor))) { break; }
+		}
+		return collector.bundleBefore(deadline);
+	}
+}

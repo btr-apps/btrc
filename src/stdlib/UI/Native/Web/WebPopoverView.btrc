@@ -1,4 +1,4 @@
-//! A browser popover (`WebDomViews.h`): an element with the `popover` attribute, in the top layer, dismissed lightly, hosting views.
+//! A browser popover: an element with the `popover` attribute, in the top layer, dismissed lightly, hosting views.
 
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
@@ -9,6 +9,8 @@ import Library.UI.Native.IPopoverView;
 import Library.UI.Native.IView;
 import Library.UI.Native.IWindow;
 import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebPopoverElement;
 import Library.UI.Native.Web.WebView;
 import Library.UI.Native.Web.WebWindow;
 
@@ -24,6 +26,7 @@ interface IWebWindowFinder {
 /// window it shows over holds it as a part, so the window finds the views
 /// of its content and hides it before closing.
 class WebPopoverView implements IPopoverView, IWebComposite, IWebWindowPart, IWebClosable {
+	private WebPopoverElement? _popover;
 	private int _view;
 	private IWebWindowFinder _windows;
 	private WebHostPane? _content = null;
@@ -32,10 +35,10 @@ class WebPopoverView implements IPopoverView, IWebComposite, IWebWindowPart, IWe
 
 	/// A popover, or null when the page made none.
 	class WebPopoverView? create(IWebWindowFinder windows) {
-		int view = btrcWebDomPopoverCreate();
-		if (view <= 0) { return null; }
-		var popover = WebPopoverView(view, windows);
-		try { popover._content = WebHostPane(view); }
+		var element = WebPopoverElement.create();
+		if (element == null) { return null; }
+		var popover = WebPopoverView(element, windows);
+		try { popover._content = WebHostPane(element.element()); }
 		catch (string error) {
 			popover.close();
 			throw error;
@@ -43,9 +46,10 @@ class WebPopoverView implements IPopoverView, IWebComposite, IWebWindowPart, IWe
 		return popover;
 	}
 
-	/// Wraps the popover element `view`.
-	public WebPopoverView(int view, IWebWindowFinder windows) {
-		self._view = view;
+	/// Wraps the popover element `popover`.
+	public WebPopoverView(WebPopoverElement popover, IWebWindowFinder windows) {
+		self._popover = popover;
+		self._view = popover.element();
 		self._windows = windows;
 		self._dismissed = new CompositeEventSource<IPopoverViewHandler, PopoverEvent>(WebPopoverView.deliver);
 	}
@@ -53,9 +57,10 @@ class WebPopoverView implements IPopoverView, IWebComposite, IWebWindowPart, IWe
 	/// Hands one event to one handler.
 	class void deliver(IPopoverViewHandler handler, PopoverEvent event) { handler.popoverDismissed(event); }
 
-	private int view() {
-		if (self._view <= 0) { throw "The popover is closed"; }
-		return self._view;
+	private WebPopoverElement view() {
+		var popover = self._popover;
+		if (popover == null) { throw "The popover is closed"; }
+		return popover;
 	}
 
 	/// A browser popover is native.
@@ -76,7 +81,7 @@ class WebPopoverView implements IPopoverView, IWebComposite, IWebWindowPart, IWe
 	public void setContentSize(double width, double height) {
 		var view = self.view();
 		if (!Math.isFinite(width) || !Math.isFinite(height) || width <= 0.0 || height <= 0.0) { throw "Invalid popover content size"; }
-		btrcWebDomPopoverSetSize(view, width, height);
+		view.setSize(width, height);
 	}
 
 	/// Shows the popover next to `anchor`, a view of a shown window. False when it cannot show.
@@ -105,7 +110,7 @@ class WebPopoverView implements IPopoverView, IWebComposite, IWebWindowPart, IWe
 		if (!window.isOpen() || !window.isVisible()) { return false; }
 		var shown = self._window;
 		if (shown != null && shown != window) { self.dismiss(); }
-		if (!btrcWebDomPopoverShow(view, anchor, window.elementId(), x, y, width, height, (int)edge)) { return false; }
+		if (!view.show(anchor, window.elementId(), x, y, width, height, (int)edge)) { return false; }
 		if (self._window == null) {
 			self._window = window;
 			window.addPart(self);
@@ -120,7 +125,7 @@ class WebPopoverView implements IPopoverView, IWebComposite, IWebWindowPart, IWe
 	public void dismiss() {
 		var view = self.view();
 		if (self._window == null) { return; }
-		btrcWebDomPopoverClose(view);
+		view.close();
 		self.hidden(false);
 	}
 
@@ -156,8 +161,9 @@ class WebPopoverView implements IPopoverView, IWebComposite, IWebWindowPart, IWe
 
 	/// The window goes away: the popover hides and can show elsewhere.
 	public CallbackCancellation windowClosing() {
-		if (self._view > 0 && self._window != null) {
-			btrcWebDomPopoverClose(self._view);
+		var popover = self._popover;
+		if (popover != null && self._window != null) {
+			popover.close();
 			self.hidden(false);
 		}
 		return CALLBACK_CANCELLATION_COMPLETE;
@@ -168,19 +174,20 @@ class WebPopoverView implements IPopoverView, IWebComposite, IWebWindowPart, IWe
 
 	/// Hides and removes the popover, closes its views and ends its registrations; the program's close raises no event.
 	public CallbackCancellation close() {
-		int view = self._view;
-		if (view <= 0) { return CALLBACK_CANCELLATION_COMPLETE; }
+		var popover = self._popover;
+		if (popover == null) { return CALLBACK_CANCELLATION_COMPLETE; }
 		var window = self._window;
 		if (window != null) {
-			btrcWebDomPopoverClose(view);
+			popover.close();
 			self._window = null;
 			window.removePart(self);
 		}
+		self._popover = null;
 		self._view = 0;
 		self._dismissed.close();
 		var content = self._content;
 		if (content != null) { content.closePane(); }
-		btrcWebDomViewDestroy(view);
+		popover.destroy();
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}
 

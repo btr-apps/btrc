@@ -47,23 +47,255 @@ standard = "c11"
 symbols = ["DWORD", "UINT", "WCHAR", "CP_UTF8", "WC_ERR_INVALID_CHARS", "GetModuleFileNameW", "WideCharToMultiByte", "HANDLE", "BOOL", "GetStdHandle", "STD_INPUT_HANDLE", "INVALID_HANDLE_VALUE", "PeekNamedPipe", "ReadFile", "GetLastError", "ERROR_BROKEN_PIPE", "Sleep"]
 os = ["windows"]
 
-# Detached start: a double fork on POSIX, DETACHED_PROCESS on Windows.
-[[native.bindings]]
+[[package.providers]]
 module = "DetachedProcess"
-header = "DetachedSpawn.h"
+implementation = "Unix.DetachedProvider"
+os = ["android", "linux", "macos"]
+
+[[package.providers]]
+module = "DetachedProcess"
+implementation = "IOS.DetachedProvider"
+os = ["ios"]
+
+[[package.providers]]
+module = "DetachedProcess"
+implementation = "Windows.DetachedProvider"
+os = ["windows"]
+
+# Detached start on POSIX: a double fork. The children run in
+# Unix/DetachedFork.h; the parent's work is in Unix/DetachedProvider.btrc. One
+# binding per C library, because each names the SDK parameters differently.
+[[native.bindings]]
+module = "Unix.DetachedProvider"
+header = "Unix/DetachedFork.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcDetachedSpawn", "btrcDetachedSpawnLastStage", "btrcDetachedSpawnLastError", "btrcDetachedSpawnErrorText"]
-read-only-borrows = ["btrcDetachedSpawn.path", "btrcDetachedSpawn.arguments", "btrcDetachedSpawn.overrides", "btrcDetachedSpawn.unset", "btrcDetachedSpawn.directory", "btrcDetachedSpawn.outputPath", "btrcDetachedSpawn.errorPath"]
-os = ["android", "ios", "linux", "macos", "windows"]
+symbols = [
+	"BtrcDetachedTable", "btrcDetachedTableCreate", "btrcDetachedTableRelease", "btrcDetachedEnvironment",
+	"btrcDetachedFork", "btrcDetachedErrorText", "open", "read", "close", "fcntl", "waitpid", "O_RDONLY", "O_WRONLY",
+	"O_CREAT", "O_APPEND", "O_CLOEXEC", "F_DUPFD_CLOEXEC", "EINTR", "EINVAL", "ENOMEM", "ECHILD",
+]
+owned-results = ["btrcDetachedTableCreate"]
+borrowed-parameters = ["btrcDetachedFork.arguments", "btrcDetachedFork.environment"]
+text-parameters = ["btrcDetachedFork.path", "btrcDetachedFork.directory", "open.__file"]
+byte-span-parameters = ["btrcDetachedTableCreate.packed:length", "btrcDetachedEnvironment.buffer:capacity", "read.__buf:__nbytes"]
+output-parameters = ["btrcDetachedFork.intermediate", "btrcDetachedFork.reader", "waitpid.__stat_loc"]
+os = ["linux"]
 
-[native.bindings.copied-results.btrcDetachedSpawnErrorText]
+[native.bindings.resources.BtrcDetachedTable]
+ownership = "unique"
+release = "btrcDetachedTableRelease"
+
+[native.bindings.copied-results.btrcDetachedErrorText]
 kind = "string"
 lifetime = "static"
 
-[[native.sources]]
-path = "DetachedSpawn.c"
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.variadic-calls.fcntl]
+arguments = ["int"]
+
+[native.bindings.status.btrcDetachedFork]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fcntl]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.waitpid]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[[native.bindings]]
+module = "Unix.DetachedProvider"
+header = "Unix/DetachedFork.h"
 language = "c"
 standard = "c11"
-modules = ["DetachedProcess"]
-os = ["android", "ios", "linux", "macos", "windows"]
+symbols = [
+	"BtrcDetachedTable", "btrcDetachedTableCreate", "btrcDetachedTableRelease", "btrcDetachedEnvironment",
+	"btrcDetachedFork", "btrcDetachedErrorText", "open", "read", "close", "fcntl", "waitpid", "O_RDONLY", "O_WRONLY",
+	"O_CREAT", "O_APPEND", "O_CLOEXEC", "F_DUPFD_CLOEXEC", "EINTR", "EINVAL", "ENOMEM", "ECHILD",
+]
+owned-results = ["btrcDetachedTableCreate"]
+borrowed-parameters = ["btrcDetachedFork.arguments", "btrcDetachedFork.environment"]
+text-parameters = ["btrcDetachedFork.path", "btrcDetachedFork.directory", "open.__path"]
+byte-span-parameters = ["btrcDetachedTableCreate.packed:length", "btrcDetachedEnvironment.buffer:capacity", "read.__buf:__count"]
+output-parameters = ["btrcDetachedFork.intermediate", "btrcDetachedFork.reader", "waitpid.__status"]
+os = ["android"]
+
+[native.bindings.resources.BtrcDetachedTable]
+ownership = "unique"
+release = "btrcDetachedTableRelease"
+
+[native.bindings.copied-results.btrcDetachedErrorText]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.variadic-calls.fcntl]
+arguments = ["int"]
+
+[native.bindings.status.btrcDetachedFork]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fcntl]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.waitpid]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[[native.bindings]]
+module = "Unix.DetachedProvider"
+header = "Unix/DetachedFork.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"BtrcDetachedTable", "btrcDetachedTableCreate", "btrcDetachedTableRelease", "btrcDetachedEnvironment",
+	"btrcDetachedFork", "btrcDetachedErrorText", "open", "read", "close", "fcntl", "waitpid", "O_RDONLY", "O_WRONLY",
+	"O_CREAT", "O_APPEND", "O_CLOEXEC", "F_DUPFD_CLOEXEC", "EINTR", "EINVAL", "ENOMEM", "ECHILD",
+]
+owned-results = ["btrcDetachedTableCreate"]
+borrowed-parameters = ["btrcDetachedFork.arguments", "btrcDetachedFork.environment"]
+text-parameters = ["btrcDetachedFork.path", "btrcDetachedFork.directory", "open.argument0"]
+byte-span-parameters = ["btrcDetachedTableCreate.packed:length", "btrcDetachedEnvironment.buffer:capacity", "read.argument1:__nbyte"]
+output-parameters = ["btrcDetachedFork.intermediate", "btrcDetachedFork.reader", "waitpid.argument1"]
+os = ["macos"]
+
+[native.bindings.resources.BtrcDetachedTable]
+ownership = "unique"
+release = "btrcDetachedTableRelease"
+
+[native.bindings.copied-results.btrcDetachedErrorText]
+kind = "string"
+lifetime = "static"
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.variadic-calls.fcntl]
+arguments = ["int"]
+
+[native.bindings.status.btrcDetachedFork]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fcntl]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.waitpid]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[[native.defines]]
+name = "_GNU_SOURCE"
+value = "1"
+modules = ["Unix.DetachedProvider"]
+os = ["android", "linux"]
+
+# Detached start on Windows. Windows/DetachedLaunch.c builds the command line
+# and environment block with the runtime's shared policy and calls
+# CreateProcessW; streams, the directory check, the job retry and error text
+# are in Windows/DetachedProvider.btrc.
+[[native.bindings]]
+module = "Windows.DetachedProvider"
+header = "Windows/DetachedLaunch.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"BtrcDetachedPlan", "btrcDetachedPlanCreate", "btrcDetachedPlanRelease", "btrcDetachedPlanError",
+	"btrcDetachedPlanStart", "DWORD", "HANDLE", "TRUE", "FALSE", "CreateFileW", "SetHandleInformation", "CloseHandle",
+	"GetFileAttributesW", "GetLastError", "FormatMessageW", "INVALID_HANDLE_VALUE", "INVALID_FILE_ATTRIBUTES",
+	"FILE_ATTRIBUTE_DIRECTORY", "FILE_ATTRIBUTE_NORMAL", "GENERIC_READ", "FILE_APPEND_DATA", "SYNCHRONIZE",
+	"FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE", "OPEN_EXISTING", "OPEN_ALWAYS", "HANDLE_FLAG_INHERIT",
+	"FORMAT_MESSAGE_FROM_SYSTEM", "FORMAT_MESSAGE_IGNORE_INSERTS", "ERROR_ACCESS_DENIED", "ERROR_DIRECTORY",
+	"ERROR_NOT_ENOUGH_MEMORY",
+]
+owned-results = ["btrcDetachedPlanCreate"]
+borrowed-parameters = ["btrcDetachedPlanError.plan", "btrcDetachedPlanStart.plan"]
+byte-span-parameters = [
+	"btrcDetachedPlanCreate.arguments:argumentsLength", "btrcDetachedPlanCreate.overrides:overridesLength",
+	"btrcDetachedPlanCreate.unset:unsetLength",
+]
+wide-text-parameters = [
+	"btrcDetachedPlanStart.image", "btrcDetachedPlanStart.directory", "CreateFileW.lpFileName",
+	"GetFileAttributesW.lpFileName",
+]
+wide-text-outputs = ["FormatMessageW.lpBuffer:nSize"]
+output-parameters = ["btrcDetachedPlanStart.processId", "btrcDetachedPlanStart.stage"]
+os = ["windows"]
+
+[native.bindings.resources.BtrcDetachedPlan]
+ownership = "unique"
+release = "btrcDetachedPlanRelease"
+
+[native.bindings.wide-text-outputs."FormatMessageW.lpBuffer:nSize"]
+length = "return"
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.SetHandleInformation]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.FormatMessageW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[[native.sources]]
+path = "Windows/DetachedLaunch.c"
+language = "c"
+standard = "c11"
+modules = ["Windows.DetachedProvider"]
+os = ["windows"]

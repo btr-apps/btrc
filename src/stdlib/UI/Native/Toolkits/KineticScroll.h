@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — shared by the GTK and Qt toolkit modules, which build only native sources. */
 #ifndef BTRC_TOOLKIT_KINETIC_SCROLL_H
 #define BTRC_TOOLKIT_KINETIC_SCROLL_H
 /* Momentum after a touchpad scroll, for the Linux toolkit modules. Neither

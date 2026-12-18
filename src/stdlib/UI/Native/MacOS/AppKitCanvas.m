@@ -1,3 +1,4 @@
+/* btrc-native-justification: bootstrap — the Core Graphics painter is C shared with UIKit and holds its list by value inside this view until it is ported to btrc. */
 #import "AppKitCanvas.h"
 #import "../Canvas2DQuartz.h"
 #import <AppKit/AppKit.h>
@@ -29,7 +30,14 @@
 
 - (void)addNumber:(double)value { btrcCanvasListNumber(&_canvas.list, value); }
 
-- (void)addImage:(const unsigned char *)rgba width:(int)width height:(int)height { btrcCanvasListImage(&_canvas.list, rgba, width, height); }
+- (void)addImage:(const unsigned char *)rgba count:(unsigned long)count width:(int)width height:(int)height {
+	/* A short buffer poisons the list, so endDrawing refuses it. */
+	if (width <= 0 || height <= 0 || (unsigned long)width > count / 4ul / (unsigned long)height) {
+		btrcCanvasListImage(&_canvas.list, rgba, 0, 0);
+		return;
+	}
+	btrcCanvasListImage(&_canvas.list, rgba, width, height);
+}
 
 - (BOOL)endDrawing {
 	BOOL accepted = btrcCanvasListCheck(&_canvas.list);

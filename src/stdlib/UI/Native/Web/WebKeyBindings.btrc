@@ -1,0 +1,101 @@
+//! The keys the ARIA mirror and the hidden textarea understand, by the
+//! browser's `KeyboardEvent.key` name: the assistive action a key performs
+//! on a mirrored element, and the AppKit-style editing command it sends to a
+//! drawn text field with each modifier.
+
+import Library.UI.Native.AccessibilityTree;
+
+/// What one key does.
+class WebKeyBinding {
+	/// `KeyboardEvent.key`.
+	public string key;
+	/// The `AccessibleAction` on a mirrored element, or 0.
+	public int action;
+	/// The command with no modifier, with Alt or Control, with Shift, and with
+	/// both. "" sends nothing.
+	public Vector<string> commands = [];
+	/// The command with Command or Control, or "" to use `commands`.
+	public string shortcut;
+
+	public WebKeyBinding(string key, int action, string plain, string word, string shift, string both, string shortcut) {
+		self.key = key;
+		self.action = action;
+		self.commands.push(plain);
+		self.commands.push(word);
+		self.commands.push(shift);
+		self.commands.push(both);
+		self.shortcut = shortcut;
+	}
+
+	/// The command for a key press with these modifiers, or "".
+	public string command(bool alt, bool control, bool shift, bool meta) {
+		if ((meta || control) && self.shortcut != "") { return self.shortcut; }
+		int index = (alt || control ? 1 : 0) | (shift ? 2 : 0);
+		return self.commands.get(index);
+	}
+}
+
+/// The page's one table of key bindings.
+class WebKeyBindings {
+	private class WebKeyBindings? _shared = null;
+
+	private Map<string, WebKeyBinding> _keys = {};
+	private Map<string, string> _commandKeys = {};
+	private Map<int, string> _actionKeys = {};
+
+	private WebKeyBindings() {
+		self.bind("Backspace", 0, "deleteBackward:", "deleteWordBackward:", "", "");
+		self.bind("Delete", 0, "deleteForward:", "", "", "");
+		self.bind("Enter", (int)ACCESSIBLE_ACTION_PRESS, "insertNewline:", "", "", "");
+		self.bind(" ", (int)ACCESSIBLE_ACTION_PRESS, "", "", "", "");
+		self.bind("Tab", 0, "insertTab:", "", "insertBacktab:", "");
+		self.bind("Escape", (int)ACCESSIBLE_ACTION_CANCEL, "cancelOperation:", "", "", "");
+		self.bind("ArrowLeft", (int)ACCESSIBLE_ACTION_DECREMENT, "moveLeft:", "moveWordLeft:", "moveLeftAndModifySelection:", "");
+		self.bind("ArrowRight", (int)ACCESSIBLE_ACTION_INCREMENT, "moveRight:", "moveWordRight:", "moveRightAndModifySelection:", "");
+		self.bind("ArrowUp", (int)ACCESSIBLE_ACTION_INCREMENT, "moveUp:", "", "", "");
+		self.bind("ArrowDown", (int)ACCESSIBLE_ACTION_DECREMENT, "moveDown:", "", "", "");
+		self.bind("Home", 0, "moveToBeginningOfLine:", "", "", "");
+		self.bind("End", 0, "moveToEndOfLine:", "", "", "");
+		self.bind("a", 0, "", "", "", "selectAll:");
+		self.bind("A", 0, "", "", "", "selectAll:");
+	}
+
+	public static WebKeyBindings shared() {
+		var bindings = WebKeyBindings._shared;
+		if (bindings == null) {
+			bindings = WebKeyBindings();
+			WebKeyBindings._shared = bindings;
+		}
+		return bindings;
+	}
+
+	/* A missing word or shift command falls back to the plain one, and both
+	 * modifiers together take shift's command, or the word one without it.
+	 * The last key bound to an action is the one `keyForAction` gives. */
+	private void bind(string key, int action, string plain, string word, string shift, string shortcut) {
+		string modified = word == "" ? plain : word;
+		string shifted = shift == "" ? plain : shift;
+		string both = shift == "" ? modified : shift;
+		self._keys.put(key, WebKeyBinding(key, action, plain, modified, shifted, both, shortcut));
+		if (plain != "") { self._commandKeys.put(plain, key); }
+		if (action != 0) { self._actionKeys.put(action, key); }
+	}
+
+	/// The binding of `KeyboardEvent.key`, or null.
+	public WebKeyBinding? binding(string key) {
+		if (!self._keys.has(key)) { return null; }
+		return self._keys.get(key);
+	}
+
+	/// The key whose plain press sends `command`, or "".
+	public string keyForCommand(string command) { return self._commandKeys.getOrDefault(command, ""); }
+
+	/// The key that performs `action` on a mirrored element, or "".
+	public string keyForAction(int action) { return self._actionKeys.getOrDefault(action, ""); }
+
+	/// The plain command of `key`, or "".
+	public string plainCommand(string key) {
+		var binding = self.binding(key);
+		return binding == null ? "" : binding.commands.get(0);
+	}
+}

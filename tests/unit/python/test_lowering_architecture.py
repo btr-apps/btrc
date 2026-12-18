@@ -41,6 +41,7 @@ OWNER_MODULES = {
     "storage.py": "StorageLowerer",
     "translation_unit.py": "TranslationUnitLowerer",
     "types.py": "CTypeLowerer",
+    "wasm_imports.py": "WasmImportLowerer",
 }
 PACKAGE_DOCSTRINGS = {
     "__init__.py": "Structured AST-to-IR lowering owners.",
@@ -111,6 +112,7 @@ EXPECTED_INTERNAL_IMPORTS = {
         "session.py",
         "statements.py",
         "types.py",
+        "wasm_imports.py",
     },
     "generics.py": set(),
     "gpu.py": {"ownership.py", "session.py", "types.py"},
@@ -204,6 +206,7 @@ EXPECTED_INTERNAL_IMPORTS = {
         "types.py",
     },
     "types.py": {"session.py", "span_helpers.py"},
+    "wasm_imports.py": {"session.py", "types.py"},
 }
 
 # The primary owner graph is intentionally a DAG. These are retained lowering
@@ -308,6 +311,7 @@ EXPECTED_PRIMARY_RETAINED = {
         "GpuLowerer",
         "CallLowerer",
         "CallableSignatureLowerer",
+        "WasmImportLowerer",
     },
     "GenericSpecializer": set(),
     "GpuLowerer": {
@@ -428,6 +432,7 @@ EXPECTED_PRIMARY_RETAINED = {
     },
     "CTypeLowerer": {"LoweringSession"},
     "SpanHelperRegistry": {"LoweringSession", "SpanTypeRenderer"},
+    "WasmImportLowerer": {"LoweringSession", "CTypeLowerer"},
 }
 
 BEHAVIOR_ARGUMENTS = frozenset(
@@ -721,10 +726,10 @@ def _is_callable_annotation(annotation: ast.expr, aliases: set[str]) -> bool:
     return bool(_annotation_names(annotation) & aliases)
 
 
-def test_lowering_package_has_the_exact_twenty_eight_file_tree() -> None:
+def test_lowering_package_has_the_exact_twenty_nine_file_tree() -> None:
     relative_files = {path.relative_to(LOWERING_ROOT).as_posix() for path in LOWERING_ROOT.rglob("*.py")}
     assert relative_files == EXPECTED_FILES
-    assert len(relative_files) == 28
+    assert len(relative_files) == 29
     assert not (LOWERING_ROOT.parent / "gen").exists()
     for filename, owner in OWNER_MODULES.items():
         _owner_class(LOWERING_ROOT / filename, owner)

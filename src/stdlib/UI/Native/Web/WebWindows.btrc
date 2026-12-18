@@ -1,0 +1,1002 @@
+//! Browser windows of the web provider: the root elements windows draw into,
+//! their sheets and themes, their display frames, batched updates, and the
+//! window modes (full screen, pointer lock and keyboard lock) the browser
+//! grants one window at a time.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.UI.Native.Web.DomElement;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+
+/// How many window modes there are.
+const int WEB_MODE_COUNT = 3;
+
+// What a window listener reports.
+const int WEB_WINDOW_ON_FRAME = 0;
+const int WEB_WINDOW_ON_SHEET_CANCEL = 1;
+const int WEB_WINDOW_ON_LOCKED_POINTER_DOWN = 2;
+const int WEB_WINDOW_ON_LOCKED_POINTER_UP = 3;
+const int WEB_WINDOW_ON_LOCKED_WHEEL = 4;
+
+/// What the provider's telemetry records about frames and GPU work. The
+/// application installs one with `WebTelemetrySink.install`.
+interface IWebTelemetrySink {
+	void recordRafFrame(long long timestampNs, double intervalMs, int refreshRateMillihertz);
+	void recordGpuError();
+	void recordGpuMemory(long long bytes);
+	void recordGpuPresent(double presentedSeconds);
+	void recordGpuAcquire(long long waitNs, bool retried);
+}
+
+/// The installed telemetry sink, if any.
+class WebTelemetrySink {
+	private class IWebTelemetrySink? _sink = null;
+
+	public static void install(IWebTelemetrySink? sink) { WebTelemetrySink._sink = sink; }
+
+	public static IWebTelemetrySink? current() { return WebTelemetrySink._sink; }
+}
+
+/// The page's viewport as windows see it.
+class WebViewport {
+	private class JSRef? _safeAreaProbe = null;
+
+	/// The viewport width in CSS pixels, 1280 when the browser reports none.
+	public static double width() {
+		double width = WebDocument.shared().window().number("innerWidth");
+		return width > 0.0 ? width : 1280.0;
+	}
+
+	/// The viewport height in CSS pixels, 720 when the browser reports none.
+	public static double height() {
+		double height = WebDocument.shared().window().number("innerHeight");
+		return height > 0.0 ? height : 720.0;
+	}
+
+	/// Device pixels per CSS pixel.
+	public static double devicePixelRatio() {
+		double ratio = WebDocument.shared().window().number("devicePixelRatio");
+		return ratio > 0.0 ? ratio : 1.0;
+	}
+
+	/// 0 pointer only, 1 touch only, 2 both, in the codes
+	/// `ViewportMetrics.modalityFromNativeCode` reads.
+	public static int inputModality() {
+		var window = WebDocument.shared().window();
+		var navigator = window.get("navigator");
+		bool touch = (navigator != null && navigator.number("maxTouchPoints") > 0.0) || window.has("ontouchstart");
+		bool fine = !touch;
+		var query = window.get("matchMedia");
+		if (query != null && query.type() == JS_FUNCTION) {
+			var media = window.call("matchMedia").text("(any-pointer: fine)").value();
+			fine = media != null && media.flag("matches");
+		}
+		if (touch && fine) { return 2; }
+		return touch ? 1 : 0;
+	}
+
+	/// The safe-area inset in CSS pixels: side 0 top, 1 bottom, 2 left, 3 right.
+	public static double safeAreaInset(int side) {
+		var document = WebDocument.shared();
+		var probe = WebViewport._safeAreaProbe;
+		if (probe == null) {
+			probe = document.create("div");
+			var style = probe.require("style");
+			style.setText("position", "fixed");
+			style.setText("visibility", "hidden");
+			style.setText("pointerEvents", "none");
+			style.setText("paddingTop", "env(safe-area-inset-top, 0px)");
+			style.setText("paddingBottom", "env(safe-area-inset-bottom, 0px)");
+			style.setText("paddingLeft", "env(safe-area-inset-left, 0px)");
+			style.setText("paddingRight", "env(safe-area-inset-right, 0px)");
+			document.body().call("appendChild").ref(probe).run();
+			WebViewport._safeAreaProbe = probe;
+		}
+		var computed = document.window().call("getComputedStyle").ref(probe).value();
+		if (computed == null) { return 0.0; }
+		string name = side == 0 ? "paddingTop" : (side == 1 ? "paddingBottom" : (side == 2 ? "paddingLeft" : "paddingRight"));
+		double inset = JSRef.global().call("parseFloat").text(computed.text(name) ?? "0").asNumber();
+		return inset > 0.0 && Math.isFinite(inset) ? inset : 0.0;
+	}
+
+	public static void setDocumentTitle(string title) { WebDocument.shared().document().setText("title", title == null ? "" : title); }
+}
+
+/// One window event type delivered into the window table.
+class WebWindowListener implements IJSReceiver {
+	private int _window;
+	private int _what;
+
+	public WebWindowListener(int window, int what) {
+		self._window = window;
+		self._what = what;
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		return WebWindows.shared().handle(self._window, self._what, value, number);
+	}
+}
+
+/// What the provider keeps about one window's root element.
+class WebWindowRoot {
+	public int id;
+	public DomElement element;
+	public int appearance = BTRC_WEB_DOM_APPEARANCE_SYSTEM;
+	public bool isSheet = false;
+	public int sheetParent = 0;
+	public JSRef? dialog = null;
+	public int batchDepth = 0;
+	public bool framesActive = false;
+	public int frameRequest = 0;
+	public int frameChannel = 0;
+	public double framePreviousMs = 0.0;
+	public double frameIntervalMs = 1000.0 / 120.0;
+	public long long frameSequence = 0LL;
+	public Vector<bool> reported = [false, false, false];
+	public Vector<JSListener> listeners = [];
+	public Vector<int> channels = [];
+
+	public WebWindowRoot(int id, DomElement element) {
+		self.id = id;
+		self.element = element;
+	}
+}
+
+/// The windows' root elements by id.
+class WebWindows {
+	private class WebWindows? _shared = null;
+	private Vector<WebWindowRoot?> _roots = [];
+
+	public WebWindows() {}
+
+	public static WebWindows shared() {
+		var windows = WebWindows._shared;
+		if (windows == null) {
+			windows = WebWindows();
+			WebWindows._shared = windows;
+		}
+		return windows;
+	}
+
+	/// A new window root titled `title`, hidden until mounted, that forwards
+	/// pointer input under a pointer lock.
+	public DomElement create(string title) {
+		var element = DomElement.create(BTRC_WEB_DOM_ELEMENT_WINDOW, title);
+		int id = element.id();
+		var root = WebWindowRoot(id, element);
+		while (self._roots.length <= id) { self._roots.push(null); }
+		self._roots.set(id, root);
+		WebWindowModes.shared().install();
+		self.listen(root, element.node(), "pointerdown", WEB_WINDOW_ON_LOCKED_POINTER_DOWN, JS_LISTEN_CAPTURE);
+		self.listen(root, element.node(), "pointerup", WEB_WINDOW_ON_LOCKED_POINTER_UP, JS_LISTEN_CAPTURE);
+		self.listen(root, element.node(), "wheel", WEB_WINDOW_ON_LOCKED_WHEEL, JS_LISTEN_CAPTURE);
+		return element;
+	}
+
+	/// The root of window `id`, or null.
+	public WebWindowRoot? root(int id) {
+		if (id <= 0 || id >= self._roots.length) { return null; }
+		return self._roots.get(id);
+	}
+
+	private void listen(WebWindowRoot root, JSRef target, string type, int what, int options) {
+		int channel = JSHost.open(WebWindowListener(root.id, what));
+		root.channels.push(channel);
+		root.listeners.push(JSHost.listen(target, type, channel, options));
+	}
+
+	/// Ends what the window holds and shows, then destroys its root element.
+	public void destroy(int id) {
+		var root = self.root(id);
+		if (root == null) { return; }
+		if (root.isSheet) { self.dismissSheet(id); }
+		self.setDisplayFramesActive(id, false);
+		WebWindowModes.shared().forgetWindow(id);
+		var dialog = root.dialog;
+		if (dialog != null) {
+			if (dialog.flag("open")) { dialog.call("close").tryRun(); }
+			dialog.call("remove").tryRun();
+			root.dialog = null;
+		}
+		for listener in root.listeners { listener.close(); }
+		root.listeners.clear();
+		for channel in root.channels { JSHost.close(channel); }
+		root.channels.clear();
+		self._roots.set(id, null);
+		root.element.destroy();
+	}
+
+	// Themes and sheets
+
+	private static void applyAppearance(JSRef? node, int appearance) {
+		if (node == null) { return; }
+		string theme = appearance == BTRC_WEB_DOM_APPEARANCE_DARK ? "dark" : (appearance == BTRC_WEB_DOM_APPEARANCE_LIGHT ? "light" : "system");
+		node.call("setAttribute").text("data-btrc-theme").text(theme).run();
+		node.require("style").setText("colorScheme", theme == "system" ? "light dark" : theme);
+	}
+
+	// A sheet belongs to its presenting window even when the page body hosts
+	// it. The walk goes past the first explicit theme to refuse cycles.
+	// Returns -1 for a cycle or a missing ancestor.
+	private int ancestorAppearance(int parent, int child) {
+		int appearance = BTRC_WEB_DOM_APPEARANCE_SYSTEM;
+		for (int depth = 0; depth < 65536; depth++) {
+			if (parent == 0) { return appearance; }
+			if (parent == child || parent < 0) { return -1; }
+			var root = self.root(parent);
+			if (root != null) {
+				if (appearance == BTRC_WEB_DOM_APPEARANCE_SYSTEM) { appearance = root.appearance; }
+				parent = root.isSheet ? root.sheetParent : root.element.parentId();
+				continue;
+			}
+			var element = DomElementTable.shared().get(parent);
+			if (element == null) { return -1; }
+			parent = element.parentId();
+		}
+		return -1;
+	}
+
+	/// Shows window `id` as a modal sheet over `parentId`, in a `<dialog>`
+	/// that takes the parent's theme unless the sheet has its own. False when
+	/// the parent is missing or would make a cycle.
+	public bool presentSheet(int id, int parentId) {
+		var root = self.root(id);
+		if (root == null || parentId <= 0) { return false; }
+		int inherited = self.ancestorAppearance(parentId, id);
+		if (inherited < 0) { return false; }
+		int appearance = root.appearance == BTRC_WEB_DOM_APPEARANCE_SYSTEM ? inherited : root.appearance;
+		root.isSheet = true;
+		root.sheetParent = parentId;
+		var document = WebDocument.shared();
+		var node = root.element.node();
+		var dialog = root.dialog;
+		if (dialog == null) {
+			var created = document.create("dialog");
+			created.setText("className", "btrc-sheet");
+			created.call("setAttribute").text("data-btrc-sheet-window").text(f"{id}").run();
+			self.listen(root, created, "cancel", WEB_WINDOW_ON_SHEET_CANCEL, JS_LISTEN_DEFAULT);
+			root.dialog = created;
+			dialog = created;
+		}
+		dialog.call("setAttribute").text("data-btrc-sheet-for").text(f"{parentId}").run();
+		WebWindows.applyAppearance(node, appearance);
+		WebWindows.applyAppearance(dialog, appearance);
+		var holder = node.get("parentNode");
+		if (holder == null || !holder.same(dialog)) { dialog.call("appendChild").ref(node).run(); }
+		root.element.style().setText("display", "");
+		root.element.setVisible(true);
+		var host = document.body();
+		var parentNode = document.node(parentId);
+		if (parentNode != null && parentNode.flag("isConnected")) { host = parentNode; }
+		var dialogHolder = dialog.get("parentNode");
+		if (dialogHolder == null || !dialogHolder.same(host)) { host.call("appendChild").ref(dialog).run(); }
+		if (!dialog.flag("open") && dialog.has("showModal")) { dialog.call("showModal").tryRun(); }
+		return true;
+	}
+
+	/// Closes window `id`'s sheet dialog. The window stays.
+	public void dismissSheet(int id) {
+		var root = self.root(id);
+		if (root == null) { return; }
+		root.isSheet = false;
+		root.sheetParent = 0;
+		var dialog = root.dialog;
+		if (dialog == null) { return; }
+		if (dialog.flag("open")) { dialog.call("close").tryRun(); }
+		dialog.call("remove").tryRun();
+	}
+
+	public bool isSheet(int id) {
+		var root = self.root(id);
+		return root != null && root.isSheet;
+	}
+
+	/// Window `id`'s `BTRC_WEB_DOM_APPEARANCE_*` theme. A sheet with the
+	/// system theme takes its parent's; a window that is not a sheet sets the
+	/// page's theme too.
+	public void setAppearance(int id, int appearance) {
+		var root = self.root(id);
+		if (root == null) { return; }
+		int resolved = appearance >= BTRC_WEB_DOM_APPEARANCE_SYSTEM && appearance <= BTRC_WEB_DOM_APPEARANCE_DARK ? appearance : BTRC_WEB_DOM_APPEARANCE_SYSTEM;
+		root.appearance = resolved;
+		if (root.isSheet && resolved == BTRC_WEB_DOM_APPEARANCE_SYSTEM) {
+			int inherited = self.ancestorAppearance(root.sheetParent, id);
+			if (inherited >= 0) { resolved = inherited; }
+		}
+		WebWindows.applyAppearance(root.element.node(), resolved);
+		WebWindows.applyAppearance(root.dialog, resolved);
+		if (!root.isSheet) {
+			WebWindows.applyAppearance(WebDocument.shared().document().require("documentElement"), resolved);
+		}
+	}
+
+	public int appearance(int id) {
+		var root = self.root(id);
+		return root != null ? root.appearance : BTRC_WEB_DOM_APPEARANCE_SYSTEM;
+	}
+
+	// Batched updates
+
+	/// Nested batches: the first contains the window's layout and style work
+	/// until the last ends.
+	public void beginBatch(int id) {
+		var root = self.root(id);
+		if (root == null) { return; }
+		if (root.batchDepth == 0) { root.element.style().setText("contain", "layout style"); }
+		root.batchDepth++;
+	}
+
+	public void endBatch(int id) {
+		var root = self.root(id);
+		if (root == null || root.batchDepth <= 0) { return; }
+		root.batchDepth--;
+		if (root.batchDepth == 0) { root.element.style().setText("contain", ""); }
+	}
+
+	public int batchDepth(int id) {
+		var root = self.root(id);
+		return root != null ? root.batchDepth : 0;
+	}
+
+	// Display frames
+
+	/// Reports one display frame per animation frame while active.
+	public void setDisplayFramesActive(int id, bool active) {
+		var root = self.root(id);
+		if (root == null || root.framesActive == active) { return; }
+		root.framesActive = active;
+		root.framePreviousMs = 0.0;
+		root.frameIntervalMs = 1000.0 / 120.0;
+		if (active) {
+			if (root.frameChannel == 0) { root.frameChannel = JSHost.open(WebWindowListener(id, WEB_WINDOW_ON_FRAME)); }
+			root.frameRequest = JSHost.animationFrame(root.frameChannel);
+			return;
+		}
+		JSHost.cancelAnimationFrame(root.frameRequest);
+		root.frameRequest = 0;
+		JSHost.close(root.frameChannel);
+		root.frameChannel = 0;
+	}
+
+	public bool displayFramesActive(int id) {
+		var root = self.root(id);
+		return root != null && root.framesActive;
+	}
+
+	/// The browser does not report the display's refresh rate, so this is 0.
+	public int refreshRateMillihertz(int id) { return 0; }
+
+	// Callback spacing predicts the next frame. It cannot establish the
+	// display refresh rate because the browser can skip callbacks.
+	private int onFrame(WebWindowRoot root, double nowMs) {
+		root.frameRequest = 0;
+		if (!root.framesActive) { return JS_HANDLED; }
+		double delta = nowMs - root.framePreviousMs;
+		if (root.framePreviousMs > 0.0 && delta >= 2.0 && delta <= 100.0) {
+			root.frameIntervalMs = root.frameIntervalMs * 0.8 + delta * 0.2;
+		}
+		root.framePreviousMs = nowMs;
+		double targetMs = nowMs + root.frameIntervalMs;
+		long long timestampNs = nowMs > 0.0 ? (long long)(nowMs * 1000000.0) : (long long)(JSHost.now() * 1000000.0);
+		long long targetNs = targetMs > nowMs ? (long long)(targetMs * 1000000.0) : timestampNs + 8333333LL;
+		root.frameSequence++;
+		WebDocument.shared().pushTimed(BTRC_WEB_DOM_EVENT_DISPLAY_FRAME, root.id, 0.0, 0.0, 0.0, 0.0, 0, 0, 0,
+			WebViewport.devicePixelRatio(), 0, "", timestampNs, targetNs);
+		var sink = WebTelemetrySink.current();
+		if (sink != null) { sink.recordRafFrame(timestampNs, 0.0, 0); }
+		if (root.framesActive) { root.frameRequest = JSHost.animationFrame(root.frameChannel); }
+		return JS_WAKE;
+	}
+
+	// Under a pointer lock the browser sends buttons and the wheel to the
+	// locked root at the place the pointer was held. The root passes each to
+	// the element under that place, whose own listeners report it, and stops
+	// the browser's event so the root does not report it twice.
+	private int forwardLocked(WebWindowRoot root, int what, JSRef event) {
+		if (!event.flag("isTrusted")) { return JS_HANDLED; }
+		var document = WebDocument.shared().document();
+		var node = root.element.node();
+		var locked = document.get("pointerLockElement");
+		if (locked == null || !locked.same(node) || !document.has("elementFromPoint")) { return JS_HANDLED; }
+		double clientX = DomInput.number(event, "clientX");
+		double clientY = DomInput.number(event, "clientY");
+		var hit = document.call("elementFromPoint").number(clientX).number(clientY).value();
+		if (hit == null || hit.same(node) || !node.call("contains").ref(hit).asFlag()) { return JS_HANDLED; }
+		var init = JSRef.newObject();
+		init.setFlag("bubbles", true);
+		init.setFlag("cancelable", true);
+		init.setNumber("clientX", clientX);
+		init.setNumber("clientY", clientY);
+		init.setNumber("button", DomInput.number(event, "button"));
+		init.setNumber("buttons", DomInput.number(event, "buttons"));
+		init.setFlag("ctrlKey", event.flag("ctrlKey"));
+		init.setFlag("shiftKey", event.flag("shiftKey"));
+		init.setFlag("altKey", event.flag("altKey"));
+		init.setFlag("metaKey", event.flag("metaKey"));
+		JSRef? sent = null;
+		if (what == WEB_WINDOW_ON_LOCKED_WHEEL) {
+			init.setNumber("deltaX", DomInput.number(event, "deltaX"));
+			init.setNumber("deltaY", DomInput.number(event, "deltaY"));
+			init.setNumber("deltaMode", DomInput.number(event, "deltaMode"));
+			sent = JSRef.global().require("WheelEvent").construct().text("wheel").ref(init).object();
+		} else {
+			init.setNumber("pointerId", DomInput.number(event, "pointerId"));
+			init.setText("pointerType", event.text("pointerType") ?? "mouse");
+			init.setFlag("isPrimary", event.flag("isPrimary"));
+			string type = what == WEB_WINDOW_ON_LOCKED_POINTER_DOWN ? "pointerdown" : "pointerup";
+			sent = JSRef.global().require("PointerEvent").construct().text(type).ref(init).object();
+		}
+		bool delivered = hit.call("dispatchEvent").ref(sent).asFlag();
+		return delivered ? (int)JS_STOP_IMMEDIATE : (int)JS_STOP_IMMEDIATE | (int)JS_PREVENT_DEFAULT;
+	}
+
+	/// Reports one event of window `id`.
+	public int handle(int id, int what, JSRef event, double number) {
+		var root = self.root(id);
+		if (root == null) { return JS_HANDLED; }
+		if (what == WEB_WINDOW_ON_FRAME) { return self.onFrame(root, number); }
+		if (what == WEB_WINDOW_ON_SHEET_CANCEL) {
+			WebDocument.shared().push(BTRC_WEB_DOM_EVENT_CLOSE_REQUESTED, id, 0.0, 0.0, 0.0, 0.0, 0, 27, 0, 0.0, 0, "");
+			return (int)JS_WAKE | (int)JS_PREVENT_DEFAULT;
+		}
+		return self.forwardLocked(root, what, event);
+	}
+
+	/// Whether window `id` was told that `mode` is on.
+	public bool reported(int id, int mode) {
+		var root = self.root(id);
+		return root != null && mode >= 0 && mode < WEB_MODE_COUNT && root.reported.get(mode);
+	}
+
+	public void setReported(int id, int mode, bool on) {
+		var root = self.root(id);
+		if (root != null) { root.reported.set(mode, on); }
+	}
+}
+
+/// The answer to one request sent to the browser under a serial.
+class WebModeAnswer implements IJSReceiver {
+	private int _mode;
+	private int _window;
+	private int _serial;
+	private bool _entering;
+	private bool _retried = false;
+	private int _channel = 0;
+
+	public WebModeAnswer(int mode, int window, int serial, bool entering) {
+		self._mode = mode;
+		self._window = window;
+		self._serial = serial;
+		self._entering = entering;
+	}
+
+	/// Waits for `promise` to settle.
+	public void await(JSRef promise) {
+		self._channel = JSHost.open(self);
+		JSHost.settle(promise, self._channel);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		var modes = WebWindowModes.shared();
+		if (kind == JS_FULFILLED) {
+			JSHost.close(self._channel);
+			if (self._entering && self._mode == BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB) { modes.granted(self._mode, self._serial); }
+			return JS_WAKE;
+		}
+		if (kind != JS_REJECTED) { return JS_HANDLED; }
+		JSHost.close(self._channel);
+		// A pointer lock without acceleration is asked for first; a browser
+		// that cannot do that is asked for an ordinary lock.
+		if (self._entering && self._mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK && !self._retried
+			&& JSHostError.name(value) == "NotSupportedError") {
+			self._retried = true;
+			var node = WebDocument.shared().node(self._window);
+			JSRef? again = null;
+			bool thrown = node == null;
+			if (node != null) {
+				try {
+					again = node.call("requestPointerLock").value();
+				} catch (string error) {
+					thrown = true;
+				}
+			}
+			if (!thrown) {
+				if (again != null && again.has("then")) { self.await(again); }
+				return JS_WAKE;
+			}
+		}
+		if (self._serial != 0) { modes.failed(self._mode, self._serial); }
+		return JS_WAKE;
+	}
+}
+
+/// The document's mode events.
+class WebModeListener implements IJSReceiver {
+	private int _what;
+
+	public WebModeListener(int what) { self._what = what; }
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		return WebWindowModes.shared().handle(self._what, value);
+	}
+}
+
+// What a document mode listener reports.
+const int WEB_MODE_ON_FULL_SCREEN_CHANGE = 0;
+const int WEB_MODE_ON_FULL_SCREEN_ERROR = 1;
+const int WEB_MODE_ON_POINTER_LOCK_CHANGE = 2;
+const int WEB_MODE_ON_POINTER_LOCK_ERROR = 3;
+const int WEB_MODE_ON_BLUR = 4;
+const int WEB_MODE_ON_LOSS_TIMER = 5;
+
+/// Full screen, pointer lock and keyboard lock, which the browser gives one
+/// window at a time and answers later.
+///
+/// Each mode has a holder, the window the browser says has it, and at most
+/// one request waiting for the browser. A newer request from another window
+/// replaces a waiting one, which is answered as declined if it asked for the
+/// mode. A window is told a mode is on only after the browser said so, and
+/// each change reaches the application loop with its reason.
+///
+/// The keyboard grab is the Keyboard Lock API, which holds the keys only for
+/// a document in full screen and never says when it stops. So the grab is on
+/// only for the window in full screen, after `navigator.keyboard.lock()`
+/// resolved for it, and it ends, with the keys unlocked so it cannot come
+/// back by itself, when that window leaves full screen or the page loses focus.
+class WebWindowModes {
+	private class WebWindowModes? _shared = null;
+
+	private Vector<int> _holder = [0, 0, 0];
+	private Vector<int> _pendingWindow = [0, 0, 0];
+	private Vector<bool> _pendingOn = [false, false, false];
+	private Vector<int> _pendingSerial = [0, 0, 0];
+	private Vector<int> _errorSerial = [0, 0, 0];
+	private bool _leavingPointerLock = false;
+	private int _nextSerial = 0;
+	private long long _pointerLockGeneration = 0LL;
+	private bool _installed = false;
+	private Vector<JSListener> _listeners = [];
+	private int _timerChannel = 0;
+	private int _lossTimer = 0;
+
+	public WebWindowModes() {}
+
+	public static WebWindowModes shared() {
+		var modes = WebWindowModes._shared;
+		if (modes == null) {
+			modes = WebWindowModes();
+			WebWindowModes._shared = modes;
+		}
+		return modes;
+	}
+
+	private void listen(JSRef target, string type, int what) {
+		int channel = JSHost.open(WebModeListener(what));
+		self._listeners.push(JSHost.listen(target, type, channel, JS_LISTEN_DEFAULT));
+	}
+
+	/// Listens for the document's mode events, once.
+	public void install() {
+		if (self._installed) { return; }
+		self._installed = true;
+		var document = WebDocument.shared().document();
+		self.listen(document, "fullscreenchange", WEB_MODE_ON_FULL_SCREEN_CHANGE);
+		self.listen(document, "webkitfullscreenchange", WEB_MODE_ON_FULL_SCREEN_CHANGE);
+		self.listen(document, "fullscreenerror", WEB_MODE_ON_FULL_SCREEN_ERROR);
+		self.listen(document, "webkitfullscreenerror", WEB_MODE_ON_FULL_SCREEN_ERROR);
+		self.listen(document, "pointerlockchange", WEB_MODE_ON_POINTER_LOCK_CHANGE);
+		self.listen(document, "pointerlockerror", WEB_MODE_ON_POINTER_LOCK_ERROR);
+		self.listen(WebDocument.shared().window(), "blur", WEB_MODE_ON_BLUR);
+		self._timerChannel = JSHost.open(WebModeListener(WEB_MODE_ON_LOSS_TIMER));
+	}
+
+	/// The window holding the pointer lock, or 0.
+	public int pointerLockWindow() { return self._holder.get(BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK); }
+
+	/// Changes each time a window is told the pointer lock went on or off.
+	/// Relative motion gathered under an older generation is stale.
+	public long long pointerLockGeneration() { return self._pointerLockGeneration; }
+
+	// Browser side
+
+	private static JSRef document() { return WebDocument.shared().document(); }
+
+	private static bool isFunction(JSRef? value) { return value != null && value.type() == JS_FUNCTION; }
+
+	private static bool focused() {
+		var document = WebWindowModes.document();
+		if (!WebWindowModes.isFunction(document.get("hasFocus"))) { return true; }
+		return document.call("hasFocus").asFlag();
+	}
+
+	private static JSRef? fullScreenElement() {
+		var document = WebWindowModes.document();
+		return document.get("fullscreenElement") ?? document.get("webkitFullscreenElement");
+	}
+
+	private static JSRef? keyboard() {
+		var navigator = WebDocument.shared().window().get("navigator");
+		return navigator?.get("keyboard");
+	}
+
+	// The window whose root is `node`, or 0.
+	private static int windowOf(JSRef? node) {
+		if (node == null) { return 0; }
+		string? marked = node.call("getAttribute").text("data-btrc-id").asText();
+		if (marked == null) { return 0; }
+		int id = marked.toInt();
+		var found = WebDocument.shared().node(id);
+		return found != null && found.same(node) ? id : 0;
+	}
+
+	/// Whether the browser has `mode`. The keyboard lock needs full screen.
+	public static bool browserSupports(int mode) {
+		var document = WebWindowModes.document();
+		bool fullScreen = document.flag("fullscreenEnabled") || document.flag("webkitFullscreenEnabled");
+		if (mode == BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN) { return fullScreen; }
+		if (mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) {
+			var element = JSRef.global().get("Element");
+			var prototype = element?.get("prototype");
+			return WebWindowModes.isFunction(prototype?.get("requestPointerLock")) && WebWindowModes.isFunction(document.get("exitPointerLock"));
+		}
+		var keyboard = WebWindowModes.keyboard();
+		if (keyboard == null) { return false; }
+		return WebWindowModes.isFunction(keyboard.get("lock")) && WebWindowModes.isFunction(keyboard.get("unlock")) && fullScreen;
+	}
+
+	// 1 for a request the browser answers with an event, 2 for a promise, 0
+	// when the browser refused at once. A keyboard lock is not asked for
+	// while the page has no focus, as the keys would not reach it.
+	private static int askBrowserOn(int mode, int windowId, int serial) {
+		var node = WebDocument.shared().node(windowId);
+		if (node == null) { return 0; }
+		JSRef? promise = null;
+		try {
+			if (mode == BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN) {
+				string ask = WebWindowModes.isFunction(node.get("requestFullscreen")) ? "requestFullscreen" : "webkitRequestFullscreen";
+				if (!WebWindowModes.isFunction(node.get(ask))) { return 0; }
+				promise = node.call(ask).value();
+			} else if (mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) {
+				if (!WebWindowModes.isFunction(node.get("requestPointerLock"))) { return 0; }
+				var options = JSRef.newObject();
+				options.setFlag("unadjustedMovement", true);
+				promise = node.call("requestPointerLock").ref(options).value();
+			} else {
+				var keyboard = WebWindowModes.keyboard();
+				if (keyboard == null || !WebWindowModes.isFunction(keyboard.get("lock")) || !WebWindowModes.focused()) { return 0; }
+				promise = keyboard.call("lock").value();
+			}
+		} catch (string error) {
+			return 0;
+		}
+		bool promised = promise != null && WebWindowModes.isFunction(promise.get("then"));
+		if (mode == BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB && !promised) { return 0; }
+		if (promise != null && promised) { WebModeAnswer(mode, windowId, serial, true).await(promise); }
+		return promised ? 2 : 1;
+	}
+
+	// Asks the browser to turn a mode off for a window that holds it. A mode
+	// the window's root no longer holds is left alone and told as a failed
+	// exit, so the request does not wait for an answer that never comes.
+	// Returns 1 when a pointer lock exit was sent.
+	private int askBrowserOff(int mode, int windowId, int serial) {
+		var document = WebWindowModes.document();
+		var node = WebDocument.shared().node(windowId);
+		try {
+			if (mode == BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN) {
+				var holder = WebWindowModes.fullScreenElement();
+				if (node == null || holder == null || !holder.same(node)) {
+					self.exitFailed(mode, serial);
+					return 0;
+				}
+				string leave = WebWindowModes.isFunction(document.get("exitFullscreen")) ? "exitFullscreen" : "webkitExitFullscreen";
+				var promise = document.call(leave).value();
+				if (promise != null && WebWindowModes.isFunction(promise.get("then"))) {
+					WebModeAnswer(mode, windowId, serial, false).await(promise);
+				}
+			} else if (mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) {
+				var holder = document.get("pointerLockElement");
+				if (node == null || holder == null || !holder.same(node)) {
+					self.exitFailed(mode, serial);
+					return 0;
+				}
+				document.call("exitPointerLock").run();
+				return 1;
+			} else {
+				var keyboard = WebWindowModes.keyboard();
+				if (keyboard != null && WebWindowModes.isFunction(keyboard.get("unlock"))) { keyboard.call("unlock").run(); }
+			}
+		} catch (string error) {
+			self.exitFailed(mode, serial);
+		}
+		return 0;
+	}
+
+	private void exitFailed(int mode, int serial) {
+		if (serial != 0) { self.failed(mode, serial); }
+	}
+
+	// State machine
+
+	private static bool valid(int mode) { return mode >= 0 && mode < WEB_MODE_COUNT; }
+
+	// Reports one change to the window as a
+	// `BTRC_WEB_DOM_EVENT_WINDOW_MODE_CHANGED` event, with the mode in
+	// `intData`, on or off in `button` and the reason in `keyCode`, and makes
+	// it what the window was last told.
+	private void emit(int windowId, int mode, bool on, int reason) {
+		var windows = WebWindows.shared();
+		if (windows.root(windowId) == null) { return; }
+		windows.setReported(windowId, mode, on);
+		if (mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) { self._pointerLockGeneration++; }
+		WebDocument.shared().push(BTRC_WEB_DOM_EVENT_WINDOW_MODE_CHANGED, windowId, 0.0, 0.0, 0.0, 0.0, on ? 1 : 0, reason, 0, 0.0, mode, "");
+		JSHost.wake();
+	}
+
+	private void clearPending(int mode) {
+		self._pendingWindow.set(mode, 0);
+		self._pendingOn.set(mode, false);
+		self._pendingSerial.set(mode, 0);
+	}
+
+	// Sends a request to turn the mode on; false when the browser does not
+	// have the mode or the request cannot be made at all.
+	private bool browserEnter(int mode, int windowId, int serial) {
+		if (!WebWindowModes.browserSupports(mode)) { return false; }
+		int request = WebWindowModes.askBrowserOn(mode, windowId, serial);
+		self._errorSerial.set(mode, request == 1 ? serial : 0);
+		return request != 0;
+	}
+
+	private void browserLeave(int mode, int windowId, int serial) {
+		if (self.askBrowserOff(mode, windowId, serial) != 0) { self._leavingPointerLock = true; }
+	}
+
+	// Makes the window's request the one waiting for the browser, and sends it.
+	private void askOn(int mode, int windowId) {
+		self._nextSerial++;
+		self._pendingWindow.set(mode, windowId);
+		self._pendingOn.set(mode, true);
+		self._pendingSerial.set(mode, self._nextSerial);
+		if (!self.browserEnter(mode, windowId, self._nextSerial)) {
+			self.clearPending(mode);
+			self.emit(windowId, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED);
+		}
+	}
+
+	// Another window's unanswered request gives way to a new one. If it asked
+	// for the mode, it is answered as declined.
+	private void supersede(int mode, int windowId) {
+		int other = self._pendingWindow.get(mode);
+		if (other == 0 || other == windowId) { return; }
+		bool asked = self._pendingOn.get(mode);
+		self.clearPending(mode);
+		if (asked) { self.emit(other, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED); }
+	}
+
+	// The window can no longer have the keyboard grab: unlock the keys, and
+	// say so if it had the grab or was waiting for it.
+	private void keyboardGrabEnd(int windowId, int reason) {
+		int mode = BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB;
+		if (self._pendingWindow.get(mode) == windowId) {
+			bool asked = self._pendingOn.get(mode);
+			self.clearPending(mode);
+			self.browserLeave(mode, windowId, 0);
+			if (asked) { self.emit(windowId, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED); }
+		}
+		if (self._holder.get(mode) == windowId) {
+			self._holder.set(mode, 0);
+			self.browserLeave(mode, windowId, 0);
+			self.emit(windowId, mode, false, reason);
+		}
+	}
+
+	/// The browser says which window holds the full screen or the pointer
+	/// lock now, 0 for none. `focusLost` says the page had no focus when a
+	/// pointer lock ended.
+	public void holderChanged(int mode, int holderId, bool focusLost) {
+		if (mode != BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN && mode != BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) { return; }
+		var windows = WebWindows.shared();
+		if (windows.root(holderId) == null) { holderId = 0; }
+		int old = self._holder.get(mode);
+		if (old == holderId) { return; }
+		self._holder.set(mode, holderId);
+		if (mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) { DomInput.setPointerLockWindow(holderId); }
+		bool askedOnForNew = holderId != 0 && self._pendingWindow.get(mode) == holderId && self._pendingOn.get(mode);
+		if (old != 0) {
+			bool pendingForOld = self._pendingWindow.get(mode) == old;
+			int reason = BTRC_WEB_DOM_WINDOW_MODE_USER;
+			if (pendingForOld || askedOnForNew) {
+				reason = BTRC_WEB_DOM_WINDOW_MODE_REQUESTED;
+			} else if (mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK && focusLost) {
+				reason = BTRC_WEB_DOM_WINDOW_MODE_FOCUS_LOST;
+			}
+			// Off was asked for and then on again before the exit landed.
+			bool askAgain = pendingForOld && self._pendingOn.get(mode) && holderId == 0;
+			if (pendingForOld) { self.clearPending(mode); }
+			if (mode == BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN) { self.keyboardGrabEnd(old, reason); }
+			if (windows.reported(old, mode)) { self.emit(old, mode, false, reason); }
+			if (askAgain) { self.askOn(mode, old); }
+		}
+		if (holderId != 0) {
+			if (self._pendingWindow.get(mode) != holderId) {
+				self.emit(holderId, mode, true, BTRC_WEB_DOM_WINDOW_MODE_USER);
+			} else if (self._pendingOn.get(mode)) {
+				self.clearPending(mode);
+				self.emit(holderId, mode, true, BTRC_WEB_DOM_WINDOW_MODE_REQUESTED);
+			} else {
+				// Off was asked for while the request was on its way: leave
+				// again, and the window is told nothing.
+				self.browserLeave(mode, holderId, self._pendingSerial.get(mode));
+			}
+		}
+	}
+
+	// A page can lose focus just after it loses the pointer lock. Wait 100 ms
+	// for that unless this was an asked-for release. If another change comes
+	// sooner, the earlier loss settles before the new holder. Returns the
+	// wait in milliseconds, or 0.
+	private int pointerLockChanged(int windowId, bool focusLost, bool lossPending) {
+		if (lossPending) { self.holderChanged(BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK, 0, focusLost); }
+		if (windowId == 0 && !self._leavingPointerLock && !focusLost) { return 100; }
+		self._leavingPointerLock = false;
+		self.holderChanged(BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK, windowId, focusLost);
+		return 0;
+	}
+
+	private void errored(int mode) {
+		if (WebWindowModes.valid(mode)) { self.failed(mode, self._errorSerial.get(mode)); }
+	}
+
+	/// The browser failed the request sent under `serial`. A request to turn
+	/// the mode on is answered as declined. A failed exit, and a request taken
+	/// back before the answer, leave the window with what it was last told.
+	public void failed(int mode, int serial) {
+		if (!WebWindowModes.valid(mode)) { return; }
+		int windowId = self._pendingWindow.get(mode);
+		if (windowId == 0 || serial == 0 || self._pendingSerial.get(mode) != serial) { return; }
+		bool asked = self._pendingOn.get(mode);
+		bool holds = self._holder.get(mode) == windowId;
+		self.clearPending(mode);
+		if (asked && !holds) { self.emit(windowId, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED); }
+	}
+
+	/// `navigator.keyboard.lock()` resolved for the request sent under
+	/// `serial`. The grab is on if the window still wants it and is still in
+	/// full screen; otherwise the keys are unlocked again.
+	public void granted(int mode, int serial) {
+		if (mode != BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB) { return; }
+		int windowId = self._pendingWindow.get(mode);
+		if (windowId == 0 || serial == 0 || self._pendingSerial.get(mode) != serial) {
+			if (self._holder.get(mode) == 0 && self._pendingWindow.get(mode) == 0) { self.browserLeave(mode, 0, 0); }
+			return;
+		}
+		bool asked = self._pendingOn.get(mode);
+		self.clearPending(mode);
+		if (!asked || self._holder.get(BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN) != windowId) {
+			self.browserLeave(mode, windowId, 0);
+			if (asked) { self.emit(windowId, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED); }
+			return;
+		}
+		self._holder.set(mode, windowId);
+		self.emit(windowId, mode, true, BTRC_WEB_DOM_WINDOW_MODE_REQUESTED);
+	}
+
+	// The page lost focus, which ends a keyboard grab. The browser ends a
+	// pointer lock itself and reports that as a change of holder.
+	private void blurred() {
+		int mode = BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB;
+		int windowId = self._holder.get(mode) != 0 ? self._holder.get(mode) : self._pendingWindow.get(mode);
+		if (windowId != 0) { self.keyboardGrabEnd(windowId, BTRC_WEB_DOM_WINDOW_MODE_FOCUS_LOST); }
+	}
+
+	/// A window is going away: end what it holds in the browser, without
+	/// events. The application loop drops events already queued for it.
+	public void forgetWindow(int windowId) {
+		for (int mode = WEB_MODE_COUNT - 1; mode >= 0; mode--) {
+			bool involved = self._holder.get(mode) == windowId || self._pendingWindow.get(mode) == windowId;
+			if (self._pendingWindow.get(mode) == windowId) { self.clearPending(mode); }
+			if (self._holder.get(mode) == windowId) {
+				self._holder.set(mode, 0);
+				if (mode == BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK) {
+					DomInput.setPointerLockWindow(0);
+					self._pointerLockGeneration++;
+				}
+			}
+			if (involved) { self.browserLeave(mode, windowId, 0); }
+		}
+	}
+
+	/// Whether window `windowId` can have `mode` in this browser.
+	public bool supports(int windowId, int mode) {
+		if (WebWindows.shared().root(windowId) == null || !WebWindowModes.valid(mode)) { return false; }
+		return WebWindowModes.browserSupports(mode);
+	}
+
+	private void keyboardGrabRequest(int windowId, bool on) {
+		int mode = BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB;
+		if (self._pendingWindow.get(mode) == windowId) {
+			// lock() has not answered: it is met with what is wanted now.
+			self._pendingOn.set(mode, on);
+			return;
+		}
+		if (!on) {
+			if (self._holder.get(mode) == windowId) { self.keyboardGrabEnd(windowId, BTRC_WEB_DOM_WINDOW_MODE_REQUESTED); }
+			return;
+		}
+		if (self._holder.get(mode) == windowId) { return; }
+		if (self._holder.get(BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN) != windowId
+			|| !WebWindows.shared().reported(windowId, BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN)) {
+			self.emit(windowId, mode, false, BTRC_WEB_DOM_WINDOW_MODE_REFUSED);
+			return;
+		}
+		self.supersede(mode, windowId);
+		self.askOn(mode, windowId);
+	}
+
+	/// Asks for `mode` on or off for window `windowId`. The answer comes as a
+	/// mode change.
+	public void request(int windowId, int mode, bool on) {
+		if (WebWindows.shared().root(windowId) == null || !WebWindowModes.valid(mode)) { return; }
+		if (mode == BTRC_WEB_DOM_WINDOW_MODE_KEYBOARD_GRAB) {
+			self.keyboardGrabRequest(windowId, on);
+			return;
+		}
+		if (self._pendingWindow.get(mode) == windowId) {
+			// The browser has not answered this window's last request: the
+			// answer is met with what is wanted now.
+			self._pendingOn.set(mode, on);
+			return;
+		}
+		bool holds = self._holder.get(mode) == windowId;
+		if (on) {
+			if (holds) {
+				if (!WebWindows.shared().reported(windowId, mode)) {
+					self.emit(windowId, mode, true, BTRC_WEB_DOM_WINDOW_MODE_REQUESTED);
+				}
+				return;
+			}
+			self.supersede(mode, windowId);
+			self.askOn(mode, windowId);
+			return;
+		}
+		if (!holds) { return; }
+		self.supersede(mode, windowId);
+		self._nextSerial++;
+		self._pendingWindow.set(mode, windowId);
+		self._pendingOn.set(mode, false);
+		self._pendingSerial.set(mode, self._nextSerial);
+		self.browserLeave(mode, windowId, self._nextSerial);
+	}
+
+	/// Whether window `windowId` was told `mode` is on.
+	public bool active(int windowId, int mode) {
+		return WebWindowModes.valid(mode) && WebWindows.shared().reported(windowId, mode);
+	}
+
+	/// Reports one document mode event.
+	public int handle(int what, JSRef event) {
+		if (what == WEB_MODE_ON_FULL_SCREEN_CHANGE) {
+			self.holderChanged(BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN, WebWindowModes.windowOf(WebWindowModes.fullScreenElement()), false);
+		} else if (what == WEB_MODE_ON_FULL_SCREEN_ERROR) {
+			self.errored(BTRC_WEB_DOM_WINDOW_MODE_FULL_SCREEN);
+		} else if (what == WEB_MODE_ON_POINTER_LOCK_CHANGE) {
+			int owner = WebWindowModes.windowOf(WebWindowModes.document().get("pointerLockElement"));
+			DomInput.setPointerLockWindow(owner);
+			bool pending = self._lossTimer != 0;
+			if (pending) { JSHost.clearTimer(self._lossTimer); }
+			self._lossTimer = 0;
+			int delay = self.pointerLockChanged(owner, !WebWindowModes.focused(), pending);
+			if (delay > 0) { self._lossTimer = JSHost.timeout(self._timerChannel, (double)delay); }
+		} else if (what == WEB_MODE_ON_POINTER_LOCK_ERROR) {
+			self.errored(BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK);
+		} else if (what == WEB_MODE_ON_BLUR) {
+			self.blurred();
+		} else if (what == WEB_MODE_ON_LOSS_TIMER) {
+			self._lossTimer = 0;
+			self.holderChanged(BTRC_WEB_DOM_WINDOW_MODE_POINTER_LOCK, 0, !WebWindowModes.focused());
+		}
+		return JS_WAKE;
+	}
+}

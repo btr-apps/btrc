@@ -1,0 +1,31 @@
+//! An iOS app cannot start a process, so every detached start fails at the
+//! start step with the system's text for ENOTSUP.
+
+import Library.Core.Collections.Vector;
+
+/// The step of a detached start that failed. `DetachedProcess` names each.
+enum DetachedStage {
+	DETACHED_STARTED = 0, DETACHED_OUTPUT = 1, DETACHED_ERROR = 2, DETACHED_DIRECTORY = 3,
+	DETACHED_START = 4, DETACHED_EXECUTE = 5, DETACHED_ARGUMENTS = 6
+};
+
+/// A started program's process id, or the step that failed and the system's
+/// reason.
+class DetachedStart {
+	public int pid;
+	public int stage;
+	public string reason;
+
+	public DetachedStart(int pid, int stage, string reason) {
+		self.pid = pid;
+		self.stage = stage;
+		self.reason = reason;
+	}
+}
+
+class DetachedProvider {
+	class DetachedStart start(string path, Vector<string> arguments, Vector<string> overrides, Vector<string> unset,
+			string directory, string outputPath, string errorPath) {
+		return DetachedStart(0, DETACHED_START, "Operation not supported");
+	}
+}

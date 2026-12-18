@@ -1,0 +1,663 @@
+//! The macOS side of the in-process app driver and telemetry. The shared
+//! engine in Shim/ShimTelemetry.c runs the watchdog, pacing rings and
+//! driver socket on every platform; this module supplies what AppKit
+//! knows: the refresh rate, the input count, the view tree and delivery of
+//! synthetic input to the application's own windows. Nothing reaches the
+//! system event stream.
+
+import Library.Core.Math;
+import Library.Core.Text.StringBuilder;
+import Library.Interop.Callback;
+import Library.UI.Native.UITelemetry;
+import Library.UI.Native.MacOS.AppKitText;
+
+/// The refresh rate the shared telemetry engine asks for, from any thread.
+double macOSTelemetryRefreshHz() { return MacOSTelemetryHost.refreshHz(); }
+
+/// Counts the application's input events while telemetry runs.
+class MacOSInputCounter implements IAppKitEventMonitor {
+	public MacOSInputCounter() {}
+
+	public NSEvent? invoke(NSEvent event) {
+		if (UITelemetry.isRunning()) { UITelemetry.recordInputEvent(1ULL); }
+		return event;
+	}
+}
+
+/// Connects AppKit to the shared telemetry engine.
+class MacOSTelemetryHost {
+	/// Routes the engine's posted work to the main queue, reports the
+	/// display rate and counts input. Call on the main thread before the
+	/// driver starts, so the counter never sees driver events.
+	///
+	/// @param scope owns the input counter
+	class void attach(CallbackScope scope) {
+		btrcMacOSTelemetryAttach();
+		btrcShimTelemetrySetRefreshHzFn(macOSTelemetryRefreshHz);
+		var mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
+			NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDown | NSEventMaskRightMouseUp |
+			NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp |
+			NSEventMaskOtherMouseDragged | NSEventMaskScrollWheel | NSEventMaskMagnify |
+			NSEventMaskGesture | NSEventMaskKeyDown | NSEventMaskKeyUp;
+		NSEvent.addLocalMonitorForEventsMatchingMask(mask, MacOSInputCounter(), scope);
+	}
+
+	/// The key window's screen rate on the main thread; elsewhere the main
+	/// display's mode rate. 0 when neither is known.
+	class double refreshHz() {
+		if (NSThread.isMainThread()) {
+			var screen = MacOSTelemetryHost.activeScreen();
+			if (screen != null) {
+				long fps = screen.maximumFramesPerSecond();
+				if (fps > 0L) { return (double)fps; }
+			}
+		}
+		var mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+		if (mode == null) { return 0.0; }
+		double hz = CGDisplayModeGetRefreshRate(mode);
+		return hz > 0.0 && Math.isFinite(hz) ? hz : 0.0;
+	}
+
+	private class NSScreen? activeScreen() {
+		var app = NSApplication.sharedApplication();
+		var key = app.keyWindow();
+		if (key != null) {
+			var screen = key.screen();
+			if (screen != null) { return screen; }
+		}
+		var windows = app.windows();
+		for (unsigned long i = 0UL; i < windows.count(); i++) {
+			var window = (NSWindow?)windows.objectAtIndex(i);
+			if (window == null || window.contentView() == null) { continue; }
+			var screen = window.screen();
+			if (screen != null) { return screen; }
+		}
+		return NSScreen.mainScreen();
+	}
+}
+
+/// The driver's button and phase for one pointer sample.
+class AppKitDriverPointer {
+	public int button;
+	public int phase;
+	public int clicks;
+	public float pressure;
+
+	/// action: 0 moved, 1 pressed, 2 released, 5 dragged. button: 1
+	/// primary, 2 secondary, 3 middle.
+	public AppKitDriverPointer(int action, int button, int clicks) {
+		self.button = button == 2 || button == 3 ? button - 1 : 0;
+		self.phase = action == 1 ? 1 : action == 2 ? 2 : action == 5 ? 3 : 0;
+		self.pressure = action == 1 || action == 5 ? 1.0f : 0.0f;
+		self.clicks = self.phase == 0 ? 0 : clicks < 1 ? 1 : clicks;
+	}
+
+	/// The AppKit event type for this button and phase.
+	public NSEventType eventType() {
+		if (self.phase == 0) { return NSEventTypeMouseMoved; }
+		if (self.button == 0) { return self.phase == 1 ? NSEventTypeLeftMouseDown : self.phase == 2 ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged; }
+		if (self.button == 1) { return self.phase == 1 ? NSEventTypeRightMouseDown : self.phase == 2 ? NSEventTypeRightMouseUp : NSEventTypeRightMouseDragged; }
+		return self.phase == 1 ? NSEventTypeOtherMouseDown : self.phase == 2 ? NSEventTypeOtherMouseUp : NSEventTypeOtherMouseDragged;
+	}
+}
+
+/// Synthetic input and view inspection for the application's own windows.
+/// Main thread only. Driver coordinates start at the content view's top
+/// left whatever its native coordinate system.
+class AppKitDriverInput {
+	private class long _eventNumber = 1L;
+
+	/// Interposes the local monitor registry, once, before views register
+	/// their monitors.
+	class void install() { BtrcDriverEvents.installMonitorHook(); }
+
+	/// A monotonic timestamp in seconds on the clock NSEvent uses.
+	class double monotonicSeconds() { return CACurrentMediaTime(); }
+
+	private class bool appWindow(NSWindow window) {
+		if (window.contentView() == null) { return false; }
+		string name = AppKitText.ownedValue(window.className());
+		return !name.startsWith("_") && !name.startsWith("NSStatusBar") && !name.startsWith("NSToolTip") && !name.startsWith("NSCarbonMenu");
+	}
+
+	/// The application window at `index` among those the driver counts, or
+	/// the first one when `index` is out of range.
+	class NSWindow? windowAt(int index) {
+		if (!NSThread.isMainThread()) { return null; }
+		var windows = NSApplication.sharedApplication().windows();
+		NSWindow? first = null;
+		int position = 0;
+		for (unsigned long i = 0UL; i < windows.count(); i++) {
+			var window = (NSWindow?)windows.objectAtIndex(i);
+			if (window == null || !AppKitDriverInput.appWindow(window)) { continue; }
+			if (first == null) { first = window; }
+			if (position == index) { return window; }
+			position++;
+		}
+		return first;
+	}
+
+	private class NSWindow? inputWindow(int index) {
+		var window = AppKitDriverInput.windowAt(index);
+		if (window != null) { UITelemetry.recordInputEvent(1ULL); }
+		return window;
+	}
+
+	private class CGPoint windowPoint(NSWindow window, double x, double y) {
+		CGPoint point;
+		point.x = x;
+		point.y = y;
+		var content = window.contentView();
+		if (content == null) { return point; }
+		var bounds = content.bounds();
+		point.x = bounds.origin.x + x;
+		point.y = content.isFlipped() ? bounds.origin.y + y : bounds.origin.y + bounds.size.height - y;
+		return content.convertPoint(point, null);
+	}
+
+	private class NSView? hitContent(NSWindow window, CGPoint location) {
+		var content = window.contentView();
+		if (content == null) { return null; }
+		var parent = content.superview();
+		return content.hitTest(parent != null ? parent.convertPoint(location, null) : location);
+	}
+
+	private class double timestamp(double seconds) { return seconds > 0.0 ? seconds : CACurrentMediaTime(); }
+
+	/// modifiers: 1 shift, 2 control, 4 option, 8 command.
+	private class unsigned long modifierFlags(unsigned int modifiers) {
+		unsigned long flags = 0UL;
+		if ((modifiers & 1u) != 0u) { flags = flags | (unsigned long)NSEventModifierFlagShift; }
+		if ((modifiers & 2u) != 0u) { flags = flags | (unsigned long)NSEventModifierFlagControl; }
+		if ((modifiers & 4u) != 0u) { flags = flags | (unsigned long)NSEventModifierFlagOption; }
+		if ((modifiers & 8u) != 0u) { flags = flags | (unsigned long)NSEventModifierFlagCommand; }
+		return flags;
+	}
+
+	/// phase: 0 none, 1 began, 2 changed, 3 ended, 4 cancelled, 5 may
+	/// begin, 6 stationary.
+	private class NSEventPhase eventPhase(int phase) {
+		if (phase == 1) { return NSEventPhaseBegan; }
+		if (phase == 2) { return NSEventPhaseChanged; }
+		if (phase == 3) { return NSEventPhaseEnded; }
+		if (phase == 4) { return NSEventPhaseCancelled; }
+		if (phase == 5) { return NSEventPhaseMayBegin; }
+		if (phase == 6) { return NSEventPhaseStationary; }
+		return NSEventPhaseNone;
+	}
+
+	/// touchPhase: 0 began, 1 moved, 2 stationary, 3 ended, 4 cancelled.
+	private class NSTouchPhase touchPhase(int phase) {
+		if (phase == 0) { return NSTouchPhaseBegan; }
+		if (phase == 1) { return NSTouchPhaseMoved; }
+		if (phase == 2) { return NSTouchPhaseStationary; }
+		if (phase == 3) { return NSTouchPhaseEnded; }
+		return NSTouchPhaseCancelled;
+	}
+
+	private class unsigned long long maskOf(NSEventType type) { return 1ULL << (unsigned long long)type; }
+
+	private class double sliderValue(double x, double width, double low, double high) {
+		double fraction = width > 0.0 ? x / width : 0.0;
+		if (fraction < 0.0) { fraction = 0.0; }
+		if (fraction > 1.0) { fraction = 1.0; }
+		return low + fraction * (high - low);
+	}
+
+	private class double scrollOrigin(double origin, double delta, double documentSize, double clipSize) {
+		double maximum = documentSize > clipSize ? documentSize - clipSize : 0.0;
+		double value = origin - delta;
+		if (value < 0.0) { return 0.0; }
+		return value > maximum ? maximum : value;
+	}
+
+	/// One pointer sample. Local monitors see it first; otherwise a button
+	/// press clicks, a slider follows and a text field takes the focus.
+	class bool injectPointer(int windowIndex, int action, int button, double x, double y, int clickCount, unsigned int modifiers, double timestampSec) {
+		var window = AppKitDriverInput.inputWindow(windowIndex);
+		if (window == null) { return false; }
+		var pointer = AppKitDriverPointer(action, button, clickCount);
+		var type = pointer.eventType();
+		var location = AppKitDriverInput.windowPoint(window, x, y);
+		var flags = (NSEventModifierFlags)AppKitDriverInput.modifierFlags(modifiers);
+		double when = AppKitDriverInput.timestamp(timestampSec);
+		long number = AppKitDriverInput._eventNumber;
+		AppKitDriverInput._eventNumber = number + 1L;
+		var event = NSEvent.mouseEventWithType(type, location, flags, when, window.windowNumber(), null, number, (long)pointer.clicks, pointer.pressure);
+		bool consumed;
+		if (event != null && event.window() == window) {
+			consumed = BtrcDriverEvents.dispatchEvent(event, AppKitDriverInput.maskOf(type));
+		} else {
+			consumed = BtrcDriverEvents.dispatchStandInOfType(type, window, location, flags, when, (long)pointer.button, (long)pointer.clicks, (unsigned short)0);
+		}
+		if (consumed) { return true; }
+		var content = window.contentView();
+		var cursor = AppKitDriverInput.hitContent(window, location);
+		while (cursor != null && cursor != content) {
+			var pressable = (NSButton?)cursor;
+			if (pressable != null && (NSPopUpButton?)cursor == null) {
+				if (action == 1 && button == 1 && pressable.isEnabled()) {
+					pressable.performClick(null);
+					return true;
+				}
+				return false;
+			}
+			var slider = (NSSlider?)cursor;
+			if (slider != null) {
+				if (pointer.phase == 0 || !slider.isEnabled()) { return false; }
+				var local = slider.convertPoint(location, null);
+				slider.setDoubleValue(AppKitDriverInput.sliderValue(local.x, slider.bounds().size.width, slider.minValue(), slider.maxValue()));
+				var target = slider.target();
+				if (target != null) { slider.sendAction(slider.action(), target); }
+				return true;
+			}
+			var field = (NSTextField?)cursor;
+			if (field != null) {
+				if (action == 1 && field.isEditable() && field.isEnabled()) {
+					window.makeFirstResponder(field);
+					return true;
+				}
+				return false;
+			}
+			cursor = cursor.superview();
+		}
+		return false;
+	}
+
+	/// One scroll sample. An unconsumed one scrolls the enclosing
+	/// NSScrollView's clip view directly.
+	class bool injectScroll(int windowIndex, double x, double y, double deltaX, double deltaY, bool precise, int phase, int momentumPhase, unsigned int modifiers, double timestampSec) {
+		var window = AppKitDriverInput.inputWindow(windowIndex);
+		if (window == null) { return false; }
+		var location = AppKitDriverInput.windowPoint(window, x, y);
+		var flags = (NSEventModifierFlags)AppKitDriverInput.modifierFlags(modifiers);
+		if (BtrcDriverEvents.dispatchScrollInWindow(window, location, flags, AppKitDriverInput.timestamp(timestampSec), deltaX, deltaY, precise,
+			AppKitDriverInput.eventPhase(phase), AppKitDriverInput.eventPhase(momentumPhase))) { return true; }
+		var cursor = AppKitDriverInput.hitContent(window, location);
+		while (cursor != null) {
+			var scroll = (NSScrollView?)cursor;
+			if (scroll != null) {
+				var clip = scroll.contentView();
+				var document = scroll.documentView();
+				if (document == null) { return false; }
+				var bounds = clip.bounds();
+				var size = document.frame().size;
+				CGPoint origin;
+				origin.x = AppKitDriverInput.scrollOrigin(bounds.origin.x, deltaX, size.width, bounds.size.width);
+				origin.y = AppKitDriverInput.scrollOrigin(bounds.origin.y, deltaY, size.height, bounds.size.height);
+				clip.scrollToPoint(origin);
+				scroll.reflectScrolledClipView(clip);
+				return true;
+			}
+			cursor = cursor.superview();
+		}
+		return false;
+	}
+
+	/// One magnification sample; only local monitors can consume it.
+	class bool injectMagnify(int windowIndex, double x, double y, double magnification, int phase, unsigned int modifiers, double timestampSec) {
+		var window = AppKitDriverInput.inputWindow(windowIndex);
+		if (window == null) { return false; }
+		return BtrcDriverEvents.dispatchMagnifyInWindow(window, AppKitDriverInput.windowPoint(window, x, y),
+			(NSEventModifierFlags)AppKitDriverInput.modifierFlags(modifiers), AppKitDriverInput.timestamp(timestampSec), magnification, AppKitDriverInput.eventPhase(phase));
+	}
+
+	/// One frame of two indirect trackpad touches. Normalized positions
+	/// arrive with the origin at the top left; a negative position means the
+	/// content's center and a zero surface the default trackpad size.
+	class bool injectTwoFingerTouch(int windowIndex, double x, double y, int touchPhase, long long id1, double normX1, double normY1, long long id2, double normX2, double normY2, double surfaceWidth, double surfaceHeight, unsigned int modifiers, double timestampSec) {
+		var window = AppKitDriverInput.inputWindow(windowIndex);
+		if (window == null) { return false; }
+		double viewWidth = 0.0;
+		double viewHeight = 0.0;
+		var content = window.contentView();
+		if (content != null) {
+			var bounds = content.bounds();
+			viewWidth = bounds.size.width;
+			viewHeight = bounds.size.height;
+		}
+		double centerX = x >= 0.0 ? x : viewWidth * 0.5;
+		double centerY = y >= 0.0 ? y : viewHeight * 0.5;
+		return BtrcDriverEvents.dispatchTouchesInWindow(window, AppKitDriverInput.windowPoint(window, centerX, centerY),
+			(NSEventModifierFlags)AppKitDriverInput.modifierFlags(modifiers), AppKitDriverInput.timestamp(timestampSec), AppKitDriverInput.touchPhase(touchPhase),
+			id1, normX1, 1.0 - normY1, id2, normX2, 1.0 - normY2,
+			surfaceWidth > 0.0 ? surfaceWidth : 160.0, surfaceHeight > 0.0 ? surfaceHeight : 110.0);
+	}
+
+	/// The flags a modifier key sets while held, device bit included; 0 for
+	/// other keys.
+	private class unsigned long heldFlags(long code) {
+		if (code == (long)kVK_Shift) { return (unsigned long)NSEventModifierFlagShift | (unsigned long)NX_DEVICELSHIFTKEYMASK; }
+		if (code == (long)kVK_RightShift) { return (unsigned long)NSEventModifierFlagShift | (unsigned long)NX_DEVICERSHIFTKEYMASK; }
+		if (code == (long)kVK_Control) { return (unsigned long)NSEventModifierFlagControl | (unsigned long)NX_DEVICELCTLKEYMASK; }
+		if (code == (long)kVK_RightControl) { return (unsigned long)NSEventModifierFlagControl | (unsigned long)NX_DEVICERCTLKEYMASK; }
+		if (code == (long)kVK_Option) { return (unsigned long)NSEventModifierFlagOption | (unsigned long)NX_DEVICELALTKEYMASK; }
+		if (code == (long)kVK_RightOption) { return (unsigned long)NSEventModifierFlagOption | (unsigned long)NX_DEVICERALTKEYMASK; }
+		if (code == (long)kVK_Command) { return (unsigned long)NSEventModifierFlagCommand | (unsigned long)NX_DEVICELCMDKEYMASK; }
+		if (code == (long)kVK_RightCommand) { return (unsigned long)NSEventModifierFlagCommand | (unsigned long)NX_DEVICERCMDKEYMASK; }
+		if (code == (long)kVK_CapsLock) { return (unsigned long)NSEventModifierFlagCapsLock; }
+		return 0UL;
+	}
+
+	/// US layout text for a key's HID usage; a single printable name types
+	/// itself.
+	private class string defaultCharacters(long usage, string canonical, string name) {
+		if (name.length == 1 && name.charAt(0) >= '!' && name.charAt(0) <= '~') { return name; }
+		if (usage == 0x28L) { return "\r"; }
+		if (usage == 0x29L) { return "\x1b"; }
+		if (usage == 0x2AL) { return "\x7f"; }
+		if (usage == 0x2BL) { return "\t"; }
+		if (usage == 0x2CL) { return " "; }
+		if (usage == 0x2DL) { return "-"; }
+		if (usage == 0x2EL) { return "="; }
+		if (usage == 0x2FL) { return "["; }
+		if (usage == 0x30L) { return "]"; }
+		if (usage == 0x31L) { return "\\"; }
+		if (usage == 0x33L) { return ";"; }
+		if (usage == 0x34L) { return "'"; }
+		if (usage == 0x35L) { return "`"; }
+		if (usage == 0x36L) { return ","; }
+		if (usage == 0x37L) { return "."; }
+		if (usage == 0x38L) { return "/"; }
+		return usage >= 0x04L && usage <= 0x27L ? canonical : "";
+	}
+
+	private class bool dispatchKey(NSWindow window, NSEventType type, unsigned long flags, double when, NSString characters, long code) {
+		CGPoint origin;
+		origin.x = 0.0;
+		origin.y = 0.0;
+		var modifierFlags = (NSEventModifierFlags)flags;
+		var event = NSEvent.keyEventWithType(type, origin, modifierFlags, when, window.windowNumber(), null, characters, characters, false, (unsigned short)code);
+		if (event != null && event.window() == window) { return BtrcDriverEvents.dispatchEvent(event, AppKitDriverInput.maskOf(type)); }
+		return BtrcDriverEvents.dispatchStandInOfType(type, window, origin, modifierFlags, when, 0L, 0L, (unsigned short)code);
+	}
+
+	/// One key press and release, then the text into the first responder
+	/// when no monitor consumed the key. A modifier key sends two
+	/// flags-changed events instead and releases only its own bits.
+	class bool injectKey(int windowIndex, string keyName, unsigned int modifiers, string text) {
+		var window = AppKitDriverInput.inputWindow(windowIndex);
+		if (window == null) { return false; }
+		var nativeName = AppKitText.nativeValue(keyName);
+		long code = keyName.isEmpty() ? -1L : BtrcDriverEvents.keyCodeNamed(nativeName);
+		bool typed = !text.isEmpty();
+		string defaults = "";
+		if (code >= 0L) {
+			var canonical = BtrcDriverEvents.keyCanonicalName(nativeName);
+			defaults = AppKitDriverInput.defaultCharacters(BtrcDriverEvents.keyUsageNamed(nativeName), canonical != null ? AppKitText.ownedValue(canonical) : "", keyName);
+		}
+		var characters = AppKitText.nativeValue(typed ? text : defaults);
+		bool consumed = false;
+		if (code >= 0L) {
+			double when = CACurrentMediaTime();
+			unsigned long flags = AppKitDriverInput.modifierFlags(modifiers);
+			unsigned long held = AppKitDriverInput.heldFlags(code);
+			bool modifier = held != 0UL;
+			var sent = modifier ? AppKitText.nativeValue("") : characters;
+			consumed = AppKitDriverInput.dispatchKey(window, modifier ? NSEventTypeFlagsChanged : NSEventTypeKeyDown, flags | held, when, sent, code);
+			AppKitDriverInput.dispatchKey(window, modifier ? NSEventTypeFlagsChanged : NSEventTypeKeyUp, flags & ~held, when + 0.004, sent, code);
+			if (modifier) { characters = sent; }
+		}
+		if (consumed || !typed) { return consumed; }
+		var responder = window.firstResponder();
+		var editor = (NSTextView?)responder;
+		if (editor != null && editor.isEditable()) {
+			NSRange replace;
+			replace.location = 9223372036854775807UL; // NSNotFound
+			replace.length = 0UL;
+			editor.insertText(characters, replace);
+			return true;
+		}
+		var field = (NSTextField?)responder;
+		if (field != null && field.isEditable()) {
+			field.setStringValue(field.stringValue().stringByAppendingString(characters));
+			return true;
+		}
+		return false;
+	}
+
+	/// The open application windows and their view trees as one JSON array,
+	/// or "" when a view cannot be described (more than 32 levels deep, or
+	/// text that is not UTF-8). Secure text field contents never appear.
+	class string inspectWindowsJson() {
+		var out = StringBuilder();
+		out.append("[");
+		var windows = NSApplication.sharedApplication().windows();
+		unsigned long long index = 0ULL;
+		try {
+			for (unsigned long i = 0UL; i < windows.count(); i++) {
+				var window = (NSWindow?)windows.objectAtIndex(i);
+				if (window == null || !AppKitDriverInput.appWindow(window)) { continue; }
+				var content = window.contentView();
+				double width = 0.0;
+				double height = 0.0;
+				if (content != null) {
+					var bounds = content.bounds();
+					width = bounds.size.width;
+					height = bounds.size.height;
+				}
+				if (index > 0ULL) { out.append(","); }
+				out.append(f"{{\"index\":{index},\"title\":");
+				AppKitJson.text(out, AppKitText.ownedValue(window.title()));
+				out.append(",\"x\":0.0,\"y\":0.0");
+				AppKitJson.number(out, ",\"w\":", width);
+				AppKitJson.number(out, ",\"h\":", height);
+				AppKitJson.number(out, ",\"backingScale\":", window.backingScaleFactor());
+				AppKitJson.flag(out, ",\"visible\":", window.isVisible());
+				AppKitJson.flag(out, ",\"focused\":", window.isKeyWindow());
+				out.append(",\"views\":[");
+				index++;
+				if (content != null) {
+					var subviews = content.subviews();
+					for (unsigned long s = 0UL; s < subviews.count(); s++) {
+						if (s > 0UL) { out.append(","); }
+						AppKitDriverInput.describe(out, (NSView?)subviews.objectAtIndex(s), content, 0);
+					}
+				}
+				out.append("]}");
+			}
+		} catch (string error) { return ""; }
+		out.append("]");
+		return out.toString();
+	}
+
+	private class string? optionalText(NSString? text) {
+		if (text == null || text.length() == 0UL) { return null; }
+		return AppKitText.ownedValue(text);
+	}
+
+	private class void describe(StringBuilder out, NSView? view, NSView content, int depth) {
+		// The caller has begun an array element: fail the whole snapshot
+		// rather than emit a missing child or a stray comma.
+		if (view == null || depth > 32) { throw "View tree cannot be described"; }
+		string role = "view";
+		bool hasEnabled = false;
+		bool enabled = false;
+		bool hasNumber = false;
+		double number = 0.0;
+		NSString? title = null;
+		NSString? shown = null;
+		string? value = null;
+		var secure = (NSSecureTextField?)view != null;
+		var popup = (NSPopUpButton?)view;
+		var toggle = (NSSwitch?)view;
+		var segments = (NSSegmentedControl?)view;
+		var button = (NSButton?)view;
+		var slider = (NSSlider?)view;
+		var field = (NSTextField?)view;
+		var level = (NSLevelIndicator?)view;
+		if (popup != null) {
+			role = "select";
+			title = popup.titleOfSelectedItem();
+			shown = title;
+			hasEnabled = true;
+			enabled = popup.isEnabled();
+			hasNumber = true;
+			number = (double)popup.indexOfSelectedItem();
+		} else if (toggle != null) {
+			role = "switch";
+			hasEnabled = true;
+			enabled = toggle.isEnabled();
+			value = toggle.state() == NSControlStateValueOn ? "on" : "off";
+		} else if (segments != null) {
+			role = "radiogroup";
+			hasEnabled = true;
+			enabled = segments.isEnabled();
+			long selected = segments.selectedSegment();
+			hasNumber = true;
+			number = (double)selected;
+			if (selected >= 0L && selected < segments.segmentCount()) {
+				title = segments.labelForSegment(selected);
+				shown = title;
+			}
+		} else if (button != null) {
+			role = "button";
+			title = button.title();
+			shown = title;
+			hasEnabled = true;
+			enabled = button.isEnabled();
+			value = button.state() == NSControlStateValueOn ? "on" : "off";
+		} else if (slider != null) {
+			role = "slider";
+			hasEnabled = true;
+			enabled = slider.isEnabled();
+			hasNumber = true;
+			number = slider.doubleValue();
+			value = AppKitJson.fixed(number);
+		} else if (field != null) {
+			role = field.isEditable() ? "text_field" : "label";
+			title = field.placeholderString();
+			// Secure drafts stay in AppKit, including the field editor.
+			if (!secure) { shown = field.stringValue(); }
+			hasEnabled = true;
+			enabled = field.isEnabled();
+		} else if ((NSScrollView?)view != null) {
+			role = "scroll_view";
+		} else if ((NSStackView?)view != null) {
+			role = "stack";
+		} else if ((NSGridView?)view != null) {
+			role = "grid";
+		} else if ((NSBox?)view != null) {
+			role = "panel";
+		} else if ((NSImageView?)view != null) {
+			role = "image_view";
+		} else if ((NSProgressIndicator?)view != null) {
+			role = "progress_indicator";
+		} else if (level != null) {
+			role = "level_indicator";
+			hasNumber = true;
+			number = level.doubleValue();
+		} else if ((CAMetalLayer?)view.layer() != null) {
+			role = "gpu_view";
+		} else if (view.subviews().count() > 0UL) {
+			role = "container";
+		}
+		string? text = AppKitDriverInput.optionalText(shown);
+		if (field != null && !secure && text != null) { value = text; }
+
+		var frame = view.convertRect(view.bounds(), content);
+		var bounds = content.bounds();
+		out.append(f"{{\"role\":\"{role}\",\"className\":");
+		AppKitJson.text(out, AppKitText.ownedValue(view.className()));
+		AppKitJson.number(out, ",\"x\":", frame.origin.x - bounds.origin.x);
+		AppKitJson.number(out, ",\"y\":", content.isFlipped() ? frame.origin.y - bounds.origin.y : bounds.origin.y + bounds.size.height - (frame.origin.y + frame.size.height));
+		AppKitJson.number(out, ",\"w\":", frame.size.width);
+		AppKitJson.number(out, ",\"h\":", frame.size.height);
+		AppKitJson.flag(out, ",\"visible\":", !view.isHiddenOrHasHiddenAncestor());
+		AppKitJson.flag(out, ",\"localVisible\":", !view.isHidden());
+		if (hasEnabled) { AppKitJson.flag(out, ",\"enabled\":", enabled); }
+		AppKitJson.optional(out, ",\"title\":", AppKitDriverInput.optionalText(title));
+		AppKitJson.optional(out, ",\"text\":", text);
+		AppKitJson.optional(out, ",\"value\":", value != null && value.isEmpty() ? null : value);
+		if (hasNumber) { AppKitJson.number(out, ",\"numericValue\":", number); }
+		AppKitJson.optional(out, ",\"accessibilityLabel\":", AppKitDriverInput.optionalText(view.accessibilityLabel()));
+		AppKitJson.optional(out, ",\"toolTip\":", AppKitDriverInput.optionalText(view.toolTip()));
+		out.append(",\"children\":[");
+		if (secure) { out.append("]}"); return; }
+		NSArray? children = null;
+		var scroll = (NSScrollView?)view;
+		var box = (NSBox?)view;
+		NSView? document = null;
+		if (scroll != null) {
+			document = scroll.documentView();
+		} else if (box != null) {
+			var inner = box.contentView();
+			if (inner != null) { children = inner.subviews(); }
+		} else {
+			children = view.subviews();
+		}
+		if (document != null) {
+			AppKitDriverInput.describe(out, document, content, depth + 1);
+		} else if (children != null) {
+			bool first = true;
+			for (unsigned long i = 0UL; i < children.count(); i++) {
+				var child = (NSView?)children.objectAtIndex(i);
+				if (child != null && (NSScroller?)child != null) { continue; }
+				if (!first) { out.append(","); }
+				first = false;
+				AppKitDriverInput.describe(out, child, content, depth + 1);
+			}
+		}
+		out.append("]}");
+	}
+}
+
+/// The JSON spelling the driver has always used: four decimal places,
+/// a point in every locale, and escapes for quotes, backslashes and
+/// control bytes only.
+class AppKitJson {
+	/// `value` with four decimal places; non-finite values print as zero.
+	class string fixed(double value) {
+		double finite = Math.isFinite(value) ? value : 0.0;
+		double magnitude = Math.absDouble(finite);
+		if (magnitude >= 1.0e14) { return f"{finite}"; }
+		long long scaled = (long long)Math.roundDouble(magnitude * 10000.0);
+		long long whole = scaled / 10000LL;
+		long long fraction = scaled % 10000LL;
+		string digits = f"{fraction}";
+		while (digits.length < 4) { digits = f"0{digits}"; }
+		string sign = finite < 0.0 ? "-" : "";
+		return f"{sign}{whole}.{digits}";
+	}
+
+	class void number(StringBuilder out, string prefix, double value) {
+		out.append(prefix);
+		out.append(AppKitJson.fixed(value));
+	}
+
+	class void flag(StringBuilder out, string prefix, bool value) {
+		out.append(prefix);
+		out.append(value ? "true" : "false");
+	}
+
+	class void optional(StringBuilder out, string prefix, string? value) {
+		if (value == null) { return; }
+		out.append(prefix);
+		AppKitJson.text(out, value);
+	}
+
+	/// A quoted JSON string.
+	class void text(StringBuilder out, string value) {
+		out.appendChar('"');
+		for (int i = 0; i < value.length; i++) {
+			char c = value.charAt(i);
+			int code = (int)(unsigned char)c;
+			if (code >= 32 && code != 34 && code != 92) { out.appendChar(c); continue; }
+			out.appendChar('\\');
+			if (code == 34 || code == 92) { out.appendChar(c); }
+			else if (code == 8) { out.appendChar('b'); }
+			else if (code == 9) { out.appendChar('t'); }
+			else if (code == 10) { out.appendChar('n'); }
+			else if (code == 12) { out.appendChar('f'); }
+			else if (code == 13) { out.appendChar('r'); }
+			else {
+				out.append("u00");
+				out.appendChar(AppKitJson.hex(code >> 4));
+				out.appendChar(AppKitJson.hex(code & 15));
+			}
+		}
+		out.appendChar('"');
+	}
+
+	private class char hex(int digit) { return digit < 10 ? (char)('0' + digit) : (char)('a' + digit - 10); }
+}

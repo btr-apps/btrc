@@ -1,5 +1,9 @@
 /* Windows provider hook for HTTPSocket listener notices. */
 
 class HTTPSocketProvider {
-	class void onBindAnyListener() { btrcWinHttpBindAnyNotice(); }
+	/* Standard error carries this notice: the listener works, but Windows
+	 * Firewall decides whether other machines reach it. */
+	class void onBindAnyListener() {
+		__btrc_os_console("HTTPServer.start reaches other machines on Windows only after Windows Firewall consent; use the loopback default or an install-time inbound rule", 1, 1, 0);
+	}
 }

@@ -1,0 +1,110 @@
+/* BluetoothAdapter on Windows: one radio of the Bluetooth APIs in bthprops.
+ * "default" and "hci0" name the first radio the system lists and "hciN" the
+ * N-th. Windows owns power, the radio's name and pairing UI, so those
+ * setters report false; discoverability and incoming connections can be
+ * switched. `Windows/Radio.h` adapts the calls whose records need dwSize. */
+
+import Library.Hardware.Bluetooth.BluetoothAddress;
+import Library.Hardware.Bluetooth.BluetoothPairing;
+
+class BluetoothAdapterProvider {
+	private BtrcWinRadio? radio = null;
+
+	class bool supported() { return BluetoothAdapterProvider.find(0) != null; }
+
+	/* The position of a radio in the system's list, or -1 for a name that
+	 * names none. */
+	class int index(string name) {
+		if (name == "default" || name == "hci0") { return 0; }
+		if (!name.startsWith("hci") || name.length == 3) { return -1; }
+		int index = 0;
+		for (int i = 3; i < name.length; i++) {
+			int digit = (int)name[i] - (int)'0';
+			if (digit < 0 || digit > 9 || index > (2147483647 - digit) / 10) { return -1; }
+			index = index * 10 + digit;
+		}
+		return index;
+	}
+
+	/* Every radio passed over closes with its last reference. */
+	class BtrcWinRadio? find(int index) {
+		if (index < 0) { return null; }
+		BtrcWinRadioSearch? search = btrcWinRadioSearchOpen();
+		if (search == null) { return null; }
+		BtrcWinRadio? radio = btrcWinRadioSearchNext(search);
+		for (int i = 0; i < index && radio != null; i++) { radio = btrcWinRadioSearchNext(search); }
+		return radio;
+	}
+
+	public BluetoothAdapterProvider(string name, IBluetoothPairing policy) {
+		self.radio = BluetoothAdapterProvider.find(BluetoothAdapterProvider.index(name));
+		if (self.radio == null) { throw f"Cannot open Bluetooth adapter {name}"; }
+	}
+
+	public string text(string property) {
+		BtrcWinRadio? radio = self.radio;
+		if (radio == null) { return ""; }
+		if (property == "Address") {
+			Bytes wire = Bytes.zeros(6);
+			if (btrcWinRadioAddress(radio, wire.asSpan()) != ERROR_SUCCESS) { return ""; }
+			return BluetoothAddress.fromWireBytes(wire)?.toString() ?? "";
+		}
+		if (property == "Alias") { return btrcWinRadioName(radio) ?? ""; }
+		return "";
+	}
+
+	public bool flag(string property) {
+		BtrcWinRadio? radio = self.radio;
+		if (radio == null) { return false; }
+		if (property == "Discoverable") { return btrcWinRadioDiscoverable(radio) != 0; }
+		if (property == "Pairable") { return btrcWinRadioConnectable(radio) != 0; }
+		if (property == "Powered") { return btrcWinRadioPowered(radio) != 0; }
+		return false;
+	}
+
+	/* Bonded and Connected, for a peer the radio knows. */
+	public bool deviceFlag(BluetoothAddress peer, string property) {
+		BtrcWinRadio? radio = self.radio;
+		if (radio == null || (property != "Bonded" && property != "Connected")) { return false; }
+		int state = btrcWinRadioPeer(radio, peer.wireBytes().asConstSpan());
+		if (state < 0) { return false; }
+		return property == "Connected" ? (state & 2) != 0 : (state & 1) != 0;
+	}
+
+	public bool setFlag(string property, bool value) {
+		BtrcWinRadio? radio = self.radio;
+		if (radio == null) { return false; }
+		if (property == "Discoverable") { return btrcWinRadioSetDiscoverable(radio, value ? 1 : 0) != 0; }
+		if (property == "Pairable") { return btrcWinRadioSetConnectable(radio, value ? 1 : 0) != 0; }
+		return false;
+	}
+
+	public bool setNumber(string property, int value) { return property == "DiscoverableTimeout" && value == 0; }
+
+	public bool setText(string property, string value) { return false; }
+
+	public bool publish(string uuid, string record) { return false; }
+
+	public void withdraw() {}
+
+	public bool arbitrate() { return false; }
+
+	public void dismiss() {}
+
+	/* Only a bonded peer is removed. */
+	public bool forget(BluetoothAddress peer) {
+		BtrcWinRadio? radio = self.radio;
+		if (radio == null) { return false; }
+		Bytes wire = peer.wireBytes();
+		int state = btrcWinRadioPeer(radio, wire.asConstSpan());
+		return state >= 0 && (state & 1) != 0 && btrcWinRadioForget(wire.asConstSpan()) == ERROR_SUCCESS;
+	}
+
+	public int watch(struct pollfd* descriptors, int capacity) { return 0; }
+
+	public bool step() { return self.radio != null; }
+
+	public void close() { self.radio = null; }
+
+	public void __del__() { self.close(); }
+}

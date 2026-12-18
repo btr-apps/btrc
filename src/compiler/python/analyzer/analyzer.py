@@ -35,6 +35,7 @@ from .statements import StatementAnalyzer
 from .storage import StorageModel
 from .types import NumericLiteralSemantics, TypeIdentity, TypeSystem
 from .unsafe import check_source
+from .wasm_imports import WasmImportAnalyzer
 
 
 class SemanticAnalyzer:
@@ -124,6 +125,8 @@ class SemanticAnalyzer:
                 for callable_identity, dependencies in seed.generic_method_callable_dependencies.items()
             }
         self.session = session
+        # Web imports are valid only for this row's operating system; none means the host.
+        self.target_operating_system = target.operating_system if target is not None else ""
         self.index = index
         self.declarations = declarations
         self.types = types
@@ -167,7 +170,7 @@ class SemanticAnalyzer:
         external_borrow_only: Mapping[str, frozenset[int]] | None = None,
         verification_runner: VerificationRunner | None = None,
         bootstrap_runtime_imports: tuple[str, ...] = (),
-        provider_abi: bool = False,
+        runtime_primitives: bool = False,
         unsafe: bool = False,
         stdlib_root: str | None = None,
     ) -> AnalyzedProgram:
@@ -182,7 +185,7 @@ class SemanticAnalyzer:
         state = self.session
         state.begin(program)
         state.bootstrap_runtime_imports = frozenset(bootstrap_runtime_imports)
-        state.provider_abi = provider_abi
+        state.runtime_primitives = runtime_primitives
         state.warn_nullable = warn_nullable
         if elided_bodies:
             state.elided_bodies = dict(elided_bodies)
@@ -234,6 +237,13 @@ class SemanticAnalyzer:
         self.ownership.validate_native_invocations(program)
         DspAnalyzer(self.session, self.index, dsp_lowerer).analyze(program, dsp_only_roots=dsp_only_roots)
         ExportAnalyzer(self.session, self.index, self.types).analyze(program)
+        WasmImportAnalyzer(
+            self.session,
+            self.index,
+            self.types,
+            stdlib_root=stdlib_root,
+            target_operating_system=self.target_operating_system,
+        ).analyze(program)
         realtime_safe_callables = self.realtime.analyze(
             program,
             external_blocking_effects=external_blocking_effects,

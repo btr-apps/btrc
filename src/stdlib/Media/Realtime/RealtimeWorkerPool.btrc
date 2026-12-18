@@ -294,6 +294,23 @@ class RealtimeWorkerPool {
 		if (periodNanoseconds < 0LL) { throw "RealtimeWorkerPool: the period is negative"; }
 		self._pool = btrcRealtimePoolOpen(workers, periodNanoseconds);
 		if (self._pool == null) { throw "RealtimeWorkerPool: out of memory"; }
+		self.elevateWorkers();
+	}
+
+	/// Asks a system service (RealtimeKit on Linux) for the workers that
+	/// could not take realtime scheduling themselves, once and in one batch,
+	/// here on the control thread, so no worker makes a service call.
+	private void elevateWorkers() {
+		int workers = btrcRealtimePoolWorkers(self._pool);
+		Vector<int> waiting = [];
+		for (int index = 1; index <= workers; index++) {
+			bool promoted = btrcRealtimePoolWorkerPromoted(self._pool, index) != 0;
+			waiting.push(promoted ? 0 : btrcRealtimePoolWorkerThreadId(self._pool, index));
+		}
+		Vector<bool> granted = WorkerElevation.promote(waiting);
+		for (int index = 1; index <= workers && index <= granted.length; index++) {
+			if (granted.get(index - 1)) { btrcRealtimePoolMarkPromoted(self._pool, index); }
+		}
 	}
 
 	/// The largest explicit pool size supported by the target.
@@ -573,7 +590,10 @@ class RealtimeThreads {
 	/// @param periodNanoseconds the device period, or 0 when it is not known
 	/// (macOS and iOS then assume 128 frames at 48 kHz)
 	/// @returns true when the system granted it
-	class bool promoteCurrentThread(long long periodNanoseconds) { return btrcRealtimePromoteCurrentThread(periodNanoseconds) != 0; }
+	class bool promoteCurrentThread(long long periodNanoseconds) {
+		if (btrcRealtimePromoteCurrentThread(periodNanoseconds) != 0) { return true; }
+		return WorkerElevation.promoteCurrentThread();
+	}
 
 	/// Leave realtime scheduling on the thread that requested it.
 	/// Call this before returning to control work, outside the callback.

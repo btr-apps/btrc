@@ -12,8 +12,10 @@ import Library.System.Terminal.Console;
 import ./BuildPlanner.btrc;
 import ./BundleFiles.btrc;
 import ./BundleManifest.btrc;
+import ./DependencyAudit.btrc;
 import ./LinuxBundle.btrc;
 import ./MacBundle.btrc;
+import ./NativeResidue.btrc;
 import ./PureChecker.btrc;
 import ./TomlParser.btrc;
 import ./WindowsBundle.btrc;
@@ -63,6 +65,8 @@ class CompileSlot {
 	private string prefix;
 	public bool finished = false;
 	public string failure = "";
+	/// What the dependency audit refused after the compile step.
+	public Vector<string> refusals = [];
 
 	public CompileSlot(CompileTargetPlan plan, string prefix) {
 		self.prefix = prefix;
@@ -101,6 +105,7 @@ class CompileSlot {
 			if (!outText.isEmpty()) { Console.write(outText); }
 			if (!errText.isEmpty()) { Console.writeError(errText); }
 		}
+		for refusal in self.refusals { Console.error(f"  {refusal}"); }
 		if (self.failure.isEmpty()) { Console.log(style.green(f"Built {self.plan.name} in {duration}")); }
 	}
 }
@@ -132,12 +137,104 @@ class BuildRunner {
 	private Toolchain toolchain;
 	private BuildPlanner planner;
 	private OutputStyle style;
+	private DependencyAudit audit;
+	private RuntimeCatalog? catalog = null;
+	private bool catalogLoaded = false;
 
 	public BuildRunner(WorkspaceManifest manifest, Toolchain toolchain) {
 		self.manifest = manifest;
 		self.toolchain = toolchain;
 		self.planner = BuildPlanner(manifest, toolchain);
 		self.style = OutputStyle();
+		self.audit = DependencyAudit(toolchain.sdkDir);
+	}
+
+	/// The runtime catalog of the SDK, or null when the SDK has none.
+	class RuntimeCatalog? loadCatalog(string sdkDir) {
+		if (sdkDir.isEmpty()) { return null; }
+		string runtime = PathTools.join(sdkDir, "runtime");
+		if (!FileSystem.isFile(PathTools.join(PathTools.join(runtime, "core"), "manifest.toml"))) { return null; }
+		return RuntimeCatalog.load(runtime);
+	}
+
+	private RuntimeCatalog? runtimeCatalog() {
+		if (!self.catalogLoaded) {
+			self.catalogLoaded = true;
+			self.catalog = BuildRunner.loadCatalog(self.toolchain.sdkDir);
+		}
+		return self.catalog;
+	}
+
+	/* Audits the dependency closure a finished compile step planned, before its
+	 * link step runs: native records only in SDK packages, first-party libraries
+	 * only, justified native sources, and no third-party runtime loaded by name. */
+	private Vector<string> auditCompiled(CompileTargetPlan plan) {
+		self.audit.begin();
+		if (self.toolchain.sdkDir.isEmpty()) {
+			return ["cannot locate the SDK data directory to audit native dependencies; set BTRC_HOME"];
+		}
+		try {
+			NativeLinkPlan linkPlan = NativeLinkPlan.read(plan.linkPlanPath);
+			self.audit.checkPlan(linkPlan, self.runtimeCatalog(), plan.generatedC);
+		} catch (string error) {
+			return [f"cannot audit native dependencies: {error}"];
+		}
+		return self.audit.violations;
+	}
+
+	/// Compiles the selected targets far enough to write their native link
+	/// plans, then prints the native residue those plans and the runtime
+	/// catalog select.
+	public int cmdNativeResidue(Vector<string> requested, BuildOptions opts, bool json) {
+		int jobs = self.planner.resolveJobs(opts.jobs);
+		Vector<CompileTargetPlan> plans = [];
+		for bin in self.planner.selectBins(requested) { plans.push(self.planner.planBinary(bin, opts, jobs)); }
+		for lib in self.planner.selectLibs(requested) { plans.push(self.planner.planLibrary(lib, opts, jobs)); }
+		if (plans.isEmpty()) {
+			Console.error(f"btrc-build: no [bin.*] or [lib.*] targets declared in {self.manifest.manifestPath}");
+			return 1;
+		}
+		if (opts.dryRun) {
+			for plan in plans { Console.log(self.style.cyan(f"[dry-run] compile {plan.name}: {plan.compileCmd.render()}")); }
+			return 0;
+		}
+		self.ensureLayout(false);
+		Vector<string> planPaths = [];
+		Vector<string> generated = [];
+		for plan in plans {
+			if (FileSystem.mkdirp(plan.generatedDir, 0o755) != 0) {
+				Console.error(self.style.red(f"btrc-build: cannot create generated directory '{plan.generatedDir}'"));
+				return 1;
+			}
+			if (opts.verbose) { Console.log(self.style.dim(f"+ {plan.compileCmd.render()}")); }
+			ExecResult compiled = self.runCommandCollected(plan.compileCmd);
+			if (!compiled.ok()) {
+				Console.error(self.style.red(f"Failed {plan.name} (compile exit {compiled.code})"));
+				self.printCapturedOutput(compiled);
+				return 1;
+			}
+			planPaths.push(plan.linkPlanPath);
+			generated.push(plan.generatedC);
+		}
+		return BuildRunner.printNativeResidue(planPaths, generated, self.toolchain.sdkDir, json);
+	}
+
+	/// Prints the native residue of link plans: every native unit, header and
+	/// toolkit source, generated adapter unit and retained runtime file.
+	///
+	/// @param generated the C file beside each plan; when shorter than
+	/// `planPaths`, a plan named `X.link.json` reads `X.c`
+	class int printNativeResidue(Vector<string> planPaths, Vector<string> generated, string sdkDir, bool json) {
+		NativeResidueInventory inventory = NativeResidueInventory(sdkDir.isEmpty() ? "" : PathTools.absolute(sdkDir));
+		RuntimeCatalog? catalog = BuildRunner.loadCatalog(sdkDir);
+		for (int index = 0; index < planPaths.length; index++) {
+			string path = planPaths.get(index);
+			string cFile = index < generated.length ? generated.get(index) : "";
+			if (cFile.isEmpty() && path.endsWith(".link.json")) { cFile = path.substring(0, path.length - 10) + ".c"; }
+			inventory.add(NativeLinkPlan.read(path), catalog, cFile);
+		}
+		Console.log(json ? inventory.json() : inventory.table());
+		return 0;
 	}
 
 	/// Creates all build directories, ensuring `btrc-state` has exact `0o700` permissions.
@@ -742,6 +839,14 @@ class BuildRunner {
 					self.printCapturedOutput(compiled);
 					return false;
 				}
+				Vector<string> refused = self.auditCompiled(plan);
+				if (!refused.isEmpty()) {
+					targetTimer.stop();
+					self.printCapturedOutput(compiled);
+					Console.error(self.style.red(f"Failed {plan.name} (dependency audit) in {OutputStyle.formatSeconds(targetTimer.elapsed())}"));
+					for refusal in refused { Console.error(f"  {refusal}"); }
+					return false;
+				}
 				if (verbose) { Console.log(self.style.dim(f"+ {plan.linkCmd.render()}")); }
 				ExecResult linked = self.runCommandCollected(plan.linkCmd);
 				targetTimer.stop();
@@ -850,6 +955,13 @@ class BuildRunner {
 						continue;
 					}
 					if (slot.stage == 0) {
+						Vector<string> refused = self.auditCompiled(slot.plan);
+						if (!refused.isEmpty()) {
+							failedCount++;
+							slot.refusals = refused;
+							slot.finish("dependency audit");
+							continue;
+						}
 						slot.stage = 1;
 						slot.proc = null;
 						ready.push(slot);

@@ -1,0 +1,114 @@
+//! Key codes for the web provider. Browser keys arrive as
+//! `KeyboardEvent.key` names; menus, shortcuts and the app driver compare
+//! Windows-style virtual key codes, which `WebApplication` maps to
+//! `AppKeyCode`.
+
+import Library.Interop.Web.JSRef;
+import Library.UI.Native.Web.WebDomIds;
+
+/// Maps key names to virtual key codes.
+class WebKeys {
+	/// The code of a one-character key. Punctuation that shortcuts use has a
+	/// fixed code; letters, digits and Space use their uppercase character;
+	/// any other character has none.
+	public static int character(int ch) {
+		if (ch == '=') { return 187; }
+		if (ch == ',') { return 188; }
+		if (ch == '-') { return 189; }
+		if (ch == '.') { return 190; }
+		if (ch == '/') { return 191; }
+		if (ch == '[') { return 219; }
+		if (ch == '\\') { return 220; }
+		if (ch == ']') { return 221; }
+		return WebKeys.printable(ch);
+	}
+
+	/// Letters, digits and Space only, so shifted punctuation in typed text
+	/// cannot set off a shortcut.
+	public static int printable(int ch) {
+		int code = ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch;
+		if ((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9') || code == ' ') { return code; }
+		return 0;
+	}
+
+	/// The code of a named key. Browser names are case-sensitive and have
+	/// no aliases; driver and shortcut names ignore case and accept the
+	/// short forms too. 0 when the name is unknown.
+	public static int named(string key, bool browser) {
+		if (WebKeys.matches(key, "Escape", browser)) { return 27; }
+		if (WebKeys.matches(key, "Enter", browser)) { return 13; }
+		if (WebKeys.matches(key, "ArrowLeft", browser)) { return 37; }
+		if (WebKeys.matches(key, "ArrowUp", browser)) { return 38; }
+		if (WebKeys.matches(key, "ArrowRight", browser)) { return 39; }
+		if (WebKeys.matches(key, "ArrowDown", browser)) { return 40; }
+		if (WebKeys.matches(key, "Tab", browser)) { return 9; }
+		if (WebKeys.matches(key, "Backspace", browser)) { return 8; }
+		if (WebKeys.matches(key, "Delete", browser)) { return 46; }
+		if (WebKeys.matches(key, "Home", browser)) { return 36; }
+		if (WebKeys.matches(key, "End", browser)) { return 35; }
+		if (WebKeys.matches(key, "PageUp", browser)) { return 33; }
+		if (WebKeys.matches(key, "PageDown", browser)) { return 34; }
+		if (browser) { return 0; }
+		string upper = key.toUpper();
+		if (upper == "ESC") { return 27; }
+		if (upper == "RETURN") { return 13; }
+		if (upper == "SPACE") { return 32; }
+		if (upper == "LEFT") { return 37; }
+		if (upper == "UP") { return 38; }
+		if (upper == "RIGHT") { return 39; }
+		if (upper == "DOWN") { return 40; }
+		if (upper == "DEL") { return 46; }
+		if (upper == "PAGE_UP") { return 33; }
+		if (upper == "PAGE_DOWN") { return 34; }
+		if (upper == "BACKSLASH") { return 220; }
+		return 0;
+	}
+
+	/// The code of a menu shortcut or driver key name, or 0.
+	public static int fromName(string key) {
+		if (key == null || key.isEmpty()) { return 0; }
+		if (key.length == 1) { return WebKeys.character((int)key.charAt(0)); }
+		return WebKeys.named(key, false);
+	}
+
+	/// The code the driver sends for `key`, falling back to a single
+	/// printable character of `text`.
+	public static int fromDriver(string key, string text) {
+		int code = WebKeys.fromName(key);
+		if (code == 0 && text != null && text.length == 1) { return WebKeys.printable((int)text.charAt(0)); }
+		return code;
+	}
+
+	/// The code of a browser `KeyboardEvent`. An unknown key keeps the
+	/// event's own `keyCode`, unless `exact` asks for 0 instead, as menu
+	/// navigation does.
+	public static int fromEvent(JSRef event, bool exact) {
+		int fallback = exact ? 0 : (int)event.number("keyCode");
+		var key = event.get("key");
+		if (key == null) { return fallback; }
+		int units = (int)key.number("length");
+		int code = 0;
+		if (units == 1) {
+			int ch = (int)key.call("charCodeAt").integer(0).asNumber();
+			if (ch > 127) { ch = (int)key.call("toUpperCase").object().call("charCodeAt").integer(0).asNumber(); }
+			code = WebKeys.character(ch);
+		} else if (units > 1 && units <= 10) {
+			code = WebKeys.named(key.asText(), true);
+		}
+		return code != 0 ? code : fallback;
+	}
+
+	/// The `BTRC_WEB_DOM_MOD_*` mask of a keyboard or pointer event.
+	public static int modifiers(JSRef event) {
+		int mask = 0;
+		if (event.flag("shiftKey")) { mask |= BTRC_WEB_DOM_MOD_SHIFT; }
+		if (event.flag("ctrlKey")) { mask |= BTRC_WEB_DOM_MOD_CTRL; }
+		if (event.flag("altKey")) { mask |= BTRC_WEB_DOM_MOD_ALT; }
+		if (event.flag("metaKey")) { mask |= BTRC_WEB_DOM_MOD_META; }
+		return mask;
+	}
+
+	private static bool matches(string key, string name, bool exact) {
+		return exact ? key == name : key.toUpper() == name.toUpper();
+	}
+}

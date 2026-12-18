@@ -1,4 +1,6 @@
-/* JNI for Library.Java. The manifest binds the btrcJava* functions below to
+/* btrc-native-justification: abi — the C declarations of the JNI runtime that compiler-generated Java adapters and RegisterNatives thunks call by name.
+ *
+ * JNI for Library.Java. The manifest binds the btrcJava* functions below to
  * JavaVirtualMachine.btrc; compiler-generated Java adapters call the rest by
  * name and dispatch through the JNIEnv function table themselves
  * (docs/design/native-interop-ownership.md section 2.3). The selected native provider owns

@@ -1,4 +1,6 @@
-/* FileSystem.trash on the Web: a browser has no trash, so every call fails
+/* btrc-native-justification: abi - implements btrcMoveToTrash, the C entry the runtime helper __btrc_trash_move calls for FileSystem.trash on every platform.
+ *
+ * FileSystem.trash on the Web: a browser has no trash, so every call fails
  * with a reason and leaves the path where it is. */
 #include "../Trash.h"
 

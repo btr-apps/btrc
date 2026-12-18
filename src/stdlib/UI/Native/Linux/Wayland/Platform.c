@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 /* The desktop GUI shim owns one event loop per process. Only its wake
  * operation crosses threads, as permitted by the wire transport. */
 #define _POSIX_C_SOURCE 200809L

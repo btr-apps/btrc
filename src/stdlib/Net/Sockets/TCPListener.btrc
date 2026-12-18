@@ -83,10 +83,10 @@ class TCPListener {
 	public TCPStream? accept(int timeoutMilliseconds) {
 		if (self.descriptor < 0) { return null; }
 		long long deadline = TCPStream.deadlineAfter(timeoutMilliseconds);
-		long long peerHostOrder = 0LL;
-		int connection = TCPListenerProvider.acceptAddress(self.descriptor, deadline, &peerHostOrder);
+		long long peer[1] = {0LL};
+		int connection = TCPListenerProvider.acceptAddress(self.descriptor, deadline, Span(peer));
 		if (connection < 0) { return null; }
-		return TCPStream.adopt(connection, IPv4Address(peerHostOrder));
+		return TCPStream.adopt(connection, IPv4Address(peer[0]));
 	}
 
 	/// Closes the listening socket.

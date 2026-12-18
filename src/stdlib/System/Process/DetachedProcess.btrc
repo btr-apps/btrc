@@ -35,7 +35,6 @@
 //!     try { DetachedProcess.start("/no/such/program"); } catch (string message) { refused = true; }
 //!     if (!refused) { return 1; }
 
-import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.System.Process.ChildProcess;
 
@@ -76,28 +75,14 @@ class DetachedProcess {
 		if (resolved == null) { throw f"DetachedProcess.start: cannot find {executable}"; }
 		Vector<string> argv = [executable];
 		for argument in arguments { argv.push(argument); }
-		Bytes packedArguments = DetachedProcess.pack(argv);
-		Bytes packedEnvironment = DetachedProcess.pack(environment);
-		Bytes packedUnset = DetachedProcess.pack(unsetEnvironment);
-		int pid = btrcDetachedSpawn(resolved, packedArguments.rawPointer(), packedArguments.length, packedEnvironment.rawPointer(), packedEnvironment.length, packedUnset.rawPointer(), packedUnset.length, cwd, stdoutPath, stderrPath);
-		if (pid > 0) { return pid; }
-		string reason = btrcDetachedSpawnErrorText(btrcDetachedSpawnLastError()) ?? "unknown error";
-		int stage = btrcDetachedSpawnLastStage();
-		if (stage == 1) { throw f"DetachedProcess.start: cannot open {stdoutPath}: {reason}"; }
-		if (stage == 2) { throw f"DetachedProcess.start: cannot open {stderrPath}: {reason}"; }
-		if (stage == 3) { throw f"DetachedProcess.start: cannot enter {cwd}: {reason}"; }
-		if (stage == 5) { throw f"DetachedProcess.start: cannot execute {resolved}: {reason}"; }
-		if (stage == 6) { throw f"DetachedProcess.start: cannot prepare {executable}: {reason}"; }
+		DetachedStart started = DetachedProvider.start(resolved, argv, environment, unsetEnvironment, cwd, stdoutPath, stderrPath);
+		if (started.pid > 0) { return started.pid; }
+		string reason = started.reason;
+		if (started.stage == DETACHED_OUTPUT) { throw f"DetachedProcess.start: cannot open {stdoutPath}: {reason}"; }
+		if (started.stage == DETACHED_ERROR) { throw f"DetachedProcess.start: cannot open {stderrPath}: {reason}"; }
+		if (started.stage == DETACHED_DIRECTORY) { throw f"DetachedProcess.start: cannot enter {cwd}: {reason}"; }
+		if (started.stage == DETACHED_EXECUTE) { throw f"DetachedProcess.start: cannot execute {resolved}: {reason}"; }
+		if (started.stage == DETACHED_ARGUMENTS) { throw f"DetachedProcess.start: cannot prepare {executable}: {reason}"; }
 		throw f"DetachedProcess.start: cannot start {resolved}: {reason}";
-	}
-
-	/* Each entry followed by one NUL, the form DetachedSpawn.h reads. */
-	private class Bytes pack(Vector<string> entries) {
-		Bytes packed = Bytes();
-		for entry in entries {
-			packed.appendBytes(Bytes.fromString(entry));
-			packed.push(0);
-		}
-		return packed;
 	}
 }

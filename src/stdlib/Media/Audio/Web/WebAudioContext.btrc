@@ -1,0 +1,202 @@
+//! The page's one AudioContext, which the inventory and every session share,
+//! and the AudioWorklet module the sessions' nodes run. Everything here runs
+//! on the page's main thread.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+
+/// What a metric read asks the context for.
+enum WebAudioMetric {
+	WEB_AUDIO_SAMPLE_RATE = 0,
+	WEB_AUDIO_BASE_LATENCY = 1,
+	WEB_AUDIO_OUTPUT_LATENCY = 2
+};
+
+/// Feature checks on the page.
+class WebAudioPage {
+	/// `AudioContext`, or `webkitAudioContext` in older Safari, or null.
+	class JSRef? contextType() {
+		var global = JSRef.global();
+		var standard = global.get("AudioContext");
+		return standard != null ? standard : global.get("webkitAudioContext");
+	}
+
+	/// `navigator.mediaDevices`, or null.
+	class JSRef? mediaDevices() {
+		var navigator = JSRef.global().get("navigator");
+		return navigator == null ? null : navigator.get("mediaDevices");
+	}
+
+	/// Whether the page can ask for a microphone.
+	class bool canCapture() {
+		var devices = WebAudioPage.mediaDevices();
+		if (devices == null) { return false; }
+		var request = devices.get("getUserMedia");
+		return request != null && request.type() == JS_FUNCTION;
+	}
+}
+
+/// The shared AudioContext. The first metric read makes it with the
+/// browser's defaults, and the first session makes it at the rate it asks for
+/// when none exists. A context that closed is replaced at the next session.
+class WebAudioContext implements IJSReceiver {
+	private class WebAudioContext? _shared = null;
+
+	private JSRef? _context = null;
+	private JSListener? _states = null;
+	private JSRef? _module = null;
+	private bool _suspended = false;
+	private bool _resuming = false;
+	private int _channel = 0;
+
+	public WebAudioContext() {}
+
+	/// The one instance. Its channel stays open for the life of the page.
+	class WebAudioContext shared() {
+		var shared = WebAudioContext._shared;
+		if (shared == null) {
+			shared = WebAudioContext();
+			shared._channel = JSHost.open(shared);
+			WebAudioContext._shared = shared;
+		}
+		return shared;
+	}
+
+	/// The context's rate, rounded, or 48000 when the browser gives none in
+	/// 8000 to 768000.
+	public int sampleRate() {
+		double rate = self.metric(WEB_AUDIO_SAMPLE_RATE);
+		return rate >= 8000.0 && rate <= 768000.0 ? (int)(rate + 0.5) : 48000;
+	}
+
+	/// `baseLatency`, or one 128-frame render quantum when the browser does
+	/// not measure it.
+	public double baseLatencySeconds() {
+		double delay = self.metric(WEB_AUDIO_BASE_LATENCY);
+		return delay > 0.0 ? delay : 128.0 / (double)self.sampleRate();
+	}
+
+	/// `outputLatency`, or 0 when the browser does not report it.
+	public double outputLatencySeconds() {
+		double delay = self.metric(WEB_AUDIO_OUTPUT_LATENCY);
+		return delay > 0.0 ? delay : 0.0;
+	}
+
+	/// Reads one number from the context. The output latency alone never
+	/// makes a context; anything missing or not finite reads as 0.
+	private double metric(WebAudioMetric field) {
+		try {
+			var context = self._context;
+			if (context == null && field != WEB_AUDIO_OUTPUT_LATENCY) {
+				var type = WebAudioPage.contextType();
+				if (type != null) { context = self.adopt(type.construct().object()); }
+			}
+			if (context == null) { return 0.0; }
+			string name = field == WEB_AUDIO_SAMPLE_RATE ? "sampleRate" : (field == WEB_AUDIO_BASE_LATENCY ? "baseLatency" : "outputLatency");
+			double value = context.number(name);
+			return Math.isFinite(value) ? value : 0.0;
+		} catch (string error) {
+			return 0.0;
+		}
+	}
+
+	/// The context a session plays through: the shared one, unless there is
+	/// none or it closed, in which case a new interactive one at `rate`.
+	/// Null when the browser has no Web Audio. Throws what the browser throws.
+	public JSRef? forSession(int rate) {
+		var type = WebAudioPage.contextType();
+		if (type == null) { return null; }
+		var context = self._context;
+		if (context == null || context.text("state") == "closed") {
+			var options = JSRef.newObject();
+			options.setText("latencyHint", "interactive");
+			options.setNumber("sampleRate", (double)rate);
+			context = self.adopt(type.construct().ref(options).object());
+		}
+		return context;
+	}
+
+	/// The promise that the worklet module is loaded into `context`, which
+	/// must be the shared context. It loads once per context; after a failed
+	/// load the next session tries again.
+	public JSRef moduleLoaded(JSRef context) {
+		var loading = self._module;
+		if (loading != null) { return loading; }
+		var url = JSHost.audioWorkletModule();
+		var promise = context.require("audioWorklet").call("addModule").ref(url).object();
+		self._module = promise;
+		WebAudioModuleLoad.watch(self, promise, url);
+		return promise;
+	}
+
+	/// Forgets a load that failed, if it is still the current one.
+	public void forgetModule(JSRef promise) {
+		var loading = self._module;
+		if (loading != null && loading.same(promise)) { self._module = null; }
+	}
+
+	/// Asks a suspended context to run, at most once until it answers or its
+	/// state changes. Pages start suspended until the user interacts.
+	public void resumeIfSuspended() {
+		var context = self._context;
+		if (!self._suspended || self._resuming || context == null) { return; }
+		var promise = context.call("resume").tryValue();
+		if (promise == null) { return; }
+		self._resuming = true;
+		JSHost.settle(promise, self._channel);
+	}
+
+	/// Makes `context` the shared one, follows its state and drops the module
+	/// promise of the one it replaces.
+	private JSRef adopt(JSRef context) {
+		var previous = self._states;
+		if (previous != null) { previous.close(); }
+		self._context = context;
+		self._module = null;
+		self._states = JSHost.listen(context, "statechange", self._channel, JS_LISTEN_DEFAULT);
+		self.readState();
+		return context;
+	}
+
+	private void readState() {
+		var context = self._context;
+		self._suspended = context != null && context.text("state") == "suspended";
+	}
+
+	/// A `statechange` event, or the answer to a `resume`.
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		self._resuming = false;
+		self.readState();
+		return JS_HANDLED;
+	}
+}
+
+/// Waits for one `addModule` and revokes the module's URL when it settles.
+/// Its channel closes when the promise settles, so it is never reused while
+/// the browser may still answer on it.
+class WebAudioModuleLoad implements IJSReceiver {
+	private WebAudioContext _owner;
+	private JSRef _promise;
+	private JSRef _url;
+	private int _channel = 0;
+
+	public WebAudioModuleLoad(WebAudioContext owner, JSRef promise, JSRef url) {
+		self._owner = owner;
+		self._promise = promise;
+		self._url = url;
+	}
+
+	class void watch(WebAudioContext owner, JSRef promise, JSRef url) {
+		var load = WebAudioModuleLoad(owner, promise, url);
+		load._channel = JSHost.open(load);
+		JSHost.settle(promise, load._channel);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		JSHost.close(self._channel);
+		var urls = JSRef.global().get("URL");
+		if (urls != null) { urls.call("revokeObjectURL").ref(self._url).tryRun(); }
+		if (kind == JS_REJECTED) { self._owner.forgetModule(self._promise); }
+		return JS_HANDLED;
+	}
+}

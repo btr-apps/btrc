@@ -1,3 +1,4 @@
+/* btrc-native-justification: bootstrap — the heap, fatal exit and integer division leaves every other runtime helper calls, written against the C library before any btrc provider exists. */
 /* btrc-runtime-helper:begin __btrc_allocation_state */
 /* Heap blocks the allocator helpers below have handed out since the program
  * started: objects, closures, collection storage, string copies and the
@@ -18,6 +19,13 @@ static inline _Noreturn void __btrc_runtime_fatal(const char* message) {
     exit(1);
 }
 /* btrc-runtime-helper:end __btrc_runtime_fatal */
+/* btrc-runtime-helper:begin __btrc_runtime_fatal_detail */
+/* A fixed prefix and a caller-owned detail, written as one line. */
+static inline _Noreturn void __btrc_runtime_fatal_detail(const char* prefix, const char* detail) {
+    fprintf(stderr, "%s%s\n", prefix, detail);
+    exit(1);
+}
+/* btrc-runtime-helper:end __btrc_runtime_fatal_detail */
 /* btrc-runtime-helper:begin __btrc_storage_free */
 #define __btrc_storage_free free
 /* btrc-runtime-helper:end __btrc_storage_free */

@@ -1,0 +1,384 @@
+//! Canvases of the web provider and pictures of its elements. A `WebCanvas`
+//! is a `<canvas>` that WebGPU draws into, or a 2D canvas that takes RGBA
+//! frames when the browser has no WebGPU. `WebCapture` paints an element and
+//! what it holds into an image, for screenshots and the app driver.
+
+import Library.Interop.Web.JSRef;
+import Library.Media.Image;
+import Library.UI.Native.Web.DomElement;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebWindows;
+
+/// How many capture layers one capture can hold.
+const int WEB_CAPTURE_LAYER_LIMIT = 64;
+
+/// A `<canvas>` element for GPU or 2D frames.
+class WebCanvas {
+	private DomElement _element;
+	private bool _capture;
+	private int _pixelWidth = 0;
+	private int _pixelHeight = 0;
+	private bool _ready = false;
+	private bool _fallback = false;
+	private bool _hdr = false;
+	private string _mode = "";
+
+	private WebCanvas(DomElement element, bool capture) {
+		self._element = element;
+		self._capture = capture;
+	}
+
+	/// A canvas `width` by `height` CSS pixels, its backing store sized for
+	/// the display's pixel ratio.
+	public static WebCanvas create(double width, double height, bool capture) {
+		var element = DomElement.create(BTRC_WEB_DOM_ELEMENT_CANVAS, "");
+		var canvas = WebCanvas(element, capture);
+		double ratio = WebViewport.devicePixelRatio();
+		canvas._pixelWidth = (int)((width > 0.0 ? width : 0.0) * ratio);
+		canvas._pixelHeight = (int)((height > 0.0 ? height : 0.0) * ratio);
+		return canvas;
+	}
+
+	public DomElement element() { return self._element; }
+
+	public int id() { return self._element.id(); }
+
+	/// Whether captures read this canvas's frames.
+	public bool captures() { return self._capture; }
+
+	/// The selector WebGPU code finds the canvas by.
+	public string selector() { return self._element.selector(); }
+
+	public int pixelWidth() { return self._pixelWidth; }
+
+	public int pixelHeight() { return self._pixelHeight; }
+
+	public bool isWebGPUReady() { return self._ready; }
+
+	/// Whether frames go through a 2D context because WebGPU is missing.
+	public bool usesFallback() { return self._fallback; }
+
+	/// Resizes the backing store and configures the context for it again.
+	public void setPixelSize(int width, int height) {
+		self._pixelWidth = width > 0 ? width : 0;
+		self._pixelHeight = height > 0 ? height : 0;
+		self.configureBrowser(self._hdr);
+	}
+
+	/// Switches to the 2D fallback; false when WebGPU already owns the canvas
+	/// or the browser has no 2D canvas.
+	public bool use2D() {
+		if (self._ready && !self._fallback) { return false; }
+		if (self._mode == "webgpu") { return false; }
+		var context = self._element.node().call("getContext").text("2d").value();
+		if (context == null) { return false; }
+		self.setMode("2d");
+		self._fallback = true;
+		self._hdr = false;
+		return true;
+	}
+
+	/// Sizes the canvas and takes a WebGPU context, or a 2D one when the
+	/// browser has no WebGPU. True when either is ready.
+	public bool configureWebGPU(int width, int height, bool hdr) {
+		self._pixelWidth = width > 1 ? width : 1;
+		self._pixelHeight = height > 1 ? height : 1;
+		self._hdr = hdr;
+		int mode = self.configureBrowser(hdr);
+		self._ready = mode > 0;
+		self._fallback = mode == 1;
+		if (self._fallback) { self._hdr = false; }
+		return self._ready;
+	}
+
+	// 2 for WebGPU, 1 for the 2D fallback, 0 for neither.
+	private int configureBrowser(bool hdr) {
+		var node = self._element.node();
+		int width = self._pixelWidth > 0 ? self._pixelWidth : 1;
+		int height = self._pixelHeight > 0 ? self._pixelHeight : 1;
+		if ((int)node.number("width") != width) { node.setNumber("width", (double)width); }
+		if ((int)node.number("height") != height) { node.setNumber("height", (double)height); }
+		var navigator = WebDocument.shared().window().get("navigator");
+		if (self._mode != "2d" && navigator != null && navigator.get("gpu") != null) {
+			var context = node.call("getContext").text("webgpu").tryValue();
+			if (context != null) {
+				node.call("setAttribute").text("data-btrc-webgpu-hdr").text(hdr ? "1" : "0").run();
+				self.setMode("webgpu");
+				return 2;
+			}
+		}
+		var flat = node.call("getContext").text("2d").tryValue();
+		if (flat == null) { return 0; }
+		node.call("setAttribute").text("data-btrc-webgpu-hdr").text("0").run();
+		self.setMode("2d");
+		return 1;
+	}
+
+	private void setMode(string mode) {
+		self._mode = mode;
+		self._element.node().call("setAttribute").text("data-btrc-canvas-mode").text(mode).run();
+	}
+
+	/// Whether the display shows high dynamic range, for a WebGPU canvas.
+	public bool supportsHDR() {
+		if (self._fallback) { return false; }
+		var window = WebDocument.shared().window();
+		var query = window.get("matchMedia");
+		if (query == null || query.type() != JS_FUNCTION) { return false; }
+		var media = window.call("matchMedia").text("(dynamic-range: high)").value();
+		return media != null && media.flag("matches");
+	}
+
+	/// Fills a 2D canvas with one color. A canvas without a 2D context is
+	/// left as it is and counts as cleared.
+	public bool clear(RGBA color) {
+		self._pixelWidth = WebCss.rasterSide(self._pixelWidth);
+		self._pixelHeight = WebCss.rasterSide(self._pixelHeight);
+		var node = self._element.node();
+		var context = node.call("getContext").text("2d").tryValue();
+		if (context == null) { return true; }
+		double width = node.number("width");
+		double height = node.number("height");
+		context.call("clearRect").integer(0).integer(0).number(width).number(height).run();
+		context.setText("fillStyle", WebCss.rgba(color));
+		context.call("fillRect").integer(0).integer(0).number(width).number(height).run();
+		return true;
+	}
+
+	/// Shows a straight-alpha RGBA frame on a 2D canvas, sized to the frame.
+	public bool present(int width, int height, Span<const unsigned char> rgba) {
+		if (width < 1 || height < 1 || width > DOM_MAX_RASTER_SIDE || height > DOM_MAX_RASTER_SIDE) { return false; }
+		long long bytes = (long long)width * (long long)height * 4LL;
+		if ((long long)rgba.length < bytes) { return false; }
+		var sink = WebTelemetrySink.current();
+		if (sink != null) { sink.recordGpuMemory(bytes); }
+		return DomPixels.upload(self._element.node(), width, height, rgba);
+	}
+
+	/// Removes the canvas from the page.
+	public void destroy() { self._element.destroy(); }
+}
+
+/// A frame a capture shows in place of an element's own drawing, such as
+/// the last GPU frame of a canvas.
+class WebCaptureLayer {
+	public int element;
+	public JSRef canvas;
+
+	public WebCaptureLayer(int element, JSRef canvas) {
+		self.element = element;
+		self.canvas = canvas;
+	}
+}
+
+/// Paints elements into images.
+class WebCapture {
+	private class Vector<WebCaptureLayer>? _layers = null;
+
+	private static Vector<WebCaptureLayer> layers() {
+		var layers = WebCapture._layers;
+		if (layers == null) {
+			layers = [];
+			WebCapture._layers = layers;
+		}
+		return layers;
+	}
+
+	/// Shows `pixels` in place of element `id` in captures until
+	/// `clearLayers`. False for a missing element or too many layers.
+	public static bool setLayer(int id, Image pixels) {
+		if (!WebDocument.shared().exists(id) || pixels.isEmpty()) { return false; }
+		if (pixels.width > DOM_MAX_RASTER_SIDE || pixels.height > DOM_MAX_RASTER_SIDE) { return false; }
+		var layers = WebCapture.layers();
+		int existing = -1;
+		for (int index = 0; index < layers.length; index++) {
+			if (layers.get(index).element == id) { existing = index; }
+		}
+		if (existing < 0 && layers.length >= WEB_CAPTURE_LAYER_LIMIT) { return false; }
+		var canvas = DomPixels.canvas(pixels.width, pixels.height, pixels.asConstSpan());
+		if (canvas == null) { return false; }
+		if (existing >= 0) { layers.remove(existing); }
+		layers.push(WebCaptureLayer(id, canvas));
+		return true;
+	}
+
+	public static void clearLayers() { WebCapture.layers().clear(); }
+
+	private static JSRef? layerFor(int id) {
+		for layer in WebCapture.layers() {
+			if (layer.element == id) { return layer.canvas; }
+		}
+		return null;
+	}
+
+	/// A picture of element `id` and what it holds at the display's pixel
+	/// ratio, or null when the element is missing or the browser has no 2D
+	/// canvas.
+	public static Image? element(int id) {
+		var document = WebDocument.shared();
+		var node = document.node(id);
+		if (node == null) { return null; }
+		var rect = node.call("getBoundingClientRect").object();
+		double ratio = WebViewport.devicePixelRatio();
+		double width = rect.number("width");
+		double height = rect.number("height");
+		var element = DomElementTable.shared().get(id);
+		if (!(width > 0.0) && element != null) { width = element.width(); }
+		if (!(height > 0.0) && element != null) { height = element.height(); }
+		int pixelWidth = WebCss.rasterSide(WebCss.ceilPositive(width * ratio));
+		int pixelHeight = WebCss.rasterSide(WebCss.ceilPositive(height * ratio));
+		var canvas = document.create("canvas");
+		canvas.setNumber("width", (double)pixelWidth);
+		canvas.setNumber("height", (double)pixelHeight);
+		var options = JSRef.newObject();
+		options.setFlag("willReadFrequently", true);
+		var context = canvas.call("getContext").text("2d").ref(options).value();
+		if (context == null) { return null; }
+		context.call("scale").number(ratio).number(ratio).run();
+		WebCapture.paint(context, node, rect.number("left"), rect.number("top"));
+		var image = Image(pixelWidth, pixelHeight);
+		if (!DomPixels.read(context, pixelWidth, pixelHeight, image.asSpan())) { return null; }
+		return image;
+	}
+
+	private static double parsed(string? text, double fallback) {
+		if (text == null || text.isEmpty()) { return fallback; }
+		double value = JSRef.global().call("parseFloat").text(text).asNumber();
+		return value == value ? value : fallback;
+	}
+
+	private static void roundRect(JSRef context, double x, double y, double width, double height, double radius) {
+		double limit = (width < height ? width : height) * 0.5;
+		double r = radius < 0.0 ? 0.0 : (radius > limit ? limit : radius);
+		context.call("beginPath").run();
+		context.call("moveTo").number(x + r).number(y).run();
+		context.call("arcTo").number(x + width).number(y).number(x + width).number(y + height).number(r).run();
+		context.call("arcTo").number(x + width).number(y + height).number(x).number(y + height).number(r).run();
+		context.call("arcTo").number(x).number(y + height).number(x).number(y).number(r).run();
+		context.call("arcTo").number(x).number(y).number(x + width).number(y).number(r).run();
+		context.call("closePath").run();
+	}
+
+	// Paints `node` and its children relative to the root's top left. A
+	// capture layer or a canvas stands for its whole subtree.
+	private static void paint(JSRef context, JSRef node, double rootLeft, double rootTop) {
+		if (node.number("nodeType") != 1.0) { return; }
+		var window = WebDocument.shared().window();
+		var computed = window.call("getComputedStyle").ref(node).value();
+		if (computed != null && ((computed.text("display") ?? "") == "none" || (computed.text("visibility") ?? "") == "hidden")) { return; }
+		var rect = node.call("getBoundingClientRect").object();
+		var style = node.require("style");
+		double width = rect.number("width");
+		double height = rect.number("height");
+		double x = width > 0.0 ? rect.number("left") - rootLeft : WebCapture.parsed(style.text("left"), 0.0);
+		double y = height > 0.0 ? rect.number("top") - rootTop : WebCapture.parsed(style.text("top"), 0.0);
+		if (!(width > 0.0)) { width = WebCapture.parsed(style.text("width"), 0.0); }
+		if (!(height > 0.0)) { height = WebCapture.parsed(style.text("height"), 0.0); }
+		int id = (int)WebCapture.parsed(node.call("getAttribute").text("data-btrc-id").asText(), 0.0);
+		var layer = id > 0 ? WebCapture.layerFor(id) : null;
+		bool sized = width > 0.0 && height > 0.0;
+		if (layer != null && sized) {
+			context.call("drawImage").ref(layer).number(x).number(y).number(width).number(height).run();
+			return;
+		}
+		string tag = node.text("tagName") ?? "";
+		if (tag == "CANVAS" && sized) {
+			context.call("drawImage").ref(node).number(x).number(y).number(width).number(height).tryRun();
+			return;
+		}
+		double radius = computed != null ? WebCapture.parsed(computed.text("borderRadius"), 0.0) : 0.0;
+		string background = computed != null ? (computed.text("backgroundColor") ?? "") : "";
+		if (!background.isEmpty() && background != "rgba(0, 0, 0, 0)" && background != "transparent" && sized) {
+			context.call("save").run();
+			WebCapture.roundRect(context, x, y, width, height, radius);
+			context.setText("fillStyle", background);
+			context.call("fill").run();
+			context.call("restore").run();
+		}
+		double border = computed != null ? WebCapture.parsed(computed.text("borderTopWidth"), 0.0) : 0.0;
+		if (border > 0.0 && sized) {
+			context.call("save").run();
+			WebCapture.roundRect(context, x + border * 0.5, y + border * 0.5, Math.maxDouble(0.0, width - border), Math.maxDouble(0.0, height - border), radius);
+			string stroke = computed != null ? (computed.text("borderTopColor") ?? "") : "";
+			context.setText("strokeStyle", stroke.isEmpty() ? "#888" : stroke);
+			context.setNumber("lineWidth", border);
+			context.call("stroke").run();
+			context.call("restore").run();
+		}
+		WebCapture.paintControl(context, node, computed, tag, x, y, width, height);
+		var children = node.require("children");
+		int count = (int)children.number("length");
+		for (int index = 0; index < count; index++) {
+			var child = children.at(index);
+			if (child != null) { WebCapture.paint(context, child, rootLeft, rootTop); }
+		}
+	}
+
+	// Text of buttons, labels, fields and selects; the track and knob of a
+	// slider; the bar of a progress indicator or meter.
+	private static void paintControl(JSRef context, JSRef node, JSRef? computed, string tag, double x, double y, double width, double height) {
+		string type = tag == "INPUT" ? (node.text("type") ?? "") : "";
+		if (tag == "BUTTON" || tag == "SPAN" || (tag == "INPUT" && (type == "text" || type == "search")) || tag == "SELECT") {
+			string text = "";
+			if (tag == "INPUT") {
+				text = node.text("value") ?? "";
+				if (text.isEmpty()) { text = node.text("placeholder") ?? ""; }
+			} else if (tag == "SELECT") {
+				int selected = (int)DomInput.number(node, "selectedIndex");
+				var option = selected >= 0 ? node.require("options").at(selected) : null;
+				text = option != null ? (option.text("text") ?? "") : "";
+			} else {
+				text = node.text("textContent") ?? "";
+			}
+			if (text.isEmpty()) { return; }
+			string font = computed != null ? (computed.text("font") ?? "") : "";
+			string color = computed != null ? (computed.text("color") ?? "") : "";
+			string align = computed != null ? (computed.text("textAlign") ?? "") : "";
+			if (align.isEmpty()) { align = tag == "BUTTON" ? "center" : "left"; }
+			string anchor = align == "right" ? "right" : (align == "center" ? "center" : "left");
+			double textX = anchor == "center" ? x + width * 0.5 : (anchor == "right" ? x + width - 4.0 : x + 4.0);
+			context.call("save").run();
+			context.setText("font", font.isEmpty() ? "14px system-ui, sans-serif" : font);
+			context.setText("fillStyle", color.isEmpty() ? "#1d1d1f" : color);
+			context.setText("textBaseline", "middle");
+			context.setText("textAlign", anchor);
+			context.call("fillText").text(text).number(textX).number(y + height * 0.5).run();
+			context.call("restore").run();
+			return;
+		}
+		if (!(width > 0.0 && height > 0.0)) { return; }
+		if (tag == "INPUT" && type == "range") {
+			double minimum = WebCapture.parsed(node.text("min"), 0.0);
+			double maximum = WebCapture.parsed(node.text("max"), 100.0);
+			double value = WebCapture.parsed(node.text("value"), 0.0);
+			double fraction = maximum > minimum ? Math.clampDouble((value - minimum) / (maximum - minimum), 0.0, 1.0) : 0.0;
+			double middle = y + height * 0.5;
+			string track = node.call("getAttribute").text("data-btrc-slider-track").asText() ?? "";
+			string accent = node.call("getAttribute").text("data-btrc-slider-accent").asText() ?? "";
+			context.setText("fillStyle", track.isEmpty() ? "#c8c8cc" : track);
+			context.call("fillRect").number(x).number(middle - 2.0).number(width).number(4.0).run();
+			context.setText("fillStyle", accent.isEmpty() ? "#0a84ff" : accent);
+			context.call("fillRect").number(x).number(middle - 2.0).number(width * fraction).number(4.0).run();
+			context.call("beginPath").run();
+			context.call("arc").number(x + width * fraction).number(middle).number(6.0).number(0.0).number(Math.PIDouble() * 2.0).run();
+			context.call("fill").run();
+			return;
+		}
+		if (tag == "PROGRESS" || tag == "METER") {
+			double barHeight = Math.maxDouble(4.0, height * 0.4);
+			context.setText("fillStyle", "#d2d2d7");
+			context.call("fillRect").number(x).number(y + height * 0.3).number(width).number(barHeight).run();
+			string tint = node.require("style").call("getPropertyValue").text("--btrc-spinner-color").asText() ?? "";
+			context.setText("fillStyle", tint.isEmpty() ? "#0a84ff" : tint);
+			double fraction = 0.45;
+			if (tag == "METER") {
+				double minimum = WebCapture.parsed(node.text("min"), 0.0);
+				double maximum = WebCapture.parsed(node.text("max"), 1.0);
+				double value = WebCapture.parsed(node.text("value"), 0.0);
+				fraction = Math.clampDouble((value - minimum) / Math.maxDouble(0.000001, maximum - minimum), 0.0, 1.0);
+			}
+			context.call("fillRect").number(x).number(y + height * 0.3).number(width * fraction).number(barHeight).run();
+		}
+	}
+}

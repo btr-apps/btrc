@@ -8,19 +8,19 @@ import Library.UI.Native.Shim.ShimSurface;
  * only names the window system's objects, which the window keeps alive.
  * Backing size follows the window's pixel density. */
 class ShimGPUSurface {
-	private BtrcShimWindow* _window;
+	private BtrcShimWindowRef _window;
 	private int _pixelWidth = 0;
 	private int _pixelHeight = 0;
 	private double _backingScale = 1.0;
 
-	public ShimGPUSurface(BtrcShimWindow* window) {
+	public ShimGPUSurface(BtrcShimWindowRef window) {
 		if (window == null) { throw "GPU surface requires a native window"; }
 		self._window = window;
 		self.source();
 		self.refreshBackingSize();
 	}
 
-	private BtrcShimWindow* window() {
+	private BtrcShimWindowRef window() {
 		var window = self._window;
 		if (window == null) { throw "GPU surface is closed"; }
 		return window;
@@ -34,8 +34,8 @@ class ShimGPUSurface {
 	 * and GPUSurfaceRenderer.forSurface make their driver surface from it. Each
 	 * generation borrows its own window system objects. */
 	public BtrcGpuSurfaceSource source() {
-		BtrcGpuSurfaceSource source = {0u};
-		if (!btrcShimWindowSurfaceSource(self.window(), &source)) { throw "The native window has no surface for drawn content"; }
+		var source = btrcShimWindowSurfaceSource(self.window());
+		if (source == null) { throw "The native window has no surface for drawn content"; }
 		return source;
 	}
 

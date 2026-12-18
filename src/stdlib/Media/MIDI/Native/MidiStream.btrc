@@ -1,0 +1,196 @@
+//! The MIDI 1.0 byte-stream parser and the input queue the btrc MIDI
+//! providers share. A platform's delivery thread feeds bytes to an input's
+//! `MidiInputFeed`; one consumer drains the queue, from a realtime callback
+//! through its `SPSCQueueStorage` or from ordinary code through the input.
+//! Neither side locks or allocates after the feed is made.
+
+import Library.Core.Bytes;
+import Library.Core.Text.Strings;
+import Library.Media.MIDI.MidiMessage;
+import Library.Media.Realtime.SPSC;
+
+/// Receives each message or System Exclusive chunk a `MidiStreamParser`
+/// completes, on the thread that fed the parser.
+interface IMidiRecordSink {
+	void accept(struct MidiMessage record);
+}
+
+/// Turns a MIDI 1.0 byte stream into messages and System Exclusive chunks
+/// of at most 16 bytes.
+///
+/// Running status carries across calls, a System Realtime byte may interrupt
+/// any message without disturbing it, and an incomplete message waits for
+/// the next call. A status byte inside System Exclusive ends the message
+/// with an aborted, possibly empty, final chunk. One thread feeds a parser.
+class MidiStreamParser {
+	private int _status = 0;
+	private int _have = 0;
+	private int _need = 0;
+	private int _first = 0;
+	private int _second = 0;
+	private bool _inSysex = false;
+	private bool _sysexStarted = false;
+	private struct MidiMessage _chunk;
+
+	public MidiStreamParser() {}
+
+	/// Feeds bytes and hands every completed record to `sink`, stamped with
+	/// `timestamp`.
+	public void parse(Span<const unsigned char> bytes, unsigned long long timestamp, IMidiRecordSink sink) {
+		for byte in bytes { self.feed((int)byte, timestamp, sink); }
+	}
+
+	private void feed(int byte, unsigned long long timestamp, IMidiRecordSink sink) {
+		if (byte >= 0xF8) {
+			// 0xF9 and 0xFD are undefined and carry nothing.
+			if (byte != 0xF9 && byte != 0xFD) { sink.accept(MidiStreamParser.message(timestamp, byte, 0, 0, 1u)); }
+			return;
+		}
+		if ((byte & 0x80) != 0) {
+			if (self._inSysex) {
+				self._inSysex = false;
+				self._status = 0;
+				if (byte == 0xF7) {
+					self.append(byte);
+					self.flushChunk((uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE_END, timestamp, sink);
+					return;
+				}
+				self.flushChunk((uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE_END | (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE_ABORTED, timestamp, sink);
+			}
+			self._have = 0;
+			if (byte == 0xF0) {
+				self._inSysex = true;
+				self._sysexStarted = false;
+				self._status = 0;
+				self.append(byte);
+			} else if (byte >= 0xF0) {
+				// System Common cancels running status. A stray EOX and the
+				// reserved codes carry no data.
+				self._status = 0;
+				if (byte == 0xF6) {
+					sink.accept(MidiStreamParser.message(timestamp, byte, 0, 0, 1u));
+				} else if (byte == 0xF1 || byte == 0xF2 || byte == 0xF3) {
+					self._status = byte;
+					self._need = byte == 0xF2 ? 2 : 1;
+				}
+			} else {
+				self._status = byte;
+				self._need = (byte & 0xE0) == 0xC0 ? 1 : 2;
+			}
+			return;
+		}
+		if (self._inSysex) {
+			self.append(byte);
+			if (self._chunk.length == 16u) { self.flushChunk(0u, timestamp, sink); }
+			return;
+		}
+		if (self._status == 0) { return; }
+		if (self._have == 0) { self._first = byte; }
+		else { self._second = byte; }
+		self._have++;
+		if (self._have < self._need) { return; }
+		int second = self._need == 2 ? self._second : 0;
+		sink.accept(MidiStreamParser.message(timestamp, self._status, self._first, second, 1u + (uint)self._need));
+		self._have = 0;
+		if (self._status >= 0xF0) { self._status = 0; }
+	}
+
+	private void append(int byte) {
+		uint at = self._chunk.length;
+		if (at >= 16u) { return; }
+		self._chunk.bytes[at] = (unsigned char)byte;
+		self._chunk.length = at + 1u;
+	}
+
+	private void flushChunk(uint flags, unsigned long long timestamp, IMidiRecordSink sink) {
+		struct MidiMessage record = self._chunk;
+		record.timestampNanoseconds = timestamp;
+		record.flags = flags | (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE;
+		if (!self._sysexStarted) { record.flags = record.flags | (uint)MIDI_MESSAGE_FLAG_SYSTEM_EXCLUSIVE_START; }
+		self._sysexStarted = true;
+		struct MidiMessage empty = {};
+		self._chunk = empty;
+		sink.accept(record);
+	}
+
+	private class struct MidiMessage message(unsigned long long timestamp, int status, int first, int second, uint length) {
+		struct MidiMessage record = {};
+		record.timestampNanoseconds = timestamp;
+		record.length = length;
+		record.bytes[0] = (unsigned char)status;
+		if (length > 1u) { record.bytes[1] = (unsigned char)first; }
+		if (length > 2u) { record.bytes[2] = (unsigned char)second; }
+		return record;
+	}
+}
+
+/// The producer end of one input: the parser and the queue a platform's
+/// delivery thread fills, and the count of what a full queue dropped.
+///
+/// Only the delivery thread calls `deliver` and `accept`. A full queue drops
+/// the newest record, counts it, and marks the next record it keeps with
+/// `MIDI_MESSAGE_FLAG_AFTER_OVERFLOW`.
+class MidiInputFeed implements IMidiRecordSink {
+	private SPSCQueue<struct MidiMessage> _queue;
+	private MidiStreamParser _parser = MidiStreamParser();
+	private Atomic<unsigned long long> _dropped;
+	private bool _overflowed = false;
+
+	/// A feed whose queue holds `slots` records, touched once so the first
+	/// delivery does not fault pages in.
+	public MidiInputFeed(uint slots) {
+		self._queue = new SPSCQueue<struct MidiMessage>(slots);
+		self._queue.prefault();
+		self._dropped.init(0ULL);
+	}
+
+	/// The queue slots an input asks for: a power of two from 16 to 65536,
+	/// or 0 for a request outside 1 to 65536.
+	class uint slotsFor(int requested) {
+		if (requested < 1 || requested > 65536) { return 0u; }
+		uint slots = 16u;
+		while (slots < (uint)requested) { slots = slots << 1u; }
+		return slots;
+	}
+
+	/// Parses bytes from the delivery thread into the queue.
+	public void deliver(Span<const unsigned char> bytes, unsigned long long timestamp) { self._parser.parse(bytes, timestamp, self); }
+
+	public void accept(struct MidiMessage record) {
+		struct MidiMessage message = record;
+		if (self._overflowed) { message.flags = message.flags | (uint)MIDI_MESSAGE_FLAG_AFTER_OVERFLOW; }
+		if (self._queue.tryPush(message)) {
+			self._overflowed = false;
+			return;
+		}
+		self._dropped.fetchAdd(1ULL, MemoryOrder.RELAXED);
+		self._overflowed = true;
+	}
+
+	/// The queue, for its one consumer.
+	public SPSCQueue<struct MidiMessage> queue() { return self._queue; }
+
+	/// How many records a full queue has dropped.
+	public unsigned long long dropped() { return self._dropped.load(MemoryOrder.RELAXED); }
+}
+
+/// Text rules the providers share for device names.
+class MidiText {
+	/// `text` cut to at most `limit` bytes without splitting a UTF-8
+	/// sequence.
+	class string cut(string text, int limit) {
+		if (limit <= 0) { return ""; }
+		var bytes = Bytes.fromString(text);
+		if (bytes.length <= limit) { return text; }
+		int length = limit;
+		while (length > 0 && (bytes.get(length) & 0xC0) == 0x80) { length--; }
+		return Strings.fromSpan(bytes.asConstSpan().sliceOrEmpty((size_t)0, (size_t)length));
+	}
+
+	/// The text before the first NUL of a fixed-width name field.
+	class string field(Bytes bytes) {
+		int end = bytes.findByte(0);
+		if (end < 0) { end = bytes.length; }
+		return Strings.fromSpan(bytes.asConstSpan().sliceOrEmpty((size_t)0, (size_t)end));
+	}
+}

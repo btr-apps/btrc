@@ -1,3 +1,5 @@
+// btrc-native-justification: bootstrap — the AudioDeviceCallback must be a Java
+// subclass registered from the activity, which the Java projection cannot declare.
 package dev.btrc.media;
 
 import android.content.Context;

@@ -102,6 +102,25 @@ class RuntimeHelperCatalog:
 
         return dict(self._realtime_intrinsic_targets)
 
+    def intrinsic_certificates(self) -> dict[str, str]:
+        """Every C target of a typed intrinsic, mapped to the one provenance that may call it.
+
+        The bootstrap checker admits a call only when the lowering stamped this
+        exact provenance. The realtime map is the subset whose effect is safe.
+        """
+
+        certificates: dict[str, str] = {}
+        for definition in self._intrinsic_effects:
+            if definition.c_callee is None:
+                continue
+            previous = certificates.setdefault(definition.c_callee, definition.provenance)
+            if previous != definition.provenance:
+                raise ValueError(
+                    f"compiler intrinsic C callee {definition.c_callee} is owned by both "
+                    f"{previous} and {definition.provenance}"
+                )
+        return certificates
+
     def intrinsic_definition(self, receiver: str, method: str) -> GeneratedIntrinsicEffectRow | None:
         """Return the exact typed intrinsic definition, if one exists."""
 

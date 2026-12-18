@@ -10,6 +10,7 @@ import ../../generated/ast/Node.btrc;
 import ../../syntax/Types.btrc;
 import ../Model.btrc;
 import ../runtime/Catalog.btrc;
+import ../runtime/Primitives.btrc;
 import ./Context.btrc;
 import ./ownership/Lifetime.btrc;
 import ./Types.btrc;
@@ -348,6 +349,31 @@ class ConcurrencyLowerer {
 		// Realtime acceptance still requires the separate safe target table.
 		((IRCallPayload)call.payload).realtimeProvenance = self.runtimeHelpers.intrinsicProvenance("Atomic", method);
 		return call;
+	}
+
+	/* Lower one analyzed runtime primitive to its certified C operation.
+	 * `resultType` is the analyzed call type, which names a view's record. */
+	public IRNode lowerRuntimePrimitive(IRNode receiver, string method, Node ot, Vector<IRNode> args, Node? resultType) {
+		RuntimePrimitiveMember? found = RuntimePrimitives.member(ot.base, method);
+		if (found == null || found.isStatic) {
+			throw f"internal compiler error: unsupported runtime primitive '{ot.base}.{method}'";
+		}
+		string viewCType = "";
+		string spanCType = "";
+		if (found.name == "view") {
+			if (resultType == null) { throw "internal compiler error: NativeBlock.view<T>() has no analyzed record type"; }
+			viewCType = self.cTypes.lower(resultType);
+		} else if (found.name == "bytes") {
+			spanCType = self.cTypes.lower(RuntimePrimitives.resultType(found, ot, null));
+		}
+		return RuntimePrimitives.lowerCall(self.runtimeHelpers, found, receiver, args, viewCType, spanCType);
+	}
+
+	/* `NativeBlock.allocate(bytes, align)`: a zeroed block or null. */
+	public IRNode lowerRuntimeAllocation(Vector<IRNode> args) {
+		RuntimePrimitiveMember? found = RuntimePrimitives.member("NativeBlock", "allocate");
+		if (found == null) { throw "internal compiler error: NativeBlock.allocate is missing"; }
+		return RuntimePrimitives.lowerCall(self.runtimeHelpers, found, null, args);
 	}
 
 	/* Lower a Mutex<T> method call: .get() unboxes the stored void*; .set(v) boxes

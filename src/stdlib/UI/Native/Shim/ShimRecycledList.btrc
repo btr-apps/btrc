@@ -18,7 +18,7 @@ import Library.UI.Native.Shim.ShimView;
  * them. The window places only the list; each slot's controls go into the
  * cell that shows its row. */
 class ShimListView extends ShimContainerView {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	public ShimRecycledList? owner = null;
 
 	public ShimListView(ShimContext context) {
@@ -27,14 +27,14 @@ class ShimListView extends ShimContainerView {
 		if (self._control == null) { throw "Cannot create the native list"; }
 	}
 
-	public BtrcShimControl* control() {
+	public BtrcShimControlRef control() {
 		if (self._control == null) { throw "Native list is closed"; }
 		return self._control;
 	}
 
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
-	public void controlEvent(BtrcShimEvent* event) {
+	public void controlEvent(BtrcShimEvent event) {
 		var owner = self.owner;
 		if (owner != null) { owner.listEvent(event); }
 	}
@@ -125,20 +125,20 @@ class ShimRecycledList implements IRecycledListBackend, IShimPlacementSink {
 		return slot;
 	}
 
-	public void listEvent(BtrcShimEvent* event) {
+	public void listEvent(BtrcShimEvent event) {
 		if (self._closed) { return; }
-		int cell = (int)event->data1;
+		int cell = (int)event.data1;
 		if (cell <= 0) { return; }
-		if (event->type == (unsigned int)BTRC_SHIM_EVENT_LIST_UNBIND) {
+		if (event.type == (unsigned int)BTRC_SHIM_EVENT_LIST_UNBIND) {
 			if (cell < self._cellSlots.length && self._cellSlots.get(cell) >= 0) { self._slots.unbind(self._cellSlots.get(cell)); }
 			return;
 		}
-		if (event->type != (unsigned int)BTRC_SHIM_EVENT_LIST_BIND || event->clicks != self._generation) { return; }
-		int row = (int)event->data2;
+		if (event.type != (unsigned int)BTRC_SHIM_EVENT_LIST_BIND || event.clicks != self._generation) { return; }
+		int row = (int)event.data2;
 		if (row < 0 || row >= self._count) { return; }
 		int slot = self.slotOfCell(cell, self._rows.kind(row));
 		if (self._slots.kindOf(slot) != self._rows.kind(row)) { throw "Native list gave a row to a cell of another kind"; }
-		double cellWidth = (double)event->x;
+		double cellWidth = (double)event.x;
 		self._cellWidths.set(cell, cellWidth);
 		double fixedHeight = self._rows.height(row);
 		if (fixedHeight > 0.0) {
@@ -150,7 +150,7 @@ class ShimRecycledList implements IRecycledListBackend, IShimPlacementSink {
 
 	public void beginPlacement() { btrcShimListBeginPlacement(self._view.control(), self._placingCell, self._placingHeight); }
 
-	public void placeControl(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
+	public void placeControl(BtrcShimControlRef control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) {
 		(void)clipX; (void)clipY; (void)clipWidth; (void)clipHeight;
 		btrcShimListPlace(self._view.control(), self._placingCell, control, x, y, width, height);
 	}

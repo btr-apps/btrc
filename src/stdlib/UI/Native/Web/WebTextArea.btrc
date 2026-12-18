@@ -1,0 +1,385 @@
+//! The hidden textarea that carries text input for a drawn text field. It
+//! sits transparent at the drawn caret, so the input method's window follows
+//! the caret. While it has focus, the browser's input method composes into
+//! it; its composition events, input events and editing keys become reports
+//! in a bounded queue, `WebTextReports`: committed text, the composition, or
+//! an AppKit-style command such as "deleteBackward:". Each report wakes the
+//! application.
+
+import Library.Core.Math;
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.UI.Native.Web.DomElement;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebEventRoute;
+import Library.UI.Native.Web.WebKeyBindings;
+
+/// How many text reports wait before the newest are dropped.
+const int WEB_TEXT_REPORT_CAPACITY = 256;
+
+/// What a text report carries.
+enum WebTextReportKind {
+	WEB_TEXT_NONE = 0,
+	/// Committed text.
+	WEB_TEXT_INSERT = 1,
+	/// The composition, with its selection in UTF-8 bytes; "" ends it.
+	WEB_TEXT_COMPOSE = 2,
+	/// An editing command by its AppKit name.
+	WEB_TEXT_COMMAND = 3
+};
+
+/// The events a textarea listens for.
+enum WebTextRoute {
+	WEB_TEXT_ROUTE_COMPOSITION_START = 1,
+	WEB_TEXT_ROUTE_COMPOSITION_UPDATE = 2,
+	WEB_TEXT_ROUTE_COMPOSITION_END = 3,
+	WEB_TEXT_ROUTE_INPUT = 4,
+	WEB_TEXT_ROUTE_KEY = 5
+};
+
+/// One report as the queue keeps it.
+class WebTextReport {
+	public int input = 0;
+	public int kind = WEB_TEXT_NONE;
+	public string text = "";
+	public int start = 0;
+	public int length = 0;
+
+	public WebTextReport() {}
+}
+
+/// The page's queue of text reports, oldest first. Storage is preallocated;
+/// a full queue drops the newest report and counts it.
+class WebTextReports {
+	private class Vector<WebTextReport>? _ring = null;
+	private class int _head = 0;
+	private class int _count = 0;
+	private class long long _queued = 0LL;
+	private class long long _dropped = 0LL;
+
+	private static Vector<WebTextReport> ring() {
+		var ring = WebTextReports._ring;
+		if (ring == null) {
+			ring = [];
+			for (int index = 0; index < WEB_TEXT_REPORT_CAPACITY; index++) { ring.push(WebTextReport()); }
+			WebTextReports._ring = ring;
+		}
+		return ring;
+	}
+
+	/// Queues a report; with `wake`, wakes the application too. False when
+	/// the queue is full.
+	public static bool push(int input, int kind, string text, int start, int length, bool wake) {
+		var ring = WebTextReports.ring();
+		if (WebTextReports._count == WEB_TEXT_REPORT_CAPACITY) {
+			WebTextReports._dropped++;
+			return false;
+		}
+		var slot = ring.get((WebTextReports._head + WebTextReports._count) % WEB_TEXT_REPORT_CAPACITY);
+		slot.input = input;
+		slot.kind = kind;
+		slot.text = text;
+		slot.start = start;
+		slot.length = length;
+		WebTextReports._count++;
+		WebTextReports._queued++;
+		if (wake && WebDocument.available()) {
+			WebDocument.shared().push(BTRC_WEB_DOM_EVENT_WAKE, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, "");
+		}
+		return true;
+	}
+
+	/// The oldest report, or null. The record is reused by a later `push`,
+	/// so read it before anything else can queue.
+	public static WebTextReport? take() {
+		if (WebTextReports._count == 0) { return null; }
+		var slot = WebTextReports.ring().get(WebTextReports._head);
+		WebTextReports._head = (WebTextReports._head + 1) % WEB_TEXT_REPORT_CAPACITY;
+		WebTextReports._count--;
+		return slot;
+	}
+
+	/// Every report ever queued, for telling whether a DOM event queued one.
+	public static long long queued() { return WebTextReports._queued; }
+
+	public static long long dropped() { return WebTextReports._dropped; }
+}
+
+/// A transparent textarea beside one canvas. Main thread only.
+class WebTextArea implements IWebEventSink {
+	private class int _nextId = 1;
+
+	private int _id;
+	private WebDocument _page;
+	private JSRef _canvas;
+	private JSRef _area;
+	private JSRef _style;
+	private JSRef _noScroll;
+	private Vector<WebEventRoute> _routes = [];
+	private bool _open = true;
+	private bool _composing = false;
+	/// The selection the next composition update reports, set by
+	/// `deliverComposition`; the browser's own updates put the caret at the end.
+	private bool _hasSelection = false;
+	private int _selectionStart = 0;
+	private int _selectionLength = 0;
+
+	private WebTextArea(WebDocument page, JSRef canvas, JSRef parent) {
+		self._id = WebTextArea._nextId;
+		WebTextArea._nextId++;
+		self._page = page;
+		self._canvas = canvas;
+		var options = JSRef.newObject();
+		options.setFlag("preventScroll", true);
+		self._noScroll = options;
+		var area = page.create("textarea");
+		area.call("setAttribute").text("data-btrc-text-input").text("caret").run();
+		area.call("setAttribute").text("autocomplete").text("off").run();
+		area.call("setAttribute").text("autocorrect").text("off").run();
+		area.call("setAttribute").text("autocapitalize").text("off").run();
+		area.call("setAttribute").text("spellcheck").text("false").run();
+		area.call("setAttribute").text("aria-label").text("Text input").run();
+		var style = area.require("style");
+		style.setText("position", "absolute");
+		style.setText("opacity", "0");
+		style.setText("padding", "0");
+		style.setText("border", "0");
+		style.setText("margin", "0");
+		style.setText("resize", "none");
+		style.setText("overflow", "hidden");
+		style.setText("width", "1px");
+		style.setText("height", "1px");
+		double left = canvas.number("offsetLeft");
+		double top = canvas.number("offsetTop");
+		style.setText("left", WebCss.px(left));
+		style.setText("top", WebCss.px(top));
+		self._area = area;
+		self._style = style;
+		parent.call("insertBefore").ref(area).ref(canvas.get("nextSibling")).run();
+		self.route("compositionstart", WEB_TEXT_ROUTE_COMPOSITION_START);
+		self.route("compositionupdate", WEB_TEXT_ROUTE_COMPOSITION_UPDATE);
+		self.route("compositionend", WEB_TEXT_ROUTE_COMPOSITION_END);
+		self.route("input", WEB_TEXT_ROUTE_INPUT);
+		self.route("keydown", WEB_TEXT_ROUTE_KEY);
+	}
+
+	/// A textarea beside the canvas of element `elementId`, or null when the
+	/// program has no page or the canvas is not in it.
+	public static WebTextArea? open(int elementId) {
+		if (!WebDocument.available()) { return null; }
+		var page = WebDocument.shared();
+		var canvas = page.node(elementId);
+		if (canvas == null) { return null; }
+		var parent = canvas.get("parentNode");
+		if (parent == null) { return null; }
+		return WebTextArea(page, canvas, parent);
+	}
+
+	private void route(string type, int tag) {
+		self._routes.push(WebEventRoute.listen(self._area, type, self, tag, JS_LISTEN_DEFAULT));
+	}
+
+	/// The number reports carry to say which textarea they came from.
+	public int id() { return self._id; }
+
+	private void report(int kind, string text, int start, int length) {
+		WebTextReports.push(self._id, kind, text, start, length, true);
+	}
+
+	public int webEvent(int tag, JSRef event, JSDeliveryKind kind, double number) {
+		if (!self._open) { return JS_HANDLED; }
+		if (tag == WEB_TEXT_ROUTE_COMPOSITION_START) {
+			self._composing = true;
+			return JS_HANDLED;
+		}
+		if (tag == WEB_TEXT_ROUTE_COMPOSITION_UPDATE) {
+			string data = event.text("data") ?? "";
+			int start = self._hasSelection ? self._selectionStart : data.length;
+			int length = self._hasSelection ? self._selectionLength : 0;
+			self._hasSelection = false;
+			self.report(WEB_TEXT_COMPOSE, data, start, length);
+			return JS_WAKE;
+		}
+		if (tag == WEB_TEXT_ROUTE_COMPOSITION_END) {
+			self._composing = false;
+			self.report(WEB_TEXT_COMPOSE, "", 0, 0);
+			string data = event.text("data") ?? "";
+			if (data != "") { self.report(WEB_TEXT_INSERT, data, 0, 0); }
+			self._area.setText("value", "");
+			return JS_WAKE;
+		}
+		if (tag == WEB_TEXT_ROUTE_INPUT) { return self.input(event); }
+		return self.key(event);
+	}
+
+	/* Line breaks and deletions arrive as input types on some keyboards;
+	 * they become the commands their keys send. */
+	private int input(JSRef event) {
+		string type = event.text("inputType") ?? "";
+		if (event.flag("isComposing") || self._composing || type == "insertCompositionText") { return JS_HANDLED; }
+		var bindings = WebKeyBindings.shared();
+		int flags = JS_WAKE;
+		if (type == "insertLineBreak" || type == "insertParagraph") {
+			self.report(WEB_TEXT_COMMAND, bindings.plainCommand("Enter"), 0, 0);
+		} else if (type == "deleteContentBackward") {
+			self.report(WEB_TEXT_COMMAND, bindings.plainCommand("Backspace"), 0, 0);
+		} else if (type == "deleteContentForward") {
+			self.report(WEB_TEXT_COMMAND, bindings.plainCommand("Delete"), 0, 0);
+		} else {
+			string data = event.text("data") ?? "";
+			if (data != "") { self.report(WEB_TEXT_INSERT, data, 0, 0); }
+			else { flags = JS_HANDLED; }
+		}
+		self._area.setText("value", "");
+		return flags;
+	}
+
+	private int key(JSRef event) {
+		if (event.flag("isComposing") || self._composing) { return JS_HANDLED; }
+		var binding = WebKeyBindings.shared().binding(event.text("key") ?? "");
+		if (binding == null) { return JS_HANDLED; }
+		string name = binding.command(event.flag("altKey"), event.flag("ctrlKey"), event.flag("shiftKey"), event.flag("metaKey"));
+		if (name == "") { return JS_HANDLED; }
+		self.report(WEB_TEXT_COMMAND, name, 0, 0);
+		return JS_PREVENT_DEFAULT | JS_WAKE;
+	}
+
+	private bool focused() {
+		var active = self._page.document().get("activeElement");
+		return active != null && active.same(self._area);
+	}
+
+	/// Focuses the textarea, true when the page gave it focus; or blurs it,
+	/// ending an open composition.
+	public bool activate(bool active) {
+		if (!self._open) { return false; }
+		if (active) {
+			self._area.call("focus").ref(self._noScroll).run();
+			return self.focused();
+		}
+		if (self._composing) {
+			self._composing = false;
+			WebTextReports.push(self._id, WEB_TEXT_COMPOSE, "", 0, 0, false);
+		}
+		self._area.setText("value", "");
+		if (self.focused()) { self._area.call("blur").run(); }
+		return true;
+	}
+
+	/// Whether the textarea has the page's focus.
+	public bool isActive() { return self._open && self.focused(); }
+
+	/// Moves the textarea over the drawn caret, in CSS pixels from the
+	/// canvas's top left. Sizes under one pixel count as one.
+	public void setCaret(double x, double y, double width, double height) {
+		if (!self._open) { return; }
+		double w = Math.maxDouble(1.0, width);
+		double h = Math.maxDouble(1.0, height);
+		double left = self._canvas.number("offsetLeft") + x;
+		double top = self._canvas.number("offsetTop") + y;
+		self._style.setText("left", WebCss.px(left));
+		self._style.setText("top", WebCss.px(top));
+		self._style.setText("width", WebCss.px(w));
+		self._style.setText("height", WebCss.px(h));
+		self._style.setText("fontSize", WebCss.px(h));
+		self._style.setText("lineHeight", WebCss.px(h));
+	}
+
+	/// The textarea's rectangle in the page, scrolling included: x, y,
+	/// width and height.
+	public Float4 caret() {
+		if (!self._open) { return Float4(0.0f, 0.0f, 0.0f, 0.0f); }
+		var box = self._area.call("getBoundingClientRect").object();
+		var window = self._page.window();
+		return Float4((float)(box.number("left") + window.number("scrollX")), (float)(box.number("top") + window.number("scrollY")),
+			(float)box.number("width"), (float)box.number("height"));
+	}
+
+	/// Removes the textarea. Reports it queued are dropped when they are
+	/// taken.
+	public void close() {
+		if (!self._open) { return; }
+		self._open = false;
+		for route in self._routes { route.close(); }
+		self._routes.clear();
+		self._area.call("remove").tryRun();
+	}
+
+	private JSRef init(string key, string value) {
+		var init = JSRef.newObject();
+		init.setText(key, value);
+		init.setFlag("bubbles", true);
+		return init;
+	}
+
+	private bool dispatch(string constructor, string type, JSRef init) {
+		var event = JSRef.global().require(constructor).construct().text(type).ref(init).object();
+		return self._area.call("dispatchEvent").ref(event).asFlag();
+	}
+
+	/// Types committed text as an input method does. True when it was reported.
+	public bool deliverText(string text) {
+		if (!self._open) { return false; }
+		long long before = WebTextReports.queued();
+		self._area.setText("value", text);
+		var init = self.init("data", text);
+		init.setText("inputType", "insertText");
+		self.dispatch("InputEvent", "input", init);
+		return WebTextReports.queued() > before;
+	}
+
+	/// Sets the composition as an input method does; "" ends it. True when
+	/// it was reported.
+	public bool deliverComposition(string text, int start, int length) {
+		if (!self._open) { return false; }
+		long long before = WebTextReports.queued();
+		if (text != "") {
+			if (!self._composing) { self.dispatch("CompositionEvent", "compositionstart", self.init("data", "")); }
+			self._hasSelection = true;
+			self._selectionStart = start;
+			self._selectionLength = length;
+			self._area.setText("value", text);
+			self.dispatch("CompositionEvent", "compositionupdate", self.init("data", text));
+		} else {
+			if (!self._composing) { return false; }
+			self.dispatch("CompositionEvent", "compositionend", self.init("data", ""));
+		}
+		return WebTextReports.queued() > before;
+	}
+
+	/// Presses the key whose plain press sends `name`. True when it was
+	/// reported.
+	public bool deliverCommand(string name) {
+		if (!self._open) { return false; }
+		string key = WebKeyBindings.shared().keyForCommand(name);
+		if (key == "") { return false; }
+		long long before = WebTextReports.queued();
+		var init = self.init("key", key);
+		init.setFlag("cancelable", true);
+		self.dispatch("KeyboardEvent", "keydown", init);
+		return WebTextReports.queued() > before;
+	}
+
+	/// Presses and releases a key that types `characters`. True when it was
+	/// reported.
+	public bool deliverKey(string characters, int keyCode) {
+		if (!self._open) { return false; }
+		long long before = WebTextReports.queued();
+		var down = self.init("key", characters);
+		down.setNumber("keyCode", (double)keyCode);
+		down.setFlag("cancelable", true);
+		bool typed = self.dispatch("KeyboardEvent", "keydown", down);
+		bool printable = characters != "" && JSRef.fromText(characters).call("charCodeAt").integer(0).asNumber() >= 32.0;
+		if (typed && printable && !self._composing) {
+			self._area.setText("value", characters);
+			var init = self.init("data", characters);
+			init.setText("inputType", "insertText");
+			self.dispatch("InputEvent", "input", init);
+		}
+		var up = self.init("key", characters);
+		up.setNumber("keyCode", (double)keyCode);
+		self.dispatch("KeyboardEvent", "keyup", up);
+		return WebTextReports.queued() > before;
+	}
+}

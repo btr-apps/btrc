@@ -9,6 +9,27 @@ import Library.Interop.Callback;
 import Library.UI.Theme.Color;
 import Library.UI.Theme.SystemAppearance;
 
+/// Resolves the dynamic accent colour while the application's appearance is
+/// the current drawing appearance, so it matches what controls show.
+class MacOSAccentReading implements IMacOSAppearanceDrawing {
+	public uint32_t packed = 0u;
+
+	public MacOSAccentReading() {}
+
+	private class uint32_t channel(double component) {
+		if (!(component > 0.0)) { return 0u; }
+		if (component >= 1.0) { return 255u; }
+		return (uint32_t)(component * 255.0 + 0.5);
+	}
+
+	public void invoke() {
+		var accent = NSColor.controlAccentColor().colorUsingColorSpace(NSColorSpace.sRGBColorSpace());
+		if (accent == null) { return; }
+		self.packed = (MacOSAccentReading.channel(accent.redComponent()) << 24u) | (MacOSAccentReading.channel(accent.greenComponent()) << 16u) |
+			(MacOSAccentReading.channel(accent.blueComponent()) << 8u) | 255u;
+	}
+}
+
 /// Reads and observes the macOS appearance settings on the main thread.
 class PlatformAppearance implements IMacOSAppearanceNotification {
 	private IAppearanceObserver? _observer = null;
@@ -22,16 +43,32 @@ class PlatformAppearance implements IMacOSAppearanceNotification {
 	/// @returns a short name for logs and reports
 	class string source() { return "NSAppearance"; }
 
+	private class bool dark() {
+		var names = NSMutableArray.new();
+		names.addObject(NSAppearanceNameAqua);
+		names.addObject(NSAppearanceNameDarkAqua);
+		var match = NSApplication.sharedApplication().effectiveAppearance().bestMatchFromAppearancesWithNames(names);
+		return match != null && match.isEqualToString(NSAppearanceNameDarkAqua);
+	}
+
+	/// The control accent colour as 0xRRGGBBAA in sRGB, or 0 when AppKit
+	/// cannot express it there.
+	private class uint32_t accent() {
+		var reading = MacOSAccentReading();
+		NSApplication.sharedApplication().effectiveAppearance().performAsCurrentDrawingAppearance(reading);
+		return reading.packed;
+	}
+
 	/// The current settings.
 	///
 	/// @returns a new reading
 	public SystemAppearance read() {
-		var center = BtrcAppearanceCenter.shared();
-		var reading = SystemAppearance(center.isDark() ? COLOR_SCHEME_DARK : COLOR_SCHEME_LIGHT);
-		uint32_t accent = center.accentRGBA();
+		var reading = SystemAppearance(PlatformAppearance.dark() ? COLOR_SCHEME_DARK : COLOR_SCHEME_LIGHT);
+		uint32_t accent = PlatformAppearance.accent();
 		if (accent != 0u) { reading.accent = Color.rgb8((int)((accent >> 24u) & 0xFFu), (int)((accent >> 16u) & 0xFFu), (int)((accent >> 8u) & 0xFFu)); }
-		reading.highContrast = center.highContrast();
-		reading.reducedTransparency = center.reducedTransparency();
+		var workspace = NSWorkspace.sharedWorkspace();
+		reading.highContrast = workspace.accessibilityDisplayShouldIncreaseContrast();
+		reading.reducedTransparency = workspace.accessibilityDisplayShouldReduceTransparency();
 		return reading;
 	}
 
@@ -45,11 +82,23 @@ class PlatformAppearance implements IMacOSAppearanceNotification {
 		var scope = CallbackScope();
 		self._observer = observer;
 		self._scope = scope;
-		BtrcAppearanceCenter.shared().addObserverUsingBlock(self, scope);
+		var queue = NSOperationQueue.mainQueue();
+		// The light or dark switch and the accent colour are distributed
+		// notifications the system posts; they have no exported name.
+		NSNotificationCenter distributed = NSDistributedNotificationCenter.defaultCenter();
+		try {
+			distributed.addObserverForName(NSString.stringWithUTF8String("AppleInterfaceThemeChangedNotification"), null, queue, self, scope);
+			distributed.addObserverForName(NSString.stringWithUTF8String("AppleColorPreferencesChangedNotification"), null, queue, self, scope);
+			NSNotificationCenter.defaultCenter().addObserverForName(NSSystemColorsDidChangeNotification, null, queue, self, scope);
+			NSWorkspace.sharedWorkspace().notificationCenter().addObserverForName(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification, null, queue, self, scope);
+		} catch (string error) {
+			self.stop();
+			throw error;
+		}
 	}
 
 	/// Receives one notification on the main queue.
-	public void invoke() {
+	public void invoke(NSNotification notification) {
 		IAppearanceObserver? observer = self._observer;
 		if (observer != null) { observer.appearanceChanged(self.read()); }
 	}
@@ -58,7 +107,8 @@ class PlatformAppearance implements IMacOSAppearanceNotification {
 	/// main queue, so there is never anything left to deliver here.
 	public void poll() {}
 
-	/// Stops observing; no reading arrives after it returns.
+	/// Stops observing; no reading arrives after it returns, including one
+	/// the main queue already holds.
 	public void stop() {
 		CallbackScope? scope = self._scope;
 		self._scope = null;

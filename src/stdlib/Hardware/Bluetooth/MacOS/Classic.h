@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the IOBluetooth Classic channel entry points MacOS/L2CAPProvider.btrc binds. */
 #ifndef BTRC_BLUETOOTH_MAC_CLASSIC_H
 #define BTRC_BLUETOOTH_MAC_CLASSIC_H
 int btrcMacClassicAvailable(void);

@@ -7,25 +7,27 @@ exports = ["COMApartment"]
 [dependencies]
 core = { path = "../../Core" }
 interop_callback = { path = "../Callback" }
+system_concurrency = { path = "../../System/Concurrency" }
 
-# The apartment, its claim and sink counts and the UTF-16 text of copied
-# outputs. On Windows CoInitializeEx and CoUninitialize come from ole32;
-# elsewhere the program supplies them, as the proxy COM fixtures do.
+# COMApartment.btrc keeps the apartment, its claim count and its sink count
+# and exports the C names that generated COM adapters call. COMText.c copies
+# the UTF-16 text of copied-outputs. On Windows CoInitializeEx and
+# CoUninitialize come from ole32; elsewhere the program supplies them, as the
+# proxy COM fixtures do.
 [[native.sources]]
-path = "COMRuntime.c"
+path = "COMText.c"
 language = "c"
 standard = "c11"
 modules = ["COMApartment"]
 
-# Generated COM adapters call btrcCOMRequireApartment, btrcCOMClaim,
-# btrcCOMUnclaim, the sink counts and the text functions by name; selecting
-# them keeps COM.h in every unit that does.
+# Selecting the text functions keeps COM.h, with the prototypes of every
+# exported apartment function, in each unit that generated adapters reach.
 [[native.bindings]]
 module = "COMApartment"
 header = "COM.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcCOMInitialize", "btrcCOMInitialized", "btrcCOMLiveClaims", "btrcCOMLiveSinks", "btrcCOMUninitialize", "btrcCOMRequireApartment", "btrcCOMClaim", "btrcCOMUnclaim", "btrcCOMSinkOpened", "btrcCOMSinkClosed", "btrcCOMTextUnits", "btrcCOMTextLength", "btrcCOMEncodeText"]
+symbols = ["CoInitializeEx", "CoUninitialize", "btrcCOMTextUnits", "btrcCOMTextLength", "btrcCOMEncodeText"]
 
 # Windows links the apartment (ole32: CoInitializeEx, CoTaskMemFree), the
 # SDK's IID objects (uuid) and BSTRs (oleaut32: SysFreeString).

@@ -1,4 +1,4 @@
-//! A browser content dialog (`WebDomViews.h`): a `<dialog>` shown modal over its window, hosting views above its buttons.
+//! A browser content dialog: a `<dialog>` shown modal over its window, hosting views above its buttons.
 
 import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
@@ -6,10 +6,13 @@ import Library.UI.Native.CompositeEvents;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.IContentDialog;
 import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebDialogElement;
+import Library.UI.Native.Web.WebDomIds;
 import Library.UI.Native.Web.WebWindow;
 
 /// A content dialog over a window. The window holds it as a part from the start, so it finds the views of its content and closes the dialog before closing.
 class WebContentDialog implements IContentDialog, IWebComposite, IWebWindowPart, IWebClosable {
+	private WebDialogElement? _dialog;
 	private int _view;
 	private WebWindow _window;
 	private string _title;
@@ -20,10 +23,10 @@ class WebContentDialog implements IContentDialog, IWebComposite, IWebWindowPart,
 	/// A dialog over `window`, or null when the page made none.
 	class WebContentDialog? create(WebWindow window, string title) {
 		if (title == null) { throw "A content dialog needs a title"; }
-		int view = btrcWebDomDialogCreate(window.elementId(), title);
-		if (view <= 0) { return null; }
-		var dialog = WebContentDialog(view, window, title);
-		try { dialog._content = WebHostPane(btrcWebDomDialogContent(view)); }
+		var element = WebDialogElement.create(window.elementId(), title);
+		if (element == null) { return null; }
+		var dialog = WebContentDialog(element, window, title);
+		try { dialog._content = WebHostPane(element.content()); }
 		catch (string error) {
 			dialog.close();
 			throw error;
@@ -32,9 +35,10 @@ class WebContentDialog implements IContentDialog, IWebComposite, IWebWindowPart,
 		return dialog;
 	}
 
-	/// Wraps the dialog element `view` over `window`.
-	public WebContentDialog(int view, WebWindow window, string title) {
-		self._view = view;
+	/// Wraps the dialog element `dialog` over `window`.
+	public WebContentDialog(WebDialogElement dialog, WebWindow window, string title) {
+		self._dialog = dialog;
+		self._view = dialog.element();
 		self._window = window;
 		self._title = title;
 		self._dismissed = new CompositeEventSource<IContentDialogHandler, ContentDialogEvent>(WebContentDialog.deliver);
@@ -43,9 +47,10 @@ class WebContentDialog implements IContentDialog, IWebComposite, IWebWindowPart,
 	/// Hands one event to one handler.
 	class void deliver(IContentDialogHandler handler, ContentDialogEvent event) { handler.contentDialogDismissed(event); }
 
-	private int view() {
-		if (self._view <= 0) { throw "The content dialog is closed"; }
-		return self._view;
+	private WebDialogElement view() {
+		var dialog = self._dialog;
+		if (dialog == null) { throw "The content dialog is closed"; }
+		return dialog;
 	}
 
 	/// A browser content dialog is native.
@@ -63,7 +68,7 @@ class WebContentDialog implements IContentDialog, IWebComposite, IWebWindowPart,
 		string? first = primary == null || primary.isEmpty() ? null : primary;
 		string? second = secondary == null || secondary.isEmpty() ? null : secondary;
 		string? last = close == null || close.isEmpty() ? null : close;
-		btrcWebDomDialogSetButtons(view, first, second, last, (int)defaultButton);
+		view.setButtons(first, second, last, (int)defaultButton);
 	}
 
 	/// The host of the dialog's views.
@@ -78,7 +83,7 @@ class WebContentDialog implements IContentDialog, IWebComposite, IWebWindowPart,
 	public bool show() {
 		var view = self.view();
 		if (self._shown) { return true; }
-		if (!btrcWebDomDialogShow(view)) { return false; }
+		if (!view.show()) { return false; }
 		self._shown = true;
 		return true;
 	}
@@ -90,7 +95,7 @@ class WebContentDialog implements IContentDialog, IWebComposite, IWebWindowPart,
 	public void dismiss() {
 		var view = self.view();
 		if (!self._shown) { return; }
-		btrcWebDomDialogClose(view);
+		view.close();
 		self.hidden(CONTENT_DIALOG_CLOSE);
 	}
 
@@ -132,17 +137,18 @@ class WebContentDialog implements IContentDialog, IWebComposite, IWebWindowPart,
 
 	/// Hides and removes the dialog, closes its views and ends its registrations; the program's close raises no event.
 	public CallbackCancellation close() {
-		int view = self._view;
-		if (view <= 0) { return CALLBACK_CANCELLATION_COMPLETE; }
+		var dialog = self._dialog;
+		if (dialog == null) { return CALLBACK_CANCELLATION_COMPLETE; }
 		if (self._shown) {
-			btrcWebDomDialogClose(view);
+			dialog.close();
 			self._shown = false;
 		}
+		self._dialog = null;
 		self._view = 0;
 		self._dismissed.close();
 		var content = self._content;
 		if (content != null) { content.closePane(); }
-		btrcWebDomViewDestroy(view);
+		dialog.destroy();
 		self._window.removePart(self);
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}

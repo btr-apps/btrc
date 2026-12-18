@@ -43,26 +43,22 @@ class MacOSImageHandle implements IImageHandle, IMacOSImageHandle {
 		return MacOSImageHandle(MacOSImageHandle.prepare(pixels), pixels.width, pixels.height);
 	}
 
-	// The decoder owns the input. AppKit owns one interleaved straight-alpha
-	// plane, so color channels survive even under a zero alpha. Retag without
-	// converting the samples or borrowing the decoder's storage past this call.
+	// The decoder owns the input. Core Foundation copies it once into one
+	// interleaved straight-alpha sRGB plane, so color channels survive even
+	// under a zero alpha, and nothing borrows the decoder's storage past
+	// this call.
 	private class MacOSImagePayload prepare(Image pixels, double scale = 1.0) {
 		long rowBytes = (long)pixels.width * 4L;
-		// Ask AppKit for its 8-bit RGB space on the decoding thread. The
-		// exported color-space name is a mutable Objective-C global.
-		var rgb = NSColorSpaceFromDepth(NSWindowDepthTwentyfourBitRGB);
-		if (rgb == null) { throw "AppKit has no 8-bit RGB color space"; }
-		var raw = NSBitmapImageRep.initWithBitmapDataPlanes(null, (long)pixels.width, (long)pixels.height,
-			8L, 4L, true, false, rgb, NSBitmapFormatAlphaNonpremultiplied, rowBytes, 32L);
-		if (raw == null || raw.bytesPerRow() != rowBytes || (long long)raw.bytesPerPlane() < pixels.storageBytes()) {
-			throw "Cannot allocate native RGBA plane";
-		}
-		unsigned char* planes[5] = {null, null, null, null, null};
-		raw.getBitmapDataPlanes(&planes[0]);
-		if (planes[0] == null) { throw "Cannot access native RGBA plane"; }
-		memcpy(planes[0], pixels.data, (size_t)pixels.storageBytes());
-		var tagged = raw.bitmapImageRepByRetaggingWithColorSpace(NSColorSpace.sRGBColorSpace());
-		if (tagged == null) { throw "Cannot tag the native bitmap as sRGB"; }
+		var data = CFDataCreate(kCFAllocatorDefault, pixels.asConstSpan());
+		if (data == null) { throw "Cannot allocate native RGBA plane"; }
+		var provider = CGDataProviderCreateWithCFData(data);
+		var space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+		if (provider == null || space == null) { throw "Cannot describe the native RGBA plane"; }
+		var plane = CGImageCreate((size_t)pixels.width, (size_t)pixels.height, (size_t)8, (size_t)32, (size_t)rowBytes, space,
+			(uint32_t)kCGImageAlphaLast | (uint32_t)kCGBitmapByteOrderDefault, provider, null, false, kCGRenderingIntentDefault);
+		if (plane == null) { throw "Cannot create the native RGBA plane"; }
+		var tagged = NSBitmapImageRep.initWithCGImage(plane);
+		if (tagged == null) { throw "Cannot present the native bitmap"; }
 		var rep = (NSImageRep?)tagged;
 		if (rep == null) { throw "Cannot present the native bitmap"; }
 		CGSize size;
@@ -72,11 +68,11 @@ class MacOSImageHandle implements IImageHandle, IMacOSImageHandle {
 		var image = NSImage.initWithSize(size);
 		if (image == null) { throw "Cannot allocate native image"; }
 		image.addRepresentation(rep);
-		return MacOSImagePayload(image, (long long)tagged.bytesPerPlane());
+		return MacOSImagePayload(image, pixels.storageBytes());
 	}
 
 	class NSImage nativeImageOf(Image pixels, double scale = 1.0) {
-		if (pixels == null || pixels.isEmpty() || pixels.data == null) { throw "Native image handle requires decoded pixels"; }
+		if (pixels == null || pixels.isEmpty()) { throw "Native image handle requires decoded pixels"; }
 		if (!(scale > 0.0) || !Math.isFinite(scale) || !Math.isFinite((double)Math.max(pixels.width, pixels.height) / scale)) {
 			throw "Invalid native image scale";
 		}

@@ -1,10 +1,9 @@
-#ifndef BTRC_STDLIB_NETWORK_SOCKETS_H
-#define BTRC_STDLIB_NETWORK_SOCKETS_H
+/* btrc-native-justification: abi - selects the BSD socket declarations Net.Sockets binds, plus scalar adapters for the sockaddr_in records (G2), the addrinfo list, getsockopt's in/out length and socketpair's int[2], which no projection expresses yet. */
+#ifndef BTRC_STDLIB_NET_SOCKETS_UNIX_H
+#define BTRC_STDLIB_NET_SOCKETS_UNIX_H
 
-/* SDK includes and C11 helpers for BSD-socket operations in Net.Sockets. */
 #include <arpa/inet.h>
 #include <errno.h>
-#include <limits.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -15,165 +14,84 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-static inline int btrcSocketKeepAliveTiming(int descriptor, int idleSeconds, int intervalSeconds, int probes) {
-#if defined(TCP_KEEPIDLE)
-	int idle = TCP_KEEPIDLE;
-#else
-	int idle = TCP_KEEPALIVE;
-#endif
-	if (setsockopt(descriptor, IPPROTO_TCP, idle, &idleSeconds, sizeof(idleSeconds)) != 0) { return -1; }
-	if (setsockopt(descriptor, IPPROTO_TCP, TCP_KEEPINTVL, &intervalSeconds, sizeof(intervalSeconds)) != 0) { return -1; }
-	return setsockopt(descriptor, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof(probes));
+/* G2: an IPv4 socket address from a host-order address and port. */
+static inline struct sockaddr_in btrcSocketAddressIPv4(uint32_t host, int port) {
+	struct sockaddr_in address;
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_port = htons((uint16_t)port);
+	address.sin_addr.s_addr = htonl(host);
+	return address;
 }
 
-static inline int btrcSocketUnacknowledgedTimeout(int descriptor, int milliseconds) {
-#if defined(TCP_USER_TIMEOUT)
-	unsigned int limit = (unsigned int)milliseconds;
-	return setsockopt(descriptor, IPPROTO_TCP, TCP_USER_TIMEOUT, &limit, sizeof(limit));
-#elif defined(TCP_RXT_CONNDROPTIME)
-	int seconds = (milliseconds + 999) / 1000;
-	return setsockopt(descriptor, IPPROTO_TCP, TCP_RXT_CONNDROPTIME, &seconds, sizeof(seconds));
-#else
-	(void)descriptor;
-	(void)milliseconds;
-	return -1;
-#endif
+/* G2: bind() to a host-order IPv4 address and port. */
+static inline int btrcSocketBindIPv4(int descriptor, uint32_t host, int port) {
+	struct sockaddr_in address = btrcSocketAddressIPv4(host, port);
+	return bind(descriptor, (const struct sockaddr*)&address, (socklen_t)sizeof(address));
 }
 
-static inline int btrcUnixSocketOpen(void) {
-	return socket(AF_INET, SOCK_STREAM, 0);
+/* G2: connect() to a host-order IPv4 address and port. */
+static inline int btrcSocketConnectIPv4(int descriptor, uint32_t host, int port) {
+	struct sockaddr_in address = btrcSocketAddressIPv4(host, port);
+	return connect(descriptor, (const struct sockaddr*)&address, (socklen_t)sizeof(address));
 }
 
-static inline int btrcUnixUdpSocketOpen(void) {
-	return socket(AF_INET, SOCK_DGRAM, 0);
+/* G2: sendto() a host-order IPv4 address and port. */
+static inline ssize_t btrcSocketSendToIPv4(int descriptor, const void* data, size_t length, int flags, uint32_t host, int port) {
+	struct sockaddr_in address = btrcSocketAddressIPv4(host, port);
+	return sendto(descriptor, data, length, flags, (const struct sockaddr*)&address, (socklen_t)sizeof(address));
 }
 
-static inline int btrcUnixUdpSocketBind(int descriptor, long long addressHostOrder, int port) {
-	struct sockaddr_in local;
-	memset(&local, 0, sizeof(local));
-	local.sin_family = AF_INET;
-	local.sin_port = htons((unsigned short)port);
-	local.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
-	return bind(descriptor, (struct sockaddr*)&local, sizeof(local));
+/* G2: recvfrom() reporting the sender's host-order address and port. */
+static inline ssize_t btrcSocketRecvFromIPv4(int descriptor, void* buffer, size_t capacity, uint32_t* host, int* port) {
+	struct sockaddr_in address;
+	memset(&address, 0, sizeof(address));
+	socklen_t length = (socklen_t)sizeof(address);
+	ssize_t count = recvfrom(descriptor, buffer, capacity, 0, (struct sockaddr*)&address, &length);
+	*host = ntohl(address.sin_addr.s_addr);
+	*port = (int)ntohs(address.sin_port);
+	return count;
 }
 
-static inline int btrcUnixUdpSocketSetBroadcast(int descriptor, int enabled) {
-	int value = enabled ? 1 : 0;
-	return setsockopt(descriptor, SOL_SOCKET, SO_BROADCAST, &value, sizeof(value)) == 0 ? 0 : -1;
-}
-
-static inline int btrcUnixUdpSocketSendTo(int descriptor, const char* data, int length, long long addressHostOrder, int port, int* outErrno) {
-	struct sockaddr_in target;
-	memset(&target, 0, sizeof(target));
-	target.sin_family = AF_INET;
-	target.sin_port = htons((unsigned short)port);
-	target.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
-	char emptyByte = 0;
-	const void* payload = (length > 0 && data != NULL) ? (const void*)data : (const void*)&emptyByte;
-#if defined(MSG_NOSIGNAL)
-	int flags = MSG_NOSIGNAL;
-#else
-	int flags = 0;
-#endif
-	ssize_t count = sendto(descriptor, payload, (size_t)length, flags, (const struct sockaddr*)&target, (socklen_t)sizeof(target));
-	if (count >= (ssize_t)0) { return (int)count; }
-	*outErrno = errno;
-	return -1;
-}
-
-static inline int btrcUnixUdpSocketRecvFrom(int descriptor, char* buffer, int capacity, long long* peerHostOrder, int* peerPort, int* outErrno) {
-	struct sockaddr_in remote;
-	memset(&remote, 0, sizeof(remote));
-	socklen_t remoteLength = (socklen_t)sizeof(remote);
-	ssize_t count = recvfrom(descriptor, buffer, (size_t)capacity, 0, (struct sockaddr*)&remote, &remoteLength);
-	if (count >= (ssize_t)0) {
-		if (peerHostOrder != NULL) { *peerHostOrder = (long long)(uint32_t)ntohl(remote.sin_addr.s_addr); }
-		if (peerPort != NULL) { *peerPort = (int)ntohs(remote.sin_port); }
-		return (int)count;
-	}
-	*outErrno = errno;
-	return -1;
-}
-
-static inline int btrcUnixSocketBindAndListen(int descriptor, long long addressHostOrder, int port, int backlog) {
-	int yes = 1;
-	struct sockaddr_in local;
-	memset(&local, 0, sizeof(local));
-	local.sin_family = AF_INET;
-	local.sin_port = htons((unsigned short)port);
-	local.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
-	if (setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes)) != 0) { return -1; }
-	if (bind(descriptor, (struct sockaddr*)&local, sizeof(local)) != 0) { return -1; }
-	return listen(descriptor, backlog);
-}
-
-static inline int btrcUnixSocketLocalPort(int descriptor) {
-	struct sockaddr_in local;
-	memset(&local, 0, sizeof(local));
-	socklen_t length = sizeof(local);
-	if (getsockname(descriptor, (struct sockaddr*)&local, &length) != 0) { return -1; }
-	return (int)ntohs(local.sin_port);
-}
-
-static inline int btrcUnixSocketAccept(int descriptor, long long* peerHostOrder) {
-	struct sockaddr_in remote;
-	memset(&remote, 0, sizeof(remote));
-	socklen_t length = sizeof(remote);
-	int accepted = accept(descriptor, (struct sockaddr*)&remote, &length);
-	if (accepted >= 0 && peerHostOrder != NULL) {
-		*peerHostOrder = (long long)(uint32_t)ntohl(remote.sin_addr.s_addr);
-	}
+/* G2: accept() reporting the peer's host-order address. */
+static inline int btrcSocketAcceptIPv4(int descriptor, uint32_t* host) {
+	struct sockaddr_in address;
+	memset(&address, 0, sizeof(address));
+	socklen_t length = (socklen_t)sizeof(address);
+	int accepted = accept(descriptor, (struct sockaddr*)&address, &length);
+	*host = ntohl(address.sin_addr.s_addr);
 	return accepted;
 }
 
-static inline int btrcUnixSocketConnectStart(int descriptor, long long addressHostOrder, int port, int* failure) {
-	struct sockaddr_in target;
-	memset(&target, 0, sizeof(target));
-	target.sin_family = AF_INET;
-	target.sin_port = htons((unsigned short)port);
-	target.sin_addr.s_addr = htonl((uint32_t)(addressHostOrder & 0xFFFFFFFFLL));
-	if (connect(descriptor, (struct sockaddr*)&target, sizeof(target)) == 0) {
-		*failure = 0;
-		return 0;
-	}
-	int err = errno;
-	*failure = err;
-	if (err == EINPROGRESS || err == EINTR) { return 1; }
-	return -1;
+/* G2: the local port getsockname() reports. */
+static inline int btrcSocketLocalPort(int descriptor, int* port) {
+	struct sockaddr_in address;
+	memset(&address, 0, sizeof(address));
+	socklen_t length = (socklen_t)sizeof(address);
+	int status = getsockname(descriptor, (struct sockaddr*)&address, &length);
+	*port = (int)ntohs(address.sin_port);
+	return status;
 }
 
-static inline int btrcUnixSocketFinishError(int descriptor) {
+/* In/out socklen_t: the pending SO_ERROR, or errno when it cannot be read. */
+static inline int btrcSocketPendingError(int descriptor) {
 	int failure = 0;
-	socklen_t length = sizeof(failure);
-	if (getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &failure, &length) != 0) { return errno; }
-	return failure;
+	socklen_t length = (socklen_t)sizeof(failure);
+	return getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &failure, &length) == 0 ? failure : errno;
 }
 
-static inline int btrcUnixSocketResolveIPv4(const char* host, long long* addressHostOrder) {
-	if (host == NULL || host[0] == '\0' || addressHostOrder == NULL) { return -1; }
-	struct addrinfo hints;
-	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_INET;
-	hints.ai_socktype = SOCK_STREAM;
-	struct addrinfo* found = NULL;
-	if (getaddrinfo(host, NULL, &hints, &found) != 0 || found == NULL) { return -1; }
-	long long number = -1LL;
-	for (struct addrinfo* cur = found; cur != NULL; cur = cur->ai_next) {
-		if ((int)cur->ai_family == (int)AF_INET && cur->ai_addr != NULL) {
-			struct sockaddr_in address;
-			memcpy(&address, cur->ai_addr, sizeof(address));
-			number = (long long)(uint32_t)ntohl(address.sin_addr.s_addr);
-			break;
-		}
-	}
-	freeaddrinfo(found);
-	if (number < 0LL) { return -1; }
-	*addressHostOrder = number;
-	return 0;
+/* int[2]: a connected AF_UNIX stream pair. */
+static inline int btrcSocketPair(int* first, int* second) {
+	int pair[2] = {-1, -1};
+	int status = socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+	*first = pair[0];
+	*second = pair[1];
+	return status;
 }
 
-static inline int btrcUnixSocketResolveAllIPv4(const char* host, long long* addressesHostOrder, int maxAddresses) {
-	if (host == NULL || host[0] == '\0' || addressesHostOrder == NULL || maxAddresses <= 0) { return -1; }
+/* addrinfo list (G2): the host-order IPv4 addresses of a stream lookup, in
+ * resolver order, at most capacity of them; -1 when the lookup fails. */
+static inline int btrcSocketResolveIPv4(const char* host, uint32_t* addresses, int capacity) {
 	struct addrinfo hints;
 	memset(&hints, 0, sizeof(hints));
 	hints.ai_family = AF_INET;
@@ -181,98 +99,14 @@ static inline int btrcUnixSocketResolveAllIPv4(const char* host, long long* addr
 	struct addrinfo* found = NULL;
 	if (getaddrinfo(host, NULL, &hints, &found) != 0 || found == NULL) { return -1; }
 	int count = 0;
-	for (struct addrinfo* cur = found; cur != NULL && count < maxAddresses; cur = cur->ai_next) {
-		if ((int)cur->ai_family != (int)AF_INET || cur->ai_addr == NULL) { continue; }
+	for (struct addrinfo* entry = found; entry != NULL && count < capacity; entry = entry->ai_next) {
+		if (entry->ai_family != AF_INET || entry->ai_addr == NULL || entry->ai_addrlen < (socklen_t)sizeof(struct sockaddr_in)) { continue; }
 		struct sockaddr_in address;
-		memcpy(&address, cur->ai_addr, sizeof(address));
-		long long number = (long long)(uint32_t)ntohl(address.sin_addr.s_addr);
-		int duplicate = 0;
-		for (int index = 0; index < count; index++) {
-			if (addressesHostOrder[index] == number) {
-				duplicate = 1;
-				break;
-			}
-		}
-		if (!duplicate) {
-			addressesHostOrder[count] = number;
-			count++;
-		}
+		memcpy(&address, entry->ai_addr, sizeof(address));
+		addresses[count++] = ntohl(address.sin_addr.s_addr);
 	}
 	freeaddrinfo(found);
 	return count;
 }
-
-static inline int btrcUnixSocketPair(int* firstDescriptor, int* secondDescriptor) {
-	int pair[2];
-	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) { return -1; }
-	*firstDescriptor = pair[0];
-	*secondDescriptor = pair[1];
-	return 0;
-}
-
-static inline int btrcUnixSocketPollOne(int descriptor, int events, int timeoutMilliseconds) {
-	struct pollfd pending;
-	pending.fd = descriptor;
-	pending.events = (short)events;
-	pending.revents = 0;
-	int ready = poll(&pending, (nfds_t)1, timeoutMilliseconds);
-	if (ready < 0 && errno == EINTR) { return -2; }
-	return ready;
-}
-
-static inline int btrcUnixSocketPollMany(const int* descriptors, const int* events, int count, int timeoutMilliseconds) {
-	struct pollfd slots[64];
-	int bounded = count < 64 ? count : 64;
-	for (int index = 0; index < bounded; index++) {
-		slots[index].fd = descriptors[index];
-		slots[index].events = (short)events[index];
-		slots[index].revents = 0;
-	}
-	int ready = poll(slots, (nfds_t)bounded, timeoutMilliseconds);
-	if (ready < 0 && errno == EINTR) { return 0; }
-	return ready;
-}
-
-static inline int btrcUnixSocketSetBoolOption(int descriptor, int isTcpLevel, int isNoDelay, int enabled) {
-	int level = isTcpLevel ? IPPROTO_TCP : SOL_SOCKET;
-	int name = isNoDelay ? TCP_NODELAY : SO_KEEPALIVE;
-	int value = enabled ? 1 : 0;
-	return setsockopt(descriptor, level, name, &value, sizeof(value)) == 0 ? 0 : -1;
-}
-
-static inline int btrcUnixSocketRecv(int descriptor, unsigned char* buffer, int capacity, int* outErrno) {
-	ssize_t count = recv(descriptor, buffer, (size_t)capacity, 0);
-	if (count >= (ssize_t)0) { return (int)count; }
-	*outErrno = errno;
-	return -1;
-}
-
-static inline int btrcUnixSocketSend(int descriptor, const unsigned char* data, int length, int* outErrno) {
-	ssize_t count = send(descriptor, data, (size_t)length, MSG_NOSIGNAL);
-	if (count >= (ssize_t)0) { return (int)count; }
-	*outErrno = errno;
-	return -1;
-}
-
-static inline int btrcUnixSocketShutdownSend(int descriptor) {
-	return shutdown(descriptor, SHUT_WR) == 0 ? 0 : -1;
-}
-
-static inline void btrcUnixSocketShutdownBoth(int descriptor) {
-	if (descriptor >= 0) { shutdown(descriptor, SHUT_RDWR); }
-}
-
-static inline void btrcUnixSocketClose(int descriptor) {
-	if (descriptor >= 0) { close(descriptor); }
-}
-
-static inline int btrcUnixSocketLastErrno(void) { return errno; }
-static inline int btrcUnixSocketIsAgain(int err) { return (err == EAGAIN || err == EWOULDBLOCK) ? 1 : 0; }
-static inline int btrcUnixSocketIsIntr(int err) { return err == EINTR ? 1 : 0; }
-static inline int btrcUnixSocketIsConnAborted(int err) { return err == ECONNABORTED ? 1 : 0; }
-static inline int btrcUnixSocketTimedOutErrno(void) { return ETIMEDOUT; }
-static inline int btrcUnixSocketPollIn(void) { return POLLIN; }
-static inline int btrcUnixSocketPollOut(void) { return POLLOUT; }
-static inline const char* btrcUnixSocketErrorText(int code) { return strerror(code); }
 
 #endif

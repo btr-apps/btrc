@@ -412,6 +412,11 @@ class Analyzed {
 	/* Only an explicit bodyless provider dependency supplies its own ABI. */
 	public Map<string, bool> bootstrapRuntimeImports = {};
 
+	/* A compiler runtime provider: a --bootstrap-runtime source under the SDK
+	 * runtime root. It may spell the typed runtime primitives and nothing
+	 * raw. The pipeline sets it from the source path alone. */
+	public bool runtimePrimitives = false;
+
 	public bool isBootstrapImport(Node site) {
 		return site.kind == NK_FUNCTION_DECL && site.bodyNode == null && self.bootstrapRuntimeImports.has(site.name);
 	}

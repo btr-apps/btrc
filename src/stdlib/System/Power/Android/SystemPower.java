@@ -16,29 +16,36 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.view.WindowManager;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 
-/** The Java half of Library.System.Power on Android (Power.c is the other).
+/** btrc-native-justification: abi — a BroadcastReceiver and an ActivityLifecycleCallbacks must be compiled
+ * Java subclasses, and PowerManager.WakeLock, Window flags and Build.VERSION are nested classes the Java
+ * projection cannot reach yet.
  *
- * A display lock is the keep-screen-on flag on the windows of the app's
- * activities, a system lock is a partial wake lock from PowerManager, the
- * battery is read from the sticky ACTION_BATTERY_CHANGED broadcast, and events
- * come from a broadcast receiver. All of these need the application's Context,
- * which native code cannot reach by itself: the host installs this class. */
+ * The Java half of Library.System.Power on Android; Android/PowerProvider.btrc makes every decision. This
+ * class holds the Context the host activity installs, keeps the screen-on flag on the activities' windows,
+ * holds partial wake locks by number, and records the power broadcasts in a log of the newest 64 that each
+ * btrc monitor reads with its own cursor. */
 public final class SystemPower {
+    private static final int LOG_SIZE = 64;
     private static final Object state = new Object();
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static final ArrayList<Activity> activities = new ArrayList<>();
+    private static final HashMap<Integer, PowerManager.WakeLock> locks = new HashMap<>();
     private static final Receiver receiver = new Receiver();
+    /* Each record: the broadcast (0 battery, 1 screen off, 2 screen on, 3 unplugged, 4 plugged), then a
+     * battery broadcast's EXTRA_LEVEL, EXTRA_SCALE and EXTRA_PRESENT (1 or 0). */
+    private static final int[] log = new int[LOG_SIZE * 4];
+    private static long logged;
     private static Context application;
     private static int screenHolders;
     private static int watchers;
-    private static int percent = -1;
+    private static int nextLock = 1;
 
     private SystemPower() {}
 
-    /** Call from the host's activity, on the main thread, after loading the BTRC library. */
+    /** Call from the host's activity, on the main thread. */
     public static void install(Context context) {
         synchronized (state) {
             if (application == null) {
@@ -53,31 +60,25 @@ public final class SystemPower {
                 activities.add((Activity) context);
             }
         }
-        try {
-            nativeInstall();
-        } catch (UnsatisfiedLinkError absent) {
-            // The activity also hosts programs built without Library.System.Power.
-        }
     }
 
-    private static native void nativeInstall();
-
-    private static native void nativeEvent(int kind, int percent);
-
-    private static byte[] text(String message) {
-        return message.getBytes(StandardCharsets.UTF_8);
+    /** The application Context; null until the activity installs this class. */
+    public static Context context() {
+        synchronized (state) {
+            return application;
+        }
     }
 
     /* --- The display --- */
 
     /** Whether there is an activity whose window can keep the screen on. */
-    static boolean canHoldScreen() {
+    public static boolean canHoldScreen() {
         synchronized (state) {
             return application != null && !activities.isEmpty();
         }
     }
 
-    static boolean holdScreen() {
+    public static boolean holdScreen() {
         synchronized (state) {
             if (application == null || activities.isEmpty()) {
                 return false;
@@ -88,7 +89,7 @@ public final class SystemPower {
         return true;
     }
 
-    static void dropScreen() {
+    public static void dropScreen() {
         synchronized (state) {
             if (screenHolders <= 0) {
                 return;
@@ -160,91 +161,41 @@ public final class SystemPower {
 
     /* --- The system --- */
 
-    static boolean installed() {
-        synchronized (state) {
-            return application != null;
-        }
-    }
-
-    /** Takes a partial wake lock into held[0]. Returns null, or why not as UTF-8. */
-    static byte[] holdSystem(byte[] reason, Object[] held) {
-        Context context;
-        synchronized (state) {
-            context = application;
-        }
-        if (context == null) {
-            return text("the app has not installed dev.btrc.power.SystemPower");
-        }
-        if (context.checkSelfPermission(Manifest.permission.WAKE_LOCK) != PackageManager.PERMISSION_GRANTED) {
-            return text("the app's manifest does not request android.permission.WAKE_LOCK");
-        }
-        try {
-            PowerManager manager = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
-            /* `adb shell dumpsys power` lists the lock under this tag. */
-            String tag = context.getPackageName() + ":" + new String(reason, StandardCharsets.UTF_8);
-            PowerManager.WakeLock lock = manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag);
-            lock.setReferenceCounted(false);
-            lock.acquire();
-            held[0] = lock;
-            return null;
-        } catch (RuntimeException refused) {
-            return text(refused.toString());
-        }
-    }
-
-    static void dropSystem(Object held) {
-        PowerManager.WakeLock lock = (PowerManager.WakeLock) held;
-        if (lock.isHeld()) {
-            lock.release();
-        }
-    }
-
-    /* --- The battery --- */
-
-    /* The last battery broadcast, which the system keeps; null when there is none. */
-    private static Intent battery(Context context) {
-        return context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-    }
-
-    private static int percentOf(Intent status) {
-        if (status == null || !status.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)) {
-            return -1;
-        }
-        int level = status.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
-        int scale = status.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
-        if (level < 0 || scale <= 0) {
-            return -1;
-        }
-        return (int) Math.min(100L, (level * 100L + scale / 2) / scale);
-    }
-
-    /** 0 unknown, 1 external power, 2 the battery. */
-    static int source() {
-        Context context;
-        synchronized (state) {
-            context = application;
-        }
-        Intent status = context == null ? null : battery(context);
-        int plugged = status == null ? -1 : status.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
-        if (plugged < 0) {
+    /** Takes a partial wake lock tagged `tag`. Returns its number, above 0, or 0 when the app's
+     * manifest lacks WAKE_LOCK or PowerManager has none; a refusal of PowerManager's own throws. */
+    public static int holdSystem(String tag) {
+        Context context = context();
+        if (context == null || context.checkSelfPermission(Manifest.permission.WAKE_LOCK) != PackageManager.PERMISSION_GRANTED) {
             return 0;
         }
-        return plugged == 0 ? 2 : 1;
+        PowerManager manager = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        PowerManager.WakeLock lock = manager == null ? null : manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag);
+        if (lock == null) {
+            return 0;
+        }
+        lock.setReferenceCounted(false);
+        lock.acquire();
+        synchronized (state) {
+            int number = nextLock++;
+            locks.put(number, lock);
+            return number;
+        }
     }
 
-    /** The charge, 0 to 100; -1 when the device has no battery or does not tell. */
-    static int percent() {
-        Context context;
+    public static void dropSystem(int number) {
+        PowerManager.WakeLock lock;
         synchronized (state) {
-            context = application;
+            lock = locks.remove(number);
         }
-        return context == null ? -1 : percentOf(battery(context));
+        if (lock != null && lock.isHeld()) {
+            lock.release();
+        }
     }
 
     /* --- Events --- */
 
     /** Starts the receiver for the first monitor. False when nothing is installed. */
-    static boolean watch() {
+    public static boolean watch() {
         synchronized (state) {
             if (application == null) {
                 return false;
@@ -253,7 +204,6 @@ public final class SystemPower {
             if (watchers > 1) {
                 return true;
             }
-            percent = percentOf(battery(application));
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_BATTERY_CHANGED);
             filter.addAction(Intent.ACTION_POWER_CONNECTED);
@@ -271,7 +221,7 @@ public final class SystemPower {
     }
 
     /** Stops the receiver with the last monitor. */
-    static void unwatch() {
+    public static void unwatch() {
         synchronized (state) {
             if (watchers <= 0) {
                 return;
@@ -283,31 +233,52 @@ public final class SystemPower {
         }
     }
 
-    /* The kinds are PowerEventKind's values in Power.btrc. */
+    /** The cursor of the next broadcast to be recorded. */
+    public static long position() {
+        synchronized (state) {
+            return logged;
+        }
+    }
+
+    /** Copies the first recorded broadcast at or after `cursor` into `record` (4 ints). Returns the
+     * cursor after it, or `cursor` when there is none; a cursor older than the log starts at its
+     * oldest record. */
+    public static long read(long cursor, int[] record) {
+        synchronized (state) {
+            long first = Math.max(cursor, logged - LOG_SIZE);
+            if (first >= logged) {
+                return cursor;
+            }
+            System.arraycopy(log, (int) (first % LOG_SIZE) * 4, record, 0, 4);
+            return first + 1;
+        }
+    }
+
+    private static void record(int broadcast, Intent intent) {
+        synchronized (state) {
+            int at = (int) (logged % LOG_SIZE) * 4;
+            log[at] = broadcast;
+            log[at + 1] = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            log[at + 2] = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+            log[at + 3] = intent.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true) ? 1 : 0;
+            logged++;
+        }
+    }
+
     private static final class Receiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
-            int charge;
-            boolean chargeChanged = false;
-            synchronized (state) {
-                if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
-                    int now = percentOf(intent);
-                    chargeChanged = now != percent && now >= 0;
-                    percent = now;
-                }
-                charge = percent;
-            }
-            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
-                nativeEvent(2, charge);
+            if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
+                record(0, intent);
+            } else if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                record(1, intent);
             } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
-                nativeEvent(3, charge);
+                record(2, intent);
             } else if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
-                nativeEvent(6, charge);
+                record(3, intent);
             } else if (Intent.ACTION_POWER_CONNECTED.equals(action)) {
-                nativeEvent(7, charge);
-            } else if (chargeChanged) {
-                nativeEvent(8, charge);
+                record(4, intent);
             }
         }
     }

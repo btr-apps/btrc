@@ -578,7 +578,11 @@ class RuntimeManifest:
                         cls._FIELDS.string(row, "name", asset_name)
                         for row in helper_tables if isinstance(row, dict) and row.get("asset") == asset_name
                     )
-                sections = _hosted_sections(asset_name, asset_path.read_text(encoding="utf-8"), imports, selected)
+                # The real path proves the provider lives in the SDK runtime tree.
+                # That, not this generator, is what admits runtime primitives.
+                sections = _hosted_sections(
+                    str(asset_path.resolve()), asset_path.read_text(encoding="utf-8"), imports, selected
+                )
             else:
                 sections = marker.parse(asset_path)
             sections_by_asset[asset_name] = sections
@@ -733,6 +737,7 @@ class RuntimeManifest:
                 )
             )
 
+        helpers = _with_runtime_primitives(helpers)
         manifest = cls(
             schema_version=schema_version,
             marker_version=marker_version,
@@ -1183,14 +1188,80 @@ _BOOTSTRAP_GROUPS = {
 }
 
 
+def _with_runtime_primitives(helpers: list[RuntimeHelperSpec]) -> list[RuntimeHelperSpec]:
+    """Publish the typed runtime primitives right after the ARC layout they read.
+
+    Both compilers lower a provider's ObjectRef, TypeRef, FieldSlot,
+    NativeBlock and ThreadLocal operations to these names. A provider helper
+    that uses one depends on this helper without spelling it in the manifest.
+    """
+    from src.compiler.python.runtime import primitives
+
+    anchors = [helper for helper in helpers if helper.name in primitives.CATALOG_DEPENDENCIES]
+    if len(anchors) != len(primitives.CATALOG_DEPENDENCIES) or any(
+        helper.python_order is None or helper.btrc_order is None for helper in anchors
+    ):
+        raise RuntimeManifestError(
+            f"{primitives.CATALOG_HELPER} requires {', '.join(primitives.CATALOG_DEPENDENCIES)} in both catalogs"
+        )
+    python_after = max(helper.python_order for helper in anchors)
+    btrc_after = max(helper.btrc_order for helper in anchors)
+
+    def shifted(order: int | None, after: int) -> int | None:
+        return order + 1 if order is not None and order > after else order
+
+    result = []
+    for helper in helpers:
+        dependencies = helper.dependencies
+        if (
+            helper.asset.endswith(".btrc")
+            and "__btrc_rt_" in helper.source
+            and primitives.CATALOG_HELPER not in dependencies
+        ):
+            dependencies = (*dependencies, primitives.CATALOG_HELPER)
+        result.append(
+            replace(
+                helper,
+                dependencies=dependencies,
+                python_order=shifted(helper.python_order, python_after),
+                btrc_order=shifted(helper.btrc_order, btrc_after),
+            )
+        )
+    result.append(
+        RuntimeHelperSpec(
+            name=primitives.CATALOG_HELPER,
+            category="arc",
+            asset="cycles.c",
+            source=primitives.CATALOG_SOURCE,
+            dependencies=primitives.CATALOG_DEPENDENCIES,
+            headers=primitives.CATALOG_HEADERS,
+            provided_types=("__btrc_rt_field_slot", "__btrc_rt_block_header"),
+            provided_objects=(),
+            source_visible=False,
+            python_order=python_after + 1,
+            btrc_order=btrc_after + 1,
+            realtime_effect="unknown",
+            threaded_source=primitives.CATALOG_SOURCE,
+            single_threaded_source=primitives.CATALOG_SOURCE,
+            batch_source=primitives.CATALOG_SOURCE,
+        )
+    )
+    return result
+
+
 def _compile_provider(source: str, filename: str, imports: tuple[str, ...] = ()):
-    """Validate a restricted btrc provider before publishing any runtime helpers."""
+    """Validate a restricted btrc provider before publishing any runtime helpers.
+
+    This is an ordinary ``--bootstrap-runtime`` compile. The generator has no
+    private ABI mode: a provider under the SDK runtime tree gets the typed
+    runtime primitives from its path, and every other provider gets none.
+    """
     from src.compiler.python import Compiler, CompilerOptions
 
     result = Compiler().compile(
         source,
         filename,
-        CompilerOptions(bootstrap_runtime=True, runtime_imports=imports, _provider_abi=True),
+        CompilerOptions(bootstrap_runtime=True, runtime_imports=imports),
     )
     if not result.successful or not result.c_source:
         details = "\n".join(f"{d.line}:{d.col}: {d.message}" for d in result.diagnostics)
@@ -1248,6 +1319,11 @@ def _hosted_sections(
         assertions = CEmitter().emit(checks, validated=True)
         sections.append(RuntimeSourceSection(prefix + "atomics", assertions[assertions.index("enum {"):].strip()))
     declarations = CEmitter().emit(unit, validated=True)
+    if module.global_decls and selected is None:
+        # ThreadLocal<T> storage is the only file-scope state a provider can
+        # declare. Its functions name it, so it needs its own section.
+        storage = "\n".join(f"static {item.c_type.text} {item.name};" for item in module.global_decls)
+        sections.append(RuntimeSourceSection(f"__btrc_{Path(filename).stem}_thread_locals", qualify(storage)))
     if module.struct_defs and selected is None:
         # Share the provider's own record layout with its native callers.
         # Leave prototypes and includes to the runtime dependency resolver.

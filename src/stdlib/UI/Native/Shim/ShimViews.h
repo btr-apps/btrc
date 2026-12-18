@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the shim's C contract, which every platform toolkit implements and the BTRC providers bind. */
 #ifndef BTRC_SHIM_VIEWS_H
 #define BTRC_SHIM_VIEWS_H
 /* Composite native views (docs/design/native-and-themed-ui.md, section
@@ -32,50 +33,50 @@
  * data2 is 1 when the host takes input, -1 when hidden or covered, and
  * wheelX and wheelY carry its origin relative to the window (split) or
  * tab view (page). A size-only event has data2 zero. */
-void btrcShimHostBeginPlacement(BtrcShimControl* host);
-void btrcShimHostPlace(BtrcShimControl* host, BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
-void btrcShimHostPlaceHole(BtrcShimControl* host, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
-void btrcShimHostEndPlacement(BtrcShimControl* host);
-double btrcShimHostWidth(BtrcShimControl* host);
-double btrcShimHostHeight(BtrcShimControl* host);
+void btrcShimHostBeginPlacement(BtrcShimControlRef host);
+void btrcShimHostPlace(BtrcShimControlRef host, BtrcShimControlRef control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcShimHostPlaceHole(BtrcShimControlRef host, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight);
+void btrcShimHostEndPlacement(BtrcShimControlRef host);
+double btrcShimHostWidth(BtrcShimControlRef host);
+double btrcShimHostHeight(BtrcShimControlRef host);
 
 /* A window's toolbar (command bar), one per window, across the top of its
  * content. Items have the caller's numbers. Events: TOOLBAR_ITEM (data1 the
  * item), TOOLBAR_TOGGLE (data1 the item, data2 1 when checked) and
  * TOOLBAR_SEARCH (data1 the item, `text` the search text). */
-BtrcShimControl* btrcShimToolbarCreate(BtrcShimWindow* window, unsigned int id);
-void btrcShimToolbarAddButton(BtrcShimControl* toolbar, int item, const char* label, const char* symbol, const char* toolTip);
-void btrcShimToolbarAddToggle(BtrcShimControl* toolbar, int item, const char* label, const char* symbol, bool checked);
+BtrcShimControlRef btrcShimToolbarCreate(BtrcShimWindowRef window, unsigned int id);
+void btrcShimToolbarAddButton(BtrcShimControlRef toolbar, int item, const char* label, const char* symbol, const char* toolTip);
+void btrcShimToolbarAddToggle(BtrcShimControlRef toolbar, int item, const char* label, const char* symbol, bool checked);
 /* `menu` is shown from the item; it stays the caller's. */
-void btrcShimToolbarAddMenu(BtrcShimControl* toolbar, int item, const char* label, const char* symbol, BtrcShimMenu* menu);
-void btrcShimToolbarAddSearch(BtrcShimControl* toolbar, int item, const char* placeholder);
-void btrcShimToolbarAddSpace(BtrcShimControl* toolbar, bool flexible);
-void btrcShimToolbarAddSeparator(BtrcShimControl* toolbar);
-void btrcShimToolbarSetItemEnabled(BtrcShimControl* toolbar, int item, bool enabled);
-void btrcShimToolbarSetItemChecked(BtrcShimControl* toolbar, int item, bool checked);
+void btrcShimToolbarAddMenu(BtrcShimControlRef toolbar, int item, const char* label, const char* symbol, BtrcShimMenuRef menu);
+void btrcShimToolbarAddSearch(BtrcShimControlRef toolbar, int item, const char* placeholder);
+void btrcShimToolbarAddSpace(BtrcShimControlRef toolbar, bool flexible);
+void btrcShimToolbarAddSeparator(BtrcShimControlRef toolbar);
+void btrcShimToolbarSetItemEnabled(BtrcShimControlRef toolbar, int item, bool enabled);
+void btrcShimToolbarSetItemChecked(BtrcShimControlRef toolbar, int item, bool checked);
 /* Replace an existing field's query, preserving its placeholder. No edit event. */
-void btrcShimToolbarSetSearchText(BtrcShimControl* toolbar, int item, const char* text);
+void btrcShimToolbarSetSearchText(BtrcShimControlRef toolbar, int item, const char* text);
 /* Request focus without changing the current query or sending an edit. */
-void btrcShimToolbarFocusSearch(BtrcShimControl* toolbar, int item);
-void btrcShimToolbarSetItemLabel(BtrcShimControl* toolbar, int item, const char* label);
+void btrcShimToolbarFocusSearch(BtrcShimControlRef toolbar, int item);
+void btrcShimToolbarSetItemLabel(BtrcShimControlRef toolbar, int item, const char* label);
 /* The points the bar takes from the top of the window's content. */
-double btrcShimToolbarContentInset(BtrcShimControl* toolbar);
+double btrcShimToolbarContentInset(BtrcShimControlRef toolbar);
 
 /* A split view filling a window's content, with 2 panes (sidebar, content)
  * or 3 (sidebar, content, inspector). Events: SPLIT_RESIZED (data1 the pane,
  * x its width), SPLIT_COLLAPSED (data1 the pane, data2 1 when collapsed) and
  * SPLIT_ITEM (data1 the sidebar item chosen). */
-BtrcShimControl* btrcShimSplitCreate(BtrcShimWindow* window, unsigned int id, int panes);
+BtrcShimControlRef btrcShimSplitCreate(BtrcShimWindowRef window, unsigned int id, int panes);
 /* The pane's host, owned by the split. */
-BtrcShimControl* btrcShimSplitPane(BtrcShimControl* split, int pane);
-void btrcShimSplitSetWidths(BtrcShimControl* split, int pane, double minimum, double preferred, double maximum);
-void btrcShimSplitSetCollapsed(BtrcShimControl* split, int pane, bool collapsed);
-bool btrcShimSplitCollapsed(BtrcShimControl* split, int pane);
-double btrcShimSplitWidth(BtrcShimControl* split, int pane);
+BtrcShimControlRef btrcShimSplitPane(BtrcShimControlRef split, int pane);
+void btrcShimSplitSetWidths(BtrcShimControlRef split, int pane, double minimum, double preferred, double maximum);
+void btrcShimSplitSetCollapsed(BtrcShimControlRef split, int pane, bool collapsed);
+bool btrcShimSplitCollapsed(BtrcShimControlRef split, int pane);
+double btrcShimSplitWidth(BtrcShimControlRef split, int pane);
 /* Makes the sidebar a navigation list in place of its host. `parent` is an
  * item added before, or -1 for the top level. */
-void btrcShimSplitAddItem(BtrcShimControl* split, int item, int parent, const char* label, const char* symbol);
-void btrcShimSplitSelectItem(BtrcShimControl* split, int item);
+void btrcShimSplitAddItem(BtrcShimControlRef split, int item, int parent, const char* label, const char* symbol);
+void btrcShimSplitSelectItem(BtrcShimControlRef split, int item);
 
 /* btrcShimTableAddColumn's flags. */
 enum BtrcShimTableColumnFlag {
@@ -93,21 +94,21 @@ enum BtrcShimTableColumnFlag {
  * when expanded), TABLE_EDITED (data1 the row, data2 the column, `text`)
  * and TABLE_TOGGLED (data1 the row, data2 the column, `down` 1 when
  * checked). */
-BtrcShimControl* btrcShimTableCreate(unsigned int id, bool outline);
-void btrcShimTableAddColumn(BtrcShimControl* table, int column, const char* title, double width, unsigned int flags);
-void btrcShimTableSetRowCount(BtrcShimControl* table, int rows);
-void btrcShimTableSetCell(BtrcShimControl* table, int row, int column, const char* text, const char* symbol, bool checked);
+BtrcShimControlRef btrcShimTableCreate(unsigned int id, bool outline);
+void btrcShimTableAddColumn(BtrcShimControlRef table, int column, const char* title, double width, unsigned int flags);
+void btrcShimTableSetRowCount(BtrcShimControlRef table, int rows);
+void btrcShimTableSetCell(BtrcShimControlRef table, int row, int column, const char* text, const char* symbol, bool checked);
 /* Asks again for rows whose cells changed. */
-void btrcShimTableReloadRows(BtrcShimControl* table, int first, int count);
-void btrcShimTableSetOutline(BtrcShimControl* table, int row, int depth, bool expandable, bool expanded);
+void btrcShimTableReloadRows(BtrcShimControlRef table, int first, int count);
+void btrcShimTableSetOutline(BtrcShimControlRef table, int row, int depth, bool expandable, bool expanded);
 /* Selects `count` rows from `first`, or adds them when `extend`; a count of
  * 0 without `extend` clears the selection. */
-void btrcShimTableSetSelection(BtrcShimControl* table, int first, int count, bool extend);
-int btrcShimTableSelectedCount(BtrcShimControl* table);
+void btrcShimTableSetSelection(BtrcShimControlRef table, int first, int count, bool extend);
+int btrcShimTableSelectedCount(BtrcShimControlRef table);
 /* The selected row at `index`, in ascending order; -1 past the end. */
-int btrcShimTableSelected(BtrcShimControl* table, int index);
-void btrcShimTableScrollToRow(BtrcShimControl* table, int row);
-void btrcShimTableSetSort(BtrcShimControl* table, int column, bool ascending);
+int btrcShimTableSelected(BtrcShimControlRef table, int index);
+void btrcShimTableScrollToRow(BtrcShimControlRef table, int row);
+void btrcShimTableSetSort(BtrcShimControlRef table, int column, bool ascending);
 
 /* btrcShimPopoverShow's preferred edge. */
 enum BtrcShimEdge {
@@ -120,12 +121,12 @@ enum BtrcShimEdge {
 /* A popover (flyout): a host shown next to a control or a rectangle of a
  * window. POPOVER_CLOSED reports that it closed, data1 1 when the person
  * dismissed it. */
-BtrcShimControl* btrcShimPopoverCreate(unsigned int id);
-void btrcShimPopoverSetSize(BtrcShimControl* popover, double width, double height);
+BtrcShimControlRef btrcShimPopoverCreate(unsigned int id);
+void btrcShimPopoverSetSize(BtrcShimControlRef popover, double width, double height);
 /* Anchors to `anchor`, or to the rectangle of `window` when `anchor` is
  * null. False when it cannot show. */
-bool btrcShimPopoverShow(BtrcShimControl* popover, BtrcShimControl* anchor, BtrcShimWindow* window, double x, double y, double width, double height, int edge);
-void btrcShimPopoverClose(BtrcShimControl* popover);
+bool btrcShimPopoverShow(BtrcShimControlRef popover, BtrcShimControlRef anchor, BtrcShimWindowRef window, double x, double y, double width, double height, int edge);
+void btrcShimPopoverClose(BtrcShimControlRef popover);
 
 /* DIALOG_CLOSED's data1: the button that closed the dialog. */
 enum BtrcShimDialogButton {
@@ -137,13 +138,13 @@ enum BtrcShimDialogButton {
 /* A content dialog, modal to its window without a nested event loop: the
  * window takes no input while it is shown. DIALOG_CLOSED reports the
  * button (BtrcShimDialogButton); dismissing it is CLOSE. */
-BtrcShimControl* btrcShimDialogCreate(BtrcShimWindow* window, unsigned int id, const char* title);
+BtrcShimControlRef btrcShimDialogCreate(BtrcShimWindowRef window, unsigned int id, const char* title);
 /* A null label omits that button. `defaultButton` is a BtrcShimDialogButton. */
-void btrcShimDialogSetButtons(BtrcShimControl* dialog, const char* primary, const char* secondary, const char* close, int defaultButton);
+void btrcShimDialogSetButtons(BtrcShimControlRef dialog, const char* primary, const char* secondary, const char* close, int defaultButton);
 /* The dialog's content host, owned by the dialog. */
-BtrcShimControl* btrcShimDialogContent(BtrcShimControl* dialog);
-bool btrcShimDialogShow(BtrcShimControl* dialog);
-void btrcShimDialogClose(BtrcShimControl* dialog);
+BtrcShimControlRef btrcShimDialogContent(BtrcShimControlRef dialog);
+bool btrcShimDialogShow(BtrcShimControlRef dialog);
+void btrcShimDialogClose(BtrcShimControlRef dialog);
 
 /* btrcShimTabsCreate's style. */
 enum BtrcShimTabsStyle {
@@ -157,13 +158,13 @@ enum BtrcShimTabsStyle {
  * caller's numbers. Events: TAB_SELECTED (data1 the tab),
  * TAB_CLOSE_REQUESTED (data1 the tab), TAB_MOVED (data1 the tab, data2 its
  * new index) and TAB_ADD_REQUESTED. */
-BtrcShimControl* btrcShimTabsCreate(unsigned int id, int style);
+BtrcShimControlRef btrcShimTabsCreate(unsigned int id, int style);
 /* The tab's host, owned by the tab view. */
-BtrcShimControl* btrcShimTabsInsert(BtrcShimControl* tabs, int index, int tab, const char* label, const char* symbol, bool closable);
-void btrcShimTabsRemove(BtrcShimControl* tabs, int tab);
-void btrcShimTabsSelect(BtrcShimControl* tabs, int tab);
-void btrcShimTabsSetLabel(BtrcShimControl* tabs, int tab, const char* label);
-void btrcShimTabsSetAddButton(BtrcShimControl* tabs, bool shown);
+BtrcShimControlRef btrcShimTabsInsert(BtrcShimControlRef tabs, int index, int tab, const char* label, const char* symbol, bool closable);
+void btrcShimTabsRemove(BtrcShimControlRef tabs, int tab);
+void btrcShimTabsSelect(BtrcShimControlRef tabs, int tab);
+void btrcShimTabsSetLabel(BtrcShimControlRef tabs, int tab, const char* label);
+void btrcShimTabsSetAddButton(BtrcShimControlRef tabs, bool shown);
 
 /* A window's system backdrop. */
 enum BtrcShimBackdrop {
@@ -178,7 +179,7 @@ enum BtrcShimBackdrop {
 
 /* Sets a window's backdrop (BtrcShimBackdrop). False where the toolkit
  * cannot, and btrcShimBackdropLimitation says why. */
-bool btrcShimWindowSetBackdrop(BtrcShimWindow* window, int kind);
+bool btrcShimWindowSetBackdrop(BtrcShimWindowRef window, int kind);
 const char* btrcShimBackdropLimitation(void);
 
 /* btrcShimListScrollToRow's alignment. */
@@ -212,26 +213,26 @@ enum BtrcShimListAlignment {
  * rows. Each such call announces every cell still shown with LIST_BIND under
  * the new generation, and LIST_UNBIND for every cell that showed a row and
  * no longer does, so BIND events of an older generation can be dropped. */
-BtrcShimControl* btrcShimListCreate(unsigned int id);
-void btrcShimListStage(BtrcShimControl* list, int kind, double height);
+BtrcShimControlRef btrcShimListCreate(unsigned int id);
+void btrcShimListStage(BtrcShimControlRef list, int kind, double height);
 /* Replaces every row with `count` staged rows. */
-void btrcShimListReload(BtrcShimControl* list, int count);
+void btrcShimListReload(BtrcShimControlRef list, int count);
 /* Replaces `count` rows from `first` with as many staged rows; their cells
  * are asked for again. */
-void btrcShimListReloadRows(BtrcShimControl* list, int first, int count);
+void btrcShimListReloadRows(BtrcShimControlRef list, int first, int count);
 /* Inserts `count` staged rows at `index`. Each of these three keeps the row
  * at the top of the list where it is. */
-void btrcShimListInsert(BtrcShimControl* list, int index, int count);
-void btrcShimListRemove(BtrcShimControl* list, int index, int count);
-void btrcShimListMove(BtrcShimControl* list, int from, int to);
+void btrcShimListInsert(BtrcShimControlRef list, int index, int count);
+void btrcShimListRemove(BtrcShimControlRef list, int index, int count);
+void btrcShimListMove(BtrcShimControlRef list, int from, int to);
 /* `alignment` is a BtrcShimListAlignment. */
-void btrcShimListScrollToRow(BtrcShimControl* list, int row, int alignment);
+void btrcShimListScrollToRow(BtrcShimControlRef list, int row, int alignment);
 /* The first row shown, and one past the last; both 0 when none is. */
-int btrcShimListFirstVisible(BtrcShimControl* list);
-int btrcShimListEndVisible(BtrcShimControl* list);
-void btrcShimListBeginPlacement(BtrcShimControl* list, int cell, double height);
-void btrcShimListPlace(BtrcShimControl* list, int cell, BtrcShimControl* control, double x, double y, double width, double height);
-void btrcShimListEndPlacement(BtrcShimControl* list, int cell);
+int btrcShimListFirstVisible(BtrcShimControlRef list);
+int btrcShimListEndVisible(BtrcShimControlRef list);
+void btrcShimListBeginPlacement(BtrcShimControlRef list, int cell, double height);
+void btrcShimListPlace(BtrcShimControlRef list, int cell, BtrcShimControlRef control, double x, double y, double width, double height);
+void btrcShimListEndPlacement(BtrcShimControlRef list, int cell);
 /* How many rows the list reports to assistive technology. */
-int btrcShimListAccessibleRowCount(BtrcShimControl* list);
+int btrcShimListAccessibleRowCount(BtrcShimControlRef list);
 #endif

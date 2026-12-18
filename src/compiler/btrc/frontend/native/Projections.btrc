@@ -1,0 +1,255 @@
+/* Safe C projections: text, output, text-output and status mappings of one C function. */
+
+import Library.Core.Text.Strings;
+
+import ../../generated/native_abi/Models.btrc;
+import ../../generated/ast/Node.btrc;
+import ../Models.btrc;
+import ../Packages.btrc;
+import ./State.btrc;
+import ./Types.btrc;
+
+/* One function's projection and its BTRC result type. */
+class FeNativeSafeProjectionResult {
+	public FeNativeSafeProjection projection;
+	public Node resultType;
+
+	public FeNativeSafeProjectionResult(FeNativeSafeProjection projection, Node resultType) {
+		self.projection = projection;
+		self.resultType = resultType;
+	}
+}
+
+/* A binding names exact function.parameter positions (package-manifest.md,
+ * "Safe C projections"). This owner checks each against the selected header
+ * signature and returns the projection the call adapter lowers, together with
+ * the BTRC result type. Python's SafeProjectionImporter
+ * (src/compiler/python/frontend/native/projections.py) makes the same checks
+ * in the same order with the same messages. */
+class FeNativeSafeProjections {
+	private NativeBindingState state;
+	private NativeTypeImporter types;
+
+	public FeNativeSafeProjections(NativeBindingState state, NativeTypeImporter types) {
+		self.state = state;
+		self.types = types;
+	}
+
+	/* Consume the function's safe projections from the binding state; null
+	 * when it declares none. `realtime` is whether the function is realtime-safe. */
+	public FeNativeSafeProjectionResult? project(NativeNode declaration, Vector<string> parameterNames, NativeNode signature, string resourceResult, bool realtime) {
+		string name = declaration.name;
+		string prefix = name + ".";
+		Vector<string> textKeys = self.keysOf(self.state.textParameters, prefix);
+		Vector<string> wideKeys = self.keysOf(self.state.wideTextParameters, prefix);
+		Vector<string> outputKeys = self.keysOf(self.state.outputParameters, prefix);
+		FeNativeTextOutputBinding? textBinding = null;
+		if (self.state.textOutputs.has(name)) { textBinding = self.state.textOutputs.get(name); self.state.textOutputs.remove(name); }
+		FeNativeStatusBinding? statusBinding = null;
+		if (self.state.statuses.has(name)) { statusBinding = self.state.statuses.get(name); self.state.statuses.remove(name); }
+		if (textKeys.length == 0 && wideKeys.length == 0 && outputKeys.length == 0 && textBinding == null && statusBinding == null) { return null; }
+		Map<string, int> positions = {};
+		for index in range(parameterNames.length) { positions.put(parameterNames.get(index), index); }
+
+		Vector<FeNativeTextParameter> texts = [];
+		Vector<string> textOrder = [];
+		for key in textKeys { textOrder.push(key); }
+		for key in wideKeys { textOrder.push(key); }
+		for order in range(textOrder.length) {
+			string key = textOrder.get(order);
+			bool wide = order >= textKeys.length;
+			string what = wide ? "wide-text-parameters" : "text-parameters";
+			if (wide) { self.state.wideTextParameters.remove(key); }
+			else { self.state.textParameters.remove(key); }
+			int index = self.position(key, what, name, positions);
+			if (self.state.borrows.has(key)) { self.state.fail(f"{what} {key} cannot also declare read-only-borrows"); }
+			NativeNode native = signature.parameters.get(index);
+			NativeNode pointer = self.types.unqualifiedNative(native);
+			if (pointer.kind != NNK_NATIVE_POINTER) { self.state.fail(f"{what} {key} requires a NUL-terminated C string pointer"); }
+			if (!self.types.nativeIsConst(pointer.pointee)) { self.state.fail(f"{what} {key} requires a const string pointer; a mutable buffer is a text output"); }
+			self.requireUnit(pointer.pointee, wide, what, key);
+			texts.push(FeNativeTextParameter(index, wide, self.types.callNullability(native) == "nullable"));
+		}
+		texts.sortBy((FeNativeTextParameter left, FeNativeTextParameter right) => left.parameterIndex < right.parameterIndex);
+
+		Vector<FeNativeOutputParameter> outputs = [];
+		for key in outputKeys {
+			self.state.outputParameters.remove(key);
+			int index = self.position(key, "output-parameters", name, positions);
+			NativeNode pointer = self.types.unqualifiedNative(signature.parameters.get(index));
+			if (pointer.kind != NNK_NATIVE_POINTER) { self.state.fail(f"output-parameters {key} requires a T* out-parameter"); }
+			if (self.types.nativeIsConst(pointer.pointee)) { self.state.fail(f"output-parameters {key} requires a writable out-parameter"); }
+			string resource = self.types.resourceName(pointer.pointee);
+			bool plainRecord = false;
+			Node valueType = self.types.node(NK_TYPE_EXPR);
+			if (!resource.isEmpty()) {
+				FeNativeResourceBinding binding = self.state.resources.get(resource);
+				if ((binding.ownership != "unique" && binding.ownership != "reference-counted") || !binding.storage.isEmpty()) { self.state.fail(f"output-parameters {key} requires a unique or reference-counted pointer resource"); }
+				valueType.base = resource;
+			} else {
+				NativeNode value = self.types.unqualifiedNative(pointer.pointee);
+				plainRecord = value.kind == NNK_NATIVE_RECORD_TYPE && value.recordKind == "struct" && value.complete && self.types.plainData(pointer.pointee);
+				if (!(value.kind == NNK_NATIVE_ENUM_TYPE || (value.kind == NNK_NATIVE_BUILTIN && value.name != "void") || plainRecord)) { self.state.fail(f"output-parameters {key} requires a scalar, enum, plain record or declared resource"); }
+				valueType = self.types.callType(pointer.pointee);
+			}
+			outputs.push(FeNativeOutputParameter(index, valueType, resource, resource.isEmpty() && plainRecord));
+		}
+		outputs.sortBy((FeNativeOutputParameter left, FeNativeOutputParameter right) => left.parameterIndex < right.parameterIndex);
+
+		FeNativeTextOutput? textOutput = null;
+		if (textBinding != null) { textOutput = self.projectTextOutput(textBinding, signature, name, positions); }
+
+		NativeNode returnNative = signature.returnType;
+		NativeNode returned = self.types.unqualifiedNative(returnNative);
+		bool returnsVoid = returned.kind == NNK_NATIVE_BUILTIN && returned.name == "void";
+		FeNativeStatusProjection? status = null;
+		if (statusBinding != null) { status = self.projectStatus(statusBinding, returned, returnsVoid); }
+		bool hasText = false;
+		bool lengthReturn = false;
+		if (textOutput != null) { hasText = true; lengthReturn = textOutput.length == "return"; }
+		if (lengthReturn && !self.integral(returned)) { self.state.fail(f"text output of {name} with length = \"return\" requires an integer return"); }
+
+		string success = "";
+		string failure = "";
+		if (status != null) { success = status.success; failure = status.failure; }
+		bool consumingStatus = success == "zero" || success == "nonzero" || success == "true" || success == "hresult-ok";
+		bool keepsReturn = !(returnsVoid || lengthReturn || consumingStatus);
+		bool throws = failure == "throw";
+		Vector<Node> values = [];
+		if (keepsReturn) {
+			if (!resourceResult.isEmpty()) {
+				if (throws && (success == "nonnull" || success == "valid-handle")) {
+					Node owned = self.types.node(NK_TYPE_EXPR);
+					owned.base = resourceResult;
+					values.push(owned);
+				} else { values.push(self.types.resourceCallType(returnNative, resourceResult)); }
+			} else { values.push(self.types.callType(returnNative)); }
+		}
+		Map<int, Node> byPosition = {};
+		for output in outputs { byPosition.put(output.parameterIndex, output.valueType); }
+		if (textOutput != null) {
+			Node text = self.types.node(NK_TYPE_EXPR);
+			text.base = "string";
+			byPosition.put(textOutput.bufferIndex, text);
+		}
+		Vector<int> order = byPosition.keys();
+		order.sortBy((int left, int right) => left < right);
+		for index in order { values.push(byPosition.get(index)); }
+		Vector<Node> managed = [];
+		for value in values { if (value.base == "string" || self.state.resources.has(value.base)) { managed.push(value); } }
+		if (managed.length > 0 && values.length > 1) { self.state.fail(f"{name}: a string or resource result must be the only result; a tuple holds plain values"); }
+		Node result = self.types.node(NK_TYPE_EXPR);
+		if (failure == "optional") {
+			if (values.length == 0) { result.base = "bool"; }
+			else if (managed.length > 0) {
+				Node value = values.get(0);
+				result.base = value.base;
+				result.isNullable = true;
+				if (value.base != "string") { result.pointerDepth = 1; }
+			} else {
+				self.state.fail(f"status.{name}: failure = \"optional\" needs no result or a string or resource result; use failure = \"throw\"");
+			}
+		} else if (values.length == 0) { result.base = "void"; }
+		else if (values.length == 1) { result = values.get(0); }
+		else {
+			result.base = "Tuple";
+			result.genericArgsStorage = values;
+		}
+		var projection = FeNativeSafeProjection();
+		projection.textParameters = texts;
+		projection.outputs = outputs;
+		projection.textOutput = textOutput;
+		projection.status = status;
+		projection.keepsReturn = keepsReturn;
+		projection.returnsOwned = managed.length > 0;
+		if (!returnsVoid && resourceResult.isEmpty()) { projection.returnType = self.types.callType(returnNative); }
+		projection.returnIsRecord = returned.kind == NNK_NATIVE_RECORD_TYPE;
+		projection.parameterNames = parameterNames.copy();
+		if (realtime && (projection.returnsOwned || hasText || throws)) { self.state.fail(f"realtime-safe {name} cannot allocate or throw through its safe projections"); }
+		return FeNativeSafeProjectionResult(projection, result);
+	}
+
+	private Vector<string> keysOf(Map<string, bool> keys, string prefix) {
+		Vector<string> selected = [];
+		for key in keys.keys() { if (key.startsWith(prefix)) { selected.push(key); } }
+		selected.sortBy((string left, string right) => Strings.lessThan(left, right));
+		return selected;
+	}
+
+	private int position(string key, string what, string name, Map<string, int> positions) {
+		int dot = 0;
+		while (dot < key.length && key[dot] != '.') { dot++; }
+		string parameter = dot < key.length ? key.substring(dot + 1, key.length - dot - 1) : "";
+		if (!positions.has(parameter)) { self.state.fail(f"{what} names unknown parameter '{parameter}' on '{name}'"); }
+		return positions.get(parameter);
+	}
+
+	private FeNativeTextOutput projectTextOutput(FeNativeTextOutputBinding binding, NativeNode signature, string name, Map<string, int> positions) {
+		string what = binding.wide ? "wide-text-outputs" : "text-outputs";
+		var head = Strings.split(binding.key, ".");
+		string function = head.get(0);
+		var pair = Strings.split(head.get(1), ":");
+		int bufferIndex = self.position(function + "." + pair.get(0), what, name, positions);
+		int capacityIndex = self.position(function + "." + pair.get(1), what, name, positions);
+		NativeNode buffer = self.types.unqualifiedNative(signature.parameters.get(bufferIndex));
+		if (buffer.kind != NNK_NATIVE_POINTER || self.types.nativeIsConst(buffer.pointee)) { self.state.fail(f"{what} {binding.key} requires a writable character buffer"); }
+		self.requireUnit(buffer.pointee, binding.wide, what, binding.key);
+		NativeNode capacityNative = signature.parameters.get(capacityIndex);
+		NativeNode capacity = self.types.unqualifiedNative(capacityNative);
+		bool inOut = capacity.kind == NNK_NATIVE_POINTER;
+		NativeNode scalar = inOut ? self.types.unqualifiedNative(capacity.pointee) : capacity;
+		if (!self.integral(scalar) || (inOut && self.types.nativeIsConst(capacity.pointee))) { self.state.fail(f"{what} {binding.key} capacity must be an integer or a writable integer pointer"); }
+		Node capacityType = inOut ? self.types.callType(capacity.pointee) : self.types.callType(capacityNative, true);
+		string length = binding.length;
+		int lengthIndex = -1;
+		Node? lengthType = null;
+		if (length != "return" && length != "nul") {
+			lengthIndex = self.position(length, what, name, positions);
+			if (lengthIndex == capacityIndex) {
+				if (!inOut) { self.state.fail(f"{what} {binding.key} length parameter must be a writable integer pointer"); }
+				lengthType = capacityType;
+			} else {
+				if (inOut) { self.state.fail(f"{what} {binding.key}: an in/out capacity already reports the length"); }
+				NativeNode reported = self.types.unqualifiedNative(signature.parameters.get(lengthIndex));
+				if (reported.kind != NNK_NATIVE_POINTER || self.types.nativeIsConst(reported.pointee) || !self.integral(self.types.unqualifiedNative(reported.pointee))) { self.state.fail(f"{what} {binding.key} length parameter must be a writable integer pointer"); }
+				lengthType = self.types.callType(reported.pointee);
+			}
+			length = "parameter";
+		}
+		return FeNativeTextOutput(bufferIndex, capacityIndex, binding.wide, capacityType, length, lengthIndex, lengthType, inOut, binding.grow);
+	}
+
+	private FeNativeStatusProjection projectStatus(FeNativeStatusBinding binding, NativeNode returned, bool returnsVoid) {
+		string name = binding.function;
+		if (returnsVoid) { self.state.fail(f"status.{name} requires a status return, not void"); }
+		if (binding.success == "nonnull" || binding.success == "valid-handle") {
+			if (returned.kind != NNK_NATIVE_POINTER) { self.state.fail(f"status.{name}.success = \"{binding.success}\" requires a pointer or handle return"); }
+		} else if (!(self.integral(returned) || self.boolean(returned) || returned.kind == NNK_NATIVE_ENUM_TYPE)) {
+			self.state.fail(f"status.{name}.success = \"{binding.success}\" requires an integer return");
+		}
+		if ((binding.success == "nonnegative" || binding.success == "hresult-ok") && returned.kind == NNK_NATIVE_BUILTIN && returned.signedness == "unsigned") {
+			self.state.fail(f"status.{name}.success = \"{binding.success}\" requires a signed return");
+		}
+		if (binding.error == "return" && !self.integral(returned)) { self.state.fail(f"status.{name}.error = \"return\" requires an integer return"); }
+		bool windowsOnly = binding.error == "last-error" || binding.success == "hresult-ok";
+		if (windowsOnly && !self.state.windowsTarget) { self.state.fail(f"status.{name}: last-error and hresult-ok require a Windows target"); }
+		string messages = self.state.windowsTarget && (binding.error == "last-error" || binding.error == "return") ? "format-message" : "strerror";
+		return FeNativeStatusProjection(binding.success, binding.error, binding.failure, messages);
+	}
+
+	private void requireUnit(NativeNode pointee, bool wide, string what, string key) {
+		NativeNode unit = self.types.unqualifiedNative(pointee);
+		if (wide) {
+			if (unit.kind != NNK_NATIVE_BUILTIN || unit.bits != 16 || self.boolean(unit)) { self.state.fail(f"{what} {key} requires 16-bit UTF-16 code units"); }
+			if (!self.state.windowsTarget) { self.state.fail(f"{what} {key} currently requires a Windows target"); }
+		} else if (unit.kind != NNK_NATIVE_BUILTIN || unit.name != "char") {
+			self.state.fail(f"{what} {key} requires char code units");
+		}
+	}
+
+	private bool boolean(NativeNode native) { return native.kind == NNK_NATIVE_BUILTIN && (native.name == "bool" || native.name == "_Bool"); }
+
+	private bool integral(NativeNode native) {
+		return native.kind == NNK_NATIVE_BUILTIN && (native.signedness == "signed" || native.signedness == "unsigned") && native.name != "bool" && native.name != "_Bool";
+	}
+}

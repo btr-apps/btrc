@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — supplies the POSIX <regex.h> interface MinGW lacks, backed by RegexPolicy.btrc. */
 /* First-party POSIX <regex.h> for the MinGW-w64 Windows rows (windows-x86_64,
    windows-aarch64). MinGW-w64 ships no regular-expression engine.
 

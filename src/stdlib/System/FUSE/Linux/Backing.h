@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - Linux opens backing nodes as O_PATH handles and reaches them by raw syscall, which UserspaceForwarding binds as small scalar adapters. */
 #pragma once
 
 #include <sys/syscall.h>

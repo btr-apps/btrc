@@ -33,6 +33,7 @@ import ./ownership/Lifetime.btrc;
 import ./ownership/ManagedTypes.btrc;
 import ./Strings.btrc;
 import ./Types.btrc;
+import ./WasmImports.btrc;
 
 /* Module declaration, class storage, field/property, preprocessor, and
  * concrete specialization materialization. */
@@ -407,6 +408,8 @@ class DeclarationLowerer {
 					fp = fp + 1;
 				}
 				m.functionDecls.push(declaration);
+				/* A web import is bodyless in btrc but defined in C: an adapter calls the wasm import. */
+				WasmImportLowerer(self.analyzed, self.context, self.cTypes).lower(d, m, declaration.name, fret, declaration.params, declaration.isStatic);
 			} else {
 				m.functions.push(self.functions.lowerFunction(d));
 			}

@@ -1,0 +1,245 @@
+//! A window's screen, its refresh rate, and the display link that paces
+//! frames to it. AppKit reports display times on the uptime clock; frames
+//! use monotonic time, which also advances while the machine sleeps.
+
+import Library.Core.Math;
+import Library.Core.Time.Timer;
+import Library.Interop.Callback;
+import Library.UI.Native.MacOS.AppKitText;
+import Library.UI.Native.MacOS.MacOSRunLoop;
+
+/// The screen a window is on, read from AppKit each time.
+class AppKitDisplay {
+	/// The window's screen, or the main screen while it has none.
+	class NSScreen? screenOf(NSWindow window) {
+		var screen = window.screen();
+		return screen != null ? screen : NSScreen.mainScreen();
+	}
+
+	/// The Core Graphics display number of a screen, or 0 when AppKit names none.
+	class unsigned int displayNumber(NSScreen screen) {
+		var number = (NSNumber?)screen.deviceDescription().objectForKey(AppKitText.nativeValue("NSScreenNumber"));
+		return number != null ? number.unsignedIntValue() : 0u;
+	}
+
+	/// The refresh rate of the window's screen in millihertz, or 0 when unknown.
+	///
+	/// AppKit's maximum frame rate comes first; a display that reports none
+	/// falls back to its current Core Graphics display mode.
+	class int refreshRateMillihertz(NSWindow window) {
+		var screen = AppKitDisplay.screenOf(window);
+		if (screen == null) { return 0; }
+		long fps = screen.maximumFramesPerSecond();
+		if (fps > 0L && fps < 2000000L) { return (int)(fps * 1000L); }
+		unsigned int display = AppKitDisplay.displayNumber(screen);
+		if (display == 0u) { return 0; }
+		var mode = CGDisplayCopyDisplayMode(display);
+		if (mode == null) { return 0; }
+		double hz = CGDisplayModeGetRefreshRate(mode);
+		return hz > 0.0 && hz < 2000000.0 ? (int)Math.roundDouble(hz * 1000.0) : 0;
+	}
+
+	/// The Core Graphics display number of the window's screen, or 0.
+	class long long displayId(NSWindow window) {
+		var screen = AppKitDisplay.screenOf(window);
+		return screen == null ? 0LL : (long long)AppKitDisplay.displayNumber(screen);
+	}
+}
+
+/// Receives Core Animation ticks for a link without keeping it alive.
+class AppKitDisplayLinkTicks implements IAppKitDisplayLinkTick {
+	private weak AppKitDisplayLink? _owner;
+	public AppKitDisplayLinkTicks(AppKitDisplayLink owner) { self._owner = owner; }
+	public void invoke(CADisplayLink link) {
+		var owner = self._owner;
+		if (owner != null) { owner.tick(link); }
+	}
+}
+
+/// Receives the stand-in timer's ticks without keeping the link alive.
+class AppKitDisplayTimerTicks implements IAppKitDisplayTimer {
+	private weak AppKitDisplayLink? _owner;
+	public AppKitDisplayTimerTicks(AppKitDisplayLink owner) { self._owner = owner; }
+	public void invoke(NSTimer timer) {
+		var owner = self._owner;
+		if (owner != null) { owner.timerTick(); }
+	}
+}
+
+/// Whether a request changes the running link.
+enum class AppKitDisplayLinkChange { Keep, Stop, Start }
+
+/// Paces display frames for one window on the main thread.
+///
+/// A Core Animation display link from the window's view, the window or the
+/// main screen drives it. With no screen at all an NSTimer at the nominal
+/// rate stands in, so frames keep coming. Each tick records one frame and
+/// services the application turn directly; a stalled turn coalesces ticks,
+/// because only the newest frame is kept.
+class AppKitDisplayLink {
+	/// The newest frame's monotonic time, in nanoseconds.
+	public unsigned long long timestampNs = 0ULL;
+	/// When the newest frame is expected on screen, in monotonic nanoseconds.
+	public unsigned long long targetNs = 0ULL;
+	/// Counts frames recorded since the link was created.
+	public unsigned long long sequence = 0ULL;
+	/// The screen's refresh rate when the link started, in millihertz.
+	public int nominalMillihertz = 0;
+	/// The window's backing scale when the link started.
+	public double scale = 1.0;
+	/// A frame was recorded that the window has not dispatched yet.
+	public bool pending = false;
+
+	private NSWindow? _window;
+	private MacOSRunLoopSignal? _signal;
+	private bool _active = false;
+	private CallbackScope? _scope = null;
+	private bool _running = false;
+
+	/// A stopped link for `window`. Ticks wake `signal`'s application turn.
+	public AppKitDisplayLink(NSWindow window, MacOSRunLoopSignal? signal) {
+		self._window = window;
+		self._signal = signal;
+	}
+
+	/// Starts or stops delivery.
+	public void setActive(bool active) {
+		var change = AppKitDisplayLink.change(active, self._window != null, self._active, self._running);
+		if (change == AppKitDisplayLinkChange.Stop) {
+			self._active = false;
+			self.stopNative();
+		} else if (change == AppKitDisplayLinkChange.Start) {
+			self._active = true;
+			self.startNative();
+		}
+	}
+
+	/// Restarts a running link on the window's current screen.
+	public void refreshScreen() {
+		if (self._window != null && self._active) { self.startNative(); }
+	}
+
+	/// Stops delivery for good and forgets the window.
+	public void stop() {
+		self._active = false;
+		self.stopNative();
+		self._window = null;
+		self._signal = null;
+	}
+
+	/// What a request does to the link, given what it is doing now.
+	class AppKitDisplayLinkChange change(bool requested, bool attached, bool active, bool running) {
+		if (!requested) { return AppKitDisplayLinkChange.Stop; }
+		if (!attached || (active && running)) { return AppKitDisplayLinkChange.Keep; }
+		return AppKitDisplayLinkChange.Start;
+	}
+
+	/// The preferred maximum rate for a link, or 0 to leave the system's choice.
+	class float preferredHz(int millihertz) {
+		return millihertz >= 60000 ? (float)millihertz / 1000.0f : 0.0f;
+	}
+
+	/// Seconds on the uptime clock as nanoseconds; 0 for a time that is not positive.
+	class unsigned long long uptimeNs(double seconds) {
+		return seconds > 0.0 && seconds < 18446744073.0 ? (unsigned long long)(seconds * 1000000000.0) : 0ULL;
+	}
+
+	/// An uptime reading moved onto the monotonic clock by `offset` nanoseconds.
+	class unsigned long long monotonicNs(unsigned long long uptime, long long offset) {
+		if (offset >= 0LL) { return uptime + (unsigned long long)offset; }
+		unsigned long long delta = 0ULL - (unsigned long long)offset;
+		return uptime > delta ? uptime - delta : 0ULL;
+	}
+
+	/// Monotonic minus uptime, read back to back; 0 when the monotonic clock cannot be read.
+	class long long clockOffset() {
+		long long monotonic = MonotonicClock.nanoseconds();
+		if (monotonic < 0LL) { return 0LL; }
+		return monotonic - (long long)AppKitDisplayLink.uptimeNs(CACurrentMediaTime());
+	}
+
+	/// The current monotonic time, from the uptime clock when the monotonic one fails.
+	class unsigned long long nowNs() {
+		long long monotonic = MonotonicClock.nanoseconds();
+		return monotonic >= 0LL ? (unsigned long long)monotonic : AppKitDisplayLink.uptimeNs(CACurrentMediaTime());
+	}
+
+	private void startNative() {
+		self.stopNative();
+		var window = self._window;
+		if (window == null) { return; }
+		self.nominalMillihertz = AppKitDisplay.refreshRateMillihertz(window);
+		double backing = window.backingScaleFactor();
+		self.scale = backing > 0.0 ? backing : 1.0;
+		var scope = CallbackScope();
+		self._scope = scope;
+		CADisplayLink? link = null;
+		var ticks = AppKitDisplayLinkTicks(self);
+		var view = window.contentView();
+		/* Each source may decline; a declined link registers nothing. */
+		if (view != null && window.screen() != null) {
+			try { link = view.displayLinkWithTarget(ticks, scope).value; } catch (string declined) { link = null; }
+		}
+		if (link == null) {
+			try { link = window.displayLinkWithTarget(ticks, scope).value; } catch (string declined) { link = null; }
+		}
+		var main = NSScreen.mainScreen();
+		if (link == null && main != null) {
+			try { link = main.displayLinkWithTarget(ticks, scope).value; } catch (string declined) { link = null; }
+		}
+		if (link != null) {
+			float maxHz = AppKitDisplayLink.preferredHz(self.nominalMillihertz);
+			if (maxHz > 0.0f) {
+				CAFrameRateRange range;
+				range.minimum = 60.0f;
+				range.maximum = maxHz;
+				range.preferred = maxHz;
+				link.setPreferredFrameRateRange(range);
+			}
+			link.addToRunLoop(NSRunLoop.mainRunLoop(), NSRunLoopCommonModes);
+		} else {
+			double period = self.nominalMillihertz > 0 ? 1000.0 / (double)self.nominalMillihertz : 1.0 / 60.0;
+			NSTimer.scheduledTimerWithTimeInterval(period, true, AppKitDisplayTimerTicks(self), scope);
+		}
+		self._running = true;
+	}
+
+	private void stopNative() {
+		var scope = self._scope;
+		self._scope = null;
+		self._running = false;
+		self.pending = false;
+		if (scope != null) { scope.cancel(); }
+	}
+
+	/// One Core Animation tick.
+	public void tick(CADisplayLink link) {
+		if (!self._active || self._window == null) { return; }
+		double timestamp = link.timestamp();
+		double target = link.targetTimestamp();
+		if (!(timestamp > 0.0)) { timestamp = CACurrentMediaTime(); }
+		if (!(target > timestamp)) { target = timestamp + link.duration(); }
+		long long offset = AppKitDisplayLink.clockOffset();
+		unsigned long long uptime = AppKitDisplayLink.uptimeNs(timestamp);
+		unsigned long long stamp = uptime > 0ULL ? AppKitDisplayLink.monotonicNs(uptime, offset) : AppKitDisplayLink.nowNs();
+		unsigned long long expected = target > timestamp ? AppKitDisplayLink.monotonicNs(AppKitDisplayLink.uptimeNs(target), offset) : stamp;
+		self.publish(stamp, expected);
+	}
+
+	/// One tick of the stand-in timer, one nominal period ahead.
+	public void timerTick() {
+		if (!self._active || self._window == null) { return; }
+		unsigned long long now = AppKitDisplayLink.nowNs();
+		unsigned long long period = self.nominalMillihertz > 0 ? 1000000000000ULL / (unsigned long long)self.nominalMillihertz : 16666667ULL;
+		if (now > self.timestampNs) { self.publish(now, now + period); }
+	}
+
+	private void publish(unsigned long long timestamp, unsigned long long target) {
+		self.timestampNs = timestamp;
+		self.targetNs = target;
+		self.sequence++;
+		self.pending = true;
+		var signal = self._signal;
+		if (signal != null) { signal.serviceDirectTurn(); }
+	}
+}

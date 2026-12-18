@@ -1,0 +1,819 @@
+/* Event-driven WASAPI provider for Library.Audio.AudioDevice.
+ *
+ * Each session owns one worker thread, which joins the multithreaded COM
+ * apartment, owns every endpoint interface and runs the realtime program in
+ * the render period. Opening waits for the worker to prepare both endpoints;
+ * starting waits for it to start them. Suspend closes admission and asks the
+ * worker to stop; drain waits a bounded time for it to leave the device and
+ * reports any fault that ended the stream early. Removal of a selected
+ * endpoint ends the stream with AUDIO_DEVICE_NOT_FOUND.
+ *
+ * The worker waits on the endpoint events between periods, as the device
+ * requires; the period itself (capture drain, program, render) never
+ * allocates, locks or waits. A provider and its sessions belong to one
+ * control thread; the provider outlives them.
+ */
+
+import Library.Core.Text.Strings;
+import Library.Core.Time.Timer;
+import Library.Interop.Callback;
+import Library.Interop.COM.COMApartment;
+import Library.Media.Audio.AudioDevice;
+import Library.Media.Audio.RealtimeAudio;
+import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeWorkerPool;
+import Library.System.Concurrency.NativeWorker;
+
+import ./EndpointChanges.btrc;
+import ./WasapiBuffers.btrc;
+
+/* Session epochs are unique across every provider in the process. */
+static Atomic<unsigned long long> wasapiEpochs;
+
+/* Inventory rows are listed in identifier order, as every provider does. */
+bool wasapiDeviceBefore(AudioDeviceDescriptor left, AudioDeviceDescriptor right) { return Strings.lessThan(left.id(), right.id()); }
+
+/* HRESULT_FROM_WIN32 for a nonzero Win32 code: facility 7 with the
+ * severity bit, written without converting an out-of-range unsigned value. */
+HRESULT wasapiWin32Error(DWORD code) { return (HRESULT)((code & (DWORD)65535) | (DWORD)458752) - 2147483647 - 1; }
+
+/* HRESULTs, kept symbolic so the SDK supplies their values. */
+AudioDeviceStatus wasapiStatus(HRESULT result) {
+	if (result >= 0) { return AUDIO_DEVICE_OK; }
+	if (result == E_ACCESSDENIED || result == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) { return AUDIO_DEVICE_PERMISSION_DENIED; }
+	if (result == AUDCLNT_E_DEVICE_INVALIDATED || result == wasapiWin32Error((DWORD)ERROR_NOT_FOUND)) { return AUDIO_DEVICE_NOT_FOUND; }
+	if (result == AUDCLNT_E_UNSUPPORTED_FORMAT || result == AUDCLNT_E_INVALID_DEVICE_PERIOD) { return AUDIO_DEVICE_UNSUPPORTED_FORMAT; }
+	if (result == AUDCLNT_E_DEVICE_IN_USE) { return AUDIO_DEVICE_BUSY; }
+	return result == E_OUTOFMEMORY ? AUDIO_DEVICE_FAILED : AUDIO_DEVICE_UNAVAILABLE;
+}
+
+/* The worker's per-thread apartment. A thread already in a single-threaded
+ * apartment keeps it and does not leave it here. */
+class WasapiApartment {
+	private bool _joined = false;
+
+	public WasapiApartment() {}
+
+	public AudioDeviceStatus enter() {
+		HRESULT result = CoInitializeEx(null, COINIT_MULTITHREADED);
+		if (result == RPC_E_CHANGED_MODE) { return AUDIO_DEVICE_OK; }
+		self._joined = result >= 0;
+		return wasapiStatus(result);
+	}
+
+	public void leave() {
+		if (self._joined) { CoUninitialize(); }
+		self._joined = false;
+	}
+}
+
+/* The format one endpoint is opened with: the engine's mix format with the
+ * requested rate and a chosen sample layout. */
+class WasapiWave {
+	public WAVEFORMATEXTENSIBLE mix;
+	public int rate;
+	public int bits = 32;
+	public int validBits = 32;
+	public bool pcm = false;
+	public bool legacy = false;
+
+	public WasapiWave(WAVEFORMATEXTENSIBLE mix, int rate) {
+		self.mix = mix;
+		self.rate = rate;
+	}
+
+	public int channels() { return (int)self.mix.Format.nChannels; }
+
+	/// Packs the layout without touching the driver's mix format. A container
+	/// with fewer valid bits than its width needs the extensible form.
+	public WAVEFORMATEXTENSIBLE format() {
+		WAVEFORMATEXTENSIBLE wave = {};
+		int channels = self.channels();
+		int extension = (int)(sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX));
+		bool hasMask = self.mix.Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE && (int)self.mix.Format.cbSize >= extension;
+		int blockBytes = channels * (self.bits / 8);
+		wave.Format.wFormatTag = (WORD)(self.legacy ? (self.pcm ? WAVE_FORMAT_PCM : WAVE_FORMAT_IEEE_FLOAT) : WAVE_FORMAT_EXTENSIBLE);
+		wave.Format.nChannels = (WORD)channels;
+		wave.Format.nSamplesPerSec = (DWORD)self.rate;
+		wave.Format.wBitsPerSample = (WORD)self.bits;
+		wave.Format.nBlockAlign = (WORD)blockBytes;
+		wave.Format.nAvgBytesPerSec = (DWORD)self.rate * (DWORD)blockBytes;
+		wave.Format.cbSize = (WORD)(self.legacy ? 0 : extension);
+		wave.Samples.wValidBitsPerSample = (WORD)self.validBits;
+		if (hasMask) { wave.dwChannelMask = self.mix.dwChannelMask; }
+		else if (channels == 1) { wave.dwChannelMask = (DWORD)SPEAKER_FRONT_CENTER; }
+		else if (channels == 2) { wave.dwChannelMask = (DWORD)(SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT); }
+		wave.SubFormat = self.pcm ? KSDATAFORMAT_SUBTYPE_PCM : KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+		return wave;
+	}
+
+	public struct WasapiSampleFormat sampleFormat() {
+		struct WasapiSampleFormat layout = {self.pcm ? self.bits / 8 : 0, self.validBits};
+		return layout;
+	}
+
+	public bool supported(IAudioClient client, bool exclusive) {
+		return client.isFormatSupported(exclusive ? AUDCLNT_SHAREMODE_EXCLUSIVE : AUDCLNT_SHAREMODE_SHARED, self.format()) == S_OK;
+	}
+}
+
+class WasapiFlags {
+	class DWORD stream(bool convert) {
+		DWORD flags = (DWORD)(AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_NOPERSIST);
+		if (convert) { flags = flags | (DWORD)(AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY); }
+		return flags;
+	}
+}
+
+/* One activated endpoint and the services the worker uses. */
+class WasapiEndpoint {
+	public IAudioClient? client = null;
+	public IAudioRenderClient? render = null;
+	public IAudioCaptureClient? capture = null;
+	public IAudioClock? clock = null;
+	public HANDLE? event = null;
+	public uint capacity = 0u;
+	public uint64_t frequency = (uint64_t)0;
+	public int blockAlign = 0;
+	public struct WasapiSampleFormat format;
+	public int latencyFrames = 0;
+
+	public WasapiEndpoint() {}
+
+	private AudioDeviceStatus activate(IMMDevice device) {
+		var opened = device.activate(IID_IAudioClient, CLSCTX_ALL);
+		self.client = opened.value;
+		return wasapiStatus(opened.status);
+	}
+
+	/* A rejected initialization may have consumed the instance. */
+	private AudioDeviceStatus reactivate(IMMDevice device) {
+		self.client = null;
+		return self.activate(device);
+	}
+
+	/// Float first, then the common packed layouts. Only stereo and mono may
+	/// fall back to the legacy format tags.
+	private AudioDeviceStatus selectExclusive(IAudioClient client, WasapiWave wave) {
+		const int widths[6] = {32, 32, 24, 16, 32, 8};
+		const int valid[6] = {32, 24, 24, 16, 32, 8};
+		for (int index = 0; index < 6; index++) {
+			wave.bits = widths[index];
+			wave.validBits = valid[index];
+			wave.pcm = index != 0;
+			wave.legacy = false;
+			if (!wave.supported(client, true)) {
+				if (wave.channels() > 2 || valid[index] != widths[index]) { continue; }
+				wave.legacy = true;
+				if (!wave.supported(client, true)) { continue; }
+			}
+			return AUDIO_DEVICE_OK;
+		}
+		return AUDIO_DEVICE_UNSUPPORTED_FORMAT;
+	}
+
+	private AudioDeviceStatus initialize(WasapiWave wave, bool exclusive, long long period, bool aligned) {
+		var client = self.client;
+		if (client == null) { return AUDIO_DEVICE_FAILED; }
+		HRESULT result = client.initialize(exclusive ? AUDCLNT_SHAREMODE_EXCLUSIVE : AUDCLNT_SHAREMODE_SHARED, WasapiFlags.stream(!exclusive), period, period, wave.format(), null);
+		if (!aligned && result == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) { return AUDIO_DEVICE_INDETERMINATE; }
+		return wasapiStatus(result);
+	}
+
+	/* Shared streams try the low-latency engine period first. Exclusive
+	 * streams retry once with the buffer size the driver aligned to. */
+	private AudioDeviceStatus configure(IMMDevice device, WasapiWave wave, int frames, bool exclusive) {
+		var client = self.client;
+		if (client == null) { return AUDIO_DEVICE_FAILED; }
+		if (!exclusive) {
+			IAudioClient3? low = (IAudioClient3?)client;
+			if (low != null) {
+				var periods = low.getSharedModeEnginePeriod(wave.format());
+				bool ready = false;
+				if (periods.0 >= 0) {
+					uint32_t period = WasapiTiming.sharedPeriod((uint32_t)frames, periods.2, periods.3, periods.4);
+					ready = period != (uint32_t)0 && low.initializeSharedAudioStream(WasapiFlags.stream(false), period, wave.format(), null) == S_OK;
+				}
+				low = null;
+				client = null;
+				if (ready) { return AUDIO_DEVICE_OK; }
+				var replaced = self.reactivate(device);
+				if (replaced != AUDIO_DEVICE_OK) { return replaced; }
+			}
+			return self.initialize(wave, false, 0LL, true);
+		}
+		var status = self.initialize(wave, true, WasapiTiming.periodTicks((uint)frames, wave.rate), false);
+		if (status != AUDIO_DEVICE_INDETERMINATE) { return status; }
+		var size = client.getBufferSize();
+		client = null;
+		if (size.0 < 0 || size.1 == 0u) { return AUDIO_DEVICE_UNSUPPORTED_FORMAT; }
+		status = self.reactivate(device);
+		if (status != AUDIO_DEVICE_OK) { return status; }
+		return self.initialize(wave, true, WasapiTiming.periodTicks(size.1, wave.rate), true);
+	}
+
+	private AudioDeviceStatus bind(bool input, int rate, int frames) {
+		var client = self.client;
+		if (client == null) { return AUDIO_DEVICE_FAILED; }
+		var size = client.getBufferSize();
+		if (size.0 < 0) { return wasapiStatus(size.0); }
+		self.capacity = size.1;
+		if (self.capacity == 0u || self.capacity > 65536u) { return AUDIO_DEVICE_UNSUPPORTED_FORMAT; }
+		var latency = client.getStreamLatency();
+		int extra = (int)self.capacity > frames ? (int)self.capacity - frames : 0;
+		self.latencyFrames = (latency.0 >= 0 ? WasapiTiming.periodFrames(latency.1, rate) : 0) + extra;
+		HANDLE? event = CreateEventW(null, FALSE, FALSE, null);
+		if (event == null) { return AUDIO_DEVICE_FAILED; }
+		self.event = event;
+		HRESULT result = client.setEventHandle(event);
+		if (result < 0) { return wasapiStatus(result); }
+		if (input) {
+			var capture = client.getService(IID_IAudioCaptureClient);
+			self.capture = capture.value;
+			return wasapiStatus(capture.status);
+		}
+		var render = client.getService(IID_IAudioRenderClient);
+		self.render = render.value;
+		if (render.value == null) { return wasapiStatus(render.status); }
+		var clock = client.getService(IID_IAudioClock);
+		self.clock = clock.value;
+		if (clock.value == null) { return wasapiStatus(clock.status); }
+		var frequency = clock.value.getFrequency();
+		if (frequency.0 < 0) { return wasapiStatus(frequency.0); }
+		self.frequency = frequency.1;
+		return self.frequency == (uint64_t)0 ? AUDIO_DEVICE_UNAVAILABLE : AUDIO_DEVICE_OK;
+	}
+
+	/// Opens the endpoint `id` with `channels` channels at `rate`. The
+	/// channel count must still match the inventory the request was made from.
+	public AudioDeviceStatus open(IMMDeviceEnumerator devices, string id, bool input, int channels, int rate, int frames, bool exclusive) {
+		var found = devices.getDevice(id);
+		var device = found.value;
+		if (device == null) { return wasapiStatus(found.status); }
+		var status = self.activate(device);
+		var client = self.client;
+		if (status != AUDIO_DEVICE_OK || client == null) { return status != AUDIO_DEVICE_OK ? status : AUDIO_DEVICE_FAILED; }
+		var mix = client.getMixFormat();
+		if (mix.0 < 0) { return wasapiStatus(mix.0); }
+		if ((int)mix.1.Format.nChannels != channels) { return AUDIO_DEVICE_STALE_INVENTORY; }
+		var wave = WasapiWave(mix.1, rate);
+		if (exclusive) {
+			status = self.selectExclusive(client, wave);
+			if (status != AUDIO_DEVICE_OK) { return status; }
+		}
+		client = null;
+		status = self.configure(device, wave, frames, exclusive);
+		if (status != AUDIO_DEVICE_OK) { return status; }
+		self.format = wave.sampleFormat();
+		self.blockAlign = channels * (wave.bits / 8);
+		return self.bind(input, rate, frames);
+	}
+
+	public void stop() {
+		self.client?.stop();
+	}
+
+	/// Releases every interface on the worker's thread, before it leaves the
+	/// apartment.
+	public void release() {
+		self.clock = null;
+		self.render = null;
+		self.capture = null;
+		self.client = null;
+		self.event = null;
+	}
+}
+
+/* Shared between the control thread and the worker. Only atomics and the
+ * kernel events cross threads; the endpoints stay on the worker. */
+class WasapiSignals implements IEndpointLoss {
+	public Atomic<int> prepared;
+	public Atomic<int> started;
+	public Atomic<int> fault;
+	public Atomic<int> admission;
+	public Atomic<int> exited;
+	public HANDLE ready;
+	public HANDLE startEvent;
+	public HANDLE startedEvent;
+	public HANDLE stopEvent;
+	public HANDLE removed;
+
+	public WasapiSignals(HANDLE ready, HANDLE startEvent, HANDLE startedEvent, HANDLE stopEvent, HANDLE removed) {
+		self.prepared.init((int)AUDIO_DEVICE_UNAVAILABLE);
+		self.started.init((int)AUDIO_DEVICE_UNAVAILABLE);
+		self.fault.init((int)AUDIO_DEVICE_OK);
+		self.admission.init(0);
+		self.exited.init(0);
+		self.ready = ready;
+		self.startEvent = startEvent;
+		self.startedEvent = startedEvent;
+		self.stopEvent = stopEvent;
+		self.removed = removed;
+	}
+
+	/// Called on the notification thread when a selected endpoint goes away.
+	public void lost() { SetEvent(self.removed); }
+
+	class WasapiSignals? open() {
+		HANDLE? ready = CreateEventW(null, TRUE, FALSE, null);
+		HANDLE? startEvent = CreateEventW(null, FALSE, FALSE, null);
+		HANDLE? startedEvent = CreateEventW(null, TRUE, FALSE, null);
+		HANDLE? stopEvent = CreateEventW(null, TRUE, FALSE, null);
+		HANDLE? removed = CreateEventW(null, TRUE, FALSE, null);
+		if (ready == null || startEvent == null || startedEvent == null || stopEvent == null || removed == null) { return null; }
+		return WasapiSignals(ready, startEvent, startedEvent, stopEvent, removed);
+	}
+}
+
+/* The session's worker. It runs the whole stream lifetime: prepare, wait for
+ * start, pump periods, stop and release, all inside its own apartment. */
+class WasapiStream implements INativeWorkerBody {
+	private WasapiSignals _signals;
+	private string _inputId;
+	private string _outputId;
+	private int _rate;
+	private int _frames;
+	private int _inputs;
+	private int _outputs;
+	private int _selectedInputs;
+	private bool _exclusive;
+	private RealtimeAudioProgram _program;
+	private RealtimeAudioProcess _process;
+	private unsigned long long _epoch;
+	private OwnedBuffer<int> _inputMap;
+	private OwnedBuffer<int> _outputMap;
+	private OwnedBuffer<float> _selectedInput;
+	private OwnedBuffer<float> _selectedOutput;
+	private WasapiEndpoint _input = WasapiEndpoint();
+	private WasapiEndpoint _output = WasapiEndpoint();
+	private WasapiCaptureRing _capture = WasapiCaptureRing();
+	private WasapiPlayback _playback = WasapiPlayback();
+	public Atomic<int> inputLatency;
+	public Atomic<int> outputLatency;
+
+	public WasapiStream(DuplexAudioOpenRequest request, RealtimeAudioProgram program, int inputs, int outputs, WasapiSignals signals, unsigned long long epoch) {
+		self._signals = signals;
+		self._inputId = request.hasInput() ? request.inputDeviceId() : "";
+		self._outputId = request.outputDeviceId();
+		self._rate = request.stream().sampleRate();
+		self._frames = request.stream().bufferFrames();
+		self._exclusive = request.stream().exclusive();
+		self._inputs = inputs;
+		self._outputs = outputs;
+		self._program = program;
+		self._process = program.invokePointer();
+		self._epoch = epoch;
+		int selectedInputs = request.hasInput() ? request.inputChannels().length : 0;
+		self._selectedInputs = selectedInputs;
+		int selectedOutputs = request.outputChannels().length;
+		self._inputMap = OwnedBuffer<int>((size_t)(selectedInputs > 0 ? selectedInputs : 1));
+		self._outputMap = OwnedBuffer<int>((size_t)selectedOutputs);
+		self._selectedInput = OwnedBuffer<float>((size_t)(selectedInputs > 0 ? selectedInputs : 1) * (size_t)self._frames);
+		self._selectedOutput = OwnedBuffer<float>((size_t)selectedOutputs * (size_t)self._frames);
+		for (int index = 0; index < selectedInputs; index++) { self._inputMap.set((size_t)index, request.inputChannels().at(index)); }
+		for (int index = 0; index < selectedOutputs; index++) { self._outputMap.set((size_t)index, request.outputChannels().at(index)); }
+		self.inputLatency.init(0);
+		self.outputLatency.init(0);
+	}
+
+	public bool reserved() { return self._inputMap.opened() && self._outputMap.opened() && self._selectedInput.opened() && self._selectedOutput.opened(); }
+
+	private AudioDeviceStatus prepare(IMMDeviceEnumerator devices) {
+		var status = self._output.open(devices, self._outputId, false, self._outputs, self._rate, self._frames, self._exclusive);
+		if (status != AUDIO_DEVICE_OK) { return status; }
+		self.outputLatency.store(self._output.latencyFrames, MemoryOrder.RELEASE);
+		if (!self._playback.open((uint)self._outputs, self._output.capacity, self._rate, self._output.format)) { return AUDIO_DEVICE_FAILED; }
+		if (self._inputs == 0) { return AUDIO_DEVICE_OK; }
+		status = self._input.open(devices, self._inputId, true, self._inputs, self._rate, self._frames, self._exclusive);
+		if (status != AUDIO_DEVICE_OK) { return status; }
+		self.inputLatency.store(self._input.latencyFrames, MemoryOrder.RELEASE);
+		uint largest = self._input.capacity > self._output.capacity ? self._input.capacity : self._output.capacity;
+		return self._capture.open((uint)self._inputs, self._output.capacity, 4u * largest) ? AUDIO_DEVICE_OK : AUDIO_DEVICE_FAILED;
+	}
+
+	/* Prefills one buffer of silence, then starts capture before render so
+	 * the first period has input to select. */
+	private AudioDeviceStatus startEndpoints() {
+		var render = self._output.render;
+		var output = self._output.client;
+		var input = self._input.client;
+		if (render == null || output == null || (self._inputs > 0 && input == null)) { return AUDIO_DEVICE_FAILED; }
+		uint frames = self._output.capacity;
+		var silence = render.getBuffer(frames, self._output.blockAlign);
+		if (silence.0 < 0) { return wasapiStatus(silence.0); }
+		HRESULT result = render.releaseBuffer(frames, (DWORD)AUDCLNT_BUFFERFLAGS_SILENT);
+		if (result < 0) { return wasapiStatus(result); }
+		self._playback.frame = (unsigned long long)frames;
+		if (input != null) {
+			result = input.start();
+			if (result < 0) { return wasapiStatus(result); }
+		}
+		result = output.start();
+		if (result < 0 && self._inputs > 0) { self._input.stop(); }
+		return wasapiStatus(result);
+	}
+
+	/* Drains at most 64 packets so render gets a turn. A packet is always
+	 * released before a malformed one is reported. */
+	@realtime
+	private AudioDeviceStatus drainCapture() {
+		var capture = self._input.capture;
+		if (capture == null) { return AUDIO_DEVICE_FAILED; }
+		for (int packet = 0; packet < 64; packet++) {
+			var input = capture.getBuffer(self._input.blockAlign);
+			if (input.0 == AUDCLNT_S_BUFFER_EMPTY) { return AUDIO_DEVICE_OK; }
+			if (input.0 < 0) { return wasapiStatus(input.0); }
+			DWORD flags = input.3;
+			bool gap = (flags & (DWORD)(AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY | AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)) != (DWORD)0;
+			Span<const uint8_t> packetBytes = (flags & (DWORD)AUDCLNT_BUFFERFLAGS_SILENT) != (DWORD)0 ? input.1.sliceOrEmpty((size_t)0, (size_t)0) : input.1;
+			bool accepted = self._capture.accept(packetBytes, self._input.format, input.2, (unsigned long long)input.4, gap);
+			HRESULT released = capture.releaseBuffer(input.2);
+			if (!accepted) { return AUDIO_DEVICE_UNSUPPORTED_FORMAT; }
+			if (released < 0) { return wasapiStatus(released); }
+		}
+		return AUDIO_DEVICE_OK;
+	}
+
+	/* Runs the program over the device block in slices of the requested
+	 * buffer size, gathering selected input and scattering selected output. */
+	@realtime
+	private void render(Span<float> device, uint frames, uint flags, unsigned long long inputFrame, unsigned long long host) {
+		device.fill(0.0f);
+		if (self._signals.admission.load(MemoryOrder.ACQUIRE) == 0) { return; }
+		int ins = self._selectedInputs;
+		int outs = (int)self._outputMap.length;
+		var inputMap = self._inputMap.asConstSpan();
+		var outputMap = self._outputMap.asConstSpan();
+		var selectedInput = self._selectedInput.asSpan();
+		var selectedOutput = self._selectedOutput.asSpan();
+		var captured = self._capture.selected(frames);
+		int physicalInputs = self._inputs;
+		for (uint offset = 0u; offset < frames; offset += (uint)self._frames) {
+			uint count = frames - offset < (uint)self._frames ? frames - offset : (uint)self._frames;
+			size_t inputSamples = (size_t)count * (size_t)ins;
+			size_t outputSamples = (size_t)count * (size_t)outs;
+			if (ins > 0) {
+				RealtimeAudioSamples.gather(captured.sliceFromOrEmpty((size_t)offset * (size_t)physicalInputs), physicalInputs, inputMap.sliceOrEmpty((size_t)0, (size_t)ins), selectedInput, (int)count);
+			}
+			var output = selectedOutput.sliceOrEmpty((size_t)0, outputSamples);
+			output.fill(0.0f);
+			uint sliceFlags = offset == 0u ? flags : 0u;
+			unsigned long long sliceHost = host + (unsigned long long)WasapiTiming.scale((uint64_t)offset, (uint64_t)self._rate, (uint64_t)1000000000);
+			struct AudioBlockView block = {ins, outs, (int)count, ins > 0 ? inputFrame + (unsigned long long)offset : 0ULL, self._playback.frame + (unsigned long long)offset, self._epoch, sliceHost, sliceFlags};
+			Span<const float> input = selectedInput.sliceOrEmpty((size_t)0, inputSamples);
+			self._process(self._program.context(), block, input, output);
+			RealtimeAudioSamples.scatter(output, outputMap, device.sliceFromOrEmpty((size_t)offset * (size_t)self._outputs), self._outputs, (int)count);
+		}
+	}
+
+	@realtime
+	private AudioDeviceStatus playback() {
+		var client = self._output.client;
+		var render = self._output.render;
+		var clock = self._output.clock;
+		if (client == null || render == null || clock == null) { return AUDIO_DEVICE_FAILED; }
+		uint padding = 0u;
+		if (!self._exclusive) {
+			var current = client.getCurrentPadding();
+			if (current.0 < 0) { return wasapiStatus(current.0); }
+			padding = current.1;
+		}
+		if (padding >= self._output.capacity) { return AUDIO_DEVICE_OK; }
+		uint frames = self._output.capacity - padding;
+		var buffer = render.getBuffer(frames, self._output.blockAlign);
+		if (buffer.0 < 0) { return wasapiStatus(buffer.0); }
+		uint flags = self._playback.first || (!self._exclusive && padding == 0u) ? (uint)AUDIO_BLOCK_OUTPUT_DISCONTINUITY : 0u;
+		var position = clock.getPosition();
+		uint64_t ticks = (uint64_t)0;
+		if (position.0 == S_OK) {
+			ticks = position.2;
+			if (self._playback.advanceClock(position.1, self._output.frequency, padding)) { flags |= (uint)AUDIO_BLOCK_OUTPUT_DISCONTINUITY; }
+		}
+		unsigned long long host = ticks != (uint64_t)0 ? (unsigned long long)ticks * 100ULL : (unsigned long long)RealtimeWorkers.monotonicNanoseconds();
+		var selection = self._capture.select(frames, self._playback.first);
+		if (selection.gap) { flags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY; }
+		self.render(self._playback.block(buffer.1, frames), frames, flags, selection.position, host);
+		self._playback.finish(buffer.1, frames);
+		return wasapiStatus(render.releaseBuffer(frames, (DWORD)0));
+	}
+
+	/* Stop and endpoint removal take precedence over either audio event. */
+	private AudioDeviceStatus pump() {
+		bool duplex = self._inputs > 0;
+		HANDLE wake[4] = {self._signals.stopEvent, self._signals.removed, self._output.event, duplex ? self._input.event : self._output.event};
+		var status = AUDIO_DEVICE_OK;
+		while (status == AUDIO_DEVICE_OK) {
+			DWORD event = WaitForMultipleObjects(Span(wake).sliceOrEmpty((size_t)0, duplex ? (size_t)4 : (size_t)3), FALSE, (DWORD)5000);
+			if (event == WAIT_OBJECT_0) { break; }
+			if (event == WAIT_OBJECT_0 + (DWORD)1) { return AUDIO_DEVICE_NOT_FOUND; }
+			if (event != WAIT_OBJECT_0 + (DWORD)2 && !(duplex && event == WAIT_OBJECT_0 + (DWORD)3)) { return AUDIO_DEVICE_UNAVAILABLE; }
+			if (duplex) { status = self.drainCapture(); }
+			if (status == AUDIO_DEVICE_OK && event == WAIT_OBJECT_0 + (DWORD)2) { status = self.playback(); }
+		}
+		return status;
+	}
+
+	private AudioDeviceStatus run(IMMDeviceEnumerator devices) {
+		var status = self.prepare(devices);
+		self._signals.prepared.store((int)status, MemoryOrder.RELEASE);
+		SetEvent(self._signals.ready);
+		if (status != AUDIO_DEVICE_OK) { return status; }
+		HANDLE commands[2] = {self._signals.stopEvent, self._signals.startEvent};
+		if (WaitForMultipleObjects(Span(commands), FALSE, INFINITE) != WAIT_OBJECT_0 + (DWORD)1) { return AUDIO_DEVICE_OK; }
+		var task = AvSetMmThreadCharacteristicsW("Pro Audio");
+		status = task.0 != null ? self.startEndpoints() : AUDIO_DEVICE_UNAVAILABLE;
+		self._signals.started.store((int)status, MemoryOrder.RELEASE);
+		SetEvent(self._signals.startedEvent);
+		if (status == AUDIO_DEVICE_OK) {
+			status = self.pump();
+			self._output.stop();
+			if (self._inputs > 0) { self._input.stop(); }
+		}
+		if (task.0 != null) { AvRevertMmThreadCharacteristics(task.0); }
+		return status;
+	}
+
+	@blocking(io, threadWait)
+	public int workLoop() {
+		var apartment = WasapiApartment();
+		var status = apartment.enter();
+		if (status == AUDIO_DEVICE_OK) {
+			var opened = openDeviceEnumerator();
+			IMMDeviceEnumerator? devices = opened.value;
+			if (devices == null) { status = wasapiStatus(opened.status); }
+			else {
+				var scope = CallbackScope();
+				try {
+					watchEndpointRemoval(devices, self._inputId, self._outputId, self._signals, scope);
+					status = self.run(devices);
+				} catch (string error) {
+					status = AUDIO_DEVICE_FAILED;
+				}
+				/* The enumerator may keep the sink after a failed unregister:
+				 * the registration then keeps the removal event and reports
+				 * the stream indeterminate. */
+				var cancelled = scope.cancel();
+				for (int attempt = 0; attempt < 5000 && cancelled == CALLBACK_CANCELLATION_PENDING; attempt++) {
+					Timer.sleepMillis(1);
+					cancelled = scope.pollCompletion();
+				}
+				if (cancelled != CALLBACK_CANCELLATION_COMPLETE) { status = AUDIO_DEVICE_INDETERMINATE; }
+			}
+			devices = null;
+		}
+		if (status != AUDIO_DEVICE_OK) {
+			self._signals.prepared.compareExchangeStrong((int)AUDIO_DEVICE_UNAVAILABLE, (int)status, MemoryOrder.ACQ_REL, MemoryOrder.ACQUIRE);
+			self._signals.fault.store((int)status, MemoryOrder.RELEASE);
+		}
+		self._input.release();
+		self._output.release();
+		apartment.leave();
+		SetEvent(self._signals.ready);
+		self._signals.exited.store(1, MemoryOrder.RELEASE);
+		return 0;
+	}
+}
+
+enum WasapiSessionState {
+	WASAPI_SESSION_READY,
+	WASAPI_SESSION_RUNNING,
+	WASAPI_SESSION_SUSPENDED,
+	WASAPI_SESSION_DRAINED,
+	WASAPI_SESSION_CLOSED,
+	WASAPI_SESSION_INDETERMINATE
+};
+
+class WasapiSession implements IAudioSessionBackend {
+	private WasapiSignals _signals;
+	private WasapiStream _stream;
+	private NativeWorker? _worker = null;
+	private unsigned long long _epoch;
+	private WasapiSessionState _state = WASAPI_SESSION_READY;
+
+	public WasapiSession(WasapiSignals signals, WasapiStream stream, unsigned long long epoch) {
+		self._signals = signals;
+		self._stream = stream;
+		self._epoch = epoch;
+	}
+
+	public unsigned long long epoch() { return self._epoch; }
+
+	public int inputLatencyFrames() { return self._stream.inputLatency.load(MemoryOrder.ACQUIRE); }
+
+	public int outputLatencyFrames() { return self._stream.outputLatency.load(MemoryOrder.ACQUIRE); }
+
+	/// Starts the worker and waits up to five seconds for it to prepare.
+	public AudioDeviceStatus open() {
+		NativeWorker worker = NativeWorker();
+		if (worker.start(self._stream) != NATIVE_WORKER_STARTED) { return AUDIO_DEVICE_FAILED; }
+		self._worker = worker;
+		if (WaitForSingleObject(self._signals.ready, (DWORD)5000) != WAIT_OBJECT_0) { return AUDIO_DEVICE_BUSY; }
+		return (AudioDeviceStatus)self._signals.prepared.load(MemoryOrder.ACQUIRE);
+	}
+
+	public AudioDeviceStatus start() {
+		if (self._state != WASAPI_SESSION_READY || self._worker == null) { return AUDIO_DEVICE_WRONG_STATE; }
+		self._state = WASAPI_SESSION_RUNNING;
+		self._signals.admission.store(1, MemoryOrder.RELEASE);
+		SetEvent(self._signals.startEvent);
+		if (WaitForSingleObject(self._signals.startedEvent, (DWORD)5000) != WAIT_OBJECT_0) {
+			self._signals.admission.store(0, MemoryOrder.RELEASE);
+			SetEvent(self._signals.stopEvent);
+			return AUDIO_DEVICE_UNAVAILABLE;
+		}
+		return (AudioDeviceStatus)self._signals.started.load(MemoryOrder.ACQUIRE);
+	}
+
+	public AudioDeviceStatus suspend() {
+		if (self._state != WASAPI_SESSION_RUNNING) { return AUDIO_DEVICE_WRONG_STATE; }
+		self._signals.admission.store(0, MemoryOrder.RELEASE);
+		SetEvent(self._signals.stopEvent);
+		self._state = WASAPI_SESSION_SUSPENDED;
+		return AUDIO_DEVICE_OK;
+	}
+
+	/* Waits for the worker to leave every endpoint, then joins it. */
+	private AudioDeviceStatus finishWorker(int milliseconds) {
+		NativeWorker? worker = self._worker;
+		if (worker == null) { return AUDIO_DEVICE_OK; }
+		long long deadline = MonotonicClock.deadlineAfter((long long)milliseconds);
+		while (self._signals.exited.load(MemoryOrder.ACQUIRE) == 0) {
+			if (!MonotonicClock.before(deadline)) { return AUDIO_DEVICE_BUSY; }
+			Timer.sleepMillis(1);
+		}
+		if (!worker.join()) { self._state = WASAPI_SESSION_INDETERMINATE; return AUDIO_DEVICE_INDETERMINATE; }
+		self._worker = null;
+		return AUDIO_DEVICE_OK;
+	}
+
+	public AudioDeviceStatus drain() {
+		if (self._state != WASAPI_SESSION_SUSPENDED) { return AUDIO_DEVICE_WRONG_STATE; }
+		var joined = self.finishWorker(5000);
+		if (joined != AUDIO_DEVICE_OK) { return joined; }
+		self._state = WASAPI_SESSION_DRAINED;
+		return (AudioDeviceStatus)self._signals.fault.load(MemoryOrder.ACQUIRE);
+	}
+
+	public AudioDeviceStatus close() {
+		if (self._state == WASAPI_SESSION_CLOSED) { return AUDIO_DEVICE_OK; }
+		if (self._state == WASAPI_SESSION_INDETERMINATE) { return AUDIO_DEVICE_INDETERMINATE; }
+		if (self._state != WASAPI_SESSION_READY && self._state != WASAPI_SESSION_DRAINED) { return AUDIO_DEVICE_WRONG_STATE; }
+		SetEvent(self._signals.stopEvent);
+		var joined = self.finishWorker(5000);
+		if (joined != AUDIO_DEVICE_OK) { self._state = WASAPI_SESSION_INDETERMINATE; return AUDIO_DEVICE_INDETERMINATE; }
+		self._state = WASAPI_SESSION_CLOSED;
+		return AUDIO_DEVICE_OK;
+	}
+
+	public void __del__() {
+		if (self._state == WASAPI_SESSION_RUNNING) { self.suspend(); }
+		if (self._state == WASAPI_SESSION_SUSPENDED) { self.drain(); }
+		if (self.close() != AUDIO_DEVICE_OK) { throw "WASAPI stream destroyed before its worker left the device"; }
+	}
+}
+
+/* Builds inventory rows on the calling thread's apartment. */
+class WasapiInventory {
+	private IMMDeviceEnumerator _devices;
+
+	public WasapiInventory(IMMDeviceEnumerator devices) { self._devices = devices; }
+
+	private string? preferred(EDataFlow flow) {
+		var found = self._devices.getDefaultAudioEndpoint(flow, eConsole);
+		if (found.value == null) { return null; }
+		try { return found.value.getId(); } catch (string error) { return null; }
+	}
+
+	private string? friendlyName(IMMDevice device) {
+		var opened = device.openPropertyStore(STGM_READ);
+		if (opened.value == null) { return null; }
+		try { return opened.value.getValue(PKEY_Device_FriendlyName); } catch (string error) { return null; }
+	}
+
+	/* The engine's rate and period, then every standard rate the endpoint
+	 * accepts in shared or exclusive mode, keeping the current rate. */
+	private AudioStreamCapability capability(IAudioClient client, WAVEFORMATEXTENSIBLE mix, int rate) {
+		var period = client.getDevicePeriod();
+		if (rate < 8000 || rate > 768000 || period.0 < 0 || period.1 <= 0LL) { return AudioStreamCapability.unknown(); }
+		int current = WasapiTiming.periodFrames(period.1, rate);
+		IAudioClient3? low = (IAudioClient3?)client;
+		if (low != null) {
+			var engine = low.getCurrentSharedModeEnginePeriod();
+			if (engine.0 >= 0 && (int)engine.1.Format.nSamplesPerSec == rate && engine.2 > 0u) { current = (int)engine.2; }
+		}
+		if (current <= 0 || current > 65536) { return AudioStreamCapability.unknown(); }
+		const int candidates[14] = {8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000, 768000};
+		Vector<AudioSampleRateRange> rates = [];
+		bool includesCurrent = false;
+		for (int index = 0; index < 14; index++) {
+			int candidate = candidates[index];
+			var wave = WasapiWave(mix, candidate);
+			if (candidate != rate && !wave.supported(client, false) && !wave.supported(client, true)) { continue; }
+			if (!includesCurrent && candidate > rate) {
+				rates.push(AudioSampleRateRange.exact(rate));
+				includesCurrent = true;
+			}
+			if (candidate == rate) { includesCurrent = true; }
+			rates.push(AudioSampleRateRange.exact(candidate));
+		}
+		if (!includesCurrent) { rates.push(AudioSampleRateRange.exact(rate)); }
+		return AudioStreamCapability.available(rates, rate, 1, current > 8192 ? current : 8192, current);
+	}
+
+	/* A disappearing endpoint is skipped; it does not end the inventory. */
+	private AudioDeviceDescriptor? describe(IMMDevice device, bool input, string? preferred) {
+		string? id = null;
+		try { id = device.getId(); } catch (string error) { return null; }
+		if (id == null || id == "") { return null; }
+		var name = self.friendlyName(device);
+		var activated = device.activate(IID_IAudioClient, CLSCTX_ALL);
+		IAudioClient? client = activated.value;
+		if (client == null) { return null; }
+		var mix = client.getMixFormat();
+		int channels = (int)mix.1.Format.nChannels;
+		if (mix.0 < 0 || channels <= 0 || channels > 256) { return null; }
+		bool primary = preferred != null && preferred == id;
+		var capability = self.capability(client, mix.1, (int)mix.1.Format.nSamplesPerSec);
+		return AudioDeviceDescriptor(id, name == null || name == "" ? id : name, input ? channels : 0, input ? 0 : channels, input && primary, !input && primary, capability);
+	}
+
+	public AudioDeviceStatus collect(Vector<AudioDeviceDescriptor> rows) {
+		for (int direction = 0; direction < 2; direction++) {
+			bool input = direction != 0;
+			EDataFlow flow = input ? eCapture : eRender;
+			var preferred = self.preferred(flow);
+			var listed = self._devices.enumAudioEndpoints(flow, DEVICE_STATE_ACTIVE);
+			var list = listed.value;
+			if (list == null) { return wasapiStatus(listed.status); }
+			var count = list.getCount();
+			if (count.0 < 0) { return wasapiStatus(count.0); }
+			for (UINT index = 0u; index < count.1; index++) {
+				var item = list.item(index);
+				if (item.value == null) { continue; }
+				var row = self.describe(item.value, input, preferred);
+				if (row == null) { continue; }
+				if (rows.length >= 256) { return AUDIO_DEVICE_FAILED; }
+				rows.push(row);
+			}
+		}
+		rows.sortBy(wasapiDeviceBefore);
+		return AUDIO_DEVICE_OK;
+	}
+}
+
+class WasapiPlatform implements IAudioDevicePlatform {
+	private Vector<AudioDeviceDescriptor> _previous = [];
+	private unsigned long long _generation = 0ULL;
+
+	public string name() { return "WASAPI"; }
+
+	@blocking(io)
+	public AudioDeviceInventoryResult inventory() {
+		var apartment = WasapiApartment();
+		var status = apartment.enter();
+		if (status != AUDIO_DEVICE_OK) { return AudioDeviceInventoryResult.Failed(status, "WASAPI could not enter a COM apartment"); }
+		Vector<AudioDeviceDescriptor> rows = [];
+		var opened = openDeviceEnumerator();
+		if (opened.value == null) { status = wasapiStatus(opened.status); }
+		else { status = WasapiInventory(opened.value).collect(rows); }
+		opened = null;
+		apartment.leave();
+		if (status != AUDIO_DEVICE_OK) { return AudioDeviceInventoryResult.Failed(status, "WASAPI could not enumerate audio devices"); }
+		self._generation = AudioDeviceInventory.nextGeneration(self._generation, !AudioDeviceInventory.sameDevices(rows, self._previous));
+		if (self._generation == 0ULL) { return AudioDeviceInventoryResult.Failed(AUDIO_DEVICE_FAILED, "Audio inventory generation exhausted"); }
+		self._previous = rows;
+		return AudioDeviceInventoryResult.Available(AudioDeviceInventory(self._generation, rows));
+	}
+
+	@blocking(io)
+	public AudioSessionSetup prepare(DuplexAudioOpenRequest request, RealtimeAudioProgram program, AudioDeviceInventory inventory) {
+		int inputs = 0;
+		int outputs = 0;
+		for (int index = 0; index < inventory.length; index++) {
+			var row = inventory.at(index);
+			if (request.hasInput() && row.id() == request.inputDeviceId()) { inputs = row.inputChannels(); }
+			if (row.id() == request.outputDeviceId()) { outputs = row.outputChannels(); }
+		}
+		int rate = request.stream().sampleRate();
+		int frames = request.stream().bufferFrames();
+		if (outputs < 1 || outputs > 256 || inputs > 256 || request.hasInput() != (inputs > 0) || rate < 8000 || rate > 768000 || frames < 16 || frames > 8192) {
+			return AudioSessionSetup.failed(AUDIO_DEVICE_INVALID_ARGUMENT, null);
+		}
+		var signals = WasapiSignals.open();
+		if (signals == null) { return AudioSessionSetup.failed(AUDIO_DEVICE_FAILED, null); }
+		unsigned long long epoch = wasapiEpochs.fetchAdd(1ULL, MemoryOrder.RELAXED) + 1ULL;
+		if (epoch == 0ULL) { return AudioSessionSetup.failed(AUDIO_DEVICE_FAILED, null, "Audio session epochs exhausted"); }
+		var stream = WasapiStream(request, program, inputs, outputs, signals, epoch);
+		if (!stream.reserved()) { return AudioSessionSetup.failed(AUDIO_DEVICE_FAILED, null); }
+		var session = WasapiSession(signals, stream, epoch);
+		var status = session.open();
+		if (status != AUDIO_DEVICE_OK) { return AudioSessionSetup.failed(status, session); }
+		var refreshed = self.inventory();
+		if (!refreshed.succeeded()) { return AudioSessionSetup.failed(refreshed.status(), session, refreshed.message()); }
+		return AudioSessionSetup.prepared(session, refreshed.inventory().generation(), session.inputLatencyFrames(), session.outputLatencyFrames(), 0, self.name());
+	}
+}
+
+class WasapiDevice {
+	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(WasapiPlatform(), MMDeviceChangeFeed.open()); }
+}

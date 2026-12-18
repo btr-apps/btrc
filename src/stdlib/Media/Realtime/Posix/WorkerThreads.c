@@ -1,12 +1,14 @@
-/* The worker pool on Linux and Android: pthreads, futex waits, and realtime
+/* btrc-native-justification: abi — thread start and join, the futex word wait, the SIGXCPU handler and the scheduling, rlimit and clock calls a worker makes on its own thread before any btrc frame exists.
+ *
+ * The worker pool on Linux and Android: pthreads, futex waits, and realtime
  * scheduling.
  *
  * Linux: a worker asks for SCHED_FIFO at priority 75 (above the stdlib's ALSA
  * device thread at 70 so fan-out DSP render workers are not preempted by or
  * tied below the audio callback thread), clamping to RLIMIT_RTPRIO when the
- * limit permits realtime scheduling below 75. Workers it refused are promoted
- * through RealtimeKit when the system runs it, at the highest priority the
- * service allows. SCHED_FIFO has no period, so the pool's period only bounds
+ * limit permits realtime scheduling below 75. The managed pool asks
+ * RealtimeKit (Linux/RealtimeKit.btrc) for the workers it refused, at the
+ * highest priority the service allows. SCHED_FIFO has no period, so the pool's period only bounds
  * how long idle workers spin. Linux has no audio workgroup: the workgroup
  * calls report none.
  *
@@ -50,8 +52,6 @@
 
 #if defined(__ANDROID__)
 #include <dlfcn.h>
-#else
-#include "../Linux/RealtimeKit.h"
 #endif
 #include <stdbool.h>
 
@@ -191,20 +191,13 @@ static inline int pxSetNice(int tid, int priority) {
     return setpriority(PRIO_PROCESS, (id_t)tid, priority) == 0;
 }
 
-static inline int pxGrant(int *ids, int count, int priority, int *promoted) {
-#if defined(__ANDROID__)
-    (void)ids;
-    (void)count;
-    (void)priority;
-    (void)promoted;
-    return 0;
-#else
-    guardCpuLimit();
-    int granted = btrcRealtimeKitPromote(ids, count, priority, promoted);
-    guardCpuLimit();
-    return granted;
+#if !defined(__ANDROID__)
+/* RealtimeKit (Linux/WorkerElevation.btrc) may lower the hard limit; the
+ * managed pool sets the guard again around each request. */
+void btrcRealtimeGuardCpuLimit(void) { guardCpuLimit(); }
+
+int btrcRealtimeCurrentThreadId(void) { return currentThreadId(); }
 #endif
-}
 
 static _Thread_local PosixDriver driver;
 
@@ -284,6 +277,12 @@ void btrcRealtimePlatformWorkerEnd(BtrcRealtimePlatform *platform, int index) {
 }
 
 static inline int *pxThreadIds(BtrcRealtimePlatform *platform) { return platform->threadIds; }
+
+#if !defined(__ANDROID__)
+int btrcRealtimePlatformThreadId(BtrcRealtimePlatform *platform, int index) {
+    return index >= 1 && index <= platform->roster.capacity ? platform->threadIds[index - 1] : 0;
+}
+#endif
 
 static inline PosixHints *pxHints(BtrcRealtimePlatform *platform) {
 #if defined(__ANDROID__)

@@ -1,0 +1,164 @@
+//! What went wrong in a Windows launch, transfer, supervisor or daemon file
+//! operation, and whether a native owner outlived the failure.
+//!
+//! Every path reports the first failure. Cleanup that fails afterwards keeps
+//! that diagnostic and can only raise the ownership state, so a caller always
+//! learns both why the operation stopped and whether something is still held.
+//! The numeric values match the published launch diagnostics.
+
+/// The step that failed.
+enum LaunchStage {
+	LAUNCH_STAGE_NONE = 0,
+	LAUNCH_STAGE_VALIDATION = 1,
+	LAUNCH_STAGE_UTF = 2,
+	LAUNCH_STAGE_ALLOCATION = 3,
+	LAUNCH_STAGE_NOT_FOUND = 4,
+	LAUNCH_STAGE_REFUSED = 5,
+	LAUNCH_STAGE_STDIO = 6,
+	LAUNCH_STAGE_ATTRIBUTES = 7,
+	LAUNCH_STAGE_JOB = 8,
+	LAUNCH_STAGE_CREATE = 9,
+	LAUNCH_STAGE_ASSIGN = 10,
+	LAUNCH_STAGE_RESUME = 11,
+	LAUNCH_STAGE_PIPE = 12,
+	LAUNCH_STAGE_WAIT = 13,
+	LAUNCH_STAGE_TERMINATE = 14,
+	LAUNCH_STAGE_UNSUPPORTED = 15,
+	LAUNCH_STAGE_ENVIRONMENT = 16,
+	LAUNCH_STAGE_DIRECTORY = 17,
+	LAUNCH_STAGE_CAPACITY = 18
+};
+
+/// Which code space `LaunchError.code` belongs to.
+enum LaunchDomain {
+	LAUNCH_DOMAIN_NONE = 0,
+	LAUNCH_DOMAIN_VALIDATION = 1,
+	LAUNCH_DOMAIN_WIN32 = 2,
+	LAUNCH_DOMAIN_NTSTATUS = 3,
+	LAUNCH_DOMAIN_REFUSAL = 4
+};
+
+/// Validation codes, reported in the validation domain.
+enum LaunchReason {
+	LAUNCH_REASON_ARGUMENT = 1,
+	LAUNCH_REASON_UTF8 = 2,
+	LAUNCH_REASON_QUOTED_PROGRAM = 3,
+	LAUNCH_REASON_TOO_LONG = 4,
+	LAUNCH_REASON_MODE = 5,
+	LAUNCH_REASON_ENVIRONMENT = 6,
+	LAUNCH_REASON_DRIVE_RELATIVE = 7,
+	LAUNCH_REASON_BATCH = 8,
+	LAUNCH_REASON_NOT_IMAGE = 9,
+	LAUNCH_REASON_MACHINE = 10,
+	LAUNCH_REASON_ALIAS = 11
+};
+
+/// Whether a native owner survived the failure.
+enum Ownership {
+	/// Everything was released.
+	OWNERSHIP_NONE = 0,
+	/// The owner is live and retained; the caller may retry its close.
+	OWNERSHIP_RETAINED = 1,
+	/// A release failed with an uncertain result. The owner is kept until the
+	/// process exits and admits no further native operation.
+	OWNERSHIP_POISONED = 2
+};
+
+/// Win32 codes the portable policy reports itself. The Windows providers
+/// report the SDK's own values, which equal these.
+enum Win32Code {
+	WIN32_INVALID_FUNCTION = 1,
+	WIN32_FILE_NOT_FOUND = 2,
+	WIN32_PATH_NOT_FOUND = 3,
+	WIN32_ACCESS_DENIED = 5,
+	WIN32_INVALID_HANDLE = 6,
+	WIN32_NOT_ENOUGH_MEMORY = 8,
+	WIN32_INVALID_DATA = 13,
+	WIN32_WRITE_FAULT = 29,
+	WIN32_HANDLE_EOF = 38,
+	WIN32_NOT_SUPPORTED = 50,
+	WIN32_INVALID_PARAMETER = 87,
+	WIN32_BROKEN_PIPE = 109,
+	WIN32_OPEN_FAILED = 110,
+	WIN32_BUFFER_OVERFLOW = 111,
+	WIN32_INSUFFICIENT_BUFFER = 122,
+	WIN32_INVALID_NAME = 123,
+	WIN32_BAD_EXE_FORMAT = 193,
+	WIN32_EXE_MACHINE_TYPE_MISMATCH = 216,
+	WIN32_PIPE_BUSY = 231,
+	WIN32_NO_DATA = 232,
+	WIN32_PIPE_NOT_CONNECTED = 233,
+	WIN32_WAIT_TIMEOUT = 258,
+	WIN32_DIRECTORY = 267,
+	WIN32_DELETE_PENDING = 303,
+	WIN32_PIPE_CONNECTED = 535,
+	WIN32_IO_INCOMPLETE = 996,
+	WIN32_IO_PENDING = 997,
+	WIN32_FILE_INVALID = 1006,
+	WIN32_NOT_FOUND = 1168,
+	WIN32_TIMEOUT = 1460,
+	WIN32_CANT_ACCESS_FILE = 1920,
+	WIN32_INVALID_STATE = 5023
+};
+
+/// The first failure of an operation and the ownership it left behind.
+class LaunchError {
+	public LaunchStage stage;
+	public LaunchDomain domain;
+	public uint32_t code;
+	public Ownership ownership;
+
+	public LaunchError() { self.clear(); }
+
+	/// Forgets any earlier failure and ownership.
+	public void clear() {
+		self.stage = LAUNCH_STAGE_NONE;
+		self.domain = LAUNCH_DOMAIN_NONE;
+		self.code = 0u;
+		self.ownership = OWNERSHIP_NONE;
+	}
+
+	public bool failed() { return self.stage != LAUNCH_STAGE_NONE; }
+
+	/// Records a failure unless one is already recorded. Always returns false,
+	/// so a failing step can `return error.fail(...)`.
+	public bool fail(LaunchStage stage, LaunchDomain domain, uint32_t code) {
+		if (self.stage == LAUNCH_STAGE_NONE) {
+			self.stage = stage;
+			self.domain = domain;
+			self.code = code;
+		}
+		return false;
+	}
+
+	public bool win32(LaunchStage stage, uint32_t code) { return self.fail(stage, LAUNCH_DOMAIN_WIN32, code); }
+
+	public bool refusal(LaunchStage stage, uint32_t code) { return self.fail(stage, LAUNCH_DOMAIN_REFUSAL, code); }
+
+	public bool argument(LaunchStage stage) { return self.fail(stage, LAUNCH_DOMAIN_VALIDATION, (uint32_t)LAUNCH_REASON_ARGUMENT); }
+
+	/// A validation failure. Invalid UTF-8 is always reported at the UTF stage.
+	public bool validation(LaunchStage stage, LaunchReason reason) {
+		var reported = reason == LAUNCH_REASON_UTF8 ? LAUNCH_STAGE_UTF : stage;
+		return self.fail(reported, LAUNCH_DOMAIN_VALIDATION, (uint32_t)reason);
+	}
+
+	/// A command or block that needs `required` units beyond the caller's room.
+	public bool capacity(size_t required) {
+		var code = required > (size_t)0xffffffffu ? 0xffffffffu : (uint32_t)required;
+		return self.fail(LAUNCH_STAGE_CAPACITY, LAUNCH_DOMAIN_VALIDATION, code);
+	}
+
+	/// Raises the ownership state; it never goes back down.
+	public void retain(Ownership ownership) {
+		if ((int)ownership > (int)self.ownership) { self.ownership = ownership; }
+	}
+
+	public bool poisoned() { return self.ownership == OWNERSHIP_POISONED; }
+
+	/// Copies another record's failure, if this one has none, and its ownership.
+	public void absorb(LaunchError other) {
+		if (other.failed()) { self.fail(other.stage, other.domain, other.code); }
+		self.retain(other.ownership);
+	}
+}

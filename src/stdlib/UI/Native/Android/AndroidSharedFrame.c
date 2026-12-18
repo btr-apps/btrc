@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware — imports shared frames as AHardwareBuffer into the window through JNI and the NDK; it implements the shared Shim C ABI (../Shim) over Android views through JNI; a btrc provider needs the Shim API split into per-OS btrc providers plus Java projection support for class hierarchy, nested listener interfaces and running btrc on the main Looper thread, none of which exist yet (btrc#420). */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif

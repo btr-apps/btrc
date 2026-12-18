@@ -1,35 +1,75 @@
 //! Material view for `web-wasm32`: a `<div>` whose CSS `backdrop-filter` blurs what the page paints behind it.
 
 import Library.Core.Math;
-import Library.Core.Text.Strings;
+import Library.Core.Collections.Vector;
+import Library.Interop.Web.JSRef;
 import Library.Interop.Callback;
 import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.IGPUView;
 import Library.UI.Native.IMaterialView;
 import Library.UI.Native.IStack;
+import Library.UI.Native.Web.WebCompositePage;
 import Library.UI.Native.Web.WebGPUCanvas;
 import Library.UI.Native.Web.WebView;
 
-/// Browser `<div>` implementing `IMaterialView` with CSS `backdrop-filter`
-/// (see `WebDomMaterial.h`). It takes no pointer input. The page paints the
-/// views attached after it over it, so a WebGPU canvas there must present
-/// with premultiplied alpha (`MaterialView.showThrough`).
+/// Browser `<div>` implementing `IMaterialView` with CSS `backdrop-filter`.
+/// It takes no pointer input. The page paints the views attached after it
+/// over it, so a WebGPU canvas there must present with premultiplied alpha
+/// (`MaterialView.showThrough`).
 class WebMaterialView extends WebDomView implements IMaterialView {
+	private class bool _checked = false;
+	private class string? _limitation = null;
+
 	private MaterialViewKind _kind;
+	private double _blur;
+	private int _red = 0;
+	private int _green = 0;
+	private int _blue = 0;
+	private int _alpha = 0;
+	private double _radius = 0.0;
 
 	/// Creates the material `<div>` for `kind`. Throws when the page cannot
 	/// make it.
 	public WebMaterialView(MaterialViewKind kind) {
+		int index = (int)kind;
+		if (index < 0 || index > 4) { throw "Unknown material kind"; }
 		self._kind = kind;
-		self.adoptElement(btrcWebDomMaterialCreate((int)kind));
+		// The blur for each kind in CSS pixels: window, sidebar, bar, popover, sheet.
+		Vector<double> blurs = [30.0, 24.0, 20.0, 28.0, 30.0];
+		self._blur = blurs.get(index);
+		self.adoptElement(WebCompositePage.shared().create("div"));
+		self.apply();
 	}
 
-	/// Why the page cannot show materials, or null when it can.
+	/// Why the page cannot show materials, or null when it can. The browser
+	/// is asked once.
 	class string? limitation() {
-		const char* reason = btrcWebDomMaterialLimitation();
-		if (reason == null) { return null; }
-		return Strings.copy((char*)reason);
+		if (!WebMaterialView._checked) {
+			WebMaterialView._checked = true;
+			WebMaterialView._limitation = WebMaterialView.supported() ? null : "the browser does not support CSS backdrop-filter";
+		}
+		return WebMaterialView._limitation;
+	}
+
+	private class bool supported() {
+		var css = JSRef.global().get("CSS");
+		if (css == null || !css.has("supports")) { return false; }
+		return css.call("supports").text("backdrop-filter").text("blur(1px)").asFlag()
+			|| css.call("supports").text("-webkit-backdrop-filter").text("blur(1px)").asFlag();
+	}
+
+	/* Writes the blur, tint and corners into the element's style. */
+	private void apply() {
+		var node = WebCompositePage.shared().node(self.elementId());
+		var style = node.require("style");
+		string filter = f"blur({self._blur}px) saturate(180%)";
+		style.setText("backdropFilter", filter);
+		style.setText("webkitBackdropFilter", filter);
+		style.setText("backgroundColor", f"rgba({self._red},{self._green},{self._blue},{(double)self._alpha / 255.0})");
+		style.setText("borderRadius", f"{self._radius}px");
+		style.setText("pointerEvents", "none");
+		node.require("dataset").setText("btrcMaterial", "1");
 	}
 
 	/// The kind the view was made for.
@@ -42,7 +82,11 @@ class WebMaterialView extends WebDomView implements IMaterialView {
 	/// applies the tint itself.
 	public bool setTint(double red, double green, double blue, double alpha) {
 		self.requireOpen();
-		btrcWebDomMaterialSetTint(self.elementId(), WebMaterialView.byte(red), WebMaterialView.byte(green), WebMaterialView.byte(blue), WebMaterialView.byte(alpha));
+		self._red = WebMaterialView.byte(red);
+		self._green = WebMaterialView.byte(green);
+		self._blue = WebMaterialView.byte(blue);
+		self._alpha = WebMaterialView.byte(alpha);
+		self.apply();
 		return true;
 	}
 
@@ -50,7 +94,8 @@ class WebMaterialView extends WebDomView implements IMaterialView {
 	public void setCornerRadius(double radius) {
 		self.requireOpen();
 		if (!Math.isFinite(radius) || radius < 0.0 || radius > 4096.0) { throw "Invalid material corner radius"; }
-		btrcWebDomMaterialSetCornerRadius(self.elementId(), radius);
+		self._radius = radius;
+		self.apply();
 	}
 
 	private class int byte(double value) {
@@ -59,11 +104,8 @@ class WebMaterialView extends WebDomView implements IMaterialView {
 		return (int)Math.roundDouble(value * 255.0);
 	}
 
-	/// Forgets the material before the `<div>` goes.
-	public void closeSubtree() {
-		if (self.isOpen()) { btrcWebDomMaterialRelease(self.elementId()); }
-		self.closeOwnElement();
-	}
+	/// Removes the `<div>`.
+	public void closeSubtree() { self.closeOwnElement(); }
 
 	/// Closes a detached view. A view still in a container is closed with it.
 	public CallbackCancellation close() {

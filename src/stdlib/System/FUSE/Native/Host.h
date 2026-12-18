@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the request queue shared by ProjectedFS callbacks and the step thread, plus the BtrcFSDirEntry row the FSKit module still compiles against. */
 #ifndef BTRC_USERSPACE_HOST_H
 #define BTRC_USERSPACE_HOST_H
 #include "Requests.h"

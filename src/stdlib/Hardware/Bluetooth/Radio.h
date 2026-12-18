@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the Apple radio entry points Apple/Radio.m implements for Native/BluetoothAdapterProvider.btrc. */
 #ifndef BTRC_BLUETOOTH_RADIO_H
 #define BTRC_BLUETOOTH_RADIO_H
 /* text returns malloc-owned UTF-8. Property names belong to BluetoothAdapter. */

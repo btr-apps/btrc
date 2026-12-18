@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 /* The Qt toolkit's windows and its event queue.
  *
  * Qt's events are flattened into one queue of plain events. BTRC polls it

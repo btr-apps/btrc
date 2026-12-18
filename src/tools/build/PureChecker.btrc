@@ -10,6 +10,7 @@ import Library.Core.Text.Glob;
 import Library.Crypto.Hash.SHA256;
 import Library.System.FileSystem;
 
+import ./DependencyAudit.btrc;
 import ./WorkspaceManifest.btrc;
 
 /// Structured result of running pure-BTRC, package-layering, and class-LOC checks.
@@ -57,7 +58,23 @@ class SourcePolicy {
 		if (snapshot.finish() != expected) {
 			report.violations.push("SDK native source changed. Review the runtime or platform boundary before updating native_source_hash.");
 		}
+		SourcePolicy.auditSdk(manifest.rootDir, paths, report);
 		return [];
+	}
+
+	/// Requires a `btrc-native-justification:` first comment on every SDK
+	/// native file, and audits the SDK's dynamic loads and manifests against
+	/// the first-party library allowlist.
+	///
+	/// @param paths native files relative to `root`, all under `src`
+	class void auditSdk(string root, Vector<string> paths, PureCheckReport report) {
+		Vector<string> native = [];
+		for path in paths {
+			if (path.startsWith("src/")) { native.push(path.substring(4, path.length - 4)); }
+		}
+		DependencyAudit audit = DependencyAudit(PathTools.join(root, "src"));
+		audit.checkSdk(native);
+		for violation in audit.violations { report.violations.push(f"src/{violation}"); }
 	}
 
 	private class void checkPackage(string root, string rel, PureCheckReport report) {

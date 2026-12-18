@@ -1,3 +1,6 @@
+/* btrc-native-justification: abi — the AAudio policy in C lists devices through
+ * AudioManager over raw JNI because the shared Native audio core calls it from
+ * C; it moves to the Java projection with an Android btrc provider (#420). */
 #include "AudioManager.h"
 #include "AAudioPrivate.h"
 #include <pthread.h>

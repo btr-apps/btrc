@@ -1,0 +1,43 @@
+//! Callbacks the collector installs on the current thread. Calling through
+//! a slot keeps the graph collector out of programs that never construct a
+//! managed object, and keeps an unfinished drain out of the release path.
+
+struct BtrcArcThreadCallbacks {
+	CallbackRef<fn() -> void>? abandonDrain;
+	CallbackRef<fn(int, int, int) -> void>? retireCleanup;
+};
+
+ThreadLocal<struct BtrcArcThreadCallbacks> btrcArcThreadCallbacks;
+
+// Abandoned constructions wait for this drain. Clear the slot before
+// taking the queue so a drain that abandons again reinstalls it.
+@noThrow
+void thread_set_abandon_drain(CallbackRef<fn() -> void>? drain) {
+	btrcArcThreadCallbacks.value.abandonDrain = drain;
+}
+
+@noThrow
+void thread_abandon_drain() {
+	CallbackRef<fn() -> void>? drain = btrcArcThreadCallbacks.value.abandonDrain;
+	if (drain != null) { drain(); }
+}
+
+// A drain that ran out of budget parks itself here. Thread exit resumes it
+// with cycles forced, no budget and the retired queue included.
+@noThrow
+void thread_set_retire_cleanup(CallbackRef<fn(int, int, int) -> void>? cleanup) {
+	btrcArcThreadCallbacks.value.retireCleanup = cleanup;
+}
+
+@noThrow
+void thread_retire_cleanup(int forceCycles, int budgetUs, int includeRetired) {
+	CallbackRef<fn(int, int, int) -> void>? cleanup = btrcArcThreadCallbacks.value.retireCleanup;
+	if (cleanup != null) { cleanup(forceCycles, budgetUs, includeRetired); }
+}
+
+// Thread exit must finish either kind of parked work before it releases
+// the thread's queues.
+@noThrow
+bool thread_has_arc_callbacks() {
+	return btrcArcThreadCallbacks.value.abandonDrain != null || btrcArcThreadCallbacks.value.retireCleanup != null;
+}

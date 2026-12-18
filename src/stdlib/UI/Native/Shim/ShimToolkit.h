@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the shim's C contract, which every platform toolkit implements and the BTRC providers bind. */
 #ifndef BTRC_SHIM_TOOLKIT_H
 #define BTRC_SHIM_TOOLKIT_H
 /* The provider table a shim toolkit implements (docs/design/native-and-themed-ui.md,

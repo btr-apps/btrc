@@ -7,7 +7,9 @@ import Library.UI.Native.MacOS.MacOSView;
 import Library.UI.Native.MacOS.MacOSImageHandle;
 
 /* Native artwork presentation. Decode once when the source changes; resizing
- * does not re-encode it or create a new control. Aspect ratio is preserved. */
+ * does not re-encode it or create a new control. Aspect ratio is preserved.
+ * A source rectangle shows part of the image through a Core Animation layer
+ * over the control, fitted to its bounds whenever the view is arranged. */
 class MacOSImageView implements IImageView, IMacOSView {
 	private NSImageView? _imageView;
 	private MacOSView _view;
@@ -16,10 +18,12 @@ class MacOSImageView implements IImageView, IMacOSView {
 	private double _sourceY = 0.0;
 	private double _sourceW = 1.0;
 	private double _sourceH = 1.0;
+	private NSImage? _source = null;
+	private CALayer? _crop = null;
 
 	public MacOSImageView() {
 		if (!NSThread.isMainThread()) { throw "Native images require the main thread"; }
-		var view = NSImageView.btrcImageView();
+		var view = NSImageView.new();
 		if (view == null) { throw "Cannot create native image view"; }
 		self._imageView = view;
 		self._view = MacOSView(view);
@@ -44,7 +48,65 @@ class MacOSImageView implements IImageView, IMacOSView {
 
 	public double fittingHeight() { return self._view.fittingHeight(); }
 
-	public void arrange(double x, double y, double width, double height) { self._view.arrange(x, y, width, height); }
+	public void arrange(double x, double y, double width, double height) {
+		self._view.arrange(x, y, width, height);
+		var view = self._imageView;
+		if (self._hasSourceRect && view != null) { self.syncCrop(view); }
+	}
+
+	/* Shows `image`, whole or cropped. */
+	private void show(NSImageView view, NSImage? image) {
+		self._source = image;
+		if (!self._hasSourceRect) {
+			view.setImage(image);
+			return;
+		}
+		view.setImage(null);
+		self.syncCrop(view);
+	}
+
+	/* Fits the selected part of the source inside the view, centred, with
+	 * its aspect ratio kept. Source coordinates run from the top left. */
+	private void syncCrop(NSImageView view) {
+		var image = self._source;
+		var crop = self._crop;
+		if (!self._hasSourceRect || image == null) {
+			if (crop != null) {
+				CATransaction.begin();
+				CATransaction.setDisableActions(true);
+				crop.setHidden(true);
+				crop.setContents(null);
+				CATransaction.commit();
+			}
+			return;
+		}
+		NSView host = view;
+		host.setWantsLayer(true);
+		var hostLayer = host.layer();
+		if (hostLayer == null) { return; }
+		var layer = crop ?? MacOSImageView.cropLayer(hostLayer);
+		self._crop = layer;
+		var bounds = host.bounds();
+		var size = image.size();
+		double w = size.width * self._sourceW;
+		double h = size.height * self._sourceH;
+		CATransaction.begin();
+		CATransaction.setDisableActions(true);
+		layer.setContents(image);
+		bool visible = w > 0.0 && h > 0.0 && bounds.size.width > 0.0 && bounds.size.height > 0.0;
+		if (visible) {
+			double scaleX = bounds.size.width / w;
+			double scaleY = bounds.size.height / h;
+			double fit = scaleX < scaleY ? scaleX : scaleY;
+			CGRect frame = {{(bounds.size.width - w * fit) * 0.5, (bounds.size.height - h * fit) * 0.5}, {w * fit, h * fit}};
+			double top = layer.contentsAreFlipped() ? self._sourceY : 1.0 - self._sourceY - self._sourceH;
+			CGRect part = {{self._sourceX, top}, {self._sourceW, self._sourceH}};
+			layer.setFrame(frame);
+			layer.setContentsRect(part);
+		}
+		layer.setHidden(!visible);
+		CATransaction.commit();
+	}
 
 	public bool isVisible() { return self._view.isVisible(); }
 
@@ -76,23 +138,33 @@ class MacOSImageView implements IImageView, IMacOSView {
 
 	public CallbackCancellation pollClose() { return self._view.pollClose(); }
 
+	private class CALayer cropLayer(CALayer host) {
+		var layer = CALayer.new();
+		layer.setContentsGravity(kCAGravityResize);
+		layer.setMagnificationFilter(kCAFilterLinear);
+		layer.setMinificationFilter(kCAFilterLinear);
+		layer.setMasksToBounds(true);
+		host.addSublayer(layer);
+		return layer;
+	}
+
 	public void setImage(Image? pixels, int maximumPixels = 16777216) {
 		self.nativeView();
 		var view = self._imageView;
 		if (view == null) { throw "Native image view is closed"; }
-		if (pixels == null) { view.setImage(null); return; }
+		if (pixels == null) { self.show(view, null); return; }
 		ImagePublication.requireSize(pixels.width, pixels.height, maximumPixels);
-		view.setImage(MacOSImageHandle.nativeImageOf(pixels));
+		self.show(view, MacOSImageHandle.nativeImageOf(pixels));
 	}
 
 	public void setImageHandle(IImageHandle? handle) {
 		self.nativeView();
 		var view = self._imageView;
 		if (view == null) { throw "Native image view is closed"; }
-		if (handle == null) { view.setImage(null); return; }
+		if (handle == null) { self.show(view, null); return; }
 		IMacOSImageHandle? native = (IMacOSImageHandle?)handle;
 		if (native == null) { throw "Native image view requires a macOS image handle"; }
-		view.setImage(native.nativeImage());
+		self.show(view, native.nativeImage());
 	}
 
 	public void setSourceRect(double x, double y, double width, double height) {
@@ -111,7 +183,8 @@ class MacOSImageView implements IImageView, IMacOSView {
 		self._sourceY = y;
 		self._sourceW = clampedW;
 		self._sourceH = clampedH;
-		view.btrcSetSourceRectX(x, y, clampedW, clampedH);
+		view.setImage(null);
+		self.syncCrop(view);
 	}
 
 	public void clearSourceRect() {
@@ -124,8 +197,17 @@ class MacOSImageView implements IImageView, IMacOSView {
 		self._sourceY = 0.0;
 		self._sourceW = 1.0;
 		self._sourceH = 1.0;
-		view.btrcClearSourceRect();
+		self.syncCrop(view);
+		view.setImage(self._source);
 	}
 
-	public CallbackCancellation close() { var state = self._view.close(); self._imageView = null; return state; }
+	public CallbackCancellation close() {
+		var crop = self._crop;
+		self._crop = null;
+		if (crop != null) { crop.removeFromSuperlayer(); }
+		var state = self._view.close();
+		self._imageView = null;
+		self._source = null;
+		return state;
+	}
 }

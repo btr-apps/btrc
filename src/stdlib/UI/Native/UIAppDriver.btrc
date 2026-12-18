@@ -515,13 +515,7 @@ class UIAppDriver {
 			return true;
 		}
 		UIAppDriver._webActive = false;
-#if defined(__APPLE__) && TARGET_OS_OSX
-		if (!btrcDriverStart(socketPath, UIAppDriver.wakeFromNative)) {
-			UIAppDriver._host = null;
-			return false;
-		}
-		return true;
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 		UIAppDriver._webActive = true;
 		return true;
 #else
@@ -549,9 +543,7 @@ class UIAppDriver {
 	/// Stops the driver listener thread, unlinks the socket path, and detaches the host.
 	class void stop() {
 		UIAppDriver._webActive = false;
-#if defined(__APPLE__) && TARGET_OS_OSX
-		btrcDriverStop();
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 		UIAppDriver._webActive = false;
 #else
 		btrcShimDriverStop();
@@ -573,9 +565,7 @@ class UIAppDriver {
 	/// @returns true while the driver listener is active
 	class bool isRunning() {
 		if (UIAppDriver._webActive) { return true; }
-#if defined(__APPLE__) && TARGET_OS_OSX
-		return btrcDriverIsRunning();
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 		return false;
 #else
 		return btrcShimDriverIsRunning();
@@ -632,9 +622,7 @@ class UIAppDriver {
 	/// @param jsonResponse serialized JSON reply line
 	class void completeJson(string jsonResponse) {
 		if (UIAppDriver._webActive) { return; }
-#if defined(__APPLE__) && TARGET_OS_OSX
-		btrcDriverCompleteResponse(jsonResponse);
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 		return;
 #else
 		btrcShimDriverCompleteResponse(jsonResponse);
@@ -653,11 +641,7 @@ class UIAppDriver {
 		if (native != null) {
 			return native.injectPointer(windowIndex, action, button, x, y, clickCount, modifiers, timestampSec);
 		}
-#if defined(__APPLE__) && TARGET_OS_OSX
-		return btrcDriverInjectPointer(windowIndex, action, button, x, y, clickCount, modifiers, timestampSec);
-#else
 		return false;
-#endif
 	}
 
 	/// Injects one low-level trackpad scroll sample into the live native window.
@@ -666,11 +650,7 @@ class UIAppDriver {
 		if (native != null) {
 			return native.injectScroll(windowIndex, x, y, deltaX, deltaY, precise, phase, momentumPhase, modifiers, timestampSec);
 		}
-#if defined(__APPLE__) && TARGET_OS_OSX
-		return btrcDriverInjectScroll(windowIndex, x, y, deltaX, deltaY, precise, phase, momentumPhase, modifiers, timestampSec);
-#else
 		return false;
-#endif
 	}
 
 	/// Injects one low-level magnification gesture sample into the live native window.
@@ -679,11 +659,7 @@ class UIAppDriver {
 		if (native != null) {
 			return native.injectMagnify(windowIndex, x, y, magnification, phase, modifiers, timestampSec);
 		}
-#if defined(__APPLE__) && TARGET_OS_OSX
-		return btrcDriverInjectMagnify(windowIndex, x, y, magnification, phase, modifiers, timestampSec);
-#else
 		return false;
-#endif
 	}
 
 	/// Injects one two-finger indirect trackpad touch frame into the live native window.
@@ -692,19 +668,13 @@ class UIAppDriver {
 		if (native != null) {
 			return native.injectTwoFingerTouch(windowIndex, x, y, touchPhase, id1, normX1, normY1, id2, normX2, normY2, surfaceWidth, surfaceHeight, modifiers, timestampSec);
 		}
-#if defined(__APPLE__) && TARGET_OS_OSX
-		return btrcDriverInjectTwoFingerTouch(windowIndex, x, y, touchPhase, id1, normX1, normY1, id2, normX2, normY2, surfaceWidth, surfaceHeight, modifiers, timestampSec);
-#else
 		return false;
-#endif
 	}
 
 	private class double monotonicNowSec() {
 		var native = UIAppDriver.nativeHost();
 		if (native != null) { return native.monotonicSeconds(); }
-#if defined(__APPLE__) && TARGET_OS_OSX
-		return btrcDriverMonotonicSeconds();
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 		return 0.0;
 #else
 		return btrcShimDriverMonotonicSeconds();
@@ -712,9 +682,7 @@ class UIAppDriver {
 	}
 
 	private class int processPid() {
-#if defined(__APPLE__) && TARGET_OS_OSX
-		return btrcTelemetryProcessId();
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 		return 1;
 #else
 		return btrcShimTelemetryProcessId();
@@ -806,22 +774,9 @@ class UIAppDriver {
 			reply.set("windows", windows.isError() ? JSONValue.makeArray() : windows);
 			return reply.stringify();
 		}
-		/* AppKit emits one complete escaped JSON array or fails the
-		 * snapshot. Wrap it once without rebuilding the tree on the UI thread. */
-		string snapshot = "[]";
-#if defined(__APPLE__) && TARGET_OS_OSX
-		var buffer = btrcDriverInspectWindowsJson();
-		if (buffer != null) {
-			try {
-				snapshot = Strings.copy((char*)btrcTelemetryBufferText(buffer));
-			} finally {
-				btrcTelemetryBufferRelease(buffer);
-			}
-		}
-#endif
-		if (snapshot.isEmpty()) { snapshot = "[]"; }
+		/* Only a native host can describe its views. */
 		string idField = hasId ? f"\"id\":{reqId}," : "";
-		return f"{{{idField}\"ok\":true,\"windows\":{snapshot}}}";
+		return f"{{{idField}\"ok\":true,\"windows\":[]}}";
 	}
 
 	/// Executes one synchronous or asynchronous JSON-RPC command on the UI thread.
@@ -931,10 +886,6 @@ class UIAppDriver {
 			var native = UIAppDriver.nativeHost();
 			if (native != null) {
 				consumed = native.injectKey(winIdx, keyName, mods, text);
-			} else {
-#if defined(__APPLE__) && TARGET_OS_OSX
-				consumed = btrcDriverInjectKey(winIdx, keyName, mods, text);
-#endif
 			}
 			var reply = UIAppDriver.makeOkReply(reqId, hasId);
 			reply.set("key", JSONValue.makeString(keyName));
@@ -974,10 +925,7 @@ class UIAppDriver {
 				captured = host.captureWindow(idx, layers);
 				if (captured != null && !captured.isEmpty() && captured.data != null) {
 					if (asyncAllowed && !UIAppDriver._webActive) {
-#if defined(__APPLE__) && TARGET_OS_OSX
-						btrcDriverCompleteScreenshotResponse(reqId, hasId, path, captured.data, captured.width, captured.height);
-						asyncDispatched = true;
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 						/* Web encodes synchronously below. */
 #else
 						btrcShimDriverCompleteScreenshotResponse(reqId, hasId, path, captured.data, captured.width, captured.height);
@@ -1266,28 +1214,7 @@ class UIAppDriver {
 
 	/// Dequeues and dispatches the pending JSON-RPC command from the driver socket on the UI thread.
 	class void servicePending() {
-#if defined(__APPLE__) && TARGET_OS_OSX
-		var buffer = btrcDriverTakePendingRequest();
-		if (buffer == null) { return; }
-		string request = "";
-		try {
-			request = Strings.copy((char*)btrcTelemetryBufferText(buffer));
-		} finally {
-			btrcTelemetryBufferRelease(buffer);
-		}
-		if (request.isEmpty()) {
-			UIAppDriver.completeJson("{\"ok\":false,\"error\":\"empty request\"}");
-			return;
-		}
-		try {
-			string reply = UIAppDriver.executeJsonCommand(request, true);
-			if (!reply.isEmpty()) {
-				UIAppDriver.completeJson(reply);
-			}
-		} catch (string error) {
-			UIAppDriver.completeJson(UIAppDriver.makeErrorReply(0, false, error));
-		}
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 		return;
 #else
 		var buffer = btrcShimDriverTakePendingRequest();

@@ -5,6 +5,7 @@ import Library.UI.Native.ContextInteraction;
 import Library.UI.Native.IView;
 import Library.UI.Native.UIWatchdog;
 import Library.UI.Native.MacOS.AppKitEvents;
+import Library.UI.Native.MacOS.AppKitTouches;
 import Library.UI.Native.MacOS.MacOSRunLoop;
 import Library.UI.Native.MacOS.MacOSViewState;
 
@@ -207,7 +208,7 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 	private IViewMagnifyHandler? _magnify;
 	private IViewTouchHandler? _touch;
 	private IViewContextActionHandler? _contextAction;
-	private BTRCTouchTracker? _touches;
+	private AppKitTouchTracker? _touches;
 	private Vector<AppTouch> _activeTouches = [];
 	private double _touchWidth = 0.0;
 	private double _touchHeight = 0.0;
@@ -248,8 +249,7 @@ class MacOSViewInput implements IAppKitEventMonitor, ICallbackRegistration, IMac
 			/* Trackpad touches reach a view that allows indirect touches as
 			 * gesture events; the tracker numbers them. */
 			mask = NSEventMaskGesture | NSEventMaskBeginGesture | NSEventMaskEndGesture;
-			var touches = BTRCTouchTracker.tracker();
-			if (touches == null) { throw "Cannot create native touch tracker"; }
+			var touches = AppKitTouchTracker();
 			touches.attachToView(view);
 			self._touches = touches;
 		}

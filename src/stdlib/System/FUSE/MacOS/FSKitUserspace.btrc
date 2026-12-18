@@ -1,0 +1,642 @@
+/* Userspace filesystems on macOS, served to the BTRC FSKit module.
+ *
+ * The host writes a private session record (MacOS/Session.h,
+ * BtrcFSKitResource) and asks /sbin/mount to mount it. The module reads the
+ * record, and for each FSKit operation connects to the host's loopback
+ * listener, proves it holds the session secret, and sends one request
+ * (BtrcFSKitRequest plus names and data). The host answers on the same
+ * connection (BtrcFSKitReply plus data). Everything runs on the thread that
+ * calls `step`: mounting and unmounting run /sbin/mount and /sbin/umount as
+ * child processes while that thread keeps answering the module. */
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Map;
+import Library.Core.Collections.Vector;
+import Library.Crypto.Primitives.ConstantTime;
+import Library.Crypto.Primitives.HKDF;
+import Library.Crypto.Primitives.SystemRandom;
+import Library.Net.Sockets.IPv4Address;
+import Library.Net.Sockets.TCPListener;
+import Library.Net.Sockets.TCPStream;
+import Library.System.FileSystem.FileSystem;
+import Library.System.FileSystem.IO;
+import Library.System.Process.ChildProcess;
+import Library.System.Process.Command;
+import Library.System.Process.Process;
+import Library.System.FUSE.IUserspaceFileSystem;
+import Library.System.FUSE.UserspaceRequest;
+
+/* Wire sizes, from MacOS/Session.h and Native/Requests.h on the 64-bit
+ * little-endian Macs both ends run on. */
+const int FSKIT_WIRE_RESOURCE = 188;
+const int FSKIT_WIRE_REQUEST = 176;
+const int FSKIT_WIRE_REPLY = 192;
+const int FSKIT_WIRE_ROW = 1048;
+const int FSKIT_WIRE_MAX_DATA = 1048576;
+const int FSKIT_WIRE_MAX_NAME = 1024;
+const int FSKIT_WIRE_DETACH = 100;
+/* How long one exchange with the module may take. */
+const int FSKIT_WIRE_DEADLINE = 5000;
+
+/* Request operations, in Native/Requests.h order. */
+const int FSKIT_LOOKUP = 0;
+const int FSKIT_FORGET = 1;
+const int FSKIT_ATTRIBUTES = 2;
+const int FSKIT_OPEN = 3;
+const int FSKIT_READ = 4;
+const int FSKIT_CLOSE = 5;
+const int FSKIT_OPEN_DIR = 6;
+const int FSKIT_LIST = 7;
+const int FSKIT_CLOSE_DIR = 8;
+const int FSKIT_STATISTICS = 9;
+const int FSKIT_WRITE = 10;
+const int FSKIT_CREATE = 11;
+const int FSKIT_MKDIR = 12;
+const int FSKIT_REMOVE = 13;
+const int FSKIT_RMDIR = 14;
+const int FSKIT_RENAME = 15;
+const int FSKIT_CHANGE = 16;
+const int FSKIT_LINK = 17;
+const int FSKIT_SYMLINK = 18;
+const int FSKIT_READLINK = 19;
+const int FSKIT_SYNC = 20;
+const int FSKIT_ALLOCATE = 21;
+const int FSKIT_GET_XATTR = 22;
+const int FSKIT_LIST_XATTR = 23;
+const int FSKIT_SET_XATTR = 24;
+const int FSKIT_REMOVE_XATTR = 25;
+const int FSKIT_SEEK = 26;
+
+/// Little-endian field writes into a fixed record.
+class FSKitRecord {
+	class void put32(Bytes record, int at, long value) {
+		for (int i = 0; i < 4; i++) { record.set(at + i, (int)((value >> (8 * i)) & 255L)); }
+	}
+
+	class void put64(Bytes record, int at, long value) {
+		for (int i = 0; i < 8; i++) { record.set(at + i, (int)((value >> (8 * i)) & 255L)); }
+	}
+
+	/* BtrcFSAttributes: ten longs, then kind, permissions, links, user, group
+	 * and block size. */
+	class void attributes(Bytes record, int at, UserspaceAttributes from) {
+		FSKitRecord.put64(record, at, from.number);
+		FSKitRecord.put64(record, at + 8, from.size);
+		FSKitRecord.put64(record, at + 16, from.blocks);
+		FSKitRecord.put64(record, at + 24, from.device);
+		FSKitRecord.put64(record, at + 32, from.accessed);
+		FSKitRecord.put64(record, at + 40, from.accessedNanoseconds);
+		FSKitRecord.put64(record, at + 48, from.modified);
+		FSKitRecord.put64(record, at + 56, from.modifiedNanoseconds);
+		FSKitRecord.put64(record, at + 64, from.changed);
+		FSKitRecord.put64(record, at + 72, from.changedNanoseconds);
+		FSKitRecord.put32(record, at + 80, (long)(int)from.kind);
+		FSKitRecord.put32(record, at + 84, (long)from.permissions);
+		FSKitRecord.put32(record, at + 88, (long)from.links);
+		FSKitRecord.put32(record, at + 92, (long)from.user);
+		FSKitRecord.put32(record, at + 96, (long)from.group);
+		FSKitRecord.put32(record, at + 100, (long)from.blockSize);
+	}
+
+	/* The first string after `key` in a property list, or "". */
+	class string valueAfter(string text, string key, int from) {
+		int at = FSKitRecord.indexFrom(text, key, from);
+		if (at < 0) { return ""; }
+		int open = FSKitRecord.indexFrom(text, "<string>", at + key.length);
+		if (open < 0) { return ""; }
+		int start = open + 8;
+		int close = FSKitRecord.indexFrom(text, "</string>", start);
+		return close < 0 ? "" : text.substring(start, close - start);
+	}
+
+	class int indexFrom(string text, string needle, int start) {
+		if (start < 0 || start >= text.length) { return -1; }
+		return text.find(needle, start);
+	}
+
+	class string escaped(string text) { return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"); }
+
+	/* A whole-disk node such as /dev/disk7. */
+	class bool diskDevice(string path) {
+		if (!path.startsWith("/dev/disk") || path.length == 9) { return false; }
+		for (int i = 9; i < path.length; i++) {
+			if (path[i] < '0' || path[i] > '9') { return false; }
+		}
+		return true;
+	}
+}
+
+class FSKitUserspace implements IUserspaceMount, IUserspaceChannel {
+	private IUserspaceFileSystem files;
+	private IUserspaceWriter? writer = null;
+	private IUserspaceLinker? linker = null;
+	private IUserspaceAttributeStore? store = null;
+	private IUserspaceSeeker? seeker = null;
+	private TCPListener? listener = null;
+	private Bytes secret = Bytes();
+	private int features = 0;
+	private int user = -1;
+	private int group = -1;
+	private bool shared = false;
+	private string directory = "";
+	private string temporary = "";
+	private string source = "";
+	private string device = "";
+	private bool opened = false;
+	private bool mounted = false;
+	private bool closing = false;
+	private bool disconnected = false;
+	private long nextId = 1L;
+	/* Requests the filesystem has not answered yet: their connections. */
+	private Map<long, TCPStream> pending = {};
+
+	public FSKitUserspace(IUserspaceFileSystem files) {
+		self.files = files;
+		self.writer = (IUserspaceWriter?)files;
+		self.linker = (IUserspaceLinker?)files;
+		self.store = (IUserspaceAttributeStore?)files;
+		self.seeker = (IUserspaceSeeker?)files;
+	}
+
+	class bool supported() { return (btrcFSKitFeatures() & 1) != 0; }
+
+	public void mount(string directory, UserspaceOptions options) {
+		if (directory.isEmpty() || !Bytes.fromString(directory).isNulFreeUtf8() || !Bytes.fromString(options.name).isNulFreeUtf8()) { throw "Invalid filesystem mount path or name"; }
+		self.opened = true;
+		string? refused = self.start(directory, options);
+		if (refused == null) { refused = self.attach(); }
+		if (refused != null) {
+			self.release();
+			self.opened = false;
+			throw f"Cannot mount a filesystem at {directory}: {refused}";
+		}
+	}
+
+	/* Check the request, write the session record and listen for the
+	 * module. Why not, or null. */
+	private string? start(string directory, UserspaceOptions options) {
+		if (options.name.isEmpty() || options.name.length > 90) { return "Invalid argument"; }
+		self.features = btrcFSKitFeatures();
+		/* Before macOS 27 FSKit gives no caller credentials, so an owner-only
+		 * mount needs the kernel to check permissions. */
+		if (!options.kernelPermissions && !options.allowOthers && (self.features & 4) == 0) { return "Operation not supported"; }
+		if ((self.features & 1) == 0) { return "Operation not supported by device"; }
+		self.directory = FileSystem.realPath(directory);
+		if (self.directory.isEmpty()) { return "No such file or directory"; }
+		FileSnapshot? held = FileSystem.inspect(self.directory);
+		if (held == null) { return "No such file or directory"; }
+		if (held.kind() != FILE_DIRECTORY) { return "Not a directory"; }
+		self.shared = options.allowOthers;
+		self.user = options.user < 0 ? (int)getuid() : options.user;
+		self.group = options.group < 0 ? (int)getgid() : options.group;
+		TCPListener? opened = null;
+		try { opened = TCPListener.listen(IPv4Address.loopback(), 0); }
+		catch (string error) { return error; }
+		if (opened == null) { return "Cannot listen for the FSKit module"; }
+		TCPListener listener = opened;
+		self.listener = listener;
+		/* macOS 26 mounts a path resource; earlier releases need a block
+		 * device, so the record goes at the start of a raw disk image. */
+		bool block = (self.features & 2) == 0;
+		self.temporary = FileSystem.tempDir("btrc-fskit");
+		if (self.temporary.isEmpty()) { return "Cannot create a private session directory"; }
+		self.source = FileSystem.join(self.temporary, block ? "session.img" : "session");
+		Bytes record = self.resource(options, listener.port());
+		if (block) { record.resize(FSKIT_WIRE_MAX_DATA); }
+		bool written = FileSystem.writeAtomicBytesPrivate(self.source, record);
+		ConstantTime.wipeBytes(record);
+		if (!written) { return "Cannot write the session record"; }
+		return block ? self.attachImage() : null;
+	}
+
+	/* BtrcFSKitResource: magic, a random volume UUID, the session secret, the
+	 * listener's port in network order, the capability flags, the caller
+	 * identity and the volume name. */
+	private Bytes resource(UserspaceOptions options, int port) {
+		Bytes record = Bytes();
+		record.resetZeros(FSKIT_WIRE_RESOURCE);
+		Bytes magic = Bytes.fromString("BTRC-FSKIT-v1");
+		record.copyFrom(0, magic, 0, magic.length);
+		Bytes identity = SystemRandom.bytes(16);
+		identity.set(6, (identity.get(6) & 15) | 64);  /* version 4 */
+		identity.set(8, (identity.get(8) & 63) | 128);  /* RFC 4122 variant */
+		record.copyFrom(16, identity, 0, 16);
+		self.secret = SystemRandom.bytes(32);
+		record.copyFrom(32, self.secret, 0, 32);
+		record.set(64, (port >> 8) & 255);
+		record.set(65, port & 255);
+		FSKitRecord.put32(record, 68, self.writer != null ? 1L : 0L);
+		FSKitRecord.put32(record, 72, self.linker != null ? 1L : 0L);
+		FSKitRecord.put32(record, 76, self.store != null ? 1L : 0L);
+		FSKitRecord.put32(record, 80, options.allowOthers ? 1L : 0L);
+		FSKitRecord.put32(record, 84, (long)self.user);
+		FSKitRecord.put32(record, 88, (long)self.group);
+		FSKitRecord.put32(record, 92, options.kernelPermissions ? 1L : 0L);
+		Bytes name = Bytes.fromString(options.name);
+		record.copyFrom(96, name, 0, name.length);
+		return record;
+	}
+
+	/* Attach the session image as a raw disk without mounting it. */
+	private string? attachImage() {
+		ExecResult attached = Process.run("/usr/bin/hdiutil", ["attach", "-nomount", "-nobrowse", "-noverify", "-imagekey", "diskimage-class=CRawDiskImage", "-plist", self.source]);
+		if (attached.code != 0) { return "Input/output error"; }
+		int key = FSKitRecord.indexFrom(attached.out, "<key>dev-entry</key>", 0);
+		while (key >= 0) {
+			string entry = FSKitRecord.valueAfter(attached.out, "<key>dev-entry</key>", key);
+			if (FSKitRecord.diskDevice(entry)) {
+				self.device = entry;
+				return null;
+			}
+			key = FSKitRecord.indexFrom(attached.out, "<key>dev-entry</key>", key + 1);
+		}
+		return "Input/output error";
+	}
+
+	/* Mount the session while answering the module, which FSKit consults
+	 * before /sbin/mount returns. */
+	private string? attach() {
+		string flags = self.writer != null ? "nosuid,nodev,nobrowse" : "nosuid,nodev,nobrowse,rdonly";
+		string from = self.device.isEmpty() ? self.temporary : self.device;
+		BackgroundProcess mounting = Process.start("/sbin/mount", ["-t", "btrcfs", "-o", flags, from, self.directory], stdout=COMMAND_OUTPUT_SUPPRESS, stderr=COMMAND_OUTPUT_SUPPRESS, stdinMode=CHILD_STDIN_NULL);
+		self.serveWhile(mounting);
+		if (mounting.code() != 0 || !self.mountedHere()) { return "Input/output error"; }
+		self.mounted = true;
+		return null;
+	}
+
+	/* Whether a btrcfs volume is mounted on the directory. /sbin/mount lists
+	 * the kernel's mount table without asking any filesystem, so the module
+	 * is not consulted. FSKit chooses how the source is spelled, so only the
+	 * mount point and type are compared. */
+	private bool mountedHere() {
+		ExecResult listed = Process.run("/sbin/mount", [], stderr=COMMAND_OUTPUT_SUPPRESS);
+		if (listed.code != 0) { return false; }
+		string point = f" on {self.directory} (btrcfs";
+		for row in listed.out.split("\n") {
+			if (row.indexOf(point) >= 0) { return true; }
+		}
+		return false;
+	}
+
+	/* Unmount while answering the module, which sees the unmount and asks
+	 * the host to detach. Why it failed, or null. */
+	private string? unmount(bool force) {
+		if (!self.mounted) { return null; }
+		if (!self.mountedHere()) {
+			self.mounted = false;
+			return null;
+		}
+		Vector<string> arguments = [];
+		if (force) { arguments.push("-f"); }
+		arguments.push(self.directory);
+		BackgroundProcess unmounting = Process.start("/sbin/umount", arguments, stdout=COMMAND_OUTPUT_SUPPRESS, stderr=COMMAND_OUTPUT_SUPPRESS, stdinMode=CHILD_STDIN_NULL);
+		self.serveWhile(unmounting);
+		if (unmounting.code() == 0 || !self.mountedHere()) {
+			self.mounted = false;
+			return null;
+		}
+		return "Resource busy";
+	}
+
+	/* Detach the session image if it is still attached as this session's
+	 * disk. Why not, or null. */
+	private string? detachImage() {
+		if (self.device.isEmpty()) { return null; }
+		ExecResult info = Process.run("/usr/bin/hdiutil", ["info", "-plist"]);
+		if (info.code != 0) { return "Input/output error"; }
+		/* Each image's section runs from its image-path key to the next one. */
+		string key = "<key>image-path</key>";
+		string image = FSKitRecord.escaped(self.source);
+		string disk = f"<string>{self.device}</string>";
+		int at = FSKitRecord.indexFrom(info.out, key, 0);
+		while (at >= 0) {
+			int next = FSKitRecord.indexFrom(info.out, key, at + key.length);
+			int end = next < 0 ? info.out.length : next;
+			string section = info.out.substring(at, end - at);
+			if (FSKitRecord.valueAfter(section, key, 0) == image && section.indexOf(disk) >= 0) {
+				ExecResult detached = Process.run("/usr/bin/hdiutil", ["detach", self.device]);
+				if (detached.code != 0) { return "Input/output error"; }
+				break;
+			}
+			at = next;
+		}
+		self.device = "";
+		return null;
+	}
+
+	/* Stop serving: refuse what is still pending, force any remaining mount
+	 * off, close the listener and remove the session. Why not, or null. */
+	private string? release() {
+		self.closing = true;
+		for id, connection in self.pending {
+			connection.writeBytes(self.reply(ENOTCONN, Bytes(), 0), FSKIT_WIRE_DEADLINE);
+			connection.close();
+		}
+		self.pending.clear();
+		string? failure = self.unmount(true);
+		if (failure != null) { return failure; }
+		TCPListener? listener = self.listener;
+		if (listener != null) {
+			listener.close();
+			self.listener = null;
+		}
+		failure = self.detachImage();
+		if (failure != null) { return failure; }
+		if (!self.temporary.isEmpty()) {
+			FileSystem.removeRecursive(self.temporary);
+			self.temporary = "";
+		}
+		ConstantTime.wipeBytes(self.secret);
+		return null;
+	}
+
+	public bool isOpen() { return self.opened; }
+
+	public bool passthrough() { return false; }
+
+	/* Readable when the module is connecting with a request. */
+	public int handle() {
+		TCPListener? listener = self.listener;
+		return self.opened && listener != null ? listener.handle() : -1;
+	}
+
+	/* FSKit has no per-name invalidation. */
+	public void forgetName(long parent, string name) {
+		if (self.opened) { throw "Cannot invalidate filesystem entry: Operation not supported"; }
+	}
+
+	/* macOS 27 serves file data uncached, so there is nothing to drop;
+	 * earlier releases cache it out of reach. */
+	public void forgetContents(long node, long offset, long length) {
+		if (self.opened && ((self.features & 4) == 0 || offset < 0L)) { throw "Cannot invalidate filesystem contents: Operation not supported"; }
+	}
+
+	public void close() {
+		if (!self.opened) { return; }
+		string? failure = self.unmount(false);
+		if (failure == null) { failure = self.release(); }
+		if (failure != null) { throw f"Cannot unmount filesystem: {failure}"; }
+		self.opened = false;
+	}
+
+	public bool step() {
+		while (self.opened && !self.disconnected) {
+			if (self.serve(1000)) { return true; }
+		}
+		self.close();
+		return false;
+	}
+
+	private void serveWhile(BackgroundProcess child) {
+		while (child.running()) { self.serve(100); }
+	}
+
+	/* ---- the module's connections ---- */
+
+	private Bytes proof(Bytes client, Bytes server, int role) {
+		Bytes challenge = Bytes();
+		challenge.appendBytes(client);
+		challenge.appendBytes(server);
+		challenge.append(role);
+		HMAC mac = HMAC.fromBytes(false, self.secret);
+		mac.updateBytes(challenge);
+		return mac.finishBytes();
+	}
+
+	/* Both ends prove they hold the session secret without sending it, so
+	 * a process that took over the port after this host exited learns
+	 * nothing. The module speaks first. */
+	private bool authenticate(TCPStream connection) {
+		Bytes? client = connection.readExactBytes(32, FSKIT_WIRE_DEADLINE);
+		if (client == null) { return false; }
+		Bytes server = SystemRandom.bytes(32);
+		if (!connection.writeBytes(server, FSKIT_WIRE_DEADLINE)) { return false; }
+		if (!connection.writeBytes(self.proof(client, server, 'S'), FSKIT_WIRE_DEADLINE)) { return false; }
+		Bytes? answer = connection.readExactBytes(32, FSKIT_WIRE_DEADLINE);
+		return answer != null && ConstantTime.equalBytes(answer, self.proof(client, server, 'C'));
+	}
+
+	/* Take one connection and its request. True when the request went to the
+	 * filesystem. */
+	private bool serve(int timeoutMilliseconds) {
+		TCPListener? listener = self.listener;
+		if (listener == null) { return false; }
+		TCPStream? accepted = listener.accept(timeoutMilliseconds);
+		if (accepted == null) { return false; }
+		TCPStream connection = accepted;
+		if (!self.authenticate(connection)) {
+			connection.close();
+			return false;
+		}
+		Bytes? wire = connection.readExactBytes(FSKIT_WIRE_REQUEST, FSKIT_WIRE_DEADLINE);
+		if (wire == null) {
+			connection.close();
+			return false;
+		}
+		int operation = (int)wire.readU32LE(40);
+		int amount = (int)wire.readU32LE(52);
+		long nameSize = (long)wire.readU32LE(56);
+		long otherSize = (long)wire.readU32LE(60);
+		long dataSize = (long)wire.readU32LE(64);
+		bool valid = nameSize < (long)FSKIT_WIRE_MAX_NAME && otherSize < (long)FSKIT_WIRE_MAX_NAME && dataSize <= (long)FSKIT_WIRE_MAX_DATA && amount >= 0 && amount <= FSKIT_WIRE_MAX_DATA;
+		if (valid && (operation == FSKIT_WRITE || operation == FSKIT_SET_XATTR)) { valid = dataSize == (long)amount; }
+		Bytes? name = valid ? connection.readExactBytes((int)nameSize, FSKIT_WIRE_DEADLINE) : null;
+		Bytes? other = name != null ? connection.readExactBytes((int)otherSize, FSKIT_WIRE_DEADLINE) : null;
+		Bytes? data = other != null ? connection.readExactBytes((int)dataSize, FSKIT_WIRE_DEADLINE) : null;
+		if (name == null || other == null || data == null) {
+			connection.close();
+			return false;
+		}
+		if (operation == FSKIT_WIRE_DETACH) {
+			self.disconnected = true;
+			connection.writeBytes(self.reply(0, Bytes(), 0), FSKIT_WIRE_DEADLINE);
+			connection.close();
+			return false;
+		}
+		if (self.closing || self.nextId == 9223372036854775807L) {
+			connection.writeBytes(self.reply(self.closing ? ENOTCONN : EOVERFLOW, Bytes(), 0), FSKIT_WIRE_DEADLINE);
+			connection.close();
+			return false;
+		}
+		long id = self.nextId;
+		self.nextId++;
+		self.pending.put(id, connection);
+		self.dispatch(id, wire, name.toString(), other.toString(), data);
+		return true;
+	}
+
+	private void dispatch(long id, Bytes wire, string name, string other, Bytes data) {
+		long node = (long)wire.readU64LE(0);
+		long otherNode = (long)wire.readU64LE(8);
+		long handle = (long)wire.readU64LE(16);
+		long offset = (long)wire.readU64LE(24);
+		long count = (long)wire.readU64LE(32);
+		int operation = (int)wire.readU32LE(40);
+		int flags = (int)wire.readU32LE(44);
+		int mode = (int)wire.readU32LE(48);
+		int amount = (int)wire.readU32LE(52);
+		/* Without caller credentials, an owner-only mount reports its owner
+		 * and a shared one reports unknown ids. */
+		var answer = UserspaceAnswer(id, UserspaceCaller(self.shared ? -1 : self.user, self.shared ? -1 : self.group, -1), self);
+		var writer = self.writer;
+		var linker = self.linker;
+		var store = self.store;
+		var seeker = self.seeker;
+		if (operation == FSKIT_LOOKUP) { self.files.lookup(UserspaceEntryReply(answer), node, name); }
+		else if (operation == FSKIT_FORGET) { self.files.forget(node, count); UserspaceDoneReply(answer).done(); }
+		else if (operation == FSKIT_ATTRIBUTES) { self.files.attributes(UserspaceAttributesReply(answer), node, handle); }
+		else if (operation == FSKIT_OPEN) { self.files.open(UserspaceOpenReply(answer), node, flags); }
+		else if (operation == FSKIT_READ) { self.files.read(UserspaceDataReply(answer), node, handle, offset, amount); }
+		else if (operation == FSKIT_CLOSE) { self.files.close(UserspaceDoneReply(answer), node, handle); }
+		else if (operation == FSKIT_OPEN_DIR) { self.files.openDirectory(UserspaceOpenReply(answer), node); }
+		else if (operation == FSKIT_LIST) { self.files.list(UserspaceListReply(answer, FSKIT_WIRE_MAX_DATA, false), node, handle, offset); }
+		else if (operation == FSKIT_CLOSE_DIR) { self.files.closeDirectory(UserspaceDoneReply(answer), node, handle); }
+		else if (operation == FSKIT_STATISTICS) { self.files.statistics(UserspaceStatisticsReply(answer), node); }
+		else if (writer != null && operation == FSKIT_WRITE) { writer.write(UserspaceWriteReply(answer), node, handle, offset, data); }
+		else if (writer != null && operation == FSKIT_CREATE) { writer.create(UserspaceCreateReply(answer), node, name, mode, flags); }
+		else if (writer != null && operation == FSKIT_MKDIR) { writer.makeDirectory(UserspaceEntryReply(answer), node, name, mode); }
+		else if (writer != null && operation == FSKIT_REMOVE) { writer.remove(UserspaceDoneReply(answer), node, name); }
+		else if (writer != null && operation == FSKIT_RMDIR) { writer.removeDirectory(UserspaceDoneReply(answer), node, name); }
+		else if (writer != null && operation == FSKIT_RENAME) { writer.rename(UserspaceDoneReply(answer), node, name, otherNode, other, (flags & 1) != 0, (flags & 2) != 0); }
+		else if (writer != null && operation == FSKIT_CHANGE) {
+			/* The changed attributes ride in the request's BtrcFSAttributes,
+			 * which starts at byte 72; `flags` says which are set. */
+			var changes = UserspaceChanges();
+			changes.hasPermissions = (flags & 1) != 0;
+			changes.permissions = (int)wire.readU32LE(72 + 84);
+			changes.hasOwner = (flags & 2) != 0;
+			changes.user = (int)wire.readU32LE(72 + 92);
+			changes.group = (int)wire.readU32LE(72 + 96);
+			changes.hasSize = (flags & 4) != 0;
+			changes.size = (long)wire.readU64LE(72 + 8);
+			changes.hasAccessed = (flags & 8) != 0;
+			changes.accessed = (long)wire.readU64LE(72 + 32);
+			changes.accessedNanoseconds = (long)wire.readU64LE(72 + 40);
+			changes.hasModified = (flags & 16) != 0;
+			changes.modified = (long)wire.readU64LE(72 + 48);
+			changes.modifiedNanoseconds = (long)wire.readU64LE(72 + 56);
+			writer.change(UserspaceAttributesReply(answer), node, handle, changes);
+		}
+		else if (writer != null && operation == FSKIT_SYNC) { writer.synchronize(UserspaceDoneReply(answer), node, handle, flags != 0); }
+		else if (writer != null && operation == FSKIT_ALLOCATE) { writer.allocate(UserspaceDoneReply(answer), node, handle, flags, offset, count); }
+		else if (linker != null && operation == FSKIT_READLINK) { linker.readLink(UserspaceDataReply(answer), node); }
+		else if (linker != null && operation == FSKIT_SYMLINK) { linker.symbolicLink(UserspaceEntryReply(answer), node, name, other); }
+		else if (linker != null && operation == FSKIT_LINK) { linker.link(UserspaceEntryReply(answer), node, otherNode, name); }
+		else if (store != null && operation == FSKIT_GET_XATTR) { store.attribute(UserspaceDataReply(answer), UserspaceSizeReply(answer), node, name, amount); }
+		else if (store != null && operation == FSKIT_LIST_XATTR) { store.attributeNames(UserspaceDataReply(answer), UserspaceSizeReply(answer), node, amount); }
+		else if (store != null && operation == FSKIT_SET_XATTR) { store.setAttribute(UserspaceDoneReply(answer), node, name, data, flags); }
+		else if (store != null && operation == FSKIT_REMOVE_XATTR) { store.removeAttribute(UserspaceDoneReply(answer), node, name); }
+		else if (seeker != null && operation == FSKIT_SEEK) { seeker.seek(UserspaceOffsetReply(answer), node, handle, offset, flags != 0); }
+		else { answer.fail(UserspaceError.unsupported()); }
+	}
+
+	/* ---- answers ---- */
+
+	/* BtrcFSKitReply: the BtrcFSReply record, the error and the size of the
+	 * data that follows. An error sends no data. */
+	private Bytes reply(int error, Bytes record, int dataSize) {
+		Bytes message = Bytes();
+		message.resetZeros(FSKIT_WIRE_REPLY);
+		if (record.length > 0) { message.copyFrom(0, record, 0, record.length); }
+		FSKitRecord.put32(message, 184, (long)error);
+		FSKitRecord.put32(message, 188, error == 0 ? (long)dataSize : 0L);
+		return message;
+	}
+
+	/* A zeroed BtrcFSReply. */
+	private Bytes record() {
+		Bytes record = Bytes();
+		record.resetZeros(184);
+		return record;
+	}
+
+	private void finish(long id, int error, Bytes record, Bytes? data) {
+		if (!self.pending.has(id)) { return; }
+		TCPStream connection = self.pending.get(id);
+		self.pending.remove(id);
+		int size = data != null && error == 0 ? data.length : 0;
+		Bytes message = self.reply(error, record, size);
+		if (size > 0 && data != null) { message.appendBytes(data); }
+		connection.writeBytes(message, FSKIT_WIRE_DEADLINE);
+		connection.close();
+	}
+
+	public void fail(long id, int error) { self.finish(id, error, self.record(), null); }
+
+	public void done(long id) { self.fail(id, 0); }
+
+	public void missing(long id, long remember) { self.fail(id, ENOENT); }
+
+	public void entry(long id, UserspaceEntry value) { self.created(id, value, 0L, -1); }
+
+	/* FSKit has no kernel passthrough; the filesystem keeps serving the
+	 * handle and releases any descriptor it offered on close. */
+	public void created(long id, UserspaceEntry value, long handle, int direct) {
+		Bytes record = self.record();
+		FSKitRecord.put64(record, 0, value.node);
+		FSKitRecord.put64(record, 8, value.generation);
+		FSKitRecord.put64(record, 16, handle);
+		FSKitRecord.attributes(record, 80, value.attributes);
+		self.finish(id, 0, record, null);
+	}
+
+	public void attributes(long id, UserspaceAttributes value, long remember) {
+		Bytes record = self.record();
+		FSKitRecord.attributes(record, 80, value);
+		self.finish(id, 0, record, null);
+	}
+
+	public void opened(long id, long handle, bool cache, int direct) {
+		Bytes record = self.record();
+		FSKitRecord.put64(record, 16, handle);
+		self.finish(id, 0, record, null);
+	}
+
+	public void data(long id, Bytes value) {
+		if (value.length > FSKIT_WIRE_MAX_DATA) { self.fail(id, ERANGE); return; }
+		self.finish(id, 0, self.record(), value);
+	}
+
+	/* BtrcFSDirEntry rows: node, next, kind and a 1024-byte name field. */
+	public void listing(long id, Vector<UserspaceListed> names, int capacity, bool withEntries) {
+		Bytes rows = Bytes();
+		for item in names {
+			Bytes name = Bytes.fromString(item.name);
+			if (name.length == 0 || name.length >= FSKIT_WIRE_MAX_NAME || item.next == 0L) {
+				self.fail(id, EINVAL);
+				return;
+			}
+			if (rows.length > FSKIT_WIRE_MAX_DATA - FSKIT_WIRE_ROW) { break; }
+			int at = rows.length;
+			rows.resize(at + FSKIT_WIRE_ROW);
+			FSKitRecord.put64(rows, at, item.node);
+			FSKitRecord.put64(rows, at + 8, item.next);
+			FSKitRecord.put32(rows, at + 16, (long)(int)item.kind);
+			rows.copyFrom(at + 20, name, 0, name.length);
+		}
+		self.finish(id, 0, self.record(), rows);
+	}
+
+	public void written(long id, long count) { self.size(id, count); }
+
+	public void size(long id, long count) {
+		Bytes record = self.record();
+		FSKitRecord.put64(record, 24, count);
+		self.finish(id, 0, record, null);
+	}
+
+	public void offset(long id, long value) { self.size(id, value); }
+
+	public void statistics(long id, UserspaceStatistics stats) {
+		Bytes record = self.record();
+		FSKitRecord.put64(record, 32, stats.blocks);
+		FSKitRecord.put64(record, 40, stats.blocksFree);
+		FSKitRecord.put64(record, 48, stats.blocksAvailable);
+		FSKitRecord.put64(record, 56, stats.nodes);
+		FSKitRecord.put64(record, 64, stats.nodesFree);
+		FSKitRecord.put64(record, 72, stats.longestName);
+		FSKitRecord.put32(record, 80 + 100, stats.blockSize);
+		self.finish(id, 0, record, null);
+	}
+}

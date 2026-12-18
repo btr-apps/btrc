@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 /* Prefer the compositor's themed cursor. On a core-protocol compositor an
  * immutable shared-memory image supplies the default and text shapes.
  *

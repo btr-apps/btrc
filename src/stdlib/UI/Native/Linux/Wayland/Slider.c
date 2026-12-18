@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 /* The BTRC slider owns the value model; this C ABI shim delegates Wayland
  * slider geometry and track rasterization to pure-BTRC
  * Library.UI.Native.Linux.Wayland.WaylandSliderModel when installed, with a

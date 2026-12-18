@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — calls Direct3D 12 and DXGI COM interfaces with descriptor records that carry pointers to arrays. */
 /* The Direct3D 12 backend of the btrc GPU driver.
  *
  * One translation unit: this file and the private headers beside it, which

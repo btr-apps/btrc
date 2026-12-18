@@ -1,2 +1,4 @@
-/* The accessibility host declarations selected by the GUI manifest. No application policy. */
+/* The AppKit accessibility declarations selected by the GUI manifest: an
+ * NSAccessibilityElement subclass and the NSAccessibility protocol handle
+ * that reads the tree back. No application policy. */
 import Library.Interop.Callback;

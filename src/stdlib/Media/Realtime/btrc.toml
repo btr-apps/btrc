@@ -6,11 +6,25 @@ exports = ["AudioBlockPool", "AudioExchange", "AudioPipeline", "AudioPipelinePro
 
 [dependencies]
 system_ipc = { path = "../../System/IPC" }
+system_platform = { path = "../../System/Platform" }
 core = { path = "../../Core" }
+
+# RealtimeKit (Linux) promotes the workers SCHED_FIFO refused. Elsewhere no
+# service does, and the pool asks for nothing after it opens.
+[[package.providers]]
+module = "RealtimeWorkerPool"
+implementation = "Linux.WorkerElevation"
+os = ["linux"]
+
+[[package.providers]]
+module = "RealtimeWorkerPool"
+implementation = "Native.WorkerElevation"
+os = ["macos", "ios", "windows", "android", "web"]
 
 # The worker pool is the package's one native part. Native/WorkerPool.c is the
 # portable core; each platform's file supplies the hooks in
-# Native/WorkerPoolPlatform.h.
+# Native/WorkerPoolPlatform.h. Promotion through a system service is managed
+# btrc (Linux/WorkerElevation.btrc).
 [[native.bindings]]
 module = "RealtimeWorkerPool"
 header = "Native/WorkerPool.h"
@@ -30,6 +44,7 @@ symbols = [
 	"btrcRealtimePoolRuns", "btrcRealtimePoolTimeouts", "btrcRealtimePoolSkippedTasks", "btrcRealtimePoolWorkerTasks",
 	"btrcRealtimePoolIsIdle", "btrcRealtimePoolWaitIdle", "btrcRealtimePoolJoinDeviceWorkgroup", "btrcRealtimePoolJoinNewWorkInterval",
 	"btrcRealtimePoolLeaveWorkgroup", "btrcRealtimePoolWorkgroup", "btrcRealtimePoolClose",
+	"btrcRealtimePoolWorkerThreadId", "btrcRealtimePoolWorkerPromoted", "btrcRealtimePoolMarkPromoted",
 	"btrcRealtimePoolRun", "btrcRealtimePoolRunTimed", "btrcRealtimePoolBeginPeriod", "btrcRealtimePoolEndPeriod", "btrcRealtimeNowNanoseconds",
 	"btrcRealtimeMonotonicNanoseconds", "btrcRealtimeCpuNanoseconds", "btrcRealtimeDemoteCurrentThread",
 	"btrcRealtimePromoteCurrentThread", "btrcRealtimePerformanceCores"
@@ -77,12 +92,64 @@ standard = "c11"
 modules = ["RealtimeWorkerPool"]
 os = ["linux", "android"]
 
-[[native.sources]]
-path = "Linux/RealtimeKit.c"
+# The setup-only RealtimeKit client: D-Bus over the system bus socket, and
+# the RLIMIT_RTTIME ceiling the service requires.
+[[native.bindings]]
+module = "Linux.RealtimeKit"
+header = "Linux/KernelCalls.h"
 language = "c"
 standard = "c11"
-modules = ["RealtimeWorkerPool"]
 os = ["linux"]
+symbols = [
+	"socket", "connect", "send", "recv", "poll", "close", "pollfd", "nfds_t", "sockaddr_un", "sa_family_t",
+	"AF_UNIX", "SOCK_STREAM", "SOCK_CLOEXEC", "SOCK_NONBLOCK", "MSG_NOSIGNAL", "POLLIN", "POLLOUT",
+	"EINTR", "EAGAIN", "EWOULDBLOCK",
+	"getrlimit", "setrlimit", "rlimit", "rlim_t", "RLIMIT_RTTIME", "RLIM_INFINITY"
+]
+byte-span-parameters = ["connect.__addr:__len", "send.__buf:__n", "recv.__buf:__n"]
+span-parameters = ["poll.__fds:__nfds"]
+output-parameters = ["getrlimit.__rlimits"]
+owned-records = ["rlimit"]
+record-inputs = ["setrlimit.__rlimits"]
+
+[native.bindings.status.connect]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.poll]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.send]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.recv]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.getrlimit]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.setrlimit]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+# The SIGXCPU guard and the kernel thread id live with the worker threads.
+[[native.bindings]]
+module = "Linux.WorkerElevation"
+header = "Native/WorkerPool.h"
+language = "c"
+standard = "c11"
+os = ["linux"]
+symbols = ["btrcRealtimeGuardCpuLimit", "btrcRealtimeCurrentThreadId"]
 
 [[native.libraries]]
 name = "pthread"

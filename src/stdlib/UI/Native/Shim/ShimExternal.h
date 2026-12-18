@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the shim's C contract, which every platform toolkit implements and the BTRC providers bind. */
 #ifndef BTRC_SHIM_EXTERNAL_H
 #define BTRC_SHIM_EXTERNAL_H
 /* External controls: a control whose content another library draws, such as

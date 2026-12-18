@@ -1,4 +1,6 @@
-/* JNI handles, thread keys and locking are process-wide. The bootstrap
+/* btrc-native-justification: bootstrap — the JNI runtime under every generated Java adapter: it owns the JavaVM, per-thread JNIEnv attachment and the class cache, which btrc code cannot reach before a Java call exists.
+ *
+ * JNI handles, thread keys and locking are process-wide. The bootstrap
  * provider owns slot growth, claim accounting and string conversion.
  *
  * The VM is created by the optional desktop host or adopted

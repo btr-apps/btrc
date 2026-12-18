@@ -47,6 +47,7 @@ exports = [
 	"Memory.RuntimeCounters",
 	"Memory.SlabPool",
 	"Memory.SlotPool",
+	"PlatformError",
 	"Reactive.StateCell",
 	"Text.Bidi",
 	"Text.CharacterProperties",
@@ -77,6 +78,7 @@ prelude = [
 	"Data.JSON",
 	"Time.DateTime",
 	"Time.Timer",
+	"PlatformError",
 ]
 
 [dependencies]

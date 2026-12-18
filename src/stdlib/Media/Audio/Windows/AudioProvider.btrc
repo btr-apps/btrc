@@ -1,0 +1,9 @@
+import Library.Media.Audio.AudioDevice;
+
+import ./WasapiDevice.btrc;
+
+class AudioProvider {
+	class AudioDeviceProviderOpenResult open() { return WasapiDevice.open(); }
+
+	class string backendName() { return "WASAPI"; }
+}

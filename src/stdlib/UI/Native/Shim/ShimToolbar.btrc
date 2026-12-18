@@ -20,7 +20,7 @@ interface IShimMenuSource {
 /* A window's toolbar (ShimViews.h). The window holds it as a part, so it
  * closes before the window does. */
 class ShimToolbar implements IToolbar, IShimComposite, IShimWindowPart, IShimClosable {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private ShimWindow _window;
 	private IShimMenuSource _menus;
 	private int _id;
@@ -41,7 +41,7 @@ class ShimToolbar implements IToolbar, IShimComposite, IShimWindowPart, IShimClo
 		return toolbar;
 	}
 
-	public ShimToolbar(BtrcShimControl* control, ShimWindow window, IShimMenuSource menus, int id) {
+	public ShimToolbar(BtrcShimControlRef control, ShimWindow window, IShimMenuSource menus, int id) {
 		self._control = control;
 		self._window = window;
 		self._menus = menus;
@@ -53,7 +53,7 @@ class ShimToolbar implements IToolbar, IShimComposite, IShimWindowPart, IShimClo
 
 	class void deliver(IToolbarHandler handler, ToolbarEvent event) { handler.toolbarEvent(event); }
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "The toolbar is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "The toolbar is closed"; } return self._control; }
 
 	/* The window the toolbar belongs to. */
 	public ShimWindow window() { return self._window; }
@@ -124,12 +124,12 @@ class ShimToolbar implements IToolbar, IShimComposite, IShimWindowPart, IShimClo
 
 	public int compositeId() { return self._id; }
 
-	public void compositeEvent(BtrcShimEvent* event) {
-		unsigned int type = event->type;
-		string item = self._items.id(event->data1);
+	public void compositeEvent(BtrcShimEvent event) {
+		unsigned int type = event.type;
+		string item = self._items.id(event.data1);
 		if (item.isEmpty()) { return; }
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TOOLBAR_ITEM) { self._pressed.note(ToolbarEvent(TOOLBAR_ITEM_PRESSED, item, false, "")); }
-		else if (type == (unsigned int)BTRC_SHIM_EVENT_TOOLBAR_TOGGLE) { self._toggled.note(ToolbarEvent(TOOLBAR_TOGGLE_CHANGED, item, event->data2 != 0, "")); }
+		else if (type == (unsigned int)BTRC_SHIM_EVENT_TOOLBAR_TOGGLE) { self._toggled.note(ToolbarEvent(TOOLBAR_TOGGLE_CHANGED, item, event.data2 != 0, "")); }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TOOLBAR_SEARCH) { self._searched.note(ToolbarEvent(TOOLBAR_SEARCH_CHANGED, item, false, ShimComposites.text(event))); }
 	}
 

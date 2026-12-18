@@ -1,0 +1,40 @@
+/* CoreAudio's reports for AudioDeviceWatcher: property listeners on the
+ * system object's device list and its default input and output. The HAL
+ * calls them on its own notification thread; the listener only reports.
+ */
+
+import Library.Interop.Callback;
+
+import ../Changes/ReportedChanges.btrc;
+
+class CoreAudioChangeListener implements ICoreAudioPropertyListener {
+	private AudioChangeSignal _signal;
+
+	public CoreAudioChangeListener(AudioChangeSignal signal) { self._signal = signal; }
+
+	public OSStatus invoke(AudioObjectID object, Span<const AudioObjectPropertyAddress> addresses) {
+		self._signal.report();
+		return 0;
+	}
+}
+
+class CoreAudioChangeSource implements IAudioChangeSource {
+	public CoreAudioChangeSource() {}
+
+	/// One listener per watched property. A failed registration throws, and
+	/// the scope unregisters the ones made before it.
+	public bool register(AudioChangeSignal signal, CallbackScope scope) {
+		const AudioObjectPropertySelector watched[3] = {
+			kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice
+		};
+		for (int index = 0; index < 3; index++) {
+			AudioObjectPropertyAddress address = {watched[index], kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+			AudioObjectAddPropertyListener(kAudioObjectSystemObject, address, CoreAudioChangeListener(signal), scope);
+		}
+		return true;
+	}
+}
+
+class CoreAudioDeviceFeed {
+	class IAudioDeviceChangeFeed open() { return ReportedAudioDeviceFeed(CoreAudioChangeSource()); }
+}

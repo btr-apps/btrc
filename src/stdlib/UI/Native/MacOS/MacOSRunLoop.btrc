@@ -53,8 +53,20 @@ class MacOSRunLoopState {
 		if (self._source == null) { free(context); throw "Cannot create native run-loop source"; }
 		MacOSRunLoopState retained = self; keep retained; context->state = retained;
 		self._context = context;
-		btrcRunLoopServiceMoveAnimations();
+		MacOSRunLoopState.serviceMoveAnimations();
 		CFRunLoopAddSource(CFRunLoopGetMain(), self._source, kCFRunLoopCommonModes);
+	}
+
+	/// AppKit slides a sheet in and out, and animates a window's resize,
+	/// inside a run loop mode of its own that is not among the common modes,
+	/// for about a quarter of a second each time. A common-mode source is
+	/// not serviced there, so the application's work would stop for as long.
+	/// Naming that mode a common one keeps it serviced. The name is AppKit's
+	/// own: if a release renames it, this adds a mode nothing runs in.
+	class void serviceMoveAnimations() {
+		var mode = CFStringCreateWithCString(kCFAllocatorDefault, "_NSMoveTimerRunLoopMode", kCFStringEncodingUTF8);
+		if (mode == null) { throw "Cannot name the AppKit move animation run-loop mode"; }
+		CFRunLoopAddCommonMode(CFRunLoopGetMain(), mode);
 	}
 
 	/// Requests a turn of the hosted application executor.
@@ -79,27 +91,23 @@ class MacOSRunLoopState {
 		catch (string error) { state.reportFailure(error, sink); }
 	}
 
-	/// Direct main-thread wake entry point invoked by display-link ticks without NSNotification overhead.
-	class void directPerform(void* raw) {
-		if (raw == null) { return; }
-		MacOSRunLoopState state = ((struct MacOSRunLoopContext*)raw)->state;
-		if (state._closed) { return; }
-		var turn = state._directTurn;
-		var sink = state._failureSink;
+	/// Services one turn now, on the main thread, as a display-link tick does
+	/// without posting a notification. Nothing happens after close.
+	public void performDirect() {
+		if (self._closed) { return; }
+		var turn = self._directTurn;
+		var sink = self._failureSink;
 		if (turn != null) {
 			try { turn.serviceDirectTurn(); }
-			catch (string error) { state.reportFailure(error, sink); }
+			catch (string error) { self.reportFailure(error, sink); }
 			return;
 		}
-		try { state.deliver(); }
-		catch (string error) { state.reportFailure(error, sink); }
+		try { self.deliver(); }
+		catch (string error) { self.reportFailure(error, sink); }
 	}
 
 	/// Installs the direct turn receiver used to bypass NSNotification allocation on wakes and display ticks.
 	public void setDirectTurn(IMacOSRunLoopTurn? turn) { self._directTurn = turn; }
-
-	/// Returns the opaque callback context pointer passed to `directPerform`, or null when closed.
-	public void* directWakeContext() { return self._closed ? null : (void*)self._context; }
 
 	/// Installs the receiver used to report run-loop callback failures.
 	public void setFailureSink(IMacOSRunLoopFailure sink) { self._failureSink = sink; }
@@ -290,10 +298,11 @@ class MacOSRunLoopSignal implements IApplicationNativeWake {
 		if (state != null) { state.setDirectTurn(turn); }
 	}
 
-	/// Returns the opaque context pointer for `MacOSRunLoopState.directPerform`, or null if closed.
-	public void* directWakeContext() {
+	/// Services one application turn now, for a display-link tick on the
+	/// main thread. Does nothing once the signal is closed.
+	public void serviceDirectTurn() {
 		self.requireMainThread(); var state = self._state;
-		return state != null ? state.directWakeContext() : null;
+		if (state != null) { state.performDirect(); }
 	}
 
 	/// Stop a running AppKit loop. stop: is observed only after an NSEvent, not

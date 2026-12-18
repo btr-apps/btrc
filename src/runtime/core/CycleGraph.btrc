@@ -39,7 +39,7 @@ struct BtrcCycleCallbacks {
 // No pointer into the vertex array survives a call to an object visitor.
 struct BtrcCycleIndex;
 struct BtrcCycleGraph {
-	void* owner;
+	uint32_t owner;
 	// Borrow the two stable index headers, never their growing storage.
 	struct BtrcCycleIndex* objects;
 	struct BtrcCycleIndex* locations;
@@ -733,24 +733,29 @@ void cycle_reclaim(struct BtrcCycleGraph* graph, struct BtrcCycleCursor* cursor)
 }
 
 // These headers stay put while the snapshot excludes mutators. Selection
-// can remove rows, so read the live count through the index's count field.
-struct BtrcCycleOwners;
+// can remove rows, so the owner directory reads the live suspect count.
+// tracked is false in builds without thread-affine owners. current is the
+// collecting thread's owner id, or zero.
 struct BtrcCycleSnapshot {
 	struct BtrcCycleGraph* graph;
 	struct BtrcCycleCursor* cursor;
-	struct BtrcCycleOwners* owners;
-	void* current;
+	bool tracked;
+	uint32_t current;
 	struct BtrcCycleIndex* suspects;
-	void** roots;
-	int* remaining;
 	int clean;
 };
 
+struct BtrcCycleSelection {
+	int result;
+	int retained;
+};
+
 @noThrow
-bool cycle_eligible(void* owner, void* current);
+bool cycle_eligible(uint32_t owner, uint32_t current);
 @noThrow
-int cycle_select(struct BtrcCycleOwners* owners, void* current, void* graph,
-		void** roots, int* remaining, int* retained, bool budgeted);
+struct BtrcCycleSelection cycle_select(bool tracked, uint32_t current, int retained, bool budgeted);
+@noThrow
+int cycle_suspect_count();
 @noThrow
 void cycle_selection_complete(struct BtrcCycleIndex* index, int selected);
 @noThrow
@@ -764,9 +769,10 @@ void cycle_begin(struct BtrcCycleSnapshot* snapshot, bool budgeted) {
 	if (snapshot->clean != 0 && cycle_eligible(graph->owner, snapshot->current)) { return; }
 	cycle_reset_context(graph, snapshot->cursor, graph->objects, graph->locations);
 	graph->owner = snapshot->current;
-	int selected = cycle_select(snapshot->owners, snapshot->current, graph,
-		snapshot->roots, snapshot->remaining, &graph->seed_count, budgeted);
-	cycle_selection_complete(snapshot->suspects, selected);
+	struct BtrcCycleSelection selection = cycle_select(snapshot->tracked, snapshot->current,
+		graph->seed_count, budgeted);
+	graph->seed_count = selection.retained;
+	cycle_selection_complete(snapshot->suspects, selection.result);
 }
 
 // A timed slice keeps its roots and invalidates old slot addresses. A
@@ -775,7 +781,7 @@ void cycle_begin(struct BtrcCycleSnapshot* snapshot, bool budgeted) {
 @noThrow
 int cycle_collect_pass(struct BtrcCycleSnapshot* snapshot, long long start, long long budget) {
 	struct BtrcCycleGraph* graph = snapshot->graph;
-	bool pending = *snapshot->remaining != 0;
+	bool pending = cycle_suspect_count() != 0;
 	int dead = -1;
 	if (pending) {
 		cycle_begin(snapshot, budget != 0LL);

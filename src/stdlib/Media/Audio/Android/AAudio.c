@@ -1,76 +1,53 @@
+/* btrc-native-justification: hardware — AAudio's data callback is a realtime
+ * C entry point handed from the stream builder to the stream, which no btrc
+ * projection can register yet (#420), and it drives the shared Native audio
+ * core that iOS still uses. */
 #define _POSIX_C_SOURCE 200809L
 #include "AAudioPrivate.h"
-#include <android/api-level.h>
-#include <dlfcn.h>
 #include <pthread.h>
 #include <time.h>
 
-struct BtrcAAudio btrcAAudio;
-static pthread_once_t loadOnce = PTHREAD_ONCE_INIT;
-static inline int aaLoad(int apiLevel, int flags);
-static int available = AudioUnavailable;
-static void loadAAudio(void) { available = aaLoad(android_get_device_api_level(), RTLD_LOCAL | RTLD_NOW); }
-
-/* Only this adapter knows the native function pointer representations.
-   Publish the table after every required symbol has been resolved. */
-static bool aaBind(void *library) {
-    struct BtrcAAudio loaded;
-#define RESOLVE(result, name, args)                                                                                    \
-    {                                                                                                                  \
-        void *entry = dlsym(library, #name);                                                                           \
-        if (!entry) return false;                                                                                      \
-        _Static_assert(sizeof(entry) == sizeof(loaded.name), "Android function pointer representation");               \
-        memcpy(&loaded.name, &entry, sizeof(entry));                                                                   \
-    }
-    BTRC_AAUDIO_FUNCTIONS(RESOLVE)
-#undef RESOLVE
-    btrcAAudio = loaded;
-    return true;
-}
-
-int btrcAAudioAvailable(void) {
-    pthread_once(&loadOnce, loadAAudio);
-    return available;
-}
+/* AAudio is API 26 and the stdlib targets API 29, so libaaudio is linked
+ * directly. */
 static pthread_mutex_t probeLock = PTHREAD_MUTEX_INITIALIZER;
 static void aaLock(void) { pthread_mutex_lock(&probeLock); }
 static void aaUnlock(void) { pthread_mutex_unlock(&probeLock); }
 
 static int aaCreateBuilder(void **result) {
     AAudioStreamBuilder *builder = NULL;
-    int status = btrcAAudio.AAudio_createStreamBuilder(&builder);
+    int status = AAudio_createStreamBuilder(&builder);
     *result = builder;
     return status;
 }
-static void aaDirection(void *builder, int direction) { btrcAAudio.AAudioStreamBuilder_setDirection(builder, direction); }
-static void aaDevice(void *builder, int id) { btrcAAudio.AAudioStreamBuilder_setDeviceId(builder, id); }
-static void aaPerformance(void *builder, int mode) { btrcAAudio.AAudioStreamBuilder_setPerformanceMode(builder, mode); }
-static void aaSharing(void *builder, int mode) { btrcAAudio.AAudioStreamBuilder_setSharingMode(builder, mode); }
-static void aaRequestFormat(void *builder, int format) { btrcAAudio.AAudioStreamBuilder_setFormat(builder, format); }
-static void aaRequestRate(void *builder, int rate) { btrcAAudio.AAudioStreamBuilder_setSampleRate(builder, rate); }
-static void aaRequestChannels(void *builder, int count) { btrcAAudio.AAudioStreamBuilder_setChannelCount(builder, count); }
-static void aaRequestPeriod(void *builder, int period) { btrcAAudio.AAudioStreamBuilder_setFramesPerDataCallback(builder, period); }
+static void aaDirection(void *builder, int direction) { AAudioStreamBuilder_setDirection(builder, direction); }
+static void aaDevice(void *builder, int id) { AAudioStreamBuilder_setDeviceId(builder, id); }
+static void aaPerformance(void *builder, int mode) { AAudioStreamBuilder_setPerformanceMode(builder, mode); }
+static void aaSharing(void *builder, int mode) { AAudioStreamBuilder_setSharingMode(builder, mode); }
+static void aaRequestFormat(void *builder, int format) { AAudioStreamBuilder_setFormat(builder, format); }
+static void aaRequestRate(void *builder, int rate) { AAudioStreamBuilder_setSampleRate(builder, rate); }
+static void aaRequestChannels(void *builder, int count) { AAudioStreamBuilder_setChannelCount(builder, count); }
+static void aaRequestPeriod(void *builder, int period) { AAudioStreamBuilder_setFramesPerDataCallback(builder, period); }
 static void aaCallbacks(void *builder, void *owner, bool input);
-static void aaDeleteBuilder(void *builder) { btrcAAudio.AAudioStreamBuilder_delete(builder); }
+static void aaDeleteBuilder(void *builder) { AAudioStreamBuilder_delete(builder); }
 static int aaOpenStream(void *builder, void **device) {
     AAudioStream *stream = NULL;
-    int status = btrcAAudio.AAudioStreamBuilder_openStream(builder, &stream);
+    int status = AAudioStreamBuilder_openStream(builder, &stream);
     *device = stream;
     return status;
 }
-static int aaId(void *device) { return btrcAAudio.AAudioStream_getDeviceId(device); }
-static int aaRate(void *device) { return btrcAAudio.AAudioStream_getSampleRate(device); }
-static int aaChannels(void *device) { return btrcAAudio.AAudioStream_getChannelCount(device); }
-static int aaBurst(void *device) { return btrcAAudio.AAudioStream_getFramesPerBurst(device); }
-static int aaBuffer(void *device) { return btrcAAudio.AAudioStream_getBufferSizeInFrames(device); }
-static int aaFormat(void *device) { return btrcAAudio.AAudioStream_getFormat(device); }
-static int aaSharingMode(void *device) { return btrcAAudio.AAudioStream_getSharingMode(device); }
+static int aaId(void *device) { return AAudioStream_getDeviceId(device); }
+static int aaRate(void *device) { return AAudioStream_getSampleRate(device); }
+static int aaChannels(void *device) { return AAudioStream_getChannelCount(device); }
+static int aaBurst(void *device) { return AAudioStream_getFramesPerBurst(device); }
+static int aaBuffer(void *device) { return AAudioStream_getBufferSizeInFrames(device); }
+static int aaFormat(void *device) { return AAudioStream_getFormat(device); }
+static int aaSharingMode(void *device) { return AAudioStream_getSharingMode(device); }
 static void aaLatency(BtrcAudioSession owner, bool input, int frames) {
     if (input) owner->inputLatencyFrames = frames;
     else owner->outputLatencyFrames = frames;
 }
 static int aaFault(BtrcAudioSession owner) { return atomic_load_explicit(&owner->fault, memory_order_acquire); }
-static int aaXRuns(void *device) { return btrcAAudio.AAudioStream_getXRunCount(device); }
+static int aaXRuns(void *device) { return AAudioStream_getXRunCount(device); }
 static uint64_t aaClock(void) {
     struct timespec clock;
     clock_gettime(CLOCK_MONOTONIC, &clock);
@@ -81,14 +58,14 @@ static void aaRender(BtrcAudioSession owner, const float *input, float *output, 
     BtrcAudioPeriod period = {input, output, frames, owner->inputs, owner->outputs, gaps, inFrame, outFrame, host};
     btrcAudioRender(owner, &period);
 }
-static int aaStartDevice(void *device) { return btrcAAudio.AAudioStream_requestStart(device); }
-static int aaRequestStop(void *device) { return btrcAAudio.AAudioStream_requestStop(device); }
-static int aaState(void *device) { return btrcAAudio.AAudioStream_getState(device); }
+static int aaStartDevice(void *device) { return AAudioStream_requestStart(device); }
+static int aaRequestStop(void *device) { return AAudioStream_requestStop(device); }
+static int aaState(void *device) { return AAudioStream_getState(device); }
 static int aaWait(void *device, int state, uint64_t timeout) {
     aaudio_stream_state_t next = state;
-    return btrcAAudio.AAudioStream_waitForStateChange(device, state, &next, (int64_t)timeout);
+    return AAudioStream_waitForStateChange(device, state, &next, (int64_t)timeout);
 }
-static int aaCloseDevice(void *device) { return btrcAAudio.AAudioStream_close(device); }
+static int aaCloseDevice(void *device) { return AAudioStream_close(device); }
 
 struct AndroidStream;
 static struct AndroidStream *aaAllocate(BtrcAudioSession owner);
@@ -153,8 +130,8 @@ static aaudio_data_callback_result_t render(AAudioStream *source, void *context,
     return aaPlayback(stream, audio, frames) ? AAUDIO_CALLBACK_RESULT_CONTINUE : AAUDIO_CALLBACK_RESULT_STOP;
 }
 static void aaCallbacks(void *builder, void *owner, bool input) {
-    btrcAAudio.AAudioStreamBuilder_setDataCallback(builder, input ? receive : render, owner);
-    btrcAAudio.AAudioStreamBuilder_setErrorCallback(builder, disconnected, owner);
+    AAudioStreamBuilder_setDataCallback(builder, input ? receive : render, owner);
+    AAudioStreamBuilder_setErrorCallback(builder, disconnected, owner);
 }
 
 int btrcPlatformAudioOpen(BtrcAudioSession stream, const char *inputId, const char *outputId, int exclusive) {

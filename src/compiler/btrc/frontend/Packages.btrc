@@ -368,6 +368,36 @@ class FeNativeVtableBinding {
 	}
 }
 
+/* A caller text buffer ("function.buffer:capacity") returned as a string. */
+class FeNativeTextOutputBinding {
+	public string key;
+	public bool wide;
+	public string length;
+	public bool grow;
+
+	public FeNativeTextOutputBinding(string key, bool wide, string length = "nul", bool grow = false) {
+		self.key = key;
+		self.wide = wide;
+		self.length = length;
+		self.grow = grow;
+	}
+}
+
+/* How one status-returning function reports success and failure. */
+class FeNativeStatusBinding {
+	public string function;
+	public string success;
+	public string error;
+	public string failure;
+
+	public FeNativeStatusBinding(string function, string success, string error, string failure) {
+		self.function = function;
+		self.success = success;
+		self.error = error;
+		self.failure = failure;
+	}
+}
+
 class FeNativeBinding {
 	/* Raw record-pointer handles released directly by one selected lifetime
 	 * operation, beside managed resources sharing that name. */
@@ -395,6 +425,15 @@ class FeNativeBinding {
 	public Vector<string> environments = [];
 	public Vector<string> readOnlyBorrows;
 	public Vector<string> spans = [];
+	/* Safe C projections ("Safe C projections" in package-manifest.md).
+	 * span-parameters and byte-span-parameters share the spans mapping above
+	 * and record which of the two keys named each "function.pointer". */
+	public Map<string, string> spanKinds = {};
+	public Vector<string> outputParameters = [];
+	public Vector<string> textParameters = [];
+	public Vector<string> wideTextParameters = [];
+	public Vector<FeNativeTextOutputBinding> textOutputs = [];
+	public Vector<FeNativeStatusBinding> statuses = [];
 	public Vector<string> realtimeSafe;
 	public Vector<string> ownedRecords;
 	public Vector<string> recordInputs;
@@ -791,6 +830,12 @@ class FeManifestBlock {
 		self.rememberInventoryName("outputOffsetNames", name);
 	}
 
+	/* A [native.bindings.status.<function>] or [native.bindings.text-outputs."<pair>"] table. */
+	public void declareSafeProjectionTable(string name) {
+		if (self.hasInventoryName("safeProjectionTables", name)) { FePackageFailure.fail(f"duplicate safe C projection table '{name}'"); }
+		self.rememberInventoryName("safeProjectionTables", name);
+	}
+
 	public void declareCopiedResult(string name) {
 		if (self.hasInventoryName("copiedResultNames", name)) { FePackageFailure.fail(f"duplicate copied-results table '{name}'"); }
 		self.rememberInventoryName("copiedResultNames", name);
@@ -861,6 +906,8 @@ class FeManifestBlock {
 			if (key.startsWith("record-snapshots.")) { return true; }
 			if (key.startsWith("record-properties.")) { return true; }
 			if (key.startsWith("owned-outputs.") || key.startsWith("status-results.")) { return true; }
+			if (key == "span-parameters" || key == "byte-span-parameters" || key == "output-parameters" || key == "text-parameters" || key == "wide-text-parameters") { return true; }
+			if (key == "text-outputs" || key == "wide-text-outputs" || key == "status" || key.startsWith("text-outputs.") || key.startsWith("wide-text-outputs.") || key.startsWith("status.")) { return true; }
 			if (key.startsWith("copied-outputs.") || key.startsWith("com-sinks.")) { return true; }
 			if (key.startsWith("output-offsets.")) { return true; }
 			if (key.startsWith("copied-results.") || key.startsWith("initializers.") || key.startsWith("copied-inputs.")) { return true; }
@@ -935,13 +982,16 @@ class FeManifestBlock {
 
 	public Vector<string> childDirectories() { return self.stringArray("children", true); }
 
-	private Vector<string> stringArray(string key, bool ordered = false) {
+	/* `shape` replaces the generic message when the value is not an array of
+	 * strings, for keys whose documented form names its elements. */
+	private Vector<string> stringArray(string key, bool ordered = false, string shape = "") {
 		Vector<string> values = [];
 		if (!self.fields.has(key)) { return values; }
 		string raw = self.fields.get(key).trim();
 		int length = raw.length;
+		string malformed = shape.isEmpty() ? f"{self.context()}.{key} must be an array of strings" : shape;
 		if (length < 2 || raw[0] != '[' || raw[length - 1] != ']') {
-			FePackageFailure.fail(f"{self.context()}.{key} must be an array of strings");
+			FePackageFailure.fail(malformed);
 		}
 		string body = raw.substring(1, length - 2).trim();
 		if (body.isEmpty()) { return values; }
@@ -955,7 +1005,7 @@ class FeManifestBlock {
 			}
 			int partLength = part.length;
 			if (partLength < 2 || !((part[0] == '"' && part[partLength - 1] == '"') || (part[0] == '\'' && part[partLength - 1] == '\''))) {
-				FePackageFailure.fail(f"{self.context()}.{key} must be an array of strings");
+				FePackageFailure.fail(malformed);
 			}
 			values.push(TOML.unquote(part));
 			index++;
@@ -2766,7 +2816,6 @@ class FeManifestBlock {
 		if (binding.mainThreadGlobals.length > 0 && language != "objective-c") { FePackageFailure.fail("main-thread-globals requires Objective-C object globals"); }
 		for name in binding.mainThreadGlobals { if (!symbols.contains(name)) { FePackageFailure.fail("main-thread-globals must name selected globals"); } }
 		binding.readOnlyBorrows = self.stringArray("read-only-borrows");
-		binding.spans = self.stringArray("spans");
 		self.finishCopiedInputs(binding);
 		binding.realtimeSafe = self.stringArray("realtime-safe");
 		binding.ownedRecords = self.stringArray("owned-records");
@@ -2811,21 +2860,263 @@ class FeManifestBlock {
 			var parts = Strings.split(borrow, ".");
 			if (parts.length != 2 || !symbols.contains(parts.get(0)) || !self.identifier(parts.get(1))) { FePackageFailure.fail(f"{self.context()}.read-only-borrows must name selected function.parameter pairs"); }
 		}
+		/* span-parameters and byte-span-parameters are the documented forms;
+		 * spans keeps its meaning and its messages. */
 		Map<string, bool> seenSpanPtrs = {};
-		for spec in binding.spans {
-			var parts = Strings.split(spec, ".");
-			if (parts.length != 2) { FePackageFailure.fail(f"{self.context()}.spans must be an array of selected function.pointer:length pairs"); }
-			var pair = Strings.split(parts.get(1), ":");
-			if (pair.length != 2 || !symbols.contains(parts.get(0)) || !self.identifier(pair.get(0)) || !self.identifier(pair.get(1)) || pair.get(0) == pair.get(1)) {
-				FePackageFailure.fail(f"{self.context()}.spans must be an array of selected function.pointer:length pairs");
+		for spanKey in ["spans", "span-parameters", "byte-span-parameters"] {
+			string spanKind = spanKey == "span-parameters" ? "span" : spanKey == "byte-span-parameters" ? "bytes" : "";
+			string malformed = f"{self.context()}.{spanKey} must be an array of selected function.pointer:length pairs";
+			Vector<string> values = self.stringArray(spanKey, true, malformed);
+			for spec in values {
+				var parts = Strings.split(spec, ".");
+				if (parts.length != 2) { FePackageFailure.fail(malformed); }
+				var pair = Strings.split(parts.get(1), ":");
+				if (pair.length != 2 || !symbols.contains(parts.get(0)) || !self.identifier(pair.get(0)) || !self.identifier(pair.get(1)) || pair.get(0) == pair.get(1)) {
+					FePackageFailure.fail(malformed);
+				}
+				string ptrKey = parts.get(0) + "." + pair.get(0);
+				if (seenSpanPtrs.has(ptrKey)) { FePackageFailure.fail(f"{self.context()}.{spanKey} contains a duplicate pointer mapping"); }
+				seenSpanPtrs.put(ptrKey, true);
+				binding.spans.push(spec);
+				if (!spanKind.isEmpty()) { binding.spanKinds.put(ptrKey, spanKind); }
 			}
-			string ptrKey = parts.get(0) + "." + pair.get(0);
-			if (seenSpanPtrs.has(ptrKey)) { FePackageFailure.fail(f"{self.context()}.spans contains a duplicate pointer mapping"); }
-			seenSpanPtrs.put(ptrKey, true);
+			if (values.length > 0 && language != "c") { FePackageFailure.fail(f"{self.context()}.{spanKey} currently requires a C binding"); }
 		}
-		if (binding.spans.length > 0 && language != "c") { FePackageFailure.fail(f"{self.context()}.spans currently requires a C binding"); }
+		self.finishSafeProjections(binding, symbols, language);
 		self.finishAliasAndMacroProjections(binding);
 		return binding;
+	}
+
+	/* The safe C projection keys of one C binding. Each entry names an exact
+	 * selected function.parameter, and a parameter takes at most one
+	 * projection, including the span keys. FeNativeSafeProjections checks the
+	 * header types when the binding is imported. */
+	private void finishSafeProjections(FeNativeBinding binding, Vector<string> symbols, string language) {
+		string context = self.context();
+		Map<string, string> claimed = {};
+		for value in binding.spans {
+			var parts = Strings.split(value, ".");
+			var pair = Strings.split(parts.get(1), ":");
+			string pointer = parts.get(0) + "." + pair.get(0);
+			string length = parts.get(0) + "." + pair.get(1);
+			if (!claimed.has(pointer)) { claimed.put(pointer, "a span key"); }
+			if (!claimed.has(length)) { claimed.put(length, "a span key"); }
+		}
+		for key in ["output-parameters", "text-parameters", "wide-text-parameters"] {
+			string malformed = f"{context}.{key} must be an array of selected function.parameter pairs";
+			Vector<string> values = self.stringArray(key, true, malformed);
+			for value in values {
+				var parts = Strings.split(value, ".");
+				if (parts.length != 2 || !symbols.contains(parts.get(0)) || !self.identifier(parts.get(1))) { FePackageFailure.fail(malformed); }
+			}
+			Vector<string> sorted = values.copy();
+			sorted.sortBy((string left, string right) => Strings.lessThan(left, right));
+			for index in range(1, sorted.length) { if (sorted.get(index - 1) == sorted.get(index)) { FePackageFailure.fail(f"{context}.{key} contains a duplicate value"); } }
+			if (values.length > 0 && language != "c") { FePackageFailure.fail(f"{context}.{key} currently requires a C binding"); }
+			for value in values { self.claimSafePosition(claimed, value, key); }
+			if (key == "output-parameters") { binding.outputParameters = sorted; }
+			else if (key == "text-parameters") { binding.textParameters = sorted; }
+			else { binding.wideTextParameters = sorted; }
+		}
+		Map<string, bool> textFunctions = {};
+		Vector<FeNativeTextOutputBinding> textOutputs = [];
+		for key in ["text-outputs", "wide-text-outputs"] {
+			string malformed = f"{context}.{key} must be an array or table of selected function.buffer:capacity pairs";
+			Vector<string> specs = [];
+			Map<string, Map<string, string>> options = {};
+			Map<string, bool> plain = {};
+			self.safeProjectionEntries(key, malformed, true, specs, options, plain);
+			if (specs.length > 0 && language != "c") { FePackageFailure.fail(f"{context}.{key} currently requires a C binding"); }
+			for value in specs {
+				var head = Strings.split(value, ".");
+				var pair = head.length == 2 ? Strings.split(head.get(1), ":") : Strings.split("", ":");
+				if (head.length != 2 || pair.length != 2 || !self.identifier(head.get(0)) || !self.identifier(pair.get(0)) || !self.identifier(pair.get(1)) || !symbols.contains(head.get(0)) || pair.get(0) == pair.get(1)) { FePackageFailure.fail(malformed); }
+				string function = head.get(0);
+				string buffer = pair.get(0);
+				string capacity = pair.get(1);
+				Map<string, string> given = options.get(value);
+				bool onlyKnown = !plain.has(value);
+				for option in given.keys() { if (option != "length" && option != "grow") { onlyKnown = false; } }
+				if (!onlyKnown) { FePackageFailure.fail(f"{context}.{key}.\"{value}\" accepts only length and grow"); }
+				string length = "nul";
+				bool lengthText = true;
+				if (given.has("length")) {
+					string raw = given.get("length").trim();
+					lengthText = raw.length >= 2 && ((raw[0] == '"' && raw[raw.length - 1] == '"') || (raw[0] == '\'' && raw[raw.length - 1] == '\''));
+					length = lengthText ? TOML.unquote(raw) : "";
+				}
+				bool grow = false;
+				bool growFlag = true;
+				if (given.has("grow")) {
+					string raw = given.get("grow").trim();
+					grow = raw == "true";
+					growFlag = grow || raw == "false";
+				}
+				string parameter = "";
+				var reported = Strings.split(length, ".");
+				if (lengthText && reported.length == 2 && reported.get(0) == function) { parameter = reported.get(1); }
+				if (!lengthText || (length != "return" && length != "nul" && !(!parameter.isEmpty() && self.identifier(parameter)))) {
+					FePackageFailure.fail(f"{context}.{key}.\"{value}\".length must be \"return\", \"nul\" or \"{function}.<parameter>\"");
+				}
+				if (!growFlag) { FePackageFailure.fail(f"{context}.{key}.\"{value}\".grow must be a boolean"); }
+				if (grow && length == "nul") { FePackageFailure.fail(f"{context}.{key}.\"{value}\" grow needs a reported length, \"return\" or a parameter"); }
+				if (parameter == buffer) { FePackageFailure.fail(f"{context}.{key}.\"{value}\".length cannot name the buffer"); }
+				if (textFunctions.has(function)) { FePackageFailure.fail(f"{context}: {function} declares more than one text output"); }
+				if (binding.realtimeSafe.contains(function)) { FePackageFailure.fail(f"{context}: text output of realtime-safe {function} would allocate a string"); }
+				textFunctions.put(function, true);
+				self.claimSafePosition(claimed, function + "." + buffer, key);
+				self.claimSafePosition(claimed, function + "." + capacity, key);
+				if (!parameter.isEmpty() && parameter != capacity) { self.claimSafePosition(claimed, function + "." + parameter, key); }
+				textOutputs.push(FeNativeTextOutputBinding(value, key == "wide-text-outputs", length, grow));
+			}
+		}
+		textOutputs.sortBy((FeNativeTextOutputBinding left, FeNativeTextOutputBinding right) => Strings.lessThan(left.key, right.key));
+		binding.textOutputs = textOutputs;
+		string statusShape = f"{context}.status must map selected functions to status tables";
+		Vector<string> functions = [];
+		Map<string, Map<string, string>> tables = {};
+		Map<string, bool> untabled = {};
+		self.safeProjectionEntries("status", statusShape, false, functions, tables, untabled);
+		if (functions.length > 0 && language != "c") { FePackageFailure.fail(f"{context}.status currently requires a C binding"); }
+		Vector<string> successes = ["zero", "nonzero", "nonnegative", "nonnull", "valid-handle", "hresult-ok", "true"];
+		Vector<string> errors = ["errno", "last-error", "return", "none"];
+		Vector<string> failures = ["throw", "optional"];
+		for function in functions {
+			if (!symbols.contains(function) || untabled.has(function)) { FePackageFailure.fail(statusShape); }
+			Map<string, string> value = tables.get(function);
+			bool known = value.has("success");
+			for name in value.keys() { if (name != "success" && name != "error" && name != "failure") { known = false; } }
+			if (!known) { FePackageFailure.fail(f"{context}.status.{function} requires success and accepts only error and failure"); }
+			string success = self.safeStatusText(value.get("success"));
+			string error = value.has("error") ? self.safeStatusText(value.get("error")) : success == "hresult-ok" ? "return" : "none";
+			string failure = value.has("failure") ? self.safeStatusText(value.get("failure")) : "throw";
+			self.requireStatusChoice(f"{context}.status.{function}.success", success, successes);
+			self.requireStatusChoice(f"{context}.status.{function}.error", error, errors);
+			self.requireStatusChoice(f"{context}.status.{function}.failure", failure, failures);
+			if (failure == "throw" && binding.realtimeSafe.contains(function)) { FePackageFailure.fail(f"{context}.status.{function}: a realtime-safe call cannot throw; use failure = \"optional\""); }
+			binding.statuses.push(FeNativeStatusBinding(function, success, error, failure));
+		}
+	}
+
+	private void claimSafePosition(Map<string, string> claimed, string position, string key) {
+		if (claimed.has(position)) { FePackageFailure.fail(f"{self.context()}: {position} is named by both {claimed.get(position)} and {key}"); }
+		claimed.put(position, key);
+	}
+
+	/* A status choice's text, or "" for a value that is not a TOML string. */
+	private string safeStatusText(string raw) {
+		string value = raw.trim();
+		bool quoted = value.length >= 2 && ((value[0] == '"' && value[value.length - 1] == '"') || (value[0] == '\'' && value[value.length - 1] == '\''));
+		return quoted ? TOML.unquote(value) : "";
+	}
+
+	private void requireStatusChoice(string field, string given, Vector<string> allowed) {
+		if (allowed.contains(given)) { return; }
+		string choices = "";
+		for item in allowed { choices = choices + (choices.isEmpty() ? "" : ", ") + "\"" + item + "\""; }
+		FePackageFailure.fail(f"{field} must be one of {choices}");
+	}
+
+	/* The entries of a safe projection key, in the reference's order: an
+	 * array's strings as written (`arrays` keys only), or a table's names
+	 * sorted, whether the table is inline, a [native.bindings.<key>] table or
+	 * one sub-table per entry. A table entry's options land in `options`; an
+	 * entry whose value is not a table is marked in `plain`. */
+	private void safeProjectionEntries(string key, string malformed, bool arrays, Vector<string> names, Map<string, Map<string, string>> options, Map<string, bool> plain) {
+		string prefix = key + ".";
+		bool table = false;
+		for field in self.fields.keys() { if (field.startsWith(prefix)) { table = true; } }
+		if (self.fields.has(key)) {
+			string raw = self.fields.get(key).trim();
+			if (table) { FePackageFailure.fail(malformed); }
+			if (arrays && raw.startsWith("[")) {
+				for value in self.stringArray(key, true, malformed) {
+					Map<string, string> none = {};
+					if (!options.has(value)) { options.put(value, none); }
+					names.push(value);
+				}
+				return;
+			}
+			if (!raw.startsWith("{") || !raw.endsWith("}")) { FePackageFailure.fail(malformed); }
+			Map<string, string> entries = self.safeInlineTable(raw, malformed);
+			for name in entries.keys() { self.safeProjectionEntry(name, "", entries.get(name), malformed, names, options, plain); }
+		} else {
+			for field in self.fields.keys() {
+				if (!field.startsWith(prefix)) { continue; }
+				string rest = field.substring(prefix.length, field.length - prefix.length);
+				/* A text output's name holds one '.' before its ':'; a status
+				 * table's name is the function itself. */
+				int start = 0;
+				if (arrays) {
+					start = rest.length;
+					for index in range(rest.length) { if (start == rest.length && rest[index] == ':') { start = index; } }
+				}
+				int dot = -1;
+				for index in range(start, rest.length) { if (dot < 0 && rest[index] == '.') { dot = index; } }
+				string name = dot < 0 ? rest : rest.substring(0, dot);
+				string option = dot < 0 ? "" : rest.substring(dot + 1, rest.length - dot - 1);
+				self.safeProjectionEntry(name, option, self.fields.get(field), malformed, names, options, plain);
+			}
+		}
+		names.sortBy((string left, string right) => Strings.lessThan(left, right));
+	}
+
+	private void safeProjectionEntry(string name, string option, string raw, string malformed, Vector<string> names, Map<string, Map<string, string>> options, Map<string, bool> plain) {
+		if (!options.has(name)) {
+			Map<string, string> fresh = {};
+			options.put(name, fresh);
+			names.push(name);
+		}
+		Map<string, string> current = options.get(name);
+		if (!option.isEmpty()) {
+			if (current.has(option)) { FePackageFailure.fail(malformed); }
+			current.put(option, raw);
+			return;
+		}
+		string value = raw.trim();
+		if (!value.startsWith("{") || !value.endsWith("}")) { plain.put(name, true); return; }
+		Map<string, string> fields = self.safeInlineTable(value, malformed);
+		for field in fields.keys() {
+			if (current.has(field)) { FePackageFailure.fail(malformed); }
+			current.put(field, fields.get(field));
+		}
+	}
+
+	/* One level of a TOML inline table, split at its own depth so nested
+	 * tables and quoted names stay whole. */
+	private Map<string, string> safeInlineTable(string raw, string malformed) {
+		string value = raw.trim();
+		string body = value.substring(1, value.length - 2).trim();
+		Map<string, string> fields = {};
+		while (!body.isEmpty()) {
+			int depth = 0;
+			char quote = (char)0;
+			bool escaped = false;
+			int comma = -1;
+			for index in range(body.length) {
+				char c = body[index];
+				if (quote != (char)0) {
+					if (!escaped && c == quote) { quote = (char)0; }
+					escaped = quote == '"' && !escaped && c == '\\';
+					continue;
+				}
+				if (c == '"' || c == (char)39) { quote = c; }
+				else if (c == '{' || c == '[') { depth++; }
+				else if (c == '}' || c == ']') { depth--; }
+				else if (c == ',' && depth == 0) { comma = index; break; }
+				if (depth < 0) { FePackageFailure.fail(malformed); }
+			}
+			if (quote != (char)0 || depth != 0) { FePackageFailure.fail(malformed); }
+			string entry = comma < 0 ? body : body.substring(0, comma);
+			int separator = TOML.unquotedPosition(entry, '=');
+			if (separator < 0) { FePackageFailure.fail(malformed); }
+			string name = TOML.unquote(entry.substring(0, separator).trim());
+			if (name.isEmpty() || fields.has(name)) { FePackageFailure.fail(malformed); }
+			fields.put(name, entry.substring(separator + 1, entry.length - separator - 1).trim());
+			body = comma < 0 ? "" : body.substring(comma + 1, body.length - comma - 1).trim();
+			if (comma >= 0 && body.isEmpty()) { FePackageFailure.fail(malformed); }
+		}
+		return fields;
 	}
 
 	private void finishAliasAndMacroProjections(FeNativeBinding binding) {
@@ -3368,6 +3659,15 @@ class FePackageManifestParser {
 					if (block == null || !block.isBinding() || parts.length > 2 || !self.identifier(parts.get(0)) || (parts.length == 2 && !["fields", "byte-plane"].contains(parts.get(1)))) { FePackageFailure.fail("record-snapshots requires a preceding binding and a named snapshot table"); }
 					block.declareRecordSnapshot(name); section = snapshotPrefix + name; continue;
 				}
+				string statusPrefix = "native.bindings.status.";
+				string textOutputPrefix = "native.bindings.text-outputs.";
+				string wideTextOutputPrefix = "native.bindings.wide-text-outputs.";
+				string safePrefix = table.startsWith(statusPrefix) ? statusPrefix : table.startsWith(textOutputPrefix) ? textOutputPrefix : table.startsWith(wideTextOutputPrefix) ? wideTextOutputPrefix : "";
+				if (!safePrefix.isEmpty()) {
+					string name = TOML.unquote(table.substring(safePrefix.length, table.length - safePrefix.length));
+					if (block == null || !block.isBinding() || name.isEmpty()) { FePackageFailure.fail("safe C projection tables require a preceding native binding"); }
+					block.declareSafeProjectionTable(safePrefix + name); section = safePrefix + name; continue;
+				}
 				string stringPrefix = "native.bindings.string-views.";
 				string copiedPrefix = "native.bindings.copied-results.";
 				if (table.startsWith(copiedPrefix)) {
@@ -3522,7 +3822,7 @@ class FePackageManifestParser {
 					section = "native.bindings.resources." + name + subsection;
 					continue;
 				}
-				if (table == "native.bindings.object-fields" || table == "native.bindings.borrowed-results" || table == "native.bindings.resource-parameters" || table == "native.bindings.resource-results" || table == "native.bindings.status-results" || table == "native.bindings.rename" || table == "native.bindings.constants") {
+				if (table == "native.bindings.object-fields" || table == "native.bindings.borrowed-results" || table == "native.bindings.resource-parameters" || table == "native.bindings.resource-results" || table == "native.bindings.status-results" || table == "native.bindings.rename" || table == "native.bindings.constants" || table == "native.bindings.status" || table == "native.bindings.text-outputs" || table == "native.bindings.wide-text-outputs") {
 					if (block == null || !block.isBinding() || section == table) { FePackageFailure.fail("object-fields requires a preceding native binding"); }
 					section = table;
 					continue;

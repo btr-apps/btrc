@@ -19,6 +19,7 @@ import ./Realtime.btrc;
 import ./Reachability.btrc;
 import ./Types.btrc;
 import ./Unsafe.btrc;
+import ./WasmImports.btrc;
 import ./validation/Names.btrc;
 import ./validation/Validator.btrc;
 
@@ -76,6 +77,8 @@ class SemanticAnalyzer {
 	private DspLowerer? dspLowerer = null;
 	private string sdkDirectory = "";
 	private bool unsafeEnabled = false;
+	/* Web imports are valid only for this row's operating system. */
+	private string targetOperatingSystem = "";
 	private bool warnNullable = false;
 	/* The #define/#undef name rules conditioning shares (M1-M4). */
 	private SourceMacroRules macroRules;
@@ -86,6 +89,7 @@ class SemanticAnalyzer {
 		self.analysis.longBits = target.sizeofLong * 8;
 		self.analysis.pointerBits = target.sizeofPointer * 8;
 		self.analysis.charSigned = target.charSigned;
+		self.targetOperatingSystem = target.operatingSystem;
 		self.sourceRuntimeSymbols = sourceRuntimeSymbols;
 		self.macroRules = macroRules;
 		self.gpu = GpuProgram();
@@ -149,6 +153,7 @@ class SemanticAnalyzer {
 			DspAnalyzer(self.analysis, activeDspLowerer, self.expressions, self.dspOnlyRoots, self.stdlibLineCount, self.userLines).validate(program);
 		}
 		validator.validateExports();
+		WasmImportValidator(self.analysis, hostedAbi, self.types, self.sdkDirectory, self.stdlibLineCount, self.userLines, self.targetOperatingSystem).validate(program);
 		RealtimeAnalyzer realtime = RealtimeAnalyzer(program, self.analysis, hostedAbi, self.sourceRuntimeSymbols, self.expressions);
 		realtime.useRecords(self.validationRecords);
 		realtime.configureExternalBlockingEffects(self.externalBlockingEffects);
@@ -206,6 +211,11 @@ class SemanticAnalyzer {
 	public void configureUnsafe(bool enabled) { self.unsafeEnabled = enabled; }
 
 	public void configureSdkDirectory(string directory) { self.sdkDirectory = directory; }
+
+	/* Grant the typed runtime primitives to a bootstrap source in the SDK
+	 * runtime tree. Call after configureSdkDirectory. The file decides it, so
+	 * no option or generator switch can grant it to another source. */
+	public void configureRuntimeProvider(string file) { self.analysis.runtimePrimitives = UnsafeSource.runtimeProvider(file, self.sdkDirectory); }
 
 	public void configureReportUiEscapes(bool report) { self.reportUiEscapes = report; }
 

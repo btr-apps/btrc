@@ -1,0 +1,777 @@
+//! One Web Audio stream: an AudioWorkletNode fed from the page's main thread.
+//!
+//! An interval on the main thread pumps blocks. Each turn reads how far the
+//! worklet has played, renders every whole block the ring has room for
+//! through the realtime program, and copies the PCM out to the worklet. With
+//! cross-origin isolation the PCM goes through a SharedArrayBuffer ring whose
+//! control words both sides move with Atomics. Without it, the node and the
+//! page pass a fixed pool of Float32Array chunks back and forth over the
+//! node's MessagePort. The worklet's processor is the host's own code
+//! (`JSHost.audioWorkletModule`).
+//!
+//! The worklet's buffers are outside Wasm memory, so every copy is a bounded
+//! run: it splits where the ring wraps and takes only the input frames the
+//! ring really holds, zeroing the rest of the block and marking the gap.
+//!
+//! Sessions are one-shot. A session owns its interval, its port listener and
+//! one receiver per promise it starts, and acts on a delivery only while it
+//! is running. A promise that settles after a stop, or after a restart made
+//! a new session, reaches only the session that started it, which ignores it.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.Media.Audio.AudioDevice;
+import Library.Media.Audio.RealtimeAudio;
+import Library.Media.Realtime.OwnedBuffer;
+
+import ./WebAudioContext.btrc;
+
+/// The control words at the start of the shared ring, as the worklet's
+/// processor numbers them.
+enum WebAudioControl {
+	WEB_AUDIO_OUTPUT_WRITE = 0,
+	WEB_AUDIO_OUTPUT_READ = 1,
+	WEB_AUDIO_UNDERRUNS = 2,
+	WEB_AUDIO_STOP = 3,
+	WEB_AUDIO_INPUT_WRITE = 4,
+	WEB_AUDIO_INPUT_READ = 5,
+	WEB_AUDIO_OVERRUNS = 6
+};
+
+/// Eight 32-bit control words precede the PCM in the shared ring.
+const int WEB_AUDIO_CONTROL_WORDS = 8;
+/// The chunks in flight between the page and the worklet without a shared ring.
+const int WEB_AUDIO_CHUNKS = 6;
+/// How many sessions may be open at once.
+const int WEB_AUDIO_SESSIONS = 16;
+
+/// The shape of one session's ring and how often the page refills it.
+class WebAudioRingPlan {
+	public int frames;
+	public int inputs;
+	public int outputs;
+	/// A power of two of at least 2048 frames and four blocks.
+	public int ringFrames;
+	/// Half a block in milliseconds, at least 2.
+	public int intervalMs;
+	public int controlBytes;
+	/// Where the input plane starts, after the control words and the output.
+	public int inputOffset;
+	public int totalBytes;
+	/// The frames the page keeps queued ahead of the worklet.
+	public int targetLead;
+
+	public WebAudioRingPlan(int frames, int rate, int inputs, int outputs) {
+		self.frames = frames;
+		self.inputs = inputs;
+		self.outputs = outputs;
+		int ring = 2048;
+		while (ring < frames * 4) { ring *= 2; }
+		self.ringFrames = ring;
+		int interval = (int)((long long)frames * 500LL / (long long)rate);
+		self.intervalMs = interval < 2 ? 2 : interval;
+		self.controlBytes = WEB_AUDIO_CONTROL_WORDS * 4;
+		int channelBytes = ring * 4;
+		self.inputOffset = self.controlBytes + channelBytes * outputs;
+		self.totalBytes = self.inputOffset + channelBytes * inputs;
+		self.targetLead = frames * 2 < 512 ? 512 : frames * 2;
+	}
+
+	/// How many whole blocks to render now, given one snapshot of both
+	/// output cursors. One frame stays free so a full ring differs from an
+	/// empty one.
+	@realtime
+	public int refillBlocks(int write, int read) {
+		int mask = self.ringFrames - 1;
+		if (write < 0 || read < 0 || write > mask || read > mask || self.frames <= 0) { return 0; }
+		int queued = (write - read) & mask;
+		if (queued >= self.targetLead) { return 0; }
+		int free = mask - queued;
+		int requested = self.targetLead - queued + self.frames - 1;
+		return (requested < free ? requested : free) / self.frames;
+	}
+}
+
+/// How PCM reaches the worklet.
+interface IWebAudioTransport {
+	/// Adds the processor options this transport needs: `mode` and `sab`.
+	void describe(JSRef options);
+	/// How many blocks to render this turn.
+	int room();
+	/// Output gaps the worklet reported since the last call.
+	int takeUnderruns();
+	/// Input frames the worklet dropped since the last call.
+	int takeOverruns();
+	/// Copies up to one block of captured input into `input`, interleaved.
+	/// Returns the frames copied.
+	int capture(Span<float> input);
+	/// Hands one rendered block to the worklet.
+	void publish(Span<const float> output);
+	/// Tells the worklet to stop.
+	void stop();
+}
+
+/// The SharedArrayBuffer ring: eight Int32 control words, then the output
+/// plane and the optional input plane, both interleaved, `ringFrames` long.
+class WebAudioSharedRing implements IWebAudioTransport {
+	private WebAudioRingPlan _plan;
+	private JSRef _atomics;
+	private JSRef _buffer;
+	private JSRef _control;
+	private JSRef _output;
+	private JSRef? _input;
+	private int _write = 0;
+
+	public WebAudioSharedRing(WebAudioRingPlan plan, JSRef atomics, JSRef buffer, JSRef control, JSRef output, JSRef? input) {
+		self._plan = plan;
+		self._atomics = atomics;
+		self._buffer = buffer;
+		self._control = control;
+		self._output = output;
+		self._input = input;
+	}
+
+	/// A ring for `plan`, or null when the page is not cross-origin isolated
+	/// and so cannot share memory with the worklet.
+	class WebAudioSharedRing? open(WebAudioRingPlan plan) {
+		var global = JSRef.global();
+		var shared = global.get("SharedArrayBuffer");
+		if (shared == null || !global.flag("crossOriginIsolated")) { return null; }
+		var buffer = shared.construct().integer((long)plan.totalBytes).object();
+		var control = global.require("Int32Array").construct().ref(buffer).integer((long)0).integer((long)WEB_AUDIO_CONTROL_WORDS).object();
+		var floats = global.require("Float32Array");
+		var output = floats.construct().ref(buffer).integer((long)plan.controlBytes).integer((long)plan.ringFrames * (long)plan.outputs).object();
+		JSRef? input = null;
+		if (plan.inputs > 0) { input = floats.construct().ref(buffer).integer((long)plan.inputOffset).integer((long)plan.ringFrames * (long)plan.inputs).object(); }
+		return WebAudioSharedRing(plan, global.require("Atomics"), buffer, control, output, input);
+	}
+
+	public void describe(JSRef options) {
+		options.setText("mode", "sab");
+		options.set("sab", self._buffer);
+	}
+
+	private int load(WebAudioControl word) {
+		return (int)self._atomics.call("load").ref(self._control).integer((long)word).asNumber();
+	}
+
+	private void store(WebAudioControl word, int value) {
+		self._atomics.call("store").ref(self._control).integer((long)word).integer((long)value).asNumber();
+	}
+
+	private int exchange(WebAudioControl word, int value) {
+		return (int)self._atomics.call("exchange").ref(self._control).integer((long)word).integer((long)value).asNumber();
+	}
+
+	/// Snapshots both output cursors once per turn; `publish` writes from the
+	/// write cursor read here.
+	public int room() {
+		self._write = self.load(WEB_AUDIO_OUTPUT_WRITE);
+		return self._plan.refillBlocks(self._write, self.load(WEB_AUDIO_OUTPUT_READ));
+	}
+
+	public int takeUnderruns() { return self.exchange(WEB_AUDIO_UNDERRUNS, 0); }
+
+	public int takeOverruns() { return self._input == null ? 0 : self.exchange(WEB_AUDIO_OVERRUNS, 0); }
+
+	public int capture(Span<float> input) {
+		var ring = self._input;
+		if (ring == null) { return 0; }
+		int mask = self._plan.ringFrames - 1;
+		int write = self.load(WEB_AUDIO_INPUT_WRITE);
+		int read = self.load(WEB_AUDIO_INPUT_READ) & mask;
+		int frames = (write - read) & mask;
+		if (frames > self._plan.frames) { frames = self._plan.frames; }
+		if (frames == 0) { return 0; }
+		size_t frameBytes = (size_t)self._plan.inputs * (size_t)4;
+		int first = self._plan.ringFrames - read;
+		if (first > frames) { first = frames; }
+		var bytes = input.asBytes();
+		ring.readBytes((double)read * (double)frameBytes, bytes.sliceOrEmpty((size_t)0, (size_t)first * frameBytes));
+		if (first < frames) {
+			ring.readBytes(0.0, bytes.sliceOrEmpty((size_t)first * frameBytes, (size_t)(frames - first) * frameBytes));
+		}
+		self.store(WEB_AUDIO_INPUT_READ, (read + frames) & mask);
+		return frames;
+	}
+
+	public void publish(Span<const float> output) {
+		int mask = self._plan.ringFrames - 1;
+		int write = self._write;
+		int frames = self._plan.frames;
+		size_t frameBytes = (size_t)self._plan.outputs * (size_t)4;
+		int first = self._plan.ringFrames - write;
+		if (first > frames) { first = frames; }
+		var bytes = output.asBytes();
+		self._output.writeBytes((double)write * (double)frameBytes, bytes.sliceOrEmpty((size_t)0, (size_t)first * frameBytes));
+		if (first < frames) {
+			self._output.writeBytes(0.0, bytes.sliceOrEmpty((size_t)first * frameBytes, (size_t)(frames - first) * frameBytes));
+		}
+		self._write = (write + frames) & mask;
+		self.store(WEB_AUDIO_OUTPUT_WRITE, self._write);
+	}
+
+	public void stop() { self.store(WEB_AUDIO_STOP, 1); }
+}
+
+/// One Float32Array chunk the page owns, with its ArrayBuffer, which a post
+/// transfers to the worklet.
+class WebAudioChunk {
+	public JSRef pcm;
+	public JSRef buffer;
+
+	public WebAudioChunk(JSRef pcm, JSRef buffer) {
+		self.pcm = pcm;
+		self.buffer = buffer;
+	}
+}
+
+/// The fallback without shared memory: `WEB_AUDIO_CHUNKS` chunks of one
+/// block each. A posted chunk is transferred to the worklet, which plays it
+/// and transfers it back with a `recycle` message. The worklet has no
+/// capture channel this way, so input reads as missing.
+class WebAudioChunkPool implements IWebAudioTransport {
+	private Vector<WebAudioChunk> _chunks = [];
+	private JSRef? _port = null;
+	private JSRef _post;
+	private JSRef _transfer;
+	private JSRef _halt;
+	private int _underruns = 0;
+
+	public WebAudioChunkPool(WebAudioRingPlan plan) {
+		var floats = JSRef.global().require("Float32Array");
+		for (int index = 0; index < WEB_AUDIO_CHUNKS; index++) {
+			var pcm = floats.construct().integer((long)plan.frames * (long)plan.outputs).object();
+			self._chunks.push(WebAudioChunk(pcm, pcm.require("buffer")));
+		}
+		self._post = JSRef.newObject();
+		self._post.setText("type", "chunk");
+		self._post.set("pcm", null);
+		self._transfer = JSRef.newArray();
+		self._transfer.setAt(0, null);
+		self._halt = JSRef.newObject();
+		self._halt.setText("type", "stop");
+	}
+
+	public void describe(JSRef options) {
+		options.setText("mode", "port");
+		options.set("sab", null);
+	}
+
+	/// The node's port, once the node exists.
+	public void attach(JSRef port) { self._port = port; }
+
+	/// Takes one message from the worklet. Returns true when a chunk came
+	/// back, so the caller can render into it.
+	public bool message(JSRef event) {
+		var data = event.get("data");
+		if (data == null) { return false; }
+		var pcm = data.get("pcm");
+		if (pcm != null) {
+			self._chunks.push(WebAudioChunk(pcm, pcm.require("buffer")));
+			return true;
+		}
+		if (data.text("type") == "underrun") { self._underruns++; }
+		return false;
+	}
+
+	public int room() { return self._port == null ? 0 : self._chunks.length; }
+
+	public int takeUnderruns() {
+		int underruns = self._underruns;
+		self._underruns = 0;
+		return underruns;
+	}
+
+	public int takeOverruns() { return 0; }
+
+	public int capture(Span<float> input) { return 0; }
+
+	public void publish(Span<const float> output) {
+		var port = self._port;
+		if (port == null || self._chunks.length == 0) { return; }
+		var chunk = self._chunks.pop();
+		chunk.pcm.writeBytes(0.0, output.asBytes());
+		self._post.set("pcm", chunk.pcm);
+		self._transfer.setAt(0, chunk.buffer);
+		port.call("postMessage").ref(self._post).ref(self._transfer).asNumber();
+	}
+
+	public void stop() {
+		var port = self._port;
+		if (port != null) { port.call("postMessage").ref(self._halt).tryRun(); }
+	}
+}
+
+/// Where a session is in its one run.
+enum WebAudioSessionState {
+	WEB_AUDIO_OPEN = 0,
+	WEB_AUDIO_RUNNING = 1,
+	WEB_AUDIO_STOPPED = 2,
+	WEB_AUDIO_CLOSED = 3
+};
+
+/// Which promise a `WebAudioPromise` waits for.
+enum WebAudioStep {
+	WEB_AUDIO_MODULE = 0,
+	WEB_AUDIO_CAPTURE = 1
+};
+
+/// One stream. The program renders into a dense block of the selected
+/// channels, which the session scatters into the node's interleaved block.
+/// Every buffer is reserved at construction, so a pump renders and copies
+/// without allocating.
+class WebAudioSession implements IAudioSessionBackend, IJSReceiver {
+	private class unsigned long long _epochs = 0ULL;
+	private class Vector<bool>? _slots = null;
+
+	private RealtimeAudioProgram _program;
+	private RealtimeAudioProcess _process;
+	private bool _exclusive;
+	private int _rate;
+	private int _frames;
+	private int _inputs;
+	private int _outputs;
+	private int _selectedInputs;
+	private int _selectedOutputs;
+	private OwnedBuffer<int> _inputMap;
+	private OwnedBuffer<int> _outputMap;
+	private OwnedBuffer<float> _selectedInput;
+	private OwnedBuffer<float> _selectedOutput;
+	private OwnedBuffer<float> _input;
+	private OwnedBuffer<float> _output;
+
+	private WebAudioSessionState _state = WEB_AUDIO_OPEN;
+	private AudioDeviceStatus _fault = AUDIO_DEVICE_OK;
+	private unsigned long long _epoch = 0ULL;
+	private unsigned long long _frame = 0ULL;
+	private int _slot = -1;
+	private int _rendering = 0;
+	private int _inputLatency = 0;
+	private int _outputLatency = 0;
+
+	private WebAudioRingPlan? _plan = null;
+	private IWebAudioTransport? _transport = null;
+	private WebAudioChunkPool? _pool = null;
+	private JSRef? _context = null;
+	private JSRef? _node = null;
+	private JSRef? _source = null;
+	private JSRef? _stream = null;
+	private JSListener? _messages = null;
+	private int _channel = 0;
+	private int _timer = 0;
+
+	/// A session for `request` with `inputs` and `outputs` channels on the
+	/// node. Call `open` next.
+	public WebAudioSession(DuplexAudioOpenRequest request, RealtimeAudioProgram program, int inputs, int outputs) {
+		self._program = program;
+		self._process = program.invokePointer();
+		self._exclusive = request.stream().exclusive();
+		self._rate = request.stream().sampleRate();
+		self._frames = request.stream().bufferFrames();
+		self._inputs = inputs;
+		self._outputs = outputs;
+		self._selectedInputs = request.hasInput() ? request.inputChannels().length : 0;
+		self._selectedOutputs = request.outputChannels().length;
+		// A shape `open` will refuse reserves one sample per buffer.
+		int frames = self._frames >= 16 && self._frames <= 8192 ? self._frames : 1;
+		int selectedInputs = self._selectedInputs > 0 && self._selectedInputs <= 256 ? self._selectedInputs : 1;
+		int physicalInputs = WebAudioSession.channels(inputs) ? inputs : 1;
+		int physicalOutputs = WebAudioSession.channels(outputs) ? outputs : 1;
+		self._inputMap = OwnedBuffer<int>((size_t)selectedInputs);
+		int selectedOutputs = self._selectedOutputs > 0 && self._selectedOutputs <= 256 ? self._selectedOutputs : 1;
+		self._outputMap = OwnedBuffer<int>((size_t)selectedOutputs);
+		self._selectedInput = OwnedBuffer<float>((size_t)selectedInputs * (size_t)frames);
+		self._selectedOutput = OwnedBuffer<float>((size_t)selectedOutputs * (size_t)frames);
+		self._input = OwnedBuffer<float>((size_t)physicalInputs * (size_t)frames);
+		self._output = OwnedBuffer<float>((size_t)physicalOutputs * (size_t)frames);
+		if (!self.reserved() || frames == 1) { return; }
+		for (int index = 0; index < self._selectedInputs; index++) { self._inputMap.set((size_t)index, request.inputChannels().at(index)); }
+		for (int index = 0; index < self._selectedOutputs; index++) { self._outputMap.set((size_t)index, request.outputChannels().at(index)); }
+	}
+
+	private bool reserved() {
+		return self._inputMap.opened() && self._outputMap.opened() && self._selectedInput.opened() &&
+			self._selectedOutput.opened() && self._input.opened() && self._output.opened();
+	}
+
+	/// Checks the format, takes a session slot and numbers the run.
+	///
+	/// @returns `AUDIO_DEVICE_OK`; `AUDIO_DEVICE_UNSUPPORTED_FORMAT` for an
+	/// exclusive stream; `AUDIO_DEVICE_INVALID_ARGUMENT` for channels outside
+	/// 1 to 256, a rate outside 8000 to 768000 or a block outside 16 to 8192
+	/// frames; `AUDIO_DEVICE_BUSY` when `WEB_AUDIO_SESSIONS` are open;
+	/// `AUDIO_DEVICE_FAILED` when memory or epochs ran out
+	public AudioDeviceStatus open() {
+		if (self._exclusive) { return AUDIO_DEVICE_UNSUPPORTED_FORMAT; }
+		if ((self._inputs != 0 && !WebAudioSession.channels(self._inputs)) || !WebAudioSession.channels(self._outputs) ||
+			self._rate < 8000 || self._rate > 768000 || self._frames < 16 || self._frames > 8192) {
+			return AUDIO_DEVICE_INVALID_ARGUMENT;
+		}
+		if (!self.reserved()) { return AUDIO_DEVICE_FAILED; }
+		int slot = WebAudioSession.claim();
+		if (slot < 0) { return AUDIO_DEVICE_BUSY; }
+		unsigned long long epoch = WebAudioSession._epochs + 1ULL;
+		if (epoch == 0ULL) {
+			WebAudioSession.release(slot);
+			return AUDIO_DEVICE_FAILED;
+		}
+		WebAudioSession._epochs = epoch;
+		self._epoch = epoch;
+		self._slot = slot;
+		var context = WebAudioContext.shared();
+		int base = WebAudioSession.latencyFrames(context.baseLatencySeconds(), self._rate);
+		int extra = WebAudioSession.latencyFrames(context.outputLatencySeconds(), self._rate);
+		self._inputLatency = self._inputs > 0 ? base : 0;
+		self._outputLatency = extra > 2147483647 - base ? 2147483647 : base + extra;
+		return AUDIO_DEVICE_OK;
+	}
+
+	private class bool channels(int count) { return count > 0 && count <= 256; }
+
+	private class int latencyFrames(double seconds, int rate) {
+		if (!(seconds > 0.0)) { return 0; }
+		double frames = seconds * (double)rate + 0.5;
+		return frames >= 2147483647.0 ? 2147483647 : (int)frames;
+	}
+
+	private class int claim() {
+		var slots = WebAudioSession._slots;
+		if (slots == null) {
+			slots = [];
+			for (int index = 0; index < WEB_AUDIO_SESSIONS; index++) { slots.push(false); }
+			WebAudioSession._slots = slots;
+		}
+		for (int slot = 0; slot < WEB_AUDIO_SESSIONS; slot++) {
+			if (!slots.get(slot)) {
+				slots.set(slot, true);
+				return slot;
+			}
+		}
+		return -1;
+	}
+
+	private class void release(int slot) {
+		var slots = WebAudioSession._slots;
+		if (slots != null && slot >= 0 && slot < slots.length) { slots.set(slot, false); }
+	}
+
+	public unsigned long long epoch() { return self._epoch; }
+
+	public int inputLatencyFrames() { return self._inputLatency; }
+
+	public int outputLatencyFrames() { return self._outputLatency; }
+
+	/// Builds the transport and starts loading the worklet module; the node
+	/// is made once the module is ready. A failed start leaves the session
+	/// stopped.
+	public AudioDeviceStatus start() {
+		if (self._state != WEB_AUDIO_OPEN || self._slot < 0) { return AUDIO_DEVICE_WRONG_STATE; }
+		self._state = WEB_AUDIO_RUNNING;
+		var status = AUDIO_DEVICE_FAILED;
+		try {
+			status = self.launch();
+		} catch (string error) {
+			status = AUDIO_DEVICE_FAILED;
+		}
+		if (status != AUDIO_DEVICE_OK) { self.halt(); }
+		return status;
+	}
+
+	private AudioDeviceStatus launch() {
+		var shared = WebAudioContext.shared();
+		var context = shared.forSession(self._rate);
+		if (context == null || context.get("audioWorklet") == null || JSRef.global().get("AudioWorkletNode") == null) {
+			return AUDIO_DEVICE_UNAVAILABLE;
+		}
+		self._context = context;
+		var plan = WebAudioRingPlan(self._frames, self._rate, self._inputs, self._outputs);
+		self._plan = plan;
+		var ring = WebAudioSharedRing.open(plan);
+		if (ring != null) {
+			self._transport = ring;
+		} else {
+			var pool = WebAudioChunkPool(plan);
+			self._pool = pool;
+			self._transport = pool;
+		}
+		WebAudioPromise.watch(shared.moduleLoaded(context), self, WEB_AUDIO_MODULE);
+		return AUDIO_DEVICE_OK;
+	}
+
+	/// What a promise this session started came to.
+	public void settled(WebAudioStep step, bool fulfilled, JSRef value) {
+		if (step == WEB_AUDIO_CAPTURE) {
+			self.captured(fulfilled, value);
+			return;
+		}
+		if (self._state != WEB_AUDIO_RUNNING) { return; }
+		if (!fulfilled) {
+			self.report(AUDIO_DEVICE_UNAVAILABLE);
+			return;
+		}
+		try {
+			self.connect();
+		} catch (string error) {
+			self.report(AUDIO_DEVICE_FAILED);
+		}
+	}
+
+	/// Makes the node, wires it up and starts the pump.
+	private void connect() {
+		var context = self._context;
+		var plan = self._plan;
+		var transport = self._transport;
+		if (context == null || plan == null || transport == null) { return; }
+		var counts = JSRef.newArray();
+		counts.setAt(0, JSRef.fromNumber((double)self._outputs));
+		var processor = JSRef.newObject();
+		processor.setNumber("outputChannels", (double)self._outputs);
+		processor.setNumber("inputChannels", (double)self._inputs);
+		processor.setNumber("ringFrames", (double)plan.ringFrames);
+		processor.setNumber("chunks", (double)WEB_AUDIO_CHUNKS);
+		processor.setNumber("controlBytes", (double)plan.controlBytes);
+		processor.setNumber("inputOffset", (double)plan.inputOffset);
+		transport.describe(processor);
+		var options = JSRef.newObject();
+		options.setNumber("numberOfInputs", self._inputs > 0 ? 1.0 : 0.0);
+		options.setNumber("numberOfOutputs", 1.0);
+		options.set("outputChannelCount", counts);
+		options.set("processorOptions", processor);
+		var node = JSRef.global().require("AudioWorkletNode").construct().ref(context).text("btrc-audio-worklet").ref(options).object();
+		self._node = node;
+		self._channel = JSHost.open(self);
+		var pool = self._pool;
+		if (pool != null) {
+			// A listener, unlike onmessage, needs the port started.
+			var port = node.require("port");
+			self._messages = JSHost.listen(port, "message", self._channel, JS_LISTEN_DEFAULT);
+			port.call("start").run();
+			pool.attach(port);
+		}
+		node.call("connect").ref(context.require("destination")).run();
+		if (self._inputs > 0) { self.requestCapture(); }
+		WebAudioContext.shared().resumeIfSuspended();
+		self.pump();
+		self._timer = JSHost.interval(self._channel, (double)plan.intervalMs);
+	}
+
+	/// Asks for the microphone without echo cancellation, noise suppression
+	/// or gain control. A page without `getUserMedia` plays without input.
+	private void requestCapture() {
+		var devices = WebAudioPage.mediaDevices();
+		if (devices == null || devices.get("getUserMedia") == null) { return; }
+		var audio = JSRef.newObject();
+		audio.setNumber("channelCount", (double)self._inputs);
+		audio.setFlag("echoCancellation", false);
+		audio.setFlag("noiseSuppression", false);
+		audio.setFlag("autoGainControl", false);
+		var constraints = JSRef.newObject();
+		constraints.set("audio", audio);
+		var promise = devices.call("getUserMedia").ref(constraints).tryValue();
+		if (promise == null) {
+			self.report(AUDIO_DEVICE_PERMISSION_DENIED);
+			return;
+		}
+		WebAudioPromise.watch(promise, self, WEB_AUDIO_CAPTURE);
+	}
+
+	/// Connects the microphone, or releases it when the session stopped
+	/// while the user was answering.
+	private void captured(bool granted, JSRef value) {
+		if (!granted) {
+			if (self._state == WEB_AUDIO_RUNNING) { self.report(AUDIO_DEVICE_PERMISSION_DENIED); }
+			return;
+		}
+		var stream = value.retain();
+		var context = self._context;
+		var node = self._node;
+		if (self._state != WEB_AUDIO_RUNNING || context == null || node == null) {
+			WebAudioSession.stopTracks(stream);
+			return;
+		}
+		self._stream = stream;
+		try {
+			var source = context.call("createMediaStreamSource").ref(stream).object();
+			self._source = source;
+			source.call("connect").ref(node).run();
+		} catch (string error) {
+			self.report(AUDIO_DEVICE_FAILED);
+		}
+	}
+
+	private void report(AudioDeviceStatus status) {
+		if (status != AUDIO_DEVICE_OK) { self._fault = status; }
+	}
+
+	/// The interval, or a message from the worklet's port.
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		if (self._state != WEB_AUDIO_RUNNING) { return JS_HANDLED; }
+		if (kind == JS_EVENT) {
+			var pool = self._pool;
+			if (pool == null || !pool.message(value)) { return JS_HANDLED; }
+		}
+		self.pump();
+		return JS_HANDLED;
+	}
+
+	/// Renders every block the worklet has room for and hands it over.
+	/// Allocates nothing with a shared ring.
+	private void pump() {
+		var transport = self._transport;
+		var context = self._context;
+		if (self._state != WEB_AUDIO_RUNNING || transport == null || context == null || self._node == null) { return; }
+		WebAudioContext.shared().resumeIfSuspended();
+		var input = self._input.asSpan();
+		var output = self._output.asConstSpan();
+		int blocks = transport.room();
+		while (blocks > 0 && self._state == WEB_AUDIO_RUNNING) {
+			blocks--;
+			int underruns = transport.takeUnderruns();
+			int overruns = transport.takeOverruns();
+			int captured = self._inputs > 0 ? transport.capture(input) : 0;
+			double seconds = context.number("currentTime");
+			if (self.render(Math.isFinite(seconds) ? seconds : 0.0, captured, overruns, underruns) == 0 || self._state != WEB_AUDIO_RUNNING) { break; }
+			transport.publish(output);
+		}
+	}
+
+	/// Runs the program over one block. Input and output share the block
+	/// clock even when the microphone delivered less than a block: the
+	/// missing frames are zero and the block says so.
+	///
+	/// @returns the frames rendered; 0 when the session stopped or faulted
+	@realtime
+	private int render(double seconds, int captured, int overruns, int underruns) {
+		int frames = self._frames;
+		if (captured < 0 || captured > frames) { return 0; }
+		uint flags = underruns > 0 ? (uint)AUDIO_BLOCK_OUTPUT_DISCONTINUITY : 0u;
+		var physicalInput = self._input.asSpan();
+		if (self._inputs > 0) {
+			if (overruns > 0 || captured < frames) { flags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY; }
+			if (captured < frames) { physicalInput.sliceFromOrEmpty((size_t)captured * (size_t)self._inputs).fill(0.0f); }
+		}
+		var physicalOutput = self._output.asSpan();
+		physicalOutput.fill(0.0f);
+		if (self._state != WEB_AUDIO_RUNNING || self._fault != AUDIO_DEVICE_OK) { return 0; }
+		self._rendering++;
+		int ins = self._selectedInputs;
+		int outs = self._selectedOutputs;
+		var selectedInput = self._selectedInput.asSpan().sliceOrEmpty((size_t)0, (size_t)frames * (size_t)ins);
+		var selectedOutput = self._selectedOutput.asSpan().sliceOrEmpty((size_t)0, (size_t)frames * (size_t)outs);
+		if (ins > 0) {
+			if (self._inputs > 0) {
+				RealtimeAudioSamples.gather(physicalInput, self._inputs, self._inputMap.asConstSpan(), selectedInput, frames);
+			} else {
+				selectedInput.fill(0.0f);
+				flags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY;
+			}
+		}
+		selectedOutput.fill(0.0f);
+		double nanoseconds = seconds * 1000000000.0;
+		unsigned long long host = nanoseconds > 0.0 && nanoseconds < 18446744073709551616.0 ? (unsigned long long)nanoseconds : 0ULL;
+		unsigned long long position = self._frame;
+		self._frame = position + (unsigned long long)frames;
+		struct AudioBlockView block = {ins, outs, frames, ins > 0 ? position : 0ULL, position, self._epoch, host, flags};
+		Span<const float> programInput = selectedInput;
+		self._process(self._program.context(), block, programInput, selectedOutput);
+		RealtimeAudioSamples.scatter(selectedOutput, self._outputMap.asConstSpan(), physicalOutput, self._outputs, frames);
+		self._rendering--;
+		return frames;
+	}
+
+	/// Stops the pump and the worklet and lets go of the node and the
+	/// microphone. Idempotent.
+	private void halt() {
+		if (self._state == WEB_AUDIO_RUNNING) { self._state = WEB_AUDIO_STOPPED; }
+		JSHost.clearTimer(self._timer);
+		self._timer = 0;
+		var messages = self._messages;
+		self._messages = null;
+		if (messages != null) { messages.close(); }
+		if (self._channel != 0) {
+			JSHost.close(self._channel);
+			self._channel = 0;
+		}
+		var transport = self._transport;
+		if (transport != null) { transport.stop(); }
+		var node = self._node;
+		self._node = null;
+		if (node != null) { node.call("disconnect").tryRun(); }
+		var source = self._source;
+		self._source = null;
+		if (source != null) { source.call("disconnect").tryRun(); }
+		var stream = self._stream;
+		self._stream = null;
+		if (stream != null) { WebAudioSession.stopTracks(stream); }
+	}
+
+	private class void stopTracks(JSRef stream) {
+		var tracks = stream.call("getTracks").tryValue();
+		if (tracks == null) { return; }
+		double length = tracks.number("length");
+		int count = Math.isFinite(length) && length > 0.0 ? (int)length : 0;
+		for (int index = 0; index < count; index++) {
+			var track = tracks.at(index);
+			if (track != null) { track.call("stop").tryRun(); }
+		}
+	}
+
+	public AudioDeviceStatus suspend() {
+		if (self._state == WEB_AUDIO_RUNNING) {
+			self.halt();
+			return AUDIO_DEVICE_OK;
+		}
+		return self._state == WEB_AUDIO_STOPPED ? AUDIO_DEVICE_OK : AUDIO_DEVICE_WRONG_STATE;
+	}
+
+	/// The page has one thread, so a block is in progress only when the
+	/// program itself drains.
+	public AudioDeviceStatus drain() {
+		if (self._state != WEB_AUDIO_STOPPED) { return AUDIO_DEVICE_WRONG_STATE; }
+		if (self._rendering > 0) { return AUDIO_DEVICE_BUSY; }
+		return self._fault;
+	}
+
+	public AudioDeviceStatus close() {
+		if (self._state == WEB_AUDIO_CLOSED) { return AUDIO_DEVICE_OK; }
+		if (self._state == WEB_AUDIO_RUNNING) { self.halt(); }
+		if (self._rendering > 0) { return AUDIO_DEVICE_BUSY; }
+		WebAudioSession.release(self._slot);
+		self._slot = -1;
+		self._transport = null;
+		self._pool = null;
+		self._plan = null;
+		self._context = null;
+		self._state = WEB_AUDIO_CLOSED;
+		return AUDIO_DEVICE_OK;
+	}
+
+	public void __del__() { self.close(); }
+}
+
+/// Waits for one promise a session started and hands back what it came to.
+/// Its channel closes only when the promise settles, so it is never reused
+/// while the browser may still answer on it.
+class WebAudioPromise implements IJSReceiver {
+	private WebAudioSession _session;
+	private WebAudioStep _step;
+	private int _channel = 0;
+
+	public WebAudioPromise(WebAudioSession session, WebAudioStep step) {
+		self._session = session;
+		self._step = step;
+	}
+
+	class void watch(JSRef promise, WebAudioSession session, WebAudioStep step) {
+		var waiter = WebAudioPromise(session, step);
+		waiter._channel = JSHost.open(waiter);
+		JSHost.settle(promise, waiter._channel);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		JSHost.close(self._channel);
+		self._session.settled(self._step, kind == JS_FULFILLED, value);
+		return JS_HANDLED;
+	}
+}

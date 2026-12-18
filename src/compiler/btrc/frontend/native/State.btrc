@@ -22,6 +22,15 @@ class NativeBindingState {
 	public Map<string, bool> expandedRecords;
 	public Map<string, bool> borrows;
 	public Map<string, string> spans;
+	/* Safe C projections of the current binding, consumed as each function is
+	 * imported (see FeNativeSafeProjection). */
+	public Map<string, string> spanKinds = {};
+	public Map<string, bool> outputParameters = {};
+	public Map<string, bool> textParameters = {};
+	public Map<string, bool> wideTextParameters = {};
+	public Map<string, FeNativeTextOutputBinding> textOutputs = {};
+	public Map<string, FeNativeStatusBinding> statuses = {};
+	public bool windowsTarget = false;
 	public Map<string, bool> realtime;
 	public Map<string, string> layoutIdentities;
 	public Map<string, NativeNode> nativeInterfaces;

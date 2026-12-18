@@ -1,25 +1,44 @@
-/* Android preferred language provider via JNI LocaleList with system-property fallback. */
+//! Android preferred languages: the user's `LocaleList`, adjusted to what the
+//! application supports, read through the Java projection. A process without
+//! an application VM (a command-line binary under `adb shell`) falls back to
+//! `LC_ALL` and `LANG`, like the POSIX providers.
 
 import Library.Core.Collections.Vector;
 import Library.Core.Text.Plurals;
 import Library.Core.Text.Strings;
+import Library.Interop.Java.JavaVirtualMachine;
 
 class LocaleProvider {
+	/// The normalized tags, most preferred first, without duplicates.
 	class Vector<string> preferredLanguages() {
 		Vector<string> result = [];
-		char buf[4096];
-		size_t n = btrcAndroidPreferredLanguages(buf, sizeof(buf));
-		if (n == (size_t)0) { return result; }
-		Vector<string> lines = Strings.split(Strings.copy(buf), "\n");
-		for (int i = 0; i < lines.length; i++) {
-			string norm = Plurals.normalizeTag(lines.get(i));
-			if (norm.isEmpty()) { continue; }
-			bool dup = false;
-			for (int j = 0; j < result.length; j++) {
-				if (result.get(j) == norm) { dup = true; break; }
-			}
-			if (!dup) { result.push(norm); }
+		for tag in Strings.split(LocaleProvider.systemTags(), ",") { LocaleProvider.append(result, tag); }
+		if (result.isEmpty()) {
+			LocaleProvider.append(result, __btrc_os_environment("LC_ALL"));
+			LocaleProvider.append(result, __btrc_os_environment("LANG"));
 		}
 		return result;
+	}
+
+	/// `LocaleList.getAdjustedDefault().toLanguageTags()`: comma-separated
+	/// BCP 47 tags, or empty without a VM or when the framework throws.
+	private class string systemTags() {
+		if (!JavaVirtualMachine.running()) { return ""; }
+		try {
+			LocaleList? list = LocaleList.getAdjustedDefault();
+			return list?.toLanguageTags() ?? "";
+		} catch (string error) {
+			return "";
+		}
+	}
+
+	private class void append(Vector<string> out, string? raw) {
+		if (raw == null || raw.isEmpty()) { return; }
+		string tag = Plurals.normalizeTag(raw);
+		if (tag.isEmpty()) { return; }
+		for existing in out {
+			if (existing == tag) { return; }
+		}
+		out.push(tag);
 	}
 }

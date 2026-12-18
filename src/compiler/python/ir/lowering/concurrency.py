@@ -39,6 +39,7 @@ from src.compiler.python.ir.nodes import (
     IRVarDecl,
     IRWhile,
 )
+from src.compiler.python.runtime import primitives
 from src.compiler.python.runtime.catalog import RuntimeHelperCatalog
 from src.compiler.python.syntax.ast.generated import (
     Block,
@@ -93,6 +94,8 @@ class SyncMethodPlan:
 
     receiver_type: TypeExpr
     method_name: str
+    # The analyzed call type. A runtime record view lowers its C type.
+    result_type: TypeExpr | None = None
 
 
 class ConcurrencyLowerer:
@@ -272,8 +275,15 @@ class ConcurrencyLowerer:
         obj_type: TypeExpr | None,
         method_name: str,
     ) -> SyncMethodPlan | None:
-        """Classify a Thread/Mutex/Atomic method without traversing source operands."""
+        """Classify a Thread/Mutex/Atomic method without traversing source operands.
+
+        A runtime primitive operation is classified here too, so every pass
+        that keeps a synchronization call whole keeps these calls whole.
+        """
         receiver_type = self._types.canonical_type(obj_type)
+        primitive = primitives.receiver_base(receiver_type)
+        if primitive is not None and not primitives.user_declared(primitive, self._analyzed):
+            return SyncMethodPlan(receiver_type=receiver_type, method_name=method_name)
         if (
             receiver_type is None
             or receiver_type.base not in {"Thread", "Mutex", "Atomic"}
@@ -289,6 +299,8 @@ class ConcurrencyLowerer:
         args: list[IRExpr],
     ) -> IRExpr:
         """Materialize a classified method from source-ordered operands."""
+        if plan.receiver_type.base in primitives.TYPES:
+            return self.lower_runtime_primitive(plan, obj, args)
         if plan.receiver_type.base == "Thread":
             return self.lower_thread_method(
                 obj,
@@ -329,6 +341,28 @@ class ConcurrencyLowerer:
             args=[address, *args],
             realtime_provenance=definition.provenance,
         )
+
+    def lower_runtime_primitive(self, plan: SyncMethodPlan, receiver: IRExpr, args: list[IRExpr]) -> IRExpr:
+        """Lower one analyzed runtime primitive to its certified C operation."""
+        found = primitives.member(plan.receiver_type.base, plan.method_name)
+        if found is None or found.static:
+            raise CodegenError(f"unsupported runtime primitive '{plan.receiver_type.base}.{plan.method_name}'")
+        view_c_type = ""
+        span_c_type = ""
+        if found.name == "view":
+            if plan.result_type is None:
+                raise CodegenError("NativeBlock.view<T>() has no analyzed record type")
+            view_c_type = self._types.render(plan.result_type)
+        elif found.name == "bytes":
+            span_c_type = self._types.render(primitives.result_type(found, plan.receiver_type))
+        return primitives.lower_call(
+            self._runtime_catalog, found, receiver, args, view_c_type=view_c_type, span_c_type=span_c_type
+        )
+
+    def lower_runtime_allocation(self, args: list[IRExpr]) -> IRExpr:
+        """``NativeBlock.allocate(bytes, align)``: a zeroed block or null."""
+        found = primitives.member("NativeBlock", "allocate")
+        return primitives.lower_call(self._runtime_catalog, found, None, args)
 
     def managed_capture_type(self, capture):
         """Return a direct managed capture type, excluding arrays/raw pointers."""

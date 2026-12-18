@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the entry points each LE backend implements for LowEnergy.btrc on every target. */
 #ifndef BTRC_BLUETOOTH_LE_H
 #define BTRC_BLUETOOTH_LE_H
 int btrcLEAvailable(void);

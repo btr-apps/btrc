@@ -68,10 +68,6 @@ struct AndroidStream {
 
 @noThrow int strncmp(const char* a, const char* b, size_t count);
 @noThrow int btrcAudioAppend(void* devices, const struct BtrcAudioDeviceRow* row);
-@noThrow int btrcAAudioAvailable();
-@noThrow void* dlopen(const char* path, int flags);
-@noThrow int dlclose(void* library);
-@noThrow bool aaBind(void* library);
 @noThrow int btrcAudioAndroidCanRecord();
 @noThrow bool btrcAAudioPush(void* rows);
 @noThrow void btrcAAudioPop(void* rows);
@@ -116,18 +112,6 @@ struct AndroidStream {
 @noThrow int aaState(void* device);
 @noThrow int aaWait(void* device, int state, uint64_t timeout);
 @noThrow int aaCloseDevice(void* device);
-
-// The successful binding stays live for every future stream. A missing
-// symbol must not expose a partial table to another caller of pthread_once.
-@noThrow
-int aaLoad(int apiLevel, int flags) {
-	if (apiLevel < 26) { return -26; }
-	void* library = dlopen("libaaudio.so", flags);
-	if (library == null) { return AA_UNAVAILABLE; }
-	if (aaBind(library)) { return AA_OK; }
-	dlclose(library);
-	return AA_UNAVAILABLE;
-}
 
 @noThrow
 int audioStatus(int result) {
@@ -371,8 +355,6 @@ int aaOpenDevice(struct AndroidStream* stream, struct AndroidEndpoint* endpoint,
 @noThrow
 int aaOpen(struct AndroidCache* cache, void* owner, const char* inputId, const char* outputId,
 	int inputs, int outputs, int rate, int frames, bool exclusive) {
-	int status = btrcAAudioAvailable();
-	if (status != AA_OK) { return status; }
 	if (inputs > 0 && btrcAudioAndroidCanRecord() == 0) { return AA_DENIED; }
 	struct AndroidStream* stream = aaAllocate(owner);
 	if (stream == null) { return AA_FAILED; }

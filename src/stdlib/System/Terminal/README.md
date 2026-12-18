@@ -36,8 +36,11 @@ Cleanup waits for reaping after SIGKILL, so it does not promise a hard return
 bound for a child stuck in uninterruptible kernel work. Use an instance from
 one thread at a time.
 
-The native binding is declared in `btrc.toml`: the handle has unique ownership,
-operations borrow it, strings and byte input are read-only borrows, and read
-results are copied into managed `Bytes`. `Unix/PTY.h` owns the POSIX boundary;
+Each platform supplies a `PTYSession`. On POSIX, `Unix/PTYProvider.btrc` calls
+`poll`, `read`, `write`, `waitpid` and `tcgetattr` through SDK projections, and
+`Unix/PTYFork.h` keeps only the fork and the child's work up to `execve`. On
+Windows, `Windows/PTYProvider.btrc` owns the pseudoconsole, its pipes and the
+child's exit, and `Windows/ConPTYSpawn.h` keeps only the `CreateProcessW` call
+with the pseudoconsole attribute list.
 `PTYProcess.btrc` owns the deadline loops and the public API. Consumers do not
 handle descriptors, pids, `poll` flags, native arrays or manual release.

@@ -1,0 +1,13 @@
+//! macOS and iOS TCP option names for the Unix socket provider.
+
+class TCPTuning {
+	/// The option that sets the keep-alive idle time in seconds.
+	class int keepIdleOption() { return (int)TCP_KEEPALIVE; }
+
+	/// Apple's systems have no `TCP_USER_TIMEOUT`; `TCP_RXT_CONNDROPTIME`
+	/// drops a connection whose retransmissions go unanswered.
+	class int unacknowledgedOption() { return (int)TCP_RXT_CONNDROPTIME; }
+
+	/// `TCP_RXT_CONNDROPTIME` takes whole seconds, rounded up.
+	class int unacknowledgedValue(int milliseconds) { return (milliseconds + 999) / 1000; }
+}

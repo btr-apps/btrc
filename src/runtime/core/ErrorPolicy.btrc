@@ -1,40 +1,203 @@
-//! Exception state for a single execution context. The host supplies the
-//! pending flag and storage, and invokes callbacks with an empty context.
+//! Error-return exceptions (docs/design/error-return-exceptions.md). A throw
+//! sets the calling thread's pending flag and message and returns. The
+//! statement after a call that can leave the flag set tests it. The first
+//! error wins until a handler clears it.
+//!
+//! Every entry point takes and returns scalars and strings only, so any
+//! provider can call it without sharing a record layout.
+
+// pending is the first field: a frame that can observe an error loads the
+// record once and tests the flag through it. foreignWait counts this
+// thread's frames inside a call whose callee may be foreign and that test
+// the flag when it returns. nativeEntryDepth is non-zero while a thread
+// entry owns this thread's managed state.
+//
+// parked holds messages moved aside while nested destructors or drains
+// run with the flag clear, as a stack of fixed-size slots. It exists only
+// while an error that was pending at the moment of parking waits.
+struct BtrcErrorState {
+	int pending;
+	int foreignWait;
+	int nativeEntryDepth;
+	char message[1024];
+	NativeBlock? parked;
+	size_t parkedCount;
+	size_t parkedCapacity;
+};
+
+ThreadLocal<struct BtrcErrorState> btrcErrorState;
 
 @noThrow
-void* memmove(void* destination, const void* source, size_t count);
-
-// The source may be a suffix of the destination or the same buffer.
-// Read at most capacity - 1 bytes even if the source has no terminator.
+int flush_cycles();
 @noThrow
-void copy_error_message(char* destination, size_t capacity, const char* source) {
-	if (destination == (char*)0 || capacity == (size_t)0) { return; }
+void runtime_fatal(string message);
+@noThrow
+void runtime_fatal_detail(string prefix, string detail);
+
+// Copy at most destination.length - 1 bytes and always terminate. The
+// source may be a suffix of the destination or the same buffer: a forward
+// copy only overwrites bytes it has already read.
+@noThrow
+void copy_error_message(Span<char> destination, string? source) {
+	if (destination.isEmpty()) { return; }
+	size_t limit = destination.length - (size_t)1;
 	size_t length = (size_t)0;
-	if (source != (const char*)0) {
-		while (length < capacity - (size_t)1 && source[length] != 0) { length++; }
-		memmove(destination, source, length);
+	if (source != null) {
+		for character in source {
+			if (length == limit) { break; }
+			destination.trySet(length, character);
+			length++;
+		}
 	}
-	destination[length] = (char)0;
+	destination.trySet(length, (char)0);
 }
 
-// A second throw cannot mask the original exception.
+// Store a message unless one is already pending: a second throw cannot
+// mask the original exception. Releases and drains restore parked errors
+// through this, so they never reach error_raise.
 @noThrow
-void error_keep(int* pending, char* buffer, size_t capacity, const char* message) {
-	if (*pending != 0) { return; }
-	if (message == null) {
-		copy_error_message(buffer, capacity, "Unknown exception");
-	} else {
-		copy_error_message(buffer, capacity, message);
-	}
-	*pending = 1;
+void error_keep(string? message) {
+	if (btrcErrorState.value.pending != 0) { return; }
+	copy_error_message(Span(btrcErrorState.value.message), message ?? "Unknown exception");
+	btrcErrorState.value.pending = 1;
 }
 
-// Park the current exception in a caller-owned frame. A nested callback or
-// destructor can then use the same context without losing the outer error.
+// A throw. This is the only operation the error-effect analysis follows.
 @noThrow
-int error_take(int* pending, const char* buffer, char* saved, size_t capacity) {
-	if (*pending == 0) { return 0; }
-	copy_error_message(saved, capacity, buffer);
-	*pending = 0;
-	return 1;
+void error_raise(string? message) {
+	error_keep(message);
+}
+
+// Move the pending error aside so a nested callback, destructor or drain
+// can use the same thread state. The token restores it in LIFO order and
+// is zero when nothing was pending, in which case nothing is allocated.
+@noThrow
+int error_take() {
+	if (btrcErrorState.value.pending == 0) { return 0; }
+	size_t slot = sizeof(btrcErrorState.value.message);
+	if (btrcErrorState.value.parkedCount == btrcErrorState.value.parkedCapacity) {
+		size_t capacity = btrcErrorState.value.parkedCapacity == (size_t)0
+			? (size_t)4 : btrcErrorState.value.parkedCapacity * (size_t)2;
+		NativeBlock? parked = btrcErrorState.value.parked;
+		if (parked == null) {
+			parked = NativeBlock.allocate(capacity * slot, (size_t)1);
+		} else if (!parked.resize(capacity * slot)) {
+			parked = null;
+		}
+		if (parked == null) {
+			runtime_fatal("btrc: out of memory (parked exception)");
+			return 0;
+		}
+		btrcErrorState.value.parked = parked;
+		btrcErrorState.value.parkedCapacity = capacity;
+	}
+	Span<uint8_t> saved = btrcErrorState.value.parked.bytes.slice(btrcErrorState.value.parkedCount * slot, slot);
+	saved.copyFrom(Span(btrcErrorState.value.message).asBytes());
+	btrcErrorState.value.parkedCount++;
+	btrcErrorState.value.pending = 0;
+	return (int)btrcErrorState.value.parkedCount;
+}
+
+// Raise a parked error again unless the nested work raised its own, which
+// then wins. Tokens must come back in the reverse order of error_take.
+@noThrow
+void error_restore(int token) {
+	if (token == 0) { return; }
+	if ((size_t)token != btrcErrorState.value.parkedCount) {
+		runtime_fatal("btrc: parked exceptions restored out of order");
+		return;
+	}
+	size_t slot = sizeof(btrcErrorState.value.message);
+	btrcErrorState.value.parkedCount--;
+	if (btrcErrorState.value.pending == 0) {
+		Span<uint8_t> saved = btrcErrorState.value.parked.bytes.slice(btrcErrorState.value.parkedCount * slot, slot);
+		Span(btrcErrorState.value.message).asBytes().copyFrom(saved);
+		btrcErrorState.value.pending = 1;
+	}
+	// Parking is rare. Release the stack once it is empty, so a thread
+	// that exits leaves nothing behind.
+	if (btrcErrorState.value.parkedCount == (size_t)0) {
+		btrcErrorState.value.parked.release();
+		btrcErrorState.value.parked = null;
+		btrcErrorState.value.parkedCapacity = (size_t)0;
+	}
+}
+
+// Handler entry, called after the handler has copied the message out. A
+// destructor run by the flush may raise and catch on its own, which
+// overwrites the message.
+@noThrow
+void error_caught() {
+	btrcErrorState.value.pending = 0;
+	flush_cycles();
+}
+
+@noThrow
+void error_unhandled() {
+	char failure[1024];
+	copy_error_message(Span(failure), btrcErrorState.value.message);
+	btrcErrorState.value.pending = 0;
+	flush_cycles();
+	runtime_fatal_detail("Unhandled exception: ", failure);
+}
+
+// The descriptor guard of a destructor hook. An error that leaves the
+// hook is fatal where it leaves: nothing propagates into the frame that
+// released the object. The drain has parked any earlier error, so the
+// hook starts with the flag clear.
+@noThrow
+int arc_hook_guard(CallbackRef<fn(ObjectRef) -> void> hook, ObjectRef object) {
+	hook(object);
+	if (btrcErrorState.value.pending != 0) { error_unhandled(); }
+	return 0;
+}
+
+// Deliver a message captured on another thread to the calling thread.
+@noThrow
+void error_reraise(string message) {
+	error_raise(message);
+}
+
+@noThrow
+int error_pending() {
+	return btrcErrorState.value.pending;
+}
+
+// A borrowed view of the pending message, valid until the next raise,
+// restore or clear on this thread.
+@noThrow
+string? error_pending_message() {
+	if (btrcErrorState.value.pending == 0) { return null; }
+	return btrcErrorState.value.message;
+}
+
+// Drop the pending error without a handler's flush. Only a capturing
+// boundary that has already copied the message out calls this.
+@noThrow
+void error_clear() {
+	btrcErrorState.value.pending = 0;
+}
+
+// A thread or foreign entry calls managed code. The callee counts as a
+// frame waiting on a foreign call, so a foreign-entry thunk it reaches
+// leaves its error in this thread's state for the entry to collect.
+@noThrow
+void error_foreign_enter() {
+	btrcErrorState.value.foreignWait++;
+}
+
+@noThrow
+void error_foreign_leave() {
+	btrcErrorState.value.foreignWait--;
+}
+
+// A thread entry owns the thread's managed state while the depth is set.
+@noThrow
+int error_native_entry_depth() {
+	return btrcErrorState.value.nativeEntryDepth;
+}
+
+@noThrow
+void error_set_native_entry_depth(int depth) {
+	btrcErrorState.value.nativeEntryDepth = depth;
 }

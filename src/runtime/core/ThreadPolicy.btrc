@@ -1,146 +1,205 @@
 //! A worker owns its argument until it exits. Joining transfers a
 //! successful result to the caller. A discarded or failed result stays
 //! with the handle and is released before the caller sees any error.
+//!
+//! The compiler passes a boxed value, a string or a managed object through
+//! one erased reference. This provider stores and forwards those references
+//! and never reads them. It carries them as NativeBlock? until the runtime
+//! has an erased-value primitive; the adapters in threads.c release them.
 
 struct BtrcThreadOutcome {
-	void* value;
+	NativeBlock? value;
 	int failed;
 	char message[1024];
 };
 
+// The native handle starts with this record and has maximum fundamental
+// alignment. threads.c copies the disposal descriptor into the handle's
+// tail, so valueType lives exactly as long as the handle.
 struct BtrcThreadState {
-	CFunction<void*, void*> entry;
-	CFunction<void, void*> disposeArgument;
-	CFunction<void, void*, void*> disposeValue;
-	void* argument;
-	void* context;
+	CallbackRef<fn(NativeBlock?) -> NativeBlock?> entry;
+	CallbackRef<fn(NativeBlock?) -> void>? disposeArgument;
+	CallbackRef<fn(NativeBlock?, TypeRef?) -> void>? disposeValue;
+	NativeBlock? argument;
+	TypeRef? valueType;
 	struct BtrcThreadOutcome worker;
 };
 
 @noThrow
-void runtime_fatal(const char* message);
-@noThrow
-void* safe_realloc(void* address, size_t bytes);
-@noThrow
-void storage_free(void* address);
-@noThrow
-void* storage_copy(void* destination, const void* source, size_t count);
-@noThrow
-void copy_error_message(char* destination, size_t capacity, const char* source);
+void runtime_fatal(string message);
 @noThrow
 void arc_thread_state_cleanup();
-
-// The native handle starts with the portable state and has maximum
-// fundamental alignment. Its size includes all host fields and padding.
-// A saved descriptor in the tail has the same lifetime as the handle.
 @noThrow
-void* thread_prepare(size_t header, CFunction<void*, void*> entry, void* argument,
-		CFunction<void, void*> disposeArgument, const void* context, size_t bytes,
-		CFunction<void, void*, void*> disposeValue, int raisesValue) {
-	if (entry == (CFunction<void*, void*>)null) {
+void error_reraise(string message);
+@noThrow
+int error_pending();
+@noThrow
+string? error_pending_message();
+@noThrow
+void error_clear();
+@noThrow
+void error_foreign_enter();
+@noThrow
+void error_foreign_leave();
+@noThrow
+int error_native_entry_depth();
+@noThrow
+void error_set_native_entry_depth(int depth);
+@noThrow
+void thread_finish(NativeBlock handle);
+
+// Validate before allocating, so a rejected spawn owns nothing. The
+// handle size includes every host field and the descriptor tail.
+@noThrow
+NativeBlock? thread_prepare(size_t handleBytes, CallbackRef<fn(NativeBlock?) -> NativeBlock?>? entry,
+		NativeBlock? argument, CallbackRef<fn(NativeBlock?) -> void>? disposeArgument,
+		bool hasContext, size_t contextBytes,
+		CallbackRef<fn(NativeBlock?, TypeRef?) -> void>? disposeValue, bool raisesValue) {
+	if (entry == null) {
 		runtime_fatal("btrc: cannot spawn a null thread function");
 		return null;
 	}
-	if (disposeArgument != (CFunction<void, void*>)null && argument == null) {
+	if (disposeArgument != null && argument == null) {
 		runtime_fatal("btrc: cannot dispose a null thread argument");
 		return null;
 	}
-	bool dropsValue = disposeValue != (CFunction<void, void*, void*>)null;
-	if ((context == null) != (bytes == (size_t)0) || (context != null && !dropsValue)) {
+	bool dropsValue = disposeValue != null;
+	if (hasContext != (contextBytes != (size_t)0) || (hasContext && !dropsValue)) {
 		runtime_fatal("btrc: invalid thread result disposal context");
 		return null;
 	}
-	if (raisesValue != 0 && !dropsValue) {
+	if (raisesValue && !dropsValue) {
 		runtime_fatal("btrc: invalid thread result raise callback");
 		return null;
 	}
-	if (bytes > ~(size_t)0 - header) {
+	if (contextBytes > ~(size_t)0 - handleBytes) {
 		runtime_fatal("btrc: thread result disposal context too large");
 		return null;
 	}
-	void* handle = safe_realloc(null, header + bytes);
-	struct BtrcThreadState* state = (struct BtrcThreadState*)handle;
-	state->entry = entry;
-	state->disposeArgument = disposeArgument;
-	state->disposeValue = disposeValue;
-	state->argument = argument;
-	state->worker.value = null;
-	state->context = null;
-	state->worker.failed = 0;
-	state->worker.message[0] = (char)0;
-	if (bytes != (size_t)0) {
-		unsigned char* storage = (unsigned char*)handle;
-		state->context = storage_copy(&storage[header], context, bytes);
+	NativeBlock? handle = NativeBlock.allocate(handleBytes + contextBytes, (size_t)16);
+	if (handle == null) {
+		runtime_fatal("btrc: out of memory (thread handle)");
+		return null;
 	}
+	handle.bytes.fill((uint8_t)0);
+	var state = handle.view<struct BtrcThreadState>();
+	state.entry = entry;
+	state.disposeArgument = disposeArgument;
+	state.disposeValue = disposeValue;
+	state.argument = argument;
 	return handle;
 }
 
 // Cancellation and normal completion consume the same ownership slot.
 @noThrow
-void thread_dispose_argument(struct BtrcThreadState* state) {
-	if (state->disposeArgument != (CFunction<void, void*>)null) {
-		state->disposeArgument(state->argument);
-		state->disposeArgument = (CFunction<void, void*>)null;
-	}
-	state->argument = null;
+void thread_dispose_argument(NativeBlock handle) {
+	var state = handle.view<struct BtrcThreadState>();
+	CallbackRef<fn(NativeBlock?) -> void>? dispose = state.disposeArgument;
+	state.disposeArgument = null;
+	if (dispose != null) { dispose(state.argument); }
+	state.argument = null;
 }
 
 @noThrow
-void thread_dispose_value(struct BtrcThreadState* state) {
-	if (state->disposeValue != (CFunction<void, void*, void*>)null) {
-		state->disposeValue(state->worker.value, state->context);
-	}
+void thread_dispose_value(NativeBlock handle) {
+	var state = handle.view<struct BtrcThreadState>();
+	CallbackRef<fn(NativeBlock?, TypeRef?) -> void>? dispose = state.disposeValue;
+	if (dispose != null) { dispose(state.worker.value, state.valueType); }
 }
 
-// The guarded entry has already captured the worker's exception. Release
-// its argument before the owning thread drains ARC and announces exit.
+// Copy at most destination.length - 1 bytes and always terminate.
 @noThrow
-void thread_complete(void* handle, int failed) {
-	struct BtrcThreadState* state = (struct BtrcThreadState*)handle;
-	state->worker.failed = failed;
-	thread_dispose_argument(state);
+void thread_copy_message(Span<char> destination, string message) {
+	size_t length = (size_t)0;
+	for character in message {
+		if (length + (size_t)1 >= destination.length) { break; }
+		destination.trySet(length, character);
+		length++;
+	}
+	destination.trySet(length, (char)0);
+}
+
+// The worker's body. It owns this thread's managed state until it exits,
+// and starts with no pending error. The argument disposer and ARC cleanup
+// are releases, so only the entry runs inside the foreign-call guard. The
+// worker's exception stays with the handle until a join reports it.
+@noThrow
+void thread_run(NativeBlock handle) {
+	var state = handle.view<struct BtrcThreadState>();
+	error_set_native_entry_depth(1);
+	error_foreign_enter();
+	state.worker.value = state.entry(state.argument);
+	error_foreign_leave();
+	string? failure = error_pending_message();
+	if (failure != null) {
+		thread_copy_message(Span(state.worker.message), failure);
+		state.worker.failed = 1;
+		error_clear();
+	}
+	thread_dispose_argument(handle);
+	arc_thread_state_cleanup();
 }
 
 // Creation failed before the worker could consume its transferred argument.
 @noThrow
-void thread_cancel_start(void* handle) {
-	thread_dispose_argument((struct BtrcThreadState*)handle);
-	storage_free(handle);
+void thread_cancel_start(NativeBlock handle) {
+	thread_dispose_argument(handle);
+	handle.release();
 }
 
 // Called only after the native join. Preserve the error before invoking
-// the result disposer. No pointer into the handle survives its release.
+// the result disposer. Nothing read from the handle survives its release.
 @noThrow
-void thread_take(void* handle, int discard, struct BtrcThreadOutcome* outcome) {
-	struct BtrcThreadState* state = (struct BtrcThreadState*)handle;
-	outcome->failed = state->worker.failed;
-	if (state->worker.failed != 0) {
-		copy_error_message(outcome->message, sizeof(outcome->message), state->worker.message);
-	}
-	if (discard != 0 || state->worker.failed != 0) {
-		outcome->value = null;
-		thread_dispose_value(state);
+struct BtrcThreadOutcome thread_take(NativeBlock handle, bool discard) {
+	var state = handle.view<struct BtrcThreadState>();
+	struct BtrcThreadOutcome outcome = {};
+	outcome.failed = state.worker.failed;
+	if (outcome.failed != 0) { Span(outcome.message).copyFrom(Span(state.worker.message)); }
+	if (discard || outcome.failed != 0) {
+		thread_dispose_value(handle);
 	} else {
-		outcome->value = state->worker.value;
+		outcome.value = state.worker.value;
 	}
-	storage_free(handle);
+	handle.release();
+	return outcome;
+}
+
+@noThrow
+NativeBlock? thread_join(NativeBlock? handle) {
+	if (handle == null) {
+		runtime_fatal("btrc: cannot join a consumed thread handle");
+		return null;
+	}
+	thread_finish(handle);
+	struct BtrcThreadOutcome outcome = thread_take(handle, false);
+	if (outcome.failed != 0) { error_reraise(outcome.message); }
+	return outcome.value;
+}
+
+// Dropping an unjoined handle joins it, releases its result and still
+// reports the worker's exception.
+@noThrow
+void thread_free(NativeBlock? handle) {
+	if (handle == null) { return; }
+	thread_finish(handle);
+	struct BtrcThreadOutcome outcome = thread_take(handle, true);
+	if (outcome.failed != 0) { error_reraise(outcome.message); }
 }
 
 // A nested or managed caller already owns this thread's scopes. Reject it
-// without modifying the result, the ambient exception or the nesting depth.
+// without touching the ambient exception or the nesting depth. The callee
+// starts with no pending error. A rejected or failed call returns
+// failureValue and leaves no error behind.
 @noThrow
-int thread_enter_foreign(int hasAction, int* result, int* depth, int pending) {
-	if (hasAction == 0 || result == null || *depth != 0 || pending != 0) { return 0; }
-	*result = 0;
-	*depth = 1;
-	return 1;
-}
-
-@noThrow
-int thread_leave_foreign(int* depth, int failed, int value, int* result) {
+int native_thread_invoke(CallbackRef<fn(NativeBlock?) -> int>? action, NativeBlock? context, int failureValue) {
+	if (action == null || error_native_entry_depth() != 0 || error_pending() != 0) { return failureValue; }
+	error_set_native_entry_depth(1);
+	error_foreign_enter();
+	int value = action(context);
+	error_foreign_leave();
+	bool failed = error_pending() != 0;
+	if (failed) { error_clear(); }
 	arc_thread_state_cleanup();
-	*depth = 0;
-	if (failed != 0) { return 1; }
-	*result = value;
-	return 0;
+	error_set_native_entry_depth(0);
+	return failed ? failureValue : value;
 }

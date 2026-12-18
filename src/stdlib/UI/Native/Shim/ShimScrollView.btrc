@@ -26,8 +26,8 @@ class ShimScrollView extends ShimContainerView implements IScrollBarMetrics {
 	private weak IScrollViewportLayout? _layout;
 	private bool _userOnly = false;
 	private double _offset = 0.0;
-	private BtrcShimControl* _vertical;
-	private BtrcShimControl* _horizontal;
+	private BtrcShimControlRef _vertical;
+	private BtrcShimControlRef _horizontal;
 	private bool _showHorizontal = true;
 	private bool _showVertical = true;
 	private bool _autoHide = true;
@@ -120,10 +120,10 @@ class ShimScrollView extends ShimContainerView implements IScrollBarMetrics {
 		if (wide) { painter.place(self._horizontal, x, y + height - thickness, tall ? width - thickness : width, thickness); }
 	}
 
-	public void controlEvent(BtrcShimEvent* event) {
-		if (event->type != (unsigned int)BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED || !self.node().effectiveEligible()) { return; }
-		if (event->data1 != 0) { self.applyOffsets(self._offsetX, event->value, CONTROL_ORIGIN_USER); }
-		else { self.applyOffsets(event->value, self._offset, CONTROL_ORIGIN_USER); }
+	public void controlEvent(BtrcShimEvent event) {
+		if (event.type != (unsigned int)BTRC_SHIM_EVENT_CONTROL_SCROLLBAR_CHANGED || !self.node().effectiveEligible()) { return; }
+		if (event.data1 != 0) { self.applyOffsets(self._offsetX, event.value, CONTROL_ORIGIN_USER); }
+		else { self.applyOffsets(event.value, self._offset, CONTROL_ORIGIN_USER); }
 	}
 
 	public bool scroll(AppScrollEvent event) {

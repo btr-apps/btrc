@@ -1,0 +1,115 @@
+//! The portable shape of a Windows child launch: what to run, where its
+//! streams go, and what a wait reports. Hosts that cannot start a Windows
+//! process accept the same values and refuse them.
+
+import LaunchError;
+
+/// Where a child's stdin comes from.
+enum LaunchInput {
+	/// The caller's bytes through a pipe, or NUL when there are none.
+	INPUT_BYTES = 0,
+	/// A private copy of this process's stdin.
+	INPUT_INHERIT = 1
+};
+
+/// Where a child's stdout or stderr goes.
+enum LaunchOutput {
+	OUTPUT_COLLECT = 0,
+	OUTPUT_INHERIT = 1,
+	/// stderr only: share stdout's destination.
+	OUTPUT_COMBINE = 2,
+	OUTPUT_SUPPRESS = 3
+};
+
+/// How long a wait may block.
+enum LaunchWaitMode {
+	/// Sample ready streams without blocking.
+	LAUNCH_POLL = 0,
+	/// Block until the launch deadline, then kill the whole job.
+	LAUNCH_BOUNDED = 1,
+	LAUNCH_FOREVER = 2
+};
+
+/// Where a launch stands.
+enum LaunchState {
+	LAUNCH_RUNNING = 0,
+	LAUNCH_EXITED = 1,
+	LAUNCH_TIMED_OUT = 2,
+	LAUNCH_CAPTURE_LIMIT = 3,
+	LAUNCH_CAPTURE_FAILED = 4
+};
+
+class LaunchOptions {
+	public string executable;
+	/// The full argument vector, program name first.
+	public Vector<string> arguments;
+	public string? cwd;
+	/// "NAME=value" entries to set.
+	public Vector<string> overrides;
+	/// Names to remove.
+	public Vector<string> unsets;
+	public Bytes? input;
+	public LaunchInput inputMode;
+	public LaunchOutput outputMode;
+	public LaunchOutput errorMode;
+	public long outputLimit;
+	public long errorLimit;
+
+	public LaunchOptions(string executable, Vector<string> arguments) {
+		self.executable = executable;
+		self.arguments = arguments;
+		self.cwd = null;
+		self.overrides = [];
+		self.unsets = [];
+		self.input = null;
+		self.inputMode = INPUT_BYTES;
+		self.outputMode = OUTPUT_COLLECT;
+		self.errorMode = OUTPUT_COLLECT;
+		self.outputLimit = 0L;
+		self.errorLimit = 0L;
+	}
+
+	/// 0 or the validation reason. stderr may combine only with collected
+	/// stdout, and stdin bytes require the byte input mode.
+	public LaunchReason? invalid() {
+		if (self.executable.isEmpty() || self.arguments.isEmpty()) { return LAUNCH_REASON_ARGUMENT; }
+		bool hasInput = self.input != null && self.input.length > 0;
+		if (self.outputMode == OUTPUT_COMBINE || (self.errorMode == OUTPUT_COMBINE && self.outputMode != OUTPUT_COLLECT)
+			|| (hasInput && self.inputMode != INPUT_BYTES) || self.outputLimit < 0L || self.errorLimit < 0L) {
+			return LAUNCH_REASON_MODE;
+		}
+		for (var entry in self.overrides) {
+			if (entry.isEmpty() || entry[0] == '=' || entry.indexOf("=") <= 0) { return LAUNCH_REASON_ENVIRONMENT; }
+		}
+		for (var entry in self.unsets) {
+			if (entry.isEmpty() || entry[0] == '=' || entry.indexOf("=") >= 0) { return LAUNCH_REASON_ENVIRONMENT; }
+		}
+		return null;
+	}
+}
+
+/// One snapshot of a launch. A later poll can drain more bytes, but never
+/// changes a result already returned.
+class LaunchResult {
+	public LaunchState state;
+	public uint32_t? exitCode;
+	public uint64_t outputSeen;
+	public uint64_t errorSeen;
+	public long outputRetained;
+	public long errorRetained;
+
+	public LaunchResult() {
+		self.state = LAUNCH_RUNNING;
+		self.exitCode = null;
+		self.outputSeen = 0ULL;
+		self.errorSeen = 0ULL;
+		self.outputRetained = 0L;
+		self.errorRetained = 0L;
+	}
+
+	public bool timedOut() { return self.state == LAUNCH_TIMED_OUT; }
+
+	public bool captureExceeded() { return self.state == LAUNCH_CAPTURE_LIMIT; }
+
+	public bool captureFailed() { return self.state == LAUNCH_CAPTURE_FAILED; }
+}

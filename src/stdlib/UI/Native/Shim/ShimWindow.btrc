@@ -1,7 +1,6 @@
 import Library.UI.Native.Shim.Features;
 import Library.Interop.Callback;
 import Library.Core.Math;
-import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
 import Library.System.Platform;
 import Library.UI.Native.App;
@@ -188,7 +187,7 @@ class ShimKeys {
 /* Provider-only projection: the native window identity synthetic input names. */
 interface IShimWindow extends IWindow {
 	unsigned int nativeId();
-	BtrcShimWindow* nativeWindowHandle();
+	BtrcShimWindowRef nativeWindowHandle();
 	void triggerDisplayFrame(unsigned long long timestampNs, unsigned long long targetTimestampNs, int refreshRateMillihertz, double displayScale);
 }
 
@@ -198,7 +197,7 @@ interface IShimWindow extends IWindow {
  * then the focused control. Closing drains the subtree, then the GPU
  * resources, then the native window, in that order. */
 class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IControlEventTarget, IDisplayFrameLifecycle {
-	private BtrcShimWindow* _window;
+	private BtrcShimWindowRef _window;
 	private unsigned int _id = 0u;
 	private ShimContext _context;
 	private ShimViewHost _host;
@@ -335,7 +334,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		self._title = title;
 		self._presentations = WindowPresentationTracker(ShimWindow.platformPresentationSource());
 		self._window = btrcShimWindowCreate(title, (int)Math.ceilDouble(width), (int)Math.ceilDouble(height));
-		if (self._window == null) { throw "Cannot create native window: " + Strings.copy((char*)btrcShimError()); }
+		if (self._window == null) { throw "Cannot create native window: " + (btrcShimError() ?? ""); }
 		self._id = btrcShimWindowId(self._window);
 		btrcShimSetDarkAppearance(self._dark);
 		self._host = ShimViewHost(self._window, context);
@@ -380,9 +379,9 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			next.refreshRateMillihertz = btrcShimWindowRefreshRateMillihertz(self._window); next.displayId = btrcShimWindowDisplayId(self._window);
 			pixelWidth = btrcShimWindowPixelWidth(self._window); pixelHeight = btrcShimWindowPixelHeight(self._window);
 			hidden = btrcShimWindowIsHidden(self._window); minimized = btrcShimWindowIsMinimized(self._window);
-			double safeTop = 0.0; double safeBottom = 0.0; double safeLeft = 0.0; double safeRight = 0.0;
-			btrcShimWindowSafeAreaInsets(self._window, &safeTop, &safeBottom, &safeLeft, &safeRight);
-			next.safeAreaTop = safeTop; next.safeAreaBottom = safeBottom; next.safeAreaLeft = safeLeft; next.safeAreaRight = safeRight;
+			// Top, bottom, left and right, in the order the shim reports them.
+			var insets = btrcShimWindowSafeAreaInsets(self._window);
+			next.safeAreaTop = insets.0; next.safeAreaBottom = insets.1; next.safeAreaLeft = insets.2; next.safeAreaRight = insets.3;
 		}
 		next.inputModality = ViewportMetrics.modalityFromNativeCode(btrcShimInputModality());
 		next.requestedVisible = self._requestedVisible;
@@ -572,7 +571,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		return btrcShimWindowRefreshRateMillihertz(self._window);
 	}
 
-	public BtrcShimWindow* nativeWindow() { self.requireOpen(); return self._window; }
+	public BtrcShimWindowRef nativeWindow() { self.requireOpen(); return self._window; }
 
 	public bool canCaptureInput() { return self._context.canCaptureInput(self._host.events); }
 
@@ -649,7 +648,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		return applied;
 	}
 
-	public string backdropLimitation() { return Strings.copy((char*)btrcShimBackdropLimitation()); }
+	public string backdropLimitation() { return btrcShimBackdropLimitation() ?? ""; }
 
 	/* A capture is of the view it was asked for: that view's own part of the
 	 * window's picture, at the picture's scale. */
@@ -1253,19 +1252,19 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 
 	/* One touch of a frame. Direct touches arrive in content points and are
 	 * normalized over the content until routing moves them into a view. */
-	private void deliverTouch(BtrcShimEvent* event) {
+	private void deliverTouch(BtrcShimEvent event) {
 		if (!self._host.eligible) { self.cancelTouches(); return; }
-		bool direct = event->touchKind == (unsigned int)BTRC_SHIM_TOUCH_DIRECT;
-		double width = direct ? self._host.width : event->touchWidth;
-		double height = direct ? self._host.height : event->touchHeight;
-		double x = direct ? (double)event->x : event->touchX * width;
-		double y = direct ? (double)event->y : event->touchY * height;
-		double normalizedX = direct ? (width > 0.0 ? x / width : 0.0) : event->touchX;
-		double normalizedY = direct ? (height > 0.0 ? y / height : 0.0) : event->touchY;
-		var touch = AppTouch(event->touchId, ShimKeys.touchPhase(event->touchPhase), normalizedX, normalizedY, x, y, direct ? APP_TOUCH_DIRECT : APP_TOUCH_INDIRECT);
-		self._modifiers = ShimKeys.modifiers(event->modifiers);
-		self._touchTime = event->touchTime;
-		var frame = self._touchFrames.add(touch, event->touchTime, width, height, self._modifiers, event->touchRemaining == 0u);
+		bool direct = event.touchKind == (unsigned int)BTRC_SHIM_TOUCH_DIRECT;
+		double width = direct ? self._host.width : event.touchWidth;
+		double height = direct ? self._host.height : event.touchHeight;
+		double x = direct ? (double)event.x : event.touchX * width;
+		double y = direct ? (double)event.y : event.touchY * height;
+		double normalizedX = direct ? (width > 0.0 ? x / width : 0.0) : event.touchX;
+		double normalizedY = direct ? (height > 0.0 ? y / height : 0.0) : event.touchY;
+		var touch = AppTouch(event.touchId, ShimKeys.touchPhase(event.touchPhase), normalizedX, normalizedY, x, y, direct ? APP_TOUCH_DIRECT : APP_TOUCH_INDIRECT);
+		self._modifiers = ShimKeys.modifiers(event.modifiers);
+		self._touchTime = event.touchTime;
+		var frame = self._touchFrames.add(touch, event.touchTime, width, height, self._modifiers, event.touchRemaining == 0u);
 		if (frame != null) { self.routeTouches(frame); }
 	}
 
@@ -1654,24 +1653,24 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	}
 
 	/* Route one of the shim's events that names this window. */
-	public void dispatch(BtrcShimEvent* event) {
+	public void dispatch(BtrcShimEvent event) {
 		if (self._window == null || self._closing || self._closed || event == null) { return; }
-		unsigned int type = event->type;
+		unsigned int type = event.type;
 		if (type == (unsigned int)BTRC_SHIM_EVENT_DISPLAY_FRAME) {
-			self.deliverDisplayFrame(event->frameTimestampNs, event->frameTargetTimestampNs, event->frameRefreshRateMillihertz, event->frameDisplayScale, event->frameSequence);
+			self.deliverDisplayFrame(event.frameTimestampNs, event.frameTargetTimestampNs, event.frameRefreshRateMillihertz, event.frameDisplayScale, event.frameSequence);
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED) {
-			if (event->data1 < 0 || event->data1 > (int)WINDOW_MODE_KEYBOARD_GRAB || event->data2 < 0 || event->data2 > (int)WINDOW_MODE_CHANGE_REFUSED) { return; }
-			var mode = (WindowMode)event->data1;
-			if (mode == WINDOW_MODE_POINTER_LOCK && event->down == 0) { self._modes.dropMotion(); }
-			self._modes.note(mode, event->down != 0, (WindowModeChangeReason)event->data2);
+			if (event.data1 < 0 || event.data1 > (int)WINDOW_MODE_KEYBOARD_GRAB || event.data2 < 0 || event.data2 > (int)WINDOW_MODE_CHANGE_REFUSED) { return; }
+			var mode = (WindowMode)event.data1;
+			if (mode == WINDOW_MODE_POINTER_LOCK && event.down == 0) { self._modes.dropMotion(); }
+			self._modes.note(mode, event.down != 0, (WindowModeChangeReason)event.data2);
 			self._modes.deliver();
 			if (mode == WINDOW_MODE_FULL_SCREEN && self._window != null && !self._closing) { self.layoutRoot(); self.refreshWindowState(); self._host.invalidation.mark(); }
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_POINTER_MOTION_RELATIVE) {
-			self._modes.noteMotion((double)event->x, (double)event->y, event->timestampNs != 0ULL ? event->timestampNs : btrcShimTicksNS());
+			self._modes.noteMotion((double)event.x, (double)event.y, event.timestampNs != 0ULL ? event.timestampNs : btrcShimTicksNS());
 			self._modes.deliver();
 			return;
 		}
@@ -1693,9 +1692,9 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TOUCH_GESTURE) {
 			if (!self._host.eligible) { self.cancelTouches(); return; }
 			unsigned long long inStart = btrcShimTicksNS();
-			var gesture = AppTouchGesture((AppTouchGestureKind)event->gestureKind, (AppGesturePhase)event->gesturePhase, (int)event->gestureFingers, (double)event->x, (double)event->y, event->gestureX, event->gestureY, event->gestureScale, event->gestureRotation);
+			var gesture = AppTouchGesture((AppTouchGestureKind)event.gestureKind, (AppGesturePhase)event.gesturePhase, (int)event.gestureFingers, (double)event.x, (double)event.y, event.gestureX, event.gestureY, event.gestureScale, event.gestureRotation);
 			Vector<AppTouch> contacts = [];
-			var frame = AppTouchEvent(event->touchTime, contacts, event->touchWidth, event->touchHeight, ShimKeys.modifiers(event->modifiers), gesture);
+			var frame = AppTouchEvent(event.touchTime, contacts, event.touchWidth, event.touchHeight, ShimKeys.modifiers(event.modifiers), gesture);
 			self._gestureFrame = frame.activeCount() == 0 ? null : frame;
 			self.routeTouches(frame);
 			unsigned long long inEnd = btrcShimTicksNS();
@@ -1712,17 +1711,17 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		if (!self._host.eligible) { return; }
 		/* An assistive action names the drawn view in `control`. */
 		if (type == (unsigned int)BTRC_SHIM_EVENT_ACCESSIBILITY_ACTION) {
-			var located = self.locate((int)event->control);
+			var located = self.locate((int)event.control);
 			if (located != null) {
 				var sink = located.view.node().accessibilitySink;
-				long long key = ((long long)(unsigned int)event->data2 << 32) | (long long)(unsigned int)event->data1;
-				if (sink != null) { sink.accessibleAction(key, (int)event->button); }
+				long long key = ((long long)(unsigned int)event.data2 << 32) | (long long)(unsigned int)event.data1;
+				if (sink != null) { sink.accessibleAction(key, (int)event.button); }
 			}
 			self._host.invalidation.mark();
 			return;
 		}
-		if (event->control != 0u) {
-			int id = (int)event->control;
+		if (event.control != 0u) {
+			int id = (int)event.control;
 			/* GTK gave a native control the keyboard, or took it away: the
 			 * provider's own focus follows, so keys GTK leaves alone find it. */
 			if (type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_FOCUS_GAINED) { self._host.requestFocus(id); self.applyFocus(); return; }
@@ -1733,10 +1732,10 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_MOTION) {
 			unsigned long long inStart = btrcShimTicksNS();
-			self._pointerX = (double)event->x;
-			self._pointerY = (double)event->y;
-			self._pointerTimestampNs = event->timestampNs != 0ULL ? event->timestampNs : btrcShimTicksNS();
-			self._pointerDirectTouch = event->pointerDirectTouch != 0u;
+			self._pointerX = (double)event.x;
+			self._pointerY = (double)event.y;
+			self._pointerTimestampNs = event.timestampNs != 0ULL ? event.timestampNs : btrcShimTicksNS();
+			self._pointerDirectTouch = event.pointerDirectTouch != 0u;
 			self._modifiers = ShimKeys.modifiers((unsigned int)btrcShimModState());
 			bool dragging = self._captureButton != APP_POINTER_BUTTON_NONE && (self._captureViewId != 0 || self._captureInputViewId != 0);
 			self.deliverPointer(dragging ? APP_POINTER_DRAGGED : APP_POINTER_MOVED, dragging ? self._captureButton : APP_POINTER_BUTTON_NONE, 0);
@@ -1746,15 +1745,15 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN || type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_UP) {
 			unsigned long long inStart = btrcShimTicksNS();
-			self._pointerX = (double)event->x;
-			self._pointerY = (double)event->y;
-			self._pointerTimestampNs = event->timestampNs != 0ULL ? event->timestampNs : btrcShimTicksNS();
-			self._pointerDirectTouch = event->pointerDirectTouch != 0u;
+			self._pointerX = (double)event.x;
+			self._pointerY = (double)event.y;
+			self._pointerTimestampNs = event.timestampNs != 0ULL ? event.timestampNs : btrcShimTicksNS();
+			self._pointerDirectTouch = event.pointerDirectTouch != 0u;
 			self._modifiers = ShimKeys.modifiers((unsigned int)btrcShimModState());
-			var button = ShimKeys.button(event->button);
-			bool down = event->down != 0;
+			var button = ShimKeys.button(event.button);
+			bool down = event.down != 0;
 			if (down && self._captureButton != APP_POINTER_BUTTON_NONE) { return; }
-			self.deliverPointer(down ? APP_POINTER_PRESSED : APP_POINTER_RELEASED, button, (int)event->clicks);
+			self.deliverPointer(down ? APP_POINTER_PRESSED : APP_POINTER_RELEASED, button, (int)event.clicks);
 			self.applyFocus();
 			unsigned long long inEnd = btrcShimTicksNS();
 			if (inEnd > inStart) { self._frameInputNs = self._frameInputNs + (long long)(inEnd - inStart); }
@@ -1762,27 +1761,27 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_WHEEL) {
 			unsigned long long inStart = btrcShimTicksNS();
-			self._pointerX = (double)event->x;
-			self._pointerY = (double)event->y;
-			self.deliverScroll((double)event->wheelX, (double)event->wheelY, event->data1 != 0, ShimKeys.scrollPhase(event->data2 & 255), ShimKeys.scrollPhase((event->data2 >> 8) & 255));
+			self._pointerX = (double)event.x;
+			self._pointerY = (double)event.y;
+			self.deliverScroll((double)event.wheelX, (double)event.wheelY, event.data1 != 0, ShimKeys.scrollPhase(event.data2 & 255), ShimKeys.scrollPhase((event.data2 >> 8) & 255));
 			unsigned long long inEnd = btrcShimTicksNS();
 			if (inEnd > inStart) { self._frameInputNs = self._frameInputNs + (long long)(inEnd - inStart); }
 			return;
 		}
-		if (type == (unsigned int)BTRC_SHIM_EVENT_KEY_DOWN && event->down != 0 && self._host.focusedId != 0) {
+		if (type == (unsigned int)BTRC_SHIM_EVENT_KEY_DOWN && event.down != 0 && self._host.focusedId != 0) {
 			var editing = self.locate(self._host.focusedId);
 			var sink = editing == null ? null : editing.view.node().textSink;
-			if (sink != null && sink.textKey(event->key, event->modifiers)) {
+			if (sink != null && sink.textKey(event.key, event.modifiers)) {
 				self._host.invalidation.mark();
 				return;
 			}
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_KEY_DOWN || type == (unsigned int)BTRC_SHIM_EVENT_KEY_UP) {
 			unsigned long long inStart = btrcShimTicksNS();
-			self._modifiers = ShimKeys.modifiers(event->modifiers);
-			var code = ShimKeys.keyCode(event->key, event->scancode);
-			AppKeyAction action = event->down != 0 ? (event->repeat != 0 ? APP_KEY_REPEATED : APP_KEY_PRESSED) : APP_KEY_RELEASED;
-			var physical = ShimKeys.physicalKey((unsigned int)event->physicalSet, (int)event->physicalCode);
+			self._modifiers = ShimKeys.modifiers(event.modifiers);
+			var code = ShimKeys.keyCode(event.key, event.scancode);
+			AppKeyAction action = event.down != 0 ? (event.repeat != 0 ? APP_KEY_REPEATED : APP_KEY_PRESSED) : APP_KEY_RELEASED;
+			var physical = ShimKeys.physicalKey((unsigned int)event.physicalSet, (int)event.physicalCode);
 			self.deliverKey(AppKeyboardEvent(action, code, self._modifiers, physical));
 			self.applyFocus();
 			unsigned long long inEnd = btrcShimTicksNS();
@@ -1790,34 +1789,37 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TEXT_EDITING) {
-			if (event->text != null && self._host.focusedId != 0) {
+			string? text = ShimEventText.of(event);
+			if (text != null && self._host.focusedId != 0) {
 				var focused = self.locate(self._host.focusedId);
 				if (focused != null && focused.view.node().effectiveEligible()) {
 					var sink = focused.view.node().textSink;
 					var target = (IShimTextTarget?)focused.view;
-					if (sink != null) { sink.textEditing(Strings.copy((char*)event->text), event->data1, event->data2); }
-					else if (target != null) { target.textEditing(Strings.copy((char*)event->text), event->data1, event->data2); }
+					if (sink != null) { sink.textEditing(text, event.data1, event.data2); }
+					else if (target != null) { target.textEditing(text, event.data1, event.data2); }
 				}
 			}
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TEXT_INPUT) {
-			if (event->text != null && self._host.focusedId != 0) {
+			string? text = ShimEventText.of(event);
+			if (text != null && self._host.focusedId != 0) {
 				var focused = self.locate(self._host.focusedId);
 				if (focused != null && focused.view.node().effectiveEligible()) {
 					var sink = focused.view.node().textSink;
-					if (sink != null) { sink.textInput(Strings.copy((char*)event->text)); }
-					else { focused.view.textInput(Strings.copy((char*)event->text)); }
+					if (sink != null) { sink.textInput(text); }
+					else { focused.view.textInput(text); }
 				}
 			}
 			return;
 		}
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TEXT_COMMAND) {
-			if (event->text != null && self._host.focusedId != 0) {
+			string? text = ShimEventText.of(event);
+			if (text != null && self._host.focusedId != 0) {
 				var focused = self.locate(self._host.focusedId);
 				if (focused != null && focused.view.node().effectiveEligible()) {
 					var sink = focused.view.node().textSink;
-					if (sink != null) { sink.textCommand(Strings.copy((char*)event->text)); }
+					if (sink != null) { sink.textCommand(text); }
 				}
 			}
 			return;
@@ -1923,7 +1925,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	 * first frame, so that what a person can see they can also click. */
 	public void show() { self.requireOpen(); if (!btrcShimWindowShow(self._window)) { throw "Cannot show native window"; } self._requestedVisible = true; self._visible = true; self.refreshInteraction(); self.layoutRoot(); self.place(null); self._host.invalidation.mark(); }
 
-	public BtrcShimWindow* nativeWindowHandle() { self.requireOpen(); return self._window; }
+	public BtrcShimWindowRef nativeWindowHandle() { self.requireOpen(); return self._window; }
 
 	public void presentSheet(IWindow parent) {
 		self.requireOpen();
@@ -1975,11 +1977,7 @@ class ShimWindow implements IShimWindow, IShimDevicePoller, IShimLocator, IContr
 	@blocking(threadWait)
 	public string? prompt(string title, string message, string defaultValue = "", string placeholder = "", string confirmLabel = "OK", string cancelLabel = "Cancel") {
 		self.requireOpen(); self._context.requireNoCloseDecision();
-		char* raw = btrcShimWindowPrompt(self._window, title == null ? "" : title, message == null ? "" : message, defaultValue == null ? "" : defaultValue, placeholder == null ? "" : placeholder, confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel, cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel);
-		if (raw == null) { return null; }
-		string value = Strings.copy(raw);
-		btrcShimFree(raw);
-		return value;
+		return ShimOwnedCopies.text(btrcShimWindowPrompt(self._window, title == null ? "" : title, message == null ? "" : message, defaultValue == null ? "" : defaultValue, placeholder == null ? "" : placeholder, confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel, cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel));
 	}
 
 	public void beginBatchUpdates() {

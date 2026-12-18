@@ -1,0 +1,530 @@
+//! The WebGPU backend: `IGpuBackend` over the browser's `navigator.gpu`.
+//!
+//! The driver front hands every object back as an int handle. Handles count
+//! up from 1 across all kinds and are never reused, so a stale handle finds
+//! nothing instead of someone else's object.
+//!
+//! Waits. Opening a device, compiling a shader and building a pipeline wait
+//! for the browser's promises through `JSHost.await`, which needs the
+//! program built with Asyncify. A fence settles through `JSHost.settle`
+//! into the fence, so waiting on one returns to the browser between checks.
+//!
+//! Limits, beyond those of the driver interface:
+//!   - A browser offers one adapter.
+//!   - A buffer binds at a multiple of `minStorageBufferOffsetAlignment`
+//!     (256 bytes on current browsers).
+//!   - A buffer copy moves whole 4-byte words.
+//!   - WGSL has no 64-bit integers, no 16-bit floats and no 8-bit or 16-bit
+//!     storage, so the device offers none of those features.
+//!   - A browser cannot share host memory with the GPU without a copy.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import ./GpuBackend.btrc;
+import ./WebGpuNames.btrc;
+import ./WebGpuDevice.btrc;
+import ./WebGpuPipeline.btrc;
+import ./WebGpuBatch.btrc;
+import ./WebGpuSurface.btrc;
+
+/// The features a device asks for where the adapter has them.
+const string WEBGPU_WANTED_FEATURES = "depth32float-stencil8 float32-filterable float32-blendable bgra8unorm-storage indirect-first-instance texture-formats-tier1 texture-formats-tier2";
+
+class WebGpuBackend implements IGpuBackend, IWebGpuObjects {
+	private int _next = 0;
+	/// -1 before the probe, then 0 or 1.
+	private int _available = -1;
+	private Map<int, WebGpuDevice> _devices = {};
+	private Map<int, WebGpuBuffer> _buffers = {};
+	private Map<int, WebGpuTexture> _textures = {};
+	private Map<int, WebGpuSampler> _samplers = {};
+	private Map<int, WebGpuPipeline> _pipelines = {};
+	private Map<int, WebGpuBatch> _batches = {};
+	private Map<int, WebGpuFence> _fences = {};
+	private Map<int, WebGpuSurface> _surfaces = {};
+	private Map<int, WebGpuOcclusionPool> _pools = {};
+	/// What `bufferContents` lends for a buffer with no host bytes.
+	private Bytes _empty = Bytes.zeros(0);
+
+	public WebGpuBackend() {}
+
+	private int handle() {
+		self._next = self._next + 1;
+		return self._next;
+	}
+
+	private static string unknown(string kind, int handle) {
+		return GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, f"WebGPU: unknown {kind} handle {handle}");
+	}
+
+	private WebGpuDevice device(int handle) {
+		if (!self._devices.has(handle)) { throw WebGpuBackend.unknown("device", handle); }
+		return self._devices.get(handle);
+	}
+
+	private WebGpuBuffer buffer(int handle) {
+		if (!self._buffers.has(handle)) { throw WebGpuBackend.unknown("buffer", handle); }
+		return self._buffers.get(handle);
+	}
+
+	private WebGpuTexture texture(int handle) {
+		if (!self._textures.has(handle)) { throw WebGpuBackend.unknown("texture", handle); }
+		return self._textures.get(handle);
+	}
+
+	private WebGpuPipeline pipeline(int handle) {
+		if (!self._pipelines.has(handle)) { throw WebGpuBackend.unknown("pipeline", handle); }
+		return self._pipelines.get(handle);
+	}
+
+	private WebGpuBatch batch(int handle) {
+		if (!self._batches.has(handle)) { throw WebGpuBackend.unknown("batch", handle); }
+		return self._batches.get(handle);
+	}
+
+	private WebGpuFence fence(int handle) {
+		if (!self._fences.has(handle)) { throw WebGpuBackend.unknown("fence", handle); }
+		return self._fences.get(handle);
+	}
+
+	private WebGpuSurface surface(int handle) {
+		if (!self._surfaces.has(handle)) { throw WebGpuBackend.unknown("surface", handle); }
+		return self._surfaces.get(handle);
+	}
+
+	private WebGpuOcclusionPool pool(int handle) {
+		if (!self._pools.has(handle)) { throw WebGpuBackend.unknown("occlusion pool", handle); }
+		return self._pools.get(handle);
+	}
+
+	public WebGpuBuffer? findBuffer(int handle) { return self._buffers.has(handle) ? self._buffers.get(handle) : null; }
+
+	public WebGpuTexture? findTexture(int handle) { return self._textures.has(handle) ? self._textures.get(handle) : null; }
+
+	public WebGpuSampler? findSampler(int handle) { return self._samplers.has(handle) ? self._samplers.get(handle) : null; }
+
+	// Devices
+
+	public int backend() { return GPU_DRIVER_BACKEND_WEBGPU; }
+
+	public string name() { return "WebGPU"; }
+
+	private static bool hasApi() {
+		var navigator = JSRef.global().get("navigator");
+		return navigator != null && navigator.get("gpu") != null;
+	}
+
+	private static JSRef? adapter(bool lowPower) {
+		if (!WebGpuBackend.hasApi()) { return null; }
+		var options = JSRef.newObject();
+		options.setText("powerPreference", lowPower ? "low-power" : "high-performance");
+		var request = JSRef.global().require("navigator").require("gpu").call("requestAdapter").ref(options).tryValue();
+		var found = WebGpuAsync.settle(request);
+		return found.fulfilled ? found.value : null;
+	}
+
+	/// Whether a device opens, found by opening one and closing it: an
+	/// adapter that exists can still refuse a device. Asked once.
+	public bool available() {
+		if (self._available >= 0) { return self._available == 1; }
+		self._available = 0;
+		var adapter = WebGpuBackend.adapter(false);
+		if (adapter == null) { return false; }
+		var opened = WebGpuAsync.settle(adapter.call("requestDevice").tryValue());
+		if (!opened.fulfilled || opened.value == null) { return false; }
+		WebGpuAsync.destroy(opened.value);
+		self._available = 1;
+		return true;
+	}
+
+	/// Every numeric limit the adapter has, so the device gets the most the
+	/// adapter allows. The limits are getters on the prototype.
+	private static JSRef limits(JSRef adapter) {
+		var limits = adapter.require("limits");
+		var wanted = JSRef.newObject();
+		var object = JSRef.global().require("Object");
+		var prototype = object.call("getPrototypeOf").ref(limits).value();
+		Vector<JSRef> sources = [limits];
+		if (prototype != null) { sources.push(prototype); }
+		for source in sources {
+			var names = object.call("getOwnPropertyNames").ref(source).object();
+			int count = (int)names.number("length");
+			for (int index = 0; index < count; index++) {
+				var key = names.at(index)?.asText() ?? "";
+				var value = limits.get(key);
+				if (value != null && value.type() == JS_NUMBER) { wanted.setNumber(key, value.asNumber()); }
+			}
+		}
+		return wanted;
+	}
+
+	private static string adapterName(JSRef adapter) {
+		var info = adapter.get("info");
+		string name = "";
+		if (info != null) {
+			name = info.text("description") ?? "";
+			if (name.isEmpty()) { name = info.text("device") ?? ""; }
+			if (name.isEmpty()) {
+				string vendor = info.text("vendor") ?? "";
+				string architecture = info.text("architecture") ?? "";
+				name = f"{vendor} {architecture}".trim();
+			}
+		}
+		if (name.isEmpty()) { name = "WebGPU adapter"; }
+		return WebGpuNames.clip(name, 127);
+	}
+
+	public int deviceOpen(GpuDeviceRequest request) {
+		if (request.deviceIndex > 0) {
+			throw GpuFailure.raise(GPU_DRIVER_UNAVAILABLE, f"WebGPU: a browser offers one adapter; there is no adapter {request.deviceIndex}");
+		}
+		var adapter = WebGpuBackend.adapter(request.preferLowPower);
+		if (adapter == null) {
+			throw GpuFailure.raise(GPU_DRIVER_UNAVAILABLE, WebGpuBackend.hasApi() ? "WebGPU: the browser offers no GPU adapter" : "WebGPU: this browser has no navigator.gpu");
+		}
+		var features = JSRef.newArray();
+		int count = 0;
+		var adapterFeatures = adapter.require("features");
+		for name in WEBGPU_WANTED_FEATURES.split(" ") {
+			if (adapterFeatures.call("has").text(name).asFlag()) {
+				features.setAt(count, JSRef.fromText(name));
+				count++;
+			}
+		}
+		var descriptor = JSRef.newObject();
+		descriptor.set("requiredLimits", WebGpuBackend.limits(adapter));
+		descriptor.set("requiredFeatures", features);
+		var opened = WebGpuAsync.settle(adapter.call("requestDevice").ref(descriptor).tryValue());
+		var gpu = opened.value;
+		if (!opened.fulfilled || gpu == null) {
+			throw GpuFailure.raise(GPU_DRIVER_UNAVAILABLE, f"WebGPU: the adapter refused a device: {WebGpuAsync.reason(opened.value)}");
+		}
+		var limits = gpu.require("limits");
+		var info = GpuDeviceInfo();
+		info.backend = GPU_DRIVER_BACKEND_WEBGPU;
+		info.features = GPU_DRIVER_FEATURE_RENDER | GPU_DRIVER_FEATURE_INDIRECT;
+		info.name = WebGpuBackend.adapterName(adapter);
+		info.maxBufferSize = (long long)limits.number("maxBufferSize");
+		info.maxBufferBindingSize = (long long)limits.number("maxStorageBufferBindingSize");
+		// The uniform block is a read-only storage buffer, so it shares the
+		// storage binding limit.
+		info.maxUniformBlockSize = info.maxBufferBindingSize;
+		info.totalMemory = 0LL;
+		info.maxTextureDimension2D = (int)limits.number("maxTextureDimension2D");
+		info.maxTextureDimension3D = (int)limits.number("maxTextureDimension3D");
+		info.maxTextureArrayLayers = (int)limits.number("maxTextureArrayLayers");
+		info.maxSampleCount = 4;
+		info.maxWorkgroupTotal = (int)limits.number("maxComputeInvocationsPerWorkgroup");
+		info.maxWorkgroupsPerDimension = (int)limits.number("maxComputeWorkgroupsPerDimension");
+		var device = WebGpuDevice(gpu, info);
+		device.alignmentMask = (int)limits.number("minStorageBufferOffsetAlignment") - 1;
+		int handle = self.handle();
+		self._devices.put(handle, device);
+		return handle;
+	}
+
+	public void deviceClose(int handle) {
+		var device = self.device(handle);
+		device.close();
+		self._devices.remove(handle);
+	}
+
+	public GpuDeviceInfo deviceInfo(int handle) { return self.device(handle).info; }
+
+	public void deviceWaitIdle(int handle, long long timeoutNanoseconds) {
+		if (!self.device(handle).waitIdle(WebGpuAsync.milliseconds(timeoutNanoseconds))) {
+			throw GpuFailure.raise(GPU_DRIVER_TIMEOUT, "WebGPU: submitted work did not complete within the time limit");
+		}
+	}
+
+	// Buffers, textures, samplers
+
+	public int bufferCreate(int device, GpuBufferSpec spec) {
+		var buffer = WebGpuBuffer.create(self.device(device), spec);
+		int handle = self.handle();
+		buffer.handle = handle;
+		self._buffers.put(handle, buffer);
+		return handle;
+	}
+
+	public bool wrapsHostMemory() { return false; }
+
+	public string wrapHostMessage() { return "WebGPU: a browser cannot share host memory with the GPU without a copy"; }
+
+	public void bufferDestroy(int handle) {
+		var buffer = self.buffer(handle);
+		self._buffers.remove(handle);
+		buffer.destroy();
+	}
+
+	/// The host's copy of the buffer, empty for DEVICE storage.
+	public Span<unsigned char> bufferContents(int handle) {
+		var mirror = self.buffer(handle).mirror;
+		if (mirror == null) { return self._empty.asSpan(); }
+		return mirror.asSpan();
+	}
+
+	public void bufferDidModify(int handle, long long offset, long long size) { self.buffer(handle).didModify(offset, size); }
+
+	public void bufferSetReadbackLimit(int handle, long long limit) {
+		var buffer = self.findBuffer(handle);
+		if (buffer != null) { buffer.setReadbackLimit(limit); }
+	}
+
+	public int textureCreate(int device, GpuTextureSpec spec) {
+		var texture = WebGpuTexture.create(self.device(device), spec);
+		int handle = self.handle();
+		self._textures.put(handle, texture);
+		return handle;
+	}
+
+	public void textureDestroy(int handle) {
+		var texture = self.texture(handle);
+		self._textures.remove(handle);
+		texture.destroy();
+	}
+
+	public int samplerCreate(int device, GpuSamplerSpec spec) {
+		var sampler = WebGpuSampler.create(self.device(device), spec);
+		int handle = self.handle();
+		self._samplers.put(handle, sampler);
+		return handle;
+	}
+
+	public void samplerDestroy(int handle) { self._samplers.remove(handle); }
+
+	// Pipelines
+
+	public int computePipelineCreate(int device, GpuShaderSpec shader) {
+		var pipeline = WebGpuPipeline.createCompute(self.device(device), shader);
+		int handle = self.handle();
+		self._pipelines.put(handle, pipeline);
+		return handle;
+	}
+
+	public int renderPipelineCreate(int device, GpuRenderPipelineSpec spec) {
+		var pipeline = WebGpuPipeline.createRender(self.device(device), spec);
+		int handle = self.handle();
+		self._pipelines.put(handle, pipeline);
+		return handle;
+	}
+
+	public void pipelineDestroy(int handle) { self._pipelines.remove(handle); }
+
+	// Batches
+
+	public int batchBegin(int device) {
+		var batch = WebGpuBatch.begin(self.device(device));
+		int handle = self.handle();
+		self._batches.put(handle, batch);
+		return handle;
+	}
+
+	public void batchDiscard(int handle) {
+		var batch = self.batch(handle);
+		self._batches.remove(handle);
+		batch.recycle();
+	}
+
+	/// The batch handle is gone after this, whether or not it submitted.
+	public int batchSubmit(int handle) {
+		var batch = self.batch(handle);
+		self._batches.remove(handle);
+		var fence = batch.submit();
+		int fenceHandle = self.handle();
+		self._fences.put(fenceHandle, fence);
+		return fenceHandle;
+	}
+
+	public void batchDispatch(int batch, int pipeline, GpuCallArguments arguments, int x, int y, int z) {
+		self.batch(batch).dispatch(self.pipeline(pipeline), arguments, self, x, y, z);
+	}
+
+	public void batchDispatchIndirect(int batch, int pipeline, GpuCallArguments arguments, int indirect, long long offset) {
+		self.batch(batch).dispatchIndirect(self.pipeline(pipeline), arguments, self, self.buffer(indirect), offset);
+	}
+
+	public void batchCopyBuffer(int batch, int source, long long sourceOffset, int destination, long long destinationOffset, long long size) {
+		self.batch(batch).copyBuffer(self.buffer(source), sourceOffset, self.buffer(destination), destinationOffset, size);
+	}
+
+	private WebGpuRegion region(GpuTextureRegion region) { return WebGpuRegion(self.texture(region.texture), region); }
+
+	public void batchCopyTexture(int batch, GpuTextureRegion source, GpuTextureRegion destination) {
+		self.batch(batch).copyTexture(self.region(source), self.region(destination));
+	}
+
+	public void batchCopyBufferToTexture(int batch, int source, GpuTexelLayout layout, GpuTextureRegion destination) {
+		self.batch(batch).copyTexels(self.buffer(source), layout, self.region(destination), true);
+	}
+
+	public void batchCopyTextureToBuffer(int batch, GpuTextureRegion source, int destination, GpuTexelLayout layout) {
+		self.batch(batch).copyTexels(self.buffer(destination), layout, self.region(source), false);
+	}
+
+	public void batchGenerateMipmaps(int batch, int texture) { self.batch(batch).generateMipmaps(self.texture(texture)); }
+
+	public void batchRenderBegin(int batch, GpuRenderPassSpec pass) {
+		var recording = self.batch(batch);
+		if (pass.colorCount > GPU_DRIVER_MAX_COLOR_TARGETS) {
+			throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, "WebGPU: too many render pass color attachments");
+		}
+		Vector<WebGpuColorTarget> colors = [];
+		for (int index = 0; index < pass.colorCount; index++) {
+			var color = pass.colors.get(index);
+			var resolve = color.resolve != 0 ? self.texture(color.resolve) : null;
+			colors.push(WebGpuColorTarget(self.texture(color.texture), resolve, color));
+		}
+		var depth = pass.depthTexture != 0 ? self.texture(pass.depthTexture) : null;
+		var pool = pass.occlusionPool != 0 ? self.pool(pass.occlusionPool) : null;
+		recording.renderBegin(colors, depth, pass, pool);
+	}
+
+	public void batchRenderEnd(int batch) { self.batch(batch).renderEnd(); }
+
+	public void batchSetViewport(int batch, float x, float y, float width, float height, float minDepth, float maxDepth) {
+		self.batch(batch).record(WebGpuSetViewport(x, y, width, height, minDepth, maxDepth));
+	}
+
+	public void batchSetScissor(int batch, int x, int y, int width, int height) {
+		self.batch(batch).record(WebGpuSetScissor(x, y, width, height));
+	}
+
+	public void batchSetStencilReference(int batch, unsigned int front, unsigned int back) {
+		self.batch(batch).record(WebGpuSetStencilReference(front));
+	}
+
+	public void batchSetBlendConstants(int batch, float red, float green, float blue, float alpha) {
+		self.batch(batch).record(WebGpuSetBlendConstant(red, green, blue, alpha));
+	}
+
+	public void batchSetVertexBuffer(int batch, int index, int buffer, long long offset) {
+		var recording = self.batch(batch);
+		var vertices = self.buffer(buffer);
+		recording.use(vertices, 0LL, 0LL);
+		recording.record(WebGpuSetVertexBuffer(index, vertices, offset));
+	}
+
+	public void batchSetIndexBuffer(int batch, int buffer, int format, long long offset) {
+		var recording = self.batch(batch);
+		var indices = self.buffer(buffer);
+		recording.use(indices, 0LL, 0LL);
+		recording.record(WebGpuSetIndexBuffer(indices, format, offset));
+	}
+
+	public void batchDraw(int batch, int pipeline, GpuCallArguments arguments, int vertexCount, int instanceCount, int firstVertex, int firstInstance) {
+		var draw = self.batch(batch).draw(self.pipeline(pipeline), arguments, self, WEBGPU_DRAW_DIRECT);
+		draw.direct(vertexCount, instanceCount, firstVertex, 0, firstInstance);
+	}
+
+	public void batchDrawIndexed(int batch, int pipeline, GpuCallArguments arguments, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance) {
+		var draw = self.batch(batch).draw(self.pipeline(pipeline), arguments, self, WEBGPU_DRAW_INDEXED);
+		draw.direct(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+	}
+
+	public void batchDrawIndirect(int batch, int pipeline, GpuCallArguments arguments, int indirect, long long offset, int drawCount, int stride, bool indexed) {
+		var recording = self.batch(batch);
+		var source = self.buffer(indirect);
+		var draw = recording.draw(self.pipeline(pipeline), arguments, self, indexed ? WEBGPU_DRAW_INDEXED_INDIRECT : WEBGPU_DRAW_INDIRECT);
+		recording.use(source, 0LL, 0LL);
+		draw.indirect(source, offset, drawCount, stride);
+	}
+
+	/// The browser presents a canvas when the page's task ends, so a present
+	/// records nothing; the frame's draws are already in the batch.
+	public void batchPresent(int batch, int surface) {
+		self.batch(batch);
+		self.surface(surface);
+	}
+
+	public void batchNoteReadbackRange(int batch, int buffer, long long offset, long long size) {
+		self.batch(batch).noteReadbackRange(self.buffer(buffer), offset, size);
+	}
+
+	// Fences
+
+	public GpuDriverFenceState fenceState(int fence) { return self.fence(fence).state; }
+
+	/// Zero polls: nothing settles without a turn of the event loop, so a
+	/// caller that polls must yield between polls.
+	public GpuDriverFenceState fenceWait(int fence, long long timeoutNanoseconds) {
+		return self.fence(fence).wait(WebGpuAsync.milliseconds(timeoutNanoseconds));
+	}
+
+	public GpuDriverStatus fenceStatus(int fence) { return self.fence(fence).status; }
+
+	public string fenceMessage(int fence) { return self.fence(fence).message; }
+
+	public void fenceDestroy(int fence) { self._fences.remove(fence); }
+
+	// Surfaces
+
+	/// The selector is read here and not kept: the surface holds the canvas.
+	public int surfaceCreate(int device, string selector) {
+		var surface = WebGpuSurface.create(self.device(device), selector);
+		int frame = self.handle();
+		self._textures.put(frame, surface.frame);
+		surface.frameHandle = frame;
+		int handle = self.handle();
+		self._surfaces.put(handle, surface);
+		return handle;
+	}
+
+	public void surfaceConfigure(int surface, GpuSurfaceConfiguration configuration) { self.surface(surface).configure(configuration); }
+
+	public GpuSurfaceFrame surfaceAcquire(int surface) { return self.surface(surface).acquire(); }
+
+	/// A canvas keeps its last presented picture until something is drawn.
+	public void surfaceDiscard(int surface) { self.surface(surface); }
+
+	public void surfaceDestroy(int handle) {
+		var surface = self.surface(handle);
+		surface.destroy();
+		self._textures.remove(surface.frameHandle);
+		self._surfaces.remove(handle);
+	}
+
+	public GpuSurfaceCapabilities surfaceCapabilities(int surface) { return self.surface(surface).capabilities(); }
+
+	// Occlusion queries
+
+	public int occlusionPoolCreate(int device, int count) {
+		var pool = WebGpuOcclusionPool.create(self.device(device), count);
+		int handle = self.handle();
+		self._pools.put(handle, pool);
+		return handle;
+	}
+
+	public void occlusionPoolDestroy(int handle) {
+		var pool = self.pool(handle);
+		self._pools.remove(handle);
+		pool.destroy();
+	}
+
+	public void occlusionPoolReset(int device, int pool, int first, int count) {
+		var queries = self.pool(pool);
+		queries.requireRange(self.device(device), first, count);
+		queries.reset(first, count);
+	}
+
+	public void batchOcclusionReset(int batch, int pool, int first, int count) {
+		self.batch(batch).occlusionReset(self.pool(pool), first, count);
+	}
+
+	public void batchOcclusionBegin(int batch, int pool, int slot, bool precise) {
+		self.batch(batch).occlusionBegin(self.pool(pool), slot);
+	}
+
+	public void batchOcclusionEnd(int batch, int pool, int slot) {
+		self.batch(batch).occlusionEnd(self.pool(pool), slot);
+	}
+
+	public void occlusionPoolRead(int device, int pool, int first, int count, Span<unsigned long long> samples) {
+		var queries = self.pool(pool);
+		queries.requireRange(self.device(device), first, count);
+		if ((int)samples.length < count) {
+			throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, "WebGPU: missing occlusion query destination");
+		}
+		queries.read(first, count, samples);
+	}
+}

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — adapts the generated SPIR-V stitcher to the C descriptors of the driver table. */
 /* GPU driver ABI for the SPIR-V stage stitcher. */
 
 #include "btrc_gpu_spirv_fuse.h"

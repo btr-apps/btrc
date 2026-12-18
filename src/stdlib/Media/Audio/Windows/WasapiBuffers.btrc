@@ -1,0 +1,290 @@
+/* PCM conversion and the capture ring of a paired WASAPI stream.
+ *
+ * Capture and render endpoints share one event worker, so the ring has a
+ * single producer and consumer on that thread. All storage is reserved at
+ * open; every method the worker calls per period works on spans and neither
+ * allocates nor waits. Counts are frames unless a name says samples.
+ */
+
+import Library.Media.Realtime.OwnedBuffer;
+
+/// One device buffer's sample layout: 32-bit float when `width` is 0, else
+/// packed signed integers in the high `validBits` of a `width`-byte container.
+/// Eight-bit samples are unsigned.
+struct WasapiSampleFormat {
+	int width;
+	int validBits;
+};
+
+class WasapiPcm {
+	/// The bytes one sample takes in a device buffer.
+	@realtime
+	class size_t sampleBytes(int width) { return width == 0 ? (size_t)4 : (size_t)width; }
+
+	@realtime
+	class float decode(Span<const uint8_t> bytes, size_t at, int width) {
+		if (width == 1) { return ((float)bytes.getOr(at, (uint8_t)128) - 128.0f) / 128.0f; }
+		uint bits = 0u;
+		for (int index = 0; index < width; index++) {
+			bits = bits | ((uint)bytes.getOr(at + (size_t)index, (uint8_t)0) << (uint)(index * 8));
+		}
+		bits = bits << (uint)((4 - width) * 8);
+		int sample = bits >= 2147483648u ? -(int)(~bits) - 1 : (int)bits;
+		return (float)((double)sample / 2147483648.0);
+	}
+
+	/// Saturates to the valid bits, which sit in the high bits of the
+	/// container. WASAPI uses both rails, so full scale is not symmetric.
+	@realtime
+	class void encode(Span<uint8_t> bytes, size_t at, float sample, int width, int validBits) {
+		double scale = (double)(1ULL << (uint)(validBits - 1));
+		double value = sample != sample ? 0.0 : (double)sample * scale;
+		long long code = value <= -scale ? -(long long)scale : (value >= scale - 1.0 ? (long long)scale - 1LL : (long long)value);
+		if (width == 1) {
+			bytes.trySet(at, (uint8_t)(code + 128LL));
+			return;
+		}
+		uint shifted = (uint)code << (uint)(width * 8 - validBits);
+		for (int index = 0; index < width; index++) { bytes.trySet(at + (size_t)index, (uint8_t)(shifted >> (uint)(index * 8))); }
+	}
+
+	/// Converts `frames` interleaved frames of `channels` device samples into
+	/// floats. An empty source is a silent packet.
+	@realtime
+	class void readFrames(Span<const uint8_t> source, struct WasapiSampleFormat format, Span<float> destination, uint channels, uint frames) {
+		size_t count = (size_t)frames * (size_t)channels;
+		var target = destination.sliceOrEmpty((size_t)0, count);
+		if (source.isEmpty()) {
+			target.fill(0.0f);
+			return;
+		}
+		if (format.width == 0) {
+			bool ok = false;
+			var floats = source.tryReinterpret<const float>(&ok);
+			if (!ok) { target.fill(0.0f); return; }
+			target.copyFrom(floats.sliceOrEmpty((size_t)0, target.length));
+			return;
+		}
+		size_t stride = (size_t)format.width;
+		for (size_t index = (size_t)0; index < target.length; index++) {
+			target.trySet(index, WasapiPcm.decode(source, index * stride, format.width));
+		}
+	}
+
+	/// Converts floats into `count` device samples.
+	@realtime
+	class void writeSamples(Span<const float> source, struct WasapiSampleFormat format, Span<uint8_t> destination, size_t count) {
+		size_t stride = (size_t)format.width;
+		for (size_t index = (size_t)0; index < count; index++) {
+			WasapiPcm.encode(destination, index * stride, source.getOr(index, 0.0f), format.width, format.validBits);
+		}
+	}
+}
+
+/// Where the worker's next block of capture comes from.
+struct WasapiCaptureSelection {
+	unsigned long long position;
+	uint count;
+	bool gap;
+};
+
+/// Capture packets waiting for the next render period. Overflow drops the
+/// oldest frames, so monitoring never accumulates delay; a discontinuity
+/// discards what is unread.
+class WasapiCaptureRing {
+	private OwnedBuffer<float>? _ringStorage = null;
+	private OwnedBuffer<float>? _selectedStorage = null;
+	private Span<float> _ring;
+	private Span<float> _selected;
+	private uint _channels = 0u;
+	private uint _capacity = 0u;
+	private uint _head = 0u;
+	private uint _used = 0u;
+	private unsigned long long _nextWrite = 0ULL;
+	private unsigned long long _nextRead = 0ULL;
+	private bool _positioned = false;
+	private bool _gap = false;
+
+	public WasapiCaptureRing() {}
+
+	/// Reserves `capacity` frames of ring and one render block of selection.
+	public bool open(uint channels, uint frames, uint capacity) {
+		if (channels == 0u || frames == 0u || capacity < frames) { return false; }
+		var ring = OwnedBuffer<float>((size_t)capacity * (size_t)channels);
+		var selected = OwnedBuffer<float>((size_t)frames * (size_t)channels);
+		if (!ring.opened() || !selected.opened()) { return false; }
+		self._ringStorage = ring;
+		self._selectedStorage = selected;
+		self._ring = ring.asSpan();
+		self._selected = selected.asSpan();
+		self._channels = channels;
+		self._capacity = capacity;
+		return true;
+	}
+
+	public bool isOpen() { return self._channels > 0u; }
+
+	/// The block `select` filled, `frames * channels` samples.
+	@realtime
+	public Span<const float> selected(uint frames) { return self._selected.sliceOrEmpty((size_t)0, (size_t)frames * (size_t)self._channels); }
+
+	@realtime
+	private uint advance(uint slot, uint frames) {
+		uint next = slot + frames;
+		return next < self._capacity ? next : next - self._capacity;
+	}
+
+	/// Stores one packet that starts at device frame `position`. Fails only
+	/// for a packet larger than the ring.
+	@realtime
+	public bool accept(Span<const uint8_t> packet, struct WasapiSampleFormat format, uint frames, unsigned long long position, bool discontinuity) {
+		if (frames > self._capacity) { return false; }
+		if (discontinuity || (self._positioned && position != self._nextWrite)) {
+			self._used = 0u;
+			self._gap = true;
+		}
+		self._positioned = true;
+		self._nextWrite = position + (unsigned long long)frames;
+		if (self._used + frames > self._capacity) {
+			uint drop = self._used + frames - self._capacity;
+			self._head = self.advance(self._head, drop);
+			self._used -= drop;
+			self._nextRead += (unsigned long long)drop;
+			self._gap = true;
+		}
+		if (self._used == 0u) { self._nextRead = position; }
+		self.store(self.advance(self._head, self._used), packet, format, frames);
+		self._used += frames;
+		return true;
+	}
+
+	/* A packet crosses the ring's end at most once. */
+	@realtime
+	private void store(uint slot, Span<const uint8_t> packet, struct WasapiSampleFormat format, uint frames) {
+		if (frames == 0u) { return; }
+		size_t channels = (size_t)self._channels;
+		uint first = frames < self._capacity - slot ? frames : self._capacity - slot;
+		WasapiPcm.readFrames(packet, format, self._ring.sliceFromOrEmpty((size_t)slot * channels), self._channels, first);
+		if (frames > first) {
+			var rest = packet.isEmpty() ? packet : packet.sliceFromOrEmpty((size_t)first * channels * WasapiPcm.sampleBytes(format.width));
+			WasapiPcm.readFrames(rest, format, self._ring, self._channels, frames - first);
+		}
+	}
+
+	/// Moves up to `frames` frames into the selection and pads the rest with
+	/// silence. `first` marks the stream's first block.
+	@realtime
+	public struct WasapiCaptureSelection select(uint frames, bool first) {
+		struct WasapiCaptureSelection selection = {self._nextRead, 0u, false};
+		if (self._channels == 0u) { return selection; }
+		size_t channels = (size_t)self._channels;
+		uint count = frames < self._used ? frames : self._used;
+		uint tail = self._capacity - self._head;
+		uint head = count < tail ? count : tail;
+		var target = self._selected.sliceOrEmpty((size_t)0, (size_t)frames * channels);
+		target.sliceOrEmpty((size_t)0, (size_t)head * channels).copyFrom(self._ring.sliceOrEmpty((size_t)self._head * channels, (size_t)head * channels));
+		if (count > head) {
+			target.sliceOrEmpty((size_t)head * channels, (size_t)(count - head) * channels).copyFrom(self._ring.sliceOrEmpty((size_t)0, (size_t)(count - head) * channels));
+		}
+		target.sliceFromOrEmpty((size_t)count * channels).fill(0.0f);
+		selection.count = count;
+		selection.gap = first || self._gap || count < frames;
+		self._head = self.advance(self._head, count);
+		self._used -= count;
+		self._gap = count < frames;
+		self._nextRead += (unsigned long long)count;
+		return selection;
+	}
+}
+
+/// The render side: device frames written so far and, for integer formats,
+/// the float block the program renders into before encoding.
+class WasapiPlayback {
+	private OwnedBuffer<float>? _stagingStorage = null;
+	private Span<float> _staging;
+	private struct WasapiSampleFormat _format;
+	private uint _channels = 0u;
+	private int _rate = 0;
+	public unsigned long long frame = 0ULL;
+	public bool first = true;
+
+	public WasapiPlayback() {}
+
+	public bool open(uint channels, uint capacity, int rate, struct WasapiSampleFormat format) {
+		if (channels == 0u || capacity == 0u || rate <= 0) { return false; }
+		self._channels = channels;
+		self._rate = rate;
+		self._format = format;
+		if (format.width == 0) { return true; }
+		var staging = OwnedBuffer<float>((size_t)capacity * (size_t)channels);
+		if (!staging.opened()) { return false; }
+		self._stagingStorage = staging;
+		self._staging = staging.asSpan();
+		return true;
+	}
+
+	/// Moves the written frame to the device clock when the device has
+	/// played past it, which happens after a glitch. Returns true then.
+	@realtime
+	public bool advanceClock(uint64_t position, uint64_t frequency, uint padding) {
+		unsigned long long played = (unsigned long long)WasapiTiming.scale(position, frequency, (uint64_t)self._rate);
+		if (played <= self.frame) { return false; }
+		self.frame = played + (unsigned long long)padding;
+		return true;
+	}
+
+	/// The float samples the program fills for `frames` device frames: the
+	/// device buffer itself for float formats, else the staging block.
+	@realtime
+	public Span<float> block(Span<uint8_t> device, uint frames) {
+		size_t count = (size_t)frames * (size_t)self._channels;
+		if (self._format.width != 0) { return self._staging.sliceOrEmpty((size_t)0, count); }
+		bool ok = false;
+		var floats = device.tryReinterpret<float>(&ok);
+		return ok ? floats.sliceOrEmpty((size_t)0, count) : self._staging.sliceOrEmpty((size_t)0, (size_t)0);
+	}
+
+	/// Encodes a staged block into the device buffer and counts the frames.
+	@realtime
+	public void finish(Span<uint8_t> device, uint frames) {
+		if (self._format.width != 0) {
+			WasapiPcm.writeSamples(self._staging, self._format, device, (size_t)frames * (size_t)self._channels);
+		}
+		self.frame += (unsigned long long)frames;
+		self.first = false;
+	}
+}
+
+/// Period and clock conversions. WASAPI counts time in 100 ns ticks.
+class WasapiTiming {
+	@realtime
+	class uint64_t scale(uint64_t time, uint64_t ticks, uint64_t rate) {
+		uint64_t frequency = ticks;
+		if (frequency == (uint64_t)0) { return (uint64_t)0; }
+		return time / frequency * rate + (time % frequency) * rate / frequency;
+	}
+
+	class long long periodTicks(uint frames, int rate) {
+		int divisor = rate;
+		if (divisor <= 0) { return 0LL; }
+		return ((long long)frames * 10000000LL + (long long)(divisor / 2)) / (long long)divisor;
+	}
+
+	class int periodFrames(long long ticks, int rate) {
+		int divisor = rate;
+		if (ticks <= 0LL || divisor <= 0) { return 0; }
+		if (ticks > (2147483647LL * 10000000LL) / (long long)divisor) { return 0; }
+		long long frames = (ticks * (long long)divisor + 5000000LL) / 10000LL / 1000LL;
+		return frames <= 2147483647LL ? (int)frames : 0;
+	}
+
+	/// The low-latency shared period nearest `frames`: rounded down to the
+	/// engine's step from its minimum, within its maximum.
+	class uint32_t sharedPeriod(uint32_t frames, uint32_t step, uint32_t low, uint32_t high) {
+		uint32_t quantum = step;
+		if (quantum == (uint32_t)0 || low > high) { return (uint32_t)0; }
+		if (frames <= low) { return low; }
+		uint32_t rounded = low + (frames - low) / quantum * quantum;
+		return rounded < high ? rounded : high;
+	}
+}

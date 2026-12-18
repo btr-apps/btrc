@@ -1,49 +1,46 @@
-/* Winsock provider for TCPListener. */
+/* Winsock provider for TCPListener. Handles are tokens of the process's
+ * WinSocketRegistry. */
 
-import Library.Core.Text.Strings;
 import Library.Core.Time.Timer;
 import Library.Net.Sockets.Windows.TCPStreamProvider;
+import Library.Net.Sockets.Windows.WinSocketRegistry;
 
 class TCPListenerProvider {
 	class int listenAddress(long long addressHostOrder, int port, string addressText) {
-		int token = -1;
-		if (btrcWinSocketListenAddress(btrcWinSocketDefaultRegistry(), addressHostOrder, port, 16, &token) != 0) {
-			int failure = btrcWinSocketLastErrno();
-			throw f"Cannot listen on {addressText}:{port}: {Strings.copy(strerror(failure))}";
-		}
+		int token = WinSocketRegistry.shared().open(addressHostOrder, port, WIN_SOCKET_LISTENER, 16, 0);
+		if (token < 0) { throw f"Cannot listen on {addressText}:{port}: {WinSocketRegistry.describe(-token)}"; }
 		return token;
 	}
 
 	class int openListener(int port, bool bindAny) {
 		if (port < 0 || port > 65535) { return -1; }
-		int token = -1;
-		if (btrcWinSocketListen(btrcWinSocketDefaultRegistry(), port, bindAny ? 1 : 0, 64, &token) != 0) { return -1; }
-		return token;
+		int token = WinSocketRegistry.shared().open(bindAny ? 0LL : 0x7F000001LL, port, WIN_SOCKET_LISTENER, 64, 0);
+		return token < 0 ? -1 : token;
 	}
 
 	class int localPort(int descriptor) {
 		if (descriptor < 0) { return -1; }
-		return btrcWinSocketLocalPort(btrcWinSocketDefaultRegistry(), descriptor);
+		return WinSocketRegistry.shared().localPort(descriptor);
 	}
 
-	class int acceptAddress(int descriptor, long long deadline, long long* peerHostOrder) {
+	class int acceptAddress(int descriptor, long long deadline, Span<long long> peer) {
 		if (descriptor < 0) { return -1; }
+		var registry = WinSocketRegistry.shared();
 		while (true) {
-			int token = -1;
-			int status = btrcWinSocketAcceptAddress(btrcWinSocketDefaultRegistry(), descriptor, &token, peerHostOrder);
-			if (status == 0) { return token; }
-			if (status < 0) { return -1; }
-			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, 1, deadline)) { return -1; }
+			int token = registry.accept(descriptor, peer);
+			if (token >= 0) { return token; }
+			if (token != WIN_SOCKET_WOULD_BLOCK) { return -1; }
+			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, WIN_SOCKET_READABLE, deadline)) { return -1; }
 		}
 		return -1;
 	}
 
 	class int acceptRaw(int descriptor, long long deadline) {
-		long long peer = 0LL;
-		return TCPListenerProvider.acceptAddress(descriptor, deadline, &peer);
+		long long peer[1];
+		return TCPListenerProvider.acceptAddress(descriptor, deadline, Span(peer));
 	}
 
 	class void close(int descriptor) {
-		if (descriptor >= 0) { btrcWinSocketClose(btrcWinSocketDefaultRegistry(), descriptor); }
+		if (descriptor >= 0) { WinSocketRegistry.shared().close(descriptor); }
 	}
 }

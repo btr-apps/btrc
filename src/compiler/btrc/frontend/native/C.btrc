@@ -12,6 +12,7 @@ import ./Types.btrc;
 import ./Callbacks.btrc;
 import ./Com.btrc;
 import ./Objc.btrc;
+import ./Projections.btrc;
 
 /* Imports C declarations: functions, globals, constants, records, resources
  * and tables. A selected declaration is dispatched here, so this owner sits
@@ -22,6 +23,7 @@ class CNativeImporter {
 	private NativeCallbackImporter callbackImporter;
 	private ComNativeImporter com;
 	private ObjcNativeImporter objc;
+	private FeNativeSafeProjections safe;
 
 	public CNativeImporter(NativeBindingState state, NativeTypeImporter types, NativeCallbackImporter callbackImporter, ComNativeImporter com, ObjcNativeImporter objc) {
 		self.state = state;
@@ -29,6 +31,7 @@ class CNativeImporter {
 		self.callbackImporter = callbackImporter;
 		self.com = com;
 		self.objc = objc;
+		self.safe = FeNativeSafeProjections(state, types);
 	}
 
 	public void prepareRecordFields(FeNativeBinding binding) {
@@ -1125,6 +1128,13 @@ class CNativeImporter {
 			callContract.ownedOutput = self.projectOwnedOutput(declaration, parameterNames);
 			callContract.copiedInput = self.projectCopiedInput(declaration, parameterNames);
 			callContract.copiedResult = self.projectCopiedResult(declaration, parameterNames);
+			FeNativeSafeProjectionResult? safeResult = self.safe.project(declaration, parameterNames, signature, callContract.resourceResult, callContract.realtimeSafe);
+			Map<int, bool> safeHidden = {};
+			Map<int, FeNativeTextParameter> safeTexts = {};
+			if (safeResult != null) {
+				safeHidden = safeResult.projection.hidden();
+				for text in safeResult.projection.textParameters { safeTexts.put(text.parameterIndex, text); }
+			}
 			string borrowedOwner = self.state.borrowedResults.has(declaration.name) ? self.state.borrowedResults.get(declaration.name) : "";
 			int borrowedOwnerIndex = -1;
 			if (!borrowedOwner.isEmpty()) {
@@ -1191,13 +1201,17 @@ class CNativeImporter {
 					pointeeNative = pointeeNative.underlying;
 				}
 				if (pointeeNative.qualifiers.isConst) { isConst = true; }
+				string spanKind = self.state.spanKinds.has(key) ? self.state.spanKinds.get(key) : "";
+				self.state.spanKinds.remove(key);
 				bool isVoidPointer = false;
 				Node elementType = self.types.node(NK_TYPE_EXPR);
 				if (pointeeNative.kind == NNK_NATIVE_BUILTIN && pointeeNative.name == "void") {
+					if (spanKind == "span") { self.state.fail("span-parameters requires a typed element pointer; use byte-span-parameters for void*"); }
 					isVoidPointer = true;
 					elementType.base = "unsigned char";
 					elementType.isConst = isConst;
 				} else {
+					if (spanKind == "bytes") { self.state.fail("byte-span-parameters requires a void* or const void* pointer"); }
 					Node projectedPtr = self.types.callType(ptrNative, true);
 					if (projectedPtr.pointerDepth != 1 || projectedPtr.isArray || projectedPtr.base == "__fn_ptr") {
 						self.state.fail("spans pointer parameter must be a single pointer to a POD element");
@@ -1231,7 +1245,7 @@ class CNativeImporter {
 					else if (lenScalar.bits == 32) { lengthMax = "UINT_MAX"; }
 					else { lengthMax = "UINT_MAX"; }
 				}
-				FeNativeSpanProjection proj = FeNativeSpanProjection(index, lenIndex, lenProjected.base, lengthMax, isVoidPointer, isConst, nonnullData);
+				FeNativeSpanProjection proj = FeNativeSpanProjection(index, lenIndex, lenProjected.base, lengthMax, isVoidPointer, isConst, nonnullData, !spanKind.isEmpty() && !callContract.realtimeSafe);
 				spanByPtr.put(index, proj);
 				spanElements.put(index, elementType);
 				spanLengths.put(lenIndex, true);
@@ -1241,11 +1255,23 @@ class CNativeImporter {
 				if (spanByPtr.has(lenIdx)) { self.state.fail("spans parameter cannot be both a pointer and a length"); }
 			}
 			for index in range(signature.parameters.length) {
-				if (callContract.ownedOutput != null && callContract.ownedOutput.hides(index)) { continue; }
+				if ((callContract.ownedOutput != null && callContract.ownedOutput.hides(index)) || safeHidden.has(index)) { continue; }
 				string name = parameterNames.get(index);
 				Node parameter = self.types.node(NK_PARAM);
 				parameter.name = name;
 				string key = declaration.name + "." + name;
+				if (safeTexts.has(index)) {
+					/* A projected string: no raw pointer, borrow or resource mapping. */
+					parameter.type = self.types.node(NK_TYPE_EXPR);
+					parameter.type.base = "string";
+					parameter.type.isNullable = safeTexts.get(index).nullable;
+					callContract.resourceParameters.push("");
+					callContract.transparentParameters.push(false);
+					callContract.readOnlyBorrows.push(false);
+					callContract.nonnullParameters.push(callbackParameters.has(index) || (!spanByPtr.has(index) && !(callContract.copiedInput != null && index == callContract.copiedInput.inputIndex) && self.types.callNullability(signature.parameters.get(index)) == "nonnull"));
+					imported.paramsMut().push(parameter);
+					continue;
+				}
 				string resourceParameter = self.projectResourcePosition(key, signature.parameters.get(index));
 				if (index == callContract.boundParameter) {
 					if (self.state.borrows.has(key) || !resourceParameter.isEmpty()) { self.state.fail("variadic-calls selector cannot carry a resource or borrow mapping"); }
@@ -1303,6 +1329,13 @@ class CNativeImporter {
 					self.state.fail("spans cannot be combined with owned outputs, copied buffers, variadic calls, transparent unions, or non-call callbacks");
 				}
 			}
+			if (safeResult != null && (callContract.callbacks.length > 0 || callContract.ownedOutput != null || callContract.copiedInput != null || callContract.copiedResult != null || callContract.variadicArguments.length > 0 || callContract.boundParameter >= 0 || !borrowedOwner.isEmpty() || callContract.transparentParameters.contains(true))) {
+				self.state.fail("safe projections cannot combine with callbacks, owned outputs, copied buffers, borrowed results, variadic calls or transparent unions");
+			}
+			if (safeResult != null) {
+				for spanIndex in spanByPtr.keys() { if (safeHidden.has(spanIndex)) { self.state.fail("a span parameter cannot also be an output or text output"); } }
+				for spanIndex in spanLengths.keys() { if (safeHidden.has(spanIndex)) { self.state.fail("a span parameter cannot also be an output or text output"); } }
+			}
 			if (callContract.transparentParameters.contains(true)) {
 				bool borrowed = callContract.readOnlyBorrows.contains(true);
 				bool resource = false;
@@ -1312,7 +1345,10 @@ class CNativeImporter {
 			for parameter in variadicParameters {
 				imported.paramsMut().push(parameter); callContract.resourceParameters.push(""); callContract.readOnlyBorrows.push(false); callContract.nonnullParameters.push(false); callContract.transparentParameters.push(false);
 			}
-			imported.returnType = self.types.resourceCallType(signature.returnType, callContract.resourceResult);
+			if (safeResult != null) {
+				imported.returnType = safeResult.resultType;
+				callContract.safeProjection = safeResult.projection;
+			} else { imported.returnType = self.types.resourceCallType(signature.returnType, callContract.resourceResult); }
 			if (callContract.copiedInput != null) { imported.returnType = self.types.node(NK_TYPE_EXPR); imported.returnType.base = "bool"; }
 			var ownedOutput = callContract.ownedOutput;
 			if (ownedOutput != null) { imported.returnType = self.types.node(NK_TYPE_EXPR); imported.returnType.base = ownedOutput.resultName; }

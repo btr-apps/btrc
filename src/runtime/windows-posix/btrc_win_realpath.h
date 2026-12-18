@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — implements POSIX realpath over Win32 handles and wide paths for generated C. */
 /* Dynamic, reparse-aware Windows implementation of POSIX realpath. */
 #pragma once
 

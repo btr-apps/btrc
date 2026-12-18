@@ -3,7 +3,6 @@ import Library.UI.Fonts.SelectedText;
 import Library.Media.Image;
 import Library.Core.Bytes;
 import Library.Core.Math;
-import Library.Media.Realtime.OwnedBuffer;
 
 // Core Text is independent of both AppKit and UIKit. Every rasterization
 // owns its line, graphics context and pixels on the calling worker.
@@ -77,7 +76,7 @@ class CoreTextFace implements ICoreTextFace {
 		if (bytes == null || bytes.isEmpty() || index < 0) { throw "Invalid packaged font or face index"; }
 		// Core Text can retain the data while shaping. Copy it once, before
 		// the descriptor is created, so it never borrows the Bytes storage.
-		var data = CFDataCreate(kCFAllocatorDefault, (const UInt8*)bytes.rawPointer(), (CFIndex)bytes.length);
+		var data = CFDataCreate(kCFAllocatorDefault, bytes.asConstSpan());
 		if (data == null) { throw "Cannot copy packaged font"; }
 		var faces = CTFontManagerCreateFontDescriptorsFromData(data);
 		if (faces == null || CFArrayGetCount(faces) == 0L) { throw "Invalid packaged font"; }
@@ -187,7 +186,6 @@ class CoreTextRun {
 	private CFAttributedStringRef? _attributed = null;
 	private CTLineRef? _line = null;
 	private CGContextRef? _context = null;
-	private OwnedBuffer<unsigned char>? _coverage = null;
 
 	private CoreTextRun(TextRun run) { self._run = run; }
 
@@ -256,10 +254,10 @@ class CoreTextRun {
 			if (face == null || selected == null) { throw "Missing packaged face"; }
 			if (face.replaceSubstitution(request, line, selected)) { return; }
 		}
-		double ascent = 0.0;
-		double descent = 0.0;
-		double leading = 0.0;
-		double advance = CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
+		var bounds = CTLineGetTypographicBounds(line);
+		double advance = bounds.0;
+		double ascent = bounds.1;
+		double descent = bounds.2;
 		var ink = CTLineGetBoundsWithOptions(line, kCTLineBoundsUseGlyphPathBounds);
 		double left = Math.minDouble(0.0, ink.origin.x);
 		double right = Math.maxDouble(advance, ink.origin.x + ink.size.width);
@@ -272,22 +270,27 @@ class CoreTextRun {
 		int h = request.coverageSize((int)height);
 		if (w > 4096 || h > 4096) { throw "System text exceeds raster limits"; }
 		var image = Image(w, h);
-		var coverage = new OwnedBuffer<unsigned char>((size_t)image.width * (size_t)image.height);
-		if (!coverage.opened()) { throw "Cannot allocate system text coverage"; }
-		self._coverage = coverage;
-		self.draw(line, coverage, w, h, -left, (height - above - below) * 0.5 + below, (double)w / width, (double)h / height);
-		var alpha = coverage.borrow();
-		for (int index = 0; index < image.width * image.height; index++) {
-			image.data[index * 4] = 255;
-			image.data[index * 4 + 1] = 255;
-			image.data[index * 4 + 2] = 255;
-			image.data[index * 4 + 3] = alpha[index];
+		var coverage = self.draw(line, w, h, -left, (height - above - below) * 0.5 + below, (double)w / width, (double)h / height);
+		var alpha = coverage.asConstSpan();
+		var pixels = image.asSpan();
+		long rowBytes = coverage.length / Math.max(h, 1);
+		for (int row = 0; row < h; row++) {
+			for (int column = 0; column < w; column++) {
+				int at = (row * w + column) * 4;
+				pixels[at] = 255;
+				pixels[at + 1] = 255;
+				pixels[at + 2] = 255;
+				pixels[at + 3] = alpha[(size_t)((long)row * rowBytes + (long)column)];
+			}
 		}
 		request.complete(image, (int)width, (int)height);
 	}
 
-	private void draw(CTLineRef line, OwnedBuffer<unsigned char> coverage, int width, int height, double x, double y, double scaleX, double scaleY) {
-		var context = CGBitmapContextCreate(coverage.borrow(), (size_t)width, (size_t)height, (size_t)8, (size_t)width, null, kCGImageAlphaOnly);
+	/// Draws the line into an alpha-only bitmap Core Graphics allocates and
+	/// returns its rows, top first, each a whole number of bytes at least
+	/// `width` long.
+	private Bytes draw(CTLineRef line, int width, int height, double x, double y, double scaleX, double scaleY) {
+		var context = CGBitmapContextCreate(null, (size_t)width, (size_t)height, (size_t)8, (size_t)width, null, kCGImageAlphaOnly);
 		if (context == null) { throw "Cannot create system text bitmap"; }
 		self._context = context;
 		CGContextSetShouldAntialias(context, true);
@@ -299,6 +302,14 @@ class CoreTextRun {
 		CGContextSetTextPosition(context, x, y);
 		CTLineDraw(line, context);
 		self._context = null;
+		var drawn = CGBitmapContextCreateImage(context);
+		if (drawn == null) { throw "Cannot read system text bitmap"; }
+		var provider = CGImageGetDataProvider(drawn);
+		var data = provider == null ? null : CGDataProviderCopyData(provider);
+		Bytes? copied = data == null ? null : CFDataGetBytePtr(data);
+		long rowBytes = (long)CGImageGetBytesPerRow(drawn);
+		if (copied == null || rowBytes < (long)width || (long)copied.length < rowBytes * (long)height) { throw "Cannot read system text bitmap"; }
+		return copied.slice(0, (int)(rowBytes * (long)height));
 	}
 
 	public void __del__() { self._context = null; }

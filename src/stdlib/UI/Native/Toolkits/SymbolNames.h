@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — shared by the GTK and Qt toolkit modules, which build only native sources. */
 #ifndef BTRC_TOOLKIT_SYMBOL_NAMES_H
 #define BTRC_TOOLKIT_SYMBOL_NAMES_H
 /* BTRC's symbol set (src/stdlib/UI/Icons/IconSymbols.btrc) as the Linux

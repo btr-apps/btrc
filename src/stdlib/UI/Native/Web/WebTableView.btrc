@@ -1,4 +1,4 @@
-//! A browser table, list or outline (`WebDomViews.h`): a `<table role="grid">` whose rows the program keeps and hands over as the page shows them.
+//! A browser table, list or outline: a `<table role="grid">` whose rows the program keeps and hands over as the page shows them.
 
 import Library.Core.Collections.Vector;
 import Library.Core.Math;
@@ -6,6 +6,8 @@ import Library.Interop.Callback;
 import Library.UI.Native.CompositeEvents;
 import Library.UI.Native.ITableView;
 import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebTableElement;
 import Library.UI.Native.Web.WebView;
 
 /// Rows the page asked for, answered in the delivery phase.
@@ -26,6 +28,7 @@ class WebTableRequest {
 /// page asks for the rows on screen and a screen ahead with TABLE_VISIBLE;
 /// the delivery phase asks the data source for exactly those rows' cells.
 class WebTableView extends WebDomView implements ITableView, IWebComposite {
+	private WebTableElement? _table;
 	private bool _outline;
 	private CompositeItemIds _columns;
 	private ITableViewDataSource? _source;
@@ -40,15 +43,16 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 
 	/// A table, or null when the page made none.
 	class WebTableView? create(bool outline) {
-		int view = btrcWebDomTableCreate(outline);
-		if (view <= 0) { return null; }
-		return WebTableView(view, outline);
+		var table = WebTableElement.create(outline);
+		if (table == null) { return null; }
+		return WebTableView(table);
 	}
 
-	/// Wraps the table element `view`, which `WebDomViews.c` owns.
-	public WebTableView(int view, bool outline) {
-		self.adoptBorrowedElement(view);
-		self._outline = outline;
+	/// Wraps `table`, which owns its element.
+	public WebTableView(WebTableElement table) {
+		self.adoptBorrowedElement(table.element());
+		self._table = table;
+		self._outline = table.outline();
 		self._columns = CompositeItemIds();
 		self._source = null;
 		self._rows = 0;
@@ -64,9 +68,11 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 	/// Hands one event to one handler.
 	class void deliver(ITableViewHandler handler, TableViewEvent event) { handler.tableViewEvent(event); }
 
-	private int view() {
+	private WebTableElement view() {
 		self.requireOpen();
-		return self.elementId();
+		var table = self._table;
+		if (table == null) { throw "The table is closed"; }
+		return table;
 	}
 
 	private void requireRow(int row) { if (row < 0 || row >= self._rows) { throw "The table has no such row"; } }
@@ -85,14 +91,14 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 		var view = self.view();
 		if (!Math.isFinite(width) || width < 0.0) { throw "Invalid table column width"; }
 		if (flags < 0 || flags > 15) { throw "Unknown table column flags"; }
-		btrcWebDomTableAddColumn(view, self._columns.add(columnId) - 1, title, width, (unsigned int)flags);
+		view.addColumn(self._columns.add(columnId) - 1, title, width, flags);
 	}
 
 	/// Sets who answers for the cells of shown rows; null shows empty cells.
 	public void setDataSource(ITableViewDataSource? source) {
 		var view = self.view();
 		self._source = source;
-		if (self._rows > 0) { btrcWebDomTableReloadRows(view, 0, self._rows); }
+		if (self._rows > 0) { view.reloadRows(0, self._rows); }
 	}
 
 	/// Sets how many rows the table has.
@@ -100,7 +106,7 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 		var view = self.view();
 		if (rows < 0) { throw "A table cannot have fewer than no rows"; }
 		self._rows = rows;
-		btrcWebDomTableSetRowCount(view, rows);
+		view.setRowCount(rows);
 	}
 
 	/// How many rows the table has.
@@ -110,7 +116,7 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 	public void reloadRows(int first, int count) {
 		var view = self.view();
 		if (first < 0 || count < 0 || first + count > self._rows) { throw "The rows to reload are out of range"; }
-		if (count > 0) { btrcWebDomTableReloadRows(view, first, count); }
+		if (count > 0) { view.reloadRows(first, count); }
 	}
 
 	/// Gives an outline row its depth and whether it can expand and is expanded.
@@ -119,7 +125,7 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 		if (!self._outline) { throw "The table is not an outline"; }
 		self.requireRow(row);
 		if (depth < 0) { throw "An outline row's depth is not negative"; }
-		btrcWebDomTableSetOutline(view, row, depth, expandable, expanded);
+		view.setOutline(row, depth, expandable, expanded);
 	}
 
 	/// Selects exactly `rows`, in runs; an empty vector clears the selection.
@@ -129,7 +135,7 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 		var sorted = rows.sorted();
 		for row in sorted { self.requireRow(row); }
 		if (sorted.isEmpty()) {
-			btrcWebDomTableSetSelection(view, 0, 0, false);
+			view.setSelection(0, 0, false);
 			return;
 		}
 		int start = sorted.get(0);
@@ -140,7 +146,7 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 				if (sorted.get(index) > end) { end = sorted.get(index); }
 				continue;
 			}
-			btrcWebDomTableSetSelection(view, start, end - start + 1, extend);
+			view.setSelection(start, end - start + 1, extend);
 			extend = true;
 			if (index < sorted.length) {
 				start = sorted.get(index);
@@ -152,10 +158,11 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 	/// The selected rows in ascending order; empty once closed.
 	public Vector<int> selectedRows() {
 		Vector<int> rows = [];
-		if (!self.isOpen()) { return rows; }
-		int count = btrcWebDomTableSelectedCount(self.elementId());
+		var table = self._table;
+		if (!self.isOpen() || table == null) { return rows; }
+		int count = table.selectedCount();
 		for (int index = 0; index < count; index++) {
-			int row = btrcWebDomTableSelected(self.elementId(), index);
+			int row = table.selected(index);
 			if (row >= 0) { rows.push(row); }
 		}
 		return rows;
@@ -165,13 +172,13 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 	public void scrollToRow(int row) {
 		var view = self.view();
 		self.requireRow(row);
-		btrcWebDomTableScrollToRow(view, row);
+		view.scrollToRow(row);
 	}
 
 	/// Shows the table as sorted by a column, without sorting or raising an event.
 	public void setSort(string columnId, bool ascending) {
 		var view = self.view();
-		btrcWebDomTableSetSort(view, self._columns.number(columnId) - 1, ascending);
+		view.setSort(self._columns.number(columnId) - 1, ascending);
 	}
 
 	/// Registers a scoped handler for changes of the selection a person makes.
@@ -237,8 +244,8 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 	/* The page asked for exactly these rows, a screen ahead included, and
 	 * keeps only rows near the screen: the data source is asked for no more. */
 	private int answer(int first, int count) {
-		if (!self.isOpen()) { return 0; }
-		int view = self.elementId();
+		var table = self._table;
+		if (!self.isOpen() || table == null) { return 0; }
 		int from = Math.max(0, first);
 		int to = Math.min(self._rows, first + count);
 		var source = self._source;
@@ -246,16 +253,17 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 			for (int column = 1; column <= self._columns.numbered(); column++) {
 				TableCell cell = source == null ? TableCell("") : source.cellAt(row, self._columns.id(column));
 				if (cell == null) { cell = TableCell(""); }
-				btrcWebDomTableSetCell(view, row, column - 1, cell.text, cell.symbol, cell.checked);
+				table.setCell(row, column - 1, cell.text, cell.symbol, cell.checked);
 			}
 		}
 		return to > from ? 1 : 0;
 	}
 
-	/// Closes the table: its registrations end and `WebDomViews.c` lets its element go.
+	/// Closes the table: its registrations end and its element goes.
 	public void closeSubtree() {
 		if (!self.isOpen()) { return; }
-		int view = self.elementId();
+		var table = self._table;
+		self._table = null;
 		self._selection.close();
 		self._activated.close();
 		self._sorted.close();
@@ -265,6 +273,6 @@ class WebTableView extends WebDomView implements ITableView, IWebComposite {
 		self._source = null;
 		self._requests.clear();
 		self.closeOwnElement();
-		btrcWebDomViewDestroy(view);
+		table?.destroy();
 	}
 }

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - selects errno and fcntl constants on every system and supplies the stale-handle and quota codes the Windows CRT lacks. */
 #ifndef BTRC_SYSTEM_FUSE_POSIX_H
 #define BTRC_SYSTEM_FUSE_POSIX_H
 

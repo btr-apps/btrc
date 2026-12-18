@@ -10,7 +10,7 @@ import Library.UI.Native.Shim.ShimControls;
 /* A GTK label: GTK lays the text out, wraps it and draws it. */
 @RequireNodeOpen(self.node())
 class ShimLabel extends ShimNodeView implements ILabel {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private string _text;
 	private double _fontSize = 13.0;
 	private bool _bold = false;
@@ -39,7 +39,7 @@ class ShimLabel extends ShimNodeView implements ILabel {
 		btrcShimControlSetFont(self._control, 13.0, false);
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Native label is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Native label is closed"; } return self._control; }
 
 	private double currentScale() {
 		var host = self.node().host;

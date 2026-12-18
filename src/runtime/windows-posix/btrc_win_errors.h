@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — maps Win32 error codes to errno values for the POSIX compatibility seams. */
 /* Shared Win32 error-to-errno translation for the narrow compatibility seams. */
 #pragma once
 

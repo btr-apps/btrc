@@ -1,0 +1,156 @@
+//! Private Windows objects: a descriptor that only the current user can use,
+//! and the check that an existing object has one.
+//!
+//! Descriptors cross the Win32 boundary in their self-relative wire form, so
+//! both building and checking one are byte work in btrc: a 20-byte header,
+//! the owner SID and a protected DACL with one ACCESS_ALLOWED entry for the
+//! user. Only reading the user's SID from the process token and reading an
+//! object's descriptor call Win32.
+
+import LaunchError;
+import Windows.Kernel;
+
+enum {
+	/// The object is readable but not private.
+	PRIVATE_INSECURE = -4
+};
+
+enum {
+	SD_REVISION = 1,
+	SD_HEADER_BYTES = 20,
+	SD_DACL_PRESENT = 0x0004,
+	SD_DACL_PROTECTED = 0x1000,
+	SD_SELF_RELATIVE = 0x8000,
+	ACL_HEADER_BYTES = 8,
+	ACL_REVISION_2 = 2,
+	ACE_ACCESS_ALLOWED = 0,
+	ACE_INHERIT_OBJECTS = 1,
+	ACE_INHERIT_CONTAINERS = 2,
+	/// FILE_ALL_ACCESS: standard rights, SYNCHRONIZE and every file right.
+	ACCESS_FILE_ALL = 0x1f01ff,
+	/// sizeof(TOKEN_USER) on 64-bit Windows: the SID pointer and attributes.
+	TOKEN_USER_BYTES = 16
+};
+
+class PrivateObjects {
+	private static Bytes? user;
+
+	/// The current user's SID, read from the process token once.
+	class Bytes? userSid() {
+		if (PrivateObjects.user != null) { return PrivateObjects.user; }
+		var process = Win32.currentProcess();
+		if (process == null) { return null; }
+		var opened = OpenProcessToken(process, TOKEN_QUERY);
+		if (opened.0 == 0) { return null; }
+		var token = opened.1;
+		var buffer = Bytes.zeros(256);
+		var read = GetTokenInformation(token, TokenUser, buffer.asSpan());
+		Win32.release(token);
+		if (read.0 == 0) { return null; }
+		// The kernel stores the SID right after the TOKEN_USER record that
+		// points to it. Accept it only when its own length accounts for every
+		// returned byte.
+		var length = (int)read.1;
+		if (length < TOKEN_USER_BYTES + 8) { return null; }
+		var sid = PrivateObjects.sidAt(buffer, TOKEN_USER_BYTES, length);
+		if (sid == null || TOKEN_USER_BYTES + sid.length != length) { return null; }
+		PrivateObjects.user = sid;
+		return sid;
+	}
+
+	/// The SID starting at `offset`, bounded by `end`, or null.
+	class Bytes? sidAt(Bytes data, int offset, int end) {
+		if (offset < 0 || end > data.length || end - offset < 8) { return null; }
+		if (data.get(offset) != 1) { return null; }
+		var count = data.get(offset + 1);
+		var size = 8 + 4 * count;
+		if (count > 15 || size > end - offset) { return null; }
+		return data.slice(offset, offset + size);
+	}
+
+	/// A self-relative descriptor owned by the current user whose protected
+	/// DACL allows only that user. Containers pass the entry to children.
+	class Bytes? descriptor(bool container) {
+		var sid = PrivateObjects.userSid();
+		if (sid == null) { return null; }
+		var aceBytes = 8 + sid.length;
+		var aclBytes = ACL_HEADER_BYTES + aceBytes;
+		var bytes = Bytes();
+		bytes.append(SD_REVISION);
+		bytes.append(0);
+		bytes.appendU16LE(SD_SELF_RELATIVE | SD_DACL_PRESENT | SD_DACL_PROTECTED);
+		bytes.appendU32LE((uint32_t)SD_HEADER_BYTES);
+		bytes.appendU32LE(0u);
+		bytes.appendU32LE(0u);
+		bytes.appendU32LE((uint32_t)(SD_HEADER_BYTES + sid.length));
+		bytes.appendBytes(sid);
+		bytes.append(ACL_REVISION_2);
+		bytes.append(0);
+		bytes.appendU16LE(aclBytes);
+		bytes.appendU16LE(1);
+		bytes.appendU16LE(0);
+		bytes.append(ACE_ACCESS_ALLOWED);
+		bytes.append(container ? ACE_INHERIT_OBJECTS | ACE_INHERIT_CONTAINERS : 0);
+		bytes.appendU16LE(aceBytes);
+		bytes.appendU32LE((uint32_t)ACCESS_FILE_ALL);
+		bytes.appendBytes(sid);
+		return bytes;
+	}
+
+	/// Security attributes carrying a private descriptor, never inheritable.
+	class SECURITY_ATTRIBUTESInput? attributes(bool container) {
+		var descriptor = PrivateObjects.descriptor(container);
+		if (descriptor == null) { return null; }
+		var attributes = SECURITY_ATTRIBUTESInput();
+		attributes.nLength = (DWORD)sizeof(SECURITY_ATTRIBUTES);
+		attributes.lpSecurityDescriptor = descriptor;
+		attributes.bInheritHandle = FALSE;
+		return attributes;
+	}
+
+	/// Whether a held object (opened with READ_CONTROL) is private: owned by
+	/// the current user, with a DACL whose every entry allows only that user,
+	/// and, when `requireProtected`, a DACL that inherits nothing. Returns 0,
+	/// PRIVATE_INSECURE or a Win32 error.
+	class int check(HANDLE handle, bool requireProtected) {
+		var user = PrivateObjects.userSid();
+		if (user == null) { return (int)Win32.lastError(); }
+		var wanted = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+		var size = GetKernelObjectSecurity(handle, wanted, Span<uint8_t>());
+		if (size.1 == (DWORD)0) { return (int)Win32.lastError(); }
+		var descriptor = Bytes.zeros((int)size.1);
+		var read = GetKernelObjectSecurity(handle, wanted, descriptor.asSpan());
+		if (read.0 == 0) { return (int)Win32.lastError(); }
+		return PrivateObjects.isPrivate(descriptor, user, requireProtected) ? 0 : PRIVATE_INSECURE;
+	}
+
+	/// Checks a self-relative descriptor. Every offset is bounds-checked;
+	/// anything malformed is not private.
+	class bool isPrivate(Bytes descriptor, Bytes user, bool requireProtected) {
+		if (descriptor.length < SD_HEADER_BYTES || descriptor.get(0) != SD_REVISION) { return false; }
+		var control = descriptor.readU16LE(2);
+		if ((control & SD_SELF_RELATIVE) == 0 || (control & SD_DACL_PRESENT) == 0) { return false; }
+		if (requireProtected && (control & SD_DACL_PROTECTED) == 0) { return false; }
+		var ownerOffset = (int)descriptor.readU32LE(4);
+		var daclOffset = (int)descriptor.readU32LE(16);
+		if (ownerOffset <= 0 || daclOffset <= 0) { return false; }
+		var owner = PrivateObjects.sidAt(descriptor, ownerOffset, descriptor.length);
+		if (owner == null || owner != user) { return false; }
+		if (daclOffset > descriptor.length - ACL_HEADER_BYTES) { return false; }
+		var aclSize = descriptor.readU16LE(daclOffset + 2);
+		var aceCount = descriptor.readU16LE(daclOffset + 4);
+		if (aceCount == 0 || aclSize < ACL_HEADER_BYTES || aclSize > descriptor.length - daclOffset) { return false; }
+		var aclEnd = daclOffset + aclSize;
+		var cursor = daclOffset + ACL_HEADER_BYTES;
+		for (int index = 0; index < aceCount; index++) {
+			if (aclEnd - cursor < 8) { return false; }
+			var type = descriptor.get(cursor);
+			var aceSize = descriptor.readU16LE(cursor + 2);
+			if (aceSize < 8 || aceSize > aclEnd - cursor || type != ACE_ACCESS_ALLOWED) { return false; }
+			var sid = PrivateObjects.sidAt(descriptor, cursor + 8, cursor + aceSize);
+			if (sid == null || sid != user) { return false; }
+			cursor += aceSize;
+		}
+		return true;
+	}
+}

@@ -1,4 +1,28 @@
-/* The caller supplies space for one 128-bit capability. */
+//! Capability tokens come from the kernel's random device.
+
 class DaemonRandomProvider {
-	class bool fill(unsigned char* bytes) { return btrcPosixDaemonFillRandom(bytes) != 0; }
+	/// Fills every byte from `/dev/urandom`.
+	///
+	/// @returns false when the device cannot be opened or ends early; the
+	/// caller then issues no token
+	class bool fill(Span<uint8_t> bytes) {
+		int descriptor = 0;
+		try {
+			descriptor = open("/dev/urandom", O_RDONLY | O_CLOEXEC, 0);
+		} catch (PlatformError error) {
+			return false;
+		}
+		size_t offset = (size_t)0;
+		while (offset < bytes.length) {
+			try {
+				ssize_t count = read(descriptor, bytes.sliceFrom(offset));
+				if (count <= (ssize_t)0) { break; }
+				offset += (size_t)count;
+			} catch (PlatformError error) {
+				if (error.code != (long)EINTR) { break; }
+			}
+		}
+		close(descriptor);
+		return offset == bytes.length;
+	}
 }

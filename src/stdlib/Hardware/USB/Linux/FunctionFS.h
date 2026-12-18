@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware - FunctionFS descriptor blobs, kernel AIO control blocks and eventfd completion use kernel record layouts. */
 #pragma once
 
 #include <errno.h>

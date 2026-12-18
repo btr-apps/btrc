@@ -16,15 +16,20 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
-/** Android's trash is a property of a MediaStore item. App-private paths have no system trash. */
+/** The Java half of Library.System.FileSystem on Android. Android's trash is a property of a
+ * MediaStore item; app-private paths have no system trash. It also hands the application
+ * directories to AppDirectoriesProvider.btrc as text, because java.io.File's simple name clashes
+ * with btrc's own File class in the Java projection. */
 public final class MediaTrash {
     private static volatile ContentResolver resolver;
+    private static volatile Context application;
 
     private MediaTrash() {}
 
     /** Call from the host after loading the BTRC library. */
     public static synchronized void install(Context context) {
-        resolver = context.getApplicationContext().getContentResolver();
+        application = context.getApplicationContext();
+        resolver = application.getContentResolver();
         try {
             nativeInstall();
         } catch (UnsatisfiedLinkError absent) {
@@ -33,6 +38,15 @@ public final class MediaTrash {
     }
 
     private static native void nativeInstall();
+
+    /** The absolute path of getFilesDir (0), getCacheDir (1) or getNoBackupFilesDir (2), which
+     * Android creates on first use; null before install or when Android has none. */
+    public static String directory(int kind) {
+        Context context = application;
+        if (context == null) return null;
+        File directory = kind == 0 ? context.getFilesDir() : kind == 1 ? context.getCacheDir() : context.getNoBackupFilesDir();
+        return directory == null ? null : directory.getAbsolutePath();
+    }
 
     private static Uri item(String path) {
         if (Build.VERSION.SDK_INT < 30) {

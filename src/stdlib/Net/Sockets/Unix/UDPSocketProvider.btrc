@@ -1,83 +1,69 @@
-/* POSIX/BSD-socket provider for UDPSocket. */
+//! BSD-socket provider for UDPSocket.
 
-import Library.Core.Text.Strings;
 import Library.Core.Time.Timer;
-import Library.Net.Sockets.Unix.TCPStreamProvider;
-import Library.System.FileSystem.IO;
+import Library.Net.Sockets.Unix.UnixSocket;
 
 class UDPSocketProvider {
 	class int bindAddress(long long addressHostOrder, int port, string addressText) {
-		int descriptor = btrcUnixUdpSocketOpen();
-		if (descriptor < 0 || !DescriptorFlags.configure(descriptor, true)) {
-			if (descriptor >= 0) { btrcUnixSocketClose(descriptor); }
-			throw "Cannot create a UDP socket";
-		}
-		if (btrcUnixUdpSocketBind(descriptor, addressHostOrder, port) != 0) {
-			int failure = btrcUnixSocketLastErrno();
-			btrcUnixSocketClose(descriptor);
-			throw f"Cannot bind UDP socket on {addressText}:{port}: {Strings.copy(strerror(failure))}";
+		int descriptor = UnixSocket.openDatagram();
+		if (descriptor < 0) { throw "Cannot create a UDP socket"; }
+		int failure = UnixSocket.bindAddress(descriptor, addressHostOrder, port);
+		if (failure != 0) {
+			UnixSocket.release(descriptor);
+			throw f"Cannot bind UDP socket on {addressText}:{port}: {UnixSocket.describe(failure)}";
 		}
 		return descriptor;
 	}
 
-	class int localPort(int descriptor) {
-		if (descriptor < 0) { return -1; }
-		return btrcUnixSocketLocalPort(descriptor);
-	}
+	class int localPort(int descriptor) { return UnixSocket.localPort(descriptor); }
 
-	class bool setBroadcast(int descriptor, bool enabled) { return descriptor >= 0 && btrcUnixUdpSocketSetBroadcast(descriptor, enabled ? 1 : 0) == 0; }
+	class bool setBroadcast(int descriptor, bool enabled) { return UnixSocket.setBroadcast(descriptor, enabled); }
 
-	class int sendTo(int descriptor, char* data, int length, long long addressHostOrder, int port, long long deadline) {
-		if (descriptor < 0 || length < 0 || port < 0 || port > 65535) { return -1; }
+	/// Sends one datagram, waiting for room until the deadline.
+	///
+	/// @returns the bytes sent, or -1
+	class int sendTo(int descriptor, Span<const uint8_t> data, long long addressHostOrder, int port, long long deadline) {
+		if (descriptor < 0 || port < 0 || port > 65535) { return -1; }
 		while (true) {
-			int err = 0;
-			int sent = btrcUnixUdpSocketSendTo(descriptor, data, length, addressHostOrder, port, &err);
+			int sent = UnixSocket.sendTo(descriptor, data, addressHostOrder, port);
 			if (sent >= 0) { return sent; }
-			if (btrcUnixSocketIsIntr(err) != 0) { continue; }
-			if (btrcUnixSocketIsAgain(err) == 0) { return -1; }
-			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, btrcUnixSocketPollOut(), deadline)) { return -1; }
+			if (sent != UNIX_SOCKET_WOULD_BLOCK) { return -1; }
+			if (!MonotonicClock.before(deadline) || !UnixSocket.waitFor(descriptor, UnixSocket.writable(), deadline)) { return -1; }
 		}
 		return -1;
 	}
 
-	class int recvFrom(int descriptor, char* buffer, int capacity, long long deadline, long long* peerHostOrder, int* peerPort) {
-		if (descriptor < 0 || capacity <= 0) { return -1; }
+	/// Receives one datagram, waiting until the deadline.
+	///
+	/// @param peer receives the sender's address at 0 and port at 1
+	/// @returns the byte count, or -1
+	class int recvFrom(int descriptor, Span<uint8_t> buffer, long long deadline, Span<long long> peer) {
+		if (descriptor < 0 || buffer.isEmpty()) { return -1; }
 		while (true) {
-			int err = 0;
-			int count = btrcUnixUdpSocketRecvFrom(descriptor, buffer, capacity, peerHostOrder, peerPort, &err);
+			int count = UnixSocket.receiveFrom(descriptor, buffer, peer);
 			if (count >= 0) { return count; }
-			if (btrcUnixSocketIsIntr(err) != 0) { continue; }
-			if (btrcUnixSocketIsAgain(err) == 0) { return -1; }
-			if (!MonotonicClock.before(deadline) || !TCPStreamProvider.waitFor(descriptor, btrcUnixSocketPollIn(), deadline)) { return -1; }
+			if (count != UNIX_SOCKET_WOULD_BLOCK) { return -1; }
+			if (!MonotonicClock.before(deadline) || !UnixSocket.waitFor(descriptor, UnixSocket.readable(), deadline)) { return -1; }
 		}
 		return -1;
 	}
 
-	class int trySendTo(int descriptor, char* data, int length, long long addressHostOrder, int port) {
-		if (descriptor < 0 || length < 0 || port <= 0 || port > 65535) { return -2; }
-		while (true) {
-			int err = 0;
-			int sent = btrcUnixUdpSocketSendTo(descriptor, data, length, addressHostOrder, port, &err);
-			if (sent >= 0) { return sent; }
-			if (btrcUnixSocketIsIntr(err) != 0) { continue; }
-			if (btrcUnixSocketIsAgain(err) != 0) { return -1; }
-			return -2;
-		}
-		return -2;
+	/// Sends one datagram without waiting.
+	///
+	/// @returns the bytes sent, -1 when the send buffer is full, -2 on
+	/// failure
+	class int trySendTo(int descriptor, Span<const uint8_t> data, long long addressHostOrder, int port) {
+		if (descriptor < 0 || port <= 0 || port > 65535) { return -2; }
+		return UnixSocket.sendTo(descriptor, data, addressHostOrder, port);
 	}
 
-	class int tryRecvFrom(int descriptor, char* buffer, int capacity, long long* peerHostOrder, int* peerPort) {
-		if (descriptor < 0 || capacity <= 0) { return -2; }
-		while (true) {
-			int err = 0;
-			int count = btrcUnixUdpSocketRecvFrom(descriptor, buffer, capacity, peerHostOrder, peerPort, &err);
-			if (count >= 0) { return count; }
-			if (btrcUnixSocketIsIntr(err) != 0) { continue; }
-			if (btrcUnixSocketIsAgain(err) != 0) { return -1; }
-			return -2;
-		}
-		return -2;
+	/// Receives one datagram without waiting.
+	///
+	/// @returns the byte count, -1 when none is queued, -2 on failure
+	class int tryRecvFrom(int descriptor, Span<uint8_t> buffer, Span<long long> peer) {
+		if (descriptor < 0 || buffer.isEmpty()) { return -2; }
+		return UnixSocket.receiveFrom(descriptor, buffer, peer);
 	}
 
-	class void close(int descriptor) { btrcUnixSocketClose(descriptor); }
+	class void close(int descriptor) { UnixSocket.release(descriptor); }
 }

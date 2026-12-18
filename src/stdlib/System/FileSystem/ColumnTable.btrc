@@ -26,8 +26,9 @@
 //! string bytes no cell refers to any more. Either way the file on disk is
 //! always a whole table.
 //!
-//! Costs: a get or set is one bounds check and one load or store; an append
-//! zeroes one row, and once in a while rewrites the table (amortized O(1));
+//! Costs: a get or set is one bounds check and one copy through the
+//! mapping; an append zeroes one row, and once in a while rewrites the table
+//! (amortized O(1));
 //! a commit is three atomic stores and no system call; `flush` costs one
 //! write of the dirty pages to the disk. Setting a
 //! string appends its bytes to the blob unless the cell already holds the
@@ -38,6 +39,7 @@
 
 import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
+import Library.System.Platform;
 
 /// The type of one column's values.
 enum ColumnKind {
@@ -97,6 +99,597 @@ class ColumnTableSchema {
 	public string text() { return self._columns.join(","); }
 }
 
+/// Why a table could not be created, opened or changed. The file providers
+/// report the failures of opening a file with the same codes.
+enum ColumnTableFailure {
+	/// Nothing failed.
+	TABLE_OK = 0,
+	/// The schema text is not valid.
+	TABLE_SCHEMA = 1,
+	/// There is no such file.
+	TABLE_ABSENT = 2,
+	/// The file is not a table of this version.
+	TABLE_FORMAT = 3,
+	/// The file's schema differs from the one given.
+	TABLE_MISMATCH = 4,
+	/// Another writer has the table open.
+	TABLE_LOCKED = 5,
+	/// The system refused; the error code goes with it.
+	TABLE_SYSTEM = 6,
+	/// Out of memory.
+	TABLE_MEMORY = 7,
+	/// A capacity out of range.
+	TABLE_RANGE = 8
+};
+
+/* The v1 file, little-endian: a 4096-byte header (magic "BTCOLTB1",
+ * version, header size, schema hash, column count, row capacity, then the
+ * four publication words, the blob's capacity and offset, the file size, and
+ * one 48-byte descriptor per column: name, type, width, offset), each
+ * column's array of `capacity` values on a 64-byte boundary, then the
+ * string blob. A string cell holds the offset and length of its bytes in
+ * the blob. */
+enum ColumnTableFormat {
+	TABLE_HEADER_BYTES = 4096,
+	TABLE_MAXIMUM_COLUMNS = 64,
+	TABLE_NAME_BYTES = 32,
+	TABLE_VERSION_AT = 8,
+	TABLE_HEADER_SIZE_AT = 12,
+	TABLE_HASH_AT = 16,
+	TABLE_COUNT_AT = 24,
+	TABLE_CAPACITY_AT = 28,
+	TABLE_ROWS_AT = 32,
+	TABLE_REPLACED_AT = 36,
+	TABLE_GENERATION_AT = 40,
+	TABLE_BLOB_USED_AT = 48,
+	TABLE_BLOB_CAPACITY_AT = 56,
+	TABLE_BLOB_OFFSET_AT = 64,
+	TABLE_FILE_BYTES_AT = 72,
+	TABLE_COLUMNS_AT = 128,
+	TABLE_DESCRIPTOR_BYTES = 48,
+	TABLE_TYPE_AT = 32,
+	TABLE_WIDTH_AT = 36,
+	TABLE_OFFSET_AT = 40,
+	TABLE_COPY_BYTES = 65536
+};
+
+/* The immutable part of a table file's header: its schema and where each
+ * column and the blob lie. A writer builds it; a mapping decodes it once. */
+class ColumnLayout {
+	public unsigned long long magic = 0ULL;
+	public unsigned int version = 0U;
+	public unsigned int headerBytes = 0U;
+	public unsigned long long schemaHash = 0ULL;
+	/* 65 stands for any stored count above the maximum. */
+	public int count = 0;
+	public unsigned int capacity = 0U;
+	public unsigned long long blobCapacity = 0ULL;
+	public unsigned long long blobOffset = 0ULL;
+	public unsigned long long fileBytes = 0ULL;
+	public unsigned int types[64];
+	public unsigned int widths[64];
+	public unsigned long long offsets[64];
+	/* Each name zero-padded to 32 bytes; padding is part of the comparison. */
+	public Bytes names = Bytes();
+	/* Each name up to its first zero byte, for lookups. */
+	public Vector<string> labels = [];
+
+	public ColumnLayout() {}
+
+	class unsigned long long tableMagic() { return 0x3142544C4F435442ULL; }
+
+	class bool capacityValid(unsigned long long rows, unsigned long long blob) {
+		return rows >= 1ULL && rows <= 1073741824ULL && blob <= 0xFFFFFFFFULL;
+	}
+
+	class unsigned int widthOf(unsigned int kind) {
+		if (kind == (unsigned int)COLUMN_U8) { return 1U; }
+		if (kind == (unsigned int)COLUMN_U16) { return 2U; }
+		if (kind == (unsigned int)COLUMN_U32 || kind == (unsigned int)COLUMN_I32 || kind == (unsigned int)COLUMN_F32) { return 4U; }
+		if (kind == (unsigned int)COLUMN_I64 || kind == (unsigned int)COLUMN_F64 || kind == (unsigned int)COLUMN_STRING) { return 8U; }
+		return 0U;
+	}
+
+	class unsigned long long next(unsigned long long offset, unsigned int rows, unsigned int width) {
+		return (offset + (unsigned long long)rows * (unsigned long long)width + 63ULL) & ~63ULL;
+	}
+
+	private class unsigned int kindOf(string text) {
+		if (text == "u8") { return (unsigned int)COLUMN_U8; }
+		if (text == "u16") { return (unsigned int)COLUMN_U16; }
+		if (text == "u32") { return (unsigned int)COLUMN_U32; }
+		if (text == "i32") { return (unsigned int)COLUMN_I32; }
+		if (text == "i64") { return (unsigned int)COLUMN_I64; }
+		if (text == "f32") { return (unsigned int)COLUMN_F32; }
+		if (text == "f64") { return (unsigned int)COLUMN_F64; }
+		if (text == "string") { return (unsigned int)COLUMN_STRING; }
+		return 0U;
+	}
+
+	private class bool nameByte(int c) {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+	}
+
+	/// The index of the column named `name`, or -1.
+	public int indexOf(string name) {
+		for (int i = 0; i < self.labels.length; i++) {
+			if (self.labels.get(i) == name) { return i; }
+		}
+		return -1;
+	}
+
+	private void addColumn(Bytes name, unsigned int kind) {
+		self.names.appendBytes(name);
+		for (int pad = name.length; pad < TABLE_NAME_BYTES; pad++) { self.names.append(0); }
+		self.labels.push(name.toString());
+		self.types[self.count] = kind;
+		self.count++;
+	}
+
+	/* "name:type,..." with 1 to 64 columns of unique names of 1 to 31
+	 * letters, digits or '_'. FNV-1a covers every "name:type," including the
+	 * comma after the last one. */
+	class ColumnLayout? parse(string schema) {
+		if (schema == null) { return null; }
+		var layout = ColumnLayout();
+		var text = Bytes.fromString(schema);
+		unsigned long long hash = 14695981039346656037ULL;
+		int cursor = 0;
+		while (layout.count < TABLE_MAXIMUM_COLUMNS) {
+			int field = cursor;
+			while (cursor < text.length && text.get(cursor) != ':') {
+				if (cursor - field >= TABLE_NAME_BYTES - 1 || !ColumnLayout.nameByte(text.get(cursor))) { return null; }
+				cursor++;
+			}
+			if (cursor == field || cursor == text.length) { return null; }
+			var name = text.slice(field, cursor);
+			if (layout.indexOf(name.toString()) >= 0) { return null; }
+			cursor++;
+			int kind = cursor;
+			while (cursor < text.length && text.get(cursor) != ',') {
+				if (cursor - kind == 6) { return null; }
+				cursor++;
+			}
+			unsigned int type = ColumnLayout.kindOf(text.slice(kind, cursor).toString());
+			if (type == 0U) { return null; }
+			layout.addColumn(name, type);
+			for (int i = field; i < cursor; i++) { hash = (hash ^ (unsigned long long)text.get(i)) * 1099511628211ULL; }
+			hash = (hash ^ (unsigned long long)',') * 1099511628211ULL;
+			if (cursor == text.length) {
+				layout.schemaHash = hash;
+				return layout;
+			}
+			cursor++;
+		}
+		return null;
+	}
+
+	/* Rewrites and new files share one canonical alignment. Never copy the
+	 * old offsets into a file with a different row capacity. */
+	class ColumnLayout build(ColumnLayout schema, unsigned int rows, unsigned long long blob) {
+		var layout = ColumnLayout();
+		layout.magic = ColumnLayout.tableMagic();
+		layout.version = 1U;
+		layout.headerBytes = (unsigned int)TABLE_HEADER_BYTES;
+		layout.schemaHash = schema.schemaHash;
+		layout.capacity = rows;
+		layout.names = schema.names.slice(0, schema.names.length);
+		unsigned long long offset = (unsigned long long)TABLE_HEADER_BYTES;
+		for (int i = 0; i < schema.count; i++) {
+			layout.labels.push(schema.labels.get(i));
+			layout.types[i] = schema.types[i];
+			layout.widths[i] = ColumnLayout.widthOf(schema.types[i]);
+			layout.offsets[i] = offset;
+			offset = ColumnLayout.next(offset, rows, layout.widths[i]);
+		}
+		layout.count = schema.count;
+		layout.blobOffset = offset;
+		layout.blobCapacity = blob;
+		layout.fileBytes = offset + blob;
+		return layout;
+	}
+
+	private class void put(Bytes target, int at, unsigned long long value, int width) {
+		for (int i = 0; i < width; i++) { target.set(at + i, (int)((value >> (unsigned long long)(8 * i)) & 0xFFULL)); }
+	}
+
+	/* The whole header with zero publication words. */
+	public Bytes encode() {
+		var header = Bytes.zeros(TABLE_HEADER_BYTES);
+		ColumnLayout.put(header, 0, self.magic, 8);
+		ColumnLayout.put(header, TABLE_VERSION_AT, (unsigned long long)self.version, 4);
+		ColumnLayout.put(header, TABLE_HEADER_SIZE_AT, (unsigned long long)self.headerBytes, 4);
+		ColumnLayout.put(header, TABLE_HASH_AT, self.schemaHash, 8);
+		ColumnLayout.put(header, TABLE_COUNT_AT, (unsigned long long)self.count, 4);
+		ColumnLayout.put(header, TABLE_CAPACITY_AT, (unsigned long long)self.capacity, 4);
+		ColumnLayout.put(header, TABLE_BLOB_CAPACITY_AT, self.blobCapacity, 8);
+		ColumnLayout.put(header, TABLE_BLOB_OFFSET_AT, self.blobOffset, 8);
+		ColumnLayout.put(header, TABLE_FILE_BYTES_AT, self.fileBytes, 8);
+		for (int i = 0; i < self.count; i++) {
+			int at = TABLE_COLUMNS_AT + i * TABLE_DESCRIPTOR_BYTES;
+			header.copyFrom(at, self.names, i * TABLE_NAME_BYTES, TABLE_NAME_BYTES);
+			ColumnLayout.put(header, at + TABLE_TYPE_AT, (unsigned long long)self.types[i], 4);
+			ColumnLayout.put(header, at + TABLE_WIDTH_AT, (unsigned long long)self.widths[i], 4);
+			ColumnLayout.put(header, at + TABLE_OFFSET_AT, self.offsets[i], 8);
+		}
+		return header;
+	}
+
+	/* Fields only; `validate` decides whether they describe a table. */
+	class ColumnLayout decode(Bytes header) {
+		var layout = ColumnLayout();
+		layout.magic = header.readU64LE(0);
+		layout.version = header.readU32LE(TABLE_VERSION_AT);
+		layout.headerBytes = header.readU32LE(TABLE_HEADER_SIZE_AT);
+		layout.schemaHash = header.readU64LE(TABLE_HASH_AT);
+		unsigned int stored = header.readU32LE(TABLE_COUNT_AT);
+		layout.capacity = header.readU32LE(TABLE_CAPACITY_AT);
+		layout.blobCapacity = header.readU64LE(TABLE_BLOB_CAPACITY_AT);
+		layout.blobOffset = header.readU64LE(TABLE_BLOB_OFFSET_AT);
+		layout.fileBytes = header.readU64LE(TABLE_FILE_BYTES_AT);
+		int count = stored > (unsigned int)TABLE_MAXIMUM_COLUMNS ? 0 : (int)stored;
+		for (int i = 0; i < count; i++) {
+			int at = TABLE_COLUMNS_AT + i * TABLE_DESCRIPTOR_BYTES;
+			var name = header.slice(at, at + TABLE_NAME_BYTES);
+			layout.names.appendBytes(name);
+			layout.labels.push(name.toString());
+			layout.types[i] = header.readU32LE(at + TABLE_TYPE_AT);
+			layout.widths[i] = header.readU32LE(at + TABLE_WIDTH_AT);
+			layout.offsets[i] = header.readU64LE(at + TABLE_OFFSET_AT);
+		}
+		layout.count = stored > (unsigned int)TABLE_MAXIMUM_COLUMNS ? TABLE_MAXIMUM_COLUMNS + 1 : count;
+		return layout;
+	}
+
+	/* Negative: a malformed header. Positive: its schema differs from
+	 * `schema`, the one requested or the prior mapping's. Opening reports an
+	 * incompatible schema at once; a refresh first establishes that the
+	 * replacement is a well-formed table. */
+	public int validate(long long bytes, unsigned int rows, unsigned long long used, ColumnLayout schema, bool replacement) {
+		if (self.magic != ColumnLayout.tableMagic() || self.version != 1U ||
+			self.headerBytes != (unsigned int)TABLE_HEADER_BYTES || self.count == 0 ||
+			self.count > TABLE_MAXIMUM_COLUMNS || self.fileBytes > (unsigned long long)bytes ||
+			!ColumnLayout.capacityValid((unsigned long long)self.capacity, self.blobCapacity) ||
+			rows > self.capacity || used > self.blobCapacity) { return -1; }
+		bool matches = self.schemaHash == schema.schemaHash && self.count == schema.count;
+		if (!matches && !replacement) { return 1; }
+		/* Rebuild every offset from bounded fields before trusting any. */
+		unsigned long long offset = (unsigned long long)TABLE_HEADER_BYTES;
+		for (int i = 0; i < self.count; i++) {
+			unsigned int width = ColumnLayout.widthOf(self.types[i]);
+			if (width == 0U || self.widths[i] != width || self.offsets[i] != offset) { return -1; }
+			if (matches && (self.types[i] != schema.types[i] ||
+				!self.names.matchesBytes(i * TABLE_NAME_BYTES, schema.names, i * TABLE_NAME_BYTES, TABLE_NAME_BYTES))) {
+				if (!replacement) { return 1; }
+				matches = false;
+			}
+			offset = ColumnLayout.next(offset, self.capacity, width);
+		}
+		if (self.blobOffset != offset || self.fileBytes != offset + self.blobCapacity) { return -1; }
+		return matches ? 0 : 1;
+	}
+}
+
+/* The rows and blob bytes a rewrite makes room for. */
+class ColumnCapacity {
+	public unsigned int rows;
+	public unsigned long long blob;
+
+	public ColumnCapacity(unsigned int rows, unsigned long long blob) {
+		self.rows = rows;
+		self.blob = blob;
+	}
+
+	/* Double the rows and the blob until both fit. */
+	class ColumnCapacity? grow(unsigned int capacity, unsigned long long blobCapacity, unsigned long long rows, unsigned long long blob) {
+		if (capacity == 0U || !ColumnLayout.capacityValid(rows, blob)) { return null; }
+		unsigned long long next = (unsigned long long)capacity;
+		while (next < rows) { next *= 2ULL; }
+		unsigned long long room = blobCapacity == 0ULL ? 4096ULL : blobCapacity;
+		while (room < blob) { room *= 2ULL; }
+		if (!ColumnLayout.capacityValid(next, room)) { return null; }
+		return ColumnCapacity((unsigned int)next, room);
+	}
+}
+
+/* One mapped table file. The publication words live in the mapping; the
+ * writer's rows, blob use and generation run ahead of them until a commit.
+ * A rewrite fills a new mapping, and the table adopts it once the file is
+ * renamed into place. */
+class ColumnMapping {
+	public ColumnTableFile? file = null;
+	public long long bytes = 0LL;
+	public ColumnLayout layout = ColumnLayout();
+	public unsigned int rows = 0U;
+	public unsigned long long blobUsed = 0ULL;
+	public unsigned long long generation = 0ULL;
+	/* The system error of the last failure, kept before any cleanup. */
+	public int system = 0;
+	/* The last string cell `loadPlace` read. */
+	public unsigned int placeOffset = 0U;
+	public unsigned int placeLength = 0U;
+
+	public ColumnMapping() {}
+
+	/* Opens and maps `path`; a new file gets `size` bytes. */
+	public int map(string path, bool writable, bool create, long long size) {
+		var file = ColumnTableFile.openPath(path, writable, create, size);
+		self.file = file;
+		if (file.status() != TABLE_OK) {
+			self.system = file.system();
+			return file.status();
+		}
+		long long bytes = create ? size : file.fileSize();
+		if (bytes < 0LL) {
+			self.system = file.system();
+			return TABLE_SYSTEM;
+		}
+		if (bytes < (long long)TABLE_HEADER_BYTES) { return TABLE_FORMAT; }
+		if (!file.mapView(bytes, writable)) {
+			self.system = file.system();
+			return TABLE_SYSTEM;
+		}
+		self.bytes = bytes;
+		return TABLE_OK;
+	}
+
+	/* Unmaps and closes the file, giving up a writer's lock. */
+	public void close() {
+		var file = self.file;
+		if (file != null) { file.closeFile(); }
+		self.file = null;
+	}
+
+	public bool read(long long at, Span<uint8_t> into) {
+		var file = self.file;
+		return file != null && file.read(at, into);
+	}
+
+	public bool write(long long at, Span<const uint8_t> from) {
+		var file = self.file;
+		return file != null && file.write(at, from);
+	}
+
+	public unsigned int load32(int at) {
+		var file = self.file;
+		return file == null ? 0U : file.load32((long long)at);
+	}
+
+	public unsigned long long load64(int at) {
+		var file = self.file;
+		return file == null ? 0ULL : file.load64((long long)at);
+	}
+
+	/* Publish the blob before the rows that reference it. A reader that
+	 * observes the new generation also sees both preceding stores. */
+	public void publish(unsigned int rows, unsigned long long used, unsigned long long generation) {
+		var file = self.file;
+		if (file == null) { return; }
+		file.store64((long long)TABLE_BLOB_USED_AT, used);
+		file.store32((long long)TABLE_ROWS_AT, rows, false);
+		file.store64((long long)TABLE_GENERATION_AT, generation);
+	}
+
+	/* Tells readers to follow the rename to the new file. */
+	public void markReplaced() {
+		var file = self.file;
+		if (file != null) { file.store32((long long)TABLE_REPLACED_AT, 1U, true); }
+	}
+
+	public int flush() {
+		var file = self.file;
+		if (file == null || file.flushView()) { return TABLE_OK; }
+		self.system = file.system();
+		return TABLE_SYSTEM;
+	}
+
+	/* The current mapping's header, or null when it cannot be read. */
+	public ColumnLayout? readHeader() {
+		var header = Bytes.zeros(TABLE_COLUMNS_AT + TABLE_MAXIMUM_COLUMNS * TABLE_DESCRIPTOR_BYTES);
+		if (!self.read(0LL, header.asSpan())) { return null; }
+		return ColumnLayout.decode(header);
+	}
+
+	/* A cell is addressed by its offset in the mapping; typed transfers go
+	 * through one local slot, so unaligned data is fine. */
+	private long long cellAt(int column, int row) {
+		return (long long)self.layout.offsets[column] + (long long)row * (long long)self.layout.widths[column];
+	}
+
+	public long long getInteger(int column, int row) {
+		long long at = self.cellAt(column, row);
+		unsigned int kind = self.layout.types[column];
+		if (kind == (unsigned int)COLUMN_U8) {
+			uint8_t small[1] = {0};
+			self.read(at, Span(small));
+			return (long long)small[0];
+		}
+		if (kind == (unsigned int)COLUMN_U16) {
+			uint16_t half[1] = {0};
+			self.read(at, Span(half).asBytes());
+			return (long long)half[0];
+		}
+		if (kind == (unsigned int)COLUMN_U32) {
+			uint32_t positive[1] = {0U};
+			self.read(at, Span(positive).asBytes());
+			return (long long)positive[0];
+		}
+		if (kind == (unsigned int)COLUMN_I32) {
+			int32_t narrow[1] = {0};
+			self.read(at, Span(narrow).asBytes());
+			return (long long)narrow[0];
+		}
+		int64_t wide[1] = {0};
+		self.read(at, Span(wide).asBytes());
+		return (long long)wide[0];
+	}
+
+	public void setInteger(int column, int row, long long value) {
+		long long at = self.cellAt(column, row);
+		unsigned int kind = self.layout.types[column];
+		if (kind == (unsigned int)COLUMN_U8) {
+			uint8_t small[1] = {(uint8_t)value};
+			self.write(at, Span(small));
+		} else if (kind == (unsigned int)COLUMN_U16) {
+			uint16_t half[1] = {(uint16_t)value};
+			self.write(at, Span(half).asBytes());
+		} else if (kind == (unsigned int)COLUMN_U32 || kind == (unsigned int)COLUMN_I32) {
+			uint32_t narrow[1] = {(uint32_t)value};
+			self.write(at, Span(narrow).asBytes());
+		} else {
+			int64_t wide[1] = {(int64_t)value};
+			self.write(at, Span(wide).asBytes());
+		}
+	}
+
+	public double getReal(int column, int row) {
+		long long at = self.cellAt(column, row);
+		if (self.layout.types[column] == (unsigned int)COLUMN_F32) {
+			float narrow[1] = {0.0f};
+			self.read(at, Span(narrow).asBytes());
+			return (double)narrow[0];
+		}
+		double wide[1] = {0.0};
+		self.read(at, Span(wide).asBytes());
+		return wide[0];
+	}
+
+	public void setReal(int column, int row, double value) {
+		long long at = self.cellAt(column, row);
+		if (self.layout.types[column] == (unsigned int)COLUMN_F32) {
+			float narrow[1] = {(float)value};
+			self.write(at, Span(narrow).asBytes());
+		} else {
+			double wide[1] = {value};
+			self.write(at, Span(wide).asBytes());
+		}
+	}
+
+	/* Reads a string cell's place in the blob. A damaged cell reads as empty;
+	 * the result tells it apart from a valid empty string. */
+	public bool loadPlace(int column, int row, unsigned long long limit) {
+		uint32_t stored[2] = {0U, 0U};
+		bool valid = self.read(self.cellAt(column, row), Span(stored).asBytes()) &&
+			(unsigned long long)stored[0] + (unsigned long long)stored[1] <= limit;
+		self.placeOffset = valid ? stored[0] : 0U;
+		self.placeLength = valid ? stored[1] : 0U;
+		return valid;
+	}
+
+	private bool storePlace(int column, int row, unsigned long long offset, unsigned int length) {
+		uint32_t place[2] = {(uint32_t)offset, length};
+		return self.write(self.cellAt(column, row), Span(place).asBytes());
+	}
+
+	/* Snapshots the cell once: a writer can change it between sizing and
+	 * copying. Copies only when exactly `expected` bytes still fit. */
+	public bool readText(int column, int row, Span<uint8_t> into, bool writable) {
+		unsigned long long used = writable ? self.blobUsed : self.layout.blobCapacity;
+		if (!self.loadPlace(column, row, used) || (size_t)self.placeLength != into.length) { return false; }
+		if (self.placeLength == 0U) { return true; }
+		return self.read((long long)(self.layout.blobOffset + (unsigned long long)self.placeOffset), into);
+	}
+
+	/* Compares through `scratch`, which keeps its capacity between calls. */
+	public bool textEquals(int column, int row, string text, Bytes scratch) {
+		self.loadPlace(column, row, self.layout.blobCapacity);
+		int length = (int)self.placeLength;
+		if (length != text.length) { return false; }
+		if (length == 0) { return true; }
+		scratch.resize(length);
+		return self.read((long long)(self.layout.blobOffset + (unsigned long long)self.placeOffset), scratch.asSpan()) &&
+			scratch.matchesSlice(text, 0, length);
+	}
+
+	/* Appends the bytes to the blob. Recheck the room actually left on this
+	 * mapping: a rewrite can repack overlapping ranges from a damaged source. */
+	public bool writeText(int column, int row, Bytes text) {
+		unsigned long long used = self.blobUsed;
+		unsigned long long length = (unsigned long long)text.length;
+		if (used > self.layout.blobCapacity || length > self.layout.blobCapacity - used) { return false; }
+		if (!self.write((long long)(self.layout.blobOffset + used), text.asConstSpan()) ||
+			!self.storePlace(column, row, used, (unsigned int)length)) { return false; }
+		self.blobUsed = used + length;
+		return true;
+	}
+
+	/* The new row's index, zero-filled, or the negated failure. */
+	public int appendRow() {
+		if (self.layout.count == 0) { return -TABLE_FORMAT; }
+		int row = (int)self.rows;
+		uint8_t zeros[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+		for (int column = 0; column < self.layout.count; column++) {
+			self.write(self.cellAt(column, row), Span(zeros).sliceOrEmpty((size_t)0, (size_t)self.layout.widths[column]));
+		}
+		self.rows++;
+		return row;
+	}
+
+	private bool copyBlock(ColumnMapping source, long long from, long long to, long long count, Bytes chunk) {
+		long long moved = 0LL;
+		while (moved < count) {
+			long long step = count - moved < (long long)TABLE_COPY_BYTES ? count - moved : (long long)TABLE_COPY_BYTES;
+			var slot = chunk.asSpan().sliceOrEmpty((size_t)0, (size_t)step);
+			if (!source.read(from + moved, slot) || !self.write(to + moved, chunk.asConstSpan().sliceOrEmpty((size_t)0, (size_t)step))) {
+				return false;
+			}
+			moved += step;
+		}
+		return true;
+	}
+
+	/* Numeric columns move in one block each. String cells are rebuilt in
+	 * the new mapping, with only live string bytes copied into its blob. */
+	public bool rewriteFrom(ColumnMapping source) {
+		var chunk = Bytes.zeros(TABLE_COPY_BYTES);
+		unsigned long long end = 0ULL;
+		for (int column = 0; column < self.layout.count; column++) {
+			if (self.layout.types[column] != (unsigned int)COLUMN_STRING) {
+				long long count = (long long)source.rows * (long long)self.layout.widths[column];
+				if (!self.copyBlock(source, (long long)source.layout.offsets[column], (long long)self.layout.offsets[column], count, chunk)) {
+					return false;
+				}
+				continue;
+			}
+			for (unsigned int row = 0U; row < source.rows; row++) {
+				source.loadPlace(column, (int)row, source.layout.blobCapacity);
+				unsigned int length = source.placeLength;
+				if ((unsigned long long)length > self.layout.blobCapacity - end) { return false; }
+				long long from = (long long)(source.layout.blobOffset + (unsigned long long)source.placeOffset);
+				if (!self.copyBlock(source, from, (long long)(self.layout.blobOffset + end), (long long)length, chunk) ||
+					!self.storePlace(column, (int)row, end, length)) { return false; }
+				end += (unsigned long long)length;
+			}
+		}
+		self.rows = source.rows;
+		self.blobUsed = end;
+		return true;
+	}
+
+	/* Room for the live string bytes plus half again, and a quarter-full
+	 * table shrinks to twice its rows (at least 64). */
+	public ColumnCapacity? compactPlan() {
+		if (self.layout.count == 0) { return null; }
+		unsigned long long live = 0ULL;
+		unsigned long long maximum = 0xFFFFFFFFULL;
+		for (int column = 0; column < self.layout.count; column++) {
+			if (self.layout.types[column] != (unsigned int)COLUMN_STRING) { continue; }
+			for (unsigned int row = 0U; row < self.rows; row++) {
+				self.loadPlace(column, (int)row, self.layout.blobCapacity);
+				live += (unsigned long long)self.placeLength;
+				if (live > maximum) { return null; }
+			}
+		}
+		unsigned long long blob = live < 4096ULL ? 4096ULL : live + (live >> 1);
+		unsigned int capacity = self.layout.capacity;
+		if (self.rows <= (capacity >> 2)) {
+			unsigned int reduced = self.rows < 64U ? 64U : self.rows * 2U;
+			if (reduced < capacity) { capacity = reduced; }
+		}
+		return ColumnCapacity(capacity, blob > maximum ? maximum : blob);
+	}
+}
+
 /// A table of typed columns in a mapped file: the writer's handle or a
 /// reader's. A handle belongs to one thread at a time; each reading thread
 /// opens its own.
@@ -123,36 +716,48 @@ class ColumnTableSchema {
 ///     FileSystem.removeRecursive(directory);
 ///     if (!ok) { return 1; }
 class ColumnTable {
-	private BtrcColumnTableRef? _table;
+	private ColumnMapping? _mapping;
 	private string _path;
 	private Bytes _text;
 	private Vector<int> _kinds;
 	private int _rows;
 	private bool _writable;
+	/* errno or GetLastError of the last failure, captured before cleanup. */
+	private int _system;
 
 	/* The column kinds and the row count are kept here, so that a cell
-	 * access is checked without a call into the table. */
-	private ColumnTable(BtrcColumnTableRef table, string path) {
-		self._table = table;
+	 * access is checked without reading the header. */
+	private ColumnTable(string path, bool writable) {
+		self._mapping = null;
 		self._path = path;
 		self._text = Bytes();
 		self._kinds = [];
-		int columns = btrcColumnTableColumnCount(table);
-		for (int column = 0; column < columns; column++) { self._kinds.push(btrcColumnTableColumnType(table, column)); }
-		self._rows = btrcColumnTableRows(table);
-		self._writable = btrcColumnTableIsWritable(table) != 0;
+		self._rows = 0;
+		self._writable = writable;
+		self._system = 0;
 	}
 
-	private class string failure(string action) {
-		int error = btrcColumnTableLastError();
-		if (error == 1) { return f"{action}: the schema must have 1 to 64 columns with unique names of 1 to 31 letters, digits or '_'"; }
-		if (error == 2) { return f"{action}: no such file"; }
-		if (error == 3) { return f"{action}: the file is not a column table this version reads"; }
-		if (error == 4) { return f"{action}: the file's schema differs from the one given"; }
-		if (error == 5) { return f"{action}: another writer has the table open"; }
-		if (error == 6) { return f"{action}: system error {btrcColumnTableSystemError()}"; }
-		if (error == 8) { return f"{action}: a row capacity is 1 to 1073741824 and a blob 0 to 4294967295 bytes"; }
+	private string failure(string action, int error) {
+		if (error == TABLE_SCHEMA) { return f"{action}: the schema must have 1 to 64 columns with unique names of 1 to 31 letters, digits or '_'"; }
+		if (error == TABLE_ABSENT) { return f"{action}: no such file"; }
+		if (error == TABLE_FORMAT) { return f"{action}: the file is not a column table this version reads"; }
+		if (error == TABLE_MISMATCH) { return f"{action}: the file's schema differs from the one given"; }
+		if (error == TABLE_LOCKED) { return f"{action}: another writer has the table open"; }
+		if (error == TABLE_SYSTEM) { return f"{action}: system error {self._system}"; }
+		if (error == TABLE_RANGE) { return f"{action}: a row capacity is 1 to 1073741824 and a blob 0 to 4294967295 bytes"; }
 		return f"{action}: out of memory";
+	}
+
+	private void ready() {
+		var mapping = self.mapping();
+		for (int column = 0; column < mapping.layout.count; column++) { self._kinds.push((int)mapping.layout.types[column]); }
+		self._rows = self.currentRows();
+	}
+
+	private ColumnMapping mapping() {
+		ColumnMapping? mapping = self._mapping;
+		if (mapping == null) { throw "ColumnTable is closed"; }
+		return mapping;
 	}
 
 	/// Creates an empty table and takes the writer's lock on it. A file at
@@ -166,9 +771,11 @@ class ColumnTable {
 	/// @throws "ColumnTable.create <path>: <reason>" for a schema or size out
 	/// of range, a table another writer holds, or a refusal of the system
 	class ColumnTable create(string path, ColumnTableSchema schema, int rowCapacity = 256, long long blobBytes = 16384LL) {
-		var table = btrcColumnTableCreate(path, schema.text(), rowCapacity, blobBytes);
-		if (table == null) { throw ColumnTable.failure(f"ColumnTable.create {path}"); }
-		return ColumnTable(table, path);
+		var table = ColumnTable(path, true);
+		int error = table.createFile(schema.text(), rowCapacity, blobBytes);
+		if (error != TABLE_OK) { throw table.failure(f"ColumnTable.create {path}", error); }
+		table.ready();
+		return table;
 	}
 
 	/// Opens an existing table as its writer.
@@ -179,12 +786,7 @@ class ColumnTable {
 	/// @throws "ColumnTable.open <path>: <reason>" when the file is not a
 	/// table, has another schema, has a writer already, or the system refused
 	class ColumnTable? open(string path, ColumnTableSchema schema) {
-		var table = btrcColumnTableOpen(path, schema.text(), 1);
-		if (table == null) {
-			if (btrcColumnTableLastError() == 2) { return null; }
-			throw ColumnTable.failure(f"ColumnTable.open {path}");
-		}
-		return ColumnTable(table, path);
+		return ColumnTable.openAs(path, schema, true, "ColumnTable.open");
 	}
 
 	/// Opens an existing table to read it, alongside its writer if it has one.
@@ -195,16 +797,134 @@ class ColumnTable {
 	/// @throws "ColumnTable.openReadOnly <path>: <reason>" when the file is
 	/// not a table, has another schema, or the system refused
 	class ColumnTable? openReadOnly(string path, ColumnTableSchema schema) {
-		var table = btrcColumnTableOpen(path, schema.text(), 0);
-		if (table == null) {
-			if (btrcColumnTableLastError() == 2) { return null; }
-			throw ColumnTable.failure(f"ColumnTable.openReadOnly {path}");
+		return ColumnTable.openAs(path, schema, false, "ColumnTable.openReadOnly");
+	}
+
+	private class ColumnTable? openAs(string path, ColumnTableSchema schema, bool writable, string action) {
+		var table = ColumnTable(path, writable);
+		ColumnLayout? fields = path == null ? null : ColumnLayout.parse(schema.text());
+		if (fields == null) { throw table.failure(f"{action} {path}", TABLE_SCHEMA); }
+		var mapping = ColumnMapping();
+		int error = table.readTable(mapping, fields, false);
+		if (error != TABLE_OK) {
+			mapping.close();
+			if (error == TABLE_ABSENT) { return null; }
+			throw table.failure(f"{action} {path}", error);
 		}
-		return ColumnTable(table, path);
+		table._mapping = mapping;
+		table.ready();
+		return table;
+	}
+
+	private int createFile(string schemaText, int rowCapacity, long long blobBytes) {
+		ColumnLayout? fields = self._path == null ? null : ColumnLayout.parse(schemaText);
+		if (fields == null) { return TABLE_SCHEMA; }
+		if (rowCapacity < 1 || blobBytes < 0LL ||
+			!ColumnLayout.capacityValid((unsigned long long)rowCapacity, (unsigned long long)blobBytes)) { return TABLE_RANGE; }
+		// Refuse to replace a table that already has a writer.
+		var probe = ColumnTableFile.openPath(self._path, true, false, 0LL);
+		int status = probe.status();
+		self._system = probe.system();
+		probe.closeFile();
+		if (status == TABLE_LOCKED) { return TABLE_LOCKED; }
+		var fresh = ColumnMapping();
+		int error = self.writeTable(fresh, fields, null, 0U, (unsigned int)rowCapacity, (unsigned long long)blobBytes, 0ULL);
+		if (error != TABLE_OK) { return error; }
+		self._mapping = fresh;
+		return TABLE_OK;
+	}
+
+	/* Maps the table at its path and checks it against `fields`. */
+	private int readTable(ColumnMapping mapping, ColumnLayout fields, bool replacement) {
+		int error = mapping.map(self._path, self._writable, false, 0LL);
+		if (error != TABLE_OK) {
+			self._system = mapping.system;
+			return error;
+		}
+		mapping.rows = mapping.load32(TABLE_ROWS_AT);
+		mapping.blobUsed = mapping.load64(TABLE_BLOB_USED_AT);
+		mapping.generation = mapping.load64(TABLE_GENERATION_AT);
+		ColumnLayout? header = mapping.readHeader();
+		if (header == null) { return TABLE_FORMAT; }
+		int status = header.validate(mapping.bytes, mapping.rows, mapping.blobUsed, fields, replacement);
+		if (status < 0) { return TABLE_FORMAT; }
+		mapping.layout = header;
+		return status == 0 ? TABLE_OK : TABLE_MISMATCH;
+	}
+
+	/* Fills a new file beside the table, so the rename stays on one file
+	 * system, and renames it over the table. Install it only after the whole
+	 * mapping is flushed and renamed: the writer may hold rows that readers
+	 * must not see yet. */
+	private int writeTable(ColumnMapping fresh, ColumnLayout fields, ColumnMapping? source, unsigned int published,
+			unsigned int capacity, unsigned long long blob, unsigned long long generation) {
+		var layout = ColumnLayout.build(fields, capacity, blob);
+		string temporary = f"{self._path}.rewrite-{Platform.pid()}";
+		ColumnTableFile.removePath(temporary);
+		int error = fresh.map(temporary, true, true, (long long)layout.fileBytes);
+		if (error == TABLE_OK) {
+			fresh.layout = layout;
+			fresh.generation = generation;
+			var header = layout.encode();
+			if (!fresh.write(0LL, header.asConstSpan())) {
+				error = TABLE_FORMAT;
+			} else if (source != null && !fresh.rewriteFrom(source)) {
+				error = TABLE_FORMAT;
+			}
+		}
+		if (error == TABLE_OK) {
+			fresh.publish(published, fresh.blobUsed, generation);
+			error = fresh.flush();
+		}
+		if (error == TABLE_OK) {
+			var file = fresh.file;
+			if (file != null && !file.replacePath(temporary, self._path)) {
+				fresh.system = file.system();
+				error = TABLE_SYSTEM;
+			}
+		}
+		if (error != TABLE_OK) {
+			self._system = fresh.system;
+			fresh.close();
+			ColumnTableFile.removePath(temporary);
+		}
+		return error;
+	}
+
+	/* Marks the old header replaced so readers follow the rename, then
+	 * switches to the new mapping. */
+	private void adopt(ColumnMapping fresh, bool markReplaced) {
+		var old = self.mapping();
+		if (markReplaced) { old.markReplaced(); }
+		old.close();
+		self._mapping = fresh;
+	}
+
+	private int rewrite(ColumnCapacity plan, unsigned int published, unsigned long long generation) {
+		var current = self.mapping();
+		var fresh = ColumnMapping();
+		int error = self.writeTable(fresh, current.layout, current, published, plan.rows, plan.blob, generation);
+		if (error != TABLE_OK) { return error; }
+		self.adopt(fresh, true);
+		return TABLE_OK;
+	}
+
+	private int grow(unsigned long long rows, unsigned long long blob) {
+		var mapping = self.mapping();
+		ColumnCapacity? plan = ColumnCapacity.grow(mapping.layout.capacity, mapping.layout.blobCapacity, rows, blob);
+		if (plan == null) { return TABLE_RANGE; }
+		return self.rewrite(plan, mapping.load32(TABLE_ROWS_AT), mapping.generation);
+	}
+
+	private int currentRows() {
+		var mapping = self.mapping();
+		if (self._writable) { return (int)mapping.rows; }
+		unsigned int rows = mapping.load32(TABLE_ROWS_AT);
+		return (int)(rows < mapping.layout.capacity ? rows : mapping.layout.capacity);
 	}
 
 	private void requireOpen() {
-		if (self._table == null) { throw "ColumnTable is closed"; }
+		if (self._mapping == null) { throw "ColumnTable is closed"; }
 	}
 
 	private void requireWriter(string action) {
@@ -226,7 +946,7 @@ class ColumnTable {
 	/// Whether the table is open here.
 	///
 	/// @returns false after `close`
-	public bool isOpen() { return self._table != null; }
+	public bool isOpen() { return self._mapping != null; }
 
 	/// The table file.
 	///
@@ -256,20 +976,14 @@ class ColumnTable {
 	///
 	/// @returns the capacity
 	/// @throws "ColumnTable is closed" after `close`
-	public int capacity() {
-		self.requireOpen();
-		return btrcColumnTableCapacity(self._table);
-	}
+	public int capacity() { return (int)self.mapping().layout.capacity; }
 
 	/// How many commits the table has had: one load, for a reader to see
 	/// whether anything changed.
 	///
 	/// @returns the generation; 0 for a table never committed
 	/// @throws "ColumnTable is closed" after `close`
-	public long long generation() {
-		self.requireOpen();
-		return btrcColumnTableGeneration(self._table);
-	}
+	public long long generation() { return (long long)self.mapping().load64(TABLE_GENERATION_AT); }
 
 	/// The string blob's bytes in use, including text no cell refers to any
 	/// more until `compact`.
@@ -277,8 +991,8 @@ class ColumnTable {
 	/// @returns the byte count
 	/// @throws "ColumnTable is closed" after `close`
 	public long long blobBytes() {
-		self.requireOpen();
-		return btrcColumnTableBlobBytes(self._table);
+		var mapping = self.mapping();
+		return self._writable ? (long long)mapping.blobUsed : (long long)mapping.load64(TABLE_BLOB_USED_AT);
 	}
 
 	/// A column's index, to pass to the getters and setters.
@@ -289,8 +1003,8 @@ class ColumnTable {
 	/// schema
 	/// @throws "ColumnTable is closed" after `close`
 	public int column(string name) {
-		self.requireOpen();
-		int index = btrcColumnTableColumnIndex(self._table, name);
+		var mapping = self.mapping();
+		int index = name == null ? -1 : mapping.layout.indexOf(name);
 		if (index < 0) { throw f"ColumnTable.column: no column {name}"; }
 		return index;
 	}
@@ -339,8 +1053,8 @@ class ColumnTable {
 	/// or a string column
 	public long long getInteger(int column, int row) {
 		int kind = self.requireCell(column, row, false, "getInteger");
-		if (kind == 6 || kind == 7) { return (long long)btrcColumnTableGetReal(self._table, column, row); }
-		return btrcColumnTableGetInteger(self._table, column, row);
+		if (kind == 6 || kind == 7) { return (long long)self.mapping().getReal(column, row); }
+		return self.mapping().getInteger(column, row);
 	}
 
 	/// Sets a number cell, keeping the low bits that fit the column.
@@ -355,10 +1069,10 @@ class ColumnTable {
 		self.requireWriter("setInteger");
 		int kind = self.requireCell(column, row, false, "setInteger");
 		if (kind == 6 || kind == 7) {
-			btrcColumnTableSetReal(self._table, column, row, (double)value);
+			self.mapping().setReal(column, row, (double)value);
 			return;
 		}
-		btrcColumnTableSetInteger(self._table, column, row, value);
+		self.mapping().setInteger(column, row, value);
 	}
 
 	/// A number cell as a double.
@@ -370,8 +1084,8 @@ class ColumnTable {
 	/// a string column
 	public double getReal(int column, int row) {
 		int kind = self.requireCell(column, row, false, "getReal");
-		if (kind == 6 || kind == 7) { return btrcColumnTableGetReal(self._table, column, row); }
-		return (double)btrcColumnTableGetInteger(self._table, column, row);
+		if (kind == 6 || kind == 7) { return self.mapping().getReal(column, row); }
+		return (double)self.mapping().getInteger(column, row);
 	}
 
 	/// Sets a number cell from a double; an integer column takes it
@@ -387,10 +1101,10 @@ class ColumnTable {
 		self.requireWriter("setReal");
 		int kind = self.requireCell(column, row, false, "setReal");
 		if (kind == 6 || kind == 7) {
-			btrcColumnTableSetReal(self._table, column, row, value);
+			self.mapping().setReal(column, row, value);
 			return;
 		}
-		btrcColumnTableSetInteger(self._table, column, row, (long long)value);
+		self.mapping().setInteger(column, row, (long long)value);
 	}
 
 	/// A string cell.
@@ -417,10 +1131,12 @@ class ColumnTable {
 	/// @throws "ColumnTable is closed" after `close`
 	public string getBoundedString(int column, int row, int maximumBytes) {
 		self.requireCell(column, row, true, "getBoundedString");
-		int length = btrcColumnTableStringLength(self._table, column, row);
+		var mapping = self.mapping();
+		mapping.loadPlace(column, row, mapping.layout.blobCapacity);
+		int length = (int)mapping.placeLength;
 		if (length < 0 || length > maximumBytes) { throw "ColumnTable.getBoundedString: text exceeds the byte limit"; }
 		self._text.resize(length);
-		if (btrcColumnTableReadString(self._table, column, row, self._text.rawPointer(), length) != 0) { throw "ColumnTable.getBoundedString: damaged or changed text"; }
+		if (!mapping.readText(column, row, self._text.asSpan(), self._writable)) { throw "ColumnTable.getBoundedString: damaged or changed text"; }
 		return self._text.toString();
 	}
 
@@ -434,14 +1150,16 @@ class ColumnTable {
 	/// or a number column
 	public void copyString(int column, int row, Bytes into) {
 		self.requireCell(column, row, true, "copyString");
-		int length = btrcColumnTableStringLength(self._table, column, row);
+		var mapping = self.mapping();
+		mapping.loadPlace(column, row, mapping.layout.blobCapacity);
+		int length = (int)mapping.placeLength;
 		if (length < 0) { throw "ColumnTable.copyString: damaged text"; }
 		into.resize(length);
-		if (btrcColumnTableReadString(self._table, column, row, into.rawPointer(), length) != 0) { throw "ColumnTable.copyString: damaged or changed text"; }
+		if (!mapping.readText(column, row, into.asSpan(), self._writable)) { throw "ColumnTable.copyString: damaged or changed text"; }
 	}
 
-	/// Whether a string cell holds `text`, compared in the mapping without a
-	/// copy.
+	/// Whether a string cell holds `text`, compared against a reused buffer
+	/// without allocating.
 	///
 	/// @param column a string column's index
 	/// @param row from 0 to `rows() - 1`
@@ -451,7 +1169,7 @@ class ColumnTable {
 	/// range or a number column
 	public bool stringEquals(int column, int row, string text) {
 		self.requireCell(column, row, true, "stringEquals");
-		return btrcColumnTableStringEquals(self._table, column, row, text, text.length) != 0;
+		return self.mapping().textEquals(column, row, text ?? "", self._text);
 	}
 
 	/// Sets a string cell. Its bytes go to the end of the blob unless the
@@ -466,8 +1184,17 @@ class ColumnTable {
 	public void setString(int column, int row, string text) {
 		self.requireWriter("setString");
 		self.requireCell(column, row, true, "setString");
-		int error = btrcColumnTableSetString(self._table, column, row, text, text.length);
-		if (error != 0) { throw ColumnTable.failure("ColumnTable.setString"); }
+		string value = text ?? "";
+		var mapping = self.mapping();
+		if (mapping.textEquals(column, row, value, self._text)) { return; }
+		var bytes = Bytes.fromString(value);
+		unsigned long long end = mapping.blobUsed + (unsigned long long)bytes.length;
+		if (end > mapping.layout.blobCapacity) {
+			int error = self.grow((unsigned long long)mapping.layout.capacity, end);
+			if (error != TABLE_OK) { throw self.failure("ColumnTable.setString", error); }
+			mapping = self.mapping();
+		}
+		if (!mapping.writeText(column, row, bytes)) { throw self.failure("ColumnTable.setString", TABLE_FORMAT); }
 	}
 
 	/// Appends a row of zeros and empty strings. Readers see it after the
@@ -478,8 +1205,14 @@ class ColumnTable {
 	/// @throws "ColumnTable.appendRow: <reason>" when the table cannot grow
 	public int appendRow() {
 		self.requireWriter("appendRow");
-		int row = btrcColumnTableAppendRow(self._table);
-		if (row < 0) { throw ColumnTable.failure("ColumnTable.appendRow"); }
+		var mapping = self.mapping();
+		if (mapping.rows == mapping.layout.capacity) {
+			int error = self.grow((unsigned long long)mapping.rows + 1ULL, mapping.blobUsed);
+			if (error != TABLE_OK) { throw self.failure("ColumnTable.appendRow", error); }
+			mapping = self.mapping();
+		}
+		int row = mapping.appendRow();
+		if (row < 0) { throw self.failure("ColumnTable.appendRow", -row); }
 		self._rows = row + 1;
 		return row;
 	}
@@ -490,8 +1223,9 @@ class ColumnTable {
 	/// @throws "ColumnTable.truncate needs the writer" on a reader
 	public void truncate(int rows) {
 		self.requireWriter("truncate");
-		btrcColumnTableTruncate(self._table, rows);
-		self._rows = btrcColumnTableRows(self._table);
+		var mapping = self.mapping();
+		if (rows >= 0 && (unsigned int)rows < mapping.rows) { mapping.rows = (unsigned int)rows; }
+		self._rows = self.currentRows();
 	}
 
 	/// Publishes the rows and strings added since the last commit to readers
@@ -501,7 +1235,12 @@ class ColumnTable {
 	/// @throws "ColumnTable.commit needs the writer" on a reader
 	public long long commit() {
 		self.requireWriter("commit");
-		return btrcColumnTableCommit(self._table);
+		var mapping = self.mapping();
+		mapping.generation++;
+		mapping.publish(mapping.rows, mapping.blobUsed, mapping.generation);
+		// The web's mapping is a copy, which needs a writeback even for a normal commit.
+		if (Platform.isWeb()) { mapping.flush(); }
+		return (long long)mapping.generation;
 	}
 
 	/// Waits until everything written so far is on the disk, so that it
@@ -511,7 +1250,11 @@ class ColumnTable {
 	/// @throws "ColumnTable.flush: system error <code>" when the disk refused
 	public void flush() {
 		self.requireWriter("flush");
-		if (btrcColumnTableFlush(self._table) != 0) { throw ColumnTable.failure("ColumnTable.flush"); }
+		var mapping = self.mapping();
+		if (mapping.flush() != TABLE_OK) {
+			self._system = mapping.system;
+			throw self.failure("ColumnTable.flush", TABLE_SYSTEM);
+		}
 	}
 
 	/// Rewrites the table without the string bytes no cell refers to, into a
@@ -522,7 +1265,11 @@ class ColumnTable {
 	/// @throws "ColumnTable.compact: <reason>" when the system refused
 	public void compact() {
 		self.requireWriter("compact");
-		if (btrcColumnTableCompact(self._table) != 0) { throw ColumnTable.failure("ColumnTable.compact"); }
+		var mapping = self.mapping();
+		ColumnCapacity? plan = mapping.compactPlan();
+		if (plan == null) { throw self.failure("ColumnTable.compact", TABLE_RANGE); }
+		int error = self.rewrite(plan, mapping.rows, mapping.generation + 1ULL);
+		if (error != TABLE_OK) { throw self.failure("ColumnTable.compact", error); }
 	}
 
 	/// For a reader: follows a rewrite to the new file and notes the
@@ -533,16 +1280,37 @@ class ColumnTable {
 	/// be mapped
 	/// @throws "ColumnTable is closed" after `close`
 	public bool refresh() {
-		self.requireOpen();
-		int changed = btrcColumnTableRefresh(self._table);
-		if (changed < 0) { throw ColumnTable.failure("ColumnTable.refresh"); }
-		self._rows = btrcColumnTableRows(self._table);
-		return changed == 1;
+		var mapping = self.mapping();
+		bool changed = false;
+		if (!self._writable) {
+			if (mapping.load32(TABLE_REPLACED_AT) != 0U) {
+				var fresh = ColumnMapping();
+				int error = self.readTable(fresh, mapping.layout, true);
+				if (error != TABLE_OK) {
+					fresh.close();
+					throw self.failure("ColumnTable.refresh", error);
+				}
+				self.adopt(fresh, false);
+				changed = true;
+			} else {
+				unsigned long long generation = mapping.load64(TABLE_GENERATION_AT);
+				if (generation != mapping.generation) {
+					mapping.generation = generation;
+					changed = true;
+				}
+			}
+		}
+		self._rows = self.currentRows();
+		return changed;
 	}
 
 	/// Unmaps the table here and, for the writer, gives up its lock; calling
 	/// it again does nothing. Rows not committed are not published.
-	public void close() { self._table = null; }
+	public void close() {
+		ColumnMapping? mapping = self._mapping;
+		if (mapping != null) { mapping.close(); }
+		self._mapping = null;
+	}
 
 	public void __del__() { self.close(); }
 }

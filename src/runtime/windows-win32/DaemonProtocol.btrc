@@ -1,0 +1,589 @@
+//! The little-endian wire format and handshake between a daemon launcher and
+//! its Windows supervisor.
+//!
+//! A frame is a 16-byte header ("BTRCDM1\0", version 1, type, payload length)
+//! and at most 1 MiB of payload. The launcher sends INIT and COMMIT; the
+//! supervisor answers READY and ACK. Either side may send ERROR before
+//! COMMIT. This module checks bytes and order only: paths, deadlines and
+//! handles belong to the hosts on each side. It runs on every host.
+
+import LaunchError;
+
+enum {
+	DAEMON_HEADER_BYTES = 16,
+	DAEMON_MAX_PAYLOAD = 1048576,
+	DAEMON_MAX_TEXT = 65536,
+	DAEMON_MAX_ITEMS = 4096,
+	DAEMON_TOKEN_BYTES = 16
+};
+
+enum DaemonFrameType {
+	DAEMON_NONE = 0,
+	DAEMON_INIT = 1,
+	DAEMON_READY = 2,
+	DAEMON_COMMIT = 3,
+	DAEMON_ACK = 4,
+	DAEMON_ERROR = 5
+};
+
+enum DaemonRole {
+	DAEMON_LAUNCHER = 1,
+	DAEMON_SUPERVISOR = 2
+};
+
+/// How a launch ended, from the launcher's side.
+enum DaemonOutcome {
+	/// The supervisor acknowledged the commit and the record matched.
+	DAEMON_CONFIRMED = 0,
+	/// Nothing was committed; the daemon is not running.
+	DAEMON_FAILED_BEFORE_COMMIT = 1,
+	/// COMMIT was sent but its acknowledgement was not confirmed.
+	DAEMON_INDETERMINATE = 2
+};
+
+/// Everything a supervisor needs to start its daemon.
+class DaemonStartup {
+	public Bytes token;
+	public uint64_t remainingStartupMs;
+	public uint32_t lifetime;
+	public uint32_t autoRestart;
+	public string name;
+	public string controlPath;
+	public string logPath;
+	public string cwd;
+	public string executable;
+	public Vector<string> arguments;
+	public Vector<string> environment;
+
+	public DaemonStartup() {
+		self.token = Bytes();
+		self.token.resetZeros(DAEMON_TOKEN_BYTES);
+		self.remainingStartupMs = 0ULL;
+		self.lifetime = 0u;
+		self.autoRestart = 0u;
+		self.name = "";
+		self.controlPath = "";
+		self.logPath = "";
+		self.cwd = "";
+		self.executable = "";
+		self.arguments = [];
+		self.environment = [];
+	}
+
+	/// Never asks for more time than the caller has left.
+	public void bound(uint64_t remaining) {
+		if (self.remainingStartupMs > remaining) { self.remainingStartupMs = remaining; }
+	}
+
+	public void wipe() { self.token.wipe(); }
+}
+
+/// One decoded frame. Fields outside the frame's type are zero.
+class DaemonFrame {
+	public DaemonFrameType type;
+	public Bytes token;
+	public DaemonStartup? startup;
+	public uint32_t supervisorPid;
+	public uint32_t lifetime;
+	public uint32_t stage;
+	public uint32_t domain;
+	public uint32_t code;
+	public uint32_t ownership;
+
+	public DaemonFrame(DaemonFrameType type) {
+		self.type = type;
+		self.token = Bytes();
+		self.token.resetZeros(DAEMON_TOKEN_BYTES);
+		self.startup = null;
+		self.supervisorPid = 0u;
+		self.lifetime = 0u;
+		self.stage = 0u;
+		self.domain = 0u;
+		self.code = 0u;
+		self.ownership = 0u;
+	}
+
+	/// An ERROR frame carrying a local diagnostic.
+	class DaemonFrame error(LaunchError error) {
+		var frame = DaemonFrame(DAEMON_ERROR);
+		frame.stage = (uint32_t)error.stage;
+		frame.domain = (uint32_t)error.domain;
+		frame.code = error.code;
+		frame.ownership = (uint32_t)error.ownership;
+		return frame;
+	}
+
+	public void wipe() {
+		self.token.wipe();
+		self.startup?.wipe();
+	}
+}
+
+/// A validated frame header.
+struct DaemonHeader {
+	DaemonFrameType type;
+	uint32_t payload;
+};
+
+/// Sequential little-endian reads over one payload. Any short or invalid
+/// read marks the whole reader invalid.
+class DaemonReader {
+	private Bytes bytes;
+	private int offset;
+	private int end;
+	public bool valid;
+
+	public DaemonReader(Bytes bytes, int offset, int end) {
+		self.bytes = bytes;
+		self.offset = offset;
+		self.end = end;
+		self.valid = offset >= 0 && offset <= end && end <= bytes.length;
+	}
+
+	public int remaining() { return self.end - self.offset; }
+
+	private bool take(int count) {
+		if (!self.valid || count < 0 || count > self.end - self.offset) {
+			self.valid = false;
+			return false;
+		}
+		return true;
+	}
+
+	public uint64_t integer(int count) {
+		if (!self.take(count)) { return 0ULL; }
+		uint64_t value = 0ULL;
+		for (int index = 0; index < count; index++) {
+			value |= (uint64_t)self.bytes.get(self.offset + index) << (uint64_t)(index * 8);
+		}
+		self.offset += count;
+		return value;
+	}
+
+	public Bytes raw(int count) {
+		if (!self.take(count)) { return Bytes(); }
+		var result = self.bytes.slice(self.offset, self.offset + count);
+		self.offset += count;
+		return result;
+	}
+
+	/// A length-prefixed text: strict UTF-8 without NUL, at most 64 KiB.
+	public string text() {
+		var size = self.integer(4);
+		if (!self.valid || size > (uint64_t)DAEMON_MAX_TEXT) {
+			self.valid = false;
+			return "";
+		}
+		var data = self.raw((int)size);
+		if (!self.valid || !DaemonCodec.textBytesValid(data)) {
+			self.valid = false;
+			return "";
+		}
+		return data.toString();
+	}
+
+	public Vector<string> vector() {
+		Vector<string> items = [];
+		var count = self.integer(4);
+		if (!self.valid || count > (uint64_t)DAEMON_MAX_ITEMS || count * 4ULL > (uint64_t)self.remaining()) {
+			self.valid = false;
+			return items;
+		}
+		for (uint64_t index = 0ULL; self.valid && index < count; index++) { items.push(self.text()); }
+		return items;
+	}
+}
+
+/// Little-endian writes bounded by the largest frame.
+class DaemonWriter {
+	public Bytes bytes;
+	public bool valid;
+
+	public DaemonWriter(DaemonFrameType type) {
+		self.bytes = Bytes();
+		self.valid = true;
+		self.raw(DaemonCodec.magic());
+		self.integer(1ULL, 2);
+		self.integer((uint64_t)type, 2);
+		self.integer(0ULL, 4);
+	}
+
+	private bool room(int count) {
+		if (!self.valid || count > DAEMON_HEADER_BYTES + DAEMON_MAX_PAYLOAD - self.bytes.length) {
+			self.valid = false;
+			return false;
+		}
+		return true;
+	}
+
+	public void integer(uint64_t value, int count) {
+		if (!self.room(count)) { return; }
+		for (int index = 0; index < count; index++) { self.bytes.append((int)((value >> (uint64_t)(index * 8)) & 0xffULL)); }
+	}
+
+	public void raw(Bytes data) {
+		if (!self.room(data.length)) { return; }
+		self.bytes.appendBytes(data);
+	}
+
+	public void text(string value) {
+		var data = Bytes.fromString(value);
+		if (data.length > DAEMON_MAX_TEXT || !DaemonCodec.textBytesValid(data)) {
+			self.valid = false;
+			return;
+		}
+		self.integer((uint64_t)data.length, 4);
+		self.raw(data);
+	}
+
+	public void vector(Vector<string> items) {
+		if (items.length > DAEMON_MAX_ITEMS) {
+			self.valid = false;
+			return;
+		}
+		self.integer((uint64_t)items.length, 4);
+		for (int index = 0; self.valid && index < items.length; index++) { self.text(items.get(index)); }
+	}
+
+	/// The finished frame with its payload length filled in, or null. A
+	/// failed encoding wipes whatever it had written.
+	public Bytes? finish() {
+		if (!self.valid) {
+			self.bytes.wipe();
+			return null;
+		}
+		var payload = (uint32_t)(self.bytes.length - DAEMON_HEADER_BYTES);
+		for (int index = 0; index < 4; index++) { self.bytes.set(12 + index, (int)((payload >> (uint32_t)(index * 8)) & 0xffu)); }
+		return self.bytes;
+	}
+}
+
+class DaemonCodec {
+	class Bytes magic() {
+		var magic = Bytes.fromString("BTRCDM1");
+		magic.append(0);
+		return magic;
+	}
+
+	/// The largest encoded frame.
+	class int maximumBytes() { return DAEMON_HEADER_BYTES + DAEMON_MAX_PAYLOAD; }
+
+	/// INT_MAX bounds the signed host process ID.
+	class bool validPid(uint32_t pid) { return pid >= 2u && pid <= 2147483647u; }
+
+	/// Strict UTF-8 with no NUL.
+	class bool textBytesValid(Bytes data) {
+		var span = data.asConstSpan();
+		int offset = 0;
+		while (offset < data.length) {
+			var scalar = UTF8.scalarIn(span, offset);
+			if (scalar.width == 0 || scalar.codePoint == 0) { return false; }
+			offset += scalar.width;
+		}
+		return true;
+	}
+
+	/// A nonempty text the protocol accepts as a path.
+	class bool pathValid(string path) {
+		var data = Bytes.fromString(path);
+		return data.length != 0 && data.length <= DAEMON_MAX_TEXT && DaemonCodec.textBytesValid(data);
+	}
+
+	/// Validates the fixed header before the transport reads a payload.
+	class DaemonHeader? header(Bytes data) {
+		if (data.length != DAEMON_HEADER_BYTES || !data.matchesBytes(0, DaemonCodec.magic())) { return null; }
+		var reader = DaemonReader(data, 8, DAEMON_HEADER_BYTES);
+		var version = reader.integer(2);
+		var kind = reader.integer(2);
+		var length = reader.integer(4);
+		if (version != 1ULL || kind < (uint64_t)DAEMON_INIT || kind > (uint64_t)DAEMON_ERROR || length > (uint64_t)DAEMON_MAX_PAYLOAD) { return null; }
+		DaemonHeader header;
+		header.type = (DaemonFrameType)(int)kind;
+		header.payload = (uint32_t)length;
+		return header;
+	}
+
+	/// Decodes a complete frame, header included. Returns null for anything
+	/// malformed, partly consumed or followed by extra bytes.
+	class DaemonFrame? decode(Bytes data) {
+		if (data.length < DAEMON_HEADER_BYTES) { return null; }
+		var header = DaemonCodec.header(data.slice(0, DAEMON_HEADER_BYTES));
+		if (header == null || data.length - DAEMON_HEADER_BYTES != (int)header.payload) { return null; }
+		var reader = DaemonReader(data, DAEMON_HEADER_BYTES, data.length);
+		var type = header.type;
+		var frame = DaemonFrame(type);
+		if (type == DAEMON_INIT || type == DAEMON_COMMIT || type == DAEMON_ACK) { frame.token = reader.raw(DAEMON_TOKEN_BYTES); }
+		if (type == DAEMON_INIT) {
+			var startup = DaemonStartup();
+			startup.token = frame.token;
+			startup.remainingStartupMs = reader.integer(8);
+			startup.lifetime = (uint32_t)reader.integer(4);
+			startup.autoRestart = (uint32_t)reader.integer(4);
+			startup.name = reader.text();
+			startup.controlPath = reader.text();
+			startup.logPath = reader.text();
+			startup.cwd = reader.text();
+			startup.executable = reader.text();
+			startup.arguments = reader.vector();
+			startup.environment = reader.vector();
+			frame.lifetime = startup.lifetime;
+			frame.startup = startup;
+			if (startup.remainingStartupMs == 0ULL || startup.autoRestart > 1u || startup.lifetime > 1u || startup.arguments.isEmpty()) { reader.valid = false; }
+		} else if (type == DAEMON_READY || type == DAEMON_ACK) {
+			frame.supervisorPid = (uint32_t)reader.integer(4);
+			frame.lifetime = (uint32_t)reader.integer(4);
+			if (!DaemonCodec.validPid(frame.supervisorPid) || frame.lifetime > 1u) { reader.valid = false; }
+		} else if (type == DAEMON_ERROR) {
+			frame.stage = (uint32_t)reader.integer(4);
+			frame.domain = (uint32_t)reader.integer(4);
+			frame.code = (uint32_t)reader.integer(4);
+			frame.ownership = (uint32_t)reader.integer(4);
+			if (frame.ownership > 2u) { reader.valid = false; }
+		}
+		if (!reader.valid || reader.remaining() != 0) {
+			frame.wipe();
+			return null;
+		}
+		return frame;
+	}
+
+	/// Encodes INIT, or returns null when a field is out of range.
+	class Bytes? encodeInit(DaemonStartup startup) {
+		if (startup.remainingStartupMs == 0ULL || startup.lifetime > 1u || startup.autoRestart > 1u
+			|| startup.arguments.isEmpty() || startup.token.length != DAEMON_TOKEN_BYTES) { return null; }
+		var writer = DaemonWriter(DAEMON_INIT);
+		writer.raw(startup.token);
+		writer.integer(startup.remainingStartupMs, 8);
+		writer.integer((uint64_t)startup.lifetime, 4);
+		writer.integer((uint64_t)startup.autoRestart, 4);
+		writer.text(startup.name);
+		writer.text(startup.controlPath);
+		writer.text(startup.logPath);
+		writer.text(startup.cwd);
+		writer.text(startup.executable);
+		writer.vector(startup.arguments);
+		writer.vector(startup.environment);
+		return writer.finish();
+	}
+
+	/// Encodes READY, COMMIT, ACK or ERROR.
+	class Bytes? encodeSignal(DaemonFrame frame) {
+		var type = frame.type;
+		if ((int)type < (int)DAEMON_READY || (int)type > (int)DAEMON_ERROR) { return null; }
+		var writer = DaemonWriter(type);
+		if (type == DAEMON_COMMIT || type == DAEMON_ACK) {
+			if (frame.token.length != DAEMON_TOKEN_BYTES) { return null; }
+			writer.raw(frame.token);
+		}
+		if (type == DAEMON_READY || type == DAEMON_ACK) {
+			if (!DaemonCodec.validPid(frame.supervisorPid) || frame.lifetime > 1u) { return null; }
+			writer.integer((uint64_t)frame.supervisorPid, 4);
+			writer.integer((uint64_t)frame.lifetime, 4);
+		} else if (type == DAEMON_ERROR) {
+			if (frame.ownership > 2u) { return null; }
+			writer.integer((uint64_t)frame.stage, 4);
+			writer.integer((uint64_t)frame.domain, 4);
+			writer.integer((uint64_t)frame.code, 4);
+			writer.integer((uint64_t)frame.ownership, 4);
+		}
+		return writer.finish();
+	}
+
+	/// Lowercase hex of a 16-byte token or nonce.
+	class string hex(Bytes token) { return token.toHex(); }
+
+	/// `prefix` followed by the decimal pid, a dash and the nonce in hex.
+	/// Only a nonce belongs in a pipe name; the record token stays private.
+	class string pipeName(string prefix, uint32_t pid, Bytes nonce) {
+		return f"{prefix}{pid}-{DaemonCodec.hex(nonce)}";
+	}
+
+	/// The control record a supervisor publishes: the version line, the
+	/// token in hex and the decimal pid, each ending in a newline.
+	class Bytes? record(Bytes token, uint32_t pid) {
+		if (token.length != DAEMON_TOKEN_BYTES || !DaemonCodec.validPid(pid)) { return null; }
+		return Bytes.fromString(f"btrc-daemon-v1\n{DaemonCodec.hex(token)}\n{pid}\n");
+	}
+
+	/// Compares two tokens in time independent of where they differ.
+	class bool tokenMatches(Bytes first, Bytes second) {
+		return first.length == DAEMON_TOKEN_BYTES && DaemonCodec.bytesMatch(first, second);
+	}
+
+	/// Equal lengths and bytes, in time independent of where they differ.
+	class bool bytesMatch(Bytes first, Bytes second) {
+		if (first.length != second.length) { return false; }
+		int difference = 0;
+		for (int index = 0; index < first.length; index++) { difference |= first.get(index) ^ second.get(index); }
+		return difference == 0;
+	}
+}
+
+/// The handshake state machine. The lifecycle owner marks preparation,
+/// record verification and drained bootstrap pipes only after it has
+/// established each one. Any misstep fails the handshake for good.
+class DaemonHandshake {
+	public DaemonRole role;
+	public uint32_t supervisorPid;
+	public uint32_t lifetime;
+	public DaemonFrameType lastType;
+	public Bytes token;
+	public bool prepared;
+	public bool recordVerified;
+	public bool commitAttempted;
+	public bool commitAccepted;
+	public bool ackReceived;
+	public bool bootstrapClosed;
+	public bool failed;
+
+	public DaemonHandshake() {
+		self.token = Bytes();
+		self.reset();
+	}
+
+	private void reset() {
+		self.role = DAEMON_LAUNCHER;
+		self.supervisorPid = 0u;
+		self.lifetime = 0u;
+		self.lastType = DAEMON_NONE;
+		self.token.wipe();
+		self.token.resetZeros(DAEMON_TOKEN_BYTES);
+		self.prepared = false;
+		self.recordVerified = false;
+		self.commitAttempted = false;
+		self.commitAccepted = false;
+		self.ackReceived = false;
+		self.bootstrapClosed = false;
+		self.failed = false;
+	}
+
+	private bool fail() {
+		self.failed = true;
+		return false;
+	}
+
+	/// Starts a handshake. A launcher must supply the token it will send.
+	public bool start(DaemonRole role, uint32_t supervisorPid, uint32_t lifetime, Bytes? token) {
+		self.reset();
+		if (!DaemonCodec.validPid(supervisorPid) || lifetime > 1u || (role == DAEMON_LAUNCHER && (token == null || token.length != DAEMON_TOKEN_BYTES))) {
+			return self.fail();
+		}
+		self.role = role;
+		self.supervisorPid = supervisorPid;
+		self.lifetime = lifetime;
+		if (token != null) { self.token.copyFrom(0, token, 0, DAEMON_TOKEN_BYTES); }
+		return true;
+	}
+
+	/// Records a frame. A send is recorded immediately before the write; a
+	/// receive only after the whole frame validated. Returns 0 to continue, 1
+	/// for an ERROR the peer sent before COMMIT, and -1 on failure.
+	public int message(DaemonFrame frame, bool sending) {
+		if (self.failed) { return -1; }
+		var kind = frame.type;
+		if (kind == DAEMON_ERROR) {
+			if ((int)self.lastType >= (int)DAEMON_COMMIT) {
+				self.fail();
+				return -1;
+			}
+			self.failed = true;
+			return sending ? 0 : 1;
+		}
+		bool fromLauncher = kind == DAEMON_INIT || kind == DAEMON_COMMIT;
+		bool outgoing = (self.role == DAEMON_LAUNCHER) == fromLauncher;
+		if ((int)kind != (int)self.lastType + 1 || (int)kind > (int)DAEMON_ACK || sending != outgoing) {
+			self.fail();
+			return -1;
+		}
+		if (kind == DAEMON_INIT) {
+			if (self.role == DAEMON_LAUNCHER) {
+				if (frame.lifetime != self.lifetime || !DaemonCodec.tokenMatches(frame.token, self.token)) {
+					self.fail();
+					return -1;
+				}
+			} else {
+				self.lifetime = frame.lifetime;
+				self.token.copyFrom(0, frame.token, 0, DAEMON_TOKEN_BYTES);
+			}
+		}
+		if ((kind == DAEMON_READY || kind == DAEMON_ACK) && (frame.supervisorPid != self.supervisorPid || frame.lifetime != self.lifetime)) {
+			self.fail();
+			return -1;
+		}
+		if (kind == DAEMON_READY && sending && !self.prepared) {
+			self.fail();
+			return -1;
+		}
+		if ((kind == DAEMON_COMMIT || kind == DAEMON_ACK) && !DaemonCodec.tokenMatches(frame.token, self.token)) {
+			self.fail();
+			return -1;
+		}
+		if (kind == DAEMON_ACK && sending && !self.recordVerified) {
+			self.fail();
+			return -1;
+		}
+		self.lastType = kind;
+		if (kind == DAEMON_COMMIT) {
+			if (sending) { self.commitAttempted = true; } else { self.commitAccepted = true; }
+		}
+		if (kind == DAEMON_ACK && !sending) { self.ackReceived = true; }
+		return 0;
+	}
+
+	/// INIT has arrived and preparation is or is not done yet.
+	public bool startupReady(bool prepared) {
+		return !self.failed && self.prepared == prepared && self.lastType == DAEMON_INIT;
+	}
+
+	public bool canAck() {
+		return !self.failed && self.prepared && self.commitAccepted && !self.recordVerified && self.lastType == DAEMON_COMMIT;
+	}
+
+	/// The supervisor's READY or ACK.
+	public DaemonFrame reply(bool ack) {
+		var frame = DaemonFrame(ack ? DAEMON_ACK : DAEMON_READY);
+		frame.supervisorPid = self.supervisorPid;
+		frame.lifetime = self.lifetime;
+		if (ack) { frame.token.copyFrom(0, self.token, 0, DAEMON_TOKEN_BYTES); }
+		return frame;
+	}
+
+	/// The launcher's COMMIT.
+	public DaemonFrame commit() {
+		var frame = DaemonFrame(DAEMON_COMMIT);
+		frame.token.copyFrom(0, self.token, 0, DAEMON_TOKEN_BYTES);
+		return frame;
+	}
+
+	public bool markPrepared() {
+		if (self.failed || self.role != DAEMON_SUPERVISOR || self.lastType != DAEMON_INIT) { return self.fail(); }
+		self.prepared = true;
+		return true;
+	}
+
+	public bool markRecordVerified() {
+		if (self.failed || (self.role == DAEMON_SUPERVISOR ? !self.commitAccepted : !self.ackReceived)) { return self.fail(); }
+		self.recordVerified = true;
+		return true;
+	}
+
+	/// A failed ACK delivery still allows cleanup. An uncertain close never
+	/// grants permission to run.
+	public bool markBootstrapClosed() {
+		if (self.role != DAEMON_SUPERVISOR || !self.commitAccepted || !self.recordVerified) { return self.fail(); }
+		self.bootstrapClosed = true;
+		return true;
+	}
+
+	public bool canRun() {
+		return self.role == DAEMON_SUPERVISOR && self.commitAccepted && self.recordVerified && self.bootstrapClosed;
+	}
+
+	/// The launcher cannot infer that ACK arrived from the record alone.
+	public DaemonOutcome outcome() {
+		if (!self.commitAttempted) { return DAEMON_FAILED_BEFORE_COMMIT; }
+		return self.ackReceived && self.recordVerified ? DAEMON_CONFIRMED : DAEMON_INDETERMINATE;
+	}
+
+	public void wipe() { self.token.wipe(); }
+}

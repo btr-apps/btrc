@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware - LE L2CAP socket addresses and BT_SECURITY options are kernel records; LeSocketPolicy.btrc owns the decisions. */
 #include "../LE.h"
 #include "../Posix/LEPoll.h"
 #include "BluetoothSockets.h"

@@ -3,7 +3,6 @@ import Library.Interop.Callback;
 import Library.Core.Data.JSON;
 import Library.Core.Math;
 import Library.Core.Memory.CycleCollector;
-import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
 import Library.Media.Image;
 import Library.System.Platform;
@@ -170,11 +169,7 @@ class ShimClipboard implements IClipboard {
 	public string? getText() {
 		if (!btrcShimIsMainThread()) { throw "Native clipboard access requires the main thread"; }
 		if (!btrcShimHasClipboardText()) { return null; }
-		char* raw = btrcShimGetClipboardText();
-		if (raw == null) { return null; }
-		string text = Strings.copy(raw);
-		btrcShimFree(raw);
-		return text;
+		return ShimOwnedCopies.text(btrcShimGetClipboardText());
 	}
 
 	public bool setText(string text) {
@@ -229,19 +224,9 @@ class ShimDriverHost implements IUIAppDriverHost, IUIAppDriverNativeHost, IUIApp
 		if (app == null) { return null; }
 		var window = app.driverWindowAt(windowIndex);
 		if (window == null || !window.isOpen()) { return null; }
-		int width = 0;
-		int height = 0;
-		unsigned char* rgba = btrcShimCaptureWindowRgba(window.nativeId(), &width, &height);
-		if (rgba != null && width > 0 && height > 0 && width <= 16384 && height <= 16384) {
-			try {
-				var image = Image(width, height);
-				memcpy(image.data, rgba, (size_t)width * (size_t)height * (size_t)4);
-				return image;
-			} finally {
-				btrcShimFreePixels(rgba);
-			}
-		}
-		if (rgba != null) { btrcShimFreePixels(rgba); }
+		var capture = btrcShimCaptureWindowRgba(window.nativeId());
+		var image = ShimOwnedCopies.pixels(capture.0, capture.1, capture.2, 16384);
+		if (image != null) { return image; }
 		try {
 			return window.render(true);
 		} catch (string ignored) {
@@ -764,8 +749,8 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 		}
 	}
 
-	private void routeComposite(BtrcShimEvent* event) {
-		int id = (int)event->control;
+	private void routeComposite(BtrcShimEvent event) {
+		int id = (int)event.control;
 		for composite in self._composites { if (composite.compositeId() == id && composite.isOpen()) { composite.compositeEvent(event); return; } }
 	}
 
@@ -878,13 +863,13 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 
 	/* Leave input beyond this turn's budget queued while work and frames progress. */
 	private void pumpEvents(int timeoutMilliseconds) {
-		BtrcShimEvent event;
-		bool received = false;
-		if (self.canPollInput()) { received = (timeoutMilliseconds != 0 ? btrcShimWaitEvent(&event, timeoutMilliseconds) : btrcShimPollEvent(&event)) != 0; }
+		BtrcShimEvent? next = null;
+		if (self.canPollInput()) { next = timeoutMilliseconds != 0 ? btrcShimWaitEvent(timeoutMilliseconds) : btrcShimPollEvent(); }
 		else { self.signalTurn(); }
 		int dispatched = 0;
 		unsigned long long deadline = btrcShimTicksNS() + 2000000ULL;
-		while (received && dispatched < 4096) {
+		while (next != null && dispatched < 4096) {
+			BtrcShimEvent event = next;
 			dispatched++;
 			if (event.type == (unsigned int)BTRC_SHIM_EVENT_QUIT) {
 				// Promote existing close transactions before another native callback.
@@ -898,7 +883,7 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 					}
 				}
 			}
-			else if (ShimComposites.isCompositeEvent(event.type)) { self.routeComposite(&event); }
+			else if (ShimComposites.isCompositeEvent(event.type)) { self.routeComposite(event); }
 			else if (event.window != 0u) {
 				if (event.type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_MOTION || event.type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_DOWN || event.type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_BUTTON_UP || event.type == (unsigned int)BTRC_SHIM_EVENT_MOUSE_WHEEL || event.type == (unsigned int)BTRC_SHIM_EVENT_KEY_DOWN || event.type == (unsigned int)BTRC_SHIM_EVENT_KEY_UP || event.type == (unsigned int)BTRC_SHIM_EVENT_TOUCH || event.type == (unsigned int)BTRC_SHIM_EVENT_TOUCH_GESTURE) {
 					btrcShimTelemetryRecordInputEvent((uint64_t)1);
@@ -906,11 +891,11 @@ class ShimApplication implements IShimApplication, IShimDialogPump, IScopeRetire
 				var target = self.windowFor(event.window);
 				if (target != null && event.type == (unsigned int)BTRC_SHIM_EVENT_DISPLAY_FRAME) {
 					self._dispatchingFrame = true;
-					try { target.dispatch(&event); } finally { self._dispatchingFrame = false; }
-				} else if (target != null) { target.dispatch(&event); }
+					try { target.dispatch(event); } finally { self._dispatchingFrame = false; }
+				} else if (target != null) { target.dispatch(event); }
 			}
 			if (dispatched == 4096 || btrcShimTicksNS() >= deadline || !self.canPollInput()) { self.signalTurn(); break; }
-			received = btrcShimPollEvent(&event) != 0;
+			next = btrcShimPollEvent();
 		}
 	}
 

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - GCController notifications, protocol-typed CoreHaptics players and checked profile subclasses have no projection in this package yet; GameControllerPolicy.btrc owns the decisions. */
 /* Game controllers on macOS, iOS and iPadOS through the GameController
  * framework. The framework announces pads with notifications on the main
  * thread and keeps each pad's elements current; Refresh copies those values

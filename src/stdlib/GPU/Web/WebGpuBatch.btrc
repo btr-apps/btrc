@@ -1,0 +1,1433 @@
+//! Batches, their commands and their fences.
+//!
+//! A batch records typed commands and encodes them at submit, inside
+//! validation, out-of-memory and internal error scopes, so an error the
+//! browser raises for the batch reaches that batch's fence as FAILED with
+//! the browser's message and no other batch's. An error raised outside a
+//! batch (creating an object) arrives at the device's `uncapturederror`
+//! event and fails the next fence that completes.
+//!
+//! Encoding at submit also lets a canvas frame resolve to the canvas's
+//! current texture in the task that submits, and lets the host's last
+//! changes to every mirror reach the device before the batch's commands.
+//!
+//! Uniform blocks are written when a command is recorded, into chunks the
+//! device recycles: a batch takes chunks from the device's pool and returns
+//! them when its work completes.
+//!
+//! Occlusion queries resolve, at the end of each pass, run by run into the
+//! query set's resolve buffer at offset 0 (WebGPU wants a 256-byte aligned
+//! destination) and from there into staging. A reset recorded in the batch
+//! is applied to the host's copy in command order with the pass results,
+//! once the fence settles.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import ./GpuBackend.btrc;
+import ./WebGpuNames.btrc;
+import ./WebGpuDevice.btrc;
+import ./WebGpuPipeline.btrc;
+
+/// The size of a uniform chunk.
+const int WEBGPU_UNIFORM_CHUNK = 65536;
+
+/// Occlusion slot bits a batch tracks: one bit per slot of a query set.
+const int WEBGPU_QUERY_WORDS = 128;
+
+/// Finds the objects behind the handles a call names.
+interface IWebGpuObjects {
+	WebGpuBuffer? findBuffer(int handle);
+	WebGpuTexture? findTexture(int handle);
+	WebGpuSampler? findSampler(int handle);
+}
+
+/// The state of one encode: the command encoder, the open pass and what
+/// the fence copies back afterwards.
+class WebGpuEncoding {
+	public WebGpuDevice device;
+	public JSRef? render = null;
+	/// The index format the last `setIndexBuffer` named.
+	public string? indexFormat = null;
+	/// The occlusion query set of the open render pass.
+	public WebGpuOcclusionPool? queryPool = null;
+	public Vector<WebGpuDownload> downloads = [];
+	private JSRef? _encoder = null;
+	private JSRef? _compute = null;
+	private JSRef? _scratch = null;
+
+	public WebGpuEncoding(WebGpuDevice device) { self.device = device; }
+
+	/// The command encoder, made at first use.
+	public JSRef commands() {
+		var encoder = self._encoder;
+		if (encoder == null) {
+			encoder = self.device.device.call("createCommandEncoder").object();
+			self._encoder = encoder;
+		}
+		return encoder;
+	}
+
+	/// The open compute pass, begun at first use and kept across dispatches.
+	public JSRef computePass() {
+		var pass = self._compute;
+		if (pass == null) {
+			pass = self.commands().call("beginComputePass").object();
+			self._compute = pass;
+		}
+		return pass;
+	}
+
+	public void endCompute() {
+		var pass = self._compute;
+		if (pass != null) { pass.call("end").run(); }
+		self._compute = null;
+	}
+
+	/// The open render pass, which a draw needs.
+	public JSRef renderPass() {
+		var pass = self.render;
+		if (pass == null) { throw "WebGPU: a draw was recorded outside a render pass"; }
+		return pass;
+	}
+
+	/// Twelve bytes an aliased indirect dispatch copies its arguments into.
+	public JSRef scratch() {
+		var scratch = self._scratch;
+		if (scratch == null) {
+			scratch = self.device.createBuffer("btrc indirect arguments", 12.0, WEBGPU_BUFFER_INDIRECT | WEBGPU_BUFFER_COPY_DST);
+			self._scratch = scratch;
+		}
+		return scratch;
+	}
+
+	/// Submits what was encoded.
+	public void submit() {
+		self.endCompute();
+		var encoder = self._encoder;
+		if (encoder != null) {
+			var buffers = JSRef.newArray();
+			buffers.setAt(0, encoder.call("finish").object());
+			self.device.queue.call("submit").ref(buffers).run();
+		}
+		WebGpuAsync.destroy(self._scratch);
+		self._scratch = null;
+	}
+
+	/// Resolves the open pass's occlusion runs: each run lands at offset 0 of
+	/// the resolve buffer and is copied to staging before the next reuses it.
+	public void resolveOcclusions(Vector<int> runs) {
+		var pool = self.queryPool;
+		if (pool == null || !pool.alive) { return; }
+		var encoder = self.commands();
+		for run in runs {
+			int start = run & 0xFFFF;
+			int count = (run >> 16) & 0xFFFF;
+			long long begin = (long long)start * 8LL;
+			long long length = (long long)count * 8LL;
+			encoder.call("resolveQuerySet").ref(pool.querySet).number((double)start).number((double)count).ref(pool.resolve).number(0.0).run();
+			var staging = self.device.takeStaging(length);
+			encoder.call("copyBufferToBuffer").ref(pool.resolve).number(0.0).ref(staging.buffer).number(0.0).number((double)length).run();
+			self.downloads.push(WebGpuDownload(null, pool, staging, begin, begin, begin + length, length));
+		}
+	}
+}
+
+/// One recorded command.
+interface IWebGpuCommand {
+	void encode(WebGpuEncoding encoding);
+}
+
+/// One entry of a bind group, resolved to its browser object at encode.
+class WebGpuBindEntry {
+	public int binding;
+	/// A sampler or other ready resource.
+	public JSRef? resource = null;
+	/// A buffer range.
+	public JSRef? buffer = null;
+	public long long offset = 0LL;
+	public long long size = 0LL;
+	/// A texture, whose view is taken at encode.
+	public WebGpuTexture? texture = null;
+	public bool storage = false;
+
+	public WebGpuBindEntry(int binding) { self.binding = binding; }
+
+	public JSRef describe() {
+		var entry = JSRef.newObject();
+		entry.setNumber("binding", (double)self.binding);
+		var texture = self.texture;
+		var buffer = self.buffer;
+		if (texture != null) {
+			entry.set("resource", texture.bindingView(self.storage));
+		} else if (buffer != null) {
+			var range = JSRef.newObject();
+			range.set("buffer", buffer);
+			range.setNumber("offset", (double)self.offset);
+			range.setNumber("size", (double)self.size);
+			entry.set("resource", range);
+		} else {
+			entry.set("resource", self.resource);
+		}
+		return entry;
+	}
+}
+
+/// A bind group to make at encode, when a canvas has its current texture.
+class WebGpuBindRecipe {
+	public WebGpuStageLayout group;
+	public Vector<WebGpuBindEntry> entries = [];
+
+	public WebGpuBindRecipe(WebGpuStageLayout group) { self.group = group; }
+
+	public JSRef create(WebGpuDevice device) {
+		var entries = JSRef.newArray();
+		for (int index = 0; index < self.entries.length; index++) { entries.setAt(index, self.entries.get(index).describe()); }
+		var descriptor = JSRef.newObject();
+		descriptor.set("layout", self.group.layout);
+		descriptor.set("entries", entries);
+		return device.device.call("createBindGroup").ref(descriptor).object();
+	}
+}
+
+/// A texture region a copy names.
+class WebGpuRegion {
+	public WebGpuTexture texture;
+	public int mip;
+	public int x;
+	public int y;
+	public int z;
+	public int width;
+	public int height;
+	public int depth;
+	public int aspect;
+
+	public WebGpuRegion(WebGpuTexture texture, GpuTextureRegion region) {
+		self.texture = texture;
+		self.mip = region.mipLevel;
+		self.x = region.x;
+		self.y = region.y;
+		self.z = region.z;
+		self.width = region.width;
+		self.height = region.height;
+		self.depth = region.depth;
+		self.aspect = region.aspect;
+	}
+
+	/// The texel size the copy moves: the stencil aspect is one byte and the
+	/// depth aspect of a depth and stencil texture four.
+	public int texelSize() {
+		if (self.texture.format == GPU_DRIVER_FORMAT_DEPTH32_FLOAT_STENCIL8) { return self.aspect == GPU_DRIVER_ASPECT_STENCIL ? 1 : 4; }
+		return WebGpuNames.texelSize(self.texture.format);
+	}
+
+	/// The GPUImageCopyTexture of `row` in `slice`.
+	public JSRef target(int row, int slice) {
+		var origin = JSRef.newObject();
+		origin.setNumber("x", (double)self.x);
+		origin.setNumber("y", (double)(self.y + row));
+		origin.setNumber("z", (double)(self.z + slice));
+		var target = JSRef.newObject();
+		target.set("texture", self.texture.current());
+		target.setNumber("mipLevel", (double)self.mip);
+		target.set("origin", origin);
+		if (self.texture.stencil && self.aspect == GPU_DRIVER_ASPECT_STENCIL) {
+			target.setText("aspect", "stencil-only");
+		} else if (self.texture.depth) {
+			target.setText("aspect", "depth-only");
+		}
+		return target;
+	}
+
+	public static JSRef extent(int width, int height, int depth) {
+		var extent = JSRef.newObject();
+		extent.setNumber("width", (double)width);
+		extent.setNumber("height", (double)height);
+		extent.setNumber("depthOrArrayLayers", (double)depth);
+		return extent;
+	}
+}
+
+/// A browser refuses a dispatch whose indirect arguments live in a buffer
+/// the kernel also writes. The arguments are read before the kernel runs,
+/// so such a dispatch takes them from a copy made just before it.
+class WebGpuDispatch implements IWebGpuCommand {
+	private WebGpuPipeline _pipeline;
+	private WebGpuBindRecipe _bind;
+	private int _x;
+	private int _y;
+	private int _z;
+	private WebGpuBuffer? _indirect;
+	private long long _offset;
+	private bool _aliased;
+
+	public WebGpuDispatch(WebGpuPipeline pipeline, WebGpuBindRecipe bind, int x, int y, int z, WebGpuBuffer? indirect, long long offset, bool aliased) {
+		self._pipeline = pipeline;
+		self._bind = bind;
+		self._x = x;
+		self._y = y;
+		self._z = z;
+		self._indirect = indirect;
+		self._offset = offset;
+		self._aliased = aliased;
+	}
+
+	public void encode(WebGpuEncoding encoding) {
+		var indirect = self._indirect;
+		JSRef? source = indirect?.gpu;
+		double offset = (double)self._offset;
+		if (indirect != null && self._aliased) {
+			encoding.endCompute();
+			var scratch = encoding.scratch();
+			encoding.commands().call("copyBufferToBuffer").ref(indirect.gpu).number(offset).ref(scratch).number(0.0).number(12.0).run();
+			source = scratch;
+			offset = 0.0;
+		}
+		var pass = encoding.computePass();
+		pass.call("setPipeline").ref(self._pipeline.compute).run();
+		pass.call("setBindGroup").number(0.0).ref(self._bind.create(encoding.device)).run();
+		if (source != null) {
+			pass.call("dispatchWorkgroupsIndirect").ref(source).number(offset).run();
+		} else {
+			pass.call("dispatchWorkgroups").number((double)(unsigned int)self._x).number((double)(unsigned int)self._y).number((double)(unsigned int)self._z).run();
+		}
+	}
+}
+
+class WebGpuCopyBuffer implements IWebGpuCommand {
+	private WebGpuBuffer _source;
+	private long long _sourceOffset;
+	private WebGpuBuffer _destination;
+	private long long _destinationOffset;
+	private long long _size;
+
+	public WebGpuCopyBuffer(WebGpuBuffer source, long long sourceOffset, WebGpuBuffer destination, long long destinationOffset, long long size) {
+		self._source = source;
+		self._sourceOffset = sourceOffset;
+		self._destination = destination;
+		self._destinationOffset = destinationOffset;
+		self._size = size;
+	}
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.endCompute();
+		encoding.commands().call("copyBufferToBuffer").ref(self._source.gpu).number((double)self._sourceOffset).ref(self._destination.gpu).number((double)self._destinationOffset).number((double)self._size).run();
+	}
+}
+
+class WebGpuCopyTexture implements IWebGpuCommand {
+	private WebGpuRegion _source;
+	private WebGpuRegion _destination;
+
+	public WebGpuCopyTexture(WebGpuRegion source, WebGpuRegion destination) {
+		self._source = source;
+		self._destination = destination;
+	}
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.endCompute();
+		var source = self._source;
+		encoding.commands().call("copyTextureToTexture").ref(source.target(0, 0)).ref(self._destination.target(0, 0)).ref(WebGpuRegion.extent(source.width, source.height, source.depth)).run();
+	}
+}
+
+/// A browser copies between a buffer and a texture in one command only when
+/// rows are 256 bytes apart or the copy is one row. Any other layout is
+/// copied a row at a time, which has no alignment rule.
+class WebGpuCopyTexels implements IWebGpuCommand {
+	private WebGpuBuffer _buffer;
+	private WebGpuRegion _region;
+	private long long _offset;
+	/// Zero for a single row, which needs no pitch.
+	private long long _bytesPerRow;
+	private long long _rowsPerImage;
+	private bool _rows;
+	private bool _toTexture;
+
+	public WebGpuCopyTexels(WebGpuBuffer buffer, WebGpuRegion region, long long offset, long long bytesPerRow, long long rowsPerImage, bool rows, bool toTexture) {
+		self._buffer = buffer;
+		self._region = region;
+		self._offset = offset;
+		self._bytesPerRow = bytesPerRow;
+		self._rowsPerImage = rowsPerImage;
+		self._rows = rows;
+		self._toTexture = toTexture;
+	}
+
+	private void copy(JSRef encoder, JSRef layout, JSRef target, JSRef extent) {
+		if (self._toTexture) {
+			encoder.call("copyBufferToTexture").ref(layout).ref(target).ref(extent).run();
+		} else {
+			encoder.call("copyTextureToBuffer").ref(target).ref(layout).ref(extent).run();
+		}
+	}
+
+	private JSRef layout(long long offset) {
+		var layout = JSRef.newObject();
+		layout.set("buffer", self._buffer.gpu);
+		layout.setNumber("offset", (double)offset);
+		return layout;
+	}
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.endCompute();
+		var encoder = encoding.commands();
+		var region = self._region;
+		if (!self._rows) {
+			var layout = self.layout(self._offset);
+			if (self._bytesPerRow != 0LL) {
+				layout.setNumber("bytesPerRow", (double)self._bytesPerRow);
+				layout.setNumber("rowsPerImage", (double)self._rowsPerImage);
+			}
+			self.copy(encoder, layout, region.target(0, 0), WebGpuRegion.extent(region.width, region.height, region.depth));
+			return;
+		}
+		var row = WebGpuRegion.extent(region.width, 1, 1);
+		for (int slice = 0; slice < region.depth; slice++) {
+			for (int line = 0; line < region.height; line++) {
+				long long offset = self._offset + ((long long)slice * self._rowsPerImage + (long long)line) * self._bytesPerRow;
+				self.copy(encoder, self.layout(offset), region.target(line, slice), row);
+			}
+		}
+	}
+}
+
+/// Fills each mip level from the one above with the box-filter pipeline.
+class WebGpuGenerateMipmaps implements IWebGpuCommand {
+	private WebGpuTexture _texture;
+
+	public WebGpuGenerateMipmaps(WebGpuTexture texture) { self._texture = texture; }
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.endCompute();
+		var texture = self._texture;
+		var device = encoding.device;
+		var gpu = texture.gpu;
+		var format = device.format(texture.format);
+		if (gpu == null || format == null || texture.mips <= 1) { return; }
+		bool volume = texture.dimension == GPU_DRIVER_TEXTURE_3D;
+		var pipeline = WebGpuMipmaps.pipeline(device, format, volume);
+		var layout = WebGpuMipmaps.layout(device, format, volume);
+		for (int level = 1; level < texture.mips; level++) {
+			int slices = texture.layers;
+			if (volume) {
+				slices = texture.layers >> level;
+				if (slices < 1) { slices = 1; }
+			}
+			for (int slice = 0; slice < slices; slice++) {
+				var view = JSRef.newObject();
+				view.setText("dimension", volume ? "3d" : "2d");
+				view.setNumber("baseMipLevel", (double)(level - 1));
+				view.setNumber("mipLevelCount", 1.0);
+				if (!volume) {
+					view.setNumber("baseArrayLayer", (double)slice);
+					view.setNumber("arrayLayerCount", 1.0);
+				}
+				var source = gpu.call("createView").ref(view).object();
+				var clear = JSRef.newObject();
+				clear.setNumber("r", 0.0);
+				clear.setNumber("g", 0.0);
+				clear.setNumber("b", 0.0);
+				clear.setNumber("a", 0.0);
+				var attachment = JSRef.newObject();
+				attachment.set("view", texture.attachmentView(slice, level));
+				attachment.setText("loadOp", "clear");
+				attachment.setText("storeOp", "store");
+				attachment.set("clearValue", clear);
+				if (volume) { attachment.setNumber("depthSlice", (double)slice); }
+				var attachments = JSRef.newArray();
+				attachments.setAt(0, attachment);
+				var passDescriptor = JSRef.newObject();
+				passDescriptor.set("colorAttachments", attachments);
+				var entry = JSRef.newObject();
+				entry.setNumber("binding", 0.0);
+				entry.set("resource", source);
+				var entries = JSRef.newArray();
+				entries.setAt(0, entry);
+				var group = JSRef.newObject();
+				group.set("layout", layout);
+				group.set("entries", entries);
+				var pass = encoding.commands().call("beginRenderPass").ref(passDescriptor).object();
+				pass.call("setPipeline").ref(pipeline).run();
+				pass.call("setBindGroup").number(0.0).ref(device.device.call("createBindGroup").ref(group).object()).run();
+				pass.call("draw").number(3.0).number(1.0).number(0.0).number((double)slice).run();
+				pass.call("end").run();
+			}
+		}
+	}
+}
+
+/// One color attachment of a pass, its handles resolved.
+class WebGpuColorTarget {
+	public WebGpuTexture texture;
+	public WebGpuTexture? resolve;
+	public int layer;
+	public int mip;
+	public int load;
+	public int store;
+	public double red;
+	public double green;
+	public double blue;
+	public double alpha;
+
+	public WebGpuColorTarget(WebGpuTexture texture, WebGpuTexture? resolve, GpuColorAttachmentSpec spec) {
+		self.texture = texture;
+		self.resolve = resolve;
+		self.layer = spec.layer;
+		self.mip = spec.mipLevel;
+		self.load = spec.load;
+		self.store = spec.store;
+		self.red = (double)spec.red;
+		self.green = (double)spec.green;
+		self.blue = (double)spec.blue;
+		self.alpha = (double)spec.alpha;
+	}
+}
+
+class WebGpuRenderBegin implements IWebGpuCommand {
+	private Vector<WebGpuColorTarget> _colors;
+	private WebGpuTexture? _depth;
+	private int _depthLoad;
+	private int _depthStore;
+	private int _stencilLoad;
+	private int _stencilStore;
+	private int _stencilClear;
+	private double _clearDepth;
+	private WebGpuOcclusionPool? _pool;
+
+	public WebGpuRenderBegin(Vector<WebGpuColorTarget> colors, WebGpuTexture? depth, GpuRenderPassSpec pass, double clearDepth, WebGpuOcclusionPool? pool) {
+		self._colors = colors;
+		self._depth = depth;
+		self._depthLoad = pass.depthLoad;
+		self._depthStore = pass.depthStore;
+		self._stencilLoad = pass.stencilLoad;
+		self._stencilStore = pass.stencilStore;
+		self._stencilClear = pass.clearStencil;
+		self._clearDepth = clearDepth;
+		self._pool = pool;
+	}
+
+	private static string loadOp(int load) { return load == GPU_DRIVER_LOAD_KEEP ? "load" : "clear"; }
+
+	private static string storeOp(int store) { return store == GPU_DRIVER_STORE_DISCARD ? "discard" : "store"; }
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.endCompute();
+		var attachments = JSRef.newArray();
+		for (int index = 0; index < self._colors.length; index++) {
+			var color = self._colors.get(index);
+			var clear = JSRef.newObject();
+			clear.setNumber("r", color.red);
+			clear.setNumber("g", color.green);
+			clear.setNumber("b", color.blue);
+			clear.setNumber("a", color.alpha);
+			var attachment = JSRef.newObject();
+			attachment.set("view", color.texture.attachmentView(color.layer, color.mip));
+			attachment.setText("loadOp", WebGpuRenderBegin.loadOp(color.load));
+			attachment.setText("storeOp", WebGpuRenderBegin.storeOp(color.store));
+			attachment.set("clearValue", clear);
+			if (color.texture.dimension == GPU_DRIVER_TEXTURE_3D) { attachment.setNumber("depthSlice", (double)color.layer); }
+			var resolve = color.resolve;
+			if (resolve != null) { attachment.set("resolveTarget", resolve.attachmentView(0, 0)); }
+			attachments.setAt(index, attachment);
+		}
+		var descriptor = JSRef.newObject();
+		descriptor.set("colorAttachments", attachments);
+		var depth = self._depth;
+		if (depth != null) {
+			var attachment = JSRef.newObject();
+			attachment.set("view", depth.depthView());
+			attachment.setText("depthLoadOp", WebGpuRenderBegin.loadOp(self._depthLoad));
+			attachment.setText("depthStoreOp", WebGpuRenderBegin.storeOp(self._depthStore));
+			attachment.setNumber("depthClearValue", self._clearDepth);
+			if (depth.stencil) {
+				attachment.setText("stencilLoadOp", WebGpuRenderBegin.loadOp(self._stencilLoad));
+				attachment.setText("stencilStoreOp", WebGpuRenderBegin.storeOp(self._stencilStore));
+				attachment.setNumber("stencilClearValue", (double)(unsigned int)self._stencilClear);
+			}
+			descriptor.set("depthStencilAttachment", attachment);
+		}
+		var pool = self._pool;
+		encoding.queryPool = pool;
+		if (pool != null) { descriptor.set("occlusionQuerySet", pool.querySet); }
+		encoding.render = encoding.commands().call("beginRenderPass").ref(descriptor).object();
+		encoding.indexFormat = null;
+	}
+}
+
+/// Ends the pass and resolves its occlusion runs: each packs the first slot
+/// in the low 16 bits and the count in the high 16.
+class WebGpuRenderEnd implements IWebGpuCommand {
+	private Vector<int> _runs;
+
+	public WebGpuRenderEnd(Vector<int> runs) { self._runs = runs; }
+
+	public void encode(WebGpuEncoding encoding) {
+		var pass = encoding.render;
+		if (pass != null) { pass.call("end").run(); }
+		encoding.render = null;
+		if (!self._runs.isEmpty()) { encoding.resolveOcclusions(self._runs); }
+		encoding.queryPool = null;
+	}
+}
+
+class WebGpuSetViewport implements IWebGpuCommand {
+	private double _x;
+	private double _y;
+	private double _width;
+	private double _height;
+	private double _minDepth;
+	private double _maxDepth;
+
+	public WebGpuSetViewport(float x, float y, float width, float height, float minDepth, float maxDepth) {
+		self._x = (double)x;
+		self._y = (double)y;
+		self._width = (double)width;
+		self._height = (double)height;
+		self._minDepth = (double)minDepth;
+		self._maxDepth = (double)maxDepth;
+	}
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.renderPass().call("setViewport").number(self._x).number(self._y).number(self._width).number(self._height).number(self._minDepth).number(self._maxDepth).run();
+	}
+}
+
+class WebGpuSetScissor implements IWebGpuCommand {
+	private int _x;
+	private int _y;
+	private int _width;
+	private int _height;
+
+	public WebGpuSetScissor(int x, int y, int width, int height) {
+		self._x = x;
+		self._y = y;
+		self._width = width;
+		self._height = height;
+	}
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.renderPass().call("setScissorRect").number((double)(unsigned int)self._x).number((double)(unsigned int)self._y).number((double)(unsigned int)self._width).number((double)(unsigned int)self._height).run();
+	}
+}
+
+/// WebGPU has one stencil reference for both faces: the front one.
+class WebGpuSetStencilReference implements IWebGpuCommand {
+	private unsigned int _reference;
+
+	public WebGpuSetStencilReference(unsigned int reference) { self._reference = reference; }
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.renderPass().call("setStencilReference").number((double)self._reference).run();
+	}
+}
+
+class WebGpuSetBlendConstant implements IWebGpuCommand {
+	private double _red;
+	private double _green;
+	private double _blue;
+	private double _alpha;
+
+	public WebGpuSetBlendConstant(float red, float green, float blue, float alpha) {
+		self._red = (double)red;
+		self._green = (double)green;
+		self._blue = (double)blue;
+		self._alpha = (double)alpha;
+	}
+
+	public void encode(WebGpuEncoding encoding) {
+		var color = JSRef.newObject();
+		color.setNumber("r", self._red);
+		color.setNumber("g", self._green);
+		color.setNumber("b", self._blue);
+		color.setNumber("a", self._alpha);
+		encoding.renderPass().call("setBlendConstant").ref(color).run();
+	}
+}
+
+class WebGpuSetVertexBuffer implements IWebGpuCommand {
+	private int _index;
+	private WebGpuBuffer _buffer;
+	private long long _offset;
+
+	public WebGpuSetVertexBuffer(int index, WebGpuBuffer buffer, long long offset) {
+		self._index = index;
+		self._buffer = buffer;
+		self._offset = offset;
+	}
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.renderPass().call("setVertexBuffer").number((double)self._index).ref(self._buffer.gpu).number((double)self._offset).run();
+	}
+}
+
+class WebGpuSetIndexBuffer implements IWebGpuCommand {
+	private WebGpuBuffer _buffer;
+	private string _format;
+	private long long _offset;
+
+	public WebGpuSetIndexBuffer(WebGpuBuffer buffer, int format, long long offset) {
+		self._buffer = buffer;
+		self._format = format == GPU_DRIVER_INDEX_UINT16 ? "uint16" : "uint32";
+		self._offset = offset;
+	}
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.indexFormat = self._format;
+		encoding.renderPass().call("setIndexBuffer").ref(self._buffer.gpu).text(self._format).number((double)self._offset).run();
+	}
+}
+
+/// How a draw takes its arguments.
+enum WebGpuDrawMode {
+	WEBGPU_DRAW_DIRECT = 0,
+	WEBGPU_DRAW_INDEXED = 1,
+	WEBGPU_DRAW_INDIRECT = 2,
+	WEBGPU_DRAW_INDEXED_INDIRECT = 3
+};
+
+/// A draw. Direct draws use the arguments in call order; indirect ones read
+/// `count` draws from `indirect`, `stride` bytes apart from `offset`.
+class WebGpuDraw implements IWebGpuCommand {
+	private WebGpuPipeline _pipeline;
+	private WebGpuBindRecipe? _first;
+	private WebGpuBindRecipe? _second;
+	private WebGpuDrawMode _mode;
+	private int _count = 0;
+	private int _instances = 0;
+	private int _firstElement = 0;
+	private int _baseVertex = 0;
+	private int _firstInstance = 0;
+	private WebGpuBuffer? _indirect = null;
+	private long long _offset = 0LL;
+	private int _stride = 0;
+
+	public WebGpuDraw(WebGpuPipeline pipeline, WebGpuBindRecipe? first, WebGpuBindRecipe? second, WebGpuDrawMode mode) {
+		self._pipeline = pipeline;
+		self._first = first;
+		self._second = second;
+		self._mode = mode;
+	}
+
+	public void direct(int count, int instances, int firstElement, int baseVertex, int firstInstance) {
+		self._count = count;
+		self._instances = instances;
+		self._firstElement = firstElement;
+		self._baseVertex = baseVertex;
+		self._firstInstance = firstInstance;
+	}
+
+	public void indirect(WebGpuBuffer buffer, long long offset, int count, int stride) {
+		self._indirect = buffer;
+		self._offset = offset;
+		self._count = count;
+		self._stride = stride;
+	}
+
+	private static double unsigned32(int value) { return (double)(unsigned int)value; }
+
+	public void encode(WebGpuEncoding encoding) {
+		var pass = encoding.renderPass();
+		var pipeline = self._pipeline;
+		bool indexed = self._mode == WEBGPU_DRAW_INDEXED || self._mode == WEBGPU_DRAW_INDEXED_INDIRECT;
+		pass.call("setPipeline").ref(pipeline.variant(pipeline.strip && indexed ? encoding.indexFormat : null)).run();
+		var first = self._first;
+		pass.call("setBindGroup").number(0.0).ref(first != null ? first.create(encoding.device) : pipeline.empty.get(0)).run();
+		if (pipeline.groupCount == 2) {
+			var second = self._second;
+			pass.call("setBindGroup").number(1.0).ref(second != null ? second.create(encoding.device) : pipeline.empty.get(1)).run();
+		}
+		if (self._mode == WEBGPU_DRAW_DIRECT) {
+			pass.call("draw").number(WebGpuDraw.unsigned32(self._count)).number(WebGpuDraw.unsigned32(self._instances)).number(WebGpuDraw.unsigned32(self._firstElement)).number(WebGpuDraw.unsigned32(self._firstInstance)).run();
+			return;
+		}
+		if (self._mode == WEBGPU_DRAW_INDEXED) {
+			pass.call("drawIndexed").number(WebGpuDraw.unsigned32(self._count)).number(WebGpuDraw.unsigned32(self._instances)).number(WebGpuDraw.unsigned32(self._firstElement)).number((double)self._baseVertex).number(WebGpuDraw.unsigned32(self._firstInstance)).run();
+			return;
+		}
+		var buffer = self._indirect;
+		if (buffer == null) { return; }
+		string method = indexed ? "drawIndexedIndirect" : "drawIndirect";
+		for (int index = 0; index < self._count; index++) {
+			double offset = (double)(self._offset + (long long)index * (long long)(unsigned int)self._stride);
+			pass.call(method).ref(buffer.gpu).number(offset).run();
+		}
+	}
+}
+
+/// Zeroes occlusion slots in the host's copy, in order with the pass
+/// results the fence copies.
+class WebGpuOcclusionReset implements IWebGpuCommand {
+	private WebGpuOcclusionPool _pool;
+	private long long _begin;
+	private long long _end;
+
+	public WebGpuOcclusionReset(WebGpuOcclusionPool pool, long long begin, long long end) {
+		self._pool = pool;
+		self._begin = begin;
+		self._end = end;
+	}
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.downloads.push(WebGpuDownload(null, self._pool, null, self._begin, self._begin, self._end, 0LL));
+	}
+}
+
+class WebGpuOcclusionBegin implements IWebGpuCommand {
+	private int _slot;
+
+	public WebGpuOcclusionBegin(int slot) { self._slot = slot; }
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.renderPass().call("beginOcclusionQuery").number((double)self._slot).run();
+	}
+}
+
+class WebGpuOcclusionEnd implements IWebGpuCommand {
+	public WebGpuOcclusionEnd() {}
+
+	public void encode(WebGpuEncoding encoding) {
+		encoding.renderPass().call("endOcclusionQuery").run();
+	}
+}
+
+/// What a batch knows about one mirrored buffer it uses: the range its
+/// commands write, read back after them unless the caller named the range.
+class WebGpuBufferUse {
+	public WebGpuBuffer buffer;
+	public long long begin = 0x7FFFFFFFFFFFFFFFLL;
+	public long long end = 0LL;
+	/// Set by `noteReadbackRange`: the caller's ranges replace the automatic one.
+	public bool explicit = false;
+	public bool linked = false;
+
+	public WebGpuBufferUse(WebGpuBuffer buffer) { self.buffer = buffer; }
+}
+
+/// One resource of a call after validation.
+class WebGpuBindItem {
+	public bool pixel = false;
+	public int kind = 0;
+	public int slot = 0;
+	public WebGpuBuffer? buffer = null;
+	public WebGpuTexture? texture = null;
+	public WebGpuSampler? sampler = null;
+	public long long offset = 0LL;
+	public long long size = 0LL;
+
+	public WebGpuBindItem() {}
+}
+
+/// Commands recorded for one submission.
+class WebGpuBatch {
+	public WebGpuDevice device;
+
+	private class long long _serials = 0LL;
+	private long long _serial;
+	private Vector<IWebGpuCommand> _commands = [];
+	private Map<int, WebGpuBufferUse> _uses = {};
+	private Vector<WebGpuBufferUse> _used = [];
+	private Vector<WebGpuBufferUse> _writes = [];
+	private Vector<WebGpuLifetime> _held = [];
+	private Vector<JSRef> _chunks = [];
+	private JSRef? _chunk = null;
+	private Vector<JSRef> _dedicated = [];
+	private Vector<WebGpuDownload> _readbacks = [];
+	private int _uniformCursor = WEBGPU_UNIFORM_CHUNK;
+	private Vector<unsigned int> _queryBits = [];
+	private int _queryWords = 0;
+	private Vector<WebGpuBindItem> _items = [];
+
+	public WebGpuBatch(WebGpuDevice device) {
+		self.device = device;
+		WebGpuBatch._serials = WebGpuBatch._serials + 1LL;
+		self._serial = WebGpuBatch._serials;
+		for (int word = 0; word < WEBGPU_QUERY_WORDS; word++) { self._queryBits.push(0u); }
+		for (int index = 0; index < GPU_DRIVER_MAX_CALL_RESOURCES; index++) { self._items.push(WebGpuBindItem()); }
+	}
+
+	public static WebGpuBatch begin(WebGpuDevice device) {
+		device.requireAlive(GPU_DRIVER_DEVICE_LOST);
+		return WebGpuBatch(device);
+	}
+
+	/// Keeps a resource alive until the batch is discarded or its work is
+	/// done, whenever the caller destroys it.
+	public void hold(WebGpuLifetime lifetime) {
+		if (lifetime.heldBy == self._serial) { return; }
+		lifetime.heldBy = self._serial;
+		lifetime.hold();
+		self._held.push(lifetime);
+	}
+
+	/// Records that the batch uses `buffer` and writes `[begin, end)` of it.
+	/// Device-only buffers need a hold and nothing else.
+	public WebGpuBufferUse? use(WebGpuBuffer buffer, long long begin, long long end) {
+		if (buffer.mirror == null) {
+			self.hold(buffer.lifetime);
+			return null;
+		}
+		WebGpuBufferUse? found = self._uses.has(buffer.handle) ? self._uses.get(buffer.handle) : null;
+		var use = found;
+		if (use == null || use.buffer != buffer) {
+			self.hold(buffer.lifetime);
+			use = WebGpuBufferUse(buffer);
+			self._uses.put(buffer.handle, use);
+			self._used.push(use);
+		}
+		if (end > begin && !use.explicit) {
+			if (!use.linked) {
+				use.linked = true;
+				self._writes.push(use);
+			}
+			if (begin < use.begin) { use.begin = begin; }
+			if (end > use.end) { use.end = end; }
+		}
+		return use;
+	}
+
+	/// Reads back exactly `[begin, end)` of a mirrored buffer. Only the GPU
+	/// copy is widened to whole words; the mirror never receives the
+	/// neighboring bytes of the first or last word.
+	public void readback(WebGpuBuffer buffer, long long begin, long long end) {
+		var use = self.use(buffer, 0LL, 0LL);
+		if (use != null) { use.explicit = true; }
+		long long offset = begin & ~3LL;
+		long long length = end > begin ? WebGpuNames.wordSize(end) - offset : 0LL;
+		if (length == 0LL) { return; }
+		self._readbacks.push(WebGpuDownload(buffer, null, null, offset, begin, end, length));
+	}
+
+	/// `batch_note_readback_range`. Even an empty range suppresses the
+	/// automatic readback.
+	public void noteReadbackRange(WebGpuBuffer buffer, long long offset, long long size) {
+		if (buffer.mirror == null || offset > buffer.size) { return; }
+		long long length = size > buffer.size - offset ? buffer.size - offset : size;
+		self.readback(buffer, offset, offset + length);
+	}
+
+	public void record(IWebGpuCommand command) { self._commands.push(command); }
+
+	// Calls
+
+	/// Checks every resource of a call before the call takes uniform space,
+	/// so a refused call leaves the batch as it was.
+	private int validate(WebGpuPipeline pipeline, GpuCallArguments arguments, WebGpuBuffer? indirect, IWebGpuObjects objects, Vector<bool> aliased) {
+		int capacity = 2 * GPU_DRIVER_MAX_BINDING_SLOTS;
+		if (arguments.count() > capacity) {
+			throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, f"WebGPU: a call binds {arguments.count()} resources; at most {capacity} exist");
+		}
+		int primaryEntries = 0;
+		int pixelEntries = 0;
+		int items = 0;
+		for (int index = 0; index < arguments.count(); index++) {
+			var resource = arguments.resource(index);
+			bool pixel = resource.stage == GPU_DRIVER_STAGE_PIXEL;
+			var stagePixel = pipeline.pixel;
+			if (pixel && stagePixel == null) { continue; }
+			var stage = pixel && stagePixel != null ? stagePixel : pipeline.primary;
+			if (resource.stage != stage.stage || resource.slot < 0 || resource.slot >= GPU_DRIVER_MAX_BINDING_SLOTS) { continue; }
+			int kind = stage.slots.get(resource.slot);
+			if (kind == 0 || kind == GPU_DRIVER_BINDING_UNIFORM_BLOCK) { continue; }
+			int width = WebGpuStageLayout.bindingWidth(kind);
+			int entries = pixel ? pixelEntries : primaryEntries;
+			if (entries > GPU_DRIVER_MAX_BINDING_SLOTS - width) {
+				throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, "WebGPU: too many resources in one shader stage");
+			}
+			if (pixel) { pixelEntries += width; } else { primaryEntries += width; }
+			var item = self._items.get(items);
+			item.pixel = pixel;
+			item.kind = kind;
+			item.slot = resource.slot;
+			item.buffer = null;
+			item.texture = null;
+			item.sampler = objects.findSampler(resource.sampler);
+			item.offset = resource.offset;
+			item.size = resource.size;
+			if (kind == GPU_DRIVER_BINDING_BUFFER || kind == WEBGPU_WRITABLE_BUFFER) {
+				var buffer = objects.findBuffer(resource.buffer);
+				if (buffer == null || resource.offset < 0LL || resource.offset > buffer.size || resource.size > buffer.size - resource.offset) {
+					throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, f"WebGPU: binding {resource.slot} exceeds its buffer");
+				}
+				if (resource.size == 0LL) { item.size = buffer.size - resource.offset; }
+				long long mask = (long long)self.device.alignmentMask;
+				if ((resource.offset & mask) != 0LL) {
+					throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, f"WebGPU: a buffer binds at a multiple of {mask + 1LL} bytes; slot {resource.slot} is bound at byte {resource.offset}");
+				}
+				if (indirect != null && buffer == indirect && kind == WEBGPU_WRITABLE_BUFFER) { aliased.set(0, true); }
+				item.buffer = buffer;
+			} else if (kind == GPU_DRIVER_BINDING_SAMPLER) {
+				if (item.sampler == null) { throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, f"WebGPU: binding {resource.slot} has no resource"); }
+			} else {
+				item.texture = objects.findTexture(resource.texture);
+				if (item.texture == null) { throw GpuFailure.raise(GPU_DRIVER_INVALID_ARGUMENT, f"WebGPU: binding {resource.slot} has no resource"); }
+			}
+			items++;
+		}
+		return items;
+	}
+
+	/// Writes a stage's uniform block into this batch's chunk, or into a
+	/// buffer of its own when it is larger than a chunk, and binds it.
+	private void placeUniform(WebGpuStageLayout layout, Span<const unsigned char> image, WebGpuBindRecipe recipe) {
+		int bytes = layout.uniformBytes;
+		if (bytes == 0) { return; }
+		int offset = 0;
+		JSRef? buffer = self._chunk;
+		if (bytes > WEBGPU_UNIFORM_CHUNK) {
+			var dedicated = self.device.createBuffer("btrc uniform block", (double)bytes, WEBGPU_BUFFER_STORAGE | WEBGPU_BUFFER_COPY_DST);
+			self._dedicated.push(dedicated);
+			buffer = dedicated;
+		} else {
+			if (buffer == null || self._uniformCursor > WEBGPU_UNIFORM_CHUNK - bytes) {
+				var chunk = self.device.takeUniformChunk((double)WEBGPU_UNIFORM_CHUNK);
+				self._chunk = chunk;
+				self._chunks.push(chunk);
+				buffer = chunk;
+			} else {
+				offset = self._uniformCursor;
+			}
+			self._uniformCursor = offset + layout.uniformStride;
+		}
+		if (buffer == null) { return; }
+		var queue = self.device.queue;
+		if (bytes == layout.uniformSize && (int)image.length >= bytes) {
+			queue.call("writeBuffer").ref(buffer).number((double)offset).view(JS_UINT8, image.slice((size_t)0, (size_t)bytes)).run();
+		} else {
+			var padded = layout.padded;
+			if (padded == null) {
+				padded = Bytes.zeros(bytes);
+				layout.padded = padded;
+			}
+			int copied = layout.uniformSize < (int)image.length ? layout.uniformSize : (int)image.length;
+			if (copied > 0) { padded.asSpan().slice((size_t)0, (size_t)copied).copyFrom(image.slice((size_t)0, (size_t)copied)); }
+			queue.call("writeBuffer").ref(buffer).number((double)offset).view(JS_UINT8, padded.asConstSpan()).run();
+		}
+		var entry = WebGpuBindEntry(layout.uniformSlot);
+		entry.buffer = buffer;
+		entry.offset = (long long)offset;
+		entry.size = (long long)bytes;
+		recipe.entries.push(entry);
+	}
+
+	/// Records the uses and holds of validated items and builds each stage's
+	/// bind group recipe.
+	private void bind(WebGpuBindItem item, WebGpuBindRecipe recipe) {
+		var buffer = item.buffer;
+		var texture = item.texture;
+		var sampler = item.sampler;
+		if (buffer != null) {
+			bool writable = item.kind == WEBGPU_WRITABLE_BUFFER;
+			self.use(buffer, item.offset, item.offset + (writable ? item.size : 0LL));
+			var entry = WebGpuBindEntry(item.slot);
+			entry.buffer = buffer.gpu;
+			entry.offset = item.offset;
+			entry.size = WebGpuNames.wordSize(item.size);
+			recipe.entries.push(entry);
+			return;
+		}
+		if (item.kind == GPU_DRIVER_BINDING_SAMPLER) {
+			var entry = WebGpuBindEntry(item.slot);
+			entry.resource = sampler?.gpu;
+			recipe.entries.push(entry);
+			return;
+		}
+		if (texture == null) { return; }
+		self.hold(texture.lifetime);
+		var view = WebGpuBindEntry(item.slot);
+		view.texture = texture;
+		view.storage = item.kind == GPU_DRIVER_BINDING_STORAGE_TEXTURE;
+		recipe.entries.push(view);
+		if (WebGpuStageLayout.bindingWidth(item.kind) == 2) {
+			var entry = WebGpuBindEntry(item.slot + 1);
+			if (sampler != null) {
+				entry.resource = sampler.gpu;
+			} else {
+				entry.resource = item.kind == WEBGPU_FILTERED_TEXTURE ? self.device.linear : self.device.nearest;
+			}
+			recipe.entries.push(entry);
+		}
+	}
+
+	/// Validates and binds a call's resources and uniform blocks. Returns
+	/// whether a writable binding aliases `indirect`.
+	private bool pack(WebGpuPipeline pipeline, GpuCallArguments arguments, WebGpuBuffer? indirect, IWebGpuObjects objects, WebGpuBindRecipe first, WebGpuBindRecipe? second) {
+		Vector<bool> aliased = [];
+		aliased.push(false);
+		int items = self.validate(pipeline, arguments, indirect, objects, aliased);
+		// The uniform entry comes first, as the layout lists it in slot order.
+		self.placeUniform(pipeline.primary, arguments.uniforms(0), first);
+		var pixel = pipeline.pixel;
+		if (pixel != null && second != null && pixel.uniformBytes != 0) { self.placeUniform(pixel, arguments.uniforms(1), second); }
+		for (int index = 0; index < items; index++) {
+			var item = self._items.get(index);
+			if (item.pixel) {
+				if (second != null) { self.bind(item, second); }
+			} else {
+				self.bind(item, first);
+			}
+		}
+		return aliased.get(0);
+	}
+
+	public void dispatch(WebGpuPipeline pipeline, GpuCallArguments arguments, IWebGpuObjects objects, int x, int y, int z) {
+		var recipe = WebGpuBindRecipe(pipeline.primary);
+		self.pack(pipeline, arguments, null, objects, recipe, null);
+		self.record(WebGpuDispatch(pipeline, recipe, x, y, z, null, 0LL, false));
+	}
+
+	public void dispatchIndirect(WebGpuPipeline pipeline, GpuCallArguments arguments, IWebGpuObjects objects, WebGpuBuffer indirect, long long offset) {
+		var recipe = WebGpuBindRecipe(pipeline.primary);
+		bool aliased = self.pack(pipeline, arguments, indirect, objects, recipe, null);
+		self.use(indirect, 0LL, 0LL);
+		self.record(WebGpuDispatch(pipeline, recipe, 0, 0, 0, indirect, offset, aliased));
+	}
+
+	/// A draw's command with its bind groups. A group whose stage binds
+	/// nothing uses the pipeline's empty group instead.
+	public WebGpuDraw draw(WebGpuPipeline pipeline, GpuCallArguments arguments, IWebGpuObjects objects, WebGpuDrawMode mode) {
+		var first = WebGpuBindRecipe(pipeline.primary);
+		WebGpuBindRecipe? second = null;
+		var pixel = pipeline.pixel;
+		if (pixel != null) { second = WebGpuBindRecipe(pixel); }
+		self.pack(pipeline, arguments, null, objects, first, second);
+		WebGpuBindRecipe? firstGroup = pipeline.empty.get(0) != null ? null : first;
+		WebGpuBindRecipe? secondGroup = pipeline.groupCount == 2 && pipeline.empty.get(1) == null ? second : null;
+		var command = WebGpuDraw(pipeline, firstGroup, secondGroup, mode);
+		self.record(command);
+		return command;
+	}
+
+	// Copies
+
+	public void copyBuffer(WebGpuBuffer source, long long sourceOffset, WebGpuBuffer destination, long long destinationOffset, long long size) {
+		// A partial word may include padding only when both logical buffers
+		// end there. The mirror still records exactly the caller's bytes.
+		long long whole = size;
+		if (size <= source.size && sourceOffset == source.size - size && size <= destination.size && destinationOffset == destination.size - size) {
+			whole = WebGpuNames.wordSize(size);
+		}
+		if (((sourceOffset | destinationOffset | whole) & 3LL) != 0LL) {
+			throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, f"WebGPU: a buffer copy moves whole 4-byte words; this one copies {size} bytes from byte {sourceOffset} to byte {destinationOffset}");
+		}
+		self.use(source, 0LL, 0LL);
+		self.use(destination, destinationOffset, destinationOffset + size);
+		self.record(WebGpuCopyBuffer(source, sourceOffset, destination, destinationOffset, whole));
+	}
+
+	public void copyTexture(WebGpuRegion source, WebGpuRegion destination) {
+		self.hold(source.texture.lifetime);
+		self.hold(destination.texture.lifetime);
+		self.record(WebGpuCopyTexture(source, destination));
+	}
+
+	/// A single row needs no pitch. Otherwise WebGPU wants a 256-byte pitch
+	/// for one copy, and the encoder splits other layouts into rows. A
+	/// download marks exactly the bytes written in the last row, which the
+	/// texel size of the copied aspect gives.
+	public void copyTexels(WebGpuBuffer buffer, GpuTexelLayout layout, WebGpuRegion region, bool upload) {
+		bool single = region.height == 1 && region.depth == 1;
+		bool rows = !single && (layout.bytesPerRow & 255) != 0;
+		long long bytesPerRow = (long long)(unsigned int)layout.bytesPerRow;
+		long long rowsPerImage = (long long)(unsigned int)layout.rowsPerImage;
+		self.hold(region.texture.lifetime);
+		if (upload) {
+			self.use(buffer, 0LL, 0LL);
+		} else {
+			long long last = (long long)(region.depth - 1) * rowsPerImage + (long long)(region.height - 1);
+			long long end = layout.offset + last * bytesPerRow + (long long)region.width * (long long)region.texelSize();
+			self.use(buffer, layout.offset, end);
+		}
+		self.record(WebGpuCopyTexels(buffer, region, layout.offset, single ? 0LL : bytesPerRow, rowsPerImage, rows, upload));
+	}
+
+	public void generateMipmaps(WebGpuTexture texture) {
+		self.hold(texture.lifetime);
+		self.record(WebGpuGenerateMipmaps(texture));
+	}
+
+	// Render passes
+
+	public void renderBegin(Vector<WebGpuColorTarget> colors, WebGpuTexture? depth, GpuRenderPassSpec pass, WebGpuOcclusionPool? pool) {
+		for color in colors {
+			self.hold(color.texture.lifetime);
+			var resolve = color.resolve;
+			if (resolve != null) { self.hold(resolve.lifetime); }
+		}
+		if (depth != null) { self.hold(depth.lifetime); }
+		if (pool != null) { self.hold(pool.lifetime); }
+		double clearDepth = (double)pass.clearDepth;
+		if (clearDepth < 0.0) { clearDepth = 0.0; }
+		if (clearDepth > 1.0) { clearDepth = 1.0; }
+		self.record(WebGpuRenderBegin(colors, depth, pass, clearDepth, pool));
+	}
+
+	/// Ends the pass and turns the occlusion slots it marked into runs:
+	/// empty words skip 32 slots, and a run stays open across a word boundary.
+	public void renderEnd() {
+		Vector<int> runs = [];
+		if (self._queryWords > 0) {
+			int slot = 0;
+			int first = WEBGPU_QUERY_LIMIT;
+			for (int index = 0; index < self._queryWords; index++) {
+				unsigned int word = self._queryBits.get(index);
+				int end = slot + 32;
+				for (int bit = 0; bit < 32; bit++) {
+					if (word == 0u && first == WEBGPU_QUERY_LIMIT) { break; }
+					if ((word & 1u) != 0u) {
+						if (first == WEBGPU_QUERY_LIMIT) { first = slot; }
+					} else if (first != WEBGPU_QUERY_LIMIT) {
+						runs.push(first | ((slot - first) << 16));
+						first = WEBGPU_QUERY_LIMIT;
+					}
+					word = word >> 1;
+					slot++;
+				}
+				slot = end;
+			}
+			if (first != WEBGPU_QUERY_LIMIT) { runs.push(first | ((slot - first) << 16)); }
+			for (int index = 0; index < self._queryWords; index++) { self._queryBits.set(index, 0u); }
+			self._queryWords = 0;
+		}
+		self.record(WebGpuRenderEnd(runs));
+	}
+
+	public void occlusionReset(WebGpuOcclusionPool pool, int first, int count) {
+		pool.requireRange(self.device, first, count);
+		self.hold(pool.lifetime);
+		self.record(WebGpuOcclusionReset(pool, (long long)first * 8LL, (long long)(first + count) * 8LL));
+	}
+
+	/// WebGPU occlusion queries are boolean, zero or not, whatever `precise` asks.
+	public void occlusionBegin(WebGpuOcclusionPool pool, int slot) {
+		pool.requireRange(self.device, slot, 1);
+		int index = slot >> 5;
+		self._queryBits.set(index, self._queryBits.get(index) | (1u << (slot & 31)));
+		if (index >= self._queryWords) { self._queryWords = index + 1; }
+		self.record(WebGpuOcclusionBegin(slot));
+	}
+
+	public void occlusionEnd(WebGpuOcclusionPool pool, int slot) {
+		pool.requireRange(self.device, slot, 1);
+		self.record(WebGpuOcclusionEnd());
+	}
+
+	// Submission
+
+	/// Returns what the batch held and pooled, once it is discarded or done.
+	public void recycle() {
+		for lifetime in self._held { lifetime.unhold(); }
+		self._held.clear();
+		for chunk in self._chunks { self.device.returnUniformChunk(chunk); }
+		for buffer in self._dedicated { WebGpuAsync.destroy(buffer); }
+		self._chunks.clear();
+		self._dedicated.clear();
+		self._chunk = null;
+		self._commands.clear();
+	}
+
+	/// The automatic readbacks: the range each mirrored buffer's commands
+	/// wrote, up to its readback limit at this moment. A buffer destroyed
+	/// since it was recorded has no mirror and gets none.
+	private void prepareReadbacks() {
+		int index = self._writes.length - 1;
+		while (index >= 0) {
+			var use = self._writes.get(index);
+			index--;
+			var buffer = use.buffer;
+			if (use.explicit || buffer.mirror == null) { continue; }
+			long long end = use.end < buffer.readbackLimit ? use.end : buffer.readbackLimit;
+			if (end > use.begin) { self.readback(buffer, use.begin, end); }
+		}
+		self._writes.clear();
+	}
+
+	/// Sends the host's changes first, then the commands, then copies the
+	/// written ranges of the mirrored buffers to staging. Returns what the
+	/// fence copies back.
+	private Vector<WebGpuDownload> encode() {
+		var encoding = WebGpuEncoding(self.device);
+		for use in self._used { use.buffer.flush(); }
+		for command in self._commands { command.encode(encoding); }
+		encoding.endCompute();
+		for download in self._readbacks {
+			var buffer = download.buffer;
+			if (buffer == null || buffer.mirror == null) { continue; }
+			var staging = self.device.takeStaging(download.length);
+			download.staging = staging;
+			encoding.commands().call("copyBufferToBuffer").ref(buffer.gpu).number((double)download.offset).ref(staging.buffer).number(0.0).number((double)download.length).run();
+			encoding.downloads.push(download);
+		}
+		encoding.submit();
+		return encoding.downloads;
+	}
+
+	/// Encodes and submits the batch. The fence settles when the batch's
+	/// work, its error scopes and its readback maps all have.
+	public WebGpuFence submit() {
+		self.prepareReadbacks();
+		var lost = self.device.lost();
+		if (lost != null) {
+			self.recycle();
+			throw GpuFailure.raise(GPU_DRIVER_DEVICE_LOST, lost);
+		}
+		var gpu = self.device.device;
+		gpu.call("pushErrorScope").text("validation").run();
+		gpu.call("pushErrorScope").text("out-of-memory").run();
+		gpu.call("pushErrorScope").text("internal").run();
+		Vector<WebGpuDownload> downloads = [];
+		string? thrown = null;
+		try {
+			downloads = self.encode();
+		} catch (string error) {
+			thrown = error;
+		}
+		var waits = JSRef.newArray();
+		waits.setAt(0, gpu.call("popErrorScope").tryValue());
+		waits.setAt(1, gpu.call("popErrorScope").tryValue());
+		waits.setAt(2, gpu.call("popErrorScope").tryValue());
+		waits.setAt(3, self.device.queue.call("onSubmittedWorkDone").tryValue());
+		int at = 4;
+		for download in downloads {
+			var staging = download.staging;
+			if (staging == null) { continue; }
+			waits.setAt(at, staging.buffer.call("mapAsync").number((double)WEBGPU_MAP_READ).number(0.0).number((double)download.length).tryValue());
+			at++;
+		}
+		var fence = WebGpuFence(self, downloads, thrown);
+		fence.start(WebGpuAsync.allSettled(waits));
+		return fence;
+	}
+}
+
+/// The completion of one submitted batch.
+class WebGpuFence implements IJSReceiver {
+	public GpuDriverFenceState state = GPU_DRIVER_FENCE_PENDING;
+	public GpuDriverStatus status = GPU_DRIVER_OK;
+	public string message = "";
+
+	private WebGpuBatch _batch;
+	private WebGpuDevice _device;
+	private Vector<WebGpuDownload> _downloads;
+	private string? _thrown;
+	private long long _serial = 0LL;
+	private int _channel = 0;
+
+	public WebGpuFence(WebGpuBatch batch, Vector<WebGpuDownload> downloads, string? thrown) {
+		self._batch = batch;
+		self._device = batch.device;
+		self._downloads = downloads;
+		self._thrown = thrown;
+	}
+
+	/// Counts the batch in flight and listens for `settled`, the
+	/// `allSettled` of its scopes, its work and its maps.
+	public void start(JSRef settled) {
+		self._serial = self._device.beginWork();
+		self._channel = JSHost.open(self);
+		JSHost.settle(settled, self._channel);
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		if (self.state != GPU_DRIVER_FENCE_PENDING) { return JS_HANDLED; }
+		JSHost.close(self._channel);
+		self._channel = 0;
+		self.settle(kind == JS_FULFILLED ? value : null);
+		return JS_WAKE;
+	}
+
+	/// Copies the readbacks into the mirrors and sets the state. The first
+	/// failure wins: a throw while encoding, then the internal, out-of-memory
+	/// and validation scopes, then an error raised outside any batch; a lost
+	/// device overrides them all.
+	private void settle(JSRef? results) {
+		var device = self._device;
+		bool failed = false;
+		var status = GPU_DRIVER_OK;
+		string message = "";
+		var thrown = self._thrown;
+		if (thrown != null) {
+			failed = true;
+			status = GPU_DRIVER_INTERNAL;
+			message = f"WebGPU: {thrown}";
+		}
+		if (results == null && !failed) {
+			failed = true;
+			status = GPU_DRIVER_INTERNAL;
+			message = "WebGPU: the browser did not report the batch's completion";
+		}
+		for (int index = 0; index < 3 && results != null; index++) {
+			var error = WebGpuAsync.outcome(results, index).value;
+			if (error != null && !failed) {
+				failed = true;
+				status = WebGpuAsync.status(error);
+				message = f"WebGPU: {WebGpuAsync.reason(error)}";
+			}
+		}
+		if (!failed && device.takePending()) {
+			failed = true;
+			status = device.pendingStatus();
+			message = device.pendingMessage();
+		}
+		var lost = device.lost();
+		if (lost != null) {
+			failed = true;
+			status = GPU_DRIVER_DEVICE_LOST;
+			message = lost;
+		}
+		int at = 4;
+		for download in self._downloads {
+			var mirror = download.mirror();
+			var staging = download.staging;
+			if (staging == null) {
+				if (!failed && mirror != null) { mirror.fill(0, (int)download.begin, (int)(download.end - download.begin)); }
+				continue;
+			}
+			bool mapped = results != null && WebGpuAsync.outcome(results, at).fulfilled;
+			at++;
+			if (!mapped) {
+				WebGpuAsync.destroy(staging.buffer);
+				if (!failed) {
+					failed = true;
+					status = GPU_DRIVER_INTERNAL;
+					message = "WebGPU: the browser could not map a readback buffer";
+				}
+				continue;
+			}
+			if (!failed && download.alive() && mirror != null) {
+				var range = staging.buffer.call("getMappedRange").number(0.0).number((double)download.length).object();
+				var target = mirror.asSpan().slice((size_t)download.begin, (size_t)(download.end - download.begin));
+				range.readBytes((double)(download.begin - download.offset), target);
+			}
+			staging.buffer.call("unmap").tryRun();
+			device.returnStaging(staging);
+		}
+		self._batch.recycle();
+		self._downloads.clear();
+		if (failed) {
+			self.status = status;
+			string cause = message.startsWith("WebGPU: ") ? message.substring(8, message.length - 8) : message;
+			self.message = status == GPU_DRIVER_DEVICE_LOST ? message : f"WebGPU: the batch failed: {cause}";
+			self.state = GPU_DRIVER_FENCE_FAILED;
+		} else {
+			self.state = GPU_DRIVER_FENCE_SIGNALED;
+		}
+		device.finishWork(self._serial);
+	}
+
+	/// Waits up to `milliseconds` (forever when negative; zero polls) and
+	/// returns the state reached. Nothing settles without a turn of the
+	/// event loop, so a caller that polls must yield between polls.
+	public GpuDriverFenceState wait(double milliseconds) {
+		if (self.state != GPU_DRIVER_FENCE_PENDING || milliseconds == 0.0) { return self.state; }
+		double deadline = milliseconds < 0.0 ? -1.0 : JSHost.now() + milliseconds;
+		while (self.state == GPU_DRIVER_FENCE_PENDING) {
+			double left = -1.0;
+			if (deadline >= 0.0) {
+				left = deadline - JSHost.now();
+				if (left <= 0.0) { break; }
+			}
+			if (!WebGpuAsync.sleep(left)) { break; }
+		}
+		return self.state;
+	}
+}

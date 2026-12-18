@@ -26,7 +26,7 @@ class ShimComposites {
 	class bool isCompositeEvent(unsigned int type) { return type >= (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED && type <= (unsigned int)BTRC_SHIM_EVENT_TAB_ADD_REQUESTED; }
 
 	/* The text of an event, or empty. */
-	class string text(BtrcShimEvent* event) { return event->text == null ? "" : Strings.copy((char*)event->text); }
+	class string text(BtrcShimEvent event) { return ShimEventText.of(event) ?? ""; }
 }
 
 /* A composite view the application routes events to by its id. Events are
@@ -35,7 +35,7 @@ class ShimComposites {
 interface IShimComposite {
 	int compositeId();
 	bool isOpen();
-	void compositeEvent(BtrcShimEvent* event);
+	void compositeEvent(BtrcShimEvent event);
 	/* Hands what was noted to the handlers; returns how many events. */
 	int deliverEvents();
 }
@@ -70,10 +70,10 @@ interface IShimWindowPart {
  * (a GPU or canvas view) is not composed in a host, which has no GPU surface
  * of its own: it is placed as a hole. */
 class ShimHostPane extends ShimContainerView implements IContainer, IShimHostPass, IShimPlacementSink {
-	private BtrcShimControl* _host;
+	private BtrcShimControlRef _host;
 	private ShimPlacer _placer = ShimPlacer();
 
-	public ShimHostPane(ShimContext context, BtrcShimControl* host) {
+	public ShimHostPane(ShimContext context, BtrcShimControlRef host) {
 		self.adoptNode(ShimViewNode(context));
 		if (host == null) { throw "A composite view handed out no host"; }
 		self._host = host;
@@ -104,19 +104,19 @@ class ShimHostPane extends ShimContainerView implements IContainer, IShimHostPas
 
 	/* A toolkit can supply a pane's position and input state along with its
 	 * size. Only a positioned, exposed host shares its parent's hit test. */
-	public void hostFrame(BtrcShimEvent* event) {
+	public void hostFrame(BtrcShimEvent event) {
 		var node = self.node();
-		if (event->data2 != 0) {
-			node.x = (double)event->wheelX;
-			node.y = (double)event->wheelY;
-			node.separateHost = event->data2 != 1;
+		if (event.data2 != 0) {
+			node.x = (double)event.wheelX;
+			node.y = (double)event.wheelY;
+			node.separateHost = event.data2 != 1;
 		}
-		self.resize((double)event->x, (double)event->y);
+		self.resize((double)event.x, (double)event.y);
 	}
 
 	public void beginPlacement() { btrcShimHostBeginPlacement(self._host); }
 
-	public void placeControl(BtrcShimControl* control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) { btrcShimHostPlace(self._host, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
+	public void placeControl(BtrcShimControlRef control, double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) { btrcShimHostPlace(self._host, control, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
 
 	public void placeHole(double x, double y, double width, double height, double clipX, double clipY, double clipWidth, double clipHeight) { btrcShimHostPlaceHole(self._host, x, y, width, height, clipX, clipY, clipWidth, clipHeight); }
 

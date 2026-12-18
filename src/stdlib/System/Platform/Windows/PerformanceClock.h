@@ -1,3 +1,6 @@
+/* btrc-native-justification: abi - reads QueryPerformanceCounter's LARGE_INTEGER union
+ * output, which no output projection admits, for the C drivers and shims that include
+ * this header with its generated policy. */
 #ifndef BTRC_WINDOWS_PERFORMANCE_CLOCK_H
 #define BTRC_WINDOWS_PERFORMANCE_CLOCK_H
 

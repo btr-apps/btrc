@@ -1,3 +1,5 @@
+/* btrc-native-justification: abi — declares the JNI install hook that the
+ * Android activity shim calls before the shared Native audio core runs. */
 #ifndef BTRC_ANDROID_AUDIO_MANAGER_H
 #define BTRC_ANDROID_AUDIO_MANAGER_H
 #include <jni.h>

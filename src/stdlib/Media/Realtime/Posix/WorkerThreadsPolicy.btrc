@@ -7,7 +7,6 @@
 @noThrow int pxAllowed();
 @noThrow struct WorkerPriority pxGetNice(int tid);
 @noThrow int pxSetNice(int tid, int priority);
-@noThrow int pxGrant(int* ids, int count, int priority, int* promoted);
 @noThrow long long pxFrequency(int cpu);
 @noThrow int pxNap(int nanoseconds);
 @noThrow int pxRealtime();
@@ -42,20 +41,11 @@ struct PosixDriver {
     return mobile ? pxSetNice(tid, POSIX_URGENT) : 0;
 }
 
-// Retry through RealtimeKit in one batch on the owner, leaving workers
-// free of service calls. A driver has no pool and applies individually.
-@noThrow int posixGrant(int* ids, int count, int* promoted) {
-    if (count <= 0) { return 0; }
-    return pxGrant(ids, count, POSIX_AUDIO, promoted);
-}
-
 @noThrow int posixPromote(struct PosixDriver* state, int tid, bool mobile, int low, int high) {
     if (posixFifo(low, high) != 0) { return 1; }
     if (state == null) { return posixWorker(tid, mobile); }
-    if (!mobile) {
-        int granted = 0;
-        return posixGrant(&tid, 1, &granted) == 1 ? 1 : 0;
-    }
+    // Linux asks RealtimeKit from managed code (Linux/WorkerElevation.btrc).
+    if (!mobile) { return 0; }
     if (state->changed) { return 1; }
     struct WorkerPriority previous = pxGetNice(tid);
     if (!previous.valid || posixWorker(tid, true) == 0) { return 0; }
@@ -135,14 +125,13 @@ struct PosixHints {
     return posixPromote(null, tid, pxMobile(), low, high);
 }
 
-// A partial launch provides only the ready prefix to either service.
+// A partial launch provides only the ready prefix to ADPF. Linux asks
+// RealtimeKit after the pool opens, from managed code on this same thread.
 @noThrow void btrcRealtimePlatformAfterStart(struct BtrcRealtimePlatform* platform, int workers, int* promoted) {
     struct WorkerThreads* threads = wtRoster(platform);
     if (workers <= 0 || workers > threads->capacity) { return; }
     struct PosixHints* hints = pxHints(platform);
-    if (hints == null) {
-        posixGrant(pxThreadIds(platform), workers, promoted);
-    } else if (threads->period > 0LL) {
+    if (hints != null && threads->period > 0LL) {
         // Worker one may already be idle. Publish the report callback
         // and its associated session in the same release.
         void* session = pxOpenHints(platform, workers);

@@ -1,4 +1,6 @@
-/* The worker pool on macOS and iOS.
+/* btrc-native-justification: abi — pthread entry, os_sync and Mach semaphore waits on the pool's atomic wake word, and the os_workgroup join tokens that must stay at one address while a worker is a member.
+ *
+ * The worker pool on macOS and iOS.
  *
  * Each worker takes the Mach time-constraint policy CoreAudio gives its own IO
  * thread, sized to the pool's period: computation is three quarters of the

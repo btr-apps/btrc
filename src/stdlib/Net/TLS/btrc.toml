@@ -9,6 +9,7 @@ Core = { path = "../../Core" }
 System_Platform = { path = "../../System/Platform" }
 Crypto_Hash = { path = "../../Crypto/Hash" }
 Crypto_Primitives = { path = "../../Crypto/Primitives" }
+System_FileSystem = { path = "../../System/FileSystem" }
 
 [[package.providers]]
 module = "ClientStream"
@@ -30,167 +31,398 @@ module = "ClientStream"
 implementation = "Windows.ClientStreamProvider"
 os = ["windows"]
 
+[[package.providers]]
+module = "Apple.ClientStreamProvider"
+implementation = "MacOS.SystemAnchors"
+os = ["macos"]
+
+[[package.providers]]
+module = "Apple.ClientStreamProvider"
+implementation = "IOS.SystemAnchors"
+os = ["ios"]
+
+# glibc names the parameters; Apple's SDK leaves the BSD calls unnamed.
 [[native.bindings]]
-module = "Linux.TrustFiles"
-header = "Linux/TrustFiles.h"
+module = "Unix.TrustFiles"
+header = "Unix/TrustFiles.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"btrcTlsReadTrustFileOpen",
-	"btrcTlsReadTrustFd",
-	"btrcTlsCloseFd",
-	"btrcTlsIsDirectory",
-	"btrcTlsPathMissing",
-	"btrcTlsStatStatus",
+	"open", "fstat", "fstatat", "read", "close",
+	"O_RDONLY", "O_CLOEXEC", "O_NONBLOCK", "AT_FDCWD", "S_IFMT", "S_IFREG", "S_IFDIR",
+	"EINTR", "ENOENT", "ENOTDIR",
 ]
-read-only-borrows = [
-	"btrcTlsReadTrustFileOpen.path",
-	"btrcTlsIsDirectory.path",
-	"btrcTlsPathMissing.path",
-	"btrcTlsStatStatus.path",
-]
+text-parameters = ["open.__file", "fstatat.__file"]
+byte-span-parameters = ["read.__buf:__nbytes"]
+output-parameters = ["fstat.__buf", "fstatat.__buf"]
 os = ["linux"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstatat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
 
 [[native.bindings]]
-module = "Linux.PeerIdentity"
-header = "Linux/PeerIdentity.h"
+module = "Unix.TrustFiles"
+header = "Unix/TrustFiles.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcTlsParseIPv6"]
-read-only-borrows = ["btrcTlsParseIPv6.text"]
-os = ["linux"]
+symbols = [
+	"open", "fstat", "fstatat", "read", "close",
+	"O_RDONLY", "O_CLOEXEC", "O_NONBLOCK", "AT_FDCWD", "S_IFMT", "S_IFREG", "S_IFDIR",
+	"EINTR", "ENOENT", "ENOTDIR",
+]
+text-parameters = ["open.argument0", "fstatat.argument1"]
+byte-span-parameters = ["read.argument1:__nbyte"]
+output-parameters = ["fstat.argument1", "fstatat.argument2"]
+os = ["macos", "ios"]
 
-# O_CLOEXEC needs POSIX.1-2008 names, which strict C11 hides on glibc.
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstatat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+# Bionic names the parameters its own way. Android's ClientStreamProvider reads
+# the environment's CA overrides and the system cacerts files through it.
+[[native.bindings]]
+module = "Unix.TrustFiles"
+header = "Unix/TrustFiles.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"open", "fstat", "fstatat", "read", "close",
+	"O_RDONLY", "O_CLOEXEC", "O_NONBLOCK", "AT_FDCWD", "S_IFMT", "S_IFREG", "S_IFDIR",
+	"EINTR", "ENOENT", "ENOTDIR",
+]
+text-parameters = ["open.__path", "fstatat.__path"]
+byte-span-parameters = ["read.__buf:__count"]
+output-parameters = ["fstat.__buf", "fstatat.__buf"]
+os = ["android"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstatat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+# O_CLOEXEC and fstatat need POSIX.1-2008 names, which strict C11 hides on glibc.
 [[native.defines]]
 name = "_GNU_SOURCE"
 value = "1"
-modules = ["Linux.TrustFiles"]
+modules = ["Unix.TrustFiles"]
 os = ["linux"]
 
-[[native.bindings]]
-module = "Apple.ClientStreamProvider"
-header = "Apple/TrustStore.h"
-language = "c"
-standard = "c11"
-symbols = [
-	"BtrcTlsAppleBuffer",
-	"btrcTlsAppleBufferRelease",
-	"btrcTlsAppleBufferLength",
-	"btrcTlsAppleBufferBytes",
-	"btrcTlsAppleReadFile",
-	"btrcTlsAppleIsDirectory",
-	"btrcTlsAppleStatStatus",
-	"btrcTlsAppleSystemAnchors",
-]
-owned-results = ["btrcTlsAppleReadFile", "btrcTlsAppleSystemAnchors"]
-read-only-borrows = [
-	"btrcTlsAppleReadFile.path",
-	"btrcTlsAppleIsDirectory.path",
-	"btrcTlsAppleStatStatus.path",
-	"btrcTlsAppleSystemAnchors.peerChainHex",
-	"btrcTlsAppleSystemAnchors.host",
-]
-borrowed-parameters = [
-	"btrcTlsAppleBufferLength.buf",
-	"btrcTlsAppleBufferBytes.buf",
-]
+[[native.frameworks]]
+name = "CoreFoundation"
+modules = ["Apple.SystemTrust"]
 os = ["macos", "ios"]
 
-[native.bindings.resources.BtrcTlsAppleBuffer]
-ownership = "unique"
-release = "btrcTlsAppleBufferRelease"
+[[native.frameworks]]
+name = "Security"
+modules = ["Apple.SystemTrust"]
+os = ["macos", "ios"]
 
-[native.bindings.copied-results.btrcTlsAppleBufferBytes]
-kind = "bytes"
-owner = "buf"
-length-function = "btrcTlsAppleBufferLength"
-length-arguments = ["buf"]
-length-preserves-result = true
+[[native.frameworks]]
+name = "CoreFoundation"
+modules = ["MacOS.SystemAnchors"]
+os = ["macos"]
+
+[[native.frameworks]]
+name = "Security"
+modules = ["MacOS.SystemAnchors"]
+os = ["macos"]
 
 [[native.bindings]]
-module = "Android.ClientStreamProvider"
-header = "Android/TrustStore.h"
+module = "Apple.SystemTrust"
+header = "Apple/SystemTrust.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"BtrcTlsAndroidBuffer",
-	"btrcTlsAndroidBufferRelease",
-	"btrcTlsAndroidBufferLength",
-	"btrcTlsAndroidBufferBytes",
-	"btrcTlsAndroidReadFile",
-	"btrcTlsAndroidIsDirectory",
-	"btrcTlsAndroidStatStatus",
-	"btrcTlsAndroidSystemCacerts",
+	"CFTypeRef", "CFArrayRef", "CFMutableArrayRef", "CFDataRef", "CFStringRef", "CFDateRef",
+	"SecCertificateRef", "SecPolicyRef", "SecTrustRef",
+	"CFRetain", "CFRelease", "CFGetTypeID", "SecCertificateGetTypeID",
+	"kCFAllocatorDefault", "kCFTypeArrayCallBacks", "kCFStringEncodingUTF8",
+	"CFArrayCreateMutable", "CFArrayAppendValue", "CFArrayGetCount", "CFArrayGetValueAtIndex",
+	"CFDataCreate", "CFDataGetLength", "CFDataGetBytePtr", "CFStringCreateWithCString", "CFDateCreate",
+	"SecCertificateCreateWithData", "SecCertificateCopyData", "SecPolicyCreateSSL",
+	"SecTrustCreateWithCertificates", "SecTrustSetVerifyDate", "SecTrustEvaluateWithError",
+	"SecTrustCopyCertificateChain",
 ]
-owned-results = ["btrcTlsAndroidReadFile", "btrcTlsAndroidSystemCacerts"]
-read-only-borrows = [
-	"btrcTlsAndroidReadFile.path",
-	"btrcTlsAndroidIsDirectory.path",
-	"btrcTlsAndroidStatStatus.path",
+owned-results = [
+	"CFArrayCreateMutable", "CFDataCreate", "CFStringCreateWithCString", "CFDateCreate",
+	"SecCertificateCreateWithData", "SecCertificateCopyData", "SecPolicyCreateSSL", "SecTrustCopyCertificateChain",
 ]
 borrowed-parameters = [
-	"btrcTlsAndroidBufferLength.buf",
-	"btrcTlsAndroidBufferBytes.buf",
+	"CFGetTypeID.cf", "CFArrayAppendValue.theArray", "CFArrayAppendValue.value",
+	"CFArrayGetCount.theArray", "CFArrayGetValueAtIndex.theArray",
+	"CFDataGetLength.theData", "CFDataGetBytePtr.theData",
+	"SecCertificateCreateWithData.data", "SecCertificateCopyData.certificate", "SecPolicyCreateSSL.hostname",
+	"SecTrustCreateWithCertificates.certificates", "SecTrustCreateWithCertificates.policies",
+	"SecTrustSetVerifyDate.trust", "SecTrustSetVerifyDate.verifyDate",
+	"SecTrustEvaluateWithError.trust", "SecTrustCopyCertificateChain.trust",
 ]
-os = ["android"]
+text-parameters = ["CFStringCreateWithCString.cStr"]
+span-parameters = ["CFDataCreate.bytes:length"]
+output-parameters = ["SecTrustCreateWithCertificates.trust"]
+os = ["macos", "ios"]
 
-[native.bindings.resources.BtrcTlsAndroidBuffer]
-ownership = "unique"
-release = "btrcTlsAndroidBufferRelease"
+[native.bindings.resource-parameters]
+"CFArrayAppendValue.value" = "CFTypeRef"
 
-[native.bindings.copied-results.btrcTlsAndroidBufferBytes]
+[native.bindings.resource-results]
+CFArrayGetValueAtIndex = "CFTypeRef"
+
+[native.bindings.borrowed-results]
+CFArrayGetValueAtIndex = "theArray"
+
+[native.bindings.status.SecTrustCreateWithCertificates]
+success = "zero"
+error = "return"
+failure = "optional"
+
+[native.bindings.status.SecTrustEvaluateWithError]
+success = "true"
+error = "none"
+failure = "optional"
+
+[native.bindings.copied-results.CFDataGetBytePtr]
 kind = "bytes"
-owner = "buf"
-length-function = "btrcTlsAndroidBufferLength"
-length-arguments = ["buf"]
+owner = "theData"
+length-function = "CFDataGetLength"
+length-arguments = ["theData"]
 length-preserves-result = true
 
-[[native.include-directories]]
-path = "Windows"
-modules = ["Windows.ClientStreamProvider"]
-os = ["windows"]
+[native.bindings.resources.CFTypeRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
 
-[[native.sources]]
-path = "Windows/TrustStore.c"
-language = "c"
-standard = "c11"
-modules = ["Windows.ClientStreamProvider"]
-os = ["windows"]
+[native.bindings.resources.CFArrayRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFMutableArrayRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFDataRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFStringRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFDateRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.SecCertificateRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "SecCertificateGetTypeID"
+
+[native.bindings.resources.SecPolicyRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.SecTrustRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
 
 [[native.bindings]]
-module = "Windows.ClientStreamProvider"
-header = "Windows/TrustStore.h"
+module = "MacOS.SystemAnchors"
+header = "Apple/SystemTrust.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"BtrcTlsWinBuffer",
-	"btrcTlsWinBufferRelease",
-	"btrcTlsWinBufferLength",
-	"btrcTlsWinBufferBytes",
-	"btrcTlsWinReadFile",
-	"btrcTlsWinIsDirectory",
-	"btrcTlsWinStatStatus",
-	"btrcTlsWinSystemAnchors",
+	"CFTypeRef", "CFArrayRef", "CFDataRef", "SecCertificateRef",
+	"CFRetain", "CFRelease", "CFGetTypeID", "SecCertificateGetTypeID",
+	"CFArrayGetCount", "CFArrayGetValueAtIndex", "CFDataGetLength", "CFDataGetBytePtr", "SecCertificateCopyData",
+	"SecTrustCopyAnchorCertificates", "SecTrustSettingsCopyCertificates",
+	"kSecTrustSettingsDomainUser", "kSecTrustSettingsDomainAdmin", "kSecTrustSettingsDomainSystem",
 ]
-owned-results = ["btrcTlsWinReadFile", "btrcTlsWinSystemAnchors"]
-read-only-borrows = [
-	"btrcTlsWinReadFile.path",
-	"btrcTlsWinIsDirectory.path",
-	"btrcTlsWinStatStatus.path",
-]
+owned-results = ["SecCertificateCopyData"]
 borrowed-parameters = [
-	"btrcTlsWinBufferLength.buf",
-	"btrcTlsWinBufferBytes.buf",
+	"CFGetTypeID.cf", "CFArrayGetCount.theArray", "CFArrayGetValueAtIndex.theArray",
+	"CFDataGetLength.theData", "CFDataGetBytePtr.theData", "SecCertificateCopyData.certificate",
+]
+output-parameters = ["SecTrustCopyAnchorCertificates.anchors", "SecTrustSettingsCopyCertificates.certArray"]
+os = ["macos"]
+
+[native.bindings.resource-results]
+CFArrayGetValueAtIndex = "CFTypeRef"
+
+[native.bindings.borrowed-results]
+CFArrayGetValueAtIndex = "theArray"
+
+[native.bindings.status.SecTrustCopyAnchorCertificates]
+success = "zero"
+error = "return"
+failure = "optional"
+
+[native.bindings.status.SecTrustSettingsCopyCertificates]
+success = "zero"
+error = "return"
+failure = "optional"
+
+[native.bindings.copied-results.CFDataGetBytePtr]
+kind = "bytes"
+owner = "theData"
+length-function = "CFDataGetLength"
+length-arguments = ["theData"]
+length-preserves-result = true
+
+[native.bindings.resources.CFTypeRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFArrayRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.CFDataRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+
+[native.bindings.resources.SecCertificateRef]
+ownership = "reference-counted"
+retain = "CFRetain"
+release = "CFRelease"
+type-query = "CFGetTypeID"
+type-tag = "SecCertificateGetTypeID"
+
+[[native.bindings]]
+module = "Windows.TrustFiles"
+header = "Windows/TrustFiles.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"HANDLE", "DWORD", "CreateFileW", "GetFileType", "ReadFile", "CloseHandle", "GetFileAttributesW", "GetLastError",
+	"GENERIC_READ", "FILE_SHARE_READ", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL", "FILE_TYPE_DISK",
+	"INVALID_FILE_ATTRIBUTES", "FILE_ATTRIBUTE_DIRECTORY", "ERROR_FILE_NOT_FOUND", "ERROR_PATH_NOT_FOUND",
+]
+owned-results = ["CreateFileW"]
+borrowed-parameters = ["CreateFileW.hTemplateFile", "GetFileType.hFile", "ReadFile.hFile"]
+wide-text-parameters = ["CreateFileW.lpFileName", "GetFileAttributesW.lpFileName"]
+byte-span-parameters = ["ReadFile.lpBuffer:nNumberOfBytesToRead"]
+output-parameters = ["ReadFile.lpNumberOfBytesRead"]
+os = ["windows"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "discard"
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.ReadFile]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[[native.libraries]]
+name = "crypt32"
+modules = ["Windows.RootStore"]
+os = ["windows"]
+
+[[native.bindings]]
+module = "Windows.RootStore"
+header = "Windows/RootStore.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"BtrcTlsWinRootCursor",
+	"btrcTlsWinRootOpen",
+	"btrcTlsWinRootClose",
+	"btrcTlsWinRootNext",
+	"btrcTlsWinRootLength",
+	"btrcTlsWinRootBytes",
+]
+owned-results = ["btrcTlsWinRootOpen"]
+borrowed-parameters = [
+	"btrcTlsWinRootNext.cursor",
+	"btrcTlsWinRootLength.cursor",
+	"btrcTlsWinRootBytes.cursor",
 ]
 os = ["windows"]
 
-[native.bindings.resources.BtrcTlsWinBuffer]
+[native.bindings.resources.BtrcTlsWinRootCursor]
 ownership = "unique"
-release = "btrcTlsWinBufferRelease"
+release = "btrcTlsWinRootClose"
 
-[native.bindings.copied-results.btrcTlsWinBufferBytes]
+[native.bindings.copied-results.btrcTlsWinRootBytes]
 kind = "bytes"
-owner = "buf"
-length-function = "btrcTlsWinBufferLength"
-length-arguments = ["buf"]
+owner = "cursor"
+length-function = "btrcTlsWinRootLength"
+length-arguments = ["cursor"]
 length-preserves-result = true

@@ -1,0 +1,289 @@
+//! The roots one HTTPS request trusts.
+//!
+//! With no CA bundle or directory configured, a request trusts the platform
+//! store: Android's default trust manager with its configured roots, in a
+//! private `SSLContext`. A configured bundle or hashed directory fails
+//! closed: a source that cannot be read, a malformed PEM block, a CRL entry
+//! (`.r0`), or a configuration that yields no root at all refuses the
+//! request instead of falling back to the platform store. The roots go into
+//! a request-local `KeyStore`; the VM's default trust manager and socket
+//! factory are never changed. Android's `CertificateFactory` decodes each
+//! certificate and its `TrustManagerFactory` validates the chain.
+import Library.Net.HTTP.Android.JSSE;
+import Library.Net.HTTP.Android.SubjectIndex;
+import Library.System.FileSystem;
+import Library.System.FileSystem.FileSystemTypes;
+import Library.System.FileSystem.IO;
+
+/// What a trust path names, as far as loading roots cares.
+enum JSSETrustPath {
+	/// Nothing is there (`ENOENT`), a dangling link included.
+	JSSE_TRUST_MISSING,
+	/// A component of the path is not a directory (`ENOTDIR`).
+	JSSE_TRUST_NOT_UNDER_DIRECTORY,
+	/// A regular file, links followed.
+	JSSE_TRUST_REGULAR,
+	/// A directory, links followed.
+	JSSE_TRUST_DIRECTORY,
+	/// Something else: a device, socket or FIFO.
+	JSSE_TRUST_OTHER,
+	/// The path could not be examined.
+	JSSE_TRUST_UNREADABLE
+};
+
+/// The file reads loading roots makes, links followed as OpenSSL follows
+/// them. A FIFO is refused before it is opened, so a read never waits for a
+/// writer.
+class JSSETrustFiles {
+	/// What `path` names now.
+	class JSSETrustPath kind(string path) {
+		var status = FileStatus(path);
+		if (status.found) {
+			if (status.isFile()) { return JSSE_TRUST_REGULAR; }
+			return status.isDir() ? JSSE_TRUST_DIRECTORY : JSSE_TRUST_OTHER;
+		}
+		var error = FileSystem.nativeError("inspect trust path", path, status.error);
+		if (error.kind() == FS_NOT_FOUND) { return JSSE_TRUST_MISSING; }
+		if (error.kind() == FS_WRONG_TYPE) { return JSSE_TRUST_NOT_UNDER_DIRECTORY; }
+		return JSSE_TRUST_UNREADABLE;
+	}
+
+	/// The whole of a regular file.
+	///
+	/// @returns null when it is missing, not a regular file before or after
+	/// the open, or a read fails
+	@blocking(io)
+	class Bytes? regular(string path) {
+		if (!FileStatus(path).isFile()) { return null; }
+		var file = File(path, "rb");
+		if (!file.ok()) { return null; }
+		var opened = file.snapshot();
+		if (!opened.ok() || opened.snapshot().kind() != FILE_REGULAR) {
+			file.close();
+			return null;
+		}
+		Bytes bytes = file.readBytes();
+		bool failed = file.failed();
+		file.close();
+		return failed ? null : bytes;
+	}
+
+	/// The names in a directory, without "." and "..".
+	///
+	/// @returns null when it cannot be listed
+	@blocking(io)
+	class Vector<string>? names(string path) {
+		var directory = Directory(path);
+		Vector<string> names = directory.entries();
+		return directory.failed() ? null : names;
+	}
+}
+
+/// The request-local store the configured roots go into.
+class JSSERoots {
+	/// The store; one certificate entry per root, aliased by its number.
+	public KeyStore store;
+	private CertificateFactory _factory;
+	private long long _count = 0LL;
+
+	private JSSERoots(KeyStore store, CertificateFactory factory) {
+		self.store = store;
+		self._factory = factory;
+	}
+
+	/// An empty store of the platform's default type and an X.509 decoder.
+	///
+	/// @returns null when Java has neither
+	class JSSERoots? open() {
+		string? type = KeyStore.getDefaultType();
+		if (type == null) { return null; }
+		KeyStore? store = KeyStore.getInstance(type);
+		if (store == null) { return null; }
+		store.load(null, null);
+		CertificateFactory? factory = CertificateFactory.getInstance("X.509");
+		if (factory == null) { return null; }
+		return JSSERoots(store, factory);
+	}
+
+	/// How many roots the store holds.
+	public long long count() { return self._count; }
+
+	/// Adds every certificate of a PEM bundle.
+	///
+	/// Text outside `BEGIN CERTIFICATE` and `END CERTIFICATE` lines is
+	/// ignored. Any other `BEGIN` line, a `BEGIN` inside a block, an `END`
+	/// outside one, a NUL byte, a block left open at the end, a bundle with no
+	/// certificate, and a certificate Java cannot decode all fail the bundle.
+	///
+	/// @param indexed true for a file of a hashed directory: then only the
+	/// certificates whose subject index is `expected` become roots, though
+	/// every one must still decode
+	/// @returns false when the bundle fails
+	public bool readBundle(Bytes file, bool indexed, long long expected) {
+		var block = Bytes();
+		bool decoded = false;
+		int at = 0;
+		while (at < file.length) {
+			int end = at;
+			while (end < file.length && file.get(end) != 10) {
+				if (file.get(end) == 0) { return false; }
+				end++;
+			}
+			int next = end < file.length ? end + 1 : end;
+			if (JSSERoots.startsWith(file, at, next, "-----BEGIN ")) {
+				if (block.length != 0 || !JSSERoots.boundary(file, at, next, "-----BEGIN CERTIFICATE-----")) { return false; }
+			} else if (block.length == 0) {
+				if (JSSERoots.startsWith(file, at, next, "-----END ")) { return false; }
+				at = next;
+				continue;
+			}
+			block.appendSlice(file, at, next - at);
+			if (JSSERoots.boundary(file, at, next, "-----END CERTIFICATE-----")) {
+				if (!self.add(block, indexed, expected)) { return false; }
+				decoded = true;
+				block = Bytes();
+			}
+			at = next;
+		}
+		return decoded && block.length == 0;
+	}
+
+	/// Decodes one PEM block and, unless the index rules it out, stores it
+	/// under the next alias.
+	private bool add(Bytes block, bool indexed, long long expected) {
+		if (self._count == 4294967295LL) { return false; }
+		if (block.get(block.length - 1) != 10) { block.append(10); }
+		ByteArrayInputStream? stream = ByteArrayInputStream.create(JavaBytes.of(block));
+		if (stream == null) { return false; }
+		Certificate? certificate = self._factory.generateCertificate(Tls.input(stream));
+		if (certificate == null) { return false; }
+		if (indexed) {
+			long long index = JSSESubjectIndex.of(certificate);
+			if (index < 0LL) { return false; }
+			if (index != expected) { return true; }
+		}
+		self.store.setCertificateEntry(f"{self._count}", certificate);
+		self._count++;
+		return true;
+	}
+
+	/// Whether the line `file[at, next)` starts with `prefix`.
+	class bool startsWith(Bytes file, int at, int next, string prefix) {
+		if (next - at < prefix.length) { return false; }
+		for (int index = 0; index < prefix.length; index++) {
+			if (file.get(at + index) != (int)prefix.charAt(index)) { return false; }
+		}
+		return true;
+	}
+
+	/// Whether the line is exactly `marker` before its CR or LF.
+	class bool boundary(Bytes file, int at, int next, string marker) {
+		int end = at;
+		while (end < next && file.get(end) != 13 && file.get(end) != 10) { end++; }
+		return end - at == marker.length && JSSERoots.startsWith(file, at, next, marker);
+	}
+}
+
+/// Builds the `SSLContext` a request's TLS layers use.
+class JSSETrust {
+	/// A private context over the platform's configured roots. The HTTPS
+	/// proxy is always checked against these.
+	///
+	/// @returns null when Java has no default trust manager
+	class SSLContext? platform() { return JSSETrust.context(null); }
+
+	/// The context for a request's own roots.
+	///
+	/// @param bundle the CA file, or "" for none
+	/// @param directories hashed CA directories separated by ":", or "" for
+	/// none
+	/// @returns the platform context when both are empty; otherwise a context
+	/// over exactly the configured roots, or null when the configuration
+	/// fails closed
+	@blocking(io)
+	class SSLContext? configured(string bundle, string directories) {
+		if (bundle.isEmpty() && directories.isEmpty()) { return JSSETrust.platform(); }
+		JSSERoots? roots = JSSERoots.open();
+		if (roots == null) { return null; }
+		if (!bundle.isEmpty()) {
+			Bytes? file = JSSETrustFiles.regular(bundle);
+			if (file == null || !roots.readBundle(file, false, 0LL)) { return null; }
+		}
+		if (!directories.isEmpty()) {
+			for path in Strings.split(directories, ":") {
+				if (!path.isEmpty() && !JSSETrust.directory(roots, path)) { return null; }
+			}
+		}
+		return roots.count() > 0LL ? JSSETrust.context(roots.store) : null;
+	}
+
+	/// A context over `store`, or over the platform's roots for null.
+	class SSLContext? context(KeyStore? store) {
+		string? algorithm = TrustManagerFactory.getDefaultAlgorithm();
+		if (algorithm == null) { return null; }
+		TrustManagerFactory? managers = TrustManagerFactory.getInstance(algorithm);
+		if (managers == null) { return null; }
+		managers.init(store);
+		SSLContext? context = SSLContext.getInstance("TLS");
+		if (context == null) { return null; }
+		Tls.trust(context, managers);
+		return context;
+	}
+
+	/// Adds a hashed directory's roots. A directory that is not there, or a
+	/// path that is not a directory, adds nothing and is no error.
+	///
+	/// @returns false when the directory cannot be read or an entry fails
+	@blocking(io)
+	class bool directory(JSSERoots roots, string path) {
+		var kind = JSSETrustFiles.kind(path);
+		if (kind == JSSE_TRUST_UNREADABLE) { return false; }
+		if (kind != JSSE_TRUST_DIRECTORY) { return true; }
+		Vector<string>? names = JSSETrustFiles.names(path);
+		if (names == null) { return false; }
+		for name in names {
+			if (!JSSETrust.entry(roots, path, name)) { return false; }
+		}
+		return true;
+	}
+
+	/// Handles one directory entry. Only `<8 lowercase hex>.0` starts a run of
+	/// roots; `<hex>.r0`, a CRL, fails closed; every other name is ignored.
+	class bool entry(JSSERoots roots, string directory, string name) {
+		if (name.length < 8) { return true; }
+		long long index = 0LL;
+		for (int at = 0; at < 8; at++) {
+			char c = name.charAt(at);
+			if (c >= '0' && c <= '9') { index = index * 16LL + (long long)(c - '0'); }
+			else if (c >= 'a' && c <= 'f') { index = index * 16LL + (long long)(c - 'a' + 10); }
+			else { return true; }
+		}
+		if (name.length == 11 && name.endsWith(".r0")) { return false; }
+		if (name.length != 10 || !name.endsWith(".0")) { return true; }
+		return JSSETrust.numbered(roots, directory, index);
+	}
+
+	/// Reads `<index>.0`, `<index>.1` and on until the next number is
+	/// missing. Every file must be a regular PEM bundle.
+	@blocking(io)
+	class bool numbered(JSSERoots roots, string directory, long long index) {
+		long long number = 0LL;
+		while (true) {
+			string path = PathTools.join(directory, JSSETrust.rootName(index, number));
+			var kind = JSSETrustFiles.kind(path);
+			if (kind == JSSE_TRUST_MISSING) { return number != 0LL; }
+			if (kind != JSSE_TRUST_REGULAR) { return false; }
+			Bytes? file = JSSETrustFiles.regular(path);
+			if (file == null || !roots.readBundle(file, true, index) || number == 4294967295LL) { return false; }
+			number++;
+		}
+		return false;
+	}
+
+	/// The file name `c_rehash` gives the `number`th certificate under `index`.
+	class string rootName(long long index, long long number) {
+		var hash = Bytes();
+		hash.appendU32BE((uint)index);
+		return f"{hash.toHex()}.{number}";
+	}
+}

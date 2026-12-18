@@ -1,0 +1,48 @@
+//! Linux asks RealtimeKit for the threads `SCHED_FIFO` refused.
+//!
+//! The native pool tries `SCHED_FIFO` on each worker itself. The workers it
+//! refused are asked for here in one batch, on the control thread that
+//! opened the pool, so no worker ever makes a service call. Around each
+//! request the pool's `SIGXCPU` guard is set again, because RealtimeKit may
+//! have lowered the hard `RLIMIT_RTTIME` the soft limit has to stay below.
+
+import ./RealtimeKit.btrc;
+
+enum {
+	/// Above the stdlib's ALSA device thread at 70, as the workers ask for
+	/// themselves.
+	ELEVATION_PRIORITY = 75
+};
+
+/// Realtime scheduling granted by a system service.
+class WorkerElevation {
+	/// Asks for realtime scheduling for each positive thread id.
+	///
+	/// @param threadIds kernel thread ids; 0 or less skips that entry
+	/// @returns one entry per id, true for each thread promoted
+	class Vector<bool> promote(Vector<int> threadIds) {
+		bool asking = false;
+		for id in threadIds {
+			if (id > 0) { asking = true; }
+		}
+		if (!asking) {
+			Vector<bool> none = [];
+			for (int index = 0; index < threadIds.length; index++) { none.push(false); }
+			return none;
+		}
+		btrcRealtimeGuardCpuLimit();
+		Vector<bool> granted = RealtimeKit.promote(threadIds, ELEVATION_PRIORITY);
+		btrcRealtimeGuardCpuLimit();
+		return granted;
+	}
+
+	/// Asks for realtime scheduling for the calling thread, after it failed
+	/// to take `SCHED_FIFO` itself.
+	///
+	/// @returns true when the service promoted it
+	class bool promoteCurrentThread() {
+		Vector<int> current = [btrcRealtimeCurrentThreadId()];
+		Vector<bool> granted = WorkerElevation.promote(current);
+		return granted.length == 1 && granted.get(0);
+	}
+}

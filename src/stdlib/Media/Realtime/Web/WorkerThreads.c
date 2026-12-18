@@ -1,7 +1,10 @@
+/* btrc-native-justification: abi — the WorkerPoolPlatform.h hooks the C pool core (Native/WorkerPool.c) links against on the web, which has no btrc seam to replace them. */
+
 /* The worker pool on the web. A web build has one thread, and an AudioWorklet
  * may neither start threads nor wait, so a pool there starts no workers and
  * every run executes its tasks in order on the calling thread. There is no
- * scheduling to ask for and no workgroup to join. */
+ * scheduling to ask for and no workgroup to join. Nothing here calls
+ * JavaScript; the clock is the C library's monotonic clock. */
 
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L

@@ -1,0 +1,682 @@
+//! GamepadHub on Android: the input devices Android marks as gamepads or
+//! joysticks.
+//!
+//! `dev.btrc.hardware.Gamepads` (`Gamepads.java`) receives what Android hands
+//! only to compiled Java: the host activity's key and motion events on the
+//! main thread and the input-device listener. It queues each one in a bounded
+//! buffer and returns at once. `AndroidPadTable` drains that buffer on the
+//! hub's thread during `update`, and every decision is made here: which
+//! button a key is, the d-pad from the hat, the trigger switches, which slot
+//! a pad gets and when its battery is read.
+//!
+//! A button that went down and up again between two updates is still shown
+//! as down in the first and comes up in the next. A slot that a new pad takes
+//! gets a new serial, so a hub never mistakes the new pad for the one before.
+//! When the activity queues faster than the hubs drain, input is dropped
+//! first: the provider then lets go of the buttons key events held, so no
+//! button stays stuck down, and lists the devices again if a device change
+//! was lost too.
+
+import Library.Core.Collections.Array;
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.Hardware.Gamepad.GamepadTypes;
+import Library.Interop.Java.JavaVirtualMachine;
+
+/// The record kinds `Gamepads.java` queues.
+enum AndroidPadRecord {
+	/// A device was added or changed.
+	ANDROID_PAD_DEVICE = 1,
+	/// A device was removed.
+	ANDROID_PAD_GONE = 2,
+	/// A key went down or up: the button number, then 1 or 0.
+	ANDROID_PAD_BUTTON = 3,
+	/// A joystick event, with its ten values beside it.
+	ANDROID_PAD_MOTION = 4,
+	/// Input after this point was dropped because the queue was full.
+	ANDROID_PAD_LOST = 5
+};
+
+/// The `MotionEvent` axes the provider asks Android about.
+enum AndroidPadAxis {
+	ANDROID_AXIS_X = 0,
+	ANDROID_AXIS_Y = 1,
+	ANDROID_AXIS_Z = 11,
+	ANDROID_AXIS_RZ = 14,
+	ANDROID_AXIS_HAT_X = 15,
+	ANDROID_AXIS_HAT_Y = 16,
+	ANDROID_AXIS_LTRIGGER = 17,
+	ANDROID_AXIS_RTRIGGER = 18,
+	ANDROID_AXIS_GAS = 22,
+	ANDROID_AXIS_BRAKE = 23
+};
+
+/// One pad in the shared table: what Android told about it and what its
+/// buttons and axes did since the last refresh.
+class AndroidPadSlot {
+	/// The Android input device id; -1 while the slot is empty.
+	public int device = -1;
+	/// 0 while the slot is empty; otherwise a number no other connection had.
+	public long long serial = 0LL;
+	public string name = "";
+	public int vendor = 0;
+	public int product = 0;
+	/// The buttons the pad has, as `GamepadState.buttons()` bits.
+	public unsigned long long controls = 0ULL;
+	/// The axes Android lists motion ranges for, as `GamepadInfo` axis bits.
+	public int physicalAxes = 0;
+	/// The vibration motors Android can drive; 0 when there are none.
+	public int motors = 0;
+	/// The charge in percent, or -1 when Android reports none.
+	public int batteryLevel = -1;
+	public GamepadBatteryStatus batteryStatus = GAMEPAD_BATTERY_UNKNOWN;
+	/// When the battery is next read, in `MonotonicClock` milliseconds.
+	public long long batteryDue = 0LL;
+	/// The buttons as of the last refresh, with every tap since the one before.
+	public unsigned long long buttons = 0ULL;
+	/// The axes in `GamepadAxis` order.
+	public Array<float> axes;
+	private unsigned long long _keyed = 0ULL;
+	private unsigned long long _derived = 0ULL;
+	private unsigned long long _learned = 0ULL;
+	private unsigned long long _tapped = 0ULL;
+
+	/// An empty slot.
+	public AndroidPadSlot() {
+		Array<float> axes = Array(GamepadButtons.axisCount());
+		axes.fill(0.0f);
+		self.axes = axes;
+	}
+
+	/// Empties the slot.
+	public void clear() {
+		self.device = -1;
+		self.serial = 0LL;
+		self.name = "";
+		self.vendor = 0;
+		self.product = 0;
+		self.controls = 0ULL;
+		self.physicalAxes = 0;
+		self.motors = 0;
+		self.batteryLevel = -1;
+		self.batteryStatus = GAMEPAD_BATTERY_UNKNOWN;
+		self.batteryDue = 0LL;
+		self.buttons = 0ULL;
+		self.axes.fill(0.0f);
+		self._keyed = 0ULL;
+		self._derived = 0ULL;
+		self._learned = 0ULL;
+		self._tapped = 0ULL;
+	}
+
+	/// Gives the slot to a new connection, with nothing held from the one
+	/// before.
+	public void connect(int device, long long serial) {
+		self.clear();
+		self.device = device;
+		self.serial = serial;
+	}
+
+	/// What Android lists for the device. A changed device keeps its
+	/// connection and its input.
+	public void describe(string name, int vendor, int product, unsigned long long controls, int axes, int motors) {
+		self.name = name;
+		self.vendor = vendor;
+		self.product = product;
+		self.controls = controls;
+		self.physicalAxes = axes;
+		self.motors = motors;
+	}
+
+	private class unsigned long long held(int button, bool down) { return down ? 1ULL << button : 0ULL; }
+
+	/// A trigger travel clamped to 0 to 1; NaN reads as 0.
+	class float unit(float value) {
+		if (!(value > 0.0f)) { return 0.0f; }
+		return value > 1.0f ? 1.0f : value;
+	}
+
+	private bool hasAxis(int axis) { return (self.physicalAxes & (1 << axis)) != 0; }
+
+	/// A key went down or up.
+	///
+	/// @param button a `GamepadButton` up to `GAMEPAD_BUTTON_MISC`; others are ignored
+	/// @param down the new state
+	public void press(int button, bool down) {
+		if (button < 0 || button > GAMEPAD_BUTTON_MISC) { return; }
+		unsigned long long bit = 1ULL << button;
+		if (down && ((self._keyed | self._derived) & bit) == 0ULL) { self._tapped |= bit; }
+		self._keyed = down ? (self._keyed | bit) : (self._keyed & ~bit);
+		self._learned |= bit;
+		if (button == GAMEPAD_BUTTON_LEFT_TRIGGER || button == GAMEPAD_BUTTON_RIGHT_TRIGGER) {
+			/* A trigger that is only a switch still moves its axis end to end. */
+			int axis = button == GAMEPAD_BUTTON_LEFT_TRIGGER ? GAMEPAD_AXIS_LEFT_TRIGGER : GAMEPAD_AXIS_RIGHT_TRIGGER;
+			if (!self.hasAxis(axis)) { self.axes.set(axis, down ? 1.0f : 0.0f); }
+		}
+	}
+
+	/// A joystick event.
+	///
+	/// @param motion the four stick values with Android's dead zone applied,
+	/// then the raw left trigger, brake, right trigger, gas, hat x and hat y
+	public void move(Span<const float> motion) {
+		/* Android's stick y grows downward; the hub's grows upward. */
+		self.axes.set(GAMEPAD_AXIS_LEFT_X, motion[0]);
+		self.axes.set(GAMEPAD_AXIS_LEFT_Y, -motion[1]);
+		self.axes.set(GAMEPAD_AXIS_RIGHT_X, motion[2]);
+		self.axes.set(GAMEPAD_AXIS_RIGHT_Y, -motion[3]);
+		float left = motion[4] > motion[5] ? motion[4] : motion[5];
+		float right = motion[6] > motion[7] ? motion[6] : motion[7];
+		unsigned long long derived = AndroidPadSlot.held(GAMEPAD_BUTTON_DPAD_LEFT, motion[8] < -0.5f)
+			| AndroidPadSlot.held(GAMEPAD_BUTTON_DPAD_RIGHT, motion[8] > 0.5f)
+			| AndroidPadSlot.held(GAMEPAD_BUTTON_DPAD_UP, motion[9] < -0.5f)
+			| AndroidPadSlot.held(GAMEPAD_BUTTON_DPAD_DOWN, motion[9] > 0.5f);
+		/* A trigger switch closes at half travel, whatever Android's own threshold. */
+		if (self.hasAxis(GAMEPAD_AXIS_LEFT_TRIGGER)) {
+			self.axes.set(GAMEPAD_AXIS_LEFT_TRIGGER, AndroidPadSlot.unit(left));
+			derived |= AndroidPadSlot.held(GAMEPAD_BUTTON_LEFT_TRIGGER, left >= 0.5f);
+		}
+		if (self.hasAxis(GAMEPAD_AXIS_RIGHT_TRIGGER)) {
+			self.axes.set(GAMEPAD_AXIS_RIGHT_TRIGGER, AndroidPadSlot.unit(right));
+			derived |= AndroidPadSlot.held(GAMEPAD_BUTTON_RIGHT_TRIGGER, right >= 0.5f);
+		}
+		self._tapped |= derived & ~(self._keyed | self._derived);
+		self._derived = derived;
+	}
+
+	/// Lets go of the buttons key events hold, after input was dropped.
+	public void release() { self._keyed = 0ULL; }
+
+	/// Fixes what readers see until the next refresh: the held buttons plus
+	/// every button that went down since the last refresh, even if it is up
+	/// again, and the buttons key events showed the pad has.
+	public void publish() {
+		self.buttons = self._keyed | self._derived | self._tapped;
+		self._tapped = 0ULL;
+		self.controls |= self._learned;
+	}
+
+	/// The axes the pad has, as `GamepadInfo` axis bits. A trigger the pad
+	/// reports only as a button still has its axis.
+	///
+	/// @returns the bits
+	public int axisBits() {
+		int bits = self.physicalAxes;
+		if ((self.controls & (1ULL << GAMEPAD_BUTTON_LEFT_TRIGGER)) != 0ULL) { bits |= 1 << GAMEPAD_AXIS_LEFT_TRIGGER; }
+		if ((self.controls & (1ULL << GAMEPAD_BUTTON_RIGHT_TRIGGER)) != 0ULL) { bits |= 1 << GAMEPAD_AXIS_RIGHT_TRIGGER; }
+		return bits;
+	}
+}
+
+/// The pads Android lists, shared by every open hub, and the queue
+/// `Gamepads.java` fills. Starting and stopping are counted. One thread at a
+/// time may refresh and read it.
+class AndroidPadTable {
+	private class AndroidPadTable? _shared = null;
+	private Vector<AndroidPadSlot> _slots;
+	private int _users;
+	private long long _lastSerial;
+	private JavaIntArray? _keys;
+	private JavaIntArray? _records;
+	private JavaFloatArray? _values;
+	private JavaFloatArray? _battery;
+
+	private AndroidPadTable() {
+		self._slots = [];
+		for (int index = 0; index < 16; index++) { self._slots.push(AndroidPadSlot()); }
+		self._users = 0;
+		self._lastSerial = 0LL;
+		self._keys = null;
+		self._records = null;
+		self._values = null;
+		self._battery = null;
+	}
+
+	/// The one table.
+	class AndroidPadTable shared() {
+		AndroidPadTable? table = AndroidPadTable._shared;
+		if (table != null) { return table; }
+		AndroidPadTable made = AndroidPadTable();
+		AndroidPadTable._shared = made;
+		return made;
+	}
+
+	/// Android's key codes in `GamepadButton` order: `KEYCODE_BUTTON_A`, B,
+	/// X and Y, L1, R1, L2 and R2, SELECT, START and MODE, THUMBL and
+	/// THUMBR, the four d-pad directions and `KEYCODE_MEDIA_RECORD`.
+	private class JavaIntArray keyCodes() {
+		const int codes[18] = {96, 97, 99, 100, 102, 103, 104, 105, 109, 108, 110, 106, 107, 19, 20, 21, 22, 130};
+		return JavaIntArray.create(Span(codes));
+	}
+
+	/// Starts the table for one more hub. The first asks `Gamepads.java` to
+	/// watch Android's input devices and lists the pads already attached.
+	///
+	/// @returns false when no hub can watch: there is no Java VM, or the host
+	/// activity has not installed `Gamepads`
+	public bool start() {
+		if (self._users > 0) {
+			self._users++;
+			return true;
+		}
+		if (!JavaVirtualMachine.running()) { return false; }
+		try {
+			/* The batches drain 128 records of 4 ints and 10 floats. */
+			int records[512];
+			float values[1280];
+			float reading[3];
+			Span(records).fill(0);
+			Span(values).fill(0.0f);
+			Span(reading).fill(0.0f);
+			JavaIntArray keys = AndroidPadTable.keyCodes();
+			self._records = JavaIntArray.create(Span(records));
+			self._values = JavaFloatArray.create(Span(values));
+			self._battery = JavaFloatArray.create(Span(reading));
+			if (!Gamepads.start(keys)) {
+				self.release();
+				return false;
+			}
+			self._keys = keys;
+		} catch (string error) {
+			self.release();
+			return false;
+		}
+		self._users = 1;
+		self.rescan();
+		return true;
+	}
+
+	/// Stops the table for one hub. The last empties every slot and tells
+	/// `Gamepads.java` to stop watching.
+	public void stop() {
+		if (self._users == 0) { return; }
+		self._users--;
+		if (self._users > 0) { return; }
+		for slot in self._slots { slot.clear(); }
+		try { Gamepads.stop(); } catch (string error) {}
+		self.release();
+	}
+
+	private void release() {
+		self._keys = null;
+		self._records = null;
+		self._values = null;
+		self._battery = null;
+	}
+
+	/// How many slots there are.
+	public int slots() { return self._slots.length; }
+
+	/// One slot.
+	public AndroidPadSlot slot(int index) { return self._slots.get(index); }
+
+	/// Applies what Android recorded since the last refresh, reads the
+	/// batteries that are due and fixes what readers see until the next
+	/// refresh.
+	public void refresh() {
+		if (self._users == 0) { return; }
+		try {
+			self.drain();
+			if (Gamepads.rescan()) { self.rescan(); }
+		} catch (string error) {
+			/* A failed call leaves the rest of the queue for the next refresh. */
+		}
+		long long now = MonotonicClock.milliseconds();
+		for slot in self._slots {
+			if (slot.serial == 0LL) { continue; }
+			if (now >= slot.batteryDue) {
+				slot.batteryDue = now + 5000LL;
+				self.readBattery(slot);
+			}
+			slot.publish();
+		}
+	}
+
+	private void drain() {
+		JavaIntArray? records = self._records;
+		JavaFloatArray? values = self._values;
+		if (records == null || values == null) { return; }
+		int fields[512];
+		float motion[1280];
+		Span<int> fieldView = Span(fields);
+		Span<float> motionView = Span(motion);
+		while (true) {
+			int count = Gamepads.drain(records, values);
+			if (count <= 0) { return; }
+			records.read(0, fieldView.slice((size_t)0, (size_t)(count * 4)));
+			values.read(0, motionView.slice((size_t)0, (size_t)(count * 10)));
+			for (int index = 0; index < count; index++) {
+				self.apply(fieldView.slice((size_t)(index * 4), (size_t)4), motionView.slice((size_t)(index * 10), (size_t)10));
+			}
+			if (count < 128) { return; }
+		}
+	}
+
+	private void apply(Span<const int> record, Span<const float> motion) {
+		int kind = record[0];
+		int device = record[1];
+		if (kind == ANDROID_PAD_DEVICE) {
+			self.attach(device);
+			return;
+		}
+		if (kind == ANDROID_PAD_GONE) {
+			AndroidPadSlot? gone = self.find(device);
+			if (gone != null) { gone.clear(); }
+			return;
+		}
+		if (kind == ANDROID_PAD_LOST) {
+			for slot in self._slots { slot.release(); }
+			return;
+		}
+		AndroidPadSlot? slot = self.find(device);
+		if (slot == null) { return; }
+		if (kind == ANDROID_PAD_BUTTON) {
+			slot.press(record[2], record[3] != 0);
+		} else if (kind == ANDROID_PAD_MOTION) {
+			slot.move(motion);
+		}
+	}
+
+	private AndroidPadSlot? find(int device) {
+		for slot in self._slots {
+			if (slot.serial != 0LL && slot.device == device) { return slot; }
+		}
+		return null;
+	}
+
+	/// The device's slot, or a free one with a new serial; null when all
+	/// sixteen are taken.
+	private AndroidPadSlot? claim(int device) {
+		AndroidPadSlot? spare = null;
+		for slot in self._slots {
+			if (slot.serial == 0LL) {
+				if (spare == null) { spare = slot; }
+			} else if (slot.device == device) {
+				return slot;
+			}
+		}
+		if (spare != null) {
+			self._lastSerial++;
+			spare.connect(device, self._lastSerial);
+		}
+		return spare;
+	}
+
+	/// Reads what the device is and gives it a slot. A device that is not a
+	/// pad, or that goes away while it is read, is left alone.
+	private void attach(int device) {
+		try {
+			if (!Gamepads.pad(device)) { return; }
+			InputDevice? input = InputDevice.getDevice(device);
+			if (input == null) { return; }
+			unsigned long long controls = self.buttonsOf(input);
+			bool leftTrigger = Gamepads.hasAxis(device, ANDROID_AXIS_LTRIGGER) || Gamepads.hasAxis(device, ANDROID_AXIS_BRAKE);
+			bool rightTrigger = Gamepads.hasAxis(device, ANDROID_AXIS_RTRIGGER) || Gamepads.hasAxis(device, ANDROID_AXIS_GAS);
+			int axes = 0;
+			if (Gamepads.hasAxis(device, ANDROID_AXIS_X)) { axes |= 1 << GAMEPAD_AXIS_LEFT_X; }
+			if (Gamepads.hasAxis(device, ANDROID_AXIS_Y)) { axes |= 1 << GAMEPAD_AXIS_LEFT_Y; }
+			if (Gamepads.hasAxis(device, ANDROID_AXIS_Z)) { axes |= 1 << GAMEPAD_AXIS_RIGHT_X; }
+			if (Gamepads.hasAxis(device, ANDROID_AXIS_RZ)) { axes |= 1 << GAMEPAD_AXIS_RIGHT_Y; }
+			if (leftTrigger) {
+				axes |= 1 << GAMEPAD_AXIS_LEFT_TRIGGER;
+				controls |= 1ULL << GAMEPAD_BUTTON_LEFT_TRIGGER;
+			}
+			if (rightTrigger) {
+				axes |= 1 << GAMEPAD_AXIS_RIGHT_TRIGGER;
+				controls |= 1ULL << GAMEPAD_BUTTON_RIGHT_TRIGGER;
+			}
+			if (Gamepads.hasAxis(device, ANDROID_AXIS_HAT_X) && Gamepads.hasAxis(device, ANDROID_AXIS_HAT_Y)) { controls |= 15ULL << GAMEPAD_BUTTON_DPAD_UP; }
+			int motors = Gamepads.motors(device);
+			string name = input.getName() ?? "";
+			int vendor = input.getVendorId();
+			int product = input.getProductId();
+			AndroidPadSlot? slot = self.claim(device);
+			if (slot == null) { return; }
+			slot.describe(name, vendor, product, controls, axes, motors);
+		} catch (string error) {
+			/* The device went away while it was read. */
+		}
+	}
+
+	/// The buttons Android says the device has keys for.
+	private unsigned long long buttonsOf(InputDevice input) {
+		JavaBooleanArray? present = input.hasKeys(self._keys);
+		if (present == null) { return 0ULL; }
+		bool keys[18];
+		Span(keys).fill(false);
+		present.read(0, Span(keys));
+		unsigned long long controls = 0ULL;
+		for (int button = 0; button < 18; button++) {
+			if (keys[button]) { controls |= 1ULL << button; }
+		}
+		return controls;
+	}
+
+	/// Lists Android's devices again after records were lost: every pad is
+	/// attached or updated, a slot whose device is gone is emptied, and the
+	/// buttons key events held are let go.
+	private void rescan() {
+		try {
+			JavaIntArray? listed = Gamepads.devices();
+			if (listed == null) { return; }
+			bool kept[16];
+			Span(kept).fill(false);
+			int ids[64];
+			Span<int> idView = Span(ids);
+			int total = listed.length();
+			for (int start = 0; start < total; start += 64) {
+				int count = total - start < 64 ? total - start : 64;
+				listed.read(start, idView.slice((size_t)0, (size_t)count));
+				for (int index = 0; index < count; index++) {
+					int device = ids[index];
+					self.attach(device);
+					for (int slot = 0; slot < self._slots.length; slot++) {
+						AndroidPadSlot entry = self._slots.get(slot);
+						if (entry.serial != 0LL && entry.device == device) { kept[slot] = true; }
+					}
+				}
+			}
+			for (int slot = 0; slot < self._slots.length; slot++) {
+				AndroidPadSlot entry = self._slots.get(slot);
+				entry.release();
+				if (!kept[slot]) { entry.clear(); }
+			}
+		} catch (string error) {
+			/* The next lost record asks again. */
+		}
+	}
+
+	/// Reads the pad's battery: a level from Android 12 on, when the pad
+	/// reports a battery that is present.
+	private void readBattery(AndroidPadSlot slot) {
+		slot.batteryLevel = -1;
+		slot.batteryStatus = GAMEPAD_BATTERY_UNKNOWN;
+		JavaFloatArray? reading = self._battery;
+		if (reading == null) { return; }
+		try {
+			if (!Gamepads.battery(slot.device, reading)) { return; }
+			float values[3];
+			reading.read(0, Span(values));
+			float capacity = values[1];
+			if (values[0] == 0.0f || capacity != capacity) { return; }
+			int percent = (int)(capacity * 100.0f + 0.5f);
+			slot.batteryLevel = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+			slot.batteryStatus = AndroidPadTable.batteryStatus((int)values[2]);
+		} catch (string error) {
+			slot.batteryLevel = -1;
+		}
+	}
+
+	/// `BatteryManager.BATTERY_STATUS_CHARGING` (2), `DISCHARGING` (3),
+	/// `NOT_CHARGING` (4) and `FULL` (5) as a `GamepadBatteryStatus`.
+	private class GamepadBatteryStatus batteryStatus(int status) {
+		if (status == 2) { return GAMEPAD_BATTERY_CHARGING; }
+		if (status == 5) { return GAMEPAD_BATTERY_FULL; }
+		if (status == 3 || status == 4) { return GAMEPAD_BATTERY_DISCHARGING; }
+		return GAMEPAD_BATTERY_UNKNOWN;
+	}
+
+	/// Runs or stops a pad's motors.
+	///
+	/// @param slot the pad
+	/// @param low the heavy motor's strength, 0 to 1
+	/// @param high the light motor's strength, 0 to 1
+	/// @param milliseconds how long; 0 or zero strengths stop the motors
+	/// @returns false when the pad has no motors or Android refused
+	public bool rumble(AndroidPadSlot slot, float low, float high, int milliseconds) {
+		if (slot.serial == 0LL || slot.motors == 0) { return false; }
+		int heavy = (int)(AndroidPadSlot.unit(low) * 255.0f + 0.5f);
+		int light = (int)(AndroidPadSlot.unit(high) * 255.0f + 0.5f);
+		try {
+			if (milliseconds <= 0 || (heavy <= 0 && light <= 0)) { return Gamepads.cancel(slot.device); }
+			/* One motor runs at the stronger of the two. */
+			if (slot.motors < 2) {
+				heavy = heavy > light ? heavy : light;
+				light = 0;
+			}
+			return Gamepads.vibrate(slot.device, heavy, light, milliseconds);
+		} catch (string error) {
+			return false;
+		}
+	}
+}
+
+/// A pad a hub has reported, and the slot connection it was listed from.
+class AndroidGamepad {
+	public int id;
+	public int slot;
+	public long long serial;
+	public GamepadInfo info;
+	public GamepadState state;
+	/// Scratch for the next reading, so an update allocates no state.
+	public GamepadState next;
+
+	public AndroidGamepad(int id, int slot, long long serial, GamepadInfo info, GamepadState state) {
+		self.id = id;
+		self.slot = slot;
+		self.serial = serial;
+		self.info = info;
+		self.state = state;
+		self.next = GamepadState();
+	}
+}
+
+class GamepadProvider {
+	private Vector<AndroidGamepad> _pads;
+	private int _nextId;
+	private bool _started;
+
+	public GamepadProvider() {
+		self._pads = [];
+		self._nextId = 1;
+		self._started = false;
+	}
+
+	public bool start() {
+		if (!self._started) { self._started = AndroidPadTable.shared().start(); }
+		return self._started;
+	}
+
+	public void stop() {
+		if (!self._started) { return; }
+		AndroidPadTable table = AndroidPadTable.shared();
+		for pad in self._pads {
+			if (self.present(pad)) { table.rumble(table.slot(pad.slot), 0.0f, 0.0f, 0); }
+		}
+		self._pads = [];
+		self._started = false;
+		table.stop();
+	}
+
+	public string name() { return "InputDevice"; }
+
+	private void read(AndroidPadSlot slot, GamepadState state) {
+		for (int button = 0; button < GamepadButtons.count(); button++) { state.setButton(button, (slot.buttons & (1ULL << button)) != 0ULL); }
+		for (int axis = 0; axis < GamepadButtons.axisCount(); axis++) { state.setAxis(axis, slot.axes.get(axis)); }
+	}
+
+	private GamepadInfo describe(int id, AndroidPadSlot slot) {
+		GamepadInfo info = GamepadInfo(id, slot.name, slot.vendor, slot.product, self.name(), "");
+		info.setCapabilities(slot.controls, slot.axisBits(), slot.motors > 0, slot.batteryLevel >= 0, false);
+		return info;
+	}
+
+	/* Whether the slot still holds the connection this pad was listed from. */
+	private bool present(AndroidGamepad pad) { return AndroidPadTable.shared().slot(pad.slot).serial == pad.serial; }
+
+	private bool tracks(int slot) {
+		for pad in self._pads {
+			if (pad.slot == slot) { return true; }
+		}
+		return false;
+	}
+
+	/* Departures first, then arrivals, then what the remaining pads did. A
+	 * pad that arrives is seeded with its state at that moment, so buttons
+	 * already held are not reported as presses. */
+	public void update(Vector<GamepadEvent> events) {
+		if (!self._started) { return; }
+		AndroidPadTable table = AndroidPadTable.shared();
+		table.refresh();
+		int index = 0;
+		while (index < self._pads.length) {
+			AndroidGamepad pad = self._pads.get(index);
+			if (self.present(pad)) {
+				index++;
+				continue;
+			}
+			pad.state.letGo(pad.id, events);
+			events.push(GamepadEvent(GAMEPAD_EVENT_DISCONNECTED, pad.id, 0, 0.0f));
+			self._pads.remove(index);
+		}
+		for (int slot = 0; slot < table.slots(); slot++) {
+			AndroidPadSlot entry = table.slot(slot);
+			if (entry.serial == 0LL || self.tracks(slot)) { continue; }
+			int id = self._nextId;
+			self._nextId++;
+			GamepadState state = GamepadState();
+			self.read(entry, state);
+			self._pads.push(AndroidGamepad(id, slot, entry.serial, self.describe(id, entry), state));
+			events.push(GamepadEvent(GAMEPAD_EVENT_CONNECTED, id, 0, 0.0f));
+		}
+		for pad in self._pads {
+			self.read(table.slot(pad.slot), pad.next);
+			pad.state.moveTo(pad.next, pad.id, events);
+		}
+	}
+
+	private AndroidGamepad? find(int pad) {
+		for candidate in self._pads {
+			if (candidate.id == pad) { return candidate; }
+		}
+		return null;
+	}
+
+	public GamepadInfo? info(int pad) {
+		AndroidGamepad? found = self.find(pad);
+		return found == null ? null : found.info;
+	}
+
+	public GamepadState? state(int pad) {
+		AndroidGamepad? found = self.find(pad);
+		return found == null ? null : found.state;
+	}
+
+	public bool rumble(int pad, float low, float high, int milliseconds) {
+		AndroidGamepad? found = self.find(pad);
+		if (found == null || !self.present(found)) { return false; }
+		AndroidPadTable table = AndroidPadTable.shared();
+		return table.rumble(table.slot(found.slot), low, high, milliseconds);
+	}
+
+	public GamepadBattery? battery(int pad) {
+		AndroidGamepad? found = self.find(pad);
+		if (found == null || !self.present(found)) { return null; }
+		AndroidPadSlot slot = AndroidPadTable.shared().slot(found.slot);
+		if (slot.batteryLevel < 0) { return null; }
+		return GamepadBattery((float)slot.batteryLevel / 100.0f, slot.batteryStatus);
+	}
+
+	/* Android gives no app a pad to itself. */
+	public bool setExclusive(int pad, bool exclusive) { return false; }
+}

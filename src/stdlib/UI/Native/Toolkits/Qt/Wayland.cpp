@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 /* What the Qt toolkit does on Wayland itself: the GPU surface below a
  * window, and a window's handle for the desktop portal's dialogs.
  *

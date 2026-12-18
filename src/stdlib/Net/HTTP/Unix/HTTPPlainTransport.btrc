@@ -8,6 +8,7 @@ import Library.Core.Time.Timer;
 import Library.Net.HTTP.HTTPExchange;
 import Library.Net.HTTP.HTTPSocket;
 import Library.Net.HTTP.Unix.HTTPConnect;
+import Library.Net.HTTP.Unix.HTTPResolver;
 import Library.Net.HTTP.Unix.HTTPSocks;
 import Library.Net.Sockets;
 
@@ -54,7 +55,7 @@ class HTTPPlainTransport {
 
 	/* A socket connected to the first address of `host` that answers before
 	 * the deadline; -1 when none does, -2 when the name does not resolve. */
-	class int connectTo(string host, int port, long long deadline) { return btrcHttpConnectHost(host, port, deadline); }
+	class int connectTo(string host, int port, long long deadline) { return HTTPResolver.connect(host, port, deadline); }
 
 	class HTTPExchangeResult request(string method, HTTPClientAddress address, Vector<string> headers, string body, int timeoutSecs, int maxResponseBytes, HTTPClientAddress? proxy = null, string socks = "") {
 		long long deadline = MonotonicClock.deadlineAfter((long long)timeoutSecs * 1000LL);

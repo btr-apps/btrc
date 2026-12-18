@@ -1,6 +1,7 @@
 //! Check a runtime provider's actual dependencies after all Stage 5 rewrites.
 
 import ./Model.btrc;
+import ./runtime/Catalog.btrc;
 
 /* A dependency must be an explicit direct call to a local or explicitly imported function.
  * Validate variable references against locals once the full body is known. */
@@ -10,19 +11,57 @@ class BootstrapFunction implements IIRNodeVisitor {
 	public Map<string, bool> targets = {};
 	public bool valid = true;
 	public bool hasBoundTrap = false;
-	public Map<string, string> atomicTargets = {};
+	/* A source in the SDK runtime tree. It may call through a CallbackRef,
+	 * name its own functions as callbacks and use runtime primitives. */
+	public bool runtimeProvider = false;
+	/* A user Atomic<T> carries the lock-free proof its type lowering emitted. */
+	public bool atomicTypes = false;
+	public bool usesAtomics = false;
+	public bool usesMemory = false;
+	public RuntimeHelperCatalog? catalog = null;
+	public Map<string, bool> defined = {};
+
+	/* An ARC header count is an int, lock-free wherever the runtime builds. */
+	private bool headerView(IRNode node) {
+		if (node.args().length == 0) { return false; }
+		IRNode address = node.args().get(0);
+		if (address.kind != IRK_ADDRESS_OF || address.expr == null || address.expr.kind != IRK_CALL) { return false; }
+		string provenance = ((IRCallPayload)address.expr.payload).realtimeProvenance;
+		return provenance == "ObjectRef.strong" || provenance == "ObjectRef.edges" || provenance == "ObjectRef.flags";
+	}
+
+	/* Whether a typed intrinsic certificate admits this call. A C function
+	 * with a matching name has no certificate and stays a dependency. */
+	private bool certified(IRNode node, IRCallPayload call) {
+		RuntimeHelperCatalog? certificates = self.catalog;
+		if (certificates == null || call.realtimeProvenance.isEmpty() || certificates.intrinsicCertificate(call.callee) != call.realtimeProvenance) { return false; }
+		string provenance = call.realtimeProvenance;
+		if (provenance.startsWith("Atomic.")) {
+			if (!self.atomicTypes && !(self.runtimeProvider && self.headerView(node))) { self.valid = false; }
+			self.usesAtomics = true;
+		} else if (provenance == "Span.copyFrom" || provenance == "Span.fill" || provenance == "Span.compare") {
+			self.usesMemory = true;
+		} else if (!self.runtimeProvider) {
+			// Runtime primitives exist only in the hosted catalog.
+			self.valid = false;
+		}
+		return true;
+	}
 
 	public void visit(IRNode node) {
 		if (node.kind == IRK_CALL) {
 			var call = (IRCallPayload)node.payload;
+			// A provider calls a CallbackRef value directly. Its type was
+			// checked to carry safe arguments and results only.
+			if (self.runtimeProvider && node.expr != null && call.helperRef.isEmpty()) { return; }
 			if (node.expr != null || !call.helperRef.isEmpty()) { self.valid = false; }
-			// Only the typed lowering carries a matching intrinsic certificate.
-			if (call.realtimeProvenance.startsWith("Atomic.") && self.atomicTargets.has(call.callee) && self.atomicTargets.get(call.callee) == call.realtimeProvenance) { return; }
+			if (self.certified(node, call)) { return; }
 			// A failed realtime span bound ends in a compiler instruction.
 			if (self.hasBoundTrap && call.callee == "__builtin_trap" && call.neverReturns && node.args().length == 0) { return; }
 			self.targets.put(call.callee, true);
 		} else if (node.kind == IRK_FUNCTION_REF) {
-			self.valid = false;
+			// A callback may name a function this provider defines.
+			if (!self.runtimeProvider || !self.defined.has(node.name)) { self.valid = false; }
 		} else if (node.kind == IRK_VAR_DECL) {
 			var declaration = (IRDeclarationPayload)node.payload;
 			if (declaration.isExtern || declaration.isStatic) { self.valid = false; }
@@ -36,9 +75,22 @@ class BootstrapFunction implements IIRNodeVisitor {
 class BootstrapProvider {
 	/* Imported ABI declarations are leaves. Peel functions without callers
 	 * to detect cycles among local implementations. */
-	class string prepare(IRModule module, Vector<string> imports) {
+	/* ThreadLocal<T> is the only file-scope storage a provider can declare. */
+	private class bool threadLocal(IRGlobalDecl declaration) { return declaration.cType.startsWith("_Thread_local ") && !declaration.isExtern; }
+
+	/* Every operation outside a direct call needs a typed certificate. Both
+	 * compilers apply one rule set with no generator switch. A source in the
+	 * SDK runtime tree (`runtimeProvider`) may also call through a
+	 * CallbackRef, name its own functions as callbacks and declare ThreadLocal
+	 * storage. The analyzer has already rejected raw pointers, pointer casts
+	 * and CFunction spellings there. */
+	class string prepare(IRModule module, Vector<string> imports, RuntimeHelperCatalog catalog, bool runtimeProvider = false) {
 		string dependency = "--bootstrap-runtime requires self-contained functions without helpers, externals or indirect calls";
-		if (module.functions.length == 0 || module.preprocessorDecls.length > 0 || module.helpers.length > 0 || module.runtimeHelperNames.length > 0 || module.globalDecls.length > 0 || module.nativeUnits.length > 0 || module.gpuModule != null || module.functionPointerTypedefs.length > 0) { return dependency; }
+		bool storage = true;
+		for global in module.globalDecls {
+			if (!runtimeProvider || !BootstrapProvider.threadLocal(global)) { storage = false; }
+		}
+		if (module.functions.length == 0 || module.preprocessorDecls.length > 0 || module.helpers.length > 0 || module.runtimeHelperNames.length > 0 || !storage || module.nativeUnits.length > 0 || module.gpuModule != null || (module.functionPointerTypedefs.length > 0 && !runtimeProvider)) { return dependency; }
 		Map<string, int> callers = {};
 		Map<string, Vector<string>> calls = {};
 		for fn in module.functions { callers.put(fn.name, 0); }
@@ -58,25 +110,28 @@ class BootstrapProvider {
 			if (!definition.atomicPayload.isEmpty()) { atomicTypes = true; }
 			for item in definition.values { constants.put(item.name, true); }
 		}
-		Map<string, string> atomicTargets = {};
-		if (atomicTypes) {
-			// Initialization is a bootstrap operation only. Never add it to
-			// the realtime allowlist shared by other passes.
-			for name in module.realtimeIntrinsicTargets.keys() {
-				atomicTargets.put(name, module.realtimeIntrinsicTargets.get(name));
-			}
-			atomicTargets.put("atomic_init", "Atomic.init");
-			for name in ["memory_order_relaxed", "memory_order_acquire", "memory_order_release", "memory_order_acq_rel", "memory_order_seq_cst"] {
-				constants.put(name, true);
-			}
+		for global in module.globalDecls { constants.put(global.name, true); }
+		// Initialization is allowed before publication, never in realtime
+		// code. The catalog keeps it out of the realtime allowlist.
+		for name in ["memory_order_relaxed", "memory_order_acquire", "memory_order_release", "memory_order_acq_rel", "memory_order_seq_cst"] {
+			constants.put(name, true);
 		}
+		Map<string, bool> defined = {};
+		for fn in module.functions { defined.put(fn.name, true); }
+		bool usesAtomics = atomicTypes;
+		bool usesMemory = false;
 		for fn in module.functions {
 			BootstrapFunction facts = BootstrapFunction();
-			facts.atomicTargets = atomicTargets;
+			facts.catalog = catalog;
+			facts.runtimeProvider = runtimeProvider;
+			facts.atomicTypes = atomicTypes;
+			facts.defined = defined;
 			facts.hasBoundTrap = module.realtimeSafeExternals.has("__builtin_trap");
 			for parameter in fn.params { facts.locals.put(parameter.name, true); }
 			fn.body.walkPreorder(facts);
 			if (!facts.valid) { return dependency; }
+			if (facts.usesAtomics) { usesAtomics = true; }
+			if (facts.usesMemory) { usesMemory = true; }
 			for name in facts.references.keys() {
 				if (!facts.locals.has(name) && !constants.has(name)) { return dependency; }
 			}
@@ -107,7 +162,8 @@ class BootstrapProvider {
 		for header in ["stddef.h", "stdint.h", "stdbool.h", "limits.h"] {
 			module.appendPreprocessorDecl(IRPreprocessorDecl.include(header, true));
 		}
-		if (atomicTypes) { module.appendPreprocessorDecl(IRPreprocessorDecl.include("stdatomic.h", true)); }
+		if (usesAtomics) { module.appendPreprocessorDecl(IRPreprocessorDecl.include("stdatomic.h", true)); }
+		if (usesMemory) { module.appendPreprocessorDecl(IRPreprocessorDecl.include("string.h", true)); }
 		return "";
 	}
 }

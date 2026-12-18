@@ -6,6 +6,7 @@ import ../syntax/Identity.btrc;
 import ../syntax/Literals.btrc;
 import ../syntax/Types.btrc;
 import ../ir/gpu/Catalog.btrc;
+import ../ir/runtime/Primitives.btrc;
 import ./Declarations.btrc;
 import ./GPU.btrc;
 import ./HostedAbi.btrc;
@@ -1049,6 +1050,21 @@ class ExpressionTypeResolver {
 			}
 			if (callee != null && callee.kind == NK_FIELD_ACCESS_EXPR) {
 				string method = callee.field;
+				/* Only a compiler runtime provider names a runtime primitive, so
+				 * every other source keeps its own meaning for the spelling. */
+				if (a.runtimePrimitives) {
+					RuntimePrimitiveMember? primitive = RuntimePrimitives.staticCall(callee, varTypes.has("NativeBlock"));
+					Node? primitiveReceiver = null;
+					if (primitive == null) {
+						Node? inferredReceiver = self.inferSpecializationType(callee.obj, a, operators, varTypes);
+						primitiveReceiver = inferredReceiver == null ? null : SemanticTypeSystem.resolveTypedefType(inferredReceiver, a.typedefTable);
+						primitive = RuntimePrimitives.instanceCall(callee, primitiveReceiver);
+					}
+					if (primitive != null) {
+						if (primitive.name == "" || (primitive.name == "view" && node.genericArgs().length != 1)) { return null; }
+						return RuntimePrimitives.resultType(primitive, primitiveReceiver, node.genericArgs().length > 0 ? node.genericArgs().get(0) : null);
+					}
+				}
 				/* A rich-enum variant constructor is a namespaced free function
                  * whose value has the enum type. Keep this in the shared
                  * specialization inference path so call-boundary result slots and

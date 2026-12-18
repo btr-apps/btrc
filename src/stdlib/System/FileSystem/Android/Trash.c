@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the shared Trash module binds one C function (Trash.h) on every system, with no provider seam for a btrc implementation; this forwards it to MediaTrash.move through JNI until Trash.btrc gains per-OS providers. */
 #include "../Trash.h"
 #include <jni.h>
 #include <limits.h>

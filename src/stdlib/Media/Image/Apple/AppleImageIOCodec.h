@@ -1,8 +1,6 @@
+/* btrc-native-justification: abi - selects the ImageIO, CoreGraphics and CoreVideo
+ * SDK headers one binding reads; it declares nothing of its own. */
 #pragma once
 
 #include "ImageIO.h"
 #include <CoreVideo/CoreVideo.h>
-
-// Vision uses Objective-C availability checks and autoreleased observations.
-// Only the returned pixel buffer crosses the ABI, with a +1 claim.
-CVPixelBufferRef btrcCopyVisionMask(CGImageRef image, int personOnly);

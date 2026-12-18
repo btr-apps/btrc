@@ -1,0 +1,1106 @@
+//! A table, list or outline on the page: a `<table role="grid">` (or
+//! `"treegrid"`) whose rows the program keeps and hands over as the page
+//! shows them.
+//!
+//! Only the rows on screen and a margin exist as `<tr>`s, a fixed pool bound
+//! by row as the table scrolls: a row's slot is its number modulo the pool's
+//! size, so while a person scrolls only rows entering the window are bound.
+//! Binding writes only what changed since the slot last showed, and lengths
+//! go to the page as numbers, so a scrolled frame allocates nothing.
+//!
+//! The program's cells live in a power-of-two ring indexed by row, sized
+//! from the rows on screen; a row keeps its place until a distant row
+//! replaces it. Selection takes one bit per row.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Web.JSHost;
+import Library.Interop.Web.JSRef;
+import Library.UI.Native.Web.WebCompositePage;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebSymbolDrawings;
+
+/// `TableColumnFlag` bits a column carries.
+enum WebTableColumnFlag {
+	WEB_TABLE_SORTABLE = 2,
+	WEB_TABLE_EDITABLE = 4,
+	WEB_TABLE_CHECK_BOX = 8
+};
+
+/// What changed in a cell since the page last showed it.
+enum WebTableCellChange {
+	WEB_TABLE_CELL_TEXT = 1,
+	WEB_TABLE_CELL_DRAWING = 2,
+	WEB_TABLE_CELL_CHECK = 4,
+	WEB_TABLE_CELL_ALL = 7
+};
+
+/// The deliveries a table listens for.
+enum WebTableTag {
+	WEB_TABLE_SCROLL = 1,
+	WEB_TABLE_KEY = 2,
+	WEB_TABLE_FOCUS = 3,
+	WEB_TABLE_CLICK = 4,
+	WEB_TABLE_DOUBLE_CLICK = 5,
+	WEB_TABLE_HEADER = 6,
+	WEB_TABLE_FRAME = 7,
+	WEB_TABLE_EDIT_KEY = 8,
+	WEB_TABLE_EDIT_BLUR = 9
+};
+
+/// A column: the program's number for it, its flags and its header cell.
+class WebTableColumn {
+	public int id;
+	public int flags;
+	public string title;
+	public double width;
+	public JSRef header;
+
+	public WebTableColumn(int id, int flags, string title, double width, JSRef header) {
+		self.id = id;
+		self.flags = flags;
+		self.title = title;
+		self.width = width;
+		self.header = header;
+	}
+
+	public bool has(int flag) { return (self.flags & flag) != 0; }
+}
+
+/// One cell the program delivered; null text means not delivered yet.
+class WebTableCell {
+	public string? text = null;
+	public string? symbol = null;
+	public int changes = 0;
+	public bool checked = false;
+
+	public WebTableCell() {}
+
+	public void clear() {
+		self.text = null;
+		self.symbol = null;
+		self.changes = 0;
+		self.checked = false;
+	}
+}
+
+/// The program's cells and outline state of one row near the screen.
+class WebTableRow {
+	/// The row this entry holds, or -1.
+	public int row = -1;
+	/// Reloaded: its cells show empty until the program delivers them again.
+	public bool stale = false;
+	public bool cellsChanged = false;
+	/// The page must rewrite every cell of the row.
+	public bool resetCells = false;
+	public int depth = 0;
+	public bool expandable = false;
+	public bool expanded = false;
+	public Vector<WebTableCell> cells = [];
+
+	public WebTableRow() {}
+
+	/// Forgets the cells but keeps their storage.
+	public void clearCells() {
+		for cell in self.cells { cell.clear(); }
+	}
+
+	/// Holds `row` from now on, with nothing delivered.
+	public void claim(int row) {
+		self.clearCells();
+		self.row = row;
+		self.stale = false;
+		self.resetCells = true;
+		self.depth = 0;
+		self.expandable = false;
+		self.expanded = false;
+	}
+
+	/// Has storage for `columns` cells.
+	public void reserve(int columns) {
+		while (self.cells.length < columns) { self.cells.push(WebTableCell()); }
+	}
+}
+
+/// One cell's elements in a recycled `<tr>`.
+class WebTableField {
+	public JSRef cell;
+	public JSRef label;
+	public JSRef icon;
+	public JSRef? check;
+
+	public WebTableField(JSRef cell, JSRef label, JSRef icon, JSRef? check) {
+		self.cell = cell;
+		self.label = label;
+		self.icon = icon;
+		self.check = check;
+	}
+}
+
+/// One recycled `<tr>` and what it shows now, so binding writes only changes.
+class WebTableSlot {
+	public JSRef row;
+	public JSRef style;
+	public JSRef classes;
+	public string id;
+	public Vector<WebTableField> fields = [];
+	public int bound = -1;
+	public double top = -1.0;
+	public int selected = -1;
+	public int level = -1;
+	public int expanded = -2;
+	public int indent = -1;
+	public int anchored = -1;
+
+	public WebTableSlot(JSRef row, string id) {
+		self.row = row;
+		self.style = row.require("style");
+		self.classes = row.require("classList");
+		self.id = id;
+	}
+}
+
+/// The rows the page binds for a scroll position.
+class WebTableViewport {
+	/// The first row on screen.
+	public int first = 0;
+	/// How many rows the screen holds, partial rows included.
+	public int visible = 0;
+	/// The first row bound: a few above the screen.
+	public int start = 0;
+	/// How many rows are bound: the screen and a margin of 8.
+	public int size = 0;
+
+	public WebTableViewport() {}
+
+	/// The window for `rows` rows of `rowHeight` CSS pixels scrolled to
+	/// `top` in a body `height` pixels tall.
+	public void measure(int rows, double top, int height, int rowHeight) {
+		self.visible = height <= 0 ? 1 : (height - 1) / rowHeight + 2;
+		if (self.visible > rows) { self.visible = rows; }
+		self.size = rows - self.visible < 8 ? rows : self.visible + 8;
+		int last = rows - self.visible;
+		double first = top / (double)rowHeight;
+		self.first = !(first > 0.0) ? 0 : first >= (double)last ? last : (int)first;
+		self.start = self.first > 4 ? self.first - 4 : 0;
+		if (self.start > rows - self.size) { self.start = rows - self.size; }
+	}
+}
+
+/// Selected rows, one bit each in 32-bit words, with the range of words
+/// holding any and a cursor that makes reading them in order linear.
+class WebTableSelection {
+	private Vector<unsigned int> _words = [];
+	private int _rows = 0;
+	private int _count = 0;
+	private int _firstWord = 0;
+	private int _lastWord = 0;
+	private int _nextIndex = 0;
+	private int _nextRow = 0;
+
+	public WebTableSelection() {}
+
+	public int count() { return self._count; }
+
+	public bool has(int row) {
+		if (row < 0 || row >= self._rows) { return false; }
+		return ((self._words.get(row >> 5) >> (row & 31)) & 1u) != 0u;
+	}
+
+	/// Selects or deselects one row; false when nothing changed.
+	public bool set(int row, bool on) {
+		if (row < 0 || row >= self._rows || self.has(row) == on) { return false; }
+		int word = row >> 5;
+		self._words.set(word, self._words.get(word) ^ (1u << (row & 31)));
+		self._nextIndex = 0;
+		if (on) {
+			if (self._count == 0 || word < self._firstWord) { self._firstWord = word; }
+			if (self._count == 0 || word > self._lastWord) { self._lastWord = word; }
+			self._count++;
+		} else {
+			self._count--;
+			self.trim();
+		}
+		return true;
+	}
+
+	/// Deselects every row.
+	public void clear() {
+		if (self._count == 0) { return; }
+		for (int word = self._firstWord; word <= self._lastWord; word++) { self._words.set(word, 0u); }
+		self._nextIndex = 0;
+		self._count = 0;
+	}
+
+	/// Selects rows `low` to `high` and nothing else; false when exactly
+	/// those were selected already.
+	public bool only(int low, int high) {
+		if (self._count == high - low + 1) {
+			int at = low;
+			while (at <= high && self.has(at)) { at++; }
+			if (at > high) { return false; }
+		}
+		self.clear();
+		self.add(low, high);
+		return true;
+	}
+
+	/// Selects rows `low` to `high`, clamped to the rows, a word at a time.
+	public void add(int low, int high) {
+		if (low < 0) { low = 0; }
+		if (high >= self._rows) { high = self._rows - 1; }
+		if (low > high) { return; }
+		for (int word = low >> 5; word <= high >> 5; word++) {
+			int from = word == low >> 5 ? low & 31 : 0;
+			int to = word == high >> 5 ? high & 31 : 31;
+			unsigned int mask = (0xFFFFFFFFu >> (31 - (to - from))) << from;
+			unsigned int before = self._words.get(word);
+			unsigned int added = mask & ~before;
+			if (added == 0u) { continue; }
+			if (self._count == 0 || word < self._firstWord) { self._firstWord = word; }
+			if (self._count == 0 || word > self._lastWord) { self._lastWord = word; }
+			self._count += WebTableSelection.population(added);
+			self._words.set(word, before | added);
+		}
+		self._nextIndex = 0;
+	}
+
+	/// Follows the table to `rows` rows: rows past the end are deselected.
+	public void resize(int rows) {
+		int words = (rows + 31) >> 5;
+		if (self._count != 0 && rows < self._rows) {
+			for (int word = self._lastWord; word >= (rows >> 5) && word >= self._firstWord; word--) {
+				unsigned int kept = word == rows >> 5 ? (1u << (rows & 31)) - 1u : 0u;
+				unsigned int removed = self._words.get(word) & ~kept;
+				self._count -= WebTableSelection.population(removed);
+				self._words.set(word, self._words.get(word) & kept);
+			}
+			self.trim();
+		}
+		while (self._words.length > words) { self._words.pop(); }
+		while (self._words.length < words) { self._words.push(0u); }
+		self._rows = rows;
+		self._nextIndex = 0;
+	}
+
+	/// The `index`th selected row in ascending order, or -1. Reading the
+	/// rows in order resumes where the last answer stopped.
+	public int at(int index) {
+		if (index < 0 || index >= self._count) { return -1; }
+		int first = self._firstWord << 5;
+		if (self._nextIndex != 0 && index >= self._nextIndex) {
+			first = self._nextRow;
+			index -= self._nextIndex;
+		} else {
+			self._nextIndex = 0;
+		}
+		for (int word = first >> 5; word <= self._lastWord; word++) {
+			unsigned int bits = self._words.get(word);
+			if (word == first >> 5) { bits &= 0xFFFFFFFFu << (first & 31); }
+			while (bits != 0u) {
+				unsigned int lowest = bits & (~bits + 1u);
+				self._nextIndex++;
+				if (index == 0) {
+					int row = (word << 5) + WebTableSelection.population(lowest - 1u);
+					self._nextRow = row + 1;
+					return row;
+				}
+				index--;
+				bits ^= lowest;
+			}
+		}
+		return -1;
+	}
+
+	private void trim() {
+		self._nextIndex = 0;
+		if (self._count == 0) { return; }
+		while (self._words.get(self._firstWord) == 0u) { self._firstWord++; }
+		while (self._words.get(self._lastWord) == 0u) { self._lastWord--; }
+	}
+
+	/// The number of set bits (Hacker's Delight 5-2).
+	private static int population(unsigned int value) {
+		unsigned int bits = value - ((value >> 1) & 0x55555555u);
+		bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
+		bits = (bits + (bits >> 4)) & 0x0F0F0F0Fu;
+		return (int)((bits * 0x01010101u) >> 24);
+	}
+}
+
+/// A table whose rows the program keeps. It asks for the rows on screen and
+/// a screen ahead with `BTRC_WEB_DOM_VIEW_TABLE_VISIBLE`, and keeps only
+/// cells near the screen.
+class WebTableElement implements IWebViewReceiver, IWebViewResize {
+	private WebCompositePage _page;
+	private int _element;
+	private JSRef _node;
+	private JSRef _table;
+	private JSRef _head;
+	private JSRef _headRow;
+	private JSRef _body;
+	private JSRef _bodyStyle;
+	private bool _outline;
+	private int _rowHeight;
+	private WebViewWiring _wiring;
+	private int _frameChannel = 0;
+	private bool _scheduled = false;
+	private int _request = 0;
+	private bool _invalidated = false;
+
+	private Vector<WebTableColumn> _columns = [];
+	private double _tableWidth = 0.0;
+	private int _rowCount = 0;
+	private Vector<WebTableRow> _ring = [];
+	private WebTableSelection _selection = WebTableSelection();
+	private int _anchor = -1;
+	private int _sortColumn = -1;
+	private bool _ascending = true;
+	private int _shownFirst = 0;
+	private int _shownCount = 0;
+	private int _direction = 0;
+	private int _askedFirst = -1;
+	private int _askedCount = 0;
+
+	private Vector<WebTableSlot> _pool = [];
+	private WebTableViewport _area = WebTableViewport();
+	private bool _reset = false;
+	private int _frameSize = 0;
+	private int _frameColumns = 0;
+	private int _frameRowHeight = 0;
+	private int _frameFirst = 0;
+	private int _frameVisible = 0;
+	private int _frameStart = 0;
+	private double _frameTop = 0.0;
+	private int _activeSlot = -1;
+	private int _activeRow = -1;
+
+	private JSRef? _editInput = null;
+	private WebViewWiring? _editWiring = null;
+	private int _editRow = -1;
+	private int _editColumn = -1;
+
+	/// A table, an outline when `outline`, or null when the page made none.
+	public static WebTableElement? create(bool outline) {
+		try { return WebTableElement(WebCompositePage.shared(), outline); }
+		catch (string error) { return null; }
+	}
+
+	/// Builds the table's elements and starts listening.
+	public WebTableElement(WebCompositePage page, bool outline) {
+		self._page = page;
+		self._outline = outline;
+		self._element = page.create("div");
+		self._node = page.node(self._element);
+		self._table = page.element("table");
+		self._head = page.element("thead");
+		self._headRow = page.element("tr");
+		self._body = page.element("tbody");
+		self._bodyStyle = self._body.require("style");
+		self._rowHeight = page.coarsePointer() ? 48 : 32;
+		self._wiring = WebViewWiring(self);
+		for (int index = 0; index < 256; index++) { self._ring.push(WebTableRow()); }
+		try { self.build(); }
+		catch (string error) {
+			self.destroy();
+			throw error;
+		}
+	}
+
+	private void build() {
+		self._node.require("classList").call("add").text("btrc-grid").run();
+		self._node.setNumber("tabIndex", -1.0);
+		self._table.setNumber("tabIndex", 0.0);
+		// Whoever names the view names the grid, which takes the focus.
+		self._node.set("btrcLabelTarget", self._table);
+		WebCompositePage.attribute(self._table, "role", self._outline ? "treegrid" : "grid");
+		WebCompositePage.attribute(self._table, "aria-multiselectable", "true");
+		WebCompositePage.attribute(self._head, "role", "rowgroup");
+		WebCompositePage.attribute(self._headRow, "role", "row");
+		WebCompositePage.attribute(self._headRow, "aria-rowindex", "1");
+		WebCompositePage.attribute(self._body, "role", "rowgroup");
+		self._head.call("appendChild").ref(self._headRow).run();
+		self._table.call("appendChild").ref(self._head).run();
+		self._table.call("appendChild").ref(self._body).run();
+		self._node.call("appendChild").ref(self._table).run();
+		self._frameChannel = self._wiring.channel(WEB_TABLE_FRAME);
+		self._wiring.listen(self._node, "focus", WEB_TABLE_FOCUS, JS_LISTEN_DEFAULT);
+		self._wiring.listen(self._node, "scroll", WEB_TABLE_SCROLL, JS_LISTEN_PASSIVE);
+		self._wiring.listen(self._node, "keydown", WEB_TABLE_KEY, JS_LISTEN_DEFAULT);
+		self._wiring.listen(self._body, "click", WEB_TABLE_CLICK, JS_LISTEN_DEFAULT);
+		self._wiring.listen(self._body, "dblclick", WEB_TABLE_DOUBLE_CLICK, JS_LISTEN_DEFAULT);
+		self._wiring.listen(self._headRow, "click", WEB_TABLE_HEADER, JS_LISTEN_DEFAULT);
+		self._wiring.observe(self._element, self);
+	}
+
+	/// The table's element.
+	public int element() { return self._element; }
+
+	/// Whether the table is an outline.
+	public bool outline() { return self._outline; }
+
+	/* ---- Columns and rows ----------------------------------------------- */
+
+	private int columnIndex(int column) {
+		for (int index = 0; index < self._columns.length; index++) {
+			if (self._columns.get(index).id == column) { return index; }
+		}
+		return -1;
+	}
+
+	private string? columnSort(WebTableColumn column) {
+		if (!column.has(WEB_TABLE_SORTABLE)) { return null; }
+		if (column.id != self._sortColumn) { return "none"; }
+		return self._ascending ? "ascending" : "descending";
+	}
+
+	/// Appends a column numbered `column` with a title, a width in CSS
+	/// pixels (120 when 0) and `TableColumnFlag` bits.
+	public void addColumn(int column, string? title, double width, int flags) {
+		if (self.columnIndex(column) >= 0) { return; }
+		double extent = width > 0.0 ? width : 120.0;
+		string text = title ?? "";
+		var header = self._page.element("th");
+		WebCompositePage.attribute(header, "role", "columnheader");
+		header.setText("scope", "col");
+		header.call("setAttribute").text("data-col").integer(self._columns.length).run();
+		header.require("style").call("setProperty").text("--btrc-cell-w").number(extent).run();
+		var entry = WebTableColumn(column, flags, text, extent, header);
+		var order = self.columnSort(entry);
+		if (order != null) {
+			var button = self._page.element("button");
+			button.setText("type", "button");
+			button.setText("textContent", text);
+			header.call("appendChild").ref(button).run();
+			WebCompositePage.attribute(header, "aria-sort", order);
+		} else {
+			header.setText("textContent", text);
+		}
+		self._headRow.call("appendChild").ref(header).run();
+		int index = self._columns.length;
+		self._columns.push(entry);
+		self._tableWidth += extent;
+		self._table.call("setAttribute").text("aria-colcount").integer(self._columns.length).run();
+		self._table.require("style").call("setProperty").text("--btrc-grid-w").number(self._tableWidth).run();
+		for slot in self._pool { self.appendField(slot, entry, index); }
+		self.schedule();
+	}
+
+	/// Sets how many rows the table has. Selected rows past the end are
+	/// deselected and their cells forgotten.
+	public void setRowCount(int rows) {
+		self._rowCount = rows < 0 ? 0 : rows;
+		// A shrink and regrowth can reuse the same rows before the next paint.
+		if (self._rowCount < self._frameStart + self._frameSize) { self._reset = true; }
+		self._selection.resize(self._rowCount);
+		for entry in self._ring {
+			if (entry.row >= self._rowCount) {
+				entry.clearCells();
+				entry.row = -1;
+			}
+		}
+		if (self._anchor >= self._rowCount) { self._anchor = -1; }
+		self._askedFirst = -1;
+		if (self._editInput != null && self._editRow >= self._rowCount) { self.finishEdit(false); }
+		self._table.call("setAttribute").text("aria-rowcount").integer((long)self._rowCount + 1L).run();
+		self._bodyStyle.call("setProperty").text("--btrc-grid-h").number((double)self._rowCount * (double)self._rowHeight).run();
+		self.schedule();
+	}
+
+	/// How many rows the table has.
+	public int rowCount() { return self._rowCount; }
+
+	private WebTableRow? entryOf(int row) {
+		if (row < 0) { return null; }
+		var entry = self._ring.get(row & (self._ring.length - 1));
+		return entry.row == row ? entry : null;
+	}
+
+	/* The ring keeps the rows centred on the screen; a late cell for a row
+	 * far off screen is dropped. */
+	private WebTableRow? claim(int row) {
+		if (row < 0 || row >= self._rowCount) { return null; }
+		long centre = (long)self._shownFirst + (long)(self._shownCount / 2);
+		long distance = (long)row > centre ? (long)row - centre : centre - (long)row;
+		if (distance >= (long)(self._ring.length / 2)) { return null; }
+		var entry = self._ring.get(row & (self._ring.length - 1));
+		if (entry.row != row) { entry.claim(row); }
+		entry.reserve(self._columns.length);
+		return entry;
+	}
+
+	/* The ring grows to a power of two of at least `wanted` rows; a row keeps
+	 * its entry when its new place is free. */
+	private void growRing(int wanted) {
+		int size = 256;
+		while (size < wanted) { size <<= 1; }
+		if (size <= self._ring.length) { return; }
+		Vector<WebTableRow?> placed = [];
+		for (int index = 0; index < size; index++) { placed.push(null); }
+		for entry in self._ring {
+			if (entry.row >= 0 && placed.get(entry.row & (size - 1)) == null) { placed.set(entry.row & (size - 1), entry); }
+		}
+		Vector<WebTableRow> ring = [];
+		for entry in placed { ring.push(entry ?? WebTableRow()); }
+		self._ring = ring;
+	}
+
+	/// Stores a cell the program delivered for a row near the screen; a
+	/// row far from it is dropped and asked for again when it shows.
+	public void setCell(int row, int column, string? text, string? symbol, bool checked) {
+		int index = self.columnIndex(column);
+		var entry = index < 0 ? null : self.claim(row);
+		if (entry == null) { return; }
+		var cell = entry.cells.get(index);
+		string value = text ?? "";
+		var known = cell.text;
+		if (known == null || known != value) {
+			cell.text = value;
+			cell.changes |= WEB_TABLE_CELL_TEXT;
+		}
+		string? wanted = symbol != null && !symbol.isEmpty() ? symbol : null;
+		var shown = cell.symbol;
+		if ((shown == null) != (wanted == null) || (wanted != null && shown != null && shown != wanted)) {
+			cell.symbol = wanted;
+			cell.changes |= WEB_TABLE_CELL_DRAWING;
+		}
+		if (cell.checked != checked) {
+			cell.checked = checked;
+			cell.changes |= WEB_TABLE_CELL_CHECK;
+		}
+		if (entry.stale) { entry.resetCells = true; }
+		if (cell.changes == 0 && !entry.resetCells) { return; }
+		entry.cellsChanged = true;
+		entry.stale = false;
+		self.invalidate();
+	}
+
+	/// Marks `count` rows from `first` for asking again. Only rows the ring
+	/// still holds are visited, so a change to millions of rows costs no
+	/// more than the ring; selection and scroll position stay.
+	public void reloadRows(int first, int count) {
+		if (count <= 0) { return; }
+		long end = (long)first + (long)count;
+		if (count >= self._ring.length) {
+			for entry in self._ring {
+				if (entry.row >= 0 && entry.row >= first && (long)entry.row < end) {
+					entry.stale = true;
+					entry.resetCells = true;
+				}
+			}
+		} else {
+			for (int row = first < 0 ? 0 : first; (long)row < end && row < self._rowCount; row++) {
+				var entry = self.entryOf(row);
+				if (entry != null) {
+					entry.stale = true;
+					entry.resetCells = true;
+				}
+			}
+		}
+		self._askedFirst = -1;
+		self.invalidate();
+		self.shown(self._shownFirst, self._shownCount, 0);
+	}
+
+	/// Gives an outline row its depth and whether it can expand and is expanded.
+	public void setOutline(int row, int depth, bool expandable, bool expanded) {
+		var entry = self.claim(row);
+		if (entry == null) { return; }
+		entry.depth = depth < 0 ? 0 : depth;
+		entry.expandable = expandable;
+		entry.expanded = expanded;
+		self.invalidate();
+	}
+
+	/// Selects `count` rows from `first`, added to the selection when
+	/// `extend`; the first of them becomes the anchor.
+	public void setSelection(int first, int count, bool extend) {
+		if (!extend) {
+			self._selection.clear();
+			self._anchor = -1;
+		}
+		if (count > 0) {
+			long last = (long)first + (long)count - 1L;
+			self._selection.add(first < 0 ? 0 : first, last >= (long)self._rowCount ? self._rowCount - 1 : (int)last);
+			if (first >= 0 && first < self._rowCount) { self._anchor = first; }
+		}
+		self.invalidate();
+	}
+
+	/// How many rows are selected.
+	public int selectedCount() { return self._selection.count(); }
+
+	/// The `index`th selected row in ascending order, or -1.
+	public int selected(int index) { return self._selection.at(index); }
+
+	/// Scrolls until `row` shows.
+	public void scrollToRow(int row) {
+		if (row >= 0 && row < self._rowCount) { self.reveal(row); }
+	}
+
+	/// Shows the table as sorted by a column without raising an event.
+	public void setSort(int column, bool ascending) {
+		if (column == self._sortColumn && ascending == self._ascending) { return; }
+		int previous = self._sortColumn;
+		self._sortColumn = column;
+		self._ascending = ascending;
+		for entry in self._columns {
+			if (entry.id != previous && entry.id != column) { continue; }
+			var order = self.columnSort(entry);
+			if (order != null) { WebCompositePage.attribute(entry.header, "aria-sort", order); }
+		}
+	}
+
+	/* ---- What the page shows ------------------------------------------- */
+
+	/* A burst of deliveries schedules one frame. */
+	private void invalidate() {
+		if (self._invalidated) { return; }
+		self._invalidated = true;
+		self.schedule();
+	}
+
+	private void schedule() {
+		if (self._scheduled || self._element <= 0) { return; }
+		self._scheduled = true;
+		self._request = JSHost.animationFrame(self._frameChannel);
+	}
+
+	/* Asks the program for the rows on screen and a screen ahead in the
+	 * direction of travel when one of them is missing or stale. */
+	private void shown(int first, int count, int direction) {
+		if (self._rowCount == 0 || count <= 0) { return; }
+		self._shownFirst = first;
+		self._shownCount = count;
+		if (direction != 0) { self._direction = direction; }
+		if (count > self._ring.length / 4 && count <= 0x10000000) { self.growRing(count * 4); }
+		long start = (long)first - (self._direction < 0 ? (long)count : 0L);
+		long end = (long)first + (self._direction > 0 ? 2L : 1L) * (long)count;
+		if (start >= (long)self._rowCount || end <= 0L) { return; }
+		int from = start < 0L ? 0 : (int)start;
+		int to = end > (long)self._rowCount ? self._rowCount : (int)end;
+		bool missing = false;
+		for (int row = from; row < to && !missing; row++) {
+			var entry = self.entryOf(row);
+			missing = entry == null || entry.stale;
+		}
+		if (!missing || (from == self._askedFirst && to - from == self._askedCount)) { return; }
+		self._askedFirst = from;
+		self._askedCount = to - from;
+		self._page.push(self._element, BTRC_WEB_DOM_VIEW_TABLE_VISIBLE, from, to - from, 0.0, 0.0, false, "");
+	}
+
+	/* Once a frame: the pool sized to the view and every `<tr>` on the row its
+	 * slot holds now. While scrolling, a row that stays in the window keeps
+	 * its slot, so only rows entering the window are bound. */
+	private void frame() {
+		self._scheduled = false;
+		if (self._element <= 0) { return; }
+		double top = self._node.number("scrollTop");
+		double clientHeight = self._node.number("clientHeight");
+		double headHeight = self._head.number("offsetHeight");
+		int height = (int)(clientHeight - (headHeight == headHeight ? headHeight : 0.0));
+		var area = self._area;
+		area.measure(self._rowCount, top, height, self._rowHeight);
+		bool reset = self._reset || self._frameSize != area.size || self._frameColumns != self._columns.length || self._frameRowHeight != self._rowHeight;
+		bool rebind = reset || self._invalidated;
+		self._invalidated = false;
+		int direction = top > self._frameTop ? 1 : top < self._frameTop ? -1 : 0;
+		if (area.first != self._frameFirst || area.visible != self._frameVisible || direction == 0) { self.shown(area.first, area.visible, direction); }
+		int end = area.start + area.size;
+		bool finish = self._editInput != null && (self._frameSize != area.size || self._editRow < area.start || self._editRow >= end);
+		self._frameFirst = area.first;
+		self._frameVisible = area.visible;
+		self._frameSize = area.size;
+		self._frameColumns = self._columns.length;
+		self._frameRowHeight = self._rowHeight;
+		self._reset = false;
+		if (finish) { self.finishEdit(true); }
+		while (self._pool.length < area.size) { self._pool.push(self.makeSlot(self._pool.length)); }
+		while (self._pool.length > area.size) { self._pool.pop().row.call("remove").run(); }
+		for (int row = area.start; row < end; row++) {
+			if (rebind || row < self._frameStart || row >= self._frameStart + area.size) { self.bindRow(row, reset); }
+		}
+		self._frameStart = area.start;
+		self._frameTop = top;
+		self.activate(self._anchor >= area.start && self._anchor < end ? self._anchor % area.size : -1);
+	}
+
+	/* The grid's active descendant is the slot holding the anchor; when the
+	 * same slot holds a new anchor row it is set again, so assistive
+	 * technology hears the move. */
+	private void activate(int slot) {
+		int row = slot < 0 ? -1 : self._anchor;
+		if (slot == self._activeSlot && row == self._activeRow) { return; }
+		self._activeSlot = slot;
+		self._activeRow = row;
+		self._table.call("removeAttribute").text("aria-activedescendant").run();
+		if (slot >= 0) { WebCompositePage.attribute(self._table, "aria-activedescendant", self._pool.get(slot).id); }
+	}
+
+	private WebTableSlot makeSlot(int index) {
+		var row = self._page.element("tr");
+		WebCompositePage.attribute(row, "role", "row");
+		row.call("setAttribute").text("data-slot").integer(index).run();
+		var slot = WebTableSlot(row, f"btrc-table-{self._element}-slot-{index}");
+		row.setText("id", slot.id);
+		slot.style.setText("height", self._rowHeight == 48 ? "48px" : "32px");
+		for (int column = 0; column < self._columns.length; column++) { self.appendField(slot, self._columns.get(column), column); }
+		self._body.call("appendChild").ref(row).run();
+		return slot;
+	}
+
+	private void appendField(WebTableSlot slot, WebTableColumn column, int index) {
+		var cell = self._page.element("td");
+		WebCompositePage.attribute(cell, "role", "gridcell");
+		cell.call("setAttribute").text("data-col").integer(index).run();
+		cell.require("style").call("setProperty").text("--btrc-cell-w").number(column.width).run();
+		if (index == 0 && self._outline) {
+			var expander = self._page.element("button");
+			expander.setText("className", "btrc-expander");
+			expander.setText("type", "button");
+			expander.setNumber("tabIndex", -1.0);
+			WebCompositePage.attribute(expander, "aria-hidden", "true");
+			WebCompositePage.symbol(expander, "chevron-right");
+			cell.call("appendChild").ref(expander).run();
+		}
+		JSRef? check = null;
+		if (column.has(WEB_TABLE_CHECK_BOX)) {
+			var box = self._page.element("input");
+			box.setText("type", "checkbox");
+			box.setNumber("tabIndex", -1.0);
+			cell.call("appendChild").ref(box).run();
+			check = box;
+		}
+		var icon = self._page.element("span");
+		icon.setText("className", "btrc-cell-icon");
+		cell.call("appendChild").ref(icon).run();
+		var label = self._page.element("span");
+		label.setText("className", "btrc-cell-text");
+		cell.call("appendChild").ref(label).run();
+		slot.row.call("appendChild").ref(cell).run();
+		slot.fields.push(WebTableField(cell, label, icon, check));
+	}
+
+	/* Writes what changed of `row` into its slot; `reset` writes all. */
+	private void bindRow(int row, bool reset) {
+		var slot = self._pool.get(row % self._frameSize);
+		var entry = self.entryOf(row);
+		int depth = entry == null ? 0 : entry.depth & 65535;
+		double top = (double)row * (double)self._rowHeight;
+		int selected = self._selection.has(row) ? 1 : 0;
+		int expanded = entry == null || !entry.expandable ? -1 : entry.expanded ? 1 : 0;
+		int anchored = self._anchor == row ? 1 : 0;
+		bool moved = slot.bound != row;
+		if (reset || moved || slot.top != top) {
+			slot.bound = row;
+			slot.top = top;
+			slot.style.call("setProperty").text("--btrc-row-y").number(top).run();
+			slot.row.call("setAttribute").text("aria-rowindex").integer((long)row + 2L).run();
+		}
+		if (reset || slot.selected != selected) {
+			slot.selected = selected;
+			WebCompositePage.attribute(slot.row, "aria-selected", selected != 0 ? "true" : "false");
+		}
+		if (reset || slot.anchored != anchored) {
+			slot.anchored = anchored;
+			slot.classes.call("toggle").text("btrc-anchor").flag(anchored != 0).asFlag();
+		}
+		if (self._outline && (reset || slot.level != depth + 1 || slot.expanded != expanded)) {
+			slot.level = depth + 1;
+			slot.expanded = expanded;
+			slot.row.call("setAttribute").text("aria-level").integer(depth + 1).run();
+			slot.style.call("setProperty").text("--btrc-row-indent").number((double)(12 + depth * 16)).run();
+			if (expanded < 0) { slot.row.call("removeAttribute").text("aria-expanded").run(); }
+			else { WebCompositePage.attribute(slot.row, "aria-expanded", expanded != 0 ? "true" : "false"); }
+		}
+		bool refresh = reset || moved || (entry != null && entry.resetCells);
+		if (refresh || (entry != null && entry.cellsChanged)) { self.bindCells(slot, entry, refresh); }
+	}
+
+	/* A reloaded row shows empty cells until the program delivers them. */
+	private void bindCells(WebTableSlot slot, WebTableRow? entry, bool refresh) {
+		for (int index = 0; index < slot.fields.length; index++) {
+			WebTableCell? cell = null;
+			if (entry != null && !entry.stale && index < entry.cells.length) { cell = entry.cells.get(index); }
+			int changes = refresh ? WEB_TABLE_CELL_ALL : (cell == null ? 0 : cell.changes);
+			var field = slot.fields.get(index);
+			if ((changes & WEB_TABLE_CELL_TEXT) != 0) {
+				string text = cell?.text ?? "";
+				field.label.setText("textContent", text);
+				var check = field.check;
+				if (check != null) {
+					string title = self._columns.get(index).title;
+					WebCompositePage.attribute(check, "aria-label", !text.isEmpty() ? text : !title.isEmpty() ? title : "Check");
+				}
+			}
+			if ((changes & WEB_TABLE_CELL_DRAWING) != 0) { WebCompositePage.symbol(field.icon, cell?.symbol); }
+			var box = field.check;
+			if (box != null && (changes & WEB_TABLE_CELL_CHECK) != 0) { box.setFlag("checked", cell != null && cell.checked); }
+			if (cell != null) { cell.changes = 0; }
+		}
+		if (entry != null) {
+			entry.cellsChanged = false;
+			entry.resetCells = false;
+		}
+	}
+
+	private double bodyHeight() {
+		double headHeight = self._head.number("offsetHeight");
+		return self._node.number("clientHeight") - (headHeight == headHeight ? headHeight : 0.0);
+	}
+
+	/* Scrolls the least that shows `row` whole. */
+	private void reveal(int row) {
+		double scroll = self._node.number("scrollTop");
+		double top = (double)row * (double)self._rowHeight;
+		double target = scroll;
+		if (top < scroll) { target = top; }
+		else if (top + (double)self._rowHeight > scroll + (double)(int)self.bodyHeight()) { target = top + (double)self._rowHeight - (double)(int)self.bodyHeight(); }
+		if (target != scroll) { self._node.setNumber("scrollTop", target); }
+		self.schedule();
+	}
+
+	/// The table's new size: the frame runs before this paint, taking any
+	/// scroll or data change waiting with it.
+	public void resized(int element, double width, double height) {
+		if (self._scheduled) {
+			JSHost.cancelAnimationFrame(self._request);
+			self._scheduled = false;
+		}
+		self.frame();
+	}
+
+	/* ---- What a person does --------------------------------------------- */
+
+	/// Scroll, keys, clicks, header clicks, the frame and the cell editor.
+	public int deliver(int tag, JSRef value, JSDeliveryKind kind, double number) {
+		if (tag == WEB_TABLE_FRAME) {
+			self.frame();
+			return JS_HANDLED;
+		}
+		if (tag == WEB_TABLE_SCROLL) {
+			self.schedule();
+			return JS_HANDLED;
+		}
+		if (tag == WEB_TABLE_FOCUS) {
+			self._table.call("focus").ref(self._page.quietFocus()).run();
+			return JS_HANDLED;
+		}
+		if (tag == WEB_TABLE_KEY) { return self.keyed(value); }
+		if (tag == WEB_TABLE_CLICK) { return self.clicked(value); }
+		if (tag == WEB_TABLE_DOUBLE_CLICK) { return self.doubleClicked(value); }
+		if (tag == WEB_TABLE_HEADER) {
+			var header = WebCompositePage.closest(value, "th");
+			if (WebCompositePage.closest(value, "th button") == null || header == null) { return JS_HANDLED; }
+			int index = WebCompositePage.datum(header, "col", -1);
+			if (index >= 0 && index < self._columns.length) { self.headerClicked(self._columns.get(index).id); }
+			return JS_HANDLED;
+		}
+		if (tag == WEB_TABLE_EDIT_KEY) { return self.editKeyed(value); }
+		if (tag == WEB_TABLE_EDIT_BLUR) { self.finishEdit(true); }
+		return JS_HANDLED;
+	}
+
+	/* The row a click landed on, from its slot. */
+	private int rowAt(JSRef event) {
+		var row = WebCompositePage.closest(event, "tr");
+		int slot = WebCompositePage.datum(row, "slot", -1);
+		return slot >= 0 && slot < self._pool.length ? self._pool.get(slot).bound : -1;
+	}
+
+	private int clicked(JSRef event) {
+		int row = self.rowAt(event);
+		if (row < 0) { return JS_HANDLED; }
+		int index = WebCompositePage.datum(WebCompositePage.closest(event, "td"), "col", 0);
+		if (WebCompositePage.closest(event, ".btrc-expander") != null) {
+			self.expandAsked(row);
+			return JS_HANDLED;
+		}
+		var target = event.get("target");
+		if (target != null && (target.text("tagName") ?? "") == "INPUT") {
+			if ((target.text("type") ?? "") == "checkbox" && index >= 0 && index < self._columns.length) { self.toggled(row, self._columns.get(index).id); }
+			return JS_HANDLED;
+		}
+		int column = index >= 0 && index < self._columns.length ? self._columns.get(index).id : 0;
+		self.clickedRow(row, column, WebCompositePage.modifiersOf(event), (int)event.number("detail"));
+		return JS_HANDLED;
+	}
+
+	/* A click selects the row alone, extends to it with Shift and adds or
+	 * removes it with Ctrl or Command; a double click activates it. */
+	private void clickedRow(int row, int column, int modifiers, int clicks) {
+		if (row < 0 || row >= self._rowCount) { return; }
+		bool changed;
+		int previousAnchor = self._anchor;
+		if ((modifiers & BTRC_WEB_DOM_MOD_SHIFT) != 0 && self._anchor >= 0) {
+			changed = self._selection.only(self._anchor < row ? self._anchor : row, self._anchor < row ? row : self._anchor);
+		} else if ((modifiers & (BTRC_WEB_DOM_MOD_CTRL | BTRC_WEB_DOM_MOD_META)) != 0) {
+			changed = self._selection.set(row, !self._selection.has(row));
+			self._anchor = row;
+		} else {
+			changed = self._selection.only(row, row);
+			self._anchor = row;
+		}
+		if (changed || previousAnchor != self._anchor) { self.invalidate(); }
+		if (changed) { self._page.push(self._element, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, false, ""); }
+		if (clicks >= 2) { self._page.push(self._element, BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED, row, 0, 0.0, 0.0, false, ""); }
+	}
+
+	/* Enter and Space on a control activate it, not the row. */
+	private int keyed(JSRef event) {
+		int key = WebCompositePage.keyOf(event);
+		if ((key == WEB_VIEW_KEY_RETURN || key == WEB_VIEW_KEY_SPACE) && WebCompositePage.closest(event, "button,input") != null) { return JS_HANDLED; }
+		int reveal = self.key(key, WebCompositePage.modifiersOf(event));
+		if (reveal == -2) { return JS_HANDLED; }
+		if (reveal >= 0) { self.reveal(reveal); }
+		return JS_PREVENT_DEFAULT;
+	}
+
+	/* The arrows, Home, End and the page keys move the selection (Shift
+	 * extends it), Enter activates and Space toggles the first check box.
+	 * Returns the row to show, -1 for none, or -2 for a key it ignores. */
+	private int key(int key, int modifiers) {
+		if (self._rowCount == 0) { return -2; }
+		int at = self._anchor < 0 ? 0 : self._anchor;
+		int page = self._shownCount > 1 ? self._shownCount - 1 : 1;
+		int next;
+		if (key == WEB_VIEW_KEY_UP) { next = at - 1; }
+		else if (key == WEB_VIEW_KEY_DOWN) { next = self._anchor < 0 ? 0 : at + 1; }
+		else if (key == WEB_VIEW_KEY_HOME) { next = 0; }
+		else if (key == WEB_VIEW_KEY_END) { next = self._rowCount - 1; }
+		else if (key == WEB_VIEW_KEY_PAGE_UP) { next = at - page; }
+		else if (key == WEB_VIEW_KEY_PAGE_DOWN) { next = page >= self._rowCount - at ? self._rowCount - 1 : at + page; }
+		else if (key == WEB_VIEW_KEY_RETURN) {
+			if (self._anchor >= 0) { self._page.push(self._element, BTRC_WEB_DOM_VIEW_TABLE_ACTIVATED, self._anchor, 0, 0.0, 0.0, false, ""); }
+			return -1;
+		} else if (key == WEB_VIEW_KEY_SPACE) {
+			for entry in self._columns {
+				if (self._anchor >= 0 && entry.has(WEB_TABLE_CHECK_BOX)) {
+					self.toggled(self._anchor, entry.id);
+					break;
+				}
+			}
+			return -1;
+		} else {
+			return -2;
+		}
+		if (next < 0) { next = 0; }
+		if (next >= self._rowCount) { next = self._rowCount - 1; }
+		bool extend = (modifiers & BTRC_WEB_DOM_MOD_SHIFT) != 0 && self._anchor >= 0;
+		bool changed = extend ? self._selection.set(next, true) : self._selection.only(next, next);
+		if (changed || self._anchor != next) { self.invalidate(); }
+		self._anchor = next;
+		if (changed) { self._page.push(self._element, BTRC_WEB_DOM_VIEW_TABLE_SELECTION, 0, 0, 0.0, 0.0, false, ""); }
+		return next;
+	}
+
+	private void toggled(int row, int column) {
+		if (row < 0 || row >= self._rowCount) { return; }
+		int index = self.columnIndex(column);
+		if (index < 0 || !self._columns.get(index).has(WEB_TABLE_CHECK_BOX)) { return; }
+		var entry = self.entryOf(row);
+		bool now = !(entry != null && index < entry.cells.length && entry.cells.get(index).checked);
+		if (entry != null && index < entry.cells.length) {
+			var cell = entry.cells.get(index);
+			cell.checked = now;
+			cell.changes |= WEB_TABLE_CELL_CHECK;
+			entry.cellsChanged = true;
+		}
+		self.invalidate();
+		self._page.push(self._element, BTRC_WEB_DOM_VIEW_TABLE_TOGGLED, row, column, 0.0, 0.0, now, "");
+	}
+
+	private void expandAsked(int row) {
+		var entry = self.entryOf(row);
+		if (entry != null && entry.expandable) { self._page.push(self._element, BTRC_WEB_DOM_VIEW_TABLE_EXPANDED, row, entry.expanded ? 0 : 1, 0.0, 0.0, false, ""); }
+	}
+
+	private void headerClicked(int column) {
+		int index = self.columnIndex(column);
+		if (index < 0 || !self._columns.get(index).has(WEB_TABLE_SORTABLE)) { return; }
+		bool ascending = column == self._sortColumn ? !self._ascending : true;
+		self._page.push(self._element, BTRC_WEB_DOM_VIEW_TABLE_SORT, column, ascending ? 1 : 0, 0.0, 0.0, false, "");
+	}
+
+	/* ---- Editing a cell ------------------------------------------------- */
+
+	/* A double click on an editable cell opens a text field over it. The
+	 * field remembers its row, since the `<tr>` can be recycled while it has
+	 * the focus. */
+	private int doubleClicked(JSRef event) {
+		var cell = WebCompositePage.closest(event, "td");
+		var target = event.get("target");
+		if (cell == null || (target != null && (target.text("tagName") ?? "") == "INPUT")) { return JS_HANDLED; }
+		int index = WebCompositePage.datum(cell, "col", -1);
+		if (index < 0 || index >= self._columns.length || !self._columns.get(index).has(WEB_TABLE_EDITABLE)) { return JS_HANDLED; }
+		int row = self.rowAt(event);
+		if (row < 0) { return JS_HANDLED; }
+		if (self._editInput != null) { self.finishEdit(true); }
+		var column = self._columns.get(index);
+		var label = cell.call("querySelector").text(".btrc-cell-text").value();
+		var input = self._page.element("input");
+		input.setText("type", "text");
+		input.setText("value", label?.text("textContent") ?? "");
+		WebCompositePage.attribute(input, "aria-label", column.title.isEmpty() ? "Edit" : column.title);
+		input.require("style").setText("cssText", "position:absolute;inset:2px;font:inherit;");
+		cell.require("style").setText("position", "relative");
+		cell.call("appendChild").ref(input).run();
+		var wiring = WebViewWiring(self);
+		wiring.listen(input, "keydown", WEB_TABLE_EDIT_KEY, JS_LISTEN_DEFAULT);
+		wiring.listen(input, "blur", WEB_TABLE_EDIT_BLUR, JS_LISTEN_DEFAULT);
+		self._editInput = input;
+		self._editWiring = wiring;
+		self._editRow = row;
+		self._editColumn = column.id;
+		input.call("focus").run();
+		input.call("select").run();
+		return JS_HANDLED;
+	}
+
+	/* Enter keeps the text and Escape drops it; the grid takes the focus back.
+	 * No key leaves the field for the grid. */
+	private int editKeyed(JSRef event) {
+		var key = event.text("key") ?? "";
+		if (key != "Enter" && key != "Escape") { return JS_STOP_PROPAGATION; }
+		self.finishEdit(key == "Enter");
+		self._table.call("focus").ref(self._page.quietFocus()).run();
+		return JS_PREVENT_DEFAULT | JS_STOP_PROPAGATION;
+	}
+
+	/* Ends the edit; kept text raises `BTRC_WEB_DOM_VIEW_TABLE_EDITED`. The
+	 * field's listeners go first, so removing it raises no blur. */
+	private void finishEdit(bool keep) {
+		var input = self._editInput;
+		if (input == null) { return; }
+		self._editInput = null;
+		var wiring = self._editWiring;
+		self._editWiring = null;
+		if (wiring != null) { wiring.close(); }
+		if (keep && self._element > 0) { self.edited(self._editRow, self._editColumn, input.text("value") ?? ""); }
+		input.call("remove").run();
+	}
+
+	private void edited(int row, int column, string text) {
+		if (row < 0 || row >= self._rowCount) { return; }
+		int index = self.columnIndex(column);
+		if (index < 0 || !self._columns.get(index).has(WEB_TABLE_EDITABLE)) { return; }
+		self._page.push(self._element, BTRC_WEB_DOM_VIEW_TABLE_EDITED, row, column, 0.0, 0.0, false, text);
+	}
+
+	/// Removes the table: an open edit is dropped, a pending frame cancelled
+	/// and the listeners closed.
+	public void destroy() {
+		if (self._element <= 0) { return; }
+		self.finishEdit(false);
+		if (self._scheduled) {
+			JSHost.cancelAnimationFrame(self._request);
+			self._scheduled = false;
+		}
+		self._wiring.close();
+		self._pool.clear();
+		self._ring.clear();
+		self._columns.clear();
+		self._page.destroy(self._element);
+		self._element = 0;
+	}
+}

@@ -48,7 +48,7 @@ interface IShimDevicePoller {
  * others. A window none of whose views asked for more than sRGB is
  * configured as it was before color spaces existed. */
 class ShimViewHost {
-	public BtrcShimWindow* window;
+	public BtrcShimWindowRef window;
 	public ControlEventQueue events;
 	public bool eligible = false;
 	public WindowExposure exposure = WINDOW_EXPOSURE_UNKNOWN;
@@ -89,7 +89,7 @@ class ShimViewHost {
 	/* Finds an attached view and its origin in the window (the window). */
 	public IShimLocator? locator = null;
 
-	public ShimViewHost(BtrcShimWindow* window, ShimContext context) { self.window = window; self.context = context; self.invalidation = ShimInvalidation(); self.events = context.createSemanticQueue(); }
+	public ShimViewHost(BtrcShimWindowRef window, ShimContext context) { self.window = window; self.context = context; self.invalidation = ShimInvalidation(); self.events = context.createSemanticQueue(); }
 
 	/* Ask the window to repaint after at most `seconds`, for blinking or spinning. */
 	public void requestWake(double seconds) {
@@ -193,7 +193,7 @@ interface IShimView extends IView {
 	void textInput(string value);
 	void setFocusState(bool focused);
 	/* What a person did to this view's native control: a BTRC_SHIM_EVENT_CONTROL_* event. */
-	void controlEvent(BtrcShimEvent* event);
+	void controlEvent(BtrcShimEvent event);
 }
 
 /* Route reservations cover a complete affected forest before attachment or
@@ -855,7 +855,7 @@ class ShimNodeView implements IShimView {
 
 	public void setFocusState(bool focused) {}
 
-	public void controlEvent(BtrcShimEvent* event) {}
+	public void controlEvent(BtrcShimEvent event) {}
 
 	public bool isOpen() { return self._node.isOpen(); }
 

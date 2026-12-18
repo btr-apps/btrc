@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 /* The GTK toolkit's native controls: GTK and libadwaita widgets as the
  * theme draws them, placed at BTRC's frames. ShimControls.h is the contract. */
 #include "Gtk.h"

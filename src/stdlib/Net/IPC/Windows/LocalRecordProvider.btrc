@@ -1,16 +1,21 @@
-/* Winsock AF_UNIX streams use the same bounded frames as Apple. Keep the
- * socket registry token separate from the endpoint's unique owner. */
+/* Same-account Winsock AF_UNIX records. Each endpoint is published in the
+ * Sockets package's WinSocketRegistry, which wakes outstanding waits on
+ * close. A listener holds a handle to its endpoint file and deletes it only
+ * through that handle, including when it recovers a stale socket, because
+ * the path might name a different file by then. Record framing and
+ * deadlines stay in LocalRecordChannel. */
 import Library.Core.Bytes;
-import Library.Net.Sockets.TCPStream;
+import Library.Net.IPC.Windows.LocalSocketProvider;
+import Library.Net.Sockets.Windows.WinSocketRegistry;
 import Library.System.FileSystem.FileSystemHandles;
 
 class LocalRecordProvider {
-	private BtrcWinRecord? _record;
 	private int token = -1;
+	private HANDLE? endpoint = null;
 
-	private LocalRecordProvider(BtrcWinRecord record) {
-		self.token = btrcIpcWinRecordToken(record);
-		self._record = record;
+	private LocalRecordProvider(int token, HANDLE? endpoint) {
+		self.token = token;
+		self.endpoint = endpoint;
 	}
 
 	class bool prepareDirectory(string directory) {
@@ -27,16 +32,208 @@ class LocalRecordProvider {
 		if (__btrc_win_fs_valid_component(name) == 0) { return null; }
 		PrivateDirectoryOpen parent = PrivateDirectory.openAbsoluteLeaf(path.substring(0, slash));
 		if (!parent.ok()) { return null; }
-		var record = btrcIpcWinRecordOpen(path, listener ? 1 : 0);
+		var record = LocalRecordProvider.openEndpoint(path, listener);
 		parent.value().close();
-		if (record == null) { return null; }
-		return LocalRecordProvider(record);
+		return record;
+	}
+
+	// The socket address holds the path with backslashes, terminator
+	// included. Winsock stays started only while the socket is made; the
+	// registry keeps it started once the socket is published.
+	private class LocalRecordProvider? openEndpoint(string path, bool listener) {
+		if (path.isEmpty()) { return null; }
+		string native = path.replace("/", "\\");
+		if (native.length >= btrcIpcWinPathCapacity()) { return null; }
+		var started = WSAStartup((WORD)0x0202);
+		if (started.0 != 0) { return null; }
+		try {
+			return LocalRecordProvider.openStarted(native, listener);
+		} finally {
+			WSACleanup();
+		}
+	}
+
+	private class LocalRecordProvider? openStarted(string native, bool listener) {
+		SOCKET socket = LocalRecordProvider.newSocket();
+		if (socket == INVALID_SOCKET) { return null; }
+		if (listener) {
+			if (LocalRecordProvider.bindEndpoint(socket, native)) {
+				HANDLE? endpoint = LocalRecordProvider.holdEndpoint(native, true);
+				if (endpoint != null) {
+					if (listen(socket, 16) == 0) { return LocalRecordProvider.adopt(socket, endpoint); }
+					closesocket(socket);
+					LocalRecordProvider.removeEndpoint(endpoint);
+					return null;
+				}
+			}
+		} else {
+			HANDLE? file = LocalRecordProvider.holdEndpoint(native, false);
+			if (file != null) {
+				bool connected = LocalRecordProvider.connectNow(socket, native) == 1 && LocalSocketProvider.peerTrusted((int)socket);
+				file.close();
+				if (connected) { return LocalRecordProvider.adopt(socket, null); }
+			}
+		}
+		closesocket(socket);
+		return null;
+	}
+
+	private class SOCKET newSocket() {
+		SOCKET socket = WSASocketW(AF_UNIX, SOCK_STREAM, 0, null, (GROUP)0, (DWORD)((uint)WSA_FLAG_OVERLAPPED | (uint)WSA_FLAG_NO_HANDLE_INHERIT));
+		if (socket != INVALID_SOCKET && btrcIpcWinNonblocking(socket) != 0) {
+			closesocket(socket);
+			return INVALID_SOCKET;
+		}
+		return socket;
+	}
+
+	// Opens the reparse point itself. Only a listener asks for delete access,
+	// which a second listener cannot get while the first holds it.
+	private class HANDLE? holdEndpoint(string native, bool listener) {
+		uint access = (uint)READ_CONTROL | (uint)FILE_READ_ATTRIBUTES | (listener ? (uint)DELETE : 0u);
+		uint sharing = (uint)FILE_SHARE_READ | (uint)FILE_SHARE_WRITE | (listener ? 0u : (uint)FILE_SHARE_DELETE);
+		HANDLE? file = CreateFileW(native, (DWORD)access, (DWORD)sharing, null, (DWORD)OPEN_EXISTING, (DWORD)FILE_FLAG_OPEN_REPARSE_POINT, null);
+		if (file == null) { return null; }
+		// FILE_ATTRIBUTE_TAG_INFO: FileAttributes, then ReparseTag.
+		uint8_t tag[8];
+		bool read = GetFileInformationByHandleEx(file, FileAttributeTagInfo, Span(tag));
+		uint attributes = (uint)tag[0] | ((uint)tag[1] << 8) | ((uint)tag[2] << 16) | ((uint)tag[3] << 24);
+		uint reparse = (uint)tag[4] | ((uint)tag[5] << 8) | ((uint)tag[6] << 16) | ((uint)tag[7] << 24);
+		// IO_REPARSE_TAG_AF_UNIX, which older MinGW headers lack.
+		bool socketFile = read && (attributes & (uint)FILE_ATTRIBUTE_DIRECTORY) == 0u && reparse == 0x80000023u;
+		if (!socketFile || !LocalRecordProvider.privateObject(file)) {
+			file.close();
+			return null;
+		}
+		return file;
+	}
+
+	// Owned by this account, with a DACL whose every entry allows only this
+	// account. GetKernelObjectSecurity writes a self-relative descriptor,
+	// decoded here.
+	private class bool privateObject(HANDLE file) {
+		var user = LocalSocketProvider.processSid(btrcIpcWinCurrentProcess());
+		if (user.isEmpty()) { return false; }
+		uint wanted = (uint)OWNER_SECURITY_INFORMATION | (uint)DACL_SECURITY_INFORMATION;
+		var descriptor = Bytes();
+		descriptor.resize(512);
+		var read = GetKernelObjectSecurity(file, (DWORD)wanted, descriptor.asSpan());
+		if (read.0 == 0 && (int)read.1 > descriptor.length && (int)read.1 <= 65536) {
+			descriptor.resize((int)read.1);
+			read = GetKernelObjectSecurity(file, (DWORD)wanted, descriptor.asSpan());
+		}
+		if (read.0 == 0) { return false; }
+		return LocalRecordProvider.privateDescriptor(descriptor, user);
+	}
+
+	// SECURITY_DESCRIPTOR_RELATIVE: Revision, Sbz1, Control (16 bits), then
+	// the owner, group, SACL and DACL offsets (32 bits each).
+	private class bool privateDescriptor(Bytes descriptor, Bytes user) {
+		if (descriptor.length < 20) { return false; }
+		int control = descriptor.readU16LE(2);
+		if ((control & (int)SE_SELF_RELATIVE) == 0 || (control & (int)SE_DACL_PRESENT) == 0) { return false; }
+		long long ownerAt = (long long)descriptor.readU32LE(4);
+		long long aclAt = (long long)descriptor.readU32LE(16);
+		if (!LocalRecordProvider.sidMatches(descriptor, ownerAt, (long long)descriptor.length, user)) { return false; }
+		// ACL: AclRevision, Sbz1, AclSize (16 bits), AceCount (16 bits), Sbz2.
+		if (aclAt < 20LL || aclAt > (long long)descriptor.length - 8LL) { return false; }
+		int start = (int)aclAt;
+		long long limit = aclAt + (long long)descriptor.readU16LE(start + 2);
+		if (limit > (long long)descriptor.length) { return false; }
+		int entries = descriptor.readU16LE(start + 4);
+		if (entries == 0) { return false; }
+		long long at = aclAt + 8LL;
+		for (int index = 0; index < entries; index++) {
+			// ACE_HEADER: AceType, AceFlags, AceSize (16 bits); an
+			// ACCESS_ALLOWED_ACE adds the Mask (32 bits) and then the SID.
+			if (at > limit - 8LL) { return false; }
+			int type = descriptor.get((int)at);
+			long long size = (long long)descriptor.readU16LE((int)at + 2);
+			if (type != (int)ACCESS_ALLOWED_ACE_TYPE || size < 16LL || at + size > limit) { return false; }
+			if (!LocalRecordProvider.sidMatches(descriptor, at + 8LL, at + size, user)) { return false; }
+			at += size;
+		}
+		return true;
+	}
+
+	// SID: Revision, SubAuthorityCount, IdentifierAuthority (6 bytes), then
+	// SubAuthorityCount 32-bit values.
+	private class bool sidMatches(Bytes descriptor, long long at, long long limit, Bytes user) {
+		if (at < 20LL || at > limit - 8LL) { return false; }
+		long long length = 8LL + 4LL * (long long)descriptor.get((int)at + 1);
+		if (at + length > limit || length != (long long)user.length) { return false; }
+		return descriptor.matchesBytes((int)at, user);
+	}
+
+	// Deletes the endpoint through its handle, then closes the handle.
+	private class bool removeEndpoint(HANDLE file) {
+		// FILE_DISPOSITION_INFO: DeleteFile.
+		uint8_t disposition[1];
+		disposition[0] = (uint8_t)1;
+		bool removed = SetFileInformationByHandle(file, FileDispositionInfo, Span(disposition));
+		file.close();
+		return removed;
+	}
+
+	// 1 connected, -1 definitively refused, 0 in progress or unknown.
+	private class int connectNow(SOCKET socket, string native) {
+		if (btrcIpcWinConnect(socket, native) == 0) { return 1; }
+		int error = WSAGetLastError();
+		if (error == WSAEWOULDBLOCK) {
+			WSAPOLLFD entry[1];
+			entry[0].fd = socket;
+			entry[0].events = (short)POLLWRNORM;
+			entry[0].revents = (short)0;
+			if (WSAPoll(Span(entry), 0) != 1) { return 0; }
+			int? pending = btrcIpcWinSocketError(socket);
+			if (pending == null) { return 0; }
+			error = pending;
+			if (error == 0 && ((int)entry[0].revents & POLLWRNORM) != 0) { return 1; }
+		}
+		return error == WSAECONNREFUSED ? -1 : 0;
+	}
+
+	// 1 bound, 0 when the address is in use, -1 on failure.
+	private class int bind(SOCKET socket, string native) {
+		if (btrcIpcWinBind(socket, native) == 0) { return 1; }
+		return WSAGetLastError() == WSAEADDRINUSE ? 0 : -1;
+	}
+
+	// A path in use is taken over only when nothing accepts there any more,
+	// and the stale file is removed through a handle opened for it.
+	private class bool bindEndpoint(SOCKET socket, string native) {
+		int status = LocalRecordProvider.bind(socket, native);
+		if (status != 0) { return status > 0; }
+		HANDLE? stale = LocalRecordProvider.holdEndpoint(native, true);
+		if (stale == null) { return false; }
+		SOCKET probe = LocalRecordProvider.newSocket();
+		bool refused = false;
+		if (probe != INVALID_SOCKET) {
+			refused = LocalRecordProvider.connectNow(probe, native) < 0;
+			closesocket(probe);
+		}
+		if (!refused) {
+			stale.close();
+			return false;
+		}
+		return LocalRecordProvider.removeEndpoint(stale) && LocalRecordProvider.bind(socket, native) == 1;
+	}
+
+	// The registry owns the socket from here, also on failure.
+	private class LocalRecordProvider? adopt(SOCKET socket, HANDLE? endpoint) {
+		int token = WinSocketRegistry.shared().adoptNative(socket, endpoint != null);
+		if (token >= 0) { return LocalRecordProvider(token, endpoint); }
+		if (endpoint != null) { LocalRecordProvider.removeEndpoint(endpoint); }
+		return null;
 	}
 
 	public LocalRecordProvider? accept() {
-		var record = btrcIpcWinRecordAccept(self.token);
-		if (record == null) { return null; }
-		return LocalRecordProvider(record);
+		if (self.token < 0) { return null; }
+		SOCKET peer = WinSocketRegistry.shared().acceptNative(self.token);
+		if (peer == INVALID_SOCKET) { return null; }
+		if (LocalSocketProvider.peerTrusted((int)peer)) { return LocalRecordProvider.adopt(peer, null); }
+		closesocket(peer);
+		return null;
 	}
 
 	public bool isOpen() { return self.token >= 0; }
@@ -46,27 +243,73 @@ class LocalRecordProvider {
 	public long peerUid() { return -1L; }
 
 	public void close() {
+		if (self.token >= 0) { WinSocketRegistry.shared().close(self.token); }
 		self.token = -1;
-		self._record = null;
+		HANDLE? endpoint = self.endpoint;
+		self.endpoint = null;
+		if (endpoint != null) { LocalRecordProvider.removeEndpoint(endpoint); }
+	}
+
+	public void __del__() { self.close(); }
+
+	// Registry transfers report -1 when the socket cannot take any now and
+	// -2 on failure; records report those the other way round.
+	private class int record(int transferred) {
+		if (transferred >= 0) { return transferred; }
+		return transferred == WIN_SOCKET_WOULD_BLOCK ? -2 : -1;
 	}
 
 	public int read(Bytes data, int offset) {
 		if (offset < 0 || offset >= data.length) { return -1; }
-		return btrcIpcWinRecordReceive(self.token, (char*)data.rawPointer() + offset, data.length - offset);
+		return LocalRecordProvider.record(WinSocketRegistry.shared().receiveStream(self.token, data.asSpan().sliceFrom((size_t)offset)));
 	}
 
-	public void appendText(Bytes data, string text) { data.appendRaw((char*)text, text.length); }
+	public void appendText(Bytes data, string text) { data.appendBytes(Bytes.fromString(text)); }
 
-	public bool writable(int milliseconds) { return btrcIpcWinRecordWritable(self.token, milliseconds) != 0; }
+	public bool writable(int milliseconds) {
+		int tokens[1];
+		int events[1];
+		int observed[1];
+		tokens[0] = self.token;
+		events[0] = WIN_SOCKET_WRITABLE;
+		return WinSocketRegistry.shared().waitReady(Span(tokens), Span(events), milliseconds, Span(observed)) != 0;
+	}
 
 	public int write(Bytes data, int offset) {
 		if (offset < 0 || offset >= data.length) { return -1; }
-		return btrcIpcWinRecordSend(self.token, (char*)data.rawPointer() + offset, data.length - offset);
+		return LocalRecordProvider.record(WinSocketRegistry.shared().sendStream(self.token, data.asConstSpan().sliceFrom((size_t)offset)));
 	}
 
+	// The external notification token keeps bit 2 even when a channel is
+	// absent. Bits 0 to 2 report readable entries, bits 3 to 5 writable ones.
 	class int wait(LocalRecordProvider? first, LocalRecordProvider? second, int external, bool writeFirst, bool writeSecond, int milliseconds) {
-		int a = first == null ? -1 : first.token;
-		int b = second == null ? -1 : second.token;
-		return btrcIpcWinRecordWait(a, b, external, writeFirst ? 1 : 0, writeSecond ? 1 : 0, milliseconds);
+		int tokens[3];
+		int events[3];
+		int bits[3];
+		int observed[3];
+		int count = 0;
+		for (int i = 0; i < 3; i++) {
+			int token = i == 0 ? (first == null ? -1 : first.token) : (i == 1 ? (second == null ? -1 : second.token) : external);
+			if (token < 0) { continue; }
+			bool writing = i == 0 ? writeFirst : (i == 1 ? writeSecond : false);
+			tokens[count] = token;
+			events[count] = writing ? (WIN_SOCKET_READABLE | WIN_SOCKET_WRITABLE) : WIN_SOCKET_READABLE;
+			bits[count] = 1 << i;
+			observed[count] = 0;
+			count++;
+		}
+		if (count == 0) {
+			if (milliseconds > 0) { Sleep((DWORD)milliseconds); }
+			return 0;
+		}
+		var entries = Span(tokens).slice((size_t)0, (size_t)count);
+		var requests = Span(events).slice((size_t)0, (size_t)count);
+		WinSocketRegistry.shared().waitReady(entries, requests, milliseconds, Span(observed).slice((size_t)0, (size_t)count));
+		int ready = 0;
+		for (int i = 0; i < count; i++) {
+			if ((observed[i] & WIN_SOCKET_READABLE) != 0) { ready |= bits[i]; }
+			if ((observed[i] & WIN_SOCKET_WRITABLE) != 0) { ready |= bits[i] << 3; }
+		}
+		return ready;
 	}
 }

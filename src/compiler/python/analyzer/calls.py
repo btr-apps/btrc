@@ -32,6 +32,7 @@ from src.compiler.python.analyzer.types import (
 )
 from src.compiler.python.analyzer.unsafe import raw_value, require_raw
 from src.compiler.python.frontend.native.models import NativeHeaderSource
+from src.compiler.python.runtime import primitives
 from src.compiler.python.syntax.ast.generated import (
     BraceInitializer,
     CallExpr,
@@ -301,8 +302,63 @@ class CallAnalyzer:
             return cls, TypeExpr(base=cls.name)
         return None, None
 
+    def runtime_primitive_call(self, expression):
+        """The typed runtime operation a provider call names, with its receiver type.
+
+        Only a compiler runtime provider can name these, so every other source
+        keeps its own meaning for a type or variable spelled the same way.
+        """
+        if not self.session.runtime_primitives or not isinstance(expression.callee, FieldAccessExpr):
+            return None
+        callee = expression.callee
+        if (
+            isinstance(callee.obj, Identifier)
+            and callee.obj.name == "NativeBlock"
+            and self.session.scope.lookup(callee.obj.name) is None
+        ):
+            found = primitives.member("NativeBlock", callee.field)
+            return (found, None) if found is not None and found.static else ("NativeBlock", None)
+        receiver_type = self.types.canonical_type(self.type_of(callee.obj))
+        base = primitives.receiver_base(receiver_type)
+        if base is None:
+            return None
+        found = primitives.member(base, callee.field)
+        if found is None or found.static:
+            return (base, receiver_type)
+        return (found, receiver_type)
+
+    def _validate_runtime_primitive(self, expression, found, receiver_type) -> None:
+        if isinstance(found, str):
+            self.session.error(f"{found} has no method '{expression.callee.field}'", expression.line, expression.col)
+            return
+        view = None
+        generic_args = getattr(expression, "generic_args", None) or []
+        if found.name == "view":
+            view = generic_args[0] if len(generic_args) == 1 else None
+            if (
+                view is None
+                or view.pointer_depth
+                or view.is_array
+                or view.generic_args
+                or view.base not in self.index.struct_table
+            ):
+                self.session.error(primitives.VIEW_GENERIC, expression.line, expression.col)
+                return
+        elif generic_args:
+            self.session.error(f"'{found.provenance}()' takes no type arguments", expression.line, expression.col)
+            return
+        if expression.callee.optional:
+            self.session.error(f"'{found.provenance}()' cannot be called through '?.'", expression.line, expression.col)
+        self._validate_builtin_signature(
+            found.provenance, primitives.parameter_types(found, receiver_type), expression
+        )
+
     def _validate_builtin_method_call(self, expression, receiver_type) -> bool:
         callee = expression.callee
+        primitive = self.runtime_primitive_call(expression)
+        if primitive is not None:
+            self._validate_runtime_primitive(expression, *primitive)
+            return True
         if isinstance(callee.obj, GenericTypeRef):
             if callee.obj.type.base == "Span":
                 self._validate_span_static_method(expression, callee.obj.type)
@@ -1012,6 +1068,15 @@ class CallAnalyzer:
 
     def _infer_method_call_type(self, expr):
         callee = expr.callee
+        primitive = self.runtime_primitive_call(expr)
+        if primitive is not None:
+            found, receiver_type = primitive
+            if isinstance(found, str):
+                return None
+            generic_args = getattr(expr, "generic_args", None) or []
+            if found.name == "view" and len(generic_args) != 1:
+                return None
+            return primitives.result_type(found, receiver_type, generic_args[0] if generic_args else None)
         if isinstance(callee.obj, Identifier) and callee.obj.name in self.index.rich_enum_table:
             enum_decl = self.index.rich_enum_table[callee.obj.name]
             if any(variant.name == callee.field for variant in enum_decl.variants):

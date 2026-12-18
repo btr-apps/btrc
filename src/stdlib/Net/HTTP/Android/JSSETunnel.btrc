@@ -1,0 +1,252 @@
+//! The origin's TLS session inside an HTTPS proxy's TLS session.
+//!
+//! Through an HTTPS proxy the origin's records travel over the proxy's TLS
+//! streams, so an `SSLEngine` turns them into plaintext and back. A second
+//! `SSLSocket` layered on the proxy socket could read its descriptor
+//! directly and skip the proxy's authenticated layer, so the tunnel only
+//! ever uses the proxy's input and output streams.
+//!
+//! The record buffers are Java byte arrays allocated once per tunnel. Bytes
+//! move between them inside Java; only the request's own data crosses into
+//! btrc.
+import Library.Net.HTTP.Android.JSSE;
+
+/// What a drive of the engine is for.
+enum JSSETunnelMode {
+	/// Finish the handshake.
+	JSSE_NEGOTIATE,
+	/// Deliver plaintext.
+	JSSE_RECEIVE,
+	/// Encrypt and send plaintext.
+	JSSE_SEND
+};
+
+/// A handshake status or a step result, by the name of the Java enum.
+enum JSSEEngineState {
+	/// `NOT_HANDSHAKING` or `FINISHED`.
+	JSSE_READY,
+	/// `NEED_WRAP`.
+	JSSE_WRAP,
+	/// `NEED_UNWRAP`.
+	JSSE_UNWRAP,
+	/// `NEED_UNWRAP_AGAIN`.
+	JSSE_UNWRAP_AGAIN,
+	/// `NEED_TASK`.
+	JSSE_TASK,
+	/// The step result `OK`.
+	JSSE_STEP_OK,
+	/// `BUFFER_UNDERFLOW`: the engine needs more ciphertext.
+	JSSE_UNDERFLOW,
+	/// `CLOSED`: the peer sent close_notify.
+	JSSE_CLOSED,
+	/// Anything else, including a Java exception.
+	JSSE_UNKNOWN
+};
+
+/// An `SSLEngine` driven over the proxy's streams.
+class JSSETunnel {
+	private SSLEngine _engine;
+	private InputStream _input;
+	private OutputStream _output;
+	private long long _deadline;
+	private JavaByteArray _incoming;
+	private JavaByteArray _outgoing;
+	private JavaByteArray _plain;
+	private int _received = 0;
+	private int _offset = 0;
+	private int _available = 0;
+	private bool _end = false;
+	private int _consumed = 0;
+	private int _produced = 0;
+
+	private JSSETunnel(SSLEngine engine, InputStream input, OutputStream output, long long deadline) {
+		self._engine = engine;
+		self._input = input;
+		self._output = output;
+		self._deadline = deadline;
+		self._incoming = JavaBytes.allocate(JSSE_RECORD);
+		self._outgoing = JavaBytes.allocate(JSSE_RECORD);
+		self._plain = JavaBytes.allocate(JSSE_RECORD);
+	}
+
+	/// A client engine for `host` that checks the origin's certificate names
+	/// it. Nothing is sent until `negotiate`.
+	///
+	/// @param context the request's trust, the same the origin gets without a
+	/// proxy
+	/// @param input the proxy's TLS input stream
+	/// @param output the proxy's TLS output stream
+	/// @returns null when Java hands out no engine or parameters
+	/// @throws "JavaException: ..." when Java refuses a step
+	class JSSETunnel? open(SSLContext context, string host, int port, InputStream input, OutputStream output, long long deadline) {
+		SSLEngine? engine = context.createSSLEngine(host, port);
+		if (engine == null) { return null; }
+		engine.setUseClientMode(true);
+		SSLParameters? parameters = engine.getSSLParameters();
+		if (parameters == null) { return null; }
+		JSSEPeer.require(parameters);
+		engine.setSSLParameters(parameters);
+		return JSSETunnel(engine, input, output, deadline);
+	}
+
+	/// Runs the origin's handshake through the proxy.
+	///
+	/// @returns `JSSE_OK`, `JSSE_TIMEOUT` or `JSSE_FAILED`
+	public int negotiate() {
+		try { self._engine.beginHandshake(); }
+		catch (string error) { return JSSE_FAILED; }
+		return self.drive(JSSE_NEGOTIATE, null, 0);
+	}
+
+	/// Up to `count` bytes of plaintext, copied to the start of `into`.
+	///
+	/// @returns the byte count, 0 after the origin's close_notify, or
+	/// `JSSE_TIMEOUT` or `JSSE_FAILED`
+	public int receive(JavaByteArray into, int count) { return self.drive(JSSE_RECEIVE, into, count); }
+
+	/// Encrypts and sends the first `count` bytes of `from`.
+	///
+	/// @returns `count`, or `JSSE_TIMEOUT` or `JSSE_FAILED`
+	public int send(JavaByteArray from, int count) { return self.drive(JSSE_SEND, from, count); }
+
+	/// Runs the engine until the mode's work is done. A TCP end of stream is
+	/// not an authenticated close, so only close_notify ends the plaintext.
+	private int drive(JSSETunnelMode mode, JavaByteArray? data, int count) {
+		if (count < 0 || (count > 0 && data == null)) { return JSSE_FAILED; }
+		int sent = 0;
+		while (JSSEDeadline.left(self._deadline) > 0) {
+			if (mode == JSSE_RECEIVE && self._available > 0 && data != null) {
+				int size = self._available < count ? self._available : count;
+				JavaBytes.move(self._plain, self._offset, data, 0, size);
+				self._available -= size;
+				self._offset = self._available == 0 ? 0 : self._offset + size;
+				return size;
+			}
+			if (self._end) { return mode == JSSE_RECEIVE ? 0 : JSSE_FAILED; }
+			JSSEEngineState phase = self.phase();
+			if (phase == JSSE_TASK) {
+				if (!self.runTask()) { return JSSE_FAILED; }
+				continue;
+			}
+			if (phase == JSSE_READY && mode == JSSE_NEGOTIATE) { return JSSE_OK; }
+			if (phase == JSSE_READY && mode == JSSE_SEND && sent == count) { return count; }
+			self._consumed = 0;
+			self._produced = 0;
+			if (phase == JSSE_WRAP || (phase == JSSE_READY && mode == JSSE_SEND)) {
+				int size = phase == JSSE_READY ? count - sent : 0;
+				JavaByteArray source = self._incoming;
+				int from = 0;
+				if (size > 0 && data != null) {
+					source = data;
+					from = sent;
+				}
+				JSSEEngineState result = self.transform(true, source, from, size, self._outgoing, 0, JSSE_RECORD);
+				if (result != JSSE_STEP_OK || self._consumed < 0 || self._consumed > size || self._produced < 0 || self._produced > JSSE_RECORD) { return JSSE_FAILED; }
+				if (self._produced > 0 && !self.write(self._produced)) { return JSSE_FAILED; }
+				sent += self._consumed;
+			} else {
+				if (phase != JSSE_UNWRAP && phase != JSSE_UNWRAP_AGAIN && !(phase == JSSE_READY && mode == JSSE_RECEIVE)) { return JSSE_FAILED; }
+				if (self._received == 0 && phase != JSSE_UNWRAP_AGAIN) {
+					int filled = self.fill();
+					if (filled != JSSE_OK) { return filled; }
+				}
+				// Compact only when a handshake needs more room after a partial read.
+				if (self._offset != 0) {
+					JavaBytes.move(self._plain, self._offset, self._plain, 0, self._available);
+					self._offset = 0;
+				}
+				int space = JSSE_RECORD - self._available;
+				JSSEEngineState result = self.transform(false, self._incoming, 0, self._received, self._plain, self._available, space);
+				if (result != JSSE_STEP_OK && result != JSSE_UNDERFLOW && result != JSSE_CLOSED) { return JSSE_FAILED; }
+				if (self._consumed < 0 || self._consumed > self._received || self._produced < 0 || self._produced > space) { return JSSE_FAILED; }
+				self._received -= self._consumed;
+				if (self._consumed > 0 && self._received > 0) { JavaBytes.move(self._incoming, self._consumed, self._incoming, 0, self._received); }
+				self._available += self._produced;
+				if (result == JSSE_CLOSED) {
+					self._end = true;
+					continue;
+				}
+				if (result == JSSE_UNDERFLOW) {
+					int filled = self.fill();
+					if (filled != JSSE_OK) { return filled; }
+					continue;
+				}
+			}
+			if (self._consumed == 0 && self._produced == 0 && self.phase() == phase) { return JSSE_FAILED; }
+		}
+		return JSSE_TIMEOUT;
+	}
+
+	/// The engine's handshake status.
+	private JSSEEngineState phase() {
+		try { return JSSETunnel.state(Tls.handshakeStatus(self._engine)); }
+		catch (string error) { return JSSE_UNKNOWN; }
+		return JSSE_UNKNOWN;
+	}
+
+	/// Runs the task the engine delegated, on this thread.
+	private bool runTask() {
+		try {
+			Runnable? task = self._engine.getDelegatedTask();
+			if (task == null) { return false; }
+			task.run();
+			return true;
+		} catch (string error) {
+			return false;
+		}
+		return false;
+	}
+
+	/// One wrap or unwrap. The counts land in `_consumed` and `_produced`.
+	private JSSEEngineState transform(bool encrypt, JavaByteArray from, int fromOffset, int count, JavaByteArray to, int toOffset, int space) {
+		try {
+			ByteBuffer? input = ByteBuffer.wrap(from, fromOffset, count);
+			ByteBuffer? output = ByteBuffer.wrap(to, toOffset, space);
+			SSLEngineResult? step = encrypt ? self._engine.wrap(input, output) : self._engine.unwrap(input, output);
+			if (step == null) { return JSSE_UNKNOWN; }
+			self._consumed = step.bytesConsumed();
+			self._produced = step.bytesProduced();
+			return JSSETunnel.state(Tls.resultStatus(step));
+		} catch (string error) {
+			return JSSE_UNKNOWN;
+		}
+		return JSSE_UNKNOWN;
+	}
+
+	/// Reads more ciphertext from the proxy, at most one block.
+	private int fill() {
+		int space = JSSE_RECORD - self._received;
+		if (space <= 0) { return JSSE_FAILED; }
+		int limit = space < JSSE_BLOCK ? space : JSSE_BLOCK;
+		int count = 0;
+		try { count = self._input.read(self._incoming, self._received, limit); }
+		catch (string error) { return JSSE_FAILED; }
+		if (count <= 0 || count > limit) { return JSSE_FAILED; }
+		self._received += count;
+		return JSSE_OK;
+	}
+
+	/// Sends the first `count` bytes of the outgoing record buffer.
+	private bool write(int count) {
+		try {
+			self._output.write(self._outgoing, 0, count);
+			return true;
+		} catch (string error) {
+			return false;
+		}
+		return false;
+	}
+
+	/// The engine state a Java enum name stands for.
+	class JSSEEngineState state(string? name) {
+		if (name == "NOT_HANDSHAKING" || name == "FINISHED") { return JSSE_READY; }
+		if (name == "NEED_WRAP") { return JSSE_WRAP; }
+		if (name == "NEED_UNWRAP") { return JSSE_UNWRAP; }
+		if (name == "NEED_UNWRAP_AGAIN") { return JSSE_UNWRAP_AGAIN; }
+		if (name == "NEED_TASK") { return JSSE_TASK; }
+		if (name == "OK") { return JSSE_STEP_OK; }
+		if (name == "BUFFER_UNDERFLOW") { return JSSE_UNDERFLOW; }
+		if (name == "CLOSED") { return JSSE_CLOSED; }
+		return JSSE_UNKNOWN;
+	}
+}

@@ -7,7 +7,30 @@ exports = ["IPC", "LocalApplicationChannel", "LocalPeerCredentials", "LocalRecor
 [dependencies]
 Core = { path = "../../Core" }
 Net_Sockets = { path = "../Sockets" }
+System_Concurrency = { path = "../../System/Concurrency" }
 System_FileSystem = { path = "../../System/FileSystem" }
+
+# Local stream sockets: every policy is btrc in Unix/LocalSocketProvider and
+# Windows/LocalSocketProvider; LocalSessionCore is the session engine on top.
+[[package.providers]]
+module = "LocalApplicationChannel"
+implementation = "Unix.LocalSocketProvider"
+os = ["linux", "android", "macos", "ios"]
+
+[[package.providers]]
+module = "LocalApplicationChannel"
+implementation = "Windows.LocalSocketProvider"
+os = ["windows"]
+
+[[package.providers]]
+module = "LocalSessionCore"
+implementation = "Unix.LocalSocketProvider"
+os = ["linux", "android", "macos", "ios"]
+
+[[package.providers]]
+module = "LocalSessionCore"
+implementation = "Windows.LocalSocketProvider"
+os = ["windows"]
 
 [[package.providers]]
 module = "LocalRecordChannel"
@@ -19,74 +42,6 @@ module = "LocalRecordChannel"
 implementation = "Windows.LocalRecordProvider"
 os = ["windows"]
 
-[[native.bindings]]
-module = "Windows.LocalRecordProvider"
-header = "Windows/RecordSocket.h"
-language = "c"
-standard = "c11"
-symbols = [
-    "BtrcWinRecord",
-    "btrcIpcWinRecordOpen",
-    "btrcIpcWinRecordAccept",
-    "btrcIpcWinRecordToken",
-    "btrcIpcWinRecordRelease",
-    "btrcIpcWinRecordReceive",
-    "btrcIpcWinRecordSend",
-    "btrcIpcWinRecordWritable",
-    "btrcIpcWinRecordWait",
-]
-owned-results = ["btrcIpcWinRecordOpen", "btrcIpcWinRecordAccept"]
-borrowed-parameters = ["btrcIpcWinRecordToken.record"]
-read-only-borrows = ["btrcIpcWinRecordOpen.path"]
-os = ["windows"]
-
-[native.bindings.resources.BtrcWinRecord]
-ownership = "unique"
-release = "btrcIpcWinRecordRelease"
-
-[[native.sources]]
-path = "Windows/RecordSocket.c"
-language = "c"
-standard = "c11"
-modules = ["Windows.LocalRecordProvider"]
-os = ["windows"]
-
-[[native.bindings]]
-module = "Unix.LocalRecordProvider"
-header = "Socket.h"
-language = "c"
-standard = "c11"
-symbols = [
-    "btrcIpcPathFits",
-    "btrcIpcCurrentUser",
-    "btrcIpcInspectPath",
-    "btrcIpcCheckPrivateSockIgnoreMode",
-    "btrcIpcUnlinkEndpoint",
-    "btrcIpcRecordSocket",
-    "btrcIpcPrivateDirectory",
-    "btrcIpcConnectStart",
-    "btrcIpcFinishConnect",
-    "btrcIpcProbe",
-    "btrcIpcBindAndSecure",
-    "btrcIpcRecordAccept",
-    "btrcIpcRecvPacket",
-    "btrcIpcPollOne",
-    "btrcIpcRecv",
-    "btrcIpcSend",
-    "btrcIpcClose",
-]
-read-only-borrows = [
-    "btrcIpcPathFits.path",
-    "btrcIpcPrivateDirectory.path",
-    "btrcIpcInspectPath.path",
-    "btrcIpcCheckPrivateSockIgnoreMode.path",
-    "btrcIpcUnlinkEndpoint.path",
-    "btrcIpcConnectStart.path",
-    "btrcIpcProbe.path",
-    "btrcIpcBindAndSecure.path",
-]
-os = ["linux", "android", "macos", "ios"]
-
 [[package.providers]]
 module = "LocalPeerCredentials"
 implementation = "Apple.LocalPeerCredentialsProvider"
@@ -97,178 +52,1032 @@ module = "LocalPeerCredentials"
 implementation = "LinuxKernel.LocalPeerCredentialsProvider"
 os = ["linux", "android"]
 
-[[native.bindings]]
-module = "LocalApplicationChannel"
-header = "Socket.h"
-language = "c"
-standard = "c11"
-symbols = [
-    "btrcIpcClassifyErrno",
-    "btrcIpcErrnoValue",
-    "btrcIpcPathFits",
-    "btrcIpcCurrentUser",
-    "btrcIpcInspectPath",
-    "btrcIpcCheckPrivateSockIgnoreMode",
-    "btrcIpcUnlinkEndpoint",
-    "btrcIpcCreateSocket",
-    "btrcIpcConnectStart",
-    "btrcIpcFinishConnect",
-    "btrcIpcProbe",
-    "btrcIpcBindAndSecure",
-    "btrcIpcAccept",
-    "btrcIpcPollOne",
-    "btrcIpcRecv",
-    "btrcIpcSend",
-    "btrcIpcClose",
-]
-read-only-borrows = [
-    "btrcIpcPathFits.path",
-    "btrcIpcInspectPath.path",
-    "btrcIpcCheckPrivateSockIgnoreMode.path",
-    "btrcIpcUnlinkEndpoint.path",
-    "btrcIpcConnectStart.path",
-    "btrcIpcProbe.path",
-    "btrcIpcBindAndSecure.path",
-]
-os = ["linux", "android", "macos", "ios"]
-
-[[native.bindings]]
-module = "Apple.LocalPeerCredentialsProvider"
-header = "Apple/PeerCredentials.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcIpcPeerUser"]
-os = ["macos", "ios"]
-
-[[native.bindings]]
-module = "LinuxKernel.LocalPeerCredentialsProvider"
-header = "LinuxKernel/PeerCredentials.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcIpcPeerUser"]
-os = ["linux", "android"]
-
-[[native.defines]]
-name = "_GNU_SOURCE"
-value = "1"
-modules = ["LocalApplicationChannel", "Unix.LocalRecordProvider", "LinuxKernel.LocalPeerCredentialsProvider"]
-os = ["linux", "android"]
-
 [[package.providers]]
 module = "LocalPeerCredentials"
 implementation = "Windows.LocalPeerCredentialsProvider"
 os = ["windows"]
 
+# BSD sockets, poll and file status, one binding per C library because each
+# names the SDK parameters differently. Unix/LocalSocket.h adds only the
+# sockaddr_un, socklen_t, int[2] and SCM_RIGHTS shapes no projection covers.
 [[native.bindings]]
-module = "Windows.LocalPeerCredentialsProvider"
-header = "Windows/PeerCredentials.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcIpcNamedPipeClientSid", "btrcIpcCurrentUser"]
-os = ["windows"]
-
-
-[[native.sources]]
-path = "Windows/PeerCredentials.c"
-language = "c"
-standard = "c11"
-modules = ["Windows.LocalPeerCredentialsProvider"]
-os = ["windows"]
-
-[[native.libraries]]
-name = "advapi32"
-modules = ["Windows.LocalPeerCredentialsProvider", "LocalApplicationChannel", "LocalSession", "Windows.LocalRecordProvider"]
-os = ["windows"]
-
-[[native.bindings]]
-module = "LocalApplicationChannel"
-header = "Windows/Win32Socket.h"
+module = "Unix.LocalSocketProvider"
+header = "Unix/LocalSocket.h"
 language = "c"
 standard = "c11"
 symbols = [
-    "btrcIpcClassifyErrno",
-    "btrcIpcErrnoValue",
-    "btrcIpcPathFits",
-    "btrcIpcCurrentUser",
-    "btrcIpcInspectPath",
-    "btrcIpcCheckPrivateSockIgnoreMode",
-    "btrcIpcUnlinkEndpoint",
-    "btrcIpcCreateSocket",
-    "btrcIpcConnectStart",
-    "btrcIpcFinishConnect",
-    "btrcIpcProbe",
-    "btrcIpcBindAndSecure",
-    "btrcIpcAccept",
-    "btrcIpcPollOne",
-    "btrcIpcRecv",
-    "btrcIpcSend",
-    "btrcIpcClose",
+	"btrcIpcUnixPathCapacity",
+	"btrcIpcUnixConnect",
+	"btrcIpcUnixBind",
+	"btrcIpcSocketError",
+	"btrcIpcSocketPair",
+	"btrcIpcPipe",
+	"btrcIpcSendDescriptors",
+	"btrcIpcReceiveDescriptors",
+	"geteuid",
+	"lstat",
+	"fstat",
+	"unlink",
+	"open",
+	"mkdir",
+	"fchmod",
+	"chmod",
+	"close",
+	"socket",
+	"accept",
+	"poll",
+	"recv",
+	"send",
+	"shutdown",
+	"listen",
+	"read",
+	"write",
+	"fcntl",
+	"pollfd",
+	"mode_t",
+	"ENOENT",
+	"EACCES",
+	"ETIMEDOUT",
+	"ECONNREFUSED",
+	"EINVAL",
+	"EIO",
+	"EOVERFLOW",
+	"ENOMEM",
+	"EINTR",
+	"EAGAIN",
+	"EWOULDBLOCK",
+	"EEXIST",
+	"EINPROGRESS",
+	"EBADF",
+	"EMSGSIZE",
+	"S_IFMT",
+	"S_IFDIR",
+	"S_IFSOCK",
+	"O_DIRECTORY",
+	"O_NOFOLLOW",
+	"O_CLOEXEC",
+	"O_RDONLY",
+	"AF_UNIX",
+	"SOCK_STREAM",
+	"SOL_SOCKET",
+	"POLLIN",
+	"POLLOUT",
+	"POLLHUP",
+	"POLLERR",
+	"POLLNVAL",
+	"MSG_NOSIGNAL",
+	"SHUT_RDWR",
+	"F_SETFD",
+	"FD_CLOEXEC",
+	"F_DUPFD_CLOEXEC",
+	"accept4",
+	"SOCK_SEQPACKET",
+	"SOCK_CLOEXEC",
+	"SOCK_NONBLOCK",
+	"MSG_TRUNC",
+	"MSG_CMSG_CLOEXEC",
 ]
-read-only-borrows = [
-    "btrcIpcPathFits.path",
-    "btrcIpcInspectPath.path",
-    "btrcIpcCheckPrivateSockIgnoreMode.path",
-    "btrcIpcUnlinkEndpoint.path",
-    "btrcIpcConnectStart.path",
-    "btrcIpcProbe.path",
-    "btrcIpcBindAndSecure.path",
+text-parameters = [
+	"btrcIpcUnixConnect.path",
+	"btrcIpcUnixBind.path",
+	"lstat.__file",
+	"unlink.__name",
+	"chmod.__file",
+	"mkdir.__path",
+	"open.__file",
+]
+byte-span-parameters = [
+	"btrcIpcSendDescriptors.first:firstLength",
+	"btrcIpcSendDescriptors.second:secondLength",
+	"btrcIpcReceiveDescriptors.buffer:capacity",
+	"recv.__buf:__n",
+	"send.__buf:__n",
+	"read.__buf:__nbytes",
+	"write.__buf:__n",
+]
+span-parameters = [
+	"btrcIpcSendDescriptors.descriptors:count",
+	"btrcIpcReceiveDescriptors.descriptors:room",
+	"poll.__fds:__nfds",
+]
+output-parameters = [
+	"btrcIpcSocketError.error",
+	"btrcIpcSocketPair.first",
+	"btrcIpcSocketPair.second",
+	"btrcIpcPipe.reader",
+	"btrcIpcPipe.writer",
+	"btrcIpcReceiveDescriptors.count",
+	"btrcIpcReceiveDescriptors.truncated",
+	"lstat.__buf",
+	"fstat.__buf",
+]
+os = ["linux"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.variadic-calls.fcntl]
+arguments = ["int"]
+
+[native.bindings.status.btrcIpcUnixConnect]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcUnixBind]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcSocketError]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcSocketPair]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcPipe]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcSendDescriptors]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcReceiveDescriptors]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.lstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.unlink]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.mkdir]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fchmod]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.chmod]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.socket]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.accept]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.poll]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.recv]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.send]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.listen]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.write]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fcntl]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.accept4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[[native.bindings]]
+module = "Unix.LocalSocketProvider"
+header = "Unix/LocalSocket.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"btrcIpcUnixPathCapacity",
+	"btrcIpcUnixConnect",
+	"btrcIpcUnixBind",
+	"btrcIpcSocketError",
+	"btrcIpcSocketPair",
+	"btrcIpcPipe",
+	"btrcIpcSendDescriptors",
+	"btrcIpcReceiveDescriptors",
+	"geteuid",
+	"lstat",
+	"fstat",
+	"unlink",
+	"open",
+	"mkdir",
+	"fchmod",
+	"chmod",
+	"close",
+	"socket",
+	"accept",
+	"poll",
+	"recv",
+	"send",
+	"shutdown",
+	"listen",
+	"read",
+	"write",
+	"fcntl",
+	"pollfd",
+	"mode_t",
+	"ENOENT",
+	"EACCES",
+	"ETIMEDOUT",
+	"ECONNREFUSED",
+	"EINVAL",
+	"EIO",
+	"EOVERFLOW",
+	"ENOMEM",
+	"EINTR",
+	"EAGAIN",
+	"EWOULDBLOCK",
+	"EEXIST",
+	"EINPROGRESS",
+	"EBADF",
+	"EMSGSIZE",
+	"S_IFMT",
+	"S_IFDIR",
+	"S_IFSOCK",
+	"O_DIRECTORY",
+	"O_NOFOLLOW",
+	"O_CLOEXEC",
+	"O_RDONLY",
+	"AF_UNIX",
+	"SOCK_STREAM",
+	"SOL_SOCKET",
+	"POLLIN",
+	"POLLOUT",
+	"POLLHUP",
+	"POLLERR",
+	"POLLNVAL",
+	"MSG_NOSIGNAL",
+	"SHUT_RDWR",
+	"F_SETFD",
+	"FD_CLOEXEC",
+	"F_DUPFD_CLOEXEC",
+	"accept4",
+	"SOCK_SEQPACKET",
+	"SOCK_CLOEXEC",
+	"SOCK_NONBLOCK",
+	"MSG_TRUNC",
+	"MSG_CMSG_CLOEXEC",
+]
+text-parameters = [
+	"btrcIpcUnixConnect.path",
+	"btrcIpcUnixBind.path",
+	"lstat.__path",
+	"unlink.__path",
+	"chmod.__path",
+	"mkdir.__path",
+	"open.__path",
+]
+byte-span-parameters = [
+	"btrcIpcSendDescriptors.first:firstLength",
+	"btrcIpcSendDescriptors.second:secondLength",
+	"btrcIpcReceiveDescriptors.buffer:capacity",
+	"recv.__buf:__n",
+	"send.__buf:__n",
+	"read.__buf:__count",
+	"write.__buf:__count",
+]
+span-parameters = [
+	"btrcIpcSendDescriptors.descriptors:count",
+	"btrcIpcReceiveDescriptors.descriptors:room",
+	"poll.__fds:__count",
+]
+output-parameters = [
+	"btrcIpcSocketError.error",
+	"btrcIpcSocketPair.first",
+	"btrcIpcSocketPair.second",
+	"btrcIpcPipe.reader",
+	"btrcIpcPipe.writer",
+	"btrcIpcReceiveDescriptors.count",
+	"btrcIpcReceiveDescriptors.truncated",
+	"lstat.__buf",
+	"fstat.__buf",
+]
+os = ["android"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.variadic-calls.fcntl]
+arguments = ["int"]
+
+[native.bindings.status.btrcIpcUnixConnect]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcUnixBind]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcSocketError]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcSocketPair]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcPipe]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcSendDescriptors]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcReceiveDescriptors]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.lstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.unlink]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.mkdir]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fchmod]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.chmod]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.socket]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.accept]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.poll]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.recv]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.send]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.listen]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.write]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fcntl]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.accept4]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[[native.bindings]]
+module = "Unix.LocalSocketProvider"
+header = "Unix/LocalSocket.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"btrcIpcUnixPathCapacity",
+	"btrcIpcUnixConnect",
+	"btrcIpcUnixBind",
+	"btrcIpcSocketError",
+	"btrcIpcSocketPair",
+	"btrcIpcPipe",
+	"btrcIpcSendDescriptors",
+	"btrcIpcReceiveDescriptors",
+	"geteuid",
+	"lstat",
+	"fstat",
+	"unlink",
+	"open",
+	"mkdir",
+	"fchmod",
+	"chmod",
+	"close",
+	"socket",
+	"accept",
+	"poll",
+	"recv",
+	"send",
+	"shutdown",
+	"listen",
+	"read",
+	"write",
+	"fcntl",
+	"pollfd",
+	"mode_t",
+	"ENOENT",
+	"EACCES",
+	"ETIMEDOUT",
+	"ECONNREFUSED",
+	"EINVAL",
+	"EIO",
+	"EOVERFLOW",
+	"ENOMEM",
+	"EINTR",
+	"EAGAIN",
+	"EWOULDBLOCK",
+	"EEXIST",
+	"EINPROGRESS",
+	"EBADF",
+	"EMSGSIZE",
+	"S_IFMT",
+	"S_IFDIR",
+	"S_IFSOCK",
+	"O_DIRECTORY",
+	"O_NOFOLLOW",
+	"O_CLOEXEC",
+	"O_RDONLY",
+	"AF_UNIX",
+	"SOCK_STREAM",
+	"SOL_SOCKET",
+	"POLLIN",
+	"POLLOUT",
+	"POLLHUP",
+	"POLLERR",
+	"POLLNVAL",
+	"MSG_NOSIGNAL",
+	"SHUT_RDWR",
+	"F_SETFD",
+	"FD_CLOEXEC",
+	"F_DUPFD_CLOEXEC",
+	"setsockopt",
+	"SO_NOSIGPIPE",
+]
+text-parameters = [
+	"btrcIpcUnixConnect.path",
+	"btrcIpcUnixBind.path",
+	"lstat.argument0",
+	"unlink.argument0",
+	"chmod.argument0",
+	"mkdir.argument0",
+	"open.argument0",
+]
+byte-span-parameters = [
+	"btrcIpcSendDescriptors.first:firstLength",
+	"btrcIpcSendDescriptors.second:secondLength",
+	"btrcIpcReceiveDescriptors.buffer:capacity",
+	"recv.argument1:argument2",
+	"send.argument1:argument2",
+	"read.argument1:__nbyte",
+	"write.__buf:__nbyte",
+	"setsockopt.argument3:argument4",
+]
+span-parameters = [
+	"btrcIpcSendDescriptors.descriptors:count",
+	"btrcIpcReceiveDescriptors.descriptors:room",
+	"poll.argument0:argument1",
+]
+output-parameters = [
+	"btrcIpcSocketError.error",
+	"btrcIpcSocketPair.first",
+	"btrcIpcSocketPair.second",
+	"btrcIpcPipe.reader",
+	"btrcIpcPipe.writer",
+	"btrcIpcReceiveDescriptors.count",
+	"btrcIpcReceiveDescriptors.truncated",
+	"lstat.argument1",
+	"fstat.argument1",
+]
+os = ["macos", "ios"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.variadic-calls.fcntl]
+arguments = ["int"]
+
+[native.bindings.status.btrcIpcUnixConnect]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcUnixBind]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcSocketError]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcSocketPair]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcPipe]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcSendDescriptors]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcIpcReceiveDescriptors]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.lstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.unlink]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.mkdir]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fchmod]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.chmod]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.socket]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.accept]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.poll]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.recv]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.send]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.listen]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.write]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fcntl]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.setsockopt]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[[native.bindings]]
+module = "Apple.LocalPeerCredentialsProvider"
+header = "Unix/LocalSocket.h"
+language = "c"
+standard = "c11"
+symbols = ["getpeereid"]
+output-parameters = ["getpeereid.argument1", "getpeereid.argument2"]
+os = ["macos", "ios"]
+
+[native.bindings.status.getpeereid]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[[native.bindings]]
+module = "LinuxKernel.LocalPeerCredentialsProvider"
+header = "Unix/LocalSocket.h"
+language = "c"
+standard = "c11"
+symbols = ["btrcIpcPeerCredentialUser"]
+output-parameters = ["btrcIpcPeerCredentialUser.user"]
+os = ["linux", "android"]
+
+[native.bindings.status.btrcIpcPeerCredentialUser]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[[native.defines]]
+name = "_GNU_SOURCE"
+value = "1"
+modules = ["Unix.LocalSocketProvider", "LinuxKernel.LocalPeerCredentialsProvider"]
+os = ["linux", "android"]
+
+# Winsock AF_UNIX, WSAPoll and Win32 files and handles. Parameter names follow
+# MSDN. Windows/LocalSocket.h adds only SOCKADDR_UN, in/out lengths, WSABUF
+# gathers, HANDLE values carried as integers and the TOKEN_USER record.
+[[native.bindings]]
+module = "Windows.LocalSocketProvider"
+header = "Windows/LocalSocket.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"btrcIpcWinConnect",
+	"btrcIpcWinBind",
+	"btrcIpcWinPathCapacity",
+	"btrcIpcWinSocketError",
+	"btrcIpcWinNonblocking",
+	"btrcIpcWinSendPieces",
+	"btrcIpcWinPeerProcessId",
+	"btrcIpcWinOpenProcess",
+	"btrcIpcWinCurrentProcess",
+	"btrcIpcWinCloseHandle",
+	"btrcIpcWinDuplicateInto",
+	"btrcIpcWinCloseRemote",
+	"btrcIpcWinDuplicateLocal",
+	"btrcIpcWinTokenSid",
+	"btrcIpcWinProcessToken",
+	"btrcIpcWinFileIdentity",
+	"WSASocketW",
+	"WSAStartup",
+	"WSADATA",
+	"WSAGetLastError",
+	"closesocket",
+	"listen",
+	"accept",
+	"recv",
+	"send",
+	"shutdown",
+	"WSAPoll",
+	"WSAPOLLFD",
+	"SOCKET",
+	"GROUP",
+	"DWORD",
+	"WORD",
+	"INVALID_SOCKET",
+	"GetFileAttributesW",
+	"DeleteFileW",
+	"GetLastError",
+	"GetTempPathW",
+	"GetCurrentProcessId",
+	"AF_UNIX",
+	"SOCK_STREAM",
+	"WSA_FLAG_NO_HANDLE_INHERIT",
+	"SD_BOTH",
+	"POLLRDNORM",
+	"POLLWRNORM",
+	"POLLERR",
+	"POLLHUP",
+	"POLLNVAL",
+	"INVALID_FILE_ATTRIBUTES",
+	"FILE_ATTRIBUTE_DIRECTORY",
+	"FILE_ATTRIBUTE_REPARSE_POINT",
+	"PROCESS_QUERY_LIMITED_INFORMATION",
+	"PROCESS_DUP_HANDLE",
+	"ERROR_ACCESS_DENIED",
+	"ERROR_FILE_NOT_FOUND",
+	"ERROR_PATH_NOT_FOUND",
+	"ERROR_INVALID_PARAMETER",
+	"ERROR_NOT_ENOUGH_MEMORY",
+	"ERROR_FILENAME_EXCED_RANGE",
+	"WSAEACCES",
+	"WSAETIMEDOUT",
+	"WSAECONNREFUSED",
+	"WSAEINVAL",
+	"WSA_NOT_ENOUGH_MEMORY",
+	"WSAEWOULDBLOCK",
+	"WSAEINPROGRESS",
+	"WSAEINTR",
+	"WSAENETDOWN",
+	"WSAECONNRESET",
+	"WSAESHUTDOWN",
+	"WSAECONNABORTED",
+	"WSAENOTSOCK",
+	"WSAEADDRINUSE",
+	"WSANOTINITIALISED",
+	"ENOENT",
+	"EACCES",
+	"ETIMEDOUT",
+	"ECONNREFUSED",
+	"EINVAL",
+	"EIO",
+	"EOVERFLOW",
+	"ENOMEM",
+	"EEXIST",
+]
+text-parameters = ["btrcIpcWinConnect.path", "btrcIpcWinBind.path"]
+wide-text-parameters = ["GetFileAttributesW.lpFileName", "DeleteFileW.lpFileName", "btrcIpcWinFileIdentity.path"]
+wide-text-outputs = ["GetTempPathW.lpBuffer:nBufferLength"]
+byte-span-parameters = [
+	"btrcIpcWinSendPieces.first:firstLength",
+	"btrcIpcWinSendPieces.second:secondLength",
+	"btrcIpcWinTokenSid.sid:capacity",
+	"recv.buf:len",
+	"send.buf:len",
+]
+span-parameters = ["WSAPoll.fdArray:fds"]
+output-parameters = [
+	"WSAStartup.lpWSAData",
+	"btrcIpcWinSocketError.error",
+	"btrcIpcWinSendPieces.sent",
+	"btrcIpcWinPeerProcessId.processId",
+	"btrcIpcWinDuplicateInto.remote",
+	"btrcIpcWinDuplicateLocal.copy",
+	"btrcIpcWinProcessToken.token",
+	"btrcIpcWinFileIdentity.volume",
+	"btrcIpcWinFileIdentity.index",
 ]
 os = ["windows"]
 
+[native.bindings.wide-text-outputs."GetTempPathW.lpBuffer:nBufferLength"]
+length = "return"
+grow = true
+
+[native.bindings.status.GetTempPathW]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.WSAStartup]
+success = "zero"
+error = "return"
+failure = "optional"
+
+[native.bindings.status.btrcIpcWinSocketError]
+success = "zero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.btrcIpcWinSendPieces]
+success = "zero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.btrcIpcWinPeerProcessId]
+success = "zero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.btrcIpcWinDuplicateInto]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.btrcIpcWinDuplicateLocal]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.btrcIpcWinProcessToken]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.btrcIpcWinFileIdentity]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[[native.bindings]]
+module = "Windows.LocalPeerCredentialsProvider"
+header = "Windows/LocalSocket.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"btrcIpcWinPipeClientProcessId",
+	"btrcIpcWinThreadToken",
+	"btrcIpcWinImpersonatePipe",
+	"btrcIpcWinRestoreThreadToken",
+	"btrcIpcWinCloseHandle",
+	"btrcIpcWinTokenSid",
+	"RevertToSelf",
+	"GetLastError",
+	"abort",
+	"DWORD",
+	"TOKEN_QUERY",
+	"TOKEN_IMPERSONATE",
+	"ERROR_NO_TOKEN",
+]
+byte-span-parameters = ["btrcIpcWinTokenSid.sid:capacity"]
+output-parameters = ["btrcIpcWinPipeClientProcessId.processId", "btrcIpcWinThreadToken.token"]
+os = ["windows"]
+
+[native.bindings.status.btrcIpcWinPipeClientProcessId]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.btrcIpcWinThreadToken]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+# Windows record sockets: every policy is btrc in Windows/LocalRecordProvider,
+# which publishes its sockets in the Sockets package's WinSocketRegistry.
+# It shares Windows/LocalSocket.h with LocalSocketProvider for the SDK
+# declarations and the SOCKADDR_UN, SO_ERROR and FIONBIO adapters.
+[[native.bindings]]
+module = "Windows.LocalRecordProvider"
+header = "Windows/LocalSocket.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"btrcIpcWinPathCapacity", "btrcIpcWinConnect", "btrcIpcWinBind", "btrcIpcWinNonblocking",
+	"btrcIpcWinSocketError", "btrcIpcWinCurrentProcess",
+	"SOCKET", "GROUP", "DWORD", "WORD", "WSADATA", "WSAPOLLFD", "HANDLE",
+	"WSAStartup", "WSACleanup", "WSAGetLastError", "WSASocketW", "WSAPoll", "closesocket", "listen",
+	"CreateFileW", "GetFileInformationByHandleEx", "SetFileInformationByHandle", "GetKernelObjectSecurity",
+	"CloseHandle", "Sleep",
+	"INVALID_SOCKET", "AF_UNIX", "SOCK_STREAM", "WSA_FLAG_OVERLAPPED", "WSA_FLAG_NO_HANDLE_INHERIT", "POLLWRNORM",
+	"WSAEWOULDBLOCK", "WSAECONNREFUSED", "WSAEADDRINUSE",
+	"READ_CONTROL", "FILE_READ_ATTRIBUTES", "DELETE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE",
+	"OPEN_EXISTING", "FILE_FLAG_OPEN_REPARSE_POINT", "FILE_ATTRIBUTE_DIRECTORY", "FileAttributeTagInfo",
+	"FileDispositionInfo", "OWNER_SECURITY_INFORMATION", "DACL_SECURITY_INFORMATION", "SE_SELF_RELATIVE",
+	"SE_DACL_PRESENT", "ACCESS_ALLOWED_ACE_TYPE",
+]
+owned-results = ["CreateFileW"]
+borrowed-parameters = [
+	"CreateFileW.hTemplateFile", "GetFileInformationByHandleEx.hFile", "SetFileInformationByHandle.hFile",
+	"GetKernelObjectSecurity.Handle",
+]
+text-parameters = ["btrcIpcWinConnect.path", "btrcIpcWinBind.path"]
+wide-text-parameters = ["CreateFileW.lpFileName"]
+span-parameters = ["WSAPoll.fdArray:fds"]
+byte-span-parameters = [
+	"GetFileInformationByHandleEx.lpFileInformation:dwBufferSize",
+	"SetFileInformationByHandle.lpFileInformation:dwBufferSize",
+	"GetKernelObjectSecurity.pSecurityDescriptor:nLength",
+]
+output-parameters = ["WSAStartup.lpWSAData", "btrcIpcWinSocketError.error", "GetKernelObjectSecurity.lpnLengthNeeded"]
+os = ["windows"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "discard"
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.GetFileInformationByHandleEx]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.SetFileInformationByHandle]
+success = "nonzero"
+error = "last-error"
+failure = "optional"
+
+[native.bindings.status.btrcIpcWinSocketError]
+success = "zero"
+error = "last-error"
+failure = "optional"
+
+[[native.libraries]]
+name = "advapi32"
+modules = ["Windows.LocalSocketProvider", "Windows.LocalPeerCredentialsProvider", "Windows.LocalRecordProvider"]
+os = ["windows"]
 
 [[native.libraries]]
 name = "ws2_32"
-modules = ["LocalApplicationChannel", "LocalSession", "Windows.LocalRecordProvider"]
+modules = ["Windows.LocalSocketProvider", "Windows.LocalRecordProvider"]
 os = ["windows"]
-
-# The session: one framing core for every system, and one file per family for
-# its sockets, handle passing and waits.
-[[native.bindings]]
-module = "LocalSession"
-header = "Session.h"
-language = "c"
-standard = "c11"
-symbols = ["BtrcIpcSession", "BtrcIpcListener", "BtrcIpcWaitSet", "btrcIpcListen", "btrcIpcListenerClose", "btrcIpcListenerDescriptor", "btrcIpcListenerAccept", "btrcIpcConnect", "btrcIpcSessionPairDescriptors", "btrcIpcDescriptorClose", "btrcIpcSessionOpen", "btrcIpcSessionClose", "btrcIpcSessionShutdown", "btrcIpcSessionDescriptor", "btrcIpcSessionDetach", "btrcIpcSessionMaximumMessage", "btrcIpcSessionMaximumHandles", "btrcIpcSessionSystemError", "btrcIpcSessionNextId", "btrcIpcSessionSend", "btrcIpcSessionReceive", "btrcIpcSessionAwaitReply", "btrcIpcSessionBuffered", "btrcIpcSessionMessageKind", "btrcIpcSessionMessageType", "btrcIpcSessionMessageId", "btrcIpcSessionMessageLength", "btrcIpcSessionMessagePayload", "btrcIpcSessionMessageHandleCount", "btrcIpcSessionTakeHandle", "btrcIpcSessionRelease", "btrcIpcHandleClose", "btrcIpcHandleDuplicate", "btrcIpcWaitSetOpen", "btrcIpcWaitSetClose", "btrcIpcWaitSetWait", "btrcIpcWaitSetReady", "btrcIpcWaitSetWake"]
-owned-results = ["btrcIpcListen", "btrcIpcSessionOpen", "btrcIpcWaitSetOpen"]
-borrowed-parameters = ["btrcIpcSessionShutdown.session", "btrcIpcSessionDescriptor.session", "btrcIpcSessionDetach.session", "btrcIpcSessionMaximumMessage.session", "btrcIpcSessionMaximumHandles.session", "btrcIpcSessionSystemError.session", "btrcIpcSessionNextId.session", "btrcIpcSessionSend.session", "btrcIpcSessionReceive.session", "btrcIpcSessionAwaitReply.session", "btrcIpcSessionBuffered.session", "btrcIpcSessionMessageKind.session", "btrcIpcSessionMessageType.session", "btrcIpcSessionMessageId.session", "btrcIpcSessionMessageLength.session", "btrcIpcSessionMessagePayload.session", "btrcIpcSessionMessageHandleCount.session", "btrcIpcSessionTakeHandle.session", "btrcIpcSessionRelease.session", "btrcIpcListenerDescriptor.listener", "btrcIpcListenerAccept.listener", "btrcIpcWaitSetWait.set", "btrcIpcWaitSetReady.set", "btrcIpcWaitSetWake.set"]
-read-only-borrows = ["btrcIpcListen.path", "btrcIpcConnect.path", "btrcIpcSessionSend.payload"]
-os = ["android", "ios", "linux", "macos", "windows"]
-
-[native.bindings.resources.BtrcIpcSession]
-ownership = "unique"
-release = "btrcIpcSessionClose"
-
-[native.bindings.resources.BtrcIpcListener]
-ownership = "unique"
-release = "btrcIpcListenerClose"
-
-[native.bindings.resources.BtrcIpcWaitSet]
-ownership = "unique"
-release = "btrcIpcWaitSetClose"
-
-[[native.sources]]
-path = "Session.c"
-language = "c"
-standard = "c11"
-modules = ["LocalSession"]
-os = ["android", "ios", "linux", "macos", "windows"]
-
-[[native.sources]]
-path = "Unix/SessionPlatform.c"
-language = "c"
-standard = "c11"
-modules = ["LocalSession"]
-os = ["android", "ios", "linux", "macos"]
-
-[[native.sources]]
-path = "Windows/SessionPlatform.c"
-language = "c"
-standard = "c11"
-modules = ["LocalSession"]
-os = ["windows"]
-
-
-[[native.libraries]]
-name = "pthread"
-modules = ["LocalSession"]
-os = ["linux"]

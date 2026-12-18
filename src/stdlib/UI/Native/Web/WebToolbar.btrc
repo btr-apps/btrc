@@ -1,4 +1,4 @@
-//! A browser window's toolbar (`WebDomViews.h`): a `role="toolbar"` of buttons, toggles, menus and a search field.
+//! A browser window's toolbar: a `role="toolbar"` of buttons, toggles, menus and a search field.
 
 import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
@@ -6,12 +6,16 @@ import Library.UI.Native.CompositeEvents;
 import Library.UI.Native.IToolbar;
 import Library.UI.Native.Menu;
 import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebToolbarElement;
 import Library.UI.Native.Web.WebWindow;
 
 /// The menu a toolbar item shows: one of the application's menu sessions, held while the toolbar shows it.
 interface IWebToolbarMenu extends ICallbackRegistration {
-	/// The menu of `WebDom.h` the item shows.
-	int menuId();
+	/// Shows the menu under a toolbar item: `anchorElementId` is the
+	/// toolbar's element, `x` and `y` the item's bottom left in the window.
+	/// Throws when the menu cannot show.
+	void showContext(int anchorElementId, double x, double y);
 	/// Keeps the menu past a choice, a dismissal or a cancel, while the toolbar shows it.
 	void hold();
 	/// Lets the menu go: a cancelled session destroys it now.
@@ -26,6 +30,7 @@ interface IWebMenuSource {
 
 /// A browser window's toolbar. The window holds it as a part, so it closes before the window does.
 class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosable {
+	private WebToolbarElement? _bar;
 	private int _view;
 	private WebWindow _window;
 	private IWebMenuSource _menus;
@@ -37,16 +42,17 @@ class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosabl
 
 	/// A toolbar across the top of `window`, or null when the page made none.
 	class WebToolbar? create(WebWindow window, IWebMenuSource menus) {
-		int view = btrcWebDomToolbarCreate(window.elementId());
-		if (view <= 0) { return null; }
-		var toolbar = WebToolbar(view, window, menus);
+		var bar = WebToolbarElement.create(window.elementId());
+		if (bar == null) { return null; }
+		var toolbar = WebToolbar(bar, window, menus);
 		window.addPart(toolbar);
 		return toolbar;
 	}
 
-	/// Wraps the toolbar element `view` of `window`.
-	public WebToolbar(int view, WebWindow window, IWebMenuSource menus) {
-		self._view = view;
+	/// Wraps the toolbar element `bar` of `window`.
+	public WebToolbar(WebToolbarElement bar, WebWindow window, IWebMenuSource menus) {
+		self._bar = bar;
+		self._view = bar.element();
 		self._window = window;
 		self._menus = menus;
 		self._pressed = new CompositeEventSource<IToolbarHandler, ToolbarEvent>(WebToolbar.deliver);
@@ -57,9 +63,10 @@ class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosabl
 	/// Hands one event to one handler.
 	class void deliver(IToolbarHandler handler, ToolbarEvent event) { handler.toolbarEvent(event); }
 
-	private int view() {
-		if (self._view <= 0) { throw "The toolbar is closed"; }
-		return self._view;
+	private WebToolbarElement view() {
+		var bar = self._bar;
+		if (bar == null) { throw "The toolbar is closed"; }
+		return bar;
 	}
 
 	/// The window the toolbar belongs to.
@@ -72,10 +79,10 @@ class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosabl
 	public string limitation() { return ""; }
 
 	/// Appends a button item.
-	public void addButton(string id, string label, string symbol, string toolTip) { var view = self.view(); btrcWebDomToolbarAddButton(view, self._items.add(id), label, symbol, toolTip); }
+	public void addButton(string id, string label, string symbol, string toolTip) { var view = self.view(); view.addButton(self._items.add(id), label, symbol, toolTip); }
 
 	/// Appends a toggle item, on when `checked`.
-	public void addToggle(string id, string label, string symbol, bool checked) { var view = self.view(); btrcWebDomToolbarAddToggle(view, self._items.add(id), label, symbol, checked); }
+	public void addToggle(string id, string label, string symbol, bool checked) { var view = self.view(); view.addToggle(self._items.add(id), label, symbol, checked); }
 
 	/// Appends an item that shows `menu`; a choice reaches `handler` until `owner` or the returned registration is cancelled.
 	public ICallbackRegistration addMenu(string id, string label, string symbol, Menu menu, IMenuHandler handler, CallbackScope owner) {
@@ -85,7 +92,7 @@ class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosabl
 		var session = self._menus.openMenu(menu, handler, owner);
 		session.hold();
 		self._sessions.push(session);
-		btrcWebDomToolbarAddMenu(view, self._items.add(id), label, symbol, session.menuId());
+		view.addMenu(self._items.add(id), label, symbol, WebToolbarMenuAnchor(session));
 		return session;
 	}
 
@@ -93,13 +100,13 @@ class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosabl
 	public bool setItemMenu(string id, Menu menu) { self.view(); self._items.number(id); return false; }
 
 	/// Appends a search field.
-	public void addSearch(string id, string placeholder) { var view = self.view(); btrcWebDomToolbarAddSearch(view, self._items.add(id), placeholder); }
+	public void addSearch(string id, string placeholder) { var view = self.view(); view.addSearch(self._items.add(id), placeholder); }
 
 	/// Replaces the search value without a user edit.
-	public void setSearchText(string id, string text) { var view = self.view(); btrcWebDomToolbarSetSearchText(view, self._items.number(id), text); }
+	public void setSearchText(string id, string text) { var view = self.view(); view.setSearchText(self._items.number(id), text); }
 
 	/// Focuses the original search input.
-	public void focusSearch(string id) { var view = self.view(); btrcWebDomToolbarFocusSearch(view, self._items.number(id)); }
+	public void focusSearch(string id) { var view = self.view(); view.focusSearch(self._items.number(id)); }
 
 	/// A fixed-order bar keeps every item in insertion order.
 	public void setItemNavigation(string id, bool navigation) { self.view(); self._items.number(id); }
@@ -108,25 +115,25 @@ class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosabl
 	public void setItemPriority(string id, ToolbarItemPriority priority) { self.view(); self._items.number(id); }
 
 	/// Appends a space, flexible to push the items after it to the far end.
-	public void addSpace(bool flexible) { btrcWebDomToolbarAddSpace(self.view(), flexible); }
+	public void addSpace(bool flexible) { self.view().addSpace(flexible); }
 
 	/// Appends a separator.
-	public void addSeparator() { btrcWebDomToolbarAddSeparator(self.view()); }
+	public void addSeparator() { self.view().addSeparator(); }
 
 	/// Enables or disables an item.
-	public void setItemEnabled(string id, bool enabled) { var view = self.view(); btrcWebDomToolbarSetItemEnabled(view, self._items.number(id), enabled); }
+	public void setItemEnabled(string id, bool enabled) { var view = self.view(); view.setEnabled(self._items.number(id), enabled); }
 
 	/// Turns a toggle item on or off without raising an event.
-	public void setItemChecked(string id, bool checked) { var view = self.view(); btrcWebDomToolbarSetItemChecked(view, self._items.number(id), checked); }
+	public void setItemChecked(string id, bool checked) { var view = self.view(); view.setChecked(self._items.number(id), checked); }
 
 	/// Replaces an item's label.
-	public void setItemLabel(string id, string label) { var view = self.view(); btrcWebDomToolbarSetItemLabel(view, self._items.number(id), label); }
+	public void setItemLabel(string id, string label) { var view = self.view(); view.setLabel(self._items.number(id), label); }
 
 	/// Whether an item with `id` was added.
 	public bool hasItem(string id) { return self._items.has(id); }
 
 	/// The CSS pixels the bar takes from the top of the window; zero once closed.
-	public double contentInset() { return self._view <= 0 ? 0.0 : btrcWebDomToolbarContentInset(self._view); }
+	public double contentInset() { return self._bar?.contentInset() ?? 0.0; }
 
 	/// Registers a scoped handler for presses of button items.
 	public ICallbackRegistration onItemPressed(IToolbarHandler handler, CallbackScope owner) { self.view(); return self._pressed.add(handler, owner); }
@@ -164,13 +171,14 @@ class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosabl
 
 	/// Removes the toolbar, ends its registrations and lets its menus go.
 	public CallbackCancellation close() {
-		int view = self._view;
-		if (view <= 0) { return CALLBACK_CANCELLATION_COMPLETE; }
+		var bar = self._bar;
+		if (bar == null) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._bar = null;
 		self._view = 0;
 		self._pressed.close();
 		self._toggled.close();
 		self._searched.close();
-		btrcWebDomViewDestroy(view);
+		bar.destroy();
 		for session in self._sessions {
 			session.unhold();
 			session.cancel();
@@ -182,4 +190,17 @@ class WebToolbar implements IToolbar, IWebComposite, IWebWindowPart, IWebClosabl
 
 	/// Returns how far closing has got.
 	public CallbackCancellation pollClose() { return self._view <= 0 ? CALLBACK_CANCELLATION_COMPLETE : CALLBACK_CANCELLATION_NOT_REQUESTED; }
+}
+
+/// Shows a toolbar item's menu session where the toolbar asks.
+class WebToolbarMenuAnchor implements IWebToolbarMenuShow {
+	private IWebToolbarMenu _session;
+
+	public WebToolbarMenuAnchor(IWebToolbarMenu session) { self._session = session; }
+
+	/// Shows the session's menu; a menu that cannot show stays hidden.
+	public void showMenu(int anchor, double x, double y) {
+		try { self._session.showContext(anchor, x, y); }
+		catch (string ignored) {}
+	}
 }

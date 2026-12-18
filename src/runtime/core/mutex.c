@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Mutex<T> boxes an erased value behind pthread_mutex_t and C callbacks that the compiler emits by name. */
 /* btrc-runtime-helper:begin __btrc_mutex_val_types */
 typedef void* (*__btrc_mutex_value_access)(const void*);
 typedef void (*__btrc_mutex_value_callback)(void*, void*, void*);

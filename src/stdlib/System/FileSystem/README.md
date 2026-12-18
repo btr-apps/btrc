@@ -190,10 +190,10 @@ by a string blob. A string cell holds its offset and length in the blob.
 
 | Operation | Cost |
 |-----------|------|
-| `getInteger`, `getReal`, `stringEquals` | a bounds check, one call, one load; no allocation |
+| `getInteger`, `getReal`, `stringEquals` | a bounds check and one bounds-checked copy out of the mapping; no allocation |
 | `copyString(column, row, into)` | one copy into a buffer the caller keeps |
-| `setInteger`, `setReal` | one store |
-| `setString` | appends the bytes to the blob, unless the cell holds the same text |
+| `setInteger`, `setReal` | one bounds-checked copy into the mapping |
+| `setString` | appends the bytes to the blob, unless the cell holds the same text; copies the text into a buffer first |
 | `appendRow` | zeroes one row; a full table is rewritten with twice the room (amortized O(1)) |
 | `commit` | three atomic stores, no system call |
 | `flush` | one synchronous write of the dirty pages |
@@ -204,7 +204,14 @@ Measured on an M1 Max with `python3 -m tests.benchmarks.ipc.run_ipc --only
 ColumnTableBench.btrc` (200,000 rows of four columns): 6.3 million rows
 appended per second with a commit every 64, 85 us to open, 14 ns per integer
 read, 16 ns per string comparison, 38 ns per string copy, 27 ns per commit,
-0.06 ms per flush, and no allocation in the steady state.
+0.06 ms per flush, and no allocation in the steady state. Those numbers
+are from the C engine; the btrc engine needs a new run.
+
+The table is btrc (`ColumnTable.btrc`). `Unix/ColumnTableFiles.btrc` and
+`Windows/ColumnTableFiles.btrc` open, lock, size and rename the file through
+the system calls. `MappedRegion.c` maps the file and moves bytes and the
+publication words in and out of the mapping, because no projection yet gives
+btrc a span over mapped memory or an atomic view of it.
 
 One process writes. Its lock is `flock` on Unix and the file's sharing mode
 on Windows, so a second writer is refused (`another writer has the table
@@ -234,14 +241,13 @@ committed when the reader opened it. The tests are
 `btrc.toml` gives `FileSystemHandles` a provider per row:
 `Unix.PosixFileSystemProvider` (a selection shell: the POSIX bodies stay in
 `FileSystemHandles.btrc`) on android, ios, linux and macos, and
-`Windows.Win32FileSystemProvider` on windows. The Windows provider imports
-`Windows/Win32FileSystem.c`, which is spliced into the program's C, so a
-windows build needs the toolchain's MinGW-w64 headers and no native header
-reader or extra library. `FileSystemHandles.btrc` keeps one class per
-concept: each POSIX body sits under `#if !defined(_WIN32)` and its Windows
-twin under `#else`, so the generated C on every other row is unchanged.
-Identity shared with `Library.System.FileSystem.IO` (`File.snapshot`) lives in
-`src/stdlib/System/FileSystem/Windows/Win32FileIdentity.c`.
+`Windows.Win32FileSystemProvider` on windows. The Windows provider calls the
+runtime's Win32 file helpers (`src/runtime/windows-win32/windows_filesystem.h`
+and `windows_file_identity.h`), so a windows build needs the toolchain's
+MinGW-w64 headers and no extra library. `FileSystemHandles.btrc` keeps one
+class per concept: each POSIX body sits under `#if !defined(_WIN32)` and its
+Windows twin under `#else`, so the generated C on every other row is
+unchanged.
 
 What Windows does differently, each adaptation pinned by
 `tests/native/filesystem_windows/WindowsFileSystemCases.btrc` (run on x64

@@ -125,7 +125,7 @@ bool btrcWinIsDark(void);
 unsigned long btrcWinCount(void);
 BtrcShimWindow* btrcWinWindowOf(HWND handle);
 
-/* How windows and controls look (Win32Look.c). */
+/* How windows and controls look (Win32Look.btrc exports these). */
 enum { BTRC_WIN_THEME_NONE = 0, BTRC_WIN_THEME_EXPLORER, BTRC_WIN_THEME_FIELD };
 /* The installed build of Windows, whatever the program's manifest says. */
 DWORD btrcWinBuild(void);
@@ -138,6 +138,9 @@ HFONT btrcWinLookDefaultFont(UINT dpi);
 /* A top-level window's title bar: dark or light, with Mica behind it on
  * Windows 11 22H2 and later. */
 void btrcWinLookWindow(HWND handle, bool dark);
+/* Applies a system backdrop the program chose and keeps it for the title
+ * bar's later appearance changes. Returns DwmSetWindowAttribute's HRESULT. */
+int btrcWinLookBackdrop(HWND handle, int type);
 /* A common control's visual style, dark or light where Windows has both. */
 void btrcWinLookControl(HWND handle, int theme, bool dark);
 /* The background of a text field and a list, and its brush (the toolkit's). */

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the C table every GPU backend implements and the front, generated C and native tests share; safe btrc cannot yet implement or call a context-free C function table. */
 /* btrc native GPU driver ABI.
  *
  * One header, three readers:

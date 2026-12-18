@@ -2,4 +2,38 @@
  * their own application and never import the toolkit's GUI provider. */
 import Library.Core.Text.Grapheme;
 import Library.Core.Text.LineBreak;
+import Library.Core.Text.Strings;
+import Library.Media.Image;
 import Library.UI.Fonts.SystemTextBridge;
+
+/* The text an event carries (BtrcShimEvent.text), copied, or null when it has
+ * none. The shim keeps those bytes only until the next poll or wait, so the
+ * copy is taken while the event is dispatched. This is the one place BTRC
+ * reads the event's text pointer; it goes away once a binding can project a
+ * record's text field. */
+class ShimEventText {
+	class string? of(BtrcShimEvent event) { return event.text == null ? null : Strings.copy((char*)event.text); }
+}
+
+/* What the shim allocates for its caller: text for btrcShimFree and RGBA
+ * pixels for btrcShimFreePixels. Each is copied into a BTRC value and freed
+ * here, so no other module holds the shim's buffers. These go away once a
+ * binding can project an owned result with its release function. */
+class ShimOwnedCopies {
+	class string? text(char* raw) {
+		if (raw == null) { return null; }
+		try { return Strings.copy(raw); } finally { btrcShimFree(raw); }
+	}
+
+	/* Straight RGBA rows, copied when each side is from 1 to `limit`; null
+	 * otherwise. The pixels are freed in either case. */
+	class Image? pixels(unsigned char* rgba, int width, int height, int limit) {
+		if (rgba == null) { return null; }
+		try {
+			if (width <= 0 || height <= 0 || width > limit || height > limit) { return null; }
+			var image = Image(width, height);
+			if (!image.asSpan().copyFrom(Span(rgba, (size_t)width * (size_t)height * (size_t)4))) { return null; }
+			return image;
+		} finally { btrcShimFreePixels(rgba); }
+	}
+}

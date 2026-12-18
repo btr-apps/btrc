@@ -48,6 +48,7 @@ EXPECTED_BTRC_FILES = frozenset(
     analyzer/validation/Storage.btrc
     analyzer/validation/Types.btrc
     analyzer/validation/Validator.btrc
+    analyzer/WasmImports.btrc
     artifacts/PackageArchive.btrc
     BtrccMain.btrc
     cli/Driver.btrc
@@ -67,6 +68,7 @@ EXPECTED_BTRC_FILES = frozenset(
     frontend/native/Cpp.btrc
     frontend/native/Java.btrc
     frontend/native/Objc.btrc
+    frontend/native/Projections.btrc
     frontend/Packages.btrc
     frontend/Resolver.btrc
     frontend/SourceIo.btrc
@@ -113,6 +115,7 @@ EXPECTED_BTRC_FILES = frozenset(
     ir/lowering/native/Cpp.btrc
     ir/lowering/native/Java.btrc
     ir/lowering/native/Objc.btrc
+    ir/lowering/native/Projections.btrc
     ir/lowering/ownership/Calls.btrc
     ir/lowering/ownership/CycleBoundaries.btrc
     ir/lowering/ownership/Lifetime.btrc
@@ -123,6 +126,7 @@ EXPECTED_BTRC_FILES = frozenset(
     ir/lowering/Statements.btrc
     ir/lowering/Strings.btrc
     ir/lowering/Types.btrc
+    ir/lowering/WasmImports.btrc
     ir/Model.btrc
     ir/RuntimeState.btrc
     ir/optimization/ArcElision.btrc
@@ -234,6 +238,7 @@ REQUIRED_OWNER_BY_PATH = {
     "frontend/native/Cpp.btrc": "CppNativeImporter",
     "frontend/native/Java.btrc": "JavaNativeImporter",
     "frontend/native/Objc.btrc": "ObjcNativeImporter",
+    "frontend/native/Projections.btrc": "FeNativeSafeProjections",
     "frontend/Stdlib.btrc": "FeStdlibRepository",
     "frontend/Resolver.btrc": "FeFrontendResolver",
     "frontend/Visibility.btrc": "FeImportVisibilityChecker",
@@ -242,6 +247,7 @@ REQUIRED_OWNER_BY_PATH = {
     "analyzer/DSP.btrc": "DspAnalyzer",
     "analyzer/Exports.btrc": "ExportSymbols",
     "analyzer/Types.btrc": "SemanticTypeSystem",
+    "analyzer/WasmImports.btrc": "WasmImportValidator",
     "analyzer/Expressions.btrc": "ExpressionTypeResolver",
     "analyzer/Generics.btrc": "GenericSpecializer",
     "analyzer/Operators.btrc": "OperatorSemantics",
@@ -282,6 +288,7 @@ REQUIRED_OWNER_BY_PATH = {
     "ir/lowering/Aggregates.btrc": "AggregateValueLowerer",
     "ir/lowering/SpanHelpers.btrc": "SpanHelperRegistry",
     "ir/lowering/Strings.btrc": "StringLowerer",
+    "ir/lowering/WasmImports.btrc": "WasmImportLowerer",
     "ir/lowering/Concurrency.btrc": "ConcurrencyLowerer",
     "ir/lowering/native/Boundary.btrc": "NativeBoundaryLowerer",
     "ir/lowering/native/C.btrc": "CNativeLowerer",
@@ -289,6 +296,7 @@ REQUIRED_OWNER_BY_PATH = {
     "ir/lowering/native/Cpp.btrc": "CppNativeLowerer",
     "ir/lowering/native/Java.btrc": "JavaNativeLowerer",
     "ir/lowering/native/Objc.btrc": "ObjcNativeLowerer",
+    "ir/lowering/native/Projections.btrc": "IrSafeProjectionLowerer",
     "ir/lowering/ownership/Semantics.btrc": "OwnershipSemantics",
     "ir/lowering/ownership/Operands.btrc": "OwnershipOperandPlanner",
     "ir/lowering/ownership/Calls.btrc": "CallOwnershipLowerer",
@@ -592,7 +600,7 @@ def test_selfhost_tree_is_the_exact_ownership_namespace() -> None:
     actual = {path.relative_to(SELFHOST).as_posix() for path in SELFHOST.rglob("*.btrc")}
 
     assert actual == EXPECTED_BTRC_FILES
-    assert len(actual) == 138
+    assert len(actual) == 140
     assert {path.name for path in SELFHOST.glob("*.btrc")} == {"BtrccMain.btrc", "Compiler.btrc"}
 
 
@@ -1147,6 +1155,8 @@ def test_hosted_abi_is_pipeline_owned_and_injected_only_into_query_owners() -> N
         "analyzer/validation/Ownership.btrc",
         # Goto's plain-C-object policy queries the generated hosted type names.
         "analyzer/validation/Types.btrc",
+        # A web import or handle is the standard library's, as for @unsafe.
+        "analyzer/WasmImports.btrc",
         "ir/lowering/Callables.btrc",
         "ir/lowering/Calls.btrc",
         "ir/lowering/Concurrency.btrc",

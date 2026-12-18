@@ -1,0 +1,104 @@
+//! The bundled symbol drawings of Library.UI.Icons (IconSymbols.btrc) that
+//! the web's composite views show inline: SVG on a 24 unit grid drawn in
+//! `currentColor`. The page has no system symbol set, and this package
+//! cannot import Library.UI.Icons, which depends on it, so the drawings are
+//! kept here as `SymbolDrawings.c` keeps them for Android. Regenerate both
+//! when IconSymbols.btrc changes.
+
+import Library.Core.Collections.Map;
+
+/// SVG markup for a symbol, found by its logical name ("search"), its SF
+/// Symbols name ("magnifyingglass") or its Material name.
+class WebSymbolDrawings {
+	private class Map<string, string>? _table = null;
+
+	/// The drawing's markup, or "" when no symbol has that name. The first
+	/// symbol in table order that answers to the name wins.
+	public static string markup(string? name) {
+		if (name == null || name.isEmpty()) { return ""; }
+		var table = WebSymbolDrawings.table();
+		return table.has(name) ? table.get(name) : "";
+	}
+
+	private static Map<string, string> table() {
+		var existing = WebSymbolDrawings._table;
+		if (existing != null) { return existing; }
+		Map<string, string> table = {};
+		WebSymbolDrawings.fill(table);
+		WebSymbolDrawings._table = table;
+		return table;
+	}
+
+	private static void add(Map<string, string> table, string name, string appleName, string materialName, string body) {
+		// Hidden from assistive technology: the control around it carries the name.
+		string svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true' focusable='false'>" + body + "</svg>";
+		table.putIfAbsent(name, svg);
+		table.putIfAbsent(appleName, svg);
+		table.putIfAbsent(materialName, svg);
+	}
+
+	private static void fill(Map<string, string> table) {
+		WebSymbolDrawings.add(table, "search", "magnifyingglass", "search", "<circle cx='10.5' cy='10.5' r='6.5'/><path d='M15.5 15.5 20 20'/>");
+		WebSymbolDrawings.add(table, "close", "xmark", "close", "<path d='M6 6l12 12M18 6 6 18'/>");
+		WebSymbolDrawings.add(table, "add", "plus", "add", "<path d='M12 5v14M5 12h14'/>");
+		WebSymbolDrawings.add(table, "remove", "minus", "remove", "<path d='M5 12h14'/>");
+		WebSymbolDrawings.add(table, "check", "checkmark", "check", "<polyline points='5,12.5 10,17.5 19,7'/>");
+		WebSymbolDrawings.add(table, "play", "play.fill", "play_arrow", "<path d='M8 5l11 7-11 7z' fill='currentColor'/>");
+		WebSymbolDrawings.add(table, "pause", "pause.fill", "pause", "<rect x='6' y='5' width='4' height='14' rx='1' fill='currentColor' stroke='none'/><rect x='14' y='5' width='4' height='14' rx='1' fill='currentColor' stroke='none'/>");
+		WebSymbolDrawings.add(table, "stop", "stop.fill", "stop", "<rect x='6' y='6' width='12' height='12' rx='2' fill='currentColor' stroke='none'/>");
+		WebSymbolDrawings.add(table, "record", "record.circle", "fiber_manual_record", "<circle cx='12' cy='12' r='7' fill='currentColor' stroke='none'/>");
+		WebSymbolDrawings.add(table, "chevron-left", "chevron.left", "chevron_left", "<polyline points='15,5 8,12 15,19'/>");
+		WebSymbolDrawings.add(table, "chevron-right", "chevron.right", "chevron_right", "<polyline points='9,5 16,12 9,19'/>");
+		WebSymbolDrawings.add(table, "chevron-up", "chevron.up", "expand_less", "<polyline points='5,15 12,8 19,15'/>");
+		WebSymbolDrawings.add(table, "chevron-down", "chevron.down", "expand_more", "<polyline points='5,9 12,16 19,9'/>");
+		WebSymbolDrawings.add(table, "folder", "folder", "folder", "<path d='M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'/>");
+		WebSymbolDrawings.add(table, "document", "doc", "description", "<path d='M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z'/><polyline points='14,3 14,8 19,8'/>");
+		WebSymbolDrawings.add(table, "settings", "gearshape", "settings", "<polygon points='10.14,5.05 10.58,2.51 13.42,2.51 13.86,5.05 15.6,5.76 17.71,4.28 19.72,6.29 18.24,8.4 18.95,10.14 21.49,10.58 21.49,13.42 18.95,13.86 18.24,15.6 19.72,17.71 17.71,19.72 15.6,18.24 13.86,18.95 13.42,21.49 10.58,21.49 10.14,18.95 8.4,18.24 6.29,19.72 4.28,17.71 5.76,15.6 5.05,13.86 2.51,13.42 2.51,10.58 5.05,10.14 5.76,8.4 4.28,6.29 6.29,4.28 8.4,5.76'/><circle cx='12' cy='12' r='3'/>");
+		WebSymbolDrawings.add(table, "lock", "lock", "lock", "<rect x='5' y='11' width='14' height='10' rx='2'/><path d='M8 11V7a4 4 0 0 1 8 0v4'/>");
+		WebSymbolDrawings.add(table, "shield", "shield", "shield", "<path d='M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z'/>");
+		WebSymbolDrawings.add(table, "globe", "globe", "language", "<circle cx='12' cy='12' r='9'/><ellipse cx='12' cy='12' rx='4' ry='9'/><path d='M3 12h18'/>");
+		WebSymbolDrawings.add(table, "refresh", "arrow.clockwise", "refresh", "<path d='M18.93 16A8 8 0 1 1 18.93 8'/><polyline points='15.03,5.75 18.93,8 18.93,3.5'/>");
+		WebSymbolDrawings.add(table, "volume", "speaker.wave.2", "volume_up", "<path d='M4 9v6h4l5 4V5L8 9z'/><path d='M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12'/>");
+		WebSymbolDrawings.add(table, "mute", "speaker.slash", "volume_off", "<path d='M4 9v6h4l5 4V5L8 9z'/><path d='M17 9l5 6M22 9l-5 6'/>");
+		WebSymbolDrawings.add(table, "sliders", "slider.horizontal.3", "tune", "<path d='M4 6h16M4 12h16M4 18h16'/><circle cx='9' cy='6' r='2.5' fill='currentColor'/><circle cx='15' cy='12' r='2.5' fill='currentColor'/><circle cx='8' cy='18' r='2.5' fill='currentColor'/>");
+		WebSymbolDrawings.add(table, "sun", "sun.max", "light_mode", "<circle cx='12' cy='12' r='4'/><path d='M19 12L21.5 12M16.95 16.95L18.72 18.72M12 19L12 21.5M7.05 16.95L5.28 18.72M5 12L2.5 12M7.05 7.05L5.28 5.28M12 5L12 2.5M16.95 7.05L18.72 5.28'/>");
+		WebSymbolDrawings.add(table, "moon", "moon", "dark_mode", "<path d='M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z'/>");
+		WebSymbolDrawings.add(table, "info", "info.circle", "info", "<circle cx='12' cy='12' r='9'/><path d='M12 11v6'/><circle cx='12' cy='7.5' r='1.2' fill='currentColor' stroke='none'/>");
+		WebSymbolDrawings.add(table, "warning", "exclamationmark.triangle", "warning", "<path d='M12 3.5l9.5 16.5h-19z'/><path d='M12 9.5V14'/><circle cx='12' cy='17' r='1.2' fill='currentColor' stroke='none'/>");
+		WebSymbolDrawings.add(table, "error", "xmark.circle", "error", "<circle cx='12' cy='12' r='9'/><path d='M15 9l-6 6M9 9l6 6'/>");
+		WebSymbolDrawings.add(table, "help", "questionmark.circle", "help", "<circle cx='12' cy='12' r='9'/><path d='M9.2 9.3a2.9 2.9 0 0 1 5.6 1c0 2-2.8 2.4-2.8 4.2'/><circle cx='12' cy='17.3' r='1.2' fill='currentColor' stroke='none'/>");
+		WebSymbolDrawings.add(table, "terminal", "terminal", "terminal", "<rect x='3' y='4' width='18' height='16' rx='2'/><polyline points='7,9 10,12 7,15'/><path d='M12 15h5'/>");
+		WebSymbolDrawings.add(table, "computer", "desktopcomputer", "computer", "<rect x='3' y='3.5' width='18' height='12.5' rx='2'/><path d='M3 12.5h18M9 20.5h6M12 16v4.5'/>");
+		WebSymbolDrawings.add(table, "display", "display", "desktop_windows", "<rect x='2.5' y='4' width='19' height='12' rx='2'/><path d='M8 20h8M12 16v4'/>");
+		WebSymbolDrawings.add(table, "more", "ellipsis", "more_horiz", "<g fill='currentColor' stroke='none'><circle cx='5' cy='12' r='1.8'/><circle cx='12' cy='12' r='1.8'/><circle cx='19' cy='12' r='1.8'/></g>");
+		WebSymbolDrawings.add(table, "trash", "trash", "delete", "<path d='M4 6h16M9 6V4h6v2'/><path d='M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14'/><path d='M10 10v7M14 10v7'/>");
+		WebSymbolDrawings.add(table, "undo", "arrow.uturn.backward", "undo", "<polyline points='9,14 4,9 9,4'/><path d='M4 9h10a6 6 0 0 1 0 12h-3'/>");
+		WebSymbolDrawings.add(table, "redo", "arrow.uturn.forward", "redo", "<polyline points='15,14 20,9 15,4'/><path d='M20 9H10a6 6 0 0 0 0 12h3'/>");
+		WebSymbolDrawings.add(table, "share", "square.and.arrow.up", "share", "<path d='M8 9H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-2'/><path d='M12 3v12'/><polyline points='8,7 12,3 16,7'/>");
+		WebSymbolDrawings.add(table, "edit", "pencil", "edit", "<path d='M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z'/><path d='M14.5 5.5l3 3'/>");
+		WebSymbolDrawings.add(table, "home", "house", "home", "<path d='M3 10.5 12 3l9 7.5'/><path d='M5 9v11h5v-6h4v6h5V9'/>");
+		WebSymbolDrawings.add(table, "star", "star.fill", "star", "<polygon points='12,3.1 14.41,9.28 21.04,9.66 15.9,13.87 17.58,20.29 12,16.7 6.42,20.29 8.1,13.87 2.96,9.66 9.59,9.28' fill='currentColor'/>");
+		WebSymbolDrawings.add(table, "heart", "heart", "favorite", "<path d='M12 20s-8-4.6-8-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 8 2.8C20 15.4 12 20 12 20z'/>");
+		WebSymbolDrawings.add(table, "copy", "doc.on.doc", "content_copy", "<rect x='8' y='8' width='13' height='13' rx='2'/><path d='M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3'/>");
+		WebSymbolDrawings.add(table, "download", "arrow.down.to.line", "download", "<path d='M12 3v12'/><polyline points='7,10 12,15 17,10'/><path d='M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'/>");
+		WebSymbolDrawings.add(table, "upload", "arrow.up.to.line", "upload", "<path d='M12 15V3'/><polyline points='7,8 12,3 17,8'/><path d='M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2'/>");
+		WebSymbolDrawings.add(table, "menu", "line.3.horizontal", "menu", "<path d='M4 6h16M4 12h16M4 18h16'/>");
+		WebSymbolDrawings.add(table, "filter", "line.3.horizontal.decrease", "filter_list", "<path d='M3 4h18l-7 8.5V19l-4 2v-8.5z'/>");
+		WebSymbolDrawings.add(table, "link", "link", "link", "<path d='M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1'/><path d='M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1'/>");
+		WebSymbolDrawings.add(table, "eye", "eye", "visibility", "<path d='M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z'/><circle cx='12' cy='12' r='3'/>");
+		WebSymbolDrawings.add(table, "person", "person", "person", "<circle cx='12' cy='8' r='4'/><path d='M4 21a8 8 0 0 1 16 0'/>");
+		WebSymbolDrawings.add(table, "bell", "bell", "notifications", "<path d='M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z'/><path d='M10 21h4'/>");
+		WebSymbolDrawings.add(table, "calendar", "calendar", "calendar_today", "<rect x='3' y='5' width='18' height='16' rx='2'/><path d='M3 10h18M8 3v4M16 3v4'/>");
+		WebSymbolDrawings.add(table, "clock", "clock", "schedule", "<circle cx='12' cy='12' r='9'/><polyline points='12,7 12,12 15.5,14'/>");
+		WebSymbolDrawings.add(table, "image", "photo", "image", "<rect x='3' y='4' width='18' height='16' rx='2'/><circle cx='8.5' cy='9.5' r='1.8'/><polyline points='4,18 9,13 13,17 16,14 20,18'/>");
+		WebSymbolDrawings.add(table, "music", "music.note", "music_note", "<path d='M9 18V5l11-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='17' cy='16' r='3'/>");
+		WebSymbolDrawings.add(table, "microphone", "mic", "mic", "<rect x='9' y='3' width='6' height='11' rx='3'/><path d='M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6'/>");
+		WebSymbolDrawings.add(table, "sidebar", "sidebar.left", "dock_to_right", "<rect x='3' y='4' width='18' height='16' rx='2'/><path d='M9 4v16'/>");
+		WebSymbolDrawings.add(table, "skip-back", "backward.end.fill", "skip_previous", "<path d='M18 6v12l-8.5-6z' fill='currentColor'/><path d='M6 6v12'/>");
+		WebSymbolDrawings.add(table, "skip-forward", "forward.end.fill", "skip_next", "<path d='M6 6v12l8.5-6z' fill='currentColor'/><path d='M18 6v12'/>");
+		WebSymbolDrawings.add(table, "repeat", "repeat", "repeat", "<polyline points='17,2 21,6 17,10'/><path d='M3 11V9a3 3 0 0 1 3-3h15'/><polyline points='7,22 3,18 7,14'/><path d='M21 13v2a3 3 0 0 1-3 3H3'/>");
+		WebSymbolDrawings.add(table, "zoom-in", "plus.magnifyingglass", "zoom_in", "<circle cx='10.5' cy='10.5' r='6.5'/><path d='M15.5 15.5 20 20M10.5 8v5M8 10.5h5'/>");
+		WebSymbolDrawings.add(table, "zoom-out", "minus.magnifyingglass", "zoom_out", "<circle cx='10.5' cy='10.5' r='6.5'/><path d='M15.5 15.5 20 20M8 10.5h5'/>");
+		WebSymbolDrawings.add(table, "fullscreen", "arrow.up.left.and.arrow.down.right", "fullscreen", "<path d='M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5'/>");
+	}
+}

@@ -1,6 +1,11 @@
+/* btrc-native-justification: abi - reads the window size through ioctl with a
+ * struct winsize tail, which no variadic projection admits, and writes through
+ * the C library's stderr stream, a macro over an SDK global no projection reaches. */
 #ifndef BTRC_SYSTEM_TERMINAL_POSIX_H
 #define BTRC_SYSTEM_TERMINAL_POSIX_H
 
+/* The providers' hosted calls (fcntl, poll, sigaction, tcsetattr) may rely
+ * on these declarations. */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>

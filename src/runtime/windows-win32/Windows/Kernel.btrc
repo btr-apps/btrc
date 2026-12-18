@@ -1,0 +1,468 @@
+//! The Win32 calls every Windows runtime service shares: handle ownership,
+//! waits, overlapped I/O, file records and the clock.
+//!
+//! `HANDLE` is a unique resource released by CloseHandle. A close that fails
+//! leaves the handle in an unknown state, so the owner is poisoned and kept
+//! until the process exits instead of being retried or dropped. Domain code
+//! never sees a raw handle value except where a handle crosses a process
+//! boundary on purpose, as a number on a command line.
+
+import LaunchError;
+
+enum {
+	/// Win32 reserves 0xffffffff for an infinite wait.
+	WAIT_CEILING_MS = 0xfffffffe
+};
+
+/// One wait outcome.
+enum WaitOutcome {
+	WAIT_SIGNALED,
+	WAIT_EXPIRED,
+	WAIT_FAILED
+};
+
+/// A file's identity and shape, read through a held handle.
+class FileFacts {
+	/// 0 regular, 1 directory, 2 name surrogate, 3 other.
+	public int kind;
+	public uint32_t attributes;
+	public uint32_t reparseTag;
+	public uint32_t links;
+	public bool deletePending;
+	public uint64_t size;
+	public uint64_t volume;
+	/// The 128-bit file ID, low and high halves.
+	public uint64_t fileId;
+	public uint64_t fileIdHigh;
+	/// FILETIME values of the last write and change.
+	public long modified;
+	public long changed;
+
+	public FileFacts() {
+		self.kind = 3;
+		self.attributes = 0u;
+		self.reparseTag = 0u;
+		self.links = 0u;
+		self.deletePending = false;
+		self.size = 0ULL;
+		self.volume = 0ULL;
+		self.fileId = 0ULL;
+		self.fileIdHigh = 0ULL;
+		self.modified = 0L;
+		self.changed = 0L;
+	}
+
+	public bool directory() { return self.kind == 1; }
+
+	public bool surrogate() { return self.kind == 2; }
+
+	/// The same volume and 128-bit ID.
+	public bool sameFile(FileFacts other) {
+		return self.volume == other.volume && self.fileId == other.fileId && self.fileIdHigh == other.fileIdHigh;
+	}
+
+	/// Takes every field of `other`.
+	public void copy(FileFacts other) {
+		self.kind = other.kind;
+		self.attributes = other.attributes;
+		self.reparseTag = other.reparseTag;
+		self.links = other.links;
+		self.deletePending = other.deletePending;
+		self.size = other.size;
+		self.volume = other.volume;
+		self.fileId = other.fileId;
+		self.fileIdHigh = other.fileIdHigh;
+		self.modified = other.modified;
+		self.changed = other.changed;
+	}
+
+	/// The 16 identity bytes the daemon directory entries publish.
+	public Bytes idBytes() {
+		var bytes = Bytes();
+		bytes.appendU64LE(self.fileId);
+		bytes.appendU64LE(self.fileIdHigh);
+		return bytes;
+	}
+}
+
+/// A pending or finished overlapped operation: the OVERLAPPED record and its
+/// manual-reset event at fixed addresses, and the buffer the kernel writes.
+/// Nothing here moves or is freed while an operation is pending; `drain`
+/// waits for a cancelled operation before the owner releases anything.
+class Overlapped {
+	private NativeBlock record;
+	public HANDLE event;
+	public NativeBlock buffer;
+	public bool pending;
+
+	private Overlapped(NativeBlock record, HANDLE event, NativeBlock buffer) {
+		self.record = record;
+		self.event = event;
+		self.buffer = buffer;
+		self.pending = false;
+	}
+
+	/// An operation slot with `bytes` of buffer, or null when the event or
+	/// storage cannot be created.
+	class Overlapped? create(int bytes) {
+		var record = NativeBlock.allocate(sizeof(OVERLAPPED), alignof(OVERLAPPED));
+		if (record == null) { return null; }
+		var buffer = NativeBlock.allocate((size_t)(bytes > 0 ? bytes : 1), (size_t)8);
+		if (buffer == null) {
+			record.release();
+			return null;
+		}
+		var event = CreateEventW(null, TRUE, FALSE, null);
+		if (event == null) {
+			buffer.release();
+			record.release();
+			return null;
+		}
+		return Overlapped(record, event, buffer);
+	}
+
+	/// The record, reset for a new operation at `offset`.
+	public OVERLAPPED& arm(uint64_t offset) {
+		ResetEvent(self.event);
+		var view = self.record.view<OVERLAPPED>();
+		view.Internal = (ULONG_PTR)0;
+		view.InternalHigh = (ULONG_PTR)0;
+		view.Offset = (DWORD)(offset & 0xffffffffULL);
+		view.OffsetHigh = (DWORD)(offset >> 32);
+		view.hEvent = self.event;
+		return view;
+	}
+
+	public OVERLAPPED& view() { return self.record.view<OVERLAPPED>(); }
+
+	/// Starts a read into the first `count` buffer bytes. Returns the bytes
+	/// read when it finished at once, -1 when pending, or -2 - error.
+	public long read(HANDLE file, int count, uint64_t offset) {
+		var overlapped = self.arm(offset);
+		var span = self.buffer.bytes().slice((size_t)0, (size_t)count);
+		var result = ReadFile(file, span, overlapped);
+		return self.started(result.0 != 0, GetLastError(), file);
+	}
+
+	/// Starts a write of the first `count` buffer bytes.
+	public long write(HANDLE file, int count, uint64_t offset) {
+		var overlapped = self.arm(offset);
+		var span = self.buffer.bytes().slice((size_t)0, (size_t)count);
+		var result = WriteFile(file, span, overlapped);
+		return self.started(result.0 != 0, GetLastError(), file);
+	}
+
+	/// Grows the buffer to at least `bytes`. Only while nothing is pending.
+	public bool reserve(int bytes) {
+		if (self.pending) { return false; }
+		if ((size_t)bytes <= self.buffer.bytes().length) { return true; }
+		self.buffer.bytes().fill((uint8_t)0);
+		return self.buffer.resize((size_t)bytes);
+	}
+
+	/// Starts a read into buffer bytes `start` to `start + count`.
+	public long readSlice(HANDLE file, int start, int count) {
+		var overlapped = self.arm(0ULL);
+		var span = self.buffer.bytes().slice((size_t)start, (size_t)count);
+		var result = ReadFile(file, span, overlapped);
+		return self.started(result.0 != 0, GetLastError(), file);
+	}
+
+	/// Starts a write of buffer bytes `start` to `start + count`.
+	public long writeSlice(HANDLE file, int start, int count) {
+		var overlapped = self.arm(0ULL);
+		var span = self.buffer.bytes().slice((size_t)start, (size_t)count);
+		var result = WriteFile(file, span, overlapped);
+		return self.started(result.0 != 0, GetLastError(), file);
+	}
+
+	private long started(bool done, uint32_t error, HANDLE file) {
+		if (done) { return self.finish(file); }
+		if (error == (uint32_t)WIN32_IO_PENDING) {
+			self.pending = true;
+			return -1L;
+		}
+		return -2L - (long)error;
+	}
+
+	/// The transferred count of a finished operation, or -2 - error.
+	private long finish(HANDLE file) {
+		var result = GetOverlappedResult(file, self.view(), FALSE);
+		if (result.0 == 0) { return -2L - (long)GetLastError(); }
+		return (long)result.1;
+	}
+
+	/// Polls a pending operation: the transferred count, -1 while still
+	/// pending, or -2 - error. An invalid handle reports -2 - 6 so the owner
+	/// can poison itself.
+	public long poll(HANDLE file) {
+		if (!self.pending) { return -1L; }
+		var result = GetOverlappedResult(file, self.view(), FALSE);
+		if (result.0 != 0) {
+			self.pending = false;
+			return (long)result.1;
+		}
+		var error = GetLastError();
+		if (error == (uint32_t)WIN32_IO_INCOMPLETE) { return -1L; }
+		self.pending = false;
+		return -2L - (long)error;
+	}
+
+	/// Cancels a pending operation and waits until the kernel no longer
+	/// touches the record or buffer. A cancel that finds nothing to cancel
+	/// is fine: the operation finished first.
+	public bool drain(HANDLE file) {
+		if (!self.pending) { return true; }
+		if (CancelIoEx(file, self.view()) == 0 && GetLastError() != (uint32_t)WIN32_NOT_FOUND) { return false; }
+		var result = GetOverlappedResult(file, self.view(), TRUE);
+		self.pending = false;
+		return result.0 != 0 || GetLastError() != (uint32_t)WIN32_INVALID_HANDLE;
+	}
+
+	/// Wipes the buffer and releases the storage. Call only after `drain`.
+	public bool release(LaunchError error, LaunchStage stage) {
+		if (self.pending) { return error.refusal(stage, (uint32_t)WIN32_INVALID_STATE); }
+		self.buffer.bytes().fill((uint8_t)0);
+		self.buffer.release();
+		self.record.release();
+		return Win32.close(self.event, error, stage);
+	}
+}
+
+/// A process-wide lock for short critical sections, such as creating and
+/// closing inheritable handles around one CreateProcessW call.
+class SpinLock {
+	private Atomic<bool> held;
+
+	public SpinLock() { self.held.init(false); }
+
+	@blocking(threadWait)
+	public void lock() {
+		int spins = 0;
+		bool expected = false;
+		while (!self.held.compareExchangeWeak(&expected, true, MemoryOrder.ACQUIRE, MemoryOrder.RELAXED)) {
+			expected = false;
+			spins++;
+			if (spins < 64) { SwitchToThread(); } else { Sleep((DWORD)1); }
+		}
+	}
+
+	public void unlock() { self.held.store(false, MemoryOrder.RELEASE); }
+}
+
+class Win32 {
+	/// Handles whose close failed. They stay here, unreleased, until the
+	/// process exits, so nothing reuses or closes them again.
+	private static Vector<HANDLE> poisoned;
+	private static SpinLock graveyard;
+	private static HANDLE? self;
+
+	/// The calling thread's last Win32 error, or ERROR_INVALID_PARAMETER when
+	/// a failing call left none.
+	class uint32_t lastError() {
+		var error = GetLastError();
+		return error != 0u ? error : (uint32_t)WIN32_INVALID_PARAMETER;
+	}
+
+	class uint64_t ticks() { return GetTickCount64(); }
+
+	/// A strictly future deadline `timeout` ms away, or 0 when none fits.
+	class uint64_t deadline(uint64_t timeout) {
+		var now = GetTickCount64();
+		if (timeout == 0ULL || timeout > 0xffffffffffffffffULL - now) { return 0ULL; }
+		return now + timeout;
+	}
+
+	/// The milliseconds left before `deadline`, capped for one wait.
+	class uint32_t remaining(uint64_t deadline) {
+		var now = GetTickCount64();
+		if (now >= deadline) { return 0u; }
+		var left = deadline - now;
+		return left < (uint64_t)WAIT_CEILING_MS ? (uint32_t)left : (uint32_t)WAIT_CEILING_MS;
+	}
+
+	/// Closes `handle`. A failed close poisons it: the owner is kept for the
+	/// process lifetime and the error records ownership as poisoned.
+	class bool close(HANDLE? handle, LaunchError error, LaunchStage stage) {
+		if (handle == null || !handle.isOpen()) { return true; }
+		if (handle.close() != 0) { return true; }
+		var code = Win32.lastError();
+		Win32.keep(handle);
+		error.win32(stage, code);
+		error.retain(OWNERSHIP_POISONED);
+		return false;
+	}
+
+	/// Closes a handle where no caller tracks ownership. Returns the Win32
+	/// error, or 0.
+	class uint32_t release(HANDLE? handle) {
+		if (handle == null || !handle.isOpen()) { return 0u; }
+		if (handle.close() != 0) { return 0u; }
+		var code = Win32.lastError();
+		Win32.keep(handle);
+		return code;
+	}
+
+	private class void keep(HANDLE handle) {
+		Win32.graveyard.lock();
+		Win32.poisoned.push(handle);
+		Win32.graveyard.unlock();
+	}
+
+	/// A real handle to this process for DuplicateHandle, opened once.
+	class HANDLE? currentProcess() {
+		if (Win32.self == null) {
+			Win32.self = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, GetCurrentProcessId());
+		}
+		return Win32.self;
+	}
+
+	/// A second handle to the same object with the same access.
+	class HANDLE? duplicate(HANDLE source, bool inheritable) {
+		var process = Win32.currentProcess();
+		if (process == null) { return null; }
+		var result = DuplicateHandle(process, source, process, (DWORD)0, inheritable ? TRUE : FALSE, DUPLICATE_SAME_ACCESS);
+		return result.0 != 0 ? result.1 : null;
+	}
+
+	/// Waits on one handle for at most `milliseconds`.
+	class WaitOutcome wait(HANDLE handle, uint32_t milliseconds) {
+		var result = WaitForSingleObject(handle, milliseconds);
+		if (result == WAIT_OBJECT_0) { return WAIT_SIGNALED; }
+		if (result == WAIT_TIMEOUT) { return WAIT_EXPIRED; }
+		return WAIT_FAILED;
+	}
+
+	/// Waits for any of `handles`. Returns the signaled index, -1 when the
+	/// time ran out and -2 on failure.
+	class int waitAny(Vector<HANDLE> handles, uint32_t milliseconds) {
+		if (handles.isEmpty()) { return -2; }
+		var result = WaitForMultipleObjects(handles, FALSE, milliseconds);
+		if (result == WAIT_TIMEOUT) { return -1; }
+		if (result >= WAIT_OBJECT_0 && result < WAIT_OBJECT_0 + (DWORD)handles.length) { return (int)(result - WAIT_OBJECT_0); }
+		return -2;
+	}
+
+	/// Whether the handle is marked inheritable. Null when it cannot be read.
+	class bool? inheritable(HANDLE handle) {
+		var result = GetHandleInformation(handle);
+		if (result.0 == 0) { return null; }
+		return (result.1 & HANDLE_FLAG_INHERIT) != 0u;
+	}
+
+	class bool setInheritable(HANDLE handle, bool inheritable) {
+		return SetHandleInformation(handle, HANDLE_FLAG_INHERIT, inheritable ? HANDLE_FLAG_INHERIT : (DWORD)0) != 0;
+	}
+
+	/// Opens `path` without following a final reparse point.
+	class HANDLE? openPath(string path, uint32_t access, uint32_t share, uint32_t disposition, uint32_t flags, SECURITY_ATTRIBUTESInput? attributes) {
+		var handle = CreateFileW(path, access, share, attributes, disposition, flags | FILE_FLAG_OPEN_REPARSE_POINT, null);
+		return handle;
+	}
+
+	/// The final path of a held object in its DOS form, or null.
+	class string? finalPath(HANDLE handle) {
+		var result = GetFinalPathNameByHandleW(handle, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+		return result;
+	}
+
+	/// The identity, size, times and link state of a held object.
+	class FileFacts? describe(HANDLE handle) {
+		var facts = FileFacts();
+		var basic = Bytes.zeros(FILE_BASIC_BYTES);
+		if (GetFileInformationByHandleEx(handle, FileBasicInfo, basic.asSpan()) == 0) { return null; }
+		facts.changed = (long)basic.readU64LE(24);
+		facts.modified = (long)basic.readU64LE(16);
+		facts.attributes = basic.readU32LE(32);
+		var standard = Bytes.zeros(FILE_STANDARD_BYTES);
+		if (GetFileInformationByHandleEx(handle, FileStandardInfo, standard.asSpan()) == 0) { return null; }
+		facts.size = standard.readU64LE(8);
+		facts.links = standard.readU32LE(16);
+		facts.deletePending = standard.get(20) != 0;
+		bool directory = standard.get(21) != 0;
+		if ((facts.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) {
+			var tag = Bytes.zeros(FILE_ATTRIBUTE_TAG_BYTES);
+			if (GetFileInformationByHandleEx(handle, FileAttributeTagInfo, tag.asSpan()) == 0) { return null; }
+			facts.reparseTag = tag.readU32LE(4);
+		}
+		var id = Bytes.zeros(FILE_ID_INFO_BYTES);
+		if (GetFileInformationByHandleEx(handle, FileIdInfo, id.asSpan()) != 0) {
+			facts.volume = id.readU64LE(0);
+			facts.fileId = id.readU64LE(8);
+			facts.fileIdHigh = id.readU64LE(16);
+		} else {
+			var error = GetLastError();
+			if (error != (uint32_t)WIN32_INVALID_PARAMETER && error != (uint32_t)WIN32_NOT_SUPPORTED && error != (uint32_t)WIN32_INVALID_FUNCTION) { return null; }
+			var legacy = GetFileInformationByHandle(handle);
+			if (legacy.0 == 0) { return null; }
+			facts.volume = (uint64_t)legacy.1.dwVolumeSerialNumber;
+			facts.fileId = ((uint64_t)legacy.1.nFileIndexHigh << 32) | (uint64_t)legacy.1.nFileIndexLow;
+			facts.fileIdHigh = 0ULL;
+		}
+		if ((facts.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u && (facts.reparseTag & 0x20000000u) != 0u) {
+			facts.kind = 2;
+		} else if (directory) {
+			facts.kind = 1;
+		} else if (GetFileType(handle) == FILE_TYPE_DISK) {
+			facts.kind = 0;
+		}
+		return facts;
+	}
+
+	/// Reads at most `span.length` bytes at `offset` with a synchronous
+	/// positional read. Returns the count, 0 at end of file, or -1 - error.
+	class long readAt(HANDLE handle, uint64_t offset, Span<uint8_t> span) {
+		var position = Win32.position(offset);
+		var result = ReadFile(handle, span, position);
+		if (result.0 != 0) { return (long)result.1; }
+		var error = GetLastError();
+		if (error == (uint32_t)WIN32_HANDLE_EOF) { return 0L; }
+		return -1L - (long)error;
+	}
+
+	/// One synchronous positional write. Returns the count or -1 - error.
+	class long writeAt(HANDLE handle, uint64_t offset, Span<const uint8_t> span) {
+		var position = Win32.position(offset);
+		var result = WriteFile(handle, span, position);
+		if (result.0 != 0) { return (long)result.1; }
+		return -1L - (long)Win32.lastError();
+	}
+
+	/// A synchronous write of every byte. Returns 0 or the Win32 error.
+	class uint32_t writeAll(HANDLE handle, Span<const uint8_t> span) {
+		size_t done = (size_t)0;
+		while (done < span.length) {
+			var rest = span.sliceFrom(done);
+			var step = rest.length > (size_t)0x40000000 ? rest.slice((size_t)0, (size_t)0x40000000) : rest;
+			var result = WriteFile(handle, step, null);
+			if (result.0 == 0) { return Win32.lastError(); }
+			if (result.1 == (DWORD)0) { return (uint32_t)WIN32_WRITE_FAULT; }
+			done += (size_t)result.1;
+		}
+		return 0u;
+	}
+
+	private class OVERLAPPEDInput position(uint64_t offset) {
+		var position = OVERLAPPEDInput();
+		position.Offset = (DWORD)(offset & 0xffffffffULL);
+		position.OffsetHigh = (DWORD)(offset >> 32);
+		return position;
+	}
+
+	class uint32_t flush(HANDLE handle) { return FlushFileBuffers(handle) != 0 ? 0u : Win32.lastError(); }
+
+	class uint32_t processId() { return GetCurrentProcessId(); }
+}
+
+/// Byte sizes of the file information records read into spans. The layouts
+/// are the documented x64 and ARM64 ones; the field offsets used above are
+/// FILE_BASIC_INFO (times at 0, 8, 16, 24; attributes at 32),
+/// FILE_STANDARD_INFO (end of file at 8, links at 16, delete pending at 20,
+/// directory at 21), FILE_ATTRIBUTE_TAG_INFO (tag at 4) and FILE_ID_INFO
+/// (volume at 0, 128-bit ID at 8).
+enum {
+	FILE_BASIC_BYTES = 40,
+	FILE_STANDARD_BYTES = 24,
+	FILE_ATTRIBUTE_TAG_BYTES = 8,
+	FILE_ID_INFO_BYTES = 24
+};

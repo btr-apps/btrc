@@ -1,3 +1,4 @@
+import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
 import Library.UI.Native.ApplicationSlot;
 import Library.UI.Native.ControlEventQueue;
@@ -8,7 +9,7 @@ import Library.UI.Native.MacOS.MacOSViewState;
 import Library.UI.Native.MacOS.AppKitText;
 import Library.UI.Native.ISharedFrameView;
 
-/* Frames the host announced and the UI executor has not delivered yet. The
+/* Frames the source announced and the UI executor has not delivered yet. The
  * window's queue keeps one entry that says "there are frames"; delivering it
  * makes one call for each, so none is merged away. */
 class MacOSFrameInbox {
@@ -16,17 +17,17 @@ class MacOSFrameInbox {
 	public long long sequence = 0LL;
 }
 
-/* The host's target. The dispatch source reports on the main thread, inside
- * native dispatch; each report is counted and queued for the handler, never
- * delivered from here. The host keeps this object, never the view. */
-class MacOSFrameEvents implements IAppKitFrameEvents {
-	private BTRCSharedFrameHost _host;
+/* Where the source's announcements go. The dispatch source reports on the
+ * main thread, inside native dispatch; each report is counted and queued for
+ * the handler, never delivered from here. */
+class MacOSFrameEvents {
 	private MacOSViewState _state;
 	private MacOSFrameInbox _inbox = MacOSFrameInbox();
 	private ControlEventChannel<ISharedFrameHandler, MacOSFrameInbox>? _frames = null;
 	private bool _open = true;
+	public MacOSFrameSource? source = null;
 
-	public MacOSFrameEvents(BTRCSharedFrameHost host, MacOSViewState state) { self._host = host; self._state = state; }
+	public MacOSFrameEvents(MacOSViewState state) { self._state = state; }
 
 	class void deliver(ISharedFrameHandler receiver, MacOSFrameInbox inbox) {
 		while (inbox.announced > 0LL) { inbox.announced--; inbox.sequence++; receiver.frameAvailable(inbox.sequence); }
@@ -40,101 +41,345 @@ class MacOSFrameEvents implements IAppKitFrameEvents {
 		if (existing != null && existing.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Cancel the existing frame handler first"; }
 		var channel = new ControlEventChannel<ISharedFrameHandler, MacOSFrameInbox>(self._state.events(), MacOSViewObservation(self._state), receiver, MacOSFrameEvents.deliver, owner, self._state.events().captureEnabled() ? CONTROL_CAPTURE_OBSERVER : CONTROL_CAPTURE_LEGACY);
 		self._state.ownChannel(channel); self._inbox.announced = 0LL; self._inbox.sequence = 0LL; self._frames = channel;
-		self._host.setAnnouncing(true);
+		var source = self.source; if (source != null) { source.setAnnouncing(true); }
 		return channel;
 	}
 
-	/* A cancelled registration returns the host to polling. Frames it already
-	 * holds stay first in line for presentPending. */
+	/* A cancelled registration returns the source to polling. Frames it
+	 * already holds stay first in line for presentPending. */
 	public void settle() {
 		var channel = self._frames;
-		if (channel != null && !channel.isOpen()) { self._frames = null; self._host.setAnnouncing(false); self._inbox.announced = 0LL; }
+		if (channel != null && !channel.isOpen()) {
+			self._frames = null;
+			var source = self.source; if (source != null) { source.setAnnouncing(false); }
+			self._inbox.announced = 0LL;
+		}
 	}
 
 	/* A new endpoint starts a new count. */
 	public void restart() { self._inbox.announced = 0LL; self._inbox.sequence = 0LL; }
 
-	private void take() {
-		var host = self._host;
-		long long taken = 0LL;
-		while (host.takeAnnouncement()) { taken++; }
-		if (taken == 0LL || !self._open) { return; }
+	/* Frames the source accepted since it last announced. */
+	public void announce(long long accepted) {
+		if (accepted == 0LL || !self._open) { return; }
 		var channel = self._frames;
 		if (channel == null || !channel.isOpen()) { self.settle(); return; }
-		self._inbox.announced += taken;
+		self._inbox.announced += accepted;
 		if (!channel.publish(self._inbox, self._state.generation(), 0LL, 1LL)) { throw "Shared frame handler is unavailable"; }
 	}
 
 	/* Throwing from a dispatch callback would terminate the process: a failure
 	 * is recorded for the application to report after native dispatch. */
-	public void invoke() {
-		try { self.take(); }
-		catch (string error) { var context = self._state.context(); if (context != null) { context.recordNativeFailure(error); } }
+	public void recordFailure(string error) {
+		var context = self._state.context();
+		if (context != null) { context.recordNativeFailure(error); }
 	}
 
-	public void close() { self._open = false; self._inbox.announced = 0LL; }
+	public void close() { self._open = false; self._inbox.announced = 0LL; self.source = null; }
 }
 
-class MacOSSharedFrameView implements ISharedFrameView, ISharedFrameMirrorView, ISharedFrameMirrorable, IMacOSView {
-	private BTRCSharedFrameHost? _host;
-	private MacOSView _view;
-	private MacOSFrameEvents? _events;
-	private CallbackScope _native = CallbackScope();
-	private bool _closing = false;
+/* A view's picture: a CALayer whose contents are the presented IOSurface, so
+ * presenting allocates no pixel or sample buffer and copies no pixels. */
+class MacOSFrameDisplay {
+	private NSView _view;
+	private CALayer? _layer = null;
+	public int width = 0;
+	public int height = 0;
+	public unsigned long long bufferId = 0ULL;
 
-	public MacOSSharedFrameView(BTRCSharedFrameHost? existingHost = null) {
-		bool isMirror = existingHost != null;
-		var host = existingHost != null ? existingHost : BTRCSharedFrameHost.makeView();
-		if (host == null) { throw "Cannot create native shared frame view"; }
-		self._host = host;
-		self._view = MacOSView(host);
-		if (!isMirror) {
-			var events = MacOSFrameEvents(host, self._view.stateNode());
-			self._events = events;
-			try { host.setTarget(events, self._native); }
-			catch (string error) { self._closing = true; events.close(); host.disconnect(); self._native.cancel(); self._view.close(); self._host = null; throw error; }
+	public MacOSFrameDisplay(NSView view) { self._view = view; }
+
+	public NSView view() { return self._view; }
+
+	public CALayer ensureLayer() {
+		var existing = self._layer;
+		if (existing != null) { return existing; }
+		var layer = CALayer.layer();
+		layer.setContentsGravity(kCAGravityResizeAspect);
+		layer.setAutoresizingMask(kCALayerWidthSizable | kCALayerHeightSizable);
+		layer.setMasksToBounds(true);
+		var actions = NSMutableDictionary.new();
+		actions.setValue(NSNull.null(), AppKitText.nativeValue("contents"));
+		actions.setValue(NSNull.null(), AppKitText.nativeValue("bounds"));
+		actions.setValue(NSNull.null(), AppKitText.nativeValue("position"));
+		layer.setActions(actions);
+		self._view.setWantsLayer(true);
+		layer.setFrame(self._view.bounds());
+		var host = self._view.layer();
+		if (host != null) { host.addSublayer(layer); }
+		self._layer = layer;
+		return layer;
+	}
+
+	/* Inside a transaction with actions disabled. Presenting the same surface
+	 * again must still mark the layer dirty. */
+	public void show(IOSurfaceRef surface, int width, int height, unsigned long long bufferId) {
+		var layer = self.ensureLayer();
+		if (bufferId != 0ULL && bufferId == self.bufferId) { layer.setContents(null); }
+		layer.setContents(surface);
+		self.width = width;
+		self.height = height;
+		self.bufferId = bufferId;
+	}
+
+	public void blank() {
+		var layer = self._layer;
+		if (layer != null) { layer.setContents(null); }
+		self.width = 0;
+		self.height = 0;
+		self.bufferId = 0ULL;
+	}
+
+	public void clear() {
+		var layer = self._layer;
+		self._layer = null;
+		if (layer != null) {
+			layer.setContents(null);
+			layer.removeFromSuperlayer();
+		}
+		self.width = 0;
+		self.height = 0;
+		self.bufferId = 0ULL;
+	}
+}
+
+/* Tells the source a message waits on its port. */
+class MacOSFrameReady implements IAppKitFramePortReady {
+	private MacOSFrameSource _source;
+	public MacOSFrameReady(MacOSFrameSource source) { self._source = source; }
+	public void invoke() { self._source.received(); }
+}
+
+/* The receiving end of a producer's frames and the views that show them.
+ * While a handler is registered, the port is watched on the main queue and
+ * each accepted frame is held, two at most, and announced once. Otherwise
+ * nothing watches the port and presentPending reads it directly. Mirrors show
+ * the same IOSurface on their own layers, with no second port. */
+class MacOSFrameSource {
+	public MacOSFrameDisplay display;
+	public MacOSFrameEvents? events = null;
+	private Vector<MacOSFrameDisplay> _mirrors = [];
+	private BtrcFramePortRef? _port = null;
+	private int _producer = 0;
+	private bool _announcing = false;
+	private ICallbackRegistration? _watch = null;
+	public CallbackScope watches = CallbackScope();
+	/* The frames received and not presented, oldest first, two at most. */
+	private Vector<IOSurfaceRef> _held = [];
+	private IOSurfaceRef? _presented = null;
+	private bool _closed = false;
+
+	public MacOSFrameSource(MacOSFrameDisplay display) { self.display = display; }
+
+	public bool isClosed() { return self._closed; }
+
+	private void watch() {
+		var port = self._port;
+		if (self._watch != null || port == null || !self._announcing) { return; }
+		self._watch = btrcFramePortWatch(port, MacOSFrameReady(self), self.watches);
+	}
+
+	private void unwatch() {
+		var watch = self._watch;
+		self._watch = null;
+		if (watch != null) { watch.cancel(); }
+	}
+
+	public void setAnnouncing(bool announcing) {
+		if (self._closed || self._announcing == announcing) { return; }
+		self._announcing = announcing;
+		if (announcing) { self.watch(); }
+		else { self.unwatch(); }
+	}
+
+	/* Moves published frames from the port into the held slots and announces
+	 * each. A full hold pauses the watch. */
+	public void received() {
+		var events = self.events;
+		try {
+			var port = self._port;
+			if (!self._announcing || port == null) { return; }
+			long long accepted = 0LL;
+			while (self._held.length < FRAME_HELD_LIMIT) {
+				var message = btrcFramePortReceive(port, self._producer);
+				if (!message.1) { break; }
+				var surface = message.0;
+				if (surface == null) { continue; }
+				self._held.push(surface);
+				accepted++;
+			}
+			if (self._held.length >= FRAME_HELD_LIMIT) { btrcFramePortPause(port, true); }
+			if (events != null) { events.announce(accepted); }
+		} catch (string error) {
+			if (events != null) { events.recordFailure(error); }
 		}
 	}
 
-	private BTRCSharedFrameHost host() {
+	/* The bootstrap name a producer sends to, under a fresh UUID. */
+	public string listen(int producer) {
+		if (self._closed || producer <= 0) { throw "Cannot open IOSurface receiver"; }
+		string name = "org.btrc.frame." + AppKitText.ownedValue(NSUUID.UUID().UUIDString());
+		var port = btrcFramePortOpen(name);
+		if (port == null) { throw "Cannot open IOSurface receiver"; }
+		self.disconnect();
+		self.display.ensureLayer();
+		self._port = port;
+		self._producer = producer;
+		self.watch();
+		return name;
+	}
+
+	public bool presentPending() {
+		var port = self._port;
+		if (port == null) { return false; }
+		IOSurfaceRef? surface = null;
+		if (!self._held.isEmpty()) {
+			surface = self._held.get(0);
+			self._held.remove(0);
+			btrcFramePortPause(port, false);
+		} else if (self._watch == null) {
+			while (surface == null) {
+				var message = btrcFramePortReceive(port, self._producer);
+				if (!message.1) { break; }
+				surface = message.0;
+			}
+		}
+		if (surface == null) { return false; }
+		int width = (int)IOSurfaceGetWidth(surface);
+		int height = (int)IOSurfaceGetHeight(surface);
+		unsigned long long bufferId = (unsigned long long)IOSurfaceGetID(surface);
+		CATransaction.begin();
+		CATransaction.setDisableActions(true);
+		self.display.show(surface, width, height, bufferId);
+		for mirror in self._mirrors { mirror.show(surface, width, height, bufferId); }
+		CATransaction.commit();
+		/* The previous frame's reference and use go once it is replaced. */
+		self._presented = surface;
+		return true;
+	}
+
+	public void addMirror(MacOSFrameDisplay mirror) {
+		if (self._closed) { return; }
+		self._mirrors.push(mirror);
+		var surface = self._presented;
+		if (surface == null) { return; }
+		CATransaction.begin();
+		CATransaction.setDisableActions(true);
+		mirror.show(surface, self.display.width, self.display.height, self.display.bufferId);
+		CATransaction.commit();
+	}
+
+	public void removeMirror(MacOSFrameDisplay mirror) {
+		for (int index = self._mirrors.length - 1; index >= 0; index--) {
+			if (self._mirrors.get(index) == mirror) { self._mirrors.remove(index); }
+		}
+	}
+
+	public void disconnect() {
+		self.unwatch();
+		self._port = null;
+		self._held.clear();
+		CATransaction.begin();
+		CATransaction.setDisableActions(true);
+		self.display.clear();
+		for mirror in self._mirrors { mirror.blank(); }
+		CATransaction.commit();
+		self._presented = null;
+	}
+
+	public void close() {
+		if (self._closed) { return; }
+		self.disconnect();
+		self._closed = true;
+		self._mirrors.clear();
+		self.events = null;
+		self.watches.cancel();
+	}
+}
+
+class MacOSSharedFrameView implements ISharedFrameView, ISharedFrameMirrorView, ISharedFrameMirrorable, IMacOSView {
+	private MacOSFrameDisplay _display;
+	private MacOSView _view;
+	/* The source for the primary view; a mirror has its primary's instead. */
+	private MacOSFrameSource? _source = null;
+	private MacOSFrameSource? _parent = null;
+	private MacOSFrameEvents? _events = null;
+	private bool _closing = false;
+	private bool _closed = false;
+
+	public MacOSSharedFrameView(MacOSFrameSource? parent = null) {
+		CGRect frame = {{0.0, 0.0}, {0.0, 0.0}};
+		var view = NSView.initWithFrame(frame);
+		if (view == null) { throw "Cannot create native shared frame view"; }
+		self._display = MacOSFrameDisplay(view);
+		self._view = MacOSView(view);
+		if (parent != null) {
+			self._parent = parent;
+			parent.addMirror(self._display);
+		} else {
+			var source = MacOSFrameSource(self._display);
+			var events = MacOSFrameEvents(self._view.stateNode());
+			events.source = source;
+			source.events = events;
+			self._source = source;
+			self._events = events;
+		}
+	}
+
+	private void requireOpen() {
 		self.nativeView();
-		var host = self._host;
-		if (host == null) { throw "Shared frame view is closed"; }
-		return host;
+		if (self._closed) { throw "Shared frame view is closed"; }
 	}
 
 	public SharedFrameEndpoint listen(int producerPid) {
-		var address = self.host().listenToProcess(producerPid);
-		if (address == null) { throw "Cannot open IOSurface receiver"; }
+		self.requireOpen();
+		var source = self._source;
+		if (source == null) { throw "Cannot open IOSurface receiver"; }
+		string address = source.listen(producerPid);
 		var events = self._events; if (events != null) { events.restart(); }
-		return SharedFrameEndpoint("iosurface", AppKitText.ownedValue(address));
+		return SharedFrameEndpoint("iosurface", address);
 	}
 
 	public ICallbackRegistration onFrameAvailable(ISharedFrameHandler handler, CallbackScope owner) {
-		self.host();
+		self.requireOpen();
 		var events = self._events;
 		if (events == null) { throw "Shared frame view is closed"; }
 		return events.onFrameAvailable(handler, owner);
 	}
 
-	public void disconnect() { self.host().disconnect(); }
-
-	public bool presentPending() {
-		var host = self.host();
-		var events = self._events; if (events != null) { events.settle(); }
-		return host.presentPending();
+	/* A mirror lets its primary go and shows nothing. */
+	public void disconnect() {
+		self.requireOpen();
+		var source = self._source;
+		if (source != null) { source.disconnect(); return; }
+		var parent = self._parent;
+		self._parent = null;
+		if (parent != null) { parent.removeMirror(self._display); }
+		CATransaction.begin();
+		CATransaction.setDisableActions(true);
+		self._display.clear();
+		CATransaction.commit();
 	}
 
-	public int frameWidth() { return self.host().frameWidth(); }
+	public bool presentPending() {
+		self.requireOpen();
+		var source = self._source;
+		if (source == null) { return false; }
+		var events = self._events; if (events != null) { events.settle(); }
+		return source.presentPending();
+	}
 
-	public int frameHeight() { return self.host().frameHeight(); }
+	public int frameWidth() { self.requireOpen(); return self._display.width; }
 
-	public unsigned long long frameBufferId() { return self.host().frameBufferId(); }
+	public int frameHeight() { self.requireOpen(); return self._display.height; }
+
+	public unsigned long long frameBufferId() { self.requireOpen(); return self._display.bufferId; }
 
 	public ISharedFrameMirrorView createMirrorView() {
-		var mirrorHost = self.host().createMirrorView();
-		if (mirrorHost == null) { throw "Cannot create shared frame mirror view"; }
-		var mirror = MacOSSharedFrameView(mirrorHost);
+		self.requireOpen();
+		var source = self._source != null ? self._source : self._parent;
+		if (source == null || source.isClosed()) { throw "Cannot create shared frame mirror view"; }
+		var mirror = MacOSSharedFrameView(source);
 		var application = (IMacOSApplication?)GUIApplicationSlot.active;
 		if (application != null) { application.adopt(mirror); }
 		return mirror;
@@ -188,18 +433,26 @@ class MacOSSharedFrameView implements ISharedFrameView, ISharedFrameMirrorView, 
 
 	public string toolTip() { return self._view.toolTip(); }
 
-	/* The host stops before its target is withdrawn, so nothing it reports
-	 * afterwards is waiting for a handler that has gone. */
+	/* The source stops watching before its handler goes, so nothing it
+	 * announces afterwards is waiting for a handler that has gone. */
 	private void stopNative() {
+		self._closed = true;
 		var events = self._events; if (events != null) { events.close(); }
-		var host = self._host; if (host != null) { host.disconnect(); }
-		self._native.cancel();
+		var source = self._source; if (source != null) { source.close(); }
+		var parent = self._parent;
+		self._parent = null;
+		if (parent != null) { parent.removeMirror(self._display); }
+		CATransaction.begin();
+		CATransaction.setDisableActions(true);
+		self._display.clear();
+		CATransaction.commit();
 	}
 
 	public CallbackCancellation pollClose() {
 		if (!self._closing) { return self._view.pollClose(); }
-		var native = self._native.pollCompletion(); if (native != CALLBACK_CANCELLATION_COMPLETE) { return native; }
-		var state = self._view.pollClose(); if (state == CALLBACK_CANCELLATION_COMPLETE) { self._host = null; self._events = null; } return state;
+		var source = self._source;
+		if (source != null) { var watches = source.watches.pollCompletion(); if (watches != CALLBACK_CANCELLATION_COMPLETE) { return watches; } }
+		var state = self._view.pollClose(); if (state == CALLBACK_CANCELLATION_COMPLETE) { self._events = null; } return state;
 	}
 
 	public CallbackCancellation close() {
@@ -214,10 +467,11 @@ class MacOSSharedFrameView implements ISharedFrameView, ISharedFrameMirrorView, 
 		return self.pollClose();
 	}
 
-	/* A view dropped without being closed still withdraws its target. */
+	/* A view dropped without being closed still stops watching its port. */
 	public void __del__() {
-		if (self._closing || self._native == null || !NSThread.isMainThread()) { return; }
+		if (self._closing || !NSThread.isMainThread()) { return; }
 		self._closing = true; self.stopNative();
-		if (self._native.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Shared frame view destroyed before callback drain"; }
+		var source = self._source;
+		if (source != null && source.watches.pollCompletion() != CALLBACK_CANCELLATION_COMPLETE) { throw "Shared frame view destroyed before callback drain"; }
 	}
 }

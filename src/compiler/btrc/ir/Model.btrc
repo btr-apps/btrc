@@ -1313,6 +1313,9 @@ class IRFunctionDecl {
 	public bool cLinkage = false;
 	/* Solved in Stage 5: an error can leave this function. */
 	public bool mayThrow = false;
+	/* GNU attributes written after the declarator, such as the
+	 * `__attribute__((import_module(...), import_name(...)))` of a wasm import. */
+	public string attributes = "";
 	public IRFunctionDecl(string name, string returnType, bool isStatic) {
 		self.name = name;
 		self.returnType = returnType;
@@ -2300,7 +2303,7 @@ class IRCanonicalRenderer {
 			self.strings(depth + 2, "paramType", pointer.paramTypes);
 		}
 		for declaration in module.functionDecls {
-			self.line(depth + 1, f"functionDecl name={self.quoted(declaration.name)} returnType={self.quoted(declaration.returnType)}{self.flag("static", declaration.isStatic)}{self.flag("cLinkage", declaration.cLinkage)}{self.flag("mayThrow", declaration.mayThrow)}");
+			self.line(depth + 1, f"functionDecl name={self.quoted(declaration.name)} returnType={self.quoted(declaration.returnType)}{self.flag("static", declaration.isStatic)}{self.flag("cLinkage", declaration.cLinkage)}{self.flag("mayThrow", declaration.mayThrow)}{declaration.attributes.isEmpty() ? "" : " attributes=" + self.quoted(declaration.attributes)}");
 			self.params(depth + 2, declaration.params);
 		}
 		for typedefinition in module.typedefDefs {

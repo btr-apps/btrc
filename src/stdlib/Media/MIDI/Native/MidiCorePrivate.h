@@ -1,3 +1,5 @@
+/* btrc-native-justification: abi - records and hooks shared by MidiCore.c and the
+ * platform MIDI backends that still run in C. */
 #ifndef BTRC_NATIVE_MIDI_CORE_PRIVATE_H
 #define BTRC_NATIVE_MIDI_CORE_PRIVATE_H
 #include "Midi.h"

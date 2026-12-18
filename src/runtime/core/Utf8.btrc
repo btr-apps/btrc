@@ -1,23 +1,34 @@
-// Decode one scalar, rejecting truncated, overlong and surrogate encodings.
-// Input is explicitly sized and may include U+0000.
+//! UTF-8 decoding over an explicitly sized byte view. The view may contain
+//! U+0000, and nothing past its end is ever read.
+
+// A width of zero means no scalar: the view is empty, or its first bytes
+// are truncated, overlong, a surrogate or above U+10FFFF.
+struct BtrcUnicodeScalar {
+	size_t width;
+	uint32_t value;
+};
+
 @noThrow
-size_t unicodeDecode(const unsigned char* text, size_t remaining, unsigned int* value) {
-	if (remaining == (size_t)0) { return (size_t)0; }
-	unsigned int first = text[0];
+struct BtrcUnicodeScalar unicodeDecode(Span<const uint8_t> text) {
+	struct BtrcUnicodeScalar scalar = {};
+	if (text.isEmpty()) { return scalar; }
+	uint32_t first = (uint32_t)text.getOr((size_t)0, (uint8_t)0);
 	if (first < 0x80U) {
-		*value = first;
-		return (size_t)1;
+		scalar.width = (size_t)1;
+		scalar.value = first;
+		return scalar;
 	}
-	if (first < 0xc2U || first >= 0xf5U) { return (size_t)0; }
-	unsigned int width = first < 0xe0U ? 2U : first < 0xf0U ? 3U : 4U;
-	if ((size_t)width > remaining) { return (size_t)0; }
-	unsigned int cp = first & (0x7fU >> width);
-	for (unsigned int i = 1; i < width; i++) {
-		if ((text[i] & 0xc0U) != 0x80U) { return (size_t)0; }
-		cp = (cp << 6) | (text[i] & 63U);
+	if (first < 0xc2U || first >= 0xf5U) { return scalar; }
+	size_t width = first < 0xe0U ? (size_t)2 : first < 0xf0U ? (size_t)3 : (size_t)4;
+	if (width > text.length) { return scalar; }
+	uint32_t value = first & (0x7fU >> (uint32_t)width);
+	for tail in text.slice((size_t)1, width - (size_t)1) {
+		if (((uint32_t)tail & 0xc0U) != 0x80U) { return scalar; }
+		value = (value << 6) | ((uint32_t)tail & 63U);
 	}
-	if ((width == 3U && cp < 0x800U) || (width == 4U && cp < 0x10000U) ||
-		(cp >= 0xd800U && cp <= 0xdfffU) || cp > 0x10ffffU) { return (size_t)0; }
-	*value = cp;
-	return (size_t)width;
+	if ((width == (size_t)3 && value < 0x800U) || (width == (size_t)4 && value < 0x10000U) ||
+		(value >= 0xd800U && value <= 0xdfffU) || value > 0x10ffffU) { return scalar; }
+	scalar.width = width;
+	scalar.value = value;
+	return scalar;
 }

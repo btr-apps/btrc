@@ -1,0 +1,548 @@
+//! A setup-only client of RealtimeKit (org.freedesktop.RealtimeKit1), the
+//! system service that gives an unprivileged process's threads `SCHED_FIFO`
+//! when its `RLIMIT_RTPRIO` is 0.
+//!
+//! It speaks D-Bus over the system bus socket itself: `Library.Interop.DBus`
+//! depends on this package, and a pool must be able to start before any
+//! managed bus exists. Only a control thread calls it, while opening a pool
+//! or promoting itself; nothing here runs on a worker loop or an audio
+//! callback. One call has one second for the whole exchange, however many
+//! partial reads, interruptions or unrelated messages come before its reply.
+//!
+//! Before asking, it lowers the process's hard `RLIMIT_RTTIME` to the
+//! service's `RTTimeUSecMax` when it is higher, as the service requires, and
+//! the soft limit to half of that, keeping a stricter soft limit. The hard
+//! limit cannot be raised again, so a request that needs no promotion never
+//! touches the bus or the limits.
+
+import Library.System.Platform;
+
+enum {
+	/// The largest message the client sends.
+	KIT_REQUEST = 1024,
+	/// The largest message it accepts, header and body together.
+	KIT_RECEIVE = 65536,
+	KIT_CALL = 1,
+	KIT_RETURN = 2,
+	KIT_ERROR = 3,
+	/// Unrelated messages read while waiting for one reply.
+	KIT_ATTEMPTS = 64,
+	/// The longest authentication reply line, CRLF included.
+	KIT_AUTH_LINE = 256
+};
+
+/// One outgoing D-Bus message or body, written little-endian.
+///
+/// A write that would pass `KIT_REQUEST` marks the packet failed instead of
+/// growing it; a failed packet is never sent.
+class KitPacket {
+	private Bytes _data = Bytes();
+	private bool _failed = false;
+
+	public KitPacket() {}
+
+	public Bytes data() { return self._data; }
+
+	public bool failed() { return self._failed; }
+
+	public int length() { return self._data.length; }
+
+	public void byte(int value) {
+		if (self._failed || self._data.length >= KIT_REQUEST) {
+			self._failed = true;
+			return;
+		}
+		self._data.append(value & 255);
+	}
+
+	/// Only 4 and 8 byte alignments occur on this wire.
+	public void pad(int alignment) {
+		int end = RealtimeKit.aligned(self._data.length, alignment);
+		while (!self._failed && self._data.length < end) { self.byte(0); }
+	}
+
+	public void u32(unsigned int value) {
+		self.pad(4);
+		if (self._failed || self._data.length > KIT_REQUEST - 4) {
+			self._failed = true;
+			return;
+		}
+		self._data.appendU32LE(value);
+	}
+
+	public void u64(unsigned long long value) {
+		self.pad(8);
+		if (self._failed || self._data.length > KIT_REQUEST - 8) {
+			self._failed = true;
+			return;
+		}
+		self._data.appendU64LE(value);
+	}
+
+	/// Appends text with no count and no terminator, for the SASL lines.
+	public void ascii(string value) {
+		Bytes text = Bytes.fromString(value);
+		if (self._failed || text.length > KIT_REQUEST - self._data.length) {
+			self._failed = true;
+			return;
+		}
+		self._data.appendBytes(text);
+	}
+
+	/// Strings and object paths carry a 32-bit byte count, signatures one
+	/// byte. Neither count includes the trailing NUL.
+	public void text(string value, bool signature) {
+		Bytes text = Bytes.fromString(value);
+		int length = text.length;
+		if (length >= KIT_REQUEST || (signature && length > 255)) {
+			self._failed = true;
+			return;
+		}
+		if (signature) { self.byte(length); }
+		else { self.u32((unsigned int)length); }
+		if (self._failed || length + 1 > KIT_REQUEST - self._data.length) {
+			self._failed = true;
+			return;
+		}
+		self._data.appendBytes(text);
+		self._data.append(0);
+	}
+
+	/// One header field: its code, then a variant of the given type.
+	public void field(int code, string type, string value) {
+		self.pad(8);
+		self.byte(code);
+		self.text(type, true);
+		self.text(value, type == "g");
+	}
+
+	/// Overwrites the four bytes at `offset`, little-endian.
+	public void patchU32(int offset, unsigned int value) {
+		if (offset < 0 || offset > self._data.length - 4) {
+			self._failed = true;
+			return;
+		}
+		for (int index = 0; index < 4; index++) {
+			self._data.set(offset + index, (int)((value >> (unsigned int)(8 * index)) & 255U));
+		}
+	}
+
+	public void append(KitPacket body) {
+		if (body.failed() || body.length() > KIT_REQUEST - self._data.length) {
+			self._failed = true;
+			return;
+		}
+		self._data.appendBytes(body.data());
+	}
+}
+
+/// One connection to the system bus, for one batch of requests.
+///
+/// It owns its socket and one receive buffer that every reply of the batch
+/// reuses; the last reply's body stays valid until the next call.
+class KitBus {
+	private int _fd = -1;
+	private long long _started = 0LL;
+	private unsigned int _serial = 0U;
+	private Bytes _message;
+	private bool _bigEndian = false;
+	private int _replyStart = 0;
+	private int _replyLength = 0;
+
+	private KitBus(int fd) {
+		self._fd = fd;
+		self._message = Bytes.zeros(KIT_RECEIVE);
+	}
+
+	/// Connects to `DBUS_SYSTEM_BUS_ADDRESS` when it names a Unix path, else
+	/// to the standard system bus socket.
+	///
+	/// @returns the connection, or null when no socket accepted it
+	class KitBus? open() {
+		string path = "/run/dbus/system_bus_socket";
+		string? address = Environment.find("DBUS_SYSTEM_BUS_ADDRESS");
+		string configured = address ?? "";
+		if (configured.startsWith("unix:path=")) {
+			string rest = configured.substring(10, configured.length - 10);
+			int end = KitBus.firstDelimiter(rest);
+			if (end > 0 && end < KitBus.pathCapacity()) { path = rest.substring(0, end); }
+		}
+		int fd = KitBus.dial(path);
+		return fd < 0 ? null : KitBus(fd);
+	}
+
+	/// Where the address's next key/value pair or next address begins.
+	private class int firstDelimiter(string text) {
+		int comma = text.indexOf(",");
+		int semicolon = text.indexOf(";");
+		int end = text.length;
+		if (comma >= 0 && comma < end) { end = comma; }
+		if (semicolon >= 0 && semicolon < end) { end = semicolon; }
+		return end;
+	}
+
+	/// The bytes of `sockaddr_un.sun_path`, the NUL included.
+	private class int pathCapacity() {
+		return (int)sizeof(struct sockaddr_un) - (int)sizeof(sa_family_t);
+	}
+
+	/// Opens a nonblocking stream socket connected to `path`.
+	///
+	/// A `sockaddr_un` is a native-endian `sa_family_t` followed by the path
+	/// and its NUL, zero-filled to the record's size. Every Linux target is
+	/// little-endian.
+	///
+	/// @returns the descriptor, or -1
+	private class int dial(string path) {
+		Bytes text = Bytes.fromString(path);
+		if (text.length <= 0 || text.length >= KitBus.pathCapacity()) { return -1; }
+		Bytes address = Bytes.zeros((int)sizeof(struct sockaddr_un));
+		address.set(0, AF_UNIX & 255);
+		address.set(1, (AF_UNIX >> 8) & 255);
+		address.copyFrom((int)sizeof(sa_family_t), text, 0, text.length);
+		int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+		if (fd < 0) { return -1; }
+		if (!connect(fd, address.asConstSpan())) {
+			close(fd);
+			return -1;
+		}
+		return fd;
+	}
+
+	/// Closes the socket; later calls do nothing.
+	public void hangUp() {
+		int fd = self._fd;
+		self._fd = -1;
+		if (fd >= 0) { close(fd); }
+	}
+
+	public void __del__() { self.hangUp(); }
+
+	/// The reply body of the last successful call.
+	public int replyStart() { return self._replyStart; }
+
+	public int replyLength() { return self._replyLength; }
+
+	public int byteAt(int offset) { return self._message.get(offset); }
+
+	/// A 32-bit field of the current message, in the order it declared.
+	public unsigned int number(int offset) {
+		return self._bigEndian ? self._message.readU32BE(offset) : self._message.readU32LE(offset);
+	}
+
+	public unsigned long long wide(int offset) {
+		return self._bigEndian ? self._message.readU64BE(offset) : self._message.readU64LE(offset);
+	}
+
+	/// The milliseconds left of the current call's one-second budget, or -1
+	/// once it is spent or the clock fails.
+	private int remaining() {
+		long long now = MonotonicClock.nanoseconds();
+		if (now <= 0LL || now < self._started) { return -1; }
+		long long elapsed = now - self._started;
+		if (elapsed >= 1000000000LL) { return -1; }
+		return 1000 - (int)(elapsed / 1000000LL);
+	}
+
+	/// Waits for the socket once. An interruption is not a failure: the
+	/// caller recomputes the timeout from the call's start.
+	///
+	/// @returns 1 when ready, 0 when interrupted, -1 on timeout or error
+	private int ready(bool writing, int milliseconds) {
+		struct pollfd waits[1];
+		waits[0].fd = self._fd;
+		waits[0].events = (short)(writing ? POLLOUT : POLLIN);
+		waits[0].revents = (short)0;
+		try {
+			return poll(Span(waits), milliseconds) > 0 ? 1 : -1;
+		} catch (PlatformError error) {
+			return error.code == (long)EINTR ? 0 : -1;
+		}
+	}
+
+	private class bool retryable(long code) {
+		return code == (long)EINTR || code == (long)EAGAIN || code == (long)EWOULDBLOCK;
+	}
+
+	private bool sendAll(Span<const unsigned char> data) {
+		size_t used = (size_t)0;
+		while (used < data.length) {
+			int milliseconds = self.remaining();
+			if (milliseconds < 0) { return false; }
+			int state = self.ready(true, milliseconds);
+			if (state < 0) { return false; }
+			if (state == 0) { continue; }
+			long long moved = 0LL;
+			try {
+				moved = (long long)send(self._fd, data.sliceFrom(used), MSG_NOSIGNAL);
+			} catch (PlatformError error) {
+				if (KitBus.retryable(error.code)) { continue; }
+				return false;
+			}
+			if (moved <= 0LL || (size_t)moved > data.length - used) { return false; }
+			used += (size_t)moved;
+		}
+		return true;
+	}
+
+	/// Fills `data` completely. End of stream is a failure.
+	private bool receiveAll(Span<unsigned char> data) {
+		if (!data.isValid()) { return false; }
+		size_t used = (size_t)0;
+		while (used < data.length) {
+			int milliseconds = self.remaining();
+			if (milliseconds < 0) { return false; }
+			int state = self.ready(false, milliseconds);
+			if (state < 0) { return false; }
+			if (state == 0) { continue; }
+			long long moved = 0LL;
+			try {
+				moved = (long long)recv(self._fd, data.sliceFrom(used), 0);
+			} catch (PlatformError error) {
+				if (KitBus.retryable(error.code)) { continue; }
+				return false;
+			}
+			if (moved <= 0LL || (size_t)moved > data.length - used) { return false; }
+			used += (size_t)moved;
+		}
+		return true;
+	}
+
+	/// SASL EXTERNAL carries the decimal uid as hex-encoded ASCII: each
+	/// digit becomes '3' followed by the digit itself.
+	public bool authenticate() {
+		KitPacket request = KitPacket();
+		request.byte(0);
+		request.ascii("AUTH EXTERNAL ");
+		Bytes uid = Bytes.fromString(f"{(unsigned int)Platform.uid()}");
+		for (int index = 0; index < uid.length; index++) {
+			request.byte((int)'3');
+			request.byte(uid.get(index));
+		}
+		request.ascii("\r\n");
+		if (request.failed()) { return false; }
+		self._started = MonotonicClock.nanoseconds();
+		if (!self.sendAll(request.data().asConstSpan())) { return false; }
+		Span<unsigned char> line = self._message.asSpan();
+		for (int index = 0; index < KIT_AUTH_LINE; index++) {
+			if (!self.receiveAll(line.slice((size_t)index, (size_t)1))) { return false; }
+			if (index > 0 && self._message.get(index - 1) == 13 && self._message.get(index) == 10) {
+				if (index < 5 || self._message.get(0) != (int)'O' || self._message.get(1) != (int)'K' ||
+						self._message.get(2) != (int)' ') {
+					return false;
+				}
+				KitPacket begin = KitPacket();
+				begin.ascii("BEGIN\r\n");
+				return self.sendAll(begin.data().asConstSpan());
+			}
+		}
+		return false;
+	}
+
+	/// Reads the reply serial from the standard header fields, validating
+	/// each whole field, its NUL included, before following a length the bus
+	/// supplied.
+	///
+	/// @returns the serial, 0 when the message has none, -1 when malformed
+	private long long replySerial(int end) {
+		int at = 16;
+		long long serial = 0LL;
+		while (at < end) {
+			at = RealtimeKit.aligned(at, 8);
+			if (at + 4 > end || self.byteAt(at + 1) != 1 || self.byteAt(at + 3) != 0) { return -1LL; }
+			int code = self.byteAt(at);
+			int kind = self.byteAt(at + 2);
+			at += 4;
+			if (kind == (int)'g') {
+				if (at >= end) { return -1LL; }
+				int length = self.byteAt(at);
+				at++;
+				if (length >= end - at || self.byteAt(at + length) != 0) { return -1LL; }
+				at += length + 1;
+				continue;
+			}
+			at = RealtimeKit.aligned(at, 4);
+			if (at + 4 > end) { return -1LL; }
+			unsigned int value = self.number(at);
+			at += 4;
+			if (kind == (int)'u') {
+				if (code == 5) {
+					if (serial != 0LL || value == 0U) { return -1LL; }
+					serial = (long long)value;
+				}
+			} else if (kind == (int)'s' || kind == (int)'o') {
+				if (value >= (unsigned int)(end - at) || self.byteAt(at + (int)value) != 0) { return -1LL; }
+				at += (int)value + 1;
+			} else {
+				return -1LL;
+			}
+		}
+		return serial;
+	}
+
+	/// Reads messages until the reply to the current serial.
+	///
+	/// @returns 1 for a method return, 0 for an error reply (the service
+	/// refused), -1 when the stream broke and may no longer start at a message
+	/// boundary
+	private int await() {
+		Span<unsigned char> bytes = self._message.asSpan();
+		for (int attempts = 0; attempts < KIT_ATTEMPTS; attempts++) {
+			if (!self.receiveAll(bytes.slice((size_t)0, (size_t)16))) { return -1; }
+			int order = self.byteAt(0);
+			if ((order != (int)'l' && order != (int)'B') || self.byteAt(3) != 1) { return -1; }
+			self._bigEndian = order == (int)'B';
+			unsigned int length = self.number(4);
+			unsigned int fields = self.number(12);
+			if (fields > (unsigned int)(KIT_RECEIVE - 16)) { return -1; }
+			int end = 16 + (int)fields;
+			int start = RealtimeKit.aligned(end, 8);
+			if (length > (unsigned int)(KIT_RECEIVE - start)) { return -1; }
+			if (!self.receiveAll(bytes.slice((size_t)16, (size_t)(start + (int)length - 16)))) { return -1; }
+			long long serial = self.replySerial(end);
+			if (serial < 0LL) { return -1; }
+			if (serial != (long long)self._serial) { continue; }
+			int kind = self.byteAt(1);
+			if (kind == KIT_ERROR) { return 0; }
+			if (kind != KIT_RETURN) { continue; }
+			self._replyStart = start;
+			self._replyLength = (int)length;
+			return 1;
+		}
+		return -1;
+	}
+
+	/// Sends one method call and waits for its reply.
+	///
+	/// @param signature the body's signature, or "" for no body
+	/// @returns as for `await`
+	public int call(string destination, string path, string contract, string method, string signature, KitPacket body) {
+		if (body.failed()) { return -1; }
+		KitPacket packet = KitPacket();
+		self._serial++;
+		packet.byte((int)'l');
+		packet.byte(KIT_CALL);
+		packet.byte(0);
+		packet.byte(1);
+		packet.u32((unsigned int)body.length());
+		packet.u32(self._serial);
+		packet.u32(0U);
+		packet.field(1, "o", path);
+		packet.field(2, "s", contract);
+		packet.field(3, "s", method);
+		packet.field(6, "s", destination);
+		if (!signature.isEmpty()) { packet.field(8, "g", signature); }
+		packet.patchU32(12, (unsigned int)(packet.length() - 16));
+		packet.pad(8);
+		packet.append(body);
+		if (packet.failed()) { return -1; }
+		self._started = MonotonicClock.nanoseconds();
+		if (!self.sendAll(packet.data().asConstSpan())) { return -1; }
+		return self.await();
+	}
+
+	public int kit(string contract, string method, string signature, KitPacket body) {
+		return self.call("org.freedesktop.RealtimeKit1", "/org/freedesktop/RealtimeKit1", contract, method, signature, body);
+	}
+}
+
+/// Promotes threads through RealtimeKit.
+class RealtimeKit {
+	/// `offset` rounded up to `alignment`, a power of two. Offsets are
+	/// checked against `KIT_RECEIVE` before they are aligned.
+	class int aligned(int offset, int alignment) {
+		return (offset + alignment - 1) & ~(alignment - 1);
+	}
+
+	/// Asks for `priority`, capped at the service's maximum, for each
+	/// positive thread id.
+	///
+	/// @param threadIds kernel thread ids; 0 or less skips that entry
+	/// @param priority the `SCHED_FIFO` priority wanted
+	/// @returns one entry per id, true for each thread the service promoted;
+	/// all false when it could not be reached or refused
+	class Vector<bool> promote(Vector<int> threadIds, int priority) {
+		Vector<bool> granted = [];
+		bool asking = false;
+		for id in threadIds {
+			granted.push(false);
+			if (id > 0) { asking = true; }
+		}
+		// Threads that are already realtime never touch the bus or the limits.
+		if (!asking) { return granted; }
+		KitBus? opened = KitBus.open();
+		if (opened == null) { return granted; }
+		KitBus bus = opened;
+		try {
+			RealtimeKit.promoteOn(bus, threadIds, priority, granted);
+		} finally {
+			bus.hangUp();
+		}
+		return granted;
+	}
+
+	private class void promoteOn(KitBus bus, Vector<int> threadIds, int priority, Vector<bool> granted) {
+		if (!bus.authenticate()) { return; }
+		if (bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "", KitPacket()) != 1) {
+			return;
+		}
+		long long maximum = RealtimeKit.property(bus, "MaxRealtimePriority");
+		if (maximum <= 0LL) { return; }
+		long long ceiling = RealtimeKit.property(bus, "RTTimeUSecMax");
+		if (ceiling <= 0LL || !RealtimeKit.lowerLimit((unsigned long long)ceiling)) { return; }
+		int wanted = (long long)priority > maximum ? (int)maximum : priority;
+		if (wanted < 1) { wanted = 1; }
+		for (int index = 0; index < threadIds.length; index++) {
+			int id = threadIds.get(index);
+			if (id <= 0) { continue; }
+			KitPacket body = KitPacket();
+			body.u64((unsigned long long)id);
+			body.u32((unsigned int)wanted);
+			int result = bus.kit("org.freedesktop.RealtimeKit1", "MakeThreadRealtime", "tu", body);
+			if (result < 0) { return; }
+			if (result > 0) { granted.set(index, true); }
+		}
+	}
+
+	/// Reads one integer property of the service. A missing, mistyped or
+	/// malformed variant fails before the process limit can change.
+	///
+	/// @returns the value, or 0
+	private class long long property(KitBus bus, string name) {
+		KitPacket body = KitPacket();
+		body.text("org.freedesktop.RealtimeKit1", false);
+		body.text(name, false);
+		if (bus.kit("org.freedesktop.DBus.Properties", "Get", "ss", body) != 1) { return 0LL; }
+		int at = bus.replyStart();
+		int length = bus.replyLength();
+		if (length < 4 || bus.byteAt(at) != 1 || bus.byteAt(at + 2) != 0) { return 0LL; }
+		int kind = bus.byteAt(at + 1);
+		if (kind == (int)'i' && length == 8) { return (long long)(int)bus.number(at + 4); }
+		if (kind == (int)'x' && length == 16) { return (long long)bus.wide(at + 8); }
+		return 0LL;
+	}
+
+	/// RealtimeKit requires the hard limit to be at most `ceiling`. When it
+	/// lowers it, SIGXCPU stays ahead of the hard stop and a stricter soft
+	/// limit is kept. The old hard limit cannot be raised again.
+	private class bool lowerLimit(unsigned long long ceiling) {
+		struct rlimit current;
+		try {
+			current = getrlimit(RLIMIT_RTTIME);
+		} catch (PlatformError error) {
+			return false;
+		}
+		unsigned long long hard = (unsigned long long)current.rlim_max;
+		if (hard <= ceiling) { return true; }
+		unsigned long long guard = ceiling >> 1ULL;
+		unsigned long long soft = (unsigned long long)current.rlim_cur;
+		var lowered = rlimitInput();
+		lowered.rlim_cur = (rlim_t)(soft < guard ? soft : guard);
+		lowered.rlim_max = (rlim_t)ceiling;
+		if ((unsigned long long)lowered.rlim_cur != (soft < guard ? soft : guard) ||
+				(unsigned long long)lowered.rlim_max != ceiling || lowered.rlim_max == RLIM_INFINITY) {
+			return false;
+		}
+		return setrlimit(RLIMIT_RTTIME, lowered);
+	}
+}

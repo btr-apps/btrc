@@ -1,0 +1,337 @@
+//! Checks a recorded `Canvas2DDrawing` and replays it onto a browser 2D
+//! context. A drawing is a list of numbers (see `Canvas2DCommand`); the
+//! check walks every command once: known codes, whole operands, finite
+//! numbers, well-formed paths and gradients, image indexes in range and
+//! restores matched by saves. Only a drawing that passed is replayed, so a
+//! malformed one never reaches the page.
+
+import Library.Interop.Web.JSRef;
+import Library.UI.Native.Canvas2D;
+import Library.UI.Native.Web.DomElement;
+
+/// The most numbers a drawing may have.
+const int WEB_CANVAS2D_NUMBER_LIMIT = 4194304;
+/// The most images a drawing may name.
+const int WEB_CANVAS2D_IMAGE_LIMIT = 256;
+/// The longest side of an image, in pixels.
+const int WEB_CANVAS2D_IMAGE_SIDE_LIMIT = 16384;
+/// The most stops a gradient may have.
+const int WEB_CANVAS2D_STOP_LIMIT = 16;
+/// The most UTF-8 bytes one line of text may have.
+const int WEB_CANVAS2D_TEXT_LIMIT = 4096;
+/// How deep saves may nest.
+const int WEB_CANVAS2D_SAVE_LIMIT = 64;
+
+/// One walk over a drawing's numbers. With no context it only checks; with
+/// one it also draws.
+class WebCanvas2DReplay {
+	private Vector<double> _numbers;
+	private int _count;
+	private int _at = 0;
+	private int _imageCount;
+	private Vector<JSRef> _images;
+	private JSRef? _context;
+
+	private WebCanvas2DReplay(Vector<double> numbers, Vector<JSRef> images, int imageCount, JSRef? context) {
+		self._numbers = numbers;
+		self._count = numbers.length;
+		self._images = images;
+		self._imageCount = imageCount;
+		self._context = context;
+	}
+
+	/// Whether `numbers` is a well-formed drawing naming at most `imageCount`
+	/// images.
+	public static bool check(Vector<double> numbers, int imageCount) {
+		if (numbers.length > WEB_CANVAS2D_NUMBER_LIMIT) { return false; }
+		Vector<JSRef> none = [];
+		return WebCanvas2DReplay(numbers, none, imageCount, null).walk();
+	}
+
+	/// Draws a checked drawing onto `context` with `images` for its image
+	/// commands, then undoes any save it left open.
+	public static void replay(Vector<double> numbers, Vector<JSRef> images, JSRef context) {
+		context.setText("lineJoin", "round");
+		context.setText("lineCap", "round");
+		context.setNumber("lineWidth", 1.0);
+		context.setText("fillStyle", "rgba(0,0,0,1)");
+		context.setText("strokeStyle", "rgba(0,0,0,1)");
+		context.setFlag("imageSmoothingEnabled", true);
+		context.setText("textAlign", "left");
+		WebCanvas2DReplay(numbers, images, images.length, context).walk();
+	}
+
+	private double at(int index) { return self._numbers.get(index); }
+
+	/* Starts `count` numbers, all finite, and returns the index of the
+	 * first, or -1 when the drawing ends too soon. */
+	private int take(int count) {
+		if (count < 0 || count > self._count - self._at) { return -1; }
+		int first = self._at;
+		for (int index = first; index < first + count; index++) {
+			if (!Math.isFinite(self.at(index))) { return -1; }
+		}
+		self._at += count;
+		return first;
+	}
+
+	/* One whole number from `low` to `high`, or -1. */
+	private int whole(int low, int high) {
+		int index = self.take(1);
+		if (index < 0) { return -1; }
+		double value = self.at(index);
+		if (value < (double)low || value > (double)high || value != Math.floorDouble(value)) { return -1; }
+		return (int)value;
+	}
+
+	private static bool channels(Vector<double> numbers, int first) {
+		for (int index = first; index < first + 4; index++) {
+			double value = numbers.get(index);
+			if (value < 0.0 || value > 255.0) { return false; }
+		}
+		return true;
+	}
+
+	/* `rgba(...)` for the four channels at `first`, rounded as the canvas does. */
+	private string color(int first) {
+		int red = (int)Math.floorDouble(self.at(first) + 0.5);
+		int green = (int)Math.floorDouble(self.at(first + 1) + 0.5);
+		int blue = (int)Math.floorDouble(self.at(first + 2) + 0.5);
+		double alpha = self.at(first + 3) / 255.0;
+		return f"rgba({red},{green},{blue},{WebCss.number(alpha)})";
+	}
+
+	private bool walk() {
+		int saves = 0;
+		while (self._at < self._count) {
+			int code = self.whole((int)CANVAS2D_SAVE, (int)CANVAS2D_DRAW_IMAGE);
+			if (code < 0) { return false; }
+			if (code == CANVAS2D_SAVE) {
+				saves++;
+				if (saves > WEB_CANVAS2D_SAVE_LIMIT) { return false; }
+				var context = self._context;
+				if (context != null) { context.call("save").run(); }
+			} else if (code == CANVAS2D_RESTORE) {
+				if (saves == 0) { return false; }
+				saves--;
+				var context = self._context;
+				if (context != null) { context.call("restore").run(); }
+			} else if (code == CANVAS2D_TRANSFORM) {
+				if (!self.transform()) { return false; }
+			} else if (code == CANVAS2D_FILL_COLOR || code == CANVAS2D_STROKE_COLOR) {
+				int first = self.take(4);
+				if (first < 0 || !WebCanvas2DReplay.channels(self._numbers, first)) { return false; }
+				var context = self._context;
+				if (context != null) { context.setText(code == CANVAS2D_FILL_COLOR ? "fillStyle" : "strokeStyle", self.color(first)); }
+			} else if (code == CANVAS2D_FILL_LINEAR || code == CANVAS2D_FILL_RADIAL) {
+				if (!self.gradient(code == CANVAS2D_FILL_RADIAL)) { return false; }
+			} else if (code == CANVAS2D_STROKE_WIDTH) {
+				int first = self.take(1);
+				if (first < 0 || !(self.at(first) > 0.0)) { return false; }
+				var context = self._context;
+				if (context != null) { context.setNumber("lineWidth", self.at(first)); }
+			} else if (code == CANVAS2D_FILL_TEXT) {
+				if (!self.text()) { return false; }
+			} else if (code == CANVAS2D_DRAW_IMAGE) {
+				if (!self.image()) { return false; }
+			} else if (!self.shape(code)) {
+				return false;
+			}
+		}
+		var painter = self._context;
+		while (painter != null && saves > 0) {
+			painter.call("restore").run();
+			saves--;
+		}
+		return true;
+	}
+
+	private bool transform() {
+		int first = self.take(6);
+		if (first < 0) { return false; }
+		var context = self._context;
+		if (context != null) {
+			context.call("transform").number(self.at(first)).number(self.at(first + 1)).number(self.at(first + 2))
+				.number(self.at(first + 3)).number(self.at(first + 4)).number(self.at(first + 5)).run();
+		}
+		return true;
+	}
+
+	/* A rectangle, rounded or not, as the context's current path. The radius
+	 * is cut to half the shorter side. */
+	private bool box(bool rounded) {
+		int first = self.take(rounded ? 5 : 4);
+		if (first < 0) { return false; }
+		double x = self.at(first);
+		double y = self.at(first + 1);
+		double width = self.at(first + 2);
+		double height = self.at(first + 3);
+		if (width < 0.0 || height < 0.0 || (rounded && self.at(first + 4) < 0.0)) { return false; }
+		var context = self._context;
+		if (context == null) { return true; }
+		double radius = rounded ? Math.minDouble(self.at(first + 4), Math.minDouble(width, height) / 2.0) : 0.0;
+		context.call("beginPath").run();
+		if (radius > 0.0) {
+			context.call("moveTo").number(x + radius).number(y).run();
+			context.call("arcTo").number(x + width).number(y).number(x + width).number(y + height).number(radius).run();
+			context.call("arcTo").number(x + width).number(y + height).number(x).number(y + height).number(radius).run();
+			context.call("arcTo").number(x).number(y + height).number(x).number(y).number(radius).run();
+			context.call("arcTo").number(x).number(y).number(x + width).number(y).number(radius).run();
+			context.call("closePath").run();
+		} else {
+			context.call("rect").number(x).number(y).number(width).number(height).run();
+		}
+		return true;
+	}
+
+	private static int stepPoints(int step) {
+		if (step == CANVAS2D_MOVE || step == CANVAS2D_LINE) { return 2; }
+		if (step == CANVAS2D_QUAD) { return 4; }
+		if (step == CANVAS2D_CUBIC) { return 6; }
+		if (step == CANVAS2D_CLOSE) { return 0; }
+		return -1;
+	}
+
+	/* A path as the context's current path. It starts with a move, and each
+	 * step has all its points. */
+	private bool path() {
+		int count = self.whole(0, WEB_CANVAS2D_NUMBER_LIMIT);
+		if (count < 0) { return false; }
+		int first = self.take(count);
+		if (first < 0) { return false; }
+		int end = first + count;
+		int at = first;
+		while (at < end) {
+			double value = self.at(at);
+			if (value < 0.0 || value > (double)CANVAS2D_CLOSE || value != Math.floorDouble(value)) { return false; }
+			int step = (int)value;
+			int points = WebCanvas2DReplay.stepPoints(step);
+			if (points < 0 || points > end - at - 1 || (at == first && step != CANVAS2D_MOVE)) { return false; }
+			at += 1 + points;
+		}
+		var context = self._context;
+		if (context == null) { return true; }
+		context.call("beginPath").run();
+		at = first;
+		while (at < end) {
+			int step = (int)self.at(at);
+			int p = at + 1;
+			if (step == CANVAS2D_MOVE) {
+				context.call("moveTo").number(self.at(p)).number(self.at(p + 1)).run();
+			} else if (step == CANVAS2D_LINE) {
+				context.call("lineTo").number(self.at(p)).number(self.at(p + 1)).run();
+			} else if (step == CANVAS2D_QUAD) {
+				context.call("quadraticCurveTo").number(self.at(p)).number(self.at(p + 1)).number(self.at(p + 2)).number(self.at(p + 3)).run();
+			} else if (step == CANVAS2D_CUBIC) {
+				context.call("bezierCurveTo").number(self.at(p)).number(self.at(p + 1)).number(self.at(p + 2))
+					.number(self.at(p + 3)).number(self.at(p + 4)).number(self.at(p + 5)).run();
+			} else {
+				context.call("closePath").run();
+			}
+			at = p + WebCanvas2DReplay.stepPoints(step);
+		}
+		return true;
+	}
+
+	private bool shape(int code) {
+		bool isPath = code == CANVAS2D_CLIP_PATH || code == CANVAS2D_FILL_PATH || code == CANVAS2D_STROKE_PATH;
+		bool rounded = code == CANVAS2D_CLIP_ROUNDED_RECT || code == CANVAS2D_FILL_ROUNDED_RECT || code == CANVAS2D_STROKE_ROUNDED_RECT;
+		bool rect = code == CANVAS2D_CLIP_RECT || code == CANVAS2D_FILL_RECT || code == CANVAS2D_STROKE_RECT;
+		if (!isPath && !rounded && !rect) { return false; }
+		if (!(isPath ? self.path() : self.box(rounded))) { return false; }
+		var context = self._context;
+		if (context == null) { return true; }
+		if (code == CANVAS2D_CLIP_RECT || code == CANVAS2D_CLIP_ROUNDED_RECT || code == CANVAS2D_CLIP_PATH) {
+			context.call("clip").run();
+		} else if (code == CANVAS2D_FILL_RECT || code == CANVAS2D_FILL_ROUNDED_RECT || code == CANVAS2D_FILL_PATH) {
+			context.call("fill").run();
+		} else {
+			context.call("stroke").run();
+		}
+		return true;
+	}
+
+	/* Stops start at offset 0 or later, never go back and end by 1. */
+	private bool gradient(bool radial) {
+		int geometry = self.take(radial ? 3 : 4);
+		if (geometry < 0 || (radial && !(self.at(geometry + 2) > 0.0))) { return false; }
+		int count = self.whole(2, WEB_CANVAS2D_STOP_LIMIT);
+		if (count < 0) { return false; }
+		int stops = self.take(count * 5);
+		if (stops < 0) { return false; }
+		double last = 0.0;
+		for (int index = 0; index < count; index++) {
+			int stop = stops + index * 5;
+			double offset = self.at(stop);
+			if (offset < last || offset > 1.0 || !WebCanvas2DReplay.channels(self._numbers, stop + 1)) { return false; }
+			last = offset;
+		}
+		var context = self._context;
+		if (context == null) { return true; }
+		JSRef paint;
+		if (radial) {
+			double x = self.at(geometry);
+			double y = self.at(geometry + 1);
+			paint = context.call("createRadialGradient").number(x).number(y).number(0.0).number(x).number(y).number(self.at(geometry + 2)).object();
+		} else {
+			paint = context.call("createLinearGradient").number(self.at(geometry)).number(self.at(geometry + 1))
+				.number(self.at(geometry + 2)).number(self.at(geometry + 3)).object();
+		}
+		for (int index = 0; index < count; index++) {
+			int stop = stops + index * 5;
+			paint.call("addColorStop").number(self.at(stop)).text(self.color(stop + 1)).run();
+		}
+		context.set("fillStyle", paint);
+		return true;
+	}
+
+	/* One line of text with its top-left corner at (x, y). A browser that
+	 * does not report the font's ascent puts the top of the em box there. */
+	private bool text() {
+		int place = self.take(3);
+		if (place < 0) { return false; }
+		double size = self.at(place + 2);
+		if (size < 8.0 || size > 256.0) { return false; }
+		int weight = self.whole(400, 700);
+		if (weight < 0 || weight % 100 != 0) { return false; }
+		int length = self.whole(0, WEB_CANVAS2D_TEXT_LIMIT);
+		if (length < 0) { return false; }
+		int first = self.take(length);
+		if (first < 0) { return false; }
+		for (int index = first; index < first + length; index++) {
+			double value = self.at(index);
+			if (value < 1.0 || value > 255.0 || value != Math.floorDouble(value)) { return false; }
+		}
+		var context = self._context;
+		if (context == null || length == 0) { return true; }
+		var bytes = Bytes();
+		for (int index = first; index < first + length; index++) { bytes.append((int)self.at(index)); }
+		string line = bytes.toString();
+		double x = self.at(place);
+		double y = self.at(place + 1);
+		context.setText("font", f"{weight} {WebCss.px(size)} system-ui");
+		double ascent = context.call("measureText").text(line).object().number("fontBoundingBoxAscent");
+		if (Math.isFinite(ascent)) {
+			context.setText("textBaseline", "alphabetic");
+			context.call("fillText").text(line).number(x).number(y + ascent).run();
+		} else {
+			context.setText("textBaseline", "top");
+			context.call("fillText").text(line).number(x).number(y).run();
+		}
+		return true;
+	}
+
+	private bool image() {
+		int index = self.whole(0, self._imageCount - 1);
+		if (index < 0) { return false; }
+		int first = self.take(4);
+		if (first < 0) { return false; }
+		double width = self.at(first + 2);
+		double height = self.at(first + 3);
+		if (width < 0.0 || height < 0.0) { return false; }
+		var context = self._context;
+		if (context == null || !(width > 0.0) || !(height > 0.0) || index >= self._images.length) { return true; }
+		context.call("drawImage").ref(self._images.get(index)).number(self.at(first)).number(self.at(first + 1)).number(width).number(height).run();
+		return true;
+	}
+}

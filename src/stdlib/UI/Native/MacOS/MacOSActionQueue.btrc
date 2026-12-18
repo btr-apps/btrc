@@ -268,7 +268,7 @@ class MacOSActionBinding {
 			if (control == null) { CGRect frame = {{0.0, 0.0}, {0.0, 0.0}}; control = NSButton.initWithFrame(self._action, self._scope, frame); }
 			if (control == null) { throw "Cannot create native button"; }
 			self._control = control;
-			self._controlKey = control.btrcObjectIdentity();
+			self._controlKey = (long long)control.hash();
 			control.setTarget(self._action, self._scope);
 		} catch (string error) { self.close(); throw error; }
 	}
@@ -334,7 +334,7 @@ class MacOSActionQueue {
 	public MacOSActionQueue(int capacity = 256, MacOSRunLoopSignal? signal = null) { self._mailbox = MacOSActionMailbox(capacity, signal); }
 
 	private int indexOf(NSButton control) {
-		long long key = control.btrcObjectIdentity();
+		long long key = (long long)control.hash();
 		if (!self._bindingIndex.has(key)) { return -1; }
 		int index = self._bindingIndex.get(key);
 		if (index >= 0 && index < self._bindings.length && self._bindings.get(index).matches(control)) { return index; }

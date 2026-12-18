@@ -1,0 +1,299 @@
+//! What the WebGPU backend says to the browser: the WebGPU names of the
+//! driver's enum values, the browser's usage flags, and the helpers every
+//! part of the backend shares for errors, promises and waits.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import ./GpuBackend.btrc;
+
+// GPUBufferUsage, GPUTextureUsage, GPUShaderStage and GPUMapMode flags.
+const int WEBGPU_BUFFER_MAP_READ = 1;
+const int WEBGPU_BUFFER_COPY_SRC = 4;
+const int WEBGPU_BUFFER_COPY_DST = 8;
+const int WEBGPU_BUFFER_INDEX = 16;
+const int WEBGPU_BUFFER_VERTEX = 32;
+const int WEBGPU_BUFFER_STORAGE = 128;
+const int WEBGPU_BUFFER_INDIRECT = 256;
+const int WEBGPU_BUFFER_QUERY_RESOLVE = 512;
+const int WEBGPU_TEXTURE_COPY_SRC = 1;
+const int WEBGPU_TEXTURE_COPY_DST = 2;
+const int WEBGPU_TEXTURE_BINDING = 4;
+const int WEBGPU_TEXTURE_STORAGE_BINDING = 8;
+const int WEBGPU_TEXTURE_RENDER_ATTACHMENT = 16;
+const int WEBGPU_STAGE_VERTEX = 1;
+const int WEBGPU_STAGE_FRAGMENT = 2;
+const int WEBGPU_STAGE_COMPUTE = 4;
+const int WEBGPU_MAP_READ = 1;
+
+/// The WebGPU strings for driver enum values. Index 0 of each table is the
+/// driver's "none", which has no WebGPU name.
+class WebGpuNames {
+	private class Vector<string>? _formats = null;
+	private class Vector<string>? _views = null;
+	private class Vector<string>? _compares = null;
+	private class Vector<string>? _stencil = null;
+	private class Vector<string>? _vertex = null;
+	private class Vector<string>? _topologies = null;
+	private class Vector<string>? _factors = null;
+	private class Vector<string>? _operations = null;
+	private class Vector<string>? _samples = null;
+	private class Vector<string>? _access = null;
+	private class Vector<string>? _filters = null;
+	private class Vector<string>? _addresses = null;
+
+	private static Vector<string> words(string text) { return text.split(" "); }
+
+	private static string? pick(Vector<string> table, int value) {
+		if (value <= 0 || value >= table.length) { return null; }
+		return table.get(value);
+	}
+
+	/// The texture format, without the device's choice for depth and stencil
+	/// (see `WebGpuDevice.format`).
+	public static string? format(int value) {
+		var table = WebGpuNames._formats;
+		if (table == null) {
+			table = WebGpuNames.words("- r8unorm rg8unorm rgba8unorm rgba8unorm-srgb bgra8unorm bgra8unorm-srgb rgb10a2unorm r16uint r16float rg16float rgba16float r32uint r32sint r32float rg32float rgba32float depth32float depth32float-stencil8");
+			WebGpuNames._formats = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	/// The driver format of a WebGPU format name, or -1.
+	public static int formatOf(string name) {
+		for (int value = 1; value <= GPU_DRIVER_FORMAT_DEPTH32_FLOAT_STENCIL8; value++) {
+			if (WebGpuNames.format(value) == name) { return value; }
+		}
+		return -1;
+	}
+
+	/// The view dimension of a `BtrcGpuTextureDimension`.
+	public static string? viewDimension(int value) {
+		var table = WebGpuNames._views;
+		if (table == null) {
+			table = WebGpuNames.words("- 2d 2d-array 3d 1d 2d-array cube cube-array 2d");
+			WebGpuNames._views = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	public static string? compare(int value) {
+		var table = WebGpuNames._compares;
+		if (table == null) {
+			table = WebGpuNames.words("- never less equal less-equal greater not-equal greater-equal always");
+			WebGpuNames._compares = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	public static string? stencilOperation(int value) {
+		var table = WebGpuNames._stencil;
+		if (table == null) {
+			table = WebGpuNames.words("- keep zero replace increment-clamp decrement-clamp invert increment-wrap decrement-wrap");
+			WebGpuNames._stencil = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	public static string? vertexFormat(int value) {
+		var table = WebGpuNames._vertex;
+		if (table == null) {
+			table = WebGpuNames.words("- float32 float32x2 float32x3 float32x4 sint32 sint32x2 sint32x3 sint32x4 uint32 uint32x2 uint32x3 uint32x4");
+			WebGpuNames._vertex = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	public static string? topology(int value) {
+		var table = WebGpuNames._topologies;
+		if (table == null) {
+			table = WebGpuNames.words("- triangle-list triangle-strip line-list point-list");
+			WebGpuNames._topologies = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	/// The blend factor. Constant alpha factors become the constant color
+	/// factors, as WebGPU has one blend constant.
+	public static string? blendFactor(int value) {
+		var table = WebGpuNames._factors;
+		if (table == null) {
+			table = WebGpuNames.words("- zero one src one-minus-src dst one-minus-dst src-alpha one-minus-src-alpha dst-alpha one-minus-dst-alpha constant one-minus-constant constant one-minus-constant src-alpha-saturated");
+			WebGpuNames._factors = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	public static string? blendOperation(int value) {
+		var table = WebGpuNames._operations;
+		if (table == null) {
+			table = WebGpuNames.words("- add subtract reverse-subtract min max");
+			WebGpuNames._operations = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	/// The sample type of a texture binding: 0 unfilterable float, 1 float,
+	/// 2 sint, 3 uint.
+	public static string sampleType(int value) {
+		var table = WebGpuNames._samples;
+		if (table == null) {
+			table = WebGpuNames.words("unfilterable-float float sint uint");
+			WebGpuNames._samples = table;
+		}
+		return value >= 0 && value < table.length ? table.get(value) : "unfilterable-float";
+	}
+
+	public static string? storageAccess(int value) {
+		var table = WebGpuNames._access;
+		if (table == null) {
+			table = WebGpuNames.words("- read-only write-only read-write");
+			WebGpuNames._access = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	public static string? filter(int value) {
+		var table = WebGpuNames._filters;
+		if (table == null) {
+			table = WebGpuNames.words("- nearest linear");
+			WebGpuNames._filters = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	public static string? addressMode(int value) {
+		var table = WebGpuNames._addresses;
+		if (table == null) {
+			table = WebGpuNames.words("- clamp-to-edge repeat mirror-repeat");
+			WebGpuNames._addresses = table;
+		}
+		return WebGpuNames.pick(table, value);
+	}
+
+	/// Bytes per texel of a color or depth format, 0 for none.
+	public static int texelSize(int format) {
+		if (format == 1) { return 1; }
+		if (format == 2 || format == 8 || format == 9) { return 2; }
+		if (format == 11 || format == 15 || format == 18) { return 8; }
+		if (format == 16) { return 16; }
+		if (format >= 3 && format <= 17) { return 4; }
+		return 0;
+	}
+
+	/// GPUBufferUsage for driver buffer usage bits. Every buffer can be
+	/// copied both ways, which the host mirror needs even for a vertex buffer.
+	public static int bufferUsage(int usage) {
+		int flags = WEBGPU_BUFFER_COPY_SRC | WEBGPU_BUFFER_COPY_DST;
+		if ((usage & GPU_DRIVER_BUFFER_STORAGE) != 0) { flags |= WEBGPU_BUFFER_STORAGE; }
+		if ((usage & GPU_DRIVER_BUFFER_VERTEX) != 0) { flags |= WEBGPU_BUFFER_VERTEX; }
+		if ((usage & GPU_DRIVER_BUFFER_INDEX) != 0) { flags |= WEBGPU_BUFFER_INDEX; }
+		if ((usage & GPU_DRIVER_BUFFER_INDIRECT) != 0) { flags |= WEBGPU_BUFFER_INDIRECT; }
+		return flags;
+	}
+
+	/// GPUTextureUsage for driver texture usage bits.
+	public static int textureUsage(int usage) {
+		int flags = 0;
+		if ((usage & GPU_DRIVER_TEXTURE_SAMPLED) != 0) { flags |= WEBGPU_TEXTURE_BINDING; }
+		if ((usage & GPU_DRIVER_TEXTURE_STORAGE) != 0) { flags |= WEBGPU_TEXTURE_STORAGE_BINDING; }
+		if ((usage & GPU_DRIVER_TEXTURE_RENDER_TARGET) != 0) { flags |= WEBGPU_TEXTURE_RENDER_ATTACHMENT; }
+		if ((usage & GPU_DRIVER_TEXTURE_COPY_SOURCE) != 0) { flags |= WEBGPU_TEXTURE_COPY_SRC; }
+		if ((usage & GPU_DRIVER_TEXTURE_COPY_DESTINATION) != 0) { flags |= WEBGPU_TEXTURE_COPY_DST; }
+		return flags;
+	}
+
+	/// `bytes` rounded up to whole 4-byte words.
+	public static long long wordSize(long long bytes) { return (bytes + 3LL) & ~3LL; }
+
+	/// The first `limit` bytes of `text`, as the C backends' `%.Ns` formats
+	/// keep labels in messages.
+	public static string clip(string text, int limit) {
+		if (text.length <= limit) { return text; }
+		return text.substring(0, limit);
+	}
+
+	/// A shader or binding name for a message: "<unnamed>" when there is none.
+	public static string label(string? name) { return name ?? "<unnamed>"; }
+}
+
+/// A promise's outcome, from `WebGpuAsync.settle`.
+class WebGpuSettled {
+	public bool fulfilled;
+	/// The value or the rejection reason; null for null or undefined.
+	public JSRef? value;
+
+	public WebGpuSettled(bool fulfilled, JSRef? value) {
+		self.fulfilled = fulfilled;
+		self.value = value;
+	}
+}
+
+/// JavaScript errors, promises and waits as the backend uses them.
+class WebGpuAsync {
+	/// The browser's text for a thrown value: its `message` when it has one,
+	/// otherwise `String(value)`.
+	public static string reason(JSRef? error) {
+		if (error == null) { return "undefined"; }
+		var message = error.text("message");
+		if (message != null && !message.isEmpty()) { return message; }
+		return error.asText();
+	}
+
+	/// The driver failure for a GPUError: OUT_OF_MEMORY for a
+	/// GPUOutOfMemoryError, INTERNAL for anything else.
+	public static GpuDriverStatus status(JSRef? error) {
+		var memory = JSRef.global().get("GPUOutOfMemoryError");
+		if (error != null && memory != null && error.instanceOf(memory)) { return GPU_DRIVER_OUT_OF_MEMORY; }
+		return GPU_DRIVER_INTERNAL;
+	}
+
+	/// `Promise.allSettled(promises)`, which never rejects.
+	public static JSRef allSettled(JSRef promises) {
+		return JSRef.global().require("Promise").call("allSettled").ref(promises).object();
+	}
+
+	/// The outcome of one entry of an `allSettled` result.
+	public static WebGpuSettled outcome(JSRef results, int index) {
+		var entry = results.at(index);
+		if (entry == null) { return WebGpuSettled(false, null); }
+		bool fulfilled = entry.text("status") == "fulfilled";
+		return WebGpuSettled(fulfilled, entry.get(fulfilled ? "value" : "reason"));
+	}
+
+	/// Waits for `promise` and returns how it settled, with the rejection
+	/// reason intact. A null promise settles with nothing. Needs Asyncify,
+	/// and throws when called from inside a delivery, which cannot wait.
+	public static WebGpuSettled settle(JSRef? promise) {
+		if (promise == null) { return WebGpuSettled(true, null); }
+		var list = JSRef.newArray();
+		list.setAt(0, promise);
+		var results = JSHost.await(WebGpuAsync.allSettled(list));
+		if (results == null) { return WebGpuSettled(false, null); }
+		return WebGpuAsync.outcome(results, 0);
+	}
+
+	/// Returns to the browser until a delivery wakes the program or
+	/// `milliseconds` pass (forever when negative). False when this runs
+	/// inside a delivery, which cannot wait: the caller treats that as time
+	/// that ran out.
+	public static bool sleep(double milliseconds) {
+		try {
+			JSHost.wait(milliseconds);
+			return true;
+		} catch (string error) {
+			return false;
+		}
+	}
+
+	/// Milliseconds for a driver wait, -1 for no bound.
+	public static double milliseconds(long long nanoseconds) {
+		if (nanoseconds < 0LL) { return -1.0; }
+		return (double)nanoseconds / 1000000.0;
+	}
+
+	/// Calls `destroy()` on a WebGPU object, ignoring anything it throws.
+	public static void destroy(JSRef? object) {
+		if (object != null) { object.call("destroy").tryRun(); }
+	}
+}

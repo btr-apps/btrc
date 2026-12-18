@@ -1,0 +1,484 @@
+//! Windows path rules and handle-relative file operations.
+//!
+//! Paths are UTF-8 strings; lengths are UTF-16 units unless named bytes.
+//! Extended paths are literal. Drive-relative paths and device namespace
+//! aliases are refused before anything is opened. Opens below a held
+//! directory go through NtCreateFile relative to that handle, so a rename
+//! of any ancestor cannot redirect them.
+//!
+//! Status values: 0 success, a positive Win32 code, FILES_INVALID (-1) for
+//! a rejected argument, FILES_UNSUPPORTED (-2) and FILES_WRONG_TYPE (-3).
+
+import LaunchError;
+import WideText;
+import Windows.Kernel;
+import Windows.Security;
+
+enum {
+	FILES_INVALID = -1,
+	FILES_UNSUPPORTED = -2,
+	FILES_WRONG_TYPE = -3,
+	ERROR_NO_MORE = 18,
+	ERROR_BAD_LENGTH = 24,
+	ERROR_EXISTS = 183,
+	ERROR_UNICODE = 1113,
+	ERROR_NOT_REPARSE = 4390,
+	ERROR_BAD_REPARSE = 4392,
+	/// The largest UNICODE_STRING length, in bytes.
+	NAME_BYTES = 0xfff0,
+	DIRECTORY_PAGE = 65536,
+	/// FILE_ID_EXTD_DIR_INFO: name length at 60, 128-bit id at 72, name at 88.
+	DIRECTORY_HEADER = 88,
+	DIRECTORY_ALIGN = 7,
+	REPARSE_PAGE = 16384,
+	TEMPORARY_ATTEMPTS = 128
+};
+
+/// How a relative open treats the object: any kind, a directory or a file.
+enum FileShape { SHAPE_ANY, SHAPE_DIRECTORY, SHAPE_FILE };
+
+/// One relative open: rights, sharing, disposition and shape.
+struct OpenPlan {
+	FileShape shape;
+	uint32_t access;
+	uint32_t share;
+	uint32_t disposition;
+	bool create;
+	bool directory;
+};
+
+class WindowsPaths {
+	class bool separator(char c) { return c == '\\' || c == '/'; }
+
+	class bool letter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
+	private class bool unc(string path, int at) {
+		return path.length >= at + 4 && (path[at] == 'U' || path[at] == 'u') && (path[at + 1] == 'N' || path[at + 1] == 'n')
+			&& (path[at + 2] == 'C' || path[at + 2] == 'c') && path[at + 3] == '\\';
+	}
+
+	/// Bytes of the root: through the drive separator, or both nonempty
+	/// UNC components and the share's separator. 0 when not rooted.
+	class int rootLength(string path) {
+		int length = path.length;
+		int start = 0;
+		bool share = false;
+		if (path.startsWith("\\\\?\\")) {
+			start = 4;
+			if (WindowsPaths.unc(path, 4)) {
+				start = 8;
+				share = true;
+			}
+		} else if (length >= 2 && WindowsPaths.separator(path[0]) && WindowsPaths.separator(path[1])) {
+			if (length > 2 && (path[2] == '.' || path[2] == '?')) { return 0; }
+			start = 2;
+			share = true;
+		}
+		if (!share) {
+			if (length < start + 3 || !WindowsPaths.letter(path[start]) || path[start + 1] != ':' || !WindowsPaths.separator(path[start + 2])) { return 0; }
+			return start + 3;
+		}
+		int index = start;
+		for (int part = 0; part < 2; part++) {
+			int first = index;
+			while (index < length && !WindowsPaths.separator(path[index])) { index++; }
+			if (index == first) { return 0; }
+			if (index < length) { index++; }
+		}
+		return index;
+	}
+
+	private class bool device(string name, int stem) {
+		if (stem != 3 && stem != 4 && stem != 6 && stem != 7) { return false; }
+		var upper = name.substring(0, stem).toUpper();
+		if (stem == 3) { return upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL"; }
+		if (stem == 4) { return upper[3] >= '1' && upper[3] <= '9' && (upper.startsWith("COM") || upper.startsWith("LPT")); }
+		return upper == "CONIN$" || upper == "CONOUT$";
+	}
+
+	/// One leaf: never a stream, a reserved device, a relative component or
+	/// a name that ends in a dot or space; at most 255 four-byte scalars.
+	class bool validComponent(string name) {
+		if (name.isEmpty() || name.length > 255 * 4) { return false; }
+		int stem = 0;
+		for (int i = 0; i < name.length; i++) {
+			var c = name[i];
+			if ((unsigned char)c < 32 || c == (char)127 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*') { return false; }
+			if (i == stem && c != '.') { stem++; }
+		}
+		var last = name[name.length - 1];
+		return last != '.' && last != ' ' && !WindowsPaths.device(name, stem) && WideText.units(name) > 0L;
+	}
+
+	/// 1 for an extended path, 0 for an ordinary one, -1 when refused.
+	class int kind(string path) {
+		if (path.isEmpty() || !WideText.valid(path)) { return -1; }
+		if (path.startsWith("\\\\?\\")) {
+			if (path.length >= 7 && WindowsPaths.letter(path[4]) && path[5] == ':' && path[6] == '\\') { return 1; }
+			return WindowsPaths.unc(path, 4) ? 1 : -1;
+		}
+		if (path.length >= 3 && WindowsPaths.separator(path[0]) && WindowsPaths.separator(path[1]) && (path[2] == '.' || path[2] == '?')) { return -1; }
+		if (path.length >= 2 && WindowsPaths.letter(path[0]) && path[1] == ':' && (path.length == 2 || !WindowsPaths.separator(path[2]))) { return -1; }
+		return 0;
+	}
+
+	/// The absolute form of `path`, extended with `\\?\` when asked.
+	class string? resolve(string path, bool extended) {
+		int pathKind = extended ? WindowsPaths.kind(path) : (path.isEmpty() || !WideText.valid(path) ? -1 : 0);
+		if (pathKind < 0) { return null; }
+		if (pathKind == 1) { return path; }
+		var full = GetFullPathNameW(path);
+		if (full == null || !extended) { return full; }
+		if (full.startsWith("\\\\")) { return "\\\\?\\UNC" + full.substring(1, full.length - 1); }
+		return "\\\\?\\" + full;
+	}
+
+	/// The final path of a handle, without the `\\?\` prefix when the plain
+	/// form names the same object.
+	class string? final(HANDLE handle) {
+		var path = Win32.finalPath(handle);
+		if (path == null) { return null; }
+		if (path.startsWith("\\\\?\\UNC\\")) { return "\\" + path.substring(7, path.length - 7); }
+		if (path.startsWith("\\\\?\\") && path.length >= 7 && path[5] == ':') { return path.substring(4, path.length - 4); }
+		return path;
+	}
+}
+
+/// Pages through a held directory, one validated entry at a time.
+class DirectoryCursor {
+	private HANDLE directory;
+	private Bytes page;
+	private int offset;
+	private bool loaded;
+	private bool started;
+	private bool finished;
+
+	public DirectoryCursor(HANDLE directory) {
+		self.directory = directory;
+		self.page = Bytes.zeros(DIRECTORY_PAGE);
+		self.offset = 0;
+		self.loaded = false;
+		self.started = false;
+		self.finished = false;
+	}
+
+	public void restart() {
+		self.offset = 0;
+		self.loaded = false;
+		self.started = false;
+		self.finished = false;
+	}
+
+	/// The next name and its 128-bit id, skipping `.` and `..`. Null name
+	/// at the end. A nonzero status reports a malformed page or a failure.
+	public (int, string?, Bytes) next() {
+		var empty = Bytes();
+		while (!self.finished) {
+			if (!self.loaded) {
+				self.page.resetZeros();
+				var kind = self.started ? FileIdExtdDirectoryInfo : FileIdExtdDirectoryRestartInfo;
+				if (GetFileInformationByHandleEx(self.directory, kind, self.page.asSpan()) == 0) {
+					var code = Win32.lastError();
+					if (code == (uint32_t)ERROR_NO_MORE) {
+						self.finished = true;
+						return (0, null, empty);
+					}
+					return ((int)code, null, empty);
+				}
+				self.started = true;
+				self.loaded = true;
+				self.offset = 0;
+			}
+			int capacity = self.page.length;
+			if (self.offset > capacity || capacity - self.offset < DIRECTORY_HEADER || (self.offset & DIRECTORY_ALIGN) != 0) { return (ERROR_BAD_LENGTH, null, empty); }
+			int next = (int)self.page.readU32LE(self.offset);
+			int bytes = (int)self.page.readU32LE(self.offset + 60);
+			int room = capacity - self.offset - DIRECTORY_HEADER;
+			if (bytes <= 0 || (bytes & 1) != 0 || bytes > room || (next != 0 && (next < DIRECTORY_HEADER + bytes || next > room || (next & DIRECTORY_ALIGN) != 0))) {
+				return (ERROR_BAD_LENGTH, null, empty);
+			}
+			int start = self.offset + DIRECTORY_HEADER;
+			var units = self.page.asConstSpan().slice((size_t)start, (size_t)bytes).reinterpret<uint16_t>();
+			bool dot = units[0] == (uint16_t)'.' && (units.length == (size_t)1 || (units.length == (size_t)2 && units[1] == (uint16_t)'.'));
+			string? name = null;
+			var id = empty;
+			if (!dot) {
+				name = WideText.decode(units);
+				if (name == null) { return (ERROR_UNICODE, null, empty); }
+				id = self.page.slice(self.offset + 72, self.offset + 88);
+			}
+			self.loaded = next != 0;
+			self.offset += next;
+			if (!dot) { return (0, name, id); }
+		}
+		return (0, null, empty);
+	}
+}
+
+class WindowsFiles {
+	/// NTSTATUS to the shared status values.
+	class int ntStatus(NTSTATUS status) {
+		var value = (uint32_t)status;
+		if (value == 0xC0000056u) { return (int)WIN32_FILE_NOT_FOUND; }
+		if (value == 0xC0000103u || value == 0xC00000BAu) { return FILES_WRONG_TYPE; }
+		var code = (int)RtlNtStatusToDosError(status);
+		return code == 0 ? (int)WIN32_INVALID_FUNCTION : code;
+	}
+
+	/// Opens `name` below `parent`, never following a reparse point. A
+	/// create gets a private descriptor. Returns (status, handle).
+	class (int, HANDLE?) openAt(HANDLE parent, string name, OpenPlan plan) {
+		if (!WindowsPaths.validComponent(name)) { return (FILES_INVALID, null); }
+		var units = WideText.units(name);
+		if (units < 0L || units * 2L > (long)NAME_BYTES) { return (FILES_INVALID, null); }
+		Bytes? descriptor = null;
+		if (plan.create) {
+			descriptor = PrivateObjects.descriptor(plan.directory);
+			if (descriptor == null) { return ((int)Win32.lastError(), null); }
+		}
+		uint32_t options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT;
+		if (plan.shape == SHAPE_DIRECTORY) { options |= FILE_DIRECTORY_FILE; }
+		if (plan.shape == SHAPE_FILE) { options |= FILE_NON_DIRECTORY_FILE; }
+		var attributes = OBJECT_ATTRIBUTESInput();
+		attributes.RootDirectory = parent;
+		attributes.ObjectName = name;
+		attributes.Attributes = OBJ_CASE_INSENSITIVE;
+		attributes.SecurityDescriptor = descriptor;
+		var result = NtCreateFile(plan.access | SYNCHRONIZE | FILE_READ_ATTRIBUTES | READ_CONTROL, attributes, null,
+			FILE_ATTRIBUTE_NORMAL, plan.share, plan.disposition, options, null);
+		if (result.0 != 0) { return (WindowsFiles.ntStatus(result.0), null); }
+		return (0, result.1);
+	}
+
+	/// Opens an absolute path without following its final reparse point.
+	class (int, HANDLE?) openPath(string path, uint32_t access, uint32_t share, uint32_t disposition, bool directory) {
+		var wide = WindowsPaths.resolve(path, true);
+		if (wide == null) { return (FILES_INVALID, null); }
+		uint32_t flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+		var handle = Win32.openPath(wide, access, share, disposition, flags, directory ? PrivateObjects.attributes(true) : null);
+		if (handle != null) { return (0, handle); }
+		var code = Win32.lastError();
+		// A file pending deletion reports ACCESS_DENIED; the NT status says why.
+		if (code == (uint32_t)WIN32_ACCESS_DENIED && (uint32_t)RtlGetLastNtStatus() == 0xC0000056u) { code = (uint32_t)WIN32_FILE_NOT_FOUND; }
+		return ((int)code, null);
+	}
+
+	/// Whether the volume of `handle` supports POSIX unlink and rename.
+	class (int, bool) posixSupported(HANDLE handle) {
+		var info = GetVolumeInformationByHandleW(handle);
+		if (info.0 == 0) { return ((int)Win32.lastError(), false); }
+		return (0, (info.1 & FILE_SUPPORTS_POSIX_UNLINK_RENAME) != 0u);
+	}
+
+	/// Unlinks the name now, keeping the object for open handles.
+	class int deletePosix(HANDLE handle, bool ignoreReadOnly) {
+		var info = Bytes.zeros(4);
+		uint32_t flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS;
+		if (ignoreReadOnly) { flags |= FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE; }
+		info.set(0, (uint8_t)(flags & 0xffu));
+		info.set(1, (uint8_t)((flags >> 8) & 0xffu));
+		return SetFileInformationByHandle(handle, FileDispositionInfoEx, info.asConstSpan()) != 0 ? 0 : (int)Win32.lastError();
+	}
+
+	private class int clearReadOnly(HANDLE handle) {
+		var basic = Bytes.zeros(FILE_BASIC_BYTES);
+		if (GetFileInformationByHandleEx(handle, FileBasicInfo, basic.asSpan()) == 0) { return (int)Win32.lastError(); }
+		var attributes = basic.readU32LE(32) & ~FILE_ATTRIBUTE_READONLY;
+		if (attributes == 0u) { attributes = FILE_ATTRIBUTE_NORMAL; }
+		var update = Bytes.zeros(FILE_BASIC_BYTES);
+		update.set(32, (uint8_t)(attributes & 0xffu));
+		update.set(33, (uint8_t)((attributes >> 8) & 0xffu));
+		update.set(34, (uint8_t)((attributes >> 16) & 0xffu));
+		update.set(35, (uint8_t)((attributes >> 24) & 0xffu));
+		return SetFileInformationByHandle(handle, FileBasicInfo, update.asConstSpan()) != 0 ? 0 : (int)Win32.lastError();
+	}
+
+	/// POSIX delete, or the legacy disposition on volumes without it. A
+	/// different error is never retried under weaker semantics, and
+	/// read-only is cleared only when the caller opted in.
+	class int delete(HANDLE handle, bool ignoreReadOnly) {
+		var status = WindowsFiles.deletePosix(handle, ignoreReadOnly);
+		if (!WindowsFiles.weakerAllowed(status)) { return status; }
+		if (ignoreReadOnly) {
+			status = WindowsFiles.clearReadOnly(handle);
+			if (status != 0) { return status; }
+		}
+		var legacy = Bytes.zeros(4);
+		legacy.set(0, (uint8_t)1);
+		return SetFileInformationByHandle(handle, FileDispositionInfo, legacy.asConstSpan()) != 0 ? 0 : (int)Win32.lastError();
+	}
+
+	class bool weakerAllowed(int status) {
+		return status == (int)WIN32_INVALID_PARAMETER || status == (int)WIN32_NOT_SUPPORTED || status == (int)WIN32_INVALID_FUNCTION;
+	}
+
+	/// Renames `handle` to `name` inside the held `directory`, with POSIX
+	/// semantics when the volume has them.
+	class int renameAt(HANDLE handle, HANDLE directory, string name, bool replace) {
+		if (!WindowsPaths.validComponent(name)) { return FILES_INVALID; }
+		var record = WindowsFiles.renameRecord(directory, name, replace, true);
+		var status = NtSetInformationFile(handle, record.asConstSpan(), FileRenameInformationEx);
+		var value = (uint32_t)status.0;
+		// INVALID_INFO_CLASS, INVALID_PARAMETER, NOT_SUPPORTED: an older volume.
+		if (value == 0xC0000003u || value == 0xC000000Du || value == 0xC00000BBu) {
+			record = WindowsFiles.renameRecord(directory, name, replace, false);
+			status = NtSetInformationFile(handle, record.asConstSpan(), FileRenameInformation);
+		}
+		return status.0 == 0 ? 0 : WindowsFiles.ntStatus(status.0);
+	}
+
+	/// FILE_RENAME_INFORMATION: flags or ReplaceIfExists at 0, the root at 8,
+	/// the name length at 16 and the name at 20.
+	private class Bytes renameRecord(HANDLE directory, string name, bool replace, bool extended) {
+		var units = WideBuffer();
+		WideText.append(units, name);
+		var record = Bytes.zeros(20);
+		uint32_t flags = extended ? (FILE_RENAME_FLAG_POSIX_SEMANTICS | (replace ? FILE_RENAME_FLAG_REPLACE_IF_EXISTS : 0u)) : (replace ? 1u : 0u);
+		record.set(0, (uint8_t)(flags & 0xffu));
+		record.set(1, (uint8_t)((flags >> 8) & 0xffu));
+		var root = (uint64_t)HandleToULong(directory);
+		for (int i = 0; i < 8; i++) { record.set(8 + i, (uint8_t)((root >> (uint64_t)(i * 8)) & 0xffULL)); }
+		var bytes = (uint32_t)(units.length * 2);
+		for (int i = 0; i < 4; i++) { record.set(16 + i, (uint8_t)((bytes >> (uint32_t)(i * 8)) & 0xffu)); }
+		record.appendSpan(units.units().asBytes());
+		record.appendU16LE((uint16_t)0);
+		units.wipe();
+		return record;
+	}
+
+	/// Locks or unlocks the whole file. Without `wait`, fails at once.
+	class int lock(HANDLE handle, bool wait) {
+		uint32_t flags = LOCKFILE_EXCLUSIVE_LOCK | (wait ? 0u : LOCKFILE_FAIL_IMMEDIATELY);
+		var overlapped = OVERLAPPEDInput();
+		return LockFileEx(handle, flags, (DWORD)0, (DWORD)0xffffffffu, (DWORD)0xffffffffu, overlapped) != 0 ? 0 : (int)Win32.lastError();
+	}
+
+	class int unlock(HANDLE handle) {
+		var overlapped = OVERLAPPEDInput();
+		return UnlockFileEx(handle, (DWORD)0, (DWORD)0xffffffffu, (DWORD)0xffffffffu, overlapped) != 0 ? 0 : (int)Win32.lastError();
+	}
+
+	/// The long form of the temporary directory, without trailing slashes.
+	class string? temporaryRoot() {
+		var short = GetTempPathW();
+		if (short == null) { return null; }
+		var path = GetLongPathNameW(short) ?? short;
+		while (path.length > 3 && WindowsPaths.separator(path[path.length - 1])) { path = path.substring(0, path.length - 1); }
+		return path;
+	}
+
+	/// Creates a private directory from a pattern ending in six X's, never
+	/// reusing an existing entry, and returns its final path.
+	class (int, string?) reserveTemporary(string pattern) {
+		int length = pattern.length;
+		if (length < 6 || pattern.substring(length - 6, 6) != "XXXXXX") { return (FILES_INVALID, null); }
+		int leaf = length;
+		while (leaf > 0 && !WindowsPaths.separator(pattern[leaf - 1])) { leaf--; }
+		if (!WindowsPaths.validComponent(pattern.substring(leaf, length - leaf))) { return (FILES_INVALID, null); }
+		var attributes = PrivateObjects.attributes(true);
+		if (attributes == null) { return ((int)Win32.lastError(), null); }
+		var seed = Bytes.zeros(8);
+		if (BCryptGenRandom(null, seed.asSpan(), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) { return ((int)WIN32_NOT_ENOUGH_MEMORY, null); }
+		var state = seed.readU64LE(0);
+		var prefix = pattern.substring(0, length - 6);
+		int status = ERROR_EXISTS;
+		string candidate = pattern;
+		for (int attempt = 0; attempt < TEMPORARY_ATTEMPTS && status == ERROR_EXISTS; attempt++) {
+			var suffix = StringBuilder();
+			for (int i = 0; i < 6; i++) {
+				state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+				int digit = (int)((state >> 33ULL) % 36ULL);
+				suffix.append(digit < 26 ? (char)('a' + digit) : (char)('0' + digit - 26));
+			}
+			candidate = prefix + suffix.toString();
+			var wide = WindowsPaths.resolve(candidate, true);
+			if (wide == null) { return (FILES_INVALID, null); }
+			status = CreateDirectoryW(wide, attributes) != 0 ? 0 : (int)Win32.lastError();
+		}
+		if (status != 0) { return (status, null); }
+		var opened = WindowsFiles.openPath(candidate, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, false);
+		string? path = null;
+		if (opened.0 == 0) {
+			path = WindowsPaths.final(opened.1);
+			Win32.release(opened.1);
+			if (path == null) { status = (int)Win32.lastError(); }
+		} else {
+			status = opened.0;
+		}
+		if (status != 0) {
+			var wide = WindowsPaths.resolve(candidate, true);
+			if (wide != null) { RemoveDirectoryW(wide); }
+		}
+		return (status, path);
+	}
+
+	/// Creates a symbolic link. A relative target is checked beside the new
+	/// link only to choose the directory flag; the stored text is unchanged.
+	class int symlink(string target, string link) {
+		if (target.isEmpty() || !WideText.valid(target)) { return FILES_INVALID; }
+		var text = target.replace("/", "\\");
+		var name = WindowsPaths.resolve(link, true);
+		if (name == null) { return FILES_INVALID; }
+		string probe = text;
+		if (!(WindowsPaths.separator(text[0]) || (text.length >= 3 && WindowsPaths.letter(text[0]) && text[1] == ':' && WindowsPaths.separator(text[2])))) {
+			int parent = name.length;
+			while (parent > 0 && !WindowsPaths.separator(name[parent - 1])) { parent--; }
+			probe = name.substring(0, parent) + text;
+		}
+		var attributes = GetFileAttributesW(probe);
+		bool directory = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+		uint32_t flags = directory ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0u;
+		if (CreateSymbolicLinkW(name, text, flags | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE) != 0) { return 0; }
+		var code = Win32.lastError();
+		if (code != (uint32_t)WIN32_INVALID_PARAMETER) { return (int)code; }
+		return CreateSymbolicLinkW(name, text, flags) != 0 ? 0 : (int)Win32.lastError();
+	}
+
+	/// The target of a symbolic link or mount point. The print name is
+	/// preferred; only a substitute name loses its NT `\??\` prefix.
+	class (int, string?) readLink(string path) {
+		var opened = WindowsFiles.openPath(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, false);
+		if (opened.0 != 0) { return (opened.0, null); }
+		var data = Bytes.zeros(REPARSE_PAGE);
+		var result = DeviceIoControl(opened.1, FSCTL_GET_REPARSE_POINT, Span<const uint8_t>(), data.asSpan(), null);
+		var code = result.0 != 0 ? 0u : Win32.lastError();
+		Win32.release(opened.1);
+		if (code == (uint32_t)ERROR_NOT_REPARSE) { return (FILES_WRONG_TYPE, null); }
+		if (code != 0u) { return ((int)code, null); }
+		int received = (int)result.1;
+		if (received < 8) { return (ERROR_BAD_REPARSE, null); }
+		var tag = data.readU32LE(0);
+		int names = tag == IO_REPARSE_TAG_SYMLINK ? 20 : (tag == IO_REPARSE_TAG_MOUNT_POINT ? 16 : 0);
+		if (names == 0) { return (FILES_WRONG_TYPE, null); }
+		if (received < names) { return (ERROR_BAD_REPARSE, null); }
+		int substituteOffset = (int)data.readU16LE(8);
+		int substituteLength = (int)data.readU16LE(10);
+		int printOffset = (int)data.readU16LE(12);
+		int printLength = (int)data.readU16LE(14);
+		bool substitute = printLength == 0;
+		int start = names + (substitute ? substituteOffset : printOffset);
+		int length = substitute ? substituteLength : printLength;
+		if (start > received || length > received - start || (length & 1) != 0) { return (ERROR_BAD_REPARSE, null); }
+		// Copy before reading units: byte offsets can be unaligned.
+		var copy = data.slice(start, start + length);
+		var text = length == 0 ? "" : WideText.decode(copy.asConstSpan().reinterpret<uint16_t>());
+		if (text == null) { return (ERROR_UNICODE, null); }
+		if (substitute && text.startsWith("\\??\\")) { text = text.substring(4, text.length - 4); }
+		return (0, text);
+	}
+
+	/// The system message for a Win32 code, or "Windows error <code>".
+	class string message(int code) {
+		var text = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, null, (DWORD)code, (DWORD)0);
+		if (text != null) {
+			int length = text.length;
+			while (length > 0) {
+				var c = text[length - 1];
+				if (c != '\r' && c != '\n' && c != ' ' && c != '.') { break; }
+				length--;
+			}
+			if (length > 0) { return text.substring(0, length); }
+		}
+		return f"Windows error {code}";
+	}
+}

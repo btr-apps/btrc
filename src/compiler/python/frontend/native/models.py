@@ -546,6 +546,115 @@ class NativeSpanProjection:
     is_void_pointer: bool
     is_const: bool
     nonnull_data: bool = False
+    # span-parameters and byte-span-parameters throw when the count does not
+    # fit the C length type; the older spans key and realtime calls abort.
+    overflow_throws: bool = False
+
+
+@dataclass(frozen=True)
+class NativeTextParameter:
+    """A NUL-terminated C string parameter projected as a BTRC ``string``.
+
+    Narrow text is UTF-8 and passes the string's own bytes after an embedded
+    NUL check. Wide text is UTF-16, converted into call-scoped scratch: a
+    512-unit stack buffer, with heap storage for longer text except on a
+    realtime call, which traps instead.
+    """
+
+    parameter_index: int
+    wide: bool = False
+    nullable: bool = False
+
+
+@dataclass(frozen=True)
+class NativeOutputParameter:
+    """A ``T*`` out-parameter whose value joins the call's result.
+
+    ``value_type`` is the BTRC type of the pointee; ``resource`` names a
+    declared resource the call hands over, which the result adopts.
+    """
+
+    parameter_index: int
+    value_type: ast.TypeExpr
+    resource: str = ""
+    is_record: bool = False
+
+
+@dataclass(frozen=True)
+class NativeTextOutput:
+    """A caller buffer and capacity the call fills with text, returned as a ``string``.
+
+    ``length`` is ``"return"`` (the C return reports the length), ``"nul"``
+    (the text ends at its terminator) or ``"parameter"`` (``length_index``
+    names an integer out-parameter, which is the capacity itself when
+    ``capacity_in_out``). With ``grow`` the call is retried with the larger of
+    the reported length plus one and twice the capacity while it reports a
+    length that does not fit.
+    """
+
+    buffer_index: int
+    capacity_index: int
+    wide: bool
+    capacity_type: ast.TypeExpr
+    length: str
+    length_index: int = -1
+    length_type: ast.TypeExpr | None = None
+    capacity_in_out: bool = False
+    grow: bool = False
+
+
+@dataclass(frozen=True)
+class NativeStatusProjection:
+    """How a status-returning call reports failure and what the projection does with it.
+
+    ``messages`` is ``"strerror"`` or ``"format-message"`` (Windows targets),
+    the formatter for system codes that ``error = "return"`` carries.
+    """
+
+    success: str
+    error: str
+    failure: str
+    messages: str = "strerror"
+
+
+@dataclass(frozen=True)
+class NativeSafeProjection:
+    """The safe C projections of one function call.
+
+    Text parameters become strings; output parameters and the text output
+    join the result after the C return when ``keeps_return``; the status
+    decides whether the call throws ``PlatformError`` or yields an optional.
+    """
+
+    text_parameters: tuple[NativeTextParameter, ...] = ()
+    outputs: tuple[NativeOutputParameter, ...] = ()
+    text_output: NativeTextOutput | None = None
+    status: NativeStatusProjection | None = None
+    keeps_return: bool = True
+    returns_owned: bool = False
+    # The C return as a BTRC type (None for void) and the native parameter
+    # names, which the adapter's locals and messages use.
+    return_type: ast.TypeExpr | None = None
+    return_is_record: bool = False
+    parameter_names: tuple[str, ...] = ()
+
+    @property
+    def hidden(self) -> frozenset[int]:
+        """Native positions the BTRC signature omits."""
+        positions = {output.parameter_index for output in self.outputs}
+        if self.text_output is not None:
+            positions.update((self.text_output.buffer_index, self.text_output.capacity_index))
+            if self.text_output.length_index >= 0:
+                positions.add(self.text_output.length_index)
+        return frozenset(positions)
+
+    @property
+    def result_positions(self) -> tuple[int, ...]:
+        """The native positions whose values follow the kept return, in parameter order."""
+        positions = [output.parameter_index for output in self.outputs]
+        if self.text_output is not None:
+            positions.append(self.text_output.buffer_index)
+        return tuple(sorted(positions))
 
 
 @dataclass(frozen=True)
@@ -602,6 +711,7 @@ class NativeCallContract:
     span_parameters: tuple[NativeSpanProjection, ...] = ()
     native_callee: str = ""
     vtable_call: NativeVtableCall | None = None
+    safe_projection: NativeSafeProjection | None = None
 
     @staticmethod
     def toll_free_class(resource: str) -> str:
@@ -618,6 +728,7 @@ class NativeCallContract:
             or self.owned_output
             or self.copied_result
             or self.record_snapshot
+            or (self.safe_projection is not None and self.safe_projection.returns_owned)
             or (self.cxx_method and self.cxx_method.factory_result)
             or any(callback.one_shot for callback in self.callbacks)
             or any(getattr(callback, "realtime", None) is not None for callback in self.callbacks)
@@ -646,6 +757,7 @@ class NativeCallContract:
             or self.span_parameters
             or bool(self.native_callee)
             or self.vtable_call is not None
+            or self.safe_projection is not None
             else name
         )
 

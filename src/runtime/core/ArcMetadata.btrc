@@ -1,42 +1,188 @@
-//! Read-only ARC policy. The target samples atomic fields and owns the
-//! lifetime of the immutable interface table supplied by the compiler.
+//! The managed object header and the descriptor projection every ARC path
+//! reads. Objects are ObjectRef values, descriptors are TypeRef values and
+//! interface tables are opaque InterfaceTable values, so nothing here
+//! handles an address.
 
-struct BtrcInterfaceEntry {
-	const char* name;
-	const void* methods;
+// Lifecycle states stored in BtrcArcHeader.state.
+enum {
+	ARC_LIVE = 1,
+	ARC_QUEUED = 2,
+	ARC_DESTROYING = 3
 };
 
-// Both compilers initialize these fields in order. A fallback descriptor
-// can live on the caller's stack. Never save its address in a suspended graph.
-struct BtrcArcType {
-	CFunction<void, void*, CFunction<void, volatile void*,
-		CFunction<void*, volatile void*, void*, void*, int>, const struct BtrcArcType*, void*>, void*> visit;
-	CFunction<void, void*> destroy;
-	CFunction<void, void*> hook;
-	CFunction<int, CFunction<void, void*>, void*, char*, size_t> guard;
-	CFunction<void, const char*> raise;
-	const struct BtrcInterfaceEntry* interfaces;
-	size_t interface_count;
+// pin_lock packs the per-object edge lock into bit 15 and the number of
+// active witness-walk pins into bits 0 to 14.
+enum {
+	ARC_OBJECT_LOCK_BIT = 0x8000,
+	ARC_PIN_MASK = 0x7FFF
 };
 
+// The low two bits of bias_owner. The rest of the word holds the owning
+// thread id, so (tid << 2) | state names one owner in one state.
+enum {
+	BIAS_UNCLAIMED = 0,
+	BIAS_OWNED = 1,
+	BIAS_MERGING = 2,
+	BIAS_CLAIMING = 3,
+	BIAS_STATE_MASK = 3
+};
+
+// The shared tag ends in the same two bits as BIAS_MERGING. Compare a tag
+// with bias_shared() before decoding its state bits.
 @noThrow
-const struct BtrcArcType* arc_type_of(void* object, const struct BtrcArcType* fallback);
+uint32_t bias_shared() {
+	return 0xFFFFFFFEu;
+}
 
 @noThrow
-int strcmp(const char* left, const char* right);
+uint32_t bias_tag(uint32_t tid, uint32_t state) {
+	return (tid << 2u) | state;
+}
 
 @noThrow
-const void* interface_lookup(const struct BtrcInterfaceEntry* entries, size_t count, const char* name) {
-	size_t first = 0;
-	size_t last = count;
+uint32_t bias_state(uint32_t tag) {
+	return tag & (uint32_t)BIAS_STATE_MASK;
+}
+
+@noThrow
+uint32_t bias_tid(uint32_t tag) {
+	return tag >> 2u;
+}
+
+// The first member of every managed object. Both compilers write rc,
+// edge_rc, live_witness, type, incoming, deferred_next, suppress_hook and
+// state by name before user constructor code runs, so the field names and
+// the 64-byte layout are ABI. The record is pinned: it is reached in place
+// through ObjectRef.header and is never copied, passed or returned.
+//
+// live_witness holds the identity of one current incoming-edge owner, or
+// the object's own identity as a full-snapshot sentinel, or zero.
+// incoming is an opaque word naming the object's incoming-owner list. It
+// is guarded by the object lock, and only the witness code reads it. bias_queued is guarded by the object lock and is
+// 1 while the object holds a +1 pin in its owner's merge queue. biased_rc
+// is the owner thread's private strong count, read and written relaxed by
+// the live owner. live_epoch is the collector epoch that last proved the
+// object live.
+@pinned
+struct BtrcArcHeader {
+	Atomic<int> rc;
+	Atomic<int> edge_rc;
+	Atomic<uintptr_t> live_witness;
+	TypeRef? type;
+	uintptr_t incoming;
+	ObjectRef? deferred_next;
+	uint8_t suppress_hook;
+	Atomic<uint8_t> in_suspects;
+	Atomic<uint16_t> pin_lock;
+	Atomic<int> state;
+	Atomic<uint8_t> witness_root;
+	uint8_t bias_queued;
+	Atomic<uint16_t> biased_rc;
+	Atomic<uint32_t> bias_owner;
+	Atomic<uint64_t> live_epoch;
+};
+
+// Build variants. The native residue answers these with constants, so
+// the C compiler folds every branch on them and a single-threaded build
+// keeps none of the threaded paths.
+@noThrow
+bool arc_threaded();
+@noThrow
+bool arc_biased();
+@noThrow
+bool arc_batch();
+@noThrow
+bool arc_checks();
+
+@noThrow
+void runtime_fatal(string message);
+@noThrow
+void runtime_fatal_detail(string prefix, string detail);
+
+// The owner's phase, or zero for a shared or unbiased object. The shared
+// sentinel is excluded first because its low bits read as merging.
+@noThrow
+uint32_t arc_bias_phase(ObjectRef object) {
+	if (!arc_biased()) { return 0u; }
+	uint32_t owner = object.header.bias_owner.load(MemoryOrder.ACQUIRE);
+	return owner == bias_shared() ? 0u : bias_state(owner);
+}
+
+// Single-threaded builds never race on a header word. A relaxed load and
+// store compile to the plain read-modify-write the old int fields used.
+@noThrow
+int arc_count_add(ObjectRef object, int change) {
+	if (!arc_threaded()) {
+		int next = object.header.rc.load(MemoryOrder.RELAXED) + change;
+		object.header.rc.store(next, MemoryOrder.RELAXED);
+		return next - change;
+	}
+	return object.header.rc.fetchAdd(change, MemoryOrder.ACQ_REL);
+}
+
+@noThrow
+int arc_edges_add(ObjectRef object, int change) {
+	if (!arc_threaded()) {
+		int next = object.header.edge_rc.load(MemoryOrder.RELAXED) + change;
+		object.header.edge_rc.store(next, MemoryOrder.RELAXED);
+		return next - change;
+	}
+	return object.header.edge_rc.fetchAdd(change, MemoryOrder.ACQ_REL);
+}
+
+// The header's own descriptor wins. The fallback is a caller's copy and
+// may live on its stack, so no caller stores the result of this function
+// past the call that supplied the fallback.
+@noThrow
+TypeRef? arc_type_of(ObjectRef? object, TypeRef? fallback) {
+	if (object == null) { return fallback; }
+	return object.header.type ?? fallback;
+}
+
+// Byte order, matching the order the compilers sort interface tables in.
+@noThrow
+int interface_compare(string left, string right) {
+	int i = 0;
+	while (left[i] != '\0' && right[i] != '\0') {
+		uint8_t leftByte = (uint8_t)left[i];
+		uint8_t rightByte = (uint8_t)right[i];
+		if (leftByte != rightByte) { return leftByte < rightByte ? -1 : 1; }
+		i++;
+	}
+	if (left[i] == right[i]) { return 0; }
+	return left[i] == '\0' ? -1 : 1;
+}
+
+@noThrow
+InterfaceTable? interface_lookup(TypeRef type, string name) {
+	size_t first = (size_t)0;
+	size_t last = type.interfaceCount;
 	while (first < last) {
 		size_t middle = first + ((last - first) >> (size_t)1);
-		int order = strcmp(entries[middle].name, name);
-		if (order == 0) { return entries[middle].methods; }
+		int order = interface_compare(type.interfaceName(middle), name);
+		if (order == 0) { return type.interfaceMethods(middle); }
 		if (order < 0) { first = middle + (size_t)1; }
 		else { last = middle; }
 	}
-	return (const void*)0;
+	return null;
+}
+
+@noThrow
+InterfaceTable? interface_try_methods(ObjectRef? object, string name) {
+	TypeRef? type = arc_type_of(object, null);
+	if (type == null) { return null; }
+	return interface_lookup(type, name);
+}
+
+// A receiver that does not implement the interface is a compiler bug,
+// not a recoverable error.
+@noThrow
+InterfaceTable interface_methods(ObjectRef? object, string name) {
+	InterfaceTable? methods = interface_try_methods(object, name);
+	if (methods == null) {
+		runtime_fatal_detail("btrc: invalid interface receiver for ", name);
+	}
+	return methods;
 }
 
 // A merge can temporarily leave live references in the owner's bias.
@@ -53,30 +199,51 @@ bool arc_header_valid(bool live, bool queued, bool destroying, int references, i
 	return queued || (destroying && !deferred && !suppressed);
 }
 
+// Header checks run only in sanitizer and ARC diagnostic builds. A
+// descriptor with a hook must also carry its guard and raise callbacks.
 @noThrow
-const void* interface_try_methods(void* object, const char* name) {
-	const struct BtrcArcType* type = arc_type_of(object, null);
-	if (type == null) { return null; }
-	return interface_lookup(type->interfaces, type->interface_count, name);
+void arc_check_header(ObjectRef? object, bool locked) {
+	if (!arc_checks() || object == null) { return; }
+	int state = object.header.state.load(MemoryOrder.ACQUIRE);
+	bool live = state == ARC_LIVE;
+	bool destroying = state == ARC_DESTROYING;
+	TypeRef? type = object.header.type;
+	int references = object.header.rc.load(MemoryOrder.ACQUIRE);
+	int edges = object.header.edge_rc.load(MemoryOrder.ACQUIRE);
+	bool merging = arc_bias_phase(object) == (uint32_t)BIAS_MERGING;
+	bool linked = locked && !live && (object.header.incoming != (uintptr_t)0
+		|| object.header.live_witness.load(MemoryOrder.RELAXED) != (uintptr_t)0);
+	bool deferred = (live || destroying) && object.header.deferred_next != null;
+	bool suppressed = destroying && object.header.suppress_hook != (uint8_t)0;
+	bool valid = arc_header_valid(live, state == ARC_QUEUED, destroying, references, edges,
+		merging, locked, deferred, linked, suppressed);
+	if (!valid || type == null || (type.hook != null && (type.guard == null || type.raise == null))) {
+		runtime_fatal("btrc: invalid ARC header");
+	}
 }
 
-// A leaf has a destructor but does not supply an edge visitor. It can
-// finish a traversal, but cannot start one as a cycle suspect.
 @noThrow
-const void* cycle_trace_descriptor(void* object, const void* fallback, int requireVisit) {
-	const struct BtrcArcType* type = arc_type_of(object, (const struct BtrcArcType*)fallback);
-	if (type == null || type->destroy == null) { return null; }
-	if (requireVisit != 0 && type->visit == null) { return null; }
+void arc_validate(ObjectRef? object) {
+	arc_check_header(object, true);
+}
+
+@noThrow
+void arc_validate_unlocked(ObjectRef? object) {
+	arc_check_header(object, false);
+}
+
+// A leaf has a destructor but no edge visitor. It can finish a traversal
+// but cannot start one as a cycle suspect.
+@noThrow
+TypeRef? cycle_trace_descriptor(ObjectRef object, TypeRef? fallback, bool requireVisit) {
+	TypeRef? type = arc_type_of(object, fallback);
+	if (type == null) { return null; }
+	if (requireVisit && type.isLeaf) { return null; }
 	return type;
 }
 
 @noThrow
-int cycle_locked_visiting(const void* descriptor) {
-	const struct BtrcArcType* type = (const struct BtrcArcType*)descriptor;
-	return type != null && type->visit != null ? 1 : 0;
-}
-
-@noThrow
-int cycle_visits_edges(void* object) {
-	return cycle_locked_visiting(arc_type_of(object, null));
+bool cycle_visits_edges(ObjectRef object) {
+	TypeRef? type = object.header.type;
+	return type != null && !type.isLeaf;
 }

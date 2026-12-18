@@ -1,0 +1,513 @@
+//! Frame pacing, hitch and input telemetry for the web provider. The page
+//! owns the animation clock: display frames report their intervals here,
+//! GPU canvases report acquire, present and execution times, and the event
+//! queue counts input. The snapshot JSON matches the native shim's, field
+//! for field, so the same harnesses read both.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.System.FileSystem;
+import Library.UI.Native.DriverBridge;
+
+/// How many samples each timing ring keeps.
+const int WEB_TIMING_CAPACITY = 2048;
+
+/// How many hitch samples the snapshot keeps.
+const int WEB_HITCH_SAMPLES = 16;
+
+/// A bounded ring of millisecond timings. Order does not matter to the
+/// summaries, so the ring overwrites the oldest sample once full.
+class WebTimingRing {
+	public Vector<double> samples = [];
+	public int count = 0;
+	public int cursor = 0;
+
+	public WebTimingRing() {
+		for (int index = 0; index < WEB_TIMING_CAPACITY; index++) { self.samples.push(0.0); }
+	}
+
+	public void add(double ms) {
+		self.samples.set(self.cursor, ms);
+		self.cursor++;
+		if (self.cursor == WEB_TIMING_CAPACITY) { self.cursor = 0; }
+		if (self.count < WEB_TIMING_CAPACITY) { self.count++; }
+	}
+
+	public void clear() {
+		self.count = 0;
+		self.cursor = 0;
+	}
+}
+
+/// Percentiles and frame rates of one ring, read at snapshot time.
+class WebTimingStats {
+	public double p50 = 0.0;
+	public double p95 = 0.0;
+	public double p99 = 0.0;
+	public double maximum = 0.0;
+	public double fps = 0.0;
+	public double low1 = 0.0;
+	public double low01 = 0.0;
+
+	public WebTimingStats() {}
+
+	/// Summarizes `ring`, sorting a copy in `scratch`. Ranks are nearest
+	/// rank in integer arithmetic, so a full bucket ends at its last sample.
+	public void summarize(WebTimingRing ring, Vector<double> scratch, bool pacing) {
+		self.p50 = 0.0;
+		self.p95 = 0.0;
+		self.p99 = 0.0;
+		self.maximum = 0.0;
+		self.fps = 0.0;
+		self.low1 = 0.0;
+		self.low01 = 0.0;
+		int count = ring.count;
+		if (count == 0) { return; }
+		double sum = 0.0;
+		for (int index = 0; index < count; index++) {
+			double value = ring.samples.get(index);
+			scratch.set(index, value);
+			sum += value;
+		}
+		WebTimingStats.heapSort(scratch, count);
+		self.maximum = scratch.get(count - 1);
+		self.p95 = scratch.get((count * 95 - 1) / 100);
+		if (!pacing) { return; }
+		self.p50 = scratch.get((count - 1) / 2);
+		self.p99 = scratch.get((count * 99 - 1) / 100);
+		self.fps = WebTimingStats.meanFps(sum, count);
+		self.low1 = WebTimingStats.tailFps(scratch, count, (count - 1) / 100 + 1);
+		self.low01 = WebTimingStats.tailFps(scratch, count, (count - 1) / 1000 + 1);
+	}
+
+	private static double meanFps(double sum, int count) {
+		double mean = sum / (double)count;
+		return mean > 0.000001 ? 1000.0 / mean : 0.0;
+	}
+
+	private static double tailFps(Vector<double> sorted, int count, int tail) {
+		double sum = 0.0;
+		for (int index = count - tail; index < count; index++) { sum += sorted.get(index); }
+		return WebTimingStats.meanFps(sum, tail);
+	}
+
+	/* A max heap sorts the copy in place without scratch storage. */
+	private static void heapSort(Vector<double> values, int count) {
+		for (int parent = count / 2; parent > 0; parent--) { WebTimingStats.sift(values, parent - 1, count); }
+		for (int last = count - 1; last > 0; last--) {
+			double largest = values.get(0);
+			values.set(0, values.get(last));
+			values.set(last, largest);
+			WebTimingStats.sift(values, 0, last);
+		}
+	}
+
+	private static void sift(Vector<double> values, int root, int count) {
+		double value = values.get(root);
+		while (root < count / 2) {
+			int child = root * 2 + 1;
+			if (child + 1 < count && values.get(child) < values.get(child + 1)) { child++; }
+			if (value >= values.get(child)) { break; }
+			values.set(root, values.get(child));
+			root = child;
+		}
+		values.set(root, value);
+	}
+}
+
+/// One long frame: when it ended, how long it took and where.
+class WebHitchSample {
+	public double timestampMs = 0.0;
+	public double durationMs = 0.0;
+	public string frame = "";
+
+	public WebHitchSample() {}
+}
+
+/// Formats numbers the way the snapshot needs them.
+class WebNumbers {
+	/// `value` with exactly `digits` decimals, as `%.<digits>f` writes it.
+	/// Values outside what a long long holds, and NaN, print as zero.
+	public static string fixed(double value, int digits) {
+		long long scale = 1LL;
+		for (int index = 0; index < digits; index++) { scale = scale * 10LL; }
+		bool negative = value < 0.0;
+		double magnitude = negative ? -value : value;
+		if (!(magnitude < 9.0e15 / (double)scale)) { magnitude = 0.0; }
+		long long scaled = (long long)(magnitude * (double)scale + 0.5);
+		long long whole = scaled / scale;
+		long long fraction = scaled % scale;
+		string sign = negative && scaled != 0LL ? "-" : "";
+		if (digits == 0) { return f"{sign}{whole}"; }
+		string decimals = f"{fraction}".padLeft(digits, '0');
+		return f"{sign}{whole}.{decimals}";
+	}
+
+	/// `text` as a quoted JSON string.
+	public static string quoted(string text) { return JSONValue.makeString(text).stringify(); }
+}
+
+/// The page's telemetry. Counters only move while it runs; the display
+/// rate is kept even while stopped, as the native shim does.
+class WebTelemetry {
+	private class WebTelemetry? _shared = null;
+
+	private bool _running = false;
+	private long long _startNs = 0LL;
+	private long long _lastFrameNs = 0LL;
+	private long long _gpuBytes = 0LL;
+	private long long _inputEvents = 0LL;
+	private double _refreshHz = 0.0;
+	private int _pauseDepth = 0;
+	private long long _pausedAtNs = 0LL;
+	private long long _pausedNs = 0LL;
+	private long long _over8 = 0LL;
+	private long long _over16 = 0LL;
+	private long long _over33 = 0LL;
+	private long long _over100 = 0LL;
+	private long long _over500 = 0LL;
+	private double _longest = 0.0;
+	private long long _frames = 0LL;
+	private long long _dropped = 0LL;
+	private long long _errors = 0LL;
+	private long long _maxWaitNs = 0LL;
+	private long long _retries = 0LL;
+	private double _lastPresentedSec = 0.0;
+	private WebTimingRing _present = WebTimingRing();
+	private WebTimingRing _execution = WebTimingRing();
+	private WebTimingRing _wait = WebTimingRing();
+	private Vector<double> _scratch = [];
+	private Vector<WebHitchSample> _samples = [];
+	private int _sampleCount = 0;
+	private int _sampleWrite = 0;
+
+	private WebTelemetry() {
+		for (int index = 0; index < WEB_TIMING_CAPACITY; index++) { self._scratch.push(0.0); }
+		for (int index = 0; index < WEB_HITCH_SAMPLES; index++) { self._samples.push(WebHitchSample()); }
+	}
+
+	private static WebTelemetry state() {
+		var telemetry = WebTelemetry._shared;
+		if (telemetry == null) {
+			telemetry = WebTelemetry();
+			WebTelemetry._shared = telemetry;
+		}
+		return telemetry;
+	}
+
+	/// The page's monotonic clock in nanoseconds.
+	public static long long nowNs() { return (long long)(JSHost.now() * 1000000.0); }
+
+	/// Starts collecting and makes this the provider behind `UITelemetry`.
+	public static bool start() {
+		UITelemetryBridgeSlot.set(WebTelemetryReport());
+		var t = WebTelemetry.state();
+		if (!t._running) {
+			t._startNs = WebTelemetry.nowNs();
+			t._lastFrameNs = 0LL;
+			t._running = true;
+		}
+		return true;
+	}
+
+	public static void stop() { WebTelemetry.state()._running = false; }
+
+	public static bool isRunning() { return WebTelemetry.state()._running; }
+
+	/// Clears every counter, ring and sample and restarts the uptime clock.
+	public static void reset() {
+		var t = WebTelemetry.state();
+		long long now = WebTelemetry.nowNs();
+		t._startNs = now;
+		t._sampleCount = 0;
+		t._sampleWrite = 0;
+		t._over8 = 0LL;
+		t._over16 = 0LL;
+		t._over33 = 0LL;
+		t._over100 = 0LL;
+		t._over500 = 0LL;
+		t._longest = 0.0;
+		t._frames = 0LL;
+		t._dropped = 0LL;
+		t._errors = 0LL;
+		t._maxWaitNs = 0LL;
+		t._retries = 0LL;
+		t._lastPresentedSec = 0.0;
+		t._present.clear();
+		t._execution.clear();
+		t._wait.clear();
+		t._pausedNs = 0LL;
+		if (t._pauseDepth > 0) { t._pausedAtNs = now; }
+		t._lastFrameNs = 0LL;
+		t._inputEvents = 0LL;
+	}
+
+	/// Stops counting time toward hitches, for harness work such as a
+	/// screenshot. Pauses nest.
+	public static void pauseWatchdog() {
+		var t = WebTelemetry.state();
+		if (t._pauseDepth == 0) { t._pausedAtNs = WebTelemetry.nowNs(); }
+		t._pauseDepth++;
+	}
+
+	public static void resumeWatchdog() {
+		var t = WebTelemetry.state();
+		if (t._pauseDepth <= 0) { return; }
+		t._pauseDepth--;
+		if (t._pauseDepth > 0) { return; }
+		long long now = WebTelemetry.nowNs();
+		if (now >= t._pausedAtNs) { t._pausedNs += now - t._pausedAtNs; }
+		t._pausedAtNs = 0LL;
+	}
+
+	public static void recordInputEvent(long long count) {
+		var t = WebTelemetry.state();
+		if (t._running) { t._inputEvents += count; }
+	}
+
+	/// Keeps a display rate the page reported; zero and invalid rates are
+	/// ignored.
+	public static void updateDisplayRefresh(double hz) {
+		if (hz > 0.0 && Math.isFinite(hz)) { WebTelemetry.state()._refreshHz = hz; }
+	}
+
+	/// One animation frame. With no interval the time since the last frame
+	/// is used. Paused time does not count, and a frame longer than the
+	/// display period plus a millisecond is a hitch.
+	public static void recordRafFrame(long long timestampNs, double intervalMs, int refreshRateMillihertz = 0) {
+		var t = WebTelemetry.state();
+		if (refreshRateMillihertz > 0) { t._refreshHz = (double)refreshRateMillihertz / 1000.0; }
+		if (!t._running) { return; }
+		long long now = timestampNs > 0LL ? timestampNs : WebTelemetry.nowNs();
+		if (intervalMs <= 0.0 && t._lastFrameNs > 0LL && now >= t._lastFrameNs) {
+			intervalMs = (double)(now - t._lastFrameNs) / 1000000.0;
+		}
+		t._lastFrameNs = now;
+		if (t._pauseDepth > 0) { return; }
+		intervalMs -= (double)t._pausedNs / 1000000.0;
+		t._pausedNs = 0LL;
+		double budget = 1000.0 / t.displayHz();
+		if (!(intervalMs > budget + 1.0 && intervalMs < 60000.0)) { return; }
+		if (!t.observeHitch(intervalMs)) { return; }
+		var sample = t._samples.get(t._sampleWrite);
+		sample.timestampMs = WebTelemetry.elapsedMs(t._startNs, WebTelemetry.nowNs());
+		sample.durationMs = intervalMs;
+		sample.frame = "requestAnimationFrame";
+		t._sampleWrite++;
+		if (t._sampleWrite == WEB_HITCH_SAMPLES) { t._sampleWrite = 0; }
+		if (t._sampleCount < WEB_HITCH_SAMPLES) { t._sampleCount++; }
+	}
+
+	/// How long a GPU canvas waited for its next texture.
+	public static void recordGpuAcquire(long long waitNs, bool retried) {
+		var t = WebTelemetry.state();
+		if (!t._running) { return; }
+		if (waitNs > t._maxWaitNs) { t._maxWaitNs = waitNs; }
+		if (retried) { t._retries++; }
+		t._wait.add((double)waitNs / 1000000.0);
+	}
+
+	/// A presented frame at `presentedTimeSec`, or now when that is not a
+	/// positive finite time.
+	public static void recordGpuPresent(double presentedTimeSec) {
+		var t = WebTelemetry.state();
+		if (!t._running) { return; }
+		if (!(presentedTimeSec > 0.0 && Math.isFinite(presentedTimeSec))) {
+			presentedTimeSec = (double)WebTelemetry.nowNs() / 1000000000.0;
+		}
+		t._frames++;
+		double previous = t._lastPresentedSec;
+		t._lastPresentedSec = presentedTimeSec;
+		if (previous > 0.0 && presentedTimeSec >= previous) {
+			double intervalMs = (presentedTimeSec - previous) * 1000.0;
+			if (intervalMs < 60000.0) {
+				t._present.add(intervalMs);
+				if (intervalMs > 1000.0 / t.displayHz() + 1.0) { t._dropped++; }
+			}
+		}
+	}
+
+	public static void recordGpuExecution(double gpuExecMs, bool hadError) {
+		var t = WebTelemetry.state();
+		if (!t._running) { return; }
+		if (hadError) { t._errors++; }
+		if (gpuExecMs >= 0.0 && Math.isFinite(gpuExecMs)) { t._execution.add(gpuExecMs); }
+	}
+
+	public static void recordGpuError() {
+		var t = WebTelemetry.state();
+		if (t._running) { t._errors++; }
+	}
+
+	/// The bytes GPU resources hold now.
+	public static void recordGpuMemory(long long bytes) { WebTelemetry.state()._gpuBytes = bytes; }
+
+	/// The size of the module's linear memory in megabytes, or 0 when the
+	/// page does not show it.
+	public static double physFootprintMb() {
+		var global = JSRef.global();
+		var heap = global.get("HEAP8");
+		if (heap == null) {
+			var module = global.get("Module");
+			if (module != null) { heap = module.get("HEAP8"); }
+		}
+		int bytes = heap != null ? heap.byteLength() : -1;
+		if (bytes < 0) {
+			var memory = global.get("wasmMemory");
+			var buffer = memory != null ? memory.get("buffer") : null;
+			bytes = buffer != null ? buffer.byteLength() : -1;
+		}
+		if (bytes <= 0) { return 0.0; }
+		return (double)bytes / 1048576.0;
+	}
+
+	public static double gpuAllocatedMb() { return (double)WebTelemetry.state()._gpuBytes / 1048576.0; }
+
+	public static double displayRefreshHz() { return WebTelemetry.state().displayHz(); }
+
+	public static double maxHitchMs() { return WebTelemetry.state()._longest; }
+
+	public static long long hitches8Ms() { return WebTelemetry.state()._over8; }
+
+	public static long long hitches16Ms() { return WebTelemetry.state()._over16; }
+
+	public static long long hitches33Ms() { return WebTelemetry.state()._over33; }
+
+	public static long long hitches100Ms() { return WebTelemetry.state()._over100; }
+
+	public static long long hitches500Ms() { return WebTelemetry.state()._over500; }
+
+	public static long long frameCount() { return WebTelemetry.state()._frames; }
+
+	public static long long gpuErrorCount() { return WebTelemetry.state()._errors; }
+
+	public static long long inputEventsReceived() { return WebTelemetry.state()._inputEvents; }
+
+	/// The snapshot as one JSON object.
+	public static string snapshotJson() { return WebTelemetry.state().snapshot(); }
+
+	/// Writes the snapshot and a newline to `path`.
+	public static bool writeSnapshot(string path) {
+		if (path == null || path.isEmpty()) { return false; }
+		return FileSystem.writeText(path, WebTelemetry.snapshotJson() + "\n");
+	}
+
+	private double displayHz() { return self._refreshHz > 0.0 ? self._refreshHz : 120.0; }
+
+	private static double elapsedMs(long long startNs, long long endNs) {
+		if (endNs <= startNs) { return 0.0; }
+		return (double)(endNs - startNs) / 1000000.0;
+	}
+
+	/* Counts a hitch into every bucket it reaches and reports whether it is
+	 * long enough to sample. */
+	private bool observeHitch(double ms) {
+		if (ms > self._longest) { self._longest = ms; }
+		if (ms >= 1000.0 / 120.0) { self._over8++; }
+		if (ms >= 16.67) { self._over16++; }
+		if (ms >= 33.33) { self._over33++; }
+		if (ms >= 100.0) { self._over100++; }
+		if (ms >= 500.0) { self._over500++; }
+		return ms >= 100.0;
+	}
+
+	private string snapshot() {
+		var frame = WebTimingStats();
+		var gpu = WebTimingStats();
+		var drawable = WebTimingStats();
+		frame.summarize(self._present, self._scratch, true);
+		gpu.summarize(self._execution, self._scratch, false);
+		drawable.summarize(self._wait, self._scratch, false);
+		long long now = WebTelemetry.nowNs();
+		double hz = self.displayHz();
+		double uptime = self._startNs == 0LL ? 0.0 : WebTelemetry.elapsedMs(self._startNs, now);
+		double ratio = self._frames == 0LL ? 0.0 : (double)self._inputEvents / (double)self._frames;
+		double physMb = WebTelemetry.physFootprintMb();
+		var json = StringBuilder();
+		json.append(self._running ? "{\"running\":true" : "{\"running\":false");
+		json.append(",\"pid\":1");
+		self.number(json, "uptime_ms", uptime);
+		self.number(json, "display_refresh_hz", hz);
+		self.number(json, "vsync_budget_ms", 1000.0 / hz);
+		json.append(self._refreshHz > 0.0 ? ",\"display_refresh_reported\":true" : ",\"display_refresh_reported\":false");
+		self.count(json, "hitches_8ms", self._over8);
+		self.count(json, "hitches_16ms", self._over16);
+		self.count(json, "hitches_33ms", self._over33);
+		self.count(json, "hitches_100ms", self._over100);
+		self.count(json, "hitches_500ms", self._over500);
+		self.number(json, "max_hitch_ms", self._longest);
+		self.count(json, "frame_count", self._frames);
+		self.count(json, "frames_presented", self._frames);
+		self.number(json, "present_p50_ms", frame.p50);
+		self.number(json, "present_p95_ms", frame.p95);
+		self.number(json, "present_p99_ms", frame.p99);
+		self.number(json, "present_max_ms", frame.maximum);
+		self.number(json, "fps_avg", frame.fps);
+		self.number(json, "fps_1pct_low", frame.low1);
+		self.number(json, "fps_0_1pct_low", frame.low01);
+		self.count(json, "dropped_vsyncs", self._dropped);
+		self.count(json, "gpu_exec_samples", (long long)self._execution.count);
+		self.number(json, "gpu_exec_p95_ms", gpu.p95);
+		self.number(json, "gpu_exec_max_ms", gpu.maximum);
+		self.number(json, "next_drawable_wait_p95_ms", drawable.p95);
+		self.number(json, "next_drawable_wait_max_ms", (double)self._maxWaitNs / 1000000.0);
+		self.count(json, "drawable_retries", self._retries);
+		self.count(json, "gpu_errors", self._errors);
+		self.count(json, "input_events_received", self._inputEvents);
+		self.number(json, "coalesce_ratio", ratio);
+		self.number(json, "phys_footprint_mb", physMb);
+		self.number(json, "internal_mb", physMb);
+		self.number(json, "compressed_mb", 0.0);
+		self.number(json, "gpu_allocated_mb", (double)self._gpuBytes / 1048576.0);
+		self.number(json, "cpu_user_ms", 0.0);
+		self.number(json, "cpu_sys_ms", 0.0);
+		json.append(",\"hitch_samples\":[");
+		int slot = self._sampleCount == WEB_HITCH_SAMPLES ? self._sampleWrite : 0;
+		for (int index = 0; index < self._sampleCount; index++) {
+			var sample = self._samples.get(slot);
+			slot++;
+			if (slot == WEB_HITCH_SAMPLES) { slot = 0; }
+			if (index > 0) { json.append(","); }
+			json.append("{\"timestamp_ms\":" + WebNumbers.fixed(sample.timestampMs, 4));
+			json.append(",\"duration_ms\":" + WebNumbers.fixed(sample.durationMs, 4));
+			json.append(",\"stack\":[" + WebNumbers.quoted(sample.frame) + "]}");
+		}
+		json.append("]}");
+		return json.toString();
+	}
+
+	private void number(StringBuilder json, string key, double value) {
+		json.append(f",\"{key}\":{WebNumbers.fixed(value, 4)}");
+	}
+
+	private void count(StringBuilder json, string key, long long value) {
+		json.append(f",\"{key}\":{value}");
+	}
+}
+
+/// `UITelemetry`'s view of the page's telemetry.
+class WebTelemetryReport implements IUITelemetryBridge {
+	public WebTelemetryReport() {}
+	public bool start() { return WebTelemetry.start(); }
+	public void stop() { WebTelemetry.stop(); }
+	public bool isRunning() { return WebTelemetry.isRunning(); }
+	public void reset() { WebTelemetry.reset(); }
+	public void pauseWatchdog() { WebTelemetry.pauseWatchdog(); }
+	public void resumeWatchdog() { WebTelemetry.resumeWatchdog(); }
+	public void recordInputEvent(unsigned long long count) { WebTelemetry.recordInputEvent((long long)count); }
+	public void updateDisplayRefresh(double hz) { WebTelemetry.updateDisplayRefresh(hz); }
+	public string snapshotJson() { return WebTelemetry.snapshotJson(); }
+	public bool writeSnapshot(string path) { return WebTelemetry.writeSnapshot(path); }
+	public double maxHitchMillis() { return WebTelemetry.maxHitchMs(); }
+	public unsigned long long hitches8ms() { return (unsigned long long)WebTelemetry.hitches8Ms(); }
+	public unsigned long long hitches16ms() { return (unsigned long long)WebTelemetry.hitches16Ms(); }
+	public unsigned long long hitches33ms() { return (unsigned long long)WebTelemetry.hitches33Ms(); }
+	public unsigned long long hitches100ms() { return (unsigned long long)WebTelemetry.hitches100Ms(); }
+	public unsigned long long hitches500ms() { return (unsigned long long)WebTelemetry.hitches500Ms(); }
+	public unsigned long long frameCount() { return (unsigned long long)WebTelemetry.frameCount(); }
+	public unsigned long long gpuErrorCount() { return (unsigned long long)WebTelemetry.gpuErrorCount(); }
+	public unsigned long long inputEventsReceived() { return (unsigned long long)WebTelemetry.inputEventsReceived(); }
+	public double displayRefreshHz() { return WebTelemetry.displayRefreshHz(); }
+	public double physicalFootprintMb() { return WebTelemetry.physFootprintMb(); }
+	public double gpuAllocatedMb() { return WebTelemetry.gpuAllocatedMb(); }
+}

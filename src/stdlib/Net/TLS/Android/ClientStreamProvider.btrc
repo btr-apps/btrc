@@ -1,88 +1,106 @@
-/* Android provider for TLSClientStream. */
-import Library.Core.Bytes;
-import Library.Core.Collections.Vector;
-import Library.Core.Text.Strings;
-import Library.Core.Time.Timer;
+//! Android provider for TLSClientStream.
+//!
+//! The roots come from the curl and OpenSSL environment overrides when one
+//! is set, read like on every other POSIX system. Otherwise they are
+//! Android's system CA store: the Conscrypt APEX's `cacerts` from Android 14,
+//! else the legacy `/system/etc/security/cacerts`. Those files are named by
+//! OpenSSL's old MD5 subject hash and carry `openssl x509 -text` output
+//! around the certificate, so the whole directory is read and only the PEM
+//! blocks are kept.
 import Library.Net.TLS.TLSStream;
-import Library.System.Platform;
+import Library.System.FileSystem;
 
 import ../ClientSession.btrc;
-import ../SubjectHash.btrc;
+import ../TrustFiles.btrc;
+import ../Unix/TrustFiles.btrc;
 import ../X509Certificate.btrc;
 import ../X509TrustBundle.btrc;
 
+/// Android's trust for one presented chain.
 class AndroidTrustLoader implements ITLSTrustLoader {
-	private class X509TrustBundle? readBundle(string path, long long deadline) {
-		if (path.isEmpty() || !MonotonicClock.before(deadline)) { return null; }
-		var buf = btrcTlsAndroidReadFile(path);
-		if (buf == null) { return null; }
-		return X509TrustBundle.parse(btrcTlsAndroidBufferBytes(buf), deadline);
-	}
-
-	private class bool lookupDirectory(string directory, Bytes wanted, X509TrustBundle target, long long deadline) {
-		if (directory.isEmpty() || !MonotonicClock.before(deadline)) { return false; }
-		if (btrcTlsAndroidIsDirectory(directory) == 0) { return false; }
-		string prefix = f"{directory}/{TLSSubjectHash.of(wanted)}.";
-		for (int index = 0; index < 256; index++) {
-			string path = prefix + Strings.fromInt(index);
-			int status = btrcTlsAndroidStatStatus(path);
-			if (status <= 0) { return status == 0; }
-			var file = AndroidTrustLoader.readBundle(path, deadline);
-			if (file == null) { return false; }
-			for entry in file.entries {
-				if (entry.certificate.subjectName() == wanted) {
-					if (target.entries.length >= 4096) { return false; }
-					target.entries.push(entry);
-				}
-			}
-		}
-		return false;
-	}
-
-	private class X509TrustBundle? loadFromFiles(string file, string directories, Vector<X509Certificate> peers, long long deadline) {
-		if (peers.length < 1 || peers.length > 17) { return null; }
-		var result = file.isEmpty() ? X509TrustBundle() : AndroidTrustLoader.readBundle(file, deadline);
-		if (result == null) { return null; }
-		if (!directories.isEmpty()) {
-			var paths = Strings.split(directories, ":");
-			if (paths.length > 64) { return null; }
-			Vector<Bytes> names = [];
-			for peer in peers {
-				if (peer == null) { return null; }
-				for (int part = 0; part < 2; part++) {
-					var wanted = part == 0 ? peer.issuerName() : peer.subjectName();
-					bool seen = false;
-					for previous in names { if (previous == wanted) { seen = true; break; } }
-					if (seen) { continue; }
-					names.push(wanted);
-					for path in paths {
-						if (!AndroidTrustLoader.lookupDirectory(path, wanted, result, deadline)) { return null; }
-					}
-				}
-			}
-		}
-		return result.entries.length > 0 && MonotonicClock.before(deadline) ? result : null;
-	}
+	public AndroidTrustLoader() {}
 
 	public X509TrustBundle? load(Vector<X509Certificate> peers, string host, long long at, long long deadline, bool proxyTrust) {
-		string file = "";
-		string directories = "";
-		bool explicit = false;
-		if (!proxyTrust) {
-			string custom = Environment.get("CURL_CA_BUNDLE", "");
-			if (!custom.isEmpty()) {
-				file = custom;
-				explicit = true;
-			} else {
-				file = Environment.get("SSL_CERT_FILE", "");
-				directories = Environment.get("SSL_CERT_DIR", "");
-				explicit = !file.isEmpty() || !directories.isEmpty();
+		TLSTrustSources? sources = TLSTrustFiles.overrides(proxyTrust);
+		if (sources != null) { return TLSTrustFiles.forChain(UnixTrustFiles(), sources, ":", peers, deadline); }
+		Bytes? pem = AndroidSystemRoots.pem(deadline);
+		if (pem == null) { return null; }
+		return X509TrustBundle.parse(pem, deadline);
+	}
+}
+
+/// Android's system CA store as one PEM bundle.
+class AndroidSystemRoots {
+	/// The most bytes the bundle holds; a block that would pass it is
+	/// dropped.
+	class int limit() { return 16777216; }
+
+	/// The PEM blocks of the system store.
+	///
+	/// @returns null when neither directory yields a block
+	@blocking(io)
+	class Bytes? pem(long long deadline) {
+		var files = UnixTrustFiles();
+		var bundle = Bytes();
+		AndroidSystemRoots.scan(files, bundle, "/apex/com.android.conscrypt/cacerts", deadline);
+		if (bundle.length == 0) { AndroidSystemRoots.scan(files, bundle, "/system/etc/security/cacerts", deadline); }
+		return bundle.length == 0 ? null : bundle;
+	}
+
+	/// Adds the PEM blocks of every regular file of at most 256 KiB in
+	/// `directory`, skipping hidden names, until the bundle holds 16,000,000
+	/// bytes. A directory that cannot be listed adds nothing.
+	@blocking(io)
+	class void scan(UnixTrustFiles files, Bytes bundle, string directory, long long deadline) {
+		for name in Directory(directory).entries() {
+			if (name.startsWith(".")) { continue; }
+			string path = f"{directory}/{name}";
+			if (path.length >= 1024) { continue; }
+			Bytes? file = files.readRegular(path, deadline);
+			if (file == null) { continue; }
+			if (file.length <= 262144) { AndroidSystemRoots.extract(bundle, file); }
+			if (bundle.length >= 16000000) { break; }
+		}
+	}
+
+	/// Appends each block from a `-----BEGIN ` line through the next
+	/// `-----END ` line, ending it with a newline. A NUL byte stops the file.
+	class void extract(Bytes bundle, Bytes file) {
+		bool inBlock = false;
+		int at = 0;
+		while (at < file.length) {
+			int start = at;
+			while (at < file.length && file.get(at) != 10) {
+				if (file.get(at) == 0) { return; }
+				at++;
+			}
+			int end = at;
+			if (at < file.length) { at++; }
+			if (!inBlock) {
+				if (AndroidSystemRoots.startsWith(file, start, end, "-----BEGIN ")) {
+					inBlock = true;
+					AndroidSystemRoots.append(bundle, file, start, at - start);
+				}
+				continue;
+			}
+			AndroidSystemRoots.append(bundle, file, start, at - start);
+			if (AndroidSystemRoots.startsWith(file, start, end, "-----END ")) {
+				if (at == end && bundle.length < AndroidSystemRoots.limit()) { bundle.append(10); }
+				inBlock = false;
 			}
 		}
-		if (explicit) { return AndroidTrustLoader.loadFromFiles(file, directories, peers, deadline); }
-		var pem = btrcTlsAndroidSystemCacerts();
-		if (pem == null) { return null; }
-		return X509TrustBundle.parse(btrcTlsAndroidBufferBytes(pem), deadline);
+	}
+
+	private class void append(Bytes bundle, Bytes file, int start, int count) {
+		if (count <= AndroidSystemRoots.limit() - bundle.length) { bundle.appendSlice(file, start, count); }
+	}
+
+	private class bool startsWith(Bytes file, int start, int end, string prefix) {
+		if (end - start < prefix.length) { return false; }
+		for (int index = 0; index < prefix.length; index++) {
+			if (file.get(start + index) != (int)prefix.charAt(index)) { return false; }
+		}
+		return true;
 	}
 }
 

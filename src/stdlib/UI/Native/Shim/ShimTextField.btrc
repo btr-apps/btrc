@@ -1,6 +1,5 @@
 import Library.Core.Bytes;
 import Library.Core.Math;
-import Library.Core.Text.Strings;
 import Library.Interop.Callback;
 import Library.UI.Native.App;
 import Library.UI.Native.ControlEventQueue;
@@ -18,7 +17,7 @@ import Library.UI.Native.Shim.ShimView;
  * clipboard and undo; this keeps what the contract adds: the accepted text,
  * and an interaction that ends in one commit or one cancel. */
 class ShimTextField extends ShimNodeView implements IQueryEditor, IInlineTextEditor, IShimTextTarget {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	/* The text as the entry reads, with a composition in progress included. */
 	private string _text;
 	private string _acceptedText;
@@ -51,7 +50,7 @@ class ShimTextField extends ShimNodeView implements IQueryEditor, IInlineTextEdi
 		btrcShimControlSetFont(self._control, 13.0, false);
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Native text field is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Native text field is closed"; } return self._control; }
 
 	class void deliverText(ITextControlEventHandler receiver, TextControlEvent event) { receiver.textEvent(event); }
 
@@ -177,13 +176,13 @@ class ShimTextField extends ShimNodeView implements IQueryEditor, IInlineTextEdi
 
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
-	public void controlEvent(BtrcShimEvent* event) {
+	public void controlEvent(BtrcShimEvent event) {
 		if (!self._enabled || !self.node().effectiveEligible()) { return; }
-		unsigned int type = event->type;
+		unsigned int type = event.type;
 		if (type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_TEXT_CHANGED) {
-			if (event->text == null) { return; }
-			string value = Strings.copy((char*)event->text);
-			bool composing = event->data1 != 0;
+			string? value = ShimEventText.of(event);
+			if (value == null) { return; }
+			bool composing = event.data1 != 0;
 			if (value == self._text && composing == self._composing) { return; }
 			self.beginInteraction();
 			self._text = value; self._composing = composing;

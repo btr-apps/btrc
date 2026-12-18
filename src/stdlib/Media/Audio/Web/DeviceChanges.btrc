@@ -1,0 +1,111 @@
+//! The browser's reports for AudioDeviceWatcher: `navigator.mediaDevices`
+//! fires `devicechange` when a microphone, a speaker or a headset arrives or
+//! leaves. The page has one thread, so a watcher checks the count and never
+//! waits.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.Media.Audio.AudioDevice;
+
+import ./WebAudioContext.btrc;
+
+/// One page-wide count of `devicechange` events. The listener is added for
+/// the first watcher and removed after the last.
+class WebAudioDeviceReports implements IJSReceiver {
+	private class WebAudioDeviceReports? _shared = null;
+
+	private unsigned long long _count = 0ULL;
+	private unsigned long long _watchers = 0ULL;
+	private bool _started = false;
+	private JSListener? _listener = null;
+	private int _channel = 0;
+
+	public WebAudioDeviceReports() {}
+
+	/// The one instance. Its channel stays open for the life of the page.
+	class WebAudioDeviceReports shared() {
+		var shared = WebAudioDeviceReports._shared;
+		if (shared == null) {
+			shared = WebAudioDeviceReports();
+			shared._channel = JSHost.open(shared);
+			WebAudioDeviceReports._shared = shared;
+		}
+		return shared;
+	}
+
+	public unsigned long long count() { return self._count; }
+
+	/// Counts one watcher in. Returns whether the page reports changes; even
+	/// a false answer is paired with one `unwatch`.
+	public bool watch() {
+		self._watchers++;
+		if (self._watchers == 1ULL) { self._started = self.listen(); }
+		return self._started;
+	}
+
+	public void unwatch() {
+		if (self._watchers == 0ULL) { return; }
+		self._watchers--;
+		if (self._watchers != 0ULL || !self._started) { return; }
+		self._started = false;
+		var listener = self._listener;
+		self._listener = null;
+		if (listener != null) { listener.close(); }
+	}
+
+	private bool listen() {
+		var devices = WebAudioPage.mediaDevices();
+		if (devices == null || devices.get("addEventListener") == null) { return false; }
+		try {
+			self._listener = JSHost.listen(devices, "devicechange", self._channel, JS_LISTEN_DEFAULT);
+		} catch (string error) {
+			return false;
+		}
+		return true;
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		self._count++;
+		return JS_HANDLED;
+	}
+}
+
+/// One watcher's view of the count.
+class WebAudioDeviceChanges implements IAudioDeviceChanges {
+	private unsigned long long _seen = 0ULL;
+	private bool _watching = false;
+
+	public WebAudioDeviceChanges() {}
+
+	/// Reads the count before adding the listener, so a change reported
+	/// while it is added still counts.
+	public bool watchChanges() {
+		if (self._watching) { return false; }
+		self._watching = true;
+		var reports = WebAudioDeviceReports.shared();
+		self._seen = reports.count();
+		return reports.watch();
+	}
+
+	/// Never waits: the page's one thread delivers the events.
+	public bool awaitChange(int timeoutMillis) {
+		if (!self._watching) { return false; }
+		unsigned long long count = WebAudioDeviceReports.shared().count();
+		if (count == self._seen) { return false; }
+		self._seen = count;
+		return true;
+	}
+
+	public void unwatchChanges() {
+		if (!self._watching) { return; }
+		self._watching = false;
+		WebAudioDeviceReports.shared().unwatch();
+	}
+}
+
+/// Gives each watcher its own view of the page's count.
+class WebAudioDeviceFeed implements IAudioDeviceChangeFeed {
+	public WebAudioDeviceFeed() {}
+
+	public IAudioDeviceChanges subscribe() { return WebAudioDeviceChanges(); }
+}

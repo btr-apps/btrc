@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 /* Menus as GNOME has them: the application's menu bar is the primary menu
  * behind the header bar's menu button, and a context menu is a
  * GtkPopoverMenu at the pointer. Both are GMenu models whose items are

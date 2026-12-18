@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware — receives DMA-BUF descriptors over SCM_RIGHTS and is also built into the C++ Qt module, which cannot link BTRC. */
 #ifndef BTRC_DMABUF_RECEIVER_H
 #define BTRC_DMABUF_RECEIVER_H
 #include <stdint.h>

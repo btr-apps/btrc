@@ -1,0 +1,584 @@
+//! Compute and render pipelines from WGSL payloads.
+//!
+//! Every bind group layout, vertex layout and pipeline is built from the
+//! shader and pipeline descriptors; nothing is reflected from the WGSL. The
+//! WGSL emitter puts a compute or vertex entry's bindings in group 0 and a
+//! pixel entry's in group 1, each at its slot, and declares the uniform
+//! block as a read-only storage buffer. `@specialize` values are WGSL
+//! `override` constants keyed by their position.
+
+import Library.Interop.Web.JSRef;
+import ./GpuBackend.btrc;
+import ./WebGpuNames.btrc;
+import ./WebGpuDevice.btrc;
+
+/// Binding kinds the backend adds to `BtrcGpuBindingKind`: a sampled float
+/// texture whose sampler filters, and a buffer the shader writes.
+const int WEBGPU_FILTERED_TEXTURE = 7;
+const int WEBGPU_WRITABLE_BUFFER = 8;
+
+/// One entry point's bindings as WebGPU sees them: the kind each slot
+/// binds, where its uniform block goes, and its bind group layout.
+class WebGpuStageLayout {
+	public int stage = 0;
+	/// The shader's name for labels, "" when it has none.
+	public string name = "";
+	public string wgsl = "";
+	public string entry = "";
+	/// The uniform block's size in the shader, its size in whole words and
+	/// the distance between two blocks in a uniform chunk.
+	public int uniformSize = 0;
+	public int uniformBytes = 0;
+	public int uniformStride = 0;
+	/// The uniform block's slot, or -1.
+	public int uniformSlot = -1;
+	/// The backend binding kind of each slot, 0 for none.
+	public Vector<int> slots = [];
+	/// The bind group layout entries and how many there are.
+	public JSRef entries = JSRef.newArray();
+	public int entryCount = 0;
+	/// `override` values keyed by position.
+	public JSRef constants = JSRef.newObject();
+	/// The GPUBindGroupLayout, once the pipeline is built.
+	public JSRef? layout = null;
+	/// The uniform block widened to whole words, when its size is not.
+	public Bytes? padded = null;
+
+	public WebGpuStageLayout() {
+		for (int slot = 0; slot < GPU_DRIVER_MAX_BINDING_SLOTS; slot++) { self.slots.push(0); }
+	}
+
+	/// The backend kind of a binding: writable buffers and filtered textures
+	/// are told apart from the rest.
+	public static int bindingKind(GpuBindingSpec binding) {
+		if (binding.kind == GPU_DRIVER_BINDING_BUFFER && binding.access != GPU_DRIVER_ACCESS_READ) { return WEBGPU_WRITABLE_BUFFER; }
+		if (binding.kind == GPU_DRIVER_BINDING_SAMPLED_TEXTURE && binding.sampleType == GPU_DRIVER_SAMPLE_FLOAT && binding.dimension != GPU_DRIVER_TEXTURE_2D_MS) {
+			return WEBGPU_FILTERED_TEXTURE;
+		}
+		return binding.kind;
+	}
+
+	/// A sampled texture takes its slot and the next, for its sampler.
+	public static int bindingWidth(int kind) {
+		return kind == WEBGPU_FILTERED_TEXTURE || kind == GPU_DRIVER_BINDING_SAMPLED_TEXTURE ? 2 : 1;
+	}
+
+	/// The sample type index of `WebGpuNames.sampleType`: unfilterable float
+	/// covers loads from a float texture.
+	private static int textureSample(int kind, int sample) {
+		if (kind == WEBGPU_FILTERED_TEXTURE) { return GPU_DRIVER_SAMPLE_FLOAT; }
+		if (sample == GPU_DRIVER_SAMPLE_INT || sample == GPU_DRIVER_SAMPLE_UINT) { return sample; }
+		return 0;
+	}
+
+	private void addEntry(int slot, int visibility, string member, JSRef layout) {
+		var entry = JSRef.newObject();
+		entry.setNumber("binding", (double)slot);
+		entry.setNumber("visibility", (double)visibility);
+		entry.set(member, layout);
+		self.entries.setAt(self.entryCount, entry);
+		self.entryCount++;
+	}
+
+	private void addBinding(GpuBindingSpec binding, int kind, int visibility) {
+		var layout = JSRef.newObject();
+		if (kind == GPU_DRIVER_BINDING_UNIFORM_BLOCK || kind == GPU_DRIVER_BINDING_BUFFER || kind == WEBGPU_WRITABLE_BUFFER) {
+			layout.setText("type", kind == WEBGPU_WRITABLE_BUFFER ? "storage" : "read-only-storage");
+			self.addEntry(binding.slot, visibility, "buffer", layout);
+			return;
+		}
+		if (kind == GPU_DRIVER_BINDING_SAMPLER) {
+			layout.setText("type", "filtering");
+			self.addEntry(binding.slot, visibility, "sampler", layout);
+			return;
+		}
+		var dimension = WebGpuNames.viewDimension(binding.dimension);
+		if (kind == GPU_DRIVER_BINDING_STORAGE_TEXTURE) {
+			var access = WebGpuNames.storageAccess(binding.access);
+			var format = WebGpuNames.format(binding.format);
+			if (access != null) { layout.setText("access", access); }
+			if (format != null) { layout.setText("format", format); }
+			if (dimension != null) { layout.setText("viewDimension", dimension); }
+			self.addEntry(binding.slot, visibility, "storageTexture", layout);
+			return;
+		}
+		layout.setText("sampleType", WebGpuNames.sampleType(WebGpuStageLayout.textureSample(kind, binding.sampleType)));
+		if (dimension != null) { layout.setText("viewDimension", dimension); }
+		layout.setFlag("multisampled", binding.dimension == GPU_DRIVER_TEXTURE_2D_MS);
+		self.addEntry(binding.slot, visibility, "texture", layout);
+		if (WebGpuStageLayout.bindingWidth(kind) == 2) {
+			var sampler = JSRef.newObject();
+			sampler.setText("type", kind == WEBGPU_FILTERED_TEXTURE ? "filtering" : "non-filtering");
+			self.addEntry(binding.slot + 1, visibility, "sampler", sampler);
+		}
+	}
+
+	/// Checks a shader against what WGSL and WebGPU can express and lays out
+	/// its bindings for `visibility` (GPUShaderStage flags).
+	public static WebGpuStageLayout pack(WebGpuDevice device, GpuShaderSpec shader, int visibility) {
+		string name = WebGpuNames.clip(WebGpuNames.label(shader.name), 80);
+		var wgsl = shader.wgsl;
+		var entry = shader.entry;
+		if (wgsl == null || entry == null) {
+			throw GpuFailure.raise(GPU_DRIVER_SHADER_REJECTED, f"WebGPU: shader '{name}' carries no WGSL payload; compile it with --gpu-target wgsl");
+		}
+		if (shader.bindings.length > GPU_DRIVER_MAX_BINDING_SLOTS) {
+			throw GpuFailure.raise(GPU_DRIVER_SHADER_REJECTED, f"WebGPU: shader '{name}' declares {shader.bindings.length} bindings; at most {GPU_DRIVER_MAX_BINDING_SLOTS} exist");
+		}
+		var layout = WebGpuStageLayout();
+		layout.stage = shader.stage;
+		layout.name = shader.name ?? "";
+		layout.wgsl = wgsl;
+		layout.entry = entry;
+		layout.uniformSize = shader.uniformSize;
+		int entries = 0;
+		for binding in shader.bindings {
+			if (binding.kind == GPU_DRIVER_BINDING_STORAGE_TEXTURE && binding.format == GPU_DRIVER_FORMAT_UNDEFINED) {
+				string texture = WebGpuNames.clip(WebGpuNames.label(binding.name), 60);
+				throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, f"WebGPU: shader '{name}': the write texture '{texture}' names no format, which WGSL requires");
+			}
+			int kind = WebGpuStageLayout.bindingKind(binding);
+			int width = WebGpuStageLayout.bindingWidth(kind);
+			if (binding.slot < 0 || binding.slot > GPU_DRIVER_MAX_BINDING_SLOTS - width || entries > GPU_DRIVER_MAX_BINDING_SLOTS - width) {
+				throw GpuFailure.raise(GPU_DRIVER_SHADER_REJECTED, f"WebGPU: shader '{name}' has an invalid binding slot {binding.slot}");
+			}
+			if (kind == GPU_DRIVER_BINDING_UNIFORM_BLOCK) {
+				if (shader.uniformSize < 0) {
+					throw GpuFailure.raise(GPU_DRIVER_SHADER_REJECTED, f"WebGPU: shader '{name}' has an oversized uniform block");
+				}
+				int bytes = shader.uniformSize == 0 ? 4 : (int)WebGpuNames.wordSize((long long)shader.uniformSize);
+				layout.uniformSlot = binding.slot;
+				layout.uniformBytes = bytes;
+				layout.uniformStride = (bytes + device.alignmentMask) & ~device.alignmentMask;
+			}
+			layout.slots.set(binding.slot, kind);
+			layout.addBinding(binding, kind, visibility);
+			entries += width;
+		}
+		if (shader.specializationCount != 0) {
+			if (shader.specializationTypes.length < shader.specializationCount) {
+				throw GpuFailure.raise(GPU_DRIVER_SHADER_REJECTED, f"WebGPU: shader '{name}' declares constants without types");
+			}
+			for (int index = 0; index < shader.specializationCount; index++) {
+				int type = shader.specializationTypes.get(index);
+				long long value = index < shader.specializationValues.length ? shader.specializationValues.get(index) : 0LL;
+				if (type == GPU_DRIVER_SPECIALIZE_I64 || type == GPU_DRIVER_SPECIALIZE_U64 || type == GPU_DRIVER_SPECIALIZE_F16 || type == GPU_DRIVER_SPECIALIZE_BF16) {
+					throw GpuFailure.raise(GPU_DRIVER_UNSUPPORTED, f"WebGPU: shader '{name}': constant {index} has a 64-bit or 16-bit float type, which WGSL does not have");
+				}
+				// WGSL takes overrides as doubles. An F32 override is declared
+				// as u32 and bitcast in the shader, which keeps its bits.
+				unsigned int low = (unsigned int)value;
+				double number = (double)low;
+				if (type == GPU_DRIVER_SPECIALIZE_I32) { number = (double)(int)low; }
+				if (type == GPU_DRIVER_SPECIALIZE_BOOL) { number = low != 0u ? 1.0 : 0.0; }
+				layout.constants.setNumber(f"{index}", number);
+			}
+		}
+		return layout;
+	}
+
+	/// Makes the GPUBindGroupLayout.
+	public JSRef build(WebGpuDevice device) {
+		var descriptor = JSRef.newObject();
+		descriptor.set("entries", self.entries);
+		var made = device.device.call("createBindGroupLayout").ref(descriptor).object();
+		self.layout = made;
+		return made;
+	}
+}
+
+/// Shader modules, compiled once per WGSL source on each device.
+class WebGpuModules {
+	/// The module for `shader`. Throws SHADER_REJECTED with the compiler's
+	/// messages when the browser refuses the WGSL. Waits for the browser.
+	public static JSRef module(WebGpuDevice device, WebGpuStageLayout shader) {
+		if (device.modules.has(shader.wgsl)) { return device.modules.get(shader.wgsl); }
+		device.device.call("pushErrorScope").text("validation").run();
+		var descriptor = JSRef.newObject();
+		descriptor.setText("label", shader.name);
+		descriptor.setText("code", shader.wgsl);
+		var module = device.device.call("createShaderModule").ref(descriptor).object();
+		var info = WebGpuAsync.settle(module.call("getCompilationInfo").value());
+		WebGpuAsync.settle(device.device.call("popErrorScope").value());
+		Vector<string> errors = [];
+		var compiled = info.value;
+		if (!info.fulfilled) { errors.push(WebGpuAsync.reason(compiled)); }
+		var messages = compiled?.get("messages");
+		if (info.fulfilled && messages != null) {
+			int count = (int)messages.number("length");
+			for (int index = 0; index < count; index++) {
+				var message = messages.at(index);
+				if (message == null || message.text("type") != "error") { continue; }
+				long long line = (long long)message.number("lineNum");
+				string text = message.text("message") ?? "";
+				errors.push(f"line {line}: {text}");
+			}
+		}
+		if (!errors.isEmpty()) {
+			string causes = errors.join("; ");
+			throw GpuFailure.raise(GPU_DRIVER_SHADER_REJECTED, f"WebGPU: shader {shader.name} was rejected: {causes}");
+		}
+		device.modules.put(shader.wgsl, module);
+		return module;
+	}
+
+	/// The error a popped scope reported, or null.
+	public static JSRef? popScope(WebGpuDevice device) {
+		var scoped = WebGpuAsync.settle(device.device.call("popErrorScope").value());
+		return scoped.value;
+	}
+}
+
+/// A compute or render pipeline and what a call needs to bind to it.
+class WebGpuPipeline {
+	public WebGpuDevice device;
+	/// The compute or vertex stage, and the pixel stage of a render pipeline.
+	public WebGpuStageLayout primary;
+	public WebGpuStageLayout? pixel;
+	/// The GPUComputePipeline of a compute pipeline.
+	public JSRef? compute = null;
+	/// How many bind groups the pipeline layout has: 1 or 2.
+	public int groupCount = 1;
+	/// A bind group with no entries for each group whose stage binds
+	/// nothing, set once instead of per draw.
+	public Vector<JSRef?> empty = [];
+	/// A strip drawn with indices names the index format in the pipeline,
+	/// so a strip pipeline has one variant per format, the indexed ones
+	/// built at their first draw.
+	public bool strip = false;
+
+	private Map<string, JSRef> _variants = {};
+	private string _label = "";
+	private JSRef? _layout = null;
+	private JSRef? _vertexModule = null;
+	private JSRef? _pixelModule = null;
+	private JSRef _buffers = JSRef.newArray();
+	private JSRef _targets = JSRef.newArray();
+	private JSRef? _depthStencil = null;
+	private string _topology = "triangle-list";
+	private string _cull = "none";
+	private string _frontFace = "ccw";
+	private int _samples = 1;
+
+	public WebGpuPipeline(WebGpuDevice device, WebGpuStageLayout primary, WebGpuStageLayout? pixel) {
+		self.device = device;
+		self.primary = primary;
+		self.pixel = pixel;
+	}
+
+	/// The layout of bind group `index`.
+	public WebGpuStageLayout group(int index) {
+		var pixel = self.pixel;
+		if (index == 1 && pixel != null) { return pixel; }
+		return self.primary;
+	}
+
+	public static WebGpuPipeline createCompute(WebGpuDevice device, GpuShaderSpec spec) {
+		var shader = WebGpuStageLayout.pack(device, spec, WEBGPU_STAGE_COMPUTE);
+		device.requireAlive(GPU_DRIVER_DEVICE_LOST);
+		var module = WebGpuModules.module(device, shader);
+		device.device.call("pushErrorScope").text("validation").run();
+		var pipeline = WebGpuPipeline(device, shader, null);
+		string? reason = null;
+		try {
+			var groups = JSRef.newArray();
+			groups.setAt(0, shader.build(device));
+			var layout = JSRef.newObject();
+			layout.set("bindGroupLayouts", groups);
+			var stage = JSRef.newObject();
+			stage.set("module", module);
+			stage.setText("entryPoint", shader.entry);
+			stage.set("constants", shader.constants);
+			var descriptor = JSRef.newObject();
+			descriptor.setText("label", shader.name);
+			descriptor.set("layout", device.device.call("createPipelineLayout").ref(layout).object());
+			descriptor.set("compute", stage);
+			var built = WebGpuAsync.settle(device.device.call("createComputePipelineAsync").ref(descriptor).value());
+			if (built.fulfilled) { pipeline.compute = built.value; } else { reason = WebGpuAsync.reason(built.value); }
+		} catch (string error) {
+			reason = error;
+		}
+		var scoped = WebGpuModules.popScope(device);
+		if (pipeline.compute == null || scoped != null) {
+			string cause = reason ?? WebGpuAsync.reason(scoped);
+			var status = device.lost() != null ? GPU_DRIVER_DEVICE_LOST : GPU_DRIVER_SHADER_REJECTED;
+			throw GpuFailure.raise(status, f"WebGPU: cannot build the pipeline of shader {shader.name}: {cause}");
+		}
+		pipeline.empty.push(null);
+		return pipeline;
+	}
+
+	public static WebGpuPipeline createRender(WebGpuDevice device, GpuRenderPipelineSpec spec) {
+		if (spec.colorTargets.length > GPU_DRIVER_MAX_COLOR_TARGETS) {
+			throw GpuFailure.raise(GPU_DRIVER_SHADER_REJECTED, "WebGPU: the pipeline declares too many color targets");
+		}
+		if (spec.vertex.attributes.length > GPU_DRIVER_MAX_VERTEX_ATTRIBUTES || spec.vertex.vertexBuffers.length > GPU_DRIVER_MAX_VERTEX_BUFFERS) {
+			throw GpuFailure.raise(GPU_DRIVER_SHADER_REJECTED, "WebGPU: the vertex shader declares more attributes or vertex buffers than exist");
+		}
+		var vertex = WebGpuStageLayout.pack(device, spec.vertex, WEBGPU_STAGE_VERTEX);
+		WebGpuStageLayout? pixel = null;
+		var pixelSpec = spec.pixel;
+		if (pixelSpec != null) { pixel = WebGpuStageLayout.pack(device, pixelSpec, WEBGPU_STAGE_FRAGMENT); }
+		device.requireAlive(GPU_DRIVER_DEVICE_LOST);
+		var pipeline = WebGpuPipeline(device, vertex, pixel);
+		pipeline.describeParts(spec);
+		string label = spec.label ?? "";
+		if (label.isEmpty()) { label = pixel != null ? f"{vertex.name} + {pixel.name}" : vertex.name; }
+		pipeline._label = label;
+		pipeline._vertexModule = WebGpuModules.module(device, vertex);
+		if (pixel != null) { pipeline._pixelModule = WebGpuModules.module(device, pixel); }
+		device.device.call("pushErrorScope").text("validation").run();
+		JSRef? gpu = null;
+		string? reason = null;
+		try {
+			pipeline.groupCount = pixel != null ? 2 : 1;
+			var groups = JSRef.newArray();
+			for (int index = 0; index < pipeline.groupCount; index++) {
+				var stage = pipeline.group(index);
+				var made = stage.build(device);
+				groups.setAt(index, made);
+				JSRef? empty = null;
+				if (stage.entryCount == 0) {
+					var descriptor = JSRef.newObject();
+					descriptor.set("layout", made);
+					descriptor.set("entries", JSRef.newArray());
+					empty = device.device.call("createBindGroup").ref(descriptor).object();
+				}
+				pipeline.empty.push(empty);
+			}
+			var layout = JSRef.newObject();
+			layout.set("bindGroupLayouts", groups);
+			pipeline._layout = device.device.call("createPipelineLayout").ref(layout).object();
+			var built = WebGpuAsync.settle(device.device.call("createRenderPipelineAsync").ref(pipeline.describe(null)).value());
+			if (built.fulfilled) { gpu = built.value; } else { reason = WebGpuAsync.reason(built.value); }
+		} catch (string error) {
+			reason = error;
+		}
+		var scoped = WebGpuModules.popScope(device);
+		if (gpu == null || scoped != null) {
+			string cause = reason ?? WebGpuAsync.reason(scoped);
+			var status = device.lost() != null ? GPU_DRIVER_DEVICE_LOST : GPU_DRIVER_SHADER_REJECTED;
+			throw GpuFailure.raise(status, f"WebGPU: cannot build the render pipeline {label}: {cause}");
+		}
+		pipeline._variants.put("", gpu);
+		return pipeline;
+	}
+
+	/// The vertex buffers, color targets, depth and stencil state and
+	/// primitive state, which every variant shares.
+	private void describeParts(GpuRenderPipelineSpec spec) {
+		var device = self.device;
+		for (int index = 0; index < spec.vertex.vertexBuffers.length; index++) {
+			var layout = spec.vertex.vertexBuffers.get(index);
+			var buffer = JSRef.newObject();
+			buffer.setNumber("arrayStride", (double)layout.stride);
+			buffer.setText("stepMode", layout.step == GPU_DRIVER_STEP_INSTANCE ? "instance" : "vertex");
+			buffer.set("attributes", JSRef.newArray());
+			self._buffers.setAt(index, buffer);
+		}
+		for attribute in spec.vertex.attributes {
+			var buffer = self._buffers.at(attribute.buffer);
+			if (buffer == null) { continue; }
+			var entry = JSRef.newObject();
+			entry.setNumber("shaderLocation", (double)attribute.location);
+			var format = WebGpuNames.vertexFormat(attribute.format);
+			if (format != null) { entry.setText("format", format); }
+			entry.setNumber("offset", (double)attribute.offset);
+			buffer.require("attributes").call("push").ref(entry).run();
+		}
+		for (int index = 0; index < spec.colorTargets.length; index++) {
+			var target = spec.colorTargets.get(index);
+			var state = target.state ?? WebGpuPipeline.preset(target.blend);
+			var color = JSRef.newObject();
+			var format = device.format(target.format);
+			if (format != null) { color.setText("format", format); }
+			color.setNumber("writeMask", (double)(state.colorWriteMask & GPU_DRIVER_COLOR_WRITE_ALL));
+			if (state.blendEnable) {
+				var blend = JSRef.newObject();
+				blend.set("color", WebGpuPipeline.component(state.srcColor, state.dstColor, state.colorOp));
+				blend.set("alpha", WebGpuPipeline.component(state.srcAlpha, state.dstAlpha, state.alphaOp));
+				color.set("blend", blend);
+			}
+			self._targets.setAt(index, color);
+		}
+		if (spec.depthStencilFormat != GPU_DRIVER_FORMAT_UNDEFINED) {
+			var depth = JSRef.newObject();
+			var format = device.format(spec.depthStencilFormat);
+			if (format != null) { depth.setText("format", format); }
+			depth.setFlag("depthWriteEnabled", spec.depthWrite);
+			depth.setText("depthCompare", WebGpuNames.compare(spec.depthCompare) ?? "always");
+			if (spec.stencilEnabled && spec.depthStencilFormat == GPU_DRIVER_FORMAT_DEPTH32_FLOAT_STENCIL8) {
+				depth.set("stencilFront", WebGpuPipeline.stencilFace(spec.stencilFront));
+				depth.set("stencilBack", WebGpuPipeline.stencilFace(spec.stencilBack));
+				depth.setNumber("stencilReadMask", (double)spec.stencilReadMask);
+				depth.setNumber("stencilWriteMask", (double)spec.stencilWriteMask);
+			}
+			self._depthStencil = depth;
+		}
+		self.strip = spec.topology == GPU_DRIVER_TOPOLOGY_TRIANGLE_STRIP;
+		self._topology = WebGpuNames.topology(spec.topology) ?? "triangle-list";
+		self._cull = spec.cullMode == GPU_DRIVER_CULL_FRONT ? "front" : spec.cullMode == GPU_DRIVER_CULL_BACK ? "back" : "none";
+		self._frontFace = spec.frontFace == GPU_DRIVER_FRONT_CLOCKWISE ? "cw" : "ccw";
+		self._samples = spec.sampleCount;
+	}
+
+	/// A `BtrcGpuBlend` preset as a general blend state. Every channel writes.
+	public static GpuBlendSpec preset(int mode) {
+		var state = GpuBlendSpec();
+		state.colorWriteMask = GPU_DRIVER_COLOR_WRITE_ALL;
+		state.blendEnable = mode == GPU_DRIVER_BLEND_ALPHA || mode == GPU_DRIVER_BLEND_PREMULTIPLIED || mode == GPU_DRIVER_BLEND_ADDITIVE;
+		state.srcColor = mode == GPU_DRIVER_BLEND_ALPHA ? GPU_DRIVER_BLEND_FACTOR_SRC_ALPHA : GPU_DRIVER_BLEND_FACTOR_ONE;
+		state.dstColor = mode == GPU_DRIVER_BLEND_ADDITIVE ? GPU_DRIVER_BLEND_FACTOR_ONE : GPU_DRIVER_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+		state.srcAlpha = GPU_DRIVER_BLEND_FACTOR_ONE;
+		state.dstAlpha = state.dstColor;
+		state.colorOp = GPU_DRIVER_BLEND_OP_ADD;
+		state.alphaOp = GPU_DRIVER_BLEND_OP_ADD;
+		return state;
+	}
+
+	/// One blend component. Min and max take unit factors whatever the
+	/// descriptor names, as WebGPU requires; zero means the default.
+	private static JSRef component(int source, int destination, int operation) {
+		bool unit = operation == GPU_DRIVER_BLEND_OP_MIN || operation == GPU_DRIVER_BLEND_OP_MAX;
+		int src = unit || source == 0 ? GPU_DRIVER_BLEND_FACTOR_ONE : source;
+		int dst = unit ? GPU_DRIVER_BLEND_FACTOR_ONE : destination == 0 ? GPU_DRIVER_BLEND_FACTOR_ZERO : destination;
+		int op = operation == 0 ? GPU_DRIVER_BLEND_OP_ADD : operation;
+		var component = JSRef.newObject();
+		var srcName = WebGpuNames.blendFactor(src);
+		var dstName = WebGpuNames.blendFactor(dst);
+		var opName = WebGpuNames.blendOperation(op);
+		if (srcName != null) { component.setText("srcFactor", srcName); }
+		if (dstName != null) { component.setText("dstFactor", dstName); }
+		if (opName != null) { component.setText("operation", opName); }
+		return component;
+	}
+
+	private static JSRef stencilFace(GpuStencilFaceSpec face) {
+		var state = JSRef.newObject();
+		var compare = WebGpuNames.compare(face.compare);
+		var fail = WebGpuNames.stencilOperation(face.fail);
+		var depthFail = WebGpuNames.stencilOperation(face.depthFail);
+		var pass = WebGpuNames.stencilOperation(face.pass);
+		if (compare != null) { state.setText("compare", compare); }
+		if (fail != null) { state.setText("failOp", fail); }
+		if (depthFail != null) { state.setText("depthFailOp", depthFail); }
+		if (pass != null) { state.setText("passOp", pass); }
+		return state;
+	}
+
+	private JSRef describe(string? stripFormat) {
+		var vertexStage = JSRef.newObject();
+		vertexStage.set("module", self._vertexModule);
+		vertexStage.setText("entryPoint", self.primary.entry);
+		vertexStage.set("constants", self.primary.constants);
+		vertexStage.set("buffers", self._buffers);
+		var primitive = JSRef.newObject();
+		primitive.setText("topology", self._topology);
+		primitive.setText("cullMode", self._cull);
+		primitive.setText("frontFace", self._frontFace);
+		if (stripFormat != null) { primitive.setText("stripIndexFormat", stripFormat); }
+		var multisample = JSRef.newObject();
+		multisample.setNumber("count", (double)self._samples);
+		var descriptor = JSRef.newObject();
+		descriptor.setText("label", self._label);
+		descriptor.set("layout", self._layout);
+		descriptor.set("vertex", vertexStage);
+		descriptor.set("primitive", primitive);
+		descriptor.set("multisample", multisample);
+		var pixel = self.pixel;
+		if (pixel != null) {
+			var fragment = JSRef.newObject();
+			fragment.set("module", self._pixelModule);
+			fragment.setText("entryPoint", pixel.entry);
+			fragment.set("constants", pixel.constants);
+			fragment.set("targets", self._targets);
+			descriptor.set("fragment", fragment);
+		}
+		var depth = self._depthStencil;
+		if (depth != null) { descriptor.set("depthStencil", depth); }
+		return descriptor;
+	}
+
+	/// The GPURenderPipeline for a draw: the strip variant for the bound
+	/// index format when `stripFormat` names one.
+	public JSRef variant(string? stripFormat) {
+		string key = stripFormat ?? "";
+		if (self._variants.has(key)) { return self._variants.get(key); }
+		var made = self.device.device.call("createRenderPipeline").ref(self.describe(stripFormat)).object();
+		self._variants.put(key, made);
+		return made;
+	}
+}
+
+/// The render pipeline that fills one mip level from the level above with a
+/// box filter. It reads through textureLoad, so the format need not filter.
+class WebGpuMipmaps {
+	private static string shader(bool volume) {
+		string head = "struct Out { @builtin(position) position: vec4<f32>, @location(0) @interpolate(flat) slice: u32 } "
+			+ "@vertex fn vs(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Out { var out: Out; "
+			+ "let x = f32((index << 1u) & 2u); let y = f32(index & 2u); out.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0); out.slice = instance; return out; } ";
+		string flat = "@group(0) @binding(0) var source: texture_2d<f32>; "
+			+ "@fragment fn fs(in: Out) -> @location(0) vec4<f32> { let last = vec2<i32>(textureDimensions(source, 0)) - vec2<i32>(1, 1); let base = vec2<i32>(in.position.xy) * 2; "
+			+ "return (textureLoad(source, min(base, last), 0) + textureLoad(source, min(base + vec2<i32>(1, 0), last), 0) + textureLoad(source, min(base + vec2<i32>(0, 1), last), 0) + textureLoad(source, min(base + vec2<i32>(1, 1), last), 0)) * 0.25; }";
+		string solid = "@group(0) @binding(0) var source: texture_3d<f32>; "
+			+ "@fragment fn fs(in: Out) -> @location(0) vec4<f32> { let last = vec3<i32>(textureDimensions(source, 0)) - vec3<i32>(1, 1, 1); let base = vec3<i32>(vec2<i32>(in.position.xy), i32(in.slice)) * 2; var sum = vec4<f32>(0.0); "
+			+ "for (var corner = 0; corner < 8; corner++) { sum += textureLoad(source, min(base + vec3<i32>(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1), last), 0); } return sum * 0.125; }";
+		return head + (volume ? solid : flat);
+	}
+
+	private static string key(string format, bool volume) { return volume ? f"{format}/3d" : f"{format}/2d"; }
+
+	/// The pipeline for `format`, made at first use on each device.
+	public static JSRef pipeline(WebGpuDevice device, string format, bool volume) {
+		string key = WebGpuMipmaps.key(format, volume);
+		if (device.mipPipelines.has(key)) { return device.mipPipelines.get(key); }
+		var module = JSRef.newObject();
+		module.setText("label", "btrc mipmap downsample");
+		module.setText("code", WebGpuMipmaps.shader(volume));
+		var shader = device.device.call("createShaderModule").ref(module).object();
+		var texture = JSRef.newObject();
+		texture.setText("sampleType", "unfilterable-float");
+		texture.setText("viewDimension", volume ? "3d" : "2d");
+		var entry = JSRef.newObject();
+		entry.setNumber("binding", 0.0);
+		entry.setNumber("visibility", (double)WEBGPU_STAGE_FRAGMENT);
+		entry.set("texture", texture);
+		var entries = JSRef.newArray();
+		entries.setAt(0, entry);
+		var groupDescriptor = JSRef.newObject();
+		groupDescriptor.set("entries", entries);
+		var group = device.device.call("createBindGroupLayout").ref(groupDescriptor).object();
+		var groups = JSRef.newArray();
+		groups.setAt(0, group);
+		var layout = JSRef.newObject();
+		layout.set("bindGroupLayouts", groups);
+		var vertex = JSRef.newObject();
+		vertex.set("module", shader);
+		vertex.setText("entryPoint", "vs");
+		var target = JSRef.newObject();
+		target.setText("format", format);
+		var targets = JSRef.newArray();
+		targets.setAt(0, target);
+		var fragment = JSRef.newObject();
+		fragment.set("module", shader);
+		fragment.setText("entryPoint", "fs");
+		fragment.set("targets", targets);
+		var primitive = JSRef.newObject();
+		primitive.setText("topology", "triangle-list");
+		var descriptor = JSRef.newObject();
+		descriptor.setText("label", "btrc mipmap downsample");
+		descriptor.set("layout", device.device.call("createPipelineLayout").ref(layout).object());
+		descriptor.set("vertex", vertex);
+		descriptor.set("fragment", fragment);
+		descriptor.set("primitive", primitive);
+		var made = device.device.call("createRenderPipeline").ref(descriptor).object();
+		device.mipPipelines.put(key, made);
+		device.mipLayouts.put(key, group);
+		return made;
+	}
+
+	/// The bind group layout of `pipeline`'s source texture.
+	public static JSRef layout(WebGpuDevice device, string format, bool volume) {
+		return device.mipLayouts.get(WebGpuMipmaps.key(format, volume));
+	}
+}

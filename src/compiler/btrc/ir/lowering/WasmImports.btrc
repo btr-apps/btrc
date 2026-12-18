@@ -1,0 +1,118 @@
+/* Lower a checked @wasmImport declaration to a wasm import and its adapter.
+ *
+ * The module gets one import prototype, `__btrc_wasm_<name>`, carrying
+ * `__attribute__((import_module("m"), import_name("n")))`, and a definition
+ * of the btrc function under its own C name and signature that converts the
+ * arguments and calls it. A string passes as its pointer and byte length, a
+ * span as its data pointer and an int32 element count, and a @wasmHandle
+ * struct as its one int32 field. Each span count is checked first: a span
+ * longer than INT32_MAX aborts.
+ *
+ * Mirrors src/compiler/python/ir/lowering/wasm_imports.py node for node. */
+
+import ../../analyzer/Models.btrc;
+import ../../analyzer/Types.btrc;
+import ../../analyzer/WasmImports.btrc;
+import ../../generated/ast/Node.btrc;
+import ../Model.btrc;
+import ./Context.btrc;
+import ./Types.btrc;
+
+/// Emits the import prototype and the adapter of one @wasmImport function.
+class WasmImportLowerer {
+	private Analyzed analyzed;
+	private LoweringContext context;
+	private CTypeLowerer cTypes;
+
+	/// Creates a lowerer over one program's facts and C types.
+	public WasmImportLowerer(Analyzed analyzed, LoweringContext context, CTypeLowerer cTypes) {
+		self.analyzed = analyzed;
+		self.context = context;
+		self.cTypes = cTypes;
+	}
+
+	/// The int32 field of the @wasmHandle struct a by-value type names, or "".
+	public string handleField(Node? typeExpr) {
+		Node? canonical = SemanticTypeSystem.resolveTypedefType(typeExpr, self.analyzed.typedefTable);
+		if (canonical == null || canonical.pointerDepth != 0 || canonical.isArray || canonical.isNullable) { return ""; }
+		string name = SemanticTypeSystem.recordTagName(canonical.base);
+		if (!self.analyzed.structTable.has(name)) { return ""; }
+		Node record = self.analyzed.structTable.get(name);
+		if (!WasmImportValidator.isHandle(record)) { return ""; }
+		return record.fields().get(0).name;
+	}
+
+	/// Appends the import prototype and defines `cName` as the adapter that calls it.
+	public void lower(Node decl, IRModule m, string cName, string returnType, Vector<IRParam> params, bool isStatic) {
+		Vector<string> names = WasmImportValidator.importNames(decl);
+		if (names.length == 0) { return; }
+		string imported = "__btrc_wasm_" + decl.name;
+		IRFunctionDecl declaration = IRFunctionDecl(imported, "int32_t", false);
+		Vector<IRNode> arguments = [];
+		Vector<IRNode> statements = [];
+		for index in range(decl.params().length) {
+			Node parameter = decl.params().get(index);
+			IRParam lowered = params.get(index);
+			IRNode value = IRNode.variable(lowered.name);
+			string field = self.handleField(parameter.type);
+			Node? canonical = SemanticTypeSystem.resolveTypedefType(parameter.type, self.analyzed.typedefTable);
+			string base = canonical != null ? canonical.base : "";
+			if (!field.isEmpty()) {
+				declaration.params.push(IRParam("int32_t", lowered.name));
+				arguments.push(IRNode.fieldAccess(value, field, false));
+			} else if (base == "string") {
+				self.context.referenceHelper("__btrc_string_length");
+				declaration.params.push(IRParam("const char*", lowered.name));
+				declaration.params.push(IRParam("int32_t", lowered.name + "_length"));
+				arguments.push(value);
+				arguments.push(IRNode.call("__btrc_string_length", [IRNode.variable(lowered.name)]));
+			} else if (base == "Span" && canonical != null) {
+				Node element = canonical.genericArgs().get(0);
+				string elementField = self.handleField(element);
+				string elementType = elementField.isEmpty() ? self.cTypes.lower(element) : "int32_t";
+				if (element.isConst && !elementType.startsWith("const ")) { elementType = "const " + elementType; }
+				string pointer = elementType + "*";
+				declaration.params.push(IRParam(pointer, lowered.name));
+				declaration.params.push(IRParam("int32_t", lowered.name + "_count"));
+				IRNode data = IRNode.fieldAccess(IRNode.variable(lowered.name), "data", false);
+				arguments.push(elementField.isEmpty() ? data : IRNode.cast(pointer, data));
+				arguments.push(IRNode.cast("int32_t", IRNode.fieldAccess(IRNode.variable(lowered.name), "length", false)));
+				statements.push(WasmImportLowerer.countGuard(decl.name, lowered.name, IRNode.fieldAccess(IRNode.variable(lowered.name), "length", false)));
+			} else {
+				declaration.params.push(IRParam(lowered.cType, lowered.name));
+				arguments.push(value);
+			}
+		}
+		string resultField = self.handleField(decl.returnType);
+		if (resultField.isEmpty()) { declaration.returnType = returnType; }
+		declaration.attributes = "__attribute__((import_module(\"" + names.get(0) + "\"), import_name(\"" + names.get(1) + "\")))";
+		m.functionDecls.push(declaration);
+		IRNode call = IRNode.call(imported, arguments);
+		if (returnType == "void") {
+			statements.push(IRNode.expressionStatement(call));
+		} else if (!resultField.isEmpty()) {
+			statements.push(IRNode.variableDeclaration(returnType, "__btrc_wasm_result", null));
+			statements.push(IRNode.assignment(IRNode.fieldAccess(IRNode.variable("__btrc_wasm_result"), resultField, false), call));
+			statements.push(IRNode.returnStatement(IRNode.variable("__btrc_wasm_result")));
+		} else {
+			statements.push(IRNode.returnStatement(call));
+		}
+		IRFunction adapter = IRFunction();
+		adapter.name = cName;
+		adapter.returnType = returnType;
+		for parameter in params { adapter.params.push(parameter); }
+		adapter.body = IRNode.block(statements);
+		adapter.isStatic = isStatic;
+		m.functions.push(adapter);
+	}
+
+	/* Abort before the call when a span holds more elements than an int32 counts. */
+	private class IRNode countGuard(string function, string parameter, IRNode length) {
+		string message = "Wasm import " + function + ": span length out of range for " + parameter;
+		Vector<IRNode> noArguments = [];
+		IRNode abortCall = IRNode.call("abort", noArguments);
+		((IRCallPayload)abortCall.payload).neverReturns = true;
+		Vector<IRNode> failure = [IRNode.expressionStatement(IRNode.call("fputs", [IRNode.literal("\"" + message + "\\n\""), IRNode.variable("stderr")])), IRNode.expressionStatement(abortCall)];
+		return IRNode.ifStatement(IRNode.binary(length, ">", IRNode.cast("size_t", IRNode.literal("2147483647"))), IRNode.block(failure), null);
+	}
+}

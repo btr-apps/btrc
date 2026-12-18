@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the shim's C contract, which every platform toolkit implements and the BTRC providers bind. */
 /* The material control of the shim provider: a system material the platform
  * puts beneath a window's drawn content instead of over it. While a window
  * has one placed, it presents its frame with premultiplied alpha where the
@@ -26,15 +27,15 @@ const char *btrcShimMaterialLimitation(void);
 
 /* A material control, placed, clipped and destroyed like any other
  * (btrcShimControlDestroy). NULL when it cannot be made. */
-BtrcShimControl *btrcShimMaterialCreate(unsigned int id, int kind);
+BtrcShimControlRef btrcShimMaterialCreate(unsigned int id, int kind);
 
 /* Whether it is Liquid Glass rather than an older blur. */
-bool btrcShimMaterialIsGlass(BtrcShimControl *material);
+bool btrcShimMaterialIsGlass(BtrcShimControlRef material);
 
 /* Tints the material and returns true where the system tints it itself;
  * false otherwise, and the caller draws the tint. Straight-alpha sRGB, each
  * from 0 to 1; an alpha of 0 removes the tint. */
-bool btrcShimMaterialSetTint(BtrcShimControl *material, double red, double green, double blue, double alpha);
+bool btrcShimMaterialSetTint(BtrcShimControlRef material, double red, double green, double blue, double alpha);
 
 /* Rounds the material's corners, in points. */
-void btrcShimMaterialSetCornerRadius(BtrcShimControl *material, double radius);
+void btrcShimMaterialSetCornerRadius(BtrcShimControlRef material, double radius);

@@ -26,7 +26,7 @@ class ShimTabPage {
  * and close. A page is placed by a pass of its own after the pass that
  * placed the tab view. */
 class ShimTabView extends ShimNodeView implements ITabView, IShimComposite {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private Vector<ShimTabPage> _pages;
 	private int _nextNumber;
 	private string? _selected;
@@ -45,7 +45,7 @@ class ShimTabView extends ShimNodeView implements ITabView, IShimComposite {
 		return ShimTabView(node, control);
 	}
 
-	public ShimTabView(ShimViewNode node, BtrcShimControl* control) {
+	public ShimTabView(ShimViewNode node, BtrcShimControlRef control) {
 		self.adoptNode(node);
 		self._control = control;
 		self._pages = [];
@@ -59,7 +59,7 @@ class ShimTabView extends ShimNodeView implements ITabView, IShimComposite {
 
 	class void deliver(ITabViewHandler handler, TabViewEvent event) { handler.tabViewEvent(event); }
 
-	private BtrcShimControl* control() { self.node().requireOpen(); if (self._control == null) { throw "The tab view is closed"; } return self._control; }
+	private BtrcShimControlRef control() { self.node().requireOpen(); if (self._control == null) { throw "The tab view is closed"; } return self._control; }
 
 	private int indexOf(string tabId) {
 		for (int index = 0; index < self._pages.length; index++) { if (self._pages.get(index).id == tabId) { return index; } }
@@ -134,17 +134,17 @@ class ShimTabView extends ShimNodeView implements ITabView, IShimComposite {
 
 	public int compositeId() { return self.node().id; }
 
-	public void compositeEvent(BtrcShimEvent* event) {
+	public void compositeEvent(BtrcShimEvent event) {
 		if (self._control == null || !self.node().isOpen()) { return; }
-		unsigned int type = event->type;
+		unsigned int type = event.type;
 		if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_ADD_REQUESTED) { self._addRequests.note(TabViewEvent(TAB_VIEW_ADD_REQUESTED, "", -1)); return; }
-		var page = self.numbered(event->data1);
+		var page = self.numbered(event.data1);
 		if (page == null) { return; }
 		if (type == (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED) { page.pane.hostFrame(event); }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_SELECTED) { self._selected = page.id; self._chosen.note(TabViewEvent(TAB_VIEW_SELECTED, page.id, -1)); }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_CLOSE_REQUESTED) { self._closeRequests.note(TabViewEvent(TAB_VIEW_CLOSE_REQUESTED, page.id, -1)); }
 		else if (type == (unsigned int)BTRC_SHIM_EVENT_TAB_MOVED) {
-			int destination = event->data2;
+			int destination = event.data2;
 			if (destination < 0 || destination >= self._pages.length) { return; }
 			self._pages.remove(self.indexOf(page.id));
 			self._pages.insert(destination, page);

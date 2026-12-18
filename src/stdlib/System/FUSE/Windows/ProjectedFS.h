@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - MinGW ships no projectedfslib.h, so this declares the Windows 10 1809 ProjectedFS records ProjectedFS.c loads at run time. */
 #ifndef BTRC_PROJECTED_FS_H
 #define BTRC_PROJECTED_FS_H
 #include <windows.h>

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the shim's C contract, which every platform toolkit implements and the BTRC providers bind. */
 #ifndef BTRC_SHIM_FOLDER_DIALOG_ADAPTER_H
 #define BTRC_SHIM_FOLDER_DIALOG_ADAPTER_H
 

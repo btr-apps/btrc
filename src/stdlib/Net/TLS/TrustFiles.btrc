@@ -1,0 +1,132 @@
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Text.Strings;
+import Library.Core.Time.Timer;
+import Library.System.Platform;
+
+import ./SubjectHash.btrc;
+import ./X509AnchorPolicy.btrc;
+import ./X509Certificate.btrc;
+import ./X509TrustBundle.btrc;
+
+/* What a trust path names, as far as a trust loader cares. A path whose
+ * parent is not a directory counts as missing. */
+enum TLSTrustPath { TLS_TRUST_PATH_MISSING, TLS_TRUST_PATH_DIRECTORY, TLS_TRUST_PATH_ENTRY, TLS_TRUST_PATH_UNREADABLE };
+
+/* The two platform file calls a trust loader makes. A regular trust file
+ * holds 1 byte to 16 MiB. Opening it must not wait for a FIFO writer. */
+interface ITLSTrustFiles {
+	Bytes? readRegular(string path, long long deadline);
+	TLSTrustPath inspect(string path);
+}
+
+/* The CA file and hashed certificate directories a client trusts. */
+class TLSTrustSources {
+	public string file;
+	public string directories;
+
+	public TLSTrustSources(string file, string directories) {
+		self.file = file;
+		self.directories = directories;
+	}
+}
+
+/* Trust file policy shared by every platform loader: CA bundles, OpenSSL
+ * c_rehash directories and the curl and OpenSSL environment overrides. */
+class TLSTrustFiles {
+	class X509TrustBundle? bundle(ITLSTrustFiles files, string path, long long deadline) {
+		if (path == null || path.isEmpty() || !MonotonicClock.before(deadline)) { return null; }
+		var file = files.readRegular(path, deadline);
+		return file == null ? null : X509TrustBundle.parse(file, deadline);
+	}
+
+	/* Only consecutive subject_hash.N entries qualify as trusted directory
+	 * members. Unrelated PEM files and subjects in a hash collision cannot
+	 * become anchors by being present in the same directory. */
+	class bool lookup(ITLSTrustFiles files, string directory, Bytes wanted, X509TrustBundle target, long long deadline) {
+		if (directory.isEmpty() || !MonotonicClock.before(deadline)) { return false; }
+		if (files.inspect(directory) != TLS_TRUST_PATH_DIRECTORY) { return false; }
+		string prefix = f"{directory}/{TLSSubjectHash.of(wanted)}.";
+		for (int index = 0; index < 256; index++) {
+			string path = prefix + Strings.fromInt(index);
+			var kind = files.inspect(path);
+			if (kind == TLS_TRUST_PATH_MISSING) { return true; }
+			if (kind == TLS_TRUST_PATH_UNREADABLE) { return false; }
+			var file = TLSTrustFiles.bundle(files, path, deadline);
+			if (file == null) { return false; }
+			for entry in file.entries {
+				if (entry.certificate.subjectName() == wanted) {
+					if (target.entries.length >= 4096) { return false; }
+					target.entries.push(entry);
+				}
+			}
+		}
+		return false;
+	}
+
+	/* The anchors for one presented chain: the whole CA file plus, from each
+	 * hashed directory, the entries named by an issuer or subject in it. */
+	class X509TrustBundle? forChain(ITLSTrustFiles files, TLSTrustSources sources, string separator, Vector<X509Certificate> peers, long long deadline) {
+		if (peers == null || peers.length < 1 || peers.length > 17 || sources == null) { return null; }
+		var result = sources.file.isEmpty() ? X509TrustBundle() : TLSTrustFiles.bundle(files, sources.file, deadline);
+		if (result == null) { return null; }
+		if (!sources.directories.isEmpty()) {
+			var paths = Strings.split(sources.directories, separator);
+			if (paths.length > 64) { return null; }
+			Vector<Bytes> names = [];
+			for peer in peers {
+				if (peer == null) { return null; }
+				for (int part = 0; part < 2; part++) {
+					var wanted = part == 0 ? peer.issuerName() : peer.subjectName();
+					bool seen = false;
+					for previous in names { if (previous == wanted) { seen = true; break; } }
+					if (seen) { continue; }
+					names.push(wanted);
+					for path in paths {
+						if (!TLSTrustFiles.lookup(files, path, wanted, result, deadline)) { return null; }
+					}
+				}
+			}
+		}
+		return result.entries.length > 0 && MonotonicClock.before(deadline) ? result : null;
+	}
+
+	/* CURL_CA_BUNDLE alone, else SSL_CERT_FILE and SSL_CERT_DIR. HTTPS-proxy
+	 * trust ignores them and uses the system store.
+	 * @returns null when no override applies */
+	class TLSTrustSources? overrides(bool proxyTrust) {
+		if (proxyTrust) { return null; }
+		string custom = Environment.get("CURL_CA_BUNDLE", "");
+		if (!custom.isEmpty()) { return TLSTrustSources(custom, ""); }
+		string file = Environment.get("SSL_CERT_FILE", "");
+		string directories = Environment.get("SSL_CERT_DIR", "");
+		if (file.isEmpty() && directories.isEmpty()) { return null; }
+		return TLSTrustSources(file, directories);
+	}
+}
+
+/* Builds a trust bundle from DER anchors a system store hands out, with the
+ * same limits as a CA file: 196608 bytes per certificate, 4096 anchors and
+ * 16 MiB in all. Anchors the X.509 parser rejects are skipped. */
+class TLSAnchorCollector {
+	private X509TrustBundle bundle = X509TrustBundle();
+	private int certificates = 0;
+	private int bytes = 0;
+
+	public TLSAnchorCollector() {}
+
+	/* @returns false once the collector is full */
+	public bool add(Bytes? der) {
+		if (der == null || der.length <= 0 || der.length > 196608) { return true; }
+		if (self.certificates >= 4096 || der.length + 4 > 16777216 - self.bytes) { return false; }
+		self.certificates++;
+		self.bytes += der.length + 4;
+		var certificate = X509Certificate.parseTrustAnchorBytes(der);
+		if (certificate != null) { self.bundle.entries.push(X509AnchorEntry(certificate, true)); }
+		return true;
+	}
+
+	public X509TrustBundle? bundleBefore(long long deadline) {
+		return self.bundle.entries.length > 0 && MonotonicClock.before(deadline) ? self.bundle : null;
+	}
+}

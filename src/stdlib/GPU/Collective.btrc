@@ -1,20 +1,59 @@
-//! Reductions and broadcasts across CUDA devices through NCCL. Opening a group returns null when the backend, library or requested devices are unavailable.
+//! Reductions and broadcasts across a fixed group of GPU devices. Data moves through bounded staging buffers, so devices of any backend can join one group.
 
-/* Multi-GPU collectives over NCCL.
+/* Multi-GPU collectives in first-party btrc.
  *
- * A collective joins several CUDA devices so that one call sums or copies a
- * buffer across all of them without a trip through host memory. It exists
- * only where every device is a CUDA device and the machine has libnccl;
- * `open` returns null everywhere else, so a caller with one GPU, or on
- * another backend, takes its single-device path.
+ * A collective joins several devices so that one call sums or copies a
+ * buffer across all of them. Each operation runs in fixed-size steps: every
+ * device copies one step's range into its readback lane, the host combines
+ * the lanes, and every device copies the result back from its upload lane.
+ * The lanes and the host scratch are allocated once, when the group opens,
+ * so an operation of any size allocates nothing and holds at most one step
+ * of every device's data on the host.
  *
- * One collective, one thread at a time. An operation waits for its result. */
+ * Sums accumulate in float and round once per element, so Float16 and
+ * BFloat16 results are the nearest representable value of the float sum.
+ *
+ * One collective, one thread at a time. An operation waits for its result
+ * under one deadline for all of its steps. */
 
-import Library.Core.Collections.Vector;
+import Library.Core.Math.Float;
 import Library.GPU.Blas;
-import Library.GPU.Cuda.CollectiveBinding;
 import Library.GPU.GPUBuffer;
+import Library.GPU.GPUCommandBatch;
 import Library.GPU.GPUDevice;
+import Library.GPU.GPUFence;
+
+/// Bytes one step moves per device: a whole number of elements of every type.
+const int COLLECTIVE_STEP_BYTES = 4194304;
+
+/// One device's staging: a readback lane the GPU fills and an upload lane
+/// the host fills, each one step long.
+class CollectiveLane {
+	public GPUDevice device;
+	public GPUBuffer<unsigned char> down;
+	public GPUBuffer<unsigned char> up;
+	public GPUFence? fence = null;
+
+	public CollectiveLane(GPUDevice device, int stepBytes) {
+		self.device = device;
+		self.down = new GPUBuffer<unsigned char>(device, stepBytes, GPU_BUFFER_READBACK);
+		self.up = new GPUBuffer<unsigned char>(device, stepBytes, GPU_BUFFER_UPLOAD);
+	}
+
+	/// Drops the pending fence without waiting. The GPU keeps the lane alive
+	/// until the copy it was given completes.
+	public void abandon() {
+		GPUFence? fence = self.fence;
+		self.fence = null;
+		if (fence != null) { fence.close(); }
+	}
+
+	public void close() {
+		self.abandon();
+		self.down.close();
+		self.up.close();
+	}
+}
 
 /// Communication group for reductions and broadcasts across a fixed set of GPU devices.
 ///
@@ -28,72 +67,98 @@ import Library.GPU.GPUDevice;
 /// if (Collective.open(devices) != null) { return 1; }
 /// ```
 class Collective {
-	private CudaCollectiveSession? _session;
-	private Vector<GPUDevice> _devices;
+	private Vector<CollectiveLane> _lanes;
+	private bool _open;
+	private int _stepBytes;
 	private long _timeoutMilliseconds;
+	/* Host scratch for one step: one lane's bytes, the float sum, one lane
+	 * decoded as float, one lane's 16-bit words, and the encoded result. */
+	private Bytes _staged;
+	private Array<float> _sum;
+	private Array<float> _incoming;
+	private Array<unsigned short> _words;
+	private Bytes _result;
 
-	private Collective(CudaCollectiveSession session, Vector<GPUDevice> devices) {
-		self._session = session;
-		self._devices = devices;
+	private Collective(Vector<CollectiveLane> lanes, int stepBytes) {
+		self._lanes = lanes;
+		self._open = true;
+		self._stepBytes = stepBytes;
 		self._timeoutMilliseconds = 30000;
+		self._staged = Bytes.zeros(stepBytes);
+		self._sum = new Array<float>(stepBytes / 2);
+		self._incoming = new Array<float>(stepBytes / 4);
+		self._words = new Array<unsigned short>(stepBytes / 2);
+		self._result = Bytes.zeros(stepBytes);
 	}
 
-	/// Null unless every device is an open CUDA device, no device is named
-	/// twice, and NCCL loads and connects them.
+	/// Null for an empty list, or when a device is closed or named twice.
 	class Collective? open(Vector<GPUDevice> devices) {
 		if (devices.length == 0) { return null; }
-		for device in devices {
-			if (device.backend() != GPU_BACKEND_CUDA) { return null; }
+		int stepBytes = COLLECTIVE_STEP_BYTES;
+		for (int index = 0; index < devices.length; index++) {
+			GPUDevice device = devices[index];
+			if (device.state() != GPU_DEVICE_READY) { return null; }
+			for (int earlier = 0; earlier < index; earlier++) {
+				if (devices[earlier] == device) { return null; }
+			}
+			unsigned long long limit = device.maxBufferSize();
+			if (limit < (unsigned long long)stepBytes) { stepBytes = (int)(limit / 4ULL * 4ULL); }
 		}
-		CudaCollectiveSession? session = CudaCollectiveSession.open(devices.length);
-		if (session == null) { return null; }
-		Vector<GPUDevice> members = [];
-		for device in devices {
-			if (!session.addDevice(device.driverDevice())) { return null; }
-			members.push(device);
-		}
-		if (!session.connect()) { return null; }
-		return Collective(session, members);
+		if (stepBytes < 4) { return null; }
+		Vector<CollectiveLane> lanes = [];
+		for device in devices { lanes.push(CollectiveLane(device, stepBytes)); }
+		return Collective(lanes, stepBytes);
 	}
 
 	/// Returns the number of devices in the group.
-	public int deviceCount() { return self._devices.length; }
+	public int deviceCount() { return self._lanes.length; }
 
 	/// Every device's buffer becomes the element-wise sum of all the buffers.
 	/// `buffers[i]` belongs to device `i` and holds at least `elementCount`
 	/// elements of `type`.
 	public void allReduceSum(Vector<IGPUBuffer> buffers, BlasType type, long elementCount) {
-		CudaCollectiveSession session = self.bind(buffers, type, elementCount);
-		self.finish(session, session.allReduceSum(self.elementType(type), (long long)elementCount, self.timeoutNanoseconds()));
+		long byteCount = self.bind(buffers, type, elementCount);
+		long deadline = self.deadline();
+		for (long offset = 0; offset < byteCount; offset += (long)self._stepBytes) {
+			int bytes = self.stepLength(byteCount, offset);
+			self.gather(buffers, offset, bytes, -1, deadline);
+			self.sum(type, bytes, deadline);
+			self.scatter(buffers, offset, bytes, -1, deadline);
+		}
 	}
 
 	/// Every device's buffer becomes a copy of the buffer of `rootDevice`.
 	public void broadcast(Vector<IGPUBuffer> buffers, BlasType type, long elementCount, int rootDevice) {
-		if (rootDevice < 0 || rootDevice >= self._devices.length) {
-			throw f"Collective.broadcast: root device {rootDevice} is out of range for {self._devices.length} devices";
+		if (rootDevice < 0 || rootDevice >= self._lanes.length) {
+			throw f"Collective.broadcast: root device {rootDevice} is out of range for {self._lanes.length} devices";
 		}
-		CudaCollectiveSession session = self.bind(buffers, type, elementCount);
-		self.finish(session, session.broadcast(self.elementType(type), (long long)elementCount, rootDevice, self.timeoutNanoseconds()));
+		long byteCount = self.bind(buffers, type, elementCount);
+		long deadline = self.deadline();
+		for (long offset = 0; offset < byteCount; offset += (long)self._stepBytes) {
+			int bytes = self.stepLength(byteCount, offset);
+			self.gather(buffers, offset, bytes, rootDevice, deadline);
+			self._lanes[rootDevice].down.readSpan(self._result.asSpan().slice((size_t)0, (size_t)bytes), 0, self.remaining(deadline));
+			self.scatter(buffers, offset, bytes, rootDevice, deadline);
+		}
 	}
 
-	/// Releases the driver's communication group.
+	/// Releases the staging lanes. The devices stay open.
 	public void close() {
-		CudaCollectiveSession? session = self._session;
-		if (session != null) { session.close(); }
-		self._session = null;
+		if (!self._open) { return; }
+		self._open = false;
+		for lane in self._lanes { lane.close(); }
 	}
 
 	public void __del__() { self.close(); }
 
-	/* Checks one operation's buffers and hands them to the session. */
-	private CudaCollectiveSession bind(Vector<IGPUBuffer> buffers, BlasType type, long elementCount) {
-		CudaCollectiveSession? session = self._session;
-		if (session == null) { throw "Collective is closed"; }
-		if (buffers.length != self._devices.length) {
-			throw f"Collective expects one buffer per device: {self._devices.length} devices, {buffers.length} buffers";
+	/* Checks one operation's buffers and returns its length in bytes. */
+	private long bind(Vector<IGPUBuffer> buffers, BlasType type, long elementCount) {
+		if (!self._open) { throw "Collective is closed"; }
+		if (buffers.length != self._lanes.length) {
+			throw f"Collective expects one buffer per device: {self._lanes.length} devices, {buffers.length} buffers";
 		}
 		if (elementCount <= 0) { throw "Collective element count must be positive"; }
-		int elementSize = self.elementSize(type);
+		int elementSize = Collective.elementSize(type);
 		for (int index = 0; index < buffers.length; index++) {
 			IGPUBuffer buffer = buffers[index];
 			if (!buffer.isOpen()) { throw f"Collective buffer {index} is closed"; }
@@ -103,27 +168,131 @@ class Collective {
 			if ((long)buffer.elementCount() < elementCount) {
 				throw f"Collective buffer {index} holds {buffer.elementCount()} elements; the operation needs {elementCount}";
 			}
-			if (!session.setBuffer(index, buffer.driverBuffer())) { throw f"Collective buffer {index} does not belong to device {index}"; }
+			if (buffer.device() != self._lanes[index].device) { throw f"Collective buffer {index} does not belong to device {index}"; }
 		}
-		return session;
+		return elementCount * (long)elementSize;
 	}
 
-	private void finish(CudaCollectiveSession session, CudaCollectiveOutcome outcome) {
-		if (outcome == CUDA_COLLECTIVE_TIMED_OUT) { throw f"GPU work did not finish within {self._timeoutMilliseconds} ms"; }
-		if (outcome == CUDA_COLLECTIVE_FAILED) { throw f"GPU work failed: {session.error()}"; }
+	private int stepLength(long byteCount, long offset) {
+		long remaining = byteCount - offset;
+		return remaining < (long)self._stepBytes ? (int)remaining : self._stepBytes;
 	}
 
-	private long long timeoutNanoseconds() { return (long long)self._timeoutMilliseconds * 1000000LL; }
+	private long deadline() { return (long)MonotonicClock.milliseconds() + self._timeoutMilliseconds; }
 
-	private int elementSize(BlasType type) {
-		if (type == BLAS_FLOAT) { return 4; }
-		return 2;
+	private long remaining(long deadline) {
+		long left = deadline - (long)MonotonicClock.milliseconds();
+		return left > 0L ? left : 0L;
 	}
 
-	/* The driver's BtrcGpuBlasType numbering. */
-	private int elementType(BlasType type) {
-		if (type == BLAS_FLOAT) { return 1; }
-		if (type == BLAS_FLOAT16) { return 2; }
-		return 3;
+	/* Copies `bytes` at `offset` of each buffer into its readback lane, or of
+	 * the buffer of `only` alone when it is not negative. */
+	private void gather(Vector<IGPUBuffer> buffers, long offset, int bytes, int only, long deadline) {
+		for (int index = 0; index < self._lanes.length; index++) {
+			if (only >= 0 && index != only) { continue; }
+			CollectiveLane lane = self._lanes[index];
+			self.issue(lane, buffers[index], offset, lane.down, 0L, bytes);
+		}
+		self.settle(deadline);
+	}
+
+	/* Copies the step's result into every buffer except `skip`. */
+	private void scatter(Vector<IGPUBuffer> buffers, long offset, int bytes, int skip, long deadline) {
+		var result = self._result.asConstSpan().slice((size_t)0, (size_t)bytes);
+		for (int index = 0; index < self._lanes.length; index++) {
+			if (index == skip) { continue; }
+			CollectiveLane lane = self._lanes[index];
+			lane.up.writeSpan(result);
+			self.issue(lane, lane.up, 0L, buffers[index], offset, bytes);
+		}
+		self.settle(deadline);
+	}
+
+	/* Submits one copy on the lane's device. A failure abandons the copies
+	 * already submitted for the step. */
+	private void issue(CollectiveLane lane, IGPUBuffer source, long sourceOffset, IGPUBuffer destination, long destinationOffset, int bytes) {
+		try {
+			var batch = GPUCommandBatch.begin(lane.device);
+			batch.copyBufferToBuffer(source, sourceOffset, destination, destinationOffset, (long)bytes);
+			lane.fence = batch.submit();
+		} catch (string failure) {
+			self.abandon();
+			throw failure;
+		}
+	}
+
+	/* Waits for every lane's copy under the operation's deadline. After the
+	 * first timeout or failure the rest are abandoned without waiting. */
+	private void settle(long deadline) {
+		string? problem = null;
+		for (int index = 0; index < self._lanes.length; index++) {
+			CollectiveLane lane = self._lanes[index];
+			GPUFence? fence = lane.fence;
+			if (fence == null) { continue; }
+			if (problem == null) {
+				GPUFenceState reached = fence.wait(self.remaining(deadline));
+				if (reached == GPU_FENCE_PENDING) {
+					problem = f"GPU work did not finish within {self._timeoutMilliseconds} ms";
+				} else if (reached == GPU_FENCE_FAILED) {
+					problem = f"GPU work failed: device {index}: {fence.error()}";
+				}
+			}
+			lane.abandon();
+		}
+		if (problem != null) { throw problem; }
+	}
+
+	private void abandon() {
+		for lane in self._lanes { lane.abandon(); }
+	}
+
+	/* Adds every readback lane into the float sum and encodes the sum in the
+	 * operation's element type. Each lane's copy has completed; reading it
+	 * through readSpan makes its bytes current on every backend. */
+	private void sum(BlasType type, int bytes, long deadline) {
+		int count = bytes / Collective.elementSize(type);
+		var stagedBytes = self._staged.asSpan().slice((size_t)0, (size_t)bytes);
+		Span<const unsigned char> staged = stagedBytes;
+		for (int index = 0; index < self._lanes.length; index++) {
+			self._lanes[index].down.readSpan(stagedBytes, 0, self.remaining(deadline));
+			if (type == BLAS_FLOAT) {
+				self._incoming.copyPackedScalars(0, staged);
+				for (int element = 0; element < count; element++) {
+					float value = self._incoming[element];
+					self._sum[element] = index == 0 ? value : self._sum[element] + value;
+				}
+			} else {
+				self._words.copyPackedScalars(0, staged);
+				for (int element = 0; element < count; element++) {
+					float value = Collective.widen(type, self._words[element]);
+					self._sum[element] = index == 0 ? value : self._sum[element] + value;
+				}
+			}
+		}
+		var result = self._result.asSpan().slice((size_t)0, (size_t)bytes);
+		if (type == BLAS_FLOAT) {
+			self._sum.copyPackedScalarsTo(0, result);
+			return;
+		}
+		for (int element = 0; element < count; element++) { self._words[element] = Collective.narrow(type, self._sum[element]); }
+		self._words.copyPackedScalarsTo(0, result);
+	}
+
+	class int elementSize(BlasType type) { return type == BLAS_FLOAT ? 4 : 2; }
+
+	/* A 16-bit element as float. */
+	class float widen(BlasType type, unsigned short word) {
+		if (type == BLAS_FLOAT16) { return Float.fromHalf((int)word); }
+		return Float.fromBits((uint)word << 16);
+	}
+
+	/* A float as the nearest 16-bit element, ties to even. A BFloat16 NaN
+	 * stays a quiet NaN, as the GPU conversion does. */
+	class unsigned short narrow(BlasType type, float value) {
+		if (type == BLAS_FLOAT16) { return (unsigned short)Float.toHalf(value); }
+		uint bits = Float.toBits(value);
+		uint high = bits >> 16;
+		if ((bits & 0x7FFFFFFFu) > 0x7F800000u) { return (unsigned short)(high | 0x40u); }
+		return (unsigned short)((bits + 0x7FFFu + (high & 1u)) >> 16);
 	}
 }

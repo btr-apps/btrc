@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 /* Menus as KDE has them: the application's menu bar is each window's
  * QMenuBar, which Plasma may show in its global menu, and a context menu is
  * a QMenu at the pointer. Choosing an item queues

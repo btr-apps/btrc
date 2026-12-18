@@ -1,8 +1,9 @@
-//! The browser's composite views: the events `WebDomViews.h` raises, the hosts BTRC places views in, and what windows and the application know of a composite view.
+//! The browser's composite views: the events they raise, the hosts BTRC places views in, and what windows and the application know of a composite view.
 
 import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
 import Library.UI.Native.Unavailable.Views;
+import Library.UI.Native.Web.WebCompositePage;
 import Library.UI.Native.Web.WebView;
 
 /// Names the DOM provider when a composite view cannot be made.
@@ -17,9 +18,9 @@ class WebViewEvent {
 	public int target;
 	/// What happened: a `BTRC_WEB_DOM_VIEW_*` number.
 	public int kind;
-	/// The event's first number (`data1` of `ShimViews.h`): an item, pane, row, button or tab.
+	/// The event's first number (`button` on the queue): an item, pane, row, button or tab.
 	public int first;
-	/// The event's second number (`data2`): a count, a column, an index or a flag.
+	/// The event's second number (`keyCode` on the queue): a count, a column, an index or a flag.
 	public int second;
 	/// The event's x, or a width.
 	public double x;
@@ -78,7 +79,7 @@ interface IWebWindowPart {
 	CallbackCancellation windowClosing();
 }
 
-/// A host of a composite view (`WebDomViews.h`): a split pane, a popover,
+/// A host of a composite view: a split pane, a popover,
 /// a dialog's content or a tab's page. It is a container over the host's
 /// element, whose frame the page lays out, in which views are arranged in
 /// points from its top-left as in a window. The composite view owns the
@@ -93,10 +94,10 @@ class WebHostPane extends WebContainer {
 	}
 
 	/// The host's width as the page lays it out.
-	public double fittingWidth() { self.requireOpen(); return btrcWebDomHostWidth(self.elementId()); }
+	public double fittingWidth() { self.requireOpen(); return WebCompositePage.shared().width(self.elementId()); }
 
 	/// The host's height as the page lays it out.
-	public double fittingHeight() { self.requireOpen(); return btrcWebDomHostHeight(self.elementId()); }
+	public double fittingHeight() { self.requireOpen(); return WebCompositePage.shared().height(self.elementId()); }
 
 	/// Refuses a frame: a host's frame follows the page's layout of its composite view.
 	public void arrange(double x, double y, double width, double height) {

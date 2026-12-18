@@ -1,0 +1,373 @@
+//! A tab view on the page: a `role="tablist"` of `role="tab"`s over
+//! `role="tabpanel"` hosts. The arrows, Home and End move between tabs,
+//! Delete asks to close one, and tabs can be dragged into a new order.
+
+import Library.Core.Collections.Vector;
+import Library.Interop.Web.JSHost;
+import Library.Interop.Web.JSRef;
+import Library.UI.Native.Web.WebCompositePage;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebSymbolDrawings;
+
+/// The most tabs a tab view holds.
+const int WEB_TABS_LIMIT = 512;
+
+/// The deliveries a tab view listens for.
+enum WebTabsTag {
+	WEB_TABS_CLICK = 1,
+	WEB_TABS_KEY = 2,
+	WEB_TABS_DRAG_START = 3,
+	WEB_TABS_DRAG_END = 4,
+	WEB_TABS_DRAG_OVER = 5,
+	WEB_TABS_DROP = 6
+};
+
+/// One tab: its button in the list and its page's host.
+class WebTab {
+	public int id;
+	public int host;
+	public bool closable;
+	public JSRef button;
+	public JSRef label;
+	public JSRef? close;
+	public double hostWidth = -1.0;
+	public double hostHeight = -1.0;
+
+	public WebTab(int id, int host, bool closable, JSRef button, JSRef label, JSRef? close) {
+		self.id = id;
+		self.host = host;
+		self.closable = closable;
+		self.button = button;
+		self.label = label;
+		self.close = close;
+	}
+}
+
+/// A tab view element. The program's tab numbers are its own; the list's
+/// order is the order of `_tabs`.
+class WebTabsElement implements IWebViewReceiver, IWebViewResize {
+	private WebCompositePage _page;
+	private int _element;
+	private JSRef _node;
+	private JSRef _list;
+	private JSRef _add;
+	private JSRef _pages;
+	private WebViewWiring _wiring;
+	private bool _reorderable;
+	private bool _addShown = false;
+	private Vector<WebTab> _tabs = [];
+	private int _selected = -1;
+	private int _dragged = -1;
+
+	/// A tab view; `style` 1 is fixed tabs, which neither move nor close.
+	/// Null when the page made none.
+	public static WebTabsElement? create(int style) {
+		try { return WebTabsElement(WebCompositePage.shared(), style != 1); }
+		catch (string error) { return null; }
+	}
+
+	/// Builds the tab list and the pages' area and starts listening.
+	public WebTabsElement(WebCompositePage page, bool reorderable) {
+		self._page = page;
+		self._reorderable = reorderable;
+		self._element = page.create("div");
+		self._node = page.node(self._element);
+		self._list = page.element("div");
+		self._add = page.element("button");
+		self._pages = page.element("div");
+		self._wiring = WebViewWiring(self);
+		try { self.build(); }
+		catch (string error) {
+			self.destroy();
+			throw error;
+		}
+	}
+
+	private void build() {
+		self._node.require("classList").call("add").text("btrc-tabs").run();
+		self._node.require("style").setText("display", "flex");
+		self._list.setText("className", "btrc-tablist");
+		WebCompositePage.attribute(self._list, "role", "tablist");
+		// Whoever names the view names the tab list.
+		self._node.set("btrcLabelTarget", self._list);
+		self._add.setText("type", "button");
+		self._add.setText("className", "btrc-tab-add");
+		WebCompositePage.attribute(self._add, "aria-label", "New tab");
+		self._add.setFlag("hidden", true);
+		WebCompositePage.symbol(self._add, "add");
+		self._list.call("appendChild").ref(self._add).run();
+		self._pages.setText("className", "btrc-page");
+		self._node.call("appendChild").ref(self._list).run();
+		self._node.call("appendChild").ref(self._pages).run();
+		self._wiring.listen(self._list, "click", WEB_TABS_CLICK, JS_LISTEN_DEFAULT);
+		self._wiring.listen(self._list, "keydown", WEB_TABS_KEY, JS_LISTEN_DEFAULT);
+		if (!self._reorderable) { return; }
+		self._wiring.listen(self._list, "dragstart", WEB_TABS_DRAG_START, JS_LISTEN_DEFAULT);
+		self._wiring.listen(self._list, "dragend", WEB_TABS_DRAG_END, JS_LISTEN_DEFAULT);
+		self._wiring.listen(self._list, "dragover", WEB_TABS_DRAG_OVER, JS_LISTEN_DEFAULT);
+		self._wiring.listen(self._list, "drop", WEB_TABS_DROP, JS_LISTEN_DEFAULT);
+	}
+
+	/// The tab view's element.
+	public int element() { return self._element; }
+
+	/// How many tabs there are.
+	public int count() { return self._tabs.length; }
+
+	private int indexOf(int tab) {
+		for (int index = 0; index < self._tabs.length; index++) {
+			if (self._tabs.get(index).id == tab) { return index; }
+		}
+		return -1;
+	}
+
+	/// The tab numbered `tab`'s page host, or 0.
+	public int host(int tab) {
+		int at = self.indexOf(tab);
+		return at < 0 ? 0 : self._tabs.get(at).host;
+	}
+
+	/// The id of the selected tab, or -1.
+	public int selected() { return self._selected < 0 ? -1 : self._tabs.get(self._selected).id; }
+
+	/* The list's child before which the tab now at `index` would go. */
+	private JSRef before(int index) { return index < self._tabs.length ? self._tabs.get(index).button : self._add; }
+
+	/// Inserts a tab at `index` and returns its page's host; an existing
+	/// tab's host when `tab` is taken, or 0 when the view is full. The
+	/// first tab is selected.
+	public int insert(int index, int tab, string? label, string? symbol, bool closable) {
+		int existing = self.indexOf(tab);
+		if (existing >= 0) { return self._tabs.get(existing).host; }
+		if (self._tabs.length >= WEB_TABS_LIMIT || self._element <= 0) { return 0; }
+		int at = index < 0 ? 0 : index > self._tabs.length ? self._tabs.length : index;
+		bool canClose = closable && self._reorderable;
+		int host = self._page.create("div");
+		string id = f"btrc-tab-{self._element}-{tab}";
+		var button = self._page.element("div");
+		WebCompositePage.attribute(button, "role", "tab");
+		button.setText("id", id);
+		button.call("setAttribute").text("data-tab").integer(tab).run();
+		button.setNumber("tabIndex", -1.0);
+		WebCompositePage.attribute(button, "aria-selected", "false");
+		WebCompositePage.attribute(button, "aria-controls", f"btrc-page-{host}");
+		string drawing = WebSymbolDrawings.markup(symbol);
+		if (!drawing.isEmpty()) { button.call("insertAdjacentHTML").text("afterbegin").text(drawing).run(); }
+		var span = self._page.element("span");
+		span.setText("className", "btrc-label");
+		span.setText("id", id + "-label");
+		span.setText("textContent", label ?? "");
+		button.call("appendChild").ref(span).run();
+		WebCompositePage.attribute(button, "aria-labelledby", id + "-label");
+		JSRef? closer = null;
+		if (canClose) {
+			var x = self._page.element("button");
+			x.setText("type", "button");
+			x.setText("className", "btrc-tab-close");
+			x.setNumber("tabIndex", -1.0);
+			WebCompositePage.attribute(x, "aria-label", "Close " + (label ?? ""));
+			WebCompositePage.symbol(x, "close");
+			button.call("appendChild").ref(x).run();
+			closer = x;
+		}
+		button.setFlag("draggable", self._reorderable);
+		self._list.call("insertBefore").ref(button).ref(self.before(at)).run();
+		var page = self._page.node(host);
+		page.setText("id", f"btrc-page-{host}");
+		WebCompositePage.attribute(page, "role", "tabpanel");
+		WebCompositePage.attribute(page, "aria-labelledby", id);
+		var style = page.require("style");
+		style.setText("inset", "0");
+		style.setText("visibility", "hidden");
+		page.setFlag("inert", true);
+		self._pages.call("appendChild").ref(page).run();
+		self._tabs.insert(at, WebTab(tab, host, canClose, button, span, closer));
+		if (self._selected >= at) { self._selected++; }
+		self._wiring.observe(host, self);
+		if (self._selected < 0) { self.show(at, false); }
+		return host;
+	}
+
+	/// Removes a tab and its page; when it was selected its neighbour is.
+	public void remove(int tab) {
+		int at = self.indexOf(tab);
+		if (at < 0) { return; }
+		var removed = self._tabs.get(at);
+		self._tabs.remove(at);
+		removed.button.call("remove").run();
+		self._wiring.unobserve(removed.host);
+		self._page.destroy(removed.host);
+		if (self._selected == at) {
+			self._selected = -1;
+			self.show(at < self._tabs.length ? at : at - 1, false);
+		} else if (self._selected > at) {
+			self._selected--;
+		}
+	}
+
+	/// Selects a tab without raising an event.
+	public void select(int tab) { self.show(self.indexOf(tab), false); }
+
+	/// Replaces a tab's label.
+	public void setLabel(int tab, string? label) {
+		int at = self.indexOf(tab);
+		if (at < 0) { return; }
+		var entry = self._tabs.get(at);
+		string text = label ?? "";
+		var shown = entry.label.text("textContent") ?? "";
+		if (shown != text) { entry.label.setText("textContent", text); }
+		var closer = entry.close;
+		if (closer != null) { WebCompositePage.attribute(closer, "aria-label", "Close " + text); }
+	}
+
+	/// Shows or hides the new tab button.
+	public void setAddButton(bool shown) {
+		if (self._addShown == shown) { return; }
+		self._addShown = shown;
+		self._add.setFlag("hidden", !shown);
+	}
+
+	/* Shows the tab at `index`; a person's choice raises an event. */
+	private void show(int index, bool notify) {
+		if (index < 0 || index >= self._tabs.length || index == self._selected) { return; }
+		if (self._selected >= 0) { self.mark(self._tabs.get(self._selected), false); }
+		self._selected = index;
+		var next = self._tabs.get(index);
+		self.mark(next, true);
+		if (notify) { self._page.push(self._element, BTRC_WEB_DOM_VIEW_TAB_SELECTED, next.id, 0, 0.0, 0.0, false, ""); }
+	}
+
+	private void mark(WebTab tab, bool selected) {
+		WebCompositePage.attribute(tab.button, "aria-selected", selected ? "true" : "false");
+		tab.button.setNumber("tabIndex", selected ? 0.0 : -1.0);
+		var page = self._page.node(tab.host);
+		page.setFlag("inert", !selected);
+		page.require("style").setText("visibility", selected ? "" : "hidden");
+	}
+
+	/* Moves a tab to `index`, keeping its page and the focus. */
+	private void moved(int tab, int index) {
+		if (!self._reorderable || index < 0 || index >= self._tabs.length) { return; }
+		int at = self.indexOf(tab);
+		if (at < 0 || at == index) { return; }
+		var moving = self._tabs.get(at);
+		var reference = self.before(at < index ? index + 1 : index);
+		var active = self._page.document().document().get("activeElement");
+		bool focused = active != null && moving.button.call("contains").ref(active).asFlag();
+		self._list.call("insertBefore").ref(moving.button).ref(reference).run();
+		if (focused && active != null) { active.call("focus").ref(self._page.quietFocus()).run(); }
+		self._tabs.remove(at);
+		self._tabs.insert(index, moving);
+		if (self._selected == at) { self._selected = index; }
+		else if (at < index && self._selected > at && self._selected <= index) { self._selected--; }
+		else if (at > index && self._selected < at && self._selected >= index) { self._selected++; }
+		self._page.push(self._element, BTRC_WEB_DOM_VIEW_TAB_MOVED, tab, index, 0.0, 0.0, false, "");
+	}
+
+	/* The list is one row in reading order: find the gap the drop is in
+	 * before taking the dragged tab out, then turn the gap into an index. */
+	private void dropped(int tab, double x, bool rightToLeft) {
+		int at = self.indexOf(tab);
+		if (at < 0) { return; }
+		int low = 0;
+		int high = self._tabs.length;
+		while (low < high) {
+			int middle = low + (high - low) / 2;
+			var rect = self._tabs.get(middle).button.call("getBoundingClientRect").object();
+			double midpoint = rect.number("left") + rect.number("width") / 2.0;
+			if (rightToLeft ? x > midpoint : x < midpoint) { high = middle; }
+			else { low = middle + 1; }
+		}
+		self.moved(tab, low > at ? low - 1 : low);
+	}
+
+	private void closeAsked(int tab) {
+		int at = self.indexOf(tab);
+		if (at >= 0 && self._tabs.get(at).closable) { self._page.push(self._element, BTRC_WEB_DOM_VIEW_TAB_CLOSE_REQUESTED, tab, 0, 0.0, 0.0, false, ""); }
+	}
+
+	/// Clicks, keys and drags on the tab list.
+	public int deliver(int tag, JSRef value, JSDeliveryKind kind, double number) {
+		if (tag == WEB_TABS_CLICK) {
+			var tab = WebCompositePage.datum(WebCompositePage.closest(value, "[role=tab]"), "tab", -1);
+			if (WebCompositePage.closest(value, ".btrc-tab-close") != null) { self.closeAsked(tab); }
+			else if (WebCompositePage.closest(value, ".btrc-tab-add") != null) {
+				if (self._addShown) { self._page.push(self._element, BTRC_WEB_DOM_VIEW_TAB_ADD_REQUESTED, 0, 0, 0.0, 0.0, false, ""); }
+			} else if (tab >= 0) { self.show(self.indexOf(tab), true); }
+			return JS_HANDLED;
+		}
+		if (tag == WEB_TABS_KEY) { return self.keyed(value); }
+		if (tag == WEB_TABS_DRAG_START) {
+			var tab = WebCompositePage.closest(value, "[role=tab]");
+			if (tab == null) { return JS_HANDLED; }
+			self._dragged = WebCompositePage.datum(tab, "tab", -1);
+			var transfer = value.get("dataTransfer");
+			if (transfer != null) {
+				transfer.setText("effectAllowed", "move");
+				transfer.call("setData").text("text/x-btrc-tab").integer(self._dragged).run();
+			}
+			return JS_HANDLED;
+		}
+		if (tag == WEB_TABS_DRAG_END) {
+			self._dragged = -1;
+			return JS_HANDLED;
+		}
+		if (tag == WEB_TABS_DRAG_OVER) { return self._dragged >= 0 ? JS_PREVENT_DEFAULT : JS_HANDLED; }
+		int dragged = self._dragged;
+		self._dragged = -1;
+		if (dragged < 0 || self.indexOf(dragged) < 0) { return JS_HANDLED; }
+		var style = self._page.document().window().call("getComputedStyle").ref(self._list).value();
+		self.dropped(dragged, value.number("clientX"), (style?.text("direction") ?? "") == "rtl");
+		return JS_PREVENT_DEFAULT;
+	}
+
+	/* The arrows, Home and End choose the next tab and focus it; Delete
+	 * asks to close the focused tab when it can close. */
+	private int keyed(JSRef event) {
+		var active = self._page.document().document().get("activeElement");
+		if (active == null) { return JS_HANDLED; }
+		int at = -1;
+		for (int index = 0; index < self._tabs.length; index++) {
+			if (self._tabs.get(index).button.same(active)) { at = index; }
+		}
+		if (at < 0) { return JS_HANDLED; }
+		int key = WebCompositePage.keyOf(event);
+		if (key == WEB_VIEW_KEY_DELETE) {
+			var tab = self._tabs.get(at);
+			if (!tab.closable) { return JS_HANDLED; }
+			self._page.push(self._element, BTRC_WEB_DOM_VIEW_TAB_CLOSE_REQUESTED, tab.id, 0, 0.0, 0.0, false, "");
+			return JS_PREVENT_DEFAULT;
+		}
+		int step = key == WEB_VIEW_KEY_LEFT ? -1 : key == WEB_VIEW_KEY_RIGHT ? 1 : 0;
+		int next = at + step;
+		if (key == WEB_VIEW_KEY_HOME) { next = 0; }
+		if (key == WEB_VIEW_KEY_END) { next = self._tabs.length - 1; }
+		if ((step == 0 && key != WEB_VIEW_KEY_HOME && key != WEB_VIEW_KEY_END) || next < 0 || next >= self._tabs.length) { return JS_HANDLED; }
+		self.show(next, true);
+		self._tabs.get(next).button.call("focus").run();
+		return JS_PREVENT_DEFAULT;
+	}
+
+	/// A page host's size from the page, told once per change.
+	public void resized(int element, double width, double height) {
+		for tab in self._tabs {
+			if (tab.host != element) { continue; }
+			if (tab.hostWidth == width && tab.hostHeight == height) { return; }
+			tab.hostWidth = width;
+			tab.hostHeight = height;
+			self._page.push(self._element, BTRC_WEB_DOM_VIEW_HOST_RESIZED, tab.id, 0, width, height, false, "");
+			return;
+		}
+	}
+
+	/// Removes the tab view, its pages' hosts and its listeners.
+	public void destroy() {
+		if (self._element <= 0) { return; }
+		self._wiring.close();
+		for tab in self._tabs { self._page.destroy(tab.host); }
+		self._tabs.clear();
+		self._selected = -1;
+		self._page.destroy(self._element);
+		self._element = 0;
+	}
+}

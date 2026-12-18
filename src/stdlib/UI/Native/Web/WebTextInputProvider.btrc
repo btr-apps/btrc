@@ -1,48 +1,55 @@
 //! Text input for drawn views in the browser through a hidden textarea that the page focuses.
-import Library.Core.Collections.Vector;
 import Library.Core.Math;
 import Library.UI.Native.IView;
 import Library.UI.Native.TextInputBridge;
-import Library.UI.Native.Web.WebAccessibility;
+import Library.UI.Native.Web.WebTextArea;
 import Library.UI.Native.Web.WebView;
 
+/// How many queued reports one `pump` hands over at most.
+const int WEB_TEXT_INPUT_PUMP_LIMIT = 256;
+
 /// Text input through a hidden textarea kept at the drawn caret
-/// (WebAccessibility.h). Its reports wait in the page until `pump` hands them
-/// to the client: the application pumps each turn, and the deliver calls pump
-/// at once because the DOM delivers their events synchronously. A failure is
-/// kept for the next call to throw, never thrown into the event loop.
+/// (`WebTextArea`). Its reports wait in `WebTextReports` until `pump` hands
+/// them to the client: the application pumps each turn, and the deliver
+/// calls pump at once because the DOM delivers their events synchronously. A
+/// failure is kept for the next call to throw, never thrown into the event
+/// loop.
 class WebTextInputHost implements ITextInputHost {
 	private class Vector<WebTextInputHost>? _open = null;
-	private int _input;
+	private WebTextArea? _area;
+	private int _id;
 	private ITextInputClient _client;
 	private bool _active = false;
 	private string _failure = "";
 
 	/// Wraps an open textarea and remembers it so `pump` can route its reports.
-	public WebTextInputHost(int input, ITextInputClient client) {
-		self._input = input;
+	public WebTextInputHost(WebTextArea area, ITextInputClient client) {
+		self._area = area;
+		self._id = area.id();
 		self._client = client;
-		if (WebTextInputHost._open == null) {
-			Vector<WebTextInputHost> hosts = [];
+		var hosts = WebTextInputHost._open;
+		if (hosts == null) {
+			hosts = [];
 			WebTextInputHost._open = hosts;
 		}
-		var hosts = WebTextInputHost._open;
-		if (hosts != null) { hosts.push(self); }
+		hosts.push(self);
 	}
 
-	/// Hands every waiting report to its textarea's client.
+	/// Hands every waiting report to its textarea's client. Reports of a
+	/// closed textarea are dropped.
 	class void pump() {
 		var hosts = WebTextInputHost._open;
-		for (int round = 0; round < 256; round++) {
-			int kind = btrcWebTextInputTake();
-			if (kind == 0) { return; }
+		for (int round = 0; round < WEB_TEXT_INPUT_PUMP_LIMIT; round++) {
+			var taken = WebTextReports.take();
+			if (taken == null) { return; }
+			int input = taken.input;
+			int kind = taken.kind;
+			string text = taken.text;
+			int start = taken.start;
+			int length = taken.length;
 			if (hosts == null) { continue; }
-			int input = btrcWebTextInputTakenInput();
-			string text = Strings.copy((char*)btrcWebTextInputTakenText());
-			int start = btrcWebTextInputTakenStart();
-			int length = btrcWebTextInputTakenLength();
 			for host in hosts {
-				if (host._input == input) { host.deliver(kind, text, start, length); }
+				if (host._id == input) { host.deliver(kind, text, start, length); }
 			}
 		}
 	}
@@ -50,52 +57,57 @@ class WebTextInputHost implements ITextInputHost {
 	private void deliver(int kind, string text, int start, int length) {
 		if (!self._active) { return; }
 		try {
-			if (kind == 1) { self._client.insertText(text); }
-			else if (kind == 2) { self._client.composeText(text, start, length); }
+			if (kind == WEB_TEXT_INSERT) { self._client.insertText(text); }
+			else if (kind == WEB_TEXT_COMPOSE) { self._client.composeText(text, start, length); }
 			else { self._client.textCommand(TextInputBridge.commandOf(text), text); }
 		} catch (string error) { self._failure = error; }
 	}
 
-	private void check() {
-		if (self._input == 0) { throw "TextInputBridge: used after close"; }
+	private WebTextArea check() {
+		var area = self._area;
+		if (area == null) { throw "TextInputBridge: used after close"; }
 		WebTextInputHost.pump();
 		string failure = self._failure;
 		if (failure != "") {
 			self._failure = "";
 			throw failure;
 		}
+		return area;
 	}
 
 	/// Focuses the textarea; true when the page took focus.
 	public bool activate() {
-		self.check();
-		self._active = btrcWebTextInputActivate(self._input, true);
+		var area = self.check();
+		self._active = area.activate(true);
 		return self._active;
 	}
 
 	/// Blurs the textarea and delivers what it reported before.
 	public void deactivate() {
-		self.check();
-		btrcWebTextInputActivate(self._input, false);
+		var area = self.check();
+		area.activate(false);
 		WebTextInputHost.pump();
 		self._active = false;
 	}
 
 	/// Whether the textarea still has focus.
-	public bool isActive() { return self._input != 0 && self._active && btrcWebTextInputIsActive(self._input); }
+	public bool isActive() {
+		var area = self._area;
+		return area != null && self._active && area.isActive();
+	}
 
 	/// Moves the textarea to the drawn caret so the input method's window follows it.
 	public void setCaret(double x, double y, double width, double height) {
-		self.check();
-		btrcWebTextInputSetCaret(self._input, x, y, Math.maxDouble(1.0, width), Math.maxDouble(1.0, height));
+		self.check().setCaret(x, y, width, height);
 	}
 
 	/// Removes the textarea from the page.
 	public void close() {
-		if (self._input == 0) { return; }
+		var area = self._area;
+		if (area == null) { return; }
 		if (self._active) { self.deactivate(); }
-		btrcWebTextInputClose(self._input);
-		self._input = 0;
+		area.close();
+		self._area = null;
 		var hosts = WebTextInputHost._open;
 		if (hosts == null) { return; }
 		for (int index = hosts.length - 1; index >= 0; index--) {
@@ -110,32 +122,32 @@ class WebTextInputHost implements ITextInputHost {
 
 	/// Types committed text into the textarea as an input method would.
 	public void deliverText(string text) {
-		self.check();
-		self.delivered(btrcWebTextInputDeliverText(self._input, text), "text");
+		var area = self.check();
+		self.delivered(area.deliverText(text), "text");
 	}
 
 	/// Sets the textarea's marked text as an input method would.
 	public void deliverComposition(string text, int selectionStart, int selectionLength) {
-		self.check();
-		self.delivered(btrcWebTextInputDeliverComposition(self._input, text, selectionStart, selectionLength), "composition");
+		var area = self.check();
+		self.delivered(area.deliverComposition(text, selectionStart, selectionLength), "composition");
 	}
 
 	/// Sends an editing command to the textarea.
 	public void deliverCommand(string name) {
-		self.check();
-		self.delivered(btrcWebTextInputDeliverCommand(self._input, name), "command");
+		var area = self.check();
+		self.delivered(area.deliverCommand(name), "command");
 	}
 
 	/// Presses a key in the textarea.
 	public void deliverKey(string characters, int keyCode) {
-		self.check();
-		self.delivered(btrcWebTextInputDeliverKey(self._input, characters, keyCode), "key");
+		var area = self.check();
+		self.delivered(area.deliverKey(characters, keyCode), "key");
 	}
 
-	/// Where the textarea's caret is on the page.
+	/// Where the textarea's caret is on the page: x, y and height, and 0.
 	public Float4 caretOnScreen() {
-		self.check();
-		return Float4((float)btrcWebTextInputCaret(self._input, 0), (float)btrcWebTextInputCaret(self._input, 1), (float)btrcWebTextInputCaret(self._input, 3), 0.0f);
+		var box = self.check().caret();
+		return Float4(box.x, box.y, box.w, 0.0f);
 	}
 }
 
@@ -148,8 +160,8 @@ class TextInputHostProvider {
 	class ITextInputHost? attach(IView view, ITextInputClient client) {
 		IWebDomView? element = (IWebDomView?)view;
 		if (element == null) { return null; }
-		int input = btrcWebTextInputOpen(element.elementId());
-		if (input == 0) { return null; }
-		return WebTextInputHost(input, client);
+		var area = WebTextArea.open(element.elementId());
+		if (area == null) { return null; }
+		return WebTextInputHost(area, client);
 	}
 }

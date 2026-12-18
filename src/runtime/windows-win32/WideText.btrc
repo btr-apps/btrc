@@ -1,0 +1,166 @@
+//! Strict UTF-8 and UTF-16 conversion for Windows text.
+//!
+//! Win32 counts and limits text in UTF-16 units, while btrc strings are
+//! UTF-8. These helpers measure a string the way Windows will see it, and
+//! convert in both directions without replacement characters: malformed
+//! input is refused, never repaired. They run on every host.
+
+/// One decoded scalar: its value and byte width, or width 0 when malformed.
+struct WideScalar {
+	int value;
+	int width;
+};
+
+class WideText {
+	/// Decodes the scalar at `offset`. A width of 0 marks a malformed
+	/// sequence, an overlong form, a surrogate or a value above U+10FFFF.
+	class WideScalar scalar(string text, int offset) {
+		WideScalar result;
+		result.value = -1;
+		result.width = 0;
+		if (offset < 0 || offset >= text.length) { return result; }
+		int first = (int)(uint8_t)text[offset];
+		if (first < 0x80) {
+			result.value = first;
+			result.width = 1;
+			return result;
+		}
+		if (first < 0xc2 || first > 0xf4) { return result; }
+		int width = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+		if (text.length - offset < width) { return result; }
+		int value = first & (0x7f >> width);
+		for (int i = 1; i < width; i++) {
+			int next = (int)(uint8_t)text[offset + i];
+			if (next < 0x80 || next > 0xbf) { return result; }
+			value = (value << 6) | (next & 63);
+		}
+		if ((width == 3 && value < 0x800) || (width == 4 && value < 0x10000)
+			|| (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff) { return result; }
+		result.value = value;
+		result.width = width;
+		return result;
+	}
+
+	/// How many UTF-16 units `text` needs, without a terminator, or -1 when
+	/// it is not well-formed UTF-8.
+	class long units(string text) {
+		long count = 0L;
+		int offset = 0;
+		while (offset < text.length) {
+			var scalar = WideText.scalar(text, offset);
+			if (scalar.width == 0) { return -1L; }
+			count += scalar.value >= 0x10000 ? 2L : 1L;
+			offset += scalar.width;
+		}
+		return count;
+	}
+
+	/// Whether `text` is well-formed UTF-8 with no NUL.
+	class bool valid(string text) {
+		int offset = 0;
+		while (offset < text.length) {
+			var scalar = WideText.scalar(text, offset);
+			if (scalar.width == 0 || scalar.value == 0) { return false; }
+			offset += scalar.width;
+		}
+		return true;
+	}
+
+	/// Appends `text` as UTF-16 units. Returns false, leaving `output`
+	/// unchanged, when the text is malformed.
+	class bool append(WideBuffer output, string text) {
+		var start = output.length;
+		int offset = 0;
+		while (offset < text.length) {
+			var scalar = WideText.scalar(text, offset);
+			if (scalar.width == 0) {
+				output.truncate(start);
+				return false;
+			}
+			output.putScalar(scalar.value);
+			offset += scalar.width;
+		}
+		return true;
+	}
+
+	/// Decodes UTF-16 units strictly into UTF-8. Unpaired surrogates and NUL
+	/// return null.
+	class string? decode(Span<const uint16_t> units) {
+		var bytes = Bytes();
+		size_t index = (size_t)0;
+		while (index < units.length) {
+			int value = (int)units[index];
+			index++;
+			if (value == 0) { return null; }
+			if (value >= 0xd800 && value <= 0xdbff) {
+				if (index == units.length) { return null; }
+				int low = (int)units[index];
+				if (low < 0xdc00 || low > 0xdfff) { return null; }
+				index++;
+				value = 0x10000 + ((value - 0xd800) << 10) + (low - 0xdc00);
+			} else if (value >= 0xdc00 && value <= 0xdfff) {
+				return null;
+			}
+			WideText.encodeUtf8(bytes, value);
+		}
+		var text = bytes.toString();
+		bytes.wipe();
+		return text;
+	}
+
+	class void encodeUtf8(Bytes bytes, int value) {
+		if (value < 0x80) {
+			bytes.append(value);
+		} else if (value < 0x800) {
+			bytes.append(0xc0 | (value >> 6));
+			bytes.append(0x80 | (value & 63));
+		} else if (value < 0x10000) {
+			bytes.append(0xe0 | (value >> 12));
+			bytes.append(0x80 | ((value >> 6) & 63));
+			bytes.append(0x80 | (value & 63));
+		} else {
+			bytes.append(0xf0 | (value >> 18));
+			bytes.append(0x80 | ((value >> 12) & 63));
+			bytes.append(0x80 | ((value >> 6) & 63));
+			bytes.append(0x80 | (value & 63));
+		}
+	}
+}
+
+/// A growable run of UTF-16 units, for the few Win32 inputs that are not a
+/// single NUL-terminated string, such as an environment block. Wipe it when
+/// it may hold secrets.
+class WideBuffer {
+	private Bytes bytes;
+
+	public WideBuffer() { self.bytes = Bytes(); }
+
+	/// The number of units.
+	public int length { get { return self.bytes.length / 2; } }
+
+	public void push(int unit) { self.bytes.appendU16LE(unit & 0xffff); }
+
+	/// Appends one scalar value as one or two units.
+	public void putScalar(int value) {
+		if (value >= 0x10000) {
+			int rest = value - 0x10000;
+			self.push(0xd800 + (rest >> 10));
+			self.push(0xdc00 + (rest & 1023));
+			return;
+		}
+		self.push(value);
+	}
+
+	public int get(int index) { return self.bytes.readU16LE(index * 2); }
+
+	public void truncate(int units) { self.bytes.resize(units * 2); }
+
+	/// The units, valid until the buffer next changes.
+	public Span<const uint16_t> units() { return self.bytes.asConstSpan().reinterpret<uint16_t>(); }
+
+	/// Overwrites the units with zeros and empties the buffer.
+	public void wipe() {
+		self.bytes.wipe();
+		self.bytes.clear();
+	}
+}

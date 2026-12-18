@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — loads the Vulkan loader and resolves entry points through vkGetInstanceProcAddr, the system driver boundary. */
 /* The Vulkan API as the btrc Vulkan backend reaches it.
  *
  * Private to VulkanDriver.c. The declarations come from the Khronos headers

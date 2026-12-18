@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware - the kernel Bluetooth socket ABI lives in BlueZ library headers, not exported kernel headers, so its records are declared here. */
 #pragma once
 
 #include <errno.h>

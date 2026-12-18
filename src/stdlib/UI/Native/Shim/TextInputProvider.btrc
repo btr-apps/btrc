@@ -162,7 +162,7 @@ class ShimTextInputHost implements ITextInputHost {
 		if (node.textSink == self._events) { node.textSink = null; }
 	}
 
-	private BtrcShimWindow* window() {
+	private BtrcShimWindowRef window() {
 		var host = self.host();
 		if (host == null) { throw "TextInputBridge: the view is not in a window"; }
 		return host.window;
@@ -197,7 +197,7 @@ class ShimTextInputHost implements ITextInputHost {
 }
 
 class TextInputHostProvider {
-	class string platformApi() { return Strings.copy((char*)btrcShimTextInputPlatformName()); }
+	class string platformApi() { return btrcShimTextInputPlatformName() ?? ""; }
 
 	class ITextInputHost? attach(IView view, ITextInputClient client) {
 		IShimView? drawn = (IShimView?)view;

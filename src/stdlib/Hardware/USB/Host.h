@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - the C entry points MacOS/USBHost.m and Windows/USBHost.c share for Native/USBHostProvider.btrc, until both hosts have btrc providers. */
 #ifndef BTRC_STDLIB_USB_HOST_H
 #define BTRC_STDLIB_USB_HOST_H
 

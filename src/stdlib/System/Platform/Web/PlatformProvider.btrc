@@ -1,11 +1,54 @@
-/* Browser WebAssembly host provider for System.Platform. */
+/* Browser WebAssembly host provider for System.Platform. What the page
+ * knows about the machine comes from `navigator`, read once on the page's
+ * main thread and kept: the browser does not change it while the page runs. */
 
 import Library.Core.Text.Strings;
+import Library.Interop.Web.JSRef;
+
+/// The page's `navigator`, read once.
+class WebNavigator {
+	private class bool _read = false;
+	private class bool _apple = false;
+	private class int _cpus = 1;
+
+	/// Reads `navigator.platform`, `navigator.userAgent` and
+	/// `navigator.hardwareConcurrency` the first time anything asks.
+	private class void read() {
+		if (WebNavigator._read) { return; }
+		WebNavigator._read = true;
+		var navigator = JSRef.global().get("navigator");
+		if (navigator == null) { return; }
+		string platform = (navigator.text("platform") ?? "").toLower();
+		string agent = (navigator.text("userAgent") ?? "").toLower();
+		WebNavigator._apple = WebNavigator.namesApple(platform, "mac") || WebNavigator.namesApple(agent, "macintosh");
+		double cpus = navigator.number("hardwareConcurrency");
+		if (cpus >= 1.0 && cpus <= 65536.0) { WebNavigator._cpus = (int)cpus; }
+	}
+
+	/// Whether lowercase `text` names a Mac (`mac` in the platform, `macintosh`
+	/// in the user agent) or an iPhone, iPad or iPod.
+	private class bool namesApple(string text, string mac) {
+		return text.contains(mac) || text.contains("iphone") || text.contains("ipad") || text.contains("ipod");
+	}
+
+	/// Whether the page runs on macOS, iOS or iPadOS, where Command is the
+	/// primary modifier.
+	class bool isApple() {
+		WebNavigator.read();
+		return WebNavigator._apple;
+	}
+
+	/// `navigator.hardwareConcurrency`, or 1 when the browser does not say.
+	class int cpuCount() {
+		WebNavigator.read();
+		return WebNavigator._cpus;
+	}
+}
 
 class PlatformProvider {
 	class bool isWeb() { return true; }
 
-	class bool primaryModifierIsCommand() { return btrcWebPlatformIsAppleUserAgent(); }
+	class bool primaryModifierIsCommand() { return WebNavigator.isApple(); }
 
 	class int pid() { return 1; }
 
@@ -15,10 +58,7 @@ class PlatformProvider {
 
 	class string hostname() { return "browser"; }
 
-	class int cpuCount() {
-		int n = btrcWebPlatformCpuCount();
-		return n > 0 ? n : 1;
-	}
+	class int cpuCount() { return WebNavigator.cpuCount(); }
 
 	class unsigned long long totalMemoryBytes() { return 0ULL; }
 

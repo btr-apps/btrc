@@ -666,6 +666,26 @@ class NativeVtableBinding:
 
 
 @dataclass(frozen=True)
+class NativeTextOutputBinding:
+    """A caller text buffer ("function.buffer:capacity") returned as a string."""
+
+    key: str
+    wide: bool
+    length: str = "nul"
+    grow: bool = False
+
+
+@dataclass(frozen=True)
+class NativeStatusBinding:
+    """How one status-returning function reports success and failure."""
+
+    function: str
+    success: str
+    error: str
+    failure: str
+
+
+@dataclass(frozen=True)
 class NativeBinding:
     """A header import owned by one BTRC module, not a handwritten ABI."""
 
@@ -730,6 +750,15 @@ class NativeBinding:
     macro_wrappers: tuple[NativeMacroWrapperBinding, ...] = ()
     vtables: tuple[NativeVtableBinding, ...] = ()
     sdk_projection: str = ""
+    # Safe C projections ("Safe C projections" in package-manifest.md).
+    # span-parameters and byte-span-parameters share the spans mapping above
+    # and record which of the two keys named each "function.pointer".
+    span_kinds: tuple[tuple[str, str], ...] = ()
+    output_parameters: tuple[str, ...] = ()
+    text_parameters: tuple[str, ...] = ()
+    wide_text_parameters: tuple[str, ...] = ()
+    text_outputs: tuple[NativeTextOutputBinding, ...] = ()
+    statuses: tuple[NativeStatusBinding, ...] = ()
 
     @staticmethod
     def cache_root(environment: Mapping[str, str]) -> str:
@@ -3807,6 +3836,14 @@ class PackageManifestValidator:
                         "env",
                         "read-only-borrows",
                         "spans",
+                        "span-parameters",
+                        "byte-span-parameters",
+                        "output-parameters",
+                        "text-parameters",
+                        "wide-text-parameters",
+                        "text-outputs",
+                        "wide-text-outputs",
+                        "status",
                         "realtime-safe",
                         "owned-records",
                         "record-snapshots",
@@ -3902,30 +3939,39 @@ class PackageManifestValidator:
                 raise ValueError(f"{context}.read-only-borrows must be an array of selected function.parameter pairs")
             if len(set(borrows)) != len(borrows):
                 raise ValueError(f"{context}.read-only-borrows contains a duplicate value")
-            spans = entry.get("spans", [])
-            if not isinstance(spans, list):
-                raise ValueError(f"{context}.spans must be an array of selected function.pointer:length pairs")
+            spans: list[str] = []
+            span_kinds: list[tuple[str, str]] = []
             seen_span_ptrs: set[str] = set()
-            for value in spans:
-                if not isinstance(value, str) or value.count(".") != 1:
-                    raise ValueError(f"{context}.spans must be an array of selected function.pointer:length pairs")
-                fn_name, rest = value.split(".", 1)
-                if rest.count(":") != 1:
-                    raise ValueError(f"{context}.spans must be an array of selected function.pointer:length pairs")
-                ptr_name, len_name = rest.split(":", 1)
-                if (
-                    fn_name not in symbols
-                    or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ptr_name) is None
-                    or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", len_name) is None
-                    or ptr_name == len_name
-                ):
-                    raise ValueError(f"{context}.spans must be an array of selected function.pointer:length pairs")
-                ptr_key = f"{fn_name}.{ptr_name}"
-                if ptr_key in seen_span_ptrs:
-                    raise ValueError(f"{context}.spans contains a duplicate pointer mapping")
-                seen_span_ptrs.add(ptr_key)
-            if spans and language != "c":
-                raise ValueError(f"{context}.spans currently requires a C binding")
+            # span-parameters and byte-span-parameters are the documented forms;
+            # spans keeps its meaning and its messages.
+            for span_key, span_kind in (("spans", ""), ("span-parameters", "span"), ("byte-span-parameters", "bytes")):
+                values = entry.get(span_key, [])
+                malformed = f"{context}.{span_key} must be an array of selected function.pointer:length pairs"
+                if not isinstance(values, list):
+                    raise ValueError(malformed)
+                for value in values:
+                    if not isinstance(value, str) or value.count(".") != 1:
+                        raise ValueError(malformed)
+                    fn_name, rest = value.split(".", 1)
+                    if rest.count(":") != 1:
+                        raise ValueError(malformed)
+                    ptr_name, len_name = rest.split(":", 1)
+                    if (
+                        fn_name not in symbols
+                        or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ptr_name) is None
+                        or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", len_name) is None
+                        or ptr_name == len_name
+                    ):
+                        raise ValueError(malformed)
+                    ptr_key = f"{fn_name}.{ptr_name}"
+                    if ptr_key in seen_span_ptrs:
+                        raise ValueError(f"{context}.{span_key} contains a duplicate pointer mapping")
+                    seen_span_ptrs.add(ptr_key)
+                    spans.append(value)
+                    if span_kind:
+                        span_kinds.append((ptr_key, span_kind))
+                if values and language != "c":
+                    raise ValueError(f"{context}.{span_key} currently requires a C binding")
             realtime = entry.get("realtime-safe", [])
             if not isinstance(realtime, list) or not all(
                 isinstance(value, str) and value in symbols for value in realtime
@@ -4210,6 +4256,8 @@ class PackageManifestValidator:
                 macro_wrappers=macro_wrappers,
                 vtables=vtables,
                 sdk_projection=projection,
+                span_kinds=tuple(sorted(span_kinds)),
+                **self._safe_projection_bindings(entry, symbols, realtime, spans, context, language),
             )
             if any(binding.overlaps(previous) for previous in bindings):
                 raise ValueError(f"{context} overlaps a native binding for the same module and target")
@@ -4227,6 +4275,131 @@ class PackageManifestValidator:
                 ),
             )
         )
+
+    _STATUS_SUCCESS = ("zero", "nonzero", "nonnegative", "nonnull", "valid-handle", "hresult-ok", "true")
+    _STATUS_ERROR = ("errno", "last-error", "return", "none")
+    _STATUS_FAILURE = ("throw", "optional")
+
+    def _safe_projection_bindings(self, entry, symbols, realtime, spans, context, language) -> dict:
+        """Validate the safe C projection keys of one C binding.
+
+        Each entry names an exact selected ``function.parameter``. A parameter
+        takes at most one projection, including the span keys; the header
+        types are checked when the binding is imported.
+        """
+        claimed: dict[str, str] = {}
+
+        def claim(position: str, key: str) -> None:
+            if position in claimed:
+                raise ValueError(f"{context}: {position} is named by both {claimed[position]} and {key}")
+            claimed[position] = key
+
+        for value in spans:
+            function, rest = value.split(".", 1)
+            pointer, length = rest.split(":", 1)
+            claimed.setdefault(f"{function}.{pointer}", "a span key")
+            claimed.setdefault(f"{function}.{length}", "a span key")
+        lists = {}
+        for key in ("output-parameters", "text-parameters", "wide-text-parameters"):
+            values = entry.get(key, [])
+            if not isinstance(values, list) or not all(
+                isinstance(value, str)
+                and value.count(".") == 1
+                and value.split(".")[0] in symbols
+                and _IDENTIFIER.fullmatch(value.split(".")[1])
+                for value in values
+            ):
+                raise ValueError(f"{context}.{key} must be an array of selected function.parameter pairs")
+            if len(set(values)) != len(values):
+                raise ValueError(f"{context}.{key} contains a duplicate value")
+            if values and language != "c":
+                raise ValueError(f"{context}.{key} currently requires a C binding")
+            for value in values:
+                claim(value, key)
+            lists[key] = tuple(sorted(values))
+        text_outputs = []
+        text_functions: set[str] = set()
+        for key, wide in (("text-outputs", False), ("wide-text-outputs", True)):
+            raw = entry.get(key, [])
+            if isinstance(raw, list):
+                items = [(value, {}) for value in raw]
+            elif isinstance(raw, dict):
+                items = sorted(raw.items(), key=lambda item: str(item[0]))
+            else:
+                raise ValueError(f"{context}.{key} must be an array or table of selected function.buffer:capacity pairs")
+            if items and language != "c":
+                raise ValueError(f"{context}.{key} currently requires a C binding")
+            for value, options in items:
+                pair = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*):([A-Za-z_][A-Za-z0-9_]*)", str(value))
+                if not isinstance(value, str) or pair is None or pair.group(1) not in symbols or pair.group(2) == pair.group(3):
+                    raise ValueError(
+                        f"{context}.{key} must be an array or table of selected function.buffer:capacity pairs"
+                    )
+                function, buffer, capacity = pair.groups()
+                if not isinstance(options, dict) or set(options) - {"length", "grow"}:
+                    raise ValueError(f'{context}.{key}."{value}" accepts only length and grow')
+                length = options.get("length", "nul")
+                grow = options.get("grow", False)
+                parameter = (
+                    length.split(".", 1)[1]
+                    if isinstance(length, str) and length.count(".") == 1 and length.split(".")[0] == function
+                    else ""
+                )
+                if not isinstance(length, str) or (
+                    length not in ("return", "nul") and not (parameter and _IDENTIFIER.fullmatch(parameter))
+                ):
+                    raise ValueError(
+                        f'{context}.{key}."{value}".length must be "return", "nul" or "{function}.<parameter>"'
+                    )
+                if not isinstance(grow, bool):
+                    raise ValueError(f'{context}.{key}."{value}".grow must be a boolean')
+                if grow and length == "nul":
+                    raise ValueError(f'{context}.{key}."{value}" grow needs a reported length, "return" or a parameter')
+                if parameter == buffer:
+                    raise ValueError(f'{context}.{key}."{value}".length cannot name the buffer')
+                if function in text_functions:
+                    raise ValueError(f"{context}: {function} declares more than one text output")
+                if function in realtime:
+                    raise ValueError(f"{context}: text output of realtime-safe {function} would allocate a string")
+                text_functions.add(function)
+                claim(f"{function}.{buffer}", key)
+                claim(f"{function}.{capacity}", key)
+                if parameter and parameter != capacity:
+                    claim(f"{function}.{parameter}", key)
+                text_outputs.append(NativeTextOutputBinding(value, wide, length, grow))
+        statuses = []
+        raw = entry.get("status", {})
+        if not isinstance(raw, dict):
+            raise ValueError(f"{context}.status must map selected functions to status tables")
+        if raw and language != "c":
+            raise ValueError(f"{context}.status currently requires a C binding")
+        for function, value in sorted(raw.items()):
+            if function not in symbols or not isinstance(value, dict):
+                raise ValueError(f"{context}.status must map selected functions to status tables")
+            if "success" not in value or set(value) - {"success", "error", "failure"}:
+                raise ValueError(f"{context}.status.{function} requires success and accepts only error and failure")
+            success = value["success"]
+            error = value.get("error", "return" if success == "hresult-ok" else "none")
+            failure = value.get("failure", "throw")
+            for name, given, allowed in (
+                ("success", success, self._STATUS_SUCCESS),
+                ("error", error, self._STATUS_ERROR),
+                ("failure", failure, self._STATUS_FAILURE),
+            ):
+                if given not in allowed:
+                    raise ValueError(
+                        f"{context}.status.{function}.{name} must be one of " + ", ".join(f'"{item}"' for item in allowed)
+                    )
+            if failure == "throw" and function in realtime:
+                raise ValueError(f'{context}.status.{function}: a realtime-safe call cannot throw; use failure = "optional"')
+            statuses.append(NativeStatusBinding(function, success, error, failure))
+        return {
+            "output_parameters": lists["output-parameters"],
+            "text_parameters": lists["text-parameters"],
+            "wide_text_parameters": lists["wide-text-parameters"],
+            "text_outputs": tuple(sorted(text_outputs, key=lambda output: output.key)),
+            "statuses": tuple(statuses),
+        }
 
     @staticmethod
     def _sdk_projection(entry: dict, context: str) -> str:

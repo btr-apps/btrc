@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - pollfd and WSAPOLLFD are written field by field for the provider poll sets. */
 #ifndef BTRC_STDLIB_HARDWARE_USB_POLL_H
 #define BTRC_STDLIB_HARDWARE_USB_POLL_H
 

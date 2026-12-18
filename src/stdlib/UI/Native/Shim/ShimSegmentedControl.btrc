@@ -48,7 +48,7 @@ class ShimSegmentedRegistration implements ICallbackRegistration {
  * select if an older loaded module lacks the optional segmented family. */
 @RequireNodeOpen(self.node())
 class ShimSegmentedControl extends ShimNodeView implements ISegmentedControl {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private bool _nativeSegmented = false;
 	private Vector<string> _labels = [];
 	private Vector<string> _icons = [];
@@ -75,7 +75,7 @@ class ShimSegmentedControl extends ShimNodeView implements ISegmentedControl {
 		self.setSegments(labels, selectedIndex);
 	}
 
-	private BtrcShimControl* control() {
+	private BtrcShimControlRef control() {
 		if (self._control == null) { throw "Native segmented control is closed"; }
 		return self._control;
 	}
@@ -104,11 +104,11 @@ class ShimSegmentedControl extends ShimNodeView implements ISegmentedControl {
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
 	@skip(RequireNodeOpen)
-	public void controlEvent(BtrcShimEvent* event) {
+	public void controlEvent(BtrcShimEvent event) {
 		if (!self._enabled || !self.node().effectiveEligible()) { return; }
-		bool chosen = self._nativeSegmented ? event->type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_ACTIVATED : event->type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN;
+		bool chosen = self._nativeSegmented ? event.type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_ACTIVATED : event.type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_SELECT_CHOSEN;
 		if (!chosen) { return; }
-		int next = event->data1;
+		int next = event.data1;
 		if (next < 0 || next >= self._labels.length || !self._segmentEnabled.get(next)) { return; }
 		self._selected = next;
 		if (!self._nativeSegmented) { self.syncFallbackSelect(); }

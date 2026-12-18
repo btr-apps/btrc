@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the string registry stores borrowed C strings in sharded tables that compiled code and the allocator ABI address directly. */
 /* btrc-runtime-helper:begin __btrc_storage_slab */
 #ifdef BTRC_BATCH_FAST_RUNTIME
 /* Targets without C11 aligned allocation reserve alignment slack. The

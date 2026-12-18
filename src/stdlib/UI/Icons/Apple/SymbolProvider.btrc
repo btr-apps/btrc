@@ -23,10 +23,96 @@ class PlatformSymbols {
 	/// @returns a white mask whose alpha is the coverage, or null when this
 	/// system has no such symbol
 	public Image? mask(int pixels) {
-		var symbol = self._symbol;
+		if (pixels <= 0 || pixels > 4096) { return null; }
+		var name = NSString.stringWithUTF8String(self._symbol.appleName);
+		if (name == null) { return null; }
+		var space = CGColorSpaceCreateDeviceRGB();
+		if (space == null) { return null; }
+		// AppKit does not draw into an alpha-only bitmap, so the symbol goes
+		// into premultiplied RGBA that CoreGraphics allocates; only its alpha
+		// is kept. Rows are stored top first.
+		var context = CGBitmapContextCreate(null, (size_t)pixels, (size_t)pixels, (size_t)8, (size_t)pixels * (size_t)4, space,
+			(uint32_t)kCGImageAlphaPremultipliedLast | (uint32_t)kCGBitmapByteOrder32Big);
+		if (context == null) { return null; }
+		if (!PlatformSymbols.draw(name, pixels, context)) { return null; }
+		CGContextFlush(context);
+		var drawn = CGBitmapContextCreateImage(context);
+		if (drawn == null) { return null; }
+		var provider = CGImageGetDataProvider(drawn);
+		if (provider == null) { return null; }
+		var data = CGDataProviderCopyData(provider);
+		if (data == null) { return null; }
+		Bytes? copied = CFDataGetBytePtr(data);
+		long rowBytes = (long)CGImageGetBytesPerRow(drawn);
+		if (copied == null || rowBytes < (long)pixels * 4L || (long)copied.length < rowBytes * (long)(pixels - 1) + (long)pixels * 4L) { return null; }
+		var coverage = copied.asConstSpan();
 		var image = Image(pixels, pixels);
-		if (!btrcIconsRenderAppleSymbol(symbol.appleName, pixels, image.data)) { return null; }
+		var mask = image.asSpan();
+		for (int y = 0; y < pixels; y++) {
+			long row = rowBytes * (long)y;
+			for (int x = 0; x < pixels; x++) {
+				int at = (y * pixels + x) * 4;
+				mask[at] = 255;
+				mask[at + 1] = 255;
+				mask[at + 2] = 255;
+				mask[at + 3] = coverage[(size_t)(row + (long)x * 4L + 3L)];
+			}
+		}
 		return image;
+	}
+
+	/// The rectangle that fits `natural` in a `pixels` square, centred, with
+	/// its aspect ratio kept.
+	private class CGRect fitted(CGSize natural, int pixels) {
+		double side = (double)pixels;
+		double scale = side / natural.width < side / natural.height ? side / natural.width : side / natural.height;
+		CGRect target;
+		target.size.width = natural.width * scale;
+		target.size.height = natural.height * scale;
+		target.origin.x = (side - target.size.width) / 2.0;
+		target.origin.y = (side - target.size.height) / 2.0;
+		return target;
+	}
+
+	/// Draws the named symbol, fitted and centred, into `context`.
+	///
+	/// @returns false when the system has no symbol by that name
+	private class bool draw(NSString name, int pixels, CGContextRef context) {
+#if defined(__APPLE__) && TARGET_OS_OSX
+		var image = NSImage.imageWithSystemSymbolName(name, null);
+		if (image == null) { return false; }
+		var configuration = NSImageSymbolConfiguration.configurationWithPointSize((double)pixels, NSFontWeightRegular, NSImageSymbolScaleMedium);
+		var sized = image.imageWithSymbolConfiguration(configuration) ?? image;
+		var natural = sized.size();
+		if (natural.width <= 0.0 || natural.height <= 0.0) { return false; }
+		// An empty source rectangle draws the whole image.
+		CGRect whole = {{0.0, 0.0}, {0.0, 0.0}};
+		var graphics = NSGraphicsContext.graphicsContextWithCGContext(context, false);
+		NSGraphicsContext.saveGraphicsState();
+		NSGraphicsContext.setCurrentContext(graphics);
+		try {
+			sized.drawInRect(PlatformSymbols.fitted(natural, pixels), whole, NSCompositingOperationSourceOver, 1.0);
+		} finally {
+			NSGraphicsContext.restoreGraphicsState();
+		}
+		return true;
+#else
+		var configuration = UIImageSymbolConfiguration.configurationWithPointSize((double)pixels, UIImageSymbolWeightRegular, UIImageSymbolScaleMedium);
+		var image = UIImage.systemImageNamed(name, configuration);
+		if (image == null) { return false; }
+		var natural = image.size();
+		if (natural.width <= 0.0 || natural.height <= 0.0) { return false; }
+		// UIKit draws with the origin at the top left.
+		CGContextTranslateCTM(context, 0.0, (double)pixels);
+		CGContextScaleCTM(context, 1.0, -1.0);
+		UIGraphicsPushContext(context);
+		try {
+			image.drawInRect(PlatformSymbols.fitted(natural, pixels));
+		} finally {
+			UIGraphicsPopContext();
+		}
+		return true;
+#endif
 	}
 
 	/// Draws `symbol` at `pixels` by `pixels`.

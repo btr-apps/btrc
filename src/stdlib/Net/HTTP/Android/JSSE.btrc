@@ -1,0 +1,144 @@
+//! The JSSE classes Net.HTTP's Android transport calls, and the small helpers
+//! every part of it shares.
+//!
+//! The manifest's `Android.JSSE` binding selects the `java.net`, `java.io`,
+//! `java.nio`, `java.security` and `javax.net.ssl` members the transport uses,
+//! plus `dev.btrc.net.Tls` (`Tls.java`), which does the few steps the Java
+//! projection has no form for yet: casts, object arrays, nested enums and
+//! `Socket.close`. Each class is an owner of one JNI global reference. A Java
+//! exception arrives as the string `"JavaException: <Throwable.toString()>"`.
+//!
+//! The owners are never closed by hand: one may be borrowed by a blocked call
+//! on the worker thread while the caller interrupts it, and closing an owner
+//! during a borrow aborts. Each is released when its last alias goes.
+//!
+//! @platform linux unsupported JSSE is reached only through an Android
+//! application's VM.
+//! @platform macos unsupported JSSE is reached only through an Android
+//! application's VM.
+//! @platform windows unsupported JSSE is reached only through an Android
+//! application's VM.
+//! @platform ios unsupported JSSE is reached only through an Android
+//! application's VM.
+//! @platform web unsupported JSSE is reached only through an Android
+//! application's VM.
+
+/// What a transport step reports besides a byte count. The values are the
+/// ones `IHTTPByteStream.receive` uses.
+enum JSSEStatus {
+	/// The step finished.
+	JSSE_OK = 0,
+	/// The request's deadline passed.
+	JSSE_TIMEOUT = -1,
+	/// The step failed, or Java threw.
+	JSSE_FAILED = -2
+};
+
+/// Sizes the transport preallocates.
+enum JSSESize {
+	/// The most bytes one read or write moves between btrc and Java.
+	JSSE_BLOCK = 16384,
+	/// One TLS record buffer, with room for TLS 1.2 and 1.3 ciphertext
+	/// expansion and the record header.
+	JSSE_RECORD = 32768
+};
+
+/// Time left before a deadline, in the form Java's timeouts take.
+class JSSEDeadline {
+	/// Milliseconds left before `deadline`.
+	///
+	/// @param deadline an absolute `MonotonicClock` deadline
+	/// @returns 0 once it has passed, at most 2147483647
+	class int left(long long deadline) {
+		long long remaining = MonotonicClock.remaining(deadline);
+		if (remaining <= 0LL) { return 0; }
+		return remaining > 2147483647LL ? 2147483647 : (int)remaining;
+	}
+}
+
+/// Copies between btrc `Bytes` and Java byte arrays. JNI copies whole regions,
+/// so each call moves at most 4 KiB through a stack buffer and allocates
+/// nothing in btrc.
+class JavaBytes {
+	/// A zeroed Java byte array.
+	///
+	/// @throws "JavaException: ..." when Java cannot allocate it
+	class JavaByteArray allocate(int length) {
+		ByteBuffer? buffer = ByteBuffer.allocate(length);
+		JavaByteArray? array = buffer?.array();
+		if (array == null) { throw "JavaException: ByteBuffer.allocate returned no array"; }
+		return array;
+	}
+
+	/// A new Java byte array holding `data`.
+	class JavaByteArray of(Bytes data) {
+		var array = JavaBytes.allocate(data.length);
+		JavaBytes.put(array, 0, data, 0, data.length);
+		return array;
+	}
+
+	/// Copies `count` bytes of `data` from `offset` into `array` at `start`.
+	class void put(JavaByteArray array, int start, Bytes data, int offset, int count) {
+		signed char chunk[4096];
+		int done = 0;
+		while (done < count) {
+			int size = count - done < 4096 ? count - done : 4096;
+			var view = Span(chunk).slice((size_t)0, (size_t)size);
+			view.asBytes().copyFrom(data.asConstSpan().slice((size_t)(offset + done), (size_t)size));
+			array.write(start + done, view);
+			done += size;
+		}
+	}
+
+	/// Appends `count` bytes of `array` from `start` to `into`.
+	class void append(JavaByteArray array, int start, int count, Bytes into) {
+		signed char chunk[4096];
+		int done = 0;
+		while (done < count) {
+			int size = count - done < 4096 ? count - done : 4096;
+			var view = Span(chunk).slice((size_t)0, (size_t)size);
+			array.read(start + done, view);
+			into.appendSpan(view.asBytes());
+			done += size;
+		}
+	}
+
+	/// The whole of a Java byte array.
+	class Bytes whole(JavaByteArray array) {
+		var bytes = Bytes();
+		JavaBytes.append(array, 0, array.length(), bytes);
+		return bytes;
+	}
+
+	/// Copies `count` bytes inside Java, from one array to another or within
+	/// one. Overlapping ranges copy as if through a temporary.
+	class void move(JavaByteArray from, int fromOffset, JavaByteArray to, int toOffset, int count) {
+		if (count <= 0) { return; }
+		ByteBuffer? target = ByteBuffer.wrap(to, toOffset, count);
+		ByteBuffer? source = ByteBuffer.wrap(from, fromOffset, count);
+		if (target == null || source == null) { throw "JavaException: ByteBuffer.wrap returned null"; }
+		target.put(source);
+	}
+}
+
+/// What both TLS layers share: the client's peer checks and a quiet close.
+class JSSEPeer {
+	/// The checks every TLS layer gets: HTTPS endpoint identification (the
+	/// certificate must name the host) and HTTP/1.1 as the only application
+	/// protocol, because btrc's own HTTPExchange frames the request, even
+	/// where the application's socket factories offer HTTP/2.
+	///
+	/// @param parameters the layer's `SSLParameters`, changed in place
+	class void require(SSLParameters parameters) {
+		parameters.setEndpointIdentificationAlgorithm("HTTPS");
+		Tls.applicationProtocol(parameters, "http/1.1");
+	}
+
+	/// Closes a Java socket and ignores what Java throws. Closing a socket
+	/// wakes a thread blocked in its connect, read or write.
+	class void close(Socket? socket) {
+		if (socket == null) { return; }
+		try { Tls.closeSocket(socket); }
+		catch (string error) {}
+	}
+}

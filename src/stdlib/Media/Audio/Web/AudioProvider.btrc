@@ -1,146 +1,14 @@
-import Library.Core.Time.Timer;
-import Library.Interop.Callback;
+//! Library.Media.Audio on the web: one Web Audio output, with the microphone
+//! when the page may ask for it. WebAudioSession.btrc is the stream,
+//! WebAudioContext.btrc the page's shared AudioContext and DeviceChanges.btrc
+//! the `devicechange` reports.
+
 import Library.Media.Audio.AudioDevice;
 import Library.Media.Audio.RealtimeAudio;
-import Library.Media.Realtime.OwnedBuffer;
 
-import ../Changes/AudioChanges.btrc;
-
-class WebAudioReceiver implements IWebAudioRender {
-	private float* _inputData;
-	private float* _outputData;
-	private int* _inputMapData;
-	private int* _outputMapData;
-	private RealtimeAudioProgram _program;
-	private RealtimeAudioProcess _process;
-	private void* _context;
-	private int _frames;
-	private int _ins;
-	private int _outs;
-	private OwnedBuffer<int> _inputMap;
-	private OwnedBuffer<int> _outputMap;
-	private OwnedBuffer<float> _input;
-	private OwnedBuffer<float> _output;
-
-	public WebAudioReceiver(DuplexAudioOpenRequest request, RealtimeAudioProgram program) {
-		self._program = program;
-		self._process = program.invokePointer();
-		self._context = program.context();
-		self._frames = request.stream().bufferFrames();
-		self._ins = request.hasInput() ? request.inputChannels().length : 0;
-		self._outs = request.outputChannels().length;
-		int inputs = self._ins > 0 ? self._ins : 1;
-		self._inputMap = new OwnedBuffer<int>((size_t)inputs);
-		self._outputMap = new OwnedBuffer<int>((size_t)self._outs);
-		self._input = new OwnedBuffer<float>((size_t)(inputs * self._frames));
-		self._output = new OwnedBuffer<float>((size_t)(self._outs * self._frames));
-		if (!self.opened()) { return; }
-		self._inputData = self._input.borrow();
-		self._outputData = self._output.borrow();
-		self._inputMapData = self._inputMap.borrow();
-		self._outputMapData = self._outputMap.borrow();
-		for (int i = 0; i < self._ins; i++) { self._inputMap.set((size_t)i, request.inputChannels().at(i)); }
-		for (int i = 0; i < self._outs; i++) { self._outputMap.set((size_t)i, request.outputChannels().at(i)); }
-	}
-
-	public bool opened() { return self._inputMap.opened() && self._outputMap.opened() && self._input.opened() && self._output.opened(); }
-
-	@realtime
-	public int invoke(WebAudioInvocation invocation, const BtrcWebAudioPeriod* period) {
-		int ins = self._ins;
-		int outs = self._outs;
-		int frames = period->frames;
-		if (frames <= 0 || frames > self._frames) { return 0; }
-		uint flags = period->flags;
-		size_t selectedInputSamples = (size_t)frames * (size_t)ins;
-		size_t selectedOutputSamples = (size_t)frames * (size_t)outs;
-		if (ins > 0) {
-			if (period->input == null || period->inputChannels <= 0 || btrcAudioCopyFrames(period->input, (size_t)frames * (size_t)period->inputChannels, self._inputData, selectedInputSamples, period->inputChannels, self._inputMapData, ins, frames, 1) != frames) {
-				btrcAudioClear(self._inputData, selectedInputSamples * sizeof(float));
-				flags |= (uint)AUDIO_BLOCK_INPUT_DISCONTINUITY;
-			}
-		}
-		btrcAudioClear(self._outputData, selectedOutputSamples * sizeof(float));
-		struct AudioBlockView block = {ins, outs, frames, ins > 0 ? period->inputFrame : 0ULL, period->outputFrame, invocation.epoch(), period->hostNanoseconds, flags};
-		self._process(self._context, block, Span(ins > 0 ? (const float*)self._inputData : (const float*)null, selectedInputSamples), Span(self._outputData, selectedOutputSamples));
-		if (period->output != null && period->outputChannels > 0) {
-			size_t physicalOutputSamples = (size_t)frames * (size_t)period->outputChannels;
-			if (btrcAudioCopyFrames(self._outputData, selectedOutputSamples, period->output, physicalOutputSamples, period->outputChannels, self._outputMapData, outs, frames, 0) != frames) {
-				btrcAudioClear(period->output, physicalOutputSamples * sizeof(float));
-			}
-		}
-		return 0;
-	}
-}
-
-@realtime int webAudioSilence(const BtrcWebAudioPeriod* period) { return 0; }
-
-class WebAudioBackend implements IAudioSessionBackend {
-	private BtrcWebAudioSessionRef? _stream;
-	private WebAudioReceiver _receiver;
-	private CallbackScope? _scope;
-	private unsigned long long _epoch;
-	private bool _indeterminate;
-
-	public WebAudioBackend(WebAudioReceiver receiver) { self._receiver = receiver; }
-
-	public AudioDeviceStatus open(DuplexAudioOpenRequest request, int inputs, int outputs) {
-		unsigned long long epoch = 0ULL;
-		var result = btrcWebAudioOpen(inputs, outputs, request.stream().sampleRate(), request.stream().bufferFrames(), request.stream().exclusive() ? 1 : 0, &epoch);
-		self._epoch = epoch;
-		self._stream = result.value;
-		return (AudioDeviceStatus)result.status;
-	}
-
-	public unsigned long long epoch() { return self._epoch; }
-
-	public int inputLatencyFrames() { return self._stream != null ? btrcWebAudioInputLatencyFrames(self._stream) : 0; }
-
-	public int outputLatencyFrames() { return self._stream != null ? btrcWebAudioOutputLatencyFrames(self._stream) : 0; }
-
-	public AudioDeviceStatus start() {
-		if (self._stream == null) { return AUDIO_DEVICE_WRONG_STATE; }
-		if (self._scope == null) {
-			var scope = new CallbackScope();
-			installWebAudioRender(self._stream, self._receiver, webAudioSilence, scope);
-			self._scope = scope;
-		}
-		return (AudioDeviceStatus)btrcWebAudioStart(self._stream);
-	}
-
-	public AudioDeviceStatus suspend() {
-		if (self._scope == null) { return AUDIO_DEVICE_WRONG_STATE; }
-		if (self._scope.cancel() == CALLBACK_CANCELLATION_FAILED) { self._indeterminate = true; return AUDIO_DEVICE_INDETERMINATE; }
-		return AUDIO_DEVICE_OK;
-	}
-
-	public AudioDeviceStatus drain() {
-		var scope = self._scope;
-		if (scope == null || self._stream == null) { return AUDIO_DEVICE_WRONG_STATE; }
-		for (int i = 0; i < 5000; i++) {
-			var state = scope.pollCompletion();
-			if (state == CALLBACK_CANCELLATION_FAILED) { self._indeterminate = true; return AUDIO_DEVICE_INDETERMINATE; }
-			if (state == CALLBACK_CANCELLATION_COMPLETE) { return (AudioDeviceStatus)btrcWebAudioFault(self._stream); }
-			Timer.sleepMillis(1);
-		}
-		return AUDIO_DEVICE_BUSY;
-	}
-
-	public AudioDeviceStatus close() {
-		if (self._indeterminate) { return AUDIO_DEVICE_INDETERMINATE; }
-		if (self._scope != null) {
-			var state = self._scope.cancel();
-			if (state == CALLBACK_CANCELLATION_FAILED) { self._indeterminate = true; return AUDIO_DEVICE_INDETERMINATE; }
-			if (state != CALLBACK_CANCELLATION_COMPLETE) { return AUDIO_DEVICE_BUSY; }
-			self._scope = null;
-		}
-		if (self._stream != null) {
-			if (self._stream.close() != 0) { self._indeterminate = true; return AUDIO_DEVICE_INDETERMINATE; }
-			self._stream = null;
-		}
-		return AUDIO_DEVICE_OK;
-	}
-}
+import ./WebAudioContext.btrc;
+import ./WebAudioSession.btrc;
+import ./DeviceChanges.btrc;
 
 class WebAudioPlatform implements IAudioDevicePlatform {
 	private Vector<AudioDeviceDescriptor> _previous = [];
@@ -149,9 +17,8 @@ class WebAudioPlatform implements IAudioDevicePlatform {
 	public string name() { return "WebAudio"; }
 
 	public AudioDeviceInventoryResult inventory() {
-		int rate = btrcWebAudioSampleRate();
-		if (rate < 8000 || rate > 768000) { rate = 48000; }
-		int inputChannels = btrcWebAudioInputSupported() != 0 ? 2 : 0;
+		int rate = WebAudioContext.shared().sampleRate();
+		int inputChannels = WebAudioPage.canCapture() ? 2 : 0;
 		Vector<AudioSampleRateRange> rates = [AudioSampleRateRange.exact(rate)];
 		var capability = AudioStreamCapability.available(rates, rate, 128, 4096, 128);
 		Vector<AudioDeviceDescriptor> rows = [AudioDeviceDescriptor("webaudio:default", "WebAudio Output", inputChannels, 2, inputChannels > 0, true, capability)];
@@ -164,9 +31,6 @@ class WebAudioPlatform implements IAudioDevicePlatform {
 	@blocking(io)
 	public AudioSessionSetup prepare(DuplexAudioOpenRequest request, RealtimeAudioProgram program, AudioDeviceInventory inventory) {
 		if (request.stream().exclusive()) { return AudioSessionSetup.failed(AUDIO_DEVICE_UNSUPPORTED_FORMAT, null, "WebAudio does not support hardware-exclusive streams"); }
-		var receiver = new WebAudioReceiver(request, program);
-		if (!receiver.opened()) { return AudioSessionSetup.failed(AUDIO_DEVICE_FAILED, null); }
-		var backend = new WebAudioBackend(receiver);
 		int inputs = request.hasInput() ? 2 : 0;
 		int outputs = 2;
 		for (int i = 0; i < inventory.length; i++) {
@@ -174,16 +38,17 @@ class WebAudioPlatform implements IAudioDevicePlatform {
 			if (request.hasInput() && row.id() == request.inputDeviceId()) { inputs = row.inputChannels(); }
 			if (row.id() == request.outputDeviceId()) { outputs = row.outputChannels(); }
 		}
-		var status = backend.open(request, inputs, outputs);
-		if (status != AUDIO_DEVICE_OK) { return AudioSessionSetup.failed(status, backend); }
+		var session = WebAudioSession(request, program, inputs, outputs);
+		var status = session.open();
+		if (status != AUDIO_DEVICE_OK) { return AudioSessionSetup.failed(status, session); }
 		var refreshed = self.inventory();
-		if (!refreshed.succeeded()) { return AudioSessionSetup.failed(refreshed.status(), backend, refreshed.message()); }
-		return AudioSessionSetup.prepared(backend, refreshed.inventory().generation(), backend.inputLatencyFrames(), backend.outputLatencyFrames(), 0, "WebAudio");
+		if (!refreshed.succeeded()) { return AudioSessionSetup.failed(refreshed.status(), session, refreshed.message()); }
+		return AudioSessionSetup.prepared(session, refreshed.inventory().generation(), session.inputLatencyFrames(), session.outputLatencyFrames(), 0, "WebAudio");
 	}
 }
 
 class AudioProvider {
-	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(WebAudioPlatform(), SystemAudioDeviceFeed()); }
+	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(WebAudioPlatform(), WebAudioDeviceFeed()); }
 
 	class string backendName() { return "WebAudio"; }
 }

@@ -1,0 +1,226 @@
+/* GamepadHub on Windows: the four XInput ports, polled. Occupied ports are
+ * read every update; empty ports are probed on a stagger, since probing an
+ * empty port is slow, and each pad's battery is read every five seconds.
+ * XInput has no rumble duration, so the first update after the deadline
+ * stops both motors. */
+
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.Hardware.Gamepad.GamepadTypes;
+
+/* One XInput port and the pad on it, if any. */
+class XInputPort {
+	public int index;
+	/* 0 while the port is empty. */
+	public int id;
+	public GamepadInfo? info;
+	public GamepadState state;
+	public unsigned int packet;
+	public bool motors;
+	public int batteryLevel;
+	public long long probeAt;
+	public long long quietAt;
+	public long long batteryAt;
+
+	public XInputPort(int index) {
+		self.index = index;
+		self.state = GamepadState();
+		self.empty();
+	}
+
+	public void empty() {
+		self.id = 0;
+		self.info = null;
+		self.packet = 0U;
+		self.motors = false;
+		self.batteryLevel = -1;
+		self.quietAt = 0LL;
+		self.batteryAt = 0LL;
+	}
+}
+
+class GamepadProvider {
+	private Vector<XInputPort> _ports;
+	private int _nextId;
+	private bool _started;
+
+	public GamepadProvider() {
+		self._ports = [];
+		for (int index = 0; index < (int)XUSER_MAX_COUNT; index++) { self._ports.push(XInputPort(index)); }
+		self._nextId = 1;
+		self._started = false;
+	}
+
+	public bool start() {
+		self._started = true;
+		return true;
+	}
+
+	public void stop() {
+		if (!self._started) { return; }
+		for port in self._ports {
+			if (port.id != 0 && port.quietAt != 0LL) { GamepadProvider.vibrate(port, 0, 0); }
+			port.empty();
+			port.probeAt = 0LL;
+			port.state = GamepadState();
+		}
+		self._started = false;
+	}
+
+	public string name() { return "XInput"; }
+
+	private class string kind(int subtype) {
+		if (subtype == XINPUT_DEVSUBTYPE_WHEEL) { return "XInput Wheel"; }
+		if (subtype == XINPUT_DEVSUBTYPE_ARCADE_STICK) { return "XInput Arcade Stick"; }
+		if (subtype == XINPUT_DEVSUBTYPE_FLIGHT_STICK) { return "XInput Flight Stick"; }
+		if (subtype == XINPUT_DEVSUBTYPE_DANCE_PAD) { return "XInput Dance Pad"; }
+		if (subtype == XINPUT_DEVSUBTYPE_GUITAR) { return "XInput Guitar"; }
+		if (subtype == XINPUT_DEVSUBTYPE_DRUM_KIT) { return "XInput Drum Kit"; }
+		return "XInput Controller";
+	}
+
+	private class float stick(int value) { return value <= -32767 ? -1.0f : (float)value / 32767.0f; }
+
+	private class float unit(float value) {
+		if (!(value > 0.0f)) { return 0.0f; }
+		return value > 1.0f ? 1.0f : value;
+	}
+
+	/* XInput's buttons in GamepadButton order. The four face buttons,
+	 * shoulders, thumb clicks and d-pad are contiguous in both layouts; Start
+	 * and Back change order. A trigger switch closes at half travel. */
+	private class GamepadState sample(XINPUT_GAMEPAD pad) {
+		unsigned int held = (unsigned int)pad.wButtons;
+		unsigned int buttons = ((held >> 12) & 15U) | ((held >> 4) & 48U) |
+			((held & 192U) << (GAMEPAD_BUTTON_LEFT_STICK - 6)) | ((held & 15U) << GAMEPAD_BUTTON_DPAD_UP) |
+			((held & 16U) << 5) | ((held & 32U) << 3);
+		float left = (float)pad.bLeftTrigger / 255.0f;
+		float right = (float)pad.bRightTrigger / 255.0f;
+		GamepadState state = GamepadState();
+		for (int button = 0; button < 17; button++) {
+			if ((buttons & (1U << button)) != 0U) { state.setButton(button, true); }
+		}
+		state.setButton(GAMEPAD_BUTTON_LEFT_TRIGGER, left >= 0.5f);
+		state.setButton(GAMEPAD_BUTTON_RIGHT_TRIGGER, right >= 0.5f);
+		state.setAxis(GAMEPAD_AXIS_LEFT_X, GamepadProvider.stick((int)pad.sThumbLX));
+		state.setAxis(GAMEPAD_AXIS_LEFT_Y, GamepadProvider.stick((int)pad.sThumbLY));
+		state.setAxis(GAMEPAD_AXIS_RIGHT_X, GamepadProvider.stick((int)pad.sThumbRX));
+		state.setAxis(GAMEPAD_AXIS_RIGHT_Y, GamepadProvider.stick((int)pad.sThumbRY));
+		state.setAxis(GAMEPAD_AXIS_LEFT_TRIGGER, left);
+		state.setAxis(GAMEPAD_AXIS_RIGHT_TRIGGER, right);
+		return state;
+	}
+
+	/* Percent for an alkaline or NiMH pack, -1 for a wired pad or none. */
+	private class int battery(int index) {
+		XINPUT_BATTERY_INFORMATION? info = XInputGetBatteryInformation((DWORD)index, BATTERY_DEVTYPE_GAMEPAD);
+		if (info == null || (info.BatteryType != BATTERY_TYPE_ALKALINE && info.BatteryType != BATTERY_TYPE_NIMH)) { return -1; }
+		int level = (int)info.BatteryLevel;
+		return level == BATTERY_LEVEL_FULL ? 100 : (level == BATTERY_LEVEL_MEDIUM ? 67 : (level == BATTERY_LEVEL_LOW ? 33 : 0));
+	}
+
+	private class bool vibrate(XInputPort port, int left, int right) {
+		return btrcXInputVibrate((DWORD)port.index, (WORD)left, (WORD)right) == ERROR_SUCCESS;
+	}
+
+	private void arrive(XInputPort port, XINPUT_STATE reading, Vector<GamepadEvent> events) {
+		XINPUT_CAPABILITIES? caps = XInputGetCapabilities((DWORD)port.index, XINPUT_FLAG_GAMEPAD);
+		int subtype = caps == null ? 0 : (int)caps.SubType;
+		port.motors = caps != null && (caps.Vibration.wLeftMotorSpeed != 0 || caps.Vibration.wRightMotorSpeed != 0);
+		port.batteryLevel = GamepadProvider.battery(port.index);
+		port.batteryAt = MonotonicClock.milliseconds() + 5000LL;
+		port.id = self._nextId;
+		self._nextId++;
+		GamepadInfo info = GamepadInfo(port.id, GamepadProvider.kind(subtype), 0, 0, self.name(), "");
+		info.setCapabilities(0x1FFFFULL & ~(1ULL << GAMEPAD_BUTTON_GUIDE), 0x3F, port.motors, port.batteryLevel >= 0, false);
+		port.info = info;
+		port.packet = (unsigned int)reading.dwPacketNumber;
+		port.state = GamepadProvider.sample(reading.Gamepad);
+		events.push(GamepadEvent(GAMEPAD_EVENT_CONNECTED, port.id, 0, 0.0f));
+	}
+
+	/* Departures first, then arrivals, then what the remaining pads did. A
+	 * pad that arrives is seeded with its state at that moment, so buttons
+	 * already held are not reported as presses. */
+	public void update(Vector<GamepadEvent> events) {
+		if (!self._started) { return; }
+		long long now = MonotonicClock.milliseconds();
+		Vector<XInputPort> arriving = [];
+		Vector<XINPUT_STATE> arrivals = [];
+		Vector<XInputPort> moving = [];
+		Vector<XINPUT_STATE> readings = [];
+		for port in self._ports {
+			bool empty = port.id == 0;
+			if (empty && now < port.probeAt) { continue; }
+			XINPUT_STATE? reading = XInputGetState((DWORD)port.index);
+			if (reading == null) {
+				if (!empty) {
+					port.state.letGo(port.id, events);
+					events.push(GamepadEvent(GAMEPAD_EVENT_DISCONNECTED, port.id, 0, 0.0f));
+					port.empty();
+					port.state = GamepadState();
+				}
+				port.probeAt = now + 1000LL + (long long)port.index * 250LL;
+				continue;
+			}
+			if (empty) {
+				arriving.push(port);
+				arrivals.push(reading);
+			} else {
+				moving.push(port);
+				readings.push(reading);
+			}
+		}
+		for (int index = 0; index < arriving.length; index++) { self.arrive(arriving.get(index), arrivals.get(index), events); }
+		for (int index = 0; index < moving.length; index++) {
+			XInputPort port = moving.get(index);
+			XINPUT_STATE reading = readings.get(index);
+			if (port.packet != (unsigned int)reading.dwPacketNumber) {
+				port.state.moveTo(GamepadProvider.sample(reading.Gamepad), port.id, events);
+				port.packet = (unsigned int)reading.dwPacketNumber;
+			}
+		}
+		for port in self._ports {
+			if (port.id == 0) { continue; }
+			if (port.quietAt != 0LL && now >= port.quietAt) {
+				GamepadProvider.vibrate(port, 0, 0);
+				port.quietAt = 0LL;
+			}
+			if (now >= port.batteryAt) {
+				port.batteryLevel = GamepadProvider.battery(port.index);
+				port.batteryAt = now + 5000LL;
+			}
+		}
+	}
+
+	private XInputPort? find(int pad) {
+		if (pad == 0) { return null; }
+		for port in self._ports {
+			if (port.id == pad) { return port; }
+		}
+		return null;
+	}
+
+	public GamepadInfo? info(int pad) { return self.find(pad)?.info; }
+
+	public GamepadState? state(int pad) { return self.find(pad)?.state; }
+
+	public bool rumble(int pad, float low, float high, int milliseconds) {
+		XInputPort? port = self.find(pad);
+		if (port == null || !port.motors) { return false; }
+		int duration = milliseconds > 0 && (low > 0.0f || high > 0.0f) ? milliseconds : 0;
+		int left = duration == 0 ? 0 : (int)(GamepadProvider.unit(low) * 65535.0f);
+		int right = duration == 0 ? 0 : (int)(GamepadProvider.unit(high) * 65535.0f);
+		if (!GamepadProvider.vibrate(port, left, right)) { return false; }
+		port.quietAt = duration == 0 ? 0LL : MonotonicClock.milliseconds() + (long long)duration;
+		return true;
+	}
+
+	public GamepadBattery? battery(int pad) {
+		XInputPort? port = self.find(pad);
+		if (port == null || port.batteryLevel < 0) { return null; }
+		return GamepadBattery((float)port.batteryLevel / 100.0f, GAMEPAD_BATTERY_UNKNOWN);
+	}
+
+	public bool setExclusive(int pad, bool exclusive) { return false; }
+}

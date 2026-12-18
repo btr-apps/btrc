@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 /* Shared frame views of the Qt toolkit (SharedFrame.h): frames another
  * process renders, received as dma-bufs over the BTF1 datagram socket
  * (Linux/DmaBufReceiver.h).

@@ -67,6 +67,96 @@ realtime_effect = "safe"
 c_callee = "atomic_store_explicit"
 
 [[methods]]
+receiver = "FieldSlot"
+method = "exchange"
+realtime_effect = "unknown"
+c_callee = "__btrc_rt_slot_exchange"
+
+[[methods]]
+receiver = "FieldSlot"
+method = "identity"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_slot_identity"
+
+[[methods]]
+receiver = "FieldSlot"
+method = "load"
+realtime_effect = "unknown"
+c_callee = "__btrc_rt_slot_load"
+
+[[methods]]
+receiver = "FieldSlot"
+method = "offset"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_slot_offset"
+
+[[methods]]
+receiver = "NativeBlock"
+method = "allocate"
+realtime_effect = "allocation"
+c_callee = "__btrc_rt_block_allocate"
+
+[[methods]]
+receiver = "NativeBlock"
+method = "bytes"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_block_bytes"
+
+[[methods]]
+receiver = "NativeBlock"
+method = "release"
+realtime_effect = "allocation"
+c_callee = "__btrc_rt_block_release"
+
+[[methods]]
+receiver = "NativeBlock"
+method = "resize"
+realtime_effect = "allocation"
+c_callee = "__btrc_rt_block_resize"
+
+[[methods]]
+receiver = "NativeBlock"
+method = "size"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_block_size"
+
+[[methods]]
+receiver = "NativeBlock"
+method = "view"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_block_view"
+
+[[methods]]
+receiver = "ObjectRef"
+method = "edges"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_object_edges"
+
+[[methods]]
+receiver = "ObjectRef"
+method = "flags"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_object_flags"
+
+[[methods]]
+receiver = "ObjectRef"
+method = "identity"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_object_identity"
+
+[[methods]]
+receiver = "ObjectRef"
+method = "strong"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_object_strong"
+
+[[methods]]
+receiver = "ObjectRef"
+method = "typeRef"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_object_type"
+
+[[methods]]
 receiver = "Span"
 method = "asBytes"
 realtime_effect = "safe"
@@ -168,3 +258,63 @@ realtime_effect = "safe"
 receiver = "Span"
 method = "trySliceFrom"
 realtime_effect = "safe"
+
+[[methods]]
+receiver = "ThreadLocal"
+method = "get"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_tls_get"
+
+[[methods]]
+receiver = "ThreadLocal"
+method = "set"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_tls_set"
+
+[[methods]]
+receiver = "TypeRef"
+method = "destroy"
+realtime_effect = "unknown"
+c_callee = "__btrc_rt_type_destroy"
+
+[[methods]]
+receiver = "TypeRef"
+method = "destroys"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_type_destroys"
+
+[[methods]]
+receiver = "TypeRef"
+method = "hook"
+realtime_effect = "unknown"
+c_callee = "__btrc_rt_type_hook"
+
+[[methods]]
+receiver = "TypeRef"
+method = "hooks"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_type_hooks"
+
+[[methods]]
+receiver = "TypeRef"
+method = "identity"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_type_identity"
+
+[[methods]]
+receiver = "TypeRef"
+method = "interfaceCount"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_type_interface_count"
+
+[[methods]]
+receiver = "TypeRef"
+method = "isLeaf"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_type_is_leaf"
+
+[[methods]]
+receiver = "TypeRef"
+method = "traces"
+realtime_effect = "safe"
+c_callee = "__btrc_rt_type_traces"

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — pointer lock and keyboard grab for the GTK and Qt modules, which share the toolkits' own wl_display and need its C interface tables. */
 /* Pointer lock and keyboard grab for a toolkit window on Wayland, through
  * zwp_pointer_constraints_v1 with zwp_relative_pointer_manager_v1, and
  * zwp_keyboard_shortcuts_inhibit_manager_v1. The toolkits share the

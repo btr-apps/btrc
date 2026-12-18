@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the owner of a shared GL context that Worker.SharedGL binds. */
 /* The host keeps its desktop GL context. This owner holds a shared,
  * surfaceless sibling, an optional pixel pack buffer and one GL sync. */
 #ifndef BTRC_GPU_SHARED_GL_H

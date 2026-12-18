@@ -1,4 +1,4 @@
-//! A split layout filling a browser window under its toolbar (`WebDomViews.h`): panes with dividers, and a sidebar that can be a navigation list.
+//! A split layout filling a browser window under its toolbar: panes with dividers, and a sidebar that can be a navigation list.
 
 import Library.Core.Collections.Vector;
 import Library.Interop.Callback;
@@ -6,10 +6,13 @@ import Library.UI.Native.CompositeEvents;
 import Library.UI.Native.IContainer;
 import Library.UI.Native.ISplitLayout;
 import Library.UI.Native.Web.WebComposites;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebSplitElement;
 import Library.UI.Native.Web.WebWindow;
 
 /// A split layout, each pane a host. The window holds it as a part and closes it, and so the panes' views, before the window closes.
 class WebSplitLayout implements ISplitLayout, IWebComposite, IWebWindowPart, IWebClosable {
+	private WebSplitElement? _split;
 	private int _view;
 	private WebWindow _window;
 	private Vector<WebHostPane> _panes = [];
@@ -22,11 +25,11 @@ class WebSplitLayout implements ISplitLayout, IWebComposite, IWebWindowPart, IWe
 	/// A layout of `panes` panes filling `window`, or null when the page made none.
 	class WebSplitLayout? create(WebWindow window, int panes) {
 		if (panes != 2 && panes != 3) { throw "A split layout has 2 or 3 panes"; }
-		int view = btrcWebDomSplitCreate(window.elementId(), panes);
-		if (view <= 0) { return null; }
-		var layout = WebSplitLayout(view, window);
+		var split = WebSplitElement.create(window.elementId(), panes);
+		if (split == null) { return null; }
+		var layout = WebSplitLayout(split, window);
 		try {
-			for (int index = 0; index < panes; index++) { layout._panes.push(WebHostPane(btrcWebDomSplitPane(view, index))); }
+			for (int index = 0; index < panes; index++) { layout._panes.push(WebHostPane(split.pane(index))); }
 		} catch (string error) {
 			layout.close();
 			throw error;
@@ -35,9 +38,10 @@ class WebSplitLayout implements ISplitLayout, IWebComposite, IWebWindowPart, IWe
 		return layout;
 	}
 
-	/// Wraps the split element `view` of `window`.
-	public WebSplitLayout(int view, WebWindow window) {
-		self._view = view;
+	/// Wraps the split element `split` of `window`.
+	public WebSplitLayout(WebSplitElement split, WebWindow window) {
+		self._split = split;
+		self._view = split.element();
 		self._window = window;
 		self._resized = new CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent>(WebSplitLayout.deliver);
 		self._collapsed = new CompositeEventSource<ISplitLayoutHandler, SplitLayoutEvent>(WebSplitLayout.deliver);
@@ -47,9 +51,10 @@ class WebSplitLayout implements ISplitLayout, IWebComposite, IWebWindowPart, IWe
 	/// Hands one event to one handler.
 	class void deliver(ISplitLayoutHandler handler, SplitLayoutEvent event) { handler.splitLayoutEvent(event); }
 
-	private int view() {
-		if (self._view <= 0) { throw "The split layout is closed"; }
-		return self._view;
+	private WebSplitElement view() {
+		var split = self._split;
+		if (split == null) { throw "The split layout is closed"; }
+		return split;
 	}
 
 	private void requirePane(int index) { if (index < 0 || index >= self._panes.length) { throw "The split layout has no such pane"; } }
@@ -78,39 +83,39 @@ class WebSplitLayout implements ISplitLayout, IWebComposite, IWebWindowPart, IWe
 		var view = self.view();
 		self.requirePane(index);
 		if (!(minimum >= 0.0 && minimum <= preferred && preferred <= maximum)) { throw "A pane's widths run from its least to its greatest"; }
-		btrcWebDomSplitSetWidths(view, index, minimum, preferred, maximum);
+		view.setWidths(index, minimum, preferred, maximum);
 	}
 
 	/// Collapses or expands a pane without raising an event.
 	public void setCollapsed(int index, bool collapsed) {
 		var view = self.view();
 		self.requirePane(index);
-		btrcWebDomSplitSetCollapsed(view, index, collapsed);
+		view.setCollapsed(index, collapsed);
 	}
 
 	/// Whether a pane is collapsed; false once closed.
 	public bool isCollapsed(int index) {
 		self.requirePane(index);
-		return self._view > 0 && btrcWebDomSplitCollapsed(self._view, index);
+		return self._split?.collapsed(index) ?? false;
 	}
 
 	/// A pane's width now; zero once closed.
 	public double paneWidth(int index) {
 		self.requirePane(index);
-		return self._view <= 0 ? 0.0 : btrcWebDomSplitWidth(self._view, index);
+		return self._split?.width(index) ?? 0.0;
 	}
 
 	/// Adds an item to the sidebar's navigation list, under `parentId` or at the top level when it is empty.
 	public void addItem(string itemId, string parentId, string label, string symbol) {
 		var view = self.view();
 		int parent = parentId == null || parentId.isEmpty() ? -1 : self._items.number(parentId);
-		btrcWebDomSplitAddItem(view, self._items.add(itemId), parent, label, symbol);
+		view.addItem(self._items.add(itemId), parent, label, symbol);
 	}
 
 	/// Selects a sidebar item without raising an event.
 	public void selectItem(string itemId) {
 		var view = self.view();
-		btrcWebDomSplitSelectItem(view, self._items.number(itemId));
+		view.selectItem(self._items.number(itemId));
 		self._selected = itemId;
 	}
 
@@ -158,14 +163,15 @@ class WebSplitLayout implements ISplitLayout, IWebComposite, IWebWindowPart, IWe
 
 	/// Closes the panes and their views first; the split, which owns their hosts, goes last.
 	public CallbackCancellation close() {
-		int view = self._view;
-		if (view <= 0) { return CALLBACK_CANCELLATION_COMPLETE; }
+		var split = self._split;
+		if (split == null) { return CALLBACK_CANCELLATION_COMPLETE; }
+		self._split = null;
 		self._view = 0;
 		self._resized.close();
 		self._collapsed.close();
 		self._chosen.close();
 		WebHostPanes.close(self._panes);
-		btrcWebDomViewDestroy(view);
+		split.destroy();
 		self._window.removePart(self);
 		return CALLBACK_CANCELLATION_COMPLETE;
 	}

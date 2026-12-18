@@ -108,6 +108,16 @@ class BtrcBuildCLI {
 		updateCmd.flag("--check", "Change nothing; exit 1 when a pin is out of date");
 		updateCmd.flag("--verbose", "Print nix commands as they execute", "-v");
 
+		CLISpec residueCmd = CLISpec("native-residue", "List the native files targets compile, with language, lines and btrc-native-justification kind, from their native link plans");
+		residueCmd.option("--plan", "PATH", "Read this native link plan instead of compiling; repeat for several");
+		residueCmd.option("--target", "TRIPLE", "Compilation target triple");
+		residueCmd.flag("--release", "Plan a release build");
+		residueCmd.flag("--json", "Print one JSON object per file instead of a table");
+		residueCmd.flag("--dry-run", "Print the compile commands that would emit the link plans");
+		residueCmd.flag("--verbose", "Print commands as they execute", "-v");
+		residueCmd.positional("bin_name", "Optional binary or library target name(s); omit for all", false);
+		residueCmd.allowExtraPositionals();
+
 		self.spec.subcommand(buildCmd);
 		self.spec.subcommand(testCmd);
 		self.spec.subcommand(checkCmd);
@@ -117,6 +127,7 @@ class BtrcBuildCLI {
 		self.spec.subcommand(listCmd);
 		self.spec.subcommand(bundleCmd);
 		self.spec.subcommand(watchCmd);
+		self.spec.subcommand(residueCmd);
 		self.spec.subcommand(updateCmd);
 		self.spec.subcommand(GoalsCommand.buildSpec());
 		self.spec.subcommand(TelemetryCommand.buildSpec());
@@ -197,7 +208,7 @@ class BtrcBuildCLI {
 			return 0;
 		}
 		if (!parsed.ok() || sub == null) {
-			Console.error(parsed.ok() ? "btrc-build: expected a command: build, test, check, run, task, clean, list, bundle, watch, update, goals, or telemetry\nRun 'btrc-build --help' for usage." : f"btrc-build: {parsed.errorMessage()}");
+			Console.error(parsed.ok() ? "btrc-build: expected a command: build, test, check, run, task, clean, list, bundle, watch, native-residue, update, goals, or telemetry\nRun 'btrc-build --help' for usage." : f"btrc-build: {parsed.errorMessage()}");
 			return 2;
 		}
 		if (!sub.ok()) {
@@ -219,6 +230,9 @@ class BtrcBuildCLI {
 					workspaces.push(dir.isEmpty() ? PathTools.dirname(self.loadManifest(parsed).manifestPath) : dir);
 				}
 				return FlakeUpdate(sub.flag("check"), sub.flag("verbose")).run(workspaces);
+			}
+			if (parsed.command == "native-residue" && !sub.values("plan").isEmpty()) {
+				return BuildRunner.printNativeResidue(sub.values("plan"), [], Toolchain.discover().sdkDir, sub.flag("json"));
 			}
 			WorkspaceManifest manifest = self.loadManifest(parsed);
 			Toolchain toolchain = Toolchain.discover();
@@ -254,6 +268,14 @@ class BtrcBuildCLI {
 				opts.dryRun = sub.flag("dry-run");
 				opts.verbose = sub.flag("verbose");
 				return runner.cmdBuild(sub.positionals, opts);
+			}
+			if (parsed.command == "native-residue") {
+				BuildOptions opts = BuildOptions();
+				opts.releaseMode = sub.flag("release");
+				opts.target = sub.option("target");
+				opts.dryRun = sub.flag("dry-run");
+				opts.verbose = sub.flag("verbose");
+				return runner.cmdNativeResidue(sub.positionals, opts, sub.flag("json"));
 			}
 			if (parsed.command == "test") {
 				BuildOptions opts = BuildOptions();

@@ -1,3 +1,4 @@
+/* btrc-native-justification: bootstrap — ART enters the program through this JNI_OnLoad and ShimActivity.nativeMain, and it implements the shared Shim C ABI (../Shim) over Android views through JNI; a btrc provider needs the Shim API split into per-OS btrc providers plus Java projection support for class hierarchy, nested listener interfaces and running btrc on the main Looper thread, none of which exist yet (btrc#420). */
 /* The Android side of the shim provider; ../Shim/Shim.h and ShimControls.h
  * are the contract.
  *

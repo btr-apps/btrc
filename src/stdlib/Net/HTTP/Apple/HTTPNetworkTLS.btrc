@@ -7,51 +7,43 @@ import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.Core.Text.Strings;
 import Library.Core.Time.Timer;
+import Library.Net.HTTP.Apple.AppleTrustAnchors;
 import Library.Net.HTTP.HTTPExchange;
 import Library.Net.HTTP.HTTPUrl;
 import Library.Net.HTTP.Unix.HTTPPlainTransport;
+import Library.Net.HTTP.Unix.HTTPResolver;
 
 class AppleNetworkStream implements IHTTPByteStream {
-	private void* handle;
+	private BtrcAppleTLSStream stream;
 
-	public AppleNetworkStream(void* handle) { self.handle = handle; }
+	public AppleNetworkStream(BtrcAppleTLSStream stream) { self.stream = stream; }
 
 	public int receive(Bytes into, int maximum, long long deadline) {
-		if (self.handle == NULL || maximum <= 0) { return -2; }
-		char buffer[16384];
+		if (!self.stream.isOpen() || maximum <= 0) { return -2; }
+		uint8_t buffer[16384];
 		int room = maximum < 16384 ? maximum : 16384;
 		long long remaining = MonotonicClock.remaining(deadline);
 		if (remaining <= 0LL) { return -1; }
-		int count = btrcAppleTLSReceive(self.handle, buffer, room, remaining);
-		if (count > 0) { into.appendRaw(buffer, count); }
+		int count = btrcAppleTLSReceive(self.stream, Span(buffer).slice((size_t)0, (size_t)room), remaining);
+		if (count > 0) { into.appendSpan(Span(buffer).slice((size_t)0, (size_t)count)); }
 		return count;
 	}
 
 	public bool send(Bytes data, long long deadline) {
-		if (self.handle == NULL || data == null) { return false; }
-		if (data.length <= 0) { return true; }
-		char chunk[16384];
+		if (!self.stream.isOpen() || data == null) { return false; }
 		int offset = 0;
 		while (offset < data.length) {
 			long long remaining = MonotonicClock.remaining(deadline);
 			if (remaining <= 0LL) { return false; }
 			int count = data.length - offset;
 			if (count > 16384) { count = 16384; }
-			for (int i = 0; i < count; i++) { chunk[i] = (char)data.get(offset + i); }
-			if (btrcAppleTLSSend(self.handle, chunk, count, remaining) != 0) { return false; }
+			if (btrcAppleTLSSend(self.stream, data.asConstSpan().slice((size_t)offset, (size_t)count), remaining) != 0) { return false; }
 			offset += count;
 		}
 		return true;
 	}
 
-	public void close() {
-		if (self.handle != NULL) {
-			btrcAppleTLSClose(self.handle);
-			self.handle = NULL;
-		}
-	}
-
-	public void __del__() { self.close(); }
+	public void close() { self.stream.close(); }
 }
 
 class HTTPNetworkTLS {
@@ -110,11 +102,11 @@ class HTTPNetworkTLS {
 					if (remote) {
 						step1.appendU32BE(1U);
 					} else {
-						char ip[16];
-						if (btrcAppleSocksAddress(address.resolvable(), 1, 1, deadline, ip) != 4) {
+						Bytes? ip = HTTPResolver.socksAddress(address.resolvable(), true, true, deadline);
+						if (ip == null || ip.length != 4) {
 							return HTTPExchangeResult.failed(MonotonicClock.remaining(deadline) <= 0LL ? "request timed out" : "SOCKS connection failed");
 						}
-						step1.appendRaw(ip, 4);
+						step1.appendBytes(ip);
 					}
 					step1.appendBytes(Bytes.fromString(user));
 					step1.append(0);
@@ -140,21 +132,20 @@ class HTTPNetworkTLS {
 						step2.appendBytes(Bytes.fromString(password));
 					}
 					string originHost = address.resolvable();
-					char ip[16];
-					int size = btrcAppleSocksAddress(originHost, socks == "socks5h" ? 0 : 1, 0, deadline, ip);
-					if (size < 0 || (size == 0 && originHost.length > 255)) {
+					Bytes? ip = HTTPResolver.socksAddress(originHost, socks != "socks5h", false, deadline);
+					if (ip == null || (ip.length == 0 && originHost.length > 255)) {
 						return HTTPExchangeResult.failed(MonotonicClock.remaining(deadline) <= 0LL ? "request timed out" : "SOCKS connection failed");
 					}
 					step3.append(5);
 					step3.append(1);
 					step3.append(0);
-					if (size == 0) {
+					if (ip.length == 0) {
 						step3.append(3);
 						step3.append(originHost.length);
 						step3.appendBytes(Bytes.fromString(originHost));
 					} else {
-						step3.append(size == 4 ? 1 : 4);
-						step3.appendRaw(ip, size);
+						step3.append(ip.length == 4 ? 1 : 4);
+						step3.appendBytes(ip);
 					}
 					step3.appendU16BE(address.port);
 				}
@@ -172,19 +163,18 @@ class HTTPNetworkTLS {
 		if (remaining <= 0LL) { return HTTPExchangeResult.failed("request timed out"); }
 		if (step1.length > 16384 || step2.length > 520 || step3.length > 264) { return HTTPExchangeResult.failed("proxy request is too large"); }
 
-		char step1Raw[16384];
-		char step2Raw[520];
-		char step3Raw[264];
-		for (int i = 0; i < step1.length; i++) { step1Raw[i] = (char)step1.get(i); }
-		for (int i = 0; i < step2.length; i++) { step2Raw[i] = (char)step2.get(i); }
-		for (int i = 0; i < step3.length; i++) { step3Raw[i] = (char)step3.get(i); }
-		void* handle = NULL;
-		int status = btrcAppleTLSOpen(connectTarget.resolvable(), connectTarget.port, outerTlsHost, innerTlsHost, bundle, certDir, tunnelKind, step1.length > 0 ? step1Raw : NULL, step1.length, step2.length > 0 ? step2Raw : NULL, step2.length, step3.length > 0 ? step3Raw : NULL, step3.length, remaining, &handle);
-		if (status == -5) { return HTTPExchangeResult.failed("could not load CA bundle"); }
+		AppleTrustLoad trust = AppleTrustAnchors.load(bundle, certDir, deadline);
+		if (trust.kind == APPLE_TRUST_TIMED_OUT) { return HTTPExchangeResult.failed("request timed out"); }
+		if (trust.kind == APPLE_TRUST_FAILED) { return HTTPExchangeResult.failed("could not load CA bundle"); }
+		BtrcAppleTLSStream? handle = btrcAppleTLSCreate();
+		if (handle == null) { return HTTPExchangeResult.failed("out of memory"); }
+		remaining = MonotonicClock.remaining(deadline);
+		if (remaining <= 0LL) { return HTTPExchangeResult.failed("request timed out"); }
+		int status = btrcAppleTLSOpen(handle, connectTarget.resolvable(), connectTarget.port, outerTlsHost, innerTlsHost, trust.anchors, tunnelKind, step1.asConstSpan(), step2.asConstSpan(), step3.asConstSpan(), remaining);
 		if (status == -1) { return HTTPExchangeResult.failed("request timed out"); }
 		if (status == -3) { return HTTPExchangeResult.failed("out of memory"); }
 		if (status == -6) { return HTTPExchangeResult.failed(!socks.isEmpty() ? "SOCKS connection failed" : "proxy connection failed"); }
-		if (status != 0 || handle == NULL) { return HTTPExchangeResult.failed("HTTPS request failed"); }
+		if (status != 0) { return HTTPExchangeResult.failed("HTTPS request failed"); }
 
 		var stream = AppleNetworkStream(handle);
 		HTTPExchangeResult result = HTTPExchange.run(stream, method, requestAddress, requestHeaders, body, maxResponseBytes, deadline);

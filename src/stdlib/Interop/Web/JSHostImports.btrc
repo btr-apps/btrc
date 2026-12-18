@@ -1,0 +1,79 @@
+//! The imports BtrcWebHost.js provides. Private to Library.Interop.Web:
+//! everything else reaches them through `JSRef` and `JSHost`, which own the
+//! slots these calls hand out.
+
+/// One entry in the host's handle table. Slot 0 is JavaScript's `null` and
+/// `undefined`; slot 1 is `globalThis` and is never released.
+@wasmHandle
+struct JSSlot {
+	int id;
+};
+
+@wasmImport("env", "btrcWebRelease") void jsRelease(JSSlot slot);
+@wasmImport("env", "btrcWebRetain") JSSlot jsRetain(JSSlot slot);
+@wasmImport("env", "btrcWebTypeOf") int jsTypeOf(JSSlot slot);
+@wasmImport("env", "btrcWebSame") bool jsSame(JSSlot left, JSSlot right);
+@wasmImport("env", "btrcWebInstanceOf") bool jsInstanceOf(JSSlot value, JSSlot constructor);
+
+@wasmImport("env", "btrcWebMakeNumber") JSSlot jsMakeNumber(double value);
+@wasmImport("env", "btrcWebMakeBool") JSSlot jsMakeBool(bool value);
+@wasmImport("env", "btrcWebMakeString") JSSlot jsMakeString(string value);
+@wasmImport("env", "btrcWebMakeObject") JSSlot jsMakeObject();
+@wasmImport("env", "btrcWebMakeArray") JSSlot jsMakeArray();
+@wasmImport("env", "btrcWebMakeBytes") JSSlot jsMakeBytes(int kind, Span<const unsigned char> bytes);
+
+@wasmImport("env", "btrcWebToNumber") double jsToNumber(JSSlot slot);
+@wasmImport("env", "btrcWebToBool") bool jsToBool(JSSlot slot);
+@wasmImport("env", "btrcWebToString") int jsToString(JSSlot slot, Span<unsigned char> output);
+
+@wasmImport("env", "btrcWebGet") JSSlot jsGet(JSSlot slot, string name);
+@wasmImport("env", "btrcWebGetNumber") double jsGetNumber(JSSlot slot, string name);
+@wasmImport("env", "btrcWebGetBool") bool jsGetBool(JSSlot slot, string name);
+@wasmImport("env", "btrcWebGetString") int jsGetString(JSSlot slot, string name, Span<unsigned char> output);
+@wasmImport("env", "btrcWebGetIndex") JSSlot jsGetIndex(JSSlot slot, int index);
+@wasmImport("env", "btrcWebGetIndexNumber") double jsGetIndexNumber(JSSlot slot, int index);
+@wasmImport("env", "btrcWebHas") bool jsHas(JSSlot slot, string name);
+
+@wasmImport("env", "btrcWebSet") void jsSet(JSSlot slot, string name, JSSlot value);
+@wasmImport("env", "btrcWebSetNumber") void jsSetNumber(JSSlot slot, string name, double value);
+@wasmImport("env", "btrcWebSetBool") void jsSetBool(JSSlot slot, string name, bool value);
+@wasmImport("env", "btrcWebSetString") void jsSetString(JSSlot slot, string name, string value);
+@wasmImport("env", "btrcWebSetIndex") void jsSetIndex(JSSlot slot, int index, JSSlot value);
+@wasmImport("env", "btrcWebDelete") void jsDelete(JSSlot slot, string name);
+
+@wasmImport("env", "btrcWebArgMark") int jsArgMark();
+@wasmImport("env", "btrcWebArgRef") void jsArgRef(JSSlot slot);
+@wasmImport("env", "btrcWebArgUndefined") void jsArgUndefined();
+@wasmImport("env", "btrcWebArgNumber") void jsArgNumber(double value);
+@wasmImport("env", "btrcWebArgBool") void jsArgBool(bool value);
+@wasmImport("env", "btrcWebArgString") void jsArgString(string value);
+@wasmImport("env", "btrcWebArgView") void jsArgView(int kind, Span<const unsigned char> bytes);
+@wasmImport("env", "btrcWebArgCopy") void jsArgCopy(int kind, Span<const unsigned char> bytes);
+
+@wasmImport("env", "btrcWebCall") JSSlot jsCall(JSSlot slot, string method, int mark);
+@wasmImport("env", "btrcWebCallNumber") double jsCallNumber(JSSlot slot, string method, int mark);
+@wasmImport("env", "btrcWebCallBool") bool jsCallBool(JSSlot slot, string method, int mark);
+@wasmImport("env", "btrcWebInvoke") JSSlot jsInvoke(JSSlot function, int mark);
+@wasmImport("env", "btrcWebNew") JSSlot jsNew(JSSlot constructor, int mark);
+@wasmImport("env", "btrcWebFailed") bool jsFailed();
+@wasmImport("env", "btrcWebTakeError") JSSlot jsTakeError();
+
+@wasmImport("env", "btrcWebByteLength") int jsByteLength(JSSlot slot);
+@wasmImport("env", "btrcWebReadBytes") int jsReadBytes(JSSlot slot, double offset, Span<unsigned char> destination);
+@wasmImport("env", "btrcWebWriteBytes") int jsWriteBytes(JSSlot slot, double offset, Span<const unsigned char> source);
+
+@wasmImport("env", "btrcWebListen") JSSlot jsListen(JSSlot target, string type, int channel, int options);
+@wasmImport("env", "btrcWebUnlisten") void jsUnlisten(JSSlot target, string type, JSSlot listener, int options);
+@wasmImport("env", "btrcWebCallback") JSSlot jsCallback(int channel);
+@wasmImport("env", "btrcWebSettle") void jsSettle(JSSlot promise, int channel);
+@wasmImport("env", "btrcWebTimeout") int jsTimeout(int channel, double delayMs);
+@wasmImport("env", "btrcWebInterval") int jsInterval(int channel, double periodMs);
+@wasmImport("env", "btrcWebClearTimer") void jsClearTimer(int id);
+@wasmImport("env", "btrcWebAnimationFrame") int jsAnimationFrame(int channel);
+@wasmImport("env", "btrcWebCancelAnimationFrame") void jsCancelAnimationFrame(int id);
+@wasmImport("env", "btrcWebNow") double jsNow();
+@wasmImport("env", "btrcWebWake") void jsWake();
+@wasmImport("env", "btrcWebWait") bool jsWait(double timeoutMs);
+@wasmImport("env", "btrcWebAwait") JSSlot jsAwait(JSSlot promise);
+
+@wasmImport("env", "btrcWebAudioWorkletModule") JSSlot jsAudioWorkletModule();

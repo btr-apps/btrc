@@ -5,13 +5,86 @@
 //! keyword. The media queries' `change` events are counted as they arrive
 //! and `poll` reads the count without waiting. Browsers send no event when
 //! the accent changes, so a new accent is seen with the next reading.
+//!
+//! Outside a page (a worker, Node) every reading is the default: light, no
+//! accent, no high contrast, transparency on.
 
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
 import Library.UI.Theme.Color;
 import Library.UI.Theme.SystemAppearance;
+
+/// The media features a reading asks about.
+enum WebMediaFeature {
+	WEB_MEDIA_DARK = 0,
+	WEB_MEDIA_MORE_CONTRAST = 1,
+	WEB_MEDIA_FORCED_COLORS = 2,
+	WEB_MEDIA_REDUCED_TRANSPARENCY = 3,
+	WEB_MEDIA_FEATURES = 4
+};
+
+/// `window.matchMedia` and the queries behind each feature.
+class WebMedia {
+	/// The query text of `feature`.
+	class string query(WebMediaFeature feature) {
+		if (feature == WEB_MEDIA_DARK) { return "(prefers-color-scheme: dark)"; }
+		if (feature == WEB_MEDIA_MORE_CONTRAST) { return "(prefers-contrast: more)"; }
+		if (feature == WEB_MEDIA_FORCED_COLORS) { return "(forced-colors: active)"; }
+		return "(prefers-reduced-transparency: reduce)";
+	}
+
+	/// The `MediaQueryList` of `feature`, or null outside a page.
+	class JSRef? list(WebMediaFeature feature) {
+		var window = JSRef.global().get("window");
+		if (window == null || !window.has("matchMedia")) { return null; }
+		return window.call("matchMedia").text(WebMedia.query(feature)).tryValue();
+	}
+
+	/// Whether `feature` matches now.
+	class bool matches(WebMediaFeature feature) { return WebMedia.list(feature)?.flag("matches") ?? false; }
+}
+
+/// Counts the `change` events of the four media queries while it listens.
+class WebMediaChanges implements IJSReceiver {
+	private int _channel = 0;
+	private Vector<JSListener> _listeners = [];
+	private uint32_t _count = 0u;
+
+	public WebMediaChanges() {}
+
+	/// Starts listening; does nothing outside a page or when already listening.
+	public void open() {
+		if (self._channel != 0) { return; }
+		self._channel = JSHost.open(self);
+		for (int feature = 0; feature < (int)WEB_MEDIA_FEATURES; feature++) {
+			var list = WebMedia.list((WebMediaFeature)feature);
+			if (list != null) { self._listeners.push(JSHost.listen(list, "change", self._channel, JS_LISTEN_PASSIVE)); }
+		}
+	}
+
+	/// Removes the listeners and closes the channel.
+	public void close() {
+		for listener in self._listeners { listener.close(); }
+		self._listeners.clear();
+		if (self._channel != 0) {
+			JSHost.close(self._channel);
+			self._channel = 0;
+		}
+	}
+
+	/// The `change` events counted so far.
+	public uint32_t count() { return self._count; }
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		self._count = self._count + 1u;
+		return JS_HANDLED;
+	}
+}
 
 /// Reads the page's media features and watches their `change` events.
 class PlatformAppearance {
 	private IAppearanceObserver? _observer = null;
+	private WebMediaChanges _changes = WebMediaChanges();
 	private uint32_t _seen = 0u;
 
 	/// A reader; nothing is watched until `start`.
@@ -26,19 +99,18 @@ class PlatformAppearance {
 	///
 	/// @returns a new reading
 	public SystemAppearance read() {
-		var reading = SystemAppearance(btrcWebAppearanceDark() ? COLOR_SCHEME_DARK : COLOR_SCHEME_LIGHT);
-		uint32_t accent = btrcWebAppearanceAccent();
-		if (accent != 0u) { reading.accent = Color.rgb8((int)((accent >> 24u) & 0xFFu), (int)((accent >> 16u) & 0xFFu), (int)((accent >> 8u) & 0xFFu)); }
-		reading.highContrast = btrcWebAppearanceHighContrast();
-		reading.reducedTransparency = btrcWebAppearanceReducedTransparency();
+		var reading = SystemAppearance(WebMedia.matches(WEB_MEDIA_DARK) ? COLOR_SCHEME_DARK : COLOR_SCHEME_LIGHT);
+		reading.accent = PlatformAppearance.accent();
+		reading.highContrast = WebMedia.matches(WEB_MEDIA_MORE_CONTRAST) || WebMedia.matches(WEB_MEDIA_FORCED_COLORS);
+		reading.reducedTransparency = WebMedia.matches(WEB_MEDIA_REDUCED_TRANSPARENCY);
 		return reading;
 	}
 
 	/// Starts counting the media queries' `change` events for `observer`.
 	public void start(IAppearanceObserver observer) {
-		if (self._observer == null) { btrcWebAppearanceWatch(); }
+		if (self._observer == null) { self._changes.open(); }
 		self._observer = observer;
-		self._seen = btrcWebAppearanceChanges();
+		self._seen = self._changes.count();
 	}
 
 	/// Passes the observer a fresh reading when a `change` event arrived
@@ -46,7 +118,7 @@ class PlatformAppearance {
 	public void poll() {
 		IAppearanceObserver? observer = self._observer;
 		if (observer == null) { return; }
-		uint32_t changes = btrcWebAppearanceChanges();
+		uint32_t changes = self._changes.count();
 		if (changes == self._seen) { return; }
 		self._seen = changes;
 		observer.appearanceChanged(self.read());
@@ -56,6 +128,70 @@ class PlatformAppearance {
 	public void stop() {
 		if (self._observer == null) { return; }
 		self._observer = null;
-		btrcWebAppearanceUnwatch();
+		self._changes.close();
+	}
+
+	public void __del__() { self._changes.close(); }
+
+	/// The CSS `AccentColor` system colour, read from a hidden element, or null
+	/// when the browser does not support the keyword.
+	private class Color? accent() {
+		var global = JSRef.global();
+		var document = global.get("document");
+		var css = global.get("CSS");
+		if (document == null || css == null || !global.has("getComputedStyle")) { return null; }
+		var root = document.get("documentElement");
+		if (root == null || !(css.call("supports").text("color").text("AccentColor").tryValue()?.asFlag() ?? false)) { return null; }
+		var probe = document.call("createElement").text("span").tryValue();
+		if (probe == null) { return null; }
+		var style = probe.require("style");
+		style.setText("display", "none");
+		style.setText("color", "AccentColor");
+		if (!root.call("appendChild").ref(probe).tryRun()) { return null; }
+		string? text = global.call("getComputedStyle").ref(probe).tryValue()?.text("color");
+		probe.call("remove").tryRun();
+		return text == null ? null : CssRgb.parse(text);
+	}
+}
+
+/// Reads the colour `getComputedStyle` reports: `rgb(r, g, b)` or
+/// `rgba(r, g, b, a)`, with commas or spaces.
+class CssRgb {
+	/// The colour, or null when `text` is not an `rgb` colour with three channels.
+	class Color? parse(string text) {
+		if (!text.startsWith("rgb")) { return null; }
+		Vector<int> channels = [];
+		int at = 3;
+		while (at < text.length && channels.length < 3) {
+			char c = text[at];
+			if (!Strings.isDigit(c) && c != '.') {
+				at++;
+				continue;
+			}
+			double whole = 0.0;
+			double scale = 0.0;
+			while (at < text.length && (Strings.isDigit(text[at]) || text[at] == '.')) {
+				char digit = text[at];
+				if (digit == '.') {
+					if (scale == 0.0) { scale = 1.0; }
+				} else if (scale == 0.0) {
+					whole = whole * 10.0 + (double)(digit - '0');
+				} else {
+					scale = scale / 10.0;
+					whole = whole + scale * (double)(digit - '0');
+				}
+				at++;
+			}
+			channels.push(CssRgb.channel(whole));
+		}
+		if (channels.length < 3) { return null; }
+		return Color.rgb8(channels.get(0), channels.get(1), channels.get(2));
+	}
+
+	/// One channel rounded and held to 0 to 255.
+	private class int channel(double value) {
+		if (!(value > 0.0)) { return 0; }
+		if (value >= 255.0) { return 255; }
+		return (int)(value + 0.5);
 	}
 }

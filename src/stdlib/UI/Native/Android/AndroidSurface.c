@@ -1,3 +1,4 @@
+/* btrc-native-justification: hardware — hands the window's ANativeWindow to the GPU driver; ANativeWindow_fromSurface takes a JNIEnv and a jobject, which the Java projection cannot pass. */
 /* The driver surface of an Android window's drawn content; ../Shim/ShimSurface.h is the contract. */
 #include "../Shim/ShimSurface.h"
 #include "AndroidShimPrivate.h"

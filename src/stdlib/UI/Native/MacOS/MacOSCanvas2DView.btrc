@@ -76,7 +76,7 @@ class MacOSCanvas2DView implements ICanvas2DView, IMacOSView {
 		if (drawing != null) {
 			for (int index = 0; index < drawing.imageCount(); index++) {
 				var image = drawing.image(index);
-				view.addImage(image.data, image.width, image.height);
+				view.addImage(image.asConstSpan(), image.width, image.height);
 			}
 			for (int index = 0; index < drawing.numberCount(); index++) { view.addNumber(drawing.number(index)); }
 		}

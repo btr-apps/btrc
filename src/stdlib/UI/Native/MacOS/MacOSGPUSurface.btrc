@@ -1,6 +1,16 @@
 import Library.Core.Math;
 import Library.UI.Native.MacOS.MetalLayer;
 import Library.UI.Native.MacOS.MetalSurface;
+import Library.Interop.Callback;
+
+/// Lets clicks through the GPU host view while it is input-transparent.
+/// AppKit's own hit test runs otherwise.
+class MacOSGPUHostInput implements IAppKitGPUHostInput {
+	public bool transparent = false;
+	public MacOSGPUHostInput() {}
+	public bool admitHit() { return !self.transparent; }
+	public void finishHit(bool invokedSuper, bool nativeFailed) {}
+}
 
 /* A native child rendering target, not a renderer: an AppKit view backed by
  * a CAMetalLayer, which the GPU driver presents on through surfaceSource().
@@ -9,7 +19,8 @@ import Library.UI.Native.MacOS.MetalSurface;
  * driver surface before closing this owner. All operations and final release
  * belong to the UI thread. */
 class MacOSGPUSurface {
-	private BtrcMetalHostView? _host;
+	private MacOSGPUHostInput _input = MacOSGPUHostInput();
+	private CallbackScope _hostScope = CallbackScope();
 	private NSView? _view;
 	private CAMetalLayer? _layer;
 	private int _pixelWidth;
@@ -18,7 +29,6 @@ class MacOSGPUSurface {
 	private bool _inputTransparent;
 
 	public MacOSGPUSurface() {
-		self._host = null;
 		self._view = null;
 		self._layer = null;
 		self._pixelWidth = 0;
@@ -27,11 +37,10 @@ class MacOSGPUSurface {
 		self._inputTransparent = false;
 		self.requireMainThread();
 		try {
-			var host = BtrcMetalHostView.newHostView();
+			CGRect zero = {{0.0, 0.0}, {0.0, 0.0}};
+			var view = NSView.initWithFrame(self._input, self._hostScope, zero);
 			var layer = CAMetalLayer.layer();
-			if (host == null || layer == null) { throw "Cannot create native GPU view"; }
-			NSView view = host;
-			self._host = host;
+			if (view == null || layer == null) { throw "Cannot create native GPU view"; }
 			self._view = view;
 			self._layer = layer;
 			/* Layer hosting: assign the layer before setWantsLayer(true), so AppKit
@@ -40,7 +49,14 @@ class MacOSGPUSurface {
 			view.setWantsLayer(true);
 			// NSView defaults to unclipped on macOS 14+, unlike a rendering surface.
 			view.setClipsToBounds(true);
-			layer.btrcConfigureLayerGeometry();
+			/* Layer-hosting geometry: drawn centred, never stretched, while a
+			 * resize waits for the next drawable. */
+			CATransaction.begin();
+			CATransaction.setDisableActions(true);
+			try {
+				layer.setContentsGravity(kCAGravityCenter);
+				layer.setNeedsDisplayOnBoundsChange(true);
+			} finally { CATransaction.commit(); }
 		} catch (string error) {
 			self.close();
 			throw error;
@@ -56,18 +72,14 @@ class MacOSGPUSurface {
 	}
 
 	public void setInputTransparent(bool transparent) {
-		self.requireMainThread();
-		var host = self._host;
-		if (host == null) { throw "GPU surface is closed"; }
+		self.nativeView();
 		self._inputTransparent = transparent;
-		host.setBtrcInputTransparent(transparent);
+		self._input.transparent = transparent;
 	}
 
 	public bool isInputTransparent() {
-		self.requireMainThread();
-		var host = self._host;
-		if (host == null) { throw "GPU surface is closed"; }
-		return self._inputTransparent && host.btrcInputTransparent();
+		self.nativeView();
+		return self._inputTransparent && self._input.transparent;
 	}
 
 	/* The driver's description of the layer: GPUDevice.openForSurface and
@@ -93,7 +105,14 @@ class MacOSGPUSurface {
 		self.nativeView();
 		var layer = self._layer;
 		if (layer == null) { throw "GPU surface is closed"; }
-		layer.btrcSetExtendedSRGB(enabled);
+		layer.setWantsExtendedDynamicRangeContent(enabled);
+		layer.setContentsGravity(kCAGravityCenter);
+		if (!enabled) {
+			layer.setColorspace(null);
+			return;
+		}
+		var space = CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
+		if (space != null) { layer.setColorspace(space); }
 	}
 
 	public bool extendedDynamicRangeEnabled() {
@@ -103,16 +122,24 @@ class MacOSGPUSurface {
 		return layer.wantsExtendedDynamicRangeContent();
 	}
 
+	/* The screen the view is on, else the main screen. */
+	private class NSScreen? screenOf(NSView view) {
+		var window = view.window();
+		var screen = window != null ? window.screen() : null;
+		return screen != null ? screen : NSScreen.mainScreen();
+	}
+
+	/* The EDR headroom of the view's screen, at least 1.0. */
 	public double currentEdrHeadroom() {
-		var view = self.nativeView();
-		var layer = self._layer;
-		return layer == null ? 1.0 : layer.btrcCurrentEdrHeadroomForView(view);
+		var screen = MacOSGPUSurface.screenOf(self.nativeView());
+		double value = screen != null ? screen.maximumExtendedDynamicRangeColorComponentValue() : 1.0;
+		return value >= 1.0 ? value : 1.0;
 	}
 
 	public double potentialEdrHeadroom() {
-		var view = self.nativeView();
-		var layer = self._layer;
-		return layer == null ? 1.0 : layer.btrcPotentialEdrHeadroomForView(view);
+		var screen = MacOSGPUSurface.screenOf(self.nativeView());
+		double value = screen != null ? screen.maximumPotentialExtendedDynamicRangeColorComponentValue() : 1.0;
+		return value >= 1.0 ? value : 1.0;
 	}
 
 	public void refreshBackingSize() {
@@ -129,7 +156,32 @@ class MacOSGPUSurface {
 		self._backingScale = nextScale;
 		var layer = self._layer;
 		if (layer == null) { throw "GPU surface is closed"; }
-		layer.btrcSyncGeometryToView(view, self._backingScale, (double)self._pixelWidth, (double)self._pixelHeight);
+		MacOSGPUSurface.syncGeometry(layer, view, self._backingScale, (double)self._pixelWidth, (double)self._pixelHeight);
+	}
+
+	/* The layer's geometry, scale and drawable size in one transaction
+	 * without implicit animation. */
+	private class void syncGeometry(CAMetalLayer layer, NSView view, double scale, double pixelWidth, double pixelHeight) {
+		CATransaction.begin();
+		CATransaction.setDisableActions(true);
+		try {
+			var hosted = view.layer();
+			if (hosted != null && (CAMetalLayer?)hosted == layer) {
+				/* AppKit positions the hosting layer in the parent view. */
+				var bounds = layer.bounds();
+				bounds.size = view.bounds().size;
+				layer.setBounds(bounds);
+			} else {
+				layer.setFrame(view.bounds());
+			}
+			if (scale > 0.0) { layer.setContentsScale(scale); }
+			if (pixelWidth > 0.0 && pixelHeight > 0.0) {
+				CGSize drawable;
+				drawable.width = pixelWidth;
+				drawable.height = pixelHeight;
+				layer.setDrawableSize(drawable);
+			}
+		} finally { CATransaction.commit(); }
 	}
 
 	class string displacedLayerError() { return "GPU surface no longer owns the view's installed layer"; }
@@ -149,11 +201,12 @@ class MacOSGPUSurface {
 		}
 		self._layer = null;
 		self._view = null;
-		self._host = null;
+		self._hostScope.cancel();
 		self._pixelWidth = 0;
 		self._pixelHeight = 0;
 		self._backingScale = 1.0;
 		self._inputTransparent = false;
+		self._input.transparent = false;
 	}
 
 	public void __del__() { self.close(); }

@@ -11,7 +11,7 @@ import Library.UI.Native.Shim.ShimControls;
  * control goes. */
 @RequireNodeOpen(self.node())
 class ShimCanvas2DView extends ShimNodeView implements ICanvas2DView {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 
 	public ShimCanvas2DView(ShimContext context) {
 		self.adoptNode(ShimViewNode(context));
@@ -20,7 +20,7 @@ class ShimCanvas2DView extends ShimNodeView implements ICanvas2DView {
 		if (self._control == null) { throw "Cannot create native canvas view"; }
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Canvas view is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Canvas view is closed"; } return self._control; }
 
 	@skip(RequireNodeOpen)
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }

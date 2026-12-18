@@ -1,0 +1,198 @@
+//! Alerts, confirmations and text prompts. Confirmations and prompts are
+//! modal `<dialog>` sheets; the program waits for the answer while the
+//! browser keeps running. Without a page body they fall back to
+//! `window.confirm` and `window.prompt`.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.UI.Native.Web.WebDocument;
+
+/// One open sheet and the answer it is waiting for.
+class WebDialogSheet implements IJSReceiver {
+	private JSRef _dialog;
+	private JSRef? _input = null;
+	private int _channel;
+	private Vector<JSListener> _listeners = [];
+	public bool done = false;
+	public int choice = -1;
+	public string entered = "";
+
+	public WebDialogSheet(string title, string message, Vector<string> labels, bool prompt, string defaultValue, string placeholder) {
+		var document = WebDocument.shared();
+		var dialog = document.create("dialog");
+		dialog.setText("className", "btrc-sheet");
+		var style = dialog.require("style");
+		style.setText("cssText", "padding:18px 20px;max-width:460px;font-family:system-ui,-apple-system,sans-serif");
+		style.setText("minWidth", prompt ? "320px" : "300px");
+		self._dialog = dialog;
+		if (!title.isEmpty()) { self.block(title, "font-weight:600;font-size:15px;margin-bottom:8px"); }
+		if (!message.isEmpty()) { self.block(message, "font-size:13px;white-space:pre-wrap;margin-bottom:" + (prompt ? "12px" : "16px")); }
+		if (prompt) {
+			var input = document.create("input");
+			input.setText("type", "text");
+			input.setText("value", defaultValue);
+			input.setText("placeholder", placeholder);
+			input.require("style").setText("cssText", "width:100%;box-sizing:border-box;padding:6px 10px;margin-bottom:16px;border-radius:6px;border:1px solid var(--btrc-border,#c8c8cc)");
+			dialog.call("appendChild").ref(input).run();
+			self._input = input;
+		}
+		var row = self.block("", "display:flex;justify-content:flex-end;gap:8px");
+		/* The first label is the default answer and sits on the right. */
+		for (int index = labels.length - 1; index >= 0; index--) {
+			var button = document.create("button");
+			button.setText("type", "button");
+			button.setText("textContent", labels.get(index));
+			button.call("setAttribute").text("data-btrc-dialog-choice").integer(index).run();
+			var buttonStyle = button.require("style");
+			buttonStyle.setText("cssText", "padding:6px 14px;border-radius:6px;border:1px solid var(--btrc-border,#c8c8cc)");
+			if (!prompt) { buttonStyle.setText("cursor", "pointer"); }
+			if (index == 0) {
+				buttonStyle.setText("background", "var(--btrc-accent,#0a84ff)");
+				buttonStyle.setText("color", "#fff");
+				if (prompt) { buttonStyle.setText("border", "none"); }
+				else { buttonStyle.setText("borderColor", "transparent"); }
+			}
+			row.call("appendChild").ref(button).run();
+		}
+		self._channel = JSHost.open(self);
+		for type in ["click", "cancel", "keydown"] {
+			self._listeners.push(JSHost.listen(dialog, type, self._channel, JS_LISTEN_DEFAULT));
+		}
+		document.body().call("appendChild").ref(dialog).run();
+		if (dialog.has("showModal")) { dialog.call("showModal").run(); }
+		else { dialog.call("setAttribute").text("open").text("").run(); }
+		var field = self._input;
+		if (field != null) {
+			field.call("focus").tryRun();
+			field.call("select").tryRun();
+		}
+	}
+
+	private JSRef block(string content, string css) {
+		var element = WebDocument.shared().create("div");
+		element.require("style").setText("cssText", css);
+		element.setText("textContent", content);
+		self._dialog.call("appendChild").ref(element).run();
+		return element;
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		string type = value.text("type") ?? "";
+		if (type == "cancel") { return self.finish(-1) | JS_PREVENT_DEFAULT; }
+		var target = value.get("target");
+		if (type == "keydown") {
+			var input = self._input;
+			if (input == null || target == null || !target.same(input) || value.text("key") != "Enter") { return JS_HANDLED; }
+			return self.finish(0) | JS_PREVENT_DEFAULT;
+		}
+		if (type == "click" && target != null && target.has("closest")) {
+			var button = target.call("closest").text("[data-btrc-dialog-choice]").tryValue();
+			if (button == null || !self._dialog.call("contains").ref(button).asFlag()) { return JS_HANDLED; }
+			var text = button.call("getAttribute").text("data-btrc-dialog-choice").asText();
+			return self.finish(text != null ? text.toInt() : -1);
+		}
+		return JS_HANDLED;
+	}
+
+	/* Takes the sheet down once and wakes the waiting program. */
+	private int finish(int index) {
+		if (self.done || self._dialog.get("parentNode") == null) { return JS_HANDLED; }
+		var input = self._input;
+		if (input != null && index == 0) { self.entered = input.text("value") ?? ""; }
+		if (self._dialog.flag("open")) { self._dialog.call("close").tryRun(); }
+		self._dialog.call("remove").tryRun();
+		self.choice = index;
+		self.done = true;
+		for listener in self._listeners { listener.close(); }
+		self._listeners.clear();
+		JSHost.close(self._channel);
+		return JS_WAKE;
+	}
+
+	/// Waits for the answer. The browser runs while the program waits.
+	public int waitForAnswer() {
+		while (!self.done) { JSHost.wait(-1.0); }
+		return self.choice;
+	}
+}
+
+/// Alerts, confirmations and prompts for the page.
+class WebDialogs {
+	/// `window.alert` with the title, a blank line and the message.
+	public static void alert(string title, string message) {
+		var window = JSRef.global();
+		if (!window.has("alert")) { return; }
+		string text = title == null || title.isEmpty() ? (message ?? "") : f"{title}\n\n{message ?? ""}";
+		window.call("alert").text(text).tryRun();
+	}
+
+	/// An OK and Cancel confirmation: 0 for OK, 1 for Cancel, -1 when
+	/// dismissed.
+	public static int confirm(string title, string message) {
+		return WebDialogs.choose(title, message, ["OK", "Cancel"]);
+	}
+
+	/// A confirmation with `labels`, the first being the default answer.
+	/// Returns the chosen index, or -1 when dismissed.
+	public static int choose(string title, string message, Vector<string> labels) {
+		if (labels == null || labels.isEmpty()) { return -1; }
+		return WebDialogs.confirmButtons(title, message, labels.join("\x1f"), labels.length);
+	}
+
+	/// A confirmation with the first `count` of the labels in `packed`,
+	/// separated by U+001F. An empty `packed` shows a single OK. Returns the
+	/// chosen index, or -1 when dismissed or `count` is not positive.
+	public static int confirmButtons(string title, string message, string packed, int count) {
+		if (count <= 0) { return -1; }
+		string source = packed == null || packed.isEmpty() ? "OK" : packed;
+		Vector<string> labels = [];
+		for label in Strings.split(source, "\x1f") {
+			if (labels.length == count) { break; }
+			labels.push(label);
+		}
+		int index = WebDialogs.show(title ?? "", message ?? "", labels, false, "", "").choice;
+		return index >= 0 && index < labels.length ? index : -1;
+	}
+
+	/// A text prompt. Returns the text on confirm, or null on cancel.
+	/// Empty labels read OK and Cancel.
+	public static string? prompt(string title, string message, string defaultValue, string placeholder, string confirmLabel, string cancelLabel) {
+		string ok = confirmLabel == null || confirmLabel.isEmpty() ? "OK" : confirmLabel;
+		string cancel = cancelLabel == null || cancelLabel.isEmpty() ? "Cancel" : cancelLabel;
+		Vector<string> labels = [ok, cancel];
+		var answer = WebDialogs.show(title ?? "", message ?? "", labels, true, defaultValue ?? "", placeholder ?? "");
+		if (answer.choice != 0) { return null; }
+		return answer.entered;
+	}
+
+	private static WebDialogAnswer show(string title, string message, Vector<string> labels, bool prompt, string defaultValue, string placeholder) {
+		var answer = WebDialogAnswer();
+		if (!WebDocument.available() || WebDocument.shared().document().get("body") == null) {
+			var window = JSRef.global();
+			string text = title.isEmpty() ? message : f"{title}\n\n{message}";
+			if (!prompt) {
+				if (!window.has("confirm")) { return answer; }
+				answer.choice = window.call("confirm").text(text).asFlag() ? 0 : 1;
+				return answer;
+			}
+			if (!window.has("prompt")) { return answer; }
+			var typed = window.call("prompt").text(text).text(defaultValue).value();
+			if (typed == null) { return answer; }
+			answer.choice = 0;
+			answer.entered = typed.asText();
+			return answer;
+		}
+		var sheet = WebDialogSheet(title, message, labels, prompt, defaultValue, placeholder);
+		answer.choice = sheet.waitForAnswer();
+		answer.entered = sheet.entered;
+		return answer;
+	}
+}
+
+/// What a dialog answered.
+class WebDialogAnswer {
+	public int choice = -1;
+	public string entered = "";
+
+	public WebDialogAnswer() {}
+}

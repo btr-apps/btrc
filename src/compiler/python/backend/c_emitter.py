@@ -2107,7 +2107,8 @@ class CEmitter:
         return f"{storage}{declaration.return_type} {declaration.name}({parameters})"
 
     def _emit_function_decl(self, declaration: IRFunctionDecl):
-        self._line(f"{self._function_signature(declaration)};")
+        attributes = f" {declaration.attributes}" if declaration.attributes else ""
+        self._line(f"{self._function_signature(declaration)}{attributes};")
 
     def _emit_typedef(self, typedef: IRTypedefDef):
         target_type = CType.qualify_volatile_object(

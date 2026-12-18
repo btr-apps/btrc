@@ -37,43 +37,242 @@ module = "DaemonControlProtocol"
 implementation = "Windows.DaemonRandomProvider"
 os = ["windows"]
 
+# The POSIX file API, bound once per C library because each names the
+# parameters differently (Apple's leave most unnamed). Every path is a string,
+# every buffer a span and every failure a PlatformError or an optional.
 [[native.bindings]]
 module = "DaemonControlFiles"
 header = "Unix/PosixDaemon.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"btrcPosixDaemonOwnedDir",
-	"btrcPosixDaemonCreatePrivateDir",
-	"btrcPosixDaemonRealpath",
-	"btrcPosixDaemonReadSmall",
-	"btrcPosixDaemonCreateFile",
-	"btrcPosixDaemonRemoveFile",
-	"btrcPosixDaemonPrepareLog",
-	"btrcPosixDaemonPathAbsent",
-	"btrcPosixDaemonSafeFile",
+	"open", "read", "write", "close", "fsync", "unlink", "mkdir", "lstat", "stat", "fstat", "geteuid",
+	"btrcPosixDaemonRealpath", "O_RDONLY", "O_WRONLY", "O_CREAT", "O_EXCL", "O_APPEND", "O_NOFOLLOW",
+	"O_CLOEXEC", "S_IFMT", "S_IFDIR", "S_IFREG", "EINTR", "EEXIST", "ENOENT",
 ]
-read-only-borrows = [
-	"btrcPosixDaemonOwnedDir.path",
-	"btrcPosixDaemonCreatePrivateDir.path",
-	"btrcPosixDaemonRealpath.path",
-	"btrcPosixDaemonReadSmall.path",
-	"btrcPosixDaemonCreateFile.path",
-	"btrcPosixDaemonCreateFile.content",
-	"btrcPosixDaemonRemoveFile.path",
-	"btrcPosixDaemonPrepareLog.path",
-	"btrcPosixDaemonPathAbsent.path",
-	"btrcPosixDaemonSafeFile.path",
-]
-os = ["android", "ios", "linux", "macos"]
+text-parameters = ["open.__file", "unlink.__name", "mkdir.__path", "lstat.__file", "stat.__file", "btrcPosixDaemonRealpath.path"]
+byte-span-parameters = ["read.__buf:__nbytes", "write.__buf:__n"]
+output-parameters = ["lstat.__buf", "stat.__buf", "fstat.__buf"]
+text-outputs = ["btrcPosixDaemonRealpath.buffer:capacity"]
+os = ["linux"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.text-outputs."btrcPosixDaemonRealpath.buffer:capacity"]
+length = "return"
+grow = true
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.write]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.close]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.fsync]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.unlink]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.mkdir]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.lstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.stat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcPosixDaemonRealpath]
+success = "nonnegative"
+error = "errno"
+failure = "optional"
 
 [[native.bindings]]
-module = "Unix.DaemonRandomProvider"
+module = "DaemonControlFiles"
 header = "Unix/PosixDaemon.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcPosixDaemonFillRandom"]
-os = ["android", "ios", "linux", "macos"]
+symbols = [
+	"open", "read", "write", "close", "fsync", "unlink", "mkdir", "lstat", "stat", "fstat", "geteuid",
+	"btrcPosixDaemonRealpath", "O_RDONLY", "O_WRONLY", "O_CREAT", "O_EXCL", "O_APPEND", "O_NOFOLLOW",
+	"O_CLOEXEC", "S_IFMT", "S_IFDIR", "S_IFREG", "EINTR", "EEXIST", "ENOENT",
+]
+text-parameters = ["open.__path", "unlink.__path", "mkdir.__path", "lstat.__path", "stat.__path", "btrcPosixDaemonRealpath.path"]
+byte-span-parameters = ["read.__buf:__count", "write.__buf:__count"]
+output-parameters = ["lstat.__buf", "stat.__buf", "fstat.__buf"]
+text-outputs = ["btrcPosixDaemonRealpath.buffer:capacity"]
+os = ["android"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.text-outputs."btrcPosixDaemonRealpath.buffer:capacity"]
+length = "return"
+grow = true
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.write]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.close]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.fsync]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.unlink]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.mkdir]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.lstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.stat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcPosixDaemonRealpath]
+success = "nonnegative"
+error = "errno"
+failure = "optional"
+
+[[native.bindings]]
+module = "DaemonControlFiles"
+header = "Unix/PosixDaemon.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"open", "read", "write", "close", "fsync", "unlink", "mkdir", "lstat", "stat", "fstat", "geteuid",
+	"btrcPosixDaemonRealpath", "O_RDONLY", "O_WRONLY", "O_CREAT", "O_EXCL", "O_APPEND", "O_NOFOLLOW",
+	"O_CLOEXEC", "S_IFMT", "S_IFDIR", "S_IFREG", "EINTR", "EEXIST", "ENOENT",
+]
+text-parameters = ["open.argument0", "unlink.argument0", "mkdir.argument0", "lstat.argument0", "stat.argument0", "btrcPosixDaemonRealpath.path"]
+byte-span-parameters = ["read.argument1:__nbyte", "write.__buf:__nbyte"]
+output-parameters = ["lstat.argument1", "stat.argument1", "fstat.argument1"]
+text-outputs = ["btrcPosixDaemonRealpath.buffer:capacity"]
+os = ["ios", "macos"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.text-outputs."btrcPosixDaemonRealpath.buffer:capacity"]
+length = "return"
+grow = true
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.write]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.close]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.fsync]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.unlink]
+success = "zero"
+error = "errno"
+failure = "optional"
+
+[native.bindings.status.mkdir]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.lstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.stat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcPosixDaemonRealpath]
+success = "nonnegative"
+error = "errno"
+failure = "optional"
 
 # O_CLOEXEC, lstat and realpath need POSIX.1-2008 names, which strict C11
 # hides on glibc.
@@ -84,28 +283,73 @@ modules = ["DaemonControlFiles", "Unix.DaemonRandomProvider"]
 os = ["linux"]
 
 [[native.bindings]]
-module = "Windows.DaemonControlStore"
-header = "Windows/Win32Daemon.h"
+module = "Unix.DaemonRandomProvider"
+header = "Unix/PosixDaemon.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcWinDaemonStoreReady"]
-os = ["windows"]
+symbols = ["open", "read", "close", "O_RDONLY", "O_CLOEXEC", "EINTR"]
+text-parameters = ["open.__file"]
+byte-span-parameters = ["read.__buf:__nbytes"]
+os = ["linux"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
 
 [[native.bindings]]
-module = "Windows.DaemonController"
-header = "Windows/Win32Daemon.h"
+module = "Unix.DaemonRandomProvider"
+header = "Unix/PosixDaemon.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcWinDaemonStoreReady"]
-os = ["windows"]
+symbols = ["open", "read", "close", "O_RDONLY", "O_CLOEXEC", "EINTR"]
+text-parameters = ["open.__path"]
+byte-span-parameters = ["read.__buf:__count"]
+os = ["android"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
 
 [[native.bindings]]
-module = "Windows.DaemonSupervisor"
-header = "Windows/Win32Daemon.h"
+module = "Unix.DaemonRandomProvider"
+header = "Unix/PosixDaemon.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcWinDaemonStoreReady"]
-os = ["windows"]
+symbols = ["open", "read", "close", "O_RDONLY", "O_CLOEXEC", "EINTR"]
+text-parameters = ["open.argument0"]
+byte-span-parameters = ["read.argument1:__nbyte"]
+os = ["ios", "macos"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
 
 [[native.bindings]]
 module = "Windows.DaemonRandomProvider"
@@ -113,7 +357,13 @@ header = "Windows/Win32Daemon.h"
 language = "c"
 standard = "c11"
 symbols = ["ULONG", "BCryptGenRandom", "BCRYPT_USE_SYSTEM_PREFERRED_RNG"]
+span-parameters = ["BCryptGenRandom.pbBuffer:cbBuffer"]
 os = ["windows"]
+
+[native.bindings.status.BCryptGenRandom]
+success = "zero"
+error = "return"
+failure = "optional"
 
 [[native.libraries]]
 name = "bcrypt"

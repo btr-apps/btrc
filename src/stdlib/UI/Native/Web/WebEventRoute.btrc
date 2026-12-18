@@ -1,0 +1,62 @@
+//! One browser event source routed to an object that handles several. A
+//! `WebEventRoute` owns its channel and, when it listens, its listener; the
+//! sink tells sources apart by the tag each route carries, so it never reads
+//! the event's type to find out what arrived.
+//!
+//!     self._click = WebEventRoute.listen(root, "click", self, ROUTE_CLICK, JS_LISTEN_DEFAULT);
+//!     ...
+//!     self._click.close();
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+
+/// Hears the deliveries of the routes it opened.
+interface IWebEventSink {
+	/// One delivery. `value` is borrowed for the call, as in `IJSReceiver`.
+	/// Returns `JSDeliveryResult` flags.
+	int webEvent(int tag, JSRef value, JSDeliveryKind kind, double number);
+}
+
+/// A channel that hands its deliveries to a sink with a fixed tag.
+class WebEventRoute implements IJSReceiver {
+	private IWebEventSink? _sink;
+	private int _tag;
+	private int _channel;
+	private JSListener? _listener = null;
+
+	/// Opens a channel for `sink`. Hand `channel()` to a timer, a promise or
+	/// `JSHost.callback`.
+	public WebEventRoute(IWebEventSink sink, int tag) {
+		self._sink = sink;
+		self._tag = tag;
+		self._channel = JSHost.open(self);
+	}
+
+	/// Listens for `type` on `target` and routes each event to `sink`.
+	public static WebEventRoute listen(JSRef target, string type, IWebEventSink sink, int tag, int options) {
+		var route = WebEventRoute(sink, tag);
+		route._listener = JSHost.listen(target, type, route._channel, options);
+		return route;
+	}
+
+	public int channel() { return self._channel; }
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		var sink = self._sink;
+		if (sink == null) { return JS_HANDLED; }
+		return sink.webEvent(self._tag, value, kind, number);
+	}
+
+	/// Removes the listener and closes the channel. Deliveries the browser
+	/// already queued are dropped.
+	public void close() {
+		var listener = self._listener;
+		self._listener = null;
+		if (listener != null) { listener.close(); }
+		self._sink = null;
+		if (self._channel != 0) {
+			JSHost.close(self._channel);
+			self._channel = 0;
+		}
+	}
+}

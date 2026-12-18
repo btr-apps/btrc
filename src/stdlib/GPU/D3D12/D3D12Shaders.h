@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — DXBC bytecode the native Direct3D 12 backend hands to CreateComputePipelineState. */
 /* The Direct3D 12 backend's mipmap shaders: DXBC containers (shader model
  * 5.0) assembled by hand, with the listing of each above it.
  *

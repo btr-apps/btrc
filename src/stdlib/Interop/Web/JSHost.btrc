@@ -1,0 +1,360 @@
+//! What the page hands back to btrc: events, promise results, timers,
+//! animation frames and JavaScript callbacks. Each arrives through one
+//! export, `btrcWebDispatch`, on a channel a receiver opened, and runs
+//! synchronously inside the browser's own call, so a receiver can still
+//! cancel the event. `JSHost.wait` returns control to the browser until a
+//! receiver asks to wake the program.
+
+import ./JSHostImports.btrc;
+import ./JSRef.btrc;
+
+/// How a value reached a receiver.
+enum JSDeliveryKind {
+	/// A DOM event from `JSHost.listen`; the number is its `timeStamp`.
+	JS_EVENT = 0,
+	/// A promise from `JSHost.settle` fulfilled with the value.
+	JS_FULFILLED = 1,
+	/// A promise from `JSHost.settle` rejected with the value.
+	JS_REJECTED = 2,
+	/// A timeout or interval fired; the number is `performance.now()`.
+	JS_TIMER = 3,
+	/// An animation frame; the number is the frame's timestamp.
+	JS_FRAME = 4,
+	/// A function from `JSHost.callback` was called; the value is the array
+	/// of its arguments.
+	JS_CALLBACK = 5
+};
+
+/// Flags a receiver returns.
+enum JSDeliveryResult {
+	JS_HANDLED = 0,
+	/// Calls `preventDefault()` on the event.
+	JS_PREVENT_DEFAULT = 1,
+	/// Calls `stopPropagation()` on the event.
+	JS_STOP_PROPAGATION = 2,
+	/// Calls `stopImmediatePropagation()` on the event.
+	JS_STOP_IMMEDIATE = 4,
+	/// Ends a `JSHost.wait` in progress, or the next one.
+	JS_WAKE = 8
+};
+
+/// `addEventListener` options.
+enum JSListenOption {
+	JS_LISTEN_DEFAULT = 0,
+	JS_LISTEN_CAPTURE = 1,
+	JS_LISTEN_PASSIVE = 2,
+	JS_LISTEN_ONCE = 4
+};
+
+/// Deliveries can nest: an event a receiver causes, such as `focus`, arrives
+/// before the receiver returns. This is how deep they may go.
+const int JS_DELIVERY_DEPTH = 16;
+
+/// Takes what arrives on a channel.
+interface IJSReceiver {
+	/// One delivery. `value` is borrowed for this call and may be null's
+	/// slot; `value.retain()` keeps it. Returns `JSDeliveryResult` flags.
+	int receive(JSRef value, JSDeliveryKind kind, double number);
+}
+
+/// The channel table and the waits. All of it runs on the page's main thread.
+class JSHost {
+	private class Vector<IJSReceiver?>? _receivers = null;
+	private class Vector<int>? _free = null;
+	private class Vector<JSRef>? _borrowed = null;
+	private class int _depth = 0;
+	private class long long _unrouted = 0LL;
+	private class long long _failed = 0LL;
+
+	/// Opens a channel to `receiver`. Channels are numbered from 1. The host
+	/// keeps the receiver until `close`.
+	public static int open(IJSReceiver receiver) {
+		var receivers = JSHost.table();
+		var free = JSHost._free;
+		if (free != null && free.length > 0) {
+			int reused = free.pop();
+			receivers.set(reused, receiver);
+			return reused;
+		}
+		receivers.push(receiver);
+		return receivers.length - 1;
+	}
+
+	/// Closes `channel`. Deliveries already queued in the browser for it are
+	/// dropped when they arrive.
+	public static void close(int channel) {
+		var receivers = JSHost.table();
+		if (channel <= 0 || channel >= receivers.length || receivers.get(channel) == null) { return; }
+		receivers.set(channel, null);
+		var free = JSHost._free;
+		if (free == null) {
+			free = [];
+			JSHost._free = free;
+		}
+		free.push(channel);
+	}
+
+	private static Vector<IJSReceiver?> table() {
+		var receivers = JSHost._receivers;
+		if (receivers == null) {
+			receivers = [];
+			receivers.push(null);
+			JSHost._receivers = receivers;
+			Vector<JSRef> borrowed = [];
+			for (int depth = 0; depth < JS_DELIVERY_DEPTH; depth++) { borrowed.push(JSRef.borrowed()); }
+			JSHost._borrowed = borrowed;
+		}
+		return receivers;
+	}
+
+	/// Routes one delivery from the export to its receiver.
+	public static int deliver(int channel, JSSlot value, int kind, double number) {
+		var receivers = JSHost.table();
+		if (channel <= 0 || channel >= receivers.length) {
+			JSHost._unrouted++;
+			return JS_HANDLED;
+		}
+		var receiver = receivers.get(channel);
+		var borrowed = JSHost._borrowed;
+		if (receiver == null || borrowed == null || JSHost._depth >= JS_DELIVERY_DEPTH) {
+			JSHost._unrouted++;
+			return JS_HANDLED;
+		}
+		var view = borrowed.get(JSHost._depth);
+		view.rebind(value);
+		JSHost._depth++;
+		int flags = JS_HANDLED;
+		try {
+			flags = receiver.receive(view, (JSDeliveryKind)kind, number);
+		} catch (string error) {
+			JSHost._failed++;
+		}
+		JSHost._depth--;
+		JSSlot none = {0};
+		view.rebind(none);
+		return flags;
+	}
+
+	/// Deliveries that found no open channel, or came deeper than
+	/// `JS_DELIVERY_DEPTH`.
+	public static long long unrouted() { return JSHost._unrouted; }
+
+	/// Deliveries whose receiver threw.
+	public static long long failed() { return JSHost._failed; }
+
+	/// `performance.now()` in milliseconds.
+	public static double now() { return jsNow(); }
+
+	/// Returns to the browser until a receiver returns `JS_WAKE`, `wake` runs
+	/// or `timeoutMs` passes (never, when negative). True when it was woken.
+	/// Needs Asyncify; a delivery may not wait.
+	public static bool wait(double timeoutMs) {
+		if (JSHost._depth > 0) { throw "JSHost.wait: a delivery cannot wait"; }
+		return jsWait(timeoutMs);
+	}
+
+	/// Ends a wait in progress, or the next one.
+	public static void wake() { jsWake(); }
+
+	/// Waits for `promise` and returns its value, or null for null or
+	/// undefined. Throws the reason when it rejects. Needs Asyncify.
+	public static JSRef? await(JSRef promise) {
+		if (JSHost._depth > 0) { throw "JSHost.await: a delivery cannot wait"; }
+		var result = JSRef.adopt(jsAwait(promise.slot()));
+		if (jsFailed()) {
+			var error = JSRef.adopt(jsTakeError());
+			throw JSHostError.describe(error);
+		}
+		return result;
+	}
+
+	/// Waits for `promise` and returns its value, or null when it rejects or
+	/// gives nothing.
+	public static JSRef? tryAwait(JSRef promise) {
+		if (JSHost._depth > 0) { return null; }
+		var result = JSRef.adopt(jsAwait(promise.slot()));
+		if (!jsFailed()) { return result; }
+		var error = JSRef.adopt(jsTakeError());
+		return null;
+	}
+
+	/// Delivers the outcome of `promise` on `channel` as `JS_FULFILLED` or
+	/// `JS_REJECTED`, without waiting.
+	public static void settle(JSRef promise, int channel) { jsSettle(promise.slot(), channel); }
+
+	/// A JavaScript function that delivers its arguments on `channel`.
+	public static JSRef callback(int channel) { return JSRef(jsCallback(channel)); }
+
+	/// Adds an event listener that delivers on `channel`.
+	public static JSListener listen(JSRef target, string type, int channel, int options) {
+		var listener = JSRef.adopt(jsListen(target.slot(), type, channel, options));
+		if (listener == null) {
+			var error = JSRef.adopt(jsTakeError());
+			throw f"JSHost.listen {type}: {JSHostError.describe(error)}";
+		}
+		return JSListener(target, type, listener, options);
+	}
+
+	/// A timeout that delivers `JS_TIMER` on `channel` once. Returns its id.
+	public static int timeout(int channel, double delayMs) { return jsTimeout(channel, delayMs); }
+
+	/// An interval that delivers `JS_TIMER` on `channel` every `periodMs`.
+	public static int interval(int channel, double periodMs) { return jsInterval(channel, periodMs); }
+
+	/// Stops a timeout or interval.
+	public static void clearTimer(int id) {
+		if (id != 0) { jsClearTimer(id); }
+	}
+
+	/// The next animation frame, delivered as `JS_FRAME` on `channel`.
+	/// Returns its id, or 0 outside a page.
+	public static int animationFrame(int channel) { return jsAnimationFrame(channel); }
+
+	public static void cancelAnimationFrame(int id) {
+		if (id != 0) { jsCancelAnimationFrame(id); }
+	}
+
+	/// A URL of the AudioWorklet processor module `btrc-audio-worklet`, for
+	/// `audioWorklet.addModule`. Its PCM paths are the host's own code.
+	public static JSRef audioWorkletModule() {
+		var url = JSRef.adopt(jsAudioWorkletModule());
+		if (url == null) { throw "JSHost.audioWorkletModule: the browser refused the module"; }
+		return url;
+	}
+}
+
+/// One `addEventListener` registration, removed by `close` or when the last
+/// reference goes.
+class JSListener {
+	private JSRef? _target;
+	private string _type;
+	private JSRef _listener;
+	private int _options;
+
+	public JSListener(JSRef target, string type, JSRef listener, int options) {
+		self._target = target;
+		self._type = type;
+		self._listener = listener;
+		self._options = options;
+	}
+
+	public bool open() { return self._target != null; }
+
+	public void close() {
+		var target = self._target;
+		if (target == null) { return; }
+		self._target = null;
+		jsUnlisten(target.slot(), self._type, self._listener.slot(), self._options);
+	}
+
+	public void __del__() { self.close(); }
+}
+
+/// The entry the host calls for every delivery. `value` is a slot the host
+/// releases when this returns.
+@export("btrcWebDispatch")
+@noThrow
+int btrcWebDispatch(int channel, int value, int kind, double number) {
+	JSSlot slot = {value};
+	try {
+		return JSHost.deliver(channel, slot, kind, number);
+	} catch (string error) {
+		return JS_HANDLED;
+	}
+}
+
+/// One delivery kept by `JSDeliveryRing`.
+class JSDelivery {
+	public int tag;
+	public JSDeliveryKind kind;
+	public double number;
+	/// The value, retained, or null.
+	public JSRef? value;
+
+	public JSDelivery(int tag, JSDeliveryKind kind, double number, JSRef? value) {
+		self.tag = tag;
+		self.kind = kind;
+		self.number = number;
+		self.value = value;
+	}
+}
+
+/// A bounded queue of deliveries for code that handles them later instead
+/// of inside the browser's call, such as promise results a poll loop reads.
+/// Storage is preallocated; a full ring drops the newest and counts it.
+class JSDeliveryRing implements IJSReceiver {
+	private Vector<int> _tags = [];
+	private Vector<int> _kinds = [];
+	private Vector<double> _numbers = [];
+	private Vector<int> _slots = [];
+	private int _head = 0;
+	private int _count = 0;
+	private int _capacity;
+	private int _channel = 0;
+	private int _tag = 0;
+	private long long _dropped = 0LL;
+	private bool _wake;
+
+	/// A ring of `capacity` deliveries. When `wake` is set, each delivery ends
+	/// a `JSHost.wait`.
+	public JSDeliveryRing(int capacity, bool wake) {
+		if (capacity <= 0) { throw "JSDeliveryRing: the capacity must be positive"; }
+		self._capacity = capacity;
+		self._wake = wake;
+		for (int index = 0; index < capacity; index++) {
+			self._tags.push(0);
+			self._kinds.push(0);
+			self._numbers.push(0.0);
+			self._slots.push(0);
+		}
+		self._channel = JSHost.open(self);
+	}
+
+	/// The channel to hand to `JSHost.listen`, `settle` and the timers.
+	public int channel() { return self._channel; }
+
+	/// Sets the tag the next deliveries carry, so one ring can serve several
+	/// sources that each say which they are with `tagged`.
+	public int tagged(int tag) {
+		self._tag = tag;
+		return self._channel;
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		if (self._count == self._capacity) {
+			self._dropped++;
+			return self._wake ? JS_WAKE : JS_HANDLED;
+		}
+		int at = (self._head + self._count) % self._capacity;
+		self._tags.set(at, self._tag);
+		self._kinds.set(at, (int)kind);
+		self._numbers.set(at, number);
+		self._slots.set(at, value.slot().id == 0 ? 0 : jsRetain(value.slot()).id);
+		self._count++;
+		return self._wake ? JS_WAKE : JS_HANDLED;
+	}
+
+	public int length() { return self._count; }
+
+	public long long dropped() { return self._dropped; }
+
+	/// Takes the oldest delivery, or null when the ring is empty.
+	public JSDelivery? take() {
+		if (self._count == 0) { return null; }
+		int at = self._head;
+		self._head = (self._head + 1) % self._capacity;
+		self._count--;
+		JSSlot slot = {self._slots.get(at)};
+		self._slots.set(at, 0);
+		return JSDelivery(self._tags.get(at), (JSDeliveryKind)self._kinds.get(at), self._numbers.get(at), JSRef.adopt(slot));
+	}
+
+	/// Releases what is queued and closes the channel.
+	public void close() {
+		while (self._count > 0) { var delivery = self.take(); }
+		if (self._channel != 0) {
+			JSHost.close(self._channel);
+			self._channel = 0;
+		}
+	}
+}

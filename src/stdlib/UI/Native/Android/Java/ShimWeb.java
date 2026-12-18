@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Android requires views, listeners and the activity as compiled Java subclasses; the Java projection cannot implement listener interfaces, subclass framework classes, name nested classes or upcast a widget to View, so the shim's view work stays here until it can (btrc#420). */
 package dev.btrc.shim;
 
 import android.content.Intent;

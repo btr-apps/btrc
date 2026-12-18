@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the JNI glue Bluetooth/Android/LowEnergy.c still needs; it goes with that file once LowEnergy has a btrc provider. */
 #ifndef BTRC_HARDWARE_ANDROID_JNI_H
 #define BTRC_HARDWARE_ANDROID_JNI_H
 #include <jni.h>

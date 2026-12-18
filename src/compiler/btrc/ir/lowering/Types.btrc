@@ -11,6 +11,7 @@ import ../../syntax/Types.btrc;
 import ../Model.btrc;
 import ../AbiHeader.btrc;
 import ../gpu/Catalog.btrc;
+import ../runtime/Primitives.btrc;
 import ../../analyzer/Reachability.btrc;
 
 /* Semantic TypeExpr -> C type lowering for one analyzed module.
@@ -328,6 +329,13 @@ class CTypeLowerer {
 		return TypeComposition.resolvedReferenceShape(resolved) || self.analyzed.isClass(resolved.base) || self.analyzed.isInterface(resolved.base) || (resolved.genericArgs().length > 0 && self.analyzed.isGenericClass(resolved.base));
 	}
 
+	/* The C type of a runtime primitive, or "" for another spelling. */
+	private string primitiveSpelling(Node concrete) {
+		if (RuntimePrimitives.isHandle(concrete.base) && concrete.genericArgs().length == 0) { return RuntimePrimitives.handleSpelling(concrete.base); }
+		if (concrete.base == "ThreadLocal" && concrete.genericArgs().length == 1) { return "_Thread_local " + self.lower(concrete.genericArgs().get(0)); }
+		return "";
+	}
+
 	public string lower(Node? typeExpr) {
 		if (typeExpr == null) { return "void"; }
 		Node concrete = typeExpr;
@@ -335,7 +343,11 @@ class CTypeLowerer {
 		string prefix = concrete.isConst ? "const " : "";
 		string rendered = base;
 		GeneratedGpuCallTypeRow? callType = concrete.genericArgs().length == 0 ? GpuCatalog.shared().callType(base) : null;
-		if ((base == "__fn_ptr" || base == "__realtime_fn_ptr") && concrete.genericArgs().length > 0) {
+		string primitive = RuntimePrimitives.isType(base) && !self.analyzed.declaresTypeName(base) ? self.primitiveSpelling(concrete) : "";
+		if (primitive != "") {
+			// A runtime handle is one C word, so its T? collapses below.
+			rendered = primitive;
+		} else if ((base == "__fn_ptr" || base == "__realtime_fn_ptr") && concrete.genericArgs().length > 0) {
 			rendered = self.functionPointerName(concrete);
 		} else if (base == "Atomic" && concrete.genericArgs().length == 1) {
 			Node payload = concrete.genericArgs().get(0);

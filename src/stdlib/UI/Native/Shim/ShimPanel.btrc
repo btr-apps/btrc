@@ -14,7 +14,7 @@ import Library.UI.Native.Shim.ShimControls;
  * light or dark appearance override so themed controls and callers can query it. */
 @RequireNodeOpen(self.node())
 class ShimPanel extends ShimContainerView implements IPanel {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private RGBA _fill;
 	private double _radius;
 	private bool _darkAppearance = false;
@@ -31,7 +31,7 @@ class ShimPanel extends ShimContainerView implements IPanel {
 		self.setCornerRadius(radius);
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Native panel is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Native panel is closed"; } return self._control; }
 
 	private void show() { btrcShimFillSet(self.control(), self._fill.red, self._fill.green, self._fill.blue, self._fill.alpha, self._radius); }
 

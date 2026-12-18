@@ -2,6 +2,18 @@ import Library.Core.Math;
 import Library.Core.Bytes;
 import Library.UI.Native.MacOS.AppKitBitmap;
 
+/// Fills the window background behind a translucent view's cached drawing,
+/// inside the view's effective appearance so dynamic colors resolve as shown.
+class MacOSCaptureBackground implements IAppKitDrawingAppearance {
+	private NSColor _color;
+	private CGRect _rect;
+	public MacOSCaptureBackground(NSColor color, CGRect rect) { self._color = color; self._rect = rect; }
+	public void invoke() {
+		self._color.setFill();
+		NSRectFillUsingOperation(self._rect, NSCompositingOperationDestinationOver);
+	}
+}
+
 /* AppKit-drawn content, independent of desktop visibility or screen locking.
  * The returned TIFF owns its bytes. GPU children require matching renderer
  * readback/composition; AppKit does not capture their drawable contents here. */
@@ -20,7 +32,32 @@ class MacOSViewCapture {
 		long bitmapWidth = bitmap.pixelsWide();
 		long bitmapHeight = bitmap.pixelsHigh();
 		if (bitmapWidth <= 0L || bitmapHeight <= 0L || bitmapWidth > (long)maximumPixels || bitmapHeight > (long)maximumPixels || bitmapWidth * bitmapHeight > (long)maximumPixels) { throw "Native bitmap exceeds capture pixel limit"; }
-		view.btrcCacheDisplayInRect(bounds, bitmap);
+		view.cacheDisplayInRect(bounds, bitmap);
+		MacOSViewCapture.fillBackground(view, bitmap);
 		return AppKitBitmap.tiff(bitmap, maximumBytes);
+	}
+
+	/* cacheDisplayInRect leaves a non-opaque view's uncovered pixels clear;
+	 * the window paints its background there on screen. */
+	private class void fillBackground(NSView view, NSBitmapImageRep bitmap) {
+		var window = view.window();
+		if (view.isOpaque() || window == null) { return; }
+		var background = window.backgroundColor();
+		if (background == null) { return; }
+		var context = NSGraphicsContext.graphicsContextWithBitmapImageRep(bitmap);
+		if (context == null) { return; }
+		var previous = NSGraphicsContext.currentContext();
+		NSGraphicsContext.setCurrentContext(context);
+		var size = bitmap.size();
+		CGRect fill = {{0.0, 0.0}, {0.0, 0.0}};
+		fill.size.width = Math.maxDouble((double)bitmap.pixelsWide(), size.width);
+		fill.size.height = Math.maxDouble((double)bitmap.pixelsHigh(), size.height);
+		var painter = MacOSCaptureBackground(background, fill);
+		try {
+			var appearance = view.effectiveAppearance();
+			if (appearance != null) { appearance.performAsCurrentDrawingAppearance(painter); }
+			else { painter.invoke(); }
+			context.flushGraphics();
+		} finally { NSGraphicsContext.setCurrentContext(previous); }
 	}
 }

@@ -15,6 +15,7 @@ import Library.Core.Text.Strings;
 import Library.Media.Audio.AudioDevice;
 import Library.Media.Audio.RealtimeAudio;
 import Library.Media.Realtime.OwnedBuffer;
+import Library.Media.Realtime.RealtimeWorkerPool;
 import Library.System.Concurrency.NativeWorker;
 import Library.System.FileSystem.IO;
 
@@ -22,6 +23,17 @@ import ./ConfiguredRoutes.btrc;
 import ./DeviceChanges.btrc;
 import ./KernelRate.btrc;
 import ./PulseStream.btrc;
+
+/* Best-effort SCHED_FIFO for the calling worker at priority 70, or the
+ * system's maximum when that is lower. A refusal keeps ordinary scheduling. */
+class AlsaThread {
+	class bool promote() {
+		int maximum = sched_get_priority_max(SCHED_FIFO);
+		struct sched_param parameters = {};
+		parameters.sched_priority = maximum > 70 ? 70 : maximum;
+		return pthread_setschedparam(pthread_self(), SCHED_FIFO, parameters) == 0;
+	}
+}
 
 AudioDeviceStatus alsaStatus(int error) {
 	if (error >= 0) { return AUDIO_DEVICE_OK; }
@@ -685,7 +697,7 @@ class AlsaStream implements IAudioSessionBackend, INativeWorkerBody {
 				int read = AlsaStream.readPeriod(state, &flags);
 				if (read <= 0) { return read; }
 			}
-			unsigned long long host = btrcAlsaHostNanoseconds();
+			unsigned long long host = (unsigned long long)RealtimeWorkers.monotonicNanoseconds();
 			if (state->admission->load(MemoryOrder.ACQUIRE) != 0u) { AlsaStream.process(state, frames, host, flags); }
 			else { btrcAudioClear(state->physicalOutput, physicalOutputSamples * sizeof(float)); }
 			flags = 0u;
@@ -701,7 +713,7 @@ class AlsaStream implements IAudioSessionBackend, INativeWorkerBody {
 	@blocking(io)
 	public int workLoop() {
 		var render = self._render.borrow();
-		btrcAlsaRealtimePriority();
+		AlsaThread.promote();
 		int fault = AlsaStream.run(render);
 		if (fault < 0) { render->fault->store((uint)(-fault), MemoryOrder.RELEASE); }
 		LinuxAudioPcm.drop(&render->playback);
@@ -721,7 +733,7 @@ class AlsaStream implements IAudioSessionBackend, INativeWorkerBody {
 	public AudioDeviceStatus start() {
 		if (self._state != ALSA_STREAM_READY || self._program == null) { return AUDIO_DEVICE_WRONG_STATE; }
 		var render = self._render.borrow();
-		render->epoch = btrcAlsaHostNanoseconds();
+		render->epoch = (unsigned long long)RealtimeWorkers.monotonicNanoseconds();
 		if (render->epoch == 0ULL) { render->epoch = 1ULL; }
 		render->inputFrame = 0ULL;
 		render->outputFrame = 0ULL;
@@ -768,9 +780,9 @@ class AlsaStream implements IAudioSessionBackend, INativeWorkerBody {
 		if (self._state != ALSA_STREAM_SUSPENDED) { return AUDIO_DEVICE_WRONG_STATE; }
 		var render = self._render.borrow();
 		if (self._worker != null && self._worker.running()) {
-			unsigned long long started = btrcAlsaHostNanoseconds();
+			unsigned long long started = (unsigned long long)RealtimeWorkers.monotonicNanoseconds();
 			while (render->exited->load(MemoryOrder.ACQUIRE) == 0u) {
-				if (btrcAlsaHostNanoseconds() - started >= AlsaStream.drainNanoseconds()) { return AUDIO_DEVICE_BUSY; }
+				if ((unsigned long long)RealtimeWorkers.monotonicNanoseconds() - started >= AlsaStream.drainNanoseconds()) { return AUDIO_DEVICE_BUSY; }
 				Timer.sleepMillis(1);
 			}
 		}

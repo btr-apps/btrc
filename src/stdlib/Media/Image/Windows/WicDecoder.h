@@ -1,3 +1,5 @@
+/* btrc-native-justification: abi - declares the two WIC entry points the Windows image
+ * decoder binds; see WicDecoder.c for why WIC stays in C. */
 #ifndef BTRC_MEDIA_IMAGE_WIC_DECODER_H
 #define BTRC_MEDIA_IMAGE_WIC_DECODER_H
 #include <stddef.h>

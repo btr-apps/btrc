@@ -1,0 +1,28 @@
+//! The Android framework classes that the stdlib's Android providers call
+//! through the Java projection.
+//!
+//! A Java class can be selected by only one binding in a program, so the
+//! framework classes that several packages share are selected here, once,
+//! and every Android provider imports this module to name them. A class that
+//! one package alone uses stays in that package's own binding.
+//!
+//! The classes are owners of one JNI global reference each (`close()`,
+//! `isOpen()`), and their members are the Java methods and fields the
+//! manifest selects by JNI descriptor. A Java exception surfaces as the
+//! string `"JavaException: <Throwable.toString()>"`. Every call may run on
+//! any thread: the runtime attaches a thread on its first call.
+//!
+//! The application's own forwarder classes (`dev.btrc.*`, compiled into the
+//! app beside the shim's activity) hand out the `Context` the activity
+//! installed; nothing here can reach one by itself.
+//!
+//! @platform linux unsupported Android framework classes exist only in an
+//! Android application's VM.
+//! @platform macos unsupported Android framework classes exist only in an
+//! Android application's VM.
+//! @platform windows unsupported Android framework classes exist only in an
+//! Android application's VM.
+//! @platform ios unsupported Android framework classes exist only in an
+//! Android application's VM.
+//! @platform web unsupported Android framework classes exist only in an
+//! Android application's VM.

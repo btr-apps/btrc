@@ -1,0 +1,725 @@
+//! The engine under LocalSession and LocalSessionServer: frames on the wire,
+//! one reader that owns the receive buffer, writers that hold a gate for a
+//! whole frame, endpoints and a wait over many sessions. The system calls
+//! come from LocalSocketProvider (Unix or Windows).
+//!
+//! A frame is a 16-byte header in little-endian order, then on Windows
+//! 8 bytes per handle, then the payload:
+//!
+//!   0   payload length (32 bits)
+//!   4   message type, the application's (32 bits)
+//!   8   request number; a reply repeats its request's, a notice has 0
+//!   12  kind: 1 request, 2 reply, 3 notice (8 bits)
+//!   13  handle count (8 bits)
+//!   14  zero (16 bits)
+//!
+//! On Unix the descriptors travel as SCM_RIGHTS with the header's first byte.
+
+import Library.Core.Bytes;
+import Library.Core.Collections.Vector;
+import Library.Core.Time.Timer;
+import Library.System.Concurrency.WakeSignal;
+
+/// Status of a send or a receive: 0 OK, 1 timed out, 2 closed, 3 failed
+/// (the session is broken), 4 overflow (awaitReply: other frames filled
+/// the queue first).
+class LocalSessionCodes {
+	class int ok() { return 0; }
+	class int timedOut() { return 1; }
+	class int closed() { return 2; }
+	class int failed() { return 3; }
+	class int overflow() { return 4; }
+
+	/// The most handles one message carries.
+	class int handleLimit() { return 16; }
+	/// The largest payload a session accepts.
+	class int messageLimit() { return 268435456; }
+
+	// Endpoint kinds: why a listen, accept or connect failed.
+	class int endpointOk() { return 0; }
+	class int endpointInvalid() { return 1; }
+	class int endpointInsecure() { return 2; }
+	class int endpointConflict() { return 3; }
+	class int endpointRunning() { return 4; }
+	class int endpointAbsent() { return 5; }
+	class int endpointTimedOut() { return 6; }
+	class int endpointForeignPeer() { return 7; }
+	class int endpointSystem() { return 8; }
+}
+
+/// The outcome of a listen, accept or connect.
+class LocalSessionOutcome {
+	/// An endpoint kind from LocalSessionCodes.
+	public int kind = 0;
+	/// The system's error code, or 0.
+	public int systemError = 0;
+
+	/// Nothing failed yet.
+	public LocalSessionOutcome() {}
+}
+
+/// One connected session: framing, the receive buffer and the send gate.
+class LocalSessionChannel {
+	private int _descriptor;
+	private LocalSocketPeer? _peer = null;
+	private int _maximumMessage;
+	private int _maximumHandles;
+	private int _handleBytes;
+	private int _systemError = 0;
+	private Atomic<int> _sendError;
+	private Atomic<int> _shut;
+	private Atomic<int> _broken;
+	private Atomic<int> _nextId;
+	private Atomic<int> _sending;
+	private WakeSignal _sendDone = WakeSignal();
+
+	// Unread bytes span [_start, _end) of _buffer, whose length is the
+	// capacity. On Unix descriptors arrive with the first byte of a frame,
+	// sometimes in the same read as earlier frames; they wait in _pending.
+	private Bytes _buffer = Bytes();
+	private int _limit;
+	private int _start = 0;
+	private int _end = 0;
+	private Vector<long long> _pending = Vector<long long>();
+
+	private int _current = -1;
+	private int _currentSize = 0;
+	private long long _handles[16];
+	private int _handleCount = 0;
+
+	private class int header() { return 16; }
+	private class int pendingLimit() { return 256; }
+	private class int initialBuffer() { return 4096; }
+
+	private LocalSessionChannel(int descriptor, int maximumMessage, int maximumHandles) {
+		self._descriptor = descriptor;
+		self._maximumMessage = maximumMessage;
+		self._maximumHandles = maximumHandles;
+		self._handleBytes = LocalSocketProvider.handleBytes();
+		self._sendError.init(0);
+		self._shut.init(0);
+		self._broken.init(0);
+		self._nextId.init(0);
+		self._sending.init(0);
+		int frameLimit = LocalSessionChannel.header() + maximumHandles * self._handleBytes + maximumMessage;
+		// Room for the largest frame plus as much again of frames that arrive
+		// while a call waits for its reply.
+		self._limit = frameLimit * 2 + LocalSessionChannel.initialBuffer();
+		self._buffer.resize(frameLimit < LocalSessionChannel.initialBuffer() ? frameLimit : LocalSessionChannel.initialBuffer());
+		for (int i = 0; i < 16; i++) { self._handles[i] = -1LL; }
+	}
+
+	/// Takes ownership of a connected descriptor.
+	///
+	/// @returns the session, or null when the limits are out of range or the
+	/// system refused (the descriptor is then closed and `outcome` says why)
+	class LocalSessionChannel? open(int descriptor, int maximumMessage, int maximumHandles, LocalSessionOutcome outcome) {
+		if (descriptor < 0 || maximumMessage < 0 || maximumMessage > LocalSessionCodes.messageLimit() || maximumHandles < 0 || maximumHandles > LocalSessionCodes.handleLimit()) {
+			LocalSocketProvider.releaseSocket(descriptor);
+			return null;
+		}
+		var session = LocalSessionChannel(descriptor, maximumMessage, maximumHandles);
+		var error = LocalSocketError();
+		LocalSocketPeer? peer = LocalSocketProvider.peerOpen(descriptor, error);
+		if (peer == null) {
+			outcome.systemError = error.code;
+			session._descriptor = -1;
+			LocalSocketProvider.releaseSocket(descriptor);
+			return null;
+		}
+		session._peer = peer;
+		return session;
+	}
+
+	// ---- the wire ----
+
+	private int frameSize(int offset) {
+		if (self._end - offset < LocalSessionChannel.header()) { return 0; }
+		unsigned int length = self._buffer.readU32LE(offset);
+		int kind = self._buffer.get(offset + 12);
+		int handles = self._buffer.get(offset + 13);
+		if (length > (unsigned int)self._maximumMessage || handles > self._maximumHandles) { return -1; }
+		if (kind < 1 || kind > 3) { return -1; }
+		if (self._buffer.get(offset + 14) != 0 || self._buffer.get(offset + 15) != 0) { return -1; }
+		return LocalSessionChannel.header() + handles * self._handleBytes + (int)length;
+	}
+
+	// ---- lifetime ----
+
+	private void closeCurrentHandles() {
+		for (int i = 0; i < self._handleCount; i++) {
+			if (self._handles[i] != -1LL) { LocalSocketProvider.closeHandle(self._handles[i]); }
+			self._handles[i] = -1LL;
+		}
+		self._handleCount = 0;
+	}
+
+	/// Closes the connection, the handles nobody took and, on Windows, the
+	/// handles inside frames still buffered.
+	public void close() {
+		if (self._descriptor >= 0) { LocalSocketProvider.releaseSocket(self._descriptor); }
+		self._descriptor = -1;
+		self.closeCurrentHandles();
+		for (int i = 0; i < self._pending.length; i++) { LocalSocketProvider.closeHandle(self._pending.get(i)); }
+		self._pending.clear();
+		if (self._handleBytes != 0) {
+			int offset = self._start;
+			while (offset < self._end) {
+				int size = self.frameSize(offset);
+				if (size <= 0 || size > self._end - offset) { break; }
+				if (offset != self._current) {
+					int count = self._buffer.get(offset + 13);
+					for (int i = 0; i < count; i++) { LocalSocketProvider.closeHandle((long long)self._buffer.readU64LE(offset + LocalSessionChannel.header() + i * 8)); }
+				}
+				offset += size;
+			}
+		}
+		self._start = 0;
+		self._end = 0;
+		self._current = -1;
+		LocalSocketPeer? peer = self._peer;
+		if (peer != null) { peer.close(); }
+		self._peer = null;
+	}
+
+	/// Shuts the connection down from any thread: the reader and the peer
+	/// see it closed. The state stays until `close`.
+	public void shutdown() {
+		self._shut.store(1, MemoryOrder.RELEASE);
+		LocalSocketProvider.shutdownSocket(self._descriptor);
+	}
+
+	/// The connected descriptor, or -1 once detached or closed.
+	public int descriptor() { return self._descriptor; }
+
+	/// Hands the descriptor to the caller and stops using it.
+	public int detach() {
+		int descriptor = self._descriptor;
+		self._descriptor = -1;
+		self._broken.store(1, MemoryOrder.RELEASE);
+		return descriptor;
+	}
+
+	/// The most payload bytes one message carries.
+	public int maximumMessage() { return self._maximumMessage; }
+	/// The most handles one message carries.
+	public int maximumHandles() { return self._maximumHandles; }
+
+	/// The receive side's system error, else the send side's.
+	public int systemError() { return self._systemError != 0 ? self._systemError : self._sendError.load(MemoryOrder.ACQUIRE); }
+
+	/// A new request number, never 0. Any thread.
+	public uint nextId() {
+		while (true) {
+			uint id = (uint)(self._nextId.fetchAdd(1, MemoryOrder.RELAXED) + 1);
+			if (id != 0u) { return id; }
+		}
+		return 1u;
+	}
+
+	// ---- sending ----
+
+	private class int remaining(int timeoutMilliseconds, long long deadline) {
+		if (timeoutMilliseconds <= 0) { return timeoutMilliseconds == 0 ? 0 : -1; }
+		long long left = MonotonicClock.remaining(deadline);
+		return left <= 0LL ? 0 : (int)left;
+	}
+
+	private bool enterSend(int timeoutMilliseconds, long long deadline) {
+		while (true) {
+			int seen = self._sendDone.generation;
+			if (self._sending.exchange(1, MemoryOrder.ACQUIRE) == 0) { return true; }
+			if (timeoutMilliseconds == 0) { return false; }
+			int wait = timeoutMilliseconds < 0 ? 1000 : LocalSessionChannel.remaining(timeoutMilliseconds, deadline);
+			if (wait == 0) { return false; }
+			self._sendDone.parkFor(seen, wait);
+		}
+		return false;
+	}
+
+	private void leaveSend() {
+		self._sending.store(0, MemoryOrder.RELEASE);
+		self._sendDone.notify();
+	}
+
+	/// Sends one frame from any thread; frames never interleave. The handles
+	/// are shared, not moved. A frame that could not start in time is timed
+	/// out and the session stays usable; one that stops part way breaks it.
+	///
+	/// @returns a status from LocalSessionCodes
+	public int send(int kind, uint type, uint id, Span<const uint8_t> payload, Span<const long long> handles, int timeoutMilliseconds) {
+		int length = (int)payload.length;
+		int handleCount = (int)handles.length;
+		if (kind < 1 || kind > 3 || length > self._maximumMessage || handleCount > self._maximumHandles) { return LocalSessionCodes.failed(); }
+		uint8_t header[144];
+		var frame = Span(header);
+		frame.fill((uint8_t)0);
+		for (int i = 0; i < 4; i++) {
+			frame.trySet((size_t)i, (uint8_t)(((uint)length >> (8 * i)) & 255u));
+			frame.trySet((size_t)(4 + i), (uint8_t)((type >> (8 * i)) & 255u));
+			frame.trySet((size_t)(8 + i), (uint8_t)((id >> (8 * i)) & 255u));
+		}
+		frame.trySet((size_t)12, (uint8_t)kind);
+		frame.trySet((size_t)13, (uint8_t)handleCount);
+		int headerLength = LocalSessionChannel.header() + handleCount * self._handleBytes;
+		long long deadline = MonotonicClock.deadlineAfter(timeoutMilliseconds > 0 ? (long long)timeoutMilliseconds : 0LL);
+		if (!self.enterSend(timeoutMilliseconds, deadline)) { return LocalSessionCodes.timedOut(); }
+		if (self._broken.load(MemoryOrder.ACQUIRE) != 0 || self._shut.load(MemoryOrder.ACQUIRE) != 0) {
+			self.leaveSend();
+			return LocalSessionCodes.closed();
+		}
+		if (timeoutMilliseconds > 0 && LocalSessionChannel.remaining(timeoutMilliseconds, deadline) == 0) {
+			self.leaveSend();
+			return LocalSessionCodes.timedOut();
+		}
+		var error = LocalSocketError();
+		long long wire[16];
+		int shared = 0;
+		if (self._handleBytes != 0 && handleCount > 0) {
+			LocalSocketPeer? peer = self._peer;
+			for (int i = 0; i < handleCount; i++) {
+				long long remote = peer == null ? -1LL : peer.share(handles.getOr((size_t)i, -1LL), error);
+				if (remote == -1LL) {
+					if (error.code == 0) { error.code = 5; }
+					break;
+				}
+				wire[i] = remote;
+				shared++;
+				for (int b = 0; b < 8; b++) { frame.trySet((size_t)(16 + i * 8 + b), (uint8_t)(((unsigned long long)remote >> (8 * b)) & 255ULL)); }
+			}
+			if (shared < handleCount) {
+				for (int i = 0; i < shared; i++) { if (peer != null) { peer.unshare(wire[i]); } }
+				self._sendError.store(error.code, MemoryOrder.RELEASE);
+				self.leaveSend();
+				return LocalSessionCodes.failed();
+			}
+		}
+		int descriptors[16];
+		for (int i = 0; i < handleCount && self._handleBytes == 0; i++) { descriptors[i] = (int)handles.getOr((size_t)i, -1LL); }
+		var attachable = Span(descriptors).slice((size_t)0, (size_t)(self._handleBytes == 0 ? handleCount : 0));
+		var none = attachable.slice((size_t)0, (size_t)0);
+		var head = Span(header).slice((size_t)0, (size_t)headerLength);
+		int total = headerLength + length;
+		int sent = 0;
+		int status = LocalSessionCodes.ok();
+		while (sent < total) {
+			if (sent > 0 && timeoutMilliseconds > 0 && LocalSessionChannel.remaining(timeoutMilliseconds, deadline) == 0) {
+				status = LocalSessionCodes.timedOut();
+				break;
+			}
+			int count = 0;
+			if (sent < headerLength) {
+				count = LocalSocketProvider.sendFrame(self._descriptor, head.sliceFrom((size_t)sent), payload, sent == 0 ? attachable : none, error);
+			} else {
+				count = LocalSocketProvider.sendFrame(self._descriptor, payload.sliceFrom((size_t)(sent - headerLength)), payload.slice((size_t)0, (size_t)0), none, error);
+			}
+			if (count > 0) {
+				sent += count;
+				continue;
+			}
+			if (count == -1) {
+				status = LocalSessionCodes.closed();
+				break;
+			}
+			int wait = LocalSessionChannel.remaining(timeoutMilliseconds, deadline);
+			int ready = wait == 0 ? 0 : LocalSocketProvider.waitReady(self._descriptor, true, wait, error);
+			if (ready == 1) { continue; }
+			status = ready == 0 ? LocalSessionCodes.timedOut() : LocalSessionCodes.closed();
+			break;
+		}
+		if (status != LocalSessionCodes.ok() && sent == 0 && shared > 0) {
+			LocalSocketPeer? peer = self._peer;
+			for (int i = 0; i < shared; i++) { if (peer != null) { peer.unshare(wire[i]); } }
+		}
+		if (status != LocalSessionCodes.ok() && sent > 0) {
+			// Half a frame is on the wire; nothing after it could be read.
+			self._broken.store(1, MemoryOrder.RELEASE);
+			LocalSocketProvider.shutdownSocket(self._descriptor);
+			status = LocalSessionCodes.closed();
+		}
+		if (status != LocalSessionCodes.ok()) { self._sendError.store(error.code, MemoryOrder.RELEASE); }
+		self.leaveSend();
+		return status;
+	}
+
+	// ---- receiving ----
+
+	// Makes room for `need` more bytes after _end, moving the unread bytes to
+	// the front when no current frame points into the buffer.
+	private bool reserve(int need) {
+		int capacity = self._buffer.length;
+		if (capacity - self._end >= need) { return true; }
+		if (self._start > 0 && self._current < 0) {
+			self._buffer.copyFrom(0, self._buffer, self._start, self._end - self._start);
+			self._end -= self._start;
+			self._start = 0;
+			if (capacity - self._end >= need) { return true; }
+		}
+		int wanted = self._end + need;
+		if (wanted > self._limit) { return false; }
+		int grown = capacity;
+		while (grown < wanted) { grown = grown > self._limit / 2 ? self._limit : grown * 2; }
+		self._buffer.resize(grown);
+		return true;
+	}
+
+	private int fill(int need, int timeoutMilliseconds, long long deadline) {
+		if (!self.reserve(need)) { return LocalSessionCodes.overflow(); }
+		var error = LocalSocketError();
+		while (true) {
+			int room = LocalSessionChannel.pendingLimit() - self._pending.length;
+			var space = self._buffer.asSpan().sliceFrom((size_t)self._end);
+			int count = LocalSocketProvider.receiveFrame(self._descriptor, space, self._pending, room, error);
+			if (count > 0) {
+				self._end += count;
+				return LocalSessionCodes.ok();
+			}
+			if (count == 0) { return LocalSessionCodes.closed(); }
+			if (count == -1) {
+				self._systemError = error.code;
+				self._broken.store(1, MemoryOrder.RELEASE);
+				return LocalSessionCodes.failed();
+			}
+			if (self._shut.load(MemoryOrder.ACQUIRE) != 0) { return LocalSessionCodes.closed(); }
+			int wait = LocalSessionChannel.remaining(timeoutMilliseconds, deadline);
+			if (wait == 0) { return LocalSessionCodes.timedOut(); }
+			int ready = LocalSocketProvider.waitReady(self._descriptor, false, wait, error);
+			if (ready == 0) { return LocalSessionCodes.timedOut(); }
+			if (ready < 0) {
+				self._systemError = error.code;
+				self._broken.store(1, MemoryOrder.RELEASE);
+				return LocalSessionCodes.failed();
+			}
+		}
+		return LocalSessionCodes.failed();
+	}
+
+	// Makes the complete frame at `offset` current; `pendingBase` is the
+	// index of its first descriptor in _pending (Unix).
+	private int makeCurrent(int offset, int size, int pendingBase) {
+		int count = self._buffer.get(offset + 13);
+		self._current = offset;
+		self._currentSize = size;
+		self._handleCount = count;
+		if (self._handleBytes != 0) {
+			for (int i = 0; i < count; i++) { self._handles[i] = (long long)self._buffer.readU64LE(offset + LocalSessionChannel.header() + i * 8); }
+			return LocalSessionCodes.ok();
+		}
+		if (pendingBase + count > self._pending.length) {
+			self._handleCount = 0;
+			self._current = -1;
+			self._broken.store(1, MemoryOrder.RELEASE);
+			return LocalSessionCodes.failed();
+		}
+		for (int i = 0; i < count; i++) { self._handles[i] = self._pending.get(pendingBase + i); }
+		for (int i = 0; i < count; i++) { self._pending.remove(pendingBase); }
+		return LocalSessionCodes.ok();
+	}
+
+	// Replies can be preceded by queued requests and notices. The scan stays
+	// relative to _start so compaction during a read needs no offset repair.
+	private int receiveFrame(bool matchReply, uint id, int timeoutMilliseconds) {
+		self.release();
+		long long deadline = MonotonicClock.deadlineAfter(timeoutMilliseconds > 0 ? (long long)timeoutMilliseconds : 0LL);
+		int skipped = 0;
+		int pendingBase = 0;
+		while (true) {
+			int offset = self._start + skipped;
+			int size = self.frameSize(offset);
+			int available = self._end - offset;
+			if (size < 0) {
+				self._broken.store(1, MemoryOrder.RELEASE);
+				return LocalSessionCodes.failed();
+			}
+			if (size > 0 && available >= size) {
+				if (!matchReply || (self._buffer.get(offset + 12) == 2 && self._buffer.readU32LE(offset + 8) == id)) { return self.makeCurrent(offset, size, pendingBase); }
+				if (self._handleBytes == 0) { pendingBase += self._buffer.get(offset + 13); }
+				skipped += size;
+				continue;
+			}
+			if (self._broken.load(MemoryOrder.ACQUIRE) != 0) { return LocalSessionCodes.failed(); }
+			if (timeoutMilliseconds > 0 && LocalSessionChannel.remaining(timeoutMilliseconds, deadline) == 0) { return LocalSessionCodes.timedOut(); }
+			int need = (size > 0 ? size : LocalSessionChannel.header()) - available;
+			int filled = self.fill(need, timeoutMilliseconds, deadline);
+			if (filled == LocalSessionCodes.ok()) { continue; }
+			// A caller waiting for a reply can drain the queue and retry; a
+			// reader that cannot fit its first frame cannot make progress.
+			if (filled == LocalSessionCodes.overflow() && !matchReply) {
+				self._broken.store(1, MemoryOrder.RELEASE);
+				return LocalSessionCodes.failed();
+			}
+			if (filled == LocalSessionCodes.closed() && self._broken.load(MemoryOrder.ACQUIRE) != 0) { return LocalSessionCodes.failed(); }
+			return filled;
+		}
+		return LocalSessionCodes.failed();
+	}
+
+	/// One reader at a time: waits for the next frame and makes it current.
+	public int receive(int timeoutMilliseconds) { return self.receiveFrame(false, 0u, timeoutMilliseconds); }
+
+	/// Waits for the reply to request `id`; frames that arrive first stay
+	/// queued, in order, for `receive`.
+	public int awaitReply(uint id, int timeoutMilliseconds) { return self.receiveFrame(true, id, timeoutMilliseconds); }
+
+	/// Whether a whole frame (or a malformed header) is already buffered.
+	public bool buffered() {
+		int size = self.frameSize(self._start);
+		return size < 0 || (size > 0 && self._end - self._start >= size);
+	}
+
+	/// The current frame's kind, or 0.
+	public int messageKind() { return self._current < 0 ? 0 : self._buffer.get(self._current + 12); }
+	/// The current frame's type.
+	public uint messageType() { return self._current < 0 ? 0u : self._buffer.readU32LE(self._current + 4); }
+	/// The current frame's request number.
+	public uint messageId() { return self._current < 0 ? 0u : self._buffer.readU32LE(self._current + 8); }
+	/// The current frame's handle count.
+	public int messageHandleCount() { return self._current < 0 ? 0 : self._handleCount; }
+
+	/// The current frame's payload, valid until `release`.
+	public Span<const uint8_t> messagePayload() {
+		if (self._current < 0) { return self._buffer.asConstSpan().slice((size_t)0, (size_t)0); }
+		int length = (int)self._buffer.readU32LE(self._current);
+		int at = self._current + LocalSessionChannel.header() + self._handleCount * self._handleBytes;
+		return self._buffer.asConstSpan().slice((size_t)at, (size_t)length);
+	}
+
+	/// Moves one handle of the current frame to the caller; -1 when taken.
+	public long long takeHandle(int index) {
+		if (self._current < 0 || index < 0 || index >= self._handleCount) { return -1LL; }
+		long long handle = self._handles[index];
+		self._handles[index] = -1LL;
+		return handle;
+	}
+
+	/// Drops the current frame and closes the handles nobody took.
+	public void release() {
+		if (self._current < 0) { return; }
+		self.closeCurrentHandles();
+		int offset = self._current;
+		int size = self._currentSize;
+		self._current = -1;
+		if (offset == self._start) {
+			self._start += size;
+		} else {
+			self._buffer.copyFrom(offset, self._buffer, offset + size, self._end - offset - size);
+			self._end -= size;
+		}
+		if (self._start == self._end) {
+			self._start = 0;
+			self._end = 0;
+		}
+	}
+
+	// ---- endpoints ----
+
+	private class int endpointParent(string path, LocalSessionOutcome outcome) {
+		outcome.systemError = 0;
+		outcome.kind = LocalSessionCodes.endpointInvalid();
+		if (path == null) { return -1; }
+		int length = path.length;
+		int capacity = LocalSocketProvider.pathCapacity();
+		if (length < 2 || length >= capacity) { return -1; }
+		int parent = 1;
+		for (int i = 1; i < length; i++) {
+			if (path[i] == '/') { parent = i; }
+		}
+		if (LocalSocketProvider.requiresPrivateDirectory() && (path[0] != '/' || path[length - 1] == '/')) { return -1; }
+		return parent;
+	}
+
+	private class int checkEndpoint(string path, bool listening, LocalSessionOutcome outcome) {
+		int parent = LocalSessionChannel.endpointParent(path, outcome);
+		if (parent < 0) { return outcome.kind; }
+		var error = LocalSocketError();
+		outcome.kind = LocalSocketProvider.checkPath(path, parent, listening, error);
+		outcome.systemError = error.code;
+		return outcome.kind;
+	}
+
+	private class int checkedPeer(int descriptor, LocalSessionOutcome outcome) {
+		var error = LocalSocketError();
+		outcome.kind = LocalSocketProvider.checkPeer(descriptor, error);
+		outcome.systemError = error.code;
+		if (outcome.kind == LocalSessionCodes.endpointOk()) { return descriptor; }
+		LocalSocketProvider.releaseSocket(descriptor);
+		return -1;
+	}
+
+	/// A connected descriptor to the server at `path`, or -1 with the reason.
+	class int connect(string path, int timeoutMilliseconds, LocalSessionOutcome outcome) {
+		if (LocalSessionChannel.checkEndpoint(path, false, outcome) != LocalSessionCodes.endpointOk()) { return -1; }
+		var error = LocalSocketError();
+		int descriptor = LocalSocketProvider.openStream(error);
+		if (descriptor < 0) {
+			outcome.kind = LocalSessionCodes.endpointSystem();
+			outcome.systemError = error.code;
+			return -1;
+		}
+		int started = LocalSocketProvider.connectStart(descriptor, path, error);
+		if (started == 0) {
+			int ready = LocalSocketProvider.waitReady(descriptor, true, timeoutMilliseconds, error);
+			if (ready == 1) { started = LocalSocketProvider.finishConnect(descriptor, error) == 0 ? 1 : -1; }
+			else { started = ready == 0 ? -2 : -1; }
+		}
+		if (started == 1) { return LocalSessionChannel.checkedPeer(descriptor, outcome); }
+		outcome.systemError = error.code;
+		if (started == -2) { outcome.kind = LocalSessionCodes.endpointTimedOut(); }
+		else { outcome.kind = LocalSocketProvider.endpointAbsent(error.code) ? LocalSessionCodes.endpointAbsent() : LocalSessionCodes.endpointSystem(); }
+		LocalSocketProvider.releaseSocket(descriptor);
+		return -1;
+	}
+
+	/// Two connected descriptors, or false with the system error.
+	class bool pair(Vector<int> into, LocalSessionOutcome outcome) {
+		var error = LocalSocketError();
+		if (LocalSocketProvider.openPair(into, error)) { return true; }
+		outcome.kind = LocalSessionCodes.endpointSystem();
+		outcome.systemError = error.code;
+		return false;
+	}
+
+	/// Closes a descriptor no session owns.
+	class void closeDescriptor(int descriptor) { LocalSocketProvider.releaseSocket(descriptor); }
+
+	/// Closes a handle a frame carried.
+	class void closeHandle(long long handle) {
+		if (handle != -1LL) { LocalSocketProvider.closeHandle(handle); }
+	}
+
+	/// A copy of one of this process's handles, or -1.
+	class long long duplicateHandle(long long handle) { return handle == -1LL ? -1LL : LocalSocketProvider.duplicateHandle(handle); }
+
+	public void __del__() { self.close(); }
+}
+
+/// A listening endpoint that removes its socket file on close while it is
+/// still the file it made.
+class LocalSessionListener {
+	private string _path;
+	private int _descriptor;
+	private LocalSocketFile _identity;
+
+	private LocalSessionListener(string path, int descriptor, LocalSocketFile identity) {
+		self._path = path;
+		self._descriptor = descriptor;
+		self._identity = identity;
+	}
+
+	// A stale socket (nobody answers) is removed; a live server or any other
+	// file is left alone.
+	private class int clearStale(string path, LocalSocketFile identity, LocalSessionOutcome outcome) {
+		var found = LocalSocketProvider.inspectEndpoint(path);
+		identity.device = found.device;
+		identity.inode = found.inode;
+		outcome.systemError = found.error;
+		if (found.status == 0) { return LocalSessionCodes.endpointOk(); }
+		if (found.status < 0) { return LocalSessionCodes.endpointConflict(); }
+		var error = LocalSocketError();
+		int probe = LocalSocketProvider.openStream(error);
+		if (probe < 0) { return LocalSessionCodes.endpointConflict(); }
+		int answered = LocalSocketProvider.probe(probe, path, error);
+		LocalSocketProvider.releaseSocket(probe);
+		outcome.systemError = error.code;
+		if (answered > 0) { return LocalSessionCodes.endpointRunning(); }
+		if (answered < 0 || LocalSocketProvider.removeEndpoint(path, identity, error) != 0) {
+			outcome.systemError = error.code;
+			return LocalSessionCodes.endpointConflict();
+		}
+		return LocalSessionCodes.endpointOk();
+	}
+
+	/// Binds and listens at `path`.
+	///
+	/// @returns the listener, or null with the reason in `outcome`
+	class LocalSessionListener? listen(string path, int backlog, LocalSessionOutcome outcome) {
+		if (LocalSessionChannel.checkEndpoint(path, true, outcome) != LocalSessionCodes.endpointOk()) { return null; }
+		var identity = LocalSocketFile();
+		outcome.kind = LocalSessionListener.clearStale(path, identity, outcome);
+		if (outcome.kind != LocalSessionCodes.endpointOk()) { return null; }
+		var error = LocalSocketError();
+		int descriptor = LocalSocketProvider.openStream(error);
+		if (descriptor < 0 || LocalSocketProvider.bindEndpoint(descriptor, path, backlog, identity, error) != 0) {
+			outcome.kind = LocalSessionCodes.endpointSystem();
+			outcome.systemError = error.code;
+			if (descriptor >= 0) { LocalSocketProvider.releaseSocket(descriptor); }
+			return null;
+		}
+		outcome.systemError = 0;
+		return LocalSessionListener(path, descriptor, identity);
+	}
+
+	/// The listening descriptor.
+	public int descriptor() { return self._descriptor; }
+
+	/// A connected, checked descriptor, or -1: nobody waits (kind OK), a peer
+	/// of another user was turned away, or accept failed.
+	public int accept(LocalSessionOutcome outcome) {
+		outcome.kind = LocalSessionCodes.endpointOk();
+		outcome.systemError = 0;
+		var error = LocalSocketError();
+		int peer = LocalSocketProvider.acceptPending(self._descriptor, error);
+		if (peer >= 0 && !LocalSocketProvider.configureAccepted(peer)) {
+			error.code = 5;
+			LocalSocketProvider.releaseSocket(peer);
+			peer = -1;
+		}
+		if (peer < 0) {
+			outcome.systemError = error.code;
+			outcome.kind = error.code == 0 ? LocalSessionCodes.endpointOk() : LocalSessionCodes.endpointSystem();
+			return -1;
+		}
+		return LocalSessionChannel.checkedPeer(peer, outcome);
+	}
+
+	/// Stops listening and removes the socket file it made.
+	public void close() {
+		if (self._descriptor < 0) { return; }
+		LocalSocketProvider.releaseSocket(self._descriptor);
+		self._descriptor = -1;
+		var error = LocalSocketError();
+		LocalSocketProvider.removeEndpoint(self._path, self._identity, error);
+	}
+
+	public void __del__() { self.close(); }
+}
+
+/// A wait over up to 63 descriptors that another thread can wake.
+class LocalSessionWaits {
+	private int _reader;
+	private int _writer;
+
+	private LocalSessionWaits(int reader, int writer) {
+		self._reader = reader;
+		self._writer = writer;
+	}
+
+	/// A wait set, or null when the system refused a wake channel.
+	class LocalSessionWaits? open() {
+		var ends = Vector<int>();
+		if (!LocalSocketProvider.openWake(ends)) { return null; }
+		return LocalSessionWaits(ends.get(0), ends.get(1));
+	}
+
+	/// Waits until a descriptor is readable or hung up, or a slot selected in
+	/// `writable` is writable.
+	///
+	/// @returns the index, 64 plus the index for writability, -1 when the
+	/// time ran out, -2 when woken, -3 on failure
+	public int ready(Span<const int> descriptors, unsigned long long writable, int timeoutMilliseconds) {
+		return LocalSocketProvider.waitAny(descriptors, writable, self._reader, timeoutMilliseconds);
+	}
+
+	/// Wakes the current or next wait, from any thread.
+	public void wake() { LocalSocketProvider.signalWake(self._writer); }
+
+	/// Closes the wake channel.
+	public void close() {
+		if (self._reader >= 0) { LocalSocketProvider.releaseSocket(self._reader); }
+		if (self._writer >= 0 && self._writer != self._reader) { LocalSocketProvider.releaseSocket(self._writer); }
+		self._reader = -1;
+		self._writer = -1;
+	}
+
+	public void __del__() { self.close(); }
+}

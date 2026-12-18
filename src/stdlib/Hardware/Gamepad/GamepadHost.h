@@ -1,9 +1,12 @@
 #ifndef BTRC_STDLIB_GAMEPAD_HOST_H
 #define BTRC_STDLIB_GAMEPAD_HOST_H
 
-/* The platform's game controllers as a table of slots, for the providers
- * that read them through a system service: GameController on macOS and iOS,
- * XInput on Windows, InputDevice on Android and the Gamepad API on the Web.
+/* btrc-native-justification: abi - the slot table Apple/GameController.m fills
+ * and Native/GamepadProvider.btrc reads, until GameController has a btrc
+ * provider.
+ *
+ * The platform's game controllers as a table of slots, for the provider
+ * that reads them through GameController on macOS and iOS.
  *
  * Start and Stop are counted. Refresh reads the platform's current state
  * into the table; every other function answers from what the last Refresh

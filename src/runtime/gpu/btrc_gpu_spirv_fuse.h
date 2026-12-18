@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the C entry point the native Vulkan backend calls to stitch SPIR-V stages. */
 #ifndef BTRC_GPU_SPIRV_FUSE_H
 #define BTRC_GPU_SPIRV_FUSE_H
 

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - Cloud Files calls back on its own threads with the session inside CF_CALLBACK_INFO.CallbackContext and record-pointer parameters, which neither Stored C registrations nor Unique C callback tables deliver; its policy is WinCloudPolicy.btrc. */
 #include "Session.h"
 #include "CloudApi.h"
 #include <pthread.h>

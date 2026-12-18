@@ -299,7 +299,64 @@ class PackageArchiveManifest {
 			sourceEntries.put(sourcePath, sourceDigest);
 		}
 		if (PackageArchiveManifest.sourceHash(sourceEntries) != manifest.get("package_source").asString()) { throw f"package archive '{packageName}' in '{archiveDir}' is stale (package sources changed); regenerate it with --build-package"; }
+		PackageArchiveManifest.requireProvenance(manifest, archiveDir);
 		return manifest;
+	}
+
+	/// Requires the digests that back the archive's `safe_btrc` claim.
+	///
+	/// The recorded sources must be sorted, unique and non-empty, and must
+	/// include the package manifest and every native unit the archive links,
+	/// so no source the archive was compiled from can change unnoticed.
+	class void requireProvenance(JSONValue manifest, string archiveDir) {
+		string packageName = manifest.get("package").asString();
+		JSONValue sources = manifest.get("source_files");
+		Map<string, bool> recorded = {};
+		bool ordered = sources.length > 0;
+		for (int index = 0; index < sources.length; index++) {
+			string path = sources.at(index).asString();
+			if (index > 0 && !Strings.lessThan(sources.at(index - 1).asString(), path)) { ordered = false; }
+			recorded.put(path, true);
+		}
+		if (!ordered) { throw f"package archive '{packageName}' in '{archiveDir}' does not record its source digests; regenerate it with --build-package"; }
+		if (!recorded.has(PathTools.join(manifest.get("package_root").asString(), "btrc.toml"))) { throw f"package archive '{packageName}' in '{archiveDir}' does not record the digest of its package manifest; regenerate it with --build-package"; }
+		JSONValue units = manifest.get("native_units");
+		for (int index = 0; index < units.length; index++) {
+			string unit = units.at(index).asString();
+			if (!recorded.has(unit)) { throw f"package archive '{packageName}' in '{archiveDir}' does not record the digest of native unit {unit}; regenerate it with --build-package"; }
+		}
+	}
+
+	/// The real paths of the native units, headers and toolkit sources a link plan compiles.
+	class Vector<string> nativeSources(string linkPlanJson) {
+		JSONValue plan = JSONValue.parse(linkPlanJson);
+		Map<string, bool> found = {};
+		if (plan.isObject()) {
+			for field in ["units", "headers"] {
+				JSONValue records = plan.has(field) ? plan.get(field) : JSONValue.makeNull();
+				if (records.isArray()) {
+					for (int index = 0; index < records.length; index++) {
+						JSONValue record = records.at(index);
+						if (record.isObject() && record.has("path") && record.get("path").isString()) { found.put(PathTools.absolute(record.get("path").asString()), true); }
+					}
+				}
+			}
+			JSONValue toolkits = plan.has("toolkits") ? plan.get("toolkits") : JSONValue.makeNull();
+			if (toolkits.isArray()) {
+				for (int index = 0; index < toolkits.length; index++) {
+					JSONValue toolkit = toolkits.at(index);
+					JSONValue sources = toolkit.isObject() && toolkit.has("sources") ? toolkit.get("sources") : JSONValue.makeNull();
+					if (sources.isArray()) {
+						for (int position = 0; position < sources.length; position++) {
+							if (sources.at(position).isString()) { found.put(PathTools.absolute(sources.at(position).asString()), true); }
+						}
+					}
+				}
+			}
+		}
+		Vector<string> paths = found.keys();
+		paths.sortBy((string left, string right) => Strings.lessThan(left, right));
+		return paths;
 	}
 }
 
@@ -319,6 +376,15 @@ class PackageArtifactRepository implements IBtrccPackageArchive {
 	/// Stamps integrity metadata, publishes the archive artifacts to `outDir`, and returns the manifest.
 	public JSONValue publish(string outDir, string packageName, string packageRoot, Map<string, string> sourceEntries, string header, string implementation, string linkPlanJson, JSONValue metadata, string target) {
 		Vector<string> names = PackageArchiveManifest.artifactNames(packageName);
+		// Native sources the plan compiles are part of the archive's provenance.
+		Map<string, string> entries = {};
+		for key in sourceEntries.keys() { entries.put(key, sourceEntries.get(key)); }
+		for path in PackageArchiveManifest.nativeSources(linkPlanJson) {
+			if (entries.has(path)) { continue; }
+			string digest = PackageArchiveManifest.artifactHash(path, true, PackageArchiveManifest.maxArtifactBytes());
+			if (digest.isEmpty()) { throw f"package archive for '{packageName}' cannot record the digest of native source {path}"; }
+			entries.put(path, digest);
+		}
 		JSONValue record = JSONValue.makeObject();
 		for key in metadata.keys() { record.set(key, metadata.get(key)); }
 		JSONValue artifacts = JSONValue.makeObject();
@@ -331,9 +397,9 @@ class PackageArtifactRepository implements IBtrccPackageArchive {
 		record.set("link_plan_name", JSONValue.makeString(names.get(2)));
 		record.set("package", JSONValue.makeString(packageName));
 		record.set("package_root", JSONValue.makeString(PathTools.absolute(packageRoot)));
-		record.set("package_source", JSONValue.makeString(PackageArchiveManifest.sourceHash(sourceEntries)));
+		record.set("package_source", JSONValue.makeString(PackageArchiveManifest.sourceHash(entries)));
 		record.set("schema", JSONValue.makeInt(PackageArchiveManifest.schema()));
-		Vector<string> sourcePaths = sourceEntries.keys();
+		Vector<string> sourcePaths = entries.keys();
 		sourcePaths.sortBy((string left, string right) => Strings.lessThan(left, right));
 		JSONValue sourceFiles = JSONValue.makeArray();
 		for path in sourcePaths { sourceFiles.push(JSONValue.makeString(path)); }
@@ -433,7 +499,8 @@ class StdlibArchiveManifest {
 		if (!manifest.get("safe_btrc").isBool() || !manifest.get("safe_btrc").asBool()) { return false; }
 		if (!manifest.get("error_return").isBool() || !manifest.get("error_return").asBool()) { return false; }
 		if (!manifest.get("schema").isInt() || manifest.get("schema").asInt() != StdlibArchiveManifest.schema()) { return false; }
-		if (!manifest.get("stdlib_source").isString()) { return false; }
+		// The source digest backs the safe_btrc claim; a bare string does not.
+		if (!PackageArchiveManifest.validSha256(manifest.get("stdlib_source"))) { return false; }
 		if (!manifest.get("target").isString() || manifest.get("target").asString().isEmpty()) { return false; }
 		if (!PackageArchiveManifest.validSha256(manifest.get("target_spec")) || !manifest.get("toolchain").isString()) { return false; }
 		JSONValue macros = manifest.get("macros");

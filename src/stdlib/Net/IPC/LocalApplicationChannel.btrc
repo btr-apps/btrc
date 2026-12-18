@@ -76,8 +76,6 @@
 import Library.Core.Bytes;
 import Library.Core.Collections.Vector;
 import Library.Core.Time.Timer;
-import Library.Net.IPC.LocalPeerCredentials;
-import Library.System.FileSystem.IO;
 
 #include <errno.h>
 
@@ -483,35 +481,33 @@ class LocalApplicationChannelServer {
 	/// parent, path conflict, already running, or resource failed
 	class LocalApplicationChannelOpenResult open(string? path, LocalApplicationChannelConfiguration? configuration) {
 		if (path == null || !LocalChannelSocket.validPath(path) || configuration == null || !configuration.valid()) {
-			return LocalApplicationChannelOpenResult.Invalid(btrcIpcErrnoValue(5));
+			return LocalApplicationChannelOpenResult.Invalid(LocalSocketProvider.errnoValue(5));
 		}
-		int err = 0;
-		if (!LocalChannelSocket.privateParent(path, &err)) { return LocalApplicationChannelOpenResult.InsecureParent(err); }
+		int insecure = LocalChannelSocket.privateParent(path);
+		if (insecure != 0) { return LocalApplicationChannelOpenResult.InsecureParent(insecure); }
 		var endpoint = LocalChannelEndpoint(path);
-		var prepared = endpoint.prepare(&err);
-		if (prepared == LOCAL_CHANNEL_INTERNAL_ALREADY_RUNNING) { return LocalApplicationChannelOpenResult.AlreadyRunning(err); }
-		if (prepared != LOCAL_CHANNEL_INTERNAL_OPENED) { return LocalApplicationChannelOpenResult.PathConflict(err); }
+		var prepared = endpoint.prepare();
+		if (prepared == LOCAL_CHANNEL_INTERNAL_ALREADY_RUNNING) { return LocalApplicationChannelOpenResult.AlreadyRunning(endpoint.lastError); }
+		if (prepared != LOCAL_CHANNEL_INTERNAL_OPENED) { return LocalApplicationChannelOpenResult.PathConflict(endpoint.lastError); }
 		var listener = LocalChannelSocket();
-		if (!listener.create(&err) || !endpoint.bindListener(listener, configuration.maximumClients(), &err)) {
-			return LocalApplicationChannelOpenResult.ResourceFailed(err);
-		}
+		if (!listener.create()) { return LocalApplicationChannelOpenResult.ResourceFailed(listener.lastError); }
+		if (!endpoint.bindListener(listener, configuration.maximumClients())) { return LocalApplicationChannelOpenResult.ResourceFailed(endpoint.lastError); }
 		return LocalApplicationChannelOpenResult.Opened(LocalApplicationChannelServer(listener, endpoint, configuration));
 	}
 
-	private bool acceptOne(int* errOut) {
+	// Accepts one waiting peer into a free slot.
+	//
+	// @returns 0, or the system error of a failed accept
+	private int acceptOne() {
 		int slot = -1;
 		for (int index = 0; index < self.peers.length; index++) { if (self.peers.get(index).closed()) { slot = index; break; } }
-		if (slot < 0 && self.peers.length >= self.configuration.maximumClients()) { return true; }
-		int err = 0;
-		LocalChannelSocket? accepted = self.listener.acceptPeer(&err);
-		if (accepted == null) {
-			if (errOut != NULL) { *errOut = err; }
-			return err == 0;
-		}
+		if (slot < 0 && self.peers.length >= self.configuration.maximumClients()) { return 0; }
+		LocalChannelSocket? accepted = self.listener.acceptPeer();
+		if (accepted == null) { return self.listener.lastError; }
 		var peer = LocalChannelPeer(accepted, self.configuration.maximumMessageBytes());
 		if (slot < 0) { self.peers.push(peer); }
 		else { self.peers.set(slot, peer); }
-		return true;
+		return 0;
 	}
 
 	/// Does one bounded round of the server's work without blocking.
@@ -527,8 +523,8 @@ class LocalApplicationChannelServer {
 	/// after `close`; failed on a listener error or when request numbers run out
 	public LocalApplicationChannelPollResult poll() {
 		if (self.closed) { return LocalApplicationChannelPollResult.Closed(); }
-		int err = 0;
-		if (!self.acceptOne(&err)) { return LocalApplicationChannelPollResult.Failed(err); }
+		int failed = self.acceptOne();
+		if (failed != 0) { return LocalApplicationChannelPollResult.Failed(failed); }
 		int remaining = self.configuration.workBytesPerPoll();
 		long long now = MonotonicClock.milliseconds();
 		for (int index = 0; index < self.peers.length; index++) {
@@ -539,7 +535,7 @@ class LocalApplicationChannelServer {
 			if (!peer.ready()) { continue; }
 			if (self.nextRequest == 18446744073709551615ULL) {
 				peer.close();
-				return LocalApplicationChannelPollResult.Failed(btrcIpcErrnoValue(7));
+				return LocalApplicationChannelPollResult.Failed(LocalSocketProvider.errnoValue(7));
 			}
 			var request = peer.deliver(self.identity, self.nextRequest++);
 			return LocalApplicationChannelPollResult.Request(request);
@@ -562,7 +558,7 @@ class LocalApplicationChannelServer {
 		for (int index = 0; index < self.peers.length; index++) {
 			var peer = self.peers.get(index);
 			if (!peer.matches(request.identity())) { continue; }
-			if (!peer.queue(response)) { return LocalApplicationChannelResponseResult.ResourceFailed(btrcIpcErrnoValue(8)); }
+			if (!peer.queue(response)) { return LocalApplicationChannelResponseResult.ResourceFailed(LocalSocketProvider.errnoValue(8)); }
 			return LocalApplicationChannelResponseResult.Queued();
 		}
 		return LocalApplicationChannelResponseResult.Stale();
@@ -663,20 +659,18 @@ class LocalChannelPeer {
 			int needed = self.expected - self.offset;
 			int permitted = needed < budget ? needed : budget;
 			if (permitted > 16384) { permitted = 16384; }
-			unsigned char chunk[16384];
+			uint8_t chunk[16384];
 			int count = 0;
-			int err = 0;
 			if (self.state == LOCAL_CHANNEL_WRITING) {
-				for (int i = 0; i < permitted; i++) { chunk[i] = (unsigned char)self.buffer.get(self.offset + i); }
-				count = self.socket.writeSome(chunk, permitted, &err);
+				count = self.socket.writeSome(self.buffer.asConstSpan().slice((size_t)self.offset, (size_t)permitted));
 			} else {
-				count = self.socket.readSome(chunk, permitted, &err);
+				count = self.socket.readSome(Span(chunk).slice((size_t)0, (size_t)permitted));
 			}
 			/* Yield on EINTR as well as backpressure: a signal storm must not
 			 * hold the application's event loop inside this poll. */
 			if (count == -2) { return budget; }
 			if (count <= 0 || count > permitted) { self.close(); return budget; }
-			if (self.state != LOCAL_CHANNEL_WRITING) { self.buffer.appendRaw((char*)chunk, count); }
+			if (self.state != LOCAL_CHANNEL_WRITING) { self.buffer.appendSpan(Span(chunk).slice((size_t)0, (size_t)count)); }
 			self.offset += count;
 			budget -= count;
 			self.lastActivity = MonotonicClock.milliseconds();
@@ -716,10 +710,10 @@ class LocalChannelPeer {
 	/// `response` is null or over the limit
 	public bool queue(Bytes? response) {
 		if (self.state != LOCAL_CHANNEL_DELIVERED || response == null || response.length > self.maximumBytes) { return false; }
-		unsigned char header[4];
-		LocalChannelFrame.encode(header, (uint)response.length);
+		uint8_t header[4];
+		LocalChannelFrame.encode(Span(header), (uint)response.length);
 		var frame = Bytes();
-		frame.appendRaw((char*)header, 4);
+		frame.appendSpan(Span(header));
 		if (response.length > 0) { frame.appendBytes(response); }
 		self.buffer = frame;
 		self.expected = frame.length;
@@ -750,35 +744,38 @@ class LocalChannelEndpoint {
 	private unsigned long long inode;
 	private unsigned long long user;
 	private bool owned;
+	/// The `errno` value of the last failure, or 0.
+	public int lastError = 0;
 
 	/// An endpoint at `path` for the effective user, owning nothing yet.
 	public LocalChannelEndpoint(string path) {
 		self.path = path;
 		self.device = 0ULL;
 		self.inode = 0ULL;
-		self.user = btrcIpcCurrentUser();
+		self.user = LocalSocketProvider.currentUser();
 		self.owned = false;
 	}
 
 	/// Makes the path free for a new server, removing a stale socket of this
 	/// user.
 	///
-	/// @param errOut where the `errno` value of a failure is written
 	/// @returns opened when the path is free; already running when a server
 	/// answers there; path conflict when anything else is there or the path
 	/// cannot be checked or cleared
-	public LocalApplicationChannelInternalOpen prepare(int* errOut) {
-		unsigned long long dev = 0ULL;
-		unsigned long long ino = 0ULL;
-		int checked = btrcIpcCheckPrivateSockIgnoreMode(self.path, self.user, &dev, &ino, errOut);
-		if (checked == 0) { return LOCAL_CHANNEL_INTERNAL_OPENED; }
-		if (checked < 0) { return LOCAL_CHANNEL_INTERNAL_PATH_CONFLICT; }
+	public LocalApplicationChannelInternalOpen prepare() {
+		var found = LocalSocketProvider.inspectSocket(self.path, self.user);
+		self.lastError = found.error;
+		if (found.status == 0) { return LOCAL_CHANNEL_INTERNAL_OPENED; }
+		if (found.status < 0) { return LOCAL_CHANNEL_INTERNAL_PATH_CONFLICT; }
 		var probe = LocalChannelSocket();
-		int active = probe.probe(self.path, errOut);
+		int active = probe.probe(self.path);
+		self.lastError = probe.lastError;
 		if (active != 0) { return active > 0 ? LOCAL_CHANNEL_INTERNAL_ALREADY_RUNNING : LOCAL_CHANNEL_INTERNAL_PATH_CONFLICT; }
-		self.device = dev;
-		self.inode = ino;
-		if (btrcIpcUnlinkEndpoint(self.path, self.user, self.device, self.inode, errOut) != 0) {
+		self.device = found.device;
+		self.inode = found.inode;
+		int removed = LocalSocketProvider.unlinkEndpoint(self.path, self.user, self.device, self.inode);
+		if (removed != 0) {
+			self.lastError = removed;
 			return LOCAL_CHANNEL_INTERNAL_PATH_CONFLICT;
 		}
 		return LOCAL_CHANNEL_INTERNAL_OPENED;
@@ -787,14 +784,14 @@ class LocalChannelEndpoint {
 	/// Binds `listener` to the path and records the new file's identity.
 	///
 	/// @param maximumClients the listen backlog
-	/// @param errOut where the `errno` value of a failure is written
 	/// @returns whether the socket is bound, private and listening
-	public bool bindListener(LocalChannelSocket listener, int maximumClients, int* errOut) {
-		unsigned long long dev = 0ULL;
-		unsigned long long ino = 0ULL;
-		if (!listener.bindAndSecure(self.path, maximumClients, self.user, &dev, &ino, errOut)) { return false; }
-		self.device = dev;
-		self.inode = ino;
+	public bool bindListener(LocalChannelSocket listener, int maximumClients) {
+		if (!listener.bindAndSecure(self.path, maximumClients, self.user)) {
+			self.lastError = listener.lastError;
+			return false;
+		}
+		self.device = listener.boundDevice;
+		self.inode = listener.boundInode;
 		self.owned = true;
 		return true;
 	}
@@ -806,8 +803,7 @@ class LocalChannelEndpoint {
 	public void close() {
 		if (!self.owned) { return; }
 		self.owned = false;
-		int err = 0;
-		btrcIpcUnlinkEndpoint(self.path, self.user, self.device, self.inode, &err);
+		LocalSocketProvider.unlinkEndpoint(self.path, self.user, self.device, self.inode);
 	}
 
 	public void __del__() { self.close(); }
@@ -841,34 +837,35 @@ class LocalApplicationChannelClient {
 			return LocalApplicationChannelClientResult.Invalid(0);
 		}
 		if (!LocalChannelSocket.validPath(path)) {
-			return LocalApplicationChannelClientResult.Invalid(btrcIpcErrnoValue(5));
+			return LocalApplicationChannelClientResult.Invalid(LocalSocketProvider.errnoValue(5));
 		}
-		int err = 0;
-		if (!LocalChannelSocket.privateEndpoint(path, &err)) {
-			return btrcIpcClassifyErrno(err) == 1 ? LocalApplicationChannelClientResult.Unavailable(err) : LocalApplicationChannelClientResult.SecurityRejected(err);
+		int err = LocalChannelSocket.privateEndpoint(path);
+		if (err != 0) {
+			return LocalSocketProvider.classify(err) == 1 ? LocalApplicationChannelClientResult.Unavailable(err) : LocalApplicationChannelClientResult.SecurityRejected(err);
 		}
 		long long deadline = MonotonicClock.deadlineAfter((long long)timeoutMilliseconds);
-		if (deadline < 0LL) { return LocalApplicationChannelClientResult.IOFailed(btrcIpcErrnoValue(6)); }
+		if (deadline < 0LL) { return LocalApplicationChannelClientResult.IOFailed(LocalSocketProvider.errnoValue(6)); }
 		LocalChannelSocket connection = LocalChannelSocket();
-		if (!connection.connectTo(path, deadline, &err)) {
-			int category = btrcIpcClassifyErrno(err);
+		if (!connection.connectTo(path, deadline)) {
+			err = connection.lastError;
+			int category = LocalSocketProvider.classify(err);
 			if (category == 2) { return LocalApplicationChannelClientResult.SecurityRejected(err); }
 			if (category == 3) { return LocalApplicationChannelClientResult.TimedOut(err); }
 			if (category == 1 || category == 4) { return LocalApplicationChannelClientResult.Unavailable(err); }
 			return LocalApplicationChannelClientResult.IOFailed(err);
 		}
-		unsigned char header[4];
-		LocalChannelFrame.encode(header, (uint)request.length);
-		if (!connection.transferRaw(header, 4, true, deadline, &err) || !connection.writeBytes(request, deadline, &err)) {
-			return LocalApplicationChannelClient.failure(false, err);
+		uint8_t header[4];
+		LocalChannelFrame.encode(Span(header), (uint)request.length);
+		if (!connection.sendAll(Span(header), deadline) || !connection.writeBytes(request, deadline)) {
+			return LocalApplicationChannelClient.failure(false, connection.lastError);
 		}
-		if (!connection.transferRaw(header, 4, false, deadline, &err)) {
-			return LocalApplicationChannelClient.failure(true, err);
+		if (!connection.receiveAll(Span(header), deadline)) {
+			return LocalApplicationChannelClient.failure(true, connection.lastError);
 		}
-		uint length = LocalChannelFrame.decode(header);
+		uint length = LocalChannelFrame.decode(Span(header));
 		if (length > (uint)configuration.maximumMessageBytes()) { return LocalApplicationChannelClientResult.ResponseTooLarge(); }
-		Bytes? response = connection.readExactBytes((int)length, deadline, &err);
-		if (response == null) { return LocalApplicationChannelClient.failure(true, err); }
+		Bytes? response = connection.readExactBytes((int)length, deadline);
+		if (response == null) { return LocalApplicationChannelClient.failure(true, connection.lastError); }
 		return LocalApplicationChannelClientResult.Completed(response);
 	}
 
@@ -879,7 +876,7 @@ class LocalApplicationChannelClient {
 	/// @returns timed out for `ETIMEDOUT`; otherwise protocol failed when
 	/// `protocol` is true, I/O failed when it is false
 	class LocalApplicationChannelClientResult failure(bool protocol, int err) {
-		if (btrcIpcClassifyErrno(err) == 3) { return LocalApplicationChannelClientResult.TimedOut(err); }
+		if (LocalSocketProvider.classify(err) == 3) { return LocalApplicationChannelClientResult.TimedOut(err); }
 		return protocol ? LocalApplicationChannelClientResult.ProtocolFailed(err) : LocalApplicationChannelClientResult.IOFailed(err);
 	}
 }
@@ -889,27 +886,28 @@ class LocalApplicationChannelClient {
 /// Limits are checked before a body is allocated, and a length of 0 is an
 /// empty message, not the end of the stream.
 class LocalChannelFrame {
-	/// Writes `length` as four big-endian bytes.
-	///
-	/// @param header memory that holds at least four bytes
-	class void encode(unsigned char* header, uint length) {
-		header[0] = (unsigned char)(length >> 24);
-		header[1] = (unsigned char)(length >> 16);
-		header[2] = (unsigned char)(length >> 8);
-		header[3] = (unsigned char)length;
+	/// Writes `length` as four big-endian bytes at the start of `header`.
+	class void encode(Span<uint8_t> header, uint length) {
+		header.trySet((size_t)0, (uint8_t)(length >> 24));
+		header.trySet((size_t)1, (uint8_t)(length >> 16));
+		header.trySet((size_t)2, (uint8_t)(length >> 8));
+		header.trySet((size_t)3, (uint8_t)length);
 	}
 
-	/// Reads four big-endian bytes as a length.
+	/// Reads the first four bytes of `header` as a big-endian length.
 	///
-	/// @param header memory that holds at least four bytes
-	/// @returns the length
-	class uint decode(const unsigned char* header) { return ((uint)header[0] << 24) | ((uint)header[1] << 16) | ((uint)header[2] << 8) | (uint)header[3]; }
+	/// @returns the length; 0 when `header` is shorter than four bytes
+	class uint decode(Span<const uint8_t> header) {
+		uint length = 0u;
+		for (int i = 0; i < 4; i++) { length = (length << 8) | (uint)header.getOr((size_t)i, (uint8_t)0); }
+		return length;
+	}
 
 	/// Reads the first four bytes of `header` as a big-endian length.
 	///
 	/// @param header at least four bytes
 	/// @returns the length
-	class uint decodeBytes(Bytes header) { return ((uint)header.get(0) << 24) | ((uint)header.get(1) << 16) | ((uint)header.get(2) << 8) | (uint)header.get(3); }
+	class uint decodeBytes(Bytes header) { return LocalChannelFrame.decode(header.asConstSpan()); }
 }
 
 /// What a bounded local-socket read observed.
@@ -952,16 +950,20 @@ class LocalChannelReadResult {
 	class LocalChannelReadResult Failed(int nativeError) { return LocalChannelReadResult(LOCAL_CHANNEL_READ_FAILED, null, nativeError); }
 }
 
-/// One Unix-domain stream socket of the channel, owned until `close` or the
-/// destructor.
+/// One local stream socket of the channel (a Unix-domain socket, or Winsock
+/// AF_UNIX on Windows), owned until `close` or the destructor.
 ///
 /// Every operation is nonblocking; the waiting ones share one monotonic
 /// deadline across connecting, sending and receiving, including retries
-/// after a signal. `connectTo`, `probe`, `writeBytes` and `readExactBytes`
-/// write a failure's `errno` value through `errOut` only when the caller
-/// passes one.
+/// after a signal. A failure's `errno` value is kept in `lastError`.
 class LocalChannelSocket {
 	private int descriptor;
+	/// The `errno` value of the last failure, or 0.
+	public int lastError = 0;
+	/// The device of the file `bindAndSecure` made.
+	public unsigned long long boundDevice = 0ULL;
+	/// The inode of the file `bindAndSecure` made.
+	public unsigned long long boundInode = 0ULL;
 
 	/// A socket object that holds no socket yet.
 	public LocalChannelSocket() { self.descriptor = -1; }
@@ -971,79 +973,71 @@ class LocalChannelSocket {
 	/// @returns true for an absolute path of at least two bytes, without a
 	/// trailing slash, that fits the system's socket address (at most 103
 	/// bytes on Apple's systems, 107 on Linux)
-	class bool validPath(string? path) { return path != null && btrcIpcPathFits(path) == 1; }
+	class bool validPath(string? path) { return path != null && LocalSocketProvider.pathFits(path); }
 
 	/// Whether the directory that holds `path` is private to the effective
-	/// user.
+	/// user: a directory (not a symbolic link to one), owned by that user,
+	/// with no permission for group or others.
 	///
-	/// The directory itself must be a directory (not a symbolic link to one),
-	/// owned by the effective user, with no permission for group or others.
-	///
-	/// @param errOut where the `errno` value is written: `EINVAL` for an unfit
-	/// path, `ENOENT` for a missing directory, `EACCES` for one that is not
-	/// private
-	/// @returns whether the directory qualifies
-	class bool privateParent(string path, int* errOut) {
-		if (!LocalChannelSocket.validPath(path)) {
-			if (errOut != NULL) { *errOut = btrcIpcErrnoValue(5); }
-			return false;
-		}
-		/* validPath guarantees an absolute path without a trailing slash, so
-		 * the parent is everything before the last separator. */
+	/// @returns 0 when it qualifies, else the `errno` value: `EINVAL` for an
+	/// unfit path, `ENOENT` for a missing directory, `EACCES` for one that is
+	/// not private
+	class int privateParent(string path) {
+		if (!LocalChannelSocket.validPath(path)) { return LocalSocketProvider.errnoValue(5); }
+		// validPath guarantees an absolute path without a trailing slash, so
+		// the parent is everything before the last separator.
 		int separator = path.lastIndexOf("/");
-		string parent = separator == 0 ? "/" : path.substring(0, separator);
-		return btrcIpcInspectPath(parent, 1, btrcIpcCurrentUser(), NULL, NULL, errOut) == 1;
+		string parent = separator <= 0 ? "/" : path.substring(0, separator);
+		var found = LocalSocketProvider.inspect(parent, true, LocalSocketProvider.currentUser());
+		return found.status == 1 ? 0 : found.error;
 	}
 
 	/// Whether `path` is a socket of the effective user, with no permission
 	/// for group or others, in a directory private to that user.
 	///
-	/// @param errOut where the `errno` value is written; `ENOENT` when the
+	/// @returns 0 when both qualify, else the `errno` value; `ENOENT` when the
 	/// directory or the socket is missing
-	/// @returns whether both qualify
-	class bool privateEndpoint(string path, int* errOut) {
-		if (!LocalChannelSocket.privateParent(path, errOut)) { return false; }
-		return btrcIpcInspectPath(path, 0, btrcIpcCurrentUser(), NULL, NULL, errOut) == 1;
+	class int privateEndpoint(string path) {
+		int parent = LocalChannelSocket.privateParent(path);
+		if (parent != 0) { return parent; }
+		var found = LocalSocketProvider.inspect(path, false, LocalSocketProvider.currentUser());
+		return found.status == 1 ? 0 : found.error;
 	}
 
-	private bool configure() { return DescriptorFlags.configure(self.descriptor, true); }
+	private bool fail(int code) {
+		self.lastError = code;
+		return false;
+	}
 
-	/// Opens a new nonblocking Unix-domain stream socket that child processes
-	/// do not inherit, closing any socket held before.
+	/// Opens a new nonblocking stream socket that child processes do not
+	/// inherit, closing any socket held before.
 	///
-	/// @param errOut where `EIO` is written when the system gives no socket
 	/// @returns whether the socket is open and configured
-	public bool create(int* errOut) {
+	public bool create() {
 		self.close();
-		self.descriptor = btrcIpcCreateSocket();
-		if (self.descriptor < 0) {
-			if (errOut != NULL) { *errOut = btrcIpcErrnoValue(6); }
-			return false;
-		}
-		return self.configure();
+		var error = LocalSocketError();
+		self.descriptor = LocalSocketProvider.openStream(error);
+		if (self.descriptor < 0) { return self.fail(error.code != 0 ? error.code : LocalSocketProvider.errnoValue(6)); }
+		return true;
 	}
 
 	/// Connects to the server at `path` before the deadline and checks that
 	/// it runs as the effective user.
 	///
 	/// @param deadline a `MonotonicClock` deadline
-	/// @param errOut where the `errno` value of a failure is written:
-	/// `ETIMEDOUT` when the deadline passed, `EACCES` for a server of another
-	/// user
-	/// @returns whether the connection is up and trusted
-	public bool connectTo(string path, long long deadline, int* errOut = null) {
-		if (!self.create(errOut)) { return false; }
-		int started = btrcIpcConnectStart(self.descriptor, path, errOut);
-		if (started < 0) { return false; }
+	/// @returns whether the connection is up and trusted; otherwise
+	/// `lastError` is `ETIMEDOUT` when the deadline passed, `EACCES` for a
+	/// server of another user
+	public bool connectTo(string path, long long deadline) {
+		if (!self.create()) { return false; }
+		var error = LocalSocketError();
+		int started = LocalSocketProvider.connectStart(self.descriptor, path, error);
+		if (started < 0) { return self.fail(error.code); }
 		if (started == 0) {
-			if (self.waitReady(true, deadline, errOut) != 1) { return false; }
-			if (btrcIpcFinishConnect(self.descriptor, errOut) != 0) { return false; }
+			if (self.waitReady(true, deadline) != 1) { return false; }
+			if (LocalSocketProvider.finishConnect(self.descriptor, error) != 0) { return self.fail(error.code); }
 		}
-		unsigned long long user = 0ULL;
-		if (LocalPeerCredentials.peerUser(self.descriptor, &user) != 0 || user != btrcIpcCurrentUser()) {
-			if (errOut != NULL) { *errOut = btrcIpcErrnoValue(2); }
-			return false;
-		}
+		if (!LocalSocketProvider.peerTrusted(self.descriptor)) { return self.fail(LocalSocketProvider.errnoValue(2)); }
 		return true;
 	}
 
@@ -1053,49 +1047,54 @@ class LocalChannelSocket {
 	/// @returns 1 when something accepts or is accepting the connection, 0
 	/// when the connection is refused or nothing is there, -1 on any other
 	/// failure
-	public int probe(string path, int* errOut = null) {
-		if (!self.create(errOut)) { return -1; }
-		int result = btrcIpcProbe(self.descriptor, path, errOut);
+	public int probe(string path) {
+		if (!self.create()) { return -1; }
+		var error = LocalSocketError();
+		int result = LocalSocketProvider.probe(self.descriptor, path, error);
+		self.lastError = error.code;
 		self.close();
 		return result;
 	}
 
 	/// Binds the socket to `path`, makes the file mode `0o600` and starts
-	/// listening.
-	///
-	/// After binding it checks that the file is a socket owned by `user`, and
-	/// after listening that it is still the same file and private.
+	/// listening. After binding the file must be a socket owned by `user`,
+	/// and after listening still the same file and private. The new file's
+	/// identity is kept in `boundDevice` and `boundInode`.
 	///
 	/// @param maximumClients the listen backlog
-	/// @param devOut where the new file's device is written
-	/// @param inoOut where the new file's inode is written
-	/// @param errOut where the `errno` value of a failure is written; `EACCES`
-	/// when a check fails
-	/// @returns whether every step succeeded
-	public bool bindAndSecure(string path, int maximumClients, unsigned long long user, unsigned long long* devOut, unsigned long long* inoOut, int* errOut) { return btrcIpcBindAndSecure(self.descriptor, path, maximumClients, user, devOut, inoOut, errOut) == 0; }
+	/// @returns whether every step succeeded; `lastError` is `EACCES` when a
+	/// check failed
+	public bool bindAndSecure(string path, int maximumClients, unsigned long long user) {
+		var bound = LocalSocketProvider.bindAndSecure(self.descriptor, path, maximumClients, user);
+		self.boundDevice = bound.device;
+		self.boundInode = bound.inode;
+		if (bound.status == 1) { return true; }
+		return self.fail(bound.error);
+	}
 
 	/// Accepts one waiting connection of the effective user, without waiting.
 	///
-	/// @param errOut receives a system error, or 0 when no peer is waiting,
-	/// a signal interrupted accept, or the peer belongs to another user
 	/// @returns the connection, configured like `create`'s socket, or null
 	/// when none was waiting, accepting failed, or the peer runs as another
-	/// user (that connection is closed)
-	public LocalChannelSocket? acceptPeer(int* errOut) {
-		int descriptor = btrcIpcAccept(self.descriptor, errOut);
-		if (descriptor < 0) { return null; }
-		var peer = LocalChannelSocket();
-		peer.descriptor = descriptor;
-		unsigned long long user = 0ULL;
-		if (!peer.configure() || LocalPeerCredentials.peerUser(descriptor, &user) != 0) {
-			int code = errno;
-			peer.close();
-			if (errOut != NULL) { *errOut = code; }
+	/// user (that connection is closed); `lastError` is 0 unless the system
+	/// failed
+	public LocalChannelSocket? acceptPeer() {
+		var error = LocalSocketError();
+		self.lastError = 0;
+		int descriptor = LocalSocketProvider.acceptPending(self.descriptor, error);
+		if (descriptor < 0) {
+			self.lastError = error.code;
 			return null;
 		}
-		if (user != btrcIpcCurrentUser()) {
+		var peer = LocalChannelSocket();
+		peer.descriptor = descriptor;
+		if (!LocalSocketProvider.configureAccepted(descriptor)) {
 			peer.close();
-			if (errOut != NULL) { *errOut = 0; }
+			self.lastError = LocalSocketProvider.errnoValue(6);
+			return null;
+		}
+		if (!LocalSocketProvider.peerTrusted(descriptor)) {
+			peer.close();
 			return null;
 		}
 		return peer;
@@ -1111,11 +1110,14 @@ class LocalChannelSocket {
 	/// @throws "Local socket read failed" when the read fails
 	public Bytes? readAvailable(int maximum = 16384) {
 		if (maximum < 1) { throw "Local socket read size must be positive"; }
-		unsigned char buffer[16384];
+		uint8_t buffer[16384];
 		int capacity = maximum < 16384 ? maximum : 16384;
-		int err = 0;
-		int count = self.readSome(buffer, capacity, &err);
-		if (count > 0) { return Bytes.fromRaw((char*)buffer, count); }
+		int count = self.readSome(Span(buffer).slice((size_t)0, (size_t)capacity));
+		if (count > 0) {
+			var bytes = Bytes();
+			bytes.appendSpan(Span(buffer).slice((size_t)0, (size_t)count));
+			return bytes;
+		}
 		if (count == 0) { return null; }
 		if (count == -2) { return Bytes(); }
 		throw "Local socket read failed";
@@ -1131,19 +1133,20 @@ class LocalChannelSocket {
 	/// Failure to read the monotonic clock reports EIO.
 	public LocalChannelReadResult readChunk(int maximumBytes, long long deadline) {
 		if (maximumBytes < 1) { return LocalChannelReadResult.Failed(EINVAL); }
-		unsigned char buffer[16384];
+		uint8_t buffer[16384];
 		int capacity = maximumBytes < 16384 ? maximumBytes : 16384;
-		int error = 0;
 		int count = -2;
 		while (count == -2) {
-			int ready = self.waitReady(false, deadline, &error);
+			int ready = self.waitReady(false, deadline);
 			if (ready == 0) { return LocalChannelReadResult.TimedOut(); }
-			if (ready < 0) { return LocalChannelReadResult.Failed(error); }
-			count = self.readSome(buffer, capacity, &error);
+			if (ready < 0) { return LocalChannelReadResult.Failed(self.lastError); }
+			count = self.readSome(Span(buffer).slice((size_t)0, (size_t)capacity));
 		}
-		if (count < 0) { return LocalChannelReadResult.Failed(error); }
+		if (count < 0) { return LocalChannelReadResult.Failed(self.lastError); }
 		if (count == 0) { return LocalChannelReadResult.End(); }
-		return LocalChannelReadResult.Data(Bytes.fromRaw((char*)buffer, count));
+		var bytes = Bytes();
+		bytes.appendSpan(Span(buffer).slice((size_t)0, (size_t)count));
+		return LocalChannelReadResult.Data(bytes);
 	}
 
 	/// Sends every byte of `data` before the deadline.
@@ -1151,18 +1154,9 @@ class LocalChannelSocket {
 	/// @param deadline a `MonotonicClock` deadline
 	/// @returns false for null data or when the peer closed, the deadline
 	/// passed or the send failed first; some bytes may have been sent
-	public bool writeBytes(Bytes? data, long long deadline, int* errOut = null) {
+	public bool writeBytes(Bytes? data, long long deadline) {
 		if (data == null) { return false; }
-		unsigned char chunk[16384];
-		int offset = 0;
-		while (offset < data.length) {
-			int count = data.length - offset;
-			if (count > 16384) { count = 16384; }
-			for (int i = 0; i < count; i++) { chunk[i] = (unsigned char)data.get(offset + i); }
-			if (!self.transferRaw(chunk, count, true, deadline, errOut)) { return false; }
-			offset += count;
-		}
-		return true;
+		return self.sendAll(data.asConstSpan(), deadline);
 	}
 
 	/// Reads exactly `length` bytes before the deadline.
@@ -1170,88 +1164,101 @@ class LocalChannelSocket {
 	/// @param deadline a `MonotonicClock` deadline
 	/// @returns the bytes, or null for a negative length or when the peer
 	/// closed, the deadline passed or the read failed first
-	public Bytes? readExactBytes(int length, long long deadline, int* errOut = null) {
+	public Bytes? readExactBytes(int length, long long deadline) {
 		if (length < 0) { return null; }
 		var result = Bytes();
-		unsigned char chunk[16384];
-		int remaining = length;
-		while (remaining > 0) {
-			int piece = remaining < 16384 ? remaining : 16384;
-			if (!self.transferRaw(chunk, piece, false, deadline, errOut)) { return null; }
-			result.appendRaw((char*)chunk, piece);
-			remaining -= piece;
-		}
+		result.resize(length);
+		if (!self.receiveAll(result.asSpan(), deadline)) { return null; }
 		return result;
 	}
 
-	/// One receive into a buffer, without waiting.
+	/// One receive without waiting.
 	///
-	/// @param buffer memory that holds at least `length` bytes
-	/// @param errOut where the `errno` value of a failure is written
 	/// @returns the byte count, 0 when the peer closed, -2 when nothing has
-	/// arrived or a signal interrupted it, -1 on failure
-	public int readSome(unsigned char* buffer, int length, int* errOut) { return btrcIpcRecv(self.descriptor, buffer, length, errOut); }
+	/// arrived or a signal interrupted it, -1 on failure (see `lastError`)
+	public int readSome(Span<uint8_t> buffer) {
+		var error = LocalSocketError();
+		int count = LocalSocketProvider.receive(self.descriptor, buffer, error);
+		if (count == -1) { self.lastError = error.code; }
+		return count;
+	}
 
-	/// One send from a buffer, without waiting.
+	/// One send without waiting.
 	///
-	/// @param buffer memory that holds at least `length` bytes
-	/// @param errOut where the `errno` value of a failure is written
 	/// @returns the bytes sent, -2 when the socket cannot take any now or a
-	/// signal interrupted it, -1 on failure
-	public int writeSome(const unsigned char* buffer, int length, int* errOut) { return btrcIpcSend(self.descriptor, buffer, length, errOut); }
+	/// signal interrupted it, -1 on failure (see `lastError`)
+	public int writeSome(Span<const uint8_t> data) {
+		var error = LocalSocketError();
+		int count = LocalSocketProvider.transmit(self.descriptor, data, error);
+		if (count == -1) { self.lastError = error.code; }
+		return count;
+	}
 
-	/* Native readiness, deadline expiry, and failure must stay distinct even
-	 * when the socket's own failure is ETIMEDOUT. */
-	private int waitReady(bool writing, long long deadline, int* errOut) {
+	// Readiness, deadline expiry, and failure stay distinct even when the
+	// socket's own failure is ETIMEDOUT.
+	private int waitReady(bool writing, long long deadline) {
 		if (!writing && self.descriptor < 0) {
-			if (errOut != NULL) { *errOut = EBADF; }
+			self.lastError = EBADF;
 			return -1;
 		}
 		int ready = 0;
 		while (true) {
 			long long now = MonotonicClock.milliseconds();
 			if (now < 0LL) {
-				if (errOut != NULL) { *errOut = EIO; }
+				self.lastError = EIO;
 				return -1;
 			}
 			if (now >= deadline) {
-				if (errOut != NULL) { *errOut = ETIMEDOUT; }
+				self.lastError = ETIMEDOUT;
 				return 0;
 			}
-			/* Recheck the absolute deadline after waking, before reading. */
+			// Recheck the absolute deadline after waking, before reading.
 			if (ready == 1) { return 1; }
-			long long remaining = deadline - now;
-			int waitMillis = remaining > 2147483647LL ? 2147483647 : (int)remaining;
-			int error = 0;
-			ready = btrcIpcPollOne(self.descriptor, writing ? 1 : 0, waitMillis, &error);
+			long long left = deadline - now;
+			int waitMillis = left > 2147483647LL ? 2147483647 : (int)left;
+			var error = LocalSocketError();
+			ready = LocalSocketProvider.pollOne(self.descriptor, writing, waitMillis, error);
 			if (ready == 1 && writing) { return 1; }
 			if (ready == -1) {
-				if (errOut != NULL) { *errOut = error; }
+				self.lastError = error.code;
 				return -1;
 			}
 		}
 		return -1;
 	}
 
-	/// Moves exactly `length` bytes in one direction before the deadline,
-	/// waiting whenever the socket is not ready.
+	/// Sends every byte of `data` before the deadline, waiting whenever the
+	/// socket is not ready.
 	///
-	/// @param buffer the bytes to send, or memory for `length` bytes to
-	/// receive
-	/// @param writing true to send, false to receive
-	/// @param deadline a `MonotonicClock` deadline
-	/// @param errOut where the `errno` value of a failure is written:
+	/// @returns whether every byte moved; otherwise `lastError` is
 	/// `ETIMEDOUT` when the deadline passed, `EIO` when the peer closed
-	/// @returns whether every byte moved
-	public bool transferRaw(unsigned char* buffer, int length, bool writing, long long deadline, int* errOut) {
-		int offset = 0;
-		while (offset < length) {
-			if (self.waitReady(writing, deadline, errOut) != 1) { return false; }
-			int count = writing ? self.writeSome(buffer + offset, length - offset, errOut) : self.readSome(buffer + offset, length - offset, errOut);
-			if (count > 0) { offset += count; }
-			else if (count == -2) { continue; }
-			else {
-				if (count == 0 && errOut != NULL) { *errOut = btrcIpcErrnoValue(6); }
+	public bool sendAll(Span<const uint8_t> data, long long deadline) {
+		size_t offset = (size_t)0;
+		while (offset < data.length) {
+			if (self.waitReady(true, deadline) != 1) { return false; }
+			int count = self.writeSome(data.sliceFrom(offset));
+			if (count > 0) { offset += (size_t)count; }
+			else if (count != -2) {
+				if (count == 0) { self.lastError = LocalSocketProvider.errnoValue(6); }
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Fills all of `buffer` before the deadline, waiting whenever nothing
+	/// has arrived.
+	///
+	/// @returns whether every byte arrived; otherwise `lastError` is
+	/// `ETIMEDOUT` when the deadline passed, `EIO` when the peer closed
+	public bool receiveAll(Span<uint8_t> buffer, long long deadline) {
+		size_t offset = (size_t)0;
+		while (offset < buffer.length) {
+			if (self.waitReady(false, deadline) != 1) { return false; }
+			int count = self.readSome(buffer.sliceFrom(offset));
+			if (count > 0) { offset += (size_t)count; }
+			else if (count != -2) {
+				if (count == 0) { self.lastError = LocalSocketProvider.errnoValue(6); }
 				return false;
 			}
 		}
@@ -1265,7 +1272,7 @@ class LocalChannelSocket {
 		if (self.descriptor < 0) { return; }
 		int descriptor = self.descriptor;
 		self.descriptor = -1;
-		btrcIpcClose(descriptor);
+		LocalSocketProvider.closeSocket(descriptor);
 	}
 
 	public void __del__() { self.close(); }

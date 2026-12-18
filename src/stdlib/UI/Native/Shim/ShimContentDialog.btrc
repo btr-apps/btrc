@@ -15,7 +15,7 @@ import Library.UI.Native.Shim.ShimWindow;
  * window's from the start, so its views route their events there, and they
  * take input only while the dialog shows. */
 class ShimContentDialog implements IContentDialog, IShimComposite, IShimWindowPart, IShimClosable {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private ShimWindow _window;
 	private int _id;
 	private string _title;
@@ -42,7 +42,7 @@ class ShimContentDialog implements IContentDialog, IShimComposite, IShimWindowPa
 		return dialog;
 	}
 
-	public ShimContentDialog(BtrcShimControl* control, ShimWindow window, int id, string title) {
+	public ShimContentDialog(BtrcShimControlRef control, ShimWindow window, int id, string title) {
 		self._control = control;
 		self._window = window;
 		self._id = id;
@@ -52,7 +52,7 @@ class ShimContentDialog implements IContentDialog, IShimComposite, IShimWindowPa
 
 	class void deliver(IContentDialogHandler handler, ContentDialogEvent event) { handler.contentDialogDismissed(event); }
 
-	private BtrcShimControl* control() { if (self._control == null || self._closing) { throw "The content dialog is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null || self._closing) { throw "The content dialog is closed"; } return self._control; }
 
 	public bool isAvailable() { return true; }
 
@@ -105,16 +105,16 @@ class ShimContentDialog implements IContentDialog, IShimComposite, IShimWindowPa
 
 	public int compositeId() { return self._id; }
 
-	public void compositeEvent(BtrcShimEvent* event) {
+	public void compositeEvent(BtrcShimEvent event) {
 		if (self._control == null || self._closing) { return; }
-		unsigned int type = event->type;
+		unsigned int type = event.type;
 		if (type == (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED) {
 			var content = self._content;
-			if (content != null) { content.resize((double)event->x, (double)event->y); }
+			if (content != null) { content.resize((double)event.x, (double)event.y); }
 		} else if (type == (unsigned int)BTRC_SHIM_EVENT_DIALOG_CLOSED && self._shown) {
 			var button = CONTENT_DIALOG_CLOSE;
-			if (event->data1 == (int)BTRC_SHIM_DIALOG_PRIMARY) { button = CONTENT_DIALOG_PRIMARY; }
-			else if (event->data1 == (int)BTRC_SHIM_DIALOG_SECONDARY) { button = CONTENT_DIALOG_SECONDARY; }
+			if (event.data1 == (int)BTRC_SHIM_DIALOG_PRIMARY) { button = CONTENT_DIALOG_PRIMARY; }
+			else if (event.data1 == (int)BTRC_SHIM_DIALOG_SECONDARY) { button = CONTENT_DIALOG_SECONDARY; }
 			self.hidden(button);
 		}
 	}

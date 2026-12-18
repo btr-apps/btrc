@@ -50,6 +50,7 @@ from src.compiler.python.ir.nodes import (
     IRVarDecl,
 )
 from src.compiler.python.lexer.lexer import LiteralDecoder
+from src.compiler.python.runtime import primitives
 from src.compiler.python.syntax.ast.generated import IntLiteral, TypeExpr
 
 from .span_helpers import SpanHelperRegistry
@@ -490,7 +491,15 @@ class CTypeLowerer:
 
         base = type_expr.base
         prefix = "const " if getattr(type_expr, "is_const", False) else ""
-        if base in {"__fn_ptr", "__realtime_fn_ptr"} and type_expr.generic_args:
+        primitive = (
+            primitives.c_spelling(type_expr, self.render)
+            if base in primitives.TYPES and not primitives.user_declared(base, self._analyzed)
+            else None
+        )
+        if primitive is not None:
+            # A runtime handle is one C word, so its T? collapses below.
+            c_type = primitive
+        elif base in {"__fn_ptr", "__realtime_fn_ptr"} and type_expr.generic_args:
             c_type = self._function_pointer_name(type_expr)
         elif base == "Atomic" and len(type_expr.generic_args) == 1:
             self._session.require_runtime_header("stdatomic.h")

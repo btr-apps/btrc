@@ -1,0 +1,413 @@
+//! JavaScript values held for btrc on the web. A `JSRef` owns one slot in the
+//! host's handle table and releases it when the last reference goes. Calls
+//! are built with `JSCall` and run on the page's main thread only: the
+//! table, like the DOM, belongs to the thread that instantiated the module.
+//!
+//!     var document = JSRef.global().require("document");
+//!     var row = document.call("createElement").text("tr").object();
+//!     row.call("setAttribute").text("role").text("row").run();
+//!     body.call("appendChild").ref(row).run();
+
+import ./JSHostImports.btrc;
+
+/// What `typeof` says about a value, with `null` counted as missing.
+enum JSType {
+	JS_MISSING = 0,
+	JS_BOOLEAN = 1,
+	JS_NUMBER = 2,
+	JS_TEXT = 3,
+	JS_OBJECT = 4,
+	JS_FUNCTION = 5,
+	JS_OTHER = 6
+};
+
+/// The element type of a typed array made over btrc bytes.
+enum JSViewKind {
+	JS_INT8 = 0,
+	JS_UINT8 = 1,
+	JS_INT16 = 2,
+	JS_UINT16 = 3,
+	JS_INT32 = 4,
+	JS_UINT32 = 5,
+	JS_FLOAT32 = 6,
+	JS_FLOAT64 = 7,
+	JS_UINT8_CLAMPED = 8
+};
+
+/// The bytes a text read starts with; longer text takes a second read.
+const int JS_TEXT_FIRST_READ = 256;
+
+/// A JavaScript value: an object, function, string, number or boolean the
+/// host keeps in its handle table while btrc refers to it.
+class JSRef {
+	private JSSlot _slot;
+	private bool _owned;
+
+	/// Adopts `slot`, which the host just handed out for this reference.
+	public JSRef(JSSlot slot) {
+		self._slot = slot;
+		self._owned = slot.id > 1;
+	}
+
+	/// Adopts a slot the host returned, or null when it holds no value.
+	public static JSRef? adopt(JSSlot slot) {
+		if (slot.id == 0) { return null; }
+		return JSRef(slot);
+	}
+
+	/// Points at a slot someone else owns, for the length of one delivery.
+	/// `JSHost` rebinds these instead of allocating one per event.
+	public static JSRef borrowed() {
+		JSSlot none = {0};
+		var value = JSRef(none);
+		value._owned = false;
+		return value;
+	}
+
+	/// `globalThis`.
+	public static JSRef global() {
+		JSSlot slot = {1};
+		return JSRef(slot);
+	}
+
+	/// A JavaScript number.
+	public static JSRef fromNumber(double value) { return JSRef(jsMakeNumber(value)); }
+
+	/// A JavaScript boolean.
+	public static JSRef fromFlag(bool value) { return JSRef(jsMakeBool(value)); }
+
+	/// A JavaScript string.
+	public static JSRef fromText(string value) { return JSRef(jsMakeString(value)); }
+
+	/// A new empty object, `{}`.
+	public static JSRef newObject() { return JSRef(jsMakeObject()); }
+
+	/// A new empty array, `[]`.
+	public static JSRef newArray() { return JSRef(jsMakeArray()); }
+
+	/// A typed array of `kind` holding a copy of `bytes`.
+	public static JSRef fromBytes(JSViewKind kind, Span<const unsigned char> bytes) {
+		return JSRef(jsMakeBytes((int)kind, bytes));
+	}
+
+	/// The slot, for the host imports of this package.
+	public JSSlot slot() { return self._slot; }
+
+	/// Takes another slot for the same value, which outlives this reference.
+	public JSRef retain() { return JSRef(jsRetain(self._slot)); }
+
+	/// Rebinds a borrowed reference; owned references refuse.
+	public void rebind(JSSlot slot) {
+		if (self._owned) { throw "JSRef.rebind: the reference owns its slot"; }
+		self._slot = slot;
+	}
+
+	public JSType type() { return (JSType)jsTypeOf(self._slot); }
+
+	/// Whether this is the same value as `other`, by `Object.is`.
+	public bool same(JSRef other) { return jsSame(self._slot, other._slot); }
+
+	public bool instanceOf(JSRef constructor) { return jsInstanceOf(self._slot, constructor._slot); }
+
+	/// The property `name`, or null when it is null or undefined.
+	public JSRef? get(string name) { return JSRef.adopt(jsGet(self._slot, name)); }
+
+	/// The property `name`, which must hold a value.
+	public JSRef require(string name) {
+		var value = self.get(name);
+		if (value == null) { throw f"JSRef.require: {name} is missing"; }
+		return value;
+	}
+
+	/// The element at `index`, or null.
+	public JSRef? at(int index) { return JSRef.adopt(jsGetIndex(self._slot, index)); }
+
+	/// The number in `name`, or NaN when it is missing or not a number.
+	public double number(string name) { return jsGetNumber(self._slot, name); }
+
+	/// The number at `index`, or NaN.
+	public double numberAt(int index) { return jsGetIndexNumber(self._slot, index); }
+
+	/// Whether `name` is truthy.
+	public bool flag(string name) { return jsGetBool(self._slot, name); }
+
+	/// `name` converted with `String()`, or null when it is null or undefined.
+	public string? text(string name) {
+		var buffer = Bytes.zeros(JS_TEXT_FIRST_READ);
+		int length = jsGetString(self._slot, name, buffer.asSpan());
+		if (length < 0) { return null; }
+		if (length > buffer.length) {
+			buffer = Bytes.zeros(length);
+			length = jsGetString(self._slot, name, buffer.asSpan());
+			if (length < 0) { return null; }
+		}
+		return Strings.fromSpan(buffer.asConstSpan().slice((size_t)0, (size_t)length));
+	}
+
+	/// Whether `name` holds anything but undefined.
+	public bool has(string name) { return jsHas(self._slot, name); }
+
+	/// Sets `name`; null stores JavaScript's `null`.
+	public void set(string name, JSRef? value) {
+		JSSlot none = {0};
+		jsSet(self._slot, name, value?.slot() ?? none);
+	}
+
+	public void setNumber(string name, double value) { jsSetNumber(self._slot, name, value); }
+
+	public void setFlag(string name, bool value) { jsSetBool(self._slot, name, value); }
+
+	public void setText(string name, string value) { jsSetString(self._slot, name, value); }
+
+	public void setAt(int index, JSRef? value) {
+		JSSlot none = {0};
+		jsSetIndex(self._slot, index, value?.slot() ?? none);
+	}
+
+	/// `delete this[name]`.
+	public void remove(string name) { jsDelete(self._slot, name); }
+
+	/// The value converted with `Number()`.
+	public double asNumber() { return jsToNumber(self._slot); }
+
+	/// Whether the value is truthy.
+	public bool asFlag() { return jsToBool(self._slot); }
+
+	/// The value converted with `String()`.
+	public string asText() {
+		var buffer = Bytes.zeros(JS_TEXT_FIRST_READ);
+		int length = jsToString(self._slot, buffer.asSpan());
+		if (length < 0) { return ""; }
+		if (length > buffer.length) {
+			buffer = Bytes.zeros(length);
+			length = jsToString(self._slot, buffer.asSpan());
+			if (length < 0) { return ""; }
+		}
+		return Strings.fromSpan(buffer.asConstSpan().slice((size_t)0, (size_t)length));
+	}
+
+	/// Starts a call of the method `name` on this value.
+	public JSCall call(string name) { return JSCall.begin(self, name, JS_CALL_METHOD); }
+
+	/// Starts a call of this value as a function, with `this` undefined.
+	public JSCall invoke() { return JSCall.begin(self, "", JS_CALL_FUNCTION); }
+
+	/// Starts `new` with this value as the constructor.
+	public JSCall construct() { return JSCall.begin(self, "", JS_CALL_CONSTRUCT); }
+
+	/// The byte length of an ArrayBuffer or view, or -1 for anything else.
+	public int byteLength() { return jsByteLength(self._slot); }
+
+	/// Copies bytes from this ArrayBuffer or view, starting `offset` bytes
+	/// in, into `destination`. Returns how many it copied.
+	public int readBytes(double offset, Span<unsigned char> destination) {
+		return jsReadBytes(self._slot, offset, destination);
+	}
+
+	/// Copies `source` into this ArrayBuffer or view at `offset`. Returns
+	/// how many bytes fit.
+	public int writeBytes(double offset, Span<const unsigned char> source) {
+		return jsWriteBytes(self._slot, offset, source);
+	}
+
+	/// Copies the whole ArrayBuffer or view into new bytes.
+	public Bytes readAll() {
+		int length = self.byteLength();
+		if (length <= 0) { return Bytes.zeros(0); }
+		var bytes = Bytes.zeros(length);
+		int copied = self.readBytes(0.0, bytes.asSpan());
+		return copied == length ? bytes : bytes.slice(0, copied);
+	}
+
+	public void __del__() {
+		if (self._owned) { jsRelease(self._slot); }
+	}
+}
+
+/// How a `JSCall` runs.
+enum JSCallMode {
+	JS_CALL_METHOD = 0,
+	JS_CALL_FUNCTION = 1,
+	JS_CALL_CONSTRUCT = 2
+};
+
+/// How many calls can be half built at once. Calls are built in arguments of
+/// other calls, so this is the nesting depth, which stays small.
+const int JS_CALL_POOL = 64;
+
+/// One call being built: its target, method and the host's argument mark.
+/// Arguments go to the host as they are added, and `run`, `tryRun`, `value`,
+/// `tryValue`, `object`, `asNumber`, `asFlag` and `asText` make the call. Builders come from a fixed
+/// pool, so a call allocates nothing once the pool is warm.
+class JSCall {
+	private JSRef? _target;
+	private string _name = "";
+	private int _mark;
+	private JSCallMode _mode;
+
+	private class Vector<JSCall>? _pool = null;
+	private class int _next = 0;
+
+	public JSCall() {}
+
+	/// A builder from the pool, aimed at `target`.
+	public static JSCall begin(JSRef target, string name, JSCallMode mode) {
+		var pool = JSCall._pool;
+		if (pool == null) {
+			pool = [];
+			JSCall._pool = pool;
+		}
+		if (pool.length < JS_CALL_POOL) { pool.push(JSCall()); }
+		var call = pool.get(JSCall._next % pool.length);
+		JSCall._next = (JSCall._next + 1) % JS_CALL_POOL;
+		call._target = target;
+		call._name = name;
+		call._mode = mode;
+		call._mark = jsArgMark();
+		return call;
+	}
+
+	/// Adds a value argument; null passes JavaScript's `null`.
+	public JSCall ref(JSRef? value) {
+		JSSlot none = {0};
+		jsArgRef(value?.slot() ?? none);
+		return self;
+	}
+
+	/// Adds `undefined`, for optional parameters before a given one.
+	public JSCall undefined() {
+		jsArgUndefined();
+		return self;
+	}
+
+	public JSCall number(double value) {
+		jsArgNumber(value);
+		return self;
+	}
+
+	public JSCall integer(long value) {
+		jsArgNumber((double)value);
+		return self;
+	}
+
+	public JSCall flag(bool value) {
+		jsArgBool(value);
+		return self;
+	}
+
+	public JSCall text(string value) {
+		jsArgString(value);
+		return self;
+	}
+
+	/// Adds a typed array over `bytes` without copying. The host may read it
+	/// only during the call, so pass it only to methods that copy, such as
+	/// `GPUQueue.writeBuffer` or `TypedArray.set`.
+	public JSCall view(JSViewKind kind, Span<const unsigned char> bytes) {
+		jsArgView((int)kind, bytes);
+		return self;
+	}
+
+	/// Adds a typed array holding a copy of `bytes`, for methods that keep it.
+	public JSCall copy(JSViewKind kind, Span<const unsigned char> bytes) {
+		jsArgCopy((int)kind, bytes);
+		return self;
+	}
+
+	private JSRef take() {
+		var target = self._target;
+		if (target == null) { throw "JSCall: the call was already made"; }
+		self._target = null;
+		return target;
+	}
+
+	private JSSlot make() {
+		var target = self.take();
+		if (self._mode == JS_CALL_CONSTRUCT) { return jsNew(target.slot(), self._mark); }
+		if (self._mode == JS_CALL_FUNCTION) { return jsInvoke(target.slot(), self._mark); }
+		return jsCall(target.slot(), self._name, self._mark);
+	}
+
+	private void check() {
+		if (!jsFailed()) { return; }
+		var error = JSRef.adopt(jsTakeError());
+		string what = self._mode == JS_CALL_METHOD ? self._name : (self._mode == JS_CALL_CONSTRUCT ? "new" : "call");
+		throw f"{what}: {JSHostError.describe(error)}";
+	}
+
+	/// Makes the call and drops its result. Throws what JavaScript threw.
+	public void run() {
+		var result = JSRef.adopt(self.make());
+		self.check();
+	}
+
+	/// Makes the call and reports whether it returned without throwing; the
+	/// error is dropped.
+	public bool tryRun() {
+		var result = JSRef.adopt(self.make());
+		if (!jsFailed()) { return true; }
+		var error = JSRef.adopt(jsTakeError());
+		return false;
+	}
+
+	/// Makes the call and returns its result, or null for null or undefined.
+	public JSRef? value() {
+		var result = JSRef.adopt(self.make());
+		self.check();
+		return result;
+	}
+
+	/// Makes the call and returns its result, which must be a value.
+	public JSRef object() {
+		string name = self._name;
+		var result = self.value();
+		if (result == null) { throw f"{name}: returned nothing"; }
+		return result;
+	}
+
+	/// Makes the call and returns its result, or null when it threw.
+	public JSRef? tryValue() {
+		var result = JSRef.adopt(self.make());
+		if (!jsFailed()) { return result; }
+		var error = JSRef.adopt(jsTakeError());
+		return null;
+	}
+
+	/// Makes the method call and returns its result as a number, NaN for null
+	/// or undefined.
+	public double asNumber() {
+		if (self._mode != JS_CALL_METHOD) { return self.value()?.asNumber() ?? (double)NAN; }
+		var target = self.take();
+		double result = jsCallNumber(target.slot(), self._name, self._mark);
+		self.check();
+		return result;
+	}
+
+	/// Makes the method call and returns whether its result is truthy.
+	public bool asFlag() {
+		if (self._mode != JS_CALL_METHOD) { return self.value()?.asFlag() ?? false; }
+		var target = self.take();
+		bool result = jsCallBool(target.slot(), self._name, self._mark);
+		self.check();
+		return result;
+	}
+
+	/// Makes the call and returns its result as text, or null.
+	public string? asText() { return self.value()?.asText(); }
+}
+
+/// Text for a value JavaScript threw.
+class JSHostError {
+	/// `name: message` for an Error, `String(value)` for anything else.
+	public static string describe(JSRef? error) {
+		if (error == null) { return "threw null"; }
+		var name = error.text("name");
+		var message = error.text("message");
+		if (message == null) { return error.asText(); }
+		if (name == null) { return message; }
+		return f"{name}: {message}";
+	}
+
+	/// The `name` of a thrown DOMException or Error, such as "NotAllowedError".
+	public static string name(JSRef? error) { return error?.text("name") ?? ""; }
+}

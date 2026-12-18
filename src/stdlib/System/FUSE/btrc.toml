@@ -7,6 +7,9 @@ exports = ["FUSE", "IUserspaceFileSystem", "Userspace", "UserspaceForwarding", "
 [dependencies]
 Core = { path = "../../Core" }
 Net_Sockets = { path = "../../Net/Sockets" }
+Crypto_Primitives = { path = "../../Crypto/Primitives" }
+System_FileSystem = { path = "../FileSystem" }
+System_Process = { path = "../Process" }
 
 [[package.providers]]
 module = "Userspace"
@@ -15,8 +18,13 @@ os = ["linux"]
 
 [[package.providers]]
 module = "Userspace"
+implementation = "MacOS.UserspaceProvider"
+os = ["macos"]
+
+[[package.providers]]
+module = "Userspace"
 implementation = "Native.UserspaceProvider"
-os = ["macos", "windows"]
+os = ["windows"]
 
 [[package.providers]]
 module = "Userspace"
@@ -41,32 +49,59 @@ os = ["linux", "macos", "windows", "ios", "android"]
 
 [[native.bindings]]
 module = "Linux.LinuxUserspace"
-header = "Linux/Fuse.h"
+header = "Linux/FuseDevice.h"
 language = "c"
 standard = "c11"
 symbols = [
-	"BtrcFuseAttributes", "btrcFuseBufferSize", "btrcFuseOpenDevice", "btrcFuseMount", "btrcFuseUnmount", "btrcFuseReceive",
-	"btrcFuseOpcode", "btrcFuseUnique", "btrcFuseNode", "btrcFuseUser", "btrcFuseGroup", "btrcFuseProcess",
-	"btrcFuseName", "btrcFuseNameAfter", "btrcFusePayload", "btrcFusePayloadLength", "btrcFuseField",
-	"btrcFuseSizeMakeDirectory", "btrcFuseSizeMakeNode", "btrcFuseSizeCreate", "btrcFuseSizeRename", "btrcFuseSizeRenameFlags",
-	"btrcFuseSizeLink", "btrcFuseSizeWrite", "btrcFuseSizeSetAttribute", "btrcFuseSizeGetAttribute",
-	"btrcFuseForgetNode", "btrcFuseForgetCount", "btrcFuseSeekTarget",
-	"btrcFuseAnswerError", "btrcFuseAnswerData", "btrcFuseAnswerHandshake", "btrcFuseAnswerEntry", "btrcFuseAnswerAttributes",
-	"btrcFuseAnswerOpen", "btrcFuseAnswerCreate", "btrcFuseAnswerWritten", "btrcFuseAnswerStatistics", "btrcFuseAnswerSize", "btrcFuseAnswerOffset",
-	"btrcFuseListAdd", "btrcFuseListAddEntry", "btrcFuseForgetName", "btrcFuseForgetContents", "btrcFuseBackingOpen", "btrcFuseBackingClose",
+	"open", "close", "read", "write", "access", "umount2", "getuid", "getgid",
+	"btrcFuseMountWithOptions", "btrcFuseBackingOpen", "btrcFuseBackingClose",
+	"O_RDWR", "O_CLOEXEC", "F_OK", "MS_NOSUID", "MS_NODEV", "MNT_DETACH", "SEEK_HOLE", "SEEK_DATA",
+	"EINTR", "EAGAIN", "ENOENT", "ENOTCONN", "EPROTO",
+	"FUSE_KERNEL_VERSION", "FUSE_KERNEL_MINOR_VERSION", "FUSE_COMPAT_SETXATTR_IN_SIZE",
+	"FUSE_INIT_EXT", "FUSE_ASYNC_READ", "FUSE_BIG_WRITES", "FUSE_ATOMIC_O_TRUNC", "FUSE_AUTO_INVAL_DATA", "FUSE_PARALLEL_DIROPS",
+	"FUSE_MAX_PAGES", "FUSE_CACHE_SYMLINKS", "FUSE_DO_READDIRPLUS", "FUSE_READDIRPLUS_AUTO", "FUSE_SETXATTR_EXT", "FUSE_PASSTHROUGH",
+	"FOPEN_KEEP_CACHE", "FOPEN_PASSTHROUGH", "FUSE_NOTIFY_INVAL_ENTRY", "FUSE_NOTIFY_INVAL_INODE",
 	"FUSE_LOOKUP", "FUSE_FORGET", "FUSE_GETATTR", "FUSE_SETATTR", "FUSE_READLINK", "FUSE_SYMLINK", "FUSE_MKDIR", "FUSE_UNLINK", "FUSE_RMDIR",
 	"FUSE_RENAME", "FUSE_LINK", "FUSE_OPEN", "FUSE_READ", "FUSE_WRITE", "FUSE_STATFS", "FUSE_RELEASE", "FUSE_FSYNC", "FUSE_SETXATTR",
 	"FUSE_GETXATTR", "FUSE_LISTXATTR", "FUSE_REMOVEXATTR", "FUSE_FLUSH", "FUSE_INIT", "FUSE_OPENDIR", "FUSE_READDIR", "FUSE_RELEASEDIR",
 	"FUSE_FSYNCDIR", "FUSE_CREATE", "FUSE_INTERRUPT", "FUSE_DESTROY", "FUSE_BATCH_FORGET", "FUSE_FALLOCATE", "FUSE_READDIRPLUS",
 	"FUSE_RENAME2", "FUSE_LSEEK",
-	"FATTR_MODE", "FATTR_UID", "FATTR_GID", "FATTR_SIZE", "FATTR_ATIME", "FATTR_MTIME", "FATTR_FH", "FATTR_ATIME_NOW", "FATTR_MTIME_NOW",
-	"ENOTCONN"
+	"FATTR_MODE", "FATTR_UID", "FATTR_GID", "FATTR_SIZE", "FATTR_ATIME", "FATTR_MTIME", "FATTR_FH", "FATTR_ATIME_NOW", "FATTR_MTIME_NOW"
 ]
-read-only-borrows = [
-	"btrcFuseMount.directory", "btrcFuseMount.name", "btrcFuseUnmount.directory",
-	"btrcFuseListAdd.name", "btrcFuseListAddEntry.name", "btrcFuseForgetName.name"
+text-parameters = [
+	"open.__file", "access.__name", "umount2.__special_file",
+	"btrcFuseMountWithOptions.source", "btrcFuseMountWithOptions.directory", "btrcFuseMountWithOptions.type", "btrcFuseMountWithOptions.options"
 ]
+byte-span-parameters = ["read.__buf:__nbytes", "write.__buf:__n"]
 os = ["linux"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.read]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.write]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.access]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.btrcFuseMountWithOptions]
+success = "zero"
+error = "errno"
+failure = "throw"
 
 [[native.bindings]]
 module = "UserspaceForwarding"
@@ -95,7 +130,7 @@ module = "Native.UserspaceProvider"
 header = "Native/Requests.h"
 language = "c"
 standard = "c11"
-os = ["macos", "windows"]
+os = ["windows"]
 symbols = [
     "BtrcFSHost", "BtrcFSAttributes", "BtrcFSRequest", "BtrcFSReply",
     "BTRC_FS_LOOKUP", "BTRC_FS_FORGET", "BTRC_FS_ATTRIBUTES", "BTRC_FS_OPEN",
@@ -124,7 +159,7 @@ path = "Native/Host.c"
 language = "c"
 standard = "c11"
 modules = ["Native.UserspaceProvider"]
-os = ["macos", "windows"]
+os = ["windows"]
 
 [[native.sources]]
 path = "Windows/ProjectedFS.c"
@@ -143,14 +178,22 @@ name = "ole32"
 modules = ["Native.UserspaceProvider"]
 os = ["windows"]
 
+[[native.bindings]]
+module = "MacOS.FSKitUserspace"
+header = "MacOS/FSKitModule.h"
+language = "c"
+standard = "c11"
+os = ["macos"]
+symbols = ["btrcFSKitFeatures", "getuid", "getgid", "ENOENT", "EINVAL", "ERANGE", "EOVERFLOW", "ENOTCONN"]
+
 [[native.sources]]
-path = "MacOS/FSKitHost.m"
+path = "MacOS/FSKitModule.m"
 language = "objective-c"
 standard = "c11"
-modules = ["Native.UserspaceProvider"]
+modules = ["MacOS.FSKitUserspace"]
 os = ["macos"]
 
 [[native.frameworks]]
 name = "Foundation"
-modules = ["Native.UserspaceProvider"]
+modules = ["MacOS.FSKitUserspace"]
 os = ["macos"]

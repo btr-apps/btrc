@@ -1632,7 +1632,10 @@ class CompilerPipeline {
 			SemanticAnalyzer analyzer = SemanticAnalyzer(sourceRuntimeSymbols, self.macroRules(), packages.linkPlan.target.row());
 			analyzer.configureSdkDirectory(self.stdlib.directory());
 			analyzer.configureUnsafe(options.unsafeEnabled);
-			if (options.bootstrapRuntime) { analyzer.useBootstrapRuntimeImports(options.runtimeImports); }
+			if (options.bootstrapRuntime) {
+				analyzer.useBootstrapRuntimeImports(options.runtimeImports);
+				analyzer.configureRuntimeProvider(resolved.rootSourcePath.isEmpty() ? sourcePath : resolved.rootSourcePath);
+			}
 			analyzer.configureNativeDeclarations(nativeDeclarations, generatedBindingOwners);
 			analyzer.configureVisibleTypeParameters(visibleTypeParameters);
 			analyzer.configureUnmodeledIncludes(program, resolved.stdlibLineCount, resolved.userLines);
@@ -1902,7 +1905,7 @@ class CompilerPipeline {
 			}
 		}
 		if (options.bootstrapRuntime) {
-			string failure = BootstrapProvider.prepare(module, options.runtimeImports);
+			string failure = BootstrapProvider.prepare(module, options.runtimeImports, runtimeHelpers, analyzed.runtimePrimitives);
 			if (!failure.isEmpty()) { return self.failure("error: " + failure); }
 		}
 		/* The surviving code may name only hosted names its row declares. An

@@ -1,0 +1,256 @@
+//! The app driver's way into the page. `window.__btrcDriver.send(request)`
+//! hands a JSON request to the program and returns its JSON reply, and the
+//! driver's injected pointer, scroll, pinch, touch and key input is queued
+//! as `WebDocument` events on the element under the point, as the browser
+//! would have delivered it.
+
+import Library.Interop.Web.JSRef;
+import Library.Interop.Web.JSHost;
+import Library.UI.Native.Web.DomElement;
+import Library.UI.Native.Web.WebDocument;
+import Library.UI.Native.Web.WebDomIds;
+import Library.UI.Native.Web.WebKeys;
+import Library.UI.Native.Web.WebTelemetry;
+
+/// Answers the driver's JSON requests.
+interface IWebDriverHandler {
+	string handleDriverRequest(string requestJson);
+}
+
+/// `window.__btrcDriver` and the driver's input.
+class WebAutomation implements IJSReceiver {
+	private class WebAutomation? _shared = null;
+
+	private IWebDriverHandler? _handler = null;
+	private JSRef? _driver = null;
+	private int _channel = 0;
+
+	private WebAutomation() {}
+
+	public static WebAutomation shared() {
+		var automation = WebAutomation._shared;
+		if (automation == null) {
+			automation = WebAutomation();
+			WebAutomation._shared = automation;
+		}
+		return automation;
+	}
+
+	public bool isRunning() { return self._handler != null; }
+
+	/// Installs `window.__btrcDriver` with requests going to `handler`.
+	/// False outside a page.
+	public bool start(IWebDriverHandler handler) {
+		if (handler == null) { return false; }
+		var window = JSRef.global();
+		if (!WebDocument.available()) { return false; }
+		self._handler = handler;
+		if (self._driver != null) { return true; }
+		/* The callback cannot return a value, so `send` reads the reply the
+		 * program leaves on the driver object. */
+		self._channel = JSHost.open(self);
+		var driver = JSRef.newObject();
+		var maker = window.require("Function").construct().text("deliver").text("driver").text(
+			"return function(request) {" +
+			" var text = typeof request === \"string\" ? request : JSON.stringify(request);" +
+			" driver.reply = undefined; deliver(text);" +
+			" var reply = driver.reply; driver.reply = undefined;" +
+			" return typeof reply === \"string\" ? reply : JSON.stringify({ok: false, error: \"empty response\"}); };").object();
+		driver.set("send", maker.invoke().ref(JSHost.callback(self._channel)).ref(driver).object());
+		window.set("__btrcDriver", driver);
+		self._driver = driver;
+		return true;
+	}
+
+	/// Removes `window.__btrcDriver`.
+	public void stop() {
+		self._handler = null;
+		if (self._driver == null) { return; }
+		self._driver = null;
+		JSRef.global().remove("__btrcDriver");
+		JSHost.close(self._channel);
+		self._channel = 0;
+	}
+
+	public int receive(JSRef value, JSDeliveryKind kind, double number) {
+		var driver = self._driver;
+		if (driver == null) { return JS_HANDLED; }
+		var request = value.at(0);
+		string text = request != null ? request.asText() : "";
+		driver.setText("reply", self.send(text));
+		return JS_HANDLED;
+	}
+
+	/// Runs one request and returns the reply.
+	public string send(string requestJson) {
+		var handler = self._handler;
+		if (handler == null) { return "{\"ok\":false,\"error\":\"web app driver is not running\"}"; }
+		if (requestJson == null || requestJson.isEmpty()) { return "{\"ok\":false,\"error\":\"empty web driver request\"}"; }
+		string reply = handler.handleDriverRequest(requestJson);
+		return reply == null ? "{\"ok\":false,\"error\":\"no response from web driver\"}" : reply;
+	}
+
+	/* Windows in the order the page made them. */
+	private static Vector<int> windows() { return WebDocument.shared().ids(BTRC_WEB_DOM_ELEMENT_WINDOW); }
+
+	/// The window at `index`, the first window for an index past the end,
+	/// or 0 without windows.
+	public static int window(int index) {
+		var windows = WebAutomation.windows();
+		if (windows.isEmpty()) { return 0; }
+		return index >= 0 && index < windows.length ? windows.get(index) : windows.get(0);
+	}
+
+	/// The element under (`x`, `y`) in window `index`: the last painted
+	/// visible element with an area that holds the point, or the window.
+	public static int target(int index, double x, double y) {
+		int root = WebAutomation.window(index);
+		if (root == 0) { return 0; }
+		var window = DomElement.find(root);
+		if (window == null || !window.isVisible()) { return root; }
+		int hit = WebAutomation.hit(window, window.x(), window.y(), x, y);
+		return hit != 0 ? hit : root;
+	}
+
+	/* Children in reverse paint order; a child's own point comes after its
+	 * children. Positions add up from the parent's origin. */
+	private static int hit(DomElement parent, double left, double top, double x, double y) {
+		var children = parent.childIds();
+		for (int index = children.length - 1; index >= 0; index--) {
+			var child = DomElement.find(children.get(index));
+			if (child == null || !child.isVisible()) { continue; }
+			double childLeft = left + child.x();
+			double childTop = top + child.y();
+			int inner = WebAutomation.hit(child, childLeft, childTop, x, y);
+			if (inner != 0) { return inner; }
+			if (child.width() > 0.0 && child.height() > 0.0 && x >= childLeft && x <= childLeft + child.width() &&
+				y >= childTop && y <= childTop + child.height()) {
+				return child.id();
+			}
+		}
+		return 0;
+	}
+
+	/// A pointer move, press (`action` 1) or release (2). Button 2 is the
+	/// secondary button and 3 the middle one. A release over an enabled
+	/// button or switch also clicks it.
+	public static bool pointer(int index, int action, int button, double x, double y, int clicks, int modifiers) {
+		int target = WebAutomation.target(index, x, y);
+		if (target == 0) { return false; }
+		int domButton = button == 2 ? 2 : (button == 3 ? 1 : 0);
+		int kind = action == 1 ? BTRC_WEB_DOM_EVENT_POINTER_DOWN : (action == 2 ? BTRC_WEB_DOM_EVENT_POINTER_UP : BTRC_WEB_DOM_EVENT_POINTER_MOVE);
+		var document = WebDocument.shared();
+		bool queued = document.push(kind, target, x, y, 0.0, 0.0, domButton, 0, modifiers, (double)clicks, clicks, "");
+		if (action == 2) {
+			var element = DomElement.find(target);
+			if (element != null && element.isEnabled() &&
+				(element.kind() == BTRC_WEB_DOM_ELEMENT_BUTTON || element.kind() == BTRC_WEB_DOM_ELEMENT_SWITCH)) {
+				document.push(BTRC_WEB_DOM_EVENT_CLICK, target, x, y, 0.0, 0.0, domButton, 0, modifiers, (double)clicks, clicks, "");
+			}
+		}
+		return queued;
+	}
+
+	public static bool scroll(int index, double x, double y, double deltaX, double deltaY, bool precise, int modifiers) {
+		int target = WebAutomation.target(index, x, y);
+		if (target == 0) { return false; }
+		return WebDocument.shared().push(BTRC_WEB_DOM_EVENT_WHEEL, target, x, y, deltaX, deltaY, 0, 0, modifiers, 0.0, precise ? 1 : 0, "");
+	}
+
+	public static bool magnify(int index, double x, double y, double amount, int phase, int modifiers) {
+		int target = WebAutomation.target(index, x, y);
+		if (target == 0) { return false; }
+		return WebDocument.shared().push(BTRC_WEB_DOM_EVENT_MAGNIFY, target, x, y, 0.0, 0.0, 0, 0, modifiers, amount, phase, "");
+	}
+
+	/// Two contacts at normalized positions on a surface of `width` by
+	/// `height`, 100 by 100 when not given.
+	public static bool touch(int index, double x, double y, int phase, long long first, double firstX, double firstY,
+		long long second, double secondX, double secondY, double width, double height, int modifiers, double timestamp) {
+		int target = WebAutomation.target(index, x, y);
+		if (target == 0) { return false; }
+		double surfaceWidth = width > 0.0 ? width : 100.0;
+		double surfaceHeight = height > 0.0 ? height : 100.0;
+		var packed = StringBuilder();
+		WebAutomation.contact(packed, first, phase, firstX * surfaceWidth, firstY * surfaceHeight);
+		WebAutomation.contact(packed, second, phase, secondX * surfaceWidth, secondY * surfaceHeight);
+		return WebDocument.shared().push(BTRC_WEB_DOM_EVENT_TOUCH, target, surfaceWidth, surfaceHeight, 0.0, 0.0, 0, 0, modifiers,
+			timestamp, phase, packed.toString());
+	}
+
+	private static void contact(StringBuilder text, long long identifier, int phase, double x, double y) {
+		if (!text.isEmpty()) { text.append(";"); }
+		text.append(f"{identifier},{phase},{WebNumbers.fixed(x, 3)},{WebNumbers.fixed(y, 3)}");
+	}
+
+	/// A key press and release on window `index`, the press carrying `text`.
+	public static bool key(int index, string keyName, int modifiers, string text) {
+		int window = WebAutomation.window(index);
+		if (window == 0) { return false; }
+		int code = WebKeys.fromDriver(keyName ?? "", text ?? "");
+		var document = WebDocument.shared();
+		bool down = document.push(BTRC_WEB_DOM_EVENT_KEY_DOWN, window, 0.0, 0.0, 0.0, 0.0, 0, code, modifiers, 0.0, 0, text ?? "");
+		return document.push(BTRC_WEB_DOM_EVENT_KEY_UP, window, 0.0, 0.0, 0.0, 0.0, 0, code, modifiers, 0.0, 0, "") && down;
+	}
+
+	/// The driver's name for an element kind.
+	public static string kindName(int kind) {
+		if (kind == BTRC_WEB_DOM_ELEMENT_WINDOW) { return "window"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_CONTAINER) { return "container"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_BUTTON) { return "button"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_LABEL) { return "label"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_TEXT_INPUT) { return "text_field"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_CANVAS) { return "gpu_canvas"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_IMAGE) { return "image"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_PROGRESS) { return "progress"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_METER) { return "level"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_SLIDER) { return "slider"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_SELECT) { return "select"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_IFRAME) { return "webview"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_SWITCH) { return "switch"; }
+		if (kind == BTRC_WEB_DOM_ELEMENT_SEGMENTED) { return "segmented"; }
+		return "view";
+	}
+
+	/// Every window with its views in paint order, as a JSON array. View
+	/// frames are in the window's content coordinates.
+	public static string inspect() {
+		var json = StringBuilder();
+		json.append("[");
+		int index = 0;
+		for root in WebAutomation.windows() {
+			var window = DomElement.find(root);
+			if (window == null) { continue; }
+			if (index != 0) { json.append(","); }
+			json.append(f"{{\"index\":{index},\"id\":{root},\"title\":{WebNumbers.quoted(window.text())},\"visible\":{window.isVisible() ? "true" : "false"},\"frame\":");
+			WebAutomation.frame(json, window.x(), window.y(), window.width(), window.height());
+			json.append(",\"views\":[");
+			bool first = true;
+			for child in window.childIds() { first = WebAutomation.views(json, child, 0.0, 0.0, first); }
+			json.append("]}");
+			index++;
+		}
+		json.append("]");
+		return json.toString();
+	}
+
+	/* One view and then its children, each child at its parent's origin. */
+	private static bool views(StringBuilder json, int id, double left, double top, bool first) {
+		var element = DomElement.find(id);
+		if (element == null) { return first; }
+		if (!first) { json.append(","); }
+		var node = element.node();
+		var labelled = node.get("btrcLabelTarget") ?? node;
+		string label = labelled.call("getAttribute").text("aria-label").asText() ?? "";
+		json.append(f"{{\"id\":{id},\"kind\":{WebNumbers.quoted(WebAutomation.kindName(element.kind()))},\"title\":{WebNumbers.quoted(element.text())},");
+		json.append(f"\"accessibilityLabel\":{WebNumbers.quoted(label)},\"visible\":{element.isVisible() ? "true" : "false"},\"enabled\":{element.isEnabled() ? "true" : "false"},\"frame\":");
+		WebAutomation.frame(json, left + element.x(), top + element.y(), element.width(), element.height());
+		json.append("}");
+		for child in element.childIds() { WebAutomation.views(json, child, left + element.x(), top + element.y(), false); }
+		return false;
+	}
+
+	private static void frame(StringBuilder json, double x, double y, double width, double height) {
+		json.append(f"{{\"x\":{WebNumbers.fixed(x, 2)},\"y\":{WebNumbers.fixed(y, 2)},\"w\":{WebNumbers.fixed(width, 2)},\"h\":{WebNumbers.fixed(height, 2)}}}");
+	}
+}

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — supplies the POSIX <sys/file.h> flock interface MinGW lacks. */
 #pragma once
 
 #include <errno.h>

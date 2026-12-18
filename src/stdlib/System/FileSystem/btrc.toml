@@ -7,6 +7,8 @@ exports = ["ApplicationDirectories", "ChangeJournal", "ColumnTable", "DirectoryE
 [dependencies]
 Concurrency = { path = "../Concurrency" }
 Core = { path = "../../Core" }
+interop_java = { path = "../../Interop/Java" }
+interop_web = { path = "../../Interop/Web" }
 Platform = { path = "../Platform" }
 
 # Emscripten's libc gives the Web the POSIX stream and descriptor calls this
@@ -110,30 +112,327 @@ standard = "c11"
 modules = ["MappedFile"]
 
 # A table file with one writer, locked with flock on Unix and a sharing mode
-# on Windows, and readers that follow its atomic rewrites.
-[[native.bindings]]
+# on Windows, and readers that follow its atomic rewrites. The table is btrc;
+# the providers open, lock, size, rename and map its file.
+[[package.providers]]
 module = "ColumnTable"
-header = "ColumnTable.h"
+implementation = "Unix.ColumnTableFiles"
+os = ["android", "ios", "linux", "macos", "web"]
+
+[[package.providers]]
+module = "ColumnTable"
+implementation = "Windows.ColumnTableFiles"
+os = ["windows"]
+
+[[native.bindings]]
+module = "Unix.ColumnTableFiles"
+header = "Unix/ColumnTableFiles.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcColumnTableRef", "btrcColumnTableLastError", "btrcColumnTableSystemError", "btrcColumnTableCreate", "btrcColumnTableOpen", "btrcColumnTableRetain", "btrcColumnTableClose", "btrcColumnTableRows", "btrcColumnTableCapacity", "btrcColumnTableGeneration", "btrcColumnTableBlobBytes", "btrcColumnTableColumnCount", "btrcColumnTableColumnIndex", "btrcColumnTableColumnType", "btrcColumnTableIsWritable", "btrcColumnTableGetInteger", "btrcColumnTableSetInteger", "btrcColumnTableGetReal", "btrcColumnTableSetReal", "btrcColumnTableStringLength", "btrcColumnTableCopyString", "btrcColumnTableReadString", "btrcColumnTableStringEquals", "btrcColumnTableSetString", "btrcColumnTableAppendRow", "btrcColumnTableTruncate", "btrcColumnTableCommit", "btrcColumnTableFlush", "btrcColumnTableCompact", "btrcColumnTableRefresh"]
-owned-results = ["btrcColumnTableCreate", "btrcColumnTableOpen"]
-borrowed-parameters = ["btrcColumnTableRows.table", "btrcColumnTableCapacity.table", "btrcColumnTableGeneration.table", "btrcColumnTableBlobBytes.table", "btrcColumnTableColumnCount.table", "btrcColumnTableColumnIndex.table", "btrcColumnTableColumnType.table", "btrcColumnTableIsWritable.table", "btrcColumnTableGetInteger.table", "btrcColumnTableSetInteger.table", "btrcColumnTableGetReal.table", "btrcColumnTableSetReal.table", "btrcColumnTableStringLength.table", "btrcColumnTableCopyString.table", "btrcColumnTableReadString.table", "btrcColumnTableStringEquals.table", "btrcColumnTableSetString.table", "btrcColumnTableAppendRow.table", "btrcColumnTableTruncate.table", "btrcColumnTableCommit.table", "btrcColumnTableFlush.table", "btrcColumnTableCompact.table", "btrcColumnTableRefresh.table"]
-read-only-borrows = ["btrcColumnTableCreate.path", "btrcColumnTableCreate.schema", "btrcColumnTableOpen.path", "btrcColumnTableOpen.schema", "btrcColumnTableColumnIndex.name", "btrcColumnTableStringEquals.text", "btrcColumnTableSetString.text"]
-os = ["android", "ios", "linux", "macos", "web", "windows"]
+symbols = [
+	"open", "flock", "ftruncate", "fstat", "rename", "unlink", "close",
+	"O_RDWR", "O_RDONLY", "O_CLOEXEC", "O_CREAT", "O_EXCL", "LOCK_EX", "LOCK_NB", "ENOENT", "EWOULDBLOCK",
+	"BtrcMappedRegionRef", "btrcMappedRegionMap", "btrcMappedRegionLastError", "btrcMappedRegionRetain", "btrcMappedRegionRelease",
+	"btrcMappedRegionRead", "btrcMappedRegionWrite", "btrcMappedRegionLoad32", "btrcMappedRegionLoad64",
+	"btrcMappedRegionStore32", "btrcMappedRegionStore64", "btrcMappedRegionFlush", "BTRC_MAPPED_RELEASE", "BTRC_MAPPED_SEQUENTIAL",
+]
+text-parameters = ["open.__file", "rename.__old", "rename.__new", "unlink.__name"]
+output-parameters = ["fstat.__buf"]
+owned-results = ["btrcMappedRegionMap"]
+borrowed-parameters = [
+	"btrcMappedRegionRead.region", "btrcMappedRegionWrite.region", "btrcMappedRegionLoad32.region", "btrcMappedRegionLoad64.region",
+	"btrcMappedRegionStore32.region", "btrcMappedRegionStore64.region", "btrcMappedRegionFlush.region",
+]
+byte-span-parameters = ["btrcMappedRegionRead.destination:bytes", "btrcMappedRegionWrite.source:bytes"]
+os = ["linux"]
 
 # Reference-counted, so that a cell access costs a retain and a release,
 # not the lock a unique resource takes around every call.
-[native.bindings.resources.BtrcColumnTableRef]
+[native.bindings.resources.BtrcMappedRegionRef]
 ownership = "reference-counted"
-retain = "btrcColumnTableRetain"
-release = "btrcColumnTableClose"
+retain = "btrcMappedRegionRetain"
+release = "btrcMappedRegionRelease"
 
-[[native.sources]]
-path = "ColumnTable.c"
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.flock]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.ftruncate]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.rename]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[[native.bindings]]
+module = "Unix.ColumnTableFiles"
+header = "Unix/ColumnTableFiles.h"
 language = "c"
 standard = "c11"
-modules = ["ColumnTable"]
+symbols = [
+	"open", "flock", "ftruncate", "fstat", "rename", "unlink", "close",
+	"O_RDWR", "O_RDONLY", "O_CLOEXEC", "O_CREAT", "O_EXCL", "LOCK_EX", "LOCK_NB", "ENOENT", "EWOULDBLOCK",
+	"BtrcMappedRegionRef", "btrcMappedRegionMap", "btrcMappedRegionLastError", "btrcMappedRegionRetain", "btrcMappedRegionRelease",
+	"btrcMappedRegionRead", "btrcMappedRegionWrite", "btrcMappedRegionLoad32", "btrcMappedRegionLoad64",
+	"btrcMappedRegionStore32", "btrcMappedRegionStore64", "btrcMappedRegionFlush", "BTRC_MAPPED_RELEASE", "BTRC_MAPPED_SEQUENTIAL",
+]
+text-parameters = ["open.__path", "rename.__old_path", "rename.__new_path", "unlink.__path"]
+output-parameters = ["fstat.__buf"]
+owned-results = ["btrcMappedRegionMap"]
+borrowed-parameters = [
+	"btrcMappedRegionRead.region", "btrcMappedRegionWrite.region", "btrcMappedRegionLoad32.region", "btrcMappedRegionLoad64.region",
+	"btrcMappedRegionStore32.region", "btrcMappedRegionStore64.region", "btrcMappedRegionFlush.region",
+]
+byte-span-parameters = ["btrcMappedRegionRead.destination:bytes", "btrcMappedRegionWrite.source:bytes"]
+os = ["android"]
+
+# Reference-counted, so that a cell access costs a retain and a release,
+# not the lock a unique resource takes around every call.
+[native.bindings.resources.BtrcMappedRegionRef]
+ownership = "reference-counted"
+retain = "btrcMappedRegionRetain"
+release = "btrcMappedRegionRelease"
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.flock]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.ftruncate]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.rename]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[[native.bindings]]
+module = "Unix.ColumnTableFiles"
+header = "Unix/ColumnTableFiles.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"open", "flock", "ftruncate", "fstat", "rename", "unlink", "close",
+	"O_RDWR", "O_RDONLY", "O_CLOEXEC", "O_CREAT", "O_EXCL", "LOCK_EX", "LOCK_NB", "ENOENT", "EWOULDBLOCK",
+	"BtrcMappedRegionRef", "btrcMappedRegionMap", "btrcMappedRegionLastError", "btrcMappedRegionRetain", "btrcMappedRegionRelease",
+	"btrcMappedRegionRead", "btrcMappedRegionWrite", "btrcMappedRegionLoad32", "btrcMappedRegionLoad64",
+	"btrcMappedRegionStore32", "btrcMappedRegionStore64", "btrcMappedRegionFlush", "BTRC_MAPPED_RELEASE", "BTRC_MAPPED_SEQUENTIAL",
+]
+text-parameters = ["open.argument0", "rename.__old", "rename.__new", "unlink.argument0"]
+output-parameters = ["fstat.argument1"]
+owned-results = ["btrcMappedRegionMap"]
+borrowed-parameters = [
+	"btrcMappedRegionRead.region", "btrcMappedRegionWrite.region", "btrcMappedRegionLoad32.region", "btrcMappedRegionLoad64.region",
+	"btrcMappedRegionStore32.region", "btrcMappedRegionStore64.region", "btrcMappedRegionFlush.region",
+]
+byte-span-parameters = ["btrcMappedRegionRead.destination:bytes", "btrcMappedRegionWrite.source:bytes"]
+os = ["ios", "macos"]
+
+# Reference-counted, so that a cell access costs a retain and a release,
+# not the lock a unique resource takes around every call.
+[native.bindings.resources.BtrcMappedRegionRef]
+ownership = "reference-counted"
+retain = "btrcMappedRegionRetain"
+release = "btrcMappedRegionRelease"
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.flock]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.ftruncate]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.rename]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[[native.bindings]]
+module = "Unix.ColumnTableFiles"
+header = "Unix/ColumnTableFiles.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"open", "flock", "ftruncate", "fstat", "rename", "unlink", "close",
+	"O_RDWR", "O_RDONLY", "O_CLOEXEC", "O_CREAT", "O_EXCL", "LOCK_EX", "LOCK_NB", "ENOENT", "EWOULDBLOCK",
+	"BtrcMappedRegionRef", "btrcMappedRegionMap", "btrcMappedRegionLastError", "btrcMappedRegionRetain", "btrcMappedRegionRelease",
+	"btrcMappedRegionRead", "btrcMappedRegionWrite", "btrcMappedRegionLoad32", "btrcMappedRegionLoad64",
+	"btrcMappedRegionStore32", "btrcMappedRegionStore64", "btrcMappedRegionFlush", "BTRC_MAPPED_RELEASE", "BTRC_MAPPED_SEQUENTIAL",
+]
+text-parameters = ["open.argument0", "rename.argument0", "rename.argument1", "unlink.argument0"]
+output-parameters = ["fstat.argument1"]
+owned-results = ["btrcMappedRegionMap"]
+borrowed-parameters = [
+	"btrcMappedRegionRead.region", "btrcMappedRegionWrite.region", "btrcMappedRegionLoad32.region", "btrcMappedRegionLoad64.region",
+	"btrcMappedRegionStore32.region", "btrcMappedRegionStore64.region", "btrcMappedRegionFlush.region",
+]
+byte-span-parameters = ["btrcMappedRegionRead.destination:bytes", "btrcMappedRegionWrite.source:bytes"]
+os = ["web"]
+
+# Reference-counted, so that a cell access costs a retain and a release,
+# not the lock a unique resource takes around every call.
+[native.bindings.resources.BtrcMappedRegionRef]
+ownership = "reference-counted"
+retain = "btrcMappedRegionRetain"
+release = "btrcMappedRegionRelease"
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.flock]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.ftruncate]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.rename]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+# O_CLOEXEC, flock and ftruncate need POSIX.1-2008 and BSD names, which
+# strict C11 hides on glibc.
+[[native.defines]]
+name = "_GNU_SOURCE"
+value = "1"
+modules = ["Unix.ColumnTableFiles"]
+os = ["linux"]
+
+[[native.bindings]]
+module = "Windows.ColumnTableFiles"
+header = "Windows/ColumnTableFiles.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"HANDLE", "DWORD", "FILE_INFO_BY_HANDLE_CLASS", "CreateFileW", "CloseHandle", "GetFileInformationByHandleEx",
+	"SetFileInformationByHandle", "FlushFileBuffers", "MoveFileExW", "DeleteFileW",
+	"GENERIC_READ", "GENERIC_WRITE", "DELETE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE",
+	"CREATE_NEW", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL", "FileStandardInfo",
+	"MOVEFILE_REPLACE_EXISTING", "MOVEFILE_WRITE_THROUGH",
+	"ERROR_FILE_NOT_FOUND", "ERROR_PATH_NOT_FOUND", "ERROR_SHARING_VIOLATION",
+	"BtrcMappedRegionRef", "btrcMappedRegionMap", "btrcMappedRegionLastError", "btrcMappedRegionRetain", "btrcMappedRegionRelease",
+	"btrcMappedRegionRead", "btrcMappedRegionWrite", "btrcMappedRegionLoad32", "btrcMappedRegionLoad64",
+	"btrcMappedRegionStore32", "btrcMappedRegionStore64", "btrcMappedRegionFlush", "BTRC_MAPPED_RELEASE", "BTRC_MAPPED_SEQUENTIAL",
+]
+wide-text-parameters = ["CreateFileW.lpFileName", "MoveFileExW.lpExistingFileName", "MoveFileExW.lpNewFileName", "DeleteFileW.lpFileName"]
+owned-results = ["CreateFileW", "btrcMappedRegionMap"]
+borrowed-parameters = [
+	"btrcMappedRegionRead.region", "btrcMappedRegionWrite.region", "btrcMappedRegionLoad32.region", "btrcMappedRegionLoad64.region",
+	"btrcMappedRegionStore32.region", "btrcMappedRegionStore64.region", "btrcMappedRegionFlush.region",
+	"CreateFileW.hTemplateFile", "GetFileInformationByHandleEx.hFile", "SetFileInformationByHandle.hFile",
+	"FlushFileBuffers.hFile", "btrcMappedRegionMap.file",
+]
+byte-span-parameters = [
+	"GetFileInformationByHandleEx.lpFileInformation:dwBufferSize", "SetFileInformationByHandle.lpFileInformation:dwBufferSize",
+	"btrcMappedRegionRead.destination:bytes", "btrcMappedRegionWrite.source:bytes"]
+os = ["windows"]
+
+[native.bindings.resources.HANDLE]
+ownership = "unique"
+release = "CloseHandle"
+release-consumption = "always"
+cleanup-status = "discard"
+
+# Reference-counted, so that a cell access costs a retain and a release,
+# not the lock a unique resource takes around every call.
+[native.bindings.resources.BtrcMappedRegionRef]
+ownership = "reference-counted"
+retain = "btrcMappedRegionRetain"
+release = "btrcMappedRegionRelease"
+
+[native.bindings.status.CreateFileW]
+success = "valid-handle"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.GetFileInformationByHandleEx]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.SetFileInformationByHandle]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.FlushFileBuffers]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+[native.bindings.status.MoveFileExW]
+success = "nonzero"
+error = "last-error"
+failure = "throw"
+
+# The mapped address and the atomic words in it (gap G1); see MappedRegion.h.
+[[native.sources]]
+path = "MappedRegion.c"
+language = "c"
+standard = "c11"
+modules = ["Unix.ColumnTableFiles", "Windows.ColumnTableFiles"]
 os = ["android", "ios", "linux", "macos", "web", "windows"]
 
 # Native recursive directory watcher.
@@ -191,25 +490,82 @@ os = ["macos"]
 
 [[native.bindings]]
 module = "LinuxKernel.FileWatcherProvider"
-header = "LinuxKernel/LinuxFileWatcher.h"
+header = "LinuxKernel/Inotify.h"
 language = "c"
 standard = "c11"
-symbols = ["BtrcLinuxFileWatcher", "btrcLinuxWatcherOpen", "btrcLinuxWatcherClose", "btrcLinuxWatcherWaitCount", "btrcLinuxWatcherPop"]
-owned-results = ["btrcLinuxWatcherOpen"]
-borrowed-parameters = ["btrcLinuxWatcherWaitCount.watcher", "btrcLinuxWatcherPop.watcher"]
-read-only-borrows = ["btrcLinuxWatcherOpen.rootPath"]
-os = ["android", "linux"]
+symbols = [
+	"inotify_init1", "inotify_add_watch", "poll", "read", "close", "stat",
+	"IN_NONBLOCK", "IN_CLOEXEC", "IN_CREATE", "IN_MODIFY", "IN_CLOSE_WRITE", "IN_DELETE", "IN_DELETE_SELF",
+	"IN_MOVED_FROM", "IN_MOVED_TO", "IN_ISDIR", "IN_Q_OVERFLOW", "IN_IGNORED", "POLLIN", "S_IFMT", "S_IFDIR",
+]
+text-parameters = ["inotify_add_watch.__name", "stat.__file"]
+output-parameters = ["stat.__buf"]
+span-parameters = ["poll.__fds:__nfds"]
+byte-span-parameters = ["read.__buf:__nbytes"]
+os = ["linux"]
 
-[native.bindings.resources.BtrcLinuxFileWatcher]
-ownership = "unique"
-release = "btrcLinuxWatcherClose"
+[native.bindings.status.inotify_init1]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
 
-[[native.sources]]
-path = "LinuxKernel/LinuxFileWatcher.c"
+[native.bindings.status.inotify_add_watch]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.stat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.poll]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[[native.bindings]]
+module = "LinuxKernel.FileWatcherProvider"
+header = "LinuxKernel/Inotify.h"
 language = "c"
 standard = "c11"
+symbols = [
+	"inotify_init1", "inotify_add_watch", "poll", "read", "close", "stat",
+	"IN_NONBLOCK", "IN_CLOEXEC", "IN_CREATE", "IN_MODIFY", "IN_CLOSE_WRITE", "IN_DELETE", "IN_DELETE_SELF",
+	"IN_MOVED_FROM", "IN_MOVED_TO", "IN_ISDIR", "IN_Q_OVERFLOW", "IN_IGNORED", "POLLIN", "S_IFMT", "S_IFDIR",
+]
+text-parameters = ["inotify_add_watch.__path", "stat.__path"]
+output-parameters = ["stat.__buf"]
+span-parameters = ["poll.__fds:__count"]
+byte-span-parameters = ["read.__buf:__count"]
+os = ["android"]
+
+[native.bindings.status.inotify_init1]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.inotify_add_watch]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.stat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.poll]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+# inotify_init1 and its flags need _GNU_SOURCE under strict C11 on glibc.
+[[native.defines]]
+name = "_GNU_SOURCE"
+value = "1"
 modules = ["LinuxKernel.FileWatcherProvider"]
-os = ["android", "linux"]
+os = ["linux"]
 
 # FileSystem.cloneFile and FileSystem.renameNoReplace (FileTransfer.h).
 [[native.bindings]]
@@ -235,19 +591,150 @@ standard = "c11"
 modules = ["FileTransfer"]
 os = ["windows"]
 
+# FileSystem.moveToTrash. Linux follows the freedesktop trash in btrc; the
+# others call the system trash through btrcMoveToTrash.
+[[package.providers]]
+module = "Trash"
+implementation = "Linux.TrashProvider"
+os = ["linux"]
+
+[[package.providers]]
+module = "Trash"
+implementation = "Portable.TrashProvider"
+os = ["android", "ios", "macos", "web", "windows"]
+
+[[native.bindings]]
+module = "Linux.TrashProvider"
+header = "Linux/TrashFiles.h"
+language = "c"
+standard = "c11"
+symbols = [
+	"open", "openat", "mkdir", "mkdirat", "fstat", "fstatat", "stat", "statx", "dup", "close", "fsync", "write",
+	"unlinkat", "renameat2", "geteuid",
+	"O_RDONLY", "O_WRONLY", "O_CREAT", "O_EXCL", "O_DIRECTORY", "O_NOFOLLOW", "O_CLOEXEC", "AT_EMPTY_PATH",
+	"AT_SYMLINK_NOFOLLOW", "STATX_MNT_ID", "S_ISVTX", "RENAME_NOREPLACE",
+	"EEXIST", "EINTR", "EINVAL", "EACCES", "EOVERFLOW", "ENAMETOOLONG",
+]
+text-parameters = [
+	"open.__file", "openat.__file", "mkdir.__path", "mkdirat.__path", "fstatat.__file", "stat.__file", "statx.__path",
+	"unlinkat.__name", "renameat2.__old", "renameat2.__new",
+]
+output-parameters = ["fstat.__buf", "fstatat.__buf", "stat.__buf", "statx.__buf"]
+byte-span-parameters = ["write.__buf:__n"]
+os = ["linux"]
+
+[native.bindings.variadic-calls.open]
+arguments = ["int"]
+
+[native.bindings.variadic-calls.openat]
+arguments = ["int"]
+
+[native.bindings.status.open]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.openat]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.mkdir]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.mkdirat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fstatat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.stat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.statx]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.dup]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.close]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.fsync]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.write]
+success = "nonnegative"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.unlinkat]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+[native.bindings.status.renameat2]
+success = "zero"
+error = "errno"
+failure = "throw"
+
+# openat, statx and renameat2 need _GNU_SOURCE under strict C11 on glibc.
+[[native.defines]]
+name = "_GNU_SOURCE"
+value = "1"
+modules = ["Linux.TrashProvider"]
+os = ["linux"]
+
+[[native.bindings]]
+module = "Portable.TrashProvider"
+header = "Trash.h"
+language = "c"
+standard = "c11"
+symbols = ["BtrcTrashResult", "btrcMoveToTrash", "btrcTrashDestination", "btrcTrashError", "btrcTrashRelease"]
+owned-results = ["btrcMoveToTrash"]
+borrowed-parameters = ["btrcTrashDestination.result", "btrcTrashError.result"]
+read-only-borrows = ["btrcMoveToTrash.path"]
+os = ["android", "ios", "macos", "web", "windows"]
+
+[native.bindings.resources.BtrcTrashResult]
+ownership = "unique"
+release = "btrcTrashRelease"
+
+[native.bindings.copied-results.btrcTrashDestination]
+kind = "string"
+owner = "result"
+
+[native.bindings.copied-results.btrcTrashError]
+kind = "string"
+owner = "result"
+
 [[native.sources]]
 path = "Apple/Trash.c"
 language = "c"
 standard = "c11"
 modules = ["Trash"]
 os = ["ios", "macos"]
-
-[[native.sources]]
-path = "Linux/Trash.c"
-language = "c"
-standard = "c11"
-modules = ["Trash"]
-os = ["linux"]
 
 [[native.sources]]
 path = "Windows/Trash.c"
@@ -308,44 +795,29 @@ implementation = "Web.AppDirectoriesProvider"
 os = ["web"]
 
 # The browser's storage behind the Web's in-memory files: the application
-# directories register with it and fsync saves to it (Web/PersistentStore.h).
+# directories register with it and fsync saves to it. Web/PersistentStore.btrc
+# speaks to OPFS and IndexedDB over Library.Interop.Web and binds only fstat,
+# to tell whether a synced descriptor still names its path.
 [[native.bindings]]
-module = "Web.AppDirectoriesProvider"
-header = "Web/PersistentStore.h"
+module = "Web.PersistentStore"
+header = "Web/StoreFiles.h"
 language = "c"
 standard = "c11"
-symbols = ["btrcWebStoreRestore"]
-read-only-borrows = ["btrcWebStoreRestore.root"]
+symbols = ["fstat"]
+output-parameters = ["fstat.argument1"]
 os = ["web"]
 
-[[native.bindings]]
-module = "Web.PosixSyncProvider"
-header = "Web/PersistentStore.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcWebStoreSave"]
-os = ["web"]
+[native.bindings.status.fstat]
+success = "zero"
+error = "errno"
+failure = "throw"
 
-[[native.sources]]
-path = "Web/PersistentStore.c"
-language = "c"
-standard = "c11"
-modules = ["Web.AppDirectoriesProvider", "Web.PosixSyncProvider"]
-os = ["web"]
-
+# Android: dev.btrc.filesystem.MediaTrash (Android/MediaTrash.java), which the
+# host activity installs, hands out the Context's directories as text.
 [[native.bindings]]
 module = "Android.AppDirectoriesProvider"
-header = "Android/AppDirectories.h"
-language = "c"
-standard = "c11"
-symbols = ["btrcAndroidResolveAppDirs"]
-os = ["android"]
-
-[[native.sources]]
-path = "Android/AppDirectories.c"
-language = "c"
-standard = "c11"
-modules = ["Android.AppDirectoriesProvider"]
+language = "java"
+symbols = ["dev.btrc.filesystem.MediaTrash", "dev.btrc.filesystem.MediaTrash.directory(I)Ljava/lang/String;"]
 os = ["android"]
 
 # Streaming, cancellable directory enumerator (DirectoryEnumeratorNative.h).

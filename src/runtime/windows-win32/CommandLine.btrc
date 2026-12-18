@@ -1,0 +1,169 @@
+//! Windows command lines: quoting an argument vector the way the Microsoft C
+//! runtime splits it, and the daemon bootstrap invocation.
+//!
+//! Every Windows launch path shares one limit, `COMMAND_LINE_UNITS`, which
+//! counts UTF-16 units including the terminating NUL as CreateProcessW does.
+//! Quoting and parsing run on every host.
+
+import LaunchError;
+import WideText;
+
+enum { COMMAND_LINE_UNITS = 32767 };
+
+/// The fixed text between the quoted image and the two handle values.
+enum { BOOTSTRAP_SUFFIX_UNITS = 29 };
+
+/// A quoted command line, or the reason it could not be built.
+enum class QuotedCommand {
+	/// The command and its length in UTF-16 units, without the NUL.
+	Ready(string text, long units),
+	/// A validation reason in the launch reason codes.
+	Invalid(LaunchReason reason)
+}
+
+/// The admitted parts of a daemon bootstrap command line.
+class BootstrapInvocation {
+	/// The supervisor image path, without its quotes.
+	public string image;
+	/// The inherited request and reply pipe handle values.
+	public uint32_t request;
+	public uint32_t reply;
+
+	public BootstrapInvocation(string image, uint32_t request, uint32_t reply) {
+		self.image = image;
+		self.request = request;
+		self.reply = reply;
+	}
+}
+
+class CommandLine {
+	/// The suffix after the closing quote of the image.
+	class string bootstrapSuffix() { return "\" --btrc-daemon-bootstrap-v1 "; }
+
+	/// Whether an argument needs quotes: it is empty or has a space, tab,
+	/// newline, vertical tab or double quote.
+	class bool needsQuotes(string argument) {
+		if (argument.isEmpty()) { return true; }
+		for (int i = 0; i < argument.length; i++) {
+			var c = argument[i];
+			if (c == ' ' || c == '\t' || c == '\n' || c == (char)11 || c == '"') { return true; }
+		}
+		return false;
+	}
+
+	/// Quotes `arguments`, the program first. The program name has no escape
+	/// syntax, so it cannot contain a double quote. In later quoted arguments a
+	/// backslash run is doubled only before a quote, including the closing one.
+	/// The whole line is validated before any of it is returned.
+	class QuotedCommand quote(Vector<string> arguments) {
+		if (arguments.isEmpty()) { return QuotedCommand.Invalid(LAUNCH_REASON_ARGUMENT); }
+		var line = StringBuilder();
+		long units = 0L;
+		for (int i = 0; i < arguments.length; i++) {
+			var argument = arguments.get(i);
+			bool program = i == 0;
+			if (!program) {
+				line.append(" ");
+				units++;
+			}
+			var added = CommandLine.appendArgument(line, argument, program, program || CommandLine.needsQuotes(argument));
+			if (added < 0L) { return QuotedCommand.Invalid((LaunchReason)(int)(-added)); }
+			units += added;
+			if (units >= (long)COMMAND_LINE_UNITS) { return QuotedCommand.Invalid(LAUNCH_REASON_TOO_LONG); }
+		}
+		return QuotedCommand.Ready(line.toString(), units);
+	}
+
+	/// Appends one argument. Returns the UTF-16 units added, or a negated
+	/// launch reason.
+	private class long appendArgument(StringBuilder line, string text, bool program, bool quoted) {
+		long units = 0L;
+		int slashes = 0;
+		if (quoted) {
+			line.append("\"");
+			units++;
+		}
+		int offset = 0;
+		while (offset < text.length) {
+			var scalar = WideText.scalar(text, offset);
+			if (scalar.width == 0) { return -(long)LAUNCH_REASON_UTF8; }
+			var piece = text.substring(offset, scalar.width);
+			offset += scalar.width;
+			if (program && scalar.value == 34) { return -(long)LAUNCH_REASON_QUOTED_PROGRAM; }
+			if (quoted && !program) {
+				if (scalar.value == 92) {
+					slashes++;
+					continue;
+				}
+				if (scalar.value == 34) { slashes = slashes * 2 + 1; }
+				while (slashes > 0) {
+					line.append("\\");
+					units++;
+					slashes--;
+				}
+			}
+			line.append(piece);
+			units += scalar.value >= 0x10000 ? 2L : 1L;
+		}
+		if (quoted) {
+			while (slashes > 0) {
+				line.append("\\\\");
+				units += 2L;
+				slashes--;
+			}
+			line.append("\"");
+			units++;
+		}
+		return units;
+	}
+
+	/// The invocation the supervisor admits: the quoted image, the suffix and
+	/// two decimal handle values. Null when it would not fit the limit, which
+	/// keeps room for the quote, both values, the separator and the NUL.
+	class string? bootstrapCommand(string image, uint32_t request, uint32_t reply) {
+		var imageUnits = WideText.units(image);
+		if (imageUnits < 0L) { return null; }
+		if (imageUnits + (long)BOOTSTRAP_SUFFIX_UNITS + 43L > (long)COMMAND_LINE_UNITS) { return null; }
+		return f"\"{image}{CommandLine.bootstrapSuffix()}{request} {reply}";
+	}
+
+	/// Parses this process's command line as a bootstrap invocation: a quoted
+	/// image with no CR, LF or NUL, the suffix, then two distinct nonzero
+	/// decimal handle values without leading zeros. Nothing partly parsed is
+	/// ever returned.
+	class BootstrapInvocation? parseBootstrap(string command) {
+		var units = WideText.units(command);
+		if (units < 4L || units >= (long)COMMAND_LINE_UNITS || command[0] != '"') { return null; }
+		int offset = 1;
+		while (offset < command.length && command[offset] != '"') {
+			var c = command[offset];
+			if (c == (char)0 || c == '\r' || c == '\n') { return null; }
+			offset++;
+		}
+		if (offset == 1 || offset == command.length) { return null; }
+		var image = command.substring(1, offset - 1);
+		var suffix = CommandLine.bootstrapSuffix();
+		for (int i = 0; i < suffix.length; i++) {
+			if (offset == command.length || command[offset] != suffix[i]) { return null; }
+			offset++;
+		}
+		uint32_t request = 0u;
+		uint32_t reply = 0u;
+		for (int i = 0; i < 2; i++) {
+			if (offset == command.length || command[offset] < '1' || command[offset] > '9') { return null; }
+			unsigned long long value = 0ULL;
+			while (offset < command.length && command[offset] >= '0' && command[offset] <= '9') {
+				value = value * 10ULL + (unsigned long long)(command[offset] - '0');
+				if (value >= 0xffffffffULL) { return null; }
+				offset++;
+			}
+			if (i == 0) { request = (uint32_t)value; } else { reply = (uint32_t)value; }
+			if (i == 0) {
+				if (offset == command.length || command[offset] != ' ') { return null; }
+				offset++;
+			}
+		}
+		if (offset != command.length || request == reply) { return null; }
+		return BootstrapInvocation(image, request, reply);
+	}
+}

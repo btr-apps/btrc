@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi - IOKit registry iteration and IOUSBHost device requests have no Objective-C projection in this package yet; UsbRegistryPolicy.btrc owns the matching decisions. */
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #import <IOKit/usb/USB.h>

@@ -3,12 +3,12 @@
 /* Matrix multiplication on the GPU (docs/design/gpu-native.md 6.3).
  *
  * c = alpha * op(a) * op(b) + beta * c, recorded into a batch like any other
- * command. Where the device has GPU_FEATURE_BLAS the backend's vendor GEMM
- * runs (cuBLAS on CUDA, MetalPerformanceShaders on Metal); otherwise, or
- * when the vendor refuses the element type, the portable `gemmTiled` kernel
- * below does, for float operands. MPS multiplies float only, so Float16 and
- * BFloat16 need cuBLAS; without it they fail with a message that says to
- * convert to float.
+ * command. Where the device has GPU_FEATURE_BLAS the system GEMM runs
+ * (MetalPerformanceShaders on Metal, float only). Everywhere else, and for
+ * the element types the system GEMM refuses, the portable tiled kernels
+ * below run: one for float, and one each for Float16 and BFloat16, which
+ * read 16-bit operands, accumulate in float and round each result once, as
+ * a GEMM with 32-bit compute does. No vendor BLAS library is loaded.
  *
  * The portable kernel lives here, not in Library.ML.Kernels as the design
  * lists it: Library.ML depends on Library.GPU, so Library.GPU cannot reach
@@ -87,7 +87,9 @@ struct GemmSettings {
 
 /// Dispatched as dispatchGroups(ceil(n / 8), ceil(m / 8), batches).
 /// Invocation (x, y) computes c[row y, column x] of the workgroup's tile; the
-/// shared tile holds 8 x 8 of op(a) and then 8 x 8 of op(b).
+/// shared tile holds 8 x 8 of op(a) and then 8 x 8 of op(b). The 16-bit
+/// kernels below follow the same tiling and differ only in how they load
+/// and store an element.
 @gpu(compute, workgroup = [8, 8, 1]) void gemmTiled(WorkgroupPosition position, GemmSettings settings, ReadBuffer<float> a, ReadBuffer<float> b, ReadWriteBuffer<float> c, SharedMemory<float, 128> tile) {
 	int column = position.localIndex.x;
 	int row = position.localIndex.y;
@@ -118,6 +120,76 @@ struct GemmSettings {
 	}
 }
 
+/// gemmTiled over IEEE binary16 operands. Products accumulate in float and
+/// each result rounds to Float16 once, to nearest even.
+@gpu(compute, workgroup = [8, 8, 1], math = precise) void gemmTiledFloat16(WorkgroupPosition position, GemmSettings settings, ReadBuffer<Float16> a, ReadBuffer<Float16> b, ReadWriteBuffer<Float16> c, SharedMemory<float, 128> tile) {
+	int column = position.localIndex.x;
+	int row = position.localIndex.y;
+	int batch = position.groupIndex.z;
+	int rowIndex = position.groupIndex.y * 8 + row;
+	int columnIndex = position.groupIndex.x * 8 + column;
+	int aBase = settings.aOffset + batch * settings.aBatchStride;
+	int bBase = settings.bOffset + batch * settings.bBatchStride;
+	float total = 0.0f;
+	for (int kStart = 0; kStart < settings.k; kStart += 8) {
+		int aColumn = kStart + column;
+		float aValue = 0.0f;
+		if (rowIndex < settings.m && aColumn < settings.k) { aValue = a[aBase + rowIndex * settings.aRowStride + aColumn * settings.aColumnStride]; }
+		tile[row * 8 + column] = aValue;
+		int bRow = kStart + row;
+		float bValue = 0.0f;
+		if (bRow < settings.k && columnIndex < settings.n) { bValue = b[bBase + bRow * settings.bRowStride + columnIndex * settings.bColumnStride]; }
+		tile[64 + row * 8 + column] = bValue;
+		workgroupBarrier();
+		for (int inner = 0; inner < 8; inner++) { total = total + tile[row * 8 + inner] * tile[64 + inner * 8 + column]; }
+		workgroupBarrier();
+	}
+	if (rowIndex < settings.m && columnIndex < settings.n) {
+		int index = settings.cOffset + batch * settings.cBatchStride + rowIndex * settings.cRowStride + columnIndex;
+		float product = settings.alpha * total;
+		if (settings.beta != 0.0f) {
+			float previous = c[index];
+			product = product + settings.beta * previous;
+		}
+		c[index] = Float16(product);
+	}
+}
+
+/// gemmTiled over BFloat16 operands, with float accumulation and one
+/// rounding to BFloat16 per result.
+@gpu(compute, workgroup = [8, 8, 1], math = precise) void gemmTiledBFloat16(WorkgroupPosition position, GemmSettings settings, ReadBuffer<BFloat16> a, ReadBuffer<BFloat16> b, ReadWriteBuffer<BFloat16> c, SharedMemory<float, 128> tile) {
+	int column = position.localIndex.x;
+	int row = position.localIndex.y;
+	int batch = position.groupIndex.z;
+	int rowIndex = position.groupIndex.y * 8 + row;
+	int columnIndex = position.groupIndex.x * 8 + column;
+	int aBase = settings.aOffset + batch * settings.aBatchStride;
+	int bBase = settings.bOffset + batch * settings.bBatchStride;
+	float total = 0.0f;
+	for (int kStart = 0; kStart < settings.k; kStart += 8) {
+		int aColumn = kStart + column;
+		float aValue = 0.0f;
+		if (rowIndex < settings.m && aColumn < settings.k) { aValue = a[aBase + rowIndex * settings.aRowStride + aColumn * settings.aColumnStride]; }
+		tile[row * 8 + column] = aValue;
+		int bRow = kStart + row;
+		float bValue = 0.0f;
+		if (bRow < settings.k && columnIndex < settings.n) { bValue = b[bBase + bRow * settings.bRowStride + columnIndex * settings.bColumnStride]; }
+		tile[64 + row * 8 + column] = bValue;
+		workgroupBarrier();
+		for (int inner = 0; inner < 8; inner++) { total = total + tile[row * 8 + inner] * tile[64 + inner * 8 + column]; }
+		workgroupBarrier();
+	}
+	if (rowIndex < settings.m && columnIndex < settings.n) {
+		int index = settings.cOffset + batch * settings.cBatchStride + rowIndex * settings.cRowStride + columnIndex;
+		float product = settings.alpha * total;
+		if (settings.beta != 0.0f) {
+			float previous = c[index];
+			product = product + settings.beta * previous;
+		}
+		c[index] = BFloat16(product);
+	}
+}
+
 /// Encodes general matrix multiplication against a device's native or portable compute implementation.
 ///
 /// @example Record a matrix product
@@ -136,7 +208,7 @@ struct GemmSettings {
 /// batch.submitAndWait();
 /// ```
 class Blas {
-	/// Whether gemm on this device's batches reaches the vendor GEMM for float.
+	/// Whether gemm on this device's batches reaches the system GEMM for float.
 	class bool usesVendorKernel(GPUDevice device) { return device.supports(GPU_FEATURE_BLAS); }
 
 	/// Records C = alpha × op(A) × op(B) + beta × C for one matrix product. Submit the batch to execute it.
@@ -147,9 +219,6 @@ class Blas {
 	class void gemmBatched(GPUCommandBatch batch, BlasType type, int batchCount, BlasMatrix a, long aBatchStride, BlasMatrix b, long bBatchStride, BlasMatrix c, long cBatchStride, float alpha = 1.0f, float beta = 0.0f) {
 		Blas.check(type, batchCount, a, b, c);
 		if (Blas.usesVendorKernel(a.buffer.device()) && Blas.vendor(batch, type, batchCount, a, aBatchStride, b, bBatchStride, c, cBatchStride, alpha, beta)) { return; }
-		if (type != BLAS_FLOAT) {
-			throw "Blas.gemm: this device has no vendor GEMM for Float16 or BFloat16 matrices; convert them to float";
-		}
 		GemmSettings settings = {0};
 		settings.m = a.productRows();
 		settings.n = b.productColumns();
@@ -169,7 +238,13 @@ class Blas {
 		settings.beta = beta;
 		int groupsX = (settings.n + 7) / 8;
 		int groupsY = (settings.m + 7) / 8;
-		batch.dispatchGroups(gemmTiled, groupsX, groupsY, batchCount, settings, a.buffer, b.buffer, c.buffer);
+		if (type == BLAS_FLOAT16) {
+			batch.dispatchGroups(gemmTiledFloat16, groupsX, groupsY, batchCount, settings, a.buffer, b.buffer, c.buffer);
+		} else if (type == BLAS_BFLOAT16) {
+			batch.dispatchGroups(gemmTiledBFloat16, groupsX, groupsY, batchCount, settings, a.buffer, b.buffer, c.buffer);
+		} else {
+			batch.dispatchGroups(gemmTiled, groupsX, groupsY, batchCount, settings, a.buffer, b.buffer, c.buffer);
+		}
 	}
 
 	/// Rejects incompatible product dimensions, a transposed result or a buffer with the wrong element width.
@@ -188,8 +263,8 @@ class Blas {
 		return (int)value;
 	}
 
-	/// The backend's GEMM. False when it lacks one for this type; a failure
-	/// of any other kind throws.
+	/// The backend's system GEMM. False when it lacks one for this type; a
+	/// failure of any other kind throws.
 	class bool vendor(GPUCommandBatch batch, BlasType type, int batchCount, BlasMatrix a, long aBatchStride, BlasMatrix b, long bBatchStride, BlasMatrix c, long cBatchStride, float alpha, float beta) {
 		long size = type == BLAS_FLOAT ? 4 : 2;
 		BtrcGpuBlasGemm gemm = {0};

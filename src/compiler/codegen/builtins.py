@@ -149,6 +149,42 @@ INTRINSIC_TYPE_MEMBERS = MappingProxyType(
             ("reinterpret", "Span<U>", "method", ()),
             ("tryReinterpret", "Span<U>", "method", (("bool*", "ok"),)),
         ),
+        # Runtime primitives: only compiler runtime providers can name these.
+        "ObjectRef": (
+            ("typeRef", "TypeRef?", "method", ()),
+            ("identity", "uintptr_t", "method", ()),
+            ("strong", "Atomic<int>", "method", ()),
+            ("edges", "Atomic<int>", "method", ()),
+            ("flags", "Atomic<int>", "method", ()),
+        ),
+        "TypeRef": (
+            ("isLeaf", "bool", "method", ()),
+            ("traces", "bool", "method", ()),
+            ("destroys", "bool", "method", ()),
+            ("destroy", "void", "method", (("ObjectRef", "object"),)),
+            ("hooks", "bool", "method", ()),
+            ("hook", "void", "method", (("ObjectRef", "object"),)),
+            ("interfaceCount", "size_t", "method", ()),
+            ("identity", "uintptr_t", "method", ()),
+        ),
+        "FieldSlot": (
+            ("load", "ObjectRef?", "method", ()),
+            ("exchange", "ObjectRef?", "method", (("ObjectRef?", "expected"), ("ObjectRef?", "replacement"))),
+            ("identity", "uintptr_t", "method", ()),
+            ("offset", "size_t", "method", (("ObjectRef", "owner"),)),
+        ),
+        "NativeBlock": (
+            ("allocate", "NativeBlock?", "method", (("size_t", "bytes"), ("size_t", "alignment"))),
+            ("size", "size_t", "method", ()),
+            ("bytes", "Span<uint8_t>", "method", ()),
+            ("resize", "bool", "method", (("size_t", "bytes"),)),
+            ("release", "void", "method", ()),
+            ("view", "T", "method", ()),
+        ),
+        "ThreadLocal": (
+            ("get", "T", "method", ()),
+            ("set", "void", "method", (("T", "value"),)),
+        ),
     }
 )
 

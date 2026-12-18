@@ -150,9 +150,7 @@ class NativeAudioPlatform implements IAudioDevicePlatform {
 	private unsigned long long _generation;
 
 	public string name() {
-#if defined(_WIN32)
-		return "WASAPI";
-#elif defined(__ANDROID__)
+#if defined(__ANDROID__)
 		return "AAudio";
 #else
 		return "AVAudioSession";
@@ -209,9 +207,7 @@ class AudioProvider {
 	class AudioDeviceProviderOpenResult open() { return PlatformAudioDeviceProvider.open(NativeAudioPlatform(), SystemAudioDeviceFeed()); }
 
 	class string backendName() {
-#if defined(_WIN32)
-		return "WASAPI";
-#elif defined(__ANDROID__)
+#if defined(__ANDROID__)
 		return "AAudio";
 #else
 		return "AVAudioSession";

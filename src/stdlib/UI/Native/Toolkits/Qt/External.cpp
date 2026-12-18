@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — Qt is C++: its classes, slots and signal connections cannot cross the opaque C++ owner projection, which has no callbacks, and [[native.toolkits]] builds only native sources. */
 /* External controls of the Qt toolkit (ShimExternal.h): a control another
  * library draws, such as the embedded web engine. Qt cannot show a GTK
  * widget, so the library paints the control's pixels on request, and the

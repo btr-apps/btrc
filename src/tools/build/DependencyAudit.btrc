@@ -1,0 +1,434 @@
+//! Static audit of what a safe build links and loads at run time.
+//!
+//! The audit reads provider btrc, the remaining native sources and package
+//! manifests. It finds every library a loader is asked for (`dlopen`,
+//! `LoadLibrary*`, `NSBundle`, `System.loadLibrary` and any wrapper around
+//! them, through the library names their arguments spell), every entry point
+//! of a known third-party runtime that `dlsym` or `GetProcAddress` could
+//! resolve, and every library a manifest links. Each one must pass the
+//! `FirstPartyLibraries` allowlist. A build also refuses native records that a
+//! package outside the SDK contributes, and native SDK files without a
+//! `btrc-native-justification:` first comment.
+
+import Library.Core.Data.TOML;
+import Library.System.FileSystem;
+
+import ./FirstPartyLibraries.btrc;
+import ./NativeResidue.btrc;
+
+/// A string literal of a source file, with the line it starts on and the
+/// offset of its opening quote.
+class SourceLiteral {
+	public string text;
+	public int line;
+	public int offset;
+
+	public SourceLiteral(string text, int line, int offset) {
+		self.text = text;
+		self.line = line;
+		self.offset = offset;
+	}
+}
+
+/// Reads the string literals of C family, Java, Swift, JavaScript, shell and
+/// btrc sources. Comments and character literals are skipped.
+class SourceLiterals {
+	/// Every string literal of `text`. `hashComments` selects `#` comments and
+	/// single-quoted strings, as in shell scripts.
+	class Vector<SourceLiteral> scan(string text, bool hashComments) {
+		Vector<SourceLiteral> found = [];
+		int length = text.length;
+		int index = 0;
+		int line = 1;
+		while (index < length) {
+			char letter = text[index];
+			if (letter == '\n') {
+				line++;
+				index++;
+				continue;
+			}
+			if (hashComments && letter == '#') {
+				while (index < length && text[index] != '\n') { index++; }
+				continue;
+			}
+			if (!hashComments && letter == '/' && index + 1 < length && text[index + 1] == '/') {
+				while (index < length && text[index] != '\n') { index++; }
+				continue;
+			}
+			if (!hashComments && letter == '/' && index + 1 < length && text[index + 1] == '*') {
+				index += 2;
+				while (index < length && !(text[index] == '*' && index + 1 < length && text[index + 1] == '/')) {
+					if (text[index] == '\n') { line++; }
+					index++;
+				}
+				index += 2;
+				continue;
+			}
+			if (!hashComments && letter == '\'') {
+				if (index + 1 < length && text[index + 1] == '\\') {
+					int close = index + 2;
+					while (close < length && close < index + 12 && text[close] != '\'' && text[close] != '\n') { close++; }
+					index = close < length && text[close] == '\'' ? close + 1 : index + 1;
+				} else if (index + 2 < length && text[index + 2] == '\'') {
+					index += 3;
+				} else {
+					index++;
+				}
+				continue;
+			}
+			if (letter == '"' || (hashComments && letter == '\'')) {
+				int start = index;
+				int close = index + 1;
+				while (close < length && text[close] != letter && text[close] != '\n') {
+					close += text[close] == '\\' && !(hashComments && letter == '\'') ? 2 : 1;
+				}
+				if (close > length) { close = length; }
+				found.push(SourceLiteral(text.substring(start + 1, close - start - 1), line, start));
+				index = close + 1;
+				continue;
+			}
+			index++;
+		}
+		return found;
+	}
+
+	/// The callee whose argument list holds `offset`: `dlopen`,
+	/// `System.loadLibrary` and the like; "" when `offset` is not an argument.
+	class string enclosingCall(string text, int offset) {
+		int depth = 0;
+		int index = offset - 1;
+		int floor = offset > 400 ? offset - 400 : 0;
+		while (index >= floor) {
+			char letter = text[index];
+			if (letter == ')') {
+				depth++;
+			} else if (letter == '(') {
+				if (depth == 0) { return SourceLiterals.callee(text, index); }
+				depth--;
+			} else if (depth == 0 && (letter == ';' || letter == '{' || letter == '}')) {
+				return "";
+			}
+			index--;
+		}
+		return "";
+	}
+
+	/* The dotted name that ends just before the parenthesis at `open`. */
+	private class string callee(string text, int open) {
+		int end = open;
+		while (end > 0 && (text[end - 1] == ' ' || text[end - 1] == '\t')) { end--; }
+		int start = end;
+		while (start > 0 && (Strings.isAlnum(text[start - 1]) || text[start - 1] == '_' || text[start - 1] == '.')) { start--; }
+		return text.substring(start, end - start);
+	}
+
+	/// Whether the literal is the target of `#include` or `#import`.
+	class bool included(string text, int offset) {
+		int start = offset;
+		while (start > 0 && text[start - 1] != '\n') { start--; }
+		string before = text.substring(start, offset - start).trim();
+		return before == "#include" || before == "#import" || before == "# include";
+	}
+
+	/// Whether `text` is a C identifier.
+	class bool identifier(string text) {
+		if (text.isEmpty() || !(Strings.isAlpha(text[0]) || text[0] == '_')) { return false; }
+		for (int index = 1; index < text.length; index++) {
+			if (!Strings.isAlnum(text[index]) && text[index] != '_') { return false; }
+		}
+		return true;
+	}
+}
+
+/// One library or entry point a source names for loading at run time.
+class DynamicReference {
+	public string where;
+	public string target;
+	public bool symbol;
+
+	public DynamicReference(string where, string target, bool symbol) {
+		self.where = where;
+		self.target = target;
+		self.symbol = symbol;
+	}
+}
+
+/// Collects dependency and residue violations across sources, manifests and
+/// link plans. One audit serves a whole invocation, so each file is read once.
+class DependencyAudit {
+	public Vector<string> violations = [];
+	public Vector<DynamicReference> references = [];
+	private FirstPartyLibraries libraries = FirstPartyLibraries();
+	private string sdkDirectory;
+	/* Per pass: what this pass has visited and reported. */
+	private Map<string, bool> visited = {};
+	private Map<string, bool> reported = {};
+	/* Across passes: each file's own findings and local includes, and each
+	 * package's btrc files, so a file is read once per invocation. */
+	private Map<string, Vector<string>> findings = {};
+	private Map<string, Vector<string>> included = {};
+	private Map<string, Vector<string>> packageFiles = {};
+	private Vector<Vector<string>> sinks = [];
+
+	/// Creates an audit. `sdkDirectory` is the SDK `src` directory; native
+	/// records of packages outside its `stdlib` and `runtime` are refused.
+	public DependencyAudit(string sdkDirectory) { self.sdkDirectory = sdkDirectory.isEmpty() ? "" : PathTools.absolute(sdkDirectory); }
+
+	/// Whether nothing was refused.
+	public bool ok() { return self.violations.isEmpty(); }
+
+	/// Starts a new pass: clears the violations and references but keeps
+	/// what earlier passes learned about each file.
+	public void begin() {
+		self.violations = [];
+		self.references = [];
+		self.visited = {};
+		self.reported = {};
+	}
+
+	private void fail(string message) {
+		if (!self.sinks.isEmpty()) { self.sinks.get(self.sinks.length - 1).push(message); }
+		if (self.reported.has(message)) { return; }
+		self.reported.put(message, true);
+		self.violations.push(message);
+	}
+
+	/// How a diagnostic names `path`: relative to the SDK when inside it.
+	public string display(string path) {
+		string relative = NativeLanguage.inside(path, self.sdkDirectory);
+		return relative.isEmpty() ? path : relative;
+	}
+
+	/// Whether `root` is an SDK package: inside the SDK's `stdlib` or `runtime`.
+	public bool sdkPackage(string root) {
+		if (self.sdkDirectory.isEmpty()) { return false; }
+		string relative = NativeLanguage.inside(PathTools.absolute(root), self.sdkDirectory);
+		return relative == "stdlib" || relative == "runtime" || relative.startsWith("stdlib/") || relative.startsWith("runtime/");
+	}
+
+	/// Refuses a library the allowlist does not admit.
+	public void checkLibrary(string where, LibraryName name) {
+		string refusal = self.libraries.refusal(name);
+		if (!refusal.isEmpty()) { self.fail(f"{where}: {refusal}"); }
+	}
+
+	/// Reads one file: checks its justification when `justify` is set, its
+	/// dynamic loads, and the local headers it includes.
+	///
+	/// @param provider whether the file is SDK provider code, where entry
+	/// points of third-party runtimes are also refused
+	public void scanFile(string path, bool provider, bool justify) {
+		string absolute = PathTools.absolute(path);
+		string mode = provider ? (justify ? "pj" : "p-") : (justify ? "-j" : "--");
+		string key = f"{mode}|{absolute}";
+		if (self.visited.has(key)) { return; }
+		self.visited.put(key, true);
+		if (self.findings.has(key)) {
+			for message in self.findings.get(key) { self.fail(message); }
+			for header in self.included.get(key) { self.scanFile(header, provider, justify); }
+			return;
+		}
+		Vector<string> own = [];
+		Vector<string> headers = [];
+		self.findings.put(key, own);
+		self.included.put(key, headers);
+		string relative = NativeLanguage.inside(absolute, self.sdkDirectory);
+		if (NativeLanguage.generated(absolute) || NativeLanguage.exemption(relative) != null) { return; }
+		string text = FileSystem.readText(absolute);
+		string shown = self.display(absolute);
+		self.sinks.push(own);
+		if (justify && NativeLanguage.needsJustification(absolute, relative)) {
+			NativeJustification found = NativeJustification.read(absolute, text);
+			if (!found.ok()) { self.fail(f"{shown}: {found.problem}"); }
+		}
+		bool hash = NativeLanguage.commentStyle(absolute) != "c";
+		for literal in SourceLiterals.scan(text, hash) {
+			if (NativeLanguage.includes(absolute) && SourceLiterals.included(text, literal.offset)) {
+				string header = PathTools.join(PathTools.dirname(absolute), literal.text);
+				if (FileSystem.isFile(header)) { headers.push(header); }
+				continue;
+			}
+			self.checkLiteral(f"{shown}:{literal.line}", literal, SourceLiterals.enclosingCall(text, literal.offset), provider);
+		}
+		self.sinks.remove(self.sinks.length - 1);
+		for header in headers { self.scanFile(header, provider, justify); }
+	}
+
+	private void checkLiteral(string where, SourceLiteral literal, string call, bool provider) {
+		string text = literal.text;
+		if (call == "loadLibrary" || call == "System.loadLibrary") {
+			self.references.push(DynamicReference(where, text, false));
+			self.checkLibrary(where, LibraryName.linked(text));
+			return;
+		}
+		LibraryName? file = LibraryName.fromFile(text);
+		if (file != null) {
+			self.references.push(DynamicReference(where, text, false));
+			self.checkLibrary(where, file);
+			return;
+		}
+		bool loader = call == "dlopen" || call.startsWith("LoadLibrary") || call == "LoadPackagedLibrary";
+		if (loader && SourceLiterals.identifier(text)) {
+			self.references.push(DynamicReference(where, text, false));
+			self.checkLibrary(where, LibraryName.linked(text));
+			return;
+		}
+		bool resolver = call == "dlsym" || call == "dlvsym" || call == "GetProcAddress";
+		if (resolver) { self.references.push(DynamicReference(where, text, true)); }
+		if ((provider || resolver) && SourceLiterals.identifier(text)) {
+			string runtime = self.libraries.foreignSymbol(text);
+			if (!runtime.isEmpty()) { self.fail(f"{where}: entry point '{text}' belongs to {runtime}, a third-party runtime"); }
+		}
+	}
+
+	/// Scans every btrc file of the package at `root`, stopping at nested packages.
+	public void scanPackageSources(string root, bool provider) {
+		string absolute = PathTools.absolute(root);
+		if (!self.packageFiles.has(absolute)) {
+			Vector<string> files = [];
+			DependencyAudit.walkPackage(absolute, true, files);
+			self.packageFiles.put(absolute, files);
+		}
+		for file in self.packageFiles.get(absolute) { self.scanFile(file, provider, false); }
+	}
+
+	private class void walkPackage(string directory, bool top, Vector<string> files) {
+		if (!top && FileSystem.isFile(PathTools.join(directory, "btrc.toml"))) { return; }
+		Vector<string> names = FileSystem.listDir(directory);
+		names.sort();
+		for name in names {
+			if (name.startsWith(".") || name == "build" || name == "node_modules" || name == "__pycache__") { continue; }
+			string path = PathTools.join(directory, name);
+			if (FileSystem.isSymlink(path)) { continue; }
+			if (FileSystem.isDir(path)) {
+				DependencyAudit.walkPackage(path, false, files);
+			} else if (name.endsWith(".btrc")) {
+				files.push(path);
+			}
+		}
+	}
+
+	/// Checks the libraries, frameworks, pkg-config packages and toolkit
+	/// libraries a package manifest declares.
+	public void checkManifest(string path) {
+		string shown = self.display(PathTools.absolute(path));
+		TOMLTable document = TOMLDocument.load(path);
+		self.checkTables(document, "native.libraries", "library", shown);
+		self.checkTables(document, "native.frameworks", "framework", shown);
+		self.checkTables(document, "native.pkg-config", "pkg-config", shown);
+		TOMLArray? toolkits = document.optionalArray("native.toolkits");
+		if (toolkits == null) { return; }
+		for (int index = 0; index < toolkits.iterLen(); index++) {
+			TOMLTable toolkit = toolkits.tableAt(index);
+			string toolkitName = toolkit.optionalString("name", "");
+			string where = f"{shown}: toolkit {toolkitName}";
+			TOMLArray? configs = toolkit.optionalArray("pkg-config");
+			if (configs != null) {
+				for (int item = 0; item < configs.iterLen(); item++) { self.checkLibrary(where, LibraryName.pkgConfig(configs.stringAt(item))); }
+			}
+			TOMLArray? linked = toolkit.optionalArray("libraries");
+			if (linked != null) {
+				for (int item = 0; item < linked.iterLen(); item++) { self.checkLibrary(where, LibraryName.linked(linked.stringAt(item))); }
+			}
+		}
+	}
+
+	private void checkTables(TOMLTable document, string key, string family, string shown) {
+		TOMLArray? entries = document.optionalArray(key);
+		if (entries == null) { return; }
+		for (int index = 0; index < entries.iterLen(); index++) {
+			string name = entries.tableAt(index).optionalString("name", "");
+			LibraryName library = LibraryName.named(family, name);
+			self.checkLibrary(f"{shown}: [[{key}]]", library);
+		}
+	}
+
+	/// Checks the libraries the runtime catalog's external objects link.
+	public void checkRuntimeCatalog(RuntimeCatalog catalog) {
+		for (int index = 0; index < catalog.objectSources.length; index++) {
+			string where = f"runtime/core/manifest.toml: external object {catalog.objectSources.get(index)}";
+			for name in catalog.objectLibraries.get(index) { self.checkLibrary(where, LibraryName.linked(name)); }
+		}
+	}
+
+	/// Audits the dependency closure one link plan describes: package
+	/// ownership of native records, linked libraries, native sources with
+	/// their justifications and included headers, provider btrc, generated
+	/// adapter units and the runtime files the emitted C retains.
+	///
+	/// @param generatedC the primary C file beside the plan; "" when none
+	public void checkPlan(NativeLinkPlan plan, RuntimeCatalog? catalog, string generatedC) {
+		Map<string, bool> sdk = {};
+		for package in plan.packages {
+			bool owned = self.sdkPackage(package.root);
+			sdk.put(package.name, owned);
+			self.scanPackageSources(package.root, owned);
+		}
+		for record in plan.records {
+			if (!sdk.getOrDefault(record.package, false)) {
+				self.fail(f"package '{record.package}' ({plan.rootOf(record.package)}) declares {record.description}: move native bindings and providers into the SDK");
+			}
+		}
+		for library in plan.libraries { self.checkLibrary(f"package '{library.package}'", library.name); }
+		for file in plan.files { self.scanFile(file.path, true, true); }
+		for (int index = 0; index < plan.generatedNames.length; index++) {
+			string where = f"generated unit {plan.generatedNames.get(index)}";
+			string text = plan.generatedSources.get(index);
+			for literal in SourceLiterals.scan(text, false) {
+				if (!SourceLiterals.included(text, literal.offset)) { self.checkLiteral(f"{where}:{literal.line}", literal, SourceLiterals.enclosingCall(text, literal.offset), true); }
+			}
+		}
+		if (catalog == null) { return; }
+		self.checkRuntimeCatalog(catalog);
+		Vector<string> texts = [];
+		if (!generatedC.isEmpty() && FileSystem.isFile(generatedC)) { texts.push(FileSystem.readText(generatedC)); }
+		for unit in plan.emittedUnits { texts.push(FileSystem.readText(unit)); }
+		for file in catalog.retained(texts) { self.scanFile(file.path, true, true); }
+	}
+
+	/// Audits the whole SDK under `sdkDirectory`: every native file outside
+	/// the exempt trees, all provider btrc in `stdlib` and `runtime`, every
+	/// package manifest and the runtime catalog.
+	///
+	/// @param nativeFiles SDK native files relative to `sdkDirectory`
+	public void checkSdk(Vector<string> nativeFiles) {
+		for rel in nativeFiles {
+			if (NativeLanguage.of(rel).isEmpty()) { continue; }
+			self.scanFile(PathTools.join(self.sdkDirectory, rel), true, true);
+		}
+		for tree in ["stdlib", "runtime"] {
+			string root = PathTools.join(self.sdkDirectory, tree);
+			if (FileSystem.isDir(root)) { self.walkSdk(root); }
+		}
+		string runtime = PathTools.join(self.sdkDirectory, "runtime");
+		if (FileSystem.isFile(PathTools.join(PathTools.join(runtime, "core"), "manifest.toml"))) {
+			try {
+				self.checkRuntimeCatalog(RuntimeCatalog.load(runtime));
+			} catch (string error) {
+				self.fail(f"runtime/core/manifest.toml: cannot audit the runtime catalog ({error})");
+			}
+		}
+	}
+
+	/* Every btrc source and package manifest below `directory`. */
+	private void walkSdk(string directory) {
+		Vector<string> names = FileSystem.listDir(directory);
+		names.sort();
+		for name in names {
+			if (name.startsWith(".") || name == "__pycache__") { continue; }
+			string path = PathTools.join(directory, name);
+			if (FileSystem.isSymlink(path)) { continue; }
+			if (FileSystem.isDir(path)) {
+				self.walkSdk(path);
+			} else if (name.endsWith(".btrc")) {
+				self.scanFile(path, true, false);
+			} else if (name == "btrc.toml") {
+				try {
+					self.checkManifest(path);
+				} catch (string error) {
+					self.fail(f"{self.display(path)}: cannot audit package manifest ({error})");
+				}
+			}
+		}
+	}
+}

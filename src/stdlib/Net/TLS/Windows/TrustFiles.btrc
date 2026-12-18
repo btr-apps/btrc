@@ -1,0 +1,38 @@
+import Library.Core.Bytes;
+import Library.Core.Time.Timer;
+
+import ../TrustFiles.btrc;
+
+/* Win32 trust file access. Only disk files are read, so a named pipe path
+ * cannot stall the handshake. */
+class WindowsTrustFiles implements ITLSTrustFiles {
+	public WindowsTrustFiles() {}
+
+	public Bytes? readRegular(string path, long long deadline) {
+		if (path == null || path.isEmpty() || !MonotonicClock.before(deadline)) { return null; }
+		var file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, null, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, null);
+		if (file == null || GetFileType(file) != FILE_TYPE_DISK) { return null; }
+		var contents = Bytes();
+		uint8_t chunk[65536];
+		while (true) {
+			if (!MonotonicClock.before(deadline)) { return null; }
+			var got = ReadFile(file, Span(chunk), null);
+			if (got == null) { return null; }
+			int count = (int)got;
+			if (count == 0) { break; }
+			if (count > 65536 || count > 16777216 - contents.length) { return null; }
+			contents.appendSpan(Span(chunk).slice((size_t)0, (size_t)count));
+		}
+		return contents.length > 0 ? contents : null;
+	}
+
+	public TLSTrustPath inspect(string path) {
+		if (path == null || path.isEmpty()) { return TLS_TRUST_PATH_UNREADABLE; }
+		DWORD attributes = GetFileAttributesW(path);
+		if (attributes != INVALID_FILE_ATTRIBUTES) {
+			return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? TLS_TRUST_PATH_DIRECTORY : TLS_TRUST_PATH_ENTRY;
+		}
+		DWORD reason = GetLastError();
+		return reason == ERROR_FILE_NOT_FOUND || reason == ERROR_PATH_NOT_FOUND ? TLS_TRUST_PATH_MISSING : TLS_TRUST_PATH_UNREADABLE;
+	}
+}

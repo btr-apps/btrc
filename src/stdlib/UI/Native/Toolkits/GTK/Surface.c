@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 /* The GPU surface below a GTK window. On Wayland it is a subsurface of the
  * toplevel, placed below it under the content and taking no input, so the
  * pointer reaches GTK. The GPU driver makes its swapchain on it, and the

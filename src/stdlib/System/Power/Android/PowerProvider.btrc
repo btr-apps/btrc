@@ -1,0 +1,265 @@
+//! Library.System.Power on Android.
+//!
+//! Everything needs the application's Context: the keep-screen-on flag
+//! belongs to an activity's window, a partial wake lock comes from
+//! PowerManager, and the battery and the screen are told through
+//! broadcasts. `dev.btrc.power.SystemPower` (`SystemPower.java`) holds what
+//! has to be compiled Java: the Context the host activity installs, the
+//! window flags, the wake locks and a broadcast receiver that records into a
+//! log of the newest 64 broadcasts. This provider reads the battery through
+//! the framework and turns the log into events. Until the activity calls
+//! `SystemPower.install` nothing is supported: no lock kind, no event kind,
+//! an unknown source and an unknown charge.
+//!
+//! A display lock keeps the screen on while one of the app's activities
+//! shows. A system lock is a partial wake lock, which needs the WAKE_LOCK
+//! permission in the app's manifest; the acquire fails with that reason when
+//! it is missing. A monitor reports the display turning off and on, the power
+//! source and each whole-percent change of the charge. Android does not tell
+//! an app when the device suspends or wakes, and a lid has no broadcast.
+//!
+//! Every member may be called from any thread; the Java calls attach it.
+
+import Library.Interop.Java.AndroidFramework;
+import Library.Interop.Java.JavaVirtualMachine;
+import Library.System.Power.PowerEventData;
+
+// These values match WakeLockKind, PowerEventKind and PowerSource in Power.btrc.
+const int ANDROID_WAKE_LOCK_DISPLAY = 0;
+const int ANDROID_WAKE_LOCK_SYSTEM = 1;
+const int ANDROID_POWER_EVENT_DISPLAY_OFF = 2;
+const int ANDROID_POWER_EVENT_DISPLAY_ON = 3;
+const int ANDROID_POWER_EVENT_ON_BATTERY = 6;
+const int ANDROID_POWER_EVENT_ON_EXTERNAL_POWER = 7;
+const int ANDROID_POWER_EVENT_BATTERY_LEVEL = 8;
+const int ANDROID_POWER_SOURCE_UNKNOWN = 0;
+const int ANDROID_POWER_SOURCE_EXTERNAL = 1;
+const int ANDROID_POWER_SOURCE_BATTERY = 2;
+
+// The broadcasts SystemPower.java records, in its order.
+const int ANDROID_BROADCAST_BATTERY = 0;
+const int ANDROID_BROADCAST_SCREEN_OFF = 1;
+const int ANDROID_BROADCAST_SCREEN_ON = 2;
+const int ANDROID_BROADCAST_UNPLUGGED = 3;
+const int ANDROID_BROADCAST_PLUGGED = 4;
+
+/// One held lock: a display hold, or the number of a partial wake lock.
+class NativeWakeLockState {
+	public int kind;
+	public int number;
+
+	public NativeWakeLockState(int kind, int number) {
+		self.kind = kind;
+		self.number = number;
+	}
+}
+
+/// One subscription: its cursor into the broadcast log and the charge it
+/// last reported.
+class NativePowerMonitorState {
+	public long long cursor;
+	public int percent;
+	public bool watching;
+	/// One log record, made once and reused by every read.
+	public JavaIntArray? record = null;
+
+	public NativePowerMonitorState(long long cursor, int percent, bool watching) {
+		self.cursor = cursor;
+		self.percent = percent;
+		self.watching = watching;
+	}
+}
+
+/// The battery's last broadcast, which the system keeps.
+class AndroidBattery {
+	/// `BatteryManager.EXTRA_PLUGGED`, `EXTRA_LEVEL`, `EXTRA_SCALE` and
+	/// `EXTRA_PRESENT`.
+	class string plugged() { return "plugged"; }
+
+	class string level() { return "level"; }
+
+	class string scale() { return "scale"; }
+
+	class string present() { return "present"; }
+
+	/// The sticky `ACTION_BATTERY_CHANGED`; null before install or when the
+	/// device has none.
+	class Intent? status() {
+		if (!JavaVirtualMachine.running()) { return null; }
+		try {
+			Context? context = SystemPower.context();
+			if (context == null) { return null; }
+			IntentFilter filter = IntentFilter.create("android.intent.action.BATTERY_CHANGED");
+			return context.registerReceiver(null, filter);
+		} catch (string error) {
+			return null;
+		}
+	}
+
+	/// The charge from a broadcast's extras, 0 to 100, rounded; -1 when the
+	/// device has no battery or the extras say nothing.
+	class int percent(int level, int scale, bool present) {
+		if (!present || level < 0 || scale <= 0) { return -1; }
+		long long rounded = ((long long)level * 100LL + (long long)(scale / 2)) / (long long)scale;
+		return rounded > 100LL ? 100 : (int)rounded;
+	}
+
+	class int percentOf(Intent? status) {
+		if (status == null) { return -1; }
+		try {
+			return AndroidBattery.percent(status.getIntExtra(AndroidBattery.level(), -1), status.getIntExtra(AndroidBattery.scale(), -1), status.getBooleanExtra(AndroidBattery.present(), true));
+		} catch (string error) {
+			return -1;
+		}
+	}
+}
+
+class PowerProvider {
+	/// Whether `SystemPower.install` has run.
+	private class bool installed() {
+		if (!JavaVirtualMachine.running()) { return false; }
+		try { return SystemPower.context() != null; }
+		catch (string error) { return false; }
+	}
+
+	class bool wakeLockSupported(int kind) {
+		if (kind == ANDROID_WAKE_LOCK_SYSTEM) { return PowerProvider.installed(); }
+		if (kind != ANDROID_WAKE_LOCK_DISPLAY || !JavaVirtualMachine.running()) { return false; }
+		try { return SystemPower.canHoldScreen(); }
+		catch (string error) { return false; }
+	}
+
+	class NativeWakeLockState acquireWakeLock(int kind, string reason) {
+		if (kind == ANDROID_WAKE_LOCK_DISPLAY) {
+			bool held = false;
+			if (JavaVirtualMachine.running()) {
+				try { held = SystemPower.holdScreen(); }
+				catch (string error) { held = false; }
+			}
+			if (!held) { throw "the app has no activity to keep the screen on for, or has not installed dev.btrc.power.SystemPower"; }
+			return NativeWakeLockState(kind, 0);
+		}
+		if (kind != ANDROID_WAKE_LOCK_SYSTEM) { throw "no such kind of wake lock"; }
+		return NativeWakeLockState(kind, PowerProvider.holdSystem(reason));
+	}
+
+	/// Takes the partial wake lock `adb shell dumpsys power` lists as
+	/// `<package>:<reason>`.
+	private class int holdSystem(string reason) {
+		if (!JavaVirtualMachine.running()) { throw "the app has not installed dev.btrc.power.SystemPower"; }
+		try {
+			Context? context = SystemPower.context();
+			if (context == null) { throw "the app has not installed dev.btrc.power.SystemPower"; }
+			if (context.checkSelfPermission("android.permission.WAKE_LOCK") != 0) {
+				throw "the app's manifest does not request android.permission.WAKE_LOCK";
+			}
+			string owner = context.getPackageName() ?? "";
+			int number = SystemPower.holdSystem(f"{owner}:{reason}");
+			if (number <= 0) { throw "PowerManager gave no wake lock"; }
+			return number;
+		} catch (string error) {
+			/* PowerManager's own refusal reads as its Throwable.toString(). */
+			string prefix = "JavaException: ";
+			throw error.startsWith(prefix) ? error.substring(prefix.length, error.length - prefix.length) : error;
+		}
+	}
+
+	class void releaseWakeLock(NativeWakeLockState state) {
+		if (!JavaVirtualMachine.running()) { return; }
+		try {
+			if (state.kind == ANDROID_WAKE_LOCK_DISPLAY) { SystemPower.dropScreen(); }
+			else if (state.number > 0) { SystemPower.dropSystem(state.number); }
+		} catch (string error) {}
+		state.number = 0;
+	}
+
+	class bool reportsEvent(int kind) {
+		bool android = kind == ANDROID_POWER_EVENT_DISPLAY_OFF || kind == ANDROID_POWER_EVENT_DISPLAY_ON ||
+			kind == ANDROID_POWER_EVENT_ON_BATTERY || kind == ANDROID_POWER_EVENT_ON_EXTERNAL_POWER ||
+			kind == ANDROID_POWER_EVENT_BATTERY_LEVEL;
+		return android && PowerProvider.installed();
+	}
+
+	/// Starts a subscription at the log's end. Without an installed
+	/// `SystemPower` it starts and never delivers, as on systems with no
+	/// power events.
+	class NativePowerMonitorState startMonitor() {
+		if (!JavaVirtualMachine.running()) { return NativePowerMonitorState(0LL, -1, false); }
+		try {
+			bool watching = SystemPower.watch();
+			var state = NativePowerMonitorState(SystemPower.position(), PowerProvider.batteryPercent(), watching);
+			int empty[4] = {0, 0, 0, 0};
+			if (watching) { state.record = JavaIntArray.create(Span(empty)); }
+			return state;
+		} catch (string error) {
+			throw f"starting the power broadcast receiver failed: {error}";
+		}
+	}
+
+	/// The next broadcast that is an event, oldest first. A battery broadcast
+	/// is an event only when its charge moved by a whole percent.
+	class struct NativePowerEvent nextEvent(NativePowerMonitorState state) {
+		struct NativePowerEvent event = {};
+		JavaIntArray? record = state.record;
+		if (!state.watching || record == null) { return event; }
+		int fields[4] = {0, 0, 0, 0};
+		try {
+			while (true) {
+				long long after = SystemPower.read(state.cursor, record);
+				if (after == state.cursor) { return event; }
+				state.cursor = after;
+				record.read(0, Span(fields));
+				int kind = PowerProvider.eventKind(state, Span(fields));
+				if (kind >= 0) {
+					event.available = true;
+					event.kind = kind;
+					event.batteryPercent = state.percent;
+					return event;
+				}
+			}
+		} catch (string error) {
+			return event;
+		}
+		return event;
+	}
+
+	/// The event one log record makes for this subscription, or -1.
+	private class int eventKind(NativePowerMonitorState state, Span<const int> fields) {
+		int broadcast = fields.getOr(0, -1);
+		if (broadcast == ANDROID_BROADCAST_BATTERY) {
+			int now = AndroidBattery.percent(fields.getOr(1, -1), fields.getOr(2, -1), fields.getOr(3, 1) != 0);
+			bool changed = now != state.percent && now >= 0;
+			state.percent = now;
+			return changed ? ANDROID_POWER_EVENT_BATTERY_LEVEL : -1;
+		}
+		if (broadcast == ANDROID_BROADCAST_SCREEN_OFF) { return ANDROID_POWER_EVENT_DISPLAY_OFF; }
+		if (broadcast == ANDROID_BROADCAST_SCREEN_ON) { return ANDROID_POWER_EVENT_DISPLAY_ON; }
+		if (broadcast == ANDROID_BROADCAST_UNPLUGGED) { return ANDROID_POWER_EVENT_ON_BATTERY; }
+		if (broadcast == ANDROID_BROADCAST_PLUGGED) { return ANDROID_POWER_EVENT_ON_EXTERNAL_POWER; }
+		return -1;
+	}
+
+	class void stopMonitor(NativePowerMonitorState state) {
+		JavaIntArray? record = state.record;
+		state.record = null;
+		record?.close();
+		if (!state.watching) { return; }
+		state.watching = false;
+		if (!JavaVirtualMachine.running()) { return; }
+		try { SystemPower.unwatch(); }
+		catch (string error) {}
+	}
+
+	/// 0 unknown, 1 external power, 2 the battery, from `EXTRA_PLUGGED`.
+	class int source() {
+		Intent? status = AndroidBattery.status();
+		if (status == null) { return ANDROID_POWER_SOURCE_UNKNOWN; }
+		int plugged = -1;
+		try { plugged = status.getIntExtra(AndroidBattery.plugged(), -1); }
+		catch (string error) { plugged = -1; }
+		if (plugged < 0) { return ANDROID_POWER_SOURCE_UNKNOWN; }
+		return plugged == 0 ? ANDROID_POWER_SOURCE_BATTERY : ANDROID_POWER_SOURCE_EXTERNAL;
+	}
+
+	class int batteryPercent() { return AndroidBattery.percentOf(AndroidBattery.status()); }
+}

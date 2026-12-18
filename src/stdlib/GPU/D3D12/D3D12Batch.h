@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — records Direct3D 12 command lists, barriers and fences through COM vtables. */
 /* Batches, barriers and fences of the Direct3D 12 backend.
  *
  * Private to D3D12Driver.c, which includes it after its records. A batch

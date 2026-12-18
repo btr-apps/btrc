@@ -2,7 +2,6 @@ import Library.Core.Bytes;
 import Library.Interop.Callback;
 import Library.Core.Data.JSON;
 import Library.Core.Collections.Map;
-import Library.Core.Text.Strings;
 import Library.Core.Collections.Vector;
 import Library.Media.Realtime.OwnedBuffer;
 import Library.UI.Native.IWebView;
@@ -27,7 +26,7 @@ class ShimWebInbox {
  * serves the bundle and decides navigations; what it reports is queued for
  * the receivers here. */
 class ShimWebView extends ShimNodeView implements IWebView {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private ControlEventChannel<IWebMessageHandler, ShimWebInbox>? _messages = null;
 	private ControlEventChannel<IWebNavigationHandler, ShimWebInbox>? _navigations = null;
 	private ShimWebInbox _inbox = ShimWebInbox();
@@ -38,10 +37,10 @@ class ShimWebView extends ShimNodeView implements IWebView {
 		self.node().kind = "WebView";
 		self.node().focusable = true;
 		self._control = btrcShimWebCreate((unsigned int)self.node().id);
-		if (self._control == null) { throw "Cannot create native web view: " + Strings.copy((char*)btrcShimError()); }
+		if (self._control == null) { throw "Cannot create native web view: " + (btrcShimError() ?? ""); }
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Native web view is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Native web view is closed"; } return self._control; }
 
 	public void paint(ShimPlacer painter, double x, double y) { painter.place(self.control(), x, y, self.node().width, self.node().height); }
 
@@ -105,20 +104,20 @@ class ShimWebView extends ShimNodeView implements IWebView {
 
 	/* What the engine reported: a message from the page, or a navigation it
 	 * decided. With no receiver it is not kept. */
-	public void controlEvent(BtrcShimEvent* event) {
-		if (event->text == null) { return; }
-		string text = Strings.copy((char*)event->text);
+	public void controlEvent(BtrcShimEvent event) {
+		string? text = ShimEventText.of(event);
+		if (text == null) { return; }
 		long long generation = self.node().generation();
-		if (event->type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_WEB_MESSAGE) {
+		if (event.type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_WEB_MESSAGE) {
 			var channel = self._messages;
 			if (channel == null || !channel.isOpen()) { return; }
 			self._inbox.messages.push(text);
 			if (!channel.publish(self._inbox, generation, 0LL, 1LL)) { throw "Web message source is unavailable"; }
-		} else if (event->type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_WEB_NAVIGATION) {
+		} else if (event.type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_WEB_NAVIGATION) {
 			var channel = self._navigations;
 			if (channel == null || !channel.isOpen()) { return; }
 			var navigation = WebNavigationEvent(); navigation.url = text;
-			navigation.outcome = event->data1 == (int)BTRC_SHIM_WEB_NAVIGATION_ALLOWED ? WEB_NAVIGATION_ALLOWED : (event->data1 == (int)BTRC_SHIM_WEB_NAVIGATION_HANDED_TO_SYSTEM ? WEB_NAVIGATION_HANDED_TO_SYSTEM : WEB_NAVIGATION_REFUSED);
+			navigation.outcome = event.data1 == (int)BTRC_SHIM_WEB_NAVIGATION_ALLOWED ? WEB_NAVIGATION_ALLOWED : (event.data1 == (int)BTRC_SHIM_WEB_NAVIGATION_HANDED_TO_SYSTEM ? WEB_NAVIGATION_HANDED_TO_SYSTEM : WEB_NAVIGATION_REFUSED);
 			self._inbox.navigations.push(navigation);
 			if (!channel.publish(self._inbox, generation, 0LL, 1LL)) { throw "Web navigation source is unavailable"; }
 		}

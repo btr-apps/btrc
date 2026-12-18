@@ -1,4 +1,5 @@
-/* The driver surface record of a view's Metal layer; MetalSurface.h is the contract. */
+/* btrc-native-justification: abi — the GPU driver ABI record BtrcGpuSurfaceSource carries its layer as an untyped pointer, which safe btrc cannot write.
+ * The driver surface record of a view's Metal layer; MetalSurface.h is the contract. */
 #include "MetalSurface.h"
 
 #include <stddef.h>

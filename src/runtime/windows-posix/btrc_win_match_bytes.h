@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — exposes the C-locale byte sets from MatchBytesPolicy.btrc to the C pattern interfaces. */
 /* C-locale byte sets shared by the Windows pattern and regex interfaces. */
 #pragma once
 

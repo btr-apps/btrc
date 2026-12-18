@@ -1,28 +1,28 @@
+/* btrc-native-justification: hardware — BluetoothManager comes from Context.getSystemService, and android.bluetooth.BluetoothAdapter shares its simple name with the stdlib's BluetoothAdapter, so btrc reaches the adapter only through these typed calls. */
 package dev.btrc.hardware;
 
 import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
-import java.nio.charset.StandardCharsets;
 
-/** Android owns power and pairing UI. Runtime Bluetooth permissions belong to the host app. */
+/**
+ * The application's Bluetooth adapter for Library.Hardware.Bluetooth
+ * (Android/BluetoothAdapterProvider.btrc), which decides what each property
+ * means. Android owns power and pairing UI; runtime Bluetooth permissions
+ * belong to the host app. Every call but present throws
+ * IllegalStateException when the device has no adapter.
+ */
 public final class BluetoothRadio {
     private static volatile Context context;
-    private final BluetoothAdapter radio;
 
-    private BluetoothRadio(BluetoothAdapter radio) { this.radio = radio; }
+    private BluetoothRadio() {}
 
+    /** Called by the host activity's onCreate. */
     public static void install(Context owner) {
         context = owner.getApplicationContext();
         BluetoothLE.install();
-        try { nativeInstall(); } catch (UnsatisfiedLinkError absent) {
-            // The host may have been built without the radio provider.
-        }
     }
-
-    private static native void nativeInstall();
 
     static BluetoothAdapter adapter() {
         Context owner = context;
@@ -31,45 +31,49 @@ public final class BluetoothRadio {
         return manager == null ? null : manager.getAdapter();
     }
 
-    private static boolean available() { return adapter() != null; }
-
-    private static BluetoothRadio open(String name) {
-        if (!name.equals("default") && !name.equals("hci0")) return null;
+    private static BluetoothAdapter radio() {
         BluetoothAdapter adapter = adapter();
-        return adapter == null ? null : new BluetoothRadio(adapter);
+        if (adapter == null) throw new IllegalStateException("no Bluetooth adapter");
+        return adapter;
     }
 
-    private String readText(String property) {
-        if (property.equals("Alias")) return radio.getName();
-        if (!property.equals("Address")) return null;
-        try {
-            String address = radio.getAddress();
-            if (address != null && !address.equals("02:00:00:00:00:00")) return address;
-        } catch (SecurityException hidden) {
-            // LOCAL_MAC_ADDRESS is restricted to privileged apps.
-        }
-        return "00:00:00:00:00:00";
+    /** Whether the device has an adapter the app can reach. */
+    public static boolean present() {
+        return adapter() != null;
     }
 
-    private byte[] text(String property) {
-        String value = readText(property);
-        return value == null ? null : value.getBytes(StandardCharsets.UTF_8);
+    /** BluetoothAdapter.getName. */
+    public static String name() {
+        return radio().getName();
     }
 
-    private boolean flag(String property) {
-        if (property.equals("Powered")) return radio.isEnabled();
-        return property.equals("Discoverable") && radio.getScanMode() == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE;
+    /** BluetoothAdapter.getAddress; throws SecurityException without LOCAL_MAC_ADDRESS. */
+    public static String address() {
+        return radio().getAddress();
     }
 
-    private boolean setText(String property, byte[] value) {
-        return property.equals("Alias") && radio.setName(new String(value, StandardCharsets.UTF_8));
+    /** BluetoothAdapter.isEnabled. */
+    public static boolean enabled() {
+        return radio().isEnabled();
     }
 
-    private boolean deviceFlag(String address, String property) {
-        return property.equals("Bonded") && radio.getRemoteDevice(address).getBondState() == BluetoothDevice.BOND_BONDED;
+    /** BluetoothAdapter.getScanMode. */
+    public static int scanMode() {
+        return radio().getScanMode();
+    }
+
+    /** BluetoothAdapter.setName. */
+    public static boolean rename(String name) {
+        return radio().setName(name);
+    }
+
+    /** The bond state of the remote device at address. */
+    public static int bondState(String address) {
+        return radio().getRemoteDevice(address).getBondState();
     }
 
     static boolean lowEnergyAvailable() {
-        return context != null && context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE);
+        Context owner = context;
+        return owner != null && owner.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE);
     }
 }

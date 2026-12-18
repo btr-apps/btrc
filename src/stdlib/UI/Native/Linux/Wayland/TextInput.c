@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — part of the first-party Wayland toolkit's C function table behind the shim; the logic lives in the BTRC policy modules it includes. */
 #define _POSIX_C_SOURCE 200809L
 #include "../../Shim/ShimBuiltinNames.h"
 #include "TextInput.h"

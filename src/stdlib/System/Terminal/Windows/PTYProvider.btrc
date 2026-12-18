@@ -1,0 +1,218 @@
+//! The Windows pseudoconsole behind `PTYProcess` (Windows 10 1809 and later).
+//! `ConPTYSpawn.h` starts the child with the pseudoconsole attribute; the
+//! command line, pipes, reads, writes, exit and teardown are here. The
+//! pseudoconsole manages the child's console mode, so echo is never reported
+//! as off.
+
+import Library.Core.Collections.Vector;
+
+/// A child process attached to a Windows pseudoconsole.
+///
+/// Stopping it, or releasing the last reference, ends the child and closes
+/// the pseudoconsole and its pipes. Use it from one thread at a time.
+class PTYSession {
+	private HPCON console;
+	private HANDLE process;
+	private HANDLE input;
+	private HANDLE output;
+	private int status;
+
+	private PTYSession(HPCON console, HANDLE process, HANDLE input, HANDLE output) {
+		self.console = console;
+		self.process = process;
+		self.input = input;
+		self.output = output;
+		self.status = -1;
+	}
+
+	public void __del__() { self.stop(); }
+
+	/// Starts `executable` with `arguments` as its `argv` and exactly
+	/// `environment` as its environment, on an 80 by 24 pseudoconsole.
+	///
+	/// @returns null when an argument cannot be quoted, or the pipes, the
+	/// pseudoconsole or the child cannot be created
+	class PTYSession? start(string executable, Vector<string> arguments, Vector<string> environment) {
+		if (executable.isEmpty() || arguments.isEmpty()) { return null; }
+		string? command = PTYSession.commandLine(arguments);
+		if (command == null) { return null; }
+		Bytes block = Bytes();
+		for entry in environment {
+			block.appendBytes(Bytes.fromString(entry));
+			block.push(0);
+		}
+		HANDLE childInput = null;
+		HANDLE input = null;
+		try {
+			var pipe = CreatePipe(null, (DWORD)0);
+			childInput = pipe.0;
+			input = pipe.1;
+		} catch (PlatformError error) {
+			return null;
+		}
+		HANDLE output = null;
+		HANDLE childOutput = null;
+		try {
+			var pipe = CreatePipe(null, (DWORD)0);
+			output = pipe.0;
+			childOutput = pipe.1;
+		} catch (PlatformError error) {
+			CloseHandle(childInput);
+			CloseHandle(input);
+			return null;
+		}
+		COORD size;
+		size.X = (SHORT)80;
+		size.Y = (SHORT)24;
+		HPCON console = null;
+		try {
+			console = CreatePseudoConsole(size, childInput, childOutput, (DWORD)0);
+		} catch (PlatformError error) {
+			console = null;
+		}
+		// The pseudoconsole holds its own ends of both pipes.
+		CloseHandle(childInput);
+		CloseHandle(childOutput);
+		if (console == null) {
+			CloseHandle(input);
+			CloseHandle(output);
+			return null;
+		}
+		HANDLE process = null;
+		try {
+			var spawned = btrcConptySpawn(console, executable, command, block.asConstSpan());
+			if (spawned.0 == (DWORD)0) { process = spawned.1; }
+		} catch (PlatformError error) {
+			process = null;
+		}
+		if (process == null) {
+			ClosePseudoConsole(console);
+			CloseHandle(input);
+			CloseHandle(output);
+			return null;
+		}
+		return PTYSession(console, process, input, output);
+	}
+
+	/// Waits at most `milliseconds` for output and reads what is there,
+	/// checking the pipe every five milliseconds.
+	///
+	/// @returns the bytes read into `into`; 0 when nothing arrived in time;
+	/// -1 at the end of output, on an error or after `stop`
+	public int receive(Span<uint8_t> into, int milliseconds) {
+		if (self.output == null || milliseconds <= 0) { return -1; }
+		Bytes none = Bytes();
+		unsigned long long deadline = GetTickCount64() + (unsigned long long)milliseconds;
+		while (true) {
+			DWORD available = (DWORD)0;
+			try {
+				available = PeekNamedPipe(self.output, none.asSpan()).1;
+			} catch (PlatformError error) {
+				return -1;
+			}
+			if (available != (DWORD)0) {
+				try {
+					DWORD got = ReadFile(self.output, into, null);
+					return got == (DWORD)0 ? -1 : (int)got;
+				} catch (PlatformError error) {
+					return -1;
+				}
+			}
+			unsigned long long now = GetTickCount64();
+			if (now >= deadline) { return 0; }
+			unsigned long long remaining = deadline - now;
+			Sleep(remaining < 5ULL ? (DWORD)remaining : (DWORD)5);
+		}
+	}
+
+	/// Writes what the pseudoconsole's input pipe takes.
+	///
+	/// @returns the bytes written; -1 on an error or after `stop`
+	public int send(Span<const uint8_t> bytes, int milliseconds) {
+		if (self.input == null || bytes.length == (size_t)0) { return -1; }
+		try {
+			DWORD written = WriteFile(self.input, bytes, null);
+			return written > (DWORD)0 ? (int)written : -1;
+		} catch (PlatformError error) {
+			return -1;
+		}
+	}
+
+	/// Always false: the pseudoconsole owns the child's console mode.
+	public bool echoDisabled() { return false; }
+
+	/// Collects the child's exit code if it has exited, without waiting, and
+	/// then closes the session.
+	///
+	/// @returns the exit code; -2 while it runs; -1 on an error
+	public int wait() {
+		if (self.process == null) { return self.status; }
+		DWORD waited = WaitForSingleObject(self.process, (DWORD)0);
+		if (waited == (DWORD)WAIT_TIMEOUT) { return -2; }
+		if (waited != (DWORD)WAIT_OBJECT_0) { return -1; }
+		DWORD? code = GetExitCodeProcess(self.process);
+		self.status = (int)(code ?? (DWORD)1);
+		CloseHandle(self.process);
+		self.process = null;
+		self.stop();
+		return self.status;
+	}
+
+	/// Ends the child with exit code 137, closes the pseudoconsole and both
+	/// pipes, then waits up to five seconds for the child. Calling it again
+	/// does nothing.
+	public void stop() {
+		if (self.process != null) { TerminateProcess(self.process, (UINT)137); }
+		if (self.console != null) {
+			ClosePseudoConsole(self.console);
+			self.console = null;
+		}
+		if (self.input != null) {
+			CloseHandle(self.input);
+			self.input = null;
+		}
+		if (self.output != null) {
+			CloseHandle(self.output);
+			self.output = null;
+		}
+		if (self.process != null) {
+			WaitForSingleObject(self.process, (DWORD)5000);
+			CloseHandle(self.process);
+			self.process = null;
+		}
+	}
+
+	/// Whether the session can still read output.
+	public bool isOpen() { return self.output != null; }
+
+	// The command line CreateProcessW parses back into `arguments`: an
+	// argument that is empty or holds a space, tab or quote is quoted, with
+	// the backslashes before every quote doubled and the quote escaped.
+	// Null when the line would exceed what the wide conversion accepts.
+	private class string? commandLine(Vector<string> arguments) {
+		Bytes line = Bytes();
+		for argument in arguments {
+			Bytes value = Bytes.fromString(argument);
+			if (value.length > 1073741821 || line.length > 2147483647 - (value.length * 2 + 4)) { return null; }
+			if (!line.isEmpty()) { line.push((int)' '); }
+			bool quote = value.isEmpty() || value.findByte((int)' ') >= 0 || value.findByte(9) >= 0 || value.findByte(34) >= 0;
+			if (!quote) {
+				line.appendBytes(value);
+				continue;
+			}
+			line.push(34);
+			int slashes = 0;
+			for (int i = 0; i < value.length; i++) {
+				int c = value.get(i);
+				if (c == 34) {
+					for (int j = 0; j <= slashes; j++) { line.push(92); }
+				}
+				line.push(c);
+				slashes = c == 92 ? slashes + 1 : 0;
+			}
+			for (int j = 0; j < slashes; j++) { line.push(92); }
+			line.push(34);
+		}
+		return line.toStringLossy();
+	}
+}

@@ -1,0 +1,12 @@
+import Library.System.FUSE.IUserspaceFileSystem;
+import Library.System.FUSE.MacOS.FSKitUserspace;
+
+class UserspaceProvider {
+	class bool supported() { return FSKitUserspace.supported(); }
+
+	class IUserspaceMount mount(IUserspaceFileSystem files, string directory, UserspaceOptions options) {
+		FSKitUserspace mounted = FSKitUserspace(files);
+		mounted.mount(directory, options);
+		return mounted;
+	}
+}

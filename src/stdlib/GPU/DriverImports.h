@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — selects the driver ABI header that Library.GPU.Driver binds. */
 /* The header Library.GPU.Driver binds: the native GPU driver ABI and nothing
  * else. The front it declares is compiled into every program that loads the
  * module (DriverFront.c). */

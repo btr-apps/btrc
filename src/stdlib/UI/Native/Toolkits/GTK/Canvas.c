@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 /* Where BTRC's native controls live inside a window: a canvas that gives
  * each child exactly the frame BTRC's own layout computed, and a slot around
  * each control that clips it to what its ancestors show.

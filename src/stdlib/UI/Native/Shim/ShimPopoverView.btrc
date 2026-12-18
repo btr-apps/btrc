@@ -27,7 +27,7 @@ interface IShimWindowFinder {
  * they are detached from every window. It is anchored by a rectangle of
  * the window: an anchor view's frame in the window. */
 class ShimPopoverView implements IPopoverView, IShimComposite, IShimWindowPart, IShimClosable {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private IShimWindowFinder _windows;
 	private int _id;
 	private ShimHostPane? _content = null;
@@ -47,7 +47,7 @@ class ShimPopoverView implements IPopoverView, IShimComposite, IShimWindowPart, 
 		return popover;
 	}
 
-	public ShimPopoverView(BtrcShimControl* control, IShimWindowFinder windows, int id) {
+	public ShimPopoverView(BtrcShimControlRef control, IShimWindowFinder windows, int id) {
 		self._control = control;
 		self._windows = windows;
 		self._id = id;
@@ -56,7 +56,7 @@ class ShimPopoverView implements IPopoverView, IShimComposite, IShimWindowPart, 
 
 	class void deliver(IPopoverViewHandler handler, PopoverEvent event) { handler.popoverDismissed(event); }
 
-	private BtrcShimControl* control() { if (self._control == null || self._closing) { throw "The popover is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null || self._closing) { throw "The popover is closed"; } return self._control; }
 
 	public bool isAvailable() { return true; }
 
@@ -133,13 +133,13 @@ class ShimPopoverView implements IPopoverView, IShimComposite, IShimWindowPart, 
 
 	public int compositeId() { return self._id; }
 
-	public void compositeEvent(BtrcShimEvent* event) {
+	public void compositeEvent(BtrcShimEvent event) {
 		if (self._control == null || self._closing) { return; }
-		unsigned int type = event->type;
+		unsigned int type = event.type;
 		if (type == (unsigned int)BTRC_SHIM_EVENT_HOST_RESIZED) {
 			var content = self._content;
-			if (content != null) { content.resize((double)event->x, (double)event->y); }
-		} else if (type == (unsigned int)BTRC_SHIM_EVENT_POPOVER_CLOSED) { self.hidden(event->data1 != 0); }
+			if (content != null) { content.resize((double)event.x, (double)event.y); }
+		} else if (type == (unsigned int)BTRC_SHIM_EVENT_POPOVER_CLOSED) { self.hidden(event.data1 != 0); }
 	}
 
 	public int deliverEvents() { return self._dismissed.deliver(); }

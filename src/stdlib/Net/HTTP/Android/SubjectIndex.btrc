@@ -1,0 +1,232 @@
+//! OpenSSL's subject index for hashed CA directories (`c_rehash`), computed
+//! from what JSSE decoded.
+//!
+//! An indexed directory admits only certificates OpenSSL itself would find
+//! under their file name: the first four bytes, little-endian, of the SHA-1
+//! of the subject in OpenSSL's canonical form. A file name that merely looks
+//! like an index proves nothing. The index only locates a candidate; JSSE
+//! still authenticates the chain.
+import Library.Net.HTTP.Android.JSSE;
+
+/// Walks the DER elements of one byte range.
+class DERReader {
+	private Bytes _der;
+	private int _end;
+	/// Where the next element starts.
+	public int at;
+	/// The content of the element `take` read last.
+	public int start = 0;
+	/// The length of that content.
+	public int length = 0;
+
+	/// A reader over `der[from, end)`.
+	public DERReader(Bytes der, int from, int end) {
+		self._der = der;
+		self.at = from;
+		self._end = end;
+	}
+
+	/// Whether every element in the range was read.
+	public bool done() { return self.at == self._end; }
+
+	/// The tag of the next element; call only when not `done`.
+	public int peek() { return self._der.get(self.at); }
+
+	/// Reads the next element when its tag is `tag`. `X500Principal` hands
+	/// out DER, so an indefinite length, an overlong or zero-padded length,
+	/// or content running past the range is rejected.
+	///
+	/// @returns false, with nothing moved, when the element is not there
+	public bool take(int tag) {
+		int left = self._end - self.at;
+		if (left < 2 || self._der.get(self.at) != tag) { return false; }
+		int offset = 2;
+		long long size = (long long)self._der.get(self.at + 1);
+		if (size >= 128LL) {
+			int count = (int)size - 128;
+			if (count == 0 || count > 8 || count > left - offset || self._der.get(self.at + 2) == 0) { return false; }
+			size = 0LL;
+			for (int index = 0; index < count; index++) {
+				size = size * 256LL + (long long)self._der.get(self.at + offset);
+				offset++;
+				if (size > (long long)left) { return false; }
+			}
+			if (size < 128LL) { return false; }
+		}
+		if (size > (long long)(left - offset)) { return false; }
+		self.start = self.at + offset;
+		self.length = (int)size;
+		self.at = self.start + self.length;
+		return true;
+	}
+}
+
+/// A distinguished name in the form OpenSSL hashes: every attribute value
+/// becomes UTF-8, folds ASCII to lower case and collapses whitespace, each
+/// RDN's attributes are sorted as a DER SET, and the outer SEQUENCE is left
+/// off.
+class JSSESubjectName {
+	/// The canonical form of a DER `Name`.
+	///
+	/// @returns null when the DER is malformed or holds a string type OpenSSL
+	/// does not convert
+	class Bytes? canonical(Bytes der) {
+		var outer = DERReader(der, 0, der.length);
+		if (!outer.take(48) || !outer.done()) { return null; }
+		var sets = DERReader(der, outer.start, outer.start + outer.length);
+		var canonical = Bytes();
+		while (!sets.done()) {
+			if (!sets.take(49) || !JSSESubjectName.set(canonical, der, sets.start, sets.length)) { return null; }
+		}
+		return canonical;
+	}
+
+	/// Appends one RDN: its attributes canonicalized, sorted bytewise as DER
+	/// requires for a SET, and wrapped in a SET.
+	class bool set(Bytes out, Bytes der, int start, int length) {
+		if (length == 0) { return false; }
+		Vector<Bytes> parts = [];
+		var reader = DERReader(der, start, start + length);
+		while (!reader.done()) {
+			if (!reader.take(48)) { return false; }
+			Bytes? part = JSSESubjectName.attribute(der, reader.start, reader.length);
+			if (part == null) { return false; }
+			int at = parts.length;
+			parts.push(part);
+			while (at > 0 && part.asConstSpan().compare(parts.get(at - 1).asConstSpan()) < 0) {
+				parts.set(at, parts.get(at - 1));
+				at--;
+			}
+			parts.set(at, part);
+		}
+		var combined = Bytes();
+		for part in parts { combined.appendBytes(part); }
+		JSSESubjectName.element(out, 49, combined);
+		return true;
+	}
+
+	/// One `AttributeTypeAndValue` with its value as canonical UTF-8.
+	class Bytes? attribute(Bytes der, int start, int length) {
+		var reader = DERReader(der, start, start + length);
+		if (!reader.take(6) || reader.done()) { return null; }
+		int oidStart = reader.start;
+		int oidLength = reader.length;
+		int tag = reader.peek();
+		if (!reader.take(tag) || !reader.done()) { return null; }
+		var text = Bytes();
+		if (!JSSESubjectName.text(text, tag, der, reader.start, reader.length)) { return null; }
+		var attribute = Bytes();
+		JSSESubjectName.element(attribute, 6, der.slice(oidStart, oidStart + oidLength));
+		JSSESubjectName.element(attribute, 12, JSSESubjectName.normalize(text));
+		var sequence = Bytes();
+		JSSESubjectName.element(sequence, 48, attribute);
+		return sequence;
+	}
+
+	/// Converts a string value to UTF-8. UTF8String passes through;
+	/// PrintableString, TeletexString, IA5String and VisibleString are read
+	/// one byte per character, BMPString two and UniversalString four.
+	///
+	/// @returns false for any other type, a length that is not a whole number
+	/// of characters, or a character that is not a Unicode scalar
+	class bool text(Bytes out, int tag, Bytes der, int start, int length) {
+		if (tag == 12) {
+			out.appendSlice(der, start, length);
+			return true;
+		}
+		int width = 0;
+		if (tag == 19 || tag == 20 || tag == 22 || tag == 26) { width = 1; }
+		else if (tag == 30) { width = 2; }
+		else if (tag == 28) { width = 4; }
+		else { return false; }
+		if (length % width != 0) { return false; }
+		for (int at = start; at < start + length; at += width) {
+			long long point = 0LL;
+			for (int index = 0; index < width; index++) { point = point * 256LL + (long long)der.get(at + index); }
+			if (!JSSESubjectName.scalar(out, point)) { return false; }
+		}
+		return true;
+	}
+
+	/// Appends one Unicode scalar as UTF-8.
+	///
+	/// @returns false for a surrogate or a value past U+10FFFF
+	class bool scalar(Bytes out, long long point) {
+		if (point > 0x10FFFFLL || (point >= 0xD800LL && point <= 0xDFFFLL)) { return false; }
+		int value = (int)point;
+		if (value < 0x80) { out.append(value); }
+		else if (value < 0x800) {
+			out.append(0xC0 | (value >> 6));
+			out.append(0x80 | (value & 0x3F));
+		} else if (value < 0x10000) {
+			out.append(0xE0 | (value >> 12));
+			out.append(0x80 | ((value >> 6) & 0x3F));
+			out.append(0x80 | (value & 0x3F));
+		} else {
+			out.append(0xF0 | (value >> 18));
+			out.append(0x80 | ((value >> 12) & 0x3F));
+			out.append(0x80 | ((value >> 6) & 0x3F));
+			out.append(0x80 | (value & 0x3F));
+		}
+		return true;
+	}
+
+	/// Drops leading and trailing whitespace, turns each inner run of it into
+	/// one space and folds ASCII letters to lower case. Whitespace is the
+	/// space and the bytes 9 to 13.
+	class Bytes normalize(Bytes text) {
+		var normal = Bytes();
+		bool space = false;
+		for (int at = 0; at < text.length; at++) {
+			int c = text.get(at);
+			if (c == 32 || (c >= 9 && c <= 13)) {
+				space = normal.length != 0;
+				continue;
+			}
+			if (space) { normal.append(32); }
+			space = false;
+			normal.append(c >= 65 && c <= 90 ? c + 32 : c);
+		}
+		return normal;
+	}
+
+	/// Appends a DER element: the tag, the shortest length and the content.
+	class void element(Bytes out, int tag, Bytes content) {
+		int length = content.length;
+		out.append(tag);
+		if (length < 128) { out.append(length); }
+		else {
+			int count = 0;
+			for (int rest = length; rest > 0; rest = rest >> 8) { count++; }
+			out.append(128 + count);
+			for (int index = count - 1; index >= 0; index--) { out.append((length >> (8 * index)) & 255); }
+		}
+		out.appendBytes(content);
+	}
+}
+
+/// The subject index of a certificate JSSE decoded.
+class JSSESubjectIndex {
+	/// The index OpenSSL files `certificate` under.
+	///
+	/// @returns the unsigned 32-bit index, or -1 when the certificate is not
+	/// X.509, its subject is malformed, or SHA-1 is unavailable
+	class long long of(Certificate certificate) {
+		try {
+			X500Principal? subject = Tls.subject(certificate);
+			JavaByteArray? encoded = subject?.getEncoded();
+			if (encoded == null) { return -1LL; }
+			Bytes? canonical = JSSESubjectName.canonical(JavaBytes.whole(encoded));
+			if (canonical == null) { return -1LL; }
+			MessageDigest? sha = MessageDigest.getInstance("SHA-1");
+			JavaByteArray? digest = sha?.digest(JavaBytes.of(canonical));
+			if (digest == null || digest.length() < 4) { return -1LL; }
+			var bytes = Bytes();
+			JavaBytes.append(digest, 0, 4, bytes);
+			return (long long)bytes.get(0) | ((long long)bytes.get(1) << 8) | ((long long)bytes.get(2) << 16) | ((long long)bytes.get(3) << 24);
+		} catch (string error) {
+			return -1LL;
+		}
+		return -1LL;
+	}
+}

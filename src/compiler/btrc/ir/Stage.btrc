@@ -35,6 +35,7 @@ import ./lowering/native/Com.btrc;
 import ./lowering/native/Cpp.btrc;
 import ./lowering/native/Java.btrc;
 import ./lowering/native/Objc.btrc;
+import ./lowering/native/Projections.btrc;
 import ./lowering/native/C.btrc;
 import ./lowering/Declarations.btrc;
 import ./optimization/Optimizer.btrc;

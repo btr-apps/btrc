@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the Win32 notification-area window and its message procedure, which needs a C callback the bindings do not yet project. */
 #ifndef BTRC_WIN32_TRAY_H
 #define BTRC_WIN32_TRAY_H
 #include <stdbool.h>

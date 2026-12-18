@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the GTK toolkit module fills the shim's C function table and connects GObject signals through type-erased GCallback, and [[native.toolkits]] builds only native sources, so it stays a dlopen'd C library that hosts without GTK can skip. */
 /* The GTK toolkit's composite views (ShimViews.h) as GNOME draws them: the
  * toolbar's items in the header bar, split views as libadwaita overlay
  * split views, tables as GtkColumnView, popovers, AdwAlertDialog for

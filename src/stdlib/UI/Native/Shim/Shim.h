@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — the shim's C contract, which every platform toolkit implements and the BTRC providers bind. */
 #ifndef BTRC_SHIM_H
 #define BTRC_SHIM_H
 /* The portable C contract for the shim GUI provider (native Wayland on Linux,
@@ -10,6 +11,9 @@
 #include <stdbool.h>
 
 typedef struct BtrcShimWindow BtrcShimWindow;
+/* The opaque handle every window function takes. The caller destroys a
+ * window it created with btrcShimWindowDestroy. */
+typedef BtrcShimWindow* BtrcShimWindowRef;
 
 enum BtrcShimPhysicalKeySet {
 	BTRC_SHIM_PHYSICAL_NONE,
@@ -318,37 +322,37 @@ bool btrcShimIsMainThread(void);
 unsigned long long btrcShimTicksNS(void);
 
 /* A hidden, resizable window whose content is `width` by `height`, or NULL. */
-BtrcShimWindow* btrcShimWindowCreate(const char* title, int width, int height);
-void btrcShimWindowDestroy(BtrcShimWindow* window);
-unsigned int btrcShimWindowId(BtrcShimWindow* window);
-bool btrcShimWindowShow(BtrcShimWindow* window);
-bool btrcShimWindowPresentSheet(BtrcShimWindow* window, BtrcShimWindow* parent);
-bool btrcShimWindowHide(BtrcShimWindow* window);
-bool btrcShimWindowIsHidden(BtrcShimWindow* window);
-bool btrcShimWindowIsMinimized(BtrcShimWindow* window);
-void btrcShimWindowSetTitle(BtrcShimWindow* window, const char* title);
-void btrcShimWindowSetSize(BtrcShimWindow* window, int width, int height);
-void btrcShimWindowSetMinimumSize(BtrcShimWindow* window, int width, int height);
-void btrcShimWindowSetDarkAppearance(BtrcShimWindow* window, bool dark);
-void btrcShimWindowInheritAppearance(BtrcShimWindow* window);
-int btrcShimWindowWidth(BtrcShimWindow* window);
-int btrcShimWindowHeight(BtrcShimWindow* window);
-int btrcShimWindowPixelWidth(BtrcShimWindow* window);
-int btrcShimWindowPixelHeight(BtrcShimWindow* window);
-double btrcShimWindowPixelDensity(BtrcShimWindow* window);
-int btrcShimWindowRefreshRateMillihertz(BtrcShimWindow* window);
-long long btrcShimWindowDisplayId(BtrcShimWindow* window);
+BtrcShimWindowRef btrcShimWindowCreate(const char* title, int width, int height);
+void btrcShimWindowDestroy(BtrcShimWindowRef window);
+unsigned int btrcShimWindowId(BtrcShimWindowRef window);
+bool btrcShimWindowShow(BtrcShimWindowRef window);
+bool btrcShimWindowPresentSheet(BtrcShimWindowRef window, BtrcShimWindowRef parent);
+bool btrcShimWindowHide(BtrcShimWindowRef window);
+bool btrcShimWindowIsHidden(BtrcShimWindowRef window);
+bool btrcShimWindowIsMinimized(BtrcShimWindowRef window);
+void btrcShimWindowSetTitle(BtrcShimWindowRef window, const char* title);
+void btrcShimWindowSetSize(BtrcShimWindowRef window, int width, int height);
+void btrcShimWindowSetMinimumSize(BtrcShimWindowRef window, int width, int height);
+void btrcShimWindowSetDarkAppearance(BtrcShimWindowRef window, bool dark);
+void btrcShimWindowInheritAppearance(BtrcShimWindowRef window);
+int btrcShimWindowWidth(BtrcShimWindowRef window);
+int btrcShimWindowHeight(BtrcShimWindowRef window);
+int btrcShimWindowPixelWidth(BtrcShimWindowRef window);
+int btrcShimWindowPixelHeight(BtrcShimWindowRef window);
+double btrcShimWindowPixelDensity(BtrcShimWindowRef window);
+int btrcShimWindowRefreshRateMillihertz(BtrcShimWindowRef window);
+long long btrcShimWindowDisplayId(BtrcShimWindowRef window);
 /* Safe-area insets (top, bottom, left, right) in logical points for notches and system bars. */
-void btrcShimWindowSafeAreaInsets(BtrcShimWindow* window, double* top, double* bottom, double* left, double* right);
+void btrcShimWindowSafeAreaInsets(BtrcShimWindowRef window, double* top, double* bottom, double* left, double* right);
 /* Active input modality: 0 = pointer, 1 = touch, 2 = hybrid (touch + fine pointer/trackpad). */
 int btrcShimInputModality(void);
 /* Demand-driven OS display-link toggle (0 Hz idle when false). */
-void btrcShimWindowSetDisplayFrameActive(BtrcShimWindow* window, bool active);
-void btrcShimWindowSetCursor(BtrcShimWindow* window, int cursor);
+void btrcShimWindowSetDisplayFrameActive(BtrcShimWindowRef window, bool active);
+void btrcShimWindowSetCursor(BtrcShimWindowRef window, int cursor);
 /* Install an RGBA8888 pixel cursor (or clear when rgba is NULL); returns false on platforms that forbid bitmap cursors.
  * scale is image pixels per content point: the cursor is drawn width / scale by height / scale points, and the
  * hot spot, given in image pixels, scales with it. */
-bool btrcShimWindowSetPixelCursor(BtrcShimWindow* window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale);
+bool btrcShimWindowSetPixelCursor(BtrcShimWindowRef window, const unsigned char* rgba, int width, int height, int hotX, int hotY, double scale);
 
 /* A whole-window mode the program asks the window system for. */
 enum BtrcShimWindowMode {
@@ -379,29 +383,29 @@ enum BtrcShimWindowModeReason {
 
 /* Whether this window system has the mode at all. False means a request for
  * it can never succeed here, and the provider throws before it asks. */
-bool btrcShimWindowSupportsMode(BtrcShimWindow* window, int mode);
+bool btrcShimWindowSupportsMode(BtrcShimWindowRef window, int mode);
 /* Ask for a mode to turn on or off. Every change is reported with one
  * BTRC_SHIM_EVENT_WINDOW_MODE_CHANGED event, at once or when the system
  * answers. A request to turn a mode on that the system declines is answered
  * with one such event saying off and BTRC_SHIM_WINDOW_MODE_REFUSED. A request
  * for the state the mode is already in, or is already changing to, is
  * answered with nothing. Destroying the window ends its modes without events. */
-void btrcShimWindowRequestMode(BtrcShimWindow* window, int mode, bool on);
+void btrcShimWindowRequestMode(BtrcShimWindowRef window, int mode, bool on);
 /* Whether the mode is on now, as the last event for it said. */
-bool btrcShimWindowModeActive(BtrcShimWindow* window, int mode);
+bool btrcShimWindowModeActive(BtrcShimWindowRef window, int mode);
 /* A modal message with one button; returns when it is dismissed. */
-void btrcShimWindowShowMessage(BtrcShimWindow* window, const char* title, const char* message);
+void btrcShimWindowShowMessage(BtrcShimWindowRef window, const char* title, const char* message);
 /* A modal confirmation dialog with count buttons separated by ASCII 0x1F; returns 0-based index or -1 if dismissed. */
-int btrcShimWindowConfirm(BtrcShimWindow* window, const char* title, const char* message, const char* packedButtons, int count);
+int btrcShimWindowConfirm(BtrcShimWindowRef window, const char* title, const char* message, const char* packedButtons, int count);
 /* A modal text-input prompt dialog; returns a malloc'd UTF-8 string for btrcShimFree, or NULL when cancelled. */
-char* btrcShimWindowPrompt(BtrcShimWindow* window, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel);
+char* btrcShimWindowPrompt(BtrcShimWindowRef window, const char* title, const char* message, const char* defaultValue, const char* placeholder, const char* confirmLabel, const char* cancelLabel);
 /* Nested view-update batching: defer native layout/placement commits until outermost end. */
-void btrcShimWindowBeginBatchUpdates(BtrcShimWindow* window);
-void btrcShimWindowEndBatchUpdates(BtrcShimWindow* window);
+void btrcShimWindowBeginBatchUpdates(BtrcShimWindowRef window);
+void btrcShimWindowEndBatchUpdates(BtrcShimWindowRef window);
 /* Extended dynamic range (EDR) display capability and preference for GPU views on this window. */
-void btrcShimWindowSetExtendedDynamicRange(BtrcShimWindow* window, bool enabled);
-double btrcShimWindowCurrentEdrHeadroom(BtrcShimWindow* window);
-double btrcShimWindowPotentialEdrHeadroom(BtrcShimWindow* window);
+void btrcShimWindowSetExtendedDynamicRange(BtrcShimWindowRef window, bool enabled);
+double btrcShimWindowCurrentEdrHeadroom(BtrcShimWindowRef window);
+double btrcShimWindowPotentialEdrHeadroom(BtrcShimWindowRef window);
 /* The color space the frames on the window's surface are in from now on:
  * 0 sRGB, 1 Display P3, 2 ITU-R BT.2020, 3 extended linear, the numbers of
  * Library.GPU's GPUColorSpace. The GPU driver configures the swapchain
@@ -411,38 +415,40 @@ double btrcShimWindowPotentialEdrHeadroom(BtrcShimWindow* window);
  * reports the display's headroom as it does after
  * btrcShimWindowSetExtendedDynamicRange(window, true). A window is in sRGB
  * until this is called. */
-void btrcShimWindowSetColorSpace(BtrcShimWindow* window, int colorSpace);
+void btrcShimWindowSetColorSpace(BtrcShimWindowRef window, int colorSpace);
 
 /* Whether native controls and RGBA frames can be presented before a GPU view requests a device. */
-bool btrcShimWindowSupportsSoftware(BtrcShimWindow* window);
+bool btrcShimWindowSupportsSoftware(BtrcShimWindowRef window);
 
 /* Whether frames reach the screen as pictures and not on the surface. */
-bool btrcShimWindowShowsPictures(BtrcShimWindow* window);
+bool btrcShimWindowShowsPictures(BtrcShimWindowRef window);
 /* One copied RGBA frame, or NULL to remove a software image after the
  * first frame has actually been presented on the GPU surface below it. */
-void btrcShimWindowShowPicture(BtrcShimWindow* window, const unsigned char* pixels, int pixelWidth, int pixelHeight);
+void btrcShimWindowShowPicture(BtrcShimWindowRef window, const unsigned char* pixels, int pixelWidth, int pixelHeight);
 /* Present a uniform picture of width by height pixels, with straight RGBA
  * channels in 0..255. On false the caller should supply the pixels with
  * btrcShimWindowShowPicture. Passing NULL there removes either kind. */
-bool btrcShimWindowShowColor(BtrcShimWindow* window, int width, int height, int red, int green, int blue, int alpha);
+bool btrcShimWindowShowColor(BtrcShimWindowRef window, int width, int height, int red, int green, int blue, int alpha);
 
 /* Text entry for the provider's own editor. Text a key types always follows
  * that key as a TEXT_INPUT event; while text input is active the input method
  * also composes, and its preedit arrives as TEXT_EDITING events. */
-void btrcShimWindowStartTextInput(BtrcShimWindow* window);
-void btrcShimWindowStopTextInput(BtrcShimWindow* window);
-bool btrcShimWindowTextInputActive(BtrcShimWindow* window);
-void btrcShimWindowClearComposition(BtrcShimWindow* window);
-void btrcShimWindowSetTextInputArea(BtrcShimWindow* window, int x, int y, int width, int height);
+void btrcShimWindowStartTextInput(BtrcShimWindowRef window);
+void btrcShimWindowStopTextInput(BtrcShimWindowRef window);
+bool btrcShimWindowTextInputActive(BtrcShimWindowRef window);
+void btrcShimWindowClearComposition(BtrcShimWindowRef window);
+void btrcShimWindowSetTextInputArea(BtrcShimWindowRef window, int x, int y, int width, int height);
 
 typedef struct BtrcShimMenu BtrcShimMenu;
+/* A menu tree, destroyed with btrcShimMenuDestroy. */
+typedef BtrcShimMenu* BtrcShimMenuRef;
 bool btrcShimHasMenuBar(void);
 bool btrcShimHasContextMenus(void);
-BtrcShimMenu *btrcShimMenuCreate(int token, bool bar);
-int btrcShimMenuAdd(BtrcShimMenu *menu, int parent, int kind, int id, const char *title, bool enabled,
+BtrcShimMenuRef btrcShimMenuCreate(int token, bool bar);
+int btrcShimMenuAdd(BtrcShimMenuRef menu, int parent, int kind, int id, const char *title, bool enabled,
                     bool checked, const char *key, unsigned modifiers, const char *shortcut);
-bool btrcShimMenuPresent(BtrcShimMenu *menu, BtrcShimWindow *window, double x, double y);
-void btrcShimMenuDestroy(BtrcShimMenu *menu);
+bool btrcShimMenuPresent(BtrcShimMenuRef menu, BtrcShimWindowRef window, double x, double y);
+void btrcShimMenuDestroy(BtrcShimMenuRef menu);
 unsigned int btrcShimModState(void);
 /* Which touch streams this platform delivers as BTRC_SHIM_EVENT_TOUCH, as
  * BtrcShimTouchSupport bits, and when one is missing, why: a static string.
@@ -476,7 +482,7 @@ bool btrcShimApplicationActivate(void);
 /* Toolkit ABI v1 adapter for single-directory selection: 0 while pending, then 1 selected,
  * 2 cancelled, 3 failed. The caller releases what Open returned. */
 typedef struct BtrcShimFolderDialog BtrcShimFolderDialog;
-BtrcShimFolderDialog* btrcShimFolderDialogOpen(BtrcShimWindow* window, const char* initialDirectory, const char* title);
+BtrcShimFolderDialog* btrcShimFolderDialogOpen(BtrcShimWindowRef window, const char* initialDirectory, const char* title);
 int btrcShimFolderDialogState(BtrcShimFolderDialog* dialog);
 const char* btrcShimFolderDialogPath(const BtrcShimFolderDialog* dialog);
 void btrcShimFolderDialogRelease(BtrcShimFolderDialog* dialog);
@@ -485,7 +491,7 @@ void btrcShimFolderDialogRelease(BtrcShimFolderDialog* dialog);
  * 2 cancelled, 3 failed, 4 unavailable/unsupported. The caller releases what
  * Open returned. */
 typedef struct BtrcShimFileDialog BtrcShimFileDialog;
-BtrcShimFileDialog* btrcShimFileDialogOpen(BtrcShimWindow* window, int mode, const char* title, const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories);
+BtrcShimFileDialog* btrcShimFileDialogOpen(BtrcShimWindowRef window, int mode, const char* title, const char* initialDirectory, const char* defaultName, const char* filters, bool canCreateDirectories);
 int btrcShimFileDialogState(BtrcShimFileDialog* dialog);
 int btrcShimFileDialogPathCount(const BtrcShimFileDialog* dialog);
 const char* btrcShimFileDialogPathAt(const BtrcShimFileDialog* dialog, int index);

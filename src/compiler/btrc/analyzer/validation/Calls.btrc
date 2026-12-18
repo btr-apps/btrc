@@ -3,6 +3,7 @@
 import Library.Core.Text.Strings;
 
 import ../../generated/ast/Node.btrc;
+import ../../ir/runtime/Primitives.btrc;
 import ../../syntax/Identity.btrc;
 import ../../syntax/Types.btrc;
 import ../GPU.btrc;
@@ -107,6 +108,32 @@ class CallValidator {
 			}
 			index = index + 1;
 		}
+	}
+
+	/* Check one runtime primitive call in a compiler runtime provider.
+	 * Returns false when the call names no primitive. */
+	private bool validateRuntimePrimitive(Node call, Map<string, Node> vars) {
+		Node callee = call.callee;
+		RuntimePrimitiveMember? found = RuntimePrimitives.staticCall(callee, vars.has("NativeBlock"));
+		Node? receiver = null;
+		if (found == null) {
+			Node? inferred = self.types.inferType(callee.obj, vars);
+			receiver = inferred == null ? null : self.types.resolveAliases(inferred);
+			found = RuntimePrimitives.instanceCall(callee, receiver);
+		}
+		if (found == null) { return false; }
+		if (found.name == "") { TypeValidator.fail(found.receiver + " has no method '" + callee.field + "'", call); }
+		if (found.name == "view") {
+			Node? view = call.genericArgs().length == 1 ? call.genericArgs().get(0) : null;
+			if (view == null || view.pointerDepth > 0 || view.isArray || view.genericArgs().length > 0 || !self.state.analyzed.structTable.has(view.base)) {
+				TypeValidator.fail(RuntimePrimitives.viewGeneric(), call);
+			}
+		} else if (call.genericArgs().length > 0) {
+			TypeValidator.fail("'" + found.provenance() + "()' takes no type arguments", call);
+		}
+		if (callee.optional) { TypeValidator.fail("'" + found.provenance() + "()' cannot be called through '?.'", call); }
+		self.validateBuiltinSignature(found.provenance(), RuntimePrimitives.parameterTypes(found, receiver), call, vars);
+		return true;
 	}
 
 	private string literalMemoryOrder(Node argument, string operation) {
@@ -680,6 +707,7 @@ class CallValidator {
 			return;
 		}
 		string methodName = callee.field;
+		if (self.state.analyzed.runtimePrimitives && self.validateRuntimePrimitive(call, vars)) { return; }
 		if (callee.obj != null && callee.obj.kind == NK_GENERIC_TYPE_REF && callee.obj.type != null && callee.obj.type.base == "Span") {
 			self.validateSpanStaticMethod(call, callee.obj.type, vars);
 			return;

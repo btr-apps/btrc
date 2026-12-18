@@ -2,11 +2,10 @@ manifest-version = 1
 
 [package]
 name = "btrc_stdlib_interop_java"
-exports = ["JavaVirtualMachine"]
+exports = ["AndroidFramework", "JavaVirtualMachine"]
 
 [dependencies]
 core = { path = "../../Core" }
-interop_callback = { path = "../Callback" }
 
 [[package.providers]]
 module = "JavaVirtualMachine"
@@ -28,4 +27,35 @@ header = "JNI.h"
 language = "c"
 standard = "c11"
 symbols = ["btrcJavaRunning", "btrcJavaAdopted", "btrcJavaLiveClaims", "btrcJavaLiveWeaks", "btrcJavaAttachedThreads", "btrcJavaLiveNatives", "btrcJavaDestroy"]
+os = ["android"]
+
+# The framework classes several Android providers share (AndroidFramework.btrc).
+# A Java class may be selected by one binding per program, so a shared class
+# and every member of it is selected here and nowhere else. Each section
+# names the provider that calls it.
+[[native.bindings]]
+module = "AndroidFramework"
+language = "java"
+symbols = [
+	# android.content: the application Context the forwarders hand out.
+	"android.content.Context",
+	"android.content.Context.getResources()Landroid/content/res/Resources;",
+	"android.content.Context.getColor(I)I",
+	"android.content.Context.getPackageName()Ljava/lang/String;",
+	"android.content.Context.checkSelfPermission(Ljava/lang/String;)I",
+	"android.content.Context.registerReceiver(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;",
+	"android.content.BroadcastReceiver",
+	"android.content.Intent",
+	"android.content.Intent.getAction()Ljava/lang/String;",
+	"android.content.Intent.getIntExtra(Ljava/lang/String;I)I",
+	"android.content.Intent.getBooleanExtra(Ljava/lang/String;Z)Z",
+	"android.content.IntentFilter",
+	"android.content.IntentFilter.<init>(Ljava/lang/String;)V",
+	# android.content.res: UI.Theme reads night mode and the accent.
+	"android.content.res.Resources",
+	"android.content.res.Resources.getConfiguration()Landroid/content/res/Configuration;",
+	"android.content.res.Resources.getIdentifier(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",
+	"android.content.res.Configuration",
+	"android.content.res.Configuration.uiMode:I",
+]
 os = ["android"]

@@ -78,9 +78,7 @@ class IPv4Address {
 	public bool equals(IPv4Address? other) { return self.__eq__(other); }
 
 	public bool __eq__(IPv4Address? other) {
-		if ((void*)self == (void*)other) { return true; }
-		if ((void*)self == null || other == null) { return false; }
-		return other.value == self.value;
+		return other != null && other.value == self.value;
 	}
 
 	public bool __ne__(IPv4Address? other) { return !self.__eq__(other); }

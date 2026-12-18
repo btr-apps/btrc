@@ -17,7 +17,7 @@ import Library.UI.Native.SliderInteraction;
  * asks of it arrives as events, the model answers, and the scale is then
  * shown the model's value. */
 class ShimSlider extends ShimNodeView implements ISlider {
-	private BtrcShimControl* _control;
+	private BtrcShimControlRef _control;
 	private SliderInteraction _interaction;
 	private bool _enabled = true;
 	private bool _shown = false;
@@ -37,7 +37,7 @@ class ShimSlider extends ShimNodeView implements ISlider {
 		self.show();
 	}
 
-	private BtrcShimControl* control() { if (self._control == null) { throw "Native slider is closed"; } return self._control; }
+	private BtrcShimControlRef control() { if (self._control == null) { throw "Native slider is closed"; } return self._control; }
 
 	/* Show the model's range and value; a slider with nowhere to go takes no input. */
 	private void show() {
@@ -70,9 +70,9 @@ class ShimSlider extends ShimNodeView implements ISlider {
 		return true;
 	}
 
-	public void controlEvent(BtrcShimEvent* event) {
+	public void controlEvent(BtrcShimEvent event) {
 		if (!self._enabled || !self.node().effectiveEligible() || self._interaction.inert()) { return; }
-		unsigned int type = event->type;
+		unsigned int type = event.type;
 		if (type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_SLIDER_PRESSED) {
 			if (self._interaction.active()) { return; }
 			if (!self._interaction.begin(self.node().generation())) { throw "Slider interaction admission unavailable"; }
@@ -82,7 +82,7 @@ class ShimSlider extends ShimNodeView implements ISlider {
 		} else if (type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_SLIDER_CANCELLED) {
 			if (self._interaction.active()) { self._interaction.cancel(CONTROL_ORIGIN_USER, CONTROL_CANCEL_ESCAPE); }
 		} else if (type == (unsigned int)BTRC_SHIM_EVENT_CONTROL_SLIDER_CHANGED) {
-			self.changed(event->data1, event->value);
+			self.changed(event.data1, event.value);
 		}
 		self.show();
 	}

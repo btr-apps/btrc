@@ -4,20 +4,23 @@
 //! setting. Android has no reduced-transparency setting, so the reading
 //! never sets it.
 //!
-//! The Java half, `dev.btrc.theme.Appearance` (`Appearance.java`), is
-//! compiled into the app. The host activity installs it in `onCreate` and
-//! passes it each `onConfigurationChanged`; it counts those changes, and on
-//! Android 16 and later Android's high-contrast text notices, and `poll`
-//! reads the count without waiting. Before Android 16 a high-contrast text
-//! change is seen with the next reading.
+//! The provider calls the framework through the Java projection: the
+//! application `Context` comes from `dev.btrc.theme.Appearance`
+//! (`Appearance.java`), which the host activity installs in `onCreate` and
+//! passes each `onConfigurationChanged`. That class counts those changes,
+//! and on Android 16 and later Android's high-contrast text notices, and
+//! `poll` reads the count without waiting. Before Android 16 a high-contrast
+//! text change is seen with the next reading.
 
+import Library.Interop.Java.AndroidFramework;
+import Library.Interop.Java.JavaVirtualMachine;
 import Library.UI.Theme.Color;
 import Library.UI.Theme.SystemAppearance;
 
-/// Reads the Android appearance settings through the activity's Java half.
+/// Reads the Android appearance settings through the framework.
 class PlatformAppearance {
 	private IAppearanceObserver? _observer = null;
-	private uint32_t _seen = 0u;
+	private int _seen = 0;
 
 	/// A reader; nothing is watched until `start`.
 	public PlatformAppearance() {}
@@ -30,19 +33,28 @@ class PlatformAppearance {
 	/// The current settings.
 	///
 	/// @returns a new reading; the default light reading until the host
-	/// activity has installed the Java half
+	/// activity has installed `dev.btrc.theme.Appearance`, or when the
+	/// framework throws
 	public SystemAppearance read() {
-		var reading = SystemAppearance(btrcAndroidAppearanceDark() ? COLOR_SCHEME_DARK : COLOR_SCHEME_LIGHT);
-		uint32_t accent = btrcAndroidAppearanceAccent();
-		if (accent != 0u) { reading.accent = Color.rgb8((int)((accent >> 24u) & 0xFFu), (int)((accent >> 16u) & 0xFFu), (int)((accent >> 8u) & 0xFFu)); }
-		reading.highContrast = btrcAndroidAppearanceHighContrast();
-		return reading;
+		if (!JavaVirtualMachine.running()) { return SystemAppearance.light(); }
+		try {
+			Context? context = Appearance.context();
+			if (context == null) { return SystemAppearance.light(); }
+			Resources? resources = context.getResources();
+			if (resources == null) { return SystemAppearance.light(); }
+			var reading = SystemAppearance(AndroidAppearance.dark(resources) ? COLOR_SCHEME_DARK : COLOR_SCHEME_LIGHT);
+			reading.accent = AndroidAppearance.accent(context, resources);
+			reading.highContrast = Appearance.highContrast();
+			return reading;
+		} catch (string error) {
+			return SystemAppearance.light();
+		}
 	}
 
 	/// Starts reporting the changes the activity passes on to `observer`.
 	public void start(IAppearanceObserver observer) {
 		self._observer = observer;
-		self._seen = btrcAndroidAppearanceChanges();
+		self._seen = AndroidAppearance.changes();
 	}
 
 	/// Passes the observer a fresh reading when the activity passed on a
@@ -50,7 +62,7 @@ class PlatformAppearance {
 	public void poll() {
 		IAppearanceObserver? observer = self._observer;
 		if (observer == null) { return; }
-		uint32_t changes = btrcAndroidAppearanceChanges();
+		int changes = AndroidAppearance.changes();
 		if (changes == self._seen) { return; }
 		self._seen = changes;
 		observer.appearanceChanged(self.read());
@@ -58,4 +70,36 @@ class PlatformAppearance {
 
 	/// Stops reporting.
 	public void stop() { self._observer = null; }
+}
+
+/// The framework readings behind `PlatformAppearance`.
+class AndroidAppearance {
+	/// `Configuration.UI_MODE_NIGHT_MASK` and `UI_MODE_NIGHT_YES`.
+	class int nightMask() { return 0x30; }
+
+	class int nightYes() { return 0x20; }
+
+	/// Night mode is on in the application's current configuration.
+	class bool dark(Resources resources) {
+		Configuration? configuration = resources.getConfiguration();
+		if (configuration == null) { return false; }
+		return (configuration.uiMode() & AndroidAppearance.nightMask()) == AndroidAppearance.nightYes();
+	}
+
+	/// The Material You accent, `system_accent1_500`. The resource exists
+	/// from Android 12, so an older system finds no identifier and has no
+	/// accent.
+	class Color? accent(Context context, Resources resources) {
+		int identifier = resources.getIdentifier("system_accent1_500", "color", "android");
+		if (identifier == 0) { return null; }
+		int argb = context.getColor(identifier);
+		return Color.rgb8((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF);
+	}
+
+	/// The changes `Appearance.java` has counted; 0 without a VM.
+	class int changes() {
+		if (!JavaVirtualMachine.running()) { return 0; }
+		try { return Appearance.changes(); }
+		catch (string error) { return 0; }
+	}
 }

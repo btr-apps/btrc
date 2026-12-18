@@ -1,9 +1,9 @@
 //! Allocation-free string operations for hosted and freestanding programs.
-//! These functions take borrowed C strings. The runtime catalog publishes
-//! only the functions an application reaches.
+//! These functions borrow their text. A null string reads as empty. The
+//! runtime catalog publishes only the functions an application reaches.
 
 @noThrow
-const char* string_or_empty(const char* text) {
+string string_or_empty(string? text) {
 	if (text == null) { return ""; }
 	return text;
 }
@@ -24,91 +24,87 @@ bool ascii_space(char value) {
 }
 
 @noThrow
-bool isEmpty(const char* text) {
+bool isEmpty(string? text) {
 	return text == null || text[0] == 0;
 }
 
 @noThrow
-bool isDigitStr(const char* text) {
+bool isDigitStr(string? text) {
 	if (isEmpty(text)) { return false; }
-	while (*text != 0) {
-		if (*text < '0' || *text > '9') { return false; }
-		text++;
+	for character in text {
+		if (character < '0' || character > '9') { return false; }
 	}
 	return true;
 }
 
 @noThrow
-bool isAlphaStr(const char* text) {
+bool isAlphaStr(string? text) {
 	if (isEmpty(text)) { return false; }
-	while (*text != 0) {
-		char lower = ascii_lower(*text);
+	for character in text {
+		char lower = ascii_lower(character);
 		if (lower < 'a' || lower > 'z') { return false; }
-		text++;
 	}
 	return true;
 }
 
 @noThrow
-bool isBlank(const char* text) {
+bool isBlank(string? text) {
 	if (text == null) { return true; }
-	while (*text != 0) {
-		if (!ascii_space(*text)) { return false; }
-		text++;
+	for character in text {
+		if (!ascii_space(character)) { return false; }
 	}
 	return true;
 }
 
 @noThrow
-bool isUpper(const char* text) {
+bool isUpper(string? text) {
 	if (isEmpty(text)) { return false; }
-	while (*text != 0) {
-		if ((*text < 'A' || *text > 'Z') && !ascii_space(*text)) { return false; }
-		text++;
+	for character in text {
+		if ((character < 'A' || character > 'Z') && !ascii_space(character)) { return false; }
 	}
 	return true;
 }
 
 @noThrow
-bool isLower(const char* text) {
+bool isLower(string? text) {
 	if (isEmpty(text)) { return false; }
-	while (*text != 0) {
-		if ((*text < 'a' || *text > 'z') && !ascii_space(*text)) { return false; }
-		text++;
+	for character in text {
+		if ((character < 'a' || character > 'z') && !ascii_space(character)) { return false; }
 	}
 	return true;
 }
 
 @noThrow
-bool isAlnumStr(const char* text) {
+bool isAlnumStr(string? text) {
 	if (isEmpty(text)) { return false; }
-	while (*text != 0) {
-		char lower = ascii_lower(*text);
+	for character in text {
+		char lower = ascii_lower(character);
 		if ((lower < 'a' || lower > 'z') && (lower < '0' || lower > '9')) { return false; }
-		text++;
 	}
 	return true;
 }
 
 // Count each malformed byte once. Never read past a truncated sequence.
+// The registry length covers bytes after an embedded NUL.
 @noThrow
-int utf8_charlen(const char* text, int length) {
-	const unsigned char* bytes = (const unsigned char*)text;
+int utf8_charlen(string? text, int length) {
+	if (text == null) { return 0; }
 	int count = 0;
 	int i = 0;
 	while (i < length) {
-		int lead = (int)bytes[i++];
+		int lead = (int)(unsigned char)text[i];
+		i++;
 		count++;
 		if (lead < 0xc2 || lead > 0xf4) { continue; }
 		int tail = lead < 0xe0 ? 1 : (lead < 0xf0 ? 2 : 3);
 		if (length - i < tail) { continue; }
-		int second = (int)bytes[i];
+		int second = (int)(unsigned char)text[i];
 		if (second < 0x80 || second > 0xbf) { continue; }
 		// Exclude overlong encodings, surrogates and values above U+10FFFF.
 		if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second >= 0xa0) ||
 			(lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second >= 0x90)) { continue; }
-		if (tail >= 2 && (bytes[i + 1] & 0xc0) != 0x80) { continue; }
-		if (tail == 3 && (bytes[i + 2] & 0xc0) != 0x80) { continue; }
+		if (tail >= 2 && ((int)(unsigned char)text[i + 1] & 0xc0) != 0x80) { continue; }
+		if (tail == 3 && ((int)(unsigned char)text[i + 2] & 0xc0) != 0x80) { continue; }
 		i += tail;
 	}
 	return count;
@@ -117,19 +113,20 @@ int utf8_charlen(const char* text, int length) {
 // The target selects the width of long. Accumulate an unsigned magnitude
 // so that taking the negative limit never overflows a signed value.
 @noThrow
-long parseLong(const char* text) {
+long parseLong(string? text) {
 	if (text == null) { return 0L; }
-	while (ascii_space(*text)) { text++; }
-	bool negative = *text == '-';
-	if (negative || *text == '+') { text++; }
+	int at = 0;
+	while (ascii_space(text[at])) { at++; }
+	bool negative = text[at] == '-';
+	if (negative || text[at] == '+') { at++; }
 	unsigned long maximum = (~0UL) >> 1;
 	unsigned long limit = negative ? maximum + 1UL : maximum;
 	unsigned long value = 0UL;
-	while (*text >= '0' && *text <= '9') {
-		unsigned long digit = (unsigned long)(*text - '0');
+	while (text[at] >= '0' && text[at] <= '9') {
+		unsigned long digit = (unsigned long)(text[at] - '0');
 		if (value > (limit - digit) / 10UL) { value = limit; break; }
 		value = value * 10UL + digit;
-		text++;
+		at++;
 	}
 	if (!negative) { return (long)value; }
 	if (value == limit) { return -(long)maximum - 1L; }
@@ -137,7 +134,7 @@ long parseLong(const char* text) {
 }
 
 @noThrow
-int parseInt(const char* text) {
+int parseInt(string? text) {
 	long value = parseLong(text);
 	int maximum = (int)((~0U) >> 1);
 	int minimum = -maximum - 1;
@@ -146,8 +143,10 @@ int parseInt(const char* text) {
 	return (int)value;
 }
 
+// Each comparison stops at the first mismatch, so no byte past the
+// terminator is read.
 @noThrow
-bool parseBool(const char* text) {
+bool parseBool(string? text) {
 	if (isEmpty(text) || (text[0] == '0' && text[1] == 0)) { return false; }
 	return !(text[0] == 'f' && text[1] == 'a' && text[2] == 'l' &&
 		text[3] == 's' && text[4] == 'e' && text[5] == 0);

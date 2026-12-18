@@ -1,3 +1,6 @@
+/* btrc-native-justification: abi - WIC runs on decode workers in any apartment, and
+ * the COM projection only reaches the single UI apartment and cannot pass
+ * CoCreateInstance's outer object or a borrowed InitializeFromMemory buffer. */
 #include "WicDecoder.h"
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN

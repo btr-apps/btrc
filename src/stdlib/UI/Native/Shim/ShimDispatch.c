@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — forwards each shim call through the function table of the toolkit loaded at run time. */
 /* The shim's functions on a platform with more than one toolkit: each one
  * forwards to the chosen toolkit's table (ShimToolkit.h). The choice is made
  * once, by btrcShimToolkitUse or, failing that, by btrcShimInit taking the

@@ -1,3 +1,4 @@
+/* btrc-native-justification: abi — resolves GL, EGL, GLX or CGL entry points from the caller's current GL implementation at run time. */
 /* Interoperate with a current desktop GL context without loading a second
  * GL implementation or requiring GL headers in the application. */
 #include "SharedGL.h"
