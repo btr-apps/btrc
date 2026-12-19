@@ -57,9 +57,9 @@ speedup = 3.5        # a first build with 1 job takes at least this many times l
 [debt]
 old = 1980
 "file compiler/python/btrc/old/checker.py" = 732
-"file compiler/python/btrc/pipeline.py" = 625
+"file compiler/python/btrc/pipeline.py" = 421
 "file compiler/python/btrc/old/parser.py" = 418
-width = 22
+width = 20
 words = 179
-reflection = 2
+reflection = 1
 target_text = 34

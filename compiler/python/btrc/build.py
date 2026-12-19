@@ -1,6 +1,7 @@
 """Builds a package. This module decides, from one stat of each file, whether anything changed
-since the package's last build. Only when something did does it load the compiler (pipeline.py),
-so a build that changes nothing imports nothing but `os`, `time` and `marshal`.
+since the package's last build. Only when something did does it load the rest of the engine (run.py
+and the queries on top of it), so a build that changes nothing imports nothing but `os`, `time` and
+`marshal`.
 """
 
 import marshal

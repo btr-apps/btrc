@@ -9,14 +9,18 @@ its parser from the patterns, checks and lowers code by following them, and emit
 The build half, which knows no language:
 
     build.py      decides from one stat per file whether anything changed since the last build
+    run.py        one build that has work to do: its inputs, its saved graph, its outputs, and the
+                  queries that know no language
     queries.py    the build as queries over a saved graph, so a build reruns only what an edit reaches
     scheduler.py  runs units on this thread and on workers it starts when they pay off
     store.py      the content-addressed cache, shared by every package and branch
     toolchain.py  runs the C compiler and linker directly, once a probe shows that gives the same bytes
-    pipeline.py   the build's queries, and the leaves they start from
-    units.py      the units of work in Python: parse a file, check a function
 
-The language half being replaced, in old/ (see its docstring). It only shrinks:
+The language half being replaced. Its queries and units, then the files in old/ (see its docstring),
+which only shrink:
+
+    pipeline.py   the queries that parse, check and write a btrc program
+    units.py      the units of work in Python: parse a file, check a function
 
     lexer.py      source text to tokens, with the symbols the patterns use
     parser.py     declarations, with a fixed syntax, and bodies, with a parser built from the patterns
