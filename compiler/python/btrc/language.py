@@ -1,8 +1,9 @@
 """The language, read from btrd.
 
 types.btrd says what each built-in type is in C. core.btrd gives each core feature's pattern and
-the C it becomes. From the patterns the engine builds its operator tables and a trie of statement
-words, so this file holds no operator, statement or C spelling of its own.
+the C it becomes. targets.btrd holds the rest of what the engine writes in C. From the patterns the
+engine builds its operator tables and a trie of statement words, so this file holds no operator,
+statement or C spelling of its own.
 """
 
 from __future__ import annotations
@@ -17,11 +18,12 @@ from .parser import Declaration, DeclarationParser, ParseError, SourceFile
 CODE_PIECES = frozenset({"Block"})
 
 # Words the engine's own syntax reserves. Pattern words are added as the patterns are read.
-ENGINE_WORDS = frozenset({"class", "import", "package", "private", "public", "return", "static", "type", "var"})
+ENGINE_WORDS = frozenset({"class", "import", "package", "private", "public", "return", "static", "target", "type",
+                          "var"})
 
 
-class LanguageError(Exception):
-    pass
+class LanguageError(RuntimeError):
+    code = "E0003"
 
 
 @dataclass
@@ -32,6 +34,7 @@ class Type:
     literal: str = "{value}"
     categories: frozenset[str] = frozenset()
     size: int | None = None
+    include: str | None = None  # the C header that declares it
 
     def holds(self, value: int) -> bool:
         """Whether an integer literal fits, from the type's size and sign."""
@@ -76,8 +79,19 @@ class Step:
 
 
 @dataclass
+class Target:
+    """What the engine writes in C besides types and core features, from targets.btrd."""
+    reserved: frozenset[str]  # names C keeps; a btrc name that is one gets a trailing underscore
+    flags: list[str]
+    banner: str  # the comment that opens each C file
+    include: str  # one #include line
+    main: dict[str, str]  # the C entry point, by the result type of btrc's main
+
+
+@dataclass
 class Language:
     types: dict[str, Type]
+    target: Target
     syntaxes: list[Syntax]
     statements: dict[str, Step]
     prefix: dict[str, Syntax]
@@ -95,7 +109,11 @@ class Language:
             if core is None or emit is None:
                 raise LanguageError(f"core.btrd: '{declaration.name}' needs @core and @emit")
             groups.setdefault(core.arguments[0], []).append(declaration)
-        language = Language(types, [], {}, {}, {}, BASE_SYMBOLS, ENGINE_WORDS)
+        targets = [declaration for declaration in read(directory / "targets.btrd").declarations
+                   if declaration.kind == "target"]
+        if len(targets) != 1:
+            raise LanguageError("targets.btrd: there must be one target")
+        language = Language(types, read_target(targets[0]), [], {}, {}, {}, BASE_SYMBOLS, ENGINE_WORDS)
         for pattern, features in groups.items():
             language.add(pattern, features)
         return language
@@ -178,4 +196,14 @@ def read_type(declaration: Declaration) -> Type:
         categories=frozenset(annotation.name for annotation in declaration.annotations
                              if not annotation.arguments and not annotation.named),
         size=size.arguments[0] if size else None,
+        include=c.named.get("include"),
     )
+
+
+def read_target(declaration: Declaration) -> Target:
+    found = {name: declaration.annotation(name) for name in ("reserved", "flags", "banner", "include", "main")}
+    missing = [f"@{name}" for name, annotation in found.items() if annotation is None]
+    if missing:
+        raise LanguageError(f"targets.btrd: '{declaration.name}' needs {', '.join(missing)}")
+    return Target(frozenset(found["reserved"].arguments), list(found["flags"].arguments),
+                  found["banner"].arguments[0], found["include"].arguments[0], dict(found["main"].named))

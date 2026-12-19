@@ -1,9 +1,10 @@
 """Type checks one function and writes its C.
 
-Types flow both ways. A value's type comes up from the expression, and the type a place expects
-goes down to the literals in it, so `i64 big = 3000000000;` needs no suffix. A function sees other
-code only through the declarations the build hands it, never through their bodies, which is what
-lets every function be checked at once and cached on its own.
+Types flow both ways in one pass. Arguments that have a type of their own bind a declaration's type
+parameters, the type the context expects binds the rest, and number literals take the type of the
+parameter they land in, so `i64 big = 3000000000;` needs no suffix. A function sees other code only
+through the declarations the build hands it, never through their bodies, which is what lets every
+function be checked at once and cached on its own.
 """
 
 from __future__ import annotations
@@ -16,13 +17,9 @@ from .lexer import Tokens
 from .parser import Declaration
 from .tree import NodeKind, Tree
 
-# Identifiers C keeps for itself. A btrc name that collides gets a trailing underscore.
-C_RESERVED = frozenset(
-    "auto bool break case char const continue default do double else enum extern false float for goto if "
-    "inline int long main register restrict return short signed sizeof static struct switch true typedef "
-    "union unsigned void volatile while".split())
-
 BARE_NUMBER = "this number has nothing to give it a type; write the type, as in `i64 count = 42;`"
+PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_]+)?)\}")
+C_OPERATORS = frozenset("+-*/%<>=!&|^?:,")
 
 
 class CheckError(Exception):
@@ -34,35 +31,55 @@ class CheckError(Exception):
 
 @dataclass
 class Value:
-    type: Type | None  # None for a number that hasn't met a type yet
+    type: Type | None  # None for a number literal, which takes its type from where it lands
     c: str
-    number: int | None = None
-
-    def describe(self) -> str:
-        return "a number" if self.type is None else self.type.name
 
 
 @dataclass
-class Overload:
-    """A declaration chosen for a call, with its type parameters filled in."""
-    declaration: Declaration
+class Fit:
+    """A declaration the arguments fit, with its type parameters bound and each argument's C."""
     module: str | None  # None for core features
+    declaration: Declaration
     bindings: dict[str, Type]
-    parameters: list[Type | None]  # None where the parameter is a code piece
+    types: list[Type | None]  # each parameter's type; None for a block
     result: Type
+    pieces: dict[str, str]  # each parameter's C, by name
 
 
 def mangle(module: str, name: str) -> str:
     return module.replace(".", "_") + "_" + name
 
 
+def bare(c: str) -> bool:
+    """Whether C can stand as an operand without parentheses: outside parentheses and quotes it holds
+    only a name, a number, a call, a cast or a prefix operator."""
+    depth, quoted, escaped = 0, False, False
+    for index, character in enumerate(c):
+        if quoted:
+            quoted, escaped = escaped or character != '"', not escaped and character == "\\"
+        elif character == '"':
+            quoted = True
+        elif character in "([":
+            depth += 1
+        elif character in ")]":
+            depth -= 1
+        elif depth == 0 and index > 0 and (character.isspace() or character in C_OPERATORS):
+            return False
+    return True
+
+
 def render(template: str, values: dict[str, str]) -> str:
-    """Fills an @emit template: {a} is a parameter's C, {T} and {T.math} come from a type."""
-    def replace(match: re.Match) -> str:
+    """Fills a template: {a} is a parameter's C, {T} and {T.math} a type's. A value that holds an
+    operator gets parentheses unless the template already sets it off with parentheses or commas."""
+    def fill(match: re.Match) -> str:
         if match.group(1) not in values:
-            raise KeyError(f"@emit(\"{template}\") names {{{match.group(1)}}}, which isn't a parameter or type")
-        return values[match.group(1)]
-    return re.sub(r"\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_]+)?)\}", replace, template)
+            raise KeyError(f'"{template}" names {{{match.group(1)}}}, which isn\'t a parameter or type')
+        value = values[match.group(1)]
+        before, after = template[:match.start()].rstrip()[-1:], template[match.end():].lstrip()[:1]
+        if value.startswith("{") or bare(value) or (before in ("(", ",") and after in (")", ",")):
+            return value
+        return f"({value})"
+    return PLACEHOLDER.sub(fill, template)
 
 
 def indent(text: str) -> str:
@@ -80,6 +97,7 @@ class FunctionChecker:
         self.names = names  # what each name the body mentions resolves to, by module
         self.scopes: list[dict[str, Type]] = []
         self.needs: set[str] = set()  # prototypes of other modules' functions this one calls
+        self.includes: set[str] = set()  # C headers the C uses
 
     def check(self) -> tuple[str, str]:
         """Returns the function's C prototype and definition."""
@@ -90,12 +108,12 @@ class FunctionChecker:
             if type.name == "void":
                 raise CheckError(parameter.token, "E0103", "a parameter can't be void")
             scope[parameter.name] = type
-            parameters.append(f"{type.c} {self.c_name(parameter.name)}")
-        self.result = result
-        self.scopes = [scope]
-        prototype = f"{result.c} {mangle(self.module, self.function.name)}({', '.join(parameters) or 'void'})"
-        body = self.block(0)
-        statements = self.tree.children(0)
+            parameters.append(f"{self.c_type(type)} {self.c_name(parameter.name)}")
+        self.result, self.scopes = result, [scope]
+        prototype = f"{self.c_type(result)} {mangle(self.module, self.function.name)}({', '.join(parameters) or 'void'})"
+        root = len(self.tree) - 1
+        body = self.block(root)
+        statements = self.tree.children(root)
         if result.name != "void" and (not statements or self.tree.kind(statements[-1]) != NodeKind.Return):
             raise CheckError(self.function.body[1], "E0109",
                              f"'{self.function.name}' returns {result.name}, so it must end with `return`")
@@ -115,9 +133,6 @@ class FunctionChecker:
             return self.block(node)
         if kind == NodeKind.Variable:
             return self.variable(token, children)
-        if kind == NodeKind.Assign:
-            name = self.text(token)
-            return f"{self.c_name(name)} = {self.expect(children[0], self.local(name, token))};"
         if kind == NodeKind.Return:
             if not children:
                 if self.result.name != "void":
@@ -146,15 +161,17 @@ class FunctionChecker:
             if value.type is None:
                 raise CheckError(self.tree.tokens[children[0]], "E0104", BARE_NUMBER)
             type, c = value.type, value.c
+        if type.name == "void":
+            raise CheckError(token, "E0103", f"'{name}' can't be void")
         self.scopes[-1][name] = type
-        return f"{type.c} {self.c_name(name)} = {c};"
+        return f"{self.c_type(type)} {self.c_name(name)} = {c};"
 
     # Expressions
 
     def expression(self, node: int, expected: Type | None = None) -> Value:
         kind, token = self.tree.kind(node), self.tree.tokens[node]
         if kind == NodeKind.Number:
-            return Value(None, "", int(self.text(token).replace("_", "")))
+            return Value(None, self.text(token).replace("_", ""))
         if kind == NodeKind.Name:
             return Value(self.local(self.text(token), token), self.c_name(self.text(token)))
         if kind == NodeKind.Call:
@@ -170,32 +187,26 @@ class FunctionChecker:
         if value.type is None:
             if "integer" not in type.categories:
                 raise CheckError(token, "E0103", f"expected {type.name}, found a number")
-            if not type.holds(value.number):
-                raise CheckError(token, "E0105", f"{value.number} doesn't fit in {type.name}")
-            return render(type.literal, {"value": str(value.number)})
+            if not type.holds(int(value.c)):
+                raise CheckError(token, "E0105", f"{value.c} doesn't fit in {type.name}")
+            self.c_type(type)
+            return render(type.literal, {"value": value.c})
         if value.type is not type:
             raise CheckError(token, "E0103", f"expected {type.name}, found {value.type.name}")
         return value.c
 
     def feature(self, node: int, expected: Type | None) -> Value:
-        """A core pattern: picks the overload that fits the holes and fills its @emit template."""
+        """A core pattern: picks the overload its holes fit and fills that one's @emit."""
         syntax = self.language.syntaxes[self.tree.data[node]]
-        token, holes = self.tree.tokens[node], self.tree.children(node)
-        candidates = [(None, feature) for feature in syntax.features]
-        hints = self.hints(candidates, len(holes), expected)
-        values = [None if syntax.features[0].parameters[index].type in CODE_PIECES
-                  else self.expression(hole, hints[index]) for index, hole in enumerate(holes)]
-        chosen = self.choose(candidates, values, expected, token, f"'{syntax.symbol}'")
-        pieces = {name: self.block(hole) if value is None else self.convert(value, type, hole)
-                  for name, hole, value, type in zip(syntax.holes, holes, values, chosen.parameters)}
-        return Value(chosen.result, render(chosen.declaration.annotation("emit").arguments[0],
-                                           self.template_values(chosen, pieces)))
+        fit = self.resolve([(None, feature) for feature in syntax.features], self.tree.children(node), expected,
+                           self.tree.tokens[node], f"'{syntax.symbol}'")
+        return self.emit(fit)
 
     def call(self, node: int, expected: Type | None) -> Value:
         token, children = self.tree.tokens[node], self.tree.children(node)
         name = self.text(token)
         if self.tree.data[node]:  # Owner.method(arguments)
-            owner_token = self.tree.tokens[children[0]]
+            owner_token, arguments = self.tree.tokens[children[0]], children[1:]
             owner = self.text(owner_token)
             if any(owner in scope for scope in self.scopes):
                 raise CheckError(owner_token, "E0101", f"'{owner}' is a value, and values have no methods yet")
@@ -208,7 +219,6 @@ class FunctionChecker:
                           if member.kind == "function" and member.name == name and member.static]
             if not candidates:
                 raise CheckError(token, "E0101", f"'{owner}' has no static method '{name}'")
-            arguments = children[1:]
         else:
             if any(name in scope for scope in self.scopes):
                 raise CheckError(token, "E0101", f"'{name}' is a value, not a function")
@@ -217,88 +227,91 @@ class FunctionChecker:
             if not candidates:
                 raise CheckError(token, "E0101", f"'{name}' isn't a function")
             arguments = children
-        hints = self.hints(candidates, len(arguments), expected)
-        values = [self.expression(argument, hint) for argument, hint in zip(arguments, hints)]
-        chosen = self.choose(candidates, values, expected, token, f"'{name}'")
-        argument_c = [self.convert(value, type, argument)
-                      for value, type, argument in zip(values, chosen.parameters, arguments)]
-        emit = chosen.declaration.annotation("emit")
-        if emit is not None:
-            parameters = {parameter.name: c for parameter, c in zip(chosen.declaration.parameters, argument_c)}
-            return Value(chosen.result, render(emit.arguments[0], self.template_values(chosen, parameters)))
-        if chosen.module != self.module:
-            self.needs.add(self.prototype(chosen) + ";")
-        return Value(chosen.result, f"{mangle(chosen.module, chosen.declaration.name)}({', '.join(argument_c)})")
+        fit = self.resolve(candidates, arguments, expected, token, f"'{name}'")
+        if fit.declaration.annotation("emit") is not None:
+            return self.emit(fit)
+        if fit.module != self.module:
+            self.needs.add(self.prototype(fit) + ";")
+        argument_c = ", ".join(fit.pieces[parameter.name] for parameter in fit.declaration.parameters)
+        return Value(fit.result, f"{mangle(fit.module, fit.declaration.name)}({argument_c})")
 
     # Overloads
 
-    def hints(self, candidates: list[tuple[str | None, Declaration]], count: int,
-              expected: Type | None) -> list[Type | None]:
-        """The type each argument should take, where every candidate agrees. A parameter typed like
-        the result passes the expected type down, so `i64 big = 2 + 3;` types both literals."""
-        fitting = [declaration for _, declaration in candidates if len(declaration.parameters) == count]
-        hints = []
-        for index in range(count):
-            names = {declaration.parameters[index].type for declaration in fitting}
-            if len(names) == 1 and names <= self.language.types.keys():
-                hints.append(self.language.types[names.pop()])
-            elif fitting and all(d.parameters[index].type == d.result for d in fitting):
-                hints.append(expected)
-            else:
-                hints.append(None)
-        return hints
-
-    def choose(self, candidates: list[tuple[str | None, Declaration]], values: list[Value | None],
-               expected: Type | None, token: int, label: str) -> Overload:
-        viable, untyped = [], False
+    def resolve(self, candidates: list[tuple[str | None, Declaration]], holes: list[int], expected: Type | None,
+                token: int, label: str) -> Fit:
+        """Picks the one declaration the arguments fit. Each argument is checked once on its own; an
+        argument that can't get a type that way, like a number literal, is checked again against each
+        candidate's parameter, so its type comes from where it lands."""
+        sample = next((declaration for _, declaration in candidates if len(declaration.parameters) == len(holes)), None)
+        found = [... if sample is not None and sample.parameters[index].type in CODE_PIECES else self.synthesize(hole)
+                 for index, hole in enumerate(holes)]
+        fits, failures = [], []
         for module, declaration in candidates:
-            if len(declaration.parameters) != len(values):
+            if len(declaration.parameters) != len(holes):
                 continue
-            overload = self.match(module, declaration, values, expected, token)
-            if overload == "untyped":
-                untyped = True
-            elif overload is not None:
-                viable.append(overload)
-        if len(viable) == 1:
-            return viable[0]
-        has_number = any(value is not None and value.type is None for value in values)
-        if not viable and not untyped:
-            found = ", ".join(value.describe() for value in values if value is not None)
-            raise CheckError(token, "E0106", f"no {label} takes ({found})")
-        if untyped or has_number:
-            raise CheckError(token, "E0104", BARE_NUMBER)
-        raise CheckError(token, "E0107", f"{label} could mean more than one declaration here")
+            saved = set(self.includes), set(self.needs)
+            try:
+                fits.append(self.fit(module, declaration, holes, found, expected, token, label))
+            except CheckError as error:
+                self.includes, self.needs = saved
+                failures.append(error)
+        if len(fits) == 1:
+            return fits[0]
+        if len(fits) > 1:
+            if any(value is None for value in found):
+                raise CheckError(token, "E0104", BARE_NUMBER)
+            raise CheckError(token, "E0107", f"{label} could mean more than one declaration here")
+        if len(failures) == 1:
+            raise failures[0]
+        raise self.no_fit(label, found, token)
 
-    def match(self, module: str | None, declaration: Declaration, values: list[Value | None],
-              expected: Type | None, token: int) -> Overload | str | None:
-        """Fills the type parameters from the typed arguments, then from the expected result.
-        Returns "untyped" when only number literals were left to decide a type."""
+    def synthesize(self, node: int) -> Value | None:
+        """An argument's value from the argument alone, or None when only a parameter can type it."""
+        if self.tree.kind(node) == NodeKind.Number:
+            return None
+        try:
+            return self.expression(node)
+        except CheckError as error:
+            if error.code == "E0104":
+                return None
+            raise
+
+    def fit(self, module: str | None, declaration: Declaration, holes: list[int], found: list, expected: Type | None,
+            token: int, label: str) -> Fit:
+        for parameter, hole in zip(declaration.parameters, holes):
+            if parameter.annotation("place") is not None and self.tree.kind(hole) != NodeKind.Name:
+                raise CheckError(self.tree.tokens[hole], "E0108", "only a variable can be assigned to")
         generic = dict(declaration.type_parameters)
         bindings: dict[str, Type] = {}
-        for parameter, value in zip(declaration.parameters, values):
-            if parameter.type in generic and value is not None and value.type is not None:
+        for parameter, value in zip(declaration.parameters, found):
+            if isinstance(value, Value) and parameter.type in generic:
                 if bindings.setdefault(parameter.type, value.type) is not value.type:
-                    return None
-        if declaration.result in generic and declaration.result not in bindings and expected is not None:
-            bindings[declaration.result] = expected
+                    raise self.no_fit(label, found, token)
+        if declaration.result in generic and expected is not None:
+            bindings.setdefault(declaration.result, expected)
         for name, constraint in declaration.type_parameters:
             if name not in bindings:
-                return "untyped"
+                raise CheckError(token, "E0104", BARE_NUMBER)
             if constraint is not None and constraint not in bindings[name].categories:
-                return None
-        parameters: list[Type | None] = []
-        for parameter, value in zip(declaration.parameters, values):
-            if parameter.type in CODE_PIECES:
-                parameters.append(None)
+                raise self.no_fit(label, found, token)
+        types, pieces = [], {}
+        for parameter, hole, value in zip(declaration.parameters, holes, found):
+            if value is ...:
+                types.append(None)
                 continue
             type = bindings.get(parameter.type) or self.type_named(parameter.type, token)
-            if value.type is None and not type.holds(value.number):
-                return None
-            if value.type is not None and value.type is not type:
-                return None
-            parameters.append(type)
+            types.append(type)
+            pieces[parameter.name] = self.expect(hole, type) if value is None else self.convert(value, type, hole)
+        for parameter, hole, value in zip(declaration.parameters, holes, found):
+            if value is ...:
+                pieces[parameter.name] = self.block(hole)
         result = bindings.get(declaration.result) or self.type_named(declaration.result, token)
-        return Overload(declaration, module, bindings, parameters, result)
+        return Fit(module, declaration, bindings, types, result, pieces)
+
+    def no_fit(self, label: str, found: list, token: int) -> CheckError:
+        described = ", ".join("a block" if value is ... else "a number" if value is None else value.type.name
+                              for value in found)
+        return CheckError(token, "E0106", f"no {label} takes ({described})")
 
     # Names
 
@@ -326,21 +339,31 @@ class FunctionChecker:
 
     # C
 
-    def template_values(self, overload: Overload, pieces: dict[str, str]) -> dict[str, str]:
-        values = dict(pieces)
-        for name, type in overload.bindings.items():
-            values[name] = type.c
-            if type.math:
-                values[f"{name}.math"] = type.math
-        return values
+    def emit(self, fit: Fit) -> Value:
+        template = fit.declaration.annotation("emit").arguments[0]
+        include = fit.declaration.annotation("include")
+        if include is not None:
+            self.includes.update(include.arguments)
+        values = dict(fit.pieces)
+        for name, type in fit.bindings.items():
+            if "{" + name in template:
+                values[name] = self.c_type(type)
+                values[f"{name}.math"] = type.math or type.c
+        return Value(fit.result, render(template, values))
 
-    def prototype(self, overload: Overload) -> str:
-        parameters = ", ".join(f"{type.c} {self.c_name(parameter.name)}"
-                               for parameter, type in zip(overload.declaration.parameters, overload.parameters))
-        return f"{overload.result.c} {mangle(overload.module, overload.declaration.name)}({parameters or 'void'})"
+    def prototype(self, fit: Fit) -> str:
+        parameters = ", ".join(f"{self.c_type(type)} {self.c_name(parameter.name)}"
+                               for parameter, type in zip(fit.declaration.parameters, fit.types))
+        return f"{self.c_type(fit.result)} {mangle(fit.module, fit.declaration.name)}({parameters or 'void'})"
+
+    def c_type(self, type: Type) -> str:
+        """A type's C spelling, noting the header that declares it."""
+        if type.include:
+            self.includes.add(type.include)
+        return type.c
 
     def c_name(self, name: str) -> str:
-        return name + "_" if name in C_RESERVED else name
+        return name + "_" if name in self.language.target.reserved else name
 
     def text(self, token: int) -> str:
         return self.tokens.text(token)

@@ -3,68 +3,92 @@
 //! The engine builds its parser from these patterns. A word that names a parameter is a hole,
 //! and everything else must appear as written. Operators bind by precedence, highest first, and
 //! statements start with their first word. In @emit, {a} is a parameter's C, {T} is a type's C
-//! spelling, and {T.math} is the unsigned type its arithmetic runs in (see types.btrd).
+//! spelling, and {T.math} is the unsigned type its arithmetic runs in (see types.btrd). The engine
+//! puts parentheses around a hole's C only when it holds an operator and the template doesn't
+//! already set it off with parentheses or commas, so templates leave out their own outer ones.
+//! @include names a C header the feature's C needs. A parameter marked @place takes a variable.
 
 // Arithmetic. Integer math runs in the unsigned type, where C defines overflow, so it wraps.
 
 /// Wrapping addition.
-@core("a + b", precedence = 6) @emit("(({T})(({T.math})({a}) + ({T.math})({b})))")
+@core("a + b", precedence = 6) @emit("({T})(({T.math})({a}) + ({T.math})({b}))")
 T add<T : integer>(T a, T b);
 
 /// Wrapping subtraction.
-@core("a - b", precedence = 6) @emit("(({T})(({T.math})({a}) - ({T.math})({b})))")
+@core("a - b", precedence = 6) @emit("({T})(({T.math})({a}) - ({T.math})({b}))")
 T subtract<T : integer>(T a, T b);
 
 /// Wrapping multiplication.
-@core("a * b", precedence = 7) @emit("(({T})(({T.math})({a}) * ({T.math})({b})))")
+@core("a * b", precedence = 7) @emit("({T})(({T.math})({a}) * ({T.math})({b}))")
 T multiply<T : integer>(T a, T b);
 
 /// Wrapping negation: negating the smallest value gives it back.
-@core("-a", precedence = 8) @emit("(({T})(({T.math})0 - ({T.math})({a})))")
+@core("-a", precedence = 8) @emit("({T})(({T.math})0 - ({T.math})({a}))")
 T negate<T : integer>(T a);
 
 // Comparison.
 
-@core("a < b", precedence = 5) @emit("({a} < {b})")
+@core("a < b", precedence = 5) @emit("{a} < {b}")
 bool less<T : integer>(T a, T b);
 
-@core("a <= b", precedence = 5) @emit("({a} <= {b})")
+@core("a <= b", precedence = 5) @emit("{a} <= {b}")
 bool lessOrEqual<T : integer>(T a, T b);
 
-@core("a > b", precedence = 5) @emit("({a} > {b})")
+@core("a > b", precedence = 5) @emit("{a} > {b}")
 bool greater<T : integer>(T a, T b);
 
-@core("a >= b", precedence = 5) @emit("({a} >= {b})")
+@core("a >= b", precedence = 5) @emit("{a} >= {b}")
 bool greaterOrEqual<T : integer>(T a, T b);
 
-@core("a == b", precedence = 4) @emit("({a} == {b})")
+@core("a == b", precedence = 4) @emit("{a} == {b}")
 bool equal<T : integer>(T a, T b);
 
-@core("a == b", precedence = 4) @emit("({a} == {b})")
+@core("a == b", precedence = 4) @emit("{a} == {b}")
 bool equal(bool a, bool b);
 
-@core("a != b", precedence = 4) @emit("({a} != {b})")
+@core("a != b", precedence = 4) @emit("{a} != {b}")
 bool notEqual<T : integer>(T a, T b);
 
-@core("a != b", precedence = 4) @emit("({a} != {b})")
+@core("a != b", precedence = 4) @emit("{a} != {b}")
 bool notEqual(bool a, bool b);
 
 // Logic. The right side of && and || runs only when it decides the result.
 
-@core("!a", precedence = 8) @emit("(!{a})")
+@core("!a", precedence = 8) @emit("!{a}")
 bool not(bool a);
 
-@core("a && b", precedence = 3) @emit("({a} && {b})")
+@core("a && b", precedence = 3) @emit("{a} && {b}")
 bool and(bool a, bool b);
 
-@core("a || b", precedence = 2) @emit("({a} || {b})")
+@core("a || b", precedence = 2) @emit("{a} || {b}")
 bool or(bool a, bool b);
 
-@core("true") @emit("true")
+@core("true") @emit("true") @include("stdbool.h")
 bool true();
 
-@core("false") @emit("false")
+@core("false") @emit("false") @include("stdbool.h")
 bool false();
+
+// Assignment. It binds loosest and has no value, so `if (a = b)` is an error, not a bug.
+
+/// Stores a value in a variable.
+@core("variable = value", precedence = 1) @emit("{variable} = {value}")
+void assign<T>(@place T variable, T value);
+
+/// Wrapping addition in place.
+@core("variable += value", precedence = 1)
+@emit("{variable} = ({T})(({T.math})({variable}) + ({T.math})({value}))")
+void addAssign<T : integer>(@place T variable, T value);
+
+/// Wrapping subtraction in place.
+@core("variable -= value", precedence = 1)
+@emit("{variable} = ({T})(({T.math})({variable}) - ({T.math})({value}))")
+void subtractAssign<T : integer>(@place T variable, T value);
+
+/// Wrapping multiplication in place.
+@core("variable *= value", precedence = 1)
+@emit("{variable} = ({T})(({T.math})({variable}) * ({T.math})({value}))")
+void multiplyAssign<T : integer>(@place T variable, T value);
 
 // Statements.
 

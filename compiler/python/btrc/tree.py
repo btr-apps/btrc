@@ -1,9 +1,10 @@
-"""Function bodies as flat arrays in preorder.
+"""Function bodies as flat arrays, children first.
 
-A node's children follow it, and `size` counts the node and everything under it, so node i's
-next sibling is at i + size[i]. Four arrays hold the whole tree, with no node objects and no
-pointers. A Feature node is a pattern from core.btrd: `data` says which one, and its children are
-the pattern's holes in order.
+A node comes right after its last child, and `size` counts the node and everything under it, so a
+node's last child is at node - 1 and each child's previous sibling is at child - size[child].
+Parsing only appends: an infix operator's left side is already in the arrays when the operator is
+read, so nothing is ever inserted. Carbon stores its parse tree this way. A Feature node is a
+pattern from core.btrd: `data` says which one, and its children are the pattern's holes in order.
 """
 
 from array import array
@@ -11,16 +12,15 @@ from enum import IntEnum
 
 
 class NodeKind(IntEnum):
-    Block = 0      # children: statements
+    Block = 0      # token: '{'. children: statements
     Variable = 1   # token: the name. children: an optional TypeName, then the value
-    Assign = 2     # token: the target. children: the value
-    Return = 3     # children: the value, if there is one
-    Evaluate = 4   # an expression used as a statement. children: the expression
-    Feature = 5    # token: the pattern's first word. data: the syntax id. children: the holes
-    Name = 6
-    Number = 7
-    Call = 8       # token: the function's name. data: 1 when there's a receiver (Console.print)
-    TypeName = 9
+    Return = 2     # children: the value, if there is one
+    Evaluate = 3   # an expression used as a statement. children: the expression
+    Feature = 4    # token: the pattern's first word or operator. data: the syntax id. children: the holes
+    Name = 5
+    Number = 6
+    Call = 7       # token: the function's name. data: 1 when there's a receiver (Console.print)
+    TypeName = 8
 
 
 class Tree:
@@ -33,32 +33,22 @@ class Tree:
     def __len__(self) -> int:
         return len(self.kinds)
 
-    def begin(self, kind: NodeKind, token: int, data: int = 0) -> int:
-        """Adds a node. A leaf is complete; a parent needs `end` after its children."""
+    def add(self, kind: NodeKind, token: int, first: int | None = None, data: int = 0) -> int:
+        """Appends a node whose children start at node `first`. A leaf leaves it out."""
+        node = len(self.kinds)
         self.kinds.append(kind)
         self.tokens.append(token)
-        self.sizes.append(1)
+        self.sizes.append(node - (node if first is None else first) + 1)
         self.data.append(data)
-        return len(self.kinds) - 1
-
-    def end(self, node: int) -> None:
-        self.sizes[node] = len(self.kinds) - node
-
-    def wrap(self, first: int, kind: NodeKind, token: int, data: int = 0) -> int:
-        """Inserts a parent before node `first`. An infix operator needs this, because its left
-        operand is parsed before the operator is seen."""
-        self.kinds.insert(first, kind)
-        self.tokens.insert(first, token)
-        self.sizes.insert(first, 1)
-        self.data.insert(first, data)
-        return first
+        return node
 
     def kind(self, node: int) -> NodeKind:
         return NodeKind(self.kinds[node])
 
     def children(self, node: int) -> list[int]:
-        result, child, stop = [], node + 1, node + self.sizes[node]
-        while child < stop:
+        result, child, first = [], node - 1, node - self.sizes[node] + 1
+        while child >= first:
             result.append(child)
-            child += self.sizes[child]
+            child -= self.sizes[child]
+        result.reverse()
         return result

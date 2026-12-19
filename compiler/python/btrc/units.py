@@ -1,11 +1,12 @@
 """The build's units of work.
 
-Each unit takes a dict of plain data and returns bytes, so it can run in any worker, inline, in a
-subinterpreter or in another process, and its result can be kept under the hash of its inputs.
+Each unit takes a dict of plain data and returns bytes, so it can run on any thread or in a
+subinterpreter, and its result can be kept under the hash of its inputs.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -14,13 +15,13 @@ from pathlib import Path
 from .checker import CheckError, FunctionChecker
 from .language import Language
 from .lexer import LexError, TokenKind, Tokens, lex, line_and_column
-from .parser import BodyParser, DeclarationParser, ParseError
+from .parser import BodyParser, Declaration, DeclarationParser, ParseError
 
 _languages: dict[tuple[str, str], Language] = {}
 
 
 def language(job: dict) -> Language:
-    """The language each worker loads once and keeps."""
+    """The language, loaded once per interpreter and kept."""
     cache_key = (job["language"], job["identity"])
     if cache_key not in _languages:
         _languages[cache_key] = Language.load(Path(job["language"]))
@@ -29,27 +30,32 @@ def language(job: dict) -> Language:
 
 def parse_file(job: dict) -> bytes:
     """Reads one file's declarations, skipping bodies, so it never needs another file. For each
-    function it keeps the source text and the names the body mentions."""
+    function it keeps the source text, a hash of its tokens and the names the body mentions."""
     source, words = job["source"], language(job)
     tokens = None
     try:
         tokens = lex(source, words.symbols)
         file = DeclarationParser(tokens).file()
     except (LexError, ParseError) as error:
-        return encode({"diagnostics": [diagnostic(source, error, tokens)]})
+        offset = error.offset if isinstance(error, LexError) else tokens.starts[error.token]
+        return encode({"diagnostics": [[*line_and_column(source, offset), "E0001", str(error)]]})
     declarations, diagnostics = [], []
     for declaration in file.declarations:
         entry = {"name": declaration.name, "kind": declaration.kind, "visibility": declaration.visibility,
                  "annotations": [annotation.name for annotation in declaration.annotations],
-                 "signature": declaration.signature()}
+                 "signature": declaration.signature(), "data": declaration.data()}
         if declaration.body is not None:
             if job["btrd"]:
-                diagnostics.append(diagnostic(source, ParseError(declaration.body[0], "btrd files hold declarations, "
-                                                                 "so a function here can't have a body"), tokens))
+                line, column = line_and_column(source, tokens.starts[declaration.body[0]])
+                diagnostics.append([line, column, "E0002", "btrd files hold declarations, so a function here "
+                                                           "can't have a body"])
                 continue
             start, end = tokens.starts[declaration.first], tokens.ends[declaration.last]
             entry["text"] = source[start:end]
             entry["line"], entry["column"] = line_and_column(source, start)
+            # Comments and spacing aren't tokens, so changing them leaves this hash and the check alone.
+            words_of_function = "\n".join(tokens.text(index) for index in range(declaration.first, declaration.last + 1))
+            entry["tokens"] = hashlib.sha256(words_of_function.encode()).hexdigest()
             entry["mentions"] = mentions(tokens, declaration.body, words.words | set(words.types))
         declarations.append(entry)
     imports = [[name, *line_and_column(source, tokens.starts[token])] for name, token in file.imports]
@@ -68,30 +74,35 @@ def mentions(tokens: Tokens, body: tuple[int, int], reserved: set[str]) -> list[
 
 def check_function(job: dict) -> bytes:
     """Type checks one function and writes its C. It sees the declarations the build resolved for
-    each name it mentions, and nothing else."""
+    each name it mentions, and nothing else. Diagnostics point at tokens, not lines, so the result
+    holds for any spacing of the same tokens."""
     text, words = job["text"], language(job)
-    tokens = None
+    tokens = lex(text, words.symbols)
     try:
-        tokens = lex(text, words.symbols)
         function = DeclarationParser(tokens).declaration()
         body = BodyParser(tokens, words, function.body[0])
         body.block()
-        names = {name: [(module, DeclarationParser(lex(signature, words.symbols)).declaration())
-                        for module, signature in entries]
+        names = {name: [(module, Declaration.load(data)) for module, data in entries]
                  for name, entries in job["names"].items()}
         checker = FunctionChecker(words, tokens, body.tree, function, job["module"], names)
         prototype, definition = checker.check()
-    except (LexError, ParseError, CheckError) as error:
-        return encode({"diagnostics": [diagnostic(text, error, tokens)]})
+    except (ParseError, CheckError) as error:
+        return encode({"diagnostics": [[error.token, getattr(error, "code", "E0001"), str(error)]]})
     return encode({"prototype": prototype, "definition": definition, "needs": sorted(checker.needs),
-                   "result": function.result, "parameters": len(function.parameters), "diagnostics": []})
+                   "includes": sorted(checker.includes), "result": function.result,
+                   "parameters": len(function.parameters), "diagnostics": []})
+
+
+def where(job: dict, text: str, token: int) -> tuple[int, int]:
+    """The line and column of a token in a function's text."""
+    return line_and_column(text, lex(text, language(job).symbols).starts[token])
 
 
 def compile_c(job: dict) -> bytes:
     """Runs the C compiler on one module's C, read from standard input, and returns the object file."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         output = Path(directory) / "module.o"
-        command = [job["cc"], *job["flags"], "-I", job["runtime"], "-x", "c", "-", "-c", "-o", str(output)]
+        command = [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", str(output)]
         process = subprocess.run(command, input=job["c"], capture_output=True, text=True, timeout=120)
         if process.returncode != 0:
             raise RuntimeError(f"the C compiler rejected {job['module']}:\n{process.stderr}")
@@ -111,16 +122,6 @@ def link(job: dict) -> bytes:
         if process.returncode != 0:
             raise RuntimeError(f"the linker failed:\n{process.stderr}")
         return output.read_bytes()
-
-
-def diagnostic(source: str, error: Exception, tokens: Tokens | None) -> list:
-    """[line, column, code, message], with line and column counted within `source`."""
-    if isinstance(error, LexError):
-        offset = error.offset
-    else:
-        offset = tokens.starts[error.token] if tokens is not None else 0
-    line, column = line_and_column(source, offset)
-    return [line, column, getattr(error, "code", "E0001"), str(error)]
 
 
 def encode(data: dict) -> bytes:

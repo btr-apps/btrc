@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "compiler" / "python"))
 
 from btrc.build import Result, build  # noqa: E402
+from btrc.store import Store  # noqa: E402
+from benchmark import write_package  # noqa: E402
 
 
 class Workspace:
@@ -29,8 +31,8 @@ class Workspace:
         self.store = self.root / "store"
         self.language = ROOT / "language"
 
-    def build(self, jobs: int = 1) -> Result:
-        return build(self.package, self.store, jobs=jobs, language=self.language)
+    def build(self, jobs: int = 1, keep_days: float = 30) -> Result:
+        return build(self.package, self.store, jobs=jobs, language=self.language, keep_days=keep_days)
 
     def edit(self, name: str, old: str, new: str) -> None:
         path = self.package / name
@@ -59,13 +61,18 @@ class Incremental(unittest.TestCase):
     def test_program_prints_wrapping_arithmetic(self):
         self.assertEqual(self.workspace.output(self.first), ["385", "3000000000", "-2147483648"])
 
-    def test_second_build_runs_nothing_and_reads_nothing(self):
+    def test_second_build_reads_nothing_and_looks_nothing_up(self):
         result = self.workspace.build()
         self.assertEqual(result.ran(), [])
-        self.assertEqual(result.files_read, 0)
+        self.assertEqual((result.files_read, result.lookups), (0, 0))
+        self.assertEqual(self.workspace.output(result), ["385", "3000000000", "-2147483648"])
 
     def test_comment_edit_stops_after_parse(self):
         self.workspace.edit("Geometry.btrc", "//! Small integer helpers.", "//! Small integer helpers, edited.")
+        self.assertEqual(self.rebuild(), ["parse Hello.Geometry"])
+
+    def test_comment_inside_a_function_stops_after_parse(self):
+        self.workspace.edit("Geometry.btrc", "return x * x;", "return x  *  x; // squared")
         self.assertEqual(self.rebuild(), ["parse Hello.Geometry"])
 
     def test_body_edit_reruns_one_function_and_its_module(self):
@@ -86,6 +93,28 @@ class Incremental(unittest.TestCase):
                                           "check Hello.Geometry.sumOfSquares", "compile Hello.Geometry"])
 
 
+class Output(unittest.TestCase):
+    def test_c_has_only_the_parentheses_and_headers_it_needs(self):
+        workspace = Workspace(self)
+        self.assertEqual(workspace.build().diagnostics, [])
+        geometry = (workspace.package / "build" / "c" / "Hello.Geometry.c").read_text()
+        self.assertEqual([line for line in geometry.splitlines() if line.startswith("#")], ["#include <stdint.h>"])
+        self.assertIn("\twhile (i <= n) {\n", geometry)
+        self.assertIn("\treturn (int32_t)((uint32_t)(x) * (uint32_t)(x));\n", geometry)
+        self.assertIn("\t\ttotal = (int32_t)((uint32_t)(total) + (uint32_t)(Hello_Geometry_square(i)));\n", geometry)
+
+
+class Cache(unittest.TestCase):
+    def test_sweep_keeps_only_what_the_last_build_used(self):
+        workspace = Workspace(self)
+        workspace.build()
+        workspace.edit("Geometry.btrc", "return x * x;", "return x * x * 1;")
+        workspace.build(keep_days=0)  # deletes the first build's square, Geometry compile and link
+        workspace.edit("Geometry.btrc", "return x * x * 1;", "return x * x;")
+        self.assertEqual(workspace.build().ran(), ["parse Hello.Geometry", "check Hello.Geometry.square",
+                                                   "compile Hello.Geometry", "link Hello"])
+
+
 class Parallel(unittest.TestCase):
     def test_any_job_count_gives_the_same_c(self):
         serial, parallel = Workspace(self), Workspace(self)
@@ -98,6 +127,22 @@ class Parallel(unittest.TestCase):
             self.assertEqual((serial.package / "build" / "c" / name).read_bytes(),
                              (parallel.package / "build" / "c" / name).read_bytes())
         self.assertEqual(parallel.output(result), ["385", "3000000000", "-2147483648"])
+
+    def test_workers_write_the_same_c_as_the_main_thread(self):
+        serial, parallel = Workspace(self), Workspace(self)
+        for workspace in (serial, parallel):
+            shutil.rmtree(workspace.package)
+            workspace.package = write_package(workspace.root, modules=8, functions=20)
+        # Measured costs that make starting workers look free, so this build starts them at once.
+        store = Store(parallel.store)
+        store.costs = {"warmup": 0.0, "parse": 1.0, "check": 1.0}
+        store.save()
+        self.assertEqual(serial.build(jobs=1).diagnostics, [])
+        result = parallel.build(jobs=4)
+        self.assertEqual(result.diagnostics, [])
+        self.assertGreater(result.in_workers, 0)
+        for path in sorted((serial.package / "build" / "c").iterdir()):
+            self.assertEqual(path.read_bytes(), (parallel.package / "build" / "c" / path.name).read_bytes())
 
 
 class Declarative(unittest.TestCase):
@@ -126,6 +171,8 @@ class Errors(unittest.TestCase):
         ("i32 y = ;", "Program.btrc:2:10: error E0001: expected an expression, found ';'"),
         ("Console.print(5);", "Program.btrc:2:10: error E0104:"),
         ("i32 y = cube(2);", "Program.btrc:2:10: error E0101: unknown name 'cube'"),
+        ("5 = 6;", "Program.btrc:2:2: error E0108: only a variable can be assigned to"),
+        ("i32 y = 1;\n\tif (y = 2) {\n\t}", "Program.btrc:3:8: error E0103: expected bool, found void"),
     ]
 
     def test_errors_name_the_place_and_the_problem(self):

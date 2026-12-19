@@ -1,0 +1,18 @@
+//! The C the engine writes, apart from types and core features.
+
+/// C11 as clang compiles it.
+///
+/// @reserved: names C keeps. A btrc name that is one of them gets a trailing underscore in C.
+/// @flags: what the C compiler is given for every file.
+/// @banner: the comment that opens every C file.
+/// @include: one header line. A file includes the headers of the types and declarations it uses.
+/// @main: the C entry point, by the result type of the program's `main`.
+@reserved("auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum",
+	"extern", "false", "float", "for", "goto", "if", "inline", "int", "long", "main", "register", "restrict", "return",
+	"short", "signed", "sizeof", "static", "struct", "switch", "true", "typedef", "union", "unsigned", "void",
+	"volatile", "while")
+@flags("-std=c11", "-O0", "-Wall", "-Wextra", "-Werror", "-Wno-unused")
+@banner("// {module}. Written by btrc; don't edit.")
+@include("#include <{header}>")
+@main(void = "int main(void) {\n\t{call};\n\treturn 0;\n}", i32 = "int main(void) {\n\treturn {call};\n}")
+target c11;

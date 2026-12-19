@@ -3,7 +3,10 @@
 /// The console. It prints numbers and booleans until the language has strings.
 public class Console {
 	/// Prints a value on its own line.
-	@emit("btrc_print_i32({value})") public static void print(i32 value);
-	@emit("btrc_print_i64({value})") public static void print(i64 value);
-	@emit("btrc_print_bool({value})") public static void print(bool value);
+	@emit("printf(\"%\" PRId32 \"\\n\", {value})") @include("inttypes.h", "stdio.h")
+	public static void print(i32 value);
+	@emit("printf(\"%\" PRId64 \"\\n\", {value})") @include("inttypes.h", "stdio.h")
+	public static void print(i64 value);
+	@emit("puts({value} ? \"true\" : \"false\")") @include("stdio.h")
+	public static void print(bool value);
 }

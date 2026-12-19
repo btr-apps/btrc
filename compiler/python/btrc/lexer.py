@@ -2,12 +2,15 @@
 
 The lexer knows names, numbers, text and symbols. Which symbols exist comes from the language:
 every operator a pattern in core.btrd spells is added at startup, so a new operator needs no
-change here. Tokens are three parallel arrays, not objects.
+change here. One compiled regular expression does the scanning, so the loop over characters
+runs in C. Tokens are three parallel arrays, not objects.
 """
 
+import re
 from array import array
 from dataclasses import dataclass
 from enum import IntEnum
+from functools import cache
 
 
 class TokenKind(IntEnum):
@@ -22,7 +25,7 @@ class TokenKind(IntEnum):
 BASE_SYMBOLS = frozenset({"{", "}", "(", ")", "[", "]", ",", ";", ".", ":", "=", "@", "<", ">"})
 
 # Characters that can form an operator. Brackets, commas and semicolons always stand alone.
-OPERATOR_CHARACTERS = frozenset("!#$%&*+-./:<=>?@^|~")
+OPERATORS = re.compile(r"[!#$%&*+\-./:<=>?@^|~]+")
 
 
 class LexError(Exception):
@@ -49,65 +52,39 @@ class Tokens:
 
 
 def symbol_runs(pattern: str) -> set[str]:
-    """The operators a pattern spells: each maximal run of operator characters."""
-    runs, index = set(), 0
-    while index < len(pattern):
-        if pattern[index] not in OPERATOR_CHARACTERS:
-            index += 1
-            continue
-        end = index
-        while end < len(pattern) and pattern[end] in OPERATOR_CHARACTERS:
-            end += 1
-        runs.add(pattern[index:end])
-        index = end
-    return runs
+    """The operators a pattern spells: each run of operator characters."""
+    return set(OPERATORS.findall(pattern))
+
+
+@cache
+def scanner(symbols: frozenset[str]) -> re.Pattern:
+    """One pattern with a group per token kind, tried in order. Longer symbols come first, so
+    `<=` wins over `<`. The last group catches anything else, which is an error."""
+    alternatives = "|".join(re.escape(symbol) for symbol in sorted(symbols, key=lambda s: (-len(s), s)))
+    return re.compile(r'(\s+|//[^\n]*)|([A-Za-z_]\w*)|(\d[\d_]*)|("(?:[^"\\\n]|\\.)*")|(' + alternatives + r")|(.)",
+                      re.ASCII | re.DOTALL)
+
+
+# Group 1 is space or a comment, which makes no token; groups 2 to 5 are token kinds.
+GROUP_KINDS = (None, None, TokenKind.Name, TokenKind.Number, TokenKind.Text, TokenKind.Symbol)
 
 
 def lex(source: str, symbols: frozenset[str] = BASE_SYMBOLS) -> Tokens:
     """Splits source into tokens, matching the longest symbol at each point. Comments are skipped."""
     kinds, starts, ends = array("B"), array("I"), array("I")
-    longest = max(len(symbol) for symbol in symbols)
-    index, length = 0, len(source)
-
-    def add(kind: TokenKind, start: int) -> None:
-        kinds.append(kind)
-        starts.append(start)
-        ends.append(index)
-
-    while index < length:
-        character = source[index]
-        start = index
-        if character.isspace():
-            index += 1
-        elif source.startswith("//", index):
-            newline = source.find("\n", index)
-            index = length if newline < 0 else newline
-        elif character.isalpha() or character == "_":
-            while index < length and (source[index].isalnum() or source[index] == "_"):
-                index += 1
-            add(TokenKind.Name, start)
-        elif character.isdigit():
-            while index < length and (source[index].isdigit() or source[index] == "_"):
-                index += 1
-            add(TokenKind.Number, start)
-        elif character == '"':
-            index += 1
-            while index < length and source[index] != '"':
-                if source[index] == "\n":
-                    break
-                index += 2 if source[index] == "\\" else 1
-            if index >= length or source[index] != '"':
-                raise LexError(start, "this text is missing its closing quote")
-            index += 1
-            add(TokenKind.Text, start)
-        else:
-            size = next((size for size in range(min(longest, length - index), 0, -1)
-                         if source[index:index + size] in symbols), 0)
-            if size == 0:
-                raise LexError(start, f"unexpected character '{character}'")
-            index += size
-            add(TokenKind.Symbol, start)
-    add(TokenKind.End, index)
+    for match in scanner(symbols).finditer(source):
+        group = match.lastindex
+        if group == 6:
+            message = ("this text is missing its closing quote" if match.group() == '"'
+                       else f"unexpected character '{match.group()}'")
+            raise LexError(match.start(), message)
+        if group > 1:
+            kinds.append(GROUP_KINDS[group])
+            starts.append(match.start())
+            ends.append(match.end())
+    kinds.append(TokenKind.End)
+    starts.append(len(source))
+    ends.append(len(source))
     return Tokens(source, kinds, starts, ends)
 
 

@@ -5,8 +5,8 @@ declarations and skips each body by matching braces, so it never needs another f
 
 Bodies are parsed later, one function at a time, by a parser built from the patterns in
 core.btrd: a statement pattern is found by its first word and followed word by word, and an
-operator is parsed by its precedence. The engine adds only blocks, variables, assignment,
-`return`, calls, names and numbers.
+operator is parsed by its precedence. The engine adds only blocks, variables, `return`, calls,
+names and numbers.
 """
 
 from __future__ import annotations
@@ -70,11 +70,18 @@ class Parameter:
     type: str
     name: str
     token: int = 0  # the type's token, for messages
+    annotations: list[Annotation] = field(default_factory=list)  # @place: the argument must be a variable
+
+    def annotation(self, name: str) -> Annotation | None:
+        return next((annotation for annotation in self.annotations if annotation.name == name), None)
+
+    def text(self) -> str:
+        return " ".join([annotation.text() for annotation in self.annotations] + [self.type, self.name])
 
 
 @dataclass
 class Declaration:
-    kind: str  # "package", "type", "class" or "function"
+    kind: str  # "package", "target", "type", "class" or "function"
     name: str
     visibility: str = "package"  # "public", "package" or "private"
     static: bool = False
@@ -99,7 +106,7 @@ class Declaration:
             words.append(self.visibility)
         if self.static:
             words.append("static")
-        if self.kind in ("package", "type"):
+        if self.kind in ("package", "target", "type"):
             words.append(f"{self.kind} {self.name};")
         elif self.kind == "class":
             members = "".join(f"\n\t{member.signature()}" for member in self.members)
@@ -109,9 +116,29 @@ class Declaration:
             if self.type_parameters:
                 generics = "<" + ", ".join(name if constraint is None else f"{name} : {constraint}"
                                            for name, constraint in self.type_parameters) + ">"
-            parameters = ", ".join(f"{parameter.type} {parameter.name}" for parameter in self.parameters)
+            parameters = ", ".join(parameter.text() for parameter in self.parameters)
             words.append(f"{self.result} {self.name}{generics}({parameters});")
         return " ".join(words)
+
+    def data(self) -> list:
+        """The declaration as plain lists. A check job gets these, so it never parses a signature again."""
+        return [self.kind, self.name, self.visibility, self.static, annotation_data(self.annotations),
+                self.type_parameters, self.result,
+                [[parameter.type, parameter.name, annotation_data(parameter.annotations)] for parameter in self.parameters],
+                [member.data() for member in self.members]]
+
+    @staticmethod
+    def load(data: list) -> Declaration:
+        kind, name, visibility, static, annotations, type_parameters, result, parameters, members = data
+        return Declaration(kind, name, visibility, static, [Annotation(*annotation) for annotation in annotations],
+                           [tuple(parameter) for parameter in type_parameters], result, 0,
+                           [Parameter(type, name, 0, [Annotation(*annotation) for annotation in parameter_annotations])
+                            for type, name, parameter_annotations in parameters],
+                           [Declaration.load(member) for member in members])
+
+
+def annotation_data(annotations: list[Annotation]) -> list:
+    return [[annotation.name, annotation.arguments, annotation.named] for annotation in annotations]
 
 
 @dataclass
@@ -185,13 +212,9 @@ class DeclarationParser(Parser):
             visibility = self.tokens.text(self.advance())
         static = self.accept("static")
         word = self.peek()
-        if word == "package":
+        if word in ("package", "target", "type"):
             self.advance()
-            declaration = Declaration("package", self.dotted())
-            self.expect(";")
-        elif word == "type":
-            self.advance()
-            declaration = Declaration("type", self.tokens.text(self.name()))
+            declaration = Declaration(word, self.dotted() if word == "package" else self.tokens.text(self.name()))
             self.expect(";")
         elif word == "class":
             self.advance()
@@ -224,9 +247,12 @@ class DeclarationParser(Parser):
         self.expect("(")
         if not self.accept(")"):
             while True:
+                annotations = []
+                while self.peek() == "@":
+                    annotations.append(self.annotation())
                 type_token = self.name()
                 name = self.tokens.text(self.name())
-                declaration.parameters.append(Parameter(self.tokens.text(type_token), name, type_token))
+                declaration.parameters.append(Parameter(self.tokens.text(type_token), name, type_token, annotations))
                 if self.accept(")"):
                     break
                 self.expect(",")
@@ -279,71 +305,57 @@ class DeclarationParser(Parser):
 
 
 class BodyParser(Parser):
+    """Appends each node after its children, so the tree comes out children first."""
+
     def __init__(self, tokens: Tokens, language: Language, at: int):
         super().__init__(tokens, at)
         self.language = language
         self.tree = Tree()
 
     def block(self) -> int:
-        node = self.tree.begin(NodeKind.Block, self.expect("{"))
+        opening, first = self.expect("{"), len(self.tree)
         while self.peek() != "}":
             if self.kind() == TokenKind.End:
                 raise ParseError(self.at, "expected '}', found the end of the file")
             self.statement()
         self.expect("}")
-        self.tree.end(node)
-        return node
+        return self.tree.add(NodeKind.Block, opening, first)
 
     def statement(self) -> None:
-        word, kind = self.peek(), self.kind()
+        word, kind, first = self.peek(), self.kind(), len(self.tree)
         if word == "{" and kind == TokenKind.Symbol:
             self.block()
-            return
-        if kind != TokenKind.Name:
-            self.evaluate()
-            return
-        if word == "return":
-            node = self.tree.begin(NodeKind.Return, self.advance())
+        elif kind == TokenKind.Name and word == "return":
+            token = self.advance()
             if self.peek() != ";":
                 self.expression()
             self.expect(";")
-            self.tree.end(node)
-        elif word == "var":
+            self.tree.add(NodeKind.Return, token, first)
+        elif kind == TokenKind.Name and word == "var":  # var total = 0;
             self.advance()
-            node = self.tree.begin(NodeKind.Variable, self.name())
-            self.expect("=")
-            self.expression()
-            self.expect(";")
-            self.tree.end(node)
-        elif word in self.language.statements:
+            self.variable(first)
+        elif kind == TokenKind.Name and word in self.language.statements:
             self.pattern(self.language.statements[word])
-        elif self.kind(1) == TokenKind.Name:  # i32 total = 0;
-            type_token = self.advance()
-            node = self.tree.begin(NodeKind.Variable, self.name())
-            self.tree.begin(NodeKind.TypeName, type_token)
-            self.expect("=")
-            self.expression()
-            self.expect(";")
-            self.tree.end(node)
-        elif self.peek(1) == "=":
-            node = self.tree.begin(NodeKind.Assign, self.advance())
-            self.advance()
-            self.expression()
-            self.expect(";")
-            self.tree.end(node)
+        elif kind == TokenKind.Name and self.kind(1) == TokenKind.Name:  # i32 total = 0;
+            self.tree.add(NodeKind.TypeName, self.advance())
+            self.variable(first)
         else:
-            self.evaluate()
+            token = self.at
+            self.expression()
+            self.expect(";")
+            self.tree.add(NodeKind.Evaluate, token, first)
 
-    def evaluate(self) -> None:
-        node = self.tree.begin(NodeKind.Evaluate, self.at)
+    def variable(self, first: int) -> None:
+        name = self.name()
+        self.expect("=")
         self.expression()
         self.expect(";")
-        self.tree.end(node)
+        self.tree.add(NodeKind.Variable, name, first)
 
     def pattern(self, step: Step) -> None:
         """Follows a statement pattern from its first word. Literal words must match, holes parse a
         block or an expression, and the statement ends where no next word matches."""
-        node = self.tree.begin(NodeKind.Feature, self.advance())
+        token, first = self.advance(), len(self.tree)
         while True:
             if self.kind() != TokenKind.Text and self.peek() in step.literals:
                 step = step.literals[self.tokens.text(self.advance())]
@@ -357,10 +369,9 @@ class BodyParser(Parser):
                 break
             else:
                 raise ParseError(self.at, f"expected {step.expected()}, found {self.describe()}")
-        self.tree.data[node] = step.syntax.id
-        self.tree.end(node)
+        self.tree.add(NodeKind.Feature, token, first, step.syntax.id)
 
-    def expression(self, limit: int = 0) -> int:
+    def expression(self, limit: int = 0) -> None:
         """Parses operators by precedence: an operator binds only if it binds tighter than `limit`,
         so `a - b - c` groups from the left."""
         first = len(self.tree)
@@ -369,15 +380,14 @@ class BodyParser(Parser):
             syntax = self.language.infix.get(self.peek())
             if syntax is None or syntax.precedence <= limit:
                 break
-            node = self.tree.wrap(first, NodeKind.Feature, self.advance(), syntax.id)
+            token = self.advance()
             self.expression(syntax.precedence)
-            self.tree.end(node)
-        return first
+            self.tree.add(NodeKind.Feature, token, first, syntax.id)
 
     def operand(self) -> None:
-        kind, word = self.kind(), self.peek()
+        kind, word, first = self.kind(), self.peek(), len(self.tree)
         if kind == TokenKind.Number:
-            self.tree.begin(NodeKind.Number, self.advance())
+            self.tree.add(NodeKind.Number, self.advance())
             return
         if kind == TokenKind.Symbol and word == "(":
             self.advance()
@@ -386,26 +396,25 @@ class BodyParser(Parser):
             return
         syntax = self.language.prefix.get(word) if kind in (TokenKind.Symbol, TokenKind.Name) else None
         if syntax is not None:
-            node = self.tree.begin(NodeKind.Feature, self.advance(), syntax.id)
+            token = self.advance()
             if syntax.holes:
                 self.expression(syntax.precedence)
-            self.tree.end(node)
+            self.tree.add(NodeKind.Feature, token, first, syntax.id)
             return
         if kind != TokenKind.Name:
             raise ParseError(self.at, f"expected an expression, found {self.describe()}")
         if self.peek(1) == "(":
-            node = self.tree.begin(NodeKind.Call, self.advance())
+            token = self.advance()
             self.arguments()
-            self.tree.end(node)
+            self.tree.add(NodeKind.Call, token, first)
         elif self.peek(1) == "." and self.kind(2) == TokenKind.Name and self.peek(3) == "(":
-            receiver = self.advance()
+            self.tree.add(NodeKind.Name, self.advance())
             self.advance()
-            node = self.tree.begin(NodeKind.Call, self.advance(), 1)
-            self.tree.begin(NodeKind.Name, receiver)
+            token = self.advance()
             self.arguments()
-            self.tree.end(node)
+            self.tree.add(NodeKind.Call, token, first, 1)
         else:
-            self.tree.begin(NodeKind.Name, self.advance())
+            self.tree.add(NodeKind.Name, self.advance())
 
     def arguments(self) -> None:
         self.expect("(")

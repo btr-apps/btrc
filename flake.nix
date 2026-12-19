@@ -12,21 +12,29 @@
       each = body: lib.genAttrs systems (system:
         body (if lib.hasSuffix "-darwin" system then nixpkgs-darwin else nixpkgs).legacyPackages.${system});
 
-      # The engine finds the language, runtime and stdlib beside it, so they ship together.
+      # The engine finds the language and stdlib beside it, so they ship together.
       source = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./compiler ./language ./runtime ./stdlib ./tests ];
+        fileset = lib.fileset.unions [ ./compiler ./language ./stdlib ./tests ];
       };
     in {
       packages = each (pkgs: rec {
-        # `btrcpy build <package>` and `btrcpy run <package>`, with the C compiler on its path.
-        btrcpy = pkgs.writeShellApplication {
-          name = "btrcpy";
-          runtimeInputs = [ pkgs.python314 pkgs.stdenv.cc ];
-          text = ''
-            PYTHONPATH=${source}/compiler/python exec python3 -B -m btrc "$@"
-          '';
-        };
+        # The engine with its bytecode compiled ahead, checked by hash rather than by the store's
+        # fixed timestamps, so starting it never compiles Python.
+        engine = pkgs.runCommand "btrc-next-engine" { nativeBuildInputs = [ pkgs.python314 ]; } ''
+          cp -r ${source} $out
+          chmod -R u+w $out
+          python3 -m compileall -q --invalidation-mode unchecked-hash $out/compiler/python
+        '';
+        # `btrcpy build <package>` and `btrcpy run <package>`, with the C compiler on its path. The
+        # wrapper is a small compiled program rather than a shell script, which would cost more to
+        # start than a build that changes nothing.
+        btrcpy = pkgs.runCommand "btrcpy" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
+          makeBinaryWrapper ${pkgs.python314}/bin/python3 $out/bin/btrcpy \
+            --prefix PATH : ${lib.makeBinPath [ pkgs.stdenv.cc ]} \
+            --set PYTHONPATH ${engine}/compiler/python \
+            --add-flags "-B -S -m btrc"
+        '';
         default = btrcpy;
       });
 

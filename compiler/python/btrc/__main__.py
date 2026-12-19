@@ -1,37 +1,74 @@
-"""Command line: python3 -m btrc build|run <package> [--jobs N] [--store DIR] [--trace]"""
+"""Command line: python3 -m btrc build|run <package> [--jobs N] [--store DIR] [--keep-days N] [--trace]
 
-import argparse
+The arguments are read by hand: argparse and subprocess would cost more to import than a build that
+changes nothing costs in total.
+"""
+
 import os
-import subprocess
 import sys
-from pathlib import Path
 
 from .build import build
 
+USAGE = """usage: btrc {build,run} <package> [options]
+
+Builds a btrc package, and with `run`, runs the program.
+
+  <package>        the directory that holds package.btrd
+  --jobs N         workers (default: every core)
+  --store DIR      the cache directory (default: ~/.cache/btrc/store)
+  --keep-days N    how long the cache keeps results no package's last build used (default: 30)
+  --trace          list every unit and whether it ran or came from the cache
+"""
+
+OPTIONS = {"--jobs": int, "--store": str, "--keep-days": float}
+
 
 def main(arguments: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="btrc", description="Builds a btrc package.")
-    parser.add_argument("command", choices=["build", "run"])
-    parser.add_argument("package", type=Path, help="the directory that holds package.btrd")
-    parser.add_argument("--jobs", type=int, default=os.cpu_count(), help="workers per stage (default: every core)")
-    parser.add_argument("--store", type=Path, default=Path.home() / ".cache" / "btrc" / "store",
-                        help="the cache directory")
-    parser.add_argument("--trace", action="store_true", help="list every unit and whether it ran or came from the cache")
-    options = parser.parse_args(arguments)
-    result = build(options.package, options.store, options.jobs)
-    if options.trace:
+    arguments = sys.argv[1:] if arguments is None else arguments
+    if "-h" in arguments or "--help" in arguments:
+        print(USAGE, end="")
+        return 0
+    values = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0}
+    trace, positional, words = False, [], iter(arguments)
+    for word in words:
+        name, _, value = word.partition("=")
+        if word == "--trace":
+            trace = True
+        elif name in OPTIONS:
+            value = value or next(words, "")
+            try:
+                values[name] = OPTIONS[name](value)
+            except ValueError:
+                return usage(f"{name} takes a {OPTIONS[name].__name__}, not {value!r}")
+        elif word.startswith("-"):
+            return usage(f"there's no option {word}")
+        else:
+            positional.append(word)
+    if len(positional) != 2 or positional[0] not in ("build", "run"):
+        return usage("give a command, build or run, and a package directory")
+    command, package = positional
+    result = build(package, values["--store"], values["--jobs"], keep_days=values["--keep-days"])
+    if trace:
         for step in result.steps:
             print(f"{'ran   ' if step.ran else 'cached'}  {step.stage:<8} {step.unit}")
-        print(f"{len(result.steps)} units, {len(result.ran())} ran, {result.files_read} files read, "
-              f"{result.seconds * 1000:.0f} ms")
+        print(f"{len(result.steps)} units, {len(result.ran())} ran ({result.in_workers} in workers), "
+              f"{result.lookups} looked up, {result.files_read} files read, {result.seconds * 1000:.1f} ms")
     for diagnostic in result.diagnostics:
         print(diagnostic, file=sys.stderr)
     if result.diagnostics:
         return 1
-    if options.command == "run" and result.executable is not None:
+    if command == "run" and result.executable is not None:
         sys.stdout.flush()  # the trace comes before the program's own output
-        return subprocess.run([str(result.executable)]).returncode
+        if os.name == "nt":
+            import subprocess
+            return subprocess.run([result.executable]).returncode
+        os.execv(result.executable, [result.executable])
     return 0
+
+
+def usage(problem: str) -> int:
+    print(f"{USAGE}\nbtrc: {problem}", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
