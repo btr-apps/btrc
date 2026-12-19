@@ -404,7 +404,7 @@ class Pipeline(Run):
             lines += ["", f"{self.target.entry} {c.Printer(self.target.grammar).statement(('block', body))}"]
         text = "\n".join(lines) + "\n"
         self.write(os.path.join(self.output, "c", f"{module}.c"), text.encode())
-        return {"label": module, "c": text, "main": bool(mains), "shown": self.shown(path)}
+        return {"label": module, "c": text, "shown": self.shown(path)}
 
     def instance_c(self, path: str):
         module, entries = yield [("module", path), ("instances in", path)]
@@ -415,7 +415,7 @@ class Pipeline(Run):
             return None
         text = "\n".join(self.c_file(module, results)) + "\n"
         self.write(os.path.join(self.output, "c", "instances", f"{module}.c"), text.encode())
-        return {"label": f"{module} instances", "c": text, "main": False, "shown": self.shown(path)}
+        return {"label": f"{module} instances", "c": text, "shown": self.shown(path)}
 
     def c_file(self, module: str, results: list[dict]) -> list[str]:
         headers = sorted({header for result in results for header in result["includes"]})

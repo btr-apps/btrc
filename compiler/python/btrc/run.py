@@ -278,7 +278,7 @@ class Run:
         # Objects live in the package's build directory, where no sweep of the store can reach them.
         location = os.path.join(self.output, directory, f"{made['label'].split()[0]}.o")
         self.write(location, output)
-        return {"digest": digest(output), "path": location, "main": made["main"], "shown": made["shown"]}
+        return {"digest": digest(output), "path": location, "shown": made["shown"]}
 
     def link(self, name: str, objects: list[dict], compiler: str):
         """Links objects into the program `build/bin/<name>`. It has a folder of its own, since a
