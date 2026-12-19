@@ -11,11 +11,11 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import objects
-from .checker import CheckError, FunctionChecker
-from .language import Language
-from .lexer import LexError, TokenKind, Tokens, lex, line_and_column
-from .parser import BodyParser, Declaration, DeclarationParser, ParseError
+from .old import objects
+from .old.checker import CheckError, FunctionChecker
+from .old.language import Language
+from .old.lexer import LexError, TokenKind, Tokens, lex, line_and_column
+from .old.parser import BodyParser, Declaration, DeclarationParser, ParseError
 
 _languages: dict[tuple[str, str], Language] = {}
 

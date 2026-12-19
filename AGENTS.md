@@ -46,7 +46,11 @@ The engine is these and nothing else. Each reads `language/` and knows nothing m
 | Emission | Core features to target text, and the commands that compile it. | the target's file |
 | Build | Queries over a saved graph, a store keyed by content, one scheduler, the toolchain runner. | nothing: it knows jobs and keys |
 
-Today's code is older than this shape. `[debt]` in `rails.toml` counts how far, and it only goes down.
+Today's language half is older than this shape, so it is being replaced, not repaired. The old
+files are in `compiler/python/btrc/old/`. Nothing new goes there: a file in it may shrink or be
+deleted, never grow, and the rail `old` holds the folder's size. The mechanisms above are written
+new, beside that folder, inside every limit from their first commit, so they add no debt. The
+build half stays: `[debt]` in `rails.toml` counts what it still owes, and that only goes down.
 
 ## Changing things
 
@@ -95,9 +99,11 @@ Then, in this order:
 1. A failing test or a broken rail.
 2. The two checks that don't exist yet. For the law: a second, small language that is only data
    and builds with the same Python. For truthful: every sample in a doc comment compiles and runs.
-3. Debt. Pay it one mechanism at a time: loader, parser, names, types, lowering, rules, emission.
-   Each commit moves special cases out of Python into `language/`, keeps every test passing and
-   lowers the `[debt]` numbers. The bugs in `tests/test_known_bugs.py` that a mechanism owns go
+3. The new language half. Write each mechanism as one new file and prove it on the small
+   language from step 2. Then put btrc through them until every test in `tests/test_build.py`
+   passes on the new path and the C for `tests/corpus/Hello` and `tests/corpus/Objects` matches
+   the old path byte for byte. Then one commit switches the build over and deletes
+   `compiler/python/btrc/old/`. The bugs in `tests/test_known_bugs.py` that a mechanism owns go
    with it.
 4. A second target, written without touching Python.
 5. New features, only once `[debt]` is empty.

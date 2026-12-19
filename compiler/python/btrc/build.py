@@ -50,8 +50,7 @@ class Inputs:
         btrd = [os.path.join(language, name) for name in os.listdir(language) if name.endswith(".btrd")]
         if os.path.isdir(features):
             btrd += [os.path.join(features, name) for name in os.listdir(features) if name.endswith(".btrd")]
-        self.engine = (sorted(os.path.join(ENGINE, name) for name in os.listdir(ENGINE) if name.endswith(".py"))
-                       + sorted(btrd))
+        self.engine = sorted(engine_files(ENGINE)) + sorted(btrd)
         # What each engine file is called in the engine's identity, the same in every checkout.
         self.labels = {path: os.path.relpath(path, ENGINE if path.endswith(".py") else language) for path in self.engine}
         self.packages = [(root, sorted(sources(root, root))) for root in (PRELUDE, package)]
@@ -114,6 +113,15 @@ def write_record(package: str, record: dict) -> None:
     with open(temporary, "wb") as file:
         marshal.dump(record, file)
     os.replace(temporary, path)
+
+
+def engine_files(directory: str):
+    """The engine's Python files: those in its folder and in the folders inside it."""
+    for entry in os.scandir(directory):
+        if entry.name.endswith(".py"):
+            yield entry.path
+        elif entry.is_dir() and not entry.name.startswith(("_", ".")):
+            yield from engine_files(entry.path)
 
 
 def sources(directory: str, root: str):

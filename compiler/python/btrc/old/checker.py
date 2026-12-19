@@ -42,7 +42,7 @@ from .c import Printer, TemplateError, fill
 from .language import CODE_PIECES, Language, Type, template_holes
 from .lexer import Tokens
 from .parser import Declaration, Parameter
-from .store import key
+from ..store import key
 from .tree import NodeKind, Tree
 
 BARE_NUMBER = "this number has nothing to give it a type; write the type, as in `i64 count = 42;`"

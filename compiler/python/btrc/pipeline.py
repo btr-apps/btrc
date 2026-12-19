@@ -55,9 +55,9 @@ import os
 import time
 from pathlib import Path
 
-from . import c, toolchain, units
+from . import toolchain, units
 from .build import ENGINE, ROOT, Inputs, Result, Step, write_record
-from .checker import mangle
+from .old import c, checker
 from .queries import Engine, Peek, Untracked
 from .scheduler import STAGES, Job, Pool
 from .store import Store, digest, key
@@ -612,7 +612,7 @@ class Pipeline:
             return None
         lines = self.c_file(module, results)
         if mains:
-            body = c.fill(self.target.main[mains[0]["result"]], {"call": ("call", mangle(module, "main"), [])})
+            body = c.fill(self.target.main[mains[0]["result"]], {"call": ("call", checker.mangle(module, "main"), [])})
             lines += ["", f"{self.target.entry} {c.Printer(self.target.grammar).statement(('block', body))}"]
         text = "\n".join(lines) + "\n"
         self.write(os.path.join(self.output, "c", f"{module}.c"), text.encode())

@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "compiler" / "python"))
 
-from btrc.language import Language  # noqa: E402
+from btrc.old.language import Language  # noqa: E402
 
 RAILS = tomllib.loads((ROOT / "rails.toml").read_text())
 SIZE, PYTHON, WORDS, TARGET_TEXT = RAILS["size"], RAILS["python"], RAILS["words"], RAILS["target_text"]
@@ -113,7 +113,10 @@ def standing() -> dict[str, tuple[int, int, list[str]]]:
         looks_like_a_path = ("/" in name or "." in name.strip(".")) and not name.startswith(("-", ".", "/"))
         if looks_like_a_path and not (ROOT / name).exists():
             found["paths"].append(f"AGENTS.md names {name}, which doesn't exist")
-    rails = {"lines": (sum(sizes.values()), SIZE["lines"], [f"{name}: {size}" for name, size in sizes.items()])}
+    old = {name: size for name, size in sizes.items() if name.startswith(RAILS["old"]["folder"] + "/")}
+    new = {name: size for name, size in sizes.items() if name not in old}
+    rails = {"lines": (sum(new.values()), SIZE["lines"], [f"{name}: {size}" for name, size in new.items()]),
+             "old": (sum(old.values()), 0, [f"{name}: {size}" for name, size in old.items()])}
     rails |= {f"file {name}": (size, SIZE["file"], []) for name, size in sizes.items()}
     counted = ("width", "packed", "words", "imports", "reflection", "target_text", "native", "source", "rules", "paths")
     rails |= {name: (len(found[name]), 0, found[name]) for name in counted}
