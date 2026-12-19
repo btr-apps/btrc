@@ -23,49 +23,58 @@ PROGRAM = "int main(void) {\n\treturn 0;\n}\n"
 
 def probe(job: dict) -> bytes:
     """The commands that compile C from standard input and link objects, checked against `cc`,
-    each None where only `cc` will do."""
+    each None where only `cc` will do. Steps that don't wait on each other run at once, so the
+    probe takes about as long as compiling and linking a small program through `cc`."""
     cc, flags = job["cc"], job["flags"]
     found = {"compile": None, "link": None}
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         first, second = Path(directory, "first"), Path(directory, "second")
         first.mkdir()
         second.mkdir()
-        wrapped = first / "probe.o"
-        reference, compiler = both(lambda: run([cc, *flags, "-x", "c", "-", "-c", "-o", str(wrapped)], first, PROGRAM),
-                                   lambda: driver([cc, *flags, "-x", "c", "-", "-c", "-o", str(first / "out.o")], first))
-        if reference is None:
+        wrapped, stand_in = first / "probe.o", first / "stand-in.o"
+        stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
+        compiled = Background(lambda: run([cc, *flags, "-x", "c", "-", "-c", "-o", str(wrapped)], first, PROGRAM))
+        compiler = Background(lambda: driver([cc, *flags, "-x", "c", "-", "-c", "-o", str(first / "out.o")], first))
+        linkers = Background(lambda: candidates(driver([cc, str(stand_in), "-o", str(first / "out")], first), first))
+        if compiled.result() is None:
             return json.dumps(found).encode()
-
-        def check_compile() -> None:
-            # The try runs in another directory, so a command that depends on where it runs is caught.
-            compile = template(compiler, {str(first / "out.o"): OUTPUT})
-            if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, PROGRAM)):
-                found["compile"] = compile
-
-        def check_link() -> None:
-            program, linker = both(lambda: run([cc, str(wrapped), "-o", str(first / "program")], first),
-                                   lambda: driver([cc, str(wrapped), "-o", str(first / "out")], first))
-            if program is None:
-                return
-            for command in (unwrap(linker, first), linker):
-                link = template(command, {str(wrapped): OBJECT, str(first / "out"): OUTPUT})
-                if link and same(program, run(fill(link, second / "program", [str(wrapped)]), second)):
-                    found["link"] = link
-                    return
-
-        both(check_compile, check_link)
+        linked = Background(lambda: run([cc, str(wrapped), "-o", str(first / "program")], first))
+        # Tries run in another directory, so a command that depends on where it runs is caught.
+        compile = template(compiler.result(), {str(first / "out.o"): OUTPUT})
+        if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, PROGRAM)):
+            found["compile"] = compile
+        for command in linkers.result():
+            link = template(command, {str(stand_in): OBJECT, str(first / "out"): OUTPUT})
+            # Named as the reference is: an ad-hoc signature holds the program's file name.
+            if link and same(linked.result(), run(fill(link, second / "program", [str(wrapped)]), second)):
+                found["link"] = link
+                break
+            (second / "program").unlink(missing_ok=True)
     return json.dumps(found).encode()
 
 
-def both(first, second) -> tuple:
-    """Runs two probe steps at once, since each mostly waits on a program, and returns both results."""
-    results = [None]
-    thread = threading.Thread(target=lambda: results.__setitem__(0, second()))
-    thread.start()
-    try:
-        return first(), thread.join() or results[0]
-    finally:
-        thread.join()
+class Background:
+    """A probe step running on its own thread: most of its time is spent waiting on a program."""
+
+    def __init__(self, step):
+        self.value = None
+        self.thread = threading.Thread(target=self.run, args=(step,))
+        self.thread.start()
+
+    def run(self, step) -> None:
+        try:
+            self.value = step()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            self.value = None
+
+    def result(self):
+        self.thread.join()
+        return self.value
+
+
+def candidates(linker: list[str] | None, directory: Path) -> list[list[str]]:
+    """Ways to link, fastest first: the program behind the linker wrapper, then the wrapper."""
+    return [command for command in (unwrap(linker, directory), linker) if command is not None]
 
 
 def compile_c(job: dict) -> bytes:
@@ -123,10 +132,10 @@ def unwrap(command: list[str] | None, directory: Path) -> list[str] | None:
     it writes when NIX_DEBUG is set."""
     if command is None or not is_script(command[0]):
         return None
+    # The wrapper reports before it runs the linker, so the report holds even when the link fails,
+    # as it does on the empty stand-in object.
     process = subprocess.run(command, capture_output=True, text=True, cwd=directory, timeout=120,
                              env={**os.environ, "NIX_DEBUG": "1"})
-    if process.returncode != 0:
-        return None
     sections, program, current = {}, None, None
     for line in process.stderr.splitlines():
         if line.endswith(":") and " flags" in line and " to " in line:  # as in "extra flags before to /…/ld:"
