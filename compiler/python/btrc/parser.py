@@ -4,9 +4,9 @@ Declarations have a fixed syntax, the same in btrc and btrd. The first build sta
 declarations and skips each body by matching braces, so it never needs another file.
 
 Bodies are parsed later, one function at a time, by a parser built from the patterns in
-core.btrd: a statement pattern is found by its first word and followed word by word, and an
-operator is parsed by its precedence. The engine adds only blocks, variables, `return`, calls,
-names and numbers.
+core.btrd and features/: a statement pattern is found by its first word and followed word by word,
+and an operator is parsed by its precedence. The engine adds only blocks, variables, `return`,
+calls, names and numbers.
 """
 
 from __future__ import annotations
@@ -92,6 +92,7 @@ class Declaration:
     parameters: list[Parameter] = field(default_factory=list)
     members: list[Declaration] = field(default_factory=list)
     body: tuple[int, int] | None = None  # the tokens of the body's braces
+    lowering: tuple | None = None  # a shorthand's body as (tokens, tree), once the language has read it
     first: int = 0
     last: int = 0
 
@@ -177,6 +178,8 @@ class Parser:
 
     def name(self) -> int:
         if self.kind() == TokenKind.Name:
+            if "__" in self.peek():
+                raise ParseError(self.at, "a name can't contain `__`, which the engine keeps for the C names it makes")
             return self.advance()
         raise ParseError(self.at, f"expected a name, found {self.describe()}")
 
@@ -331,44 +334,55 @@ class BodyParser(Parser):
                 self.expression()
             self.expect(";")
             self.tree.add(NodeKind.Return, token, first)
-        elif kind == TokenKind.Name and word == "var":  # var total = 0;
-            self.advance()
-            self.variable(first)
         elif kind == TokenKind.Name and word in self.language.statements:
             self.pattern(self.language.statements[word])
-        elif kind == TokenKind.Name and self.kind(1) == TokenKind.Name:  # i32 total = 0;
+        else:
+            self.simple()
+            self.expect(";")
+
+    def simple(self) -> None:
+        """A statement that ends with `;`, without the `;`: a variable or an expression. A pattern's
+        Statement hole takes one, as in `for (i32 i = 0; i < n; i += 1)`."""
+        word, kind, first = self.peek(), self.kind(), len(self.tree)
+        if kind == TokenKind.Name and word == "var":  # var total = 0
+            self.advance()
+            self.variable(first)
+        elif kind == TokenKind.Name and self.kind(1) == TokenKind.Name:  # i32 total = 0
             self.tree.add(NodeKind.TypeName, self.advance())
             self.variable(first)
         else:
             token = self.at
             self.expression()
-            self.expect(";")
             self.tree.add(NodeKind.Evaluate, token, first)
 
     def variable(self, first: int) -> None:
         name = self.name()
         self.expect("=")
         self.expression()
-        self.expect(";")
         self.tree.add(NodeKind.Variable, name, first)
 
     def pattern(self, step: Step) -> None:
         """Follows a statement pattern from its first word. Literal words must match, holes parse a
-        block or an expression, and the statement ends where no next word matches."""
-        token, first = self.advance(), len(self.tree)
+        block, a statement or an expression, and the statement ends where no next word matches,
+        with a `;` unless it ends with a block."""
+        token, first, last = self.advance(), len(self.tree), "literal"
         while True:
             if self.kind() != TokenKind.Text and self.peek() in step.literals:
-                step = step.literals[self.tokens.text(self.advance())]
+                step, last = step.literals[self.tokens.text(self.advance())], "literal"
             elif step.hole is not None:
-                hole_kind, step = step.hole
-                if hole_kind == "block":
+                last, step = step.hole
+                if last == "block":
                     self.block()
+                elif last == "statement":
+                    self.simple()
                 else:
                     self.expression()
             elif step.syntax is not None:
                 break
             else:
                 raise ParseError(self.at, f"expected {step.expected()}, found {self.describe()}")
+        if last != "block":
+            self.expect(";")
         self.tree.add(NodeKind.Feature, token, first, step.syntax.id)
 
     def expression(self, limit: int = 0) -> None:

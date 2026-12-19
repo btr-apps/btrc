@@ -4,7 +4,9 @@ Every @emit template in btrd is parsed once into a tree of C, with holes where a
 arguments, blocks and types go. The checker fills the holes with the trees of the arguments, so a
 function's C is one tree, and the printer writes it out. Parentheses come only from the printer:
 it adds the ones C's precedence needs and the ones clang's warnings ask for, both read from
-targets.btrd, and drops every other pair, including the template's own.
+targets.btrd, and drops every other pair, including the template's own. Braces likewise: a block
+directly inside another keeps its own only when it declares a variable, so a shorthand's body or
+a `for`'s loop body doesn't nest braces for nothing.
 
 A tree is nested tuples, first the kind:
 
@@ -305,9 +307,10 @@ class Printer:
         if kind == "return":
             return "return;" if node[1] is None else f"return {self.expression(node[1])};"
         if kind == "block":
-            if not node[1]:
+            statements = self.flatten(node[1])
+            if not statements:
                 return "{\n}"
-            lines = "\n".join(self.statement(statement) for statement in node[1])
+            lines = "\n".join(self.statement(statement) for statement in statements)
             return "{\n" + "\n".join("\t" + line if line else line for line in lines.split("\n")) + "\n}"
         if kind == "if":
             printed = f"if ({self.expression(node[1])}) {self.statement(node[2])}"
@@ -315,6 +318,16 @@ class Printer:
         if kind == "while":
             return f"while ({self.expression(node[1])}) {self.statement(node[2])}"
         raise ValueError(f"no C for a {kind} statement")
+
+    def flatten(self, statements: list) -> list:
+        """A block's statements, with each inner block that declares nothing opened into them."""
+        found = []
+        for statement in statements:
+            if statement[0] == "block" and not any(inner[0] == "declare" for inner in statement[1]):
+                found.extend(self.flatten(statement[1]))
+            else:
+                found.append(statement)
+        return found
 
     def prototype(self, result: str, name: str, parameters: list[tuple[str, str]]) -> str:
         listed = ", ".join(f"{type} {parameter}" for type, parameter in parameters)

@@ -127,7 +127,7 @@ class Pipeline:
                 self.reads += 1
                 self.stamps[path] = stamp + [digest(self.loaded[path])]
         self.digests = {path: stamp[3] for path, stamp in self.stamps.items()}
-        self.identity = key("engine", [[os.path.basename(path), self.digests[path]] for path in self.inputs.engine])
+        self.identity = key("engine", [[self.inputs.labels[path], self.digests[path]] for path in self.inputs.engine])
         self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
         self.base = {"language": self.inputs.language, "identity": self.identity}
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]

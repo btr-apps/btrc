@@ -4,7 +4,7 @@ A node comes right after its last child, and `size` counts the node and everythi
 node's last child is at node - 1 and each child's previous sibling is at child - size[child].
 Parsing only appends: an infix operator's left side is already in the arrays when the operator is
 read, so nothing is ever inserted. Carbon stores its parse tree this way. A Feature node is a
-pattern from core.btrd: `data` says which one, and its children are the pattern's holes in order.
+pattern from core.btrd or features/: `data` says which one, and its children are its holes in order.
 """
 
 from array import array

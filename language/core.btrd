@@ -1,4 +1,5 @@
-//! Core features: what C expresses directly. Each one gives its syntax and the C it becomes.
+//! Core features: what C expresses directly. Each one gives its syntax and the C it becomes. Every
+//! other feature is a shorthand in features/, written in these.
 //!
 //! The engine builds its parser from these patterns. A word that names a parameter is a hole,
 //! and everything else must appear as written. Operators bind by precedence, highest first, and
@@ -74,21 +75,6 @@ bool false();
 /// Stores a value in a variable.
 @core("variable = value", precedence = 1) @emit("{variable} = {value}")
 void assign<T>(@place T variable, T value);
-
-/// Wrapping addition in place.
-@core("variable += value", precedence = 1)
-@emit("{variable} = ({T})(({T.math})({variable}) + ({T.math})({value}))")
-void addAssign<T : integer>(@place T variable, T value);
-
-/// Wrapping subtraction in place.
-@core("variable -= value", precedence = 1)
-@emit("{variable} = ({T})(({T.math})({variable}) - ({T.math})({value}))")
-void subtractAssign<T : integer>(@place T variable, T value);
-
-/// Wrapping multiplication in place.
-@core("variable *= value", precedence = 1)
-@emit("{variable} = ({T})(({T.math})({variable}) * ({T.math})({value}))")
-void multiplyAssign<T : integer>(@place T variable, T value);
 
 // Statements.
 

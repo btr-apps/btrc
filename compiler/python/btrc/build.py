@@ -46,8 +46,14 @@ class Inputs:
 
     def __init__(self, package: str, language: str):
         self.language = language
+        features = os.path.join(language, "features")
+        btrd = [os.path.join(language, name) for name in os.listdir(language) if name.endswith(".btrd")]
+        if os.path.isdir(features):
+            btrd += [os.path.join(features, name) for name in os.listdir(features) if name.endswith(".btrd")]
         self.engine = (sorted(os.path.join(ENGINE, name) for name in os.listdir(ENGINE) if name.endswith(".py"))
-                       + sorted(os.path.join(language, name) for name in os.listdir(language) if name.endswith(".btrd")))
+                       + sorted(btrd))
+        # What each engine file is called in the engine's identity, the same in every checkout.
+        self.labels = {path: os.path.relpath(path, ENGINE if path.endswith(".py") else language) for path in self.engine}
         self.packages = [(root, sorted(sources(root, root))) for root in (PRELUDE, package)]
         self.cc = executable_on_path("cc")
         self.environment = {name: value for name, value in os.environ.items() if name.startswith(COMPILER_ENVIRONMENT)}

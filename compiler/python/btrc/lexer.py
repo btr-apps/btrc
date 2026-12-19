@@ -1,9 +1,9 @@
 """Source text to tokens.
 
 The lexer knows names, numbers, text and symbols. Which symbols exist comes from the language:
-every operator a pattern in core.btrd spells is added at startup, so a new operator needs no
-change here. One compiled regular expression does the scanning, so the loop over characters
-runs in C. Tokens are three parallel arrays, not objects.
+every operator a pattern in core.btrd or features/ spells is added at startup, so a new operator
+needs no change here. One compiled regular expression does the scanning, so the loop over
+characters runs in C. Tokens are three parallel arrays, not objects.
 """
 
 import re

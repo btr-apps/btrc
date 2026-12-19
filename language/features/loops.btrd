@@ -1,0 +1,17 @@
+//! Loops built on `while`.
+
+/// Runs `start` once, then the body and `step` for as long as the condition holds. A variable
+/// `start` declares belongs to the loop.
+/// ```btrc
+/// for (i32 i = 0; i < 3; i += 1) {
+/// 	Console.print(i);
+/// }
+/// ```
+@shorthand("for (start; condition; step) body")
+void forLoop(Statement start, bool condition, Statement step, Block body) {
+	start;
+	while (condition) {
+		body;
+		step;
+	}
+}

@@ -147,9 +147,12 @@ class Output(unittest.TestCase):
         self.assertEqual(workspace.build().diagnostics, [])
         geometry = (workspace.package / "build" / "c" / "Hello.Geometry.c").read_text()
         self.assertEqual([line for line in geometry.splitlines() if line.startswith("#")], ["#include <stdint.h>"])
-        self.assertIn("\twhile (i <= n) {\n", geometry)
         self.assertIn("\treturn (int32_t)((uint32_t)x * (uint32_t)x);\n", geometry)
-        self.assertIn("\t\ttotal = (int32_t)((uint32_t)total + (uint32_t)Hello_Geometry_square(i));\n", geometry)
+        # A `for` is a block that declares its variable around a `while`. The loop's own body
+        # declares nothing, so it opens into the `while` without braces of its own.
+        self.assertIn("\t{\n\t\tint32_t i = 1;\n\t\twhile (i <= n) {\n"
+                      "\t\t\ttotal = (int32_t)((uint32_t)total + (uint32_t)Hello_Geometry_square(i));\n"
+                      "\t\t\ti = (int32_t)((uint32_t)i + (uint32_t)1);\n\t\t}\n\t}\n", geometry)
 
 
     def test_mixed_operators_get_the_parentheses_clang_asks_for(self):
@@ -239,6 +242,68 @@ class Declarative(unittest.TestCase):
         self.assertEqual(workspace.output(result)[0], "1")
 
 
+class Shorthands(unittest.TestCase):
+    """Features written in btrc, in language/features/, and lowered where they're used."""
+
+    SWAP = '@shorthand("swap a, b")\nvoid swap<T>(@place T a, @place T b) {\n\tvar held = a;\n\ta = b;\n\tb = held;\n}\n'
+
+    def workspace(self, feature: str | None = None) -> Workspace:
+        """Hello, with one more feature file in its own copy of the language."""
+        workspace = Workspace(self)
+        if feature is not None:
+            workspace.language = workspace.root / "language"
+            shutil.copytree(ROOT / "language", workspace.language)
+            (workspace.language / "features" / "test.btrd").write_text(feature)
+        return workspace
+
+    def test_a_for_loop_owns_its_variable(self):
+        workspace = self.workspace()
+        (workspace.package / "Program.btrc").write_text(
+            "void main() {\n\ti32 total = 0;\n"
+            "\tfor (i32 i = 0; i < 3; i += 1) {\n\t\tfor (i32 j = 0; j < i; j += 1) {\n\t\t\ttotal += 1;\n\t\t}\n\t}\n"
+            "\tfor (i32 i = 10; i > 7; i -= 1) {\n\t\tConsole.print(i);\n\t}\n"
+            "\tConsole.print(total);\n}\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["10", "9", "8", "3"])
+
+    def test_a_shorthand_variable_never_meets_yours(self):
+        workspace = self.workspace(self.SWAP)
+        (workspace.package / "Program.btrc").write_text(
+            "void main() {\n\ti32 held = 1;\n\ti32 other = 2;\n\tswap held, other;\n\tswap held, other;\n"
+            "\tswap held, other;\n\tConsole.print(held);\n\tConsole.print(other);\n}\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["2", "1"])
+        program = (workspace.package / "build" / "c" / "Hello.Program.c").read_text()
+        self.assertIn("\t{\n\t\tint32_t held__swap = held;\n\t\theld = other;\n\t\tother = held__swap;\n\t}\n", program)
+
+    def test_an_error_in_a_shorthand_body_is_reported_where_it_is_used(self):
+        workspace = self.workspace('@shorthand("reset variable")\n'
+                                   'void reset<T : integer>(@place T variable) {\n\tvariable = true;\n}\n')
+        (workspace.package / "Program.btrc").write_text("void main() {\n\ti32 x = 1;\n\treset x;\n}\n")
+        self.assertEqual(workspace.build().diagnostics,
+                         ["Program.btrc:3:2: error E0106: no '=' takes (i32, bool), in the body of 'reset'"])
+
+    def test_editing_a_shorthand_checks_its_uses_again(self):
+        workspace = self.workspace(self.SWAP)
+        self.assertEqual(workspace.build().diagnostics, [])
+        loops = workspace.language / "features" / "loops.btrd"
+        loops.write_text(loops.read_text().replace("//! Loops built on `while`.", "//! Loops, edited."))
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertIn("check Hello.Geometry.sumOfSquares", result.ran())
+
+    def test_the_language_refuses_a_shorthand_that_runs_a_value_twice_or_never_ends(self):
+        cases = [('@shorthand("twice value")\nvoid twice(i32 value) {\n\tvalue;\n\tvalue;\n}\n',
+                  "error E0003: features/test.btrd: 'twice': its body must use 'value' once, and uses it 2 times"),
+                 ('@shorthand("again value")\nvoid again(i32 value) {\n\tagain value;\n}\n',
+                  'error E0003: "again value" reaches itself through its body')]
+        for feature, expected in cases:
+            with self.subTest(expected):
+                self.assertEqual(self.workspace(feature).build().diagnostics, [expected])
+
+
 class Generics(unittest.TestCase):
     LARGER = ("\n/// The larger of two numbers.\n"
               "public T larger<T : integer>(T a, T b) {\n\tif (a > b) {\n\t\treturn a;\n\t}\n\treturn b;\n}\n\n"
@@ -292,8 +357,8 @@ class Generics(unittest.TestCase):
         self.assertEqual(workspace.output(result), ["7", "3000000000"])
 
     def test_errors_in_a_generic_body_are_reported_once_where_it_is_written(self):
-        cases = [("T b = true;", "Geometry.btrc:20:8: error E0103: expected T, found bool"),
-                 ("T b = 3000000000;", "Geometry.btrc:20:8: error E0105: 3000000000 doesn't fit in every type T can be")]
+        cases = [("T b = true;", "Geometry.btrc:18:8: error E0103: expected T, found bool"),
+                 ("T b = 3000000000;", "Geometry.btrc:18:8: error E0105: 3000000000 doesn't fit in every type T can be")]
         for statement, expected in cases:
             with self.subTest(statement):
                 workspace = Workspace(self)
@@ -320,6 +385,11 @@ class Errors(unittest.TestCase):
         ("i32 y = cube(2);", "Program.btrc:2:10: error E0101: unknown name 'cube'"),
         ("5 = 6;", "Program.btrc:2:2: error E0108: only a variable can be assigned to"),
         ("i32 y = 1;\n\tif (y = 2) {\n\t}", "Program.btrc:3:8: error E0103: expected bool, found void"),
+        ("i32 a__b = 1;", "Program.btrc:2:6: error E0001: a name can't contain `__`"),
+        ("for (i32 i = 0; i < 3; i += true) {\n\t}", "Program.btrc:2:27: error E0106: no '+=' takes (i32, bool)"),
+        ("for (i32 i = 0; i < 3; i += 1) {\n\t}\n\tConsole.print(i);", "Program.btrc:4:16: error E0101: unknown name 'i'"),
+        ("for (i32 i = 0; i < 3; i += 1) {\n\t\tConsole.print(missing);\n\t}",
+         "Program.btrc:3:17: error E0101: unknown name 'missing'"),
     ]
 
     def test_errors_name_the_place_and_the_problem(self):
