@@ -12,8 +12,9 @@ its parser from the patterns, and checks and emits code by following them.
     checker.py    type checks one function and builds its C as a tree
     c.py          C templates as trees, and the printer that writes them with only the parentheses needed
     units.py      the units of work: parse a file, check a function, compile a module, link
-    store.py      the content-addressed cache
-    scheduler.py  runs each unit once its inputs are ready, on this thread and on workers it starts when they pay off
+    store.py      the content-addressed cache, shared by every package and branch
+    scheduler.py  runs units on this thread and on workers it starts when they pay off
+    queries.py    the build as queries over a saved graph, so a build reruns only what an edit reaches
     build.py      decides from one stat per file whether anything changed since the last build
-    pipeline.py   the full build: plans the units and assembles each module's C from cached pieces
+    pipeline.py   the build's queries, and the leaves they start from
 """

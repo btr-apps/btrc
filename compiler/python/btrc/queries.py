@@ -1,0 +1,221 @@
+"""The build as queries over a saved graph.
+
+A query is a name and its arguments, like ("parse", path). Its rule is a generator: it yields a
+list of queries and gets their values back, or yields a Job and gets its output back, and finally
+returns the query's value. The engine notes which queries each rule read and saves the graph:
+for every node, its value, the queries it read, the queries that read it, and the store actions it
+used.
+
+A build starts from the leaves that changed, such as a file whose contents changed, and marks
+everything that read them, directly or through others, as maybe stale. Nothing else is visited.
+Then the root is asked for its value. A node that isn't marked answers at once with its saved
+value. A marked node first asks the queries it read last time; if none of them changed value, it
+keeps its own, and only otherwise does its rule run again. A rule that returns the value it had
+before stops the change there. This is the red-green algorithm of Salsa and rustc, with Adapton's
+dirty marking in front, so a build costs what changed rather than what exists.
+
+Rules run on the main thread, one step at a time, so many can wait on units at once: the units
+themselves run in the pool.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Callable, Generator
+
+from .scheduler import Job, Pool
+from .store import Store
+
+# A node in the saved graph: [value, the nodes it read, the nodes that read it, store actions it used].
+VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS = range(4)
+
+
+class Untracked(list):
+    """Queries a rule reads without its value depending on theirs, like everything a check might
+    read, when what it did read is recorded afterwards."""
+
+
+class Wait:
+    __slots__ = ("task", "nodes", "changes", "remaining")
+
+    def __init__(self, task: Generator, nodes: list, changes: bool):
+        self.task, self.nodes, self.changes, self.remaining = task, nodes, changes, 0
+
+
+class Engine:
+    def __init__(self, rules: dict[str, Callable], graph: dict, stale: list, pool: Pool, store: Store):
+        self.rules = rules
+        self.graph = graph
+        self.pool = pool
+        self.store = store
+        self.maybe: set = set(stale)  # nodes a change may reach, the last build's unchecked ones included
+        self.forced: set = set()  # nodes whose rule runs again whatever their inputs say
+        self.done: dict = {}  # nodes settled in this build, and whether their value changed
+        self.waits: dict = {}  # node being evaluated -> the waits for it
+        self.ready: deque = deque()  # (task, what to send it)
+        self.current = None  # the node whose rule is running
+        self.used: dict = {}  # node -> store actions its rule used in this build
+        self.ran: set = set()  # nodes whose rule ran in this build
+        self.touched: list = []  # nodes whose rule ran or that lost a reader: where pruning starts
+        self.steps: list[tuple[str, str, bool]] = []  # (stage, label, ran) for every unit this build looked at
+
+    # Before the build
+
+    def change(self, node: tuple, value) -> None:
+        """Gives a leaf its value in this build. If it differs, everything that read it may be stale."""
+        entry = self.graph.get(node)
+        if entry is None or entry[VALUE] == value:
+            return
+        entry[VALUE] = value
+        self.done[node] = True
+        self.mark(entry[DEPENDENTS])
+
+    def force(self, node: tuple) -> None:
+        """Runs a node's rule again even if its inputs didn't change, as when its output file is gone."""
+        if node in self.graph:
+            self.forced.add(node)
+            self.mark([node])
+
+    def mark(self, nodes) -> None:
+        pending = list(nodes)
+        while pending:
+            node = pending.pop()
+            if node not in self.maybe:
+                self.maybe.add(node)
+                pending.extend(self.graph[node][DEPENDENTS])
+
+    # The build
+
+    def run(self, root: tuple):
+        self.ready.append((self.ask([root], changes=False), None))
+        while root not in self.done:
+            if self.ready:
+                task, sent = self.ready.popleft()
+                self.step(task, sent)
+                continue
+            finished = self.pool.next()
+            if finished is None:
+                raise RuntimeError("the build is waiting on itself: some query needs its own value")
+            job, output = finished
+            if job.keep and job.key:
+                self.store.keep(job.key, output)
+            self.steps.append((job.stage, job.label, True))
+            self.ready.append((job.token, output))
+        return self.graph[root][VALUE]
+
+    def ask(self, nodes: list, changes: bool) -> Generator:
+        values = yield ("changes" if changes else "values", nodes)
+        return values
+
+    def step(self, task: Generator, sent) -> None:
+        try:
+            request = task.send(sent)
+        except StopIteration:
+            return
+        if request[0] == "job":
+            job = request[1]
+            output = self.store.find(job.key) if job.key else None
+            if output is not None:
+                self.steps.append((job.stage, job.label, False))
+                self.ready.append((task, output))
+            else:
+                job.token = task
+                self.pool.submit(job)
+            return
+        wait = Wait(task, request[1], request[0] == "changes")
+        for node in wait.nodes:
+            self.demand(node, wait)
+        if wait.remaining == 0:
+            self.ready.append((task, self.answer(wait)))
+
+    def demand(self, node: tuple, wait: Wait) -> None:
+        if node in self.done:
+            return
+        if node in self.waits:
+            self.waits[node].append(wait)
+            wait.remaining += 1
+            return
+        if node in self.graph and node not in self.maybe:
+            self.done[node] = False
+            return
+        self.waits[node] = [wait]
+        wait.remaining += 1
+        self.ready.append((self.evaluate(node), None))
+
+    def answer(self, wait: Wait) -> list:
+        if wait.changes:
+            return [self.done[node] for node in wait.nodes]
+        return [self.graph[node][VALUE] for node in wait.nodes]
+
+    def evaluate(self, node: tuple) -> Generator:
+        entry = self.graph.get(node)
+        if entry is not None and node not in self.forced:
+            changed = yield ("changes", list(entry[DEPENDENCIES]))
+            if not any(changed):
+                return self.settle(node, entry[VALUE], entry[DEPENDENCIES], entry[ACTIONS])
+        rule = self.rules[node[0]](*node[1:])
+        dependencies, sent = [], None
+        while True:
+            self.current = node
+            try:
+                request = rule.send(sent)
+            except StopIteration as stop:
+                value = stop.value
+                break
+            finally:
+                self.current = None
+            if isinstance(request, Job):
+                if request.key:
+                    self.use(node, request.key)
+                sent = yield ("job", request)
+            else:
+                if not isinstance(request, Untracked):
+                    dependencies.extend(request)
+                sent = yield ("values", list(request))
+        self.ran.add(node)
+        self.touched.append(node)
+        self.settle(node, value, tuple(dict.fromkeys(dependencies)), sorted(self.used.pop(node, ())))
+
+    def settle(self, node: tuple, value, dependencies: tuple, actions: list) -> None:
+        entry = self.graph.get(node)
+        changed = entry is None or entry[VALUE] != value
+        dependents = entry[DEPENDENTS] if entry is not None else set()
+        if entry is not None:
+            for gone in set(entry[DEPENDENCIES]).difference(dependencies):
+                if gone in self.graph:
+                    self.graph[gone][DEPENDENTS].discard(node)
+                    self.touched.append(gone)
+        for dependency in dependencies:
+            self.graph[dependency][DEPENDENTS].add(node)
+        self.graph[node] = [value, dependencies, dependents, actions]
+        self.done[node] = changed
+        for wait in self.waits.pop(node, ()):
+            wait.remaining -= 1
+            if wait.remaining == 0:
+                self.ready.append((wait.task, self.answer(wait)))
+
+    def use(self, node: tuple, action: str) -> None:
+        self.used.setdefault(node, set()).add(action)
+
+    # After the build
+
+    def stale(self) -> list[tuple]:
+        """Nodes a change may have reached that this build never asked for. They stay maybe stale, so
+        a later build that asks for them checks them first."""
+        return [node for node in self.maybe if node not in self.done and node in self.graph]
+
+    def prune(self, roots: set) -> list[tuple]:
+        """Deletes nodes nothing reads any more, like the functions of a deleted file, and returns them."""
+        removed, pending = [], [node for node in self.touched if node in self.graph]
+        while pending:
+            node = pending.pop()
+            entry = self.graph.get(node)
+            if entry is None or entry[DEPENDENTS] or node in roots:
+                continue
+            del self.graph[node]
+            removed.append(node)
+            for dependency in entry[DEPENDENCIES]:
+                if dependency in self.graph:
+                    self.graph[dependency][DEPENDENTS].discard(node)
+                    pending.append(dependency)
+        return removed

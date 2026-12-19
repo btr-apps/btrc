@@ -65,22 +65,25 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
         steps = [Step(stage, unit, False) for stage, unit in last["steps"]]
         return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started)
     from .pipeline import Pipeline
-    return Pipeline(package, store, jobs, inputs, keep_days * 86400).run(started)
+    return Pipeline(package, store, jobs, inputs, keep_days * 86400, last).run(started)
 
 
 def unchanged(last: dict, inputs: Inputs, store: str) -> bool:
     """Whether every file the last build read or wrote is as it left them. As in git's index, a file
     stamped no earlier than the record counts as changed, so an edit in the same clock tick as the
     last build is never missed."""
-    if last["store"] != store or last["inputs"] != inputs.files() or last["environment"] != inputs.environment:
+    if last.get("store") != store or last.get("list") != inputs.files() or last["environment"] != inputs.environment:
         return False
-    for path, stamp in last["stamps"].items():
-        try:
-            status = os.stat(path)
-        except OSError:
-            return False
-        if (status.st_size, status.st_mtime_ns, status.st_ino) != stamp or status.st_mtime_ns >= last["saved"]:
-            return False
+    saved = last["saved"]
+    for stamps in (last["inputs"], last["outputs"]):
+        for path, stamp in stamps.items():
+            try:
+                status = os.stat(path)
+            except OSError:
+                return False
+            if status.st_size != stamp[0] or status.st_mtime_ns != stamp[1] or status.st_ino != stamp[2] \
+                    or status.st_mtime_ns >= saved:
+                return False
     return True
 
 
@@ -91,7 +94,7 @@ def record_path(package: str) -> str:
 def read_record(package: str) -> dict | None:
     try:
         with open(record_path(package), "rb") as file:
-            record = marshal.load(file)
+            record = marshal.loads(file.read())
     except (OSError, EOFError, ValueError, TypeError):
         return None
     return record if isinstance(record, dict) else None

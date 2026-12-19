@@ -92,10 +92,28 @@ class Incremental(unittest.TestCase):
         self.assertEqual(self.rebuild(), ["parse Hello.Geometry", "check Hello.Geometry.square",
                                           "check Hello.Geometry.sumOfSquares", "compile Hello.Geometry"])
 
+    def test_a_deleted_output_comes_back_from_the_store(self):
+        Path(self.first.executable).unlink()
+        result = self.workspace.build()
+        self.assertEqual((result.ran(), result.files_read), ([], 0))
+        self.assertEqual(self.workspace.output(result), ["385", "3000000000", "-2147483648"])
+
+    def test_a_deleted_module_leaves_nothing_behind(self):
+        extra = self.workspace.package / "Extra.btrc"
+        extra.write_text("public i32 one() {\n\treturn 1;\n}\n")
+        self.rebuild()
+        build = self.workspace.package / "build"
+        outputs = [build / "c" / "Hello.Extra.c", build / "objects" / "Hello.Extra.o",
+                   build / "interfaces" / "Hello.Extra.btrd"]
+        self.assertTrue(all(path.exists() for path in outputs))
+        extra.unlink()
+        self.assertEqual(self.rebuild(), [])  # the program is the first build's again, and the store has its link
+        self.assertEqual([path for path in outputs if path.exists()], [])
+
 
 class Scale(unittest.TestCase):
-    def test_body_edit_looks_up_only_the_edited_modules_functions(self):
-        # Other modules are found whole, one lookup each, so their function count costs nothing.
+    def test_body_edit_costs_the_same_however_much_else_there_is(self):
+        # The saved graph reaches only what read the edited function, so nothing else is looked up.
         lookups = {}
         for functions in (2, 6):
             workspace = Workspace(self)
@@ -106,7 +124,7 @@ class Scale(unittest.TestCase):
             result = workspace.build()
             self.assertEqual(result.diagnostics, [])
             lookups[functions] = result.lookups
-        self.assertEqual(lookups[6] - lookups[2], 2 * (6 - 2))  # a check is two lookups: its reads, then its result
+        self.assertEqual(lookups[6], lookups[2])
 
     def test_a_new_name_reaches_only_functions_that_look_it_up(self):
         # Every function in Module1 has a local named `total`, so a public `total` in Module0, which
@@ -232,7 +250,7 @@ class Errors(unittest.TestCase):
                 self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
                 self.assertTrue(result.diagnostics[0].startswith(expected), result.diagnostics[0])
 
-    def test_a_module_found_whole_reports_its_errors_again(self):
+    def test_errors_are_reported_again_after_an_unrelated_edit(self):
         workspace = Workspace(self)
         workspace.edit("Program.btrc", "void main() {", "void main() {\n\ti32 y = z;")
         first = workspace.build().diagnostics

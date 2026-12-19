@@ -115,14 +115,10 @@ def compile_c(job: dict) -> bytes:
 
 
 def link(job: dict) -> bytes:
-    """Links the object files into an executable and returns its bytes."""
+    """Links the object files at `objects` into an executable and returns its bytes."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
-        paths = []
-        for index, data in enumerate(job["objects"]):
-            paths.append(Path(directory) / f"{index}.o")
-            paths[-1].write_bytes(data)
         output = Path(directory) / "program"
-        process = subprocess.run([job["cc"], *map(str, paths), "-o", str(output)],
+        process = subprocess.run([job["cc"], *job["objects"], "-o", str(output)],
                                  capture_output=True, text=True, timeout=120)
         if process.returncode != 0:
             raise RuntimeError(f"the linker failed:\n{process.stderr}")
