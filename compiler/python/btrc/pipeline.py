@@ -630,7 +630,9 @@ class Pipeline:
         job = {"cc": self.inputs.cc, "objects": [found["path"] for found in objects], "command": tools and tools["link"]}
         output = yield Job("link", name, toolchain.link, job,
                            key("link", self.identity, compiler, [found["digest"] for found in objects]), process=True)
-        location = os.path.join(self.output, name)
+        # In a folder of its own, since a file system that ignores case would take a package
+        # named Objects for the objects folder.
+        location = os.path.join(self.output, "bin", name)
         self.write(location, output, executable=True)
         return {"executable": location, "diagnostics": []}
 
