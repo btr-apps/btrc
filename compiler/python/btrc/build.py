@@ -2,6 +2,10 @@
 since the package's last build. Only when something did does it load the rest of the engine (run.py
 and the queries on top of it), so a build that changes nothing imports nothing but `os`, `time` and
 `marshal`.
+
+While the language half is being replaced there are two sets of queries. The old half reads a
+language folder laid out its way, which has a core.btrd, and builds it with pipeline.py. Any other
+language folder builds with the new mechanisms, through stages.py.
 """
 
 import marshal
@@ -10,8 +14,12 @@ import time
 
 ENGINE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(ENGINE)))
-PRELUDE = os.path.join(ROOT, "stdlib", "Core")
+META = os.path.join(ROOT, "compiler", "meta.btrd")
 LANGUAGE = os.path.join(ROOT, "language")
+# What the language half being replaced goes by: the file its language folders have, the library
+# every program of its gets, and what its source files end in.
+OLD_LAYOUT = "core.btrd"
+PRELUDE = os.path.join(ROOT, "stdlib", "Core")
 SOURCES = (".btrc", ".btrd")
 
 # Environment the C compiler reads besides its arguments: Nix's compiler wrapper takes flags from
@@ -45,18 +53,23 @@ class Result:
 class Inputs:
     """Every file a build reads: the engine, the language, each package's sources and the C compiler."""
 
-    def __init__(self, package: str, language: str):
-        self.language = language
-        features = os.path.join(language, "features")
-        btrd = [os.path.join(language, name) for name in os.listdir(language) if name.endswith(".btrd")]
-        if os.path.isdir(features):
-            btrd += [os.path.join(features, name) for name in os.listdir(features) if name.endswith(".btrd")]
-        self.engine = sorted(engine_files(ENGINE)) + sorted(btrd)
+    def __init__(self, package: str, language: str, libraries: tuple):
+        self.language, self.roots = language, (*libraries, package)
+        python, btrd = sorted(engine_files(ENGINE)), sorted(sources(language, language, (".btrd",)))
+        self.engine = python + [META] + btrd
         # What each engine file is called in the engine's identity, the same in every checkout.
-        self.labels = {path: os.path.relpath(path, ENGINE if path.endswith(".py") else language) for path in self.engine}
-        self.packages = [(root, sorted(sources(root, root))) for root in (PRELUDE, package)]
+        self.labels = {path: os.path.relpath(path, ENGINE) for path in python}
+        self.labels.update({path: os.path.relpath(path, language) for path in btrd})
+        self.labels[META] = os.path.basename(META)
+        self.suffixes: tuple = ()
+        self.packages: list[tuple] = []
         self.cc = executable_on_path("cc")
         self.environment = {name: value for name, value in os.environ.items() if name.startswith(COMPILER_ENVIRONMENT)}
+
+    def find(self, suffixes: tuple | list) -> None:
+        """Lists each package's sources: its files that end in one of `suffixes`."""
+        self.suffixes = tuple(suffixes)
+        self.packages = [(root, sorted(sources(root, root, self.suffixes))) for root in self.roots]
 
     def files(self) -> list[str]:
         return self.engine + [path for _, paths in self.packages for path in paths] + ([self.cc] if self.cc else [])
@@ -65,13 +78,22 @@ class Inputs:
 def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30) -> Result:
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
-    inputs = Inputs(package, language)
     last = read_record(package)
-    if last is not None and unchanged(last, inputs, store):
-        steps = [Step(stage, unit, False) for stage, unit in last["steps"]]
-        return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started)
-    from .pipeline import Pipeline
-    return Pipeline(package, store, jobs, inputs, keep_days * 86400, last).run(started)
+    old = os.path.isfile(os.path.join(language, OLD_LAYOUT))
+    inputs = Inputs(package, language, (PRELUDE,) if old else ())
+    # What a package's sources end in comes from the language, which this module doesn't read: the
+    # last build noted it, and a build that has work to do finds it out again.
+    suffixes = SOURCES if old else last and last.get("suffixes")
+    if suffixes:
+        inputs.find(suffixes)
+        if last is not None and unchanged(last, inputs, store):
+            steps = [Step(stage, unit, False) for stage, unit in last["steps"]]
+            return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started)
+    if old:
+        from .pipeline import Pipeline
+        return Pipeline(package, store, jobs, inputs, keep_days * 86400, last).run(started)
+    from .stages import Stages
+    return Stages(package, store, jobs, inputs, keep_days * 86400, last).run(started)
 
 
 def unchanged(last: dict, inputs: Inputs, store: str) -> bool:
@@ -125,13 +147,13 @@ def engine_files(directory: str):
             yield from engine_files(entry.path)
 
 
-def sources(directory: str, root: str):
-    """The btrc and btrd files under a package, leaving out its build directory."""
+def sources(directory: str, root: str, suffixes: tuple):
+    """The files under a folder that end in one of `suffixes`, leaving out the folder's build directory."""
     for entry in os.scandir(directory):
         if entry.is_dir():
             if not (directory == root and entry.name == "build"):
-                yield from sources(entry.path, root)
-        elif entry.name.endswith(SOURCES):
+                yield from sources(entry.path, root, suffixes)
+        elif entry.name.endswith(suffixes):
             yield entry.path
 
 

@@ -1,10 +1,22 @@
 """btrcpy, the Python engine of the btrc compiler.
 
-The language lives in btrd files, not here. language/types.btrd says what each type is in C,
-language/core.btrd gives each core feature's pattern and the C it becomes, language/features/ holds
-the shorthands, each written in btrc as the plainer code it stands for, and language/targets.btrd
-holds the C target's reserved words, flags, headers and main wrapper. The engine reads them, builds
-its parser from the patterns, checks and lowers code by following them, and emits only core C.
+A language lives in btrd files, not here. compiler/meta.btrd declares the words those files are
+written in: every annotation, and every kind of hole a feature can have. A language's files give
+its sorts, its types and its features, each feature with the pattern that is its syntax and, for a
+shorthand, the body it stands for. A target's file gives the text that each type and each core
+feature becomes. The mechanisms read those files and know no language:
+
+    loader.py     reads a language's files into tables, and refuses what meta.btrd doesn't declare
+    lexer.py      text to tokens, with the symbols the patterns spell
+    parser.py     tokens to a tree, by a grammar built from the patterns
+    names.py      what each name means: scopes, and what keeps a shorthand's own names its own
+    types.py      which overload a piece of code means, and the type of every expression
+    lowering.py   a use of a shorthand becomes its body, until only core features are left
+    rules.py      facts about a whole unit, worked out from the facts its core features state
+    emission.py   core features to the target's text, by the target's templates
+
+    jobs.py       the units of work made of them: parse one file, check one unit
+    stages.py     the build's queries for a language read this way
 
 The build half, which knows no language:
 
@@ -16,17 +28,9 @@ The build half, which knows no language:
     store.py      the content-addressed cache, shared by every package and branch
     toolchain.py  runs the C compiler and linker directly, once a probe shows that gives the same bytes
 
-The language half being replaced. Its queries and units, then the files in old/ (see its docstring),
-which only shrink:
+btrc itself still builds with the language half those mechanisms replace: these two files and the
+ones in old/ (see its docstring), which only shrink.
 
     pipeline.py   the queries that parse, check and write a btrc program
     units.py      the units of work in Python: parse a file, check a function
-
-    lexer.py      source text to tokens, with the symbols the patterns use
-    parser.py     declarations, with a fixed syntax, and bodies, with a parser built from the patterns
-    tree.py       a body's syntax tree as flat arrays, children before their parent
-    language.py   reads types.btrd, core.btrd, features/ and targets.btrd
-    checker.py    type checks one function, or one instance of a generic one, and builds its C as a tree
-    objects.py    how objects live in C: a class's struct and its counting functions
-    c.py          C templates as trees, and the printer that writes them with only the parentheses needed
 """

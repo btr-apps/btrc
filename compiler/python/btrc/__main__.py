@@ -1,4 +1,5 @@
-"""Command line: python3 -m btrc build|run <package> [--jobs N] [--store DIR] [--keep-days N] [--trace]
+"""Command line: python3 -m btrc build|run <package> [--jobs N] [--store DIR] [--keep-days N]
+[--language DIR] [--trace]
 
 The arguments are read by hand: argparse and subprocess would cost more to import than a build that
 changes nothing costs in total.
@@ -7,20 +8,21 @@ changes nothing costs in total.
 import os
 import sys
 
-from .build import build
+from .build import LANGUAGE, build
 
 USAGE = """usage: btrc {build,run} <package> [options]
 
-Builds a btrc package, and with `run`, runs the program.
+Builds a package, and with `run`, runs the program.
 
   <package>        the directory that holds package.btrd
   --jobs N         workers (default: every core)
   --store DIR      the cache directory (default: ~/.cache/btrc/store)
   --keep-days N    how long the cache keeps results no package's last build used (default: 30)
+  --language DIR   the btrd files that define the language the package is written in (default: btrc)
   --trace          list every unit and whether it ran or came from the cache
 """
 
-OPTIONS = {"--jobs": int, "--store": str, "--keep-days": float}
+OPTIONS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str}
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -28,7 +30,8 @@ def main(arguments: list[str] | None = None) -> int:
     if "-h" in arguments or "--help" in arguments:
         print(USAGE, end="")
         return 0
-    values = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0}
+    values = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0,
+              "--language": LANGUAGE}
     trace, positional, words = False, [], iter(arguments)
     for word in words:
         name, _, value = word.partition("=")
@@ -47,7 +50,7 @@ def main(arguments: list[str] | None = None) -> int:
     if len(positional) != 2 or positional[0] not in ("build", "run"):
         return usage("give a command, build or run, and a package directory")
     command, package = positional
-    result = build(package, values["--store"], values["--jobs"], keep_days=values["--keep-days"])
+    result = build(package, values["--store"], values["--jobs"], values["--language"], values["--keep-days"])
     if trace:
         for step in result.steps:
             print(f"{'ran   ' if step.ran else 'cached'}  {step.stage:<8} {step.unit}")

@@ -1,0 +1,23 @@
+// Prints a few numbers.
+
+use Sums.Squares
+
+// Whether a number is under a hundred.
+define small(n: wide) gives truth
+	when n < 100 then
+		give yes
+	otherwise
+		give no
+	end
+end
+
+start
+	show sumOfSquares(10)
+	let big: wide = 3000000000
+	unless small(big) then
+		show big
+	end
+	let largest: whole = 2147483647
+	show largest + 1
+	show big >= 3 and not small(big)
+end

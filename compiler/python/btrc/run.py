@@ -16,8 +16,9 @@ for the mechanisms that replace it. Both get these:
     scope(path)            the modules a module sees
     healthy(path)          whether it and everything it sees parsed cleanly
 
-A subclass supplies `package(root)`, `parse(path)` and the root, `build()`, and sets `flags`, what
-the C compiler is given, in `setup`.
+A subclass supplies `package(root)`, `parse(path)` and the root, `build()`. In `setup` it loads the
+language, sets `flags`, what the C compiler is given, and lists the packages' sources if build.py
+couldn't, with `inputs.find`.
 """
 
 from __future__ import annotations
@@ -54,8 +55,7 @@ class Run:
         self.keep_seconds = keep_seconds
         self.last = last if last is not None and last.get("store") == str(self.store.root) else None
         self.written: set[str] = set()  # outputs written or confirmed in this build
-        self.roots = [root for root, _ in inputs.packages]
-        self.listing = dict(inputs.packages)
+        self.roots = list(inputs.roots)
         self.reads = 0  # files read from disk
         self.loaded: dict[str, bytes] = {}
 
@@ -64,8 +64,10 @@ class Run:
         try:
             if self.inputs.cc is None:
                 raise BuildError("E0900", "there's no C compiler named cc on the PATH")
+            self.identify()
+            in_a_worker = self.setup()
             graph, stale = self.prepare()
-            pool = Pool(self.store, self.jobs, self.setup())
+            pool = Pool(self.store, self.jobs, in_a_worker)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
             self.start()
             try:
@@ -94,13 +96,19 @@ class Run:
 
     # Before and after the queries
 
-    def prepare(self) -> tuple[dict, list]:
-        """Hashes the inputs whose stat changed since the last build, and loads its graph if the
-        engine and language are the ones that made it."""
-        record = self.last
-        self.record = record or {"inputs": {}, "outputs": {}, "saved": 0}
-        self.stamps = {}
-        for path in self.inputs.files():
+    def identify(self) -> None:
+        """Hashes the engine, the language and the C compiler, which every result depends on. It
+        comes before the language loads, and that before the packages' sources are known."""
+        self.record = self.last or {"inputs": {}, "outputs": {}, "saved": 0}
+        self.stamps, self.digests = {}, {}
+        self.stamp(self.inputs.engine + [self.inputs.cc])
+        self.identity = key("engine", [[self.inputs.labels[path], self.digests[path]] for path in self.inputs.engine])
+        self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
+        self.base = {"language": self.inputs.language, "identity": self.identity}
+
+    def stamp(self, paths: list[str]) -> None:
+        """Hashes the files whose stat changed since the last build, and keeps the hashes of the rest."""
+        for path in paths:
             try:
                 status = os.stat(path)
             except OSError:
@@ -114,12 +122,15 @@ class Run:
                     self.loaded[path] = file.read()
                 self.reads += 1
                 self.stamps[path] = stamp + [digest(self.loaded[path])]
-        self.digests = {path: stamp[3] for path, stamp in self.stamps.items()}
-        self.identity = key("engine", [[self.inputs.labels[path], self.digests[path]] for path in self.inputs.engine])
-        self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
-        self.base = {"language": self.inputs.language, "identity": self.identity}
+            self.digests[path] = self.stamps[path][3]
+
+    def prepare(self) -> tuple[dict, list]:
+        """Hashes the packages' sources, and loads the last build's graph if the engine and
+        language are the ones that made it."""
+        self.listing = dict(self.inputs.packages)
+        self.stamp([path for _, paths in self.inputs.packages for path in paths])
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
-        if record is None or record.get("identity") != self.identity:
+        if self.last is None or self.last.get("identity") != self.identity:
             return {}, []
         try:
             with open(os.path.join(self.output, "graph"), "rb") as file:
@@ -158,7 +169,8 @@ class Run:
         os.replace(graph + ".new", graph)
         write_record(self.package, {
             "store": str(self.store.root), "identity": self.identity, "environment": self.inputs.environment,
-            "list": self.inputs.files(), "inputs": self.stamps, "outputs": self.outputs, "saved": time.time_ns(),
+            "suffixes": list(self.inputs.suffixes), "list": self.inputs.files(), "inputs": self.stamps,
+            "outputs": self.outputs, "saved": time.time_ns(),
             "steps": [(step.stage, step.unit) for step in steps], "diagnostics": value["diagnostics"],
             "executable": value["executable"]})
         self.store.save_live(self.package, graph)

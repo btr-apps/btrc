@@ -15,6 +15,8 @@ source = 1000        # lines in any hand-written file in the repo
 
 [old]                # the language half being replaced: its size is the rail `old`, whose limit is none of it
 folder = "compiler/python/btrc/old"
+# Its queries and units, which stay outside the folder and inside `lines` until the switch.
+beside = ["compiler/python/btrc/pipeline.py", "compiler/python/btrc/units.py"]
 
 [python]             # the engine ports to btrc line for line: standard library only, no reflection
 imports = ["__future__", "array", "collections", "concurrent", "contextlib", "dataclasses", "enum", "functools",
@@ -33,9 +35,15 @@ anywhere = ["class", "enum", "abstract", "implements", "static", "public", "priv
 # These are English too, so only a string that is exactly the word counts.
 alone = ["import", "main", "in", "null", "case", "operator"]
 
+[languages]          # besides language/: languages that are only data and build with the same Python
+folders = ["tests/tally/language"]
+# Their declared words count for `words` too, in every file outside [old], which reads language/
+# alone. And each annotation and kind that compiler/meta.btrd declares is used by one of them: the
+# rail `vocabulary` counts those that aren't, so the engine reads nothing only btrc would write.
+
 [target_text]        # these annotations hold target text; only these files may use them
 annotations = ["emit", "c", "include"]
-files = ["language/targets.btrd"]
+files = ["language/targets.btrd", "tests/tally/language/c11.btrd"]
 
 [native]             # no hand-written file of these kinds anywhere in the repo
 extensions = [".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".java", ".kt", ".swift", ".rs", ".go", ".js", ".ts",
@@ -59,7 +67,7 @@ old = 1980
 "file compiler/python/btrc/old/checker.py" = 732
 "file compiler/python/btrc/pipeline.py" = 421
 "file compiler/python/btrc/old/parser.py" = 418
-width = 20
+width = 19
 words = 175
 reflection = 1
 target_text = 34

@@ -1,0 +1,196 @@
+//! The words every language and every target is written in. The engine reads these and nothing
+//! else: a file that uses an annotation or a kind that isn't declared here is refused.
+//!
+//! A btrd file is a list of declarations. Each is its annotations and then one of two forms:
+//!
+//!     word name;                                   a thing
+//!     Result name<T : category>(Kind hole, ...)    a feature, ending in `;` or in `{ a body }`
+//!
+//! A language's files declare one `language`, its `sort`s and `type`s, and its features. A target's
+//! file declares the `target`, and then says what the language's own things are written as there:
+//! `type name;` and `core name;` in a target file each carry the target's text for that type or core
+//! feature. A package's package.btrd declares its `package`. This file declares every `annotation`
+//! and every `kind`.
+//!
+//! A language named `tally` is written in files that end in `.tally`.
+//!
+//! A feature is one piece of syntax and what it means. Its pattern is the syntax. A word in the
+//! pattern that names one of the feature's holes stands for whatever fills that hole; `hole ...` is
+//! any number of them one after another, and `hole, ...` any number with that symbol between them.
+//! Every other word or symbol in the pattern must appear as written, and no name in a program can be
+//! one of those words. What fills a hole is given by its kind: a sort takes a piece of code of that
+//! sort, a type or a type parameter takes an expression of that type, and the kinds below each take
+//! one word. A feature's result is the sort of code it is, or the type of the expression it is.
+//! `Expression` is the sort of everything that has a type.
+//!
+//! Features that share a pattern are overloads: the one whose holes fit is the one meant. A type
+//! parameter stands for one type throughout a feature, and `T : category` takes only types that are
+//! of that category. An expression whose type nothing inside it settles, like a number, takes the
+//! type its place asks for.
+
+// What this file itself is written in.
+
+/// Where an annotation may be written: on a `feature`; on a thing, by its word; or on a hole, by
+/// what the hole takes: `code` for a sort, `value` for a type or a type parameter, or a kind by its
+/// name. `spelling` is a `type` or a `core` in a target file.
+@on(annotation) @takes(1, any)
+annotation on;
+
+/// How many values an annotation takes: exactly one number, or at least the first and at most the
+/// second, where `any` is no limit. An annotation without this takes none.
+@on(annotation) @takes(1, 2)
+annotation takes;
+
+/// The names an annotation's named values may have, as in `precedence = 6`. `any` allows every name.
+@on(annotation) @takes(1, any)
+annotation named;
+
+// A language.
+
+/// The sort a source file is a list of. Each piece of that sort is one unit: the engine checks it
+/// by itself, in a scope of its own, and knows of the other units only what they show.
+@on(language) @takes(1)
+annotation files;
+
+/// The categories a type is of, which a feature can ask for with `T : category`. An expression
+/// that still needs its type is described by its category: with `T : number`, as "a number".
+@on(type) @takes(1, any)
+annotation is;
+
+/// The lowest and highest whole number a type holds. A number written in a program must lie
+/// between them.
+@on(type) @takes(2)
+annotation range;
+
+// A feature.
+
+/// A core feature: the target says what it becomes. Its value is the pattern. `precedence` orders
+/// the features that start with a hole of their own sort, like `a + b`: the higher binds tighter,
+/// and they group from the left. One that ends with such a hole, like `-a`, takes into that hole
+/// only what binds at least as tight as it does.
+@on(feature) @takes(1) @named(precedence)
+annotation core;
+
+/// A shorthand: its body, written in the language itself, is what it means. Each piece of code a
+/// program puts in a hole goes where the body names that hole. An expression hole is named exactly
+/// once, so the expression runs once. A name the body makes up is the body's own: it never
+/// collides with a name in the program. A body is one piece of code of the feature's result.
+@on(feature) @takes(1) @named(precedence)
+annotation shorthand;
+
+/// Other modules can use what this declares.
+@on(feature)
+annotation exported;
+
+/// A program starts at the unit this feature declares, and has exactly one.
+@on(feature)
+annotation entry;
+
+/// Nothing runs after this feature: it leaves the function. With holes named, exactly one of them
+/// runs, and nothing runs after the feature only if that holds for each of them.
+@on(feature) @takes(0, any)
+annotation ends;
+
+// A hole.
+
+/// The hole's word is a new name. On a `Variable<T>` it is a variable of type T from the end of
+/// this feature to the end of the scope. On a `Function<R>` it is a function that gives R, and the
+/// variables the rest of the feature declares outside its @body are its parameters.
+@on(Variable, Function)
+annotation declares;
+
+/// The code in this hole is a scope of its own: the variables it declares end with it.
+@on(code)
+annotation scope;
+
+/// The code in this hole is the unit's own. No other unit sees it, so changing it rebuilds no
+/// other unit.
+@on(code)
+annotation body;
+
+/// The expression in this hole is the result of the function it is in, so it has that type.
+@on(value)
+annotation result;
+
+// A target.
+
+/// What the target's compiler is given for every file.
+@on(target) @takes(1, any)
+annotation flags;
+
+/// Names the target keeps for itself, each a regular expression that a whole name is held against.
+/// A variable with such a name is written with a number after it. So is one named like any word
+/// the target's own text uses, which needs no listing here.
+@on(target) @takes(1, any)
+annotation reserved;
+
+/// What joins the parts of a name the engine makes: a module's parts and a function's name, or a
+/// variable's name and the number that sets it apart. No name in a program can contain it.
+@on(target) @takes(1)
+annotation separator;
+
+/// Operators the target writes between two operands. The lower the `precedence`, the tighter it
+/// binds; a name or literal is 0 and a call is 1. `family` names the group for @clarify. With the
+/// word `associative` they read the same however they group, as `a && b && c` does. They group
+/// from the left, or from the right with the word `right`.
+@on(target) @takes(1, any) @named(precedence, family)
+annotation binary;
+
+/// Operators the target writes before one operand. A type in parentheses before an operand, a
+/// cast, binds the same.
+@on(target) @takes(1, any) @named(precedence)
+annotation unary;
+
+/// An operator of the second family right under one of the first gets parentheses the target
+/// doesn't need, because its compiler warns without them. An associative operator under itself
+/// doesn't.
+@on(target) @takes(2)
+annotation clarify;
+
+/// The layout of one module's file: {module} is its name, {includes} its header lines,
+/// {declarations} what it declares or uses from other modules, and {definitions} the units.
+/// `extension` is what the file's name ends in.
+@on(target) @takes(1) @named(extension)
+annotation file;
+
+/// One header line. {name} is the header.
+@on(target) @takes(1)
+annotation header;
+
+/// What a type or a core feature is written as in the target. The text is a template: {hole} is
+/// what fills a hole, {T} the type a type parameter stands for, and {T.facet} another spelling of
+/// that type, which the type gives as a named value here. {hole:between} writes a hole's pieces
+/// with that text between them, {hole:between|empty} writes `empty` when there are none, and {{
+/// and }} are braces. The engine adds the parentheses an expression needs where it lands, and
+/// keeps a hole's lines at the indent of its `{`. On a core feature that declares a function,
+/// `declare` is the line that announces it to code that comes before it or lives in other modules.
+@on(spelling) @takes(1) @named(any)
+annotation emit;
+
+/// The headers the target's text for a type or a core feature needs.
+@on(spelling) @takes(1, any)
+annotation include;
+
+// The kinds a hole can be, besides a sort, a type and a type parameter.
+
+/// A new word that means nothing yet: a shorthand's body decides what it is.
+kind Name;
+
+/// A whole number, as written. `Number<T>` must fit in T.
+kind Number;
+
+/// The name of a type. `Type<T>` is the type T.
+kind Type;
+
+/// The name of a variable. `Variable<T>` has type T. With @declares it is a new one.
+kind Variable;
+
+/// The name of a function. `Function<R>` gives R. With @declares it is a new one.
+kind Function;
+
+/// The expressions a function is called with: they must fit the parameters of the function the
+/// feature's `Function` hole names.
+kind Arguments;
+
+/// The name of a module, its parts joined by dots. The unit can use what that module exports.
+kind Module;

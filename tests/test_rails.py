@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "compiler" / "python"))
 
+from btrc import loader  # noqa: E402
 from btrc.old.language import Language  # noqa: E402
 
 RAILS = tomllib.loads((ROOT / "rails.toml").read_text())
@@ -44,15 +45,33 @@ def python() -> list[Path]:
     return [path for path in hand_written() if path.suffix == ".py" and path.relative_to(ROOT).parts[0] != "tests"]
 
 
-def declared() -> set[str]:
-    """Every word the language files declare: what a pattern spells, and the name of each feature
-    and type."""
+def declared() -> tuple[set[str], set[str]]:
+    """The words the repo's languages declare: what a pattern spells, and the name of each feature
+    and type. First those of language/, which the old language half still reads, then those of the
+    languages that only the new mechanisms read."""
     language = Language.load(ROOT / "language")
-    words = set(language.types)
+    words, others = set(language.types), set()
     for syntax in language.syntaxes:
         words |= {word for kind, word in syntax.words if kind == "literal"}
         words |= {feature.name for feature in syntax.features}
-    return {word for word in words if word.isidentifier()}
+    for folder in RAILS["languages"]["folders"]:
+        language = loader.load(ROOT / folder)
+        others |= set(language.types) | language.words | {feature.name for feature in language.features}
+    return {word for word in words if word.isidentifier()}, {word for word in others if word.isidentifier()}
+
+
+def unused() -> list[str]:
+    """The annotations and kinds that compiler/meta.btrd declares and that neither it nor a language
+    under [languages] uses: words the engine would read for btrc alone."""
+    meta, used, files = loader.Meta(), set(), [loader.META]
+    for folder in RAILS["languages"]["folders"]:
+        files += sorted((ROOT / folder).rglob("*.btrd"))
+    for path in files:
+        for declaration in loader.read(path, path.name):
+            holes = declaration.holes if isinstance(declaration, loader.Feature) else []
+            used |= {hole.kind for hole in holes}
+            used |= {each.name for owner in [declaration, *holes] for each in owner.annotations}
+    return sorted((set(meta.rules) | meta.kinds) - used)
 
 
 def engine(path: Path, alone: set[str], anywhere: re.Pattern, found: dict[str, list[str]]) -> int:
@@ -91,10 +110,15 @@ def engine(path: Path, alone: set[str], anywhere: re.Pattern, found: dict[str, l
 def standing() -> dict[str, tuple[int, int, list[str]]]:
     """Each rail's value today, its limit, and what it found, by the name [debt] uses for it."""
     found = collections.defaultdict(list)
-    alone = declared() | set(WORDS["alone"])
+    own, others = declared()
+    alone = own | set(WORDS["alone"])
     anywhere = re.compile("|".join(rf"(?<!\w){re.escape(word)}(?!\w)" if word.isidentifier() else re.escape(word)
                                    for word in WORDS["anywhere"]))
-    sizes = {str(path.relative_to(ROOT)): engine(path, alone, anywhere, found) for path in python()}
+    sizes = {}
+    for path in python():
+        name = str(path.relative_to(ROOT))
+        frozen = name.startswith(RAILS["old"]["folder"] + "/") or name in RAILS["old"]["beside"]
+        sizes[name] = engine(path, alone if frozen else alone | others, anywhere, found)
     target_text = re.compile(r"@(?:%s)\(" % "|".join(TARGET_TEXT["annotations"]))
     for path in hand_written():
         name = str(path.relative_to(ROOT))
@@ -108,6 +132,7 @@ def standing() -> dict[str, tuple[int, int, list[str]]]:
             found["target_text"] += [f"{name}:{number}: {line.strip()}" for number, line in enumerate(lines, 1)
                                      for _ in target_text.findall(line)]
     found["rules"] = [name for name in RAILS["rules"]["others"] if (ROOT / name).exists()]
+    found["vocabulary"] = unused()
     quoted = " ".join(re.findall(r"`([^`\n]+)`", (ROOT / "AGENTS.md").read_text()))
     for name in re.findall(r"[\w./-]+", quoted):
         looks_like_a_path = ("/" in name or "." in name.strip(".")) and not name.startswith(("-", ".", "/"))
@@ -118,7 +143,8 @@ def standing() -> dict[str, tuple[int, int, list[str]]]:
     rails = {"lines": (sum(new.values()), SIZE["lines"], [f"{name}: {size}" for name, size in new.items()]),
              "old": (sum(old.values()), 0, [f"{name}: {size}" for name, size in old.items()])}
     rails |= {f"file {name}": (size, SIZE["file"], []) for name, size in sizes.items()}
-    counted = ("width", "packed", "words", "imports", "reflection", "target_text", "native", "source", "rules", "paths")
+    counted = ("width", "packed", "words", "imports", "reflection", "target_text", "vocabulary", "native", "source",
+               "rules", "paths")
     rails |= {name: (len(found[name]), 0, found[name]) for name in counted}
     return rails
 

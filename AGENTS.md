@@ -1,8 +1,9 @@
 # btrc-next
 
-The btrc compiler, built as a compiler of compilers. Python holds a few generic mechanisms. The
-language and every target are data in `language/`. btrcpy is the Python engine. btrcc, the same
-engine written in btrc, comes later and must emit the same bytes.
+The btrc compiler, built as a compiler of compilers. Python holds a few generic mechanisms. A
+language and its targets are data: btrd files, written in the words `compiler/meta.btrd` declares.
+btrc's are in `language/`. btrcpy is the Python engine. btrcc, the same engine written in btrc,
+comes later and must emit the same bytes.
 
 Read this file before any change. The numbers are in `rails.toml`. This is the only rules file
 here, so every harness reads the same thing. Don't add a CLAUDE.md or GEMINI.md: Claude Code
@@ -16,7 +17,7 @@ type or feature, or anything a target spells, it is data and belongs in `languag
 
 | Rule | What it means here | Checked by |
 | --- | --- | --- |
-| Declarative | A feature is one declaration: its pattern is the syntax, its parameter types are the type check, its body or template is what it becomes, its doc comment is the documentation. Python never handles a feature by name. | `words` |
+| Declarative | A feature is one declaration: its pattern is the syntax, its parameter types are the type check, its body or template is what it becomes, its doc comment is the documentation. Python never handles a feature by name. | `words`, `vocabulary`, `DataAlone` tests |
 | Small | The engine stays inside its line limits however large the language gets. Code that doesn't fit means a mechanism is missing. Never pack lines to fit. | `lines`, `file`, `width`, `packed` |
 | Parallel | All work is jobs on the one scheduler: parse one file, check one declaration, emit and compile one module. A job never reads another function's body. Only the link sees the whole program. | `Parallel` tests, `speedup` |
 | Cached | A job's result depends only on what it read, and its key is the content of exactly that: no paths, times or environment. An edit reruns only the jobs that read what changed. The same source gives the same bytes on any machine at any job count. | `Incremental`, `Cache`, `Parallel` tests |
@@ -28,29 +29,41 @@ type or feature, or anything a target spells, it is data and belongs in `languag
 
 The lower-case names are rails in `rails.toml`. `tests/test_rails.py` enforces them, and
 `tests/benchmark.py` the ones under `[speed]`. The capitalised names are test classes in
-`tests/test_build.py`.
+`tests/test_build.py` and `tests/test_tally.py`.
+
+The law has a test of its own: a second language. Tally is only data, in `tests/tally/language/`,
+and `tests/test_tally.py` builds its programs with the same Python that builds btrc. Whatever the
+engine can do, Tally uses: the rail `vocabulary` counts the words of `compiler/meta.btrd` that it
+doesn't. So a change that only btrc could use has nowhere to go.
 
 ## The mechanisms
 
-The engine is these and nothing else. Each reads `language/` and knows nothing more about btrc.
+The engine is these and nothing else. Each is one file in `compiler/python/btrc/`, reads a
+language's btrd files, and knows nothing more about any language.
 
-| Mechanism | What it does | What it reads |
-| --- | --- | --- |
-| Loader | Reads the language files into tables. Refuses anything it doesn't understand. | every file |
-| Lexer | Text to tokens. | the symbols the patterns spell |
-| Parser | Tokens to a tree with one kind of node: a feature, and what fills its holes. | every pattern: declarations, statements, expressions |
-| Names | Finds what each name means. Records each lookup, which becomes the job's cache key. | what each feature declares, and the scopes it opens |
-| Types | Picks the feature or function a use means, and gives every expression a type. | signatures, constraints, what each type says about itself |
-| Lowering | Replaces each shorthand with its body until only core features are left. | shorthand bodies |
-| Rules | Facts about a whole function: which paths return, who owns each object and where its count changes, what a call can do. | facts declared on core features |
-| Emission | Core features to target text, and the commands that compile it. | the target's file |
-| Build | Queries over a saved graph, a store keyed by content, one scheduler, the toolchain runner. | nothing: it knows jobs and keys |
+| Mechanism | File | What it does | What it reads |
+| --- | --- | --- | --- |
+| Loader | loader.py | Reads the language files into tables. Refuses anything it doesn't understand. | every file |
+| Lexer | lexer.py | Text to tokens. | the symbols the patterns spell |
+| Parser | parser.py | Tokens to a tree with one kind of node: a feature, and what fills its holes. | every pattern: declarations, statements, expressions |
+| Names | names.py | Finds what each name means. The names a unit may need from other units are listed when it is parsed, and what they mean is part of its check's cache key. | what each feature declares, and the scopes it opens |
+| Types | types.py | Picks the feature or function a use means, and gives every expression a type. | signatures, constraints, what each type says about itself |
+| Lowering | lowering.py | Replaces each shorthand with its body until only core features are left. | shorthand bodies |
+| Rules | rules.py | Facts about a whole function. Today: which paths return. To come: who owns each object and where its count changes, what a call can do. | facts declared on core features |
+| Emission | emission.py | Core features to target text. | the target's file |
+| Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a store keyed by content, one scheduler, the toolchain runner. jobs.py and stages.py put the mechanisms on it as jobs and queries. | nothing: it knows jobs and keys |
 
-Today's language half is older than this shape, so it is being replaced, not repaired. The old
-files are in `compiler/python/btrc/old/`. Nothing new goes there: a file in it may shrink or be
-deleted, never grow, and the rail `old` holds the folder's size. The mechanisms above are written
-new, beside that folder, inside every limit from their first commit, so they add no debt. The
-build half stays: `[debt]` in `rails.toml` counts what it still owes, and that only goes down.
+`compiler/meta.btrd` is the list of everything a mechanism reads: each annotation and each kind
+of hole, with a doc comment that says what it means. A language file that uses any other word is
+refused.
+
+The mechanisms build Tally today. btrc itself still builds with the language half they replace,
+which is older than this shape: the files in `compiler/python/btrc/old/`, with their queries in
+`compiler/python/btrc/pipeline.py` and `compiler/python/btrc/units.py`. Nothing new goes into any
+of them: they may shrink or be deleted, never grow, and the rail `old` holds the folder's size.
+`compiler/python/btrc/build.py` picks the half by the language folder: one laid out the old way,
+with a `language/core.btrd`, builds with the old half. The build half stays: `[debt]` in
+`rails.toml` counts what it still owes, and that only goes down.
 
 ## Changing things
 
@@ -91,20 +104,27 @@ approved. Say what is needed without naming a btrc feature: "patterns need optio
 One file in `language/`, added to `[target_text]` in `rails.toml`. If it needs Python that knows
 the target, emission is missing something. Stop: that is the owner's call.
 
+### Add to what a mechanism reads
+
+A new annotation, kind of hole or form of pattern is the owner's call. Once approved, declare it
+in `compiler/meta.btrd` with its doc comment, use it in Tally, and test it in
+`tests/test_tally.py`, in the same commit: what it does, and what each misuse reports.
+
 ## What to work on
 
 Run `nix develop -c python3 -B tests/test_rails.py` to see every rail against today's code.
 Then, in this order:
 
 1. A failing test or a broken rail.
-2. The two checks that don't exist yet. For the law: a second, small language that is only data
-   and builds with the same Python. For truthful: every sample in a doc comment compiles and runs.
-3. The new language half. Write each mechanism as one new file and prove it on the small
-   language from step 2. Then put btrc through them until every test in `tests/test_build.py`
-   passes on the new path and the C for `tests/corpus/Hello` and `tests/corpus/Objects` matches
-   the old path byte for byte. Then one commit switches the build over and deletes
-   `compiler/python/btrc/old/`. The bugs in `tests/test_known_bugs.py` that a mechanism owns go
-   with it.
+2. The check that doesn't exist yet, for truthful: every sample in a doc comment compiles and runs.
+3. The new language half. The mechanisms are written and build Tally. Now write btrc's own
+   language files in the words of `compiler/meta.btrd`, until every test in
+   `tests/test_build.py` passes on the new path and the C for `tests/corpus/Hello` and
+   `tests/corpus/Objects` matches the old path byte for byte. Whatever btrc needs that the
+   mechanisms can't read yet is the owner's call, one word at a time. Then one commit switches
+   the build over and deletes `compiler/python/btrc/old/`,
+   `compiler/python/btrc/pipeline.py` and `compiler/python/btrc/units.py`. The bugs in
+   `tests/test_known_bugs.py` that a mechanism owns go with it.
 4. A second target, written without touching Python.
 5. New features, only once `[debt]` is empty.
 
@@ -135,3 +155,5 @@ so your harness loads this file.
 - One rail's findings: `nix develop -c python3 -B tests/test_rails.py words`.
 - Speed, with nothing else running: `~/.cache/btrc/tools/withlock.sh bench nix develop -c python3 tests/benchmark.py --rails`.
 - Build and run a package: `nix run . -- run tests/corpus/Hello --trace`.
+- The same for Tally: `nix run . -- run tests/tally/Sums --language tests/tally/language --trace`.
+- Speed of the new mechanisms, on the same workload written in Tally: add `--tally` to the speed command.

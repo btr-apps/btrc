@@ -1,0 +1,193 @@
+//! Tally: a small language of whole numbers. It is here to hold the engine to its law. Every word
+//! of it is in this folder, and its syntax shares none with btrc's, so Python that builds both can
+//! know neither. tests/test_tally.py builds and runs programs written in it.
+//!
+//! A file is a list of declarations. Every statement starts with a word of its own, so nothing
+//! needs a mark at its end:
+//!
+//!     use Sums.Squares
+//!
+//!     share sumOfSquares(n: whole) gives whole
+//!         let total: whole = 0
+//!         count i from 1 to n
+//!             raise total by square(i)
+//!         end
+//!         give total
+//!     end
+//!
+//! compiler/meta.btrd explains every annotation and kind used here.
+
+/// Tally. A file is a list of declarations.
+@files(Declaration)
+language tally;
+
+/// What a file is made of.
+sort Declaration;
+
+/// One step of a function.
+sort Statement;
+
+/// A name a function takes, with its type.
+sort Parameter;
+
+// Types.
+
+/// Yes or no.
+type truth;
+
+/// A whole number of 32 bits.
+@is(number) @range(-2147483648, 2147483647)
+type whole;
+
+/// A whole number of 64 bits.
+@is(number) @range(-9223372036854775808, 9223372036854775807)
+type wide;
+
+// Declarations.
+
+/// Lets this file call what another shares.
+@core("use module")
+Declaration use(Module module);
+
+/// A function that only this file calls.
+@core("define name(parameters, ...) gives result body ... end")
+Declaration define<R>(@declares Function<R> name, Parameter parameters, Type<R> result, @body Statement body);
+
+/// A function that any file which uses this one can call.
+@core("share name(parameters, ...) gives result body ... end") @exported
+Declaration share<R>(@declares Function<R> name, Parameter parameters, Type<R> result, @body Statement body);
+
+/// Where the program starts.
+@core("start body ... end") @entry
+Declaration start(@body Statement body);
+
+/// One parameter of a function.
+@core("name: type")
+Parameter parameter<T>(@declares Variable<T> name, Type<T> type);
+
+// Statements.
+
+/// A new variable, from here to the end of the steps it is among.
+@core("let name: type = value")
+Statement let<T>(@declares Variable<T> name, Type<T> type, T value);
+
+/// Changes a variable.
+@core("set name = value")
+Statement set<T>(Variable<T> name, T value);
+
+/// Prints a number on a line of its own.
+@core("show value")
+Statement show<T : number>(T value);
+
+/// Prints yes or no on a line of its own.
+@core("show value")
+Statement showTruth(truth value);
+
+/// Runs the steps when the condition holds.
+@core("when condition then body ... end")
+Statement when(truth condition, @scope Statement body);
+
+/// Runs the first steps when the condition holds, and the others when it doesn't.
+@core("when condition then body ... otherwise other ... end") @ends(body, other)
+Statement whenOtherwise(truth condition, @scope Statement body, @scope Statement other);
+
+/// Runs the steps again and again until the condition holds. It looks before each round.
+@core("until condition body ... end")
+Statement until(truth condition, @scope Statement body);
+
+/// Steps with variables of their own.
+@core("do body ... end") @ends(body)
+Statement do(@scope Statement body);
+
+/// Ends the function with its result.
+@core("give value") @ends
+Statement give<R>(@result R value);
+
+// Expressions. Arithmetic wraps around when a result is too large for its type.
+
+/// A whole number. It is of whichever number type its place takes.
+@core("digits")
+T number<T : number>(Number<T> digits);
+
+@core("yes")
+truth yes();
+
+@core("no")
+truth no();
+
+/// What a variable holds.
+@core("name")
+T read<T>(Variable<T> name);
+
+/// Calls a function.
+@core("function(arguments, ...)")
+R call<R>(Function<R> function, Arguments arguments);
+
+/// An expression kept together.
+@core("(inner)")
+T group<T>(T inner);
+
+@core("-a", precedence = 7)
+T negate<T : number>(T a);
+
+@core("a * b", precedence = 6)
+T multiply<T : number>(T a, T b);
+
+@core("a + b", precedence = 5)
+T add<T : number>(T a, T b);
+
+@core("a - b", precedence = 5)
+T subtract<T : number>(T a, T b);
+
+@core("a < b", precedence = 4)
+truth less<T : number>(T a, T b);
+
+@core("a <= b", precedence = 4)
+truth atMost<T : number>(T a, T b);
+
+@core("a = b", precedence = 4)
+truth same<T : number>(T a, T b);
+
+@core("not a", precedence = 3)
+truth not(truth a);
+
+/// The right side runs only when the left one holds.
+@core("a and b", precedence = 2)
+truth and(truth a, truth b);
+
+/// The right side runs only when the left one doesn't hold.
+@core("a or b", precedence = 1)
+truth or(truth a, truth b);
+
+// Shorthands: each is written in the features above, and the engine puts that in its place.
+
+/// Adds to a variable.
+@shorthand("raise name by amount")
+Statement raise<T : number>(Variable<T> name, T amount) {
+	set name = name + amount
+}
+
+/// Runs the steps when the condition doesn't hold.
+@shorthand("unless condition then body ... end")
+Statement unless(truth condition, Statement body) {
+	when not condition then body end
+}
+
+/// Whether a is b or more.
+@shorthand("a >= b", precedence = 4)
+truth atLeast<T : number>(T a, T b) {
+	not a < b
+}
+
+/// Runs the steps once for each number from `first` to `last`, which `name` holds in turn.
+@shorthand("count name from first to last body ... end")
+Statement count(Name name, whole first, whole last, Statement body) {
+	do
+		let name: whole = first
+		let limit: whole = last
+		until limit < name
+			body
+			raise name by 1
+		end
+	end
+}
