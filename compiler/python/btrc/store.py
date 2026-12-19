@@ -1,12 +1,15 @@
 """A content-addressed store with an action cache: the layout Bazel and LLVM's CAS use.
 
-    blobs/ab/abcd...    bytes, named by their SHA-256
-    actions/ef/efgh...  the hash of the blob an action produced, named by the hash of its inputs
+    actions/ef/efgh...  what an action produced, named by the hash of its inputs: "=" and the bytes
+                        themselves when they're small, or "@" and the name of a blob
+    blobs/ab/abcd...    larger outputs, named by their SHA-256, so equal ones are kept once
     costs.json          what the scheduler has measured on this machine, and when the store was last swept
     live/<id>.json      a package whose build graph says which actions it still uses
 
 Entries are written under a temporary name and renamed into place, and one key always names the
-same bytes, so builds running at the same time can share a store without a lock.
+same bytes, so builds running at the same time can share a store without a lock. A build keeps
+entries on a thread of their own, so the thread that runs the build never waits on the disk, and
+it finds what it kept itself in memory.
 
 The store remembers results across packages, branches and clean checkouts. Within one package,
 the build graph (queries.py) does better still: a result whose inputs haven't changed is never
@@ -19,9 +22,12 @@ import hashlib
 import json
 import marshal
 import os
+import queue
 import threading
 import time
 from pathlib import Path
+
+INLINE = 64 * 1024  # outputs up to this size live in their action's file
 
 
 def digest(data: bytes) -> str:
@@ -49,23 +55,55 @@ class Store:
         self.swept: int = saved.get("swept", 0)
         self.lookups = 0  # actions looked up during this build
         self.used: set[str] = set()  # actions this build looked up or kept
+        self.kept: dict[str, bytes] = {}  # what this build kept, found here before it reaches the disk
+        self.writes: queue.SimpleQueue = queue.SimpleQueue()
+        self.writer: threading.Thread | None = None
+        self.directories: set[str] = set()  # directories this process knows exist
 
     def find(self, action: str) -> bytes | None:
         self.lookups += 1
         self.used.add(action)
+        if action in self.kept:
+            return self.kept[action]
         try:
-            blob = (self.root / "actions" / action[:2] / action).read_text()
-            return (self.root / "blobs" / blob[:2] / blob).read_bytes()
+            with open(os.path.join(self.root, "actions", action[:2], action), "rb") as file:
+                entry = file.read()
+            if entry[:1] == b"=":
+                return entry[1:]
+            with open(os.path.join(self.root, "blobs", entry[1:3].decode(), entry[1:].decode()), "rb") as file:
+                return file.read()
         except FileNotFoundError:
             return None
 
     def keep(self, action: str, data: bytes) -> None:
         self.used.add(action)
-        blob = digest(data)
-        self.write(self.root / "blobs" / blob[:2] / blob, data, replace=False)
-        self.write(self.root / "actions" / action[:2] / action, blob.encode(), replace=False)
+        if action in self.kept:
+            return
+        self.kept[action] = data
+        if self.writer is None:
+            self.writer = threading.Thread(target=self.write_entries, name="btrc store", daemon=True)
+            self.writer.start()
+        self.writes.put((action, data))
+
+    def write_entries(self) -> None:
+        while (entry := self.writes.get()) is not None:
+            action, data = entry
+            if len(data) <= INLINE:
+                self.write(os.path.join(self.root, "actions", action[:2], action), b"=" + data, replace=False)
+                continue
+            blob = digest(data)
+            self.write(os.path.join(self.root, "blobs", blob[:2], blob), data, replace=False)
+            self.write(os.path.join(self.root, "actions", action[:2], action), b"@" + blob.encode(), replace=False)
+
+    def flush(self) -> None:
+        """Waits until everything kept so far is on disk."""
+        if self.writer is not None:
+            self.writes.put(None)
+            self.writer.join()
+            self.writer = None
 
     def save(self) -> None:
+        self.flush()
         saved = {"costs": self.costs, "swept": self.swept}
         self.write(self.root / "costs.json", json.dumps(saved, sort_keys=True).encode(), replace=True)
 
@@ -83,6 +121,7 @@ class Store:
         age = int(keep_seconds * 1e9)
         if now - self.swept < age:
             return 0
+        self.flush()
         self.swept, cutoff = now, now - age
         live = self.used | using
         for path in (self.root / "live").glob("*.json"):
@@ -101,7 +140,10 @@ class Store:
                 path.unlink()
                 deleted += 1
             else:
-                pointed.add(path.read_text())
+                with open(path, "rb") as file:
+                    entry = file.read(65)
+                if entry[:1] == b"@":
+                    pointed.add(entry[1:].decode())
         for path in (self.root / "blobs").glob("*/*"):
             if path.name not in pointed and path.stat().st_mtime_ns < cutoff:
                 path.unlink()
@@ -109,10 +151,20 @@ class Store:
         self.save()
         return deleted
 
-    def write(self, path: Path, data: bytes, replace: bool) -> None:
-        if not replace and path.exists():
+    def write(self, path: Path | str, data: bytes, replace: bool) -> None:
+        path = os.fspath(path)
+        if not replace and os.path.exists(path):
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
-        temporary.write_bytes(data)
+        directory, name = os.path.split(path)
+        if directory not in self.directories:
+            os.makedirs(directory, exist_ok=True)
+            self.directories.add(directory)
+        temporary = os.path.join(directory, f".{name}.{os.getpid()}.{threading.get_ident()}")
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(descriptor, view):]
+        finally:
+            os.close(descriptor)
         os.replace(temporary, path)

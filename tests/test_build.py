@@ -209,8 +209,9 @@ class Parallel(unittest.TestCase):
         serial, parallel = Workspace(self), Workspace(self)
         for workspace in (serial, parallel):
             shutil.rmtree(workspace.package)
-            workspace.package = write_package(workspace.root, modules=8, functions=20)
-        # Measured costs that make starting workers look free, so this build starts them at once.
+            workspace.package = write_package(workspace.root, modules=16, functions=25)
+        # Measured costs that make starting workers look free, so this build starts them at once. The
+        # main thread runs units until a worker is free, so the package outlasts their start.
         store = Store(parallel.store)
         store.costs = {"warmup": 0.0, "parse": 1.0, "check": 1.0}
         store.save()

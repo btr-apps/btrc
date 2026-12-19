@@ -1,11 +1,11 @@
 """Runs units of work.
 
-The main thread runs units whenever it has nothing else to do. Python units can also go to workers,
-each a subinterpreter on its own thread with its own GIL, but a worker starts only when the queued
-work is estimated to take longer than starting one. Both costs are measured on this machine and kept
-in the store; the first time, with nothing measured, one worker starts to measure them. Units that
-run an outside program, like the C compiler, wait on plain threads. So more workers never make a
-build much slower than one.
+The main thread runs units while no worker is free to. Python units can also go to workers, each a
+subinterpreter on its own thread with its own GIL, but a worker starts only when the queued work is
+estimated to take longer than starting one. Both costs are measured on this machine and kept in the
+store; with nothing measured yet, one worker starts, and its start sets the pace for the rest of the
+build. Units that run an outside program, like the C compiler, wait on plain threads. So more
+workers never make a build much slower than one.
 
 Queued units are taken deepest stage first: finishing a module's checks starts its C compile
 sooner, and the C compiler is the slowest part of a build. A probe of the toolchain comes last,
@@ -56,6 +56,7 @@ class Pool:
         self.outside: queue.SimpleQueue = queue.SimpleQueue()  # units that run an outside program
         self.running = 0  # units queued or running
         self.workers: list[threading.Thread] = []
+        self.idle = 0  # workers waiting for a unit
         self.waiters: list[threading.Thread] = []  # threads that wait on outside programs
         self.stopping = False
         self.spent = {stage: [0.0, 0] for stage in STAGES}  # seconds and units this build, by stage
@@ -86,7 +87,7 @@ class Pool:
                 return None
             else:
                 self.grow()
-                job = self.take(wait=False)
+                job = None if self.idle else self.take(wait=False)
                 finished = self.handle(*self.execute(job, direct)) if job else self.handle(*self.completions.get())
             if finished is not None:
                 return finished
@@ -112,7 +113,9 @@ class Pool:
     def take(self, wait: bool) -> Job | None:
         with self.lock:
             while wait and not self.ready and not self.stopping:
+                self.idle += 1
                 self.lock.wait()
+                self.idle -= 1
             if not self.ready:
                 return None
             job = heapq.heappop(self.ready)
@@ -132,7 +135,7 @@ class Pool:
         with self.lock:
             queued = sum(self.queued.values())
             work = sum(count * self.cost(stage) for stage, count in self.queued.items())
-        warmup = self.store.costs.get("warmup")
+        warmup = sum(self.warmups) / len(self.warmups) if self.warmups else self.store.costs.get("warmup")
         if warmup is None:
             wanted = queued > 1 and not self.workers
         else:
