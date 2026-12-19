@@ -8,7 +8,8 @@ run an outside program, like the C compiler, wait on plain threads. So more work
 build much slower than one.
 
 Queued units are taken deepest stage first: finishing a module's checks starts its C compile
-sooner, and the C compiler is the slowest part of a build.
+sooner, and the C compiler is the slowest part of a build. A probe of the toolchain comes last,
+since nothing waits for it.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from collections.abc import Callable
 
 from .store import Store
 
-STAGES = ("parse", "check", "probe", "compile", "link")
+STAGES = ("probe", "parse", "check", "compile", "link")
 
 
 class Job:

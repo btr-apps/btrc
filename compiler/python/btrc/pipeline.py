@@ -48,7 +48,7 @@ from pathlib import Path
 from . import c, toolchain, units
 from .build import ENGINE, ROOT, Inputs, Result, Step, write_record
 from .checker import mangle
-from .queries import Engine, Untracked
+from .queries import Engine, Peek, Untracked
 from .scheduler import STAGES, Job, Pool
 from .store import Store, digest, key
 
@@ -517,12 +517,14 @@ class Pipeline:
         return json.loads(output)
 
     def compile(self, source: tuple, directory: str):
-        made, compiler, tools = yield [source, ("compiler",), ("toolchain",)]
+        made, compiler = yield [source, ("compiler",)]
         if made is None:
             return None
+        # The object doesn't depend on how the compiler is run, which the probe checked, so a
+        # compile doesn't wait for the probe: until it's done, the compiler runs through `cc`.
+        [tools] = yield Peek([("toolchain",)])
         job = {"module": made["label"], "c": made["c"], "cc": self.inputs.cc, "flags": self.target.flags,
-               "command": tools["compile"]}
-        # The object doesn't depend on how the compiler was run: the probe checked that.
+               "command": tools and tools["compile"]}
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
                            key("compile", self.identity, compiler, digest(made["c"].encode())), process=True)
         location = os.path.join(self.output, directory, f"{made['label'].split()[0]}.o")
@@ -600,8 +602,8 @@ class Pipeline:
             return {"executable": None, "diagnostics": []}
         objects = [found for found in objects if found]
         name = packages[-1]["name"]
-        [tools] = yield [("toolchain",)]
-        job = {"cc": self.inputs.cc, "objects": [found["path"] for found in objects], "command": tools["link"]}
+        [tools] = yield Peek([("toolchain",)])
+        job = {"cc": self.inputs.cc, "objects": [found["path"] for found in objects], "command": tools and tools["link"]}
         output = yield Job("link", name, toolchain.link, job,
                            key("link", self.identity, compiler, [found["digest"] for found in objects]), process=True)
         location = os.path.join(self.output, name)
@@ -612,8 +614,9 @@ class Pipeline:
         packages = yield [("package", root) for root in self.roots]
         [table] = yield [("table",)]
         files = [path for package in packages for path in package["files"]]
+        # The toolchain is asked for here, where nothing waits on it, so its probe starts at once.
         answers = yield [*(("diagnostics", path) for path in files), *(("interface", path) for path in table["modules"]),
-                         ("program",)]
+                         ("toolchain",), ("program",)]
         diagnostics, program = answers[:len(files)], answers[-1]
         found = [diagnostic for package in packages for diagnostic in package["diagnostics"]]
         found += [diagnostic for each in diagnostics for diagnostic in each] + program["diagnostics"]

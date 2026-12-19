@@ -14,6 +14,7 @@ import os
 import shlex
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
@@ -30,23 +31,41 @@ def probe(job: dict) -> bytes:
         first.mkdir()
         second.mkdir()
         wrapped = first / "probe.o"
-        if run([cc, *flags, "-x", "c", "-", "-c", "-o", str(wrapped)], first, PROGRAM) is None:
+        reference, compiler = both(lambda: run([cc, *flags, "-x", "c", "-", "-c", "-o", str(wrapped)], first, PROGRAM),
+                                   lambda: driver([cc, *flags, "-x", "c", "-", "-c", "-o", str(first / "out.o")], first))
+        if reference is None:
             return json.dumps(found).encode()
-        compile = template(driver([cc, *flags, "-x", "c", "-", "-c", "-o", str(first / "out.o")], first),
-                           {str(first / "out.o"): OUTPUT})
-        # The second try runs elsewhere, so a command that depends on where it runs is caught.
-        if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, PROGRAM)):
-            found["compile"] = compile
-        program = first / "program"
-        if run([cc, str(wrapped), "-o", str(program)], first) is None:
-            return json.dumps(found).encode()
-        linker = driver([cc, str(wrapped), "-o", str(first / "out")], first)
-        for command in (unwrap(linker, first), linker):
-            link = template(command, {str(wrapped): OBJECT, str(first / "out"): OUTPUT})
-            if link and same(program, run(fill(link, second / "program", [str(wrapped)]), second)):
-                found["link"] = link
-                break
+
+        def check_compile() -> None:
+            # The try runs in another directory, so a command that depends on where it runs is caught.
+            compile = template(compiler, {str(first / "out.o"): OUTPUT})
+            if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, PROGRAM)):
+                found["compile"] = compile
+
+        def check_link() -> None:
+            program, linker = both(lambda: run([cc, str(wrapped), "-o", str(first / "program")], first),
+                                   lambda: driver([cc, str(wrapped), "-o", str(first / "out")], first))
+            if program is None:
+                return
+            for command in (unwrap(linker, first), linker):
+                link = template(command, {str(wrapped): OBJECT, str(first / "out"): OUTPUT})
+                if link and same(program, run(fill(link, second / "program", [str(wrapped)]), second)):
+                    found["link"] = link
+                    return
+
+        both(check_compile, check_link)
     return json.dumps(found).encode()
+
+
+def both(first, second) -> tuple:
+    """Runs two probe steps at once, since each mostly waits on a program, and returns both results."""
+    results = [None]
+    thread = threading.Thread(target=lambda: results.__setitem__(0, second()))
+    thread.start()
+    try:
+        return first(), thread.join() or results[0]
+    finally:
+        thread.join()
 
 
 def compile_c(job: dict) -> bytes:

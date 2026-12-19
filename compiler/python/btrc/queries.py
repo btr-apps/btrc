@@ -35,6 +35,11 @@ class Untracked(list):
     read, when what it did read is recorded afterwards."""
 
 
+class Peek(list):
+    """Queries whose values a rule uses if they're known already, and otherwise does without,
+    without waiting: each answer is the value, or None. The rule's value must not depend on them."""
+
+
 class Wait:
     __slots__ = ("task", "nodes", "changes", "remaining")
 
@@ -164,7 +169,9 @@ class Engine:
                 break
             finally:
                 self.current = None
-            if isinstance(request, Job):
+            if isinstance(request, Peek):
+                sent = [self.peek(other) for other in request]
+            elif isinstance(request, Job):
                 if request.key:
                     self.use(node, request.key)
                 sent = yield ("job", request)
@@ -193,6 +200,12 @@ class Engine:
             wait.remaining -= 1
             if wait.remaining == 0:
                 self.ready.append((wait.task, self.answer(wait)))
+
+    def peek(self, node: tuple):
+        """A node's value if this build settled it, or if nothing that changed can reach it."""
+        if node in self.done or (node in self.graph and node not in self.maybe):
+            return self.graph[node][VALUE]
+        return None
 
     def use(self, node: tuple, action: str) -> None:
         self.used.setdefault(node, set()).add(action)
