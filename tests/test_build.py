@@ -227,6 +227,75 @@ class Declarative(unittest.TestCase):
         self.assertEqual(workspace.output(result)[0], "1")
 
 
+class Generics(unittest.TestCase):
+    LARGER = ("\n/// The larger of two numbers.\n"
+              "public T larger<T : integer>(T a, T b) {\n\tif (a > b) {\n\t\treturn a;\n\t}\n\treturn b;\n}\n\n"
+              "/// The largest of three, through `larger`.\n"
+              "public T largest<T : integer>(T a, T b, T c) {\n\treturn larger(larger(a, b), c);\n}\n")
+
+    def workspace(self, main: str) -> Workspace:
+        workspace = Workspace(self)
+        with (workspace.package / "Geometry.btrc").open("a") as geometry:
+            geometry.write(self.LARGER)
+        self.program(workspace, main)
+        return workspace
+
+    def program(self, workspace: Workspace, main: str) -> None:
+        body = "".join(f"\t{line}\n" for line in main.splitlines())
+        (workspace.package / "Program.btrc").write_text(
+            f"import Hello.Geometry;\n\nvoid main() {{\n\ti32 small = 3;\n\ti64 big = 3000000000;\n{body}}}\n")
+
+    def test_a_generic_function_runs_for_each_type_it_is_called_with(self):
+        workspace = self.workspace("Console.print(larger(small, 7));\nConsole.print(largest(big, 5, 4));")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["7", "3000000000"])
+        instances = (workspace.package / "build" / "c" / "instances" / "Hello.Geometry.c").read_text()
+        definitions = [line for line in instances.splitlines() if line.endswith("{") and not line.startswith("\t")]
+        self.assertEqual(definitions, ["int32_t Hello_Geometry_larger__i32(int32_t a, int32_t b) {",
+                                       "int64_t Hello_Geometry_larger__i64(int64_t a, int64_t b) {",
+                                       "int64_t Hello_Geometry_largest__i64(int64_t a, int64_t b, int64_t c) {"])
+        self.assertNotIn("larger", (workspace.package / "build" / "c" / "Hello.Geometry.c").read_text())
+
+    def test_an_instance_two_modules_use_is_made_once(self):
+        workspace = self.workspace("Console.print(larger(small, 7));")
+        (workspace.package / "Other.btrc").write_text(
+            "import Hello.Geometry;\n\npublic i32 atLeastOne(i32 x) {\n\treturn larger(x, 1);\n}\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["7"])
+        self.assertIn("compile Hello.Geometry instances", result.ran())
+        instances = (workspace.package / "build" / "c" / "instances" / "Hello.Geometry.c").read_text()
+        self.assertEqual(instances.count("Hello_Geometry_larger__i32(int32_t a, int32_t b) {"), 1)
+
+    def test_a_new_instantiation_checks_only_that_instance(self):
+        workspace = self.workspace("Console.print(larger(small, 7));")
+        self.assertEqual(workspace.build().diagnostics, [])
+        self.program(workspace, "Console.print(larger(small, 7));\nConsole.print(larger(big, 5));")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(result.ran(), ["parse Hello.Program", "check Hello.Geometry.larger<i64>",
+                                        "check Hello.Program.main", "compile Hello.Geometry instances",
+                                        "compile Hello.Program", "link Hello"])
+        self.assertEqual(workspace.output(result), ["7", "3000000000"])
+
+    def test_errors_in_a_generic_body_are_reported_once_where_it_is_written(self):
+        cases = [("T b = true;", "Geometry.btrc:20:8: error E0103: expected T, found bool"),
+                 ("T b = 3000000000;", "Geometry.btrc:20:8: error E0105: 3000000000 doesn't fit in every type T can be")]
+        for statement, expected in cases:
+            with self.subTest(statement):
+                workspace = Workspace(self)
+                with (workspace.package / "Geometry.btrc").open("a") as geometry:
+                    geometry.write(f"\npublic T broken<T : integer>(T a) {{\n\t{statement}\n\treturn b;\n}}\n")
+                self.program(workspace, "Console.print(broken(small));\nConsole.print(broken(big));")
+                self.assertEqual(workspace.build().diagnostics, [expected])
+
+    def test_arguments_of_different_types_fit_no_generic_function(self):
+        workspace = self.workspace("Console.print(larger(small, big));")
+        self.assertEqual(workspace.build().diagnostics,
+                         ["Program.btrc:6:16: error E0106: no 'larger' takes (i32, i64)"])
+
+
 class Errors(unittest.TestCase):
     CASES = [
         ("i32 y = z;", "Program.btrc:2:10: error E0101: unknown name 'z'"),

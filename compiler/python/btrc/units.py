@@ -88,14 +88,15 @@ def check_function(job: dict) -> bytes:
         body.block()
         names = {name: [(module, Declaration.load(data)) for module, data in entries]
                  for name, entries in job["names"].items()}
-        checker = FunctionChecker(words, tokens, body.tree, function, job["module"], names)
+        checker = FunctionChecker(words, tokens, body.tree, function, job["module"], names, job.get("bindings"))
         prototype, definition = checker.check()
     except (ParseError, CheckError) as error:
         reads = sorted(checker.reads) if checker else []
         return encode({"diagnostics": [[error.token, getattr(error, "code", "E0001"), str(error)]], "reads": reads})
     return encode({"prototype": prototype, "definition": definition, "needs": sorted(checker.needs),
                    "includes": sorted(checker.includes), "result": function.result,
-                   "parameters": len(function.parameters), "diagnostics": [], "reads": sorted(checker.reads)})
+                   "parameters": len(function.parameters), "diagnostics": [], "reads": sorted(checker.reads),
+                   "requests": sorted([*request[:3], list(request[3])] for request in checker.requests)})
 
 
 def where(job: dict, text: str, token: int) -> tuple[int, int]:

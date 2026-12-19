@@ -9,6 +9,11 @@ function be checked at once and cached on its own.
 The checker notes every name it looks up outside the function, found or not. Its result depends
 on the function's tokens and on what those names mean, and on nothing else, so the build keys the
 result on exactly that.
+
+A generic function is checked once with its type parameters as types of their own, which allow
+only what every type they can be allows, so its errors are reported once, where it's written. Then
+each set of types it's called with is checked again as an instance, which writes the C. A call to
+a generic function asks for that instance, and the build gathers the requests.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ from .c import Printer, TemplateError, fill
 from .language import CODE_PIECES, Language, Type, template_holes
 from .lexer import Tokens
 from .parser import Declaration
+from .store import key
 from .tree import NodeKind, Tree
 
 BARE_NUMBER = "this number has nothing to give it a type; write the type, as in `i64 count = 42;`"
@@ -48,13 +54,15 @@ class Fit:
     pieces: dict[str, tuple]  # each parameter's C tree, by name
 
 
-def mangle(module: str, name: str) -> str:
-    return module.replace(".", "_") + "_" + name
+def mangle(module: str, name: str, types: list[str] | tuple[str, ...] = ()) -> str:
+    """A function's C name. An instance of a generic function adds the types it's for."""
+    base = module.replace(".", "_") + "_" + name
+    return f"{base}__{'_'.join(types)}" if types else base
 
 
 class FunctionChecker:
     def __init__(self, language: Language, tokens: Tokens, tree: Tree, function: Declaration, module: str,
-                 names: dict[str, list[tuple[str, Declaration]]]):
+                 names: dict[str, list[tuple[str, Declaration]]], bindings: dict[str, str] | None = None):
         self.language = language
         self.tokens = tokens
         self.tree = tree
@@ -62,13 +70,19 @@ class FunctionChecker:
         self.module = module
         self.printer = Printer(language.target.grammar)
         self.names = names  # what each name it may look up resolves to, by module
+        # Its type parameters: the types of the instance being checked, or types of their own.
+        self.bindings = bindings
+        self.generic = {name: language.types[bindings[name]] if bindings else language.parameter(name, constraint)
+                        for name, constraint in function.type_parameters}
         self.reads: set[str] = set()  # the names it looked up, which its result depends on
         self.scopes: list[dict[str, Type]] = []
-        self.needs: set[str] = set()  # prototypes of other modules' functions this one calls
+        self.needs: set[str] = set()  # prototypes of functions defined in other C files that this one calls
         self.includes: set[str] = set()  # C headers the C uses
+        self.requests: set[tuple] = set()  # instances of generic functions it calls
 
     def check(self) -> tuple[str, str]:
         """Returns the function's C prototype and definition."""
+        types = [self.generic[name].name for name, _ in self.function.type_parameters] if self.bindings else []
         result = self.type_named(self.function.result, self.function.result_token)
         scope, parameters = {}, []
         for parameter in self.function.parameters:
@@ -78,7 +92,8 @@ class FunctionChecker:
             scope[parameter.name] = type
             parameters.append((self.c_type(type), self.c_name(parameter.name)))
         self.result, self.scopes = result, [scope]
-        prototype = self.printer.prototype(self.c_type(result), mangle(self.module, self.function.name), parameters)
+        prototype = self.printer.prototype(self.c_type(result), mangle(self.module, self.function.name, types),
+                                           parameters)
         root = len(self.tree) - 1
         body = self.block(root)
         statements = self.tree.children(root)
@@ -157,7 +172,8 @@ class FunctionChecker:
             if "integer" not in type.categories:
                 raise CheckError(token, "E0103", f"expected {type.name}, found a number")
             if not type.holds(int(digits)):
-                raise CheckError(token, "E0105", f"{digits} doesn't fit in {type.name}")
+                place = f"every type {type.name} can be" if type.members else type.name
+                raise CheckError(token, "E0105", f"{digits} doesn't fit in {place}")
             self.c_type(type)
             return fill(type.literal_tree, {"value": value.c})
         if value.type is not type:
@@ -199,10 +215,14 @@ class FunctionChecker:
         fit = self.resolve(candidates, arguments, expected, token, f"'{name}'")
         if fit.declaration.annotation("emit") is not None:
             return self.emit(fit, False, token)
-        if fit.module != self.module:
-            self.needs.add(self.prototype(fit) + ";")
+        types = [fit.bindings[parameter].name for parameter, _ in fit.declaration.type_parameters]
+        c_name = mangle(fit.module, fit.declaration.name, types)
+        if types and not any(fit.bindings[parameter].members for parameter, _ in fit.declaration.type_parameters):
+            self.requests.add((fit.module, fit.declaration.name, key("declaration", fit.declaration.data()), tuple(types)))
+        if fit.module != self.module or types or self.bindings:  # defined in another C file
+            self.needs.add(self.prototype(fit, c_name) + ";")
         arguments_c = [fit.pieces[parameter.name] for parameter in fit.declaration.parameters]
-        return Value(fit.result, ("call", mangle(fit.module, fit.declaration.name), arguments_c))
+        return Value(fit.result, ("call", c_name, arguments_c))
 
     # Overloads
 
@@ -218,11 +238,11 @@ class FunctionChecker:
         for module, declaration in candidates:
             if len(declaration.parameters) != len(holes):
                 continue
-            saved = set(self.includes), set(self.needs)
+            saved = set(self.includes), set(self.needs), set(self.requests)
             try:
                 fits.append(self.fit(module, declaration, holes, found, expected, token, label))
             except CheckError as error:
-                self.includes, self.needs = saved
+                self.includes, self.needs, self.requests = saved
                 failures.append(error)
         if len(fits) == 1:
             return fits[0]
@@ -304,6 +324,8 @@ class FunctionChecker:
         raise CheckError(token, "E0101", f"unknown name '{name}'")
 
     def type_named(self, name: str, token: int) -> Type:
+        if name in self.generic:
+            return self.generic[name]
         if name in self.language.types:
             return self.language.types[name]
         self.reads.add(name)
@@ -331,10 +353,10 @@ class FunctionChecker:
                 values[f"{name}.math"] = type.math or type.c
         return Value(fit.result, fill(template, values))
 
-    def prototype(self, fit: Fit) -> str:
+    def prototype(self, fit: Fit, c_name: str) -> str:
         parameters = [(self.c_type(type), self.c_name(parameter.name))
                       for parameter, type in zip(fit.declaration.parameters, fit.types)]
-        return self.printer.prototype(self.c_type(fit.result), mangle(fit.module, fit.declaration.name), parameters)
+        return self.printer.prototype(self.c_type(fit.result), c_name, parameters)
 
     def c_type(self, type: Type) -> str:
         """A type's C spelling, noting the header that declares it."""

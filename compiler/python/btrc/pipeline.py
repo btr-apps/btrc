@@ -16,9 +16,16 @@ declarations, each function), so a body edit reaches only what reads that functi
     scope(path)            the modules a module sees
     healthy(path)          whether it and everything it sees parsed cleanly
     resolve(path, name)    what a name means in a module
-    check(path, name, n)   a function's C                                   unit: check
-    module c(path)         a module's C file
-    object(path)           its object file                                  unit: compile
+    check(path, name, n)   a function's C; a generic one's errors           unit: check
+    generics(path)         a module's generic functions
+    requests(path)         the instances of generic functions its checks call
+    instances()            every instance the program needs: the requests, and theirs in turn
+    instance(path, name, n, types)
+                           one instance's C                                 unit: check
+    module c(path), instance c(path)
+                           a module's C file, and its instances' C file
+    object(path), instance object(path)
+                           their object files                               unit: compile
     interface(path)        its interface file
     diagnostics(path)      everything wrong with one file
     program()              the executable                                   unit: link
@@ -173,7 +180,10 @@ class Pipeline:
                 "package": self.package_rule, "table": self.table, "module": self.module, "imports": self.imports,
                 "declarations": self.declarations, "functions": self.functions, "function": self.function,
                 "parsed ok": self.parsed_ok, "scope": self.scope, "healthy": self.healthy, "resolve": self.resolve,
-                "check": self.check, "module c": self.module_c, "object": self.object, "interface": self.interface,
+                "check": self.check, "generics": self.generics, "requests": self.requests,
+                "instances": self.instances, "instances in": self.instances_in, "instance": self.instance,
+                "module c": self.module_c, "instance c": self.instance_c, "object": self.object,
+                "instance object": self.instance_object, "interface": self.interface,
                 "diagnostics": self.diagnostics, "program": self.program, "build": self.build}
 
     def shown(self, path: str) -> str:
@@ -368,8 +378,19 @@ class Pipeline:
         function, module, healthy = yield [("function", path, name, n), ("module", path), ("healthy", path)]
         if function is None or module is None or not healthy:
             return None
-        label = f"{module}.{name}"
-        tokens = key("check", self.identity, module, function["tokens"])
+        return (yield from self.checked(path, module, function, f"{module}.{name}", None))
+
+    def instance(self, path: str, name: str, n: int, types: tuple):
+        """A generic function checked for one set of types, once its own check found no errors."""
+        function, module, own = yield [("function", path, name, n), ("module", path), ("check", path, name, n)]
+        if function is None or own is None or own["diagnostics"]:
+            return None
+        parameters = [parameter for parameter, _ in function["data"][5]]
+        label = f"{module}.{name}<{', '.join(types)}>"
+        return (yield from self.checked(path, module, function, label, dict(zip(parameters, types))))
+
+    def checked(self, path: str, module: str, function: dict, label: str, bindings: dict | None):
+        tokens = key("check", self.identity, module, function["tokens"], bindings)
         found = self.find(tokens)
         if found is not None:
             reads = json.loads(found)
@@ -379,7 +400,7 @@ class Pipeline:
                 self.engine.steps.append(("check", label, False))
                 return json.loads(output)
         names = yield from self.environment(path, function)
-        job = {**self.base, "module": module, "text": function["text"], "names": names}
+        job = {**self.base, "module": module, "text": function["text"], "names": names, "bindings": bindings}
         output = yield Job("check", label, units.check_function, job, keep=False)
         result = json.loads(output)
         answers = yield [("resolve", path, read) for read in result["reads"]]
@@ -387,42 +408,116 @@ class Pipeline:
         self.keep(key("checked", tokens, dict(zip(result["reads"], answers))), output)
         return result
 
+    def generics(self, path: str):
+        """A module's generic functions, as [name, n, the hash of the declaration a call names]."""
+        [parsed] = yield [("parse", path)]
+        found, counts = [], {}
+        for entry in parsed.get("declarations", []) if parsed else []:
+            if "text" in entry:
+                n = counts[entry["name"]] = counts.get(entry["name"], -1) + 1
+                if entry["data"][5]:
+                    found.append([entry["name"], n, key("declaration", entry["data"])])
+        return found
+
+    def requests(self, path: str):
+        functions, healthy = yield [("functions", path), ("healthy", path)]
+        if not functions or not healthy:
+            return []
+        results = yield [("check", path, name, n) for name, n in functions]
+        return sorted({json.dumps(request) for result in results if result for request in result.get("requests", [])})
+
+    def instances(self):
+        """Every instance the program needs, by the path of the module that defines it: what the
+        checks ask for, then what those instances ask for, until nothing new turns up."""
+        [table] = yield [("table",)]
+        modules = list(table["modules"])
+        asked = yield [("requests", path) for path in modules]
+        pending, seen, generics, found = {request for each in asked for request in each}, set(), {}, {}
+        while pending - seen:
+            batch = sorted(pending - seen)
+            seen.update(batch)
+            requests = [json.loads(request) for request in batch]
+            paths = sorted({table["names"][module] for module, *_ in requests if module in table["names"]} - set(generics))
+            generics.update(zip(paths, (yield [("generics", path) for path in paths])))
+            targets = []
+            for module, name, declaration, types in requests:
+                path = table["names"].get(module)
+                n = next((n for other, n, digest in generics.get(path, []) if (other, digest) == (name, declaration)), None)
+                if n is not None:
+                    targets.append((path, name, n, tuple(types)))
+            results = yield [("instance", *target) for target in targets]
+            pending = set()
+            for (path, name, n, types), result in zip(targets, results):
+                found.setdefault(path, []).append([name, n, list(types)])
+                pending.update(json.dumps(request) for request in (result or {}).get("requests", []))
+        return {path: sorted(entries) for path, entries in found.items()}
+
+    def instances_in(self, path: str):
+        [instances] = yield [("instances",)]
+        return instances.get(path, [])
+
     def module_c(self, path: str):
-        """One module's C: its headers and prototypes, the other modules' functions it calls, then its
-        functions in source order. It's assembled from the checks, so it costs no checking."""
+        """One module's C: its headers and prototypes, the functions it calls from other C files,
+        then its functions in source order. It's assembled from the checks, so it costs no checking.
+        Generic functions have no C here: their instances have a C file of their own."""
         module, functions, healthy = yield [("module", path), ("functions", path), ("healthy", path)]
         if module is None or not functions or not healthy:
             return None
         results = yield [("check", path, name, n) for name, n in functions]
         if any(result is None or result["diagnostics"] for result in results):
             return None
-        mains = [result for (name, _), result in zip(functions, results) if name == "main"]
+        [generics] = yield [("generics", path)]
+        generic = {(name, n) for name, n, _ in generics}
+        pairs = [(name, result) for (name, n), result in zip(functions, results) if (name, n) not in generic]
+        results = [result for _, result in pairs]
+        mains = [result for name, result in pairs if name == "main"]
         if mains and (mains[0]["parameters"] or mains[0]["result"] not in self.target.main):
             return None
-        headers = sorted({header for result in results for header in result["includes"]})
-        lines = [c.text(self.target.banner, {"module": module})]
-        lines += [c.text(self.target.include, {"header": header}) for header in headers] + [""]
-        lines += [f"{result['prototype']};" for result in results]
-        lines += sorted({need for result in results for need in result["needs"]})
-        for result in results:
-            lines += ["", result["definition"]]
+        lines = self.c_file(module, results)
         if mains:
             body = c.fill(self.target.main[mains[0]["result"]], {"call": ("call", mangle(module, "main"), [])})
             lines += ["", f"{self.target.entry} {c.Printer(self.target.grammar).statement(('block', body))}"]
         text = "\n".join(lines) + "\n"
         self.write(os.path.join(self.output, "c", f"{module}.c"), text.encode())
-        return {"module": module, "c": text, "main": bool(mains), "shown": self.shown(path)}
+        return {"label": module, "c": text, "main": bool(mains), "shown": self.shown(path)}
+
+    def instance_c(self, path: str):
+        module, entries = yield [("module", path), ("instances in", path)]
+        if module is None or not entries:
+            return None
+        results = yield [("instance", path, name, n, tuple(types)) for name, n, types in entries]
+        if any(result is None or result["diagnostics"] for result in results):
+            return None
+        text = "\n".join(self.c_file(module, results)) + "\n"
+        self.write(os.path.join(self.output, "c", "instances", f"{module}.c"), text.encode())
+        return {"label": f"{module} instances", "c": text, "main": False, "shown": self.shown(path)}
+
+    def c_file(self, module: str, results: list[dict]) -> list[str]:
+        headers = sorted({header for result in results for header in result["includes"]})
+        lines = [c.text(self.target.banner, {"module": module})]
+        lines += [c.text(self.target.include, {"header": header}) for header in headers] + [""]
+        lines += [f"{result['prototype']};" for result in results]
+        lines += sorted({need for result in results for need in result["needs"]} - {f"{r['prototype']};" for r in results})
+        for result in results:
+            lines += ["", result["definition"]]
+        return lines
 
     def object(self, path: str):
-        module_c, compiler = yield [("module c", path), ("compiler",)]
-        if module_c is None:
+        return (yield from self.compile(("module c", path), "objects"))
+
+    def instance_object(self, path: str):
+        return (yield from self.compile(("instance c", path), os.path.join("objects", "instances")))
+
+    def compile(self, source: tuple, directory: str):
+        made, compiler = yield [source, ("compiler",)]
+        if made is None:
             return None
-        job = {"module": module_c["module"], "c": module_c["c"], "cc": self.inputs.cc, "flags": self.target.flags}
-        output = yield Job("compile", module_c["module"], units.compile_c, job,
-                           key("compile", self.identity, compiler, digest(module_c["c"].encode())), process=True)
-        location = os.path.join(self.output, "objects", f"{module_c['module']}.o")
+        job = {"module": made["label"], "c": made["c"], "cc": self.inputs.cc, "flags": self.target.flags}
+        output = yield Job("compile", made["label"], units.compile_c, job,
+                           key("compile", self.identity, compiler, digest(made["c"].encode())), process=True)
+        location = os.path.join(self.output, directory, f"{made['label'].split()[0]}.o")
         self.write(location, output)
-        return {"digest": digest(output), "path": location, "main": module_c["main"], "shown": module_c["shown"]}
+        return {"digest": digest(output), "path": location, "main": made["main"], "shown": made["shown"]}
 
     def interface(self, path: str):
         module, declarations = yield [("module", path), ("declarations", path)]
@@ -448,17 +543,31 @@ class Pipeline:
         functions, healthy = yield [("functions", path), ("healthy", path)]
         if not functions or not healthy:
             return found
-        results = yield [("check", path, name, n) for name, n in functions]
+        answers = yield [*(("check", path, name, n) for name, n in functions), ("instances in", path)]
+        results, instances = answers[:-1], answers[-1]
         entries = [entry for entry in parsed["declarations"] if "text" in entry]
         for entry, result in zip(entries, results):
-            for token, code, message in result["diagnostics"] if result else []:
-                line, column = units.where(self.base, entry["text"], token)
-                column = column + entry["column"] - 1 if line == 1 else column
-                found.append([shown, line + entry["line"] - 1, column, code, message])
+            found += self.located(shown, entry, result["diagnostics"] if result else [], "")
             if entry["name"] == "main" and result and not result["diagnostics"] \
-                    and (result["parameters"] or result["result"] not in self.target.main):
+                    and (result["parameters"] or entry["data"][5] or result["result"] not in self.target.main):
                 found.append([shown, entry["line"], entry["column"], "E0113",
                               f"`main` takes nothing and returns {' or '.join(self.target.main)}"])
+        # An instance has errors only where its generic function's own check missed one.
+        if instances:
+            results = yield [("instance", path, name, n, tuple(types)) for name, n, types in instances]
+            by_function = {tuple(function): entry for function, entry in zip(functions, entries)}
+            for (name, n, types), result in zip(instances, results):
+                found += self.located(shown, by_function[(name, n)], result["diagnostics"] if result else [],
+                                      f" (in its instance for {', '.join(types)})")
+        return found
+
+    def located(self, shown: str, entry: dict, diagnostics: list, suffix: str) -> list:
+        """A check's diagnostics, which point at tokens, as places in the file."""
+        found = []
+        for token, code, message in diagnostics:
+            line, column = units.where(self.base, entry["text"], token)
+            column = column + entry["column"] - 1 if line == 1 else column
+            found.append([shown, line + entry["line"] - 1, column, code, message + suffix])
         return found
 
     def program(self):
@@ -469,9 +578,10 @@ class Pipeline:
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
         answers = yield [*(("diagnostics", path) for path in files), *(("object", path) for path in modules),
-                         *(("functions", path) for path in modules), ("compiler",)]
+                         *(("instance object", path) for path in modules), *(("functions", path) for path in modules),
+                         ("compiler",)]
         diagnostics, answers = answers[:len(files)], answers[len(files):]
-        objects, functions, compiler = answers[:len(modules)], answers[len(modules):-1], answers[-1]
+        objects, functions, compiler = answers[:2 * len(modules)], answers[2 * len(modules):-1], answers[-1]
         mains = [self.shown(path) for path, found in zip(modules, functions) if any(name == "main" for name, _ in found)]
         if len(mains) > 1:
             return {"executable": None, "diagnostics": [["", 0, 0, "E0113", f"a program has one `main`, and this "

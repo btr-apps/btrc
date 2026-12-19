@@ -37,9 +37,13 @@ class Type:
     size: int | None = None
     include: str | None = None  # the C header that declares it
     literal_tree: tuple | None = None  # `literal` as C, with a hole for the digits
+    members: tuple[Type, ...] = ()  # for a type parameter checked on its own, every type it can be
 
     def holds(self, value: int) -> bool:
-        """Whether an integer literal fits, from the type's size and sign."""
+        """Whether an integer literal fits, from the type's size and sign. A literal fits a type
+        parameter only if it fits every type the parameter can be."""
+        if self.members:
+            return all(member.holds(value) for member in self.members)
         if "integer" not in self.categories or self.size is None:
             return False
         bits = self.size * 8
@@ -102,6 +106,14 @@ class Language:
     infix: dict[str, Syntax]
     symbols: frozenset[str]
     words: frozenset[str]  # reserved words, which never name a declaration
+
+    def parameter(self, name: str, constraint: str | None) -> Type:
+        """A type parameter as a type of its own, for checking a generic function once for every
+        type it can take: it has only the categories all of those types share."""
+        members = tuple(type for type in self.types.values()
+                        if type.name != "void" and (constraint is None or constraint in type.categories))
+        categories = frozenset.intersection(*(type.categories for type in members)) if members else frozenset()
+        return Type(name, name, name, categories=categories, literal_tree=("hole", "value"), members=members)
 
     @staticmethod
     def load(directory: Path) -> Language:
