@@ -93,6 +93,22 @@ class Incremental(unittest.TestCase):
                                           "check Hello.Geometry.sumOfSquares", "compile Hello.Geometry"])
 
 
+class Scale(unittest.TestCase):
+    def test_body_edit_looks_up_only_the_edited_modules_functions(self):
+        # Other modules are found whole, one lookup each, so their function count costs nothing.
+        lookups = {}
+        for functions in (2, 6):
+            workspace = Workspace(self)
+            shutil.rmtree(workspace.package)
+            workspace.package = write_package(workspace.root, modules=3, functions=functions)
+            self.assertEqual(workspace.build().diagnostics, [])
+            workspace.edit("Module0.btrc", "total + i * 0;", "total + i * 7;")
+            result = workspace.build()
+            self.assertEqual(result.diagnostics, [])
+            lookups[functions] = result.lookups
+        self.assertEqual(lookups[6] - lookups[2], 6 - 2)
+
+
 class Output(unittest.TestCase):
     def test_c_has_only_the_parentheses_and_headers_it_needs(self):
         workspace = Workspace(self)
@@ -183,6 +199,15 @@ class Errors(unittest.TestCase):
                 result = workspace.build()
                 self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
                 self.assertTrue(result.diagnostics[0].startswith(expected), result.diagnostics[0])
+
+    def test_a_module_found_whole_reports_its_errors_again(self):
+        workspace = Workspace(self)
+        workspace.edit("Program.btrc", "void main() {", "void main() {\n\ti32 y = z;")
+        first = workspace.build().diagnostics
+        workspace.edit("Geometry.btrc", "//! Small integer helpers.", "//! Small integer helpers, edited.")
+        result = workspace.build()
+        self.assertEqual(result.ran(), ["parse Hello.Geometry"])
+        self.assertEqual((len(first), result.diagnostics), (1, first))
 
 
 if __name__ == "__main__":

@@ -17,9 +17,9 @@ import heapq
 import queue
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
 from .store import Store
 
@@ -31,9 +31,9 @@ class Task:
     stage: str
     order: tuple  # its place among tasks of the same stage, for the queue and the trace
     label: Callable[[], str]
-    prepare: Callable[[], tuple[str, Callable[[], dict]] | None]  # its key and job, once its inputs are done
+    prepare: Callable[[], tuple[str, Callable[[], dict] | None] | None]  # its key and job, once its inputs are done
     finish: Callable[[bytes | None], None]
-    unit: Callable[[dict], bytes]
+    unit: Callable[[dict], bytes] | None  # None for a lookup: a miss finishes with None instead of running anything
     process: bool = False  # runs an outside program
     waiting: int = 0
     then: list[Task] = field(default_factory=list)
@@ -57,15 +57,18 @@ class Scheduler:
         self.jobs = jobs
         self.setup = setup  # what a worker runs first: imports and the language
         self.tasks: list[Task] = []
-        self.ready: list[Task] = []  # a heap of units nobody has started
+        self.startable: deque[Task] = deque()  # inputs done, not yet looked up
+        self.ready: list[Task] = []  # a heap of Python units nobody has started
+        self.queued = dict.fromkeys(STAGES, 0)  # how many of `ready` are in each stage
         self.lock = threading.Condition()
         self.completions: queue.SimpleQueue = queue.SimpleQueue()
+        self.outside: queue.SimpleQueue = queue.SimpleQueue()  # units that run an outside program
         self.unfinished = 0
         self.running = 0  # units queued or running
         self.workers: list[threading.Thread] = []
-        self.threads: ThreadPoolExecutor | None = None
+        self.waiters: list[threading.Thread] = []  # threads that wait on outside programs
         self.stopping = False
-        self.spent: dict[str, list[float]] = {}  # seconds per unit this build, by stage
+        self.spent = {stage: [0.0, 0] for stage in STAGES}  # seconds and units this build, by stage
         self.warmups: list[float] = []
         self.in_workers = 0  # units the workers ran
 
@@ -73,13 +76,43 @@ class Scheduler:
         """Adds a task that starts once every task in `after` is done."""
         self.tasks.append(task)
         self.unfinished += 1
-        pending = [other for other in after if not other.done]
-        task.waiting = len(pending)
-        for other in pending:
-            other.then.append(task)
-        if not pending:
-            self.start(task)
+        self.wait_for(task, after)
+        if task.waiting == 0:
+            self.startable.append(task)
         return task
+
+    def wait_for(self, task: Task, others: list[Task]) -> None:
+        """Makes a task that hasn't started wait for `others` too."""
+        for other in others:
+            if not other.done:
+                task.waiting += 1
+                other.then.append(task)
+
+    def run(self) -> None:
+        try:
+            while self.unfinished:
+                while not self.completions.empty():
+                    self.handle(*self.completions.get())
+                if self.startable:
+                    self.start(self.startable.popleft())
+                    continue
+                self.grow()
+                task = self.take(wait=False)
+                if task is not None:
+                    self.handle(*self.execute(task, direct))
+                elif self.running:
+                    self.handle(*self.completions.get())
+                else:
+                    raise RuntimeError("the build is waiting for work that can never start")
+        finally:
+            self.stop()
+
+    def steps(self) -> list[Task]:
+        """Every unit that ran or was found in the store, in the order the trace lists them."""
+        return sorted((task for task in self.tasks if not task.skipped and task.unit is not None),
+                      key=lambda task: (STAGES.index(task.stage), task.order))
+
+    # Running units
 
     def start(self, task: Task) -> None:
         prepared = task.prepare()
@@ -88,41 +121,21 @@ class Scheduler:
             return self.complete(task, None)
         task.key, make_job = prepared
         output = self.store.find(task.key)
-        if output is not None:
+        if output is not None or task.unit is None:
             return self.complete(task, output)
         task.ran, task.job = True, make_job()
         self.running += 1
         if task.process and self.jobs > 1:
-            if self.threads is None:
-                self.threads = ThreadPoolExecutor(self.jobs)
-            self.threads.submit(lambda: self.completions.put(self.execute(task, direct)))
+            self.outside.put(task)
+            if len(self.waiters) < self.jobs:
+                waiter = threading.Thread(target=self.wait_on_programs, name=f"btrc waiter {len(self.waiters) + 1}")
+                self.waiters.append(waiter)
+                waiter.start()
         else:
             with self.lock:
                 heapq.heappush(self.ready, task)
+                self.queued[task.stage] += 1
                 self.lock.notify()
-
-    def run(self) -> None:
-        try:
-            while self.unfinished:
-                while not self.completions.empty():
-                    self.handle(*self.completions.get())
-                task = self.take(wait=False)
-                if task is not None:
-                    self.handle(*self.execute(task, direct))
-                    self.grow()
-                elif self.running:
-                    self.handle(*self.completions.get())
-                elif self.unfinished:
-                    raise RuntimeError("the build is waiting for work that can never start")
-        finally:
-            self.stop()
-
-    def steps(self) -> list[Task]:
-        """Every task that ran or was found in the store, in the order the trace lists them."""
-        return sorted((task for task in self.tasks if not task.skipped),
-                      key=lambda task: (STAGES.index(task.stage), task.order))
-
-    # Running units
 
     def execute(self, task: Task, call: Callable) -> tuple:
         started = time.perf_counter()
@@ -138,7 +151,8 @@ class Scheduler:
         self.running -= 1
         if error is not None:
             raise RuntimeError(f"{task.stage} {task.label()}: {error}") from error
-        self.spent.setdefault(task.stage, []).append(seconds)
+        self.spent[task.stage][0] += seconds
+        self.spent[task.stage][1] += 1
         self.complete(task, output)
 
     def complete(self, task: Task, output: bytes | None) -> None:
@@ -150,13 +164,21 @@ class Scheduler:
         for other in task.then:
             other.waiting -= 1
             if other.waiting == 0:
-                self.start(other)
+                self.startable.append(other)
 
     def take(self, wait: bool) -> Task | None:
         with self.lock:
             while wait and not self.ready and not self.stopping:
                 self.lock.wait()
-            return heapq.heappop(self.ready) if self.ready else None
+            if not self.ready:
+                return None
+            task = heapq.heappop(self.ready)
+            self.queued[task.stage] -= 1
+            return task
+
+    def wait_on_programs(self) -> None:
+        while (task := self.outside.get()) is not None:
+            self.completions.put(self.execute(task, direct))
 
     # Workers
 
@@ -165,20 +187,21 @@ class Scheduler:
         if len(self.workers) + 1 >= self.jobs:
             return
         with self.lock:
-            queued = [task.stage for task in self.ready]
+            queued = sum(self.queued.values())
+            work = sum(count * self.cost(stage) for stage, count in self.queued.items())
         warmup = self.store.costs.get("warmup")
         if warmup is None:
-            wanted = len(queued) > 1 and not self.workers
+            wanted = queued > 1 and not self.workers
         else:
-            wanted = sum(map(self.cost, queued)) / (len(self.workers) + 1) > warmup
+            wanted = work / (len(self.workers) + 1) > warmup
         if wanted:
             worker = threading.Thread(target=self.work, name=f"btrc worker {len(self.workers) + 1}")
             self.workers.append(worker)
             worker.start()
 
     def cost(self, stage: str) -> float:
-        spent = self.spent.get(stage)
-        return sum(spent) / len(spent) if spent else self.store.costs.get(stage, 0.0)
+        seconds, count = self.spent[stage]
+        return seconds / count if count else self.store.costs.get(stage, 0.0)
 
     def work(self) -> None:
         from concurrent import interpreters
@@ -198,12 +221,12 @@ class Scheduler:
         with self.lock:
             self.stopping = True
             self.lock.notify_all()
-        for worker in self.workers:
-            worker.join()
-        if self.threads is not None:
-            self.threads.shutdown()
+        for _ in self.waiters:
+            self.outside.put(None)
+        for thread in self.workers + self.waiters:
+            thread.join()
         if self.warmups:
             self.store.costs["warmup"] = sum(self.warmups) / len(self.warmups)
         for stage in ("parse", "check"):
-            if self.spent.get(stage):
+            if self.spent[stage][1]:
                 self.store.costs[stage] = self.cost(stage)

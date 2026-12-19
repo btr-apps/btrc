@@ -59,7 +59,10 @@ def parse_file(job: dict) -> bytes:
             entry["mentions"] = mentions(tokens, declaration.body, words.words | set(words.types))
         declarations.append(entry)
     imports = [[name, *line_and_column(source, tokens.starts[token])] for name, token in file.imports]
-    return encode({"imports": imports, "declarations": declarations, "diagnostics": diagnostics})
+    # What another module's checks can read from this one: every declaration, without bodies.
+    interface = hashlib.sha256(encode([entry["data"] for entry in declarations])).hexdigest()
+    return encode({"imports": imports, "declarations": declarations, "diagnostics": diagnostics,
+                   "interface": interface})
 
 
 def mentions(tokens: Tokens, body: tuple[int, int], reserved: set[str]) -> list[str]:
@@ -124,5 +127,5 @@ def link(job: dict) -> bytes:
         return output.read_bytes()
 
 
-def encode(data: dict) -> bytes:
+def encode(data: dict | list) -> bytes:
     return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()

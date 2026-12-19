@@ -42,10 +42,14 @@ class Module:
     shown: str  # the path diagnostics show
     name: str | None = None  # known once the package file is parsed
     parsed: dict | None = None
+    digest: str = ""  # of its parse result
     parse_task: Task | None = None
     compile_task: Task | None = None
+    summary_key: str = ""  # names its checked C and diagnostics, from its parse result and what it can see
+    summary: dict | None = None  # its checked C and diagnostics, when the store had them
     failed: bool = False  # its own checks found errors
     results: list = field(default_factory=list)  # (declaration, check result) in declaration order
+    problems: list = field(default_factory=list)  # its check diagnostics: line, column, code, message
     object: bytes | None = None
 
 
@@ -138,7 +142,7 @@ class Pipeline:
                     lambda output: self.parsed(module, output), units.parse_file)
 
     def parsed(self, module: Module, output: bytes) -> None:
-        module.parsed = json.loads(output)
+        module.parsed, module.digest = json.loads(output), digest(output)
         self.report(module, module.parsed["diagnostics"])
         package = module.package
         if module is package.file:
@@ -179,13 +183,33 @@ class Pipeline:
         visible += [other for package in self.packages if package.prelude for other in package.modules]
         visible = [other for other in dict.fromkeys(visible) if other is not module]
         module.results = [None] * len(functions)
-        checks = [self.add_check(module, index, entry, visible) for index, entry in enumerate(functions)]
-        module.compile_task = self.add_compile(module, checks)
+        parses = [module.parse_task, *(other.parse_task for other in visible)]
 
-    def add_check(self, module: Module, index: int, declaration: dict, visible: list[Module]) -> Task:
-        def prepare() -> tuple[str, callable] | None:
+        def prepare() -> tuple[str, None] | None:
             if any(other.parsed["diagnostics"] for other in [module, *visible]):
                 return None  # a file it reads has errors, and checking against it would only add more
+            module.summary_key = key("module", self.identity, module.name, module.digest,
+                                     [[other.name, other.parsed["interface"]] for other in visible])
+            return module.summary_key, None
+
+        def finish(output: bytes | None) -> None:
+            if output is not None:
+                module.summary = json.loads(output)
+                return
+            checks = [self.add_check(module, index, entry, visible, parses) for index, entry in enumerate(functions)]
+            self.scheduler.wait_for(module.compile_task, checks)
+
+        # A module whose file and whose imports' declarations are as some earlier build saw them
+        # takes its C from the store in one lookup, without looking up each function.
+        summary = self.scheduler.add(Task("check", (module.package.index, str(module.path), -1), lambda: module.name,
+                                          prepare, finish, None), parses)
+        module.compile_task = self.add_compile(module, [summary])
+
+    def add_check(self, module: Module, index: int, declaration: dict, visible: list[Module],
+                  parses: list[Task]) -> Task:
+        def prepare() -> tuple[str, callable] | None:
+            if any(other.parsed["diagnostics"] for other in [module, *visible]):
+                return None
             names = {name: self.resolve(name, module, visible) for name in declaration["mentions"]}
             job = {**self.base, "module": module.name, "text": declaration["text"], "names": names}
             return key("check", self.identity, module.name, declaration["tokens"], names), lambda: job
@@ -195,13 +219,13 @@ class Pipeline:
             for token, code, message in result["diagnostics"] if result else []:
                 line, column = units.where(self.base, declaration["text"], token)
                 column = column + declaration["column"] - 1 if line == 1 else column
-                self.diagnostics.append(f"{module.shown}:{line + declaration['line'] - 1}:{column}: error {code}: {message}")
+                module.problems.append([line + declaration["line"] - 1, column, code, message])
             module.failed |= result is None or bool(result["diagnostics"])
             module.results[index] = (declaration, result)
 
         return self.scheduler.add(Task(
             "check", (module.package.index, str(module.path), index), lambda: f"{module.name}.{declaration['name']}",
-            prepare, finish, units.check_function), [module.parse_task, *(other.parse_task for other in visible)])
+            prepare, finish, units.check_function), parses)
 
     def resolve(self, name: str, module: Module, visible: list[Module]) -> list[list]:
         """What a name means in a module: its own declarations if it has any, otherwise every visible
@@ -218,7 +242,13 @@ class Pipeline:
 
     def add_compile(self, module: Module, checks: list[Task]) -> Task:
         def prepare() -> tuple[str, callable] | None:
-            c = None if module.failed else self.module_c(module)
+            if module.summary is None:
+                c = None if module.failed else self.module_c(module)
+                if module.summary_key:
+                    self.store.keep(module.summary_key, units.encode({"c": c, "diagnostics": module.problems}))
+            else:
+                c, module.problems = module.summary["c"], module.summary["diagnostics"]
+            self.report(module, module.problems)
             if c is None:
                 return None
             self.materialize(self.output / "c" / f"{module.name}.c", c.encode())
@@ -247,8 +277,8 @@ class Pipeline:
                 continue
             template = self.target.main.get(result["result"])
             if result["parameters"] or template is None:
-                self.diagnostics.append(f"{module.shown}:{declaration['line']}:{declaration['column']}: error E0113: "
-                                        f"`main` takes nothing and returns {' or '.join(self.target.main)}")
+                module.problems.append([declaration["line"], declaration["column"], "E0113",
+                                        f"`main` takes nothing and returns {' or '.join(self.target.main)}"])
                 return None
             lines += ["", render(template, {"call": f"{mangle(module.name, 'main')}()"})]
         return "\n".join(lines) + "\n"
@@ -258,7 +288,8 @@ class Pipeline:
         program = self.packages[-1]
 
         def prepare() -> tuple[str, callable] | None:
-            mains = [module for module in compiled if any(entry["name"] == "main" for entry, _ in module.results)]
+            mains = [module for module in compiled
+                     if any(entry["name"] == "main" and "text" in entry for entry in module.parsed["declarations"])]
             if len(mains) > 1:
                 self.diagnostics.append(f"error E0113: a program has one `main`, and this one has {len(mains)}: "
                                         + ", ".join(module.shown for module in mains))
