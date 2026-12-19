@@ -13,10 +13,18 @@ declarations, each function), so a body edit reaches only what reads that functi
     table()                every module, by path and by name
     module(path)           a module's name
     imports(path), declarations(path), functions(path), function(path, name, n), parsed ok(path)
-                           parts of a parse
+                           parts of a parse; a class's methods are functions named `Class.name`
     scope(path)            the modules a module sees
     healthy(path)          whether it and everything it sees parsed cleanly
-    resolve(path, name)    what a name means in a module
+    declared(path, name)   the declarations a name means in a module, as written
+    qualified(path)        a module's declarations, with each class a signature names spelled with its
+                           module, so another module reads them the same way
+    resolve(path, name)    what a name means in a module, qualified
+    class(name)            a class by its qualified name
+    classes(path)          the classes a module declares
+    class check(path, name)  a class's own C (see objects.py) and the errors in its declaration
+    classes ok(path)       whether every class a module declares is free of errors, which the C of
+                           every module that sees it needs
     check(path, name, n)   a function's C; a generic one's errors           unit: check
     module checks(path)    every check in a module, found whole in the store when the module and
                            what it sees are as some earlier build saw them
@@ -182,13 +190,22 @@ class Pipeline:
         return {"file": self.file, "files": self.files, "compiler": self.compiler_leaf, "toolchain": self.toolchain, "parse": self.parse,
                 "package": self.package_rule, "table": self.table, "module": self.module, "imports": self.imports,
                 "declarations": self.declarations, "functions": self.functions, "function": self.function,
-                "parsed ok": self.parsed_ok, "scope": self.scope, "healthy": self.healthy, "resolve": self.resolve,
+                "parsed ok": self.parsed_ok, "scope": self.scope, "healthy": self.healthy, "declared": self.declared,
+                "qualified": self.qualified, "resolve": self.resolve, "class": self.class_rule,
+                "classes": self.classes, "class check": self.class_check, "classes ok": self.classes_ok,
                 "check": self.check, "module checks": self.module_checks, "interface of": self.interface_of,
                 "generics": self.generics, "requests": self.requests,
                 "instances": self.instances, "instances in": self.instances_in, "instance": self.instance,
                 "module c": self.module_c, "instance c": self.instance_c, "object": self.object,
                 "instance object": self.instance_object, "interface": self.interface,
                 "diagnostics": self.diagnostics, "program": self.program, "build": self.build}
+
+    def package_of(self, path: str, module: str) -> str:
+        """A module's package: its name without the path of its file in the package, the way
+        package_rule names modules, so knowing it costs no lookup."""
+        root = next(root for root in self.roots if path.startswith(root + os.sep))
+        within = os.path.splitext(os.path.relpath(path, root))[0].split(os.sep)
+        return ".".join(module.split(".")[:-len(within)])
 
     def shown(self, path: str) -> str:
         """The path diagnostics show: relative to the package, or to btrc for the standard library."""
@@ -296,10 +313,10 @@ class Pipeline:
         [parsed] = yield [("parse", path)]
         if parsed is None:
             return None
-        names = {}
-        for entry in parsed.get("declarations", []):
+        names, entries = {}, [entry for entry in parsed.get("declarations", []) if "owner" not in entry]
+        for entry in entries:
             names.setdefault(entry["name"], []).append([entry["visibility"], entry["data"]])
-        signatures = [entry["signature"] for entry in parsed.get("declarations", []) if entry["visibility"] != "private"]
+        signatures = [entry["signature"] for entry in entries if entry["visibility"] != "private"]
         return {"names": names, "signatures": signatures}
 
     def functions(self, path: str):
@@ -320,7 +337,31 @@ class Pipeline:
         if n >= len(entries):
             return None
         entry = entries[n]
-        return {"tokens": entry["tokens"], "text": entry["text"], "mentions": entry["mentions"], "data": entry["data"]}
+        return {"tokens": entry["tokens"], "text": entry["text"], "mentions": entry["mentions"], "data": entry["data"],
+                "owner": entry.get("owner")}
+
+    def classes(self, path: str):
+        [parsed] = yield [("parse", path)]
+        if parsed is None or path.endswith(".btrd"):
+            return []
+        return sorted({entry["name"] for entry in parsed.get("declarations", []) if entry["kind"] == "class"})
+
+    def class_check(self, path: str, name: str):
+        """A class's own C and the errors in its declaration. It reads only the declaration, with
+        the classes it names spelled with their modules, so it holds wherever the class moves."""
+        module, qualified, healthy = yield [("module", path), ("qualified", path), ("healthy", path)]
+        found = [data for _, data in (qualified or {"names": {}})["names"].get(name, []) if data[0] == "class"]
+        if module is None or not found or not healthy:
+            return None
+        job = {**self.base, "module": module, "data": found[0]}
+        output = yield Job("check", f"{module}.{name}", units.check_class, job,
+                           key("class", self.identity, module, found[0]))
+        return json.loads(output)
+
+    def classes_ok(self, path: str):
+        [classes] = yield [("classes", path)]
+        made = yield [("class check", path, name) for name in classes]
+        return all(result is not None and not result["diagnostics"] for result in made)
 
     def parsed_ok(self, path: str):
         [parsed] = yield [("parse", path)]
@@ -346,14 +387,49 @@ class Pipeline:
         parsed = yield [("parsed ok", other) for other in [path, *scope["visible"]]]
         return all(parsed)
 
-    def resolve(self, path: str, name: str):
+    def declared(self, path: str, name: str):
         """What a name means in a module: its own declarations if it has any, otherwise every visible
         declaration of that name in its imports and the prelude. An empty answer is a value too, so
         declaring the name somewhere later reaches whatever looked it up."""
-        scope, table, own = yield [("scope", path), ("table",), ("declarations", path)]
+        return (yield from self.lookup(path, name, "declarations"))
+
+    def qualified(self, path: str):
+        """A module's declarations with each type its signatures name that means one class spelled
+        `Module.Class`. A signature is read in other modules, where the same name may mean something
+        else or nothing."""
+        [own] = yield [("declarations", path)]
+        if own is None:
+            return None
+        types = sorted({type for entries in own["names"].values() for _, data in entries
+                        for type in signature_types(data)} - self.builtin)
+        answers = yield [("declared", path, type) for type in types]
+        meaning = {type: f"{answer[0][0]}.{type}" for type, answer in zip(types, answers)
+                   if len(answer) == 1 and answer[0][1][0] == "class"}
+        if not meaning:
+            return own  # the same object, which the saved graph then holds once
+        return {"names": {name: [[visibility, qualify(data, meaning)] for visibility, data in entries]
+                          for name, entries in own["names"].items()}}
+
+    def resolve(self, path: str, name: str):
+        """What a name means in a module, with the classes its signatures name qualified."""
+        return (yield from self.lookup(path, name, "qualified"))
+
+    def class_rule(self, name: str):
+        """A class by its qualified name, as another declaration's signature spells it."""
+        module, _, short = name.rpartition(".")
+        [table] = yield [("table",)]
+        path = table["names"].get(module)
+        if path is None:
+            return None
+        [declarations] = yield [("qualified", path)]
+        found = [data for _, data in (declarations or {"names": {}})["names"].get(short, []) if data[0] == "class"]
+        return [module, found[0]] if len(found) == 1 else None
+
+    def lookup(self, path: str, name: str, source: str):
+        scope, table, own = yield [("scope", path), ("table",), (source, path)]
         if own and name in own["names"]:
             return [[table["modules"].get(path), data] for _, data in own["names"][name]]
-        others = yield [("declarations", other) for other in scope["visible"]]
+        others = yield [(source, other) for other in scope["visible"]]
         found = []
         for other, declared in zip(scope["visible"], others):
             for visibility, data in (declared or {"names": {}})["names"].get(name, []):
@@ -363,18 +439,30 @@ class Pipeline:
 
     def environment(self, path: str, function: dict):
         """Every declaration a check might read: the names its body mentions and the types in its own
-        signature, then the types in the signatures of whatever those name, until nothing new turns up."""
-        names, pending = {}, list(function["mentions"]) + signature_types(function["data"])
+        signature, then the types in the signatures of whatever those name, until nothing new turns up.
+        A qualified name is a class another declaration's signature names."""
+        names, classes, pending = {}, {}, list(function["mentions"]) + signature_types(function["data"])
         while pending:
-            batch = [name for name in dict.fromkeys(pending) if name not in names and name not in self.builtin]
+            batch = [name for name in dict.fromkeys(pending)
+                     if name not in names and name not in classes and name not in self.builtin]
             if not batch:
                 break
-            answers = yield Untracked([("resolve", path, name) for name in batch])
+            answers = yield Untracked([self.meaning(path, name) for name in batch])
             pending = []
             for name, answer in zip(batch, answers):
-                names[name] = answer
+                if "." in name:
+                    classes[name] = answer
+                    answer = [answer] if answer else []
+                else:
+                    names[name] = answer
                 pending += [type for _, data in answer for type in signature_types(data)]
-        return names
+        return names, classes
+
+    @staticmethod
+    def meaning(path: str, name: str) -> tuple:
+        """The query that says what a name a check looked up means: a qualified class, or a name in
+        the module."""
+        return ("class", name) if "." in name else ("resolve", path, name)
 
     # Checking and C
 
@@ -396,33 +484,40 @@ class Pipeline:
         return (yield from self.checked(path, module, function, label, dict(zip(parameters, types))))
 
     def checked(self, path: str, module: str, function: dict, label: str, bindings: dict | None):
-        tokens = key("check", self.identity, module, function["tokens"], bindings)
+        package = self.package_of(path, module)
+        tokens = key("check", self.identity, module, package, function["owner"], function["tokens"], bindings)
         found = self.find(tokens)
         if found is not None:
             reads = json.loads(found)
-            answers = yield [("resolve", path, read) for read in reads]
+            answers = yield [self.meaning(path, read) for read in reads]
             output = self.find(key("checked", tokens, dict(zip(reads, answers))))
             if output is not None:
                 self.engine.steps.append(("check", label, False))
                 return json.loads(output)
-        names = yield from self.environment(path, function)
-        job = {**self.base, "module": module, "text": function["text"], "names": names, "bindings": bindings}
+        names, classes = yield from self.environment(path, function)
+        job = {**self.base, "module": module, "text": function["text"], "names": names, "classes": classes,
+               "bindings": bindings, "owner": function["owner"], "package": package}
         output = yield Job("check", label, units.check_function, job, keep=False)
         result = json.loads(output)
-        answers = yield [("resolve", path, read) for read in result["reads"]]
+        answers = yield [self.meaning(path, read) for read in result["reads"]]
         self.keep(tokens, units.encode(result["reads"]))
         self.keep(key("checked", tokens, dict(zip(result["reads"], answers))), output)
         return result
 
     def generics(self, path: str):
-        """A module's generic functions, as [name, n, the hash of the declaration a call names]."""
-        [parsed] = yield [("parse", path)]
-        found, counts = [], {}
+        """A module's generic functions, as [name, n, the hash of the declaration a call names]. A
+        call names the declaration as it reads it, qualified."""
+        parsed, qualified = yield [("parse", path), ("qualified", path)]
+        found, counts, positions = [], {}, {}
         for entry in parsed.get("declarations", []) if parsed else []:
+            if "owner" in entry:  # a method, which can't be generic
+                continue
+            position = positions[entry["name"]] = positions.get(entry["name"], -1) + 1
             if "text" in entry:
                 n = counts[entry["name"]] = counts.get(entry["name"], -1) + 1
                 if entry["data"][5]:
-                    found.append([entry["name"], n, key("declaration", entry["data"])])
+                    data = qualified["names"][entry["name"]][position][1]
+                    found.append([entry["name"], n, key("declaration", data)])
         return found
 
     def module_checks(self, path: str):
@@ -489,12 +584,28 @@ class Pipeline:
         """One module's C: its headers and prototypes, the functions it calls from other C files,
         then its functions in source order. It's assembled from the checks, so it costs no checking.
         Generic functions have no C here: their instances have a C file of their own."""
-        module, functions, results = yield [("module", path), ("functions", path), ("module checks", path)]
-        if results is None or any(result is None or result["diagnostics"] for result in results):
+        module, functions, results, classes, parsed, healthy = yield [
+            ("module", path), ("functions", path), ("module checks", path), ("classes", path), ("parse", path),
+            ("healthy", path)]
+        if module is None or not healthy or not (functions or classes) or (functions and results is None) \
+                or any(result is None or result["diagnostics"] for result in results or []):
+            return None
+        [scope] = yield [("scope", path)]
+        made = yield [("class check", path, name) for name in classes]
+        sound = yield [("classes ok", other) for other in scope["visible"]]
+        if any(result is None or result["diagnostics"] for result in made) or not all(sound):
             return None
         [generics] = yield [("generics", path)]
         generic = {(name, n) for name, n, _ in generics}
-        pairs = [(name, result) for (name, n), result in zip(functions, results) if (name, n) not in generic]
+        # In source order, each class's own functions where the class is declared.
+        own, checks, pairs = dict(zip(classes, made)), iter(zip(functions, results or [])), []
+        for entry in parsed.get("declarations", []):
+            if entry["kind"] == "class" and entry["name"] in own:
+                pairs += [("", result) for result in own.pop(entry["name"])["functions"]]
+            if "text" in entry:
+                (name, n), result = next(checks)
+                if (name, n) not in generic:
+                    pairs.append((name, result))
         results = [result for _, result in pairs]
         mains = [result for name, result in pairs if name == "main"]
         if mains and (mains[0]["parameters"] or mains[0]["result"] not in self.target.main):
@@ -522,6 +633,12 @@ class Pipeline:
         headers = sorted({header for result in results for header in result["includes"]})
         lines = [c.text(self.target.banner, {"module": module})]
         lines += [c.text(self.target.include, {"header": header}) for header in headers] + [""]
+        # The classes it names, then the structs of those whose fields it reads, which need only
+        # the typedefs, since a field holds a pointer to an object.
+        typedefs = sorted({typedef for result in results for typedef in result.get("typedefs", [])})
+        lines += [*typedefs, ""] if typedefs else []
+        for structure in sorted({structure for result in results for structure in result.get("structures", [])}):
+            lines += [structure, ""]
         lines += [f"{result['prototype']};" for result in results]
         lines += sorted({need for result in results for need in result["needs"]} - {f"{r['prototype']};" for r in results})
         for result in results:
@@ -578,11 +695,25 @@ class Pipeline:
             return found
         [scope] = yield [("scope", path)]
         found += [[shown, line, column, "E0112", f"there's no module '{name}'"] for line, column, name in scope["missing"]]
+        # A class whose declaration has errors reports only those: its methods' errors would follow
+        # from them.
+        [classes] = yield [("classes", path)]
+        made = yield [("class check", path, name) for name in classes]
+        declared = {entry["name"]: entry for entry in parsed.get("declarations", []) if entry["kind"] == "class"}
+        broken = set()
+        for name, result in zip(classes, made):
+            for index, code, message in result["diagnostics"] if result else []:
+                entry = declared[name]
+                line, column = (entry["line"], entry["column"]) if index < 0 else entry["places"][index]
+                found.append([shown, line, column, code, message])
+                broken.add(name)
         functions, results, instances = yield [("functions", path), ("module checks", path), ("instances in", path)]
         if results is None:
             return found
         entries = [entry for entry in parsed["declarations"] if "text" in entry]
         for entry, result in zip(entries, results):
+            if entry.get("owner") in broken:
+                continue
             found += self.located(shown, entry, result["diagnostics"] if result else [], "")
             if entry["name"] == "main" and result and not result["diagnostics"] \
                     and (result["parameters"] or entry["data"][5] or result["result"] not in self.target.main):
@@ -666,7 +797,20 @@ def stamp_of(path: str) -> list | None:
 def signature_types(data: list) -> list[str]:
     """The type names a declaration's signature uses, its members' included, apart from its own type
     parameters."""
-    kind, _, _, _, _, type_parameters, result, parameters, members = data
+    kind, _, _, _, _, type_parameters, result, parameters, members, _ = data
     own = {name for name, _ in type_parameters}
     names = [name for name in [result, *(parameter[0] for parameter in parameters)] if name and name not in own]
     return names + [name for member in members for name in signature_types(member)]
+
+
+def qualify(data: list, meaning: dict[str, str]) -> list:
+    """A declaration's data with each type that means a class spelled with its module."""
+    kind, name, visibility, static, annotations, type_parameters, result, parameters, members, value = data
+    own = {parameter for parameter, _ in type_parameters}
+
+    def spelled(type: str | None) -> str | None:
+        return type if type is None or type in own else meaning.get(type, type)
+
+    return [kind, name, visibility, static, annotations, type_parameters, spelled(result),
+            [[spelled(type), parameter, annotations] for type, parameter, annotations in parameters],
+            [qualify(member, meaning) for member in members], value]

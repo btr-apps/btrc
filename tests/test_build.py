@@ -247,9 +247,9 @@ class Shorthands(unittest.TestCase):
 
     SWAP = '@shorthand("swap a, b")\nvoid swap<T>(@place T a, @place T b) {\n\tvar held = a;\n\ta = b;\n\tb = held;\n}\n'
 
-    def workspace(self, feature: str | None = None) -> Workspace:
-        """Hello, with one more feature file in its own copy of the language."""
-        workspace = Workspace(self)
+    def workspace(self, feature: str | None = None, corpus: str = "Hello") -> Workspace:
+        """A corpus package, with one more feature file in its own copy of the language."""
+        workspace = Workspace(self, corpus)
         if feature is not None:
             workspace.language = workspace.root / "language"
             shutil.copytree(ROOT / "language", workspace.language)
@@ -373,6 +373,100 @@ class Generics(unittest.TestCase):
                          ["Program.btrc:6:16: error E0106: no 'larger' takes (i32, i64)"])
 
 
+class Classes(unittest.TestCase):
+    """Classes, and objects counted so that each one goes when the last reference to it does."""
+
+    def test_each_object_goes_when_the_last_reference_to_it_does(self):
+        workspace = Workspace(self, "Objects")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        # A counter says its count as it goes: those `rounds` makes, as each next one replaces it in
+        # the loop's test, then the one a store replaces, the loop's variables, and last the
+        # program's own, last declared first.
+        self.assertEqual(workspace.output(result),
+                         ["3", "0", "1", "2", "2", "3", "10", "20", "30", "31", "true", "22", "3"])
+
+    def test_a_shorthand_hands_objects_on(self):
+        workspace = Shorthands.workspace(self, Shorthands.SWAP, "Objects")
+        (workspace.package / "Program.btrc").write_text(
+            "import Objects.Counters;\n\nvoid main() {\n\tCounter a = Counter(1);\n\tCounter b = Counter(2);\n"
+            "\tswap a, b;\n\tConsole.print(a.value());\n}\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["2", "1", "2"])
+
+    def test_a_class_is_named_with_its_module(self):
+        workspace = Workspace(self, "Objects")
+        (workspace.package / "Program.btrc").write_text(
+            "import Objects.Counters;\n\nclass Counter {\n}\n\nvoid main() {\n\tCounter counter = reaching(1, 3);\n}\n")
+        self.assertEqual(workspace.build().diagnostics,
+                         ["Program.btrc:7:20: error E0103: expected Objects.Program.Counter, found Objects.Counters.Counter"])
+
+    def test_a_method_is_checked_on_its_own(self):
+        workspace = Workspace(self, "Objects")
+        self.assertEqual(workspace.build().diagnostics, [])
+        workspace.edit("Counters.btrc", "\t\tself.count += self.step;", "\t\tself.count += self.step * 2;")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual([step for step in result.ran() if step.startswith("check")],
+                         ["check Objects.Counters.Counter.add"])
+
+    PRINT = "\tConsole.print(pair.swapped);"
+    ADD = "\tpublic void add() {"
+    SET = "\t\tself.left = left;\n"
+    CASES = [
+        ("Program.btrc", PRINT, "\tConsole.print(counter.count);",
+         "Program.btrc:19:24: error E0115: 'count' is private to 'Counter'"),
+        ("Program.btrc", PRINT, "\tConsole.print(counter.missing);",
+         "Program.btrc:19:24: error E0101: 'Counter' has no member 'missing'"),
+        ("Program.btrc", PRINT, "\tConsole.print(counter.step());",
+         "Program.btrc:19:24: error E0101: 'step' is a field, not a method"),
+        ("Program.btrc", PRINT, "\ti32 v = counter.value;",
+         "Program.btrc:19:18: error E0101: 'value' is a method, so it's called: value(...)"),
+        ("Program.btrc", PRINT, "\tcounter.starting(1);",
+         "Program.btrc:19:10: error E0101: 'starting' is static, so it's called on its class: Counter.starting(...)"),
+        ("Program.btrc", PRINT, "\tCounter.add();",
+         "Program.btrc:19:10: error E0101: 'add' isn't static, so it's called on an object"),
+        ("Program.btrc", PRINT, "\ti32 n = 1;\n\tn.add();", "Program.btrc:20:4: error E0101: i32 has no methods"),
+        ("Program.btrc", PRINT, "\tConsole.print(Counter.step);",
+         "Program.btrc:19:24: error E0101: 'step' is reached through an object, not through 'Counter'"),
+        ("Program.btrc", PRINT, "\tcounter = 5;",
+         "Program.btrc:19:12: error E0103: expected Objects.Counters.Counter, found a number"),
+        ("Counters.btrc", ADD, "\tpublic void reset(Counter other) {\n\t\tother = Counter(0);\n\t}\n\n" + ADD,
+         "Counters.btrc:17:3: error E0108: 'other' borrows its object from the caller, so it can't be assigned; "
+         "copy it into a variable first"),
+        ("Counters.btrc", "\t\tself.right = right;\n", "",
+         "Counters.btrc:41:2: error E0116: the constructor must set 'right'"),
+        ("Counters.btrc", SET, SET + "\t\tConsole.print(self.swapped);\n",
+         "Counters.btrc:41:17: error E0116: 'self' can't be used until the constructor sets 'right'"),
+        ("Counters.btrc", SET, SET + "\t\treturn;\n",
+         "Counters.btrc:41:3: error E0116: the constructor returns before it sets 'right'"),
+        ("Counters.btrc", "\tpublic Counter right;", "\tpublic Counter right = 5;",
+         "Counters.btrc:36:2: error E0103: 'right' holds an object, which has no value to write here; the "
+         "constructor sets it"),
+        ("Counters.btrc", "\tpublic Counter right;", "\tpublic Counter right;\n\tpublic i32 right;",
+         "Counters.btrc:37:2: error E0111: 'right' is already declared in this class"),
+        ("Counters.btrc", "\tpublic i32 step = 1;", "\tpublic i32 step = 3000000000;",
+         "Counters.btrc:6:2: error E0105: 3000000000 doesn't fit in i32"),
+        ("Counters.btrc", "\tpublic i32 step = 1;", "\tpublic Missing step;",
+         "Counters.btrc:6:2: error E0102: unknown type 'Missing'"),
+        ("Counters.btrc", "\tpublic ~Counter() {", "\tpublic ~Other() {",
+         "Counters.btrc:12:10: error E0001: a destructor is named after its class: ~Counter"),
+        ("Counters.btrc", ADD, "\tpublic static i32 total;\n\n" + ADD,
+         "Counters.btrc:16:16: error E0001: a field can't be static yet"),
+    ]
+
+    def test_errors_in_classes_name_the_place_and_the_problem(self):
+        workspace = Workspace(self, "Objects")
+        original = {name: (workspace.package / name).read_text() for name in ("Program.btrc", "Counters.btrc")}
+        for name, old, new, expected in self.CASES:
+            with self.subTest(new):
+                for each, text in original.items():
+                    (workspace.package / each).write_text(text)
+                workspace.edit(name, old, new)
+                self.assertEqual(workspace.build().diagnostics, [expected])
+
+
 class Errors(unittest.TestCase):
     CASES = [
         ("i32 y = z;", "Program.btrc:2:10: error E0101: unknown name 'z'"),
@@ -383,7 +477,7 @@ class Errors(unittest.TestCase):
         ("i32 y = ;", "Program.btrc:2:10: error E0001: expected an expression, found ';'"),
         ("Console.print(5);", "Program.btrc:2:10: error E0104:"),
         ("i32 y = cube(2);", "Program.btrc:2:10: error E0101: unknown name 'cube'"),
-        ("5 = 6;", "Program.btrc:2:2: error E0108: only a variable can be assigned to"),
+        ("5 = 6;", "Program.btrc:2:2: error E0108: only a variable or a field can be assigned to"),
         ("i32 y = 1;\n\tif (y = 2) {\n\t}", "Program.btrc:3:8: error E0103: expected bool, found void"),
         ("i32 a__b = 1;", "Program.btrc:2:6: error E0001: a name can't contain `__`"),
         ("for (i32 i = 0; i < 3; i += true) {\n\t}", "Program.btrc:2:27: error E0106: no '+=' takes (i32, bool)"),

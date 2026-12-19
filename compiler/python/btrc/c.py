@@ -18,10 +18,11 @@ A tree is nested tuples, first the kind:
     ("binary", operator, left, right)
     ("conditional", test, then, otherwise)
     ("call", name, [argument, ...])
+    ("arrow", object, field)        object->field
     ("hole", name), ("type", name)  only in templates: a value or a type to fill in
 
     ("expression", node)            node;
-    ("declare", type, name, value)  type name = value;
+    ("declare", type, name, value)  type name = value; or type name; when value is None
     ("return", node or None)
     ("if", test, then, otherwise or None)
     ("while", test, body)
@@ -196,6 +197,21 @@ class TemplateParser:
             right = self.expression(operator.precedence + (1 if operator.right else 0))
             left = ("binary", symbol, left, right)
 
+    def arguments(self) -> list:
+        """A call's arguments, from its `(`. A type alone is one too, as in `sizeof({type})`."""
+        self.expect("(")
+        arguments = []
+        while self.peek() != ("symbol", ")"):
+            if self.peek()[0] == "placeholder" and self.hole(self.peek()[1])[0] == "type" \
+                    and self.peek(1) in (("symbol", ")"), ("symbol", ",")):
+                arguments.append(("type", self.take()[1][1:-1]))
+            else:
+                arguments.append(self.expression())
+            if self.peek() != ("symbol", ")"):
+                self.expect(",")
+        self.take()
+        return arguments
+
     def prefix(self) -> tuple:
         kind, word = self.take()
         if kind == "symbol" and word == "(":
@@ -209,6 +225,8 @@ class TemplateParser:
             return inner
         if kind == "symbol" and word in self.grammar.unary:
             return ("unary", word, self.prefix())
+        if kind == "placeholder" and self.peek() == ("symbol", "(") and self.hole(word)[0] == "type":
+            return ("call", ("type", word[1:-1]), self.arguments())  # {T.store}(...): a type's function
         if kind == "placeholder":
             hole_kind, name = self.hole(word)
             if hole_kind != "value":
@@ -217,14 +235,7 @@ class TemplateParser:
         if kind == "number":
             return ("name", word)
         if kind == "word" and self.peek() == ("symbol", "("):
-            self.take()
-            arguments = []
-            while self.peek() != ("symbol", ")"):
-                arguments.append(self.expression())
-                if self.peek() != ("symbol", ")"):
-                    self.expect(",")
-            self.take()
-            return ("call", word, arguments)
+            return ("call", word, self.arguments())
         if kind == "string":
             words = [("string", word)]
             while self.peek()[0] == "string" or (self.peek()[0] == "word" and self.peek(1) != ("symbol", "(")):
@@ -252,7 +263,7 @@ class Printer:
             return self.grammar.conditional
         if kind in ("cast", "unary"):
             return self.grammar.cast if kind == "cast" else self.grammar.unary[node[1]].precedence
-        return POSTFIX if kind == "call" else PRIMARY
+        return POSTFIX if kind in ("call", "arrow") else PRIMARY
 
     def expression(self, node: tuple) -> str:
         kind = node[0]
@@ -261,7 +272,10 @@ class Printer:
         if kind == "words":
             return " ".join(self.expression(word) for word in node[1])
         if kind == "call":
-            return f"{node[1]}({', '.join(self.expression(argument) for argument in node[2])})"
+            name = node[1] if isinstance(node[1], str) else self.expression(node[1])
+            return f"{name}({', '.join(self.expression(argument) for argument in node[2])})"
+        if kind == "arrow":
+            return f"{self.operand(node[1], POSTFIX)}->{node[2]}"
         if kind == "cast":
             return f"({node[1][1]}){self.operand(node[2], self.grammar.cast)}"
         if kind == "unary":
@@ -303,7 +317,8 @@ class Printer:
         if kind == "expression":
             return f"{self.expression(node[1])};"
         if kind == "declare":
-            return f"{node[1]} {node[2]} = {self.expression(node[3])};"
+            declared = declarator(node[1], node[2])
+            return f"{declared};" if node[3] is None else f"{declared} = {self.expression(node[3])};"
         if kind == "return":
             return "return;" if node[1] is None else f"return {self.expression(node[1])};"
         if kind == "block":
@@ -320,15 +335,26 @@ class Printer:
         raise ValueError(f"no C for a {kind} statement")
 
     def flatten(self, statements: list) -> list:
-        """A block's statements, with each inner block that declares nothing opened into them."""
+        """A block's statements, with each inner block that declares nothing opened into them, and an
+        inner block that's all there is."""
         found = []
         for statement in statements:
-            if statement[0] == "block" and not any(inner[0] == "declare" for inner in statement[1]):
+            if statement[0] == "block" and (len(statements) == 1
+                                            or not any(inner[0] == "declare" for inner in statement[1])):
                 found.extend(self.flatten(statement[1]))
             else:
                 found.append(statement)
         return found
 
     def prototype(self, result: str, name: str, parameters: list[tuple[str, str]]) -> str:
-        listed = ", ".join(f"{type} {parameter}" for type, parameter in parameters)
-        return f"{result} {name}({listed or 'void'})"
+        listed = ", ".join(declarator(type, parameter) for type, parameter in parameters)
+        return f"{declarator(result, name)}({listed or 'void'})"
+
+    def structure(self, name: str, fields: list[tuple[str, str]]) -> str:
+        """A struct's definition, its fields in order."""
+        return f"struct {name} {{\n" + "".join(f"\t{declarator(type, field)};\n" for type, field in fields) + "};"
+
+
+def declarator(type: str, name: str) -> str:
+    """A type and a name, as C writes them: `int32_t x`, but `Counter *x`."""
+    return f"{type}{name}" if type.endswith("*") else f"{type} {name}"

@@ -12,6 +12,10 @@
 /// @clarify(outer, operand): an operator of the `operand` family right under one of the `outer`
 /// family gets parentheses C doesn't need, because clang's -Wall rejects it bare. An associative
 /// operator under itself, as in `a && b && c`, doesn't.
+/// @object: how an object lives in C. Its struct starts with a `count` of references, of type
+/// `countType`, named with `__` so no field can take its name. `allocate` makes one zeroed, {type}
+/// being its struct; `failed` runs when there's no memory for it; `free` ends one; `none` is the
+/// pointer to nothing.
 @reserved("auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum",
 	"extern", "false", "float", "for", "goto", "if", "inline", "int", "long", "main", "register", "restrict", "return",
 	"short", "signed", "sizeof", "static", "struct", "switch", "true", "typedef", "union", "unsigned", "void",
@@ -32,9 +36,11 @@
 @binary("&&", precedence = 11, family = "logical", associative = true)
 @binary("||", precedence = 12, family = "logical", associative = true)
 @binary("=", precedence = 14, family = "assignment", right = true)
-@unary("!", "-", "~", precedence = 2)
+@unary("!", "-", "~", "&", "*", precedence = 2)
 @cast(precedence = 2)
 @conditional(precedence = 13)
+@object(count = "references__", countType = "i64", allocate = "calloc(1, sizeof({type}))", failed = "abort()",
+	free = "free({object})", none = "NULL", include = "stdlib.h")
 @clarify("logical", "logical")
 @clarify("bitwise", "bitwise")
 @clarify("bitwise", "equality")

@@ -26,8 +26,8 @@ from .tree import NodeKind
 CODE_PIECES = frozenset({"Block", "Statement"})
 
 # Words the engine's own syntax reserves. Pattern words are added as the patterns are read.
-ENGINE_WORDS = frozenset({"class", "import", "package", "private", "public", "return", "static", "target", "type",
-                          "var"})
+ENGINE_WORDS = frozenset({"class", "import", "package", "private", "public", "return", "self", "static", "target",
+                          "type", "var"})
 
 
 class LanguageError(RuntimeError):
@@ -45,6 +45,18 @@ class Type:
     include: str | None = None  # the C header that declares it
     literal_tree: tuple | None = None  # `literal` as C, with a hole for the digits
     members: tuple[Type, ...] = ()  # for a type parameter checked on its own, every type it can be
+    declaration: Declaration | None = None  # for a class, its declaration
+    is_object: bool = False  # a class's type, which counts references
+
+    @property
+    def module(self) -> str:
+        """For a class, which is named with its module, that module."""
+        return self.name.rpartition(".")[0]
+
+    @property
+    def structure(self) -> str:
+        """For a class, its C struct, whose name starts the names of its functions."""
+        return self.name.replace(".", "_")
 
     def holds(self, value: int) -> bool:
         """Whether an integer literal fits, from the type's size and sign. A literal fits a type
@@ -92,6 +104,18 @@ class Step:
 
 
 @dataclass
+class Objects:
+    """How objects live in C, from targets.btrd's @object."""
+    count: str  # the field that counts references
+    count_type: str  # its btrc type
+    allocate: tuple  # C with a type hole, {type}
+    failed: tuple
+    free: tuple  # C with a value hole, {object}
+    none: str
+    include: str
+
+
+@dataclass
 class Target:
     """What the engine writes in C besides types and core features, from targets.btrd."""
     reserved: frozenset[str]  # names C keeps; a btrc name that is one gets a trailing underscore
@@ -101,6 +125,7 @@ class Target:
     entry: str  # the C entry point's declarator
     main: dict[str, list]  # its statements, with a hole for the call, by the result type of btrc's main
     grammar: Grammar
+    objects: Objects
 
 
 @dataclass
@@ -327,7 +352,7 @@ def read_type(declaration: Declaration) -> Type:
 
 
 def read_target(declaration: Declaration) -> Target:
-    names = ("reserved", "flags", "banner", "include", "entry", "main", "cast", "conditional")
+    names = ("reserved", "flags", "banner", "include", "entry", "main", "cast", "conditional", "object")
     found = {name: declaration.annotation(name) for name in names}
     missing = [f"@{name}" for name, annotation in found.items() if annotation is None]
     if missing:
@@ -344,5 +369,11 @@ def read_target(declaration: Declaration) -> Target:
                       found["conditional"].named["precedence"], clarify)
     main = {result: parse_template(grammar, f"targets.btrd: @main({result})", text, {"call": "value"}, "list")
             for result, text in found["main"].named.items()}
+    spelled = found["object"].named
+    objects = Objects(spelled["count"], spelled["countType"],
+                      parse_template(grammar, "targets.btrd: @object", spelled["allocate"], {"type": "type"}, False),
+                      parse_template(grammar, "targets.btrd: @object", spelled["failed"], {}, False),
+                      parse_template(grammar, "targets.btrd: @object", spelled["free"], {"object": "value"}, False),
+                      spelled["none"], spelled["include"])
     return Target(frozenset(found["reserved"].arguments), list(found["flags"].arguments), found["banner"].arguments[0],
-                  found["include"].arguments[0], found["entry"].arguments[0], main, grammar)
+                  found["include"].arguments[0], found["entry"].arguments[0], main, grammar, objects)

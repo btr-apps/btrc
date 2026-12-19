@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from . import objects
 from .checker import CheckError, FunctionChecker
 from .language import Language
 from .lexer import LexError, TokenKind, Tokens, lex, line_and_column
@@ -43,23 +44,39 @@ def parse_file(job: dict) -> bytes:
         entry = {"name": declaration.name, "kind": declaration.kind, "visibility": declaration.visibility,
                  "annotations": [annotation.name for annotation in declaration.annotations],
                  "signature": declaration.signature(), "data": declaration.data()}
-        if declaration.body is not None:
+        if declaration.kind == "class":  # where its own check reports errors in it
+            entry["line"], entry["column"] = line_and_column(source, tokens.starts[declaration.first])
+            entry["places"] = [list(line_and_column(source, tokens.starts[member.first]))
+                               for member in declaration.members]
+        bodies = [(declaration, None)] if declaration.body is not None else []
+        bodies += [(member, declaration.name) for member in declaration.members if member.body is not None]
+        members, keep = [], True
+        for function, owner in bodies:
             if job["btrd"]:
-                line, column = line_and_column(source, tokens.starts[declaration.body[0]])
+                line, column = line_and_column(source, tokens.starts[function.body[0]])
                 diagnostics.append([line, column, "E0002", "btrd files hold declarations, so a function here "
                                                            "can't have a body"])
+                keep = keep and owner is not None
                 continue
-            start, end = tokens.starts[declaration.first], tokens.ends[declaration.last]
-            entry["text"] = source[start:end]
-            entry["line"], entry["column"] = line_and_column(source, start)
+            # A method, constructor or destructor is checked on its own, as `Class.name`.
+            unit = entry if owner is None else {"name": f"{owner}.{function.name}", "kind": function.kind,
+                                                "owner": owner, "data": function.data()}
+            start, end = tokens.starts[function.first], tokens.ends[function.last]
+            unit["text"] = source[start:end]
+            unit["line"], unit["column"] = line_and_column(source, start)
             # Comments and spacing aren't tokens, so changing them leaves this hash and the check alone.
-            words_of_function = "\n".join(tokens.text(index) for index in range(declaration.first, declaration.last + 1))
-            entry["tokens"] = hashlib.sha256(words_of_function.encode()).hexdigest()
-            entry["mentions"] = mentions(tokens, declaration.body, words.words | set(words.types))
-        declarations.append(entry)
+            words_of_function = "\n".join(tokens.text(index) for index in range(function.first, function.last + 1))
+            unit["tokens"] = hashlib.sha256(words_of_function.encode()).hexdigest()
+            found = mentions(tokens, function.body, words.words | set(words.types))
+            unit["mentions"] = found if owner is None else sorted({*found, owner})
+            if owner is not None:
+                members.append(unit)
+        if keep:
+            declarations.append(entry)
+        declarations += members
     imports = [[name, *line_and_column(source, tokens.starts[token])] for name, token in file.imports]
     # What another module's checks can read from this one: every declaration, without bodies.
-    interface = hashlib.sha256(encode([entry["data"] for entry in declarations])).hexdigest()
+    interface = hashlib.sha256(encode([entry["data"] for entry in declarations if "owner" not in entry])).hexdigest()
     return encode({"imports": imports, "declarations": declarations, "diagnostics": diagnostics,
                    "interface": interface})
 
@@ -82,20 +99,29 @@ def check_function(job: dict) -> bytes:
     tokens = lex(text, words.symbols)
     checker = None
     try:
-        function = DeclarationParser(tokens).declaration()
+        function = DeclarationParser(tokens, owner=job.get("owner")).declaration()
         body = BodyParser(tokens, words, function.body[0])
         body.block()
         names = {name: [(module, Declaration.load(data)) for module, data in entries]
                  for name, entries in job["names"].items()}
-        checker = FunctionChecker(words, tokens, body.tree, function, job["module"], names, job.get("bindings"))
+        classes = {name: (found[0], Declaration.load(found[1])) for name, found in job["classes"].items() if found}
+        checker = FunctionChecker(words, tokens, body.tree, function, job["module"], names, job.get("bindings"),
+                                  classes, job["owner"], job["package"])
         prototype, definition = checker.check()
     except (ParseError, CheckError) as error:
         reads = sorted(checker.reads) if checker else []
         return encode({"diagnostics": [[error.token, getattr(error, "code", "E0001"), str(error)]], "reads": reads})
     return encode({"prototype": prototype, "definition": definition, "needs": sorted(checker.needs),
-                   "includes": sorted(checker.includes), "result": function.result,
+                   "includes": sorted(checker.includes), "typedefs": sorted(checker.typedefs),
+                   "structures": sorted(checker.structures), "result": function.result,
                    "parameters": len(function.parameters), "diagnostics": [], "reads": sorted(checker.reads),
                    "requests": sorted([*request[:3], list(request[3])] for request in checker.requests)})
+
+
+def check_class(job: dict) -> bytes:
+    """A class's own C, written from its declaration alone, and the errors in the declaration."""
+    writer = objects.Writer(language(job))
+    return encode(writer.check(job["module"], Declaration.load(job["data"])))
 
 
 def where(job: dict, text: str, token: int) -> tuple[int, int]:

@@ -19,8 +19,9 @@ class NodeKind(IntEnum):
     Feature = 4    # token: the pattern's first word or operator. data: the syntax id. children: the holes
     Name = 5
     Number = 6
-    Call = 7       # token: the function's name. data: 1 when there's a receiver (Console.print)
+    Call = 7       # token: the function's name. data: 1 when there's a receiver, its first child (Console.print)
     TypeName = 8
+    Field = 9      # token: the field's name. children: the object (counter.count)
 
 
 class Tree:

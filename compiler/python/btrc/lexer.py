@@ -22,7 +22,7 @@ class TokenKind(IntEnum):
 
 
 # The punctuation declarations need before any pattern is read.
-BASE_SYMBOLS = frozenset({"{", "}", "(", ")", "[", "]", ",", ";", ".", ":", "=", "@", "<", ">"})
+BASE_SYMBOLS = frozenset({"{", "}", "(", ")", "[", "]", ",", ";", ".", ":", "=", "@", "<", ">", "~"})
 
 # Characters that can form an operator. Brackets, commas and semicolons always stand alone.
 OPERATORS = re.compile(r"[!#$%&*+\-./:<=>?@^|~]+")

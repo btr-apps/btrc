@@ -1,0 +1,72 @@
+//! Counters, which say their count when they go.
+
+/// Counts up from a start.
+public class Counter {
+	private i32 count = 0;
+	public i32 step = 1;
+
+	public Counter(i32 start) {
+		self.count = start;
+	}
+
+	public ~Counter() {
+		Console.print(self.count);
+	}
+
+	public void add() {
+		self.count += self.step;
+	}
+
+	public i32 value() {
+		return self.count;
+	}
+
+	public Counter itself() {
+		return self;
+	}
+
+	public static Counter starting(i32 start) {
+		return Counter(start);
+	}
+}
+
+/// Two counters.
+public class Pair {
+	public Counter left;
+	public Counter right;
+	public bool swapped = false;
+
+	public Pair(Counter left, Counter right) {
+		self.left = left;
+		self.right = right;
+	}
+
+	public void swap() {
+		Counter held = self.left;
+		self.left = self.right;
+		self.right = held;
+		self.swapped = !self.swapped;
+	}
+}
+
+/// The counter that reaches `limit`, counting up from `start`.
+public Counter reaching(i32 start, i32 limit) {
+	Counter counter = Counter(start);
+	while (counter.value() <= limit) {
+		Counter seen = counter.itself();
+		if (seen.value() == limit) {
+			return seen;
+		}
+		counter.add();
+	}
+	return counter;
+}
+
+/// How many counters it takes, made one after another, to reach `limit`.
+public i32 rounds(i32 limit) {
+	i32 count = 0;
+	while (Counter(count).value() < limit) {
+		count += 1;
+	}
+	return count;
+}

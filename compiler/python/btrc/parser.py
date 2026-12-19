@@ -12,6 +12,7 @@ calls, names and numbers.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from .lexer import TokenKind, Tokens
@@ -81,7 +82,8 @@ class Parameter:
 
 @dataclass
 class Declaration:
-    kind: str  # "package", "target", "type", "class" or "function"
+    # "package", "target", "type", "class", "function", or in a class "field", "constructor" or "destructor"
+    kind: str
     name: str
     visibility: str = "package"  # "public", "package" or "private"
     static: bool = False
@@ -92,9 +94,18 @@ class Declaration:
     parameters: list[Parameter] = field(default_factory=list)
     members: list[Declaration] = field(default_factory=list)
     body: tuple[int, int] | None = None  # the tokens of the body's braces
+    value: str | None = None  # a field's starting value, a literal as written
     lowering: tuple | None = None  # a shorthand's body as (tokens, tree), once the language has read it
     first: int = 0
     last: int = 0
+
+    @cached_property
+    def constrained(self) -> tuple[tuple[int, str], ...]:
+        """Each parameter whose type is a type parameter that requires a category, by its index,
+        with the category. Read once parsed."""
+        constraints = {name: constraint for name, constraint in self.type_parameters if constraint is not None}
+        return tuple((index, constraints[parameter.type]) for index, parameter in enumerate(self.parameters)
+                     if parameter.type in constraints)
 
     def annotation(self, name: str) -> Annotation | None:
         return next((annotation for annotation in self.annotations if annotation.name == name), None)
@@ -112,6 +123,11 @@ class Declaration:
         elif self.kind == "class":
             members = "".join(f"\n\t{member.signature()}" for member in self.members)
             words.append(f"class {self.name} {{{members}\n}}")
+        elif self.kind == "field":
+            words.append(f"{self.result} {self.name}" + (f" = {self.value};" if self.value is not None else ";"))
+        elif self.kind in ("constructor", "destructor"):
+            parameters = ", ".join(parameter.text() for parameter in self.parameters)
+            words.append(f"{'~' if self.kind == 'destructor' else ''}{self.result}({parameters});")
         else:
             generics = ""
             if self.type_parameters:
@@ -126,16 +142,16 @@ class Declaration:
         return [self.kind, self.name, self.visibility, self.static, annotation_data(self.annotations),
                 self.type_parameters, self.result,
                 [[parameter.type, parameter.name, annotation_data(parameter.annotations)] for parameter in self.parameters],
-                [member.data() for member in self.members]]
+                [member.data() for member in self.members], self.value]
 
     @staticmethod
     def load(data: list) -> Declaration:
-        kind, name, visibility, static, annotations, type_parameters, result, parameters, members = data
+        kind, name, visibility, static, annotations, type_parameters, result, parameters, members, value = data
         return Declaration(kind, name, visibility, static, [Annotation(*annotation) for annotation in annotations],
                            [tuple(parameter) for parameter in type_parameters], result, 0,
                            [Parameter(type, name, 0, [Annotation(*annotation) for annotation in parameter_annotations])
                             for type, name, parameter_annotations in parameters],
-                           [Declaration.load(member) for member in members])
+                           [Declaration.load(member) for member in members], value=value)
 
 
 def annotation_data(annotations: list[Annotation]) -> list:
@@ -188,6 +204,10 @@ class Parser:
 
 
 class DeclarationParser(Parser):
+    def __init__(self, tokens: Tokens, at: int = 0, owner: str | None = None):
+        super().__init__(tokens, at)
+        self.owner = owner  # the class whose members are being read
+
     def file(self) -> SourceFile:
         imports = []
         while self.peek() == "import":
@@ -219,13 +239,17 @@ class DeclarationParser(Parser):
             self.advance()
             declaration = Declaration(word, self.dotted() if word == "package" else self.tokens.text(self.name()))
             self.expect(";")
-        elif word == "class":
+        elif word == "class" and self.owner is None:
             self.advance()
             declaration = Declaration("class", self.tokens.text(self.name()))
+            self.owner = declaration.name
             self.expect("{")
             while self.peek() != "}" and self.kind() != TokenKind.End:
                 declaration.members.append(self.declaration())
             self.expect("}")
+            self.owner = None
+        elif self.owner is not None:
+            declaration = self.member(static)
         else:
             declaration = self.function()
         declaration.visibility = visibility
@@ -233,6 +257,38 @@ class DeclarationParser(Parser):
         declaration.annotations = annotations
         declaration.first = first
         declaration.last = self.at - 1
+        return declaration
+
+    def member(self, static: bool) -> Declaration:
+        """A class member: a field, a method, the constructor (named after the class) or the
+        destructor (`~` and the class's name)."""
+        if self.peek() == "~" or (self.peek() == self.owner and self.peek(1) == "("):
+            kind = "destructor" if self.accept("~") else "constructor"
+            token = self.name()
+            if self.tokens.text(token) != self.owner:
+                raise ParseError(token, f"a destructor is named after its class: ~{self.owner}")
+            if static:
+                raise ParseError(token, f"a {kind} can't be static")
+            declaration = Declaration(kind, ("~" if kind == "destructor" else "") + self.owner, result=self.owner,
+                                      result_token=token)
+            self.parameters(declaration)
+            if kind == "destructor" and declaration.parameters:
+                raise ParseError(token, "a destructor takes no parameters")
+            declaration.body = self.skip_body()
+            return declaration
+        if self.peek(2) == "(" or self.peek(2) == "<":
+            return self.function()
+        result = self.name()
+        declaration = Declaration("field", self.tokens.text(self.name()), result=self.tokens.text(result),
+                                  result_token=result)
+        if static:
+            raise ParseError(result, "a field can't be static yet")
+        if self.accept("="):
+            if self.kind() not in (TokenKind.Number, TokenKind.Name) and self.peek() != "-":
+                raise ParseError(self.at, f"a field starts as a number, `true` or `false`, found {self.describe()}")
+            negative = self.accept("-")
+            declaration.value = ("-" if negative else "") + self.tokens.text(self.advance())
+        self.expect(";")
         return declaration
 
     def function(self) -> Declaration:
@@ -247,6 +303,14 @@ class DeclarationParser(Parser):
                 if self.accept(">"):
                     break
                 self.expect(",")
+        self.parameters(declaration)
+        if self.peek() == "{":
+            declaration.body = self.skip_body()
+        else:
+            self.expect(";")
+        return declaration
+
+    def parameters(self, declaration: Declaration) -> None:
         self.expect("(")
         if not self.accept(")"):
             while True:
@@ -259,11 +323,6 @@ class DeclarationParser(Parser):
                 if self.accept(")"):
                     break
                 self.expect(",")
-        if self.peek() == "{":
-            declaration.body = self.skip_body()
-        else:
-            self.expect(";")
-        return declaration
 
     def skip_body(self) -> tuple[int, int]:
         """Finds the end of a body by counting braces, without parsing what's inside."""
@@ -357,6 +416,8 @@ class BodyParser(Parser):
 
     def variable(self, first: int) -> None:
         name = self.name()
+        if self.tokens.text(name) in self.language.words:
+            raise ParseError(name, f"'{self.tokens.text(name)}' is a reserved word, so it can't name a variable")
         self.expect("=")
         self.expression()
         self.tree.add(NodeKind.Variable, name, first)
@@ -407,6 +468,7 @@ class BodyParser(Parser):
             self.advance()
             self.expression()
             self.expect(")")
+            self.members(first)
             return
         syntax = self.language.prefix.get(word) if kind in (TokenKind.Symbol, TokenKind.Name) else None
         if syntax is not None:
@@ -415,20 +477,26 @@ class BodyParser(Parser):
                 self.expression(syntax.precedence)
             self.tree.add(NodeKind.Feature, token, first, syntax.id)
             return
-        if kind != TokenKind.Name:
-            raise ParseError(self.at, f"expected an expression, found {self.describe()}")
-        if self.peek(1) == "(":
+        if kind == TokenKind.Name and self.peek(1) == "(":
             token = self.advance()
             self.arguments()
             self.tree.add(NodeKind.Call, token, first)
-        elif self.peek(1) == "." and self.kind(2) == TokenKind.Name and self.peek(3) == "(":
+        elif kind == TokenKind.Name:
             self.tree.add(NodeKind.Name, self.advance())
-            self.advance()
-            token = self.advance()
-            self.arguments()
-            self.tree.add(NodeKind.Call, token, first, 1)
         else:
-            self.tree.add(NodeKind.Name, self.advance())
+            raise ParseError(self.at, f"expected an expression, found {self.describe()}")
+        self.members(first)
+
+    def members(self, first: int) -> None:
+        """`.field` and `.method(arguments)` after an operand, as many as follow."""
+        while self.peek() == "." and self.kind() == TokenKind.Symbol:
+            self.advance()
+            token = self.name()
+            if self.peek() == "(":
+                self.arguments()
+                self.tree.add(NodeKind.Call, token, first, 1)
+            else:
+                self.tree.add(NodeKind.Field, token, first)
 
     def arguments(self) -> None:
         self.expect("(")
