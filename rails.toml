@@ -38,6 +38,9 @@ files = ["language/targets.btrd"]
 extensions = [".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".java", ".kt", ".swift", ".rs", ".go", ".js", ".ts",
     ".s", ".asm", ".wgsl", ".hlsl", ".glsl", ".metal", ".cu", ".sh"]
 
+[rules]              # AGENTS.md is the one rules file: any of these would hide it from a harness or split it
+others = ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "GEMINI.md", ".agents/rules"]
+
 [speed]              # tests/benchmark.py --rails, on this machine with nothing else running
 machine = "Apple M1 Max"
 modules = 40         # the workload: this many modules

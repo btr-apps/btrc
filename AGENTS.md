@@ -4,7 +4,9 @@ The btrc compiler, built as a compiler of compilers. Python holds a few generic 
 language and every target are data in `language/`. btrcpy is the Python engine. btrcc, the same
 engine written in btrc, comes later and must emit the same bytes.
 
-Read this file before any change. The numbers are in `rails.toml`.
+Read this file before any change. The numbers are in `rails.toml`. This is the only rules file
+here, so every harness reads the same thing. Don't add a CLAUDE.md or GEMINI.md: Claude Code
+stops reading this file when a CLAUDE.md sits beside it.
 
 ## The law
 

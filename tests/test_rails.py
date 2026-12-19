@@ -107,6 +107,7 @@ def standing() -> dict[str, tuple[int, int, list[str]]]:
         if path.suffix in (".btrd", ".btrc") and name not in TARGET_TEXT["files"]:
             found["target_text"] += [f"{name}:{number}: {line.strip()}" for number, line in enumerate(lines, 1)
                                      for _ in target_text.findall(line)]
+    found["rules"] = [name for name in RAILS["rules"]["others"] if (ROOT / name).exists()]
     quoted = " ".join(re.findall(r"`([^`\n]+)`", (ROOT / "AGENTS.md").read_text()))
     for name in re.findall(r"[\w./-]+", quoted):
         looks_like_a_path = ("/" in name or "." in name.strip(".")) and not name.startswith(("-", ".", "/"))
@@ -114,8 +115,8 @@ def standing() -> dict[str, tuple[int, int, list[str]]]:
             found["paths"].append(f"AGENTS.md names {name}, which doesn't exist")
     rails = {"lines": (sum(sizes.values()), SIZE["lines"], [f"{name}: {size}" for name, size in sizes.items()])}
     rails |= {f"file {name}": (size, SIZE["file"], []) for name, size in sizes.items()}
-    for name in ("width", "packed", "words", "imports", "reflection", "target_text", "native", "source", "paths"):
-        rails[name] = (len(found[name]), 0, found[name])
+    counted = ("width", "packed", "words", "imports", "reflection", "target_text", "native", "source", "rules", "paths")
+    rails |= {name: (len(found[name]), 0, found[name]) for name in counted}
     return rails
 
 
