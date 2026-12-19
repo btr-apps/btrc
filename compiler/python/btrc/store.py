@@ -74,16 +74,17 @@ class Store:
         entry = json.dumps({"package": package, "graph": graph}).encode()
         self.write(self.root / "live" / f"{key(package)}.json", entry, replace=True)
 
-    def sweep(self, keep_seconds: float) -> int:
+    def sweep(self, keep_seconds: float, using: set[str]) -> int:
         """Deletes actions that no package's build graph uses and that are older than `keep_seconds`,
-        then the blobs nothing points to. It runs at most once per `keep_seconds` and returns how many
-        entries it deleted. Packages not built within that time stop protecting their actions."""
+        then the blobs nothing points to. `using` holds the actions of the package being built,
+        which are kept whatever their age. It runs at most once per `keep_seconds` and returns how
+        many entries it deleted. Other packages not built within that time stop protecting theirs."""
         now = time.time_ns()
         age = int(keep_seconds * 1e9)
         if now - self.swept < age:
             return 0
         self.swept, cutoff = now, now - age
-        live = set(self.used)
+        live = self.used | using
         for path in (self.root / "live").glob("*.json"):
             entry = read_json(path)
             if entry is None or path.stat().st_mtime_ns < cutoff:

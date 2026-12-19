@@ -181,6 +181,17 @@ class Cache(unittest.TestCase):
                                                    "compile Hello.Geometry", "link Hello"])
 
 
+    def test_sweep_keeps_everything_the_last_build_uses(self):
+        workspace = Workspace(self)
+        workspace.build()
+        workspace.edit("Geometry.btrc", "return x * x;", "return x * x * 1;")
+        workspace.build(keep_days=0)
+        checkout = workspace.root / "checkout" / "Hello"
+        shutil.copytree(workspace.package, checkout, ignore=shutil.ignore_patterns("build"))
+        result = build(checkout, workspace.store, language=workspace.language)
+        self.assertEqual((result.ran(), result.diagnostics), ([], []))
+
+
 class Parallel(unittest.TestCase):
     def test_any_job_count_gives_the_same_c(self):
         serial, parallel = Workspace(self), Workspace(self)

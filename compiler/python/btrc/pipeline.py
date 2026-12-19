@@ -18,6 +18,8 @@ declarations, each function), so a body edit reaches only what reads that functi
     healthy(path)          whether it and everything it sees parsed cleanly
     resolve(path, name)    what a name means in a module
     check(path, name, n)   a function's C; a generic one's errors           unit: check
+    module checks(path)    every check in a module, found whole in the store when the module and
+                           what it sees are as some earlier build saw them
     generics(path)         a module's generic functions
     requests(path)         the instances of generic functions its checks call
     instances()            every instance the program needs: the requests, and theirs in turn
@@ -172,7 +174,7 @@ class Pipeline:
             "steps": [(step.stage, step.unit) for step in steps], "diagnostics": value["diagnostics"],
             "executable": value["executable"]})
         self.store.save_live(self.package, graph)
-        self.store.sweep(self.keep_seconds)
+        self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
 
     # Helpers for rules
 
@@ -181,7 +183,8 @@ class Pipeline:
                 "package": self.package_rule, "table": self.table, "module": self.module, "imports": self.imports,
                 "declarations": self.declarations, "functions": self.functions, "function": self.function,
                 "parsed ok": self.parsed_ok, "scope": self.scope, "healthy": self.healthy, "resolve": self.resolve,
-                "check": self.check, "generics": self.generics, "requests": self.requests,
+                "check": self.check, "module checks": self.module_checks, "interface of": self.interface_of,
+                "generics": self.generics, "requests": self.requests,
                 "instances": self.instances, "instances in": self.instances_in, "instance": self.instance,
                 "module c": self.module_c, "instance c": self.instance_c, "object": self.object,
                 "instance object": self.instance_object, "interface": self.interface,
@@ -383,7 +386,9 @@ class Pipeline:
 
     def instance(self, path: str, name: str, n: int, types: tuple):
         """A generic function checked for one set of types, once its own check found no errors."""
-        function, module, own = yield [("function", path, name, n), ("module", path), ("check", path, name, n)]
+        function, module, functions, checks = yield [("function", path, name, n), ("module", path),
+                                                     ("functions", path), ("module checks", path)]
+        own = checks[functions.index([name, n])] if checks and [name, n] in functions else None
         if function is None or own is None or own["diagnostics"]:
             return None
         parameters = [parameter for parameter, _ in function["data"][5]]
@@ -420,11 +425,34 @@ class Pipeline:
                     found.append([entry["name"], n, key("declaration", entry["data"])])
         return found
 
-    def requests(self, path: str):
-        functions, healthy = yield [("functions", path), ("healthy", path)]
-        if not functions or not healthy:
-            return []
+    def module_checks(self, path: str):
+        """A module's checks, in source order. The store keeps them together under the module's
+        declarations, each function's tokens and what the module sees, so a checkout no build has
+        seen finds each unchanged module in one lookup rather than two per function."""
+        module, functions, healthy, scope, parsed = yield [("module", path), ("functions", path), ("healthy", path),
+                                                           ("scope", path), ("parse", path)]
+        if module is None or not functions or not healthy:
+            return None
+        answers = yield [*(("interface of", other) for other in scope["visible"]),
+                         *(("module", other) for other in scope["visible"])]
+        visible = sorted(zip(answers[len(scope["visible"]):], answers[:len(scope["visible"])]))
+        tokens = [entry["tokens"] for entry in parsed["declarations"] if "text" in entry]
+        summary = key("module", self.identity, module, parsed["interface"], tokens, visible)
+        found = self.find(summary)
+        if found is not None:
+            return json.loads(found)
         results = yield [("check", path, name, n) for name, n in functions]
+        self.keep(summary, units.encode(results))
+        return results
+
+    def interface_of(self, path: str):
+        [parsed] = yield [("parse", path)]
+        return parsed and parsed.get("interface")
+
+    def requests(self, path: str):
+        [results] = yield [("module checks", path)]
+        if results is None:
+            return []
         return sorted({json.dumps(request) for result in results if result for request in result.get("requests", [])})
 
     def instances(self):
@@ -461,11 +489,8 @@ class Pipeline:
         """One module's C: its headers and prototypes, the functions it calls from other C files,
         then its functions in source order. It's assembled from the checks, so it costs no checking.
         Generic functions have no C here: their instances have a C file of their own."""
-        module, functions, healthy = yield [("module", path), ("functions", path), ("healthy", path)]
-        if module is None or not functions or not healthy:
-            return None
-        results = yield [("check", path, name, n) for name, n in functions]
-        if any(result is None or result["diagnostics"] for result in results):
+        module, functions, results = yield [("module", path), ("functions", path), ("module checks", path)]
+        if results is None or any(result is None or result["diagnostics"] for result in results):
             return None
         [generics] = yield [("generics", path)]
         generic = {(name, n) for name, n, _ in generics}
@@ -527,6 +552,7 @@ class Pipeline:
                "command": tools and tools["compile"]}
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
                            key("compile", self.identity, compiler, digest(made["c"].encode())), process=True)
+        # Objects live in the package's build directory, where no sweep of the store can reach them.
         location = os.path.join(self.output, directory, f"{made['label'].split()[0]}.o")
         self.write(location, output)
         return {"digest": digest(output), "path": location, "main": made["main"], "shown": made["shown"]}
@@ -552,11 +578,9 @@ class Pipeline:
             return found
         [scope] = yield [("scope", path)]
         found += [[shown, line, column, "E0112", f"there's no module '{name}'"] for line, column, name in scope["missing"]]
-        functions, healthy = yield [("functions", path), ("healthy", path)]
-        if not functions or not healthy:
+        functions, results, instances = yield [("functions", path), ("module checks", path), ("instances in", path)]
+        if results is None:
             return found
-        answers = yield [*(("check", path, name, n) for name, n in functions), ("instances in", path)]
-        results, instances = answers[:-1], answers[-1]
         entries = [entry for entry in parsed["declarations"] if "text" in entry]
         for entry, result in zip(entries, results):
             found += self.located(shown, entry, result["diagnostics"] if result else [], "")
