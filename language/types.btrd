@@ -1,0 +1,18 @@
+//! Built-in types. Each one says what it is in C, and the engine knows nothing else about them.
+//! A bare annotation is a category that a generic feature can require, as in `T : integer`.
+
+/// True or false.
+@c("bool")
+type bool;
+
+/// A 32-bit signed integer.
+@integer @signed @size(4) @c("int32_t", math = "uint32_t", literal = "{value}")
+type i32;
+
+/// A 64-bit signed integer.
+@integer @signed @size(8) @c("int64_t", math = "uint64_t", literal = "INT64_C({value})")
+type i64;
+
+/// No value.
+@c("void")
+type void;

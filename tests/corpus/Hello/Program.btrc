@@ -1,0 +1,13 @@
+//! Prints a few numbers.
+
+import Hello.Geometry;
+
+void main() {
+	Console.print(sumOfSquares(10));
+	i64 big = 3000000000;
+	if (big > 2147483647) {
+		Console.print(big);
+	}
+	i32 largest = 2147483647;
+	Console.print(largest + 1);
+}
