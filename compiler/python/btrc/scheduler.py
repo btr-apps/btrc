@@ -21,7 +21,7 @@ from collections.abc import Callable
 
 from .store import Store
 
-STAGES = ("parse", "check", "compile", "link")
+STAGES = ("parse", "check", "probe", "compile", "link")
 
 
 class Job:

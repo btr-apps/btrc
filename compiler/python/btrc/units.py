@@ -1,4 +1,5 @@
-"""The build's units of work.
+"""The build's units of work that run in Python: parse a file, check a function. The ones that
+run the C toolchain are in toolchain.py.
 
 Each unit takes a dict of plain data and returns bytes, so it can run on any thread or in a
 subinterpreter, and its result can be kept under the hash of its inputs.
@@ -8,8 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
-import tempfile
 from pathlib import Path
 
 from .checker import CheckError, FunctionChecker
@@ -102,28 +101,6 @@ def check_function(job: dict) -> bytes:
 def where(job: dict, text: str, token: int) -> tuple[int, int]:
     """The line and column of a token in a function's text."""
     return line_and_column(text, lex(text, language(job).symbols).starts[token])
-
-
-def compile_c(job: dict) -> bytes:
-    """Runs the C compiler on one module's C, read from standard input, and returns the object file."""
-    with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
-        output = Path(directory) / "module.o"
-        command = [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", str(output)]
-        process = subprocess.run(command, input=job["c"], capture_output=True, text=True, timeout=120)
-        if process.returncode != 0:
-            raise RuntimeError(f"the C compiler rejected {job['module']}:\n{process.stderr}")
-        return output.read_bytes()
-
-
-def link(job: dict) -> bytes:
-    """Links the object files at `objects` into an executable and returns its bytes."""
-    with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
-        output = Path(directory) / "program"
-        process = subprocess.run([job["cc"], *job["objects"], "-o", str(output)],
-                                 capture_output=True, text=True, timeout=120)
-        if process.returncode != 0:
-            raise RuntimeError(f"the linker failed:\n{process.stderr}")
-        return output.read_bytes()
 
 
 def encode(data: dict | list) -> bytes:

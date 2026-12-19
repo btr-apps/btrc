@@ -11,7 +11,8 @@ its parser from the patterns, and checks and emits code by following them.
     language.py   reads types.btrd, core.btrd and targets.btrd
     checker.py    type checks one function, or one instance of a generic one, and builds its C as a tree
     c.py          C templates as trees, and the printer that writes them with only the parentheses needed
-    units.py      the units of work: parse a file, check a function, compile a module, link
+    units.py      the units of work in Python: parse a file, check a function
+    toolchain.py  runs the C compiler and linker directly, once a probe shows that gives the same bytes
     store.py      the content-addressed cache, shared by every package and branch
     scheduler.py  runs units on this thread and on workers it starts when they pay off
     queries.py    the build as queries over a saved graph, so a build reruns only what an edit reaches

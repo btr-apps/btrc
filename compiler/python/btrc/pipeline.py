@@ -7,6 +7,7 @@ declarations, each function), so a body edit reaches only what reads that functi
     file(path)             a source file's SHA-256                          leaf
     files(root)            a package's source files                         leaf
     compiler()             the C compiler's identity                        leaf
+    toolchain()            how to run the compiler and linker directly      unit: probe
     parse(path)            declarations, and each function's tokens         unit: parse
     package(root)          its name, whether it's the prelude, its modules
     table()                every module, by path and by name
@@ -44,7 +45,7 @@ import os
 import time
 from pathlib import Path
 
-from . import c, units
+from . import c, toolchain, units
 from .build import ENGINE, ROOT, Inputs, Result, Step, write_record
 from .checker import mangle
 from .queries import Engine, Untracked
@@ -176,7 +177,7 @@ class Pipeline:
     # Helpers for rules
 
     def rules(self) -> dict:
-        return {"file": self.file, "files": self.files, "compiler": self.compiler_leaf, "parse": self.parse,
+        return {"file": self.file, "files": self.files, "compiler": self.compiler_leaf, "toolchain": self.toolchain, "parse": self.parse,
                 "package": self.package_rule, "table": self.table, "module": self.module, "imports": self.imports,
                 "declarations": self.declarations, "functions": self.functions, "function": self.function,
                 "parsed ok": self.parsed_ok, "scope": self.scope, "healthy": self.healthy, "resolve": self.resolve,
@@ -508,12 +509,21 @@ class Pipeline:
     def instance_object(self, path: str):
         return (yield from self.compile(("instance c", path), os.path.join("objects", "instances")))
 
+    def toolchain(self):
+        [compiler] = yield [("compiler",)]
+        job = {"cc": self.inputs.cc, "flags": self.target.flags}
+        output = yield Job("probe", "cc", toolchain.probe, job, key("toolchain", self.identity, compiler, self.target.flags),
+                           process=True)
+        return json.loads(output)
+
     def compile(self, source: tuple, directory: str):
-        made, compiler = yield [source, ("compiler",)]
+        made, compiler, tools = yield [source, ("compiler",), ("toolchain",)]
         if made is None:
             return None
-        job = {"module": made["label"], "c": made["c"], "cc": self.inputs.cc, "flags": self.target.flags}
-        output = yield Job("compile", made["label"], units.compile_c, job,
+        job = {"module": made["label"], "c": made["c"], "cc": self.inputs.cc, "flags": self.target.flags,
+               "command": tools["compile"]}
+        # The object doesn't depend on how the compiler was run: the probe checked that.
+        output = yield Job("compile", made["label"], toolchain.compile_c, job,
                            key("compile", self.identity, compiler, digest(made["c"].encode())), process=True)
         location = os.path.join(self.output, directory, f"{made['label'].split()[0]}.o")
         self.write(location, output)
@@ -590,8 +600,9 @@ class Pipeline:
             return {"executable": None, "diagnostics": []}
         objects = [found for found in objects if found]
         name = packages[-1]["name"]
-        job = {"cc": self.inputs.cc, "objects": [found["path"] for found in objects]}
-        output = yield Job("link", name, units.link, job,
+        [tools] = yield [("toolchain",)]
+        job = {"cc": self.inputs.cc, "objects": [found["path"] for found in objects], "command": tools["link"]}
+        output = yield Job("link", name, toolchain.link, job,
                            key("link", self.identity, compiler, [found["digest"] for found in objects]), process=True)
         location = os.path.join(self.output, name)
         self.write(location, output, executable=True)
