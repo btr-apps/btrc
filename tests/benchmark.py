@@ -1,7 +1,11 @@
 """Builds a generated package and prints how long each kind of build takes.
 
-From the repository root:
+From the repository root, with nothing else running:
     nix develop -c python3 tests/benchmark.py --modules 40 --functions 25 --jobs 1 4 10
+    nix develop -c python3 tests/benchmark.py --rails
+
+--rails runs the workload rails.toml names, prints it against the [speed] limits with the machine's
+load, and fails past a limit.
 
 Each function loops, does wrapping arithmetic and calls the function before it, and the first
 function of each module calls into the module before, so checks read other modules' declarations
@@ -9,11 +13,11 @@ the way real code does. The workload's size is an input, never a constant here.
 """
 
 import argparse
-import shutil
+import os
 import statistics
 import sys
 import tempfile
-import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,31 +54,68 @@ def timed(package: Path, store: Path, jobs: int):
     return result
 
 
+def measure(modules: int, functions: int, jobs: int, repeat: int) -> dict[str, list]:
+    """Builds the workload `repeat` times, each from nothing: a first build, a build that changes
+    nothing, and a build after one function body changes."""
+    runs = {"cold": [], "no-op": [], "body edit": []}
+    for _ in range(repeat):
+        with tempfile.TemporaryDirectory(prefix="btrc-bench-") as directory:
+            package = write_package(Path(directory), modules, functions)
+            store = Path(directory) / "store"
+            runs["cold"].append(timed(package, store, jobs))
+            runs["no-op"].append(timed(package, store, jobs))
+            path = package / "Module0.btrc"
+            path.write_text(path.read_text().replace("total + i * 0;", "total + i * 7;", 1))
+            runs["body edit"].append(timed(package, store, jobs))
+    return runs
+
+
+def milliseconds(results: list) -> float:
+    return statistics.median(result.seconds for result in results) * 1000
+
+
+def best(results: list) -> float:
+    """The fastest run in milliseconds: what the build costs once the machine's other work is out of
+    the way, which is what a limit is about."""
+    return min(result.seconds for result in results) * 1000
+
+
+def rails(repeat: int) -> int:
+    """Prints the workload rails.toml names against its [speed] limits. Returns how many it is past."""
+    speed = tomllib.loads((ROOT / "rails.toml").read_text())["speed"]
+    one = measure(speed["modules"], speed["functions"], 1, repeat)
+    many = measure(speed["modules"], speed["functions"], speed["jobs"], repeat)
+    cold = best(many["cold"])
+    rows = [("no-op", best(many["no-op"]), "ms", speed["noop_ms"]),
+            ("body edit", best(many["body edit"]), "ms", speed["edit_ms"]),
+            ("cold", cold, "ms", speed["cold_ms"]),
+            ("speedup", best(one["cold"]) / cold, "x", speed["speedup"])]
+    print(f"{speed['modules']} modules of {speed['functions']} functions, {speed['jobs']} jobs, best of {repeat}. "
+          f"Limits are for {speed['machine']}. Load: {os.getloadavg()[0]:.1f}")
+    past = 0
+    for name, now, unit, limit in rows:
+        broken = now < limit if name == "speedup" else now > limit
+        past += broken
+        print(f"{name:<10}{now:9.1f} {unit:<3} limit {limit:<7}{'PAST THE LIMIT' if broken else ''}")
+    return past
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--modules", type=int, required=True)
-    parser.add_argument("--functions", type=int, required=True, help="functions per module")
-    parser.add_argument("--jobs", type=int, nargs="+", required=True)
-    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--rails", action="store_true", help="run rails.toml's workload against its limits")
+    parser.add_argument("--modules", type=int)
+    parser.add_argument("--functions", type=int, help="functions per module")
+    parser.add_argument("--jobs", type=int, nargs="+")
+    parser.add_argument("--repeat", type=int, help="builds of each kind: 3, or 5 with --rails")
     options = parser.parse_args()
+    if options.rails:
+        sys.exit(1 if rails(options.repeat or 5) else 0)
+    if not (options.modules and options.functions and options.jobs):
+        parser.error("give --modules, --functions and --jobs, or --rails")
     for jobs in options.jobs:
-        cold, noop, edit = [], [], []
-        for _ in range(options.repeat):
-            with tempfile.TemporaryDirectory(prefix="btrc-bench-") as directory:
-                package = write_package(Path(directory), options.modules, options.functions)
-                store = Path(directory) / "store"
-                result = timed(package, store, jobs)
-                cold.append(result)
-                noop.append(timed(package, store, jobs))
-                path = package / "Module0.btrc"
-                path.write_text(path.read_text().replace("total + i * 0;", "total + i * 7;", 1))
-                edit.append(timed(package, store, jobs))
-        report = lambda name, results: print(
-            f"jobs={jobs:<3} {name:<9} {statistics.median(r.seconds for r in results) * 1000:8.1f} ms  "
-            f"{len(results[0].ran()):5} ran  {getattr(results[0], 'in_workers', 0):5} in workers")
-        report("cold", cold)
-        report("no-op", noop)
-        report("body edit", edit)
+        for name, results in measure(options.modules, options.functions, jobs, options.repeat or 3).items():
+            print(f"jobs={jobs:<3} {name:<9} {milliseconds(results):8.1f} ms  "
+                  f"{len(results[0].ran()):5} ran  {results[0].in_workers:5} in workers")
 
 
 if __name__ == "__main__":

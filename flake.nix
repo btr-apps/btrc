@@ -17,6 +17,11 @@
         root = ./.;
         fileset = lib.fileset.unions [ ./compiler ./language ./stdlib ./tests ];
       };
+      # What the tests read besides: the limits they enforce, and the rules whose paths they check.
+      checked = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [ ./compiler ./language ./stdlib ./tests ./rails.toml ./AGENTS.md ];
+      };
     in {
       packages = each (pkgs: rec {
         # The engine with its bytecode compiled ahead, checked by hash rather than by the store's
@@ -42,7 +47,7 @@
         tests = pkgs.runCommand "btrc-next-tests" {
           nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc ];
         } ''
-          cp -r ${source} work
+          cp -r ${checked} work
           chmod -R u+w work
           cd work
           python3 -B -m unittest discover -s tests
