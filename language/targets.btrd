@@ -6,7 +6,12 @@
 /// @flags: what the C compiler is given for every file.
 /// @banner: the comment that opens every C file.
 /// @include: one header line. A file includes the headers of the types and declarations it uses.
-/// @main: the C entry point, by the result type of the program's `main`.
+/// @entry and @main: the C entry point, and its body by the result type of the program's `main`.
+/// @binary, @unary, @cast and @conditional: C's operators, lower precedence binding tighter, as in
+/// the C standard. The printer adds the parentheses these call for and drops every other pair.
+/// @clarify(outer, operand): an operator of the `operand` family right under one of the `outer`
+/// family gets parentheses C doesn't need, because clang's -Wall rejects it bare. An associative
+/// operator under itself, as in `a && b && c`, doesn't.
 @reserved("auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum",
 	"extern", "false", "float", "for", "goto", "if", "inline", "int", "long", "main", "register", "restrict", "return",
 	"short", "signed", "sizeof", "static", "struct", "switch", "true", "typedef", "union", "unsigned", "void",
@@ -14,5 +19,26 @@
 @flags("-std=c11", "-O0", "-Wall", "-Wextra", "-Werror", "-Wno-unused")
 @banner("// {module}. Written by btrc; don't edit.")
 @include("#include <{header}>")
-@main(void = "int main(void) {\n\t{call};\n\treturn 0;\n}", i32 = "int main(void) {\n\treturn {call};\n}")
+@entry("int main(void)")
+@main(void = "{call}; return 0;", i32 = "return {call};")
+@binary("*", "/", "%", precedence = 3, family = "arithmetic")
+@binary("+", "-", precedence = 4, family = "arithmetic")
+@binary("<<", ">>", precedence = 5, family = "shift")
+@binary("<", "<=", ">", ">=", precedence = 6, family = "relational")
+@binary("==", "!=", precedence = 7, family = "equality")
+@binary("&", precedence = 8, family = "bitwise", associative = true)
+@binary("^", precedence = 9, family = "bitwise", associative = true)
+@binary("|", precedence = 10, family = "bitwise", associative = true)
+@binary("&&", precedence = 11, family = "logical", associative = true)
+@binary("||", precedence = 12, family = "logical", associative = true)
+@binary("=", precedence = 14, family = "assignment", right = true)
+@unary("!", "-", "~", precedence = 2)
+@cast(precedence = 2)
+@conditional(precedence = 13)
+@clarify("logical", "logical")
+@clarify("bitwise", "bitwise")
+@clarify("bitwise", "equality")
+@clarify("bitwise", "relational")
+@clarify("shift", "arithmetic")
+@clarify("relational", "relational")
 target c11;

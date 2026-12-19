@@ -9,7 +9,8 @@ its parser from the patterns, and checks and emits code by following them.
     parser.py     declarations, with a fixed syntax, and bodies, with a parser built from the patterns
     tree.py       a body's syntax tree as flat arrays, children before their parent
     language.py   reads types.btrd, core.btrd and targets.btrd
-    checker.py    type checks one function and writes its C
+    checker.py    type checks one function and builds its C as a tree
+    c.py          C templates as trees, and the printer that writes them with only the parentheses needed
     units.py      the units of work: parse a file, check a function, compile a module, link
     store.py      the content-addressed cache
     scheduler.py  runs each unit once its inputs are ready, on this thread and on workers it starts when they pay off

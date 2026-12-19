@@ -2,11 +2,11 @@
 //!
 //! The engine builds its parser from these patterns. A word that names a parameter is a hole,
 //! and everything else must appear as written. Operators bind by precedence, highest first, and
-//! statements start with their first word. In @emit, {a} is a parameter's C, {T} is a type's C
+//! statements start with their first word. @emit is C: {a} is a parameter's C, {T} is a type's C
 //! spelling, and {T.math} is the unsigned type its arithmetic runs in (see types.btrd). The engine
-//! puts parentheses around a hole's C only when it holds an operator and the template doesn't
-//! already set it off with parentheses or commas, so templates leave out their own outer ones.
-//! @include names a C header the feature's C needs. A parameter marked @place takes a variable.
+//! reads each template as a tree and prints the C with only the parentheses C needs, so a template
+//! may group as it likes. @include names a C header the feature's C needs. A parameter marked
+//! @place takes a variable.
 
 // Arithmetic. Integer math runs in the unsigned type, where C defines overflow, so it wraps.
 

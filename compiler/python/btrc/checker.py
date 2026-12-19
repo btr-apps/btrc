@@ -13,17 +13,15 @@ result on exactly that.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
-from .language import CODE_PIECES, Language, Type
+from .c import Printer, TemplateError, fill
+from .language import CODE_PIECES, Language, Type, template_holes
 from .lexer import Tokens
 from .parser import Declaration
 from .tree import NodeKind, Tree
 
 BARE_NUMBER = "this number has nothing to give it a type; write the type, as in `i64 count = 42;`"
-PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_]+)?)\}")
-C_OPERATORS = frozenset("+-*/%<>=!&|^?:,")
 
 
 class CheckError(Exception):
@@ -36,7 +34,7 @@ class CheckError(Exception):
 @dataclass
 class Value:
     type: Type | None  # None for a number literal, which takes its type from where it lands
-    c: str
+    c: tuple  # its C, as a tree
 
 
 @dataclass
@@ -47,47 +45,11 @@ class Fit:
     bindings: dict[str, Type]
     types: list[Type | None]  # each parameter's type; None for a block
     result: Type
-    pieces: dict[str, str]  # each parameter's C, by name
+    pieces: dict[str, tuple]  # each parameter's C tree, by name
 
 
 def mangle(module: str, name: str) -> str:
     return module.replace(".", "_") + "_" + name
-
-
-def bare(c: str) -> bool:
-    """Whether C can stand as an operand without parentheses: outside parentheses and quotes it holds
-    only a name, a number, a call, a cast or a prefix operator."""
-    depth, quoted, escaped = 0, False, False
-    for index, character in enumerate(c):
-        if quoted:
-            quoted, escaped = escaped or character != '"', not escaped and character == "\\"
-        elif character == '"':
-            quoted = True
-        elif character in "([":
-            depth += 1
-        elif character in ")]":
-            depth -= 1
-        elif depth == 0 and index > 0 and (character.isspace() or character in C_OPERATORS):
-            return False
-    return True
-
-
-def render(template: str, values: dict[str, str]) -> str:
-    """Fills a template: {a} is a parameter's C, {T} and {T.math} a type's. A value that holds an
-    operator gets parentheses unless the template already sets it off with parentheses or commas."""
-    def fill(match: re.Match) -> str:
-        if match.group(1) not in values:
-            raise KeyError(f'"{template}" names {{{match.group(1)}}}, which isn\'t a parameter or type')
-        value = values[match.group(1)]
-        before, after = template[:match.start()].rstrip()[-1:], template[match.end():].lstrip()[:1]
-        if value.startswith("{") or bare(value) or (before in ("(", ",") and after in (")", ",")):
-            return value
-        return f"({value})"
-    return PLACEHOLDER.sub(fill, template)
-
-
-def indent(text: str) -> str:
-    return "\n".join("\t" + line if line else line for line in text.split("\n"))
 
 
 class FunctionChecker:
@@ -98,6 +60,7 @@ class FunctionChecker:
         self.tree = tree
         self.function = function
         self.module = module
+        self.printer = Printer(language.target.grammar)
         self.names = names  # what each name it may look up resolves to, by module
         self.reads: set[str] = set()  # the names it looked up, which its result depends on
         self.scopes: list[dict[str, Type]] = []
@@ -113,26 +76,26 @@ class FunctionChecker:
             if type.name == "void":
                 raise CheckError(parameter.token, "E0103", "a parameter can't be void")
             scope[parameter.name] = type
-            parameters.append(f"{self.c_type(type)} {self.c_name(parameter.name)}")
+            parameters.append((self.c_type(type), self.c_name(parameter.name)))
         self.result, self.scopes = result, [scope]
-        prototype = f"{self.c_type(result)} {mangle(self.module, self.function.name)}({', '.join(parameters) or 'void'})"
+        prototype = self.printer.prototype(self.c_type(result), mangle(self.module, self.function.name), parameters)
         root = len(self.tree) - 1
         body = self.block(root)
         statements = self.tree.children(root)
         if result.name != "void" and (not statements or self.tree.kind(statements[-1]) != NodeKind.Return):
             raise CheckError(self.function.body[1], "E0109",
                              f"'{self.function.name}' returns {result.name}, so it must end with `return`")
-        return prototype, f"{prototype} {body}"
+        return prototype, f"{prototype} {self.printer.statement(body)}"
 
     # Statements
 
-    def block(self, node: int) -> str:
+    def block(self, node: int) -> tuple:
         self.scopes.append({})
-        lines = [self.statement(child) for child in self.tree.children(node)]
+        statements = [self.statement(child) for child in self.tree.children(node)]
         self.scopes.pop()
-        return "{\n" + indent("\n".join(lines)) + "\n}" if lines else "{\n}"
+        return ("block", statements)
 
-    def statement(self, node: int) -> str:
+    def statement(self, node: int) -> tuple:
         kind, token, children = self.tree.kind(node), self.tree.tokens[node], self.tree.children(node)
         if kind == NodeKind.Block:
             return self.block(node)
@@ -142,18 +105,18 @@ class FunctionChecker:
             if not children:
                 if self.result.name != "void":
                     raise CheckError(token, "E0103", f"expected a {self.result.name} after `return`")
-                return "return;"
+                return ("return", None)
             if self.result.name == "void":
                 raise CheckError(token, "E0103", f"'{self.function.name}' returns nothing, so `return` takes no value")
-            return f"return {self.expect(children[0], self.result)};"
+            return ("return", self.expect(children[0], self.result))
         if kind == NodeKind.Evaluate:
             value = self.expression(children[0])
             if value.type is None:
                 raise CheckError(token, "E0104", BARE_NUMBER)
-            return f"{value.c};"
+            return ("expression", value.c)
         return self.feature(node, None).c
 
-    def variable(self, token: int, children: list[int]) -> str:
+    def variable(self, token: int, children: list[int]) -> tuple:
         name = self.text(token)
         if any(name in scope for scope in self.scopes):
             raise CheckError(token, "E0111", f"'{name}' is already declared in this function")
@@ -169,33 +132,34 @@ class FunctionChecker:
         if type.name == "void":
             raise CheckError(token, "E0103", f"'{name}' can't be void")
         self.scopes[-1][name] = type
-        return f"{self.c_type(type)} {self.c_name(name)} = {c};"
+        return ("declare", self.c_type(type), self.c_name(name), c)
 
     # Expressions
 
     def expression(self, node: int, expected: Type | None = None) -> Value:
         kind, token = self.tree.kind(node), self.tree.tokens[node]
         if kind == NodeKind.Number:
-            return Value(None, self.text(token).replace("_", ""))
+            return Value(None, ("name", self.text(token).replace("_", "")))
         if kind == NodeKind.Name:
-            return Value(self.local(self.text(token), token), self.c_name(self.text(token)))
+            return Value(self.local(self.text(token), token), ("name", self.c_name(self.text(token))))
         if kind == NodeKind.Call:
             return self.call(node, expected)
         return self.feature(node, expected)
 
-    def expect(self, node: int, type: Type) -> str:
+    def expect(self, node: int, type: Type) -> tuple:
         return self.convert(self.expression(node, type), type, node)
 
-    def convert(self, value: Value, type: Type, node: int) -> str:
+    def convert(self, value: Value, type: Type, node: int) -> tuple:
         """The C for a value in a place that needs `type`. A number literal takes the type here."""
         token = self.tree.tokens[node]
         if value.type is None:
+            digits = value.c[1]
             if "integer" not in type.categories:
                 raise CheckError(token, "E0103", f"expected {type.name}, found a number")
-            if not type.holds(int(value.c)):
-                raise CheckError(token, "E0105", f"{value.c} doesn't fit in {type.name}")
+            if not type.holds(int(digits)):
+                raise CheckError(token, "E0105", f"{digits} doesn't fit in {type.name}")
             self.c_type(type)
-            return render(type.literal, {"value": value.c})
+            return fill(type.literal_tree, {"value": value.c})
         if value.type is not type:
             raise CheckError(token, "E0103", f"expected {type.name}, found {value.type.name}")
         return value.c
@@ -205,7 +169,7 @@ class FunctionChecker:
         syntax = self.language.syntaxes[self.tree.data[node]]
         fit = self.resolve([(None, feature) for feature in syntax.features], self.tree.children(node), expected,
                            self.tree.tokens[node], f"'{syntax.symbol}'")
-        return self.emit(fit)
+        return self.emit(fit, syntax.position == "statement", self.tree.tokens[node])
 
     def call(self, node: int, expected: Type | None) -> Value:
         token, children = self.tree.tokens[node], self.tree.children(node)
@@ -234,11 +198,11 @@ class FunctionChecker:
             arguments = children
         fit = self.resolve(candidates, arguments, expected, token, f"'{name}'")
         if fit.declaration.annotation("emit") is not None:
-            return self.emit(fit)
+            return self.emit(fit, False, token)
         if fit.module != self.module:
             self.needs.add(self.prototype(fit) + ";")
-        argument_c = ", ".join(fit.pieces[parameter.name] for parameter in fit.declaration.parameters)
-        return Value(fit.result, f"{mangle(fit.module, fit.declaration.name)}({argument_c})")
+        arguments_c = [fit.pieces[parameter.name] for parameter in fit.declaration.parameters]
+        return Value(fit.result, ("call", mangle(fit.module, fit.declaration.name), arguments_c))
 
     # Overloads
 
@@ -349,22 +313,28 @@ class FunctionChecker:
 
     # C
 
-    def emit(self, fit: Fit) -> Value:
-        template = fit.declaration.annotation("emit").arguments[0]
+    def emit(self, fit: Fit, statement: bool, token: int) -> Value:
+        """Fills a declaration's @emit template with its arguments' trees and its types' C."""
+        text = fit.declaration.annotation("emit").arguments[0]
+        try:
+            template = self.language.target.grammar.template(text, template_holes(fit.declaration), statement)
+        except TemplateError as error:
+            raise CheckError(token, "E0114", f"the @emit of '{fit.declaration.name}' isn't C this engine reads: "
+                                             f"{error}") from error
         include = fit.declaration.annotation("include")
         if include is not None:
             self.includes.update(include.arguments)
         values = dict(fit.pieces)
         for name, type in fit.bindings.items():
-            if "{" + name in template:
+            if "{" + name in text:
                 values[name] = self.c_type(type)
                 values[f"{name}.math"] = type.math or type.c
-        return Value(fit.result, render(template, values))
+        return Value(fit.result, fill(template, values))
 
     def prototype(self, fit: Fit) -> str:
-        parameters = ", ".join(f"{self.c_type(type)} {self.c_name(parameter.name)}"
-                               for parameter, type in zip(fit.declaration.parameters, fit.types))
-        return f"{self.c_type(fit.result)} {mangle(fit.module, fit.declaration.name)}({parameters or 'void'})"
+        parameters = [(self.c_type(type), self.c_name(parameter.name))
+                      for parameter, type in zip(fit.declaration.parameters, fit.types)]
+        return self.printer.prototype(self.c_type(fit.result), mangle(fit.module, fit.declaration.name), parameters)
 
     def c_type(self, type: Type) -> str:
         """A type's C spelling, noting the header that declares it."""

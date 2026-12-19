@@ -130,8 +130,26 @@ class Output(unittest.TestCase):
         geometry = (workspace.package / "build" / "c" / "Hello.Geometry.c").read_text()
         self.assertEqual([line for line in geometry.splitlines() if line.startswith("#")], ["#include <stdint.h>"])
         self.assertIn("\twhile (i <= n) {\n", geometry)
-        self.assertIn("\treturn (int32_t)((uint32_t)(x) * (uint32_t)(x));\n", geometry)
-        self.assertIn("\t\ttotal = (int32_t)((uint32_t)(total) + (uint32_t)(Hello_Geometry_square(i)));\n", geometry)
+        self.assertIn("\treturn (int32_t)((uint32_t)x * (uint32_t)x);\n", geometry)
+        self.assertIn("\t\ttotal = (int32_t)((uint32_t)total + (uint32_t)Hello_Geometry_square(i));\n", geometry)
+
+
+    def test_mixed_operators_get_the_parentheses_clang_asks_for(self):
+        workspace = Workspace(self)
+        (workspace.package / "Program.btrc").write_text(
+            "void main() {\n\tbool a = true;\n\tbool b = false;\n\ti32 x = 1;\n\ti32 y = 2;\n"
+            "\tif (a && b || x < y) {\n\t\tConsole.print(x);\n\t}\n"
+            "\tif ((a || b) && !(x == y)) {\n\t\tConsole.print(y);\n\t}\n"
+            "\tif (x < y == y < x) {\n\t\tConsole.print(a);\n\t}\n"
+            "\tConsole.print(a && b || !a);\n\tConsole.print(x - (y - x));\n}\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["1", "2", "false", "0"])
+        program = (workspace.package / "build" / "c" / "Hello.Program.c").read_text()
+        self.assertIn("\tif ((a && b) || x < y) {\n", program)
+        self.assertIn("\tif ((a || b) && !(x == y)) {\n", program)
+        self.assertIn("\tif (x < y == y < x) {\n", program)
+        self.assertIn('puts((a && b) || !a ? "true" : "false");', program)
 
 
 class Cache(unittest.TestCase):

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .c import Grammar, Operator, TemplateError
 from .lexer import BASE_SYMBOLS, LexError, TokenKind, lex, line_and_column, symbol_runs
 from .parser import Declaration, DeclarationParser, ParseError, SourceFile
 
@@ -35,6 +36,7 @@ class Type:
     categories: frozenset[str] = frozenset()
     size: int | None = None
     include: str | None = None  # the C header that declares it
+    literal_tree: tuple | None = None  # `literal` as C, with a hole for the digits
 
     def holds(self, value: int) -> bool:
         """Whether an integer literal fits, from the type's size and sign."""
@@ -85,7 +87,9 @@ class Target:
     flags: list[str]
     banner: str  # the comment that opens each C file
     include: str  # one #include line
-    main: dict[str, str]  # the C entry point, by the result type of btrc's main
+    entry: str  # the C entry point's declarator
+    main: dict[str, list]  # its statements, with a hole for the call, by the result type of btrc's main
+    grammar: Grammar
 
 
 @dataclass
@@ -113,7 +117,11 @@ class Language:
                    if declaration.kind == "target"]
         if len(targets) != 1:
             raise LanguageError("targets.btrd: there must be one target")
-        language = Language(types, read_target(targets[0]), [], {}, {}, {}, BASE_SYMBOLS, ENGINE_WORDS)
+        target = read_target(targets[0])
+        language = Language(types, target, [], {}, {}, {}, BASE_SYMBOLS, ENGINE_WORDS)
+        for type in types.values():
+            type.literal_tree = parse_template(target.grammar, f"types.btrd: '{type.name}'", type.literal,
+                                               {"value": "value"}, False)
         for pattern, features in groups.items():
             language.add(pattern, features)
         return language
@@ -141,6 +149,9 @@ class Language:
             position = "infix"
         else:
             raise LanguageError(f"core.btrd: the engine can't parse a pattern shaped like \"{pattern}\" yet")
+        for feature in features:
+            parse_template(self.target.grammar, f"core.btrd: '{feature.name}'", feature.annotation("emit").arguments[0],
+                           template_holes(feature), position == "statement")
         syntax = Syntax(len(self.syntaxes), pattern, words, position, precedences.pop(), features)
         self.syntaxes.append(syntax)
         self.symbols = self.symbols | symbol_runs(pattern)
@@ -174,6 +185,21 @@ class Language:
         step.syntax = syntax
 
 
+def template_holes(declaration: Declaration) -> dict[str, str]:
+    """What each placeholder in a declaration's @emit stands for: a value, a block or a type."""
+    found = {name: "type" for name, _ in declaration.type_parameters}
+    found.update({parameter.name: "block" if parameter.type in CODE_PIECES else "value"
+                  for parameter in declaration.parameters})
+    return found
+
+
+def parse_template(grammar: Grammar, where: str, text: str, kinds: dict[str, str], statement) -> tuple | list:
+    try:
+        return grammar.template(text, kinds, statement)
+    except TemplateError as error:
+        raise LanguageError(f"{where}: {error}") from error
+
+
 def read(path: Path) -> SourceFile:
     source = path.read_text()
     try:
@@ -201,9 +227,22 @@ def read_type(declaration: Declaration) -> Type:
 
 
 def read_target(declaration: Declaration) -> Target:
-    found = {name: declaration.annotation(name) for name in ("reserved", "flags", "banner", "include", "main")}
+    names = ("reserved", "flags", "banner", "include", "entry", "main", "cast", "conditional")
+    found = {name: declaration.annotation(name) for name in names}
     missing = [f"@{name}" for name, annotation in found.items() if annotation is None]
     if missing:
         raise LanguageError(f"targets.btrd: '{declaration.name}' needs {', '.join(missing)}")
-    return Target(frozenset(found["reserved"].arguments), list(found["flags"].arguments),
-                  found["banner"].arguments[0], found["include"].arguments[0], dict(found["main"].named))
+
+    def operators(kind: str) -> dict[str, Operator]:
+        return {symbol: Operator(symbol, annotation.named["precedence"], annotation.named.get("family", ""),
+                                 annotation.named.get("associative", False), annotation.named.get("right", False))
+                for annotation in declaration.annotations if annotation.name == kind for symbol in annotation.arguments}
+
+    clarify = frozenset(tuple(annotation.arguments) for annotation in declaration.annotations
+                        if annotation.name == "clarify")
+    grammar = Grammar(operators("binary"), operators("unary"), found["cast"].named["precedence"],
+                      found["conditional"].named["precedence"], clarify)
+    main = {result: parse_template(grammar, f"targets.btrd: @main({result})", text, {"call": "value"}, "list")
+            for result, text in found["main"].named.items()}
+    return Target(frozenset(found["reserved"].arguments), list(found["flags"].arguments), found["banner"].arguments[0],
+                  found["include"].arguments[0], found["entry"].arguments[0], main, grammar)

@@ -20,7 +20,8 @@ from pathlib import Path
 
 from . import units
 from .build import ENGINE, ROOT, Inputs, Result, Step, write_record
-from .checker import mangle, render
+from . import c
+from .checker import mangle
 from .scheduler import Scheduler, Task
 from .store import Store, digest, key
 
@@ -295,8 +296,8 @@ class Pipeline:
         functions in source order. It's assembled from cached pieces, so it costs no checking."""
         results = [result for _, result in module.results]
         headers = sorted({header for result in results for header in result["includes"]})
-        lines = [render(self.target.banner, {"module": module.name})]
-        lines += [render(self.target.include, {"header": header}) for header in headers] + [""]
+        lines = [c.text(self.target.banner, {"module": module.name})]
+        lines += [c.text(self.target.include, {"header": header}) for header in headers] + [""]
         lines += [f"{result['prototype']};" for result in results]
         lines += sorted({need for result in results for need in result["needs"]})
         for result in results:
@@ -309,7 +310,8 @@ class Pipeline:
                 module.problems.append([declaration["line"], declaration["column"], "E0113",
                                         f"`main` takes nothing and returns {' or '.join(self.target.main)}"])
                 return None
-            lines += ["", render(template, {"call": f"{mangle(module.name, 'main')}()"})]
+            body = c.fill(template, {"call": ("call", mangle(module.name, "main"), [])})
+            lines += ["", f"{self.target.entry} {c.Printer(self.target.grammar).statement(('block', body))}"]
         return "\n".join(lines) + "\n"
 
     def add_link(self) -> None:
