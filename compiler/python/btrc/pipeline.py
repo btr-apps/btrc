@@ -117,7 +117,8 @@ class Pipeline:
         self.identity = key("engine", [[Path(path).name, self.store.file_digest(Path(path))] for path in self.inputs.engine])
         self.compiler = key("cc", self.store.file_digest(Path(self.cc)), self.inputs.environment)
         self.base = {"language": str(self.language), "identity": self.identity}
-        self.target = units.language(self.base).target
+        language = units.language(self.base)
+        self.target, self.builtin = language.target, set(language.types)
         setup = (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
                  f"import btrc.units\nbtrc.units.language({self.base!r})")
         self.scheduler = Scheduler(self.store, self.jobs, setup)
@@ -207,15 +208,27 @@ class Pipeline:
 
     def add_check(self, module: Module, index: int, declaration: dict, visible: list[Module],
                   parses: list[Task]) -> Task:
+        """A check is kept twice: under its tokens, the names it read; under its tokens and what those
+        names mean, its result. A name the function never looked up can't change it."""
+        tokens = key("check", self.identity, module.name, declaration["tokens"])
+        task: Task
+
         def prepare() -> tuple[str, callable] | None:
             if any(other.parsed["diagnostics"] for other in [module, *visible]):
                 return None
-            names = {name: self.resolve(name, module, visible) for name in declaration["mentions"]}
-            job = {**self.base, "module": module.name, "text": declaration["text"], "names": names}
-            return key("check", self.identity, module.name, declaration["tokens"], names), lambda: job
+            reads = self.store.find(tokens)
+            result_key = "" if reads is None else self.checked(tokens, json.loads(reads), module, visible)
+
+            def job() -> dict:
+                names = self.environment(module, visible, declaration)
+                return {**self.base, "module": module.name, "text": declaration["text"], "names": names}
+            return result_key, job
 
         def finish(output: bytes | None) -> None:
             result = json.loads(output) if output else None
+            if task.ran:
+                self.store.keep(tokens, units.encode(result["reads"]))
+                self.store.keep(self.checked(tokens, result["reads"], module, visible), output)
             for token, code, message in result["diagnostics"] if result else []:
                 line, column = units.where(self.base, declaration["text"], token)
                 column = column + declaration["column"] - 1 if line == 1 else column
@@ -223,9 +236,25 @@ class Pipeline:
             module.failed |= result is None or bool(result["diagnostics"])
             module.results[index] = (declaration, result)
 
-        return self.scheduler.add(Task(
-            "check", (module.package.index, str(module.path), index), lambda: f"{module.name}.{declaration['name']}",
-            prepare, finish, units.check_function), parses)
+        task = Task("check", (module.package.index, str(module.path), index),
+                    lambda: f"{module.name}.{declaration['name']}", prepare, finish, units.check_function, keeps=False)
+        return self.scheduler.add(task, parses)
+
+    def checked(self, tokens: str, reads: list[str], module: Module, visible: list[Module]) -> str:
+        return key("checked", tokens, {name: self.resolve(name, module, visible) for name in reads})
+
+    def environment(self, module: Module, visible: list[Module], declaration: dict) -> dict[str, list]:
+        """Every declaration a check might read: the names its body mentions and the types in its own
+        signature, then the types in the signatures of whatever those name, until nothing new turns up."""
+        names, pending = {}, list(declaration["mentions"]) + signature_types(declaration["data"])
+        while pending:
+            name = pending.pop()
+            if name in names or name in self.builtin:
+                continue
+            names[name] = self.resolve(name, module, visible)
+            for _, data in names[name]:
+                pending += signature_types(data)
+        return names
 
     def resolve(self, name: str, module: Module, visible: list[Module]) -> list[list]:
         """What a name means in a module: its own declarations if it has any, otherwise every visible
@@ -323,6 +352,15 @@ class Pipeline:
     def report(self, module: Module, diagnostics: list) -> None:
         for line, column, code, message in diagnostics:
             self.diagnostics.append(f"{module.shown}:{line}:{column}: error {code}: {message}")
+
+
+def signature_types(data: list) -> list[str]:
+    """The type names a declaration's signature uses, its members' included, apart from its own type
+    parameters."""
+    kind, _, _, _, _, type_parameters, result, parameters, members = data
+    own = {name for name, _ in type_parameters}
+    names = [name for name in [result, *(parameter[0] for parameter in parameters)] if name and name not in own]
+    return names + [name for member in members for name in signature_types(member)]
 
 
 def interface(module: Module) -> str:

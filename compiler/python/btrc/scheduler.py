@@ -35,6 +35,7 @@ class Task:
     finish: Callable[[bytes | None], None]
     unit: Callable[[dict], bytes] | None  # None for a lookup: a miss finishes with None instead of running anything
     process: bool = False  # runs an outside program
+    keeps: bool = True  # the scheduler keeps its output under its key; otherwise `finish` keeps it
     waiting: int = 0
     then: list[Task] = field(default_factory=list)
     done: bool = False
@@ -120,7 +121,7 @@ class Scheduler:
             task.skipped = True
             return self.complete(task, None)
         task.key, make_job = prepared
-        output = self.store.find(task.key)
+        output = self.store.find(task.key) if task.key else None
         if output is not None or task.unit is None:
             return self.complete(task, output)
         task.ran, task.job = True, make_job()
@@ -158,7 +159,7 @@ class Scheduler:
     def complete(self, task: Task, output: bytes | None) -> None:
         task.done = True
         self.unfinished -= 1
-        if task.ran:
+        if task.ran and task.keeps:
             self.store.keep(task.key, output)
         task.finish(output)
         for other in task.then:

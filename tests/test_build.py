@@ -106,7 +106,21 @@ class Scale(unittest.TestCase):
             result = workspace.build()
             self.assertEqual(result.diagnostics, [])
             lookups[functions] = result.lookups
-        self.assertEqual(lookups[6] - lookups[2], 6 - 2)
+        self.assertEqual(lookups[6] - lookups[2], 2 * (6 - 2))  # a check is two lookups: its reads, then its result
+
+    def test_a_new_name_reaches_only_functions_that_look_it_up(self):
+        # Every function in Module1 has a local named `total`, so a public `total` in Module0, which
+        # Module1 imports, changes what they mention but nothing they look up.
+        workspace = Workspace(self)
+        shutil.rmtree(workspace.package)
+        workspace.package = write_package(workspace.root, modules=2, functions=3)
+        self.assertEqual(workspace.build().diagnostics, [])
+        with (workspace.package / "Module0.btrc").open("a") as module:
+            module.write("public i32 total(i32 x) {\n\treturn x;\n}\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(result.ran(), ["parse Generated.Module0", "check Generated.Module0.total",
+                                        "compile Generated.Module0", "link Generated"])
 
 
 class Output(unittest.TestCase):

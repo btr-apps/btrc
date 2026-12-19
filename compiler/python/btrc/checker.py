@@ -5,6 +5,10 @@ parameters, the type the context expects binds the rest, and number literals tak
 parameter they land in, so `i64 big = 3000000000;` needs no suffix. A function sees other code only
 through the declarations the build hands it, never through their bodies, which is what lets every
 function be checked at once and cached on its own.
+
+The checker notes every name it looks up outside the function, found or not. Its result depends
+on the function's tokens and on what those names mean, and on nothing else, so the build keys the
+result on exactly that.
 """
 
 from __future__ import annotations
@@ -94,7 +98,8 @@ class FunctionChecker:
         self.tree = tree
         self.function = function
         self.module = module
-        self.names = names  # what each name the body mentions resolves to, by module
+        self.names = names  # what each name it may look up resolves to, by module
+        self.reads: set[str] = set()  # the names it looked up, which its result depends on
         self.scopes: list[dict[str, Type]] = []
         self.needs: set[str] = set()  # prototypes of other modules' functions this one calls
         self.includes: set[str] = set()  # C headers the C uses
@@ -316,6 +321,7 @@ class FunctionChecker:
     # Names
 
     def declared(self, name: str, token: int) -> list[tuple[str, Declaration]]:
+        self.reads.add(name)
         found = self.names.get(name) or []
         if not found:
             raise CheckError(token, "E0101", f"unknown name '{name}'")
@@ -328,14 +334,18 @@ class FunctionChecker:
         for scope in reversed(self.scopes):
             if name in scope:
                 return scope[name]
+        self.reads.add(name)
         if self.names.get(name):
             raise CheckError(token, "E0101", f"'{name}' isn't a value")
         raise CheckError(token, "E0101", f"unknown name '{name}'")
 
     def type_named(self, name: str, token: int) -> Type:
-        if name not in self.language.types:
-            raise CheckError(token, "E0102", f"unknown type '{name}'")
-        return self.language.types[name]
+        if name in self.language.types:
+            return self.language.types[name]
+        self.reads.add(name)
+        if self.names.get(name):
+            raise CheckError(token, "E0102", f"'{name}' isn't a type a value can have yet")
+        raise CheckError(token, "E0102", f"unknown type '{name}'")
 
     # C
 

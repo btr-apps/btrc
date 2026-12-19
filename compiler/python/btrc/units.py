@@ -66,8 +66,8 @@ def parse_file(job: dict) -> bytes:
 
 
 def mentions(tokens: Tokens, body: tuple[int, int], reserved: set[str]) -> list[str]:
-    """Every name a body uses that could resolve outside it. Names after a dot belong to whatever is
-    before the dot, so they're left out."""
+    """Every name a body uses that could resolve outside it: where the build starts when it gathers
+    the declarations a check may read. Names after a dot belong to whatever is before the dot."""
     found = set()
     for index in range(body[0] + 1, body[1]):
         if tokens.kind(index) == TokenKind.Name and tokens.text(index - 1) != ".":
@@ -77,10 +77,11 @@ def mentions(tokens: Tokens, body: tuple[int, int], reserved: set[str]) -> list[
 
 def check_function(job: dict) -> bytes:
     """Type checks one function and writes its C. It sees the declarations the build resolved for
-    each name it mentions, and nothing else. Diagnostics point at tokens, not lines, so the result
-    holds for any spacing of the same tokens."""
+    the names it might look up, and nothing else, and reports the names it did look up. Diagnostics
+    point at tokens, not lines, so the result holds for any spacing of the same tokens."""
     text, words = job["text"], language(job)
     tokens = lex(text, words.symbols)
+    checker = None
     try:
         function = DeclarationParser(tokens).declaration()
         body = BodyParser(tokens, words, function.body[0])
@@ -90,10 +91,11 @@ def check_function(job: dict) -> bytes:
         checker = FunctionChecker(words, tokens, body.tree, function, job["module"], names)
         prototype, definition = checker.check()
     except (ParseError, CheckError) as error:
-        return encode({"diagnostics": [[error.token, getattr(error, "code", "E0001"), str(error)]]})
+        reads = sorted(checker.reads) if checker else []
+        return encode({"diagnostics": [[error.token, getattr(error, "code", "E0001"), str(error)]], "reads": reads})
     return encode({"prototype": prototype, "definition": definition, "needs": sorted(checker.needs),
                    "includes": sorted(checker.includes), "result": function.result,
-                   "parameters": len(function.parameters), "diagnostics": []})
+                   "parameters": len(function.parameters), "diagnostics": [], "reads": sorted(checker.reads)})
 
 
 def where(job: dict, text: str, token: int) -> tuple[int, int]:
