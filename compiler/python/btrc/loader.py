@@ -241,9 +241,10 @@ class Language:
             if not (typed or parameter.kind in self.kinds or parameter.kind in self.meta.kinds) or not known:
                 raise LanguageError(f"{where}: the kind of '{parameter.name}' is no kind, type or type parameter")
             self.meta.check(parameter.annotations, parameter.takes)
-            for name in ("memberOf", "where", "unless"):
-                if parameter.has(name) and str(parameter.annotation(name).values[0]) not in names:
-                    raise LanguageError(f"{where}: @{name} names another of its parameters")
+            for name, allowed in (("memberOf", [*names, *feature.generics]), ("where", names), ("unless", names)):
+                if parameter.has(name) and str(parameter.annotation(name).values[0]) not in allowed:
+                    raise LanguageError(f"{where}: @{name} names another of its parameters"
+                                        f"{' or a type parameter' * (name == 'memberOf')}")
         if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
             raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
         if feature.annotation("error") and not (implicit and "narrowed" in implicit.words()):

@@ -9,7 +9,7 @@ From the repository root:
 import unittest
 
 from test_build import HELLO, ROOT, Workspace
-from test_language import COUNTERS, Case
+from test_language import COUNTERS, GEOMETRY, Case
 
 LANGUAGE = [(ROOT / "language" / name).read_text().splitlines() for name in ("btrc.btrd", "c.btrd")]
 ADDED, ADDED_C = len(LANGUAGE[0]) + 2, len(LANGUAGE[1]) + 2  # the line that a test's addition to each file starts on
@@ -169,6 +169,8 @@ class LanguageFiles(Case):
                  '\n@core("exists name") @narrows(name)\nbool exists<T>(Variable<T> name);\n'),
                 ("@narrows takes 1 values, and this has 0", exists.replace("(value)", "()")),
                 ("'unless': @unless names another of its parameters", unless.replace("@unless(condition)", "@unless(test)")),
+                ("'play': @memberOf names another of its parameters or a type parameter",
+                 '\n@core("play object.method")\nR play<O : object, R>(O object, @memberOf(owner) Function<R> method);\n'),
                 (f"'unless': {named}", unless.replace("bool condition, @unless(condition)", "@unless(then) bool condition,")),
                 (f"'unless': {named}", unless.replace("@unless(condition)", "@where(condition) @unless(condition)")),
                 (f"'choose': {named}", '\n@core("choose (a, b) first second")\nStatement choose(bool a, bool b, '
@@ -247,6 +249,34 @@ class LanguageFiles(Case):
                                   '\n@emit("{first} {value}")\ncore take;\n')
         workspace.main("i32 x = after i64 a = 1; take a;")
         self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:10: error E0103: expected i32, found i64"])
+
+    def test_a_shorthand_can_take_a_function_and_its_arguments(self):
+        # The body gets the function's name and the arguments as the program wrote them.
+        negated = ('\n@shorthand("negated function(arguments, ...)")\nR negated<R : signed>(Function<R> function, '
+                   "Arguments arguments) {\n\t-function(arguments)\n}\n")
+        workspace = self.prints(["-9", "-25"], "Console.print(negated square(3));", "i32 five = 5;",
+                                "Console.print(negated square(five));", language=negated, before=GEOMETRY)
+        self.assertIn("(int32_t)((uint32_t)0 - (uint32_t)Hello__Geometry__square(3))", workspace.c("Hello.Program"))
+        for expected, line in (("4:24: error E0101: unknown name 'cube'", "Console.print(negated cube(3));"),
+                               ("4:24: error E0106: no 'square' takes (a number, a number)",
+                                "Console.print(negated square(3, 4));"),
+                               ("4:24: error E0106: no 'square' takes (bool)", "Console.print(negated square(true));")):
+            workspace = self.language(negated)
+            workspace.main(line, before=GEOMETRY)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])
+
+    def test_a_shorthand_that_uses_itself_with_the_same_types_is_reported(self):
+        # A body can use its own shorthand with other types. With the same types it would never end. Which
+        # overload a body's code means depends on the types, so this is found where a program uses the shorthand.
+        again = '\n@shorthand("again block")\nStatement again(Block block) {\n\tagain block\n}\n'
+        ping = ('\n@shorthand("ping block")\nStatement ping(Block block) {\n\tpong block\n}\n'
+                '\n@shorthand("pong block")\nStatement pong(Block block) {\n\tping block\n}\n')
+        for name, language in (("again", again), ("ping", ping)):
+            workspace = self.language(language)
+            workspace.main(f"{name} {{", "}")
+            self.assertEqual(workspace.build().diagnostics, [
+                f"Program.btrc:2:2: error E0003: '{name}' is recursive: its body uses it with the same types, in the "
+                f"body of '{'pong' if name == 'ping' else name}'" + ", in the body of 'ping'" * (name == "ping")])
 
     def test_an_error_in_a_shorthands_body_is_reported_where_the_shorthand_is_used(self):
         # This one's signature takes any integer variable, and its body then assigns a bool to it.
@@ -362,11 +392,9 @@ class LanguageFiles(Case):
                      '\n@shorthand("twice a", precedence = 14)\nT twice<T : integer>(T a) {\n\ta + a\n}\n')
         self.refused(f"btrc.btrd:{ADDED}: 'ignore': its body must use 'a' once, and uses it 0 times",
                      '\n@shorthand("ignore a;")\nStatement ignore<T : integer>(T a) {\n\t{\n\t}\n}\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'again' is recursive: its body uses it, directly or through another shorthand",
-                     '\n@shorthand("again block")\nStatement again(Block block) {\n\tagain block\n}\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'ping' is recursive: its body uses it, directly or through another shorthand",
-                     '\n@shorthand("ping block")\nStatement ping(Block block) {\n\tpong block\n}\n'
-                     '\n@shorthand("pong block")\nStatement pong(Block block) {\n\tping block\n}\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'calls': its body must use 'arguments' once, and uses it 2 times",
+                     '\n@shorthand("calls function(arguments, ...)")\nR calls<R : number>(Function<R> function, '
+                     "Arguments arguments) {\n\tfunction(arguments) + function(arguments)\n}\n")
         # A body is written in the language itself, and is one statement or one expression.
         self.refused(f"btrc.btrd:{ADDED}: 'lower': in its body, expected ';', found 'minus'",
                      '\n@shorthand("lower name by amount;")\nStatement lower<T : integer>(@assignable T name, T amount) '

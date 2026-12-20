@@ -25,12 +25,12 @@ from .parser import LEAF, MANY, MEMBER, NODE
 
 class Expansion:
     """Where names come from: the program, or one use of a shorthand. `arguments` are what the
-    program wrote for each of that shorthand's parameters, and `word` is where it used the
-    shorthand."""
-    __slots__ = ("number", "feature", "arguments", "word")
+    program wrote for each of that shorthand's parameters, `types` are the types of its type
+    parameters in that use, and `word` is where the program used the shorthand."""
+    __slots__ = ("number", "feature", "arguments", "word", "types")
 
-    def __init__(self, number: int, feature: Feature | None, arguments: list, word: Word | None):
-        self.number, self.feature, self.arguments, self.word = number, feature, arguments, word
+    def __init__(self, number: int, feature: Feature | None, arguments: list, word: Word | None, types: dict):
+        self.number, self.feature, self.arguments, self.word, self.types = number, feature, arguments, word, types
 
 
 class Word:

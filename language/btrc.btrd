@@ -309,6 +309,16 @@ R callMethod<O : object, R>(O object, @memberOf(object) Function<R> method, Argu
 @core("variable.method(arguments, ...)")
 R callOn<O : object, R>(Variable<O> variable, @memberOf(variable) Function<R> method, Arguments arguments);
 
+/// Calls a method on a variable that may have no object, where a test has found that it has one:
+///
+///     if (next != null) {
+///         next.play();
+///     }
+@shorthand("variable.method(arguments, ...)")
+R callOnOptional<O : object, R>(Variable<Optional<O>> variable, @memberOf(O) Function<R> method, Arguments arguments) {
+	(variable).method(arguments)
+}
+
 /// Calls a function of a class on the class's name.
 @core("type.function(arguments, ...)")
 R callStatic<O : object, R>(TypeName<O> type, @memberOf(type) Function<R> function, Arguments arguments);

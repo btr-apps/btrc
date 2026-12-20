@@ -132,7 +132,8 @@ annotation error;
 /// body uses each expression parameter exactly once, so the expression is evaluated once. A name
 /// the body declares is local to the body: it never collides with a name in the program. A body
 /// is one statement, block or expression: the kind of code that is the feature's result. A body
-/// assigns only to an @assignable parameter.
+/// assigns only to an @assignable parameter. It can use its own shorthand with other types, and
+/// never with the same ones, which would not end.
 @on(feature) @takes(1, 2) @named(precedence) @words(right)
 annotation shorthand;
 
@@ -221,7 +222,8 @@ annotation declares;
 /// Member access: the name is looked up in the type of another parameter. `@memberOf(object)` on a
 /// field or a function finds it among the members of the type of the expression in `object`. A
 /// function found through an expression or a variable is called on that object. A function found
-/// through a `TypeName` parameter is called on no object.
+/// through a `TypeName` parameter is called on no object. With a type parameter of the feature,
+/// the name is looked up in that type, as `@memberOf(O)` does beside an `Optional<O> object`.
 @on(Field, Function) @takes(1)
 annotation memberOf;
 
@@ -416,7 +418,7 @@ kind Field;
 kind OfType;
 
 /// The expressions a function is called with: they must fit the parameters of the function that
-/// the feature's `Function` parameter names.
+/// the feature's `Function` parameter names. A shorthand's body passes them on to a call.
 kind Arguments;
 
 /// The name of a module, its parts joined by dots. The declaration can use what that module

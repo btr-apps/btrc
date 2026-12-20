@@ -9,32 +9,31 @@ an expansion number of their own, so its variables never collide with the progra
 symbol_table.py). The result has core features only.
 
 A body is checked every time it is used, with the types of that use. So an error in a body is
-reported where a program uses the shorthand, and the message names the shorthand.
+reported where a program uses the shorthand, and the message names the shorthand. A body can use
+its own shorthand, or another overload of its pattern, with other types: `a == b` on two optionals
+can be written with `==` on their values. With the same types it would never end, which is
+reported.
 """
 
 from __future__ import annotations
 
 import collections
-from collections.abc import Callable
 
 from . import types
 from .inference import Core
 from .lexer import END, LexError, lex
 from .loader import SEVERAL, Language
-from .reader import Feature, LanguageError
+from .reader import LanguageError
 from .parser import MANY, NODE, PARAMETER, ParseError, Parser, shape
 from .symbol_table import CheckError, Expansion
 
 
 def prepare(language: Language) -> None:
     """Parses every shorthand's body. Reports a body that doesn't use an expression parameter
-    exactly once, since the expression is evaluated where the body uses it, and a shorthand that
-    is recursive."""
+    exactly once, since the expression is evaluated where the body uses it."""
     shorthands = [feature for feature in language.features if feature.body is not None]
     for feature in shorthands:
         where = f"{feature.where}: '{feature.name}'"
-        if any(parameter.takes in ("Function", "Arguments") for parameter in feature.parameters):
-            raise LanguageError(f"{where}: a shorthand can't take a function or its arguments yet")
         parameters = {parameter.name: (index, shape(feature, index))
                       for index, parameter in enumerate(feature.parameters)}
         try:
@@ -54,7 +53,7 @@ def prepare(language: Language) -> None:
                             if parameter.has("assignable") and counts[index] > 1]
         for index, parameter in enumerate(feature.parameters):
             once = counts[index] == 1 or (parameter.has("assignable") and counts[index])
-            if parameter.takes == "value" and not once:
+            if parameter.takes in ("value", "Arguments") and not once:
                 raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
                                     f"times")
         if any(index in repeating and not several for index, several, _ in found):
@@ -64,10 +63,7 @@ def prepare(language: Language) -> None:
                 raise LanguageError(f"{where}: its body assigns to '{feature.parameters[index].name}', so that "
                                     f"parameter is @assignable")
     for feature in shorthands:
-        if reaches(language, feature.tree, lambda each: each is feature, set()):
-            raise LanguageError(f"{feature.where}: '{feature.name}' is recursive: its body uses it, directly or "
-                                f"through another shorthand")
-        feature.loops = reaches(language, feature.tree, lambda each: each.body is None and each.loops, set())
+        feature.loops = loops(language, feature.tree, set())
 
 
 def uses(language: Language, node: list, several: bool, assigned: bool, found: list) -> list[tuple]:
@@ -85,24 +81,30 @@ def uses(language: Language, node: list, several: bool, assigned: bool, found: l
     return found
 
 
-def reaches(language: Language, node: list, wanted: Callable[[Feature], bool], seen: set[str]) -> bool:
-    """Whether a body uses a feature that `wanted` is true of, directly or through the bodies of
-    the shorthands it uses."""
+def loops(language: Language, node: list, seen: set[str]) -> bool:
+    """Whether a body uses a core feature that has a loop, directly or through the bodies of the
+    shorthands it uses."""
     for each in node[1] if node[0] == MANY else node[4] if node[0] == NODE else []:
-        if reaches(language, each, wanted, seen):
+        if loops(language, each, seen):
             return True
     for feature in language.grammar.patterns[node[1]] if node[0] == NODE else []:
-        if wanted(feature):
+        if feature.tree is None and feature.loops:
             return True
-        if feature.body is not None and feature.name not in seen:
+        if feature.tree is not None and feature.name not in seen:
             seen.add(feature.name)
-            if reaches(language, feature.tree, wanted, seen):
+            if loops(language, feature.tree, seen):
                 return True
     return False
 
 
 def expand(checker: types.Checker, core: Core) -> Core:
     """One use of a shorthand, replaced by its body and checked with the program's arguments."""
+    outer = core.word.expansion
+    while outer.feature is not None:  # each use of a shorthand that has this use in its body
+        if outer.feature is core.feature and outer.types == core.types:
+            raise CheckError(core.word, "E0003", f"'{core.feature.label}' is recursive: its body uses it with the "
+                                                 f"same types")
+        outer = outer.word.expansion
     checker.expansions += 1
     for index in core.feature.repeated:  # the body evaluates this argument more than once
         if not repeatable(checker.place(core.values[index])):
@@ -110,7 +112,8 @@ def expand(checker: types.Checker, core: Core) -> Core:
                                                                f"so it must be a variable or a field of one")
     late = [index for index, value in enumerate(core.values)
             if isinstance(value, tuple) and core.feature.parameters[index].takes == "value"]
-    made = checker.node(core.feature.tree, Expansion(checker.expansions, core.feature, core.values, core.word))
+    made = checker.node(core.feature.tree, Expansion(checker.expansions, core.feature, core.values, core.word,
+                                                     core.types))
     for index in late:
         checker.late(core, index)
     if (made.type or made.category) != (core.type or core.category):

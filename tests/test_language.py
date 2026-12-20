@@ -693,6 +693,17 @@ class Optionals(Case):
                                 "Console.print(valueOf(node));", before=self.NODES)
         self.assertIn("\t}\n\treturn node->value;\n}\n", workspace.c("Hello.Program"))
 
+    def test_a_method_is_called_on_a_narrowed_variable(self):
+        find = "Counter? find(bool some) {\n\tif (some) {\n\t\treturn Counter(2);\n\t}\n\treturn null;\n}\n\n"
+        workspace = self.prints(["3", "3"], "Counter? counter = find(true);", "if (counter != null) {", "\tcounter.add();",
+                                "\tConsole.print(counter.value());", "}", before=COUNTERS + find, corpus="Objects")
+        self.assertIn("\tif (counter != NULL) {\n\t\tObjects__Counters__Counter__add(counter);\n",
+                      workspace.c("Objects.Program"))
+        self.reports(f"Program.btrc:12:2: {self.UNCHECKED}", "Counter? counter = find(true);", "counter.add();",
+                     before=COUNTERS + find, corpus="Objects")
+        self.reports("Program.btrc:12:10: error E0101: 'Counter' has no member 'reset'", "Counter? counter = find(true);",
+                     "counter.reset();", before=COUNTERS + find, corpus="Objects")
+
     def test_only_a_variable_is_narrowed(self):
         # A call can change a field, so a test of one tells nothing about the next read of it.
         self.prints(["7"], "Node head = Node(1);", "head.next = Node(7);", "Node? next = head.next;",

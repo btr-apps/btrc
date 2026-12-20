@@ -39,7 +39,7 @@ class Checker(Flow):
         self.expansions = 0  # how many shorthands this declaration has expanded so far
 
     def declaration(self, tree: list) -> Core:
-        return self.node(tree, Expansion(0, None, [], None))
+        return self.node(tree, Expansion(0, None, [], None, {}))
 
     def node(self, node: list, expansion: Expansion) -> Core:
         """Checks one node: picks the overload of its pattern that fits, or reports why none does."""
@@ -55,6 +55,8 @@ class Checker(Flow):
             # A loop can run its code again: nothing that it assigns is narrowed in it.
             self.narrowed = self.unassigned(self.narrowed, node, expansion)
         given, tried, called = self.given(first, node[4], expansion), [], []
+        if expansion.feature is not None and len(given) == 1 and node[4][0][0] == PARAMETER and type(given[0]) is Word:
+            word = given[0]  # in a shorthand's body, a node that is one name of the program's is at that name
         for feature in overloads:
             tried += self.fit(feature, given, word, called)
         fits = [core for core in tried if isinstance(core, Core)]
@@ -69,10 +71,11 @@ class Checker(Flow):
         self.unchecked(overloads, given, word)
         real = [miss for miss in tried if miss.named] or tried  # the overloads whose names fit, if any
         precise = [miss for miss in real if miss.code != "E0103"]
-        if precise or (len(real) == 1 and (len(tried) > 1 or first.kind != VALUE)):
-            raise max(precise or real, key=lambda miss: miss.reached)  # the overload that got furthest explains best
         found = [each for value in given for each in (value if isinstance(value, list) else [value])]
         described = ", ".join(each.described(self.language.spell) for each in found if isinstance(each, Core))
+        # The overload that got furthest explains best, unless several got as far and there are types to list.
+        if precise or not (described or called) or (len(real) == 1 and (len(tried) > 1 or first.kind != VALUE)):
+            raise max(precise or real, key=lambda miss: miss.reached)
         raise CheckError(where, "E0106", f"no '{label}' takes ({described})")
 
     def given(self, feature: Feature, children: list, expansion: Expansion) -> list:
@@ -196,15 +199,16 @@ class Checker(Flow):
                 elif parameter.takes == "TypeName":
                     qualified = Word(self.table.type_names.get(value.text, value.text), value.token, value.expansion)
                     self.bind(core, parameter.of, self.named(qualified).text, value)
-                elif parameter.takes == "Variable":
-                    core.values[index] = value if isinstance(value, Local) else self.table.variable(value)
-                    self.bind(core, parameter.of, core.values[index].type, core.word)
+                elif parameter.takes == "Variable":  # a shorthand keeps the name, for its body to look up
+                    local = value if isinstance(value, Local) else self.table.variable(value)
+                    core.values[index] = local if feature.body is None else value
+                    self.bind(core, parameter.of, local.type, core.word)
                 elif parameter.takes == "Field":
                     self.bind(core, parameter.of, self.known(core, self.member(core, parameter, value), value), value)
                 elif parameter.takes == "Function":
                     if parameter.has("memberOf"):
                         function = self.member(core, parameter, value)
-                    core.values[index] = function
+                    core.values[index] = function if feature.body is None else value
                     core.generics = {**feature.generics, **function.get("generics", {})}
                     for each in [*function["parameters"], function["result"]]:
                         self.known(core, each, value)
@@ -293,11 +297,12 @@ class Checker(Flow):
         return type
 
     def member(self, core: Core, parameter: Parameter, word: Word):
-        """Member lookup: what a name refers to in the type of the parameter that @memberOf names: a
-        field's type, or a function. A type's own members can use its private ones."""
-        names = [each.name for each in core.feature.parameters]
-        other = core.feature.parameters[names.index(str(parameter.annotation("memberOf").values[0]))]
-        bound = core.types.get(other.kind if other.takes == "value" else other.of)
+        """Member lookup: what a name refers to in the type that @memberOf names, which is the type
+        of another parameter or a type parameter: a field's type, or a function. A type's own
+        members can use its private ones."""
+        named = str(parameter.annotation("memberOf").values[0])
+        other = next((each for each in core.feature.parameters if each.name == named), None)
+        bound = core.types.get(named if other is None else other.kind if other.takes == "value" else other.of)
         if bound is None:
             raise CheckError(word, "E0104", "can't infer the type that this is a member of")
         type, field = self.types[bound], parameter.takes == "Field"
@@ -310,7 +315,7 @@ class Checker(Flow):
         member, exported = (found[0], found[1]) if field else (found[0], found[0]["exported"])
         if not exported and type.name != self.table.owner:
             raise CheckError(word, "E0115", f"'{word.text}' is private to '{type.word}'")
-        if not field and member["object"] != (other.takes != "TypeName"):
+        if not field and member["object"] != (other is None or other.takes != "TypeName"):
             raise CheckError(word, "E0101", f"'{word.text}' is called on an object, not on '{type.word}' itself"
                              if member["object"] else f"'{word.text}' is called on '{type.word}' itself, not on an "
                                                       f"object")
