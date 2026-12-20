@@ -266,6 +266,10 @@ class Language:
                 if parameter.has(name) and str(parameter.annotation(name).values[0]) not in allowed:
                     raise LanguageError(f"{where}: @{name} names another of its parameters"
                                         f"{' or a type parameter' * (name == 'memberOf')}")
+        takes = [each.takes for each in feature.parameters if not each.has("declares")]
+        if "Arguments" in takes and "Function" not in takes[:takes.index("Arguments")]:
+            raise LanguageError(f"{where}: `Arguments` comes after the `Function` parameter that names the function "
+                                f"they are for")
         if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
             raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
         kinds = [(each.takes, each.kind, each.of) for each in feature.parameters]

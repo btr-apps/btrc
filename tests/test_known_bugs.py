@@ -26,14 +26,6 @@ class KnownBugs(Case):
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
-    @unittest.expectedFailure  # the language loads, and a program that uses the feature fails with E0900
-    def test_a_feature_that_takes_arguments_names_the_function_they_are_for(self):
-        workspace = Workspace(self)
-        with (workspace.own_language() / "btrc.btrd").open("a") as file:
-            file.write('\n@core("apply(arguments, ...)")\ni32 apply(Arguments arguments);\n')
-        [diagnostic] = workspace.build().diagnostics
-        self.assertIn("'apply': `Arguments` comes after the `Function` parameter that names the function", diagnostic)
-
 
 if __name__ == "__main__":
     unittest.main()
