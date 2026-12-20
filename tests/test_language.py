@@ -704,6 +704,14 @@ class Optionals(Case):
         self.reports("Program.btrc:12:10: error E0101: 'Counter' has no member 'reset'", "Counter? counter = find(true);",
                      "counter.reset();", before=COUNTERS + find, corpus="Objects")
 
+    def test_an_expression_in_parentheses_can_test_a_variable_itself(self):
+        # The read of `next` in the parentheses is narrowed by the test beside it, not by anything before it.
+        self.prints(["5", "3", "false"], "i64? next = 5;", "if (next != null) {", "\tConsole.print(next);", "}",
+                    "next = null;", "i64 other = (next != null ? next : 3);", "Console.print(other);",
+                    "Console.print((next != null && (next > 3)));")
+        self.reports(f"Program.btrc:7:18: {self.UNCHECKED}", "i64? next = 5;", "if (next != null) {", "\tnext = null;",
+                     "\tConsole.print((next));", "}")
+
     def test_only_a_variable_is_narrowed(self):
         # A call can change a field, so a test of one tells nothing about the next read of it.
         self.prints(["7"], "Node head = Node(1);", "head.next = Node(7);", "Node? next = head.next;",

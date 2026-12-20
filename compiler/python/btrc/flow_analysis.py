@@ -112,15 +112,23 @@ class Flow(Inference):
                     names.update(value.text for target in targets for inner in every(target)
                                  for value in inner.values if type(value) is Local)
 
-    def fresh(self, argument) -> None:
+    def fresh(self, argument, narrowed: frozenset) -> None:
         """Reports an expression that reads a variable as narrowed where the variable isn't
         narrowed any more. The expression was checked where the program wrote it, and a
-        shorthand's body can run it after an assignment to the variable."""
-        for core in every(argument):
-            local = variable(core.values[0]) if core.feature in self.language.narrowed else None
-            if local is not None and local not in self.narrowed:
+        shorthand's body can run it after an assignment to the variable. `narrowed` are the
+        variables that are narrowed where the expression runs. A test inside it narrows more
+        for the parts of it that run only where the test is true, or only where it is false."""
+        for core in argument if isinstance(argument, list) else [argument]:
+            if not isinstance(core, Core) or core.values is None:
+                continue
+            feature = core.feature
+            local = variable(core.values[0]) if feature in self.language.narrowed else None
+            if local is not None and local not in narrowed:
                 raise CheckError(core.word, "E0120", f"'{local.text}' is assigned before this runs, so it can't be "
                                                      f"read as checked here")
+            for parameter, value in zip(feature.parameters, core.values):
+                self.fresh(value, narrowed if parameter.guard is None else narrowed | self.facts(
+                    core.values[feature.order[feature.condition]], parameter.guard))
 
     def unchecked(self, overloads: list, given: list, word: Word) -> None:
         """Where no overload fits a node: reports the first of its expressions that isn't narrowed

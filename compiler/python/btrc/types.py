@@ -145,7 +145,7 @@ class Checker(Flow):
         argument = expansion.arguments[node[1]]
         if not isinstance(argument, tuple):
             if self.unwraps:
-                self.fresh(argument)
+                self.fresh(argument, self.narrowed)
             return self.narrow(argument) if self.narrowed else argument
         made = self.checked(*argument)
         if expansion.feature.parameters[node[1]].takes == "value":

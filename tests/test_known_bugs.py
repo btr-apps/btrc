@@ -18,13 +18,6 @@ class KnownBugs(Case):
                     before="import Hello.Geo;\nimport Hello.Geo_;\n\n",
                     Geo="public i32 _one() {\n\treturn 1;\n}\n", Geo_="public i32 one() {\n\treturn 2;\n}\n")
 
-    @unittest.expectedFailure  # E0120: 'next' is assigned before this runs, so it can't be read as checked here
-    def test_an_expression_in_parentheses_can_test_a_variable_itself(self):
-        # The first test makes the checker look at narrowed reads. The parentheses then refuse the second
-        # one, whose read of `next` is narrowed by the test beside it, not by anything before it.
-        self.prints(["5", "3"], "i64? next = 5;", "if (next != null) {", "\tConsole.print(next);", "}", "next = null;",
-                    "i64 other = (next != null ? next : 3);", "Console.print(other);")
-
     @unittest.expectedFailure  # every declaration is checked again, and every module compiled
     def test_a_comment_edit_in_the_language_checks_nothing_again(self):
         workspace = Workspace(self)
