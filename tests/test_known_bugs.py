@@ -26,6 +26,19 @@ class KnownBugs(Case):
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
+    @unittest.expectedFailure  # E0900: check Hello.Program.main: list index out of range
+    def test_a_type_can_repeat_in_a_pattern(self):
+        workspace = Workspace(self)
+        language = workspace.own_language()
+        for name, text in (("btrc.btrd", '\n@core("first(types, ...)")\ni32 first<T : integer>(Type<T> types);\n'),
+                           ("c.btrd", '\n@emit("(int32_t)({types:)(})1")\ncore first;\n')):
+            with (language / name).open("a") as file:
+                file.write(text)
+        workspace.main("Console.print(first(i64, i64));")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["1"])
+
 
 if __name__ == "__main__":
     unittest.main()
