@@ -138,6 +138,27 @@ The shared rules say to decide without asking. In this repo, stop and ask before
 - what a btrc feature looks like or means, when the owner hasn't said;
 - adding an import, a dependency, or a file that isn't Python, btrc or Nix.
 
+## Writing to the owner
+
+Replies, questions, write-ups and commit messages use standard compiler terms: lexer, parser,
+symbol table, types, rules, lowering, code generator; constructor, method, field, lvalue,
+reference count, retain, release, generic function, constraint, entry point, backend. If a thing
+has a name in C, Swift or Go, use that name. Never coin a word, and that goes for a name you
+propose for an annotation too. Explain with btrc code, never with Tally.
+
+This file and the btrd files use a few words of their own. Don't hand them to the owner:
+
+| Here | Say |
+| --- | --- |
+| mechanism | the compiler's Python, or the phase by its name |
+| sort | a kind of syntax: a declaration, a statement, an expression |
+| hole | a parameter of a feature |
+| pattern | a feature's syntax |
+| unit | one top-level declaration, which is checked by itself |
+| rail, debt | a limit, and how far today's code is past it |
+| the old half, the old path | the hand-written compiler in `compiler/python/btrc/old` |
+| the new half, the new mechanisms | the data-driven compiler |
+
 ## Done means
 
 - `nix flake check` passes. It runs every test, the rails included.
