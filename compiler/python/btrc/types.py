@@ -207,11 +207,8 @@ class Checker(Inference):
                                                              f"function returns nothing")
                     if parameter.has("result"):
                         core.types.setdefault(parameter.kind, self.result)
-                    # An expression that follows code is still a tuple here: `late` checks it.
-                    for each in [] if isinstance(value, tuple) else value if isinstance(value, list) else [value]:
-                        if parameter.has("assignable"):
-                            self.assignable(feature, each)
-                        self.expect(core, parameter.kind, each, deferred, parameter.has("assignable"))
+                    if not isinstance(value, tuple):  # an expression that follows code: `late` checks it
+                        self.expressions(core, index, deferred)
             known, result = core.resolve(feature.result)
             if not known:
                 core.pending, core.category = result, self.category(core, result)
@@ -223,6 +220,28 @@ class Checker(Inference):
             error.reached = index
             return error
         return core
+
+    def expressions(self, core: Core, index: int, deferred: list) -> None:
+        """Checks the expressions that the program wrote for one parameter: each can have the type
+        the parameter expects, and can be assigned to if the parameter is @assignable."""
+        parameter, value = core.feature.parameters[index], core.values[index]
+        for each in value if isinstance(value, list) else [value]:
+            if parameter.has("assignable"):
+                self.assignable(core.feature, each)
+            self.expect(core, parameter.kind, each, deferred, parameter.has("assignable"))
+
+    def late(self, core: Core, index: int) -> None:
+        """Checks an expression that followed code, now that the code is checked. If the overload's
+        own type depended on it, that is inferred too."""
+        deferred = []
+        self.expressions(core, index, deferred)
+        self.compatible(core, deferred)
+        known, type = core.resolve(core.feature.result)
+        if core.pending is not None and known:
+            core.type, core.pending = type, None
+        core.deferred += deferred
+        self.convert(core)
+        self.propagate(core)
 
     def assignable(self, feature: Feature, target: Core) -> None:
         """What a feature assigns to must be an @assignable expression: a variable or a field. A

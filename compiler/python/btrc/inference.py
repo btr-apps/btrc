@@ -134,20 +134,6 @@ class Inference:
                 return inner
         return None
 
-    def late(self, core: Core, index: int) -> None:
-        """Checks the type of an expression that followed code, now that the code is checked. If the
-        overload's own type depended on it, that is inferred too."""
-        value, deferred = core.values[index], []
-        for each in value if isinstance(value, list) else [value]:
-            self.expect(core, core.feature.parameters[index].kind, each, deferred)
-        self.compatible(core, deferred)
-        known, type = core.resolve(core.feature.result)
-        if core.pending is not None and known:
-            core.type, core.pending = type, None
-        core.deferred += deferred
-        self.convert(core)
-        self.propagate(core)
-
     def expect(self, core: Core, wanted: str, value: Core, deferred: list, assigned: bool = False) -> None:
         """Checks an expression against the type its parameter expects: now if the expression has
         a type, and later if it is deferred. An expression of another type fits if @implicit

@@ -151,6 +151,20 @@ class LanguageFiles(Case):
             workspace.main(*lines)
             self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])
 
+    def test_an_assignable_expression_after_code_is_checked_as_one_before_it(self):
+        # `target` follows a statement in this feature's pattern, so it is checked after the statement.
+        added = ('\n@core("after first store target;")\nStatement storeAfter<T : integer>(Statement first, '
+                 "@assignable T target);\n", '\n@emit("{first}\\n{target} = 0;")\ncore storeAfter;\n')
+        self.prints(["0"], "i32 b = 3;", "after i32 a = 1; store b;", "Console.print(b);", language=added[0],
+                    target=added[1])
+        for lines, expected in [(("after i32 a = 1; store a + 1;",),
+                                 "2:27: error E0108: 'after' needs an expression that can be assigned to"),
+                                (("const i32 b = 3;", "after i32 a = 1; store b;"),
+                                 "3:25: error E0108: 'b' is a constant, so it can't be assigned")]:
+            workspace = self.language(*added)
+            workspace.main(*lines)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])
+
     def test_an_expression_after_code_can_decide_the_type_of_its_feature(self):
         # Only `value` says what T is, and `value` is checked after the statement before it.
         workspace = self.language('\n@core("after first take value")\nT take<T>(Statement first, T value);\n',
