@@ -345,6 +345,15 @@ class Errors(unittest.TestCase):
                          ["Main.tally:25:1: error E0113: a program has one `start`, and this is one more"])
         self.assertNotIn("compile Sums.Main", result.ran())
 
+    def test_a_module_with_nothing_to_write_is_not_compiled(self):
+        # C refuses a file with no declaration in it, and a module of nothing but imports has none.
+        workspace = Workspace(self, store=self.store)
+        (workspace.package / "Other.tally").write_text("use Sums.Squares\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertNotIn("compile Sums.Other", result.ran())
+        self.assertEqual(workspace.output(result)[0], "385")
+
 
 class DataAlone(unittest.TestCase):
     """A feature is added to a language by writing btrd, and by nothing else."""

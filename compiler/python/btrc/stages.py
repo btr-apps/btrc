@@ -164,7 +164,7 @@ class Stages(Run):
         if module is None or not units or wrong:
             return None
         made = yield [("check", path, label, n) for label, n, _ in units]
-        if None in made:
+        if None in made or not any(each["definition"] for each in made):  # a file with nothing in it isn't written
             return None
         [table] = yield [("table",)]
         own = {(module, label, n) for label, n, _ in units}
