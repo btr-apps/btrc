@@ -19,7 +19,8 @@ expressions that have none by themselves.
 from __future__ import annotations
 
 from . import lowering
-from .inference import Core, Inference, Wider
+from .flow_analysis import Flow, ends, variable
+from .inference import Core, Wider
 from .lexer import unescape
 from .loader import TYPE, TYPE_NAME, VALUE, Language
 from .reader import Feature, Parameter
@@ -27,7 +28,7 @@ from .parser import MANY, MEMBER, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, written
 
 
-class Checker(Inference):
+class Checker(Flow):
     def __init__(self, language: Language, table: SymbolTable):
         self.language, self.table, self.types = language, table, table.types
         self.owner: str | None = None  # the type this declaration declares, while its members are checked
@@ -50,27 +51,22 @@ class Checker(Inference):
             stub = Core(first, None, word)
             stub.types = {parameter.kind: self.owner for parameter in first.parameters if parameter.has("self")}
             return stub
-        given = self.given(first, node[4], expansion)
-        tried, called = [], []
+        if self.narrowed and any(feature.loops for feature in overloads):
+            # A loop can run its code again: nothing that it assigns is narrowed in it.
+            self.narrowed = self.unassigned(self.narrowed, node, expansion)
+        given, tried, called = self.given(first, node[4], expansion), [], []
         for feature in overloads:
-            values = [None] * len(feature.parameters)
-            for index, each in zip(feature.order, given):  # one of several: see Grammar.add
-                values[index] = each[0] if index in feature.single and len(each) == 1 else each
-            names = [value for parameter, value in zip(feature.parameters, values) if parameter.takes == "Function"
-                     and not parameter.has("declares") and not parameter.has("memberOf")]
-            functions, called = self.table.functions.get(names[0].text, []) if names else [None], called or names
-            if not functions:
-                tried.append(CheckError(names[0], "E0101", f"unknown name '{names[0].text}'", False))
-            for function in functions:
-                tried.append(self.fit(feature, values, word, function))
+            tried += self.fit(feature, given, word, called)
         fits = [core for core in tried if isinstance(core, Core)]
         fewest = min((len(core.feature.generics) for core in fits), default=0)
         fits = [core for core in fits if len(core.feature.generics) == fewest]  # the most specific overloads
         if len(fits) == 1:
-            return self.commit(fits[0])
+            made = self.commit(fits[0])
+            return self.narrow(made) if self.narrowed else made
         where, label = (called[0], called[0].text) if called else (word, first.label)
         if fits:
             raise CheckError(where, "E0107", f"'{label}' is ambiguous here: more than one declaration matches")
+        self.unchecked(overloads, given, word)
         real = [miss for miss in tried if miss.named] or tried  # the overloads whose names fit, if any
         precise = [miss for miss in real if miss.code != "E0103"]
         if precise or (len(real) == 1 and (len(tried) > 1 or first.kind != VALUE)):
@@ -89,6 +85,15 @@ class Checker(Inference):
             if takes == "code" or (after_code and takes == "value"):
                 found.append((child, expansion))
                 after_code = True
+            elif feature.condition is not None and feature.parameters[index].guard is not None:
+                # It runs only where the condition is true, or only where it is false.
+                facts = self.facts(found[feature.condition], feature.parameters[index].guard)
+                for position, other in enumerate(feature.order):
+                    if facts and feature.parameters[other].has("loop"):  # it runs after the loop's body
+                        facts = self.unassigned(facts, children[position], expansion)
+                made, after = self.guarded(facts, child, expansion)
+                found.append(made)
+                self.narrowed &= after
             elif takes in ("value", "Arguments"):
                 found.append(self.checked(child, expansion))
             elif takes == TYPE:
@@ -136,25 +141,40 @@ class Checker(Inference):
         checked form then replaces it."""
         argument = expansion.arguments[node[1]]
         if not isinstance(argument, tuple):
-            return argument
+            if self.unwraps:
+                self.fresh(argument)
+            return self.narrow(argument) if self.narrowed else argument
         made = self.checked(*argument)
         if expansion.feature.parameters[node[1]].takes == "value":
             expansion.arguments[node[1]] = made
         return made
 
-    def fit(self, feature: Feature, values: list, word: Word, function: dict | None) -> Core | CheckError:
-        """Tries one overload on a node. It fits when each name refers to what its parameter
-        expects and its expressions can have the types its parameters expect. If it doesn't fit, the error
-        says why. When a type parameter needs a wider type than its first expression gave it, the
-        overload is tried again with that type."""
-        wider: dict[str, str] = {}
-        while True:
-            core = Core(feature, list(values), word)
-            core.types.update(wider)
-            try:
-                return self.fitted(core, function)
-            except Wider as needed:
-                wider[needed.name] = needed.type
+    def fit(self, feature: Feature, given: list, word: Word, called: list) -> list:
+        """Tries one overload on a node's children, once for each function that the name it calls
+        can mean. Each try gives a Core if the overload fits, and the error that says why if it
+        doesn't. It fits when each name refers to what its parameter expects and its expressions
+        can have the types its parameters expect. When a type parameter needs a wider type than
+        its first expression gave it, the overload is tried again with that type. `called` gets
+        the name of the function that the node calls, if it calls one."""
+        values = [None] * len(feature.parameters)
+        for index, each in zip(feature.order, given):  # one of several: see Grammar.add
+            values[index] = each[0] if index in feature.single and len(each) == 1 else each
+        names = [value for parameter, value in zip(feature.parameters, values) if parameter.takes == "Function"
+                 and not parameter.has("declares") and not parameter.has("memberOf")]
+        called += [] if called else names
+        functions = self.table.functions.get(names[0].text, []) if names else [None]
+        tried = [] if functions else [CheckError(names[0], "E0101", f"unknown name '{names[0].text}'", False)]
+        for function in functions:
+            wider: dict[str, str] = {}
+            while True:
+                core = Core(feature, list(values), word)
+                core.types.update(wider)
+                try:
+                    tried.append(self.fitted(core, function))
+                    break
+                except Wider as needed:
+                    wider[needed.name] = needed.type
+        return tried
 
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
         feature, deferred, index = core.feature, [], 0
@@ -223,11 +243,17 @@ class Checker(Inference):
 
     def expressions(self, core: Core, index: int, deferred: list) -> None:
         """Checks the expressions that the program wrote for one parameter: each can have the type
-        the parameter expects, and can be assigned to if the parameter is @assignable."""
+        the parameter expects, and can be assigned to if the parameter is @assignable. A core
+        feature assigns to the variable itself, whether a test has narrowed it or not."""
         parameter, value = core.feature.parameters[index], core.values[index]
-        for each in value if isinstance(value, list) else [value]:
+        values = places = value if isinstance(value, list) else [value]
+        if self.unwraps and parameter.has("assignable"):  # a narrowed read is assigned to as the variable it reads
+            places = [self.place(each) for each in values]
+            if core.feature.body is None:
+                values, core.values[index] = places, places if isinstance(value, list) else places[0]
+        for each, place in zip(values, places):
             if parameter.has("assignable"):
-                self.assignable(core.feature, each)
+                self.assignable(core.feature, place)
             self.expect(core, parameter.kind, each, deferred, parameter.has("assignable"))
 
     def late(self, core: Core, index: int) -> None:
@@ -311,6 +337,7 @@ class Checker(Inference):
         if returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
             raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
                                                  f"returns {self.language.spell(self.result)}")
+        sides: dict[bool, frozenset | None] = {}
         for index in feature.order:
             parameter, value = feature.parameters[index], core.values[index]
             type = core.resolve(parameter.of)[1] if parameter.has("declares") else None
@@ -340,12 +367,26 @@ class Checker(Inference):
                 if parameter.has("scope"):
                     self.table.open()
                 self.loops += parameter.has("loop")
-                core.values[index] = self.checked(*value)
-                self.loops -= parameter.has("loop")
+                # With @where or @unless it runs only where the condition is true, or only where it is false.
+                facts = frozenset() if parameter.guard is None else self.facts(
+                    core.values[feature.order[feature.condition]], parameter.guard)
+                core.values[index], after = self.guarded(facts, *value)
+                if parameter.has("loop"):  # it can run again, or not at all: what it narrows isn't narrowed after it
+                    self.loops -= 1
+                elif parameter.guard is None:
+                    self.narrowed = after
+                else:
+                    sides[parameter.guard] = None if ends(core.values[index], True) else after
                 if parameter.has("scope"):
                     self.table.close()
                 if parameter.takes == "value":
                     self.late(core, index)
+        if sides:
+            self.join(core.values[feature.order[feature.condition]], sides)
+        for place, kept in feature.assigns:  # a variable that gets a new value
+            local = core.values[place] if isinstance(core.values[place], Local) else variable(core.values[place])
+            if local is not None:
+                self.store(local, None if kept is None else core.values[kept])
         return core
 
     def constant(self, core: Core) -> None:

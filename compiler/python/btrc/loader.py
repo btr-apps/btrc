@@ -241,11 +241,13 @@ class Language:
             if not (typed or parameter.kind in self.kinds or parameter.kind in self.meta.kinds) or not known:
                 raise LanguageError(f"{where}: the kind of '{parameter.name}' is no kind, type or type parameter")
             self.meta.check(parameter.annotations, parameter.takes)
-            member_of = parameter.annotation("memberOf")
-            if member_of is not None and str(member_of.values[0]) not in names:
-                raise LanguageError(f"{where}: @memberOf names another of its parameters")
+            for name in ("memberOf", "where", "unless"):
+                if parameter.has(name) and str(parameter.annotation(name).values[0]) not in names:
+                    raise LanguageError(f"{where}: @{name} names another of its parameters")
         if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
             raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
+        if feature.annotation("error") and not (implicit and "narrowed" in implicit.words()):
+            raise LanguageError(f"{where}: @error goes on an @implicit(narrowed) feature")
         for word in PATTERN.findall(syntax.text() if syntax else ""):
             parts = feature.parts
             if word != "...":
@@ -257,6 +259,26 @@ class Language:
             else:
                 raise LanguageError(f"{where}: `...` follows a parameter, or a parameter and its separator")
         feature.order = [part[1] for part in feature.parts if part[0] != LITERAL]
+        feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
+        positions = {index: position for position, index in enumerate(feature.order)}
+        for index, parameter in enumerate(feature.parameters):
+            named = [str(parameter.annotation(name).values[0]) for name in ("where", "unless") if parameter.has(name)]
+            position = positions.get(names.index(named[0])) if named else None
+            if named and (len(named) > 1 or position is None or position >= positions.get(index, 0)
+                          or feature.parameters[feature.order[position]].takes != "value"
+                          or feature.condition not in (None, position)):
+                raise LanguageError(f"{where}: @where and @unless name one expression of the feature, which its "
+                                    f"pattern has before the parameters they are on")
+            if named:
+                feature.condition, parameter.guard = position, parameter.has("where")
+        # A core feature assigns to each place it has: a new variable, or an expression that can be assigned to.
+        # With one place and one value of the place's type that it keeps, it keeps that value there.
+        places = [index for index, parameter in enumerate(feature.parameters) if parameter.has("assignable") or (
+            parameter.has("declares") and parameter.takes == "Variable")]
+        kept = [index for index, parameter in enumerate(feature.parameters) if parameter.has("retains") and places
+                and parameter.kind in (feature.parameters[places[0]].kind, feature.parameters[places[0]].of)]
+        feature.assigns = [] if syntax is shorthand else [
+            (place, kept[0] if len(places) == len(kept) == 1 else None) for place in places]
         written = [index for index, parameter in enumerate(feature.parameters) if not parameter.has("self")]
         if syntax is not None and sorted(feature.order) != written:
             raise LanguageError(f"{where}: its pattern names each of its parameters once, except the object of "
@@ -268,9 +290,15 @@ class Language:
                 break
             leading.append(part[1])
         feature.label = "".join(leading) or (literals[0] if literals else feature.name)
-        for value in (feature.annotation("ends").values if feature.annotation("ends") else []):
-            if value not in names:
-                raise LanguageError(f"{where}: @ends names its parameters, and '{value}' isn't one")
+        for name in ("ends", "narrows"):
+            for value in (feature.annotation(name).values if feature.annotation(name) else []):
+                if value not in names:
+                    raise LanguageError(f"{where}: @{name} names its parameters, and '{value}' isn't one")
+        expressions = [parameter.takes == "value" for parameter in feature.parameters]
+        for name in ("conjunction", "disjunction", "negation", "narrows"):
+            if feature.annotation(name) and not (all(expressions) and (name != "negation" or len(expressions) == 1)):
+                raise LanguageError(f"{where}: @{name} goes on a feature whose parameters are "
+                                    f"{'one expression' if name == 'negation' else 'expressions'}")
 
 
 def load(directory: Path) -> Language:
@@ -308,7 +336,10 @@ def load(directory: Path) -> Language:
         keywords.update(literal for literal in literals if literal[0].isalpha() or literal[0] == "_")
         symbols.update(literal for literal in literals if literal not in keywords)
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
-    language.implicit = [feature for feature in language.features if feature.annotation("implicit") is not None]
+    # The @implicit features: those for a narrowed variable, and those that convert any expression of a type.
+    implicit = [feature for feature in language.features if feature.annotation("implicit") is not None]
+    language.narrowed = [feature for feature in implicit if "narrowed" in feature.annotation("implicit").words()]
+    language.implicit = [feature for feature in implicit if feature not in language.narrowed]
     return language
 
 

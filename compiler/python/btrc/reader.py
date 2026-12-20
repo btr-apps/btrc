@@ -52,6 +52,7 @@ class Parameter:
         self.name, self.kind, self.annotations = name, kind, annotations
         self.of = of  # the T in `Kind<T>`
         self.takes = ""  # what a program writes for it: `code`, a `value`, or one name or number of its kind
+        self.guard: bool | None = None  # with @where, True: it runs only where the feature's condition is true
         first = {annotation.name: annotation for annotation in reversed(annotations)}
         # `has(name)` is whether it has an annotation of that name, and `annotation(name)` is the first one or None.
         self.has, self.annotation = first.__contains__, first.get
@@ -73,6 +74,10 @@ class Feature:
         self.label = ""  # its name in an error message: the keywords its pattern starts with, or its first symbol
         self.pattern = -1  # the number of its pattern, which its overloads share
         self.tree: list | None = None  # a shorthand's body, once parsed
+        self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
+        self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
+        # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.
+        self.assigns: list[tuple] = []
         self.language = None  # the Language it is a feature of, once that is loaded
         # `annotation(name)` is its first annotation of that name, or None.
         self.annotation = {annotation.name: annotation for annotation in reversed(annotations)}.get

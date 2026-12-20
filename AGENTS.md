@@ -44,10 +44,10 @@ Each phase is one file in `compiler/python/btrc/`.
 | Lexer | lexer.py | Source text to tokens. | the symbols in the patterns |
 | Parser | parser.py | Tokens to a syntax tree with one kind of node: a use of a feature, with what the program wrote for each of its parameters. | every pattern: declarations, statements, expressions, types |
 | Symbol table | symbol_table.py | What each name refers to. A declaration's interface and the names it uses from other declarations are found when its file is parsed, and the signatures of those names are part of its check's cache key. | what each feature declares, and the scopes it opens |
-| Types | types.py, inference.py | Overload resolution and type inference: picks the feature or function that each use means, gives every expression a type, and puts an expression inside an implicit feature where its type converts to the one expected. | parameter types, type parameters and their categories, the generic types, each number type's range, the implicit features |
+| Types | types.py, inference.py, flow_analysis.py | Overload resolution and type inference: picks the feature or function that each use means, gives every expression a type, and puts an expression inside an implicit feature where its type converts to the one expected. Flow analysis follows what a test tells about a variable: where `next != null` is true, `next` is read as its value, until it is assigned. | parameter types, type parameters and their categories, the generic types, each number type's range, the implicit features, which features are tests and where each feature's code runs |
 | Lowering | lowering.py | Replaces each use of a shorthand with its body, until only core features are left. | shorthand bodies |
 | Rules | rules.py | The checks that need a whole function: every path returns a value, and a constructor sets every field that has no initial value. | annotations on core features |
-| Code generator | code_generator.py | A checked declaration to the target's code, by filling the target's templates. A core feature can have one template for some types and one for the rest. A generic type's template is filled once for each instance. | the target's file |
+| Code generator | code_generator.py | A checked declaration to the target's code, by filling the target's templates. A core feature can have one template for some types and one for the rest. A generic type's template is filled once for each instance. It retains a reference-counted object where a feature keeps it, and releases it where its variable ends. | the target's file, which values a feature keeps, where a block or a loop ends |
 | Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a content-addressed cache, one scheduler, and the C compiler and linker. jobs.py and stages.py run the phases on it as jobs and queries. | nothing |
 
 The language is two files. `language/btrc.btrd` declares btrc: its kinds of code, its types and
@@ -138,9 +138,10 @@ The shared rules say to decide without asking. In this repo, stop and ask before
 Code, comments, messages, replies and commit messages use the words in this file and in
 `compiler/meta.btrd`: lexer, parser, symbol table, types, rules, lowering, code generator;
 feature, core feature, shorthand, pattern, parameter, kind, category, target, template;
-overload, precedence, literal, implicit conversion, widening, narrowing; declaration, interface,
-job, cache, limit; constructor, method, field, reference counted, retain, release, generic
-function, generic type, type parameter, type argument, instance, optional, entry point. If
+overload, precedence, literal, implicit conversion, widening, narrowing, flow analysis;
+declaration, interface, job, cache, limit; constructor, method, field, reference counted, retain,
+release, generic function, generic type, type parameter, type argument, instance, optional, entry
+point. A test narrows a variable, and a program narrows a number when it writes `i32(count)`. If
 something has a name in C, Swift or Go, use that name. Never coin a word, and that goes for the name of a function, a file or an
 annotation too. Explain with btrc code.
 

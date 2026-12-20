@@ -145,10 +145,15 @@ class Inference:
             return
         known, type = core.resolve(wanted)
         if not known:
-            self.bind(core, wanted, value.type, value.word)
-            if not assigned and core.loose is not None:
-                core.loose += (type,)
-        elif type is not None and type != value.type:
+            try:
+                self.bind(core, wanted, value.type, value.word)
+            except CheckError:
+                if not self.own(core, wanted, value):
+                    raise
+            else:
+                if not assigned and core.loose is not None:
+                    core.loose += (type,)
+        elif type is not None and type != value.type and not self.own(core, wanted, value):
             conversion = None if assigned else self.conversion(value.type, type, value.word)
             if conversion is not None:
                 core.converted += ((value, conversion),)
@@ -159,6 +164,30 @@ class Inference:
                     or self.conversion(type, value.type, value.word) is None):
                 raise self.mismatch(value.word, type, value.type)
             raise Wider(name, value.type)
+
+    def own(self, core: Core, wanted: str, value: Core) -> bool:
+        """Whether a parameter expects the type that a narrowed variable has itself, as a test of
+        it does. The variable is then read as it is."""
+        if value.feature not in self.language.narrowed:
+            return False
+        try:
+            self.bind(core, wanted, value.values[0].type, value.word)
+        except CheckError:
+            return False
+        core.converted += ((value, None),)
+        return True
+
+    def narrowing(self, value: Core) -> Core | None:
+        """An expression inside the @implicit(narrowed) feature that takes its type, if one does."""
+        for feature in self.language.narrowed:
+            made = Core(feature, [value], value.word)
+            try:
+                self.bind(made, feature.parameters[0].kind, value.type, value.word)
+            except CheckError:
+                continue
+            made.type = made.resolve(feature.result)[1]
+            return made
+        return None
 
     def conversion(self, found: str, wanted: str, word: Word, inner: bool = True) -> list[tuple] | None:
         """The @implicit features that make an expression of one type from an expression of
@@ -197,10 +226,11 @@ class Inference:
         return None
 
     def convert(self, core: Core) -> None:
-        """Puts each expression that the overload converts inside its @implicit features."""
+        """Puts each expression that the overload converts inside its @implicit features. One with
+        none is a narrowed variable that is read as it is."""
         for value, conversion in core.converted:
-            made = value
-            for feature, types in conversion:
+            made = value if conversion is not None else value.values[0]
+            for feature, types in conversion or []:
                 made = Core(feature, [made], value.word)
                 made.types = types
                 made.type = made.resolve(feature.result)[1]

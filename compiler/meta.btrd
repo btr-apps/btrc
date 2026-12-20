@@ -116,15 +116,23 @@ annotation core;
 /// A core feature that the type checker adds itself, so it has no pattern and no program writes
 /// it. Where an expression of its parameter's type is used and its result type is expected, the
 /// expression goes inside the feature. With `lossless`, only where every value of the parameter's
-/// type is exactly a value of the result type, by their @range and @mantissa.
-@on(feature) @takes(0, 1) @words(lossless)
+/// type is exactly a value of the result type, by their @range and @mantissa. With `narrowed`,
+/// only around a read of a variable that a test has narrowed: see @narrows.
+@on(feature) @takes(0, 1) @words(lossless, narrowed)
 annotation implicit;
+
+/// On an @implicit(narrowed) feature: the message for an expression that isn't narrowed and would
+/// fit if it were, as an `i64?` where an `i64` is expected. The first message is for a variable,
+/// which a test can narrow. The second, if there is one, is for any other expression.
+@on(feature) @takes(1, 2)
+annotation error;
 
 /// A shorthand: lowering replaces each use of it with its body, which is written in the language
 /// itself. The code a program writes for a parameter goes where the body uses that parameter. The
 /// body uses each expression parameter exactly once, so the expression is evaluated once. A name
 /// the body declares is local to the body: it never collides with a name in the program. A body
-/// is one statement, block or expression: the kind of code that is the feature's result.
+/// is one statement, block or expression: the kind of code that is the feature's result. A body
+/// assigns only to an @assignable parameter.
 @on(feature) @takes(1, 2) @named(precedence) @words(right)
 annotation shorthand;
 
@@ -158,6 +166,36 @@ annotation constructor;
 /// one of them runs, and nothing runs after the feature only if that is true of each of them.
 @on(feature) @takes(0, any)
 annotation ends;
+
+/// On a feature that is true or false: where it is true, the variable that the expression in
+/// this parameter reads is narrowed. A read of a narrowed variable goes inside the
+/// @implicit(narrowed) feature that takes the variable's type, and has that feature's result
+/// type: in `if (next != null) { ... }` the block reads `next` as a `Track`, where it is a
+/// `Track?` outside. Where only the variable's own type fits, as in another test of it, the
+/// variable is read as it is. Only a variable is narrowed, since a call can change a field.
+///
+/// A variable stays narrowed until it is assigned. A core feature assigns to each @assignable
+/// parameter it has and to each variable it declares. If it also keeps one value of that type
+/// (@retains), it keeps the value in that place, and a variable that gets a value of the
+/// narrowed type is narrowed from there: after `next = Track()`, and after
+/// `Track? next = Track();`.
+///
+/// A loop can run its code again. So a variable that a loop assigns anywhere isn't narrowed in
+/// the loop, and what the loop narrows isn't narrowed after it.
+@on(feature) @takes(1)
+annotation narrows;
+
+/// The feature is true only where each of its parameters is true, as `a && b` is.
+@on(feature)
+annotation conjunction;
+
+/// The feature is false only where each of its parameters is false, as `a || b` is.
+@on(feature)
+annotation disjunction;
+
+/// The feature is true where its parameter is false, and false where it is true, as `!a` is.
+@on(feature)
+annotation negation;
 
 /// The feature leaves the body of the loop it is in, as `break` and `continue` do: nothing runs
 /// after it there, and the variables the body has declared so far end. A program can write it
@@ -216,9 +254,24 @@ annotation scope;
 @on(code)
 annotation body;
 
-/// The code in this parameter is the body of a loop: it can run more than once.
+/// The code in this parameter is the body of a loop: it can run more than once. An expression of
+/// the feature that has @where or @unless runs after the body, as the step of a `for` loop does,
+/// so a variable that the body assigns isn't narrowed in it.
 @on(code)
 annotation loop;
+
+/// The code or the expression in this parameter runs only where the expression in the named
+/// parameter, which the pattern has before it, is true. So it is checked with the variables
+/// narrowed that a true test narrows: see @narrows. After a feature with such code, a variable is
+/// narrowed if it is at the end of every path through the feature that goes on. In
+/// `if (next == null) { return; }` the one path that goes on is where the test is false, so
+/// `next` is narrowed after it. The @where and @unless of one feature name the same expression.
+@on(code, value) @takes(1)
+annotation where;
+
+/// The same, where the expression in the named parameter is false.
+@on(code, value) @takes(1)
+annotation unless;
 
 /// The expression in this parameter is the function's return value, so it has the function's
 /// return type.

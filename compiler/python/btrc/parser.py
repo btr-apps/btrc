@@ -88,7 +88,8 @@ def like(feature: Feature, index: int) -> tuple:
     annotations."""
     parameter = feature.parameters[index]
     annotations = sorted(annotation.name for annotation in parameter.annotations)
-    return "word" if parameter.kind in WORDS else "code" if parameter.takes in ("code", TYPE) else "value", annotations
+    reads = "word" if parameter.kind in WORDS else "code" if parameter.takes in ("code", TYPE) else "value"
+    return reads, annotations, None if parameter.guard is None else feature.condition
 
 
 class Grammar:

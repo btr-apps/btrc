@@ -28,7 +28,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from . import rules
+from . import flow_analysis
 from .inference import Core
 from .loader import TYPE, VALUE, Language, TargetFile, Type, split
 from .reader import Annotation, Declaration, Feature, LanguageError, Parameter
@@ -402,7 +402,7 @@ class Writer:
             texts.append(text)
         if scoped:  # the end of a scope releases its variables, last declared first
             locals = self.scopes.pop()
-            texts += [] if rules.ends(value, True) else [self.release(local) for local in reversed(locals)]
+            texts += [] if flow_analysis.ends(value, True) else [self.release(local) for local in reversed(locals)]
         texts = [text for text in texts if text]
         joined = "".join(slot.separator + text for text in texts) if slot.prefix else slot.separator.join(texts)
         return joined or slot.empty, 0, ""

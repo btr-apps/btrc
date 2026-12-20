@@ -273,6 +273,12 @@ core present;
 @emit("({Optional<T>}){{ .value = {value}, .present = true }}") @include("stdbool.h")
 core present;
 
+@when(T, object) @emit("{value}")
+core unwrap;
+
+@emit("{value}.value")
+core unwrap;
+
 @emit("true") @include("stdbool.h")
 core true;
 

@@ -13,6 +13,8 @@ feature. The compiler's phases read those files and know no language:
     symbol_table.py    what each name refers to: scopes, and keeping the names in a shorthand's
                        body apart from the program's
     types.py           the type checker: overload resolution and type inference
+    inference.py       infers the types that the type checker needs
+    flow_analysis.py   what a test tells about a variable in the code that runs after it
     lowering.py        replaces each use of a shorthand with its body, until only core features are left
     rules.py           the checks that need a whole function, such as: every path returns a value
     code_generator.py  a checked declaration to the target's code, by filling the target's templates

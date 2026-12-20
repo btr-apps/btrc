@@ -201,15 +201,15 @@ Statement nested(Block block);
 
 /// One-way branch.
 @core("if (condition) then")
-Statement ifThen(bool condition, Block then);
+Statement ifThen(bool condition, @where(condition) Block then);
 
 /// Two-way branch.
 @core("if (condition) then else otherwise") @ends(then, otherwise)
-Statement ifElse(bool condition, Block then, Block otherwise);
+Statement ifElse(bool condition, @where(condition) Block then, @unless(condition) Block otherwise);
 
 /// Repeats the body while the condition holds.
 @core("while (condition) body")
-Statement whileLoop(bool condition, @loop Block body);
+Statement whileLoop(bool condition, @where(condition) @loop Block body);
 
 /// Runs the body, and repeats it while the condition holds.
 @core("do body while (condition);")
@@ -218,7 +218,7 @@ Statement doWhile(@loop Block body, bool condition);
 /// Repeats the body while the condition holds, and runs `step` after each round, also after a
 /// `continue`.
 @core("for (; condition; step) body")
-Statement forStep<T>(bool condition, T step, @loop Block body);
+Statement forStep<T>(bool condition, @where(condition) T step, @where(condition) @loop Block body);
 
 /// Leaves the loop it is in.
 @core("break;") @leaves
@@ -264,6 +264,13 @@ Optional<T> missing<T>();
 /// A value where an optional is expected is an optional that has that value.
 @implicit
 Optional<T> present<T>(@retains T value);
+
+/// The value of an optional that has one. No program writes it: a variable that a test such as
+/// `!= null` has found to have a value is read through it, until the variable is assigned.
+@implicit(narrowed)
+@error("this may have no value: check it with `!= null` first",
+	"this may have no value: put it in a variable, and check that with `!= null` first")
+T unwrap<T>(Optional<T> value);
 
 @core("true")
 bool true();
@@ -321,7 +328,7 @@ T negate<T : signed>(T a);
 @core("-a", precedence = 14)
 T negateFloat<T : floating>(T a);
 
-@core("!a", precedence = 14)
+@core("!a", precedence = 14) @negation
 bool not(bool a);
 
 /// Every bit flipped.
@@ -386,22 +393,23 @@ bool notEqual<T : number>(T a, T b);
 @core("a != b", precedence = 6)
 bool notEqualBool(bool a, bool b);
 
-/// Whether an optional has a value.
-@core("value != null", precedence = 6)
+/// Whether an optional has a value. Where it does, a variable is read as that value: in
+/// `if (next != null) { ... }` the block reads `next` as a `Track`, not as a `Track?`.
+@core("value != null", precedence = 6) @narrows(value)
 bool isPresent<T>(Optional<T> value);
 
 /// The right side runs only when the left one is true.
-@core("a && b", precedence = 5)
-bool and(bool a, bool b);
+@core("a && b", precedence = 5) @conjunction
+bool and(bool a, @where(a) bool b);
 
 /// The right side runs only when the left one is false.
-@core("a || b", precedence = 4)
-bool or(bool a, bool b);
+@core("a || b", precedence = 4) @disjunction
+bool or(bool a, @unless(a) bool b);
 
 /// One of two values: `then` when the condition is true, and `otherwise` when it isn't. Only that
 /// one runs.
 @core("condition ? then : otherwise", precedence = 3, right)
-T conditional<T>(bool condition, @retains T then, @retains T otherwise);
+T conditional<T>(bool condition, @where(condition) @retains T then, @unless(condition) @retains T otherwise);
 
 /// Assignment to a variable or a field. It binds loosest and has no value, so `if (a = b)` is an
 /// error. A variable or a field that referred to an object refers to the new one, and the old one

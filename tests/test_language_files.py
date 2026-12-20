@@ -33,6 +33,16 @@ class LanguageFiles(Case):
     PAIR_C = ('\n@emit("{name}", layouts = "typedef struct {name} {{\\n\\t{T} first;\\n\\t{T} second;\\n}} {name};")\n'
               'type Pair;\n', '\n@emit("({Pair<T>}){{ {first}, {second} }}")\ncore pairOf;\n\n@emit("{pair}.first")\ncore firstOf;\n')
 
+    TESTS = ('\n@core("exists value", precedence = 14) @narrows(value)\nbool exists<T>(Optional<T> value);\n'
+             '\n@core("unless (condition) then")\nStatement unless(bool condition, @unless(condition) Block then);\n'
+             '\n@core("both(a, b)") @conjunction\nbool both(bool a, bool b);\n'
+             '\n@core("either(a, b)") @disjunction\nbool either(bool a, bool b);\n'
+             '\n@core("isnt(a)") @negation\nbool isnt(bool a);\n')
+    TESTS_C = ('\n@when(T, object) @emit("{value} != NULL")\ncore exists;\n\n@emit("{value}.present")\ncore exists;\n'
+               '\n@emit("if (!({condition})) {then}")\ncore unless;\n\n@emit("({a} && {b})")\ncore both;\n'
+               '\n@emit("({a} || {b})")\ncore either;\n\n@emit("!({a})")\ncore isnt;\n')
+    SOME = "i64? some(i64 value) {\n\treturn value;\n}\n\n"
+
     def language(self, language: str = "", target: str = "", corpus: str = "Hello") -> Workspace:
         """A workspace whose own copy of the language has `language` added to btrc.btrd, on line
         ADDED after an empty line, and `target` added to c.btrd, on line ADDED_C."""
@@ -132,6 +142,72 @@ class LanguageFiles(Case):
                      "\n@when(T, number)" + template[1:] + cores)
         self.refused(f"c.btrd:{ADDED_C}: @when names a type parameter of 'Pair', then types and categories", self.PAIR,
                      "\n@when(U, number)" + template[1:] + template + cores)
+
+    def test_a_feature_says_what_it_tells_about_a_variable(self):
+        # `exists a` narrows `a` where it is true, as `a != null` does. `unless` runs its block where its
+        # condition is false. `both` is true only where both are, `either` is false only where both are, and
+        # `isnt` is true where its parameter is false.
+        self.prints(["6", "7", "9", "8", "8"], "i64? a = some(5);", "i64? b = some(2);", "if (exists a) {",
+                    "\tConsole.print(a + 1);", "}", "unless (a == null) {", "\tConsole.print(a + 2);", "}",
+                    "if (both(exists a, exists b)) {", "\tConsole.print(a + b + 2);", "}", "if (isnt(exists b)) {",
+                    "\treturn;", "}", "Console.print(b + 6);", "if (either(a == null, b == null)) {", "\treturn;", "}",
+                    "Console.print(a + b + 1);", language=self.TESTS, target=self.TESTS_C, before=self.SOME)
+        unchecked = "error E0119: this may have no value: check it with `!= null` first"
+        for lines in (["i64? a = some(5);", "unless (exists a) {", "\tConsole.print(a);", "}"],
+                      ["i64? a = some(5);", "if (either(exists a, true)) {", "\tConsole.print(a);", "}"],
+                      ["i64? a = some(5);", "if (isnt(exists a)) {", "\tConsole.print(a);", "}"]):
+            workspace = self.language(self.TESTS, self.TESTS_C)
+            workspace.main(*lines, before=self.SOME)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:8:17: {unchecked}"])
+
+    def test_a_wrong_test_is_refused(self):
+        exists, unless = (f"\n{each.strip()}\n" for each in self.TESTS.split("\n\n")[:2])
+        named = "@where and @unless name one expression of the feature, which its pattern has before the parameters they are on"
+        for expected, language in (
+                ("'exists': @narrows names its parameters, and 'other' isn't one", exists.replace("(value)", "(other)")),
+                ("'exists': @narrows goes on a feature whose parameters are expressions",
+                 '\n@core("exists name") @narrows(name)\nbool exists<T>(Variable<T> name);\n'),
+                ("@narrows takes 1 values, and this has 0", exists.replace("(value)", "()")),
+                ("'unless': @unless names another of its parameters", unless.replace("@unless(condition)", "@unless(test)")),
+                (f"'unless': {named}", unless.replace("bool condition, @unless(condition)", "@unless(then) bool condition,")),
+                (f"'unless': {named}", unless.replace("@unless(condition)", "@where(condition) @unless(condition)")),
+                (f"'choose': {named}", '\n@core("choose (a, b) first second")\nStatement choose(bool a, bool b, '
+                                       "@where(a) Block first, @where(b) Block second);\n"),
+                ("'unless': @conjunction goes on a feature whose parameters are expressions",
+                 unless.replace('then")', 'then") @conjunction')),
+                ("'both': @negation goes on a feature whose parameters are one expression",
+                 '\n@core("both(a, b)") @negation\nbool both(bool a, bool b);\n'),
+                ("'isnt': @error goes on an @implicit(narrowed) feature", '\n@core("isnt(a)") @error("no")\nbool isnt(bool a);\n'),
+                ("'orElse': it shares its pattern with 'or', so the two may differ only in the types of their parameters",
+                 '\n@core("a || b", precedence = 4)\nbool orElse<T : number>(T a, T b);\n')):
+            with self.subTest(language):
+                self.refused(f"btrc.btrd:{ADDED}: {expected}", language)
+        self.refused(f"btrc.btrd:{ADDED + 1}: @where goes on `code` or `value`, not on `Variable`",
+                     '\n@core("exists name")\nbool exists<T>(@where(name) Variable<T> name);\n')
+
+    def test_an_implicit_feature_can_be_for_a_narrowed_variable_only(self):
+        # `some p` narrows a pair, and a narrowed pair is read as its first number. The feature's @error is the
+        # message for a pair that isn't narrowed where a number is expected.
+        narrowed = ('\n@core("some pair", precedence = 14) @narrows(pair)\nbool some<T : number>(Pair<T> pair);\n'
+                    '\n@implicit(narrowed) @error("check this pair with `some` first")\nT firstIn<T>(Pair<T> pair);\n')
+        target = "".join(self.PAIR_C) + '\n@emit("{pair}.first != 0")\ncore some;\n\n@emit("{pair}.first")\ncore firstIn;\n'
+        self.prints(["3", "4"], "pair of i32 p = pair(3, 4);", "if (some p) {", "\ti32 x = p;", "\tConsole.print(x);",
+                    "\tConsole.print(p + 1);", "}", language=self.PAIR + narrowed, target=target)
+        workspace = self.language(self.PAIR + narrowed, target)
+        workspace.main("pair of i32 p = pair(3, 4);", "i32 x = p;")
+        self.assertEqual(workspace.build().diagnostics,
+                         ["Program.btrc:3:10: error E0119: check this pair with `some` first"])
+
+    def test_a_shorthand_cant_run_a_narrowed_read_after_it_assigns_the_variable(self):
+        # An expression is checked where the program wrote it. This body assigns to `target` before it runs
+        # `value`, so `value` can't read the variable as narrowed.
+        clear = ('\n@shorthand("clear target then value;")\nStatement clearThen<T>(@assignable Optional<T> target, '
+                 "i64 value) {\n\t{\n\t\ttarget = null;\n\t\tConsole.print(value);\n\t}\n}\n")
+        self.prints(["7", "false"], "i64? a = 5;", "clear a then 7;", "Console.print(a != null);", language=clear)
+        workspace = self.language(clear)
+        workspace.main("i64? a = 5;", "clear a then a + 1;")
+        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:3:15: error E0120: 'a' is assigned before this "
+                                                         "runs, so it can't be read as checked here"])
 
     def test_a_statement_can_start_with_a_symbol(self):
         raised = ('\n@shorthand("++ variable;")\nStatement raise<T : integer>(@assignable T variable) {\n'

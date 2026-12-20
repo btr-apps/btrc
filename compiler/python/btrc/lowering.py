@@ -15,12 +15,13 @@ reported where a program uses the shorthand, and the message names the shorthand
 from __future__ import annotations
 
 import collections
+from collections.abc import Callable
 
 from . import types
 from .inference import Core
 from .lexer import END, LexError, lex
 from .loader import SEVERAL, Language
-from .reader import LanguageError
+from .reader import Feature, LanguageError
 from .parser import MANY, NODE, PARAMETER, ParseError, Parser, shape
 from .symbol_table import CheckError, Expansion
 
@@ -45,8 +46,8 @@ def prepare(language: Language) -> None:
             raise LanguageError(f"{where}: in its body, {error}") from None
         except ParseError:
             raise LanguageError(f"{where}: in its body, {parser.furthest.message(parser.tokens)}") from None
-        found = uses(feature.tree, False, [])
-        counts = collections.Counter(index for index, _ in found)
+        found = uses(language, feature.tree, False, False, [])
+        counts = collections.Counter(index for index, _, _ in found)
         repeating = {part[1] for part in feature.parts if part[0] == SEVERAL}
         # An @assignable parameter may be used more than once: the checker then requires its argument to be repeatable.
         feature.repeated = [index for index, parameter in enumerate(feature.parameters)
@@ -56,30 +57,42 @@ def prepare(language: Language) -> None:
             if parameter.takes == "value" and not once:
                 raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
                                     f"times")
-        if any(index in repeating and not several for index, several in found):
+        if any(index in repeating and not several for index, several, _ in found):
             raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
+        for index, _, assigned in found:
+            if assigned and not feature.parameters[index].has("assignable"):
+                raise LanguageError(f"{where}: its body assigns to '{feature.parameters[index].name}', so that "
+                                    f"parameter is @assignable")
     for feature in shorthands:
-        if reaches(language, feature.tree, feature, set()):
+        if reaches(language, feature.tree, lambda each: each is feature, set()):
             raise LanguageError(f"{feature.where}: '{feature.name}' is recursive: its body uses it, directly or "
                                 f"through another shorthand")
+        feature.loops = reaches(language, feature.tree, lambda each: each.body is None and each.loops, set())
 
 
-def uses(node: list, several: bool, found: list) -> list[tuple]:
-    """Every use of a parameter in a body: the parameter, and whether the use is where nodes repeat."""
+def uses(language: Language, node: list, several: bool, assigned: bool, found: list) -> list[tuple]:
+    """Every use of a parameter in a body: the parameter, whether the use is where nodes repeat,
+    and whether it is where a feature assigns."""
     if node[0] == PARAMETER:
-        found.append((node[1], several))
-    for each in node[1] if node[0] == MANY else node[4] if node[0] == NODE else []:
-        uses(each, node[0] == MANY, found)
+        found.append((node[1], several, assigned))
+    elif node[0] == MANY:
+        for each in node[1]:
+            uses(language, each, True, assigned, found)
+    elif node[0] == NODE:
+        feature = language.grammar.patterns[node[1]][0]
+        for index, each in zip(feature.order, node[4]):
+            uses(language, each, False, assigned or feature.parameters[index].has("assignable"), found)
     return found
 
 
-def reaches(language: Language, node: list, wanted: object, seen: set[str]) -> bool:
-    """Whether a body uses a shorthand, directly or through the bodies of the shorthands it uses."""
+def reaches(language: Language, node: list, wanted: Callable[[Feature], bool], seen: set[str]) -> bool:
+    """Whether a body uses a feature that `wanted` is true of, directly or through the bodies of
+    the shorthands it uses."""
     for each in node[1] if node[0] == MANY else node[4] if node[0] == NODE else []:
         if reaches(language, each, wanted, seen):
             return True
     for feature in language.grammar.patterns[node[1]] if node[0] == NODE else []:
-        if feature is wanted:
+        if wanted(feature):
             return True
         if feature.body is not None and feature.name not in seen:
             seen.add(feature.name)
@@ -92,7 +105,7 @@ def expand(checker: types.Checker, core: Core) -> Core:
     """One use of a shorthand, replaced by its body and checked with the program's arguments."""
     checker.expansions += 1
     for index in core.feature.repeated:  # the body evaluates this argument more than once
-        if not repeatable(core.values[index]):
+        if not repeatable(checker.place(core.values[index])):
             raise CheckError(core.values[index].word, "E0108", f"'{core.feature.label}' reads this more than once, "
                                                                f"so it must be a variable or a field of one")
     late = [index for index, value in enumerate(core.values)

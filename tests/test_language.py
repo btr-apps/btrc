@@ -607,7 +607,6 @@ class Optionals(Case):
     def test_an_optional_isnt_its_value(self):
         for expected, lines in (
                 ("4:10: error E0103: expected i64, found an optional", ["i64 a = null;"]),
-                ("5:10: error E0103: expected i64, found i64?", ["i64? a = 5;", "i64 b = a;"]),
                 ("4:11: error E0103: expected i64?, found bool", ["i64? a = true;"]),
                 ("4:10: error E0104: can't infer which type this is", ["var a = null;"]),
                 ("4:6: error E0102: 'void?' is no type: void has no values", ["void? a = null;"]),
@@ -616,6 +615,98 @@ class Optionals(Case):
                 self.reports(f"Program.btrc:{expected}", *lines)
         self.reports("Program.btrc:4:15: error E0103: expected Counter?, found a number", "Counter? c = 5;",
                      before=COUNTERS, corpus="Objects")
+
+    PICK = "i64? pick(bool some) {\n\tif (some) {\n\t\treturn 5;\n\t}\n\treturn null;\n}\n\n"
+    NODES = ("class Node {\n\tpublic i64 value = 0;\n\tpublic Node? next = null;\n\n\tpublic Node(i64 value) {\n"
+             "\t\tself.value = value;\n\t}\n}\n\ni64 valueOf(Node? node) {\n\tif (node == null) {\n\t\treturn -1;\n\t}\n"
+             "\treturn node.value;\n}\n\n")
+    UNCHECKED = "error E0119: this may have no value: check it with `!= null` first"
+    NO_VARIABLE = "error E0119: this may have no value: put it in a variable, and check that with `!= null` first"
+
+    def test_a_test_narrows_a_variable(self):
+        # Where `a != null` is true, `a` is an i64: in the block of an `if`, to the right of `&&`, and in the
+        # first value of `?:`. Where `a == null` is false, it is one too: in an `else`, and to the right of `||`.
+        workspace = self.prints(["6", "7", "5", "true", "5", "8"], "i64? a = pick(true);", "if (a != null) {",
+                                "\tConsole.print(a + 1);", "}", "if (a == null) {", "\tConsole.print(false);",
+                                "} else {", "\tConsole.print(a + 2);", "}", "if (a != null && a > 3) {",
+                                "\tConsole.print(a);", "}", "Console.print(a == null || a > 3);",
+                                "i64 b = a != null ? a : 0;", "Console.print(b);", "if (!(a == null)) {",
+                                "\tConsole.print(a + 3);", "}", before=self.PICK)
+        self.assertIn("\tif (a.present) {\n\t\tprintf(\"%\" PRId64 \"\\n\", (int64_t)(int64_t)((uint64_t)a.value + "
+                      "(uint64_t)1));\n", workspace.c("Hello.Program"))
+        for expected, lines in (
+                ("10:16", ["i64? a = pick(true);", "Console.print(a + 1);"]),
+                ("10:10", ["i64? a = pick(true);", "i64 b = a;"]),
+                ("10:19", ["i64? a = pick(true);", "if (a != null || a > 3) {", "}"]),
+                ("10:19", ["i64? a = pick(true);", "if (a == null && a > 3) {", "}"]),
+                ("10:26", ["i64? a = pick(true);", "i64 b = a != null ? 0 : a + 1;"]),
+                ("13:16", ["i64? a = pick(true);", "if (a != null) {", "\tConsole.print(a);", "}", "Console.print(a);"])):
+            with self.subTest(lines):
+                self.reports(f"Program.btrc:{expected}: {self.UNCHECKED}", *lines, before=self.PICK)
+
+    def test_a_variable_is_narrowed_after_a_test_that_leaves_otherwise(self):
+        # After an `if` a variable is narrowed if it is at the end of each path that goes on.
+        self.prints(["7", "9", "3"], "i64? a = pick(true);", "i64? b = pick(false);", "if (a == null) {", "\treturn;", "}",
+                    "Console.print(a + 2);", "if (b == null) {", "\tb = 4;", "} else {", "\tConsole.print(b);", "}",
+                    "Console.print(a + b);", "i64? c = pick(true);", "i64? d = pick(true);",
+                    "if (c == null || d == null) {", "\treturn;", "}", "Console.print(c - d + 3);", before=self.PICK)
+        self.reports(f"Program.btrc:13:16: {self.UNCHECKED}", "i64? a = pick(true);", "if (a == null) {",
+                     "\tConsole.print(false);", "}", "Console.print(a);", before=self.PICK)
+
+    def test_a_variable_stays_narrowed_until_it_is_assigned(self):
+        # A variable that gets a value which isn't optional is narrowed from there. So is a copy of a narrowed one.
+        workspace = self.prints(["6", "9", "11", "true", "8"], "i64? a = 5;", "Console.print(a + 1);", "a += 2;", "a++;",
+                                "Console.print(a + 1);", "i64? b = a;", "Console.print(b + 3);",
+                                "Console.print(a != null);", "a = pick(false);", "a = 7;", "Console.print(a + 1);",
+                                before=self.PICK)
+        self.assertIn("\tOptional__1__i64__0 b = a;\n", workspace.c("Hello.Program"))
+        for expected, lines in (("11:16", ["i64? a = 5;", "a = pick(true);", "Console.print(a);"]),
+                                ("11:16", ["i64? a = 5;", "a = null;", "Console.print(a);"]),
+                                ("12:17", ["i64? a = pick(true);", "if (a != null) {", "\ta = pick(true);",
+                                           "\tConsole.print(a);", "}"])):
+            with self.subTest(lines):
+                self.reports(f"Program.btrc:{expected}: {self.UNCHECKED}", *lines, before=self.PICK)
+
+    def test_a_loop_narrows_what_it_doesnt_assign(self):
+        # The test narrows `n` for the body and for the step. A variable that was narrowed before a loop stays
+        # narrowed in it if the loop doesn't assign it.
+        self.prints(["6", "6", "10"], "Node head = Node(1);", "head.next = Node(2);", "Node? last = head.next;",
+                    "if (last != null) {", "\tlast.next = Node(3);", "}", "i64 total = 0;",
+                    "for (Node? n = head; n != null; n = n.next) {", "\ttotal += n.value;", "}", "Console.print(total);",
+                    "Node? m = head;", "total = 0;", "while (m != null) {", "\ttotal += m.value;", "\tm = m.next;", "}",
+                    "Console.print(total);", "i64? a = 5;", "i64 count = 0;", "while (count < 2) {", "\tcount += a;", "}",
+                    "Console.print(count + a);", before=self.NODES)
+        # A loop can run its code again. So what it assigns anywhere isn't narrowed in it, and what it narrows
+        # isn't narrowed after it. The step and the condition of a `do` loop run after a `continue` as well.
+        for expected, lines in (
+                ("20:17", ["i64? a = 5;", "while (true) {", "\tConsole.print(a);", "\ta = null;", "}"]),
+                ("23:16", ["i64? a = null;", "while (true) {", "\ta = 5;", "\tbreak;", "}", "Console.print(a);"]),
+                ("19:38", ["Node head = Node(1);", "for (Node? n = head; n != null; n = n.next) {", "\tn = null;", "}"]),
+                ("25:11", ["Node? n = Node(1);", "do {", "\tn = Node(2);", "\tif (true) {", "\t\tn = null;",
+                           "\t\tcontinue;", "\t}", "} while (n.value > 5);"])):
+            with self.subTest(lines):
+                self.reports(f"Program.btrc:{expected}: {self.UNCHECKED}", *lines, before=self.NODES)
+
+    def test_a_narrowed_object_is_the_object(self):
+        workspace = self.prints(["4", "-1", "7", "7"], "Console.print(valueOf(Node(4)));", "Console.print(valueOf(null));",
+                                "Node? node = Node(7);", "Node same = node;", "Console.print(same.value);",
+                                "Console.print(valueOf(node));", before=self.NODES)
+        self.assertIn("\t}\n\treturn node->value;\n}\n", workspace.c("Hello.Program"))
+
+    def test_only_a_variable_is_narrowed(self):
+        # A call can change a field, so a test of one tells nothing about the next read of it.
+        self.prints(["7"], "Node head = Node(1);", "head.next = Node(7);", "Node? next = head.next;",
+                    "if (next != null) {", "\tConsole.print(next.value);", "}", before=self.NODES)
+        self.reports(f"Program.btrc:20:21: {self.NO_VARIABLE}", "Node head = Node(1);", "if (head.next != null) {",
+                     "\tConsole.print(head.next.value);", "}", before=self.NODES)
+        self.reports(f"Program.btrc:9:16: {self.NO_VARIABLE}", "Console.print(pick(true) + 1);", before=self.PICK)
+
+    def test_the_error_is_at_the_first_optional_that_has_to_be_checked(self):
+        both = "i64 both(i64? a, i64 b) {\n\treturn b;\n}\n\n"
+        self.reports(f"Program.btrc:15:24: {self.UNCHECKED}", "i64? a = pick(true);", "i64? b = pick(true);",
+                     "Console.print(both(a, b));", before=self.PICK + both)
+        self.reports(f"Program.btrc:11:16: {self.UNCHECKED}", "i64? a = pick(true);", "i64? b = pick(true);",
+                     "Console.print(a + b);", before=self.PICK)
 
 
 class Errors(Case):

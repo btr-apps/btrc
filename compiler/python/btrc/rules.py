@@ -8,6 +8,7 @@ has no initial value before it uses the object for anything else.
 
 from __future__ import annotations
 
+from .flow_analysis import ends, every
 from .inference import Core
 from .symbol_table import CheckError
 from .types import Checker
@@ -59,15 +60,6 @@ def with_body(core: Core) -> Core | None:
     return None
 
 
-def every(core: Core) -> list[Core]:
-    """A node and every node inside it."""
-    found = [core]
-    for value in core.values:
-        for each in value if isinstance(value, list) else [value]:
-            found += every(each) if isinstance(each, Core) else []
-    return found
-
-
 def assigned_field(nodes: list[Core], read: Core) -> str | None:
     """The field that a statement assigns to, if `read` is the object that the field belongs to."""
     for node in nodes:
@@ -82,17 +74,3 @@ def returns(core: Core) -> bool:
     """Whether a node always leaves the function."""
     annotation = core.feature.annotation("ends")
     return annotation is not None and not annotation.values
-
-
-def ends(code: Core | list, leaves: bool = False) -> bool:
-    """Whether no code runs after this code, because every path through it leaves the function,
-    or with `leaves`, the function or the body of the loop the code is in."""
-    if isinstance(code, list):
-        return any(ends(each, leaves) for each in code)
-    if leaves and code.feature.annotation("leaves") is not None:
-        return True
-    annotation = code.feature.annotation("ends")
-    if annotation is None:
-        return False
-    parameters = [parameter.name for parameter in code.feature.parameters]
-    return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)
