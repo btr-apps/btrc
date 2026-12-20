@@ -21,6 +21,7 @@ PATTERN = re.compile(r"[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{}
 # A pattern's parts: (LITERAL, text), (ONE, parameter) and (SEVERAL, parameter, separator).
 LITERAL, ONE, SEVERAL = range(3)
 GROUP = ("[[", "]]")  # around the parts of a pattern that a program can leave out
+ACCESS = ("exported", "private")  # the annotations of a feature that says who can use what its code declares
 VALUE = "Expression"  # the kind of all code that has a type
 TYPE = "Type"  # the kind of the code that writes a type
 ANY = "any"
@@ -266,6 +267,9 @@ class Language:
                                         f"{' or a type parameter' * (name == 'memberOf')}")
         if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
             raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
+        access = [name for name in ACCESS if feature.annotation(name) is not None]
+        if len(access) > 1 or (access and "code" not in [each.takes for each in feature.parameters]):
+            raise LanguageError(f"{where}: a feature has one of @exported and @private, for what its code declares")
         kinds = [(each.takes, each.kind, each.of) for each in feature.parameters]
         if temporary and (len(kinds) != 3 or kinds[0][::2] != ("Variable", kinds[1][1])
                           or kinds[2][:2] != ("value", feature.result)):

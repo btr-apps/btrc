@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from .loader import TYPE, TYPE_NAME, Language, Type, a, split
+from .loader import ACCESS, TYPE, TYPE_NAME, Language, Type, a, split
 from .reader import Feature
 from .parser import LEAF, MANY, MEMBER, NODE
 
@@ -67,7 +67,7 @@ class Local:
 
 class UserType(Type):
     """A type that a program declares: its module, the feature that declares it, its fields by
-    name, each as [type, exported, uninitialized], and its member functions by name. A generic
+    name, each as [type, who can use it, uninitialized], and its member functions by name. A generic
     class isn't a type itself. An instance of it is: it has the class's fields, with its type
     arguments where the class's type parameters were, and the class's member functions as they
     are, which are generic functions of those type parameters."""
@@ -298,12 +298,17 @@ def renumber(node: list, number: Callable[[int], int]) -> list:
     return node
 
 
-def interface(language: Language, node: list, found: dict, exported: bool = False) -> dict:
+def interface(language: Language, node: list, found: dict, access: str = "") -> dict:
     """A declaration's interface, which is all that other declarations see of it: the function or
     type it declares, the types of its parameters, its result and its fields as written, and the
-    token of its name. Nothing in a @body is read."""
+    token of its name. Nothing in a @body is read. `access` is who can use what the node
+    declares: the annotation of the feature around it that says so, or "" for its package."""
     feature = language.grammar.patterns[node[1]][0]
-    exported = exported or feature.annotation("exported") is not None
+    said = next((name for name in ACCESS if feature.annotation(name) is not None), "")
+    if said and access:
+        found["errors"].append([node[2], f"a declaration says once who can use it, and '{feature.label}' says it "
+                                         f"again"])
+    access = said or access
     parameters = children(language, node)
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     if any(parameter.has("body") or parameter.has("declares") for parameter in feature.parameters):
@@ -318,20 +323,22 @@ def interface(language: Language, node: list, found: dict, exported: bool = Fals
         if parameter.has("declares") and parameter.kind == "TypeName" and category:
             found["generics"].append([child[2], category[0][0][2] if category[0] else None, child[1]])
         elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
-            found.update(name=child[2], token=child[1], kind=parameter.kind, exported=exported, feature=feature.name,
+            found.update(name=child[2], token=child[1], kind=parameter.kind, access=access, feature=feature.name,
                          result=types.get(parameter.of, parameter.of),
                          categories=[feature.generics.get(parameter.of)],
                          reference_counted=feature.annotation("referenceCounted") is not None)
-            exported = exported and parameter.kind != "TypeName"  # each member of a type says whether it is exported
+            access = "" if parameter.kind == "TypeName" else access  # each member of a type says who can use it
         elif parameter.has("declares") and parameter.kind == "Field":
             uninitialized = not any(each.takes == "value" for each in feature.parameters)
-            found["fields"].append([child[2], types.get(parameter.of, parameter.of), exported, uninitialized,
-                                    child[1]])
+            found["fields"].append([child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1]])
         elif parameter.has("declares"):
             found["parameters"].append(types.get(parameter.of, parameter.of))
         for each in nodes(child):
             if each[0] == NODE:
-                interface(language, each, found, exported)
+                interface(language, each, found, access)
+    if said and feature.kind == language.top and found["name"] is None:
+        found["errors"].append([node[2], f"'{feature.label}' is for a declaration with a name, which other code "
+                                         f"can use"])
     return found
 
 

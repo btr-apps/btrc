@@ -11,6 +11,46 @@ import unittest
 from test_language import Case
 
 MAIN = "import Shapes.Boxes;\n\n"  # with this before `main`, the first line of its body is line 4
+LIDS = """//! Lids. Without `public` or `private`, a declaration or a member is for the Shapes package.
+
+class Crate {
+\tpublic i64 side = 1;
+}
+
+/// A lid.
+public class Lid {
+\ti64 weight = 2;
+\tprivate i64 secret = 3;
+\tpublic i64 size = 4;
+
+\tLid(i64 weight) {
+\t\tself.weight = weight;
+\t}
+
+\tpublic static Lid light() {
+\t\treturn Lid(1);
+\t}
+
+\ti64 heavy() {
+\t\treturn self.weight * 2;
+\t}
+
+\tpublic i64 total() {
+\t\treturn self.weight + self.secret;
+\t}
+}
+
+const i64 DEPTH = 5;
+public const i64 WIDTH = 6;
+
+/// What a lid weighs, with its crate.
+public i64 weigh(Lid lid) {
+\treturn lid.weight + lid.heavy() + DEPTH + Crate().side;
+}
+"""
+STACKS = "import Shapes.Lids;\n\npublic i64 stack() {\n\tLid lid = Lid(3);\n\treturn lid.weight + lid.heavy() + DEPTH;\n}\n"
+TOKEN = ("class Token {\n\tpublic i64 n;\n\n\tprivate Token(i64 n) {\n\t\tself.n = n;\n\t}\n\n"
+         "\tpublic static Token of(i64 n) {\n\t\treturn Token(n);\n\t}\n}\n\n")
 USES_SHAPES = 'package Gallery;\n\n@path("../Shapes")\ndependency Shapes;\n'
 ONE_PACKAGE = ("a package file is `package Name;`, and then a `dependency Name;` for each package it uses")
 
@@ -40,10 +80,49 @@ class Packages(Case):
 
     def test_another_package_sees_only_what_is_public(self):
         workspace = self.workspace("Gallery")
-        for line, expected in (("Console.print(scale(3));", "16: error E0101: unknown name 'scale'"),
-                               ("Console.print(area(3));", "21: error E0103: expected Box, found a number")):
-            workspace.main(line, before=MAIN)
-            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:4:{expected}"])
+        workspace.add("Shapes", "package Shapes;\n", Lids=LIDS, Stacks=STACKS)
+        imports = "import Shapes.Boxes;\nimport Shapes.Lids;\nimport Shapes.Stacks;\n\n"
+        # Inside the Shapes package, a module uses what another declares without `public`.
+        workspace.main("Console.print(weigh(Lid.light()));", "Console.print(stack());",
+                       "Console.print(Lid.light().total() + WIDTH + Lid.light().size);", before=imports)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["9", "14", "14"])
+        hidden = "isn't exported, so only its package can use it"
+        for line, expected in (
+                ("Console.print(area(3));", "21: error E0103: expected Box, found a number"),
+                ("Console.print(scale(3));", f"16: error E0115: 'scale' {hidden}"),
+                ("Lid lid = Lid(2);", f"12: error E0115: 'Lid.Lid' {hidden}"),
+                ("Console.print(Lid.light().weight);", f"28: error E0115: 'weight' {hidden}"),
+                ("Console.print(Lid.light().heavy());", f"28: error E0115: 'heavy' {hidden}"),
+                ("Console.print(Lid.light().secret);", "28: error E0115: 'secret' is private to 'Lid'"),
+                ("Crate crate = Crate();", "2: error E0102: unknown type 'Crate'"),
+                ("Console.print(DEPTH);", "16: error E0101: unknown name 'DEPTH'")):
+            workspace.main(line, before=imports)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:6:{expected}"])
+
+    def test_private_is_for_the_class_itself(self):
+        self.prints(["3"], "Console.print(Token.of(3).n);", before=TOKEN)
+        self.reports("Program.btrc:14:16: error E0115: 'Token.Token' is private to 'Token'", "Token token = Token(3);",
+                     before=TOKEN)
+
+    def test_a_declaration_says_once_who_can_use_it(self):
+        twice = "a declaration says once who can use it, and '{}' says it again"
+        for expected, before in (
+                ("2:9: error E0122: " + twice.format("private"), "class Box {\n\tpublic private i32 n = 1;\n}\n\n"),
+                ("2:10: error E0122: " + twice.format("public"), "class Box {\n\tprivate public i32 n = 1;\n}\n\n"),
+                ("2:9: error E0122: " + twice.format("public"),
+                 "class Box {\n\tpublic public i32 one() {\n\t\treturn 1;\n\t}\n}\n\n"),
+                ("1:8: error E0122: " + twice.format("public"), "public public i32 one() {\n\treturn 1;\n}\n\n"),
+                ("1:1: error E0122: 'public' is for a declaration with a name, which other code can use",
+                 "public import Hello.Geometry;\n\n")):
+            with self.subTest(before):
+                self.reports(f"Program.btrc:{expected}", "Console.print(true);", before=before)
+        # The entry point has no name for other code to use.
+        workspace = self.workspace()
+        workspace.write("Program.btrc", "public void main() {\n\tConsole.print(true);\n}\n")
+        self.assertEqual(workspace.build().diagnostics, [
+            "Program.btrc:1:1: error E0122: 'public' is for a declaration with a name, which other code can use"])
 
     def test_a_module_imports_from_its_package_and_from_the_packages_it_depends_on(self):
         # Gallery uses Shapes, and Shapes uses Deep. Gallery doesn't use Deep, so it can't import from it.

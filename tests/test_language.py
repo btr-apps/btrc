@@ -335,10 +335,10 @@ class Statements(Case):
                      "Console.print(a > 2 ? a : true);")
 
     def test_a_constant_names_a_value_that_is_known_when_the_program_is_built(self):
-        workspace = self.prints(["128", "259", "1.5", "true", "97", "-1", "1"], "Console.print(MAX_TRACKS);",
+        workspace = self.prints(["128", "259", "1.5", "true", "97", "-1", "1", "3"], "Console.print(MAX_TRACKS);",
                                 "Console.print(DOUBLE);", "Console.print(HALF * 3);", "Console.print(ON);",
                                 "Console.print(LETTER);", "const i32 local = 4;", "Console.print(local + OWN);",
-                                "i64 MAX_TRACKS = 1;", "Console.print(MAX_TRACKS);",
+                                "i64 MAX_TRACKS = 1;", "Console.print(MAX_TRACKS);", "Console.print(HIDDEN);",
                                 before=self.IMPORT + "const i32 OWN = -5;\n\n", Limits=self.LIMITS)
         self.assertIn("#define Hello__Limits__MAX_TRACKS ((int64_t)128)\n", workspace.c("Hello.Program"))
         self.assertIn("\tconst int32_t local = 4;\n", workspace.c("Hello.Program"))
@@ -349,7 +349,6 @@ class Statements(Case):
                      "MAX_TRACKS = 5;", **modules)
         self.reports("Program.btrc:5:2: error E0108: 'local' is a constant, so it can't be assigned",
                      "const i32 local = 4;", "local += 1;")
-        self.reports("Program.btrc:4:16: error E0101: unknown name 'HIDDEN'", "Console.print(HIDDEN);", **modules)
         self.reports("Program.btrc:1:16: error E0105: 256 doesn't fit in u8", before="const u8 BIG = 256;\n\n")
         self.reports("Program.btrc:2:10: error E0111: 'BIG' is already declared in Hello.Program",
                      before="const u8 BIG = 25;\nconst u8 BIG = 26;\n\n")
@@ -734,9 +733,8 @@ class Errors(Case):
         self.reports("Program.btrc:5:6: error E0111: 'small' is already declared in Hello.Program",
                      "Console.print(small(1));",
                      before="bool small(i32 n) {\n\treturn true;\n}\n\nbool small(i64 n) {\n\treturn true;\n}\n\n")
-        # A function without `public` belongs to its module.
-        self.reports("Program.btrc:4:16: error E0101: unknown name 'hidden'", "Console.print(hidden(1));",
-                     Geometry="i32 hidden(i32 x) {\n\treturn x;\n}\n")
+        # A function without `public` is for its package: test_packages.py has what another package sees.
+        self.prints(["1"], "Console.print(hidden(1));", Geometry="i32 hidden(i32 x) {\n\treturn x;\n}\n")
         # An unknown type in a signature is reported once, where it is written, and not at each call.
         self.reports("Geometry.btrc:1:8: error E0102: unknown type 'huge'", "Console.print(g());",
                      Geometry="public huge g() {\n\treturn 1;\n}\n")

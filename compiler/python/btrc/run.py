@@ -243,6 +243,7 @@ class Run:
                                  f"{self.display(path)}")
                 modules[path], names[name], owner[path] = name, path, index
         return {"modules": modules, "names": names, "owner": owner, "uses": uses,
+                "packages": [package["name"] for package in packages],
                 "diagnostics": [["", 0, 0, "E0004", message] for message in wrong]}
 
     def module(self, path: str):

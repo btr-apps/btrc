@@ -183,7 +183,9 @@ class Checker(Flow):
         tried = [] if functions else [CheckError(names[0], "E0101", f"unknown name '{names[0].text}'", False)]
         for function in functions:
             wider: dict[str, str] = {}
-            while True:
+            hidden = function and self.hidden(names[0], function["name"], function["access"], function["package"],
+                                              function["result"])
+            while not hidden:
                 core = Core(feature, list(values), word)
                 core.types.update(wider)
                 try:
@@ -191,7 +193,17 @@ class Checker(Flow):
                     break
                 except Wider as needed:
                     wider[needed.name] = needed.type
+            tried += [hidden] if hidden else []
         return tried
+
+    def hidden(self, word: Word, name: str, access: str, package: str, type: str) -> CheckError | None:
+        """The error for a use of something that this declaration can't use: what is private is for
+        the members of its type, and what isn't exported is for its package."""
+        if access == "private" and split(type)[0] != split(self.table.owner or "")[0]:
+            return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
+        if not access and package != self.table.own["package"]:
+            return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
+        return None
 
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
         feature, deferred, index = core.feature, [], 0
@@ -343,7 +355,7 @@ class Checker(Flow):
     def member(self, core: Core, parameter: Parameter, word: Word):
         """Member lookup: what a name refers to in the type that @memberOf names, which is the type
         of another parameter or a type parameter: a field's type, or a function. A type's own
-        members can use its private ones."""
+        members can use its private ones, and its package the ones that aren't exported."""
         named = str(parameter.annotation("memberOf").values[0])
         other = next((each for each in core.feature.parameters if each.name == named), None)
         bound = core.types.get(named if other is None else other.kind if other.takes == "value" else other.of)
@@ -359,9 +371,10 @@ class Checker(Flow):
                 raise CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'")
             raise CheckError(word, "E0101", f"'{word.text}' is a function of '{type.word}', not a field" if field else
                              f"'{word.text}' is a field of '{type.word}', not a function")
-        member, exported = (found[0], found[1]) if field else (found[0], found[0]["exported"])
-        if not exported and split(type.name)[0] != split(self.table.owner or "")[0]:
-            raise CheckError(word, "E0115", f"'{word.text}' is private to '{type.word}'")
+        member, access = (found[0], found[1]) if field else (found[0], found[0]["access"])
+        hidden = self.hidden(word, word.text, access, type.shape["package"], type.name)
+        if hidden is not None:
+            raise hidden
         if not field:  # a function of a generic class has the class's type parameters, which the object's type gives
             core.types.update(type.arguments)
         if not field and member["object"] != (other is None or other.takes != "TypeName"):

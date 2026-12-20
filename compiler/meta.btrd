@@ -179,9 +179,15 @@ annotation shorthand;
 @on(feature)
 annotation temporary;
 
-/// Other modules can use what this feature declares.
+/// Who can use what the code in this feature declares. With @exported, every package can. With
+/// @private, only the type it is a member of can. A declaration in neither is for its own
+/// package, which can be in at most one of them. One that a file is a list of declares a name.
 @on(feature)
 annotation exported;
+
+/// See @exported.
+@on(feature)
+annotation private;
 
 /// The declaration this feature declares is the program's entry point. A program has exactly one.
 @on(feature)

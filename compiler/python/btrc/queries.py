@@ -164,9 +164,9 @@ class Engine:
     def evaluate(self, node: tuple) -> Generator:
         entry = self.graph.get(node)
         if entry is not None and node not in self.forced:
-            first = 0
+            first, read = 0, entry[DEPENDENCIES]
             for count in entry[STEPS]:
-                changed = yield ("changes", list(entry[DEPENDENCIES][first:first + count]))
+                changed = yield ("changes", read[first:first + count])
                 if any(changed):
                     break
                 first += count

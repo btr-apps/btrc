@@ -598,6 +598,27 @@ class LanguageFiles(Case):
                 (f"'spell': 'letters' {once}", '@core("spell letters ...")\ni32 spell(Character letters);')):
             self.refused(f"btrc.btrd:{ADDED}: {expected}", f"\n{language}\n")
 
+    ACCESS = ('\n@core("hidden member") @private\nMember hiddenMember(Member member);\n'
+              '\n@core("open member") @exported\nMember openMember(Member member);\n',
+              '\n@emit("{member}")\ncore hiddenMember;\n\n@emit("{member}")\ncore openMember;\n')
+    OPEN = ("class Open {\n\thidden i32 n = 1;\n\topen i32 m = 2;\n\n\topen i32 sum() {\n\t\treturn self.n + self.m;\n"
+            "\t}\n}\n\n")
+
+    def test_a_feature_can_say_who_can_use_what_its_code_declares(self):
+        workspace = self.prints(["5"], "Console.print(Open().sum() + Open().m);", language=self.ACCESS[0],
+                                target=self.ACCESS[1], before=self.OPEN)
+        for before, line, expected in (
+                (self.OPEN, "Console.print(Open().n);", "11:23: error E0115: 'n' is private to 'Open'"),
+                (self.OPEN.replace("open i32 m", "open hidden i32 m"), "Console.print(true);",
+                 "3:7: error E0122: a declaration says once who can use it, and 'hidden' says it again")):
+            workspace.main(line, before=before)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])
+        one = "a feature has one of @exported and @private, for what its code declares"
+        self.refused(f"btrc.btrd:{ADDED}: 'both': {one}", '\n@core("both member") @exported @private\n'
+                                                           'Member both(Member member);\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'loud': {one}", '\n@core("loud a", precedence = 14) @exported\n'
+                                                           'bool loud(bool a);\n')
+
     def test_a_wrong_feature_is_refused(self):
         self.refused(f"btrc.btrd:{ADDED}: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
         self.refused(f"btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the object of a "

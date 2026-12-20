@@ -147,9 +147,6 @@ class GenericClasses(Case):
             "check Hello.Boxes.Box.get", "check Hello.Boxes.Box.get<bool>", "check Hello.Boxes.Box.get<i64>",
             "compile Hello.Boxes instances", "link Hello", "parse Hello.Boxes"])
         self.assertEqual(workspace.output(result), ["12", "true"])
-        # A class that a module doesn't export is no type outside it.
-        self.reports("Program.btrc:4:2: error E0102: unknown type 'Box'", "Box<i64> box = Box(5);",
-                     before="import Hello.Boxes;\n\n", Boxes=BOXES.replace("public class", "class"))
 
 
 if __name__ == "__main__":

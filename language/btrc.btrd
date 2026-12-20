@@ -96,11 +96,12 @@ Type<G<A>> genericType<G, A>(TypeName<G> name, Type<A> arguments);
 
 // Declarations.
 
-/// Lets this file call the public functions of another.
+/// Lets this file use what another file declares: all of it if the two are in one package, and
+/// what is `public` if they aren't.
 @core("import module;")
 Declaration import(Module module);
 
-/// A function. Only its own file can call it, unless it is `public`.
+/// A function. Only its own package can call it, unless it is `public`.
 ///
 /// With type parameters it is a generic function: written once for every type in a category. It
 /// is checked once, for all of them, and instantiated for each type a program calls it with.
@@ -115,7 +116,7 @@ Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParamete
 @core("name [[: category]]")
 TypeParameter typeParameter<T>(@declares TypeName<T> name, OfType<T> category);
 
-/// Lets every file that imports this one use what the declaration declares.
+/// Lets other packages use what the declaration declares.
 @core("public declaration") @exported
 Declaration public(Declaration declaration);
 
@@ -146,13 +147,13 @@ Declaration constant<T : value>(Type<T> type, @declares @constant Variable<T> na
 @core("class name[[<typeParameters, ...>]] { members ... }") @referenceCounted
 Declaration class<T : object>(@declares TypeName<T> name, TypeParameter typeParameters, Member members);
 
-/// Lets code outside the class use a member.
+/// Lets other packages use a member. Without `public` or `private`, a member is for the class's
+/// own package.
 @core("public member") @exported
 Member publicMember(Member member);
 
-/// Makes a member private: only the class's own code can use it. A member without `public` is
-/// private anyway.
-@core("private member")
+/// Makes a member private: only the class's own code can use it.
+@core("private member") @private
 Member privateMember(Member member);
 
 /// A field. `value` is its initial value in every new object.

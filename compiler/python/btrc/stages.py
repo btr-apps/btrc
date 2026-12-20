@@ -72,6 +72,12 @@ def qualified(module: str, visible: dict, signature: dict) -> dict:
             "generics": {generic[name]: category for name, category in signature["generics"]}}
 
 
+def usable(table: dict, path: str, other: str, declared: dict) -> bool:
+    """Whether a module can use what another module declares: every package can use it, or the two
+    modules are in one package."""
+    return declared["access"] == "exported" or table["owner"][other] == table["owner"][path]
+
+
 def named(types: list) -> set[str]:
     """Every type that some types name: each one's own name, and those of its type arguments."""
     return {name for each in types if each for name in TYPE_NAME.findall(each)}
@@ -191,19 +197,20 @@ class Stages(Run):
             if interface["name"] is None or each["n"]:
                 continue
             if interface["kind"] == "Variable":
-                variables[interface["name"]] = {"exported": each["exported"], "type": interface["result"]}
+                variables[interface["name"]] = {"access": each["access"], "type": interface["result"]}
                 continue
             if interface["kind"] == "TypeName":
                 types[interface["name"]] = {
-                    "exported": each["exported"], "fields": interface["fields"], "functions": {},
+                    "access": each["access"], "fields": interface["fields"], "functions": {},
                     "categories": interface["categories"], "reference_counted": interface["reference_counted"],
                     "feature": interface["feature"], "generics": interface["generics"]}
                 continue
-            signature = {"name": each["label"], "n": each["n"], "exported": each["exported"],
+            signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          "parameters": interface["parameters"], "result": interface["result"],
                          "object": interface["object"], "generics": interface["generics"]}
             if not owner or interface["constructor"]:
-                signature["exported"] = each["exported"] and (not owner or types.get(owner, {}).get("exported"))
+                if owner and each["access"] == "exported":  # a constructor is exported as far as its type is
+                    signature["access"] = types.get(owner, {}).get("access", "")
                 functions.setdefault(interface["name"], []).append(signature)
             elif owner in types:
                 types[owner]["functions"].setdefault(interface["name"], []).append(signature)
@@ -211,15 +218,17 @@ class Stages(Run):
 
     def names(self, path: str, name: str):
         """The functions a name refers to in a module: the module's own functions of that name, or
-        else the ones that the modules it imports export. An empty answer is a value too, so
-        declaring the name later reruns whatever asked for it."""
+        else the ones of the modules it imports, each with its package: the check says which of
+        them the module can use. An empty answer is a value too, so declaring the name later
+        reruns whatever asked for it."""
         scope, table, own = yield [("scope", path), ("table",), ("signatures", path)]
         visible = [] if name in own["functions"] else scope["visible"]
         others = yield [("signatures", other) for other in visible]
         found = [(other, each) for other, signatures in zip([path, *visible], [own, *others])
-                 for each in signatures["functions"].get(name, []) if each["exported"] or other == path]
+                 for each in signatures["functions"].get(name, [])]
         seen = yield [("types", other) for other, _ in found]
-        return [qualified(table["modules"][other], types, each) for (other, each), types in zip(found, seen)]
+        return [{**qualified(table["modules"][other], types, each),
+                 "package": table["packages"][table["owner"][other]]} for (other, each), types in zip(found, seen)]
 
     def types(self, path: str):
         """The types a module can name, each as [the file that declares it, its module]: its own,
@@ -229,7 +238,7 @@ class Stages(Run):
         found = {}
         for other, signatures in zip([*scope["visible"], path], [*others, own]):
             for word, type in signatures["types"].items():
-                if type["exported"] or other == path:
+                if usable(table, path, other, type):
                     found[word] = [other, table["modules"][other]]
         return found
 
@@ -242,21 +251,22 @@ class Stages(Run):
         found = {}
         for other, signatures, visible in zip(files, [*answers[:len(files) - 1], own], answers[len(files) - 1:]):
             for word, variable in signatures["variables"].items():
-                if variable["exported"] or other == path:
+                if usable(table, path, other, variable):
                     found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
         return found
 
     def shape(self, path: str, word: str):
         """One type's fields and member functions, with every type they name qualified. A generic
         type's type parameters are written `$T`, as a generic function's are."""
-        own, visible, module = yield [("signatures", path), ("types", path), ("module", path)]
+        own, visible, module, table = yield [("signatures", path), ("types", path), ("module", path), ("table",)]
         type = own["types"].get(word)
         generic = {name: f"${name}" for name, _ in type["generics"]} if type else {}
-        return type and {"module": module, "word": word, "categories": type["categories"],
+        return type and {"module": module, "package": table["packages"][table["owner"][path]], "word": word,
+                         "categories": type["categories"],
                          "reference_counted": type["reference_counted"], "feature": type["feature"],
                          "generics": {generic[name]: category for name, category in type["generics"]},
-                         "fields": {name: [full(visible, written, generic), exported, uninitialized]
-                                    for name, written, exported, uninitialized in type["fields"]},
+                         "fields": {name: [full(visible, written, generic), access, uninitialized]
+                                    for name, written, access, uninitialized in type["fields"]},
                          "functions": {name: [qualified(module, visible, each) for each in signatures]
                                        for name, signatures in type["functions"].items()}}
 
@@ -287,7 +297,8 @@ class Stages(Run):
                            for each in asked]
             shapes.update((each, shape) for each, shape in zip(asked, found) if shape)
             wanted = {each for shape in found if shape for each in members(shape)} - seen
-        own = {"module": module, "name": label, "n": n, "parameters": interface["parameters"],
+        own = {"module": module, "package": table["packages"][table["owner"][path]], "name": label, "n": n,
+               "parameters": interface["parameters"],
                "result": interface.get("result"), "generics": interface["generics"], "types": list(types)}
         owner = declaration["owner"] and full(visible, declaration["owner"])
         job = {**self.base, "module": module, "tree": declaration["tree"], "own": own, "owner": owner,

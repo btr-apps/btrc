@@ -97,9 +97,11 @@ class Declarations:
         word, generics = (outer["interface"]["name"], [*outer["interface"]["generics"]]) if outer else (None, [])
         owner = f"{word}<{','.join(each for each, _ in generics)}>" if generics else word
         empty = {"name": None, "label": "", "entry": False, "parameters": [], "fields": [], "object": False,
-                 "constructor": False, "exported": False, "generics": []}
-        interface = symbol_table.interface(loaded, tree, empty)
-        interface["exported"] = interface["exported"] or implicit
+                 "constructor": False, "access": "", "generics": [], "errors": []}
+        interface = symbol_table.interface(loaded, tree, empty, "exported" if implicit else "")
+        for token, message in interface.pop("errors"):
+            where = location(self.source, starts[first + (table[token] if table else token)])
+            self.diagnostics.append([*where, "E0122", message])
         names, modules, fields = {"Function": set(), "TypeName": set()}, [], []
         symbol_table.mentions(loaded, tree, names, modules)
         self.imports += [[module, *location(self.source, starts[first + token])] for module, token in modules]
@@ -107,11 +109,11 @@ class Declarations:
                                        or loaded.grammar.patterns[tree[1]][0].label]))
         if interface["constructor"]:
             interface["result"] = owner
-        for name, type, exported, uninitialized, token in interface["fields"]:
+        for name, type, access, uninitialized, token in interface["fields"]:
             member = f"{interface['name']}.{name}"
             self.counts[member] = self.counts.get(member, 0) + 1
             if self.counts[member] == 1:
-                fields.append([name, type, exported, uninitialized])
+                fields.append([name, type, access, uninitialized])
             else:  # a field's second declaration is an error, and the name still refers to the first
                 self.again(name, interface["name"], first + (table[token] if table else token))
         for name, category, token in interface["generics"]:  # and so is a type parameter's
@@ -123,7 +125,7 @@ class Declarations:
         self.counts[label] = self.counts.get(label, 0) + 1
         mentions = {kind: sorted(found) for kind, found in names.items()}
         self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "interface": interface,
-                                  "mentions": mentions, "exported": interface["exported"],
+                                  "mentions": mentions, "access": interface["access"],
                                   "entry": interface["entry"], "first": first, "owner": owner, "tokens": table})
         return self.declarations[-1]
 
