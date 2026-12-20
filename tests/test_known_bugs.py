@@ -26,11 +26,6 @@ class KnownBugs(Case):
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
-    @unittest.expectedFailure  # E0900: the C compiler rejects the name of the instance, which has `$T` in it
-    def test_a_call_that_gives_a_type_parameter_no_type_is_reported(self):
-        self.reports("Program.btrc:6:16: error E0104: can't infer which type 'T' is", "Console.print(zero());",
-                     before="i64 zero<T>() {\n\treturn 0;\n}\n\n")
-
 
 if __name__ == "__main__":
     unittest.main()

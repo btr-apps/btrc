@@ -424,6 +424,16 @@ class Generics(Case):
         self.reports("Program.btrc:1:11: error E0111: 'T' is already declared in 'pick'", "i64 n = 5;",
                      "Console.print(pick(n, n));", before="T pick<T, T>(T a, T b) {\n\treturn a;\n}\n\n")
 
+    def test_a_call_gives_every_type_parameter_of_its_function_a_type(self):
+        # `T` is in no parameter and not in the result, so nothing in a call says which type it is.
+        self.reports("Program.btrc:6:16: error E0104: can't infer which type 'T' is", "Console.print(zero());",
+                     before="i64 zero<T>() {\n\treturn 0;\n}\n\n")
+        self.reports("Program.btrc:7:16: error E0104: can't infer which type 'B' is", "i64 n = 3;",
+                     "Console.print(keep(n));", before="A keep<A, B>(A a) {\n\treturn a;\n}\n\n")
+        # One that is only in the result is the type that is expected there.
+        self.prints(["7", "7.5"], "i64 n = make();", "Console.print(n);", "f64 x = make() + 0.5;", "Console.print(x);",
+                    before="T make<T : number>() {\n\treturn 7;\n}\n\n")
+
     def test_a_generic_function_with_an_error_has_no_instances(self):
         # The instance for i32 has no error of its own. It is neither checked nor compiled.
         workspace = Workspace(self)
