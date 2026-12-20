@@ -22,7 +22,7 @@ from . import lowering
 from .flow_analysis import Flow, ends, variable
 from .inference import Core, Wider
 from .lexer import unescape
-from .loader import TYPE, TYPE_NAME, VALUE, Language
+from .loader import TYPE, TYPE_NAME, VALUE, Language, split
 from .reader import Feature, Parameter
 from .parser import MANY, MEMBER, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, written
@@ -50,6 +50,7 @@ class Checker(Flow):
         if node[0] == MEMBER:  # checked by itself: here it is only a member of the type being declared
             stub = Core(first, None, word)
             stub.types = {parameter.kind: self.owner for parameter in first.parameters if parameter.has("self")}
+            stub.use = (self.table.module, node[3], node[4], *self.table.own["types"])
             return stub
         if self.narrowed and any(feature.loops for feature in overloads):
             # A loop can run its code again: nothing that it assigns is narrowed in it.
@@ -255,7 +256,13 @@ class Checker(Flow):
             self.bind(core, parameter.of, value.text, value)
         elif parameter.takes == "TypeName":
             qualified = Word(self.table.type_names.get(value.text, value.text), value.token, value.expansion)
-            self.bind(core, parameter.of, self.named(qualified).text, value)
+            generic, (known, expected) = self.types.generic.get(qualified.text), core.resolve(parameter.of)
+            if generic is None or not generic.shape:
+                self.bind(core, parameter.of, self.named(qualified).text, value)
+            elif not known:  # a generic class by its name: the instance of it that the rest of the node infers
+                core.types[parameter.of] = f"{qualified.text}<{','.join(generic.generics)}>"
+            elif split(expected)[0] != qualified.text:  # or the instance of it that is expected here
+                raise self.mismatch(value, expected, qualified.text)
         elif parameter.takes == "Field":
             self.bind(core, parameter.of, self.known(core, self.member(core, parameter, value), value), value)
         elif parameter.takes == "OfType" and value.text not in self.language.categories:
@@ -331,7 +338,10 @@ class Checker(Flow):
         bound = core.types.get(named if other is None else other.kind if other.takes == "value" else other.of)
         if bound is None:
             raise CheckError(word, "E0104", "can't infer the type that this is a member of")
-        type, field = self.types[bound], parameter.takes == "Field"
+        # A generic class by its name has the functions that every instance of it has.
+        type, field = self.types.get(bound) or self.types.generic.get(split(bound)[0]), parameter.takes == "Field"
+        if type is None:
+            raise CheckError(word, "E0102", self.types.instance(bound))
         found = (type.fields if field else type.functions).get(word.text)
         if found is None:
             if word.text not in (type.functions if field else type.fields):
@@ -339,8 +349,10 @@ class Checker(Flow):
             raise CheckError(word, "E0101", f"'{word.text}' is a function of '{type.word}', not a field" if field else
                              f"'{word.text}' is a field of '{type.word}', not a function")
         member, exported = (found[0], found[1]) if field else (found[0], found[0]["exported"])
-        if not exported and type.name != self.table.owner:
+        if not exported and split(type.name)[0] != split(self.table.owner or "")[0]:
             raise CheckError(word, "E0115", f"'{word.text}' is private to '{type.word}'")
+        if not field:  # a function of a generic class has the class's type parameters, which the object's type gives
+            core.types.update(type.arguments)
         if not field and member["object"] != (other is None or other.takes != "TypeName"):
             raise CheckError(word, "E0101", f"'{word.text}' is called on an object, not on '{type.word}' itself"
                              if member["object"] else f"'{word.text}' is called on '{type.word}' itself, not on an "
@@ -387,7 +399,10 @@ class Checker(Flow):
                                                      f"'{types[type].word}'")
             elif parameter.has("declares") and parameter.takes == "TypeName":  # a new type, or a type parameter
                 if not any(each.takes == "OfType" for each in feature.parameters):
-                    self.owner = core.types[parameter.of] = f"{self.table.module}.{value.text}"
+                    # A generic class is checked as the type it is with its own type parameters.
+                    given = [self.table.type_names[name] for name, _ in self.table.own["generics"]]
+                    self.owner = core.types[parameter.of] = f"{self.table.module}.{value.text}" + (
+                        f"<{','.join(given)}>" if given else "")
             elif parameter.has("declares") and parameter.takes == "Variable":
                 made = core.values[index] = self.table.declare(value, type, not self.in_body)
                 made.constant = parameter.has("constant")

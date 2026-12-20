@@ -13,7 +13,7 @@ from . import code_generator, loader, lowering, rules, symbol_table
 from .lexer import NAME, LexError, lex, location
 from .parser import LEAF, Grammar, ParseError, Parser
 from .store import key
-from .symbol_table import renumbered
+from .symbol_table import renumber
 from .types import Checker
 
 _languages: dict[tuple[str, str], loader.Language] = {}
@@ -61,14 +61,20 @@ def parse(job: dict) -> bytes:
         # A type's declaration without its members has its tokens numbered as if the members
         # weren't there, so its tree stays the same when a member's body changes.
         own = sorted(numbers(whole, set())) if members else None
-        interface = file.add(None, renumbered(whole, own.index) if members else whole, base, own)
-        added = [file.add(owner, renumbered(each, lambda token, first=each[3]: token - first), base + each[3], None)
-                 for owner, each in members]
-        default, declared = loaded.default_constructor, any(each["constructor"] for each in added)
-        if interface.get("kind") == "TypeName" and default is not None and not declared:
-            name, token = interface["name"], interface["token"]  # a type with no constructor gets the default one
+        type, constructor = file.add(None, renumber(whole, own.index) if members else whole, base, own), False
+        for each, stub in members:  # where a member was, the type's tree names the declaration that it became
+            first = each[3]
+            added = file.add(type, renumber(each, lambda token: token - first), base + first, None)
+            stub += [added["label"], added["n"]]
+            constructor = constructor or added["interface"]["constructor"]
+        default, declared = loaded.default_constructor, type["interface"]
+        if declared.get("kind") == "TypeName" and default is not None and not constructor:
+            name, token = declared["name"], declared["token"]  # a type with no constructor gets the default one
             tree = [*default[:4], [child or [LEAF, 0, name] for child in default[4]]]
-            file.add(name, tree, base + (own[token] if own else token), None, True)
+            file.add(type, tree, base + (own[token] if own else token), None, True)
+    for each in file.declarations:  # each tree as one string, now that it is whole
+        each["tree"] = written(each["tree"])
+        each["hash"] = key(each["tree"])
     return encode({"declarations": file.declarations, "imports": file.imports, "diagnostics": diagnostics})
 
 
@@ -81,18 +87,22 @@ class Declarations:
         self.imports: list[list] = []
         self.counts: dict[str, int] = {}  # how many times each name is declared so far
 
-    def add(self, owner: str | None, tree: list, first: int, table: list | None, implicit: bool = False) -> dict:
-        """Adds one declaration: its tree, the type it is a member of, the token it starts at and,
-        for a type's declaration, the file token of each of its own tokens. Returns its interface."""
+    def add(self, outer: dict | None, tree: list, first: int, table: list | None, implicit: bool = False) -> dict:
+        """Adds one declaration and returns it: its tree, the declaration of the type it is a member
+        of, the token it starts at and, for a type's declaration, the file token of each of its own
+        tokens. A member of a generic type has the type's type parameters before its own, and
+        `owner` is the type as its members write it: `Box<T>`."""
         loaded, starts = self.loaded, self.tokens.starts
+        word, generics = (outer["interface"]["name"], [*outer["interface"]["generics"]]) if outer else (None, [])
+        owner = f"{word}<{','.join(each for each, _ in generics)}>" if generics else word
         empty = {"name": None, "label": "", "entry": False, "parameters": [], "fields": [], "object": False,
                  "constructor": False, "exported": False, "generics": []}
         interface = symbol_table.interface(loaded, tree, empty)
         interface["exported"] = interface["exported"] or implicit
-        names, modules, fields, generics = {"Function": set(), "TypeName": set()}, [], [], []
+        names, modules, fields = {"Function": set(), "TypeName": set()}, [], []
         symbol_table.mentions(loaded, tree, names, modules)
         self.imports += [[module, *location(self.source, starts[first + token])] for module, token in modules]
-        label = ".".join(filter(None, [owner, interface["name"] or interface["label"]
+        label = ".".join(filter(None, [word, interface["name"] or interface["label"]
                                        or loaded.grammar.patterns[tree[1]][0].label]))
         if interface["constructor"]:
             interface["result"] = owner
@@ -110,13 +120,11 @@ class Declarations:
                 self.again(name, label, first + (table[token] if table else token))
         interface["fields"], interface["generics"] = fields, generics
         self.counts[label] = self.counts.get(label, 0) + 1
-        text = written(tree)
         mentions = {kind: sorted(found) for kind, found in names.items()}
-        self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": text, "hash": key(text),
-                                  "interface": interface, "mentions": mentions, "exported": interface["exported"],
+        self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "interface": interface,
+                                  "mentions": mentions, "exported": interface["exported"],
                                   "entry": interface["entry"], "first": first, "owner": owner, "tokens": table})
-        return interface
-
+        return self.declarations[-1]
 
     def again(self, name: str, inside: str, token: int) -> None:
         where = location(self.source, self.tokens.starts[token])
@@ -125,7 +133,7 @@ class Declarations:
 
 def numbers(node: list, found: set[int]) -> set[int]:
     """Every token number in a tree."""
-    renumbered(node, lambda token: found.add(token) or token)
+    renumber(node, lambda token: found.add(token) or token)
     return found
 
 

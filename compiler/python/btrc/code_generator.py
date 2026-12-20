@@ -348,6 +348,8 @@ class Writer:
         template, main = emit.named.get(name), emit.template
         if template is not None:
             self.includes.update(emit.includes)
+            if core.values is None:  # the type's own code uses this member
+                self.uses.add(core.use)
             return template.fill(lambda slot: self.slot(core, slot)[0])
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
@@ -427,7 +429,7 @@ class Writer:
         if parameter.takes in (TYPE, "TypeName"):
             type = core.types.get(parameter.of, value.text)
             if parameter.has("declares"):
-                return self.target.symbol(self.types[type].module, self.types[type].word), 0, ""
+                return self.symbol(self.types[type]), 0, ""
             return self.type(type, slot.named), 0, ""
         if parameter.takes == "Variable" or parameter.has("self"):
             owned = self.scopes and self.types[value.type].reference_counted
@@ -499,9 +501,9 @@ class Writer:
             return emit.named[named] if named else emit.text()
         type = self.types[name]
         if type.instance_of is None:  # a type that a program declares: the templates of the feature that declares it
-            emit, symbol = self.target.emits[type.feature][-1], self.target.symbol(type.module, type.word)
+            emit, symbol = self.target.emits[type.feature][-1], self.symbol(type)
             template = emit.named.get(named or "type")
-            self.uses.add((type.module, type.word, 0))
+            self.uses.add((type.module, type.word, 0, *type.arguments.values()))
         else:  # an instance of a generic type: that type's templates for these type arguments
             emit = next(each for each in self.target.generic[type.instance_of]
                         if all(each.takes(generic, self.types[type.arguments[generic]]) for generic in each.when))
@@ -521,6 +523,11 @@ class Writer:
         for section, needed in emit.needs if type.instance_of else []:
             self.needs[section, needed.fill(fill)] = None
         return text
+
+    def symbol(self, type: Type) -> str:
+        """The name in the target of a type that a program declares. An instance of a generic class
+        has its type arguments in its name, as an instance of a generic function has."""
+        return self.target.symbol(type.module, type.word, [*type.arguments.values()])
 
     def local(self, local: Local) -> str:
         """A variable's name in the target: its own, or its own and a number when the declaration

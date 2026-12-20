@@ -90,6 +90,10 @@ Type<T> typeName<T>(TypeName<T> name);
 @core("type?", precedence = 1)
 Type<Optional<T>> optionalType<T>(Type<T> type);
 
+/// A generic class with its type arguments: `Box<i64>`.
+@core("name<arguments, ...>")
+Type<G<A>> genericType<G, A>(TypeName<G> name, Type<A> arguments);
+
 // Declarations.
 
 /// Lets this file call the public functions of another.
@@ -106,8 +110,8 @@ Declaration import(Module module);
 Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters, @body Statement body);
 
-/// One type parameter of a generic function. Inside the function the name is a type: any one
-/// type, or with a category any one type of that category.
+/// One type parameter of a generic function or a generic class. Inside it the name is a type: any
+/// one type, or with a category any one type of that category.
 @core("name [[: category]]")
 TypeParameter typeParameter<T>(@declares TypeName<T> name, OfType<T> category);
 
@@ -133,8 +137,14 @@ Declaration constant<T : value>(Type<T> type, @declares @constant Variable<T> na
 
 /// A class: a new type. Its values are reference-counted objects. A variable or a field of the
 /// class refers to one, and an object is destroyed when its last reference goes.
-@core("class name { members ... }") @referenceCounted
-Declaration class<T : object>(@declares TypeName<T> name, Member members);
+///
+/// With type parameters it is a generic class: written once for every type, checked once, for all
+/// of them, and instantiated for each type a program uses it with. A `Box<i64>` and a `Box<f64>`
+/// are two types.
+///
+///     class Box<T> { public T value; ... }
+@core("class name[[<typeParameters, ...>]] { members ... }") @referenceCounted
+Declaration class<T : object>(@declares TypeName<T> name, TypeParameter typeParameters, Member members);
 
 /// Lets code outside the class use a member.
 @core("public member") @exported

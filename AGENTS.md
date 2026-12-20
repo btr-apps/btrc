@@ -142,7 +142,7 @@ Code, comments, messages, replies and commit messages use the words in this file
 feature, core feature, shorthand, pattern, parameter, kind, category, target, template;
 overload, precedence, literal, implicit conversion, widening, narrowing, flow analysis;
 declaration, interface, job, cache, limit; constructor, method, field, reference counted, retain,
-release, generic function, generic type, type parameter, type argument, instance, optional, entry
+release, generic function, generic class, generic type, type parameter, type argument, instance, optional, entry
 point. A test narrows a variable, and a program narrows a number when it writes `i32(count)`. If
 something has a name in C, Swift or Go, use that name. Never coin a word, and that goes for the name of a function, a file or an
 annotation too. Explain with btrc code.

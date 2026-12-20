@@ -67,13 +67,22 @@ class Local:
 
 class UserType(Type):
     """A type that a program declares: its module, the feature that declares it, its fields by
-    name, each as [type, exported, uninitialized], and its member functions by name."""
+    name, each as [type, exported, uninitialized], and its member functions by name. A generic
+    class isn't a type itself. An instance of it is: it has the class's fields, with its type
+    arguments where the class's type parameters were, and the class's member functions as they
+    are, which are generic functions of those type parameters."""
 
-    def __init__(self, name: str, shape: dict):
+    def __init__(self, name: str, shape: dict, arguments: dict | None = None, flat: Callable = str):
         super().__init__(name, frozenset(shape["categories"]))
         self.module, self.word, self.feature = shape["module"], shape["word"], shape["feature"]
-        self.reference_counted = shape["reference_counted"]
+        self.reference_counted, self.shape, self.category = shape["reference_counted"], shape, shape["categories"][0]
         self.fields, self.functions = shape["fields"], shape["functions"]
+        if arguments is None:
+            self.generics = shape["generics"]
+            return
+        self.arguments = arguments
+        self.fields = {field: [flat(TYPE_NAME.sub(lambda found: arguments.get(found.group(), found.group()), type)),
+                               *rest] for field, (type, *rest) in shape["fields"].items()}
 
 
 class TypeParameter(Type):
@@ -100,9 +109,9 @@ class Types(dict):
 
     def __init__(self, language: Language, shapes: dict):
         super().__init__(language.types)
-        self.language, self.generic = language, language.generic
+        self.language, self.generic = language, dict(language.generic)
         for name, shape in shapes.items():
-            self[name] = UserType(name, shape)
+            (self.generic if shape["generics"] else self)[name] = UserType(name, shape)
 
     def __missing__(self, name: str | None) -> Type:
         found = self.instance(name)
@@ -128,11 +137,16 @@ class Types(dict):
                 return f"'{spelled}' is no type: {inner} has no values"
             if category is not None and category not in argument.categories:
                 return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
+        given = dict(zip(generic.generics, arguments))
+        if generic.shape is not None:  # an instance of a generic class of the program
+            made = self[name] = UserType(name, generic.shape, given, self.language.flat)
+            made.described = self.language.spell(name)
+            return made
         made = self[name] = Type(name, generic.categories)
         made.category, made.instance_of = generic.category, head
-        made.arguments, made.void = dict(zip(generic.generics, arguments)), any(self[each].void for each in arguments)
+        made.arguments, made.void = given, any(self[each].void for each in arguments)
         made.word = made.described = self.language.spell(name)
-        made.reference_counted = generic.counted is not None and self[made.arguments[generic.counted]].reference_counted
+        made.reference_counted = generic.counted is not None and self[given[generic.counted]].reference_counted
         return made
 
     def get(self, name: str | None, default: Type | None = None) -> Type | None:
@@ -153,7 +167,6 @@ class SymbolTable:
         self.functions: dict[str, list[dict]] = job["functions"]  # each function name used here: its overloads
         self.own: dict | None = job["own"]  # the function this declaration declares, if it declares one
         self.module: str = job["module"]
-        self.owner: str | None = job["owner"]  # the type this declaration is a member of, if it is one
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {name: Local(name, found["type"], True, True, found["module"])
@@ -169,6 +182,9 @@ class SymbolTable:
                 types = [each for each in language.types.values() if category in each.categories]
                 self.types[self.type_names[name]] = TypeParameter(self.type_names[name], category, types,
                                                                   category is None or category in language.counted)
+        # The type this declaration is a member of, if it is one: a generic class with these type parameters.
+        self.owner: str | None = job["owner"] and TYPE_NAME.sub(
+            lambda found: self.type_names.get(found.group(), found.group()), job["owner"])
 
     def open(self) -> None:
         self.scopes.append({})
@@ -236,8 +252,8 @@ def with_body(language: Language, node: list) -> list | None:
 
 def members(language: Language, node: list, owner: str | None, found: list) -> None:
     """Moves the members that have a @body out of a type's declaration, so each is checked by
-    itself, and leaves a MEMBER node where each was. `found` gets each one with the type it is a
-    member of."""
+    itself, and leaves a MEMBER node where each was. `found` gets each one with that node, which
+    the parse completes with the member's label and number."""
     parameters = children(language, node)
     declared = (child[2] for parameter, child in parameters
                 if parameter.has("declares") and parameter.kind == "TypeName")
@@ -250,8 +266,8 @@ def members(language: Language, node: list, owner: str | None, found: list) -> N
             each = inside[index]
             member = owner is not None and each[0] == NODE and with_body(language, each)
             if member:
-                found.append((owner, each))
                 inside[index] = [MEMBER, member[1], each[2]]
+                found.append((each, inside[index]))
             elif each[0] == NODE:
                 members(language, each, owner, found)
 
@@ -269,13 +285,16 @@ def default_constructor(language: Language) -> list | None:
     return None
 
 
-def renumbered(node: list, number: Callable[[int], int]) -> list:
-    """A copy of a tree with every token number mapped through `number`."""
+def renumber(node: list, number: Callable[[int], int]) -> list:
+    """Maps every token number in a tree through `number`, and gives the tree back."""
     if node[0] == NODE:
-        return [NODE, node[1], number(node[2]), number(node[3]), [renumbered(each, number) for each in node[4]]]
-    if node[0] == MANY:
-        return [MANY, [renumbered(each, number) for each in node[1]]]
-    return [node[0], number(node[1]), node[2]] if node[0] == LEAF else [node[0], node[1], number(node[2])]
+        node[2], node[3] = number(node[2]), number(node[3])
+    position = 1 if node[0] == LEAF else 2
+    for each in node[4] if node[0] == NODE else node[1] if node[0] == MANY else []:
+        renumber(each, number)
+    if node[0] not in (NODE, MANY):
+        node[position] = number(node[position])
+    return node
 
 
 def interface(language: Language, node: list, found: dict, exported: bool = False) -> dict:

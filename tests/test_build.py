@@ -58,9 +58,10 @@ class Workspace:
         assert old in text, f"{old!r} isn't in {name}"
         path.write_text(text.replace(old, new, 1))
 
-    def c(self, module: str) -> str:
-        """The C file the build wrote for a module."""
-        return (self.package / "build" / "c" / f"{module}.c").read_text()
+    def c(self, module: str, instances: bool = False) -> str:
+        """The C file the build wrote for a module, or the one for the instances of its generic
+        functions and classes."""
+        return (self.package / "build" / "c" / ("instances" if instances else "") / f"{module}.c").read_text()
 
     def output(self, result: Result) -> list[str]:
         process = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=10, check=True)

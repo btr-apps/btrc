@@ -19,8 +19,9 @@ A tree is nested lists, so it can be cached and passed to a job:
     [MANY, children]                      what the program wrote for a parameter that repeats
     [PARAMETER, index, token]             in a shorthand's body only: a use of one of the
                                           shorthand's own parameters
-    [MEMBER, pattern, token]              in a type's declaration only: a member that is checked
-                                          by itself, so only its feature is recorded here
+    [MEMBER, pattern, token, label, n]    in a type's declaration only: a member that is checked
+                                          by itself, so only its feature is recorded here, and
+                                          which declaration of the file it is
 
 Tokens are numbered from the start of the declaration the tree belongs to, so a declaration's tree
 doesn't change when the code before it does.
@@ -167,13 +168,23 @@ class Parser:
         self.grammar = grammar
         self.parameters = parameters or {}  # in a shorthand's body: each of its parameters by name, as (index, shape)
         self.position = 0
+        self.taken = 0  # how many characters of the next token a pattern already took: see `part`
         self.base = 0  # the token the declaration being parsed starts at
         self.furthest: ParseError | None = None  # the error at the furthest token, which is the one to report
 
     def word(self) -> str:
         """The next token if it is a name or a symbol, which a pattern's literal can match; else ""."""
-        kind = self.tokens.kinds[self.position]
-        return self.tokens.text(self.position) if kind in (NAME, SYMBOL) else ""
+        if self.tokens.kinds[self.position] not in (NAME, SYMBOL):
+            return ""
+        text = self.tokens.text(self.position)
+        return text[self.taken:] if self.taken else text
+
+    def part(self, literals: dict) -> int:
+        """Where the next token is a symbol that only starts with a symbol that a pattern goes on
+        with, the pattern takes that part of it: the first `>` of the `>>` that ends
+        `Box<Box<i64>>`. This is how many characters that is, or 0."""
+        word = self.word()
+        return next((size for size in range(len(word) - 1, 0, -1) if word[:size] in literals), 0)
 
     def fail(self, expected: str, outer: bool = True):
         """Reports what was expected here. The error at the furthest token is the one to report. Of
@@ -208,20 +219,27 @@ class Parser:
             if step is None or step.precedence < minimum:
                 return node
             operator, children = self.position, [node]
-            self.position += 1
+            self.position, self.taken = operator + 1, 0
             node = [NODE, self.match(step, children), operator - self.base, first - self.base, children]
 
     def match(self, state: State, children: list) -> int:
         """Follows the trie from `state` as far as the tokens match. Returns the pattern that ends
         there, and appends what it parsed for the parameters to `children`."""
-        here, filled = self.position, len(children)
-        after = state.literals.get(self.word())
+        here, taken, filled = self.position, self.taken, len(children)
+        word = self.word()
+        after = state.literals.get(word)
         if after is not None:
-            self.position += 1
+            self.position = here + 1
+            if taken:
+                self.taken = 0
+        elif len(word) > 1 and self.tokens.kinds[here] == SYMBOL:
+            part = self.part(state.literals)
+            after, self.taken = state.literals.get(word[:part]), taken + part
+        if after is not None:
             try:
                 return self.match(after, children)
             except ParseError:
-                self.position = here
+                self.position, self.taken = here, taken
                 del children[filled:]
         for wanted, after in state.parameters:
             if wanted[0] == WORD and self.tokens.kinds[here] != wanted[1] and not self.parameters:
@@ -230,7 +248,7 @@ class Parser:
                 children.append(self.parameter(wanted, after))
                 return self.match(after, children)
             except ParseError:
-                self.position = here
+                self.position, self.taken = here, taken
                 del children[filled:]
         if state.pattern is None:
             self.fail(self.expected(state), state.kind is not None)
@@ -261,9 +279,16 @@ class Parser:
             return [PARAMETER, passed[0], token - self.base]
         names = [self.one(NAME if wanted[0] == PATH else wanted[1])]
         while wanted[0] == PATH and self.word() == ".":
-            self.position += 1
+            self.position, self.taken = self.position + 1, 0
             names.append(self.one(NAME))
         return [LEAF, token - self.base, ".".join(names)]
+
+    def ends(self, literals: dict) -> bool:
+        """Whether the next token is one of the keywords and symbols that end a parameter that
+        repeats, or a symbol that starts with one."""
+        word = self.word()
+        return word in literals or (len(word) > 1 and self.tokens.kinds[self.position] == SYMBOL
+                                    and self.part(literals) > 0)
 
     def one(self, kind: int) -> str:
         """Steps over one name, number or character and returns it. A keyword is not a name."""
@@ -275,14 +300,14 @@ class Parser:
 
     def each(self, wanted: tuple, separator: str | None, after: State) -> list:
         """Parses a parameter that repeats: nodes up to the keyword or symbol that follows them."""
-        children: list = []
-        while self.word() not in after.literals and self.tokens.kinds[self.position] != END:
+        children, literals, kinds = [], after.literals, self.tokens.kinds
+        while not self.ends(literals) and kinds[self.position] != END:
             children.append(self.parameter(wanted, after))
             if separator is None:
                 continue
             if self.word() != separator:
                 break
-            self.position += 1
-            if self.word() in after.literals:
+            self.position, self.taken = self.position + 1, 0
+            if self.ends(literals):
                 self.fail(self.expected(State(wanted[1])) if wanted[0] == CODE else "a name")
         return [MANY, children]

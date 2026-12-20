@@ -26,9 +26,10 @@ from .symbol_table import CheckError, Types, Word
 class Core:
     """A node of the typed tree: one use of a feature, which is a core feature once the declaration
     is checked. `values` has one entry per parameter: a Core, a list of them, or what a name
-    refers to: a variable, a function, or the Word itself."""
+    refers to: a variable, a function, or the Word itself. A member that is checked by itself has
+    no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "type", "pending", "category", "deferred",
-                 "loose", "converted")
+                 "loose", "converted", "use")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word

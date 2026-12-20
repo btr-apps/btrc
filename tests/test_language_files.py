@@ -91,6 +91,9 @@ class LanguageFiles(Case):
         self.refused(refused, '\n@shorthand("the type")\nType<T> the<T>(Type<T> type) {\n\ttype\n}\n')
         self.refused(refused, '\n@core("the type")\nType the<T>(Type<T> type);\n')
         self.refused(refused, '\n@core("the type")\nbool<T> the<T>(Type<T> type);\n')
+        # Where a pattern goes on with a symbol, it takes that much of a longer one: here each `|` of the `||`.
+        self.prints(["5"], "the |the |i32|| x = 5;", "Console.print(x);",
+                    language='\n@core("the |type|")\nType<T> the<T>(Type<T> type);\n')
 
     def test_a_generic_type_is_a_type_for_each_type_argument(self):
         # `Pair<T>` is a type for each T, written `pair of T`. A feature that takes a `Pair<T>` gives T its type.
@@ -120,6 +123,23 @@ class LanguageFiles(Case):
         self.assertEqual(workspace.build().diagnostics,
                          ["Program.btrc:2:2: error E0102: 'pair of bool' is no type: it takes a number, not bool"])
 
+    def test_a_feature_can_write_a_generic_class_of_the_program_with_its_type_arguments(self):
+        # The feature has a `TypeName` parameter for the class and a `Type` parameter for its type arguments.
+        # A message writes the type as the first such feature of the language does.
+        of = '\n@core("name of [arguments, ...]")\nType<G<A>> ofType<G, A>(TypeName<G> name, Type<A> arguments);\n'
+        two = "class Two<A, B> {\n\tpublic A? first = null;\n\tpublic B? second = null;\n}\n\n"
+        workspace = self.prints(["3", "true"], "Two of [i64, bool] two = Two();", "Console.print(two.first || 3);",
+                                "Two<i64, bool> same = two;", "Console.print(same.second == null);", language=of, before=two)
+        workspace.main("Two of [i64, bool] two = Two();", "Two of [bool, i64] other = two;", before=two)
+        self.assertEqual(workspace.build().diagnostics,
+                         ["Program.btrc:8:29: error E0103: expected Two<bool, i64>, found Two<i64, bool>"])
+        refused = (f"btrc.btrd:{ADDED}: 'ofType': `Type<G<A>>` is a type parameter of the feature, or a generic type of "
+                   f"the types that its `Type` parameters write: one of the language's, or the one that its `TypeName` "
+                   f"parameter names")
+        self.refused(refused, '\n@core("name of")\nType<G<A>> ofType<G, A>(TypeName<G> name);\n')
+        self.refused(refused, '\n@core("of [arguments, ...]")\nType<G<A>> ofType<G, A>(Type<A> arguments);\n')
+        self.refused(refused, '\n@core("name of [arguments, ...]")\nType<G<A>> ofType<G, A>(Type<G> name, Type<A> arguments);\n')
+
     def test_a_generic_type_can_have_no_values_where_its_type_argument_has_none(self):
         # With @void(T), a `Pair<void>` is the type of an expression: here a pair of two calls that return
         # nothing. The target has a template for it.
@@ -147,7 +167,8 @@ class LanguageFiles(Case):
                 ("'odd': its type parameter 'i32' has the name of a type",
                  '\n@core("odd a", precedence = 14)\nbool odd<i32>(i32 a);\n'),
                 ("'pairs': `Type<Optional<i32>>` is a type parameter of the feature, or a generic type of the types "
-                 "that its `Type` parameters write", '\n@core("pairs")\nType<Optional<i32>> pairs();\n'),
+                 "that its `Type` parameters write: one of the language's, or the one that its `TypeName` parameter "
+                 "names", '\n@core("pairs")\nType<Optional<i32>> pairs();\n'),
                 ("'twice': its result, Optional<T,T>, is no kind, type or type parameter",
                  '\n@core("twice a", precedence = 14)\nOptional<T, T> twice<T>(T a);\n'),
                 ("'bare': the kind of 'a' is no kind, type or type parameter",

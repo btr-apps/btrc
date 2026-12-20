@@ -24,7 +24,8 @@ it sees. So an edit reaches only what reads the part that changed.
 
 A generic function is checked once for all types, and then once more per instance: `check` with
 the instance's types generates that instance's code, and `instances(path)` is the file of a
-module's instances.
+module's instances. A generic class is the same, and each of its members is a generic function
+with the class's type parameters before its own.
 
 A declaration is identified by its label, which is its function's name, or the first keyword of
 its feature if it declares no function, and by its number among the declarations with that label
@@ -40,7 +41,7 @@ import os
 from . import jobs, loader, reader
 from .build import ENGINE
 from .lexer import lex, location
-from .loader import TYPE_NAME
+from .loader import TYPE_NAME, split
 from .queries import Untracked
 from .run import BuildError, Run, describe
 from .scheduler import Job
@@ -164,7 +165,7 @@ class Stages(Run):
         [parsed] = yield [("parse", path)]
         functions, types, variables = {}, {}, {}
         for each in (parsed or {}).get("declarations", []):
-            interface, owner = each["interface"], each["owner"]
+            interface, owner = each["interface"], split(each["owner"] or "")[0]
             if interface["name"] is None or each["n"]:
                 continue
             if interface["kind"] == "Variable":
@@ -174,13 +175,13 @@ class Stages(Run):
                 types[interface["name"]] = {
                     "exported": each["exported"], "fields": interface["fields"], "functions": {},
                     "categories": interface["categories"], "reference_counted": interface["reference_counted"],
-                    "feature": interface["feature"]}
+                    "feature": interface["feature"], "generics": interface["generics"]}
                 continue
             signature = {"name": each["label"], "n": each["n"], "exported": each["exported"],
                          "parameters": interface["parameters"], "result": interface["result"],
                          "object": interface["object"], "generics": interface["generics"]}
-            if owner is None or interface["constructor"]:
-                signature["exported"] = each["exported"] and (owner is None or types.get(owner, {}).get("exported"))
+            if not owner or interface["constructor"]:
+                signature["exported"] = each["exported"] and (not owner or types.get(owner, {}).get("exported"))
                 functions.setdefault(interface["name"], []).append(signature)
             elif owner in types:
                 types[owner]["functions"].setdefault(interface["name"], []).append(signature)
@@ -224,12 +225,15 @@ class Stages(Run):
         return found
 
     def shape(self, path: str, word: str):
-        """One type's fields and member functions, with every type they name qualified."""
+        """One type's fields and member functions, with every type they name qualified. A generic
+        type's type parameters are written `$T`, as a generic function's are."""
         own, visible, module = yield [("signatures", path), ("types", path), ("module", path)]
         type = own["types"].get(word)
+        generic = {name: f"${name}" for name, _ in type["generics"]} if type else {}
         return type and {"module": module, "word": word, "categories": type["categories"],
                          "reference_counted": type["reference_counted"], "feature": type["feature"],
-                         "fields": {name: [full(visible, written), exported, uninitialized]
+                         "generics": {generic[name]: category for name, category in type["generics"]},
+                         "fields": {name: [full(visible, written, generic), exported, uninitialized]
                                     for name, written, exported, uninitialized in type["fields"]},
                          "functions": {name: [qualified(module, visible, each) for each in signatures]
                                        for name, signatures in type["functions"].items()}}
@@ -246,7 +250,7 @@ class Stages(Run):
         visible, table = answers[:2]
         functions = {mention: found for mention, found in zip(mentions["Function"], answers[3:]) if found}
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
-        mentioned = {*mentions["TypeName"], declaration["owner"],
+        mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
                      interface["name"] if interface.get("kind") == "TypeName" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible}
         # Every type the declaration can reach: the ones it names, the ones in the signatures of the
@@ -278,9 +282,9 @@ class Stages(Run):
         return made["forward"] if made and not made["diagnostics"] else None
 
     def used(self, path: str):
-        """The instances of generic functions that a module's declarations use, and the instances
-        those use in turn: each as [module, label, n, types...]. A generic function with an error
-        has no instances: its check for every type reports the error, once."""
+        """The instances of generic functions and classes that a module's declarations use, and the
+        instances those use in turn: each as [module, label, n, types...]. A generic function with
+        an error has no instances: its check for every type reports the error, once."""
         declarations, table = yield [("declarations", path), ("table",)]
         made = yield [("check", path, label, n) for label, n, _ in declarations]
         found: set[tuple] = set()

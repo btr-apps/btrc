@@ -39,6 +39,7 @@ class Type:
     parameters: tuple = ()
     instance_of: str | None = None
     arguments: dict = {}
+    shape: dict | None = None  # what the build knows of a type that a program declares: see symbol_table.UserType
     counted: str | None = None  # the type parameter that it is reference counted with: see @referenceCounted
     valueless: str | None = None  # the type parameter that it has no values with: see @void
     flattens = False  # whether one of itself is itself: see @flattens
@@ -119,7 +120,9 @@ class Language:
         self.kinds: list[str] = []
         self.types: dict[str, Type] = {}
         self.generic: dict[str, Type] = {}  # the generic types, like `Optional<T>`, by name
-        self.spelled: dict[str, Feature] = {}  # for each of those, the feature that writes an instance of it
+        # For each of those, the feature that writes an instance of it. Under "" is the one that writes an
+        # instance of any generic type by the type's name, which is how a program's generic class is written.
+        self.spelled: dict[str, Feature] = {}
         self.features: list[Feature] = []
         self.targets: dict[str, TargetFile] = {}  # by target
         self.symbols: tuple[str, ...] = ()
@@ -147,15 +150,20 @@ class Language:
         return arguments[0] if nested else f"{head}<{','.join(arguments)}>"
 
     def spell(self, type: str, full: bool = False) -> str:
-        """A type as a program writes it, for a message: `i64?` for `Optional<i64>`. A name is
-        written without its module, unless `full`."""
+        """A type as a program writes it, for a message: `i64?` for `Optional<i64>`, and `Box<i64>`
+        for a generic class of the program. A name is written without its module, unless `full`."""
         head, arguments = split(type)
-        feature = self.spelled.get(head)
+        feature = self.spelled.get(head, self.spelled.get(""))
         if feature is None or not arguments:
             return (head if full else head.rpartition(".")[2]).lstrip("$")
-        of, made = dict(zip(split(feature.of)[1], arguments)), ""  # the type of each type parameter it writes
+        (generic, names), made = split(feature.of), ""
+        # What each type parameter of the feature writes: the generic type's name, or its type arguments.
+        of = {generic: [head], **dict(zip(names, ([each] for each in arguments)))}
+        of[names[-1]] = arguments[len(names) - 1:]  # the last one writes the rest of them
         for part in feature.parts:
-            text = part[1] if part[0] == LITERAL else self.spell(of[feature.parameters[part[1]].of], full)
+            written = [part[1]] if part[0] == LITERAL else of[feature.parameters[part[1]].of]
+            texts = written if part[0] == LITERAL else [self.spell(each, full) for each in written]
+            text = f"{part[2]} ".join(texts) if part[0] == SEVERAL else texts[0]
             made += f" {text}" if made and made[-1].isalnum() and text[0].isalnum() else text  # a space between words
         return made
 
@@ -233,13 +241,17 @@ class Language:
                 raise LanguageError(f"{where}: no type is {a(category)}")
         if feature.of is not None and feature.of not in feature.generics:
             # It writes an instance of a generic type, `Optional<T>`: each `Type` parameter writes one type argument.
+            # The generic type is one of the language's, or the one that the feature's `TypeName` parameter names.
             head, written = split(feature.of)
-            if not self.typed(feature.of, feature.generics) or sorted(written) != sorted(
+            named = [parameter.of for parameter in feature.parameters if parameter.kind == "TypeName"] == [head]
+            known = self.typed(feature.of, feature.generics) or (named and all(
+                self.typed(each, feature.generics) for each in written))
+            if not known or sorted(written) != sorted(
                     parameter.of for parameter in feature.parameters if parameter.kind == TYPE):
                 raise LanguageError(f"{where}: `Type<{feature.of}>` is a type parameter of the feature, or a generic "
-                                    f"type of the types that its `Type` parameters write")
-            if head in self.generic:
-                self.spelled.setdefault(head, feature)
+                                    f"type of the types that its `Type` parameters write: one of the language's, or "
+                                    f"the one that its `TypeName` parameter names")
+            self.spelled.setdefault("" if named else head, feature)
         names = [parameter.name for parameter in feature.parameters]
         for parameter in feature.parameters:
             if parameter.kind in self.generic and parameter.of:
@@ -413,4 +425,4 @@ def split(type: str) -> tuple[str, list[str]]:
         if character == "," and not depth:
             found.append(inside[start:index])
             start = index + 1
-    return head, [*found, inside[start:]]
+    return head, [*found, inside[start:]] if inside else []

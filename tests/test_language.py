@@ -379,7 +379,7 @@ class Generics(Case):
     def test_a_generic_function_is_instantiated_for_each_type_it_is_called_with(self):
         workspace = self.prints(["7", "3000000000"], *self.START, "Console.print(larger(small, 7));",
                                 "Console.print(largest(big, 5, 4));", **self.geometry())
-        instances = (workspace.package / "build" / "c" / "instances" / "Hello.Geometry.c").read_text()
+        instances = workspace.c("Hello.Geometry", instances=True)
         definitions = [line for line in instances.splitlines() if line.endswith("{") and not line.startswith("\t")]
         # An instance has its types in its name: how many there are, then each one.
         self.assertEqual(definitions, ["int32_t Hello__Geometry__larger__1__i32__0(int32_t a, int32_t b) {",
@@ -390,7 +390,7 @@ class Generics(Case):
     def test_an_instance_that_two_modules_use_is_generated_once(self):
         other = "import Hello.Geometry;\n\npublic i32 atLeastOne(i32 x) {\n\treturn larger(x, 1);\n}\n"
         workspace = self.prints(["7"], *self.START, "Console.print(larger(small, 7));", Other=other, **self.geometry())
-        instances = (workspace.package / "build" / "c" / "instances" / "Hello.Geometry.c").read_text()
+        instances = workspace.c("Hello.Geometry", instances=True)
         self.assertEqual(instances.count("Hello__Geometry__larger__1__i32__0(int32_t a, int32_t b) {"), 1)
 
     def test_a_new_instance_checks_only_that_instance(self):

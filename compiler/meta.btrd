@@ -248,8 +248,10 @@ annotation leaves;
 /// variables, and calls nothing. On a `Function<R>` it is a function that returns R, and
 /// the variables the rest of the feature declares outside its @body are the function's parameters.
 /// On a `TypeName<T>` it is a new type, in the category that T requires, and the fields and
-/// functions that the code in the feature's parameters declares are its members. On a `Field<T>`
-/// it is a field of that type, of type T.
+/// functions that the code in the feature's parameters declares are its members. If that code
+/// declares type parameters, the new type is generic: each instance of it is a type, and its
+/// member functions are generic functions of those type parameters. On a `Field<T>` it is a field
+/// of that type, of type T.
 @on(Variable, Function, TypeName, Field)
 annotation declares;
 
@@ -424,7 +426,10 @@ kind Number;
 /// One character in single quotes. The target gets its code, as a number.
 kind Character;
 
-/// The name of a type. `TypeName<T>` is the type T. With @declares it is a new one.
+/// The name of a type. `TypeName<T>` is the type T. With @declares it is a new one. The name of
+/// a generic type that a program declares stands for an instance of it: the one that T already
+/// is, as where a member names its own type, or else the one that the rest of the feature infers,
+/// as where a function is called on the type's name.
 kind TypeName;
 
 /// A type, as a program writes it. `Type<T>` is the type T. A program writes one with the
@@ -433,7 +438,10 @@ kind TypeName;
 /// by its name: `@core("name") Type<T> typeName<T>(TypeName<T> name)`. One that writes an instance
 /// of a generic type has a `Type` parameter for each type argument:
 /// `@core("type?") Type<Optional<T>> optionalType<T>(Type<T> type)`. A message writes such a type
-/// by that pattern, so an `Optional<i64>` is an `i64?` there.
+/// by that pattern, so an `Optional<i64>` is an `i64?` there. One that writes an instance of a
+/// generic type that a program declares has a `TypeName` parameter for that type and a `Type`
+/// parameter for its type arguments:
+/// `@core("name<arguments, ...>") Type<G<A>> genericType<G, A>(TypeName<G> name, Type<A> arguments)`.
 kind Type;
 
 /// The name of a variable. `Variable<T>` has type T. With @declares it is a new one.
@@ -446,10 +454,10 @@ kind Function;
 kind Field;
 
 /// The name of a category, as `integer` is in `T : integer`. An `OfType<T>` parameter beside a
-/// `@declares TypeName<T>` one makes that new name a type parameter of the declaration's function,
-/// which is then generic: T is any one type of that category, or any one type at all where the
-/// program leaves the category out. The function is checked once, for all of them, and
-/// instantiated once for each type it is called with.
+/// `@declares TypeName<T>` one makes that new name a type parameter of the declaration's function
+/// or type, which is then generic: T is any one type of that category, or any one type at all
+/// where the program leaves the category out. The function or the type is checked once, for all
+/// of them, and instantiated once for each type it is used with.
 kind OfType;
 
 /// The expressions a function is called with: they must fit the parameters of the function that
