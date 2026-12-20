@@ -115,8 +115,10 @@ annotation files;
 
 /// The categories a type is in, which a feature can require with `T : category`. An error message
 /// describes an expression whose type isn't inferred yet by its category: with `T : integer`, as
-/// "an integer".
-@on(type) @takes(1, any)
+/// "an integer". On a feature that declares a type: the categories that the new type is in,
+/// besides the one that the feature's type parameter requires, as a class is an `object` and a
+/// `class`.
+@on(type, feature) @takes(1, any)
 annotation is;
 
 /// The lowest and highest value of a number type. A number written in a program must be in this
@@ -161,8 +163,10 @@ annotation core;
 /// it. Where an expression of its parameter's type is used and its result type is expected, the
 /// expression goes inside the feature. With `lossless`, only where every value of the parameter's
 /// type is exactly a value of the result type, by their @range and @mantissa. With `narrowed`,
-/// only around a read of a variable that a test has narrowed: see @narrows.
-@on(feature) @takes(0, 1) @words(lossless, narrowed)
+/// only around a read of a variable that a test has narrowed: see @narrows. With `subtype`, only
+/// where the parameter's type inherits from the result type: see @extends. Its value is then the
+/// object that its expression is, so whoever takes the value owns what the expression gave.
+@on(feature) @takes(0, 1) @words(lossless, narrowed, subtype)
 annotation implicit;
 
 /// On an @implicit(narrowed) feature: the message for an expression that isn't narrowed and would
@@ -232,9 +236,42 @@ annotation flattens;
 
 /// The function this feature declares is the constructor of the type it is a member of, and has
 /// the type's name. A call of it allocates a new object, runs the function on it and returns the
-/// object.
+/// object. A type that declares none gets one with no parameters and an empty body, if the
+/// feature can be written with the name alone.
 @on(feature)
 annotation constructor;
+
+/// The type that the code in this feature declares has no objects of its own: only a type that
+/// inherits from it has. So no program calls its constructor by name, and its functions can be
+/// without code.
+@on(feature)
+annotation abstract;
+
+/// The function this feature declares replaces the function of the same name that its type
+/// inherits from the type it extends: an object of this type runs this one, whichever type the
+/// caller knows the object as. That function must be one that can be replaced, so it has a
+/// @virtual parameter or @overrides itself, and this one takes and returns what it does.
+@on(feature)
+annotation overrides;
+
+/// Where a program leaves this kind of code out, the type checker adds a node of this feature
+/// with nothing in it, so the feature's pattern is made of parts that a program can leave out.
+/// The call of the constructor of the type that a type extends is one: a constructor without it
+/// calls that constructor with no arguments.
+@on(feature)
+annotation default;
+
+/// A feature that no program writes: the compiler adds its nodes to a type's declaration, to the
+/// code of the feature's kind, for the target to write the type's virtual table from. It has one
+/// of two forms. `Kind name<T>(Type<T> type, Number first)` is a type that the new type is: itself,
+/// the type it @extends and so on, and each that any of them @implements. `first` is where that
+/// type's virtual functions start in the table. `Kind name<R>(Function<R> function)` is one
+/// function of the table: the one that an object of the new type runs. The table has the
+/// functions of the types that the type extends first, from the first of them down to the type
+/// itself, then those of the types it implements, and each type's own in the order of their
+/// names. The nodes for the types come first, with the implemented ones before the rest.
+@on(feature)
+annotation virtualTable;
 
 /// Nothing runs after this feature: it returns from the function. With parameters named, exactly
 /// one of them runs, and nothing runs after the feature only if that is true of each of them.
@@ -299,8 +336,37 @@ annotation declares;
 /// function found through an expression or a variable is called on that object. A function found
 /// through a `TypeName` parameter is called on no object. With a type parameter of the feature,
 /// the name is looked up in that type, as `@memberOf(O)` does beside an `Optional<O> object`.
+/// A member of a type is also a member of every type that inherits from it. A field that is found
+/// in a type that the object's type extends is read from the object as that type.
 @on(Field, Function) @takes(1)
 annotation memberOf;
+
+/// The function is one of the type that this declaration's type extends. With @memberOf, it is
+/// the function of that name with code in the nearest such type, whatever replaces it, as
+/// `super.play()` calls. Without, it is a constructor of that type, which no program names: the
+/// feature's `Arguments` pick the one. If the type extends nothing, the feature calls nothing and
+/// takes no arguments.
+@on(Function)
+annotation extended;
+
+/// The type that the new type extends, if the program writes one. The new type inherits its
+/// fields and its functions, and an object of the new type is an object of that type too. A
+/// constructor of the new type runs one of that type's first: see @extended.
+@on(Type)
+annotation extends;
+
+/// A type that the new type implements. The new type inherits its functions, which have no code
+/// there, and has code for each of them unless it is @abstract itself.
+@on(Type)
+annotation implements;
+
+/// A number that no program writes: the place of the function that the feature declares among the
+/// virtual functions of its type. A function with this parameter is virtual, unless it is
+/// @private: a call of it runs the function that the object's own type has for it, which is this
+/// one or one that @overrides it. The target's templates find that function at this place in the
+/// part of the type's table that is for the type which declares the function: see @virtualTable.
+@on(Number)
+annotation virtual;
 
 /// The module is inside the one that another parameter names: its name is that one's name, a dot,
 /// and what the program writes here. The parameter it names is then no module by itself, as
@@ -324,7 +390,8 @@ annotation retains;
 
 /// This parameter is the object a member function is called on. No program writes it, so the
 /// pattern doesn't name it: in the function's body the object is a variable with the parameter's
-/// name.
+/// name. In a feature that declares no function, it is the object of the function that the
+/// feature's code is in, as it is for `super.play()`.
 @on(value)
 annotation self;
 

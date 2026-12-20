@@ -73,6 +73,13 @@ class Feature:
         self.precedence: int | None = None
         self.right = False  # whether it is right-associative
         self.single: set[int] = set()  # its parameters that take one where another of its pattern takes several
+        self.unwritten: list[int] = []  # its parameters that no program writes, which the type checker fills
+        self.categories: list[str] = []  # the categories of the type it declares, after the one its name requires: @is
+        self.cast = False  # whether its value is the object that its one parameter's is: @implicit(subtype)
+        self.table = False  # whether its nodes are what a type's virtual table is written from: @virtualTable
+        self.declares: list[str] = []  # what each of its @declares parameters is: a `Function`, a `Variable`
+        self.inherits = False  # whether it calls a constructor of the type that its type extends: @extended
+        self.defaulted: list[int] = []  # its parameters for code that a program can leave out: @default
         self.label = ""  # its name in an error message: the keywords its pattern starts with, or its first symbol
         self.tree: list | None = None  # a shorthand's body, once parsed
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one

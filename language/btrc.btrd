@@ -14,6 +14,15 @@ kind Declaration;
 /// What a class is made of: fields, a constructor, a destructor and methods.
 kind Member;
 
+/// One interface that a class implements, or that an interface extends.
+kind Implemented;
+
+/// What an interface is made of: the functions that every class which implements it has.
+kind Signature;
+
+/// The call of the parent class's constructor, which a constructor starts with.
+kind ParentCall;
+
 /// One parameter of a function.
 kind Parameter;
 
@@ -163,8 +172,42 @@ Declaration constant<T : value>(Type<T> type, @declares @constant Variable<T> na
 /// are two types.
 ///
 ///     class Box<T> { public T value; ... }
-@core("class name[[<typeParameters, ...>]] { members ... }") @referenceCounted
-Declaration class<T : object>(@declares TypeName<T> name, TypeParameter typeParameters, Member members);
+///
+/// A class can extend one class, its parent, and implement any number of interfaces. It inherits
+/// their fields and methods, and its objects can be used wherever theirs can:
+///
+///     class AudioClip extends Clip implements IShape { ... }
+@core("class name[[<typeParameters, ...>]] [[extends parent]] [[implements interfaces, ...]] { members ... }")
+@referenceCounted @is(class)
+Declaration class<T : object, P : class>(@declares TypeName<T> name, TypeParameter typeParameters,
+	@extends Type<P> parent, Implemented interfaces, Member members);
+
+/// A class with no objects of its own: only the classes that extend it have objects. Its methods
+/// can be `abstract`, for those classes to give code.
+///
+///     abstract class Clip { public abstract f64 seconds(); }
+@core("abstract declaration") @abstract
+Declaration abstractDeclaration(Declaration declaration);
+
+/// An interface: the methods that every class which implements it has. A variable of an
+/// interface refers to an object of any such class. An interface can extend others, and it can
+/// have type parameters, as a class can.
+///
+///     interface IShape { f64 area(); }
+@core("interface name[[<typeParameters, ...>]] [[extends parents, ...]] { functions ... }")
+@referenceCounted @is(interface) @abstract
+Declaration interface<T : object>(@declares TypeName<T> name, TypeParameter typeParameters, Implemented parents,
+	Signature functions);
+
+/// An interface, where a class says which it implements.
+@core("type")
+Implemented implemented<I : interface>(@implements Type<I> type);
+
+/// One method of an interface. It has no code: each class that implements the interface has a
+/// public method with this name, these parameters and this result.
+@core("result name(parameters, ...);") @exported
+Signature signature<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
+	@virtual Number place);
 
 /// Lets other packages use a member. Without `public` or `private`, a member is for the class's
 /// own package.
@@ -184,18 +227,60 @@ Member field<T>(Type<T> type, @declares Field<T> name, @retains T value);
 Member uninitializedField<T>(Type<T> type, @declares Field<T> name);
 
 /// The constructor, named after its class. `Counter(5)` makes a new object and runs this on it.
-@core("name(parameters, ...) { body ... }") @constructor
-Member constructor<O : object>(@self O self, @declares Function<O> name, Parameter parameters, @body Statement body);
+///
+/// In a class that extends another, it starts with a call of the parent's constructor, and
+/// without one it calls that with no arguments. Until that call returns, the object is an object
+/// of the parent class: a method called on it runs the parent's code, never an override here that
+/// would read fields which aren't set yet.
+///
+///     public AudioClip(string name, f64 length) { super(name); self.length = length; }
+@core("name(parameters, ...) { [[parent]] body ... }") @constructor
+Member constructor<O : object>(@self O self, @declares Function<O> name, Parameter parameters, ParentCall parent,
+	@body Statement body);
+
+/// Runs the constructor of the parent class on the new object. Its arguments can't use `self`.
+@core("super(arguments, ...);") @default
+ParentCall callParent<O : object, P : class>(@self O self, @extended Function<P> constructor, Arguments arguments);
 
 /// The destructor, named `~` and its class. It runs when the object's reference count reaches zero.
 @core("~name() { body ... }")
 Member destructor<O : object>(@self O self, TypeName<O> name, @body Statement body);
 
-/// A method: a function called on an object of the class, which its body knows as `self`. It can
-/// have type parameters of its own, as a function can.
-@core("result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
-Member method<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
-	Parameter parameters, @body Statement body);
+/// A method: a function called on an object of the class, which its body knows as `self`. A
+/// class that extends this one can replace it with a method that says `override`, and a call then
+/// runs the method of the object's own class. A private method can't be replaced.
+@core("result name(parameters, ...) { body ... }")
+Member method<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
+	@body Statement body, @virtual Number place);
+
+/// A method with type parameters of its own, as a function can have. No class replaces it.
+@core("result name<typeParameters, ...>(parameters, ...) { body ... }")
+Member genericMethod<O : object, R>(@self O self, Type<R> result, @declares Function<R> name,
+	TypeParameter typeParameters, Parameter parameters, @body Statement body);
+
+/// A method that replaces the parent class's method of the same name. It takes and returns what
+/// that one does, and whoever can use that one can use this one.
+///
+///     public override f64 seconds() { return self.length; }
+@core("override result name(parameters, ...) { body ... }") @overrides
+Member overrideMethod<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
+	@body Statement body);
+
+/// A method without code, in an abstract class. Each class that extends the class and has
+/// objects of its own replaces it.
+@core("abstract result name(parameters, ...);")
+Member abstractMethod<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
+	@virtual Number place);
+
+/// One of the types that a class is: itself, each class it extends, and each interface that any
+/// of those implements. `first` is where that type's methods start among the class's.
+@virtualTable
+Member inheritedType<T : object>(Type<T> type, Number first);
+
+/// One method that a call can reach through the object's class: the one that an object of the
+/// class runs.
+@virtualTable
+Member virtualFunction<R>(Function<R> function);
 
 /// A function of the class itself, called on the class's name. It has no `self`.
 @core("static result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
@@ -302,6 +387,15 @@ Optional<T> missing<T>();
 @implicit
 Optional<T> present<T>(@retains T value);
 
+/// An object where a class that its class extends is expected, or an interface that its class
+/// implements: the same object.
+@implicit(subtype)
+To upcast<From : object, To : object>(From value);
+
+/// The same for an object that may be missing: an `AudioClip?` where a `Clip?` is expected.
+@implicit(subtype)
+Optional<To> upcastOptional<From : object, To : object>(Optional<From> value);
+
 /// The value of an optional that has one. No program writes it: a variable that a test such as
 /// `!= null` has found to have a value is read through it, until the variable is assigned.
 @implicit(narrowed)
@@ -365,6 +459,12 @@ To narrow<From : number, To : number>(TypeName<To> type, From value);
 @core("object.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
 R callMethod<O : object, R>(O object, @memberOf(object) Function<R> method, TypeArguments typeArguments,
 	Arguments arguments);
+
+/// Calls a method as the parent class has it, from a method that replaces it:
+///
+///     public override f64 seconds() { return super.seconds() + self.tail; }
+@core("super.method(arguments, ...)", precedence = 15)
+R callInherited<O : object, R>(@self O self, @memberOf(O) @extended Function<R> method, Arguments arguments);
 
 /// A method call on an object that may be missing has to say so.
 @shorthand("object.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)

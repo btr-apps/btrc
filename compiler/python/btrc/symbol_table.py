@@ -67,22 +67,34 @@ class Local:
 
 class UserType(Type):
     """A type that a program declares: its module, the feature that declares it, its fields by
-    name, each as [type, who can use it, uninitialized], and its member functions by name. A generic
-    class isn't a type itself. An instance of it is: it has the class's fields, with its type
-    arguments where the class's type parameters were, and the class's member functions as they
-    are, which are generic functions of those type parameters."""
+    name, each as [type, who can use it, uninitialized], its member functions by name, the type it
+    extends and the types it implements. A generic class isn't a type itself. An instance of it
+    is: it has the class's fields and the types it inherits from, with its type arguments where the
+    class's type parameters were, and the class's member functions as they are, which are generic
+    functions of those type parameters."""
 
     def __init__(self, name: str, shape: dict, arguments: dict | None = None, flat: Callable = str):
         super().__init__(name, frozenset(shape["categories"]))
         self.module, self.word, self.feature = shape["module"], shape["word"], shape["feature"]
         self.reference_counted, self.shape, self.category = shape["reference_counted"], shape, shape["categories"][0]
-        self.fields, self.functions = shape["fields"], shape["functions"]
+        self.fields, self.functions, self.flat = shape["fields"], shape["functions"], flat
+        self.extends, self.implements = shape["extends"], shape["implements"]
         if arguments is None:
             self.generics = shape["generics"]
             return
         self.arguments = arguments
-        self.fields = {field: [flat(TYPE_NAME.sub(lambda found: arguments.get(found.group(), found.group()), type)),
-                               *rest] for field, (type, *rest) in shape["fields"].items()}
+        self.fields = {field: [self.of(type), *rest] for field, (type, *rest) in shape["fields"].items()}
+        self.extends = self.extends and self.of(self.extends)
+        self.implements = [self.of(each) for each in self.implements]
+
+    def of(self, written: str) -> str:
+        """A type that a member of this type names, with this type's type arguments where its type
+        parameters are."""
+        return self.flat(TYPE_NAME.sub(lambda found: self.arguments.get(found.group(), found.group()), written))
+
+    def signature(self, function: dict) -> list[str]:
+        """The types of a member function's parameters and of its result, for this type."""
+        return [self.of(each) for each in [*function["parameters"], function["result"] or ""]]
 
 
 class TypeParameter(Type):
@@ -149,6 +161,51 @@ class Types(dict):
         made.reference_counted = generic.counted is not None and self[given[generic.counted]].reference_counted
         return made
 
+    def chain(self, name: str | None) -> list[UserType]:
+        """A type, the type it extends, the one that extends, and so on. A type that the chain
+        already has ends it, as one that extends itself does."""
+        found: list[UserType] = []
+        while isinstance(self.get(name), UserType) and self[name] not in found:
+            found.append(self[name])
+            name = found[-1].extends
+        return found
+
+    def inherited(self, name: str) -> list[UserType]:
+        """Every type that a type inherits from: the ones it extends, nearest first, and then the
+        ones that it or any of those implements."""
+        chain = self.chain(name)
+        found, wanted = chain[1:], [each for type in chain for each in type.implements]
+        for each in wanted:  # which grows: a type that is implemented can implement others
+            type = self.get(each)
+            if isinstance(type, UserType) and type not in [*chain, *found]:
+                found.append(type)
+                wanted += type.implements
+        return found
+
+    def subtype(self, found: str, wanted: str) -> bool:
+        """Whether every value of one type is a value of another: the type inherits from the
+        other, or they are instances of one generic type whose type arguments are subtypes."""
+        one, other = self.get(found), self.get(wanted)
+        if one is not None and other is not None and one.instance_of is not None and (
+                one.instance_of == other.instance_of):
+            return all(given == expected or self.subtype(given, expected)
+                       for given, expected in zip(one.arguments.values(), other.arguments.values()))
+        return other in self.inherited(found)
+
+    def virtual(self, name: str) -> list[tuple]:
+        """The virtual functions of a type, as its table has them: for each type that the type is,
+        the ones it extends first and the ones it implements last, that type with its own virtual
+        functions by name."""
+        chain = self.chain(name)
+        return [(type, [(word, type.functions[word][0]) for word in sorted(type.functions)
+                        if type.functions[word][0].get("virtual")])
+                for type in [*reversed(chain), *self.inherited(name)[len(chain) - 1:]]]
+
+    def used(self, name: str, word: str) -> tuple | None:
+        """The function that an object of a type runs where a function of this name is called on
+        it: the type's own, or that of the nearest type it extends that has one. With its type."""
+        return next(((type, type.functions[word][0]) for type in self.chain(name) if word in type.functions), None)
+
     def get(self, name: str | None, default: Type | None = None) -> Type | None:
         found = dict.get(self, name, default)
         if found is None and name is not None and "<" in name:
@@ -186,6 +243,39 @@ class SymbolTable:
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and TYPE_NAME.sub(
             lambda found: self.type_names.get(found.group(), found.group()), job["owner"])
+
+    def hidden(self, word: Word, name: str, access: str, package: str, type: str) -> CheckError | None:
+        """The error for a use of something that this declaration can't use: what is private is for
+        the members of its type, and what isn't exported is for its package."""
+        if access == "private" and split(type)[0] != split(self.owner or "")[0]:
+            return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
+        if not access and package != self.own["package"]:
+            return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
+        return None
+
+    def member(self, type: Type, word: Word, field: bool, extended: bool) -> tuple:
+        """What a name refers to in a type, with the type that declares it: a field, as [type, who
+        can use it, uninitialized], or a function. The type itself is searched, then the types it
+        extends, nearest first, then the ones that those implement. A function that overrides one
+        is that one, which a call finds the object's own function through. With `extended`, the
+        search is of the types that the type extends, for the function that has the code. A type's
+        own members can use its private ones, and its package the ones that aren't exported."""
+        chain = self.types.chain(type.name) or [type]
+        searched = chain[1:] if extended else [chain[0], *self.types.inherited(type.name)]
+        for each in searched:
+            found = (each.fields if field else each.functions).get(word.text)
+            if found is not None and (field or extended or not found[0].get("overrides")):
+                access = found[1] if field else found[0]["access"]
+                hidden = self.hidden(word, word.text, access, each.shape["package"], each.name)
+                if hidden is not None or (extended and found[0].get("abstract")):
+                    raise hidden or CheckError(word, "E0101", f"'{word.text}' has no code in '{each.word}'")
+                return each, found[0]
+        if not searched:
+            raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
+        if not any(word.text in (each.functions if field else each.fields) for each in searched):
+            raise CheckError(word, "E0101", f"'{searched[0].word}' has no member '{word.text}'")
+        raise CheckError(word, "E0101", f"'{word.text}' is a function of '{type.word}', not a field" if field else
+                         f"'{word.text}' is a field of '{type.word}', not a function")
 
     def open(self) -> None:
         self.scopes.append({})
@@ -275,17 +365,19 @@ def members(language: Language, node: list, owner: str | None, found: list) -> N
                 members(language, each, owner, found)
 
 
-def default_constructor(language: Language) -> list | None:
-    """The tree of a constructor with no parameters and an empty body, with None where the type's
-    name goes. A type that declares no constructor gets this one. None if the language's
-    constructor feature can't be written with the name alone."""
+def blank(language: Language, annotation: str, names: int = 0) -> dict[str, list]:
+    """By kind of code: the tree of a feature that has this annotation, written with nothing in
+    the parts of its pattern that repeat, and None for each of the `names` that it declares. Only
+    a feature whose pattern has nothing else can be written so."""
+    found: dict[str, list] = {}
     for pattern, overloads in enumerate(language.grammar.patterns):
         feature = overloads[0]
         named = [index for index in feature.order if index not in feature.repeats]
-        constructor = feature.annotation("constructor") is not None
-        if constructor and len(named) == 1 and feature.parameters[named[0]].has("declares"):
-            return [NODE, pattern, 0, 0, [[MANY, []] if index in feature.repeats else None for index in feature.order]]
-    return None
+        if feature.annotation(annotation) is not None and len(named) == names and all(
+                feature.parameters[index].has("declares") for index in named):
+            found.setdefault(feature.kind, [NODE, pattern, 0, 0, [
+                [MANY, []] if index in feature.repeats else None for index in feature.order]])
+    return found
 
 
 def renumber(node: list, number: Callable[[int], int]) -> list:
@@ -317,7 +409,9 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
         found.update(label=found["label"] or feature.label,
                      entry=found["entry"] or feature.annotation("entry") is not None)
     found["object"] = found["object"] or any(parameter.has("self") for parameter in feature.parameters)
-    found["constructor"] = found["constructor"] or feature.annotation("constructor") is not None
+    # What few declarations are is left out of the others, so that what a build saves of each stays small.
+    found.update({name: True for name in ("constructor", "abstract", "overrides") if feature.annotation(name)})
+    found.update({name: True for name in ("virtual", "body") if any(each.has(name) for each in feature.parameters)})
     if feature.annotation("native") is not None:  # the target's template names the function's parameters
         found["names"] = []
     for parameter, child in parameters:
@@ -329,8 +423,9 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
         elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
             found.update(name=child[2], token=child[1], kind=parameter.kind, access=access, feature=feature.name,
                          result=types.get(parameter.of, parameter.of),
-                         categories=[feature.generics.get(parameter.of)],
-                         reference_counted=feature.annotation("referenceCounted") is not None)
+                         categories=[feature.generics.get(parameter.of), *feature.categories],
+                         reference_counted=feature.annotation("referenceCounted") is not None,
+                         constructed=language.constructed in [each.kind for each in feature.parameters])
             access = "" if parameter.kind == "TypeName" else access  # each member of a type says who can use it
         elif parameter.has("declares") and parameter.kind == "Field":
             uninitialized = not any(each.takes == "value" for each in feature.parameters)
@@ -338,12 +433,18 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
         elif parameter.has("declares"):
             found["parameters"].append(types.get(parameter.of, parameter.of))
             found.get("names", []).append(child[2])
+        elif parameter.has("extends") and types[parameter.of]:
+            found["extends"] = types[parameter.of]
+        elif parameter.has("implements") and types[parameter.of]:
+            found.setdefault("implements", []).append(types[parameter.of])
         for each in nodes(child):
             if each[0] == NODE:
                 interface(language, each, found, access)
     if said and feature.kind == language.top and found["name"] is None:
         found["errors"].append([node[2], f"'{feature.label}' is for a declaration with a name, which other code "
                                          f"can use"])
+    if feature.annotation("abstract") is not None and found.get("kind") != "TypeName":
+        found["errors"].append([node[2], f"'{feature.label}' is for the declaration of a type"])
     return found
 
 

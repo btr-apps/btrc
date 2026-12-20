@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "compiler" / "python"))
 
 from btrc import jobs, loader, reader  # noqa: E402
+from btrc.meta import META, Meta  # noqa: E402
 
 LIMITS = tomllib.loads((ROOT / "limits.toml").read_text())
 SIZE, PYTHON, WORDS, TARGET_TEXT = LIMITS["size"], LIMITS["python"], LIMITS["words"], LIMITS["target_text"]
@@ -47,7 +48,7 @@ def declared() -> set[str]:
     """The words that the language's files declare: the keywords in its patterns, and the name of
     each feature and type. A name that compiler/meta.btrd declares too is left out: Python reads
     those."""
-    language, meta = loader.load(LANGUAGE), loader.Meta()
+    language, meta = loader.load(LANGUAGE), Meta()
     words = set(language.types) | language.keywords | {feature.name for feature in language.features}
     return {word for word in words if word.isidentifier()} - set(meta.rules) - meta.kinds
 
@@ -55,8 +56,8 @@ def declared() -> set[str]:
 def unused() -> list[str]:
     """The annotations and kinds that compiler/meta.btrd declares and that neither it, the language
     nor a package of tests/corpus uses."""
-    meta, used = loader.Meta(), set()
-    for path in [loader.META, *sorted(LANGUAGE.rglob("*.btrd")), *sorted(CORPUS.rglob("*.btrd"))]:
+    meta, used = Meta(), set()
+    for path in [META, *sorted(LANGUAGE.rglob("*.btrd")), *sorted(CORPUS.rglob("*.btrd"))]:
         for declaration in reader.read(path, path.name):
             parameters = declaration.parameters if isinstance(declaration, reader.Feature) else []
             used |= {parameter.kind for parameter in parameters}
@@ -67,14 +68,14 @@ def unused() -> list[str]:
 def supplied() -> tuple[list[str], list[str]]:
     """The functions that a package of tests/corpus declares with @native, and each template of a
     target's file that is for a function none of them declares."""
-    language, meta, declared = loader.load(LANGUAGE), loader.Meta(), []
+    language, meta, declared = loader.load(LANGUAGE), Meta(), []
     for path in sorted(CORPUS.rglob("*.btrc")):
         root = next(folder for folder in path.parents if (folder / "package.btrd").exists())
         package = loader.package((root / "package.btrd").read_text(), "package.btrd", meta)["name"]
         module = ".".join([package, *path.relative_to(root).with_suffix("").parts])
         parsed = json.loads(jobs.parse({"source": path.read_text(), "language": str(LANGUAGE), "identity": ""}))
         declared += [f"{module}.{each['label']}" for each in parsed.get("declarations", [])
-                     if "names" in each["interface"]]
+                     if "names" in each["declares"]]
     extra = [f"{target} has code for {name}, which no package of tests/corpus declares"
              for target, file in language.targets.items() for name in file.templates["native"] if name not in declared]
     return declared, extra
@@ -116,7 +117,7 @@ def check_python(path: Path, alone: set[str], anywhere: re.Pattern, read: set[st
 def measured() -> dict[str, tuple[int, int, list[str]]]:
     """Each check by name: its value today, its limit, and what it found."""
     found = collections.defaultdict(list)
-    meta = loader.Meta()
+    meta = Meta()
     alone, read = declared() | set(WORDS["alone"]), set(meta.rules) | meta.kinds
     anywhere = re.compile("|".join(rf"(?<!\w){re.escape(word)}(?!\w)" if word.isidentifier() else re.escape(word)
                                    for word in WORDS["anywhere"]))

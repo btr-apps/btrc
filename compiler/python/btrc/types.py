@@ -22,7 +22,7 @@ from . import lowering
 from .flow_analysis import Flow, ends, variable
 from .inference import Core, Wider
 from .lexer import unescape
-from .loader import TYPE, TYPE_NAME, VALUE, Language, split
+from .loader import TYPE, VALUE, Language, split
 from .reader import Feature, Parameter
 from .parser import MANY, MEMBER, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, written
@@ -32,6 +32,7 @@ class Checker(Flow):
     def __init__(self, language: Language, table: SymbolTable):
         self.language, self.table, self.types = language, table, table.types
         self.owner: str | None = None  # the type this declaration declares, while its members are checked
+        self.object: Local | None = None  # the object that this declaration's function is called on, if it is
         self.in_body = False  # whether the @body has begun: a variable declared before it is a parameter
         self.result: str | None = None  # the return type of this declaration's function
         self.declared: Word | None = None  # that function's name
@@ -181,14 +182,18 @@ class Checker(Flow):
         for index in order[1]:  # what the pattern leaves out is none of it
             values[index] = []
         names = [value for parameter, value in zip(feature.parameters, values) if parameter.takes == "Function"
-                 and not parameter.has("declares") and not parameter.has("memberOf")]
+                 and not (parameter.has("declares") or parameter.has("memberOf") or parameter.has("extended"))]
         called += [] if called else names
-        functions = self.table.functions.get(names[0].text, []) if names else [None]
+        # The functions that it can call: those of the name it has, or the constructors of the type
+        # that this declaration's type extends, or none.
+        extended = self.types.chain(self.table.owner)[1:2] if feature.inherits else []
+        functions = self.table.functions.get(names[0].text, []) if names else [
+            each for type in extended for each in type.shape["constructors"]] or [None]
         tried = [] if functions else [CheckError(names[0], "E0101", f"unknown name '{names[0].text}'", False)]
         for function in functions:
             wider: dict[str, str] = {}
-            hidden = function and self.hidden(names[0], function["name"], function["access"], function["package"],
-                                              function["result"])
+            hidden = function and self.table.hidden(names[0] if names else word, function["name"], function["access"],
+                                                    function["package"], function["result"])
             while not hidden:
                 core = Core(feature, list(values), word)
                 core.types.update(wider)
@@ -200,15 +205,6 @@ class Checker(Flow):
             tried += [hidden] if hidden else []
         return tried
 
-    def hidden(self, word: Word, name: str, access: str, package: str, type: str) -> CheckError | None:
-        """The error for a use of something that this declaration can't use: what is private is for
-        the members of its type, and what isn't exported is for its package."""
-        if access == "private" and split(type)[0] != split(self.table.owner or "")[0]:
-            return CheckError(word, "E0115", f"'{name}' is private to '{split(type)[0].rpartition('.')[2]}'")
-        if not access and package != self.table.own["package"]:
-            return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
-        return None
-
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
         feature, deferred, index = core.feature, [], 0
         try:
@@ -218,11 +214,11 @@ class Checker(Flow):
                     raise CheckError(core.word, "E0103", f"expected one value here, found {len(value)}")
                 if parameter.has("self"):
                     if self.table.owner is None:
-                        raise CheckError(core.word, "E0003", f"'{feature.label}' is a member of a type, so it is "
-                                                             f"declared inside one")
+                        raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called "
+                                                             f"on an object")
                     self.bind(core, parameter.kind, self.table.owner, core.word)
-                if parameter.has("declares") or parameter.has("self") or parameter.takes in ("code", "Module",
-                                                                                             "Character"):
+                if parameter.has("declares") or parameter.has("self") or parameter.has("virtual") or (
+                        parameter.takes in ("code", "Module", "Character")):
                     continue
                 if parameter.takes == "Variable":  # a shorthand keeps the name, for its body to look up
                     local = value if isinstance(value, Local) else self.table.variable(value)
@@ -231,6 +227,14 @@ class Checker(Flow):
                 elif parameter.takes == "Function":
                     if parameter.has("memberOf"):
                         function = self.member(core, parameter, value)
+                    elif parameter.has("extended"):  # a constructor of the type that this one's type extends
+                        value = core.word
+                        if function is None:
+                            continue
+                        core.types.update(self.types.chain(self.table.owner)[1].arguments)
+                    elif function.get("abstract"):
+                        raise CheckError(value, "E0125", f"'{split(function['result'])[0].rpartition('.')[2]}' has no "
+                                                         f"objects of its own: only a type that extends it has")
                     core.values[index] = function if feature.body is None else value
                     target = self.language.target  # only a function that the target supplies has `names`
                     if "names" in function and feature.body is None and target.supplied(function) is None:
@@ -248,7 +252,10 @@ class Checker(Flow):
                     for name, each in zip(own, value):
                         self.bind(core, name, each.text, each)
                 elif parameter.takes == "Arguments":
-                    expected = function["parameters"]
+                    expected = function["parameters"] if function else []
+                    if function is None and value:
+                        raise CheckError(value[0].word, "E0103", f"'{self.types[self.table.owner].word}' extends no "
+                                                                 f"type, so nothing takes these")
                     if len(value) != len(expected):
                         raise CheckError(core.word, "E0103", f"'{function['name']}' takes {len(expected)} argument"
                                                              f"{'s' * (len(expected) != 1)}, not {len(value)}")
@@ -349,48 +356,6 @@ class Checker(Flow):
                 raise CheckError(target.word, "E0108", f"'{value.text}' borrows its object from the caller, so it "
                                                        f"can't be assigned; copy it into a variable first")
 
-    def known(self, core: Core, type: str, word: Word) -> str:
-        """A type that another declaration's interface names, which can have that declaration's
-        type parameters in it. If there is no such type, that declaration reports it, so the
-        error here has no code and isn't printed."""
-        # With a type parameter in it, each of its names is checked by itself.
-        inside = any(name in core.generics for name in TYPE_NAME.findall(type))
-        for name in TYPE_NAME.findall(type) if inside else [type]:
-            if name not in core.generics and not (inside and name in self.types.generic) and name not in self.types:
-                raise CheckError(word, "", f"unknown type '{type}'")
-        return type
-
-    def member(self, core: Core, parameter: Parameter, word: Word):
-        """Member lookup: what a name refers to in the type that @memberOf names, which is the type
-        of another parameter or a type parameter: a field's type, or a function. A type's own
-        members can use its private ones, and its package the ones that aren't exported."""
-        named = str(parameter.annotation("memberOf").values[0])
-        other = next((each for each in core.feature.parameters if each.name == named), None)
-        bound = core.types.get(named if other is None else other.kind if other.takes == "value" else other.of)
-        if bound is None:
-            raise CheckError(word, "E0104", "can't infer the type that this is a member of")
-        # A generic class by its name has the functions that every instance of it has.
-        type, field = self.types.get(bound) or self.types.generic.get(split(bound)[0]), parameter.takes == "Field"
-        if type is None:
-            raise CheckError(word, "E0102", self.types.instance(bound))
-        found = (type.fields if field else type.functions).get(word.text)
-        if found is None:
-            if word.text not in (type.functions if field else type.fields):
-                raise CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'")
-            raise CheckError(word, "E0101", f"'{word.text}' is a function of '{type.word}', not a field" if field else
-                             f"'{word.text}' is a field of '{type.word}', not a function")
-        member, access = (found[0], found[1]) if field else (found[0], found[0]["access"])
-        hidden = self.hidden(word, word.text, access, type.shape["package"], type.name)
-        if hidden is not None:
-            raise hidden
-        if not field:  # a function of a generic class has the class's type parameters, which the object's type gives
-            core.types.update(type.arguments)
-        if not field and member["object"] != (other is None or other.takes != "TypeName"):
-            raise CheckError(word, "E0101", f"'{word.text}' is called on an object, not on '{type.word}' itself"
-                             if member["object"] else f"'{word.text}' is called on '{type.word}' itself, not on an "
-                                                      f"object")
-        return member
-
     def commit(self, core: Core) -> Core:
         """Makes the overload that fits the node's meaning. It infers the deferred types that depend
         on it, expands a shorthand, declares what a core feature declares, and checks the code in
@@ -411,10 +376,17 @@ class Checker(Flow):
             raise CheckError(word, "E0121", feature.error[0 if variable(core.values[0]) else -1])
         if feature.body is not None:
             return lowering.expand(self, core)
-        for index, parameter in enumerate(feature.parameters):
-            if parameter.has("self"):  # the object a member function is called on: a variable with the parameter's name
+        for index in feature.unwritten:
+            parameter = feature.parameters[index]
+            if not parameter.has("self"):
+                continue
+            if "Function" in feature.declares or any(each.has("body") for each in feature.parameters):
+                # The object a member function is called on: a variable with this name.
                 word = Word(parameter.name, core.word.token, core.word.expansion)
-                core.values[index] = self.table.declare(word, core.types[parameter.kind], True)
+                self.object = self.table.declare(word, core.types[parameter.kind], True)
+            elif self.object is None:
+                raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called on an object")
+            core.values[index] = self.object  # in the code of that function: the same object
         constructor = feature.annotation("constructor") is not None
         returns = feature.annotation("ends") is not None and not feature.annotation("ends").values
         if returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
@@ -467,6 +439,10 @@ class Checker(Flow):
                     self.table.close()
                 if parameter.takes == "value":
                     self.late(core, index)
+        for index in feature.defaulted:  # code that the program left out: see @default
+            if not core.values[index]:
+                blank, at = self.language.defaults[feature.parameters[index].kind], core.word.token
+                core.values[index] = [self.node([*blank[:2], at, at, blank[4]], core.word.expansion)]
         if sides:
             self.join(core.values[feature.order[feature.condition]], sides)
         for place, kept in feature.assigns:  # a variable that gets a new value

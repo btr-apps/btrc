@@ -19,8 +19,8 @@ from __future__ import annotations
 
 from .lexer import number
 from .loader import TYPE_NAME, Language, a, split
-from .reader import Feature
-from .symbol_table import CheckError, Types, Word
+from .reader import Feature, Parameter
+from .symbol_table import CheckError, SymbolTable, Types, Word
 
 
 class Core:
@@ -94,6 +94,7 @@ class Inference:
     """The part of the type checker that infers types. types.py has the rest: overload resolution."""
     language: Language
     types: Types
+    table: SymbolTable
 
     def mismatch(self, word: Word, expected: str, found: str) -> CheckError:
         """The error for a type where another is expected. Each is written as a program writes it,
@@ -107,6 +108,44 @@ class Inference:
         the generic type is in."""
         generic = self.types.generic.get(split(type)[0])
         return core.generics[type] if type in core.generics else generic.category if generic else None
+
+    def known(self, core: Core, type: str, word: Word) -> str:
+        """A type that another declaration's interface names, which can have that declaration's
+        type parameters in it. If there is no such type, that declaration reports it, so the
+        error here has no code and isn't printed."""
+        # With a type parameter in it, each of its names is checked by itself.
+        inside = any(name in core.generics for name in TYPE_NAME.findall(type))
+        for name in TYPE_NAME.findall(type) if inside else [type]:
+            if name not in core.generics and not (inside and name in self.types.generic) and name not in self.types:
+                raise CheckError(word, "", f"unknown type '{type}'")
+        return type
+
+    def member(self, core: Core, parameter: Parameter, word: Word):
+        """Member lookup: what a name refers to in the type that @memberOf names, which is the type
+        of another parameter or a type parameter: a field's type, or a function. An object is read
+        as the type that declares the field, which can be one that its own type extends."""
+        named = str(parameter.annotation("memberOf").values[0])
+        other = next((each for each in core.feature.parameters if each.name == named), None)
+        generic = named if other is None else other.kind if other.takes == "value" else other.of
+        bound = core.types.get(generic)
+        if bound is None:
+            raise CheckError(word, "E0104", "can't infer the type that this is a member of")
+        # A generic class by its name has the functions that every instance of it has.
+        type, field = self.types.get(bound) or self.types.generic.get(split(bound)[0]), parameter.takes == "Field"
+        if type is None:
+            raise CheckError(word, "E0102", self.types.instance(bound))
+        declaring, member = self.table.member(type, word, field, parameter.has("extended"))
+        conversion = self.conversion(type.name, declaring.name, word) if field and declaring is not type else None
+        if conversion and other is not None and other.takes == "value":
+            core.converted += ((core.values[core.feature.parameters.index(other)], conversion),)
+            core.types[generic] = declaring.name
+        if not field:  # a function of a generic class has the class's type parameters, which the object's type gives
+            core.types.update(declaring.arguments)
+        if not field and member["object"] != (other is None or other.takes != "TypeName"):
+            raise CheckError(word, "E0101", f"'{word.text}' is called on an object, not on '{type.word}' itself"
+                             if member["object"] else f"'{word.text}' is called on '{type.word}' itself, not on an "
+                                                      f"object")
+        return member
 
     def compatible(self, core: Core, deferred: list) -> None:
         """An expression with no type yet must be in the category of the type its parameter
@@ -185,22 +224,28 @@ class Inference:
     def converts(self, core: Core, wanted: str, type: str, value: Core) -> bool:
         """Whether an @implicit feature makes the type that a function's parameter expects from
         this expression's, where a type parameter in the expected type has no type yet: a `T?`
-        takes an `i64`. The type parameter then takes its type from the expression."""
+        takes an `i64`, and a `Box<T>` takes an object of a type that inherits from a `Box<i64>`.
+        The type parameter then takes its type from the expression."""
         saved = dict(core.types)
-        for feature in self.language.implicit:
-            made = Core(feature, [None], value.word)
-            try:
-                self.bind(made, feature.result, type, value.word)
-                self.bind(core, made.resolve(feature.parameters[0].kind)[1], value.type, value.word)
-            except CheckError:
-                core.types = dict(saved)
-                continue
-            conversion = self.conversion(value.type, core.resolve(wanted)[1], value.word)
-            if conversion is not None:
-                core.converted += ((value, conversion),)
-                return True
+        sources = [made.resolve(feature.parameters[0].kind)[1] for feature in self.language.implicit
+                   for made in [Core(feature, [None], value.word)]
+                   if self.binds(made, feature.result, type, value.word)]
+        for source, found in [*((each, value.type) for each in sources),
+                              *((wanted, each.name) for each in self.types.inherited(value.type))]:
+            if self.binds(core, source, found, value.word):
+                conversion = self.conversion(value.type, core.resolve(wanted)[1], value.word)
+                if conversion is not None:
+                    core.converted += ((value, conversion),)
+                    return True
             core.types = dict(saved)
         return False
+
+    def binds(self, core: Core, wanted: str | None, type: str, word: Word) -> bool:
+        try:
+            self.bind(core, wanted, type, word)
+        except CheckError:
+            return False
+        return True
 
     def own(self, core: Core, wanted: str, value: Core) -> bool:
         """Whether a parameter expects the type that a narrowed variable has itself, as a test of
@@ -242,8 +287,9 @@ class Inference:
                     self.bind(made, feature.parameters[0].kind, found, word)
             except CheckError:
                 continue
-            lossless = "lossless" in feature.annotation("implicit").words()
-            if first is not None and (not lossless or self.types[wanted].holds(self.types[found])):
+            words = feature.annotation("implicit").words()
+            if first is not None and ("lossless" not in words or self.types[wanted].holds(self.types[found])) and (
+                    "subtype" not in words or self.types.subtype(found, wanted)):
                 return [*first, (feature, made.types)]
         return None
 

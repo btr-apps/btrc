@@ -52,9 +52,13 @@ class GenericClasses(Case):
         c = workspace.c("Hello.Program", instances=True)
         for name in ("Hello__Program__Box__1__i64__0", "Hello__Program__Box__1__bool__0", "Hello__Program__Box__1__f64__0"):
             self.assertEqual(c.count(f"{name} *{name}__new__(void) {{\n"), 1)
-        self.assertIn("struct Hello__Program__Box__1__f64__0 {\n\tbtrc__object__ object__;\n\tdouble value;\n"
-                      "\tint32_t reads;\n};\n", c)
-        self.assertIn("int64_t Hello__Program__Box__get__1__i64__0(Hello__Program__Box__1__i64__0 * self) {\n", c)
+        self.assertIn("struct Hello__Program__Box__1__f64__0 {\n\tunion {\n\t\tbtrc__object__ object__;\n\t};\n"
+                      "\tdouble value;\n\tint32_t reads;\n};\n", c)
+        self.assertIn("int64_t Hello__Program__Box__get__1__i64__0__direct__(void *self__) {\n", c)
+        # A method is generated for the types that a call can reach it with. For the others, the class's
+        # table has what a method without code has there.
+        self.assertNotIn("Hello__Program__Box__set__1__bool__0__direct__(void *self__", c)
+        self.assertIn("#define Hello__Program__Box__set__1__bool__0__direct__ btrc__abstract__\n", c)
 
     def test_a_generic_class_of_objects_keeps_them_and_releases_them(self):
         # The box keeps the counter it is given. `set` releases the one it had, and the box's end the last.
@@ -185,7 +189,7 @@ class TypeArguments(Case):
         # The method is instantiated once for each pair of them.
         c = workspace.c("Hello.Program", instances=True)
         for types in ("2__i64__0__bool__0", "2__i64__0__f64__0"):
-            self.assertEqual(c.count(f"Hello__Program__Cell__with__{types}(Hello__Program__Cell__1__i64__0 * self, "), 2)
+            self.assertEqual(c.count(f"Hello__Program__Cell__with__{types}__direct__(void *self__, "), 2)
         # It is called the same way through `?.`, and on a variable that had no value and now has one.
         self.prints(["true", "false", "false"], "Console.print(paired(Cell(5)));", "Console.print(paired(null));",
                     "Cell<i64>? cell = null;", "cell = Cell(5);", "Console.print(cell.with<bool>(false).second);",

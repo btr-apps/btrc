@@ -28,7 +28,14 @@ def language(job: dict) -> loader.Language:
         loaded.grammar = Grammar(loaded)
         lowering.prepare(loaded)
         loaded.target = templates.load(loaded)
-        loaded.default_constructor = symbol_table.default_constructor(loaded)
+        # A type that declares no constructor gets one with no parameters and an empty body, if its
+        # declaration takes the kind of code that a constructor is.
+        constructors = symbol_table.blank(loaded, "constructor", 1)
+        loaded.constructed, loaded.default_constructor = next(iter(constructors.items()), (None, None))
+        loaded.defaults = symbol_table.blank(loaded, "default")  # by kind of code: what a program can leave out
+        for feature in loaded.features:
+            feature.defaulted = [index for index, parameter in enumerate(feature.parameters)
+                                 if parameter.kind in loaded.defaults]
         loaded.mentioned = symbol_table.mentioned(loaded)
         _languages[known] = loaded
     return _languages[known]
@@ -71,9 +78,9 @@ def parse(job: dict) -> bytes:
             first = each[3]
             added = file.add(type, renumber(each, lambda token: token - first), base + first, None)
             stub += [added["label"], added["n"]]
-            constructor = constructor or added["interface"]["constructor"]
-        default, declared = loaded.default_constructor, type["interface"]
-        if declared.get("kind") == "TypeName" and default is not None and not constructor:
+            constructor = constructor or added["declares"].get("constructor")
+        default, declared = loaded.default_constructor, type["declares"]
+        if declared.get("kind") == "TypeName" and declared["constructed"] and not constructor:
             name, token = declared["name"], declared["token"]  # a type with no constructor gets the default one
             tree = [*default[:4], [child or [LEAF, 0, name] for child in default[4]]]
             file.add(type, tree, base + (own[token] if own else token), None, True)
@@ -98,10 +105,10 @@ class Declarations:
         tokens. A member of a generic type has the type's type parameters before its own, and
         `owner` is the type as its members write it: `Box<T>`."""
         loaded, starts = self.loaded, self.tokens.starts
-        word, generics = (outer["interface"]["name"], [*outer["interface"]["generics"]]) if outer else (None, [])
+        word, generics = (outer["declares"]["name"], [*outer["declares"]["generics"]]) if outer else (None, [])
         owner = f"{word}<{','.join(each for each, _ in generics)}>" if generics else word
         empty = {"name": None, "label": "", "entry": False, "parameters": [], "fields": [], "object": False,
-                 "constructor": False, "access": "", "generics": [], "errors": []}
+                 "access": "", "generics": [], "errors": []}
         interface = symbol_table.interface(loaded, tree, empty, "exported" if implicit else "")
         for token, message in interface.pop("errors"):
             where = location(self.source, starts[first + (table[token] if table else token)])
@@ -111,7 +118,7 @@ class Declarations:
         self.imports += [[module, *location(self.source, starts[first + token])] for module, token in modules]
         label = ".".join(filter(None, [word, interface["name"] or interface["label"]
                                        or loaded.grammar.patterns[tree[1]][0].label]))
-        if interface["constructor"]:
+        if interface.get("constructor"):
             interface["result"] = owner
         for name, type, access, uninitialized, token in interface["fields"]:
             member = f"{interface['name']}.{name}"
@@ -128,7 +135,7 @@ class Declarations:
         interface["fields"], interface["generics"] = fields, generics
         self.counts[label] = self.counts.get(label, 0) + 1
         mentions = {kind: sorted(found) for kind, found in names.items()}
-        self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "interface": interface,
+        self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "declares": interface,
                                   "mentions": mentions, "access": interface["access"],
                                   "entry": interface["entry"], "first": first, "owner": owner, "tokens": table})
         return self.declarations[-1]
@@ -159,11 +166,15 @@ def check(job: dict) -> bytes:
             forward = {"sections": {}, "includes": [], "uses": [], "needs": {}}
             return encode({"definition": "", "forward": forward, "includes": [], "uses": [], "needs": {},
                            "diagnostics": []})
-        definition, forward, needs = writer.declaration(checked)
+        definition, forward, needs, entries = writer.declaration(checked)
+        # What only a type has is left out of every other result, which keeps the saved graph small.
+        if checker.owner is not None:
+            forward["depth"] = len(checker.types.chain(checker.owner))  # how many types its type extends, and one
+        more = {"entries": entries} if entries else {}
     except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),
-                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": []})
+                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **more})
 
 
 def written(data: dict | list) -> str:

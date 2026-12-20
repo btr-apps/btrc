@@ -137,7 +137,7 @@ core main;
 @emit("")
 core typeParameter;
 
-@emit("{type} {name}", name = "{name}")
+@emit("{type} {name}", name = "{name}", type = "{type}")
 core parameter;
 
 // A module's constant is a macro, so that C takes it wherever it takes a number.
@@ -147,15 +147,21 @@ core constant;
 // Helpers. A helper is C that the templates share: {helper.name} writes it, and the lines it has
 // for the sections of a file go there once.
 
-// What the objects of one class share: the two steps that end one. `finalize__` runs its
-// destructor, and `drop__` releases what its fields refer to.
-@emit("btrc__class__", types = "typedef struct btrc__class__ btrc__class__;",
-	layouts = "struct btrc__class__ {{\n\tvoid (*finalize__)(void *object);\n\tvoid (*drop__)(void *object);\n}};")
-helper class;
+// One entry of a class's table: a function, or a pointer to data.
+@emit("btrc__slot__", types = "typedef union btrc__slot__ btrc__slot__;",
+	layouts = "union btrc__slot__ {{\n\tvoid (*function)(void);\n\tconst void *data;\n}};")
+helper slot;
 
-// What every object starts with: the count of its references, and its class.
+// One of the types that a class is, and where that type's methods start among the class's.
+@emit("btrc__inherited__", types = "typedef struct btrc__inherited__ btrc__inherited__;",
+	layouts = "struct btrc__inherited__ {{\n\tconst void *type;\n\tint first;\n}};")
+helper inherited;
+
+// What every object starts with: the count of its references, and its class. A class is a table:
+// the function that runs its destructors, the one that releases what its fields refer to, the
+// types that it is, and then its methods.
 @emit("btrc__object__", types = "typedef struct btrc__object__ btrc__object__;",
-	layouts = "struct btrc__object__ {{\n\tint64_t references__;\n\tconst {helper.class} *class__;\n}};")
+	layouts = "struct btrc__object__ {{\n\tint64_t references__;\n\tconst {helper.slot} *class__;\n}};")
 @include("stdint.h")
 helper object;
 
@@ -163,31 +169,83 @@ helper object;
 // with the count back at one, so that a retain and a release inside it can't end the object a
 // second time. An object that its destructor stored somewhere lives on.
 @emit("btrc__release__",
-	helpers = "static inline void btrc__release__(void *released) {{\n\t{helper.object} *object = released;\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\tobject->references__ = 1;\n\tobject->class__->finalize__(object);\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\tobject->class__->drop__(object);\n\tfree(object);\n}}")
+	helpers = "static inline void btrc__release__(void *released) {{\n\t{helper.object} *object = released;\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\tobject->references__ = 1;\n\t((void (*)(void *))object->class__[0].function)(object);\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\t((void (*)(void *))object->class__[1].function)(object);\n\tfree(object);\n}}")
 @include("stddef.h", "stdlib.h")
 helper release;
 
-// Classes. An object is a struct on the heap that starts with what every object starts with.
-// `types`, `layouts` and `declarations` are what a class puts in those sections of a file; `type`
-// is how the class is written where a type goes; the rest allocate, retain, release and destroy
-// its objects. `keep` and `drop` are the functions that retain and release one.
+// Where the methods of an interface start in a class's table. The class implements the interface,
+// so the search ends.
+@emit("btrc__first__",
+	helpers = "static inline int btrc__first__(const {helper.slot} *class, const void *type) {{\n\tconst {helper.inherited} *inherited = class[2].data;\n\twhile (inherited->type != type) {{\n\t\tinherited = inherited + 1;\n\t}}\n\treturn inherited->first;\n}}")
+helper first;
 
-@emit("static void {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n}}\n\nstatic void {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t{members.last:\n}\n}}\n\nconst {helper.class} {name}__class__ = {{ {name}__finalize__, {name}__drop__ }};\n\n{name} *{name}__new__(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\t(({helper.object} *)made)->references__ = 1;\n\t(({helper.object} *)made)->class__ = &{name}__class__;\n\t{members.start:\n}\n\treturn made;\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\t(({helper.object} *)object)->references__ = (({helper.object} *)object)->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
+// What a method without code is in a class's table. Only an object whose constructor hasn't
+// reached a class with code for the method can get here.
+@emit("btrc__abstract__", helpers = "static _Noreturn void btrc__abstract__(void) {{\n\tabort();\n}}")
+@include("stdlib.h")
+helper abstract;
+
+// Classes. An object is a struct on the heap that starts with what every object starts with, or
+// with the struct of the parent class, which starts with that. `types`, `layouts` and
+// `declarations` are what a class puts in those sections of a file; `type` is how the class is
+// written where a type goes; the rest allocate, start, retain, release and destroy its objects.
+// `keep` and `drop` are the functions that retain and release one. `start` makes an object an
+// object of the class, with the class's own fields at their initial values: a constructor calls
+// it after the parent's constructor. `embedded`, `finalizes` and `drops` are what a class that
+// extends this one writes for it, and `id` is what tells the class from every other type.
+
+@emit("void {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n\t{parent.finalizes:\n}\n}}\n\nvoid {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t{members.last:\n}\n\t{parent.drops:\n}\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){name}__finalize__ }},\n\t{{ .function = (void (*)(void)){name}__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{members.slot:\n}\n}};\n\nvoid {name}__start__({name} *made) {{\n\t(({helper.object} *)made)->class__ = {name}__class__;\n\t{members.start:\n}\n}}\n\n{name} *{name}__new__(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\t(({helper.object} *)made)->references__ = 1;\n\treturn made;\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\t(({helper.object} *)object)->references__ = (({helper.object} *)object)->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
 	types = "typedef struct {name} {name};",
-	layouts = "struct {name} {{\n\t{helper.object} object__;\n\t{members:\n}\n}};",
-	declarations = "extern const {helper.class} {name}__class__;\n{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
-	type = "{name} *", new = "{name}__new__", destroy = "{name}__destroy__", store = "{name}__store__", drop = "{name}__release__",
-	keep = "{name}__retain__",
+	layouts = "struct {name} {{\n\tunion {{\n\t\t{helper.object} object__;\n\t\t{parent.embedded:\n}\n\t}};\n\t{members:\n}\n}};",
+	declarations = "extern const {helper.slot} {name}__class__[];\nvoid {name}__finalize__(void *finalized);\nvoid {name}__drop__(void *dropped);\nvoid {name}__start__({name} *made);\n{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
+	type = "{name} *", new = "{name}__new__", start = "{name}__start__", destroy = "{name}__destroy__",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
-	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);")
+	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);",
+	embedded = "{name} parent__;", finalizes = "{name}__finalize__(finalized);", drops = "{name}__drop__(dropped);",
+	id = "{name}__class__")
 @include("stddef.h", "stdlib.h")
 core class;
+
+@emit("{declaration}")
+core abstractDeclaration;
+
+// Interfaces. An object of an interface is an object of a class that implements it, so an
+// interface has no struct of its own: `{name}__type__` is only what a class's table names it by.
+
+@emit("const char {name}__type__ = 0;\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\t(({helper.object} *)object)->references__ = (({helper.object} *)object)->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
+	types = "typedef struct {name} {name};",
+	declarations = "extern const char {name}__type__;\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
+	type = "{name} *", store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__",
+	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
+	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
+	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);",
+	id = "&{name}__type__")
+@include("stddef.h")
+core interface;
+
+@emit("")
+core implemented;
+
+// A method of an interface is called through the object's class: the class's table has the
+// interface's methods after where the class's list of types says they start.
+@when(R, void)
+@emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}",
+	declarations = "void {name}__direct__(void *self__{parameters+:, });",
+	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\tconst {helper.slot} *class = (({helper.object} *)self__)->class__;\n\t((void (*)(void *{parameters.type+:, }))class[3 + {helper.first}(class, {O.id}) + {place}].function)(self__{parameters.name+:, });\n}}")
+core signature;
+
+@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
+	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\tconst {helper.slot} *class = (({helper.object} *)self__)->class__;\n\treturn (({result} (*)(void *{parameters.type+:, }))class[3 + {helper.first}(class, {O.id}) + {place}].function)(self__{parameters.name+:, });\n}}")
+core signature;
 
 @emit("{member}")
 core publicMember;
 
-@emit("{member}")
+// A private method is never replaced, so its name is its code.
+@emit("{member}", helpers = "{member.direct}")
 core privateMember;
 
 @when(T, referenceCounted)
@@ -204,18 +262,71 @@ core uninitializedField;
 @emit("{type} {name};")
 core uninitializedField;
 
-@emit("static void {name}__set__({O} {self}{parameters+:, }) {{\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\treturn made;\n}}",
-	declarations = "{O} {name}({parameters:, |void});")
+// A constructor. `{name}__set__` runs it on an object: the parent's constructor first, which
+// leaves the object an object of the parent class, then the class's own `start`, then the body.
+@emit("void {name}__set__({O} {self}{parameters+:, }) {{\n\t{parent:\n}\n\t{O.start}({self});\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\treturn made;\n}}",
+	declarations = "void {name}__set__({O} {self}{parameters+:, });\n{O} {name}({parameters:, |void});")
 core constructor;
+
+@when(P, class) @emit("{constructor}__set__(({P}){self}{arguments+:, });")
+core callParent;
+
+// In a class that extends nothing, there is no constructor to run.
+@emit("")
+core callParent;
 
 // The class's `finalize__` runs the destructor.
 @emit("void {O.destroy}({O} {self}) {{\n\t{body:\n}\n}}", ending = "{O.destroy}(finalized);",
 	declarations = "void {O.destroy}({O} {self});")
 core destructor;
 
-@emit("{result} {name}({O} {self}{parameters+:, }) {{\n\t{body:\n}\n}}",
-	declarations = "{result} {name}({O} {self}{parameters+:, });")
+// A method. `{name}__direct__` is its code. `{name}` is how it is called on an object: through
+// the object's class, whose table has the method that the object's own class has for it at
+// `place`. It takes any object, so a call needs no cast. `direct` is the name of a method that
+// can't be replaced.
+@when(R, void)
+@emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	declarations = "void {name}__direct__(void *self__{parameters+:, });",
+	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\t((void (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[3 + {place}].function)(self__{parameters.name+:, });\n}}",
+	direct = "#define {name} {name}__direct__")
 core method;
+
+@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
+	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\treturn (({result} (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[3 + {place}].function)(self__{parameters.name+:, });\n}}",
+	direct = "#define {name} {name}__direct__")
+core method;
+
+@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
+	helpers = "#define {name} {name}__direct__")
+core genericMethod;
+
+// A method that replaces one has only its code: a call names the method that it replaces.
+@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });")
+core overrideMethod;
+
+@when(R, void)
+@emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}",
+	declarations = "void {name}__direct__(void *self__{parameters+:, });",
+	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\t((void (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[3 + {place}].function)(self__{parameters.name+:, });\n}}")
+core abstractMethod;
+
+@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
+	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\treturn (({result} (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[3 + {place}].function)(self__{parameters.name+:, });\n}}")
+core abstractMethod;
+
+// What a class's table is written from.
+@emit("", inherited = "{{ {T.id}, {first} }},")
+core inheritedType;
+
+// A method of a generic class that no code calls for some types is not generated for them. The
+// class's table then has what a method without code has there.
+@emit("", slot = "{{ .function = (void (*)(void)){function}__direct__ }},",
+	helpers = "#define {function}__direct__ {helper.abstract}")
+core virtualFunction;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}", declarations = "{result} {name}({parameters:, |void});")
 core staticMethod;
@@ -290,6 +401,13 @@ core characterLiteral;
 @emit("({To}){value}")
 core widen;
 
+// An object as a type that its class inherits from is the same pointer.
+@emit("({To}){value}")
+core upcast;
+
+@emit("({Optional<To>}){value}")
+core upcastOptional;
+
 @emit("({T}){value}")
 core numberAs;
 
@@ -352,6 +470,9 @@ core call;
 
 @emit("{method}({object}{arguments+:, })")
 core callMethod;
+
+@emit("{method}__direct__({self}{arguments+:, })")
+core callInherited;
 
 @emit("{method}({variable}{arguments+:, })")
 core callOn;

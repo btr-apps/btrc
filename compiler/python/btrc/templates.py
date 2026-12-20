@@ -113,9 +113,11 @@ class Emit:
         self.around = [(index, self.named[name]) for index, name in enumerate(AROUND) if name in self.named]
         self.includes = includes(written)
         # What a use of the feature needs in the sections of its file, like a helper function. A feature
-        # that declares a function or a type puts its own forward declarations there instead.
+        # that declares a function or a type puts its own forward declarations there instead, and one that a
+        # virtual table is written from the lines for a function that the program doesn't use.
         declares = any(each.has("declares") and each.takes in ("Function", "TypeName") for each in feature.parameters)
-        self.needs = [] if declares else [(name, self.named[name]) for name in target.sections if name in self.named]
+        self.needs = [] if declares or feature.table else [
+            (name, self.named[name]) for name in target.sections if name in self.named]
 
     def takes(self, generic: str, type: Type | None) -> bool:
         """Whether the template is for this type of a type parameter."""

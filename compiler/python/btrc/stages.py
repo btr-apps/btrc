@@ -16,16 +16,10 @@ it sees. So an edit reaches only what reads the part that changed.
     shape(path, type)            one type's fields and member functions
     check(path, label, n)        one declaration's code in the target, or its errors  job: check
     forward(path, label, n)      its forward declarations, for the files that use it
-    text(path)                   a module's file in the target
-    object(path)                 its object file                                    job: compile
     diagnostics(path)            every error in one file
-    program()                    the executable                                     job: link
-    build()                      the root: every diagnostic, and the executable
 
-A generic function is checked once for all types, and then once more per instance: `check` with
-the instance's types generates that instance's code, and `instances(path)` is the file of a
-module's instances. A generic class is the same, and each of its members is a generic function
-with the class's type parameters before its own.
+program.py has the queries for the whole program: its files in the target, its objects and its
+executable.
 
 A declaration is identified by its label, which is its function's name, or the first keyword of
 its feature if it declares no function, and by its number among the declarations with that label
@@ -42,8 +36,8 @@ from . import jobs, loader, reader
 from .build import ENGINE
 from .lexer import NAMED, lex, location
 from .loader import TYPE_NAME, split
-from .queries import Start, Untracked
-from .run import BuildError, Run, describe
+from .queries import Untracked
+from .run import BuildError, Run
 from .scheduler import Job
 from .store import key
 
@@ -84,9 +78,9 @@ def named(types: list) -> set[str]:
 
 
 def members(shape: dict) -> set[str]:
-    """The types that a type's members name."""
-    found = [field[0] for field in shape["fields"].values()]
-    for overloads in shape["functions"].values():
+    """The types that a type's members name, and the types that it inherits from."""
+    found = [shape["extends"], *shape["implements"], *(field[0] for field in shape["fields"].values())]
+    for overloads in [shape["constructors"], *shape["functions"].values()]:
         for each in overloads:
             found += [*each["parameters"], each["result"]]
     return named(found)
@@ -126,12 +120,7 @@ class Stages(Run):
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
                 "names": self.names, "types": self.types, "variables": self.variables, "shape": self.shape,
-                "check": self.check,
-                "forward": self.forward, "text": self.text, "object": self.object, "used": self.used,
-                "instances used": self.instances_used, "instances of": self.instances_of,
-                "instances": self.instances, "instance objects": self.instance_objects,
-                "diagnostics": self.diagnostics, "reachable": self.reachable, "program": self.program,
-                "build": self.build}
+                "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
 
     # Files
 
@@ -198,7 +187,7 @@ class Stages(Run):
         for each in (parsed or {}).get("declarations", []):
             if (each["label"], each["n"]) == (label, n):
                 return {"tree": each["tree"], "hash": each["hash"], "mentions": each["mentions"],
-                        "interface": each["interface"], "owner": each["owner"]}
+                        "declares": each["declares"], "owner": each["owner"]}
         return None
 
     # Names
@@ -211,7 +200,7 @@ class Stages(Run):
         [parsed] = yield [("parse", path)]
         functions, types, variables = {}, {}, {}
         for each in (parsed or {}).get("declarations", []):
-            interface, owner = each["interface"], split(each["owner"] or "")[0]
+            interface, owner = each["declares"], split(each["owner"] or "")[0]
             if interface["name"] is None or each["n"]:
                 continue
             if interface["kind"] == "Variable":
@@ -219,16 +208,24 @@ class Stages(Run):
                 continue
             if interface["kind"] == "TypeName":
                 types[interface["name"]] = {
-                    "access": each["access"], "fields": interface["fields"], "functions": {},
-                    "categories": interface["categories"], "reference_counted": interface["reference_counted"],
-                    "feature": interface["feature"], "generics": interface["generics"]}
+                    "access": each["access"], "functions": {}, "extends": interface.get("extends"),
+                    "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
+                    **{name: interface[name] for name in ("fields", "categories", "reference_counted", "feature",
+                                                          "generics")}}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
-                         "parameters": interface["parameters"], "result": interface["result"],
-                         "object": interface["object"], "generics": interface["generics"]}
+                         **{name: interface[name] for name in ("parameters", "result", "object", "generics")}}
             if "names" in interface:  # a function that the target supplies
                 signature["names"] = interface["names"]
-            if not owner or interface["constructor"]:
+            # What few functions are is left out of the others. A virtual function that only its type's
+            # members can use is called as it is. Nothing runs for an abstract one: it has no code, or it is
+            # the constructor of a type with no objects of its own.
+            code = interface.get("body") or "names" in interface
+            flags = {"virtual": interface.get("virtual") and each["access"] != "private",
+                     "overrides": interface.get("overrides"),
+                     "abstract": types.get(owner, {}).get("abstract") if interface.get("constructor") else not code}
+            signature.update({name: True for name, value in flags.items() if value})
+            if not owner or interface.get("constructor"):
                 if owner and each["access"] == "exported":  # a constructor is exported as far as its type is
                     signature["access"] = types.get(owner, {}).get("access", "")
                 functions.setdefault(interface["name"], []).append(signature)
@@ -281,11 +278,14 @@ class Stages(Run):
         """One type's fields and member functions, with every type they name qualified. A generic
         type's type parameters are written `$T`, as a generic function's are."""
         own, visible, module, table = yield [("signatures", path), ("types", path), ("module", path), ("table",)]
-        type = own["types"].get(word)
+        type, package = own["types"].get(word), table["packages"][table["owner"][path]]
         generic = {name: f"${name}" for name, _ in type["generics"]} if type else {}
-        return type and {"module": module, "package": table["packages"][table["owner"][path]], "word": word,
-                         "categories": type["categories"],
-                         "reference_counted": type["reference_counted"], "feature": type["feature"],
+        return type and {"module": module, "package": package, "word": word,
+                         **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
+                         "extends": full(visible, type["extends"], generic),
+                         "implements": [full(visible, each, generic) for each in type["implements"]],
+                         "constructors": [{**qualified(module, visible, each), "package": package}
+                                          for each in own["functions"].get(word, [])],
                          "generics": {generic[name]: category for name, category in type["generics"]},
                          "fields": {name: [full(visible, written, generic), access, uninitialized]
                                     for name, written, access, uninitialized in type["fields"]},
@@ -298,7 +298,7 @@ class Stages(Run):
         declaration, module, healthy = yield [("declaration", path, label, n), ("module", path), ("healthy", path)]
         if declaration is None or module is None or not healthy:
             return None
-        mentions, interface = declaration["mentions"], declaration["interface"]
+        mentions, interface = declaration["mentions"], declaration["declares"]
         answers = yield [("types", path), ("table",), ("variables", path),
                          *(("names", path, mention) for mention in mentions["Function"])]
         visible, table = answers[:2]
@@ -338,104 +338,6 @@ class Stages(Run):
         [made] = yield [("check", path, label, n, *types)]
         return made["forward"] if made and not made["diagnostics"] else None
 
-    def used(self, path: str):
-        """The instances of generic functions and classes that a module's declarations use, and the
-        instances those use in turn: each as [module, label, n, types...]. A generic function with
-        an error has no instances: its check for every type reports the error, once."""
-        declarations, table = yield [("declarations", path), ("table",)]
-        made = yield [("check", path, label, n) for label, n, _ in declarations]
-        found: set[tuple] = set()
-        while True:
-            wanted = {tuple(use) for each in made if each for use in each.get("uses", []) if len(use) > 3} - found
-            if not wanted:
-                return sorted(found)
-            found |= wanted
-            once = yield [("check", table["names"][other], label, n) for other, label, n, *_ in sorted(wanted)]
-            made = yield [("check", table["names"][other], *rest) for (other, *rest), all_types
-                          in zip(sorted(wanted), once) if all_types and not all_types["diagnostics"]]
-
-    def instances_used(self):
-        """Every instance the program uses, by the module that declares its generic function."""
-        [modules] = yield [("reachable",)]
-        used = yield [("used", path) for path in modules]
-        found: dict[str, list] = {}
-        for module, *rest in sorted({tuple(use) for each in used for use in each}):
-            found.setdefault(module, []).append(rest)
-        return found
-
-    def instances_of(self, path: str):
-        """The instances of one module's generic functions. It is a query of its own so that a new
-        instance of another module's function reruns nothing here."""
-        module, used = yield [("module", path), ("instances used",)]
-        return used.get(module, [])
-
-    def instances(self, path: str):
-        """The file of the instances of a module's generic functions. Each instance is generated
-        once for the whole program."""
-        module, mine = yield [("module", path), ("instances of", path)]
-        once = yield [("check", path, label, n) for label, n, *_ in mine]
-        if not mine or any(each is None or each["diagnostics"] for each in once):
-            return None  # a generic function with an error has no instances
-        made = yield [("check", path, *rest) for rest in mine]
-        if None in made:
-            return None
-        for (label, _, *types), each in zip(mine, made):
-            # The check for every type finds every error, so one that only an instance has is the compiler's.
-            if each["diagnostics"]:
-                raise BuildError("E0900", f"{module}.{label}<{', '.join(types)}> has an error that its check for "
-                                          f"every type didn't find: {each['diagnostics'][0][2]}")
-        text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
-        if text is not None:
-            file = os.path.join(self.output, self.target.name, "instances", f"{module}.{self.target.extension}")
-            self.write(file, text.encode())
-        return text and {"label": f"{module} instances", "text": text}
-
-    def instance_objects(self, path: str):
-        return (yield from self.compile(("instances", path), os.path.join("objects", "instances")))
-
-    def assembled(self, module: str, made: list[dict], seen: set[tuple]):
-        """One file in the target, from the checks of the declarations in it: the headers, the
-        forward declarations of the file's own declarations and of the ones they use, what the
-        definitions need in the file's sections, once each, and then the definitions."""
-        [table] = yield [("table",)]
-        forward = [each["forward"] for each in made]
-        wanted = {tuple(use) for each in made for use in each["uses"]} - seen
-        while wanted:  # the forward declarations of what the file uses, and what those need in turn
-            seen |= wanted
-            answers = yield [("forward", table["names"][other], *rest) for other, *rest in sorted(wanted)]
-            if None in answers:
-                return None
-            forward += answers
-            wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
-        both = [*made, *forward]
-        sections = {name: list(dict.fromkeys([*(text for each in both for text in each["needs"].get(name, [])),
-                                              *(each["sections"][name] for each in forward if name in each["sections"])
-                                              ])) for name in self.target.sections}
-        headers = sorted({header for each in [*made, *forward] for header in each["includes"]})
-        definitions = [each["definition"] for each in made if each["definition"]]
-        return self.target.module(module, headers, sections, definitions)
-
-    def text(self, path: str):
-        """One module's file in the target: its headers, the forward declarations it needs, then
-        its definitions in source order. It is assembled from the checks, so it costs no checking."""
-        module, declarations, errors = yield [("module", path), ("declarations", path), ("diagnostics", path)]
-        if module is None or not declarations or errors:
-            return None
-        made = yield [("check", path, label, n) for label, n, _ in declarations]
-        # An error in another module's signature has no code here, since that module reports it.
-        if None in made or any(each["diagnostics"] for each in made):
-            return None
-        if not any(each["definition"] for each in made):  # nothing to write: imports and generic functions only
-            return None
-        text = yield from self.assembled(module, made, {(module, label, n) for label, n, _ in declarations})
-        if text is None:
-            return None
-        self.write(os.path.join(self.output, self.target.name, f"{module}.{self.target.extension}"), text.encode())
-        return {"label": module, "text": text}
-
-    def object(self, path: str):
-        return (yield from self.compile(("text", path), "objects"))
-
     # Results
 
     def diagnostics(self, path: str):
@@ -457,13 +359,13 @@ class Stages(Run):
             for token, code, message in each["diagnostics"] if each else []:
                 if code:  # an error without a code is reported by the declaration it is about
                     errors.append([first + (table[token] if table else token), code, message])
-            name, again = declaration["interface"]["name"], None
+            name, again = declaration["declares"]["name"], None
             if declaration["n"] and name is not None:
                 again = f"'{declaration['label']}' is already declared in {module}"
             elif not declaration["owner"] and name in scope["inside"]:
                 again = f"'{name}' is already declared: {module}.{name} is a module"
             if again:
-                token = declaration["interface"]["token"]
+                token = declaration["declares"]["token"]
                 errors.append([first + (table[token] if table else token), "E0111", again])
             entries += declaration["entry"]
             if declaration["entry"] and entries > 1:
@@ -473,48 +375,3 @@ class Stages(Run):
             starts = lex(source, self.language.symbols).starts
             found += [[file, *location(source, starts[token]), code, message] for token, code, message in errors]
         return found
-
-    def reachable(self):
-        """The modules of a build: the package's own, and the ones that those import in their
-        turn. A module of another package that nothing imports is never read. The work on a module
-        starts when it is found, so no module waits until the last one is."""
-        [table] = yield [("table",)]
-        found, wanted = [], [path for path, index in table["owner"].items() if index == len(table["uses"]) - 1]
-        while wanted:
-            found += wanted
-            yield Start(query for path in wanted for query in (("diagnostics", path), ("object", path)))
-            scopes = yield [("scope", path) for path in wanted]
-            wanted = [other for other in dict.fromkeys(other for scope in scopes for other in scope["visible"])
-                      if other not in found]
-        return found
-
-    def program(self):
-        packages = yield [("package", root) for root in self.roots]
-        table, modules = yield [("table",), ("reachable",)]
-        # Diagnostics and objects are asked for together, so a module compiles once its own checks
-        # are done rather than once every module's are.
-        answers = yield [*(("diagnostics", path) for path in modules), *(("object", path) for path in modules),
-                         *(("instance objects", path) for path in modules),
-                         *(("declarations", path) for path in modules), ("compiler",)]
-        diagnostics, objects = answers[:len(modules)], answers[len(modules):3 * len(modules)]
-        listed, compiler = answers[3 * len(modules):-1], answers[-1]
-        entries = [self.display(path) for path, declarations in zip(modules, listed)
-                   if any(entry for _, _, entry in declarations)]
-        if len(entries) > 1:
-            return {"executable": None, "diagnostics": [["", 0, 0, "E0113", f"a program has one {self.entry}, and "
-                                                                           f"this one has {len(entries)}: "
-                                                                           f"{', '.join(entries)}"]]}
-        if not entries or any(diagnostics) or any(package["diagnostics"] for package in [table, *packages]):
-            return {"executable": None, "diagnostics": []}
-        executable = yield from self.link(packages[-1]["name"], [found for found in objects if found], compiler)
-        return {"executable": executable, "diagnostics": []}
-
-    def build(self):
-        packages = yield [("package", root) for root in self.roots]
-        # The toolchain is asked for here, where nothing waits on it, so its probe starts at once.
-        table, modules, _ = yield [("table",), ("reachable",), ("toolchain",)]
-        answers = yield [*(("diagnostics", path) for path in modules), ("program",)]
-        found = [diagnostic for package in packages for diagnostic in package["diagnostics"]] + table["diagnostics"]
-        found += [diagnostic for each in answers[:-1] for diagnostic in each] + answers[-1]["diagnostics"]
-        found.sort(key=lambda diagnostic: (diagnostic[0], diagnostic[1], diagnostic[2], diagnostic[3]))
-        return {"diagnostics": [describe(*diagnostic) for diagnostic in found], "executable": answers[-1]["executable"]}

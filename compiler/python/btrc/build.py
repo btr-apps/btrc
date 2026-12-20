@@ -81,8 +81,8 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
         if last is not None and unchanged(last, inputs, store):
             steps = [Step(stage, name, False) for stage, name in last["steps"]]
             return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started)
-    from .stages import Stages
-    return Stages(package, store, jobs, inputs, keep_days * 86400, last).run(started)
+    from .program import Program
+    return Program(package, store, jobs, inputs, keep_days * 86400, last).run(started)
 
 
 def unchanged(last: dict, inputs: Inputs, store: str) -> bool:

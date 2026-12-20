@@ -11,12 +11,13 @@ annotation and every kind of parameter, so a language can use only what the comp
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from .lexer import ALONE
-from .reader import Annotation, Declaration, Feature, LanguageError, Reader, read
+from .meta import Meta
+from .reader import Declaration, Feature, LanguageError, Reader, read
 
-META = Path(__file__).resolve().parents[2] / "meta.btrd"
 PATTERN = re.compile(r"@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+")
 # A pattern's parts: (LITERAL, text), (ONE, parameter) and (SEVERAL, parameter, separator).
 LITERAL, ONE, SEVERAL = range(3)
@@ -24,7 +25,6 @@ GROUP = ("[[", "]]")  # around the parts of a pattern that a program can leave o
 ACCESS = ("exported", "private")  # the annotations of a feature that says who can use what its code declares
 VALUE = "Expression"  # the kind of all code that has a type
 TYPE = "Type"  # the kind of the code that writes a type
-ANY = "any"
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
 TYPE_NAME = re.compile(r"[\w.$]+")  # one name in a type, as the compiler writes types: `Hello.Geometry.Point`
 
@@ -39,6 +39,7 @@ class Type:
     # which has the generic type's name and its type arguments, by type parameter.
     generics: dict = {}
     parameters: tuple = ()
+    table = False  # a generic type has templates as a feature has, and is no feature of a virtual table
     instance_of: str | None = None
     arguments: dict = {}
     shape: dict | None = None  # what the build knows of a type that a program declares: see symbol_table.UserType
@@ -74,45 +75,6 @@ class TargetFile:
     def __init__(self) -> None:
         self.target: Declaration | None = None
         self.templates: dict[str, dict[str, list[Declaration]]] = {"type": {}, "core": {}, "native": {}, HELPER: {}}
-
-
-class Meta:
-    """What meta.btrd declares: where each annotation may be written, the values it takes, and the
-    built-in kinds of parameter."""
-
-    def __init__(self) -> None:
-        declared = [each for each in read(META, META.name) if isinstance(each, Declaration)]
-        self.kinds = {declaration.name for declaration in declared if declaration.keyword == "kind"}
-        # annotation -> (where it may be written, least, most, the names of its named values, its words)
-        self.rules: dict[str, tuple] = {}
-        for declaration in declared:
-            if declaration.keyword == "annotation":
-                on, takes, names, words = (declaration.all(name) for name in ("on", "takes", "named", "words"))
-                least, most = (takes[0].values * 2)[:2] if takes else (0, 0)  # one number is both
-                self.rules[declaration.name] = (on[0].values, least, most, names[0].values if names else [],
-                                                words[0].values if words else None)
-        for declaration in declared:
-            self.check(declaration.annotations, declaration.keyword)
-
-    def check(self, annotations: list[Annotation], on: str) -> None:
-        """Reports an annotation that isn't declared, is written where it may not be, or has the
-        wrong values. `on` is what the annotations are written on."""
-        for annotation in annotations:
-            name, where, count = annotation.name, annotation.where, len(annotation.values)
-            if name not in self.rules:
-                raise LanguageError(f"{where}: there's no annotation @{name}")
-            allowed, least, most, names, words = self.rules[name]
-            if on not in allowed:
-                raise LanguageError(f"{where}: @{name} goes on {' or '.join(f'`{each}`' for each in allowed)}, not on "
-                                    f"`{on}`")
-            if count < least or (most != ANY and count > most):
-                raise LanguageError(f"{where}: @{name} takes {least if least == most else f'{least} to {most}'} "
-                                    f"values, and this has {count}")
-            for key in annotation.named:
-                if ANY not in names and key not in names:
-                    raise LanguageError(f"{where}: @{name} has no value named `{key}`")
-            for word in sorted(annotation.words() - set(words)) if words is not None else []:
-                raise LanguageError(f"{where}: @{name} has no word `{word}`")
 
 
 class Language:
@@ -219,10 +181,12 @@ class Language:
         shorthand, implicit = feature.annotation("shorthand"), feature.annotation("implicit")
         syntax, temporary = feature.annotation("core") or shorthand, feature.annotation("temporary")
         error = feature.annotation("error")
-        if ((syntax is None) == ((implicit or temporary) is None) or (implicit and temporary)
+        table = feature.annotation("virtualTable")
+        added = implicit or temporary or table
+        if ((syntax is None) == (added is None) or (implicit and temporary)
                 or (feature.body is None) != (shorthand is None or error is not None)):
-            raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit or a @temporary "
-                                f"feature without one")
+            raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit, a @temporary or a "
+                                f"@virtualTable feature without one")
         feature.precedence = syntax.number("precedence") if syntax else None
         feature.right = syntax is not None and "right" in syntax.words()
         feature.language = self
@@ -271,7 +235,7 @@ class Language:
                     raise LanguageError(f"{where}: @{name} names another of its parameters{more}")
         if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
             raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
-        declares = [each.takes for each in feature.parameters if each.has("declares")]
+        declares = feature.declares = [each.takes for each in feature.parameters if each.has("declares")]
         if feature.annotation("native") and ("Function" not in declares or any(
                 each.has("body") for each in feature.parameters)):
             raise LanguageError(f"{where}: a @native feature declares a function, and has no @body")
@@ -319,6 +283,12 @@ class Language:
                 raise LanguageError(f"{where}: `{parameter.takes}` repeats, as `{parameter.name}, ...` does, and comes "
                                     f"after the `Function` parameter that names the function they are for")
         feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
+        feature.unwritten = [index for index, parameter in enumerate(feature.parameters)
+                             if parameter.has("self") or parameter.has("virtual")
+                             or (parameter.has("extended") and not parameter.has("memberOf"))]
+        feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), table is not None
+        feature.inherits = any(parameter.has("extended") and not parameter.has("memberOf")
+                               for parameter in feature.parameters)
         positions = {index: position for position, index in enumerate(feature.order)}
         for index, parameter in enumerate(feature.parameters):
             named = [str(parameter.annotation(name).values[0]) for name in ("where", "unless") if parameter.has(name)]
@@ -338,10 +308,25 @@ class Language:
                 and parameter.kind in (feature.parameters[places[0]].kind, feature.parameters[places[0]].of)]
         feature.assigns = [] if syntax is shorthand else [
             (place, kept[0] if len(places) == len(kept) == 1 else None) for place in places]
-        written = [index for index, parameter in enumerate(feature.parameters) if not parameter.has("self")]
+        written = [index for index in range(len(feature.parameters)) if index not in feature.unwritten]
         if syntax is not None and sorted(feature.order) != written:
-            raise LanguageError(f"{where}: its pattern names each of its parameters once, except the object of "
-                                f"a member function")
+            raise LanguageError(f"{where}: its pattern names each of its parameters once, except the ones that no "
+                                f"program writes")
+        for name in ("virtual", "extended", "overrides"):
+            used = feature.annotation(name) or any(each.has(name) for each in feature.parameters)
+            if used and not any(each.has("self") for each in feature.parameters):
+                raise LanguageError(f"{where}: @{name} is for a function that is called on an object, so the "
+                                    f"feature has a parameter for that object")
+            if used and name != "extended" and "Function" not in declares:
+                raise LanguageError(f"{where}: @{name} goes on a feature that declares a function")
+        if feature.annotation("is") and "TypeName" not in declares:
+            raise LanguageError(f"{where}: @is goes on a feature that declares a type")
+        if feature.annotation("default") and (shorthand or not set(feature.order) <= feature.repeats):
+            raise LanguageError(f"{where}: a @default feature is a @core feature that a program can write with "
+                                f"nothing in it: each parameter in its pattern repeats")
+        if table and [each.takes for each in feature.parameters] not in ([TYPE, "Number"], ["Function"]):
+            raise LanguageError(f"{where}: a @virtualTable feature is `Kind name<T>(Type<T> type, Number first)` or "
+                                f"`Kind name<R>(Function<R> function)`")
         literals = [part[1] for index, part in enumerate(parts) if part[0] == LITERAL and not feature.optional(index)]
         leading = []  # the words the pattern starts with, and the dots between them, as in `Console.print`
         for part in feature.parts:
@@ -385,8 +370,11 @@ def load(directory: Path) -> Language:
     language.categories = {category for type in [*language.types.values(), *language.generic.values()]
                            for category in type.categories}
     language.flattens = frozenset(name for name, type in language.generic.items() if type.flattens)
-    declared = [(feature, feature.generics.get(parameter.of)) for feature in language.features
-                for parameter in feature.parameters if parameter.kind == "TypeName" and parameter.has("declares")]
+    for feature in language.features:
+        feature.categories = [str(each) for each in feature.annotation("is").values] if feature.annotation("is") else []
+    declared = [(feature, category) for feature in language.features for parameter in feature.parameters
+                if parameter.kind == "TypeName" and parameter.has("declares") for category in (
+                    feature.generics.get(parameter.of), *feature.categories)]
     language.categories |= {category for _, category in declared}
     # The categories that a reference-counted type can be in.
     language.counted = {category for feature, category in declared if feature.annotation("referenceCounted")} | {
@@ -398,6 +386,20 @@ def load(directory: Path) -> Language:
         keywords.update(literal for literal in literals if literal[0].isalpha() or literal[0] == "_")
         symbols.update(literal for literal in literals if literal not in keywords)
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
+    # The @virtualTable features: the one for a type that a type inherits from, and the one for a function.
+    language.tables = once([feature for feature in language.features if feature.table],
+                           lambda feature: feature.parameters[0].takes, "a language has one @virtualTable feature of "
+                                                                        "each form")
+    once([feature for feature in language.features if feature.annotation("default")], lambda feature: feature.kind,
+         "a kind of code has one @default feature")
+    # What a type inherits from is written where the type is declared.
+    typed = {parameter.kind for feature in language.features if "TypeName" in feature.declares
+             for parameter in feature.parameters}
+    for feature, name in ((feature, name) for feature in language.features for name in ("extends", "implements")):
+        if "TypeName" not in feature.declares and feature.kind not in typed and any(
+                each.has(name) for each in feature.parameters):
+            raise LanguageError(f"{feature.where}: '{feature.name}': @{name} goes on a feature that declares a type, "
+                                f"or on one of a kind that such a feature takes")
     # The @implicit features: those for a narrowed variable, and those that convert any expression of a type.
     implicit = [feature for feature in language.features if feature.annotation("implicit") is not None]
     language.narrowed = [feature for feature in implicit if "narrowed" in feature.annotation("implicit").words()]
@@ -414,6 +416,15 @@ def load(directory: Path) -> Language:
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
     language.wraps = {generic.category for generic in made if generic is not None}
     return language
+
+
+def once(features: list[Feature], key: Callable[[Feature], str], rule: str) -> dict[str, Feature]:
+    """Some features by a key that only one of them may have."""
+    found: dict[str, Feature] = {}
+    for feature in features:
+        if found.setdefault(key(feature), feature) is not feature:
+            raise LanguageError(f"{feature.where}: '{feature.name}': {rule}, and '{found[key(feature)].name}' is one")
+    return found
 
 
 def package(source: str, file: str, meta: Meta) -> dict:

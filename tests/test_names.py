@@ -45,7 +45,7 @@ class Names(Case):
                 "\t~Note() {\n\t}\n}\n\n"))
             # The target's own names end with `__`, which no name of a program does.
             program = workspace.c("Hello.Program")
-            self.assertIn(f"int64_t Hello__Program__Note__{name}(Hello__Program__Note * self) {{\n", program)
+            self.assertIn(f"int64_t Hello__Program__Note__{name}__direct__(void *self__) {{\n", program)
             self.assertIn("void Hello__Program__Note__release__(Hello__Program__Note *object) {\n", program)
 
     def test_a_field_can_have_a_name_that_c_reserves(self):

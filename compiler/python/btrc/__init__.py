@@ -21,7 +21,10 @@ feature. The compiler's phases read those files and know no language:
     code_generator.py  a checked declaration to the target's code, by filling the target's templates
 
     jobs.py            the two jobs that run those phases: parse one file, check one declaration
+    meta.py            what compiler/meta.btrd declares, which every annotation is checked against
     stages.py          the build's queries for those jobs
+    program.py         the build's queries for the program: the instances of generic functions it uses,
+                       its files in the target, its objects and its executable
 
 The build, which knows no language either:
 

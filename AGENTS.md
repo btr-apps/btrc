@@ -41,15 +41,15 @@ Each phase is one file in `compiler/python/btrc/`.
 
 | Phase | File | What it does | What it reads from the language |
 | --- | --- | --- | --- |
-| Loader | reader.py, loader.py | Reads the language's files into tables. Reports anything that `compiler/meta.btrd` doesn't declare. | every file |
+| Loader | reader.py, meta.py, loader.py | Reads the language's files into tables. Reports anything that `compiler/meta.btrd` doesn't declare. | every file |
 | Lexer | lexer.py | Source text to tokens. | the symbols in the patterns |
 | Parser | parser.py | Tokens to a syntax tree with one kind of node: a use of a feature, with what the program wrote for each of its parameters. | every pattern: declarations, statements, expressions, types |
-| Symbol table | symbol_table.py | What each name refers to. A declaration's interface and the names it uses from other declarations are found when its file is parsed, and the signatures of those names are part of its check's cache key. | what each feature declares, and the scopes it opens |
+| Symbol table | symbol_table.py | What each name refers to. A declaration's interface and the names it uses from other declarations are found when its file is parsed, and the signatures of those names are part of its check's cache key. A member is looked up in a type, then in the types it extends, then in the ones those implement. | what each feature declares, the scopes it opens, and what a type extends and implements |
 | Types | types.py, inference.py, flow_analysis.py | Overload resolution and type inference: picks the feature or function that each use means, gives every expression a type, and puts an expression inside an implicit feature where its type converts to the one expected. Flow analysis follows what a test tells about a variable: where `next != null` is true, `next` is read as its value, until it is assigned. | parameter types, type parameters and their categories, the generic types, each number type's range, the implicit features, which features are tests and where each feature's code runs |
 | Lowering | lowering.py | Replaces each use of a shorthand with its body, until only core features are left. An expression that a body reads more than once is still evaluated once: it goes into a variable first. | shorthand bodies, the feature that keeps a value in a variable for a statement |
-| Rules | rules.py | The checks that need a whole function: every path returns a value, and a constructor sets every field that has no initial value. | annotations on core features |
+| Rules | rules.py | The checks that need a whole declaration. Every path of a function returns a value. A constructor sets every field that has no initial value, after the constructor of the parent class has run. A class replaces only a method that can be replaced, with the same parameters and result, and has code for every virtual function unless it is abstract. The same facts give a class its virtual table, which this phase adds to the class's declaration as nodes of the `@virtualTable` features. | annotations on core features |
 | Code generator | templates.py, code_generator.py | A checked declaration to the target's code, by filling the target's templates, which templates.py reads once. A core feature can have one template for some types and one for the rest. A generic type's template is filled once for each instance. A call of a function that the target supplies is filled from that function's template. It retains a reference-counted object where a feature keeps it, and releases it where its variable ends. | the target's file, which values a feature keeps, where a block or a loop ends |
-| Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a content-addressed cache, one scheduler, and the C compiler and linker. jobs.py and stages.py run the phases on it as jobs and queries. | nothing |
+| Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a content-addressed cache, one scheduler, and the C compiler and linker. jobs.py, stages.py and program.py run the phases on it as jobs and queries. A generic function is generated once for each set of types that the program uses it with, and a method of a generic class for the sets that a call can reach it with: directly, through the parent class, or through an interface. | nothing |
 
 The language is two files. `language/btrc.btrd` declares btrc: its kinds of code, its types and
 its features. A core feature has a template in `language/c.btrd`, the C target. A shorthand has a
@@ -176,8 +176,9 @@ Code, comments, messages, replies and commit messages use the words in this file
 `compiler/meta.btrd`: lexer, parser, symbol table, types, rules, lowering, code generator;
 feature, core feature, shorthand, pattern, parameter, kind, category, target, template;
 overload, precedence, literal, implicit conversion, widening, narrowing, flow analysis;
-declaration, interface, job, cache, limit; constructor, method, field, reference counted, retain,
-release, generic function, generic class, generic type, type parameter, type argument, instance, optional, entry
+declaration, a declaration's interface, job, cache, limit; constructor, destructor, method, field, reference
+counted, retain, release; class, interface, abstract class, parent class, inherit, extend, implement, override,
+virtual function, virtual table, subtype; generic function, generic class, generic type, type parameter, type argument, instance, optional, entry
 point, package, prelude, a function that the target supplies. A test narrows a variable, and a program narrows a number when it writes `i32(count)`. If
 something has a name in C, Swift or Go, use that name. Never coin a word, and that goes for the name of a function, a file or an
 annotation too. Explain with btrc code.

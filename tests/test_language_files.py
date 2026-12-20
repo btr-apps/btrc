@@ -42,6 +42,14 @@ class LanguageFiles(Case):
                '\n@emit("if (!({condition})) {then}")\ncore unless;\n\n@emit("({a} && {b})")\ncore both;\n'
                '\n@emit("({a} || {b})")\ncore either;\n\n@emit("!({a})")\ncore isnt;\n')
     SOME = "i64? some(i64 value) {\n\treturn value;\n}\n\n"
+    REPLACE = ('\n@core("replace result name(parameters, ...) { body ... }") @overrides\n'
+               "Member replaceMethod<O : object, R>(@self O self, Type<R> result, @declares Function<R> name,\n"
+               "\tParameter parameters, @body Statement body);\n"
+               '\n@core("parent.method(arguments, ...)", precedence = 15)\nR callParents<O : object, R>(@self O self, '
+               "@memberOf(O) @extended Function<R> method, Arguments arguments);\n")
+    REPLACE_C = ('\n@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\\n\\t{O} {self} = self__;\\n'
+                 '\\t{body:\\n}\\n}}",\n\tdeclarations = "{result} {name}__direct__(void *self__{parameters+:, });")\n'
+                 'core replaceMethod;\n\n@emit("{method}__direct__({self}{arguments+:, })")\ncore callParents;\n')
 
     def language(self, language: str = "", target: str = "", corpus: str = "Hello") -> Workspace:
         """A workspace whose own copy of the language has `language` added to btrc.btrd, on line
@@ -224,7 +232,8 @@ class LanguageFiles(Case):
                  '\n@core("both(a, b)") @negation\nbool both(bool a, bool b);\n'),
                 ("'isnt': @error goes on an @implicit(narrowed) feature, or on a @shorthand in place of its body",
                  '\n@core("isnt(a)") @error("no")\nbool isnt(bool a);\n'),
-                ("'isnt' is a @shorthand with a body, or a @core, an @implicit or a @temporary feature without one",
+                ("'isnt' is a @shorthand with a body, or a @core, an @implicit, a @temporary or a @virtualTable feature "
+                 "without one",
                  '\n@shorthand("isnt(a)") @error("no")\nbool isnt(bool a) {\n\t!a\n}\n'),
                 ("'orElse': it shares its pattern with 'or', so the two may differ only in the types of their parameters",
                  '\n@core("a || b", precedence = 4)\nbool orElse<T : number>(T a, T b);\n')):
@@ -351,7 +360,8 @@ class LanguageFiles(Case):
                  "\n@temporary\nT hold<T>(T value);\n"),
                 ("'hold': a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`",
                  "\n@temporary\nV hold<T, V>(Variable<V> name, V value, T result);\n"),
-                ("'hold' is a @shorthand with a body, or a @core, an @implicit or a @temporary feature without one",
+                ("'hold' is a @shorthand with a body, or a @core, an @implicit, a @temporary or a @virtualTable feature "
+                 "without one",
                  '\n@temporary @core("hold value")\nT hold<T>(T value);\n')):
             with self.subTest(added):
                 self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
@@ -499,8 +509,8 @@ class LanguageFiles(Case):
         self.refused(f"btrc.btrd:{ADDED}: @implicit has no word `exact`", "\n@implicit(exact)" + self.COUNT[0])
         self.refused(f"btrc.btrd:{ADDED}: 'count': an @implicit feature is an expression made from one expression",
                      "\n@implicit\ni32 count(bool value, bool other);\n")
-        self.refused(f"btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core, an @implicit or a "
-                     "@temporary feature without one", '\n@implicit @core("count value")' + self.COUNT[0])
+        self.refused(f"btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core, an @implicit, a @temporary or "
+                     "a @virtualTable feature without one", '\n@implicit @core("count value")' + self.COUNT[0])
 
     def test_an_operator_can_be_right_associative(self):
         implies = '\n@core("a => b", precedence = 2, right)\nbool implies(bool a, bool b);\n'
@@ -703,10 +713,88 @@ class LanguageFiles(Case):
         self.refused(f"btrc.btrd:{ADDED}: 'keep': {named}",
                      '\n@core("keep a in b;")\nDeclaration keep(bool a, @inside(a) Module b);\n')
 
+    def test_a_feature_can_declare_a_function_that_replaces_the_parents(self):
+        # A second way to write a method that replaces the parent's, and to call the parent's from it.
+        self.prints(["7"], "Animal animal = Dog();", "Console.print(animal.legs());", language=self.REPLACE,
+                    target=self.REPLACE_C,
+                    before="class Animal {\n\tpublic i64 legs() {\n\t\treturn 4;\n\t}\n}\n\n"
+                           "class Dog extends Animal {\n\tpublic replace i64 legs() {\n\t\treturn parent.legs() + 3;\n\t}\n}\n\n")
+        object = "is for a function that is called on an object, so the feature has a parameter for that object"
+        late = '\n@core("late result name(parameters, ...) { body ... }")\nMember late'
+        for expected, added in (
+                (f"'replaceMethod': @overrides {object}", self.REPLACE.replace("<O : object, R>(@self O self, ", "<R>(")),
+                ("'replaceMember': @overrides goes on a feature that declares a function",
+                 '\n@core("replace member") @overrides\nMember replaceMember<O : object>(@self O self, Member member);\n'),
+                (f"'callObjects': @extended {object}",
+                 '\n@core("object parent.method(arguments, ...)", precedence = 15)\nR callObjects<O : object, R>(O object, '
+                 "@memberOf(O) @extended Function<R> method, Arguments arguments);\n"),
+                (f"'late': @virtual {object}", f"{late}<R>(Type<R> result, @declares Function<R> name, Parameter parameters, "
+                                               "@body Statement body, @virtual Number place);\n"),
+                ("'late': @virtual goes on a feature that declares a function",
+                 '\n@core("late member")\nMember late<O : object>(@self O self, Member member, @virtual Number place);\n')):
+            with self.subTest(added):
+                self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
+
+    def test_a_feature_says_what_the_types_it_declares_are(self):
+        # @is: every class is then a shape too, which a type parameter can ask for.
+        sides = '\n@core("sides value", precedence = 14)\ni64 sides<T : shape>(T value);\n'
+        workspace = self.language(sides, '\n@emit("({value} != NULL ? 4 : 0)")\ncore sides;\n')
+        file = workspace.language / "btrc.btrd"
+        file.write_text(file.read_text().replace("@is(class)", "@is(class, shape)"))
+        workspace.main("Note note = Note();", "i64 n = sides note;", "Console.print(n);", before="class Note {\n}\n\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["4"])
+        workspace.main("i64 five = 5;", "i64 n = sides five;", "Console.print(n);")
+        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:3:10: error E0106: no 'sides' takes (i64)"])
+        self.refused(f"btrc.btrd:{ADDED}: 'sides': no type is a shape", sides)
+        self.refused(f"btrc.btrd:{ADDED}: 'loud': @is goes on a feature that declares a type",
+                     '\n@core("loud a", precedence = 14) @is(shape)\nbool loud(bool a);\n')
+        # @abstract: a type that is declared through the feature has no objects of its own.
+        partial = '\n@core("partial declaration") @abstract\nDeclaration partialDeclaration(Declaration declaration);\n'
+        target = '\n@emit("{declaration}")\ncore partialDeclaration;\n'
+        clip = "partial class Clip {\n\tpublic i64 plays = 2;\n}\n\nclass Song extends Clip {\n}\n\n"
+        self.prints(["2"], "Clip clip = Song();", "Console.print(clip.plays);", language=partial, target=target, before=clip)
+        workspace = self.language(partial, target)
+        workspace.main("Clip clip = Clip();", before=clip)
+        self.assertEqual(workspace.build().diagnostics, [
+            "Program.btrc:9:14: error E0125: 'Clip' has no objects of its own: only a type that extends it has"])
+        # @extends and @implements are for where a type is declared.
+        self.refused(f"btrc.btrd:{ADDED}: 'like': @extends goes on a feature that declares a type, or on one of a kind "
+                     "that such a feature takes",
+                     '\n@core("like type value", precedence = 14)\nbool like<T : class>(@extends Type<T> type, bool value);\n')
+
+    def test_a_default_feature_is_the_code_that_a_program_leaves_out(self):
+        language = ('\n/// What a count ends with.\nkind Tail;\n\n@core("finally(values, ...);") @default\n'
+                    'Tail tail(i64 values);\n\n@core("count { [[tail]] }")\nStatement count(Tail tail);\n')
+        target = ('\n@emit("printf(\\"%d\\\\n\\", (int)(0{values+: + }));") @include("stdio.h")\ncore tail;\n'
+                  '\n@emit("{tail}")\ncore count;\n')
+        self.prints(["0", "3"], "count { }", "i64 one = 1;", "count { finally(one, 2); }", language=language, target=target)
+        nothing = "a @default feature is a @core feature that a program can write with nothing in it: each parameter in " \
+                  "its pattern repeats"
+        self.refused(f"btrc.btrd:{ADDED}: 'tail': {nothing}", '\n@core("finally(value);") @default\nStatement tail(i64 value);\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'tail': {nothing}",
+                     '\n@shorthand("finally(values, ...);") @default\nStatement tail(i64 values) {\n\t{\n\t}\n}\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'callAgain': a kind of code has one @default feature, and 'callParent' is one",
+                     '\n@core("again(arguments, ...);") @default\nParentCall callAgain<O : object, P : class>(@self O self, '
+                     "@extended Function<P> constructor, Arguments arguments);\n")
+
+    def test_a_wrong_virtual_table_feature_is_refused(self):
+        # What the two @virtualTable features of the language do is in test_inheritance.py: a class's table in C.
+        for expected, added in (
+                ("'entry': a @virtualTable feature is `Kind name<T>(Type<T> type, Number first)` or "
+                 "`Kind name<R>(Function<R> function)`", "\n@virtualTable\nMember entry(bool value);\n"),
+                ("'other': a language has one @virtualTable feature of each form, and 'virtualFunction' is one",
+                 "\n@virtualTable\nMember other<R>(Function<R> function);\n"),
+                ("'other' is a @shorthand with a body, or a @core, an @implicit, a @temporary or a @virtualTable feature "
+                 "without one", '\n@virtualTable @core("other function")\nMember other<R>(Function<R> function);\n')):
+            with self.subTest(added):
+                self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
+
     def test_a_wrong_feature_is_refused(self):
         self.refused(f"btrc.btrd:{ADDED}: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the object of a "
-                     "member function", '\n@core("keep;")\nStatement keep(bool value);\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the ones that "
+                     "no program writes", '\n@core("keep;")\nStatement keep(bool value);\n')
         # The arguments of a call are any number of expressions, checked against the parameters of a function,
         # which the feature names first.
         for pattern, apply in (("apply(arguments, ...)", "i32 apply(Arguments arguments);"),

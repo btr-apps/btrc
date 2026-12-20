@@ -58,21 +58,29 @@ class Writer:
         self.statements: list[tuple[list, list]] = [([], [])]  # for each open statement: lines before and after it
         self.loops = [(0, 0)]  # how many scopes and statements were open where each loop's body began
         self.needs: dict[tuple[str, str], None] = {}  # what the code needs in a section of its file, once each
+        # The instances of generic functions that a virtual table has, each with the table's nodes for it.
+        self.entries: dict[tuple, list[Core]] = {}
         self.temporaries = 0
         self.released = False  # whether the last {cleanup} had anything to release
 
-    def declaration(self, core: Core) -> tuple[str, dict, dict]:
+    def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
-        sections of a file, with the headers and the other declarations that those lines need; and
-        what its definition needs in the sections of its own file, like a helper function."""
+        sections of a file, with the headers and the other declarations that those lines need;
+        what its definition needs in the sections of its own file, like a helper function; and the
+        entries of its virtual table that are instances of generic functions. Each of those is the
+        functions whose call can reach the entry, the entry's function, and the lines that the
+        entry's node has for the sections of the file: see @virtualTable."""
         definition = self.emit(core)[0]
+        entries = [[sorted({node.use for node in nodes}), use, {
+            name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
+            for use, nodes in sorted(self.entries.items())]
         saved, self.includes, self.uses, self.needs = (self.includes, self.uses, self.needs), set(), set(), {}
         sections = {name: self.named(core, name) for name in self.target.sections}
         forward = {"sections": {name: text for name, text in sections.items() if text},
                    "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
         self.includes |= saved[0]
         self.uses |= saved[1]
-        return definition, forward, grouped(saved[2])
+        return definition, forward, grouped(saved[2]), entries
 
     def named(self, core: Core, name: str) -> str:
         """One of a node's named templates, filled: what the node puts in a section of the file, or
@@ -95,7 +103,7 @@ class Writer:
         if core.values is None:  # a member that is checked by itself: its code is generated with it
             return "", 0, ""
         called = self.target.calls.get(core.feature.name)
-        if called and "names" in core.values[called[0]]:
+        if called and "names" in (core.values[called[0]] or ()):
             # Only a function that the target supplies has the names of its parameters in its
             # signature. A call of one is written as a node of its own: the function's template.
             function = core.values[called[0]]
@@ -147,7 +155,9 @@ class Writer:
         for each in value:
             if code:
                 self.statements.append(([], []))
-            text = self.named(each, slot.named) if slot.named else self.value(core, parameter, each, slot)[0]
+            # One of a node's named templates, or one of a written type's.
+            text = self.named(each, slot.named) if slot.named and isinstance(each, Core) else self.value(
+                core, parameter, each, slot)[0]
             if code:  # a statement: its temporaries are declared before it and released after it
                 before, after = self.statements.pop()
                 text = "\n".join([*before, text, *after]) if text else text
@@ -183,7 +193,11 @@ class Writer:
         if parameter.takes == "Function":  # an instance of a generic function has its types in its name
             types = value["types"] if parameter.has("declares") else [core.resolve(name)[1]
                                                                     for name in value.get("generics", {})]
-            self.uses.add((value["module"], value["name"], value["n"], *types))
+            use = (value["module"], value["name"], value["n"], *types)
+            if core.feature.table and types and len(core.use) > 3:  # the program uses it only if a call reaches it
+                self.entries.setdefault(use, []).append(core)
+            else:
+                self.uses.add(use)
             return self.target.symbol(value["module"], value["name"], types), 0, ""
         if parameter.takes == "Field":  # a field with a reserved name has the separator after it
             return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
@@ -215,10 +229,11 @@ class Writer:
 
     def source(self, core: Core) -> Core:
         """The expression that this one only passes through, as parentheses do: the target writes
-        the two the same way."""
+        the two the same way. An object as a type that it inherits from is that object too."""
         feature, template = core.feature, self.target.emit(core, self.types).template
-        if template.passthrough and template.slots[0].name not in feature.generics:
-            inner = core.values[[parameter.name for parameter in feature.parameters].index(template.slots[0].name)]
+        if feature.cast or (template.passthrough and template.slots[0].name not in feature.generics):
+            names = [parameter.name for parameter in feature.parameters]
+            inner = core.values[0 if feature.cast else names.index(template.slots[0].name)]
             return self.source(inner) if isinstance(inner, Core) else core
         return core
 
