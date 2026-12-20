@@ -23,6 +23,7 @@ LITERAL, ONE, SEVERAL = range(3)
 VALUE = "Expression"  # the kind of all code that has a type
 TYPE = "Type"  # the kind of the code that writes a type
 ANY = "any"
+TYPE_NAME = re.compile(r"[\w.$]+")  # one name in a type, as the compiler writes types: `Hello.Geometry.Point`
 
 
 class Type:
@@ -30,6 +31,16 @@ class Type:
     abstract = False  # whether it stands for every type a type parameter can be: see symbol_table.TypeParameter
     fields: dict = {}  # a type that a program declares has members: see symbol_table.UserType
     functions: dict = {}
+    # A generic type, like `Optional<T>`, has type parameters as a feature has, each with its
+    # category, and no parameters. It isn't a type itself. `Optional<i64>` is: an instance of it,
+    # which has the generic type's name and its type arguments, by type parameter.
+    generics: dict = {}
+    parameters: tuple = ()
+    instance_of: str | None = None
+    arguments: dict = {}
+    counted: str | None = None  # the type parameter that it is reference counted with: see @referenceCounted
+    flattens = False  # whether one of itself is itself: see @flattens
+    category: str | None = None  # the first category it is in, which a message names it by
 
     def __init__(self, name: str, categories: frozenset[str], lowest: int | float | None = None,
                  highest: int | float | None = None, mantissa: int | None = None):
@@ -105,12 +116,46 @@ class Language:
         self.top = ""  # the kind a file is a list of
         self.kinds: list[str] = []
         self.types: dict[str, Type] = {}
+        self.generic: dict[str, Type] = {}  # the generic types, like `Optional<T>`, by name
+        self.spelled: dict[str, Feature] = {}  # for each of those, the feature that writes an instance of it
         self.features: list[Feature] = []
         self.targets: dict[str, TargetFile] = {}  # by target
         self.symbols: tuple[str, ...] = ()
         self.keywords: frozenset[str] = frozenset()  # the words in its patterns, which no name can be
         self.grammar = None  # the parser, the lowering and the code generator each store here what they build once
         self.target = None
+        self.flattens: frozenset[str] = frozenset()  # the generic types that have @flattens
+
+    def typed(self, type: str | None, generics: dict) -> bool:
+        """Whether a feature's signature names a type here: a type, one of the feature's type
+        parameters, or a generic type with those as its type arguments."""
+        head, arguments = split(type or "")
+        if not arguments:
+            return head in self.types or head in generics
+        return (head in self.generic and len(arguments) == len(self.generic[head].generics)
+                and all(self.typed(each, generics) for each in arguments))
+
+    def flat(self, type: str) -> str:
+        """A type with each @flattens type of itself replaced by the inner one: a `T??` is a `T?`."""
+        head, arguments = split(type)
+        if not arguments or not self.flattens:
+            return type
+        arguments = [self.flat(each) for each in arguments]
+        nested = head in self.flattens and split(arguments[0])[0] == head
+        return arguments[0] if nested else f"{head}<{','.join(arguments)}>"
+
+    def spell(self, type: str, full: bool = False) -> str:
+        """A type as a program writes it, for a message: `i64?` for `Optional<i64>`. A name is
+        written without its module, unless `full`."""
+        head, arguments = split(type)
+        feature = self.spelled.get(head)
+        if feature is None or not arguments:
+            return (head if full else head.rpartition(".")[2]).lstrip("$")
+        of, made = dict(zip(split(feature.of)[1], arguments)), ""  # the type of each type parameter it writes
+        for part in feature.parts:
+            text = part[1] if part[0] == LITERAL else self.spell(of[feature.parameters[part[1]].of], full)
+            made += f" {text}" if made and made[-1].isalnum() and text[0].isalnum() else text  # a space between words
+        return made
 
     def declare(self, declaration: Declaration, target: str | None) -> None:
         keyword, name, where = declaration.keyword, declaration.name, declaration.where
@@ -118,28 +163,36 @@ class Language:
             self.meta.check(declaration.annotations, "template")
             templates = self.targets[target].types if keyword == "type" else self.targets[target].cores
             others = templates.setdefault(name, [])
-            if keyword == "type" and declaration.all("when"):
-                raise LanguageError(f"{where}: @when goes on a template of a core feature, and '{name}' is a type")
             if not declaration.all("when") and not all(each.all("when") for each in others):
                 raise LanguageError(f"{where}: {target} already has a template for '{name}'")
             others.append(declaration)
             return
         self.meta.check(declaration.annotations, keyword)
+        if declaration.generics and keyword != "type":
+            raise LanguageError(f"{where}: only a type takes type parameters")
         if keyword == "target":
             self.targets[name].target = declaration
         elif keyword == "language" and not self.name:
             self.name, self.top = name, str(declaration.all("files")[0].values[0]) if declaration.all("files") else ""
         elif keyword == "kind" and name not in self.kinds and name != VALUE:
             self.kinds.append(name)
-        elif keyword == "type" and name not in self.types:
-            categories = frozenset(str(value) for each in declaration.all("is") for value in each.values)
+        elif keyword == "type" and name not in self.types and name not in self.generic:
+            categories = [str(value) for each in declaration.all("is") for value in each.values]
             limits = [value for each in declaration.all("range") for value in each.values] or [None, None]
             mantissa = [value for each in declaration.all("mantissa") for value in each.values]
             if any(type(limit) not in (int, float, type(None)) for limit in limits) or any(
                     type(bits) is not int for bits in mantissa):
                 raise LanguageError(f"{where}: @range takes two numbers, and @mantissa a whole number")
-            self.types[name] = Type(name, categories, *limits, *mantissa)
-            self.types[name].void = bool(declaration.all("void"))
+            made = Type(name, frozenset(categories), *limits, *mantissa)
+            made.void, made.category = bool(declaration.all("void")), categories[0] if categories else None
+            counted = [str(value) for each in declaration.all("referenceCounted") for value in each.values]
+            made.generics, made.flattens = declaration.generics, bool(declaration.all("flattens"))
+            made.counted = counted[0] if counted else None
+            if declaration.all("referenceCounted") and made.counted not in made.generics:
+                raise LanguageError(f"{where}: @referenceCounted on a type names one of its type parameters")
+            if made.flattens and len(made.generics) != 1:
+                raise LanguageError(f"{where}: @flattens goes on a generic type with one type parameter")
+            (self.generic if made.generics else self.types)[name] = made
         elif keyword in ("language", "kind", "type"):
             raise LanguageError(f"{where}: '{name}' is already declared")
         else:
@@ -154,21 +207,37 @@ class Language:
             raise LanguageError(f"{where} is a @shorthand with a body, or a @core or an @implicit feature without one")
         feature.precedence = syntax.number("precedence") if syntax else None
         feature.right = syntax is not None and "right" in syntax.words()
+        feature.language = self
+        if feature.result in self.generic and feature.of:  # an expression of a generic type: `Optional<T>`
+            feature.result, feature.of = f"{feature.result}<{feature.of}>", None
         if (feature.result == TYPE) != (feature.of is not None) or (feature.of and syntax is shorthand):
             raise LanguageError(f"{where}: a feature that writes a type is a @core feature with the result `Type<T>`")
         feature.kind = VALUE
         if feature.result in self.kinds or feature.result == TYPE:
             feature.kind = feature.result
-        elif feature.result not in self.types and feature.result not in feature.generics:
+        elif not self.typed(feature.result, feature.generics):
             raise LanguageError(f"{where}: its result, {feature.result}, is no kind, type or type parameter")
-        for category in feature.generics.values():
+        for generic, category in feature.generics.items():
+            if generic in self.types or generic in self.generic:
+                raise LanguageError(f"{where}: its type parameter '{generic}' has the name of a type")
             if category is not None and category not in self.categories:
                 raise LanguageError(f"{where}: no type is {a(category)}")
+        if feature.of is not None and feature.of not in feature.generics:
+            # It writes an instance of a generic type, `Optional<T>`: each `Type` parameter writes one type argument.
+            head, written = split(feature.of)
+            if not self.typed(feature.of, feature.generics) or sorted(written) != sorted(
+                    parameter.of for parameter in feature.parameters if parameter.kind == TYPE):
+                raise LanguageError(f"{where}: `Type<{feature.of}>` is a type parameter of the feature, or a generic "
+                                    f"type of the types that its `Type` parameters write")
+            if head in self.generic:
+                self.spelled.setdefault(head, feature)
         names = [parameter.name for parameter in feature.parameters]
         for parameter in feature.parameters:
-            typed = parameter.kind in self.types or parameter.kind in feature.generics
+            if parameter.kind in self.generic and parameter.of:
+                parameter.kind, parameter.of = f"{parameter.kind}<{parameter.of}>", None
+            typed = self.typed(parameter.kind, feature.generics)
             parameter.takes = "code" if parameter.kind in self.kinds else "value" if typed else parameter.kind
-            known = parameter.of is None or parameter.of in feature.generics or parameter.of in self.types
+            known = parameter.of is None or self.typed(parameter.of, feature.generics)
             if not (typed or parameter.kind in self.kinds or parameter.kind in self.meta.kinds) or not known:
                 raise LanguageError(f"{where}: the kind of '{parameter.name}' is no kind, type or type parameter")
             self.meta.check(parameter.annotations, parameter.takes)
@@ -225,8 +294,10 @@ def load(directory: Path) -> Language:
                 names.add(declaration.name)
     if not language.name or language.top not in language.kinds:
         raise LanguageError(f"{directory.name}: a language declares `@files(Kind) language name;` and that kind")
-    # Every category: those the built-in types are in, and those of the types that programs declare.
-    language.categories = {category for type in language.types.values() for category in type.categories}
+    # Every category: those the language's types are in, and those of the types that programs declare.
+    language.categories = {category for type in [*language.types.values(), *language.generic.values()]
+                           for category in type.categories}
+    language.flattens = frozenset(name for name, type in language.generic.items() if type.flattens)
     language.categories |= {feature.generics.get(parameter.of) for feature in language.features
                             for parameter in feature.parameters
                             if parameter.kind == "TypeName" and parameter.has("declares")}
@@ -253,3 +324,17 @@ def package(source: str, file: str, meta: Meta) -> str:
 def a(word: str) -> str:
     """A word with its article, for an error message: a statement, an expression."""
     return f"an {word.lower()}" if word[0] in "AEIOUaeiou" else f"a {word.lower()}"
+
+
+def split(type: str) -> tuple[str, list[str]]:
+    """A type's name and its type arguments: `Map<K,Vector<V>>` is `Map`, with `K` and `Vector<V>`."""
+    if not type.endswith(">"):
+        return type, []
+    head, _, inside = type[:-1].partition("<")
+    found, depth, start = [], 0, 0
+    for index, character in enumerate(inside):
+        depth += (character == "<") - (character == ">")
+        if character == "," and not depth:
+            found.append(inside[start:index])
+            start = index + 1
+    return head, [*found, inside[start:]]

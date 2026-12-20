@@ -40,11 +40,11 @@ import os
 from . import jobs, loader, reader
 from .build import ENGINE
 from .lexer import lex, location
+from .loader import TYPE_NAME
 from .queries import Untracked
 from .run import BuildError, Run, describe
 from .scheduler import Job
 from .store import key
-from .symbol_table import NAME
 
 DECLARED = "package.btrd"  # the file that names a package
 
@@ -58,7 +58,7 @@ def full(visible: dict, written: str, generic: dict | None = None) -> str:
         return f"{visible[written][1]}.{written}"
     if written is None or "<" not in written:
         return written
-    return NAME.sub(lambda name: full(visible, name.group(), generic), written)
+    return TYPE_NAME.sub(lambda name: full(visible, name.group(), generic), written)
 
 
 def qualified(module: str, visible: dict, signature: dict) -> dict:
@@ -71,13 +71,18 @@ def qualified(module: str, visible: dict, signature: dict) -> dict:
             "generics": {generic[name]: category for name, category in signature["generics"]}}
 
 
-def named(shape: dict) -> set[str]:
+def named(types: list) -> set[str]:
+    """Every type that some types name: each one's own name, and those of its type arguments."""
+    return {name for each in types if each for name in TYPE_NAME.findall(each)}
+
+
+def members(shape: dict) -> set[str]:
     """The types that a type's members name."""
-    found = {field[0] for field in shape["fields"].values()}
+    found = [field[0] for field in shape["fields"].values()]
     for overloads in shape["functions"].values():
         for each in overloads:
-            found.update([*each["parameters"], each["result"]])
-    return found
+            found += [*each["parameters"], each["result"]]
+    return named(found)
 
 
 class Stages(Run):
@@ -247,15 +252,15 @@ class Stages(Run):
         # Every type the declaration can reach: the ones it names, the ones in the signatures of the
         # functions it calls, and the ones that the members of all those name in turn.
         shapes, seen = {}, set()
-        wanted = {*type_names.values(), *types, *(each for found in functions.values() for one in found
-                                                  for each in [*one["parameters"], one["result"]])}
+        wanted = named([*type_names.values(), *types, *(each for found in functions.values() for one in found
+                                                        for each in [*one["parameters"], one["result"]])])
         while wanted:
             seen |= wanted
             asked = sorted(each for each in wanted if each.rpartition(".")[0] in table["names"])
             found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2])
                            for each in asked]
             shapes.update((each, shape) for each, shape in zip(asked, found) if shape)
-            wanted = {each for shape in found if shape for each in named(shape)} - seen
+            wanted = {each for shape in found if shape for each in members(shape)} - seen
         own = {"module": module, "name": label, "n": n, "parameters": interface["parameters"],
                "result": interface.get("result"), "generics": interface["generics"], "types": list(types)}
         owner = declaration["owner"] and full(visible, declaration["owner"])
@@ -370,7 +375,7 @@ class Stages(Run):
         if module is None or found:
             return found
         [scope] = yield [("scope", path)]
-        for line, column, name in scope["missing"]:
+        for line, column, name in scope["unknown"]:
             found.append([file, line, column, "E0112", f"there's no module '{name}'"])
         made = yield [("check", path, each["label"], each["n"]) for each in parsed["declarations"]]
         errors, entries = [], 0  # each error with its token, counted from the start of the file

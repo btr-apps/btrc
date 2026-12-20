@@ -16,14 +16,11 @@ uses from other declarations.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 
-from .loader import SEVERAL, TYPE, Language, Type
+from .loader import SEVERAL, TYPE, TYPE_NAME, Language, Type, a, split
 from .reader import Feature
 from .parser import LEAF, MANY, MEMBER, NODE
-
-NAME = re.compile(r"[\w.$]+")  # one name in a type, as the compiler writes types: `Hello.Geometry.Point`
 
 
 class Expansion:
@@ -91,7 +88,62 @@ class TypeParameter(Type):
         super().__init__(name, shared | {category}, max(type.lowest for type in types) if numbers else None,
                          min(type.highest for type in types) if numbers else None,
                          min(type.mantissa for type in types) if floating else None)
-        self.described = f"every type {name} can be"
+        self.word = name.rpartition(".")[2]
+        self.described = f"every type {self.word} can be"
+
+
+class Types(dict):
+    """The types a declaration can name, by name: the language's, and those of the program that
+    the declaration can reach. An instance of a generic type, as `Optional<i64>` is of
+    `Optional<T>`, is made when it is first asked for. LookupError says why a name is no type."""
+
+    def __init__(self, language: Language, shapes: dict):
+        super().__init__(language.types)
+        self.language, self.generic = language, language.generic
+        for name, shape in shapes.items():
+            self[name] = UserType(name, shape)
+
+    def __missing__(self, name: str | None) -> Type:
+        found = self.instance(name)
+        if isinstance(found, str):
+            raise LookupError(found)
+        return found
+
+    def instance(self, name: str | None) -> Type | str:
+        """The instance of a generic type that a name is, or else why the name is no type."""
+        head, arguments = split(name or "")
+        generic, word = self.generic.get(head), head.rpartition(".")[2]
+        if generic is None:
+            return f"'{word}' isn't a generic type" if dict.__contains__(self, head) else f"unknown type '{word}'"
+        if len(arguments) != len(generic.generics):
+            return (f"'{word}' takes {len(generic.generics)} type argument{'s' * (len(generic.generics) != 1)}, "
+                    f"not {len(arguments)}")
+        for category, each in zip(generic.generics.values(), arguments):
+            argument, spelled, inner = self.get(each), self.language.spell(name), self.language.spell(each)
+            if argument is None:
+                return self.instance(each)
+            if argument.void:
+                return f"'{spelled}' is no type: {inner} has no values"
+            if category is not None and category not in argument.categories:
+                return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
+        made = self[name] = Type(name, generic.categories)
+        made.category, made.instance_of = generic.category, head
+        made.arguments = dict(zip(generic.generics, arguments))
+        made.word = made.described = self.language.spell(name)
+        made.reference_counted = generic.counted is not None and self[made.arguments[generic.counted]].reference_counted
+        return made
+
+    def get(self, name: str | None, default: Type | None = None) -> Type | None:
+        found = dict.get(self, name, default)
+        if found is None and name is not None and "<" in name:
+            try:
+                return self[name]
+            except LookupError:
+                return default
+        return found
+
+    def __contains__(self, name: str | None) -> bool:
+        return self.get(name) is not None
 
 
 class SymbolTable:
@@ -104,16 +156,16 @@ class SymbolTable:
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {name: Local(name, found["type"], True, True, found["module"])
                           for name, found in job["variables"].items()}
-        self.types: dict[str, Type] = {**language.types, **{name: UserType(name, shape)
-                                                            for name, shape in job["types"].items()}}
+        self.types = Types(language, job["types"])
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
-        # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all of them.
+        # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all
+        # of them, which has the function's name before its own, as a module's type has its module's.
         own = job["own"]
         for (name, category), type in zip(own["generics"], own["types"] or [None] * len(own["generics"])):
-            self.type_names[name] = type or name
+            self.type_names[name] = type or f"{own['module']}.{own['name']}.{name}"
             if type is None:
-                self.types[name] = TypeParameter(name, category, [each for each in language.types.values()
-                                                                  if category in each.categories])
+                types = [each for each in language.types.values() if category in each.categories]
+                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], category, types)
 
     def open(self) -> None:
         self.scopes.append({})
@@ -163,7 +215,8 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
         found[feature.parameters[index].of] = (
             ",".join(written(language, each, leaf, context) for each in child[1]) if child[0] == MANY
             else written(language, child, leaf, context))
-    return found.get(feature.of) or NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of)
+    return found.get(feature.of) or language.flat(
+        TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
 
 
 def with_body(language: Language, node: list) -> list | None:

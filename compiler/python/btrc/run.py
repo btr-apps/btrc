@@ -255,11 +255,11 @@ class Run:
                 visible.append(table["names"][name])
             else:
                 missing.append([line, column, name])
-        return {"visible": [other for other in dict.fromkeys(visible) if other != path], "missing": missing}
+        return {"visible": [other for other in dict.fromkeys(visible) if other != path], "unknown": missing}
 
     def healthy(self, path: str):
         [scope] = yield [("scope", path)]
-        if scope["missing"]:
+        if scope["unknown"]:
             return False
         parsed = yield [("parsed ok", other) for other in [path, *scope["visible"]]]
         return all(parsed)

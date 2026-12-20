@@ -7,6 +7,11 @@
 //!     keyword name;                                   a declaration
 //!     Result name<T : category>(Kind parameter, ...)  a feature, ending in `;` or in `{ a body }`
 //!
+//! `type name<T>;` declares a generic type, with its type parameters: `Optional<T>`. It is no type
+//! by itself. `Optional<i64>` is one: an instance of it, with `i64` as its type argument. A
+//! feature's signature can name `Optional<T>` with its own type parameter T wherever it can name a
+//! type. `T : category` allows only the types in that category as the type argument.
+//!
 //! A language's files declare one `language`, its `kind`s and `type`s, and its features. A target's
 //! file declares the `target`, and then a template for each of the language's types and core
 //! features: `type name;` and `core name;` in a target's file each carry the target's code for that
@@ -22,7 +27,8 @@
 //! the language: it must appear as written, and no name in a program can be a keyword.
 //!
 //! A parameter's kind says what a program writes for it. For a kind of code, such as `Statement`,
-//! it is code of that kind. For a type or a type parameter, it is an expression of that type. For
+//! it is code of that kind. For a type or a type parameter, it is an expression of that type, and
+//! so it is for a generic type: an expression that fits `Optional<T>` gives T its type. For
 //! each kind at the end of this file, it is what that kind says: for most, one name or number. A
 //! feature's result is the kind of code it is, or the type of the expression it is. `Expression`
 //! is the kind of all code that has a type.
@@ -132,9 +138,15 @@ annotation entry;
 
 /// The type this feature declares is reference counted. Its values are objects: each has a count
 /// of the references to it, the compiler retains and releases as references are made and dropped,
-/// and the object is destroyed when its count reaches zero.
-@on(feature)
+/// and the object is destroyed when its count reaches zero. On a generic type, with one of its
+/// type parameters: an instance is reference counted where that type argument is.
+@on(feature, type) @takes(0, 1)
 annotation referenceCounted;
+
+/// On a generic type with one type parameter: an instance of an instance is that instance, so
+/// `Optional<Optional<T>>` is `Optional<T>`.
+@on(type)
+annotation flattens;
 
 /// The function this feature declares is the constructor of the type it is a member of, and has
 /// the type's name. A call of it allocates a new object, runs the function on it and returns the
@@ -183,7 +195,9 @@ annotation assignable;
 
 /// The feature stores the value of this parameter in a variable or a field, so the value outlives
 /// the feature. A reference-counted object stored this way has one more reference: the compiler
-/// retains it.
+/// retains it. A feature that is an expression keeps the reference in its own value, which then
+/// has it as a new object has its one: in `flag ? a : Counter(1)` the conditional retains `a`,
+/// and what takes the conditional's value doesn't retain it again.
 @on(value)
 annotation retains;
 
@@ -273,7 +287,8 @@ annotation header;
 
 /// The target's code for a type or a core feature. The text is a template: {parameter} is what the
 /// program wrote for a parameter, {T} the type of a type parameter, and {T.name} that type's
-/// template named `name`. {parameter:separator} writes a repeating parameter with that text
+/// template named `name`. A type made of type parameters goes there too: {Optional<T>}.
+/// {parameter:separator} writes a repeating parameter with that text
 /// between its items, {parameter+:prefix} with it before each one, {parameter:separator|empty}
 /// writes `empty` when there are none, and {{ and }} are braces. The code generator adds the
 /// parentheses an expression needs where it is written, and keeps a parameter's lines at the
@@ -289,6 +304,12 @@ annotation header;
 /// lower an object's reference count, and `temporary`, `storeTemporary` and `releaseTemporary`
 /// keep a new object alive until its statement ends: there {value} is the object, and {n} tells
 /// one statement's temporaries apart.
+///
+/// The template of a generic type is filled once for each instance of it. {T} is the type
+/// argument for its type parameter T, and {name} a name for the instance, which no other type
+/// has. An instance that is reference counted has `retain`, `release` and the rest as well. Where
+/// the template is one type parameter and nothing else, as {T} is, the instance is written as
+/// that type argument is, in every way that it has no template of its own for.
 @on(template) @takes(1) @named(any)
 annotation emit;
 
@@ -296,10 +317,11 @@ annotation emit;
 @on(template) @takes(1, any)
 annotation include;
 
-/// This template of a core feature is for some types: it is used where the type of a type
-/// parameter is one of the types or in one of the categories named after it, as in
-/// `@when(T, floating)`. With more than one @when, where each of them holds. Of two that hold, the
-/// first in the file is used. One template of the feature has no @when, and is for the rest.
+/// This template of a core feature, or of a generic type, is for some types: it is used
+/// where the type of a type parameter is one of the types or in one of the categories named after
+/// it, as in `@when(T, floating)`, or with `referenceCounted`, where that type is reference
+/// counted. With more than one @when, where each of them holds. Of two that hold, the first in
+/// the file is used. One template of the feature has no @when, and is for the rest.
 @on(template) @takes(2, any)
 annotation when;
 
@@ -319,7 +341,10 @@ kind TypeName;
 /// A type, as a program writes it. `Type<T>` is the type T. A program writes one with the
 /// language's features whose result is `Type<...>`: each is a pattern for the type inside the
 /// angle brackets, made from the types its own parameters write. The plainest one writes a type
-/// by its name: `@core("name") Type<T> typeName<T>(TypeName<T> name)`.
+/// by its name: `@core("name") Type<T> typeName<T>(TypeName<T> name)`. One that writes an instance
+/// of a generic type has a `Type` parameter for each type argument:
+/// `@core("type?") Type<Optional<T>> optionalType<T>(Type<T> type)`. A message writes such a type
+/// by that pattern, so an `Optional<i64>` is an `i64?` there.
 kind Type;
 
 /// The name of a variable. `Variable<T>` has type T. With @declares it is a new one.

@@ -27,6 +27,11 @@ class LanguageFiles(Case):
     HALVE = '\n@core("halve a", precedence = 14)\nT halve<T : number>(T a);\n'
     HALVE_C = ('\n@when(T, floating) @emit("{a} * 0.5{T.suffix}")\ncore halve;\n', '\n@emit("({T})({a} >> 1)")\ncore halve;\n')
     COUNT = ("\ni32 count(bool value);\n", '\n@emit("(int32_t){value}")\ncore count;\n')
+    PAIR = ('\n/// Two values of one type.\ntype Pair<T>;\n\n@core("pair of type", precedence = 1)\n'
+            'Type<Pair<T>> pairType<T>(Type<T> type);\n\n@core("pair(first, second)")\nPair<T> pairOf<T>(T first, T second);\n'
+            '\n@core("first pair", precedence = 14)\nT firstOf<T>(Pair<T> pair);\n')
+    PAIR_C = ('\n@emit("{name}", layouts = "typedef struct {name} {{\\n\\t{T} first;\\n\\t{T} second;\\n}} {name};")\n'
+              'type Pair;\n', '\n@emit("({Pair<T>}){{ {first}, {second} }}")\ncore pairOf;\n\n@emit("{pair}.first")\ncore firstOf;\n')
 
     def language(self, language: str = "", target: str = "", corpus: str = "Hello") -> Workspace:
         """A workspace whose own copy of the language has `language` added to btrc.btrd, on line
@@ -76,6 +81,57 @@ class LanguageFiles(Case):
         self.refused(refused, '\n@shorthand("the type")\nType<T> the<T>(Type<T> type) {\n\ttype\n}\n')
         self.refused(refused, '\n@core("the type")\nType the<T>(Type<T> type);\n')
         self.refused(refused, '\n@core("the type")\nbool<T> the<T>(Type<T> type);\n')
+
+    def test_a_generic_type_is_a_type_for_each_type_argument(self):
+        # `Pair<T>` is a type for each T, written `pair of T`. A feature that takes a `Pair<T>` gives T its type.
+        workspace = self.prints(["3", "5", "true", "3"], "pair of i32 p = pair(3, 4);", "Console.print(first p);",
+                                "pair of i64 q = pair(5, 6);", "Console.print(first q);", "pair of i64? r = pair(7, null);",
+                                "Console.print(first r != null);", "var s = pair(p, p);", "Console.print(first first s);",
+                                language=self.PAIR, target="".join(self.PAIR_C))
+        # The target's template is filled for each instance, once in a file, after its type arguments.
+        c = workspace.c("Hello.Program")
+        made = ["Pair__1__i32__0", "Pair__1__i64__0", "Optional__1__i64__0", "Pair__1__Optional__1__i64__0",
+                "Pair__1__Pair__1__i32__0"]
+        self.assertEqual([line.split()[2] for line in c.splitlines() if line.startswith("typedef struct ")], made)
+        self.assertIn("\tPair__1__Pair__1__i32__0 s = (Pair__1__Pair__1__i32__0){ p, p };\n", c)
+        for expected, line in (("18: error E0103: expected pair of i32, found a number", "pair of i32 p = 3;"),
+                               ("18: error E0106: no 'pair' takes (a number, bool)", "pair of i32 p = pair(3, true);"),
+                               ("10: error E0103: expected i32, found pair of T", "i32 x = pair(3, 4);"),
+                               ("16: error E0103: expected pair of i32, found a number", "i32 x = first 3;"),
+                               ("2: error E0102: 'pair of void' is no type: void has no values", "pair of void p = 3;")):
+            workspace.main(line)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:2:{expected}"])
+        # A type parameter of a generic type can ask for a category, as a feature's can.
+        workspace = self.language(self.PAIR.replace("Pair<T>;", "Pair<T : number>;"), "".join(self.PAIR_C))
+        workspace.main("pair of bool p = pair(true, false);")
+        self.assertEqual(workspace.build().diagnostics,
+                         ["Program.btrc:2:2: error E0102: 'pair of bool' is no type: it takes a number, not bool"])
+
+    def test_a_wrong_generic_type_is_refused(self):
+        for expected, language in (
+                ("only a type takes type parameters", "\nkind Thing<T>;\n"),
+                ("@flattens goes on a generic type with one type parameter", "\n@flattens\ntype Two<A, B>;\n"),
+                ("@referenceCounted on a type names one of its type parameters", "\n@referenceCounted(U)\ntype One<T>;\n"),
+                ("@referenceCounted on a type names one of its type parameters", "\n@referenceCounted\ntype Plain;\n"),
+                ("'Optional' is already declared", "\ntype Optional<T>;\n"),
+                ("'odd': its type parameter 'i32' has the name of a type",
+                 '\n@core("odd a", precedence = 14)\nbool odd<i32>(i32 a);\n'),
+                ("'pairs': `Type<Optional<i32>>` is a type parameter of the feature, or a generic type of the types "
+                 "that its `Type` parameters write", '\n@core("pairs")\nType<Optional<i32>> pairs();\n'),
+                ("'twice': its result, Optional<T,T>, is no kind, type or type parameter",
+                 '\n@core("twice a", precedence = 14)\nOptional<T, T> twice<T>(T a);\n'),
+                ("'bare': the kind of 'a' is no kind, type or type parameter",
+                 '\n@core("bare a", precedence = 14)\nbool bare(Optional a);\n')):
+            with self.subTest(language):
+                self.refused(f"btrc.btrd:{ADDED}: {expected}", language)
+        template, cores = self.PAIR_C
+        self.refused(f"c.btrd:{TARGET}: c has no template for 'Pair'", self.PAIR)
+        self.refused(f"c.btrd:{ADDED_C + 3}: 'pairOf' has no parameter or type parameter 'Foo<T>'", self.PAIR,
+                     template + cores.replace("{Pair<T>}", "{Foo<T>}"))
+        self.refused(f"c.btrd:{ADDED_C}: every template of 'Pair' has a @when, and one must be for the rest", self.PAIR,
+                     "\n@when(T, number)" + template[1:] + cores)
+        self.refused(f"c.btrd:{ADDED_C}: @when names a type parameter of 'Pair', then types and categories", self.PAIR,
+                     "\n@when(U, number)" + template[1:] + template + cores)
 
     def test_a_statement_can_start_with_a_symbol(self):
         raised = ('\n@shorthand("++ variable;")\nStatement raise<T : integer>(@assignable T variable) {\n'
@@ -128,8 +184,14 @@ class LanguageFiles(Case):
         for wrong in ("S, floating", "T, half"):
             self.refused(f"c.btrd:{ADDED_C}: @when names a type parameter of 'halve', then types and categories",
                          self.HALVE, self.HALVE_C[0].replace("T, floating", wrong) + self.HALVE_C[1])
-        self.refused(f"c.btrd:{ADDED_C}: @when goes on a template of a core feature, and 'i32' is a type",
-                     target='\n@when(T, floating) @emit("int")\ntype i32;\n')
+        self.refused(f"c.btrd:{ADDED_C}: @when goes on a template of a core feature or of a generic type, and 'i32' "
+                     "is neither", target='\n@when(T, floating) @emit("int")\ntype i32;\n')
+        # `referenceCounted` there is for the types whose values are reference counted: an object, or an optional one.
+        counted = '\n@when(T, referenceCounted) @emit("true")\ncore counted;\n\n@emit("false")\ncore counted;\n'
+        self.prints(["true", "false", "true", "false", "1"], "Counter c = Counter(1);", "i32 n = 1;", "Counter? o = c;",
+                    "i32? m = n;", "Console.print(counted c);", "Console.print(counted n);", "Console.print(counted o);",
+                    "Console.print(counted m);", language='\n@core("counted a", precedence = 14)\nbool counted<T>(T a);\n',
+                    target=counted, before=COUNTERS, corpus="Objects")
 
     def test_a_template_can_put_a_helper_function_in_the_file_once(self):
         helper = "static inline int32_t atLeastZero(int32_t a) {{\\n\\treturn a < 0 ? 0 : a;\\n}}"

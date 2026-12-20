@@ -17,7 +17,7 @@
 	"bool", "true", "false", "stdin", "stdout", "stderr", "errno", "_.*", "[A-Z][A-Z0-9_]*", "PRI.*", "SCN.*")
 @separator("__")
 @probe("int main(void) {\n\treturn 0;\n}\n")
-@binary("->", precedence = 1, family = "member")
+@binary("->", ".", precedence = 1, family = "member")
 @binary("*", "/", "%", precedence = 3, family = "arithmetic")
 @binary("+", "-", precedence = 4, family = "arithmetic")
 @binary("<<", ">>", precedence = 5, family = "shift")
@@ -93,6 +93,16 @@ type f64;
 @emit("void")
 type void;
 
+// An optional reference is the reference itself, and C's null pointer is the missing one. It is
+// retained and released as the reference is, and both do nothing to the missing one.
+@when(T, object) @emit("{T}")
+type Optional;
+
+// Any other optional is a struct of the value and whether it is there.
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} value;\n\tbool present;\n}} {name};")
+@include("stdbool.h")
+type Optional;
+
 // Declarations.
 
 @emit("")
@@ -125,7 +135,7 @@ core constant;
 // `layouts` and `declarations` are what a class puts in those sections of a file; `type` is how the
 // class is written where a type goes; the rest allocate, retain, release and destroy its objects.
 
-@emit("{name} *{name}__new(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\tmade->references__ = 1;\n\t{members.start:\n}\n\treturn made;\n}}\n\n{name} *{name}__retain({name} *object) {{\n\tobject->references__ = object->references__ + 1;\n\treturn object;\n}}\n\nvoid {name}__release({name} *object) {{\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\t{members.ending:\n}\n\t{members.last:\n}\n\tfree(object);\n}}\n\n{name} *{name}__store({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{name}__release(old);\n\treturn object;\n}}",
+@emit("{name} *{name}__new(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\tmade->references__ = 1;\n\t{members.start:\n}\n\treturn made;\n}}\n\n{name} *{name}__retain({name} *object) {{\n\tif (object != NULL) {{\n\t\tobject->references__ = object->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release({name} *object) {{\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\t{members.ending:\n}\n\t{members.last:\n}\n\tfree(object);\n}}\n\n{name} *{name}__store({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{name}__release(old);\n\treturn object;\n}}",
 	types = "typedef struct {name} {name};",
 	layouts = "struct {name} {{\n\tint64_t references__;\n\t{members:\n}\n}};",
 	declarations = "{name} *{name}__new(void);\n{name} *{name}__retain({name} *object);\nvoid {name}__release({name} *object);\n{name} *{name}__store({name} **target, {name} *object);",
@@ -141,6 +151,10 @@ core publicMember;
 
 @emit("{member}")
 core privateMember;
+
+@when(T, referenceCounted)
+@emit("{type} {name};", start = "made->{name} = {value};", last = "{T.drop}(object->{name});")
+core field;
 
 @emit("{type} {name};", start = "made->{name} = {value};")
 core field;
@@ -246,6 +260,18 @@ core narrow;
 @emit("btrc__to__{To}({value})",
 	helpers = "static inline {To} btrc__to__{To}(double value) {{\n\tif (value != value) {{\n\t\treturn 0;\n\t}}\n\tif (value <= (double){To.min}) {{\n\t\treturn {To.min};\n\t}}\n\tif (value >= (double){To.max}) {{\n\t\treturn {To.max};\n\t}}\n\treturn ({To})value;\n}}")
 core narrow;
+
+@when(T, object) @emit("NULL") @include("stddef.h")
+core missing;
+
+@emit("({Optional<T>}){{ .present = false }}") @include("stdbool.h")
+core missing;
+
+@when(T, object) @emit("{value}")
+core present;
+
+@emit("({Optional<T>}){{ .value = {value}, .present = true }}") @include("stdbool.h")
+core present;
 
 @emit("true") @include("stdbool.h")
 core true;
@@ -360,6 +386,12 @@ core notEqual;
 @emit("{a} != {b}")
 core notEqualBool;
 
+@when(T, object) @emit("{value} != NULL") @include("stddef.h")
+core isPresent;
+
+@emit("{value}.present")
+core isPresent;
+
 @emit("{a} && {b}")
 core and;
 
@@ -369,8 +401,8 @@ core or;
 @emit("{condition} ? {then} : {otherwise}")
 core conditional;
 
-@emit("{left} = {value}")
+@when(T, referenceCounted) @emit("{T.store}(&{left}, {value})")
 core assign;
 
-@emit("{T.store}(&{left}, {value})")
-core assignObject;
+@emit("{left} = {value}")
+core assign;

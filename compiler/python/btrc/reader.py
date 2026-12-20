@@ -73,16 +73,19 @@ class Feature:
         self.label = ""  # its name in an error message: the keywords its pattern starts with, or its first symbol
         self.pattern = -1  # the number of its pattern, which its overloads share
         self.tree: list | None = None  # a shorthand's body, once parsed
+        self.language = None  # the Language it is a feature of, once that is loaded
         # `annotation(name)` is its first annotation of that name, or None.
         self.annotation = {annotation.name: annotation for annotation in reversed(annotations)}.get
 
 
 class Declaration:
     """`keyword name;` with its annotations: a language, a kind, a type, a target, an annotation or
-    a package."""
+    a package. A generic type is `type name<T>;`, with its type parameters."""
 
-    def __init__(self, keyword: str, name: str, annotations: list[Annotation], where: str):
+    def __init__(self, keyword: str, name: str, annotations: list[Annotation], where: str,
+                 generics: dict[str, str | None] | None = None):
         self.keyword, self.name, self.annotations, self.where = keyword, name, annotations, where
+        self.generics = generics or {}
 
     def all(self, name: str) -> list[Annotation]:
         return [annotation for annotation in self.annotations if annotation.name == name]
@@ -126,8 +129,19 @@ class Reader:
         while self.tokens.kinds[self.position] != END:
             where, annotations = self.where(), self.annotations()
             (first, of), name = self.kind("a declaration"), self.take(NAME, "a name")
-            found.append(Declaration(first, name, annotations, where) if self.skip(";")
-                         else self.feature(first, of, name, annotations, where))
+            generics = self.generics()
+            found.append(Declaration(first, name, annotations, where, generics) if self.skip(";")
+                         else self.feature(first, of, name, generics, annotations, where))
+        return found
+
+    def generics(self) -> dict[str, str | None]:
+        """Type parameters, if they are next: `<T, U : category>`."""
+        found = {}
+        if self.skip("<"):
+            while not found or self.skip(","):
+                generic = self.take(NAME, "a type parameter")
+                found[generic] = self.take(NAME, "a category") if self.skip(":") else None
+            self.expect(">")
         return found
 
     def kind(self, expected: str) -> tuple[str, str | None]:
@@ -169,13 +183,9 @@ class Reader:
         text = self.take(kind, "")
         return unescape(text) if kind == STRING else number(text) if kind == NUMBER else Bare(text)
 
-    def feature(self, result: str, of: str | None, name: str, annotations: list[Annotation], where: str) -> Feature:
-        generics, parameters, body = {}, [], None
-        if self.skip("<"):
-            while not generics or self.skip(","):
-                generic = self.take(NAME, "a type parameter")
-                generics[generic] = self.take(NAME, "a category") if self.skip(":") else None
-            self.expect(">")
+    def feature(self, result: str, of: str | None, name: str, generics: dict, annotations: list[Annotation],
+                where: str) -> Feature:
+        parameters, body = [], None
         self.expect("(")
         while not self.skip(")"):
             own, (kind, inside) = self.annotations(), self.kind("a parameter's kind")

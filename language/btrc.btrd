@@ -78,9 +78,17 @@ type f64;
 @void
 type void;
 
+/// A value of type T, or no value: a `T?`. Every other type always has a value.
+@is(optional) @referenceCounted(T) @flattens
+type Optional<T>;
+
 /// A type by its name.
 @core("name")
 Type<T> typeName<T>(TypeName<T> name);
+
+/// An optional type: an `i64?` is an `i64`, or no value.
+@core("type?", precedence = 1)
+Type<Optional<T>> optionalType<T>(Type<T> type);
 
 // Declarations.
 
@@ -139,9 +147,9 @@ Member publicMember(Member member);
 @core("private member")
 Member privateMember(Member member);
 
-/// A field of a value type. `value` is its initial value in every new object.
+/// A field. `value` is its initial value in every new object.
 @core("type name = value;")
-Member field<T : value>(Type<T> type, @declares Field<T> name, T value);
+Member field<T>(Type<T> type, @declares Field<T> name, @retains T value);
 
 /// A field that refers to an object. The constructor must set it.
 @core("type name;")
@@ -248,6 +256,14 @@ u8 characterLiteral(Character character);
 /// type checker adds it wherever every value of the one type is exactly a value of the other.
 @implicit(lossless)
 To widen<From : number, To : number>(From value);
+
+/// No value, where an optional is expected.
+@core("null")
+Optional<T> missing<T>();
+
+/// A value where an optional is expected is an optional that has that value.
+@implicit
+Optional<T> present<T>(@retains T value);
 
 @core("true")
 bool true();
@@ -374,6 +390,10 @@ bool notEqual<T : number>(T a, T b);
 @core("a != b", precedence = 6)
 bool notEqualBool(bool a, bool b);
 
+/// Whether an optional has a value.
+@core("value != null", precedence = 6)
+bool isPresent<T>(Optional<T> value);
+
 /// The right side runs only when the left one is true.
 @core("a && b", precedence = 5)
 bool and(bool a, bool b);
@@ -385,18 +405,21 @@ bool or(bool a, bool b);
 /// One of two values: `then` when the condition is true, and `otherwise` when it isn't. Only that
 /// one runs.
 @core("condition ? then : otherwise", precedence = 3, right)
-T conditional<T>(bool condition, T then, T otherwise);
+T conditional<T>(bool condition, @retains T then, @retains T otherwise);
 
-/// Assignment to a variable or a field. It binds loosest and has no value, so `if (a = b)` is an error.
-@core("left = value", precedence = 1)
-void assign<T : value>(@assignable T left, @retains T value);
-
-/// Assignment of an object: the variable or field refers to the new object, and the one it referred to
+/// Assignment to a variable or a field. It binds loosest and has no value, so `if (a = b)` is an
+/// error. A variable or a field that referred to an object refers to the new one, and the old one
 /// is released.
 @core("left = value", precedence = 1)
-void assignObject<T : object>(@assignable T left, @retains T value);
+void assign<T>(@assignable T left, @retains T value);
 
 // Shorthands: each has a body written in the features above, and lowering replaces each use with it.
+
+/// Whether an optional has no value.
+@shorthand("value == null", precedence = 6)
+bool isMissing<T>(Optional<T> value) {
+	!(value != null)
+}
 
 /// Compound assignment: `total += 5` is `total = total + 5`. Each operator below has one.
 @shorthand("left += value", precedence = 1)

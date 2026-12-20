@@ -372,16 +372,17 @@ class Generics(Case):
                                 "Console.print(largest(big, 5, 4));", **self.geometry())
         instances = (workspace.package / "build" / "c" / "instances" / "Hello.Geometry.c").read_text()
         definitions = [line for line in instances.splitlines() if line.endswith("{") and not line.startswith("\t")]
-        self.assertEqual(definitions, ["int32_t Hello__Geometry__larger__i32(int32_t a, int32_t b) {",
-                                       "int64_t Hello__Geometry__larger__i64(int64_t a, int64_t b) {",
-                                       "int64_t Hello__Geometry__largest__i64(int64_t a, int64_t b, int64_t c) {"])
+        # An instance has its types in its name: how many there are, then each one.
+        self.assertEqual(definitions, ["int32_t Hello__Geometry__larger__1__i32__0(int32_t a, int32_t b) {",
+                                       "int64_t Hello__Geometry__larger__1__i64__0(int64_t a, int64_t b) {",
+                                       "int64_t Hello__Geometry__largest__1__i64__0(int64_t a, int64_t b, int64_t c) {"])
         self.assertNotIn("larger", workspace.c("Hello.Geometry"))
 
     def test_an_instance_that_two_modules_use_is_generated_once(self):
         other = "import Hello.Geometry;\n\npublic i32 atLeastOne(i32 x) {\n\treturn larger(x, 1);\n}\n"
         workspace = self.prints(["7"], *self.START, "Console.print(larger(small, 7));", Other=other, **self.geometry())
         instances = (workspace.package / "build" / "c" / "instances" / "Hello.Geometry.c").read_text()
-        self.assertEqual(instances.count("Hello__Geometry__larger__i32(int32_t a, int32_t b) {"), 1)
+        self.assertEqual(instances.count("Hello__Geometry__larger__1__i32__0(int32_t a, int32_t b) {"), 1)
 
     def test_a_new_instance_checks_only_that_instance(self):
         workspace = Workspace(self)
@@ -421,8 +422,8 @@ class Generics(Case):
         workspace = self.prints(["3000000000", "3000000000", "3"], *self.START, "Console.print(larger(small, big));",
                                 "Console.print(larger(big, small));", "u8 byte = 2;",
                                 "Console.print(larger(byte, small));", **self.geometry())
-        self.assertIn("Hello__Geometry__larger__i64((int64_t)small, big)", workspace.c("Hello.Program"))
-        self.assertIn("Hello__Geometry__larger__i32((int32_t)byte, small)", workspace.c("Hello.Program"))
+        self.assertIn("Hello__Geometry__larger__1__i64__0((int64_t)small, big)", workspace.c("Hello.Program"))
+        self.assertIn("Hello__Geometry__larger__1__i32__0((int32_t)byte, small)", workspace.c("Hello.Program"))
         self.reports("Geometry.btrc:17:19: error E0102: unknown category 'shape'", "Console.print(true);",
                      **self.geometry("\npublic T same<T : shape>(T a) {\n\treturn a;\n}\n"))
 
@@ -487,9 +488,9 @@ class Classes(Case):
         ("Program.btrc", PRINT, "\tConsole.print(Counter.step);",
          "Program.btrc:19:16: error E0101: 'Counter' is a type, not a variable"),
         ("Program.btrc", PRINT, "\tcounter = 5;",
-         "Program.btrc:19:10: error E0106: no '=' takes (Objects.Counters.Counter, a number)"),
+         "Program.btrc:19:10: error E0106: no '=' takes (Counter, a number)"),
         ("Program.btrc", PRINT, "\tConsole.print(counter == counter);",
-         "Program.btrc:19:24: error E0106: no '==' takes (Objects.Counters.Counter, Objects.Counters.Counter)"),
+         "Program.btrc:19:24: error E0106: no '==' takes (Counter, Counter)"),
         ("Counters.btrc", ADD, "\tpublic void reset(Counter other) {\n\t\tother = Counter(0);\n\t}\n\n" + ADD,
          "Counters.btrc:17:3: error E0108: 'other' borrows its object from the caller, so it can't be assigned; "
          "copy it into a variable first"),
@@ -502,7 +503,7 @@ class Classes(Case):
         ("Counters.btrc", SET, SET + "\t\treturn;\n",
          "Counters.btrc:41:3: error E0116: the constructor returns before it sets 'right'"),
         ("Counters.btrc", "\tpublic Counter right;", "\tpublic Counter right = 5;",
-         "Counters.btrc:36:9: error E0103: expected a value, found Objects.Counters.Counter"),
+         "Counters.btrc:36:25: error E0103: expected Counter, found a number"),
         ("Counters.btrc", "\tpublic Counter right;", "\tpublic Counter right;\n\tpublic i32 right;",
          "Counters.btrc:37:13: error E0111: 'right' is already declared in 'Pair'"),
         ("Counters.btrc", "\tpublic i32 step = 1;", "\tpublic i32 step = 3000000000;",
@@ -527,10 +528,17 @@ class Classes(Case):
         self.prints(["0", "1", "2", "3", "4"], "i32 n = 0;", "while (Counter(n).value() < 2) {", "\tn++;", "}", "do {",
                     "\tn++;", "} while (Counter(n).value() < 4);", before=COUNTERS, corpus="Objects")
 
+    def test_a_new_object_in_parentheses_lives_as_long_as_its_variable(self):
+        self.prints(["1", "2", "1"], "Counter c = (Counter(1));", "Console.print(c.value());", "i32 two = 2;",
+                    "Console.print(two);", before=COUNTERS, corpus="Objects")
+
     def test_a_conditional_of_objects_gives_one_of_them(self):
-        self.prints(["10", "9", "2", "1"], "Counter a = Counter(1);", "Counter b = Counter(2);",
-                    "Counter c = a.value() > 0 ? a : b;", "Counter d = a.value() > 5 ? a : Counter(9);",
-                    "Console.print(c.value() + d.value());", before=COUNTERS, corpus="Objects")
+        workspace = self.prints(["10", "9", "2", "1"], "Counter a = Counter(1);", "Counter b = Counter(2);",
+                                "Counter c = a.value() > 0 ? a : b;", "Counter d = a.value() > 5 ? a : Counter(9);",
+                                "Console.print(c.value() + d.value());", before=COUNTERS, corpus="Objects")
+        # The conditional retains the one that a variable has already, and the new one has its one reference.
+        self.assertIn(" ? Objects__Counters__Counter__retain(a) : Objects__Counters__Counter__Counter(9);\n",
+                      workspace.c("Objects.Program"))
 
     def test_an_error_in_a_class_says_where_and_what(self):
         workspace = self.workspace("Objects")
@@ -541,6 +549,73 @@ class Classes(Case):
                     workspace.write(each, text)
                 workspace.edit(name, old, new)
                 self.assertEqual(workspace.build().diagnostics, [expected])
+
+
+class Optionals(Case):
+    """A `T?` is a T or no value. Every other type always has a value."""
+
+    PICKS = ("public i64? pick(bool yes) {\n\tif (yes) {\n\t\treturn 4;\n\t}\n\treturn null;\n}\n\n"
+             "public bool has(i64? value) {\n\treturn value != null;\n}\n\n"
+             "public class Holder {\n\tpublic i64? count = 3;\n}\n")
+    SLOT = "class Slot {\n\tpublic Counter? item = null;\n}\n\nbool full(Counter? item) {\n\treturn item != null;\n}\n\n"
+
+    def test_an_optional_has_a_value_or_none(self):
+        workspace = self.prints(["true", "false", "true", "false", "true"], "i64? a = 5;", "i64? b = null;",
+                                "Console.print(a != null);", "Console.print(b != null);", "Console.print(b == null);",
+                                "a = null;", "b = 7;", "Console.print(a != null);", "Console.print(b != null);")
+        # In C it is the value and whether it is there. A file declares that struct once.
+        c = workspace.c("Hello.Program")
+        self.assertEqual(c.count("typedef struct Optional__1__i64__0 {\n\tint64_t value;\n\tbool present;\n} "
+                                 "Optional__1__i64__0;\n"), 1)
+        self.assertIn("\tOptional__1__i64__0 a = (Optional__1__i64__0){ .value = 5, .present = true };\n"
+                      "\tOptional__1__i64__0 b = (Optional__1__i64__0){ .present = false };\n", c)
+
+    def test_a_value_is_an_optional_where_one_is_expected(self):
+        # An i32 is an i64? as well: it widens first. Each module that names the type declares its struct.
+        workspace = self.prints(["true", "true", "false", "true", "false", "true"], "i32 small = 3;", "i64? wide = small;",
+                                "Console.print(wide != null);", "Console.print(pick(true) != null);",
+                                "Console.print(pick(false) != null);", "Console.print(has(small));",
+                                "Console.print(has(null));", "Holder holder = Holder();",
+                                "Console.print(holder.count != null);", before="import Hello.Picks;\n\n", Picks=self.PICKS)
+        self.assertIn("Hello__Picks__has((Optional__1__i64__0){ .value = (int64_t)small, .present = true })",
+                      workspace.c("Hello.Program"))
+        for module in ("Hello.Program", "Hello.Picks"):
+            self.assertEqual(workspace.c(module).count("typedef struct Optional__1__i64__0 {"), 1)
+
+    def test_an_optional_of_an_optional_is_that_optional(self):
+        self.prints(["true", "false"], "i64?? a = 5;", "i64? b = a;", "Console.print(b != null);", "a = null;", "b = a;",
+                    "Console.print(b != null);")
+
+    def test_an_optional_object_is_the_reference_or_none(self):
+        # `b` keeps the first counter after `a` drops it, until `b` gets the second one.
+        workspace = self.prints(["false", "true", "1", "7", "5"], "Counter? a = Counter(1);", "Counter? b = null;",
+                                "Console.print(b != null);", "b = a;", "a = null;", "Console.print(b != null);",
+                                "Counter plain = Counter(5);", "b = plain;", "i32 seven = 7;", "Console.print(seven);",
+                                before=COUNTERS, corpus="Objects")
+        c = workspace.c("Objects.Program")
+        self.assertIn("\tObjects__Counters__Counter * b = NULL;\n", c)
+        self.assertIn("\tObjects__Counters__Counter__store(&a, NULL);\n", c)
+        self.assertNotIn("Optional", c)
+
+    def test_an_optional_field_is_released_with_its_object(self):
+        self.prints(["false", "true", "9", "true", "true", "true", "6", "false", "4"], "Slot slot = Slot();",
+                    "Console.print(slot.item != null);", "slot.item = Counter(9);", "Console.print(slot.item != null);",
+                    "Counter other = Counter(4);", "slot.item = other;", "Console.print(full(slot.item));",
+                    "Console.print(full(other));", "Console.print(full(Counter(6)));", "Console.print(full(null));",
+                    before=COUNTERS + self.SLOT, corpus="Objects")
+
+    def test_an_optional_isnt_its_value(self):
+        for expected, lines in (
+                ("4:10: error E0103: expected i64, found an optional", ["i64 a = null;"]),
+                ("5:10: error E0103: expected i64, found i64?", ["i64? a = 5;", "i64 b = a;"]),
+                ("4:11: error E0103: expected i64?, found bool", ["i64? a = true;"]),
+                ("4:10: error E0104: can't infer which type this is", ["var a = null;"]),
+                ("4:6: error E0102: 'void?' is no type: void has no values", ["void? a = null;"]),
+                ("4:2: error E0102: unknown type 'Missing'", ["Missing? a = null;"])):
+            with self.subTest(lines):
+                self.reports(f"Program.btrc:{expected}", *lines)
+        self.reports("Program.btrc:4:15: error E0103: expected Counter?, found a number", "Counter? c = 5;",
+                     before=COUNTERS, corpus="Objects")
 
 
 class Errors(Case):

@@ -1,20 +1,26 @@
 """Type inference: the type of each type parameter of a node, and of each expression.
 
+A parameter expects a type, a type parameter, or a generic type with type parameters in it, like
+`Optional<T>`. Checking a type against that gives each type parameter in it the type that stands
+in its place.
+
 An expression whose type can't be inferred from the expression itself, like a number, is deferred.
 Its type is inferred from the overload it is an argument of, or from that overload's own context.
 
 Where an expression has one type and its parameter expects another, the checker looks for an
 @implicit feature that makes the one from the other, as widening makes an `i64` from an `i32`, and
-puts the expression inside it. Where two expressions give one type parameter different types, the
-parameter takes the type that the other converts to.
+puts the expression inside it. It tries two, one inside the other, where one isn't enough: an
+`i32` becomes an `i64?` by widening and then by the feature that makes an optional. Where two
+expressions give one type parameter different types, the parameter takes the type that the other
+converts to.
 """
 
 from __future__ import annotations
 
 from .lexer import number
-from .loader import Language, a
+from .loader import TYPE_NAME, Language, a, split
 from .reader import Feature
-from .symbol_table import CheckError, Word
+from .symbol_table import CheckError, Types, Word
 
 
 class Core:
@@ -29,13 +35,13 @@ class Core:
         self.generics = feature.generics  # its type parameters and those of the function it calls: each one's category
         self.types: dict[str, str] = {}  # the type of each type parameter, once inferred
         self.type: str | None = None  # an expression's type, once it has one
-        self.pending: str | None = None  # the type parameter that its type is, while that isn't inferred yet
+        self.pending: str | None = None  # what is known of its type, while a type parameter in it isn't inferred yet
         self.category: str | None = None  # the category that type must be in
-        self.deferred: list[tuple] = []  # (type parameter, an expression or a number whose type it will be)
+        self.deferred: list[tuple] = []  # (what its parameter expects, an expression or a number with no type yet)
         # While an overload is tried: its type parameters that an expression gave a type, which a later
         # expression of a wider type can still change. None once the overload is chosen.
         self.loose: tuple | None = ()
-        self.converted: tuple = ()  # (expression, the @implicit feature it goes inside, that feature's types)
+        self.converted: tuple = ()  # (expression, the @implicit features it goes inside, each with its types)
 
     def slot(self, wanted: str | None) -> str | None:
         """The type parameter whose type a parameter expects, if it expects one: the feature's own,
@@ -44,23 +50,34 @@ class Core:
         return inner if inner in self.generics and inner not in self.feature.generics else (
             wanted if wanted in self.generics else None)
 
-    def described(self) -> str:
-        """Its type for an error message, or its category while the type isn't inferred."""
-        return self.type or a(self.category or "value")
+    def described(self, spell) -> str:
+        """Its type for an error message. While that isn't inferred: its category, or else what
+        is known of the type."""
+        if self.type or (self.category is None and "<" in (self.pending or "")):
+            return spell(self.type or self.pending)
+        return a(self.category or "value")
 
     def resolve(self, wanted: str | None) -> tuple[bool, str | None]:
-        """What a parameter expects here: (True, a type), or (False, a type parameter that has no
-        type yet). A feature's type parameter can be a type parameter of the function it calls,
-        which has a type in its turn."""
+        """What a parameter expects here: (True, a type), or (False, what is known of it) while a
+        type parameter in it has no type yet. A feature's type parameter can be a type parameter
+        of the function it calls, which has a type in its turn."""
         if wanted in self.feature.generics:
             if wanted not in self.types:
                 return False, wanted
             wanted = self.types[wanted]
-        if wanted in self.generics and wanted not in self.feature.generics:
+        if wanted in self.generics:
             if wanted not in self.types:
                 return False, wanted
             wanted = self.types[wanted]
+        elif wanted is not None and "<" in wanted:  # a generic type: each type parameter in it, the same way
+            for _ in range(2):
+                wanted = TYPE_NAME.sub(lambda name: self.types.get(name.group(), name.group()), wanted)
+            return not self.unbound(wanted), self.feature.language.flat(wanted)
         return True, wanted
+
+    def unbound(self, type: str) -> list[str]:
+        """The type parameters in a type that have no type yet."""
+        return [name for name in TYPE_NAME.findall(type) if name in self.generics and name not in self.types]
 
 
 class Wider(Exception):
@@ -75,28 +92,45 @@ class Wider(Exception):
 class Inference:
     """The part of the type checker that infers types. types.py has the rest: overload resolution."""
     language: Language
-    types: dict
+    types: Types
+
+    def mismatch(self, word: Word, expected: str, found: str) -> CheckError:
+        """The error for a type where another is expected. Each is written as a program writes it,
+        with its module if the two would read the same without."""
+        full = self.language.spell(expected) == self.language.spell(found)
+        return CheckError(word, "E0103", f"expected {self.language.spell(expected, full)}, found "
+                                         f"{self.language.spell(found, full)}")
+
+    def category(self, core: Core, type: str) -> str | None:
+        """The category of a type that isn't inferred yet: its type parameter's, or the one that
+        the generic type is in."""
+        generic = self.types.generic.get(split(type)[0])
+        return core.generics[type] if type in core.generics else generic.category if generic else None
 
     def compatible(self, core: Core, deferred: list) -> None:
-        """An expression with no type yet must be in the category of the type its parameter expects."""
+        """An expression with no type yet must be in the category of the type its parameter
+        expects, or in the category of a type that an @implicit feature makes that type from."""
         for wanted, value in deferred:
             (known, type), fine = core.resolve(wanted), True
             found = value.category if isinstance(value, Core) else None
             if known:
-                fine = found is None or found in self.types[type].categories
+                fine = (found is None or found in self.types[type].categories
+                        or self.through(type, found, value.word) is not None)
             elif type == core.pending:
                 narrower = self.narrower(core.category, found)
                 fine, core.category = narrower is not None or found is None, narrower or core.category
             if not fine:
-                expected = type if type in self.types else a(core.category)
-                raise CheckError(value.word, "E0103", f"expected {expected}, found {value.described()}")
+                expected = self.language.spell(type) if known else a(core.category)
+                raise CheckError(value.word, "E0103", f"expected {expected}, found "
+                                                      f"{value.described(self.language.spell)}")
 
     def narrower(self, one: str | None, other: str | None) -> str | None:
         """Of two categories, the one whose types are all in the other as well. None if neither is."""
         if None in (one, other) or one == other:
             return one or other
+        types = [*self.types.values(), *self.types.generic.values()]
         for inner, outer in ((one, other), (other, one)):
-            if all(outer in type.categories for type in self.types.values() if inner in type.categories):
+            if all(outer in type.categories for type in types if inner in type.categories):
                 return inner
         return None
 
@@ -107,16 +141,17 @@ class Inference:
         for each in value if isinstance(value, list) else [value]:
             self.expect(core, core.feature.parameters[index].kind, each, deferred)
         self.compatible(core, deferred)
-        if core.pending in core.types:
-            core.type, core.pending = core.resolve(core.pending)[1], None
+        known, type = core.resolve(core.feature.result)
+        if core.pending is not None and known:
+            core.type, core.pending = type, None
         core.deferred += deferred
         self.convert(core)
         self.propagate(core)
 
     def expect(self, core: Core, wanted: str, value: Core, deferred: list, assigned: bool = False) -> None:
         """Checks an expression against the type its parameter expects: now if the expression has
-        a type, and later if it is deferred. An expression of another type fits if an @implicit
-        feature converts it, which nothing does to one that is `assigned` to. Otherwise the type
+        a type, and later if it is deferred. An expression of another type fits if @implicit
+        features convert it, which nothing does to one that is `assigned` to. Otherwise the type
         parameter takes this expression's type, if an expression gave it the type it has and that
         type converts to this one."""
         if value.pending is not None:
@@ -130,50 +165,85 @@ class Inference:
         elif type is not None and type != value.type:
             conversion = None if assigned else self.conversion(value.type, type, value.word)
             if conversion is not None:
-                core.converted += ((value, *conversion),)
+                core.converted += ((value, conversion),)
                 return
             name = core.slot(wanted)
             category = core.generics.get(name)
             if (name not in (core.loose or ()) or (category and category not in self.types[value.type].categories)
                     or self.conversion(type, value.type, value.word) is None):
-                raise CheckError(value.word, "E0103", f"expected {type}, found {value.type}")
+                raise self.mismatch(value.word, type, value.type)
             raise Wider(name, value.type)
 
-    def conversion(self, found: str, wanted: str, word: Word) -> tuple | None:
-        """The @implicit feature that makes an expression of one type from an expression of
-        another, with the types of its type parameters. None if there is none."""
+    def conversion(self, found: str, wanted: str, word: Word, inner: bool = True) -> list[tuple] | None:
+        """The @implicit features that make an expression of one type from an expression of
+        another, innermost first, each with the types of its type parameters. None if there are
+        none. A feature that makes the type from a third type has one more inside it, which makes
+        that third type."""
         for feature in self.language.implicit if found in self.types and wanted in self.types else []:
-            made = Core(feature, [None], word)
+            made, first = Core(feature, [None], word), []
             try:
                 self.bind(made, feature.result, wanted, word)
-                self.bind(made, feature.parameters[0].kind, found, word)
+                known, source = made.resolve(feature.parameters[0].kind)
+                if known and source != found:
+                    first = self.conversion(found, source, word, False) if inner else None
+                else:
+                    self.bind(made, feature.parameters[0].kind, found, word)
             except CheckError:
                 continue
-            if "lossless" not in feature.annotation("implicit").words() or self.types[wanted].holds(self.types[found]):
-                return feature, made.types
+            lossless = "lossless" in feature.annotation("implicit").words()
+            if first is not None and (not lossless or self.types[wanted].holds(self.types[found])):
+                return [*first, (feature, made.types)]
+        return None
+
+    def through(self, type: str, category: str, word: Word) -> tuple | None:
+        """For an expression that has no type yet, where a type outside its category is expected:
+        the @implicit feature that makes that type from one in its category, with the types of
+        the feature's type parameters, and that type. None if there is none."""
+        for feature in self.language.implicit:
+            made = Core(feature, [None], word)
+            try:
+                self.bind(made, feature.result, type, word)
+            except CheckError:
+                continue
+            known, source = made.resolve(feature.parameters[0].kind)
+            if known and category in self.types[source].categories:
+                return feature, made.types, source
         return None
 
     def convert(self, core: Core) -> None:
-        """Puts each expression that the overload converts inside its @implicit feature."""
-        for value, feature, types in core.converted:
-            made = Core(feature, [value], value.word)
-            made.types = types
-            made.type = made.resolve(feature.result)[1]
+        """Puts each expression that the overload converts inside its @implicit features."""
+        for value, conversion in core.converted:
+            made = value
+            for feature, types in conversion:
+                made = Core(feature, [made], value.word)
+                made.types = types
+                made.type = made.resolve(feature.result)[1]
             core.values = [made if each is value else [made if one is value else one for one in each]
                            if isinstance(each, list) else each for each in core.values]
         core.converted = ()
 
     def bind(self, core: Core, wanted: str | None, type: str, word: Word) -> None:
-        """Checks a type against what a parameter expects. If that is a type parameter with no type
-        yet, this type becomes its type."""
-        known, wanted = core.resolve(wanted)
-        if not known:
-            category, bound = core.generics[wanted], self.types.get(type)
-            if category is not None and bound is not None and category not in bound.categories:
-                raise CheckError(word, "E0103", f"expected {a(category)}, found {type}")
-            core.types[wanted] = type
-        elif wanted is not None and wanted != type:
-            raise CheckError(word, "E0103", f"expected {wanted}, found {type}")
+        """Checks a type against what a parameter expects. A type parameter in that with no type
+        yet takes the type that stands in its place."""
+        known, expected = core.resolve(wanted)
+        if known and expected is not None and expected != type:
+            raise self.mismatch(word, expected, type)
+        if known:
+            return
+        if expected in core.generics:
+            category = core.generics[expected]
+            bound = self.types.get(type) if category is not None else None
+            if bound is not None and category not in bound.categories:
+                raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}")
+            core.types[expected] = type
+            return
+        (head, arguments), (found, types) = split(expected), split(type)
+        if head != found or len(arguments) != len(types):
+            category = self.category(core, expected)
+            raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}") if (
+                category) else self.mismatch(word, expected, type)
+        for each, given in zip(arguments, types):
+            self.bind(core, each, given, word)
 
     def propagate(self, core: Core) -> None:
         """Infers the deferred types that depend on this overload's type parameters, now that those
@@ -184,19 +254,36 @@ class Inference:
             known, type = core.resolve(wanted)
             if known and isinstance(value, Word):
                 self.literal(core, value, self.types[type])
-            elif known:
+            elif known and (value.category is None or value.category in self.types[type].categories):
                 self.infer(value, type)
-            elif type == core.pending:
+            elif known:  # the expression gets a type that an @implicit feature makes this one from
+                found = self.through(type, value.category, value.word)
+                if found is None:
+                    raise self.unexpected(value, type)
+                feature, types, source = found
+                self.infer(value, source)
+                core.converted += ((value, [(feature, types)]),)
+                self.convert(core)
+            elif core.pending is not None and set(core.unbound(type)) <= set(core.unbound(core.pending)):
                 core.deferred.append((wanted, value))
             else:
-                category = core.generics[type]
+                category = core.generics[core.unbound(type)[0]]
                 where = value if isinstance(value, Word) else value.word
                 raise CheckError(where, "E0104", f"can't infer which {category + ' ' if category else ''}type this is")
 
     def infer(self, value: Core, type: str) -> None:
         """Gives a deferred expression the type its context expects."""
-        value.types[value.pending], value.type, value.pending = type, type, None
+        try:
+            self.bind(value, value.feature.result, type, value.word)
+        except CheckError:
+            raise self.unexpected(value, type) from None
+        value.type, value.pending = type, None
         self.propagate(value)
+
+    def unexpected(self, value: Core, type: str) -> CheckError:
+        """The error for a deferred expression that can't have the type its context expects."""
+        return CheckError(value.word, "E0103", f"expected {self.language.spell(type)}, found "
+                                               f"{value.described(self.language.spell)}")
 
     def literal(self, core: Core, word: Word, type) -> None:
         """Gives a number the type its context expects. The number must be in the type's range.

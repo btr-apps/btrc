@@ -100,9 +100,10 @@ def expand(checker: types.Checker, core: Core) -> Core:
     made = checker.node(core.feature.tree, Expansion(checker.expansions, core.feature, core.values, core.word))
     for index in late:
         checker.late(core, index)
-    if made.described() != core.described():
-        raise CheckError(core.word, "E0003", f"'{core.feature.label}' is declared as {core.described()}, and its body "
-                                             f"is {made.described()}")
+    if (made.type or made.category) != (core.type or core.category):
+        spell = checker.language.spell
+        raise CheckError(core.word, "E0003", f"'{core.feature.label}' is declared as {core.described(spell)}, and its "
+                                             f"body is {made.described(spell)}")
     return made
 
 

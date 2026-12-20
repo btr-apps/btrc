@@ -21,7 +21,7 @@ from __future__ import annotations
 from . import lowering
 from .inference import Core, Inference, Wider
 from .lexer import unescape
-from .loader import TYPE, VALUE, Language
+from .loader import TYPE, TYPE_NAME, VALUE, Language
 from .reader import Feature, Parameter
 from .parser import MANY, MEMBER, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, written
@@ -76,7 +76,7 @@ class Checker(Inference):
         if precise or (len(real) == 1 and (len(tried) > 1 or first.kind != VALUE)):
             raise max(precise or real, key=lambda miss: miss.reached)  # the overload that got furthest explains best
         found = [each for value in given for each in (value if isinstance(value, list) else [value])]
-        described = ", ".join(each.described() for each in found if isinstance(each, Core))
+        described = ", ".join(each.described(self.language.spell) for each in found if isinstance(each, Core))
         raise CheckError(where, "E0106", f"no '{label}' takes ({described})")
 
     def given(self, feature: Feature, children: list, expansion: Expansion) -> list:
@@ -101,21 +101,23 @@ class Checker(Inference):
 
     def written(self, node: list, expansion: Expansion) -> Word:
         """The type that type code writes, as a word at its first token."""
-        return Word(written(self.language, node, self.leaf, expansion), node[2], expansion)
+        return self.named(Word(written(self.language, node, self.leaf, expansion), node[2], expansion))
 
     def leaf(self, child: list, expansion: Expansion) -> str:
-        """The type of a name in type code. In a shorthand's body it can be the type that the
-        program wrote for one of the shorthand's parameters."""
+        """A name in type code: a type, or a generic type. In a shorthand's body it can be the
+        type that the program wrote for one of the shorthand's parameters."""
         if child[0] == PARAMETER:
             return expansion.arguments[child[1]].text
-        return self.named(Word(child[2], child[1], expansion))
-
-    def named(self, word: Word) -> str:
-        """The type that a name refers to."""
-        qualified = self.table.type_names.get(word.text, word.text)
-        if qualified not in self.types:
-            raise CheckError(word, "E0102", f"unknown type '{word.text}'", False)
+        qualified = self.table.type_names.get(child[2], child[2])
+        if qualified not in self.types.generic:
+            self.named(Word(qualified, child[1], expansion))
         return qualified
+
+    def named(self, word: Word) -> Word:
+        """Checks that a word is a type, and gives the word back."""
+        if self.types.get(word.text) is None:
+            raise CheckError(word, "E0102", self.types.instance(word.text), False)
+        return word
 
     def checked(self, child: list, expansion: Expansion) -> Core | list[Core]:
         """Checks what the program wrote for a parameter: one node, or each of several. Where a
@@ -172,7 +174,8 @@ class Checker(Inference):
                 if parameter.takes == TYPE:
                     self.bind(core, parameter.of, value.text, value)
                 elif parameter.takes == "TypeName":
-                    self.bind(core, parameter.of, self.named(value), value)
+                    qualified = Word(self.table.type_names.get(value.text, value.text), value.token, value.expansion)
+                    self.bind(core, parameter.of, self.named(qualified).text, value)
                 elif parameter.takes == "Variable":
                     core.values[index] = value if isinstance(value, Local) else self.table.variable(value)
                     self.bind(core, parameter.of, core.values[index].type, core.word)
@@ -211,7 +214,7 @@ class Checker(Inference):
                         self.expect(core, parameter.kind, each, deferred, parameter.has("assignable"))
             known, result = core.resolve(feature.result)
             if not known:
-                core.pending, core.category = result, core.generics[result]
+                core.pending, core.category = result, self.category(core, result)
             elif feature.kind == VALUE:
                 core.type = result
             self.compatible(core, deferred)
@@ -235,10 +238,13 @@ class Checker(Inference):
                                                        f"can't be assigned; copy it into a variable first")
 
     def known(self, core: Core, type: str, word: Word) -> str:
-        """A type that another declaration's interface names. If there is no such type, that
-        declaration reports it, so the error here has no code and isn't printed."""
-        if type not in self.types and type not in core.generics:
-            raise CheckError(word, "", f"unknown type '{type}'")
+        """A type that another declaration's interface names, which can have that declaration's
+        type parameters in it. If there is no such type, that declaration reports it, so the
+        error here has no code and isn't printed."""
+        inside = bool(core.unbound(type))  # with a type parameter in it, each of its names is checked by itself
+        for name in TYPE_NAME.findall(type) if inside else [type]:
+            if name not in core.generics and not (inside and name in self.types.generic) and name not in self.types:
+                raise CheckError(word, "", f"unknown type '{type}'")
         return type
 
     def member(self, core: Core, parameter: Parameter, word: Word):
@@ -285,7 +291,7 @@ class Checker(Inference):
         returns = feature.annotation("ends") is not None and not feature.annotation("ends").values
         if returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
             raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
-                                                 f"returns {self.result}")
+                                                 f"returns {self.language.spell(self.result)}")
         for index in feature.order:
             parameter, value = feature.parameters[index], core.values[index]
             type = core.resolve(parameter.of)[1] if parameter.has("declares") else None
@@ -300,7 +306,7 @@ class Checker(Inference):
                     self.owner = core.types[parameter.of] = f"{self.table.module}.{value.text}"
             elif parameter.has("declares") and parameter.takes == "Variable":
                 if types[type].void:
-                    raise CheckError(value, "E0103", f"'{value.text}' can't be {type}, which has no values")
+                    raise CheckError(value, "E0103", f"'{value.text}' can't be {types[type].word}, which has no values")
                 made = core.values[index] = self.table.declare(value, type, not self.in_body)
                 made.constant = parameter.has("constant")
                 if feature.kind == self.language.top:  # a variable of the module
