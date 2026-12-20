@@ -555,6 +555,9 @@ class Errors(Case):
         self.reports("Program.btrc:4:19: error E0001: expected an expression, found ')'", "Console.print(1 +);")
         self.reports("Program.btrc:4:8: error E0001: expected '=', found '1'", "i32 x 1;")
         self.reports("Program.btrc:4:6: error E0001: expected a name, found 'while'", "i32 while = 1;")
+        self.reports("Program.btrc:4:7: error E0001: expected '=', found ';'", "i32 x;")
+        self.reports("Program.btrc:4:10: error E0001: expected an expression, found ';'", "i32 x = ;")
+        self.reports("Program.btrc:4:10: error E0101: 'i32' is a type, not a variable", "i32 a = i32;")
         self.reports("Program.btrc:4:18: error E0001: nothing here starts with '$'", "Console.print(1 $ 2);")
         self.reports("Program.btrc:4:10: error E0001: '017' isn't a number", "i32 x = 017;")
         self.reports("Program.btrc:4:10: error E0001: '0b102' isn't a number", "i32 x = 0b102;")
@@ -708,6 +711,14 @@ class LanguageFiles(Case):
         self.prints(["2", "1", "2"], "Counter a = Counter(1);", "Counter b = Counter(2);", "exchange a, b;",
                     "Console.print(a.value());", language=self.EXCHANGE, before=COUNTERS, corpus="Objects")
 
+    def test_a_feature_can_be_a_way_to_write_a_type(self):
+        the = '\n@core("the type")\nType<T> the<T>(Type<T> type);\n'
+        self.prints(["5"], "the i32 x = 5;", "Console.print(x);", language=the)
+        refused = f"btrc.btrd:{ADDED}: 'the': a feature that writes a type is a @core feature with the result `Type<T>`"
+        self.refused(refused, '\n@shorthand("the type")\nType<T> the<T>(Type<T> type) {\n\ttype\n}\n')
+        self.refused(refused, '\n@core("the type")\nType the<T>(Type<T> type);\n')
+        self.refused(refused, '\n@core("the type")\nbool<T> the<T>(Type<T> type);\n')
+
     def test_a_statement_can_start_with_a_symbol(self):
         raised = ('\n@shorthand("++ variable;")\nStatement raise<T : integer>(@assignable T variable) {\n'
                   "\tvariable += 1;\n}\n")
@@ -791,7 +802,7 @@ class LanguageFiles(Case):
 
     def test_a_feature_can_take_one_expression_where_another_takes_several(self):
         # `i32(true)` has the pattern of a call. This overload fits it because it has exactly one argument.
-        added = ('\n@core("type(value)")\nT fromBool<T : integer>(Type<T> type, bool value);\n',
+        added = ('\n@core("type(value)")\nT fromBool<T : integer>(TypeName<T> type, bool value);\n',
                  '\n@emit("({T}){value}")\ncore fromBool;\n')
         self.prints(["1", "2"], "Console.print(i32(true));", "Console.print(i32(false) + 2);", language=added[0],
                     target=added[1])

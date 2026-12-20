@@ -44,22 +44,30 @@ from .queries import Untracked
 from .run import BuildError, Run, describe
 from .scheduler import Job
 from .store import key
+from .symbol_table import NAME
 
 DECLARED = "package.btrd"  # the file that names a package
 
 
-def full(visible: dict, written: str) -> str:
-    """A type's qualified name, from its name as a module writes it."""
-    return f"{visible[written][1]}.{written}" if written in visible else written
+def full(visible: dict, written: str, generic: dict | None = None) -> str:
+    """A type as a module writes it, with every name in it qualified, and each of `generic` in its
+    other spelling."""
+    if generic and written in generic:
+        return generic[written]
+    if written in visible:
+        return f"{visible[written][1]}.{written}"
+    if written is None or "<" not in written:
+        return written
+    return NAME.sub(lambda name: full(visible, name.group(), generic), written)
 
 
 def qualified(module: str, visible: dict, signature: dict) -> dict:
     """A function's signature with every type name qualified. Its type parameters are written
-    `<T>`, which can't be the name of a type in a program."""
-    generic = {name: f"<{name}>" for name, _ in signature["generics"]}
+    `$T`, which can't be the name of a type in a program."""
+    generic = {name: f"${name}" for name, _ in signature["generics"]}
     return {**signature, "module": module,
-            "parameters": [generic.get(each) or full(visible, each) for each in signature["parameters"]],
-            "result": generic.get(signature["result"]) or full(visible, signature["result"]),
+            "parameters": [full(visible, each, generic) for each in signature["parameters"]],
+            "result": full(visible, signature["result"], generic),
             "generics": {generic[name]: category for name, category in signature["generics"]}}
 
 
@@ -157,7 +165,7 @@ class Stages(Run):
             if interface["kind"] == "Variable":
                 variables[interface["name"]] = {"exported": each["exported"], "type": interface["result"]}
                 continue
-            if interface["kind"] == "Type":
+            if interface["kind"] == "TypeName":
                 types[interface["name"]] = {
                     "exported": each["exported"], "fields": interface["fields"], "functions": {},
                     "categories": interface["categories"], "reference_counted": interface["reference_counted"],
@@ -232,9 +240,9 @@ class Stages(Run):
                          *(("names", path, mention) for mention in mentions["Function"])]
         visible, table = answers[:2]
         functions = {mention: found for mention, found in zip(mentions["Function"], answers[3:]) if found}
-        variables = {word: answers[2][word] for word in mentions["Type"] if word in answers[2]}
-        mentioned = {*mentions["Type"], declaration["owner"],
-                     interface["name"] if interface.get("kind") == "Type" else None}
+        variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
+        mentioned = {*mentions["TypeName"], declaration["owner"],
+                     interface["name"] if interface.get("kind") == "TypeName" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible}
         # Every type the declaration can reach: the ones it names, the ones in the signatures of the
         # functions it calls, and the ones that the members of all those name in turn.

@@ -64,8 +64,8 @@ def parse(job: dict) -> bytes:
         interface = file.add(None, renumbered(whole, own.index) if members else whole, base, own)
         added = [file.add(owner, renumbered(each, lambda token, first=each[3]: token - first), base + each[3], None)
                  for owner, each in members]
-        default = loaded.default_constructor
-        if interface.get("kind") == "Type" and default is not None and not any(each["constructor"] for each in added):
+        default, declared = loaded.default_constructor, any(each["constructor"] for each in added)
+        if interface.get("kind") == "TypeName" and default is not None and not declared:
             name, token = interface["name"], interface["token"]  # a type with no constructor gets the default one
             tree = [*default[:4], [child or [LEAF, 0, name] for child in default[4]]]
             file.add(name, tree, base + (own[token] if own else token), None, True)
@@ -89,7 +89,7 @@ class Declarations:
                  "constructor": False, "exported": False, "generics": []}
         interface = symbol_table.interface(loaded, tree, empty)
         interface["exported"] = interface["exported"] or implicit
-        names, modules, fields = {"Function": set(), "Type": set()}, [], []
+        names, modules, fields = {"Function": set(), "TypeName": set()}, [], []
         symbol_table.mentions(loaded, tree, names, modules)
         self.imports += [[module, *location(self.source, starts[first + token])] for module, token in modules]
         label = ".".join(filter(None, [owner, interface["name"] or interface["label"]

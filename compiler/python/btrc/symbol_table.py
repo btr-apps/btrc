@@ -16,10 +16,13 @@ uses from other declarations.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 
-from .loader import SEVERAL, Feature, Language, Type
+from .loader import SEVERAL, TYPE, Feature, Language, Type
 from .parser import LEAF, MANY, MEMBER, NODE
+
+NAME = re.compile(r"[\w.$]+")  # one name in a type, as the compiler writes types: `Hello.Geometry.Point`
 
 
 class Expansion:
@@ -131,7 +134,7 @@ class SymbolTable:
                 return scope[word.text, word.expansion.number]
         if word.text in self.variables:
             return self.variables[word.text]
-        a_type = word.text in self.type_names
+        a_type = word.text in self.type_names or word.text in self.types
         raise CheckError(word, "E0101", f"'{word.text}' is a type, not a variable" if a_type
                          else f"unknown name '{word.text}'", False)
 
@@ -145,6 +148,21 @@ def children(language: Language, node: list) -> list[tuple]:
 
 def nodes(child: list) -> list:
     return child[1] if child[0] == MANY else [child]
+
+
+def written(language: Language, node: list, leaf: Callable = lambda child, context: child[2], context=None) -> str:
+    """The type that type code writes. The result of each feature of that kind says which type it
+    writes, from the types that its own parameters write. `leaf` gives the type of a name: the
+    name itself, unless the caller knows better."""
+    if node[0] != NODE:
+        return leaf(node, context)
+    feature = language.grammar.patterns[node[1]][0]
+    found = {}
+    for index, child in zip(feature.order, node[4]):
+        found[feature.parameters[index].of] = (
+            ",".join(written(language, each, leaf, context) for each in child[1]) if child[0] == MANY
+            else written(language, child, leaf, context))
+    return found.get(feature.of) or NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of)
 
 
 def with_body(language: Language, node: list) -> list | None:
@@ -165,7 +183,8 @@ def members(language: Language, node: list, owner: str | None, found: list) -> N
     itself, and leaves a MEMBER node where each was. `found` gets each one with the type it is a
     member of."""
     parameters = children(language, node)
-    declared = (child[2] for parameter, child in parameters if parameter.has("declares") and parameter.kind == "Type")
+    declared = (child[2] for parameter, child in parameters
+                if parameter.has("declares") and parameter.kind == "TypeName")
     owner = next(declared, owner)
     for position, (parameter, child) in enumerate(parameters):
         if parameter.has("body"):
@@ -211,8 +230,7 @@ def interface(language: Language, node: list, found: dict, exported: bool = Fals
     feature = language.grammar.patterns[node[1]][0]
     exported = exported or feature.annotation("exported") is not None
     parameters = children(language, node)
-    written = {parameter.of: child[2] for parameter, child in parameters
-               if parameter.kind == "Type" and child[0] == LEAF}
+    types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     if any(parameter.has("body") or parameter.has("declares") for parameter in feature.parameters):
         found.update(label=found["label"] or feature.label,
                      entry=found["entry"] or feature.annotation("entry") is not None)
@@ -222,20 +240,20 @@ def interface(language: Language, node: list, found: dict, exported: bool = Fals
         if parameter.has("body"):
             continue
         category = [each[2] for other, each in parameters if other.kind == "OfType" and other.of == parameter.of]
-        if parameter.has("declares") and parameter.kind == "Type" and category:
+        if parameter.has("declares") and parameter.kind == "TypeName" and category:
             found["generics"].append([child[2], category[0]])
-        elif parameter.has("declares") and (parameter.kind in ("Function", "Type") or feature.kind == language.top):
+        elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
             found.update(name=child[2], token=child[1], kind=parameter.kind, exported=exported, feature=feature.name,
-                         result=written.get(parameter.of, parameter.of),
+                         result=types.get(parameter.of, parameter.of),
                          categories=[feature.generics.get(parameter.of)],
                          reference_counted=feature.annotation("referenceCounted") is not None)
-            exported = exported and parameter.kind != "Type"  # each member of a type says whether it is exported
+            exported = exported and parameter.kind != "TypeName"  # each member of a type says whether it is exported
         elif parameter.has("declares") and parameter.kind == "Field":
             uninitialized = not any(each.takes == "value" for each in feature.parameters)
-            found["fields"].append([child[2], written.get(parameter.of, parameter.of), exported, uninitialized,
+            found["fields"].append([child[2], types.get(parameter.of, parameter.of), exported, uninitialized,
                                     child[1]])
         elif parameter.has("declares"):
-            found["parameters"].append(written.get(parameter.of, parameter.of))
+            found["parameters"].append(types.get(parameter.of, parameter.of))
         for each in nodes(child):
             if each[0] == NODE:
                 interface(language, each, found, exported)
@@ -250,8 +268,8 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
         for index, child in zip(feature.order, node[4]):
             parameter = feature.parameters[index]
             used = not parameter.has("declares") and not parameter.has("memberOf")
-            if child[0] == LEAF and used and parameter.kind in ("Function", "Type", "Variable"):
-                found["Function" if parameter.kind == "Function" else "Type"].add(child[2])
+            if child[0] == LEAF and used and parameter.kind in ("Function", "TypeName", "Variable"):
+                found["Function" if parameter.kind == "Function" else "TypeName"].add(child[2])
             elif child[0] == LEAF and parameter.kind == "Module" and [child[2], child[1]] not in modules:
                 modules.append([child[2], child[1]])
     for child in node[4]:

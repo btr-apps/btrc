@@ -21,6 +21,7 @@ PATTERN = re.compile(r"[A-Za-z_]\w*|\.\.\.|[()\[\]{},;]|[^\s\w()\[\]{},;]+")
 # A pattern's parts: (LITERAL, text), (ONE, parameter) and (SEVERAL, parameter, separator).
 LITERAL, ONE, SEVERAL = range(3)
 VALUE = "Expression"  # the kind of all code that has a type
+TYPE = "Type"  # the kind of the code that writes a type
 ANY = "any"
 
 
@@ -67,9 +68,10 @@ class Parameter:
 
 
 class Feature:
-    def __init__(self, name: str, result: str, generics: dict[str, str | None], parameters: list[Parameter],
-                 annotations: list[Annotation], body: str | None, where: str):
+    def __init__(self, name: str, result: str, of: str | None, generics: dict[str, str | None],
+                 parameters: list[Parameter], annotations: list[Annotation], body: str | None, where: str):
         self.name, self.result, self.parameters, self.annotations = name, result, parameters, annotations
+        self.of = of  # the T in a result `Type<T>`: the type that the feature writes
         self.generics = generics  # each type parameter, and the category its type must be in
         self.body, self.where = body, where
         self.kind = VALUE
@@ -167,10 +169,22 @@ class Reader:
         found = []
         while self.tokens.kinds[self.position] != END:
             where, annotations = self.where(), self.annotations()
-            first, name = self.take(NAME, "a declaration"), self.take(NAME, "a name")
+            (first, of), name = self.kind("a declaration"), self.take(NAME, "a name")
             found.append(Declaration(first, name, annotations, where) if self.skip(";")
-                         else self.feature(first, name, annotations, where))
+                         else self.feature(first, of, name, annotations, where))
         return found
+
+    def kind(self, expected: str) -> tuple[str, str | None]:
+        """A kind as a signature writes it: `Name`, or `Name<kinds>`, as the name and the text
+        inside the angle brackets."""
+        name, inside = self.take(NAME, expected), []
+        if not self.skip("<"):
+            return name, None
+        while not inside or self.skip(","):
+            head, of = self.kind("a type")
+            inside.append(f"{head}<{of}>" if of else head)
+        self.expect(">")
+        return name, ",".join(inside)
 
     def annotations(self) -> list[Annotation]:
         found = []
@@ -199,7 +213,7 @@ class Reader:
         text = self.take(kind, "")
         return unescape(text) if kind == STRING else number(text) if kind == NUMBER else Bare(text)
 
-    def feature(self, result: str, name: str, annotations: list[Annotation], where: str) -> Feature:
+    def feature(self, result: str, of: str | None, name: str, annotations: list[Annotation], where: str) -> Feature:
         generics, parameters, body = {}, [], None
         if self.skip("<"):
             while not generics or self.skip(","):
@@ -208,11 +222,8 @@ class Reader:
             self.expect(">")
         self.expect("(")
         while not self.skip(")"):
-            own, kind, of = self.annotations(), self.take(NAME, "a parameter's kind"), None
-            if self.skip("<"):
-                of = self.take(NAME, "a type")
-                self.expect(">")
-            parameters.append(Parameter(self.take(NAME, "a parameter's name"), kind, of, own))
+            own, (kind, inside) = self.annotations(), self.kind("a parameter's kind")
+            parameters.append(Parameter(self.take(NAME, "a parameter's name"), kind, inside, own))
             if not self.skip(","):
                 self.expect(")")
                 break
@@ -229,7 +240,7 @@ class Reader:
                 else:
                     self.position += 1
             body = self.source[start:self.tokens.starts[self.position - 1]]
-        return Feature(name, result, generics, parameters, annotations, body, where)
+        return Feature(name, result, of, generics, parameters, annotations, body, where)
 
 
 class Meta:
@@ -327,7 +338,9 @@ class Language:
             raise LanguageError(f"{where} is a @shorthand with a body, or a @core or an @implicit feature without one")
         feature.precedence = syntax.number("precedence") if syntax else None
         feature.right = syntax is not None and "right" in syntax.words()
-        if feature.result in self.kinds:
+        if (feature.result == TYPE) != (feature.of is not None) or (feature.of and syntax is shorthand):
+            raise LanguageError(f"{where}: a feature that writes a type is a @core feature with the result `Type<T>`")
+        if feature.result in self.kinds or feature.result == TYPE:
             feature.kind = feature.result
         elif feature.result not in self.types and feature.result not in feature.generics:
             raise LanguageError(f"{where}: its result, {feature.result}, is no kind, type or type parameter")
@@ -399,7 +412,7 @@ def load(directory: Path) -> Language:
     language.categories = {category for type in language.types.values() for category in type.categories}
     language.categories |= {feature.generics.get(parameter.of) for feature in language.features
                             for parameter in feature.parameters
-                            if parameter.kind == "Type" and parameter.has("declares")}
+                            if parameter.kind == "TypeName" and parameter.has("declares")}
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
         language.resolve(feature)

@@ -41,7 +41,7 @@ Each phase is one file in `compiler/python/btrc/`.
 | --- | --- | --- | --- |
 | Loader | loader.py | Reads the language's files. Reports anything that `compiler/meta.btrd` doesn't declare. | every file |
 | Lexer | lexer.py | Source text to tokens. | the symbols in the patterns |
-| Parser | parser.py | Tokens to a syntax tree with one kind of node: a use of a feature, with what the program wrote for each of its parameters. | every pattern: declarations, statements, expressions |
+| Parser | parser.py | Tokens to a syntax tree with one kind of node: a use of a feature, with what the program wrote for each of its parameters. | every pattern: declarations, statements, expressions, types |
 | Symbol table | symbol_table.py | What each name refers to. A declaration's interface and the names it uses from other declarations are found when its file is parsed, and the signatures of those names are part of its check's cache key. | what each feature declares, and the scopes it opens |
 | Types | types.py, inference.py | Overload resolution and type inference: picks the feature or function that each use means, gives every expression a type, and puts an expression inside an implicit feature where its type converts to the one expected. | parameter types, type parameters and their categories, each number type's range, the implicit features |
 | Lowering | lowering.py | Replaces each use of a shorthand with its body, until only core features are left. | shorthand bodies |

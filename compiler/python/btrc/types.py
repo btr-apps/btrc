@@ -21,9 +21,9 @@ from __future__ import annotations
 from . import lowering
 from .inference import Core, Inference, Wider
 from .lexer import unescape
-from .loader import VALUE, Feature, Language, Parameter
+from .loader import TYPE, VALUE, Feature, Language, Parameter
 from .parser import MANY, MEMBER, PARAMETER
-from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word
+from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, written
 
 
 class Checker(Inference):
@@ -90,11 +90,31 @@ class Checker(Inference):
                 after_code = True
             elif takes in ("value", "Arguments"):
                 found.append(self.checked(child, expansion))
+            elif takes == TYPE:
+                found.append(self.written(child, expansion))
             elif child[0] == PARAMETER:
                 found.append(expansion.arguments[child[1]])
             else:
                 found.append(Word(child[2], child[1], expansion))
         return found
+
+    def written(self, node: list, expansion: Expansion) -> Word:
+        """The type that type code writes, as a word at its first token."""
+        return Word(written(self.language, node, self.leaf, expansion), node[2], expansion)
+
+    def leaf(self, child: list, expansion: Expansion) -> str:
+        """The type of a name in type code. In a shorthand's body it can be the type that the
+        program wrote for one of the shorthand's parameters."""
+        if child[0] == PARAMETER:
+            return expansion.arguments[child[1]].text
+        return self.named(Word(child[2], child[1], expansion))
+
+    def named(self, word: Word) -> str:
+        """The type that a name refers to."""
+        qualified = self.table.type_names.get(word.text, word.text)
+        if qualified not in self.types:
+            raise CheckError(word, "E0102", f"unknown type '{word.text}'", False)
+        return qualified
 
     def checked(self, child: list, expansion: Expansion) -> Core | list[Core]:
         """Checks what the program wrote for a parameter: one node, or each of several. Where a
@@ -148,11 +168,10 @@ class Checker(Inference):
                 if parameter.has("declares") or parameter.has("self") or parameter.takes in ("code", "Module",
                                                                                              "Character"):
                     continue
-                if parameter.takes == "Type":
-                    qualified = self.table.type_names.get(value.text, value.text)
-                    if qualified not in self.types:
-                        raise CheckError(value, "E0102", f"unknown type '{value.text}'", False)
-                    self.bind(core, parameter.of, qualified, value)
+                if parameter.takes == TYPE:
+                    self.bind(core, parameter.of, value.text, value)
+                elif parameter.takes == "TypeName":
+                    self.bind(core, parameter.of, self.named(value), value)
                 elif parameter.takes == "Variable":
                     core.values[index] = value if isinstance(value, Local) else self.table.variable(value)
                     self.bind(core, parameter.of, core.values[index].type, core.word)
@@ -239,7 +258,7 @@ class Checker(Inference):
         member, exported = (found[0], found[1]) if field else (found[0], found[0]["exported"])
         if not exported and type.name != self.table.owner:
             raise CheckError(word, "E0115", f"'{word.text}' is private to '{type.word}'")
-        if not field and member["object"] != (other.takes != "Type"):
+        if not field and member["object"] != (other.takes != "TypeName"):
             raise CheckError(word, "E0101", f"'{word.text}' is called on an object, not on '{type.word}' itself"
                              if member["object"] else f"'{word.text}' is called on '{type.word}' itself, not on an "
                                                       f"object")
@@ -275,7 +294,7 @@ class Checker(Inference):
                 if constructor and value.text != types[type].word:
                     raise CheckError(value, "E0101", f"the constructor of '{types[type].word}' is named "
                                                      f"'{types[type].word}'")
-            elif parameter.has("declares") and parameter.takes == "Type":  # a new type, unless it is a type parameter
+            elif parameter.has("declares") and parameter.takes == "TypeName":  # a new type, or a type parameter
                 if not any(each.takes == "OfType" for each in feature.parameters):
                     self.owner = core.types[parameter.of] = f"{self.table.module}.{value.text}"
             elif parameter.has("declares") and parameter.takes == "Variable":

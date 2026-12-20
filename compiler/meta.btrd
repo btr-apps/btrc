@@ -23,9 +23,9 @@
 //!
 //! A parameter's kind says what a program writes for it. For a kind of code, such as `Statement`,
 //! it is code of that kind. For a type or a type parameter, it is an expression of that type. For
-//! each kind at the end of this file, it is one name or number. A feature's result is the kind of
-//! code it is, or the type of the expression it is. `Expression` is the kind of all code that has
-//! a type.
+//! each kind at the end of this file, it is what that kind says: for most, one name or number. A
+//! feature's result is the kind of code it is, or the type of the expression it is. `Expression`
+//! is the kind of all code that has a type.
 //!
 //! Features that share a pattern are overloads: the type checker picks the one whose parameters
 //! fit. A type parameter is one type throughout a feature, and `T : category` allows only the
@@ -101,6 +101,9 @@ annotation void;
 /// A feature may take one expression where an earlier feature with the same pattern takes several,
 /// as `type(value)` does beside `function(arguments, ...)`. It is then an overload that fits a use
 /// with exactly one.
+///
+/// A feature whose result is `Type<...>` is a way to write a type. It has no template, since each
+/// type has its own.
 @on(feature) @takes(1, 2) @named(precedence) @words(right)
 annotation core;
 
@@ -159,16 +162,16 @@ annotation leaves;
 /// worked out where the variable is read, so it is made of literals, operators and other such
 /// variables, and calls nothing. On a `Function<R>` it is a function that returns R, and
 /// the variables the rest of the feature declares outside its @body are the function's parameters.
-/// On a `Type<T>` it is a new type, in the category that T requires, and the fields and functions
-/// that the code in the feature's parameters declares are its members. On a `Field<T>` it is a
-/// field of that type, of type T.
-@on(Variable, Function, Type, Field)
+/// On a `TypeName<T>` it is a new type, in the category that T requires, and the fields and
+/// functions that the code in the feature's parameters declares are its members. On a `Field<T>`
+/// it is a field of that type, of type T.
+@on(Variable, Function, TypeName, Field)
 annotation declares;
 
 /// Member access: the name is looked up in the type of another parameter. `@memberOf(object)` on a
 /// field or a function finds it among the members of the type of the expression in `object`. A
 /// function found through an expression or a variable is called on that object. A function found
-/// through a `Type` parameter is called on no object.
+/// through a `TypeName` parameter is called on no object.
 @on(Field, Function) @takes(1)
 annotation memberOf;
 
@@ -310,7 +313,13 @@ kind Number;
 /// One character in single quotes. The target gets its code, as a number.
 kind Character;
 
-/// The name of a type. `Type<T>` is the type T.
+/// The name of a type. `TypeName<T>` is the type T. With @declares it is a new one.
+kind TypeName;
+
+/// A type, as a program writes it. `Type<T>` is the type T. A program writes one with the
+/// language's features whose result is `Type<...>`: each is a pattern for the type inside the
+/// angle brackets, made from the types its own parameters write. The plainest one writes a type
+/// by its name: `@core("name") Type<T> typeName<T>(TypeName<T> name)`.
 kind Type;
 
 /// The name of a variable. `Variable<T>` has type T. With @declares it is a new one.
@@ -323,7 +332,7 @@ kind Function;
 kind Field;
 
 /// The name of a category, as `integer` is in `T : integer`. An `OfType<T>` parameter beside a
-/// `@declares Type<T>` one makes that new name a type parameter of the declaration's function,
+/// `@declares TypeName<T>` one makes that new name a type parameter of the declaration's function,
 /// which is then generic: T is any one type of that category. The function is checked once, for
 /// all of them, and instantiated once for each type it is called with.
 kind OfType;

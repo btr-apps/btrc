@@ -29,14 +29,14 @@ doesn't change when the code before it does.
 from __future__ import annotations
 
 from .lexer import CHARACTER, END, NAME, NUMBER, SYMBOL, Tokens
-from .loader import LITERAL, ONE, VALUE, Feature, Language, LanguageError, a
+from .loader import LITERAL, ONE, TYPE, VALUE, Feature, Language, LanguageError, a
 
 NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # What the parser reads for a parameter: (CODE, kind, minimum) code of that kind whose precedence is
 # at least `minimum`, (WORD, kind) one name, number or character, (PATH,) names joined by dots, and
 # (EACH, shape, separator) any number of the same.
 CODE, WORD, PATH, EACH = range(4)
-WORDS = {"Variable": NAME, "Function": NAME, "Type": NAME, "Field": NAME, "OfType": NAME,
+WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "OfType": NAME,
          "Number": NUMBER, "Character": CHARACTER}
 EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character"}
 
@@ -78,7 +78,8 @@ def shape(feature: Feature, index: int) -> tuple:
         return WORD, WORDS[parameter.kind]
     if parameter.kind == "Module":
         return (PATH,)
-    return CODE, parameter.kind if parameter.takes == "code" else VALUE  # code of a kind, or an expression
+    # Code of a kind, which the code that writes a type is too, or an expression.
+    return CODE, parameter.kind if parameter.takes in ("code", TYPE) else VALUE
 
 
 def like(feature: Feature, index: int) -> tuple:
@@ -86,13 +87,13 @@ def like(feature: Feature, index: int) -> tuple:
     annotations."""
     parameter = feature.parameters[index]
     annotations = sorted(annotation.name for annotation in parameter.annotations)
-    return "word" if parameter.kind in WORDS else "code" if parameter.takes == "code" else "value", annotations
+    return "word" if parameter.kind in WORDS else "code" if parameter.takes in ("code", TYPE) else "value", annotations
 
 
 class Grammar:
     def __init__(self, language: Language):
         self.language = language
-        kinds = [VALUE, *language.kinds]
+        kinds = [VALUE, TYPE, *language.kinds]
         self.prefix = {kind: State(kind) for kind in kinds}  # how a node of each kind can start
         self.infix = {kind: State() for kind in kinds}  # how a left-recursive pattern continues after its first operand
         self.patterns: list[list[Feature]] = []  # each pattern's overloads
@@ -162,9 +163,12 @@ class Parser:
         kind = self.tokens.kinds[self.position]
         return self.tokens.text(self.position) if kind in (NAME, SYMBOL) else ""
 
-    def fail(self, expected: str):
+    def fail(self, expected: str, outer: bool = True):
+        """Reports what was expected here. The error at the furthest token is the one to report. Of
+        two at one token it is the first, unless the later one is `outer`: it names a whole kind of
+        code, which says more than the first thing one of its patterns expected."""
         error = ParseError(self.position, expected)
-        if self.furthest is None or error.token >= self.furthest.token:  # of two at one token, the outer one
+        if self.furthest is None or error.token > self.furthest.token or (outer and error.token == self.furthest.token):
             self.furthest = error
         raise error
 
@@ -217,7 +221,7 @@ class Parser:
                 self.position = here
                 del children[filled:]
         if state.pattern is None:
-            self.fail(self.expected(state))
+            self.fail(self.expected(state), state.kind is not None)
         return state.pattern
 
     def expected(self, state: State) -> str:
@@ -249,7 +253,7 @@ class Parser:
         """Steps over one name, number or character and returns it. A keyword is not a name."""
         text = self.tokens.text(self.position)
         if self.tokens.kinds[self.position] != kind or text in self.grammar.language.keywords:
-            self.fail(EXPECTED[kind])
+            self.fail(EXPECTED[kind], False)
         self.position += 1
         return text
 

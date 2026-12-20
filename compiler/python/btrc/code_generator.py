@@ -30,7 +30,7 @@ from collections.abc import Callable
 
 from . import rules
 from .inference import Core
-from .loader import VALUE, Annotation, Declaration, Feature, Language, LanguageError, Parameter, TargetFile, Type
+from .loader import TYPE, VALUE, Annotation, Declaration, Feature, Language, LanguageError, Parameter, TargetFile, Type
 from .symbol_table import Local
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
@@ -129,7 +129,7 @@ class Emit:
         self.includes = includes(written)
         # What a use of the feature needs in the sections of its file, like a helper function. A feature
         # that declares a function or a type puts its own forward declarations there instead.
-        declares = any(each.has("declares") and each.takes in ("Function", "Type") for each in feature.parameters)
+        declares = any(each.has("declares") and each.takes in ("Function", "TypeName") for each in feature.parameters)
         self.needs = [] if declares else [(name, self.named[name]) for name in target.sections if name in self.named]
 
     def takes(self, generic: str, type: Type | None) -> bool:
@@ -165,7 +165,8 @@ class Target:
         self.file, self.extension = Template(layout.text(), self), layout.named.get("extension", "")
         self.header = Template(only(declaration, "header").text(), self)
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
-        cores = {feature.name: feature for feature in language.features if feature.body is None}
+        cores = {feature.name: feature for feature in language.features
+                 if feature.body is None and feature.kind != TYPE}
         for declared, templates in ((language.types, file.types), (cores, file.cores)):
             for missing in sorted(set(declared) - set(templates)):
                 raise LanguageError(f"{declaration.where}: {name} has no template for '{missing}'")
@@ -384,7 +385,7 @@ class Writer:
         the statement keeps it in a temporary until the statement ends in two cases: a new object,
         which nothing else would release; and an object read from a field and passed to a
         function, because the function can assign to that field and still needs the object."""
-        if parameter.takes == "Type":
+        if parameter.takes in (TYPE, "TypeName"):
             type = core.types.get(parameter.of, value.text)
             if parameter.has("declares"):
                 return self.target.symbol(self.types[type].module, self.types[type].word), 0, ""

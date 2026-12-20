@@ -78,6 +78,10 @@ type f64;
 @void
 type void;
 
+/// A type by its name.
+@core("name")
+Type<T> typeName<T>(TypeName<T> name);
+
 // Declarations.
 
 /// Lets this file call the public functions of another.
@@ -99,7 +103,7 @@ Declaration genericFunction<R>(Type<R> result, @declares Function<R> name, TypeP
 /// One type parameter of a generic function, with its category. Inside the function the name is
 /// a type.
 @core("name : category")
-TypeParameter typeParameter<T>(@declares Type<T> name, OfType<T> category);
+TypeParameter typeParameter<T>(@declares TypeName<T> name, OfType<T> category);
 
 /// Lets every file that imports this one use what the declaration declares.
 @core("public declaration") @exported
@@ -124,7 +128,7 @@ Declaration constant<T : value>(Type<T> type, @declares @constant Variable<T> na
 /// A class: a new type. Its values are reference-counted objects. A variable or a field of the
 /// class refers to one, and an object is destroyed when its last reference goes.
 @core("class name { members ... }") @referenceCounted
-Declaration class<T : object>(@declares Type<T> name, Member members);
+Declaration class<T : object>(@declares TypeName<T> name, Member members);
 
 /// Lets code outside the class use a member.
 @core("public member") @exported
@@ -149,7 +153,7 @@ Member constructor<O : object>(@self O self, @declares Function<O> name, Paramet
 
 /// The destructor, named `~` and its class. It runs when the object's reference count reaches zero.
 @core("~name() { body ... }")
-Member destructor<O : object>(@self O self, Type<O> name, @body Statement body);
+Member destructor<O : object>(@self O self, TypeName<O> name, @body Statement body);
 
 /// A method: a function called on an object of the class, which its body knows as `self`.
 @core("result name(parameters, ...) { body ... }")
@@ -162,13 +166,14 @@ Member staticMethod<R>(Type<R> result, @declares Function<R> name, Parameter par
 
 // Statements.
 
+/// A new variable, from here to the end of its block. It is declared before the expression
+/// statement, so that a statement which can be read as either is a new variable.
+@core("type name = value;")
+Statement declare<T>(Type<T> type, @declares Variable<T> name, @retains T value);
+
 /// An expression run for what it does: a call, or an assignment.
 @core("value;")
 Statement expressionStatement<T>(T value);
-
-/// A new variable, from here to the end of its block.
-@core("type name = value;")
-Statement declare<T>(Type<T> type, @declares Variable<T> name, @retains T value);
 
 /// A new variable of the type its value has.
 @core("var name = value;")
@@ -264,14 +269,14 @@ R call<R>(Function<R> function, Arguments arguments);
 
 /// A number as that type: `i64(5)` is an `i64`, where a `5` by itself has no type of its own.
 @core("type(value)")
-T numberAs<T : number>(Type<T> type, T value);
+T numberAs<T : number>(TypeName<T> type, T value);
 
 /// Narrowing, which a program writes out: `i32(count)`. To an integer type, an integer wraps
 /// around, and a floating-point number loses its fraction and stops at the type's lowest and
 /// highest value, where one that is not a number gives 0. To a floating-point type, a number is
 /// rounded to the nearest value the type has.
 @core("type(value)")
-To narrow<From : number, To : number>(Type<To> type, From value);
+To narrow<From : number, To : number>(TypeName<To> type, From value);
 
 /// Calls a method on an object.
 @core("object.method(arguments, ...)", precedence = 15)
@@ -283,7 +288,7 @@ R callOn<O : object, R>(Variable<O> variable, @memberOf(variable) Function<R> me
 
 /// Calls a function of a class on the class's name.
 @core("type.function(arguments, ...)")
-R callStatic<O : object, R>(Type<O> type, @memberOf(type) Function<R> function, Arguments arguments);
+R callStatic<O : object, R>(TypeName<O> type, @memberOf(type) Function<R> function, Arguments arguments);
 
 /// An expression in parentheses.
 @core("(inner)")
