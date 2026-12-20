@@ -74,6 +74,7 @@ class Language:
         self.name = ""
         self.top = ""  # the kind a file is a list of
         self.kinds: list[str] = []
+        self.lowers: dict[str, str] = {}  # each @lowers kind -> the kind its shorthands lower to
         self.types: dict[str, Type] = {}
         self.generic: dict[str, Type] = {}  # the generic types, like `Optional<T>`, by name
         self.prelude: dict[str, str] = {}  # each @prelude type name -> its qualified name in a prelude
@@ -147,6 +148,8 @@ class Language:
             self.name, self.top = name, str(declaration.all("files")[0].values[0]) if declaration.all("files") else ""
         elif keyword == "kind" and name not in self.kinds and name != VALUE:
             self.kinds.append(name)
+            if declaration.all("lowers"):
+                self.lowers[name] = str(declaration.all("lowers")[0].values[0])
         elif keyword == "type" and name not in self.types and name not in self.generic and name not in self.prelude:
             self.declare_type(declaration)
         elif keyword in ("language", "kind", "type"):
@@ -211,6 +214,10 @@ def load(directory: Path) -> Language:
                 names.add(declaration.name)
     if not language.name or language.top not in language.kinds:
         raise LanguageError(f"{directory.name}: a language declares `@files(Kind) language name;` and that kind")
+    for kind, target_kind in language.lowers.items():
+        if (target_kind != VALUE and target_kind not in language.kinds) or target_kind == kind or (
+                target_kind in language.lowers):
+            raise LanguageError(f"{language.name}: @lowers on '{kind}' names another kind of code")
     language.categories = {category for type in [*language.types.values(), *language.generic.values()]
                            for category in type.categories}
     language.flattens = frozenset(name for name, type in language.generic.items() if type.flattens)

@@ -49,25 +49,82 @@ class Tokens:
         return "the end of the file" if self.kinds[index] == END else f"'{self.text(index)}'"
 
 
+def scan_text(source: str, offset: int, tokens: Tokens, braces: list[int]) -> int:
+    """Scans text of an interpolated string from `offset` up to `{` or the closing `"`."""
+    start = offset
+    while offset < len(source):
+        character = source[offset]
+        if character == "\n":
+            raise LexError(offset, "a string is in double quotes on one line")
+        if character == "\\":
+            if offset + 1 >= len(source) or source[offset + 1] == "\n":
+                raise LexError(offset, "a string is in double quotes on one line")
+            offset += 2
+        elif character == '"':
+            if offset > start:
+                tokens.add(STRING, start, offset)
+            tokens.add(SYMBOL, offset, offset + 1)
+            return offset + 1
+        elif character == "{":
+            if offset > start:
+                tokens.add(STRING, start, offset)
+            tokens.add(SYMBOL, offset, offset + 1)
+            braces.append(0)
+            return offset + 1
+        elif character == "}":
+            raise LexError(offset, "a '}' in a string is written '\\}'")
+        else:
+            offset += 1
+    raise LexError(start, "a string is in double quotes on one line")
+
+
 def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
-    scanner = _scanners.get(symbols)
-    if scanner is None:
-        longest_first = sorted(symbols, key=lambda symbol: (-len(symbol), symbol))
+    cached = _scanners.get(symbols)
+    if cached is None:
+        openers = {symbol for symbol in symbols if len(symbol) > 1 and symbol.endswith('"')}
+        name_openers = frozenset(symbol[:-1] for symbol in openers if symbol[:-1].isidentifier())
+        other_openers = frozenset(symbol for symbol in openers if symbol[:-1] not in name_openers)
+        plain = [symbol for symbol in symbols if symbol != '"' and symbol[:-1] not in name_openers]
+        longest_first = sorted(plain, key=lambda symbol: (-len(symbol), symbol))
         # A symbol that ends in a letter, as `@native` does, is a whole word.
         alternatives = "|".join(re.escape(symbol) + r"(?!\w)" * (symbol[-1].isalnum() or symbol[-1] == "_")
                                 for symbol in longest_first)
         quoted = r'|("(?:[^"\\\n]|\\.)*")' r"|('(?:[ -&(-\[\]-~]|\\[ -~])')"
         scanner = re.compile(r"(\s+|//[^\n]*)|(" + NAMED.pattern + r")|((?:" + NUMBERS + r")(?!\w))" + quoted
                              + "|(" + alternatives + ")", re.ASCII)
-        _scanners[symbols] = scanner
-    tokens, offset = Tokens(source), 0
-    while offset < len(source):
+        cached = _scanners[symbols] = (scanner, name_openers, other_openers)
+    scanner, name_openers, other_openers = cached
+    tokens, offset, braces, size = Tokens(source), 0, [], len(source)
+    while offset < size:
         found = scanner.match(source, offset)
         if found is None:
             raise LexError(offset, wrong(source, offset))
+        end = found.end()
         if found.lastindex > 1:
-            tokens.add(found.lastindex - 2, offset, found.end())
-        offset = found.end()
+            kind = found.lastindex - 2
+            if (kind == NAME and name_openers and end < size and source[end] == '"'
+                    and source[offset:end] in name_openers):
+                tokens.add(SYMBOL, offset, end + 1)
+                offset = scan_text(source, end + 1, tokens, braces)
+                continue
+            tokens.add(kind, offset, end)
+            if kind == SYMBOL and (other_openers or braces):
+                text = source[offset:end]
+                if text in other_openers:
+                    offset = scan_text(source, end, tokens, braces)
+                    continue
+                if braces and text == "{":
+                    braces[-1] += 1
+                elif braces and text == "}":
+                    if braces[-1]:
+                        braces[-1] -= 1
+                    else:
+                        braces.pop()
+                        offset = scan_text(source, end, tokens, braces)
+                        continue
+        offset = end
+    if braces:
+        raise LexError(offset, "a string is in double quotes on one line")
     tokens.add(END, offset, offset)
     return tokens
 

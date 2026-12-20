@@ -38,6 +38,7 @@ class Checker(Flow):
         self.declared: Word | None = None  # that function's name
         self.loops = 0  # how many loops' bodies the code being checked is inside
         self.expansions = 0  # how many shorthands this declaration has expanded so far
+        self.provided: list[Local] = []  # variables of enclosing shorthand bodies, for @given parameters
 
     def declaration(self, tree: list) -> Core:
         return self.node(tree, Expansion(0, None, [], None, {}))
@@ -213,6 +214,10 @@ class Checker(Flow):
                     self.bind(core, parameter.kind, self.table.owner, core.word)
                 if parameter.has("count"):
                     core.values[index] = self.count_of(core, parameter)
+                    continue
+                if parameter.has("given"):
+                    provided = self.provided_for(core, parameter)
+                    core.values[index] = self.added(self.language.reads, [provided], core.word)
                     continue
                 if parameter.has("declares") or parameter.has("self") or parameter.has("virtual") or (
                         parameter.takes in ("code", "Module", "Character", "String")):

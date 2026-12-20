@@ -28,7 +28,7 @@ from .flow_analysis import variable
 from .inference import Core
 from .lexer import END, LexError, lex
 from .loader import TYPE, VALUE, Language
-from .parser import MANY, NODE, PARAMETER, ParseError, Parser, shape
+from .parser import CODE, MANY, NODE, PARAMETER, ParseError, Parser, shape
 from .reader import Feature, LanguageError
 from .symbol_table import CheckError, Expansion, Local, Word
 
@@ -41,19 +41,21 @@ def prepare(language: Language) -> None:
     shorthands = [feature for feature in language.features if feature.body is not None]
     for feature in shorthands:
         where = f"{feature.where}: '{feature.name}'"
-        parameters = {parameter.name: (index, shape(feature, index))
+        parameters = {parameter.name: (index, (CODE, language.lowers[parameter.kind])
+                                       if parameter.kind in language.lowers else shape(feature, index))
                       for index, parameter in enumerate(feature.parameters)}
         try:
             tokens = lex(feature.body, language.symbols)
         except LexError as error:
             raise LanguageError(f"{where}: in its body, {error}") from None
+        body_kind = language.lowers.get(feature.kind, feature.kind)
         parser = Parser(tokens, language.grammar, parameters)
         try:
-            feature.tree = parser.node(feature.kind)
+            feature.tree = parser.node(body_kind)
             if parser.tokens.kinds[parser.position] != END:
                 parser.fail("the end of the body")
         except ParseError:
-            if not (feature.kind == VALUE and language.temporary and language.sequence and language.statement_kind):
+            if not (body_kind == VALUE and language.temporary and language.sequence and language.statement_kind):
                 raise LanguageError(f"{where}: in its body, {parser.furthest.message(tokens)}") from None
             feature.steps = prepare_steps(language, feature, tokens, parameters, parser.furthest, where)
         check_uses(language, feature, where)
@@ -121,7 +123,8 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
     for index, parameter in enumerate(feature.parameters):
         kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in feature.repeats
         again = counts[index] > 1 and (kept or parameter.has("assignable"))
-        if parameter.takes in ("value", "Arguments", "TypeArguments") and counts[index] != 1 and not again:
+        must_use = parameter.takes in ("value", "Arguments", "TypeArguments") or parameter.kind in language.lowers
+        if must_use and counts[index] != 1 and not again:
             raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
                                 f"times")
         if again or (kept and not parameter.has("assignable") and any(use[0] == index and use[3] for use in found)):
@@ -212,7 +215,9 @@ def expand(checker: types.Checker, core: Core) -> Core:
     for index in late:
         checker.late(core, index)
     declared, found = core.type or core.category, made.type or made.category
-    if not (made.type or core.type) and checker.narrower(declared, found) == declared:
+    if core.feature.kind in checker.language.lowers:
+        pass
+    elif not (made.type or core.type) and checker.narrower(declared, found) == declared:
         made.category = declared  # its context gives it a type, which is one the shorthand is declared for
     elif declared != found:
         spell = checker.language.spell
@@ -245,7 +250,11 @@ def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Co
                 raise CheckError(init.word, "E0104", "can't infer which type this is")
             name = checker.words("Variable", step[2], expansion)
             local = checker.table.declare(name, init.type, False)
-            rest = run(position + 1)
+            checker.provided.append(local)
+            try:
+                rest = run(position + 1)
+            finally:
+                checker.provided.pop()
             return checker.added(checker.language.temporary, [local, init, rest], core.word)
         repeats = step[2]
         if not repeats:

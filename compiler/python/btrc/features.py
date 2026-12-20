@@ -10,7 +10,7 @@ import re
 
 from .reader import Feature, LanguageError
 
-PATTERN = re.compile(r"@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+")
+PATTERN = re.compile(r'[A-Za-z_]\w*"|@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+')
 # A pattern's parts: (LITERAL, text), (ONE, parameter) and (SEVERAL, parameter, separator).
 LITERAL, ONE, SEVERAL = range(3)
 GROUP = ("[[", "]]")  # around the parts of a pattern that a program can leave out
@@ -44,6 +44,8 @@ def resolve(language, feature: Feature, split, a) -> None:
         feature.kind = feature.result
     elif not language.typed(feature.result, feature.generics):
         raise LanguageError(f"{where}: its result, {feature.result}, is no kind, type or type parameter")
+    if feature.kind in language.lowers and shorthand is None:
+        raise LanguageError(f"{where}: every feature of '{feature.kind}' is a @shorthand")
     for generic, category in feature.generics.items():
         if generic in language.types or generic in language.generic or generic in language.prelude:
             raise LanguageError(f"{where}: its type parameter '{generic}' has the name of a type")
@@ -99,7 +101,7 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
     feature.unwritten = [index for index, parameter in enumerate(feature.parameters)
                          if parameter.has("self") or parameter.has("virtual") or parameter.has("count")
-                         or (parameter.has("extended") and not parameter.has("memberOf"))]
+                         or parameter.has("given") or (parameter.has("extended") and not parameter.has("memberOf"))]
     feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), table is not None
     feature.inherits = any(parameter.has("extended") and not parameter.has("memberOf")
                            for parameter in feature.parameters)

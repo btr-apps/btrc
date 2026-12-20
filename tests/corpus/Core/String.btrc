@@ -1,11 +1,12 @@
 //! Text: a sequence of UTF-8 bytes.
 
+import Library.Core.IFormattable;
 import Library.Core.Memory;
 import Library.Core.Storage;
 
 /// Text: a sequence of UTF-8 bytes. A literal borrows its bytes from static storage; a built
 /// string owns them in a `Storage<u8>`.
-public class string {
+public class string implements IFormattable {
 	Storage<u8>? owned;
 	Address<u8> start;
 	i64 bytes;
@@ -46,5 +47,10 @@ public class string {
 	/// Prints text on a line of its own.
 	public static void printLine(string value) {
 		Memory.writeLine(value.start, value.bytes);
+	}
+
+	/// A string is already text.
+	public string toString() {
+		return self;
 	}
 }

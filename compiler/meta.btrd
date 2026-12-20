@@ -28,7 +28,9 @@
 //! that parameter; `parameter ...` is any number of them in a row, and `parameter, ...` any number
 //! separated by that symbol. Every other word or symbol in the pattern is a keyword or a symbol of
 //! the language: it must appear as written, and no name in a program can be a keyword. `@` and a
-//! word are one symbol, as `@native` is, so the word stays free for names. A program
+//! word are one symbol, as `@native` is, so the word stays free for names. A word followed by `"`
+//! is also one symbol, as `f"` is: it starts interpolated text up to the closing `"`, where `{`
+//! to `}` is code with braces nested and `\{` and `\}` are literal braces. A program
 //! can leave out a part of the pattern that is between `[[` and `]]`, as it can the type parameters
 //! in `name[[<typeParameters, ...>]](parameters, ...)`. The feature then has none of the
 //! parameters in that part, and a parameter there that doesn't repeat is one or none. Each of
@@ -117,6 +119,11 @@ annotation path;
 /// checks it by itself, in a scope of its own, and it sees only the interfaces of the others.
 @on(language) @takes(1)
 annotation files;
+
+/// On a `kind`: every feature of this kind is a @shorthand whose body is code of the named kind,
+/// so lowering replaces each node of this kind with a node of that kind.
+@on(kind) @takes(1)
+annotation lowers;
 
 /// The categories a type is in, which a feature can require with `T : category`. An error message
 /// describes an expression whose type isn't inferred yet by its category: with `T : integer`, as
@@ -414,6 +421,11 @@ annotation retains;
 /// feature's code is in, as it is for `super.play()`.
 @on(value)
 annotation self;
+
+/// This parameter is a variable of a matching type declared in an enclosing shorthand's body. No
+/// program writes it, so the pattern doesn't name it.
+@on(value)
+annotation given;
 
 /// The code in this parameter is a scope of its own: the variables it declares end with it.
 @on(code)

@@ -5,6 +5,14 @@
 @prelude(Library.Core.String.string)
 type string;
 
+/// Builds text in one buffer, supplied by the prelude.
+@prelude(Library.Core.StringBuilder.StringBuilder)
+type StringBuilder;
+
+/// A type that formats itself as text, supplied by the prelude.
+@prelude(Library.Core.IFormattable.IFormattable)
+type IFormattable;
+
 /// A growable list of values of type T, supplied by the prelude.
 @prelude(Library.Core.Vector.Vector)
 type Vector<T>;
@@ -48,4 +56,46 @@ Statement forIn<T>(@declares Variable<T> item, IIterable<T> items, Block body) {
 			body
 		}
 	}
+}
+
+/// One piece of an f-string: literal text, or an expression in braces.
+@lowers(Expression)
+kind FormatPart;
+
+/// Literal text inside an f-string.
+@shorthand("text")
+FormatPart formatText(@given StringBuilder builder, String text) {
+	builder.append(text)
+}
+
+/// A string interpolated into an f-string.
+@shorthand("{value}")
+FormatPart formatStringValue(@given StringBuilder builder, string value) {
+	builder.append(value)
+}
+
+/// A number interpolated into an f-string.
+@shorthand("{value}")
+FormatPart formatNumber<T : number>(@given StringBuilder builder, T value) {
+	builder.appendNumber(value)
+}
+
+/// A boolean interpolated into an f-string.
+@shorthand("{value}")
+FormatPart formatBool(@given StringBuilder builder, bool value) {
+	builder.appendBool(value)
+}
+
+/// Any object implementing `IFormattable`, interpolated into an f-string.
+@shorthand("{value}")
+FormatPart formatObject(@given StringBuilder builder, IFormattable value) {
+	builder.appendFormattable(value)
+}
+
+/// An interpolated string: `f"{count} clips, {total} plays"`.
+@shorthand("f\"parts ...\"")
+string formatString(FormatPart parts) {
+	var builder = StringBuilder();
+	parts;
+	return builder.toString();
 }

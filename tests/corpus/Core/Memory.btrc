@@ -29,4 +29,8 @@ class Memory {
 
 	/// Writes `length` bytes to standard output followed by a newline.
 	@native static void writeLine(Address<u8> start, i64 length);
+
+	/// Writes `value` as decimal text into `start` (at most `capacity` bytes) and returns how many
+	/// bytes were written.
+	@native static i64 formatNumber<T : number>(Address<u8> start, i64 capacity, T value);
 }

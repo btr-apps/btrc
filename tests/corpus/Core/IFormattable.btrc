@@ -1,0 +1,9 @@
+//! IFormattable: a type that formats itself as text for f-strings.
+
+import Library.Core.String;
+
+/// Formats itself as text.
+public interface IFormattable {
+	/// Text that describes this object.
+	string toString();
+}

@@ -1,0 +1,79 @@
+//! StringBuilder: builds text in one buffer.
+
+import Library.Core.IFormattable;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
+import Library.Core.String;
+
+/// Builds text without copying on every append.
+public class StringBuilder {
+	Storage<u8> storage;
+
+	/// An empty builder.
+	public StringBuilder() {
+		self.storage = Storage<u8>(0);
+	}
+
+	/// How many bytes have been appended so far.
+	public i64 length() {
+		return self.storage.count;
+	}
+
+	/// Appends `text`.
+	public void append(string text) {
+		i64 added = text.length();
+		if (added == 0) {
+			return;
+		}
+		self.reserve(added);
+		text.copyInto(self.storage.start, self.storage.count);
+		self.storage.count += added;
+	}
+
+	/// Appends a number formatted in decimal.
+	public void appendNumber<T : number>(T value) {
+		self.reserve(32);
+		i64 written = Memory.formatNumber(Memory.offset(self.storage.start, self.storage.count), 32, value);
+		self.storage.count += written;
+	}
+
+	/// Appends `true` or `false`.
+	public void appendBool(bool value) {
+		self.append(value ? "true" : "false");
+	}
+
+	/// Appends the result of `value.toString()`.
+	public void appendFormattable(IFormattable value) {
+		self.append(value.toString());
+	}
+
+	/// The built text as an immutable string.
+	public string toString() {
+		i64 count = self.storage.count;
+		Storage<u8> copy = Storage<u8>(count);
+		if (count > 0) {
+			Memory.move(copy.start, self.storage.start, count);
+		}
+		copy.count = count;
+		return string.fromStorage(copy, count);
+	}
+
+	private void reserve(i64 added) {
+		i64 needed = self.storage.count + added;
+		if (needed <= self.storage.capacity) {
+			return;
+		}
+		i64 capacity = Math.max(16, self.storage.capacity * 2);
+		while (capacity < needed) {
+			capacity = capacity * 2;
+		}
+		Storage<u8> larger = Storage<u8>(capacity);
+		if (self.storage.count > 0) {
+			Memory.move(larger.start, self.storage.start, self.storage.count);
+		}
+		larger.count = self.storage.count;
+		self.storage.count = 0;
+		self.storage = larger;
+	}
+}

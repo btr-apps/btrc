@@ -83,6 +83,74 @@ class Strings(Case):
         self.reports("Program.btrc:2:10: error E0103: expected i64, found string",
                      'i64 x = "hello";', before="", corpus="Gallery")
 
+    def test_f_strings_format_text_numbers_bools_and_formattable_objects(self):
+        before = (
+            "class Point implements IFormattable {\n"
+            "\tpublic i64 x;\n"
+            "\tpublic i64 y;\n\n"
+            "\tpublic Point(i64 x, i64 y) {\n"
+            "\t\tself.x = x;\n"
+            "\t\tself.y = y;\n"
+            "\t}\n\n"
+            "\tpublic string toString() {\n"
+            '\t\treturn f"({self.x}, {self.y})";\n'
+            "\t}\n"
+            "}\n\n"
+        )
+        workspace = self.prints(
+            ["", "0", "plain", "peak 0.5 from 42, ok=true, no=false", "u=255 i=-128 big=18446744073709551615",
+             "at (3, 4)", "braces {x} and \"quotes\"", "nested: inner 7!", "pick yes", "builder=9 f=5", "if 7 class"],
+            'string empty = f"";',
+            "Console.print(empty);",
+            "Console.print(empty.length());",
+            'Console.print(f"plain");',
+            "f32 peak = 0.5;",
+            "i64 start = 42;",
+            "bool ok = true;",
+            "bool no = false;",
+            'Console.print(f"peak {peak} from {start}, ok={ok}, no={no}");',
+            "u8 byte = 255;",
+            "i8 small = -128;",
+            "u64 big = 18446744073709551615;",
+            'Console.print(f"u={byte} i={small} big={big}");',
+            "Point p = Point(3, 4);",
+            'Console.print(f"at {p}");',
+            'Console.print(f"braces \\{x\\} and \\"quotes\\"");',
+            "i64 seven = 7;",
+            'Console.print(f"nested: {f"inner {seven}"}!");',
+            'Console.print(f"pick {ok ? "yes" : "no"}");',
+            # Hygiene: `builder` and `f` remain free for user variables.
+            "i64 builder = 9;",
+            "i64 f = 5;",
+            'Console.print(f"builder={builder} f={f}");',
+            # Keywords inside f-string text are text, not keywords.
+            'Console.print(f"if {seven} class");',
+            before=before, corpus="Gallery")
+        # Each interpolated number appends directly to StringBuilder with no intermediate string allocation.
+        c = workspace.c("Gallery.Program")
+        self.assertIn("Library__Core__StringBuilder__StringBuilder__appendNumber__1__f32__0(builder__3, peak)", c)
+        self.assertIn("Library__Core__StringBuilder__StringBuilder__appendNumber__1__i64__0(builder__3, start)", c)
+
+    def test_f_string_errors_are_reported(self):
+        before = "class Plain {\n\tpublic i64 n = 1;\n}\n\n"
+        # An object that doesn't implement IFormattable cannot be interpolated.
+        self.reports("Program.btrc:7:20: error E0106: no '{' takes (Plain)",
+                     "Plain p = Plain();", 'Console.print(f"p={p}");', before=before, corpus="Gallery")
+        # An optional must be checked before interpolating.
+        self.reports("Program.btrc:3:21: error E0119: this may have no value: check it with `!= null` first",
+                     "i64? n = null;", 'Console.print(f"n={n}");', before="", corpus="Gallery")
+        # A bare untyped literal inside {} cannot infer its number type.
+        self.reports("Program.btrc:2:21: error E0104: can't infer which number type this is",
+                     'Console.print(f"{1 + 2}");', before="", corpus="Gallery")
+        # Unescaped `}`, unclosed interpolation, and unclosed f-string are lex errors.
+        self.reports("Program.btrc:2:20: error E0001: a '}' in a string is written '\\}'",
+                     'Console.print(f"a } b");', before="", corpus="Gallery")
+        self.reports("Program.btrc:2:22: error E0001: a string is in double quotes on one line",
+                     'Console.print(f"a {1");', before="", corpus="Gallery")
+        # A package with no prelude reports E0133.
+        self.reports("Program.btrc:4:10: error E0133: 'string' is needed here, and no prelude of this package "
+                     "declares it", 'var s = f"hello";')
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -293,6 +293,8 @@ class Parser:
         if passed is not None and passed[1] == wanted:
             self.position += 1
             return [PARAMETER, passed[0], token - self.base]
+        if passed is not None and passed[1][0] == WORD:
+            self.fail(EXPECTED[wanted[1]] if wanted[0] == WORD else "a name", False)
         names = [self.one(NAME if wanted[0] == PATH else wanted[1])]
         while wanted[0] == PATH and self.word() == "." and self.tokens.kinds[self.position + 1] == NAME:
             self.position, self.taken = self.position + 1, 0

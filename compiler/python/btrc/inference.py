@@ -468,3 +468,12 @@ class Inference:
         """The first @prelude type that `feature` needs and that this package has no prelude for."""
         return next((each for each in feature.prelude if each not in self.types and each not in self.types.generic),
                     None)
+
+    def provided_for(self, core: Core, parameter: Parameter):
+        """The most recent variable declared in an enclosing shorthand body that fits a @given parameter."""
+        for local in reversed(self.provided):
+            saved = dict(core.types)
+            if self.binds(core, parameter.kind, local.type, core.word):
+                return local
+            core.types = saved
+        raise CheckError(core.word, "E0101", f"no value for '{parameter.name}' here")

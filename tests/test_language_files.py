@@ -903,6 +903,26 @@ class LanguageFiles(Case):
             with self.subTest(expected):
                 self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
 
+    def test_lowers_and_given_work_for_custom_builder_kinds(self):
+        # A @lowers(Expression) kind's shorthands can receive an enclosing body's variable via @given.
+        language = ('\n@lowers(Expression)\nkind Step;\n'
+                    '\n@shorthand("put value")\nStep putStep(@given Vector<i64> list, i64 value) {\n'
+                    "\tlist.push(value)\n}\n"
+                    '\n@shorthand("gather { steps ... }")\nVector<i64> gatherSteps(Step steps) {\n'
+                    "\tvar list = Vector<i64>(0);\n\tsteps;\n\treturn list;\n}\n")
+        self.prints(["3", "20"], "var xs = gather { put 10 put 20 put 30 };", "Console.print(xs.length());",
+                    "Console.print(xs.get(1));", language=language, corpus="Gallery")
+        # Misuses of @lowers and @given are refused.
+        self.refused("btrc: @lowers on 'Step' names another kind of code", "\n@lowers(Missing)\nkind Step;\n")
+        self.refused("btrc: @lowers on 'Step' names another kind of code", "\n@lowers(Step)\nkind Step;\n")
+        self.refused(f"btrc.btrd:{ADDED + 2}: 'bad': every feature of 'Step' is a @shorthand",
+                     '\n@lowers(Expression)\nkind Step;\n@core("bad")\nStep bad();\n')
+        # Using a @given feature with no matching enclosing variable reports E0101.
+        workspace = self.language('\n@shorthand("orphan value")\ni64 orphan(@given i64 host, i64 value) {\n'
+                                  "\thost + value\n}\n")
+        workspace.main("i64 x = orphan 5;")
+        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:10: error E0101: no value for 'host' here"])
+
 
 if __name__ == "__main__":
     unittest.main()
