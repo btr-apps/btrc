@@ -161,11 +161,14 @@ class Inference:
             try:
                 self.bind(core, wanted, value.type, value.word)
             except CheckError:
-                if not self.own(core, wanted, value):
+                if self.own(core, wanted, value):
+                    return
+                # A feature's own type parameter takes an expression's type as it is, so that its overloads differ.
+                if assigned or not set(given).isdisjoint(core.feature.generics) or not self.converts(
+                        core, wanted, type, value):
                     raise
-            else:
-                if not assigned and core.loose is not None:
-                    core.loose += given
+            if not assigned and core.loose is not None:
+                core.loose += given
         elif type is not None and type != value.type and not self.own(core, wanted, value):
             conversion = None if assigned else self.conversion(value.type, type, value.word)
             if conversion is not None:
@@ -177,6 +180,26 @@ class Inference:
                     or self.conversion(type, value.type, value.word) is None):
                 raise self.mismatch(value.word, type, value.type)
             raise Wider(name, value.type)
+
+    def converts(self, core: Core, wanted: str, type: str, value: Core) -> bool:
+        """Whether an @implicit feature makes the type that a function's parameter expects from
+        this expression's, where a type parameter in the expected type has no type yet: a `T?`
+        takes an `i64`. The type parameter then takes its type from the expression."""
+        saved = dict(core.types)
+        for feature in self.language.implicit:
+            made = Core(feature, [None], value.word)
+            try:
+                self.bind(made, feature.result, type, value.word)
+                self.bind(core, made.resolve(feature.parameters[0].kind)[1], value.type, value.word)
+            except CheckError:
+                core.types = dict(saved)
+                continue
+            conversion = self.conversion(value.type, core.resolve(wanted)[1], value.word)
+            if conversion is not None:
+                core.converted += ((value, conversion),)
+                return True
+            core.types = dict(saved)
+        return False
 
     def own(self, core: Core, wanted: str, value: Core) -> bool:
         """Whether a parameter expects the type that a narrowed variable has itself, as a test of

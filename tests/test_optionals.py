@@ -326,5 +326,23 @@ class Optionals(Case):
                      "Console.print(a + b);", before=self.PICK)
 
 
+class GenericFunctions(Case):
+    OR_ELSE = "T orElse<T>(T? value, T other) {\n\treturn value || other;\n}\n\n"
+
+    def test_a_value_goes_where_a_generic_function_takes_an_optional(self):
+        # The type parameter takes its type from the value, and the wider type if a later argument has one.
+        self.prints(["5", "5", "2", "2", "5", "5"], "i64 n = 5;", "i64? none = null;", "i32 k = 2;",
+                    "Console.print(orElse(n, n));", "Console.print(orElse(none, n));",
+                    "Console.print(orElse(n, 2) - 3);", "Console.print(orElse(k, n));",
+                    "Console.print(twice(n) || 1);", "Console.print(twice(none) || 5);",
+                    before=self.OR_ELSE + "T? twice<T>(T?? value) {\n\treturn value;\n}\n\n")
+        self.prints(["3", "3", "3"], "Counter counter = Counter(3);", "Counter? none = null;",
+                    "Console.print(orElse(counter, counter).value());",
+                    "Console.print(orElse(none, counter).value());", before=COUNTERS + self.OR_ELSE, corpus="Objects")
+        self.reports("Program.btrc:7:21: error E0103: expected an optional, found bool", "bool flag = true;",
+                     "Console.print(half(flag));",
+                     before="T half<T : number>(T? value) {\n\treturn value || 1;\n}\n\n")
+
+
 if __name__ == "__main__":
     unittest.main()
