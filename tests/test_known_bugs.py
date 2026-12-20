@@ -18,6 +18,17 @@ class KnownBugs(Case):
                     before="import Hello.Geo;\nimport Hello.Geo_;\n\n",
                     Geo="public i32 _one() {\n\treturn 1;\n}\n", Geo_="public i32 one() {\n\treturn 2;\n}\n")
 
+    @unittest.expectedFailure  # the program builds, and the second `T` is the first
+    def test_a_type_parameter_that_is_declared_twice_is_an_error(self):
+        self.reports("Program.btrc:1:11: error E0111: 'T' is already declared in 'pick'", "i64 n = 5;",
+                     "Console.print(pick(n, n));", before="T pick<T, T>(T a, T b) {\n\treturn a;\n}\n\n")
+
+    @unittest.expectedFailure  # error E0103: expected an optional, found i64
+    def test_a_value_goes_where_a_generic_function_takes_an_optional(self):
+        self.prints(["5", "5", "2"], "i64 n = 5;", "i64? none = null;", "Console.print(orElse(n, n));",
+                    "Console.print(orElse(none, n));", "Console.print(orElse(n, 2) - 3);",
+                    before="T orElse<T>(T? value, T other) {\n\treturn value || other;\n}\n\n")
+
     @unittest.expectedFailure  # every declaration is checked again, and every module compiled
     def test_a_comment_edit_in_the_language_checks_nothing_again(self):
         workspace = Workspace(self)
