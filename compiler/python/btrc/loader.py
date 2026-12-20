@@ -39,6 +39,7 @@ class Type:
     instance_of: str | None = None
     arguments: dict = {}
     counted: str | None = None  # the type parameter that it is reference counted with: see @referenceCounted
+    valueless: str | None = None  # the type parameter that it has no values with: see @void
     flattens = False  # whether one of itself is itself: see @flattens
     category: str | None = None  # the first category it is in, which a message names it by
 
@@ -184,12 +185,16 @@ class Language:
                     type(bits) is not int for bits in mantissa):
                 raise LanguageError(f"{where}: @range takes two numbers, and @mantissa a whole number")
             made = Type(name, frozenset(categories), *limits, *mantissa)
-            made.void, made.category = bool(declaration.all("void")), categories[0] if categories else None
-            counted = [str(value) for each in declaration.all("referenceCounted") for value in each.values]
+            made.category = categories[0] if categories else None
             made.generics, made.flattens = declaration.generics, bool(declaration.all("flattens"))
-            made.counted = counted[0] if counted else None
-            if declaration.all("referenceCounted") and made.counted not in made.generics:
-                raise LanguageError(f"{where}: @referenceCounted on a type names one of its type parameters")
+            counted, void = (declaration.all(name) for name in ("referenceCounted", "void"))
+            made.counted, made.valueless = (str(found[0].values[0]) if found and found[0].values else None
+                                            for found in (counted, void))
+            made.void = bool(void) and made.valueless is None
+            # Each names the type parameter that an instance has it with. Only a type that isn't generic is void itself.
+            for found, named, needed in ((counted, made.counted, True), (void, made.valueless, bool(made.generics))):
+                if found and (named in made.generics) != (needed or named is not None):
+                    raise LanguageError(f"{where}: @{found[0].name} on a type names one of its type parameters")
             if made.flattens and len(made.generics) != 1:
                 raise LanguageError(f"{where}: @flattens goes on a generic type with one type parameter")
             (self.generic if made.generics else self.types)[name] = made

@@ -30,7 +30,8 @@ type or feature, or has any of the target's code in it, it is data and belongs i
 
 The lower-case names are checks in `tests/test_limits.py`, against the limits in `limits.toml`.
 `tests/benchmark.py` checks the ones under `[speed]`. The capitalised names are test classes in
-`tests/test_build.py`, `tests/test_language.py` and `tests/test_language_files.py`. Each
+`tests/test_build.py`, `tests/test_language.py` and `tests/test_language_files.py`. A part of the
+language with many tests has a file of its own next to those, like `tests/test_optionals.py`. Each
 `LanguageFiles` test adds a feature to a copy of the language by writing btrd only, and builds a
 program that uses it.
 
@@ -66,7 +67,8 @@ is a module.
 ### Add a feature
 
 1. Write the btrc a user would write and what it prints. Put the sample in the feature's doc
-   comment, and the program with its output in `tests/test_language.py`.
+   comment, and the program with its output in `tests/test_language.py`, or in the file for its
+   part of the language.
 2. If plainer btrc can say it, it is a `@shorthand` in `language/btrc.btrd`. If only the target
    can say it, it is a `@core` feature there, with its template in `language/c.btrd`. Where the
    target's code differs by type, the feature has a template with `@when` for those types and one
@@ -83,7 +85,7 @@ is a module.
 2. Fix the layer that is wrong: the declaration if the data is wrong, the Python if the Python
    is. Fix it for every input of that kind, never for the one name in the report.
 3. Find the same mistake elsewhere and fix it in the same commit. Then move the test to
-   `tests/test_language.py` or `tests/test_build.py` without the mark.
+   `tests/test_language.py`, `tests/test_build.py` or a file next to them, without the mark.
 
 ### Make it faster
 

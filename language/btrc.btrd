@@ -79,7 +79,7 @@ type f64;
 type void;
 
 /// A value of type T, or no value: a `T?`. Every other type always has a value.
-@is(optional) @referenceCounted(T) @flattens
+@is(optional) @referenceCounted(T) @void(T) @flattens
 type Optional<T>;
 
 /// A type by its name.
@@ -318,6 +318,20 @@ To narrow<From : number, To : number>(TypeName<To> type, From value);
 /// Calls a method on an object.
 @core("object.method(arguments, ...)", precedence = 15)
 R callMethod<O : object, R>(O object, @memberOf(object) Function<R> method, Arguments arguments);
+
+/// A method call on an object that may be missing has to say so.
+@shorthand("object.method(arguments, ...)", precedence = 15)
+@error("this may have no value: call the method with `?.`, or check it with `!= null` first",
+	"this may have no value: call the method with `?.`")
+R callOnMissing<O : object, R>(Optional<O> object, @memberOf(O) Function<R> method, Arguments arguments);
+
+/// Calls a method on an object that may be missing: `next?.play()`. Where there is no object,
+/// nothing is called, and the arguments aren't evaluated. What the method returns is an optional:
+/// `next?.duration() || 0`.
+@shorthand("object?.method(arguments, ...)", precedence = 15)
+Optional<R> optionalCall<O : object, R>(Optional<O> object, @memberOf(O) Function<R> method, Arguments arguments) {
+	object != null ? object.method(arguments) : null
+}
 
 /// Calls a method on a variable's object: the same, where the object is one word.
 @core("variable.method(arguments, ...)")

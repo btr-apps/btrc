@@ -110,8 +110,9 @@ class Types(dict):
             raise LookupError(found)
         return found
 
-    def instance(self, name: str | None) -> Type | str:
-        """The instance of a generic type that a name is, or else why the name is no type."""
+    def instance(self, name: str | None, written: bool = False) -> Type | str:
+        """The instance of a generic type that a name is, or else why the name is no type. One with
+        no values is the type of an expression only, so it is no type that a program has `written`."""
         head, arguments = split(name or "")
         generic, word = self.generic.get(head), head.rpartition(".")[2]
         if generic is None:
@@ -119,17 +120,17 @@ class Types(dict):
         if len(arguments) != len(generic.generics):
             return (f"'{word}' takes {len(generic.generics)} type argument{'s' * (len(generic.generics) != 1)}, "
                     f"not {len(arguments)}")
-        for category, each in zip(generic.generics.values(), arguments):
+        for (parameter, category), each in zip(generic.generics.items(), arguments):
             argument, spelled, inner = self.get(each), self.language.spell(name), self.language.spell(each)
             if argument is None:
                 return self.instance(each)
-            if argument.void:
+            if argument.void and (written or parameter != generic.valueless):
                 return f"'{spelled}' is no type: {inner} has no values"
             if category is not None and category not in argument.categories:
                 return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
         made = self[name] = Type(name, generic.categories)
         made.category, made.instance_of = generic.category, head
-        made.arguments = dict(zip(generic.generics, arguments))
+        made.arguments, made.void = dict(zip(generic.generics, arguments)), any(self[each].void for each in arguments)
         made.word = made.described = self.language.spell(name)
         made.reference_counted = generic.counted is not None and self[made.arguments[generic.counted]].reference_counted
         return made

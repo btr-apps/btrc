@@ -125,9 +125,10 @@ class Checker(Flow):
         return qualified
 
     def named(self, word: Word) -> Word:
-        """Checks that a word is a type, and gives the word back."""
-        if self.types.get(word.text) is None:
-            raise CheckError(word, "E0102", self.types.instance(word.text), False)
+        """Checks that a word is a type that a program can write, and gives the word back."""
+        found = self.types.get(word.text)
+        if found is None or (found.void and found.instance_of is not None):
+            raise CheckError(word, "E0102", self.types.instance(word.text, True), False)
         return word
 
     def checked(self, child: list, expansion: Expansion) -> Core | list[Core]:

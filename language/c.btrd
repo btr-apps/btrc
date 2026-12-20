@@ -264,10 +264,14 @@ core narrow;
 @when(T, object) @emit("NULL") @include("stddef.h")
 core missing;
 
+// Nothing, where a call that returns nothing isn't made.
+@when(T, void) @emit("(void)0")
+core missing;
+
 @emit("({Optional<T>}){{ .present = false }}") @include("stdbool.h")
 core missing;
 
-@when(T, object) @emit("{value}")
+@when(T, object, void) @emit("{value}")
 core present;
 
 @emit("({Optional<T>}){{ .value = {value}, .present = true }}") @include("stdbool.h")

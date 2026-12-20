@@ -93,7 +93,12 @@ annotation mantissa;
 /// The void type: it has no values. A function that returns it returns nothing: it may reach its
 /// end without returning, and a feature that returns from it takes no value. No variable can have
 /// this type.
-@on(type)
+///
+/// On a generic type, with one of its type parameters: an instance has no values where that type
+/// argument has none. `next?.play()` is a `void?` where `play` returns nothing. Such a type is
+/// the type of an expression only: no program can write it, and the expression goes only where
+/// any expression can, which is where a feature expects one of its own type parameters.
+@on(type) @takes(0, 1)
 annotation void;
 
 // A feature.

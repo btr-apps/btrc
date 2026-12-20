@@ -120,8 +120,25 @@ class LanguageFiles(Case):
         self.assertEqual(workspace.build().diagnostics,
                          ["Program.btrc:2:2: error E0102: 'pair of bool' is no type: it takes a number, not bool"])
 
+    def test_a_generic_type_can_have_no_values_where_its_type_argument_has_none(self):
+        # With @void(T), a `Pair<void>` is the type of an expression: here a pair of two calls that return
+        # nothing. The target has a template for it.
+        nothing = self.PAIR.replace("type Pair<T>;", "@void(T)\ntype Pair<T>;")
+        target = "".join(self.PAIR_C) + '\n@when(T, void) @emit("({first}, {second})")\ncore pairOf;\n'
+        calls = "pair(Console.print(true), Console.print(false))"
+        workspace = self.prints(["true", "false"], f"{calls};", language=nothing, target=target)
+        self.assertIn('\t(puts(true ? "true" : "false"), puts(false ? "true" : "false"));\n', workspace.c("Hello.Program"))
+        # No program can write the type, no variable has it, and it is no value for a feature to take.
+        for expected, line in (("2: error E0102: 'pair of void' is no type: void has no values", f"pair of void p = {calls};"),
+                               ("6: error E0103: 'p' can't be pair of void, which has no values", f"var p = {calls};"),
+                               ("2: error E0106: no 'first' takes (pair of void)", f"first {calls};")):
+            workspace.main(line)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:2:{expected}"])
+
     def test_a_wrong_generic_type_is_refused(self):
+        void = "@void on a type names one of its type parameters"
         for expected, language in (
+                (void, "\n@void(U)\ntype One<T>;\n"), (void, "\n@void\ntype One<T>;\n"), (void, "\n@void(T)\ntype Plain;\n"),
                 ("only a type takes type parameters", "\nkind Thing<T>;\n"),
                 ("@flattens goes on a generic type with one type parameter", "\n@flattens\ntype Two<A, B>;\n"),
                 ("@referenceCounted on a type names one of its type parameters", "\n@referenceCounted(U)\ntype One<T>;\n"),
