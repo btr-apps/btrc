@@ -46,11 +46,11 @@ language's btrd files, and knows nothing more about any language.
 | Loader | loader.py | Reads the language files into tables. Refuses anything it doesn't understand. | every file |
 | Lexer | lexer.py | Text to tokens. | the symbols the patterns spell |
 | Parser | parser.py | Tokens to a tree with one kind of node: a feature, and what fills its holes. | every pattern: declarations, statements, expressions |
-| Names | names.py | Finds what each name means. The names a unit may need from other units are listed when it is parsed, and what they mean is part of its check's cache key. | what each feature declares, and the scopes it opens |
+| Symbol table | symbol_table.py | Finds what each name means. The names a unit may need from other units are listed when it is parsed, and what they mean is part of its check's cache key. | what each feature declares, and the scopes it opens |
 | Types | types.py | Picks the feature or function a use means, and gives every expression a type. | signatures, constraints, what each type says about itself |
 | Lowering | lowering.py | Replaces each shorthand with its body until only core features are left. | shorthand bodies |
 | Rules | rules.py | Facts about a whole function. Today: which paths return. To come: who owns each object and where its count changes, what a call can do. | facts declared on core features |
-| Emission | emission.py | Core features to target text. | the target's file |
+| Code generator | code_generator.py | Core features to target text. | the target's file |
 | Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a store keyed by content, one scheduler, the toolchain runner. jobs.py and stages.py put the mechanisms on it as jobs and queries. | nothing: it knows jobs and keys |
 
 `compiler/meta.btrd` is the list of everything a mechanism reads: each annotation and each kind
@@ -102,7 +102,7 @@ approved. Say what is needed without naming a btrc feature: "patterns need optio
 ### Add a target
 
 One file in `language/`, added to `[target_text]` in `rails.toml`. If it needs Python that knows
-the target, emission is missing something. Stop: that is the owner's call.
+the target, the code generator is missing something. Stop: that is the owner's call.
 
 ### Add to what a mechanism reads
 

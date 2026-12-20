@@ -42,14 +42,14 @@ class CheckError(Exception):
 
 
 class Local:
-    """A variable. `spelled` is its name in the target, once emission gives it one."""
+    """A variable. `spelled` is its name in the target, once the code generator gives it one."""
     __slots__ = ("text", "type", "spelled")
 
     def __init__(self, text: str, type: str):
         self.text, self.type, self.spelled = text, type, ""
 
 
-class Names:
+class SymbolTable:
     def __init__(self, functions: dict[str, list[dict]], own: dict | None):
         self.functions = functions  # each name the unit may call: the functions it can mean
         self.own = own  # the function the unit declares, if it declares one

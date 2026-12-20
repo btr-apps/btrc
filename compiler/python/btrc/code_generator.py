@@ -25,7 +25,7 @@ import re
 from collections.abc import Callable
 
 from .loader import VALUE, Annotation, Feature, Hole, Language, LanguageError, Spelled, Thing
-from .names import Local
+from .symbol_table import Local
 from .types import Core
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+)(?:\.(\w+))?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")

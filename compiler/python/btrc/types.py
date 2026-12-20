@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from . import lowering
 from .loader import VALUE, Feature, Language, a
-from .names import CheckError, Frame, Local, Names, Word
+from .symbol_table import CheckError, Frame, Local, SymbolTable, Word
 from .parser import HOLE, MANY
 
 
@@ -40,8 +40,8 @@ class Core:
 
 
 class Checker:
-    def __init__(self, language: Language, names: Names):
-        self.language, self.names = language, names
+    def __init__(self, language: Language, table: SymbolTable):
+        self.language, self.table = language, table
         self.result: str | None = None  # the type the unit's function gives
         self.declared: Word | None = None  # the word that names that function
         self.colors = 0  # the shorthands this unit has used so far: each use colors the words of its body
@@ -58,14 +58,14 @@ class Checker:
         given = self.given(first, node[4], frame)
         called = [each for index, each in zip(first.order, given)
                   if first.holes[index].takes == "Function" and not first.holes[index].has("declares")]
-        if called and called[0].text not in self.names.functions:
+        if called and called[0].text not in self.table.functions:
             raise CheckError(called[0], "E0101", f"unknown name '{called[0].text}'")
         tried = []
         for feature in overloads:
             pieces = [None] * len(given)
             for index, each in zip(feature.order, given):
                 pieces[index] = each
-            for function in self.names.functions[called[0].text] if called else [None]:
+            for function in self.table.functions[called[0].text] if called else [None]:
                 tried.append(self.fit(Core(feature, list(pieces), word), function))
         fits = [core for core in tried if isinstance(core, Core)]
         fewest = min((len(core.feature.generics) for core in fits), default=0)
@@ -129,7 +129,7 @@ class Checker:
                         raise CheckError(piece, "E0102", f"unknown type '{piece.text}'")
                     self.bind(core, hole.of, piece.text, piece)
                 elif hole.takes == "Variable":
-                    core.values[index] = piece if isinstance(piece, Local) else self.names.variable(piece)
+                    core.values[index] = piece if isinstance(piece, Local) else self.table.variable(piece)
                     self.bind(core, hole.of, core.values[index].type, core.word)
                 elif hole.takes == "Function":
                     core.values[index] = function
@@ -200,15 +200,15 @@ class Checker:
         for index in feature.order:
             hole, value = feature.holes[index], core.values[index]
             if hole.has("declares") and hole.takes == "Function":
-                self.result, self.declared, core.values[index] = core.types.get(hole.of, hole.of), value, self.names.own
+                self.result, self.declared, core.values[index] = core.types.get(hole.of, hole.of), value, self.table.own
             elif hole.has("declares"):
-                core.values[index] = self.names.declare(value, core.types.get(hole.of, hole.of))
+                core.values[index] = self.table.declare(value, core.types.get(hole.of, hole.of))
             elif hole.takes == "code":
                 if hole.has("scope"):
-                    self.names.open()
+                    self.table.open()
                 core.values[index] = self.code(*value)
                 if hole.has("scope"):
-                    self.names.close()
+                    self.table.close()
         return core
 
     def release(self, core: Core) -> None:

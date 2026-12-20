@@ -7,7 +7,7 @@ those holes, one of which always runs.
 
 from __future__ import annotations
 
-from .names import CheckError
+from .symbol_table import CheckError
 from .types import Checker, Core
 
 

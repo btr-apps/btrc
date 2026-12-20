@@ -18,7 +18,7 @@ import collections
 from . import types
 from .lexer import END, LexError, lex
 from .loader import SEVERAL, Language, LanguageError
-from .names import CheckError, Frame
+from .symbol_table import CheckError, Frame
 from .parser import HOLE, MANY, NODE, ParseError, Parser, shape
 
 

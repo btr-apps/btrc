@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import emission, loader, lowering, names, rules
+from . import code_generator, loader, lowering, rules, symbol_table
 from .lexer import NAME, LexError, lex, place
 from .parser import Grammar, ParseError, Parser
 from .store import key
@@ -26,7 +26,7 @@ def language(job: dict) -> loader.Language:
         loaded = loader.load(Path(job["language"]))
         loaded.grammar = Grammar(loaded)
         lowering.prepare(loaded)
-        loaded.target = emission.target(loaded)
+        loaded.target = code_generator.target(loaded)
         _languages[known] = loaded
     return _languages[known]
 
@@ -54,9 +54,9 @@ def parse(job: dict) -> bytes:
     units, imports, counts = [], [], {}
     for base, tree in found:
         feature = loaded.grammar.patterns[tree[1]][0]
-        shown = names.interface(loaded, tree, {"name": None, "takes": []})
+        shown = symbol_table.interface(loaded, tree, {"name": None, "takes": []})
         functions, modules = set(), []
-        names.mentions(loaded, tree, functions, modules)
+        symbol_table.mentions(loaded, tree, functions, modules)
         imports += [[module, *place(source, tokens.starts[base + token])] for module, token in modules]
         label = shown["name"] or feature.label
         counts[label] = counts.get(label, 0) + 1
@@ -72,13 +72,13 @@ def check(job: dict) -> bytes:
     names it may call, and nothing else. An error points at a token of the unit, not at a line, so
     the result holds wherever the unit moves."""
     loaded = language(job)
-    checker = Checker(loaded, names.Names(job["functions"], job["own"]))
-    writer = emission.Writer(loaded.target)
+    checker = Checker(loaded, symbol_table.SymbolTable(job["functions"], job["own"]))
+    writer = code_generator.Writer(loaded.target)
     try:
         unit = checker.unit(json.loads(job["tree"]))
         rules.check(checker, unit)
         definition, declare = writer.unit(unit)
-    except names.CheckError as error:
+    except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})
     return encode({"definition": definition, "declare": declare, "includes": sorted(writer.includes),
                    "calls": sorted(writer.calls), "diagnostics": []})
