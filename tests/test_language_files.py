@@ -526,10 +526,47 @@ class LanguageFiles(Case):
                                   (f"'pick': {wrong}", "pick(first ]] second)"),
                                   ("'pick': `[[` has no `]]`", "pick(first [[or second)")):
             self.refused(f"btrc.btrd:{ADDED}: {expected}", f'\n@core("{pattern}")\ni32 pick(i32 first, i32 second);\n')
-        # Overloads leave out the same parts.
-        self.refused(f"btrc.btrd:{ADDED + 3}: 'pickWide': it shares its pattern with 'pick', so the two may differ only "
+        # Overloads of one pattern can leave out different parts: `pick(first)` is `pick` with no `second`, or `pickWide`.
+        self.prints(["1", "3", "10"], "i32 small = 1;", "i64 wide = 5;", "Console.print(pick(small));",
+                    "Console.print(pick(small or 2));", "Console.print(pick(wide));",
+                    language='\n@core("pick(first [[or second]])")\ni32 pick(i32 first, i32 second);\n'
+                             '\n@core("pick(first)")\ni64 pickWide(i64 first);\n',
+                    target='\n@emit("({first}{second+: + })")\ncore pick;\n\n@emit("({first} * 2)")\ncore pickWide;\n')
+        # What they write is the same, but for the types.
+        self.refused(f"btrc.btrd:{ADDED + 3}: 'pickPlace': it shares its pattern with 'pick', so the two may differ only "
                      "in the types of their parameters", '\n@core("pick(first [[or second]])")\ni32 pick(i32 first, '
-                     'i32 second);\n\n@core("pick(first)")\ni64 pickWide(i64 first);\n')
+                     'i32 second);\n\n@core("pick(first)")\ni32 pickPlace(@assignable i32 first);\n')
+
+    def test_a_feature_can_take_the_type_arguments_of_a_call(self):
+        # A shorthand passes them on to the call in its body, and a feature can write them its own way.
+        first = "T first<T>(T a, T b) {\n\treturn a;\n}\n\n"
+        added = ('\n@shorthand("apply function[[<typeArguments, ...>]] to (arguments, ...)")\n'
+                 'R apply<R>(Function<R> function, TypeArguments typeArguments, Arguments arguments) {\n'
+                 '\tfunction<typeArguments>(arguments)\n}\n'
+                 '\n@core("make function[[of typeArguments, ...]] with (arguments, ...)")\n'
+                 'R make<R>(Function<R> function, TypeArguments typeArguments, Arguments arguments);\n',
+                 '\n@emit("{function}({arguments:, })")\ncore make;\n')
+        workspace = self.prints(["3", "3", "1.5", "3", "2.5"], "i64 n = 3;", "Console.print(apply first<i64> to (n, 4));",
+                                "Console.print(apply first to (n, 4));",
+                                "Console.print(apply first<f64> to (1, 2) + 0.5);",
+                                "Console.print(make first with (n, 4));",
+                                "Console.print(make first of f64 with (2, 3) + 0.5);", before=first,
+                                language=added[0], target=added[1])
+        for line, expected in (("Console.print(make first of i64, bool with (n, 4));",
+                                "30: error E0103: 'first' takes 1 type argument, not 2"),
+                               ("Console.print(apply first<bool> to (n, 4));", "38: error E0103: expected bool, found i64")):
+            workspace.main("i64 n = 3;", line, before=first)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:7:{expected}"])
+        # The types are for a function, which the feature names first, and a program can write any number of them.
+        wrong = "`TypeArguments` repeats, as `types, ...` does, and comes after the `Function` parameter that names the " \
+                "function they are for"
+        for pattern, make in (("make<types, ...>(arguments, ...)", "i32 make(TypeArguments types, Arguments arguments);"),
+                              ("make<types, ...> function", "R make<R>(TypeArguments types, Function<R> function);"),
+                              ("make function<types>", "R make<R>(Function<R> function, TypeArguments types);")):
+            self.refused(f"btrc.btrd:{ADDED}: 'make': {wrong}", f'\n@core("{pattern}")\n{make}\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'apply': its body must use 'types' once, and uses it 0 times",
+                     '\n@shorthand("apply function<types, ...>(arguments, ...)")\nR apply<R>(Function<R> function, '
+                     'TypeArguments types, Arguments arguments) {\n\tfunction(arguments)\n}\n')
 
     def test_a_type_or_a_name_can_repeat_or_be_left_out(self):
         # Each of several is checked the way one is: here every type is T, and every field is a field of the object.

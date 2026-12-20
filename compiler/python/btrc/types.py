@@ -45,7 +45,7 @@ class Checker(Flow):
         """Checks one node: picks the overload of its pattern that fits, or reports why none does."""
         if node[0] == PARAMETER:
             return self.substitute(node, expansion)
-        overloads = self.language.grammar.patterns[node[1]]
+        overloads, orders = self.language.grammar.patterns[node[1]], self.language.grammar.orders[node[1]]
         first, word = overloads[0], Word("", node[2], expansion)
         if node[0] == MEMBER:  # checked by itself: here it is only a member of the type being declared
             stub = Core(first, None, word)
@@ -58,8 +58,8 @@ class Checker(Flow):
         given, tried, called = self.given(first, node[4], expansion), [], []
         if expansion.feature is not None and len(given) == 1 and node[4][0][0] == PARAMETER and type(given[0]) is Word:
             word = given[0]  # in a shorthand's body, a node that is one name of the program's is at that name
-        for feature in overloads:
-            tried += self.fit(feature, given, word, called)
+        for feature, order in zip(overloads, orders):
+            tried += self.fit(feature, order, given, word, called)
         fits = [core for core in tried if isinstance(core, Core)]
         # Of those that fit: the ones that convert the fewest expressions, and of those the most specific.
         best = min(((len(core.converted), len(core.feature.generics)) for core in fits), default=None)
@@ -70,7 +70,7 @@ class Checker(Flow):
         where, label = (called[0], called[0].text) if called else (word, first.label)
         if fits:
             raise CheckError(where, "E0107", f"'{label}' is ambiguous here: more than one declaration matches")
-        self.unchecked(overloads, given, word)
+        self.unchecked(overloads, orders, given, word)
         # The overloads that found the function they call, if any. Else those whose names fit, if any.
         real = [miss for miss in tried if miss.called] or [miss for miss in tried if miss.named] or tried
         precise = [miss for miss in real if miss.code != "E0103"]
@@ -112,7 +112,7 @@ class Checker(Flow):
         if child[0] == MANY:
             found = [self.words(takes, each, expansion) for each in child[1]]
             return [word for each in found for word in (each if isinstance(each, list) else [each])]
-        if takes == TYPE:
+        if takes == TYPE or (takes == "TypeArguments" and child[0] != PARAMETER):
             return self.written(child, expansion)
         return expansion.arguments[child[1]] if child[0] == PARAMETER else Word(child[2], child[1], expansion)
 
@@ -162,16 +162,20 @@ class Checker(Flow):
             expansion.arguments[node[1]] = made
         return made
 
-    def fit(self, feature: Feature, given: list, word: Word, called: list) -> list:
+    def fit(self, feature: Feature, order: tuple, given: list, word: Word, called: list) -> list:
         """Tries one overload on a node's children, once for each function that the name it calls
         can mean. Each try gives a Core if the overload fits, and the error that says why if it
         doesn't. It fits when each name refers to what its parameter expects and its expressions
         can have the types its parameters expect. When a type parameter needs a wider type than
         its first expression gave it, the overload is tried again with that type. `called` gets
-        the name of the function that the node calls, if it calls one."""
+        the name of the function that the node calls, if it calls one. `order` says which
+        parameter each child is for: see Grammar.orders."""
         values = [None] * len(feature.parameters)
-        for index, each in zip(feature.order, given):  # one of several: see Grammar.add
-            values[index] = each[0] if index in feature.single and len(each) == 1 else each
+        for index, each in zip(order[0], given):
+            if index is not None:  # one of several: see Grammar.add
+                values[index] = each[0] if index in feature.single and len(each) == 1 else each
+        for index in order[1]:  # what the pattern leaves out is none of it
+            values[index] = []
         names = [value for parameter, value in zip(feature.parameters, values) if parameter.takes == "Function"
                  and not parameter.has("declares") and not parameter.has("memberOf")]
         called += [] if called else names
@@ -216,6 +220,13 @@ class Checker(Flow):
                     for each in [*function["parameters"], function["result"]]:
                         self.known(core, each, value)
                     self.bind(core, parameter.of, function["result"], value)
+                elif parameter.takes == "TypeArguments":  # for the type parameters that nothing has given a type
+                    own = [name for name in function.get("generics", {}) if name not in core.types] if value else []
+                    if len(value) != len(own):
+                        raise CheckError(value[0], "E0103", f"'{function['name']}' takes {len(own)} type argument"
+                                                            f"{'s' * (len(own) != 1)}, not {len(value)}")
+                    for name, each in zip(own, value):
+                        self.bind(core, name, each.text, each)
                 elif parameter.takes == "Arguments":
                     expected = function["parameters"]
                     if len(value) != len(expected):

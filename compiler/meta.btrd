@@ -40,7 +40,8 @@
 //! is the kind of all code that has a type.
 //!
 //! Features that share a pattern are overloads: the type checker picks the one whose parameters
-//! fit. A type parameter is one type throughout a feature, and `T : category` allows only the
+//! fit. A pattern with parts that a program can leave out is one pattern for each choice of them,
+//! and another feature can share any of those. A type parameter is one type throughout a feature, and `T : category` allows only the
 //! types in that category. An expression whose type can't be inferred from the expression itself,
 //! like a number, gets the type its context expects.
 //!
@@ -463,6 +464,13 @@ kind OfType;
 /// The expressions a function is called with: they must fit the parameters of the function that
 /// the feature's `Function` parameter names. A shorthand's body passes them on to a call.
 kind Arguments;
+
+/// The types a generic function is called with, where the program writes them: `Box<i64>(5)`.
+/// They are for the type parameters of the function that the feature's `Function` parameter
+/// names, in order, leaving out those that already have a type, as a method's have that are its
+/// class's. With none written, every type parameter is inferred. A shorthand's body passes them
+/// on to a call.
+kind TypeArguments;
 
 /// The name of a module, its parts joined by dots. The declaration can use what that module
 /// exports.

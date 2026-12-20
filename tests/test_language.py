@@ -425,11 +425,15 @@ class Generics(Case):
                      "Console.print(pick(n, n));", before="T pick<T, T>(T a, T b) {\n\treturn a;\n}\n\n")
 
     def test_a_call_gives_every_type_parameter_of_its_function_a_type(self):
-        # `T` is in no parameter and not in the result, so nothing in a call says which type it is.
-        self.reports("Program.btrc:6:16: error E0104: can't infer which type 'T' is", "Console.print(zero());",
-                     before="i64 zero<T>() {\n\treturn 0;\n}\n\n")
-        self.reports("Program.btrc:7:16: error E0104: can't infer which type 'B' is", "i64 n = 3;",
-                     "Console.print(keep(n));", before="A keep<A, B>(A a) {\n\treturn a;\n}\n\n")
+        # `T` is in no parameter and not in the result, so only the call can say which type it is.
+        zero = "i64 zero<T>() {\n\treturn 0;\n}\n\n"
+        self.reports("Program.btrc:6:16: error E0104: can't infer which type 'T' is: write it out in the call",
+                     "Console.print(zero());", before=zero)
+        self.prints(["0"], "Console.print(zero<bool>());", before=zero)
+        keep = "A keep<A, B>(A a) {\n\treturn a;\n}\n\n"
+        self.reports("Program.btrc:7:16: error E0104: can't infer which type 'B' is: write it out in the call",
+                     "i64 n = 3;", "Console.print(keep(n));", before=keep)
+        self.prints(["3"], "i64 n = 3;", "Console.print(keep<i64, bool>(n));", before=keep)
         # One that is only in the result is the type that is expected there.
         self.prints(["7", "7.5"], "i64 n = make();", "Console.print(n);", "f64 x = make() + 0.5;", "Console.print(x);",
                     before="T make<T : number>() {\n\treturn 7;\n}\n\n")
@@ -595,7 +599,7 @@ class Classes(Case):
         ("Counters.btrc", "\tpublic ~Counter() {", "\tpublic ~Other() {",
          "Counters.btrc:12:10: error E0102: unknown type 'Other'"),
         ("Counters.btrc", ADD, "\tpublic static i32 total;\n\n" + ADD,
-         "Counters.btrc:16:25: error E0001: expected '(', found ';'"),
+         "Counters.btrc:16:25: error E0001: expected '(' or '<', found ';'"),
     ]
 
     def test_leaving_a_loop_releases_what_its_body_declared(self):

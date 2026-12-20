@@ -29,6 +29,7 @@ def language(job: dict) -> loader.Language:
         lowering.prepare(loaded)
         loaded.target = code_generator.target(loaded)
         loaded.default_constructor = symbol_table.default_constructor(loaded)
+        loaded.mentioned = symbol_table.mentioned(loaded)
         _languages[known] = loaded
     return _languages[known]
 

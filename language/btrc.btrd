@@ -171,14 +171,16 @@ Member constructor<O : object>(@self O self, @declares Function<O> name, Paramet
 @core("~name() { body ... }")
 Member destructor<O : object>(@self O self, TypeName<O> name, @body Statement body);
 
-/// A method: a function called on an object of the class, which its body knows as `self`.
-@core("result name(parameters, ...) { body ... }")
-Member method<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
-	@body Statement body);
+/// A method: a function called on an object of the class, which its body knows as `self`. It can
+/// have type parameters of its own, as a function can.
+@core("result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
+Member method<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
+	Parameter parameters, @body Statement body);
 
 /// A function of the class itself, called on the class's name. It has no `self`.
-@core("static result name(parameters, ...) { body ... }")
-Member staticMethod<R>(Type<R> result, @declares Function<R> name, Parameter parameters, @body Statement body);
+@core("static result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
+Member staticMethod<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
+	Parameter parameters, @body Statement body);
 
 // Statements.
 
@@ -309,8 +311,16 @@ Optional<T> readThrough<O : object, T>(Optional<O> object, @memberOf(O) Field<T>
 }
 
 /// Calls a function. A class's name calls its constructor.
-@core("function(arguments, ...)")
-R call<R>(Function<R> function, Arguments arguments);
+///
+/// A generic function's type parameters are inferred from the arguments and from the type that is
+/// expected. A call can write them out instead, which it must where neither says:
+///
+///     var box = Box<i64>(5);
+///
+/// A name, `<`, types, `>` and `(` are always such a call, as they are in C#: `f(a < b, c > (d))`
+/// calls `a` with two type arguments, so a comparison there goes in parentheses of its own.
+@core("function[[<typeArguments, ...>]](arguments, ...)")
+R call<R>(Function<R> function, TypeArguments typeArguments, Arguments arguments);
 
 /// A number as that type: `i64(5)` is an `i64`, where a `5` by itself has no type of its own.
 @core("type(value)")
@@ -323,41 +333,48 @@ T numberAs<T : number>(TypeName<T> type, T value);
 @core("type(value)")
 To narrow<From : number, To : number>(TypeName<To> type, From value);
 
-/// Calls a method on an object.
-@core("object.method(arguments, ...)", precedence = 15)
-R callMethod<O : object, R>(O object, @memberOf(object) Function<R> method, Arguments arguments);
+/// Calls a method on an object. The type arguments are for the method's own type parameters:
+/// the object's type gives those of its class.
+@core("object.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
+R callMethod<O : object, R>(O object, @memberOf(object) Function<R> method, TypeArguments typeArguments,
+	Arguments arguments);
 
 /// A method call on an object that may be missing has to say so.
-@shorthand("object.method(arguments, ...)", precedence = 15)
+@shorthand("object.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
 @error("this may have no value: call the method with `?.`, or check it with `!= null` first",
 	"this may have no value: call the method with `?.`")
-R callOnMissing<O : object, R>(Optional<O> object, @memberOf(O) Function<R> method, Arguments arguments);
+R callOnMissing<O : object, R>(Optional<O> object, @memberOf(O) Function<R> method, TypeArguments typeArguments,
+	Arguments arguments);
 
 /// Calls a method on an object that may be missing: `next?.play()`. Where there is no object,
 /// nothing is called, and the arguments aren't evaluated. What the method returns is an optional:
 /// `next?.duration() || 0`.
-@shorthand("object?.method(arguments, ...)", precedence = 15)
-Optional<R> optionalCall<O : object, R>(Optional<O> object, @memberOf(O) Function<R> method, Arguments arguments) {
-	object != null ? object.method(arguments) : null
+@shorthand("object?.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
+Optional<R> optionalCall<O : object, R>(Optional<O> object, @memberOf(O) Function<R> method,
+	TypeArguments typeArguments, Arguments arguments) {
+	object != null ? object.method<typeArguments>(arguments) : null
 }
 
 /// Calls a method on a variable's object: the same, where the object is one word.
-@core("variable.method(arguments, ...)")
-R callOn<O : object, R>(Variable<O> variable, @memberOf(variable) Function<R> method, Arguments arguments);
+@core("variable.method[[<typeArguments, ...>]](arguments, ...)")
+R callOn<O : object, R>(Variable<O> variable, @memberOf(variable) Function<R> method, TypeArguments typeArguments,
+	Arguments arguments);
 
 /// Calls a method on a variable that may have no object, where a test has found that it has one:
 ///
 ///     if (next != null) {
 ///         next.play();
 ///     }
-@shorthand("variable.method(arguments, ...)")
-R callOnOptional<O : object, R>(Variable<Optional<O>> variable, @memberOf(O) Function<R> method, Arguments arguments) {
-	(variable).method(arguments)
+@shorthand("variable.method[[<typeArguments, ...>]](arguments, ...)")
+R callOnOptional<O : object, R>(Variable<Optional<O>> variable, @memberOf(O) Function<R> method,
+	TypeArguments typeArguments, Arguments arguments) {
+	(variable).method<typeArguments>(arguments)
 }
 
 /// Calls a function of a class on the class's name.
-@core("type.function(arguments, ...)")
-R callStatic<O : object, R>(TypeName<O> type, @memberOf(type) Function<R> function, Arguments arguments);
+@core("type.function[[<typeArguments, ...>]](arguments, ...)")
+R callStatic<O : object, R>(TypeName<O> type, @memberOf(type) Function<R> function, TypeArguments typeArguments,
+	Arguments arguments);
 
 /// Prints a number on a line of its own.
 @core("Console.print(value)")

@@ -45,11 +45,12 @@ EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character"}
 
 class ParseError(Exception):
     """What the parser expected at a token. Most are caught, since a pattern that fails is how the
-    parser moves on to the next, so the message is put together only for the one that is reported."""
+    parser moves on to the next, so the message is put together only for the one that is reported.
+    `guess` is whether it is from inside a part of a pattern that a program can leave out."""
 
-    def __init__(self, token: int, expected: str):
+    def __init__(self, token: int, expected: str, guess: bool = False):
         super().__init__(expected)
-        self.token, self.expected = token, expected
+        self.token, self.expected, self.guess = token, expected, guess
 
     def message(self, tokens: Tokens) -> str:
         return f"expected {self.expected}, found {tokens.quoted(self.token)}"
@@ -64,6 +65,7 @@ class State:
         self.parameters: list[tuple[tuple, State]] = []  # in the order the language declares them
         self.pattern: int | None = None  # the pattern that can end here
         self.precedence: int | None = None  # after the operator of a left-recursive pattern: its precedence
+        self.guess: bool | None = None  # whether every pattern has it inside a part that a program can leave out
 
     def after(self, shape: tuple) -> State:
         for known, state in self.parameters:
@@ -81,7 +83,7 @@ def shape(feature: Feature, index: int) -> tuple:
     if parameter.kind == "Module":
         return (PATH,)
     # Code of a kind, which the code that writes a type is too, or an expression.
-    return CODE, parameter.kind if parameter.takes in ("code", TYPE) else VALUE
+    return CODE, {"code": parameter.kind, TYPE: TYPE, "TypeArguments": TYPE}.get(parameter.takes, VALUE)
 
 
 def like(feature: Feature, index: int) -> tuple:
@@ -89,7 +91,7 @@ def like(feature: Feature, index: int) -> tuple:
     annotations."""
     parameter = feature.parameters[index]
     annotations = sorted(annotation.name for annotation in parameter.annotations)
-    reads = "word" if parameter.kind in WORDS else "code" if parameter.takes in ("code", TYPE) else "value"
+    reads = "word" if parameter.kind in WORDS else shape(feature, index)[-1]
     return reads, annotations, None if parameter.guard is None else feature.condition
 
 
@@ -101,6 +103,9 @@ class Grammar:
         self.infix = {kind: State() for kind in kinds}  # how a left-recursive pattern continues after its first operand
         self.patterns: list[list[Feature]] = []  # each pattern's overloads
         self.absent: list[list[int]] = []  # and where the parameters that it leaves out are among the children
+        # For each overload of each pattern: the parameter that each child of the pattern's node is for, or None,
+        # and the parameters that the pattern leaves out. The children are the first overload's.
+        self.orders: list[list[tuple]] = []
         for feature in language.features:
             # A pattern with parts that a program can leave out is one pattern for each choice of them.
             for choice in range(1 << len(feature.groups)) if feature.parts else []:
@@ -122,11 +127,14 @@ class Grammar:
             last = index == len(parts) - 1
             if index == 0 and left_recursive:
                 continue
+            # After this part the pattern is inside a part that a program can leave out, unless it ends that part.
+            inside = any(first <= written[index] < after - 1 for first, after in feature.groups)
             if part[0] == LITERAL:
                 state = state.literals.setdefault(part[1], State())
                 if left_recursive and index == 1 and state.precedence not in (None, feature.precedence):
                     raise LanguageError(f"{where}: `{part[1]}` already has another precedence")
                 state.precedence = feature.precedence if left_recursive and index == 1 else state.precedence
+                state.guess = inside and state.guess is not False
                 continue
             wanted = shape(feature, part[1])
             if wanted[0] == CODE:
@@ -150,14 +158,20 @@ class Grammar:
             elif feature.optional(written[index]) and wanted[0] != EACH:
                 wanted = (OPTIONAL, wanted)
             state = state.after(wanted)
+            state.guess = inside and state.guess is not False
         if state.pattern is None:
             state.pattern = len(self.patterns)
             self.patterns.append([])
             self.absent.append(absent)
+            self.orders.append([])
         self.patterns[state.pattern].append(feature)
-        first = self.patterns[state.pattern][0]
-        same = [like(first, index) for index in first.order] == [like(feature, index) for index in feature.order]
-        if not same or self.absent[state.pattern] != absent:
+        first, left_out = self.patterns[state.pattern][0], self.absent[state.pattern]
+        here = iter(index for position, index in enumerate(feature.order) if position not in absent)
+        order = [None if position in left_out else next(here, None) for position in range(len(first.order))]
+        self.orders[state.pattern].append((order, [feature.order[position] for position in absent]))
+        same = [like(first, index) for position, index in enumerate(first.order) if position not in left_out] == [
+            like(feature, index) for index in order if index is not None]
+        if not same or next(here, None) is not None:
             raise LanguageError(f"{where}: it shares its pattern with '{first.name}', so the two may differ only "
                                 f"in the types of their parameters")
 
@@ -186,12 +200,14 @@ class Parser:
         word = self.word()
         return next((size for size in range(len(word) - 1, 0, -1) if word[:size] in literals), 0)
 
-    def fail(self, expected: str, outer: bool = True):
+    def fail(self, expected: str, outer: bool = True, guess: bool = False):
         """Reports what was expected here. The error at the furthest token is the one to report. Of
         two at one token it is the first, unless the later one is `outer`: it names a whole kind of
-        code, which says more than the first thing one of its patterns expected."""
-        error = ParseError(self.position, expected)
-        if self.furthest is None or error.token > self.furthest.token or (outer and error.token == self.furthest.token):
+        code, which says more than the first thing one of its patterns expected. A `guess` gives
+        way to any later one: the program may not have meant the part that it is in."""
+        error, furthest = ParseError(self.position, expected, guess), self.furthest
+        if furthest is None or error.token > furthest.token or (
+                error.token == furthest.token and (outer or furthest.guess)):
             self.furthest = error
         raise error
 
@@ -251,7 +267,7 @@ class Parser:
                 self.position, self.taken = here, taken
                 del children[filled:]
         if state.pattern is None:
-            self.fail(self.expected(state), state.kind is not None)
+            self.fail(self.expected(state), state.kind is not None, state.guess)
         for position in self.grammar.absent[state.pattern]:  # what the program left out is none of it
             children.insert(position, [MANY, []])
         return state.pattern

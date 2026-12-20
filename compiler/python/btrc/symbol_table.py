@@ -213,7 +213,8 @@ class SymbolTable:
 
 def children(language: Language, node: list) -> list[tuple]:
     """A node's children, each with the parameter it was written for. Overloads differ only in the
-    types of their parameters, so the first overload of the node's pattern gives the parameters."""
+    types of their parameters and in the parts they leave out, and the first overload of the node's
+    pattern is the one that the children are for."""
     feature = language.grammar.patterns[node[1]][0]
     return [(feature.parameters[index], child) for index, child in zip(feature.order, node[4])]
 
@@ -334,19 +335,33 @@ def interface(language: Language, node: list, found: dict, exported: bool = Fals
     return found
 
 
+def mentioned(language: Language) -> list[list[tuple]]:
+    """For each pattern: the children that are the name of a function, a type or a module that the
+    pattern uses without declaring it, each as its position and which of those it names. A name
+    that any overload reads as a type is looked up as a type. So is a name read as a variable, so
+    that a type's name used as a variable gets its own error message."""
+    found = []
+    for overloads, orders in zip(language.grammar.patterns, language.grammar.orders):
+        names = set()
+        for feature, (order, _) in zip(overloads, orders):
+            for position, parameter in [(position, feature.parameters[index]) for position, index in enumerate(order)
+                                        if index is not None]:
+                used = not parameter.has("declares") and not parameter.has("memberOf")
+                if parameter.kind == "Module" or (used and parameter.kind in ("Function", "TypeName", "Variable")):
+                    names.add((position, "TypeName" if parameter.kind == "Variable" else parameter.kind))
+        found.append(sorted(names))
+    return found
+
+
 def mentions(language: Language, node: list, found: dict[str, set], modules: list[list]) -> None:
     """The functions and types a declaration uses without declaring them, and the modules it names,
-    with their tokens. A name that any overload reads as a type is looked up as a type. So is a
-    name read as a variable, so that a type's name used as a variable gets its own error message."""
-    for feature in language.grammar.patterns[node[1]]:
-        for index, child in zip(feature.order, node[4]):
-            parameter = feature.parameters[index]
-            used = not parameter.has("declares") and not parameter.has("memberOf")
-            for each in nodes(child):
-                if each[0] == LEAF and used and parameter.kind in ("Function", "TypeName", "Variable"):
-                    found["Function" if parameter.kind == "Function" else "TypeName"].add(each[2])
-                elif each[0] == LEAF and parameter.kind == "Module" and [each[2], each[1]] not in modules:
-                    modules.append([each[2], each[1]])
+    with their tokens."""
+    for position, kind in language.mentioned[node[1]]:
+        for each in nodes(node[4][position]):
+            if each[0] == LEAF and kind != "Module":
+                found[kind].add(each[2])
+            elif each[0] == LEAF and [each[2], each[1]] not in modules:
+                modules.append([each[2], each[1]])
     for child in node[4]:
         for each in nodes(child):
             if each[0] == NODE:

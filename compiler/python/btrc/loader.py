@@ -304,7 +304,8 @@ class Language:
                                     f"in a part that a program can leave out")
         for index, parameter in enumerate(feature.parameters):
             before = [each.takes for each in feature.parameters[:index] if not each.has("declares")]
-            if parameter.takes == "Arguments" and (index not in feature.repeats or "Function" not in before):
+            if parameter.takes in ("Arguments", "TypeArguments") and (
+                    index not in feature.repeats or "Function" not in before):
                 raise LanguageError(f"{where}: `{parameter.takes}` repeats, as `{parameter.name}, ...` does, and comes "
                                     f"after the `Function` parameter that names the function they are for")
         feature.loops = any(parameter.has("loop") for parameter in feature.parameters)

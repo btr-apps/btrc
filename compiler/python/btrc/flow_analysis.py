@@ -130,7 +130,7 @@ class Flow(Inference):
                 self.fresh(value, narrowed if parameter.guard is None else narrowed | self.facts(
                     core.values[feature.order[feature.condition]], parameter.guard))
 
-    def unchecked(self, overloads: list, given: list, word: Word) -> None:
+    def unchecked(self, overloads: list, orders: list, given: list, word: Word) -> None:
         """Where no overload fits a node: reports the first of its expressions that isn't narrowed
         and has to be for an overload to fit. The message is the @error of the @implicit(narrowed)
         feature that would narrow it: its first one for a variable, which a test can narrow, and
@@ -143,8 +143,8 @@ class Flow(Inference):
                 if made is not None and made.feature.annotation("error") is not None:
                     row[index] = made
                     other = [one if isinstance(value, list) else one[0] for one, value in zip(rows, given)]
-                    if any(isinstance(core, Core) for feature in overloads
-                           for core in self.fit(feature, other, word, [])):
+                    if any(isinstance(core, Core) for feature, order in zip(overloads, orders)
+                           for core in self.fit(feature, order, other, word, [])):
                         raise CheckError(each.word, "E0119", made.feature.annotation("error").texts()[
                             0 if variable(each) else -1])
 

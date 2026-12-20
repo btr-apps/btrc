@@ -326,7 +326,8 @@ class Inference:
         if core.pending is None and len(core.generics) > len(core.feature.generics):
             for name in core.generics:  # a type parameter of the function it calls that nothing gives a type
                 if name not in core.types and name not in core.feature.generics:
-                    raise CheckError(core.word, "E0104", f"can't infer which type '{name.lstrip('$')}' is")
+                    raise CheckError(core.word, "E0104", f"can't infer which type '{name.lstrip('$')}' is: write "
+                                                         f"it out in the call")
 
     def infer(self, value: Core, type: str) -> None:
         """Gives a deferred expression the type its context expects."""

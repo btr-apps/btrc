@@ -61,7 +61,7 @@ def prepare(language: Language) -> None:
         for index, parameter in enumerate(feature.parameters):
             kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in feature.repeats
             again = counts[index] > 1 and (kept or parameter.has("assignable"))
-            if parameter.takes in ("value", "Arguments") and counts[index] != 1 and not again:
+            if parameter.takes in ("value", "Arguments", "TypeArguments") and counts[index] != 1 and not again:
                 raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
                                     f"times")
             if again or (kept and not parameter.has("assignable") and any(use[0] == index and use[3] for use in found)):
