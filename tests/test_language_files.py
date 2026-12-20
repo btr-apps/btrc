@@ -462,6 +462,33 @@ class LanguageFiles(Case):
                                 target=f'\n@emit("atLeastZero({{a}})", helpers = "{helper}")\ncore floor;\n')
         self.assertEqual(workspace.c("Hello.Program").count("static inline int32_t atLeastZero(int32_t a) {\n"), 1)
 
+    def test_a_helper_is_code_that_templates_share(self):
+        # Both features use the helper, and one of them through a helper that uses it. A file that
+        # uses any of them has the helper's lines once, before the lines of the helper that uses it.
+        language = ('\n@core("floor a", precedence = 14)\ni32 floor(i32 a);\n'
+                    '\n@core("twice a", precedence = 14)\ni32 twice(i32 a);\n')
+        least = ('\n@emit("atLeastZero", helpers = "static inline int32_t atLeastZero(int32_t a) {{\\n'
+                 '\\treturn a < 0 ? 0 : a;\\n}}")\n@include("stdint.h")\nhelper least;\n')
+        double = ('\n@emit("doubled", helpers = "static inline int32_t doubled(int32_t a) {{\\n'
+                  '\\treturn 2 * {helper.least}(a);\\n}}")\nhelper double;\n')
+        cores = '\n@emit("{helper.least}({a})")\ncore floor;\n\n@emit("{helper.double}({a})")\ncore twice;\n'
+        workspace = self.prints(["0", "4", "8", "0"], "i32 low = -3;", "Console.print(floor low);",
+                                "Console.print(floor 4);", "Console.print(twice 4);", "Console.print(twice low);",
+                                language=language, target=least + double + cores)
+        c = workspace.c("Hello.Program")
+        self.assertEqual(c.count("static inline int32_t atLeastZero(int32_t a) {\n"), 1)
+        self.assertEqual(c.count("static inline int32_t doubled(int32_t a) {\n"), 1)
+        self.assertLess(c.index("int32_t atLeastZero"), c.index("int32_t doubled"))
+        # A helper uses the helpers before it in the file, and has no parameters and one template.
+        self.refused(f"c.btrd:{ADDED_C}: there's no helper 'least' before 'double'", language, double + least + cores)
+        self.refused(f"c.btrd:{ADDED_C}: there's no helper 'most' before 'floor'", language,
+                     cores.replace("helper.least", "helper.most") + least + double)
+        self.refused(f"c.btrd:{ADDED_C}: 'least' has no parameter or type parameter 'a'", language,
+                     least.replace('"atLeastZero"', '"atLeastZero({a})"'))
+        self.refused(f"c.btrd:{ADDED_C + 4}: c already has a template for 'least'", language, least + least)
+        self.refused(f"c.btrd:{ADDED_C}: @when names a type parameter of 'least', then types and categories",
+                     language, least.replace("\n@emit", "\n@when(T, floating) @emit", 1))
+
     def test_an_implicit_feature_converts_an_expression_to_the_type_that_is_expected(self):
         self.prints(["1", "2"], "i32 x = true;", "Console.print(x);", "Console.print(x + x);",
                     language="\n@implicit" + self.COUNT[0], target=self.COUNT[1])

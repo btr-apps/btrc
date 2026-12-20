@@ -86,8 +86,9 @@ other package reaches memory through its classes.
 2. If plainer btrc can say it, it is a `@shorthand` in `language/btrc.btrd`. If only the target
    can say it, it is a `@core` feature there, with its template in `language/c.btrd`. Where the
    target's code differs by type, the feature has a template with `@when` for those types and one
-   for the rest. A helper function the code needs is a named value of the template. Either way it
-   needs no Python.
+   for the rest. A helper function the code needs is a named value of the template, and code that
+   many templates share is a `helper` declaration in the target's file. Either way it needs no
+   Python.
 3. Test what each misuse reports. The message says where and what.
 4. If no declaration can express it, the compiler is missing something general. Stop: that is the
    owner's call.

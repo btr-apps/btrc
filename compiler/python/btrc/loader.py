@@ -25,6 +25,7 @@ ACCESS = ("exported", "private")  # the annotations of a feature that says who c
 VALUE = "Expression"  # the kind of all code that has a type
 TYPE = "Type"  # the kind of the code that writes a type
 ANY = "any"
+HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
 TYPE_NAME = re.compile(r"[\w.$]+")  # one name in a type, as the compiler writes types: `Hello.Geometry.Point`
 
 
@@ -67,12 +68,12 @@ class Type:
 
 class TargetFile:
     """What one target's file declares: the target itself, and the templates of each type, of each
-    core feature and of each function that the target supplies, by the keyword that declares them.
-    One with @when is for the types of a category; the one without is for the rest."""
+    core feature, of each function that the target supplies and of each helper, by the keyword that
+    declares them. One with @when is for the types of a category; the one without is for the rest."""
 
     def __init__(self) -> None:
         self.target: Declaration | None = None
-        self.templates: dict[str, dict[str, list[Declaration]]] = {"type": {}, "core": {}, "native": {}}
+        self.templates: dict[str, dict[str, list[Declaration]]] = {"type": {}, "core": {}, "native": {}, HELPER: {}}
 
 
 class Meta:

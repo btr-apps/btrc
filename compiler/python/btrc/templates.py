@@ -19,7 +19,7 @@ import re
 from collections.abc import Callable
 
 from .inference import Core
-from .loader import TYPE, Language, TargetFile, Type, split
+from .loader import HELPER, TYPE, VALUE, Language, TargetFile, Type, split
 from .reader import Declaration, Feature, LanguageError, Parameter
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
@@ -64,7 +64,8 @@ class Template:
                 self.lines[-1].append(first)
                 self.lines += [[each] for each in rest]
                 tokens += target.scanner.findall(part)
-        self.passthrough = len(tokens) == 1 and len(self.slots) == 1  # one slot and nothing else
+        # One slot and nothing else, which a parameter fills.
+        self.passthrough = len(tokens) == 1 and len(self.slots) == 1 and self.slots[0].name != HELPER
         self.precedence, self.operator = target.scan(tokens)
         words = [token for token in tokens if isinstance(token, str)]
         target.identifiers.update(word for word in words if word[0].isalpha() or word[0] == "_")
@@ -161,6 +162,10 @@ class Target:
             (name, [each.takes for each in feature.parameters]) for name, feature in cores.items())
             if "Arguments" in kinds}
         types, self.natives = file.templates["type"], file.templates["native"]
+        self.helpers: dict[str, Emit] = {}  # each helper, which the templates after it in the file can use
+        for helper, written in file.templates[HELPER].items():
+            feature = Feature(helper, VALUE, None, {}, [], [], None, written[0].where)
+            self.helpers[helper] = self.templates(feature, written, (None,))[-1]
         self.supplies: dict[str, tuple] = {}  # each function that it supplies: its signature and its feature
         for declared, templates in (({**language.types, **language.generic}, types), (cores, file.templates["core"])):
             for missing in sorted(set(declared) - set(templates)):
@@ -218,7 +223,10 @@ class Target:
         made = Template(text, self)
         for slot in made.slots:
             named = [*feature.generics, *(parameter.name for parameter in feature.parameters), *more]
-            if slot.name not in named and not ("<" in slot.name and self.language.typed(slot.name, feature.generics)):
+            if slot.name == HELPER and slot.named not in self.helpers:
+                raise LanguageError(f"{where}: there's no helper '{slot.named}' before '{feature.name}'")
+            if slot.name not in [*named, HELPER] and not (
+                    "<" in slot.name and self.language.typed(slot.name, feature.generics)):
                 raise LanguageError(f"{where}: '{feature.name}' has no parameter or type parameter '{slot.name}'")
             for type in types.get(slot.name, []) if slot.named else []:
                 if slot.named not in self.types[type.name][0].named:

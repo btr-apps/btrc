@@ -52,7 +52,7 @@ class GenericClasses(Case):
         c = workspace.c("Hello.Program", instances=True)
         for name in ("Hello__Program__Box__1__i64__0", "Hello__Program__Box__1__bool__0", "Hello__Program__Box__1__f64__0"):
             self.assertEqual(c.count(f"{name} *{name}__new__(void) {{\n"), 1)
-        self.assertIn("struct Hello__Program__Box__1__f64__0 {\n\tint64_t references__;\n\tdouble value;\n"
+        self.assertIn("struct Hello__Program__Box__1__f64__0 {\n\tbtrc__object__ object__;\n\tdouble value;\n"
                       "\tint32_t reads;\n};\n", c)
         self.assertIn("int64_t Hello__Program__Box__get__1__i64__0(Hello__Program__Box__1__i64__0 * self) {\n", c)
 

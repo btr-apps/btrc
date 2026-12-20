@@ -16,9 +16,10 @@
 //! file declares the `target`, and then a template for each of the language's types and core
 //! features: `type name;` and `core name;` in a target's file each carry the target's code for that
 //! type or core feature, and `native Module.name;` carries it for a function that a package
-//! declares with no code of its own: see @native. A package's package.btrd declares its `package`,
-//! and then a `dependency` for each package it uses. This file declares every `annotation` and the
-//! built-in `kind`s.
+//! declares with no code of its own: see @native. `helper name;` carries code of the target's own
+//! that its templates share: see @emit. A package's package.btrd declares its `package`, and then
+//! a `dependency` for each package it uses. This file declares every `annotation` and the built-in
+//! `kind`s.
 //!
 //! A language named `btrc` is written in files that end in `.btrc`.
 //!
@@ -57,8 +58,8 @@
 
 /// Where an annotation may be written: on a `feature`; on a declaration, by its keyword; or on a
 /// parameter, by what the parameter takes: `code` for a kind of code, `value` for a type or a type
-/// parameter, or a built-in kind by its name. `template` is a `type` or a `core` declaration in a
-/// target's file.
+/// parameter, or a built-in kind by its name. `template` is a `type`, a `core`, a `native` or a
+/// `helper` declaration in a target's file.
 @on(annotation) @takes(1, any)
 annotation on;
 
@@ -442,6 +443,12 @@ annotation header;
 /// lower an object's reference count, and `temporary`, `storeTemporary` and `releaseTemporary`
 /// keep a new object alive until its statement ends: there {value} is the object, and {n} tells
 /// one statement's temporaries apart.
+///
+/// {helper.name} writes the template of the helper `name`, which the target's file declares as
+/// `helper name;`. A helper is code that many templates share, as every class shares the function
+/// that releases an object. Its template has no parameters, and what it has for the sections of
+/// the @file layout goes there once in each file that uses it, after the lines of the helpers
+/// that it uses itself. A helper uses the helpers before it in the file.
 ///
 /// The template of a generic type is filled once for each instance of it. {T} is the type
 /// argument for its type parameter T, and {name} a name for the instance, which no other type

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from . import flow_analysis
 from .inference import Core
-from .loader import TYPE, VALUE, Type
+from .loader import HELPER, TYPE, VALUE, Type
 from .reader import Feature, LanguageError, Parameter
 from .symbol_table import Local, Types
 from .templates import Slot, Target
@@ -122,6 +122,8 @@ class Writer:
     def slot(self, core: Core, slot: Slot) -> tuple[str, int, str]:
         """What goes in one slot of a node's template."""
         feature = core.feature
+        if slot.name == HELPER:
+            return self.helper(slot.named), 0, ""
         if slot.name in feature.generics or "<" in slot.name:
             return self.type(core.resolve(slot.name)[1], slot.named), 0, ""
         names = [parameter.name for parameter in feature.parameters]
@@ -258,6 +260,8 @@ class Writer:
             raise LanguageError(f"{self.target.name}: '{emit.name}' has no `{named}`, which '{type.word}' needs")
 
         def fill(slot: Slot) -> str:
+            if slot.name == HELPER:
+                return self.helper(slot.named)
             if slot.name in type.arguments:
                 return self.type(type.arguments[slot.name], slot.named)
             return {"value": value, "n": number}.get(slot.name, symbol)
@@ -267,6 +271,15 @@ class Writer:
         for section, needed in emit.needs if type.instance_of else []:
             self.needs[section, needed.fill(fill)] = None
         return text
+
+    def helper(self, name: str) -> str:
+        """A helper's code. What the helper has for the sections of a file goes there once, after
+        what the helpers that it uses have."""
+        emit = self.target.helpers[name]
+        self.includes.update(emit.includes)
+        for section, needed in emit.needs:
+            self.needs[section, needed.fill(lambda slot: self.helper(slot.named))] = None
+        return emit.template.fill(lambda slot: self.helper(slot.named))
 
     def symbol(self, type: Type) -> str:
         """The name in the target of a type that a program declares. An instance of a generic class

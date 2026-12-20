@@ -144,21 +144,44 @@ core parameter;
 @emit("", declarations = "#define {name} (({type}){value})")
 core constant;
 
-// Classes. An object is a struct on the heap that starts with its reference count. `types`,
-// `layouts` and `declarations` are what a class puts in those sections of a file; `type` is how the
-// class is written where a type goes; the rest allocate, retain, release and destroy its objects.
-// `keep` and `drop` are the functions that retain and release one.
+// Helpers. A helper is C that the templates share: {helper.name} writes it, and the lines it has
+// for the sections of a file go there once.
 
-@emit("{name} *{name}__new__(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\tmade->references__ = 1;\n\t{members.start:\n}\n\treturn made;\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\tobject->references__ = object->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\t{members.ending:\n}\n\t{members.last:\n}\n\tfree(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{name}__release__(old);\n\treturn object;\n}}",
+// What the objects of one class share: the two steps that end one. `finalize__` runs its
+// destructor, and `drop__` releases what its fields refer to.
+@emit("btrc__class__", types = "typedef struct btrc__class__ btrc__class__;",
+	layouts = "struct btrc__class__ {{\n\tvoid (*finalize__)(void *object);\n\tvoid (*drop__)(void *object);\n}};")
+helper class;
+
+// What every object starts with: the count of its references, and its class.
+@emit("btrc__object__", types = "typedef struct btrc__object__ btrc__object__;",
+	layouts = "struct btrc__object__ {{\n\tint64_t references__;\n\tconst {helper.class} *class__;\n}};")
+@include("stdint.h")
+helper object;
+
+// Drops one reference to an object, and ends the object with its last one. The destructor runs
+// with the count back at one, so that a retain and a release inside it can't end the object a
+// second time. An object that its destructor stored somewhere lives on.
+@emit("btrc__release__",
+	helpers = "static inline void btrc__release__(void *released) {{\n\t{helper.object} *object = released;\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\tobject->references__ = 1;\n\tobject->class__->finalize__(object);\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\tobject->class__->drop__(object);\n\tfree(object);\n}}")
+@include("stddef.h", "stdlib.h")
+helper release;
+
+// Classes. An object is a struct on the heap that starts with what every object starts with.
+// `types`, `layouts` and `declarations` are what a class puts in those sections of a file; `type`
+// is how the class is written where a type goes; the rest allocate, retain, release and destroy
+// its objects. `keep` and `drop` are the functions that retain and release one.
+
+@emit("static void {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n}}\n\nstatic void {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t{members.last:\n}\n}}\n\nconst {helper.class} {name}__class__ = {{ {name}__finalize__, {name}__drop__ }};\n\n{name} *{name}__new__(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\t(({helper.object} *)made)->references__ = 1;\n\t(({helper.object} *)made)->class__ = &{name}__class__;\n\t{members.start:\n}\n\treturn made;\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\t(({helper.object} *)object)->references__ = (({helper.object} *)object)->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
 	types = "typedef struct {name} {name};",
-	layouts = "struct {name} {{\n\tint64_t references__;\n\t{members:\n}\n}};",
-	declarations = "{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
+	layouts = "struct {name} {{\n\t{helper.object} object__;\n\t{members:\n}\n}};",
+	declarations = "extern const {helper.class} {name}__class__;\n{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
 	type = "{name} *", new = "{name}__new__", destroy = "{name}__destroy__", store = "{name}__store__", drop = "{name}__release__",
 	keep = "{name}__retain__",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);")
-@include("stdint.h", "stdlib.h")
+@include("stddef.h", "stdlib.h")
 core class;
 
 @emit("{member}")
@@ -185,10 +208,8 @@ core uninitializedField;
 	declarations = "{O} {name}({parameters:, |void});")
 core constructor;
 
-// The destructor runs with the count back at one, so that a retain and a release inside it can't destroy the
-// object a second time.
-@emit("void {O.destroy}({O} {self}) {{\n\t{body:\n}\n}}",
-	ending = "object->references__ = 1;\n{O.destroy}(object);\nobject->references__ = object->references__ - 1;\nif (object->references__ != 0) {{\n\treturn;\n}}",
+// The class's `finalize__` runs the destructor.
+@emit("void {O.destroy}({O} {self}) {{\n\t{body:\n}\n}}", ending = "{O.destroy}(finalized);",
 	declarations = "void {O.destroy}({O} {self});")
 core destructor;
 
