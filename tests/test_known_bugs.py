@@ -26,6 +26,14 @@ class KnownBugs(Case):
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
+    @unittest.expectedFailure  # the language loads, and a program that uses the feature fails with E0900
+    def test_the_arguments_of_a_feature_repeat(self):
+        workspace = Workspace(self)
+        with (workspace.own_language() / "btrc.btrd").open("a") as file:
+            file.write('\n@core("apply function(arguments)")\nR apply<R>(Function<R> function, Arguments arguments);\n')
+        [diagnostic] = workspace.build().diagnostics
+        self.assertIn("'apply': `Arguments` repeats, as `arguments, ...` does", diagnostic)
+
 
 if __name__ == "__main__":
     unittest.main()
