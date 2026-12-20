@@ -52,7 +52,7 @@ class Store:
         root.mkdir(parents=True, exist_ok=True)
         saved = read_json(root / "costs.json") or {}
         self.costs: dict[str, float] = saved.get("costs", {})
-        self.swept: int = saved.get("swept", 0)
+        self.swept: int = saved.get("swept", time.time_ns())  # a new store has nothing to sweep yet
         self.lookups = 0  # actions looked up during this build
         self.used: set[str] = set()  # actions this build looked up or wrote
         self.recent: dict[str, bytes] = {}  # what this build wrote, read from here before it reaches the disk
