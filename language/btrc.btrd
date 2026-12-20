@@ -292,6 +292,14 @@ T read<T>(Variable<T> name);
 @core("object.field", precedence = 15) @assignable
 T member<O : object, T>(O object, @memberOf(object) Field<T> field);
 
+/// A field read through an optional is an optional: `next.title` is a `string?` where `next` is a
+/// `Track?`. Where there is no object, no field is read, so `order.customer.address` stops at the
+/// first one that is missing.
+@shorthand("object.field", precedence = 15)
+Optional<T> readThrough<O : object, T>(Optional<O> object, @memberOf(O) Field<T> field) {
+	object != null ? object.field : null
+}
+
 /// Calls a function. A class's name calls its constructor.
 @core("function(arguments, ...)")
 R call<R>(Function<R> function, Arguments arguments);
@@ -408,6 +416,18 @@ bool notEqual<T : number>(T a, T b);
 
 @core("a != b", precedence = 6)
 bool notEqualBool(bool a, bool b);
+
+/// An optional equals a value where it has one, and that one is equal: `current == 42`.
+@shorthand("a == b", precedence = 6)
+bool equalsPresent<T : value>(Optional<T> a, T b) {
+	a != null && a == b
+}
+
+/// An optional differs from a value where it has none, or another one.
+@shorthand("a != b", precedence = 6)
+bool differsFromPresent<T : value>(Optional<T> a, T b) {
+	!(a == b)
+}
 
 /// Whether an optional has a value. Where it does, a variable is read as that value: in
 /// `if (next != null) { ... }` the block reads `next` as a `Track`, not as a `Track?`.

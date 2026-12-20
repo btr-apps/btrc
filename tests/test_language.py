@@ -681,9 +681,9 @@ class Optionals(Case):
         for expected, lines in (
                 ("20:17", ["i64? a = 5;", "while (true) {", "\tConsole.print(a);", "\ta = null;", "}"]),
                 ("23:16", ["i64? a = null;", "while (true) {", "\ta = 5;", "\tbreak;", "}", "Console.print(a);"]),
-                ("19:38", ["Node head = Node(1);", "for (Node? n = head; n != null; n = n.next) {", "\tn = null;", "}"]),
-                ("25:11", ["Node? n = Node(1);", "do {", "\tn = Node(2);", "\tif (true) {", "\t\tn = null;",
-                           "\t\tcontinue;", "\t}", "} while (n.value > 5);"])):
+                ("19:39", ["i64 total = 0;", "for (i64? a = 5; a != null; total += a) {", "\ta = null;", "}"]),
+                ("25:11", ["i64? a = 5;", "do {", "\ta = 6;", "\tif (true) {", "\t\ta = null;", "\t\tcontinue;", "\t}",
+                           "} while (a > 5);"])):
             with self.subTest(lines):
                 self.reports(f"Program.btrc:{expected}: {self.UNCHECKED}", *lines, before=self.NODES)
 
@@ -754,11 +754,44 @@ class Optionals(Case):
                       "Objects__Counters__Counter__retain(value__1) : Objects__Counters__Counter__retain(spare));\n"
                       "\tObjects__Counters__Counter__store(&value__1, NULL);\n", workspace.c("Objects.Program"))
 
+    def test_a_field_read_through_an_optional_is_an_optional(self):
+        # Where there is no node, no field is read: `head.next.next.value` stops at the missing one.
+        workspace = self.prints(["2", "0", "9", "2", "2"], "Node head = Node(1);", "head.next = Node(2);",
+                                "Node? second = head.next;", "i64? found = second.value;", "Console.print(found || 0);",
+                                "Node? none = null;", "Console.print(none.value || 0);",
+                                "Console.print(head.next.next.value || 9);", "Console.print(head.next.value || 9);",
+                                "if (second != null) {", "\ti64 plain = second.value;", "\tConsole.print(plain);", "}",
+                                before=self.NODES)
+        self.assertIn("\tOptional__1__i64__0 found = second != NULL ? (Optional__1__i64__0){ .value = second->value, "
+                      ".present = true } : (Optional__1__i64__0){ .present = false };\n", workspace.c("Hello.Program"))
+        for expected, line in (("19:8: error E0108: '=' needs an expression that can be assigned to", "second.value = 3;"),
+                               ("19:23: error E0101: 'Node' has no member 'size'", "Console.print(second.size || 0);")):
+            with self.subTest(line):
+                self.reports(f"Program.btrc:{expected}", "Node? second = Node(1).next;", line, before=self.NODES)
+
+    def test_an_optional_equals_a_value_where_it_has_that_value(self):
+        more = ("bool? maybe(bool some) {\n\tif (some) {\n\t\treturn true;\n\t}\n\treturn null;\n}\n\n"
+                "i64 loud() {\n\tConsole.print(i64(100));\n\treturn 5;\n}\n\n")
+        workspace = self.prints(["true", "false", "false", "false", "true", "true", "false", "true", "100", "false", "5"],
+                                "i64? some = pick(true);", "Console.print(some == 5);", "Console.print(some == 6);",
+                                "Console.print(some != 5);", "i64? none = pick(false);", "Console.print(none == 5);",
+                                "Console.print(none != 5);", "Console.print(maybe(true) == true);",
+                                "Console.print(maybe(false) == true);", "Console.print(maybe(false) != false);",
+                                "Console.print(none == loud());", "if (some == 5) {", "\ti64 plain = some;",
+                                "\tConsole.print(plain);", "}", before=self.PICK + more)
+        self.assertIn("\tputs(some.present && some.value == 5 ? \"true\" : \"false\");\n", workspace.c("Hello.Program"))
+        # Two optionals aren't compared: each is checked first.
+        for expected, line in ((f"11:21: {self.UNCHECKED}", "Console.print(a == b);"),
+                               (f"11:21: {self.UNCHECKED}", "Console.print(5 == a);")):
+            with self.subTest(line):
+                self.reports(f"Program.btrc:{expected}", "i64? a = pick(true);", "i64? b = pick(true);", line,
+                             before=self.PICK)
+
     def test_only_a_variable_is_narrowed(self):
         # A call can change a field, so a test of one tells nothing about the next read of it.
         self.prints(["7"], "Node head = Node(1);", "head.next = Node(7);", "Node? next = head.next;",
                     "if (next != null) {", "\tConsole.print(next.value);", "}", before=self.NODES)
-        self.reports(f"Program.btrc:20:21: {self.NO_VARIABLE}", "Node head = Node(1);", "if (head.next != null) {",
+        self.reports(f"Program.btrc:20:26: {self.NO_VARIABLE}", "Node head = Node(1);", "if (head.next != null) {",
                      "\tConsole.print(head.next.value);", "}", before=self.NODES)
         self.reports(f"Program.btrc:9:16: {self.NO_VARIABLE}", "Console.print(pick(true) + 1);", before=self.PICK)
 
