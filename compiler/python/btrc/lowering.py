@@ -19,7 +19,8 @@ import collections
 from . import types
 from .inference import Core
 from .lexer import END, LexError, lex
-from .loader import SEVERAL, Language, LanguageError
+from .loader import SEVERAL, Language
+from .reader import LanguageError
 from .parser import MANY, NODE, PARAMETER, ParseError, Parser, shape
 from .symbol_table import CheckError, Expansion
 

@@ -21,7 +21,8 @@ from __future__ import annotations
 from . import lowering
 from .inference import Core, Inference, Wider
 from .lexer import unescape
-from .loader import TYPE, VALUE, Feature, Language, Parameter
+from .loader import TYPE, VALUE, Language
+from .reader import Feature, Parameter
 from .parser import MANY, MEMBER, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, written
 

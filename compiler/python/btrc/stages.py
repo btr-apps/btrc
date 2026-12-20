@@ -37,7 +37,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import jobs, loader
+from . import jobs, loader, reader
 from .build import ENGINE
 from .lexer import lex, location
 from .queries import Untracked
@@ -81,7 +81,7 @@ def named(shape: dict) -> set[str]:
 
 
 class Stages(Run):
-    failures = (BuildError, loader.LanguageError)
+    failures = (BuildError, reader.LanguageError)
 
     def setup(self) -> str:
         self.language = jobs.language(self.base)
@@ -126,7 +126,7 @@ class Stages(Run):
         yield [("file", declared)]
         try:
             name = loader.package(self.read(declared), self.display(declared), self.language.meta)
-        except loader.LanguageError as error:
+        except reader.LanguageError as error:
             result["diagnostics"].append(["", 0, 0, "E0004", str(error)])
             return result
         modules = [[path, ".".join([name, *os.path.splitext(os.path.relpath(path, root))[0].split(os.sep)])]

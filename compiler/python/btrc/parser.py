@@ -29,7 +29,8 @@ doesn't change when the code before it does.
 from __future__ import annotations
 
 from .lexer import CHARACTER, END, NAME, NUMBER, SYMBOL, Tokens
-from .loader import LITERAL, ONE, TYPE, VALUE, Feature, Language, LanguageError, a
+from .loader import LITERAL, ONE, TYPE, VALUE, Language, a
+from .reader import Feature, LanguageError
 
 NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # What the parser reads for a parameter: (CODE, kind, minimum) code of that kind whose precedence is

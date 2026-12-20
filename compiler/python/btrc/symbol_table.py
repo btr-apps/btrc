@@ -19,7 +19,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from .loader import SEVERAL, TYPE, Feature, Language, Type
+from .loader import SEVERAL, TYPE, Language, Type
+from .reader import Feature
 from .parser import LEAF, MANY, MEMBER, NODE
 
 NAME = re.compile(r"[\w.$]+")  # one name in a type, as the compiler writes types: `Hello.Geometry.Point`

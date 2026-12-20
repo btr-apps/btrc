@@ -6,7 +6,8 @@ of code, its types and its features: each feature has the pattern that is its sy
 shorthand, the body that replaces it. A target's file has a template for each type and each core
 feature. The compiler's phases read those files and know no language:
 
-    loader.py          reads a language's files, and refuses what meta.btrd doesn't declare
+    reader.py          reads one btrd file into its declarations and features
+    loader.py          a language's files to its tables, and refuses what meta.btrd doesn't declare
     lexer.py           source text to tokens, with the symbols that the patterns use
     parser.py          tokens to a syntax tree, by a grammar built from the patterns
     symbol_table.py    what each name refers to: scopes, and keeping the names in a shorthand's

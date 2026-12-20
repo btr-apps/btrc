@@ -30,7 +30,8 @@ from collections.abc import Callable
 
 from . import rules
 from .inference import Core
-from .loader import TYPE, VALUE, Annotation, Declaration, Feature, Language, LanguageError, Parameter, TargetFile, Type
+from .loader import TYPE, VALUE, Language, TargetFile, Type
+from .reader import Annotation, Declaration, Feature, LanguageError, Parameter
 from .symbol_table import Local
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")

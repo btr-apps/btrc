@@ -12,7 +12,8 @@ parameter takes the type that the other converts to.
 from __future__ import annotations
 
 from .lexer import number
-from .loader import Feature, Language, a
+from .loader import Language, a
+from .reader import Feature
 from .symbol_table import CheckError, Word
 
 

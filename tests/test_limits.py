@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "compiler" / "python"))
 
-from btrc import loader  # noqa: E402
+from btrc import loader, reader  # noqa: E402
 
 LIMITS = tomllib.loads((ROOT / "limits.toml").read_text())
 SIZE, PYTHON, WORDS, TARGET_TEXT = LIMITS["size"], LIMITS["python"], LIMITS["words"], LIMITS["target_text"]
@@ -56,8 +56,8 @@ def unused() -> list[str]:
     language uses."""
     meta, used = loader.Meta(), set()
     for path in [loader.META, *sorted(LANGUAGE.rglob("*.btrd"))]:
-        for declaration in loader.read(path, path.name):
-            parameters = declaration.parameters if isinstance(declaration, loader.Feature) else []
+        for declaration in reader.read(path, path.name):
+            parameters = declaration.parameters if isinstance(declaration, reader.Feature) else []
             used |= {parameter.kind for parameter in parameters}
             used |= {each.name for owner in [declaration, *parameters] for each in owner.annotations}
     return sorted((set(meta.rules) | meta.kinds) - used)
