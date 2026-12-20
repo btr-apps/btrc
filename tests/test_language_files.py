@@ -159,7 +159,9 @@ class LanguageFiles(Case):
         void = "@void on a type names one of its type parameters"
         for expected, language in (
                 (void, "\n@void(U)\ntype One<T>;\n"), (void, "\n@void\ntype One<T>;\n"), (void, "\n@void(T)\ntype Plain;\n"),
-                ("only a type takes type parameters", "\nkind Thing<T>;\n"),
+                ("only a type takes type parameters, after its name", "\nkind Thing<T>;\n"),
+                ("only a type takes type parameters, after its name", "\nkind<T> Thing;\n"),
+                ("only a type takes type parameters, after its name", "\ntype<T> Thing;\n"),
                 ("@flattens goes on a generic type with one type parameter", "\n@flattens\ntype Two<A, B>;\n"),
                 ("@referenceCounted on a type names one of its type parameters", "\n@referenceCounted(U)\ntype One<T>;\n"),
                 ("@referenceCounted on a type names one of its type parameters", "\n@referenceCounted\ntype Plain;\n"),

@@ -140,7 +140,10 @@ class Reader:
             where, annotations = self.where(), self.annotations()
             (first, of), name = self.kind("a declaration"), self.take(NAME, "a name")
             generics = self.generics()
-            found.append(Declaration(first, name, annotations, where, generics) if self.skip(";")
+            ended = self.skip(";")
+            if ended and (of is not None or (generics and first != "type")):
+                raise LanguageError(f"{where}: only a type takes type parameters, after its name")
+            found.append(Declaration(first, name, annotations, where, generics) if ended
                          else self.feature(first, of, name, generics, annotations, where))
         return found
 

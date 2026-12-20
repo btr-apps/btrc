@@ -758,6 +758,10 @@ class Errors(Case):
         workspace = self.workspace()
         workspace.write("package.btrd", '@version("0.1.0")\npackage Hello;\n')
         self.assertEqual(workspace.build().diagnostics, ["error E0004: package.btrd:1: there's no annotation @version"])
+        for declared in ("package Hello<T>;\n", "package<T> Hello;\n"):
+            workspace.write("package.btrd", declared)
+            self.assertEqual(workspace.build().diagnostics,
+                             ["error E0004: package.btrd:1: only a type takes type parameters, after its name"])
         (workspace.package / "package.btrd").unlink()
         self.assertEqual(workspace.build().diagnostics, ["package.btrd: error E0004: a package needs a package.btrd"])
 

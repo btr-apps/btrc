@@ -178,8 +178,6 @@ class Language:
             others.append(declaration)
             return
         self.meta.check(declaration.annotations, keyword)
-        if declaration.generics and keyword != "type":
-            raise LanguageError(f"{where}: only a type takes type parameters")
         if keyword == "target":
             self.targets[name].target = declaration
         elif keyword == "language" and not self.name:

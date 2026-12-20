@@ -26,14 +26,6 @@ class KnownBugs(Case):
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
-    @unittest.expectedFailure  # the package builds: the reader takes the type parameters and nothing looks at them
-    def test_type_parameters_that_mean_nothing_are_refused(self):
-        workspace = Workspace(self)
-        for declared, expected in (("package Hello<T>;\n", "only a type takes type parameters"),
-                                   ("package<T> Hello;\n", "expected a name after 'package', found '<'")):
-            workspace.write("package.btrd", declared)
-            self.assertEqual(workspace.build().diagnostics, [f"error E0004: package.btrd:1: {expected}"])
-
 
 if __name__ == "__main__":
     unittest.main()
