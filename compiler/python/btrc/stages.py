@@ -195,13 +195,16 @@ class Stages(Run):
         for line, column, name in scope["missing"]:
             found.append([shown, line, column, "E0112", f"there's no module '{name}'"])
         made = yield [("check", path, unit["label"], unit["n"]) for unit in parsed["units"]]
-        wrong = []  # each error with its token, counted from the start of the file
+        wrong, entries = [], 0  # each error with its token, counted from the start of the file
         for unit, each in zip(parsed["units"], made):
             for token, code, message in each["diagnostics"] if each else []:
                 wrong.append([unit["first"] + token, code, message])
             if unit["n"] and unit["interface"]["name"] is not None:
                 wrong.append([unit["first"] + unit["interface"]["token"], "E0111",
                               f"'{unit['label']}' is already declared in {module}"])
+            entries += unit["entry"]
+            if unit["entry"] and entries > 1:
+                wrong.append([unit["first"], "E0113", f"a program has one {self.entry}, and this is one more"])
         if wrong:  # where a token is comes from reading the file again, which only an error pays for
             source = self.read(path)
             starts = lex(source, self.language.symbols).starts
@@ -218,7 +221,7 @@ class Stages(Run):
                          *(("units", path) for path in modules), ("compiler",)]
         diagnostics, objects = answers[:len(modules)], answers[len(modules):2 * len(modules)]
         listed, compiler = answers[2 * len(modules):-1], answers[-1]
-        entries = [self.shown(path) for path, units in zip(modules, listed) for unit in units if unit[2]]
+        entries = [self.shown(path) for path, units in zip(modules, listed) if any(unit[2] for unit in units)]
         if len(entries) > 1:
             return {"executable": None, "diagnostics": [["", 0, 0, "E0113", f"a program has one {self.entry}, and "
                                                                            f"this one has {len(entries)}: "

@@ -335,6 +335,16 @@ class Errors(unittest.TestCase):
         self.assertEqual(workspace.build().diagnostics,
                          ["error E0113: a program has one `start`, and this one has 2: Main.tally, Other.tally"])
 
+    def test_a_file_starts_a_program_once(self):
+        # The second start is refused where it is written, so the C compiler never sees two.
+        workspace = Workspace(self, store=self.store)
+        with (workspace.package / "Main.tally").open("a") as main:
+            main.write("\nstart\n\tshow yes\nend\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics,
+                         ["Main.tally:25:1: error E0113: a program has one `start`, and this is one more"])
+        self.assertNotIn("compile Sums.Main", result.ran())
+
 
 class DataAlone(unittest.TestCase):
     """A feature is added to a language by writing btrd, and by nothing else."""
