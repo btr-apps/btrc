@@ -26,6 +26,20 @@ class KnownBugs(Case):
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
+    @unittest.expectedFailure  # each of these builds: the second word is ignored, and so is `public` on an import
+    def test_a_declaration_says_once_who_can_use_it(self):
+        twice = "a declaration says once who can use it, and '{}' says it again"
+        for expected, before in (
+                ("2:9: error E0122: " + twice.format("private"), "class Box {\n\tpublic private i32 n = 1;\n}\n\n"),
+                ("2:10: error E0122: " + twice.format("public"), "class Box {\n\tprivate public i32 n = 1;\n}\n\n"),
+                ("2:9: error E0122: " + twice.format("public"),
+                 "class Box {\n\tpublic public i32 one() {\n\t\treturn 1;\n\t}\n}\n\n"),
+                ("1:8: error E0122: " + twice.format("public"), "public public i32 one() {\n\treturn 1;\n}\n\n"),
+                ("1:1: error E0122: 'public' is for a declaration with a name, which other code can use",
+                 "public import Hello.Geometry;\n\n")):
+            with self.subTest(before):
+                self.reports(f"Program.btrc:{expected}", "Console.print(true);", before=before)
+
 
 if __name__ == "__main__":
     unittest.main()
