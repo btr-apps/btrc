@@ -10,9 +10,12 @@ A build starts from the leaves that changed, such as a file whose contents chang
 everything that read them, directly or through others, as maybe stale. Nothing else is visited.
 Then the root is asked for its value. A node that isn't marked answers at once with its saved
 value. A marked node first asks the queries it read last time; if none of them changed value, it
-keeps its own, and only otherwise does its rule run again. A rule that returns the value it had
-before stops the change there. This is the red-green algorithm of Salsa and rustc, with Adapton's
-dirty marking in front, so a build costs what changed rather than what exists.
+keeps its own, and only otherwise does its rule run again. It asks them in the order its rule read
+them and stops at the first change, because what the rule read after that it read on the strength
+of what came before: a query for a module that the changed package no longer has must not run. A
+rule that returns the value it had before stops the change there. This is the red-green algorithm
+of Salsa and rustc, with Adapton's dirty marking in front, so a build costs what changed rather
+than what exists.
 
 Rules run on the main thread, one step at a time, so many can wait on jobs at once: the jobs
 themselves run in the pool.
@@ -26,8 +29,9 @@ from collections.abc import Callable, Generator
 from .scheduler import Job, Pool
 from .store import Store
 
-# A node in the saved graph: [value, the nodes it read, the nodes that read it, the cache entries it used].
-VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS = range(4)
+# A node in the saved graph: [value, the nodes it read, the nodes that read it, the cache entries it used,
+# how many nodes it read at each step of its rule].
+VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS, STEPS = range(5)
 
 
 class Untracked(list):
@@ -155,11 +159,16 @@ class Engine:
     def evaluate(self, node: tuple) -> Generator:
         entry = self.graph.get(node)
         if entry is not None and node not in self.forced:
-            changed = yield ("changes", list(entry[DEPENDENCIES]))
-            if not any(changed):
-                return self.finish(node, entry[VALUE], entry[DEPENDENCIES], entry[ACTIONS])
+            first = 0
+            for count in entry[STEPS]:
+                changed = yield ("changes", list(entry[DEPENDENCIES][first:first + count]))
+                if any(changed):
+                    break
+                first += count
+            else:
+                return self.finish(node, entry[VALUE], entry[DEPENDENCIES], entry[ACTIONS], entry[STEPS])
         rule = self.rules[node[0]](*node[1:])
-        dependencies, sent = [], None
+        dependencies, steps, sent = {}, [], None
         while True:
             self.current = node
             try:
@@ -177,13 +186,15 @@ class Engine:
                 sent = yield ("job", request)
             else:
                 if not isinstance(request, Untracked):
-                    dependencies.extend(request)
+                    before = len(dependencies)
+                    dependencies.update(dict.fromkeys(request))
+                    steps += [len(dependencies) - before] * (len(dependencies) > before)
                 sent = yield ("values", list(request))
         self.ran.add(node)
         self.touched.append(node)
-        self.finish(node, value, tuple(dict.fromkeys(dependencies)), sorted(self.used.pop(node, ())))
+        self.finish(node, value, tuple(dependencies), sorted(self.used.pop(node, ())), tuple(steps))
 
-    def finish(self, node: tuple, value, dependencies: tuple, actions: list) -> None:
+    def finish(self, node: tuple, value, dependencies: tuple, actions: list, steps: tuple) -> None:
         entry = self.graph.get(node)
         changed = entry is None or entry[VALUE] != value
         dependents = entry[DEPENDENTS] if entry is not None else set()
@@ -194,7 +205,7 @@ class Engine:
                     self.touched.append(gone)
         for dependency in dependencies:
             self.graph[dependency][DEPENDENTS].add(node)
-        self.graph[node] = [value, dependencies, dependents, actions]
+        self.graph[node] = [value, dependencies, dependents, actions, steps]
         self.done[node] = changed
         for wait in self.waits.pop(node, ()):
             wait.remaining -= 1

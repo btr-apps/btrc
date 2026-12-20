@@ -160,6 +160,20 @@ class Incremental(unittest.TestCase):
         self.assertEqual(result.ran(), ["parse Hello.Geometry"])
         self.assertEqual((len(first), result.diagnostics), (1, first))
 
+    def test_a_package_file_that_breaks_is_reported(self):
+        # The package has no modules any more, and nothing asks about the ones it had: a rule asks again
+        # only for what it read on the strength of what is still true.
+        self.workspace.write("package.btrd", "package Hello;\npackage Other;\n")
+        self.assertEqual(self.workspace.build().diagnostics,
+                         ["error E0004: package.btrd: a package file has one declaration, `package Name;`"])
+        (self.workspace.package / "package.btrd").unlink()
+        self.assertEqual(self.workspace.build().diagnostics,
+                         ["package.btrd: error E0004: a package needs a package.btrd"])
+        self.workspace.write("package.btrd", "package Hello;\n")
+        result = self.workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(self.workspace.output(result), HELLO)
+
 
 class Scale(unittest.TestCase):
     def generated(self, modules: int, functions: int) -> Workspace:

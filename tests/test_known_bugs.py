@@ -26,14 +26,6 @@ class KnownBugs(Case):
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
-    @unittest.expectedFailure  # KeyError: a rule of the last build runs again and looks up a module that is gone
-    def test_a_package_file_that_breaks_after_a_good_build_is_reported(self):
-        workspace = Workspace(self)
-        self.assertEqual(workspace.build().diagnostics, [])
-        workspace.write("package.btrd", "package Hello;\npackage Other;\n")
-        self.assertEqual(workspace.build().diagnostics,
-                         ["error E0004: package.btrd: a package file has one declaration, `package Name;`"])
-
 
 if __name__ == "__main__":
     unittest.main()
