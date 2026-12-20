@@ -82,6 +82,7 @@ class Feature:
         self.defaulted: list[int] = []  # its parameters for code that a program can leave out: @default
         self.label = ""  # its name in an error message: the keywords its pattern starts with, or its first symbol
         self.tree: list | None = None  # a shorthand's body, once parsed
+        self.steps: list | None = None  # an expression shorthand's statement steps, when its body has statements
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
         # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.

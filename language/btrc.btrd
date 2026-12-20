@@ -409,6 +409,11 @@ T unwrap<T>(Optional<T> value);
 @temporary
 T temporary<T, V>(Variable<V> name, @retains V value, @retains T result);
 
+/// Evaluates `first` for what it does, and is then `result`. No program writes this: lowering uses
+/// it alongside `@temporary` for an expression shorthand whose body has several statements.
+@sequence
+T sequence<A, T>(A first, @retains T result);
+
 @core("true")
 bool true();
 

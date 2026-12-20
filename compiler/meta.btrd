@@ -193,8 +193,11 @@ annotation error;
 /// itself. The code a program writes for a parameter goes where the body uses that parameter. A
 /// name the body declares is local to the body: it never collides with a name in the program. A
 /// body is one statement, block or expression: the kind of code that is the feature's result. A
-/// body assigns only to an @assignable parameter. It can use its own shorthand with other types,
-/// and never with the same ones, which would not end.
+/// shorthand that is an expression may also have a body of statements ending in a return statement:
+/// variable declarations (lowered to `@temporary`), expression statements (lowered to `@sequence`,
+/// and repeated once per item where they use repeating parameters), and a final return. A body
+/// assigns only to an @assignable parameter. It can use its own shorthand with other types, and
+/// never with the same ones, which would not end.
 ///
 /// An expression that a program writes for a parameter is evaluated once. So a body uses each
 /// expression parameter once, with one exception: a shorthand that is an expression and has no
@@ -212,6 +215,13 @@ annotation shorthand;
 /// releases what it refers to. Any core feature can have those two templates.
 @on(feature)
 annotation temporary;
+
+/// A core feature that lowering adds itself, so it has no pattern and no program writes it:
+/// `T name<A, T>(A first, @retains T result)`. It evaluates `first` for what it does, and is then
+/// `result`. Lowering uses it with `@temporary` for an expression shorthand whose body is
+/// statements ending in a return.
+@on(feature)
+annotation sequence;
 
 /// Who can use what the code in this feature declares. With @exported, every package can. With
 /// @private, only the type it is a member of can. A declaration in neither is for its own

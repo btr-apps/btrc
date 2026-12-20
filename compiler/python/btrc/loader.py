@@ -251,6 +251,12 @@ def load(directory: Path) -> Language:
         raise LanguageError(f"{temporary[-1].where}: '{temporary[-1].name}': a language has one @temporary feature, "
                             f"and an @assignable feature that reads a variable")
     language.temporary, language.reads = (temporary[0], reads[0]) if temporary else (None, None)
+    sequence = [feature for feature in language.features if feature.annotation("sequence") is not None]
+    if len(sequence) > 1:
+        raise LanguageError(f"{sequence[-1].where}: '{sequence[-1].name}': a language has one @sequence feature")
+    language.sequence = sequence[0] if sequence else None
+    results = [feature.kind for feature in language.features if any(p.has("result") for p in feature.parameters)]
+    language.statement_kind = results[0] if results else None
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
     language.wraps = {generic.category for generic in made if generic is not None}
     return language

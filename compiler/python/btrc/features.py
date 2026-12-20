@@ -24,12 +24,13 @@ def resolve(language, feature: Feature, split, a) -> None:
     where = f"{feature.where}: '{feature.name}'"
     shorthand, implicit = feature.annotation("shorthand"), feature.annotation("implicit")
     syntax, temporary = feature.annotation("core") or shorthand, feature.annotation("temporary")
+    sequence = feature.annotation("sequence")
     error, table = feature.annotation("error"), feature.annotation("virtualTable")
-    added = implicit or temporary or table
-    if ((syntax is None) == (added is None) or (implicit and temporary)
+    added = implicit or temporary or sequence or table
+    if ((syntax is None) == (added is None) or sum(bool(each) for each in (implicit, temporary, sequence, table)) > 1
             or (feature.body is None) != (shorthand is None or error is not None)):
-        raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit, a @temporary or a "
-                            f"@virtualTable feature without one")
+        raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit, a @temporary, a "
+                            f"@sequence or a @virtualTable feature without one")
     feature.precedence = syntax.number("precedence") if syntax else None
     feature.right = syntax is not None and "right" in syntax.words()
     feature.language = language
@@ -87,6 +88,9 @@ def resolve(language, feature: Feature, split, a) -> None:
     if temporary and (len(kinds) != 3 or kinds[0][::2] != ("Variable", kinds[1][1])
                       or kinds[2][:2] != ("value", feature.result)):
         raise LanguageError(f"{where}: a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`")
+    if sequence and (feature.kind != VALUE or len(kinds) != 2 or kinds[0][0] != "value"
+                     or kinds[1][:2] != ("value", feature.result)):
+        raise LanguageError(f"{where}: a @sequence feature is `T name<A, T>(A first, T result)`")
     if error and not (shorthand or (implicit and "narrowed" in implicit.words())):
         raise LanguageError(f"{where}: @error goes on an @implicit(narrowed) feature, or on a @shorthand in place "
                             f"of its body")

@@ -8,17 +8,15 @@ the body uses it, as is an expression that follows code in the pattern. The name
 an expansion number of their own, so its variables never collide with the program's (see
 symbol_table.py). The result has core features only.
 
+An expression shorthand may also have a body of statements ending in a result statement: variable
+declarations lower to @temporary, expression statements lower to @sequence (and repeat once per
+item when they use repeating parameters), and the final result statement gives the value.
+
 An expression is evaluated once. The body of a shorthand that is an expression can still read one
 more than once, or where code doesn't always run, as `a || b` reads `a` to test it and again for
 its value. An expression that only reads a variable, or is made of numbers and operators, is
 written at each place. Any other is evaluated before the body, into a variable of the body's own,
 by the language's @temporary feature, and the body reads that variable.
-
-A body is checked every time it is used, with the types of that use. So an error in a body is
-reported where a program uses the shorthand, and the message names the shorthand. A body can use
-its own shorthand, or another overload of its pattern, with other types: `a == b` on two optionals
-can be written with `==` on their values. With the same types it would never end, which is
-reported.
 """
 
 from __future__ import annotations
@@ -29,10 +27,12 @@ from . import types
 from .flow_analysis import variable
 from .inference import Core
 from .lexer import END, LexError, lex
-from .loader import VALUE, Language
-from .reader import LanguageError
+from .loader import TYPE, VALUE, Language
 from .parser import MANY, NODE, PARAMETER, ParseError, Parser, shape
+from .reader import Feature, LanguageError
 from .symbol_table import CheckError, Expansion, Local, Word
+
+LET, STEP, RESULT = range(3)  # the kinds of step in an expression shorthand's statement body
 
 
 def prepare(language: Language) -> None:
@@ -44,36 +44,109 @@ def prepare(language: Language) -> None:
         parameters = {parameter.name: (index, shape(feature, index))
                       for index, parameter in enumerate(feature.parameters)}
         try:
-            parser = Parser(lex(feature.body, language.symbols), language.grammar, parameters)
+            tokens = lex(feature.body, language.symbols)
+        except LexError as error:
+            raise LanguageError(f"{where}: in its body, {error}") from None
+        parser = Parser(tokens, language.grammar, parameters)
+        try:
             feature.tree = parser.node(feature.kind)
             if parser.tokens.kinds[parser.position] != END:
                 parser.fail("the end of the body")
-        except LexError as error:
-            raise LanguageError(f"{where}: in its body, {error}") from None
         except ParseError:
-            raise LanguageError(f"{where}: in its body, {parser.furthest.message(parser.tokens)}") from None
-        found = uses(language, feature.tree, False, False, False, [])
-        counts = collections.Counter(use[0] for use in found)
-        # A shorthand that is an expression, with no code in it, can keep an expression in a variable.
-        keeps = language.temporary is not None and feature.kind == VALUE and not any(
-            parameter.takes == "code" for parameter in feature.parameters)
-        feature.repeated = []  # the expressions it reads more than once, or where code doesn't always run
-        for index, parameter in enumerate(feature.parameters):
-            kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in feature.repeats
-            again = counts[index] > 1 and (kept or parameter.has("assignable"))
-            if parameter.takes in ("value", "Arguments", "TypeArguments") and counts[index] != 1 and not again:
-                raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
-                                    f"times")
-            if again or (kept and not parameter.has("assignable") and any(use[0] == index and use[3] for use in found)):
-                feature.repeated.append(index)
-        if any(use[0] in feature.repeats and not use[1] for use in found):
-            raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
-        for index, _, assigned, _ in found:
-            if assigned and not feature.parameters[index].has("assignable"):
-                raise LanguageError(f"{where}: its body assigns to '{feature.parameters[index].name}', so that "
-                                    f"parameter is @assignable")
+            if not (feature.kind == VALUE and language.temporary and language.sequence and language.statement_kind):
+                raise LanguageError(f"{where}: in its body, {parser.furthest.message(tokens)}") from None
+            feature.steps = prepare_steps(language, feature, tokens, parameters, parser.furthest, where)
+        check_uses(language, feature, where)
     for feature in shorthands:
-        feature.loops = loops(language, feature.tree, set())
+        feature.loops = any(loops(language, node, set()) for node in body_nodes(feature))
+
+
+def prepare_steps(language: Language, feature: Feature, tokens, parameters: dict, first_error: ParseError,
+                  where: str) -> list[tuple]:
+    """Parses a multi-statement body for an expression shorthand into LET, STEP and RESULT steps."""
+    parser, statements = Parser(tokens, language.grammar, parameters), []
+    try:
+        while tokens.kinds[parser.position] != END:
+            statements.append(parser.node(language.statement_kind))
+    except ParseError:
+        best = parser.furthest if parser.furthest.token > first_error.token else first_error
+        raise LanguageError(f"{where}: in its body, {best.message(tokens)}") from None
+    steps: list[tuple] = []
+    for index, statement in enumerate(statements):
+        last = index == len(statements) - 1
+        stmt_feature = language.grammar.patterns[statement[1]][0]
+        children = [(stmt_feature.parameters[i], child) for i, child in zip(stmt_feature.order, statement[4])]
+        result = next((child for parameter, child in children if parameter.has("result")), None)
+        declared = next((child for parameter, child in children
+                         if parameter.has("declares") and parameter.takes == "Variable"), None)
+        values = [child for parameter, child in children if parameter.takes == "value"]
+        if result is not None:
+            if not last:
+                raise LanguageError(f"{where}: in its body, the final statement must come last")
+            steps.append((RESULT, result))
+        elif declared is not None and len(values) == 1:
+            written = next((child for parameter, child in children if parameter.takes == TYPE), None)
+            steps.append((LET, written, declared, values[0]))
+        elif len(children) == 1 and len(values) == 1 and stmt_feature.annotation("ends") is None and not (
+                stmt_feature.declares):
+            used = uses(language, values[0], False, False, False, [])
+            repeats = tuple(dict.fromkeys(
+                use[0] for use in used if use[0] in feature.repeats
+                and feature.parameters[use[0]].takes not in ("Arguments", "TypeArguments")))
+            steps.append((STEP, values[0], repeats))
+        else:
+            raise LanguageError(f"{where}: in its body, only a variable declaration, an expression statement and a "
+                                f"final result are allowed")
+    if not steps or steps[-1][0] != RESULT:
+        raise LanguageError(f"{where}: its body must end with a final result")
+    return steps
+
+
+def check_uses(language: Language, feature: Feature, where: str) -> None:
+    """Checks that a shorthand's body uses each expression parameter safely and doesn't assign to
+    non-@assignable parameters."""
+    found: list[tuple] = []
+    if feature.steps is None:
+        uses(language, feature.tree, False, False, False, found)
+    else:
+        for step in feature.steps:
+            part = uses(language, step[-1] if step[0] == LET else step[1], False, False, False, [])
+            if step[0] != STEP and any(use[0] in feature.repeats and not use[1] for use in part):
+                raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
+            found += part
+    counts = collections.Counter(use[0] for use in found)
+    keeps = language.temporary is not None and feature.kind == VALUE and not any(
+        parameter.takes == "code" for parameter in feature.parameters)
+    feature.repeated = []
+    for index, parameter in enumerate(feature.parameters):
+        kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in feature.repeats
+        again = counts[index] > 1 and (kept or parameter.has("assignable"))
+        if parameter.takes in ("value", "Arguments", "TypeArguments") and counts[index] != 1 and not again:
+            raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
+                                f"times")
+        if again or (kept and not parameter.has("assignable") and any(use[0] == index and use[3] for use in found)):
+            feature.repeated.append(index)
+    if feature.steps is None and any(use[0] in feature.repeats and not use[1] for use in found):
+        raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
+    for index, _, assigned, _ in found:
+        if assigned and not feature.parameters[index].has("assignable"):
+            raise LanguageError(f"{where}: its body assigns to '{feature.parameters[index].name}', so that "
+                                f"parameter is @assignable")
+
+
+def body_nodes(feature: Feature) -> list[list]:
+    """Every parsed tree belonging to a shorthand's body."""
+    if feature.tree is not None:
+        return [feature.tree]
+    if feature.steps is None:
+        return []
+    found = []
+    for step in feature.steps:
+        if step[0] == LET:
+            found += [each for each in (step[1], step[3]) if each is not None]
+        else:
+            found.append(step[1])
+    return found
 
 
 def uses(language: Language, node: list, several: bool, assigned: bool, guarded: bool, found: list) -> list[tuple]:
@@ -100,11 +173,11 @@ def loops(language: Language, node: list, seen: set[str]) -> bool:
         if loops(language, each, seen):
             return True
     for feature in language.grammar.patterns[node[1]] if node[0] == NODE else []:
-        if feature.tree is None and feature.loops:
+        if feature.tree is None and feature.steps is None and feature.loops:
             return True
-        if feature.tree is not None and feature.name not in seen:
+        if (feature.tree is not None or feature.steps is not None) and feature.name not in seen:
             seen.add(feature.name)
-            if loops(language, feature.tree, seen):
+            if any(loops(language, each, seen) for each in body_nodes(feature)):
                 return True
     return False
 
@@ -134,7 +207,8 @@ def expand(checker: types.Checker, core: Core) -> Core:
     late = [index for index, value in enumerate(core.values)
             if isinstance(value, tuple) and core.feature.parameters[index].takes == "value"]
     expansion = Expansion(checker.expansions, core.feature, core.values, core.word, core.types)
-    made = checker.node(core.feature.tree, expansion)
+    made = (expand_steps(checker, core, expansion) if core.feature.steps is not None
+            else checker.node(core.feature.tree, expansion))
     for index in late:
         checker.late(core, index)
     declared, found = core.type or core.category, made.type or made.category
@@ -149,6 +223,59 @@ def expand(checker: types.Checker, core: Core) -> Core:
     for local, value in reversed(temporaries):  # the first is evaluated first
         made = checker.added(checker.language.temporary, [local, value, made], core.word)
     return made
+
+
+def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Core:
+    """Expands a multi-statement expression shorthand body into nested @temporary and @sequence nodes."""
+    steps = core.feature.steps
+
+    def run(position: int) -> Core:
+        step = steps[position]
+        if step[0] == RESULT:
+            return checker.node(step[1], expansion)
+        if step[0] == LET:
+            init = checker.node(step[3], expansion)
+            if step[1] is not None:
+                expected = checker.written(step[1], expansion).text
+                if init.pending is not None:
+                    checker.infer(init, expected)
+                elif init.type != expected:
+                    raise checker.mismatch(init.word, expected, init.type)
+            elif init.type is None:
+                raise CheckError(init.word, "E0104", "can't infer which type this is")
+            name = checker.words("Variable", step[2], expansion)
+            local = checker.table.declare(name, init.type, False)
+            rest = run(position + 1)
+            return checker.added(checker.language.temporary, [local, init, rest], core.word)
+        repeats = step[2]
+        if not repeats:
+            effect = checker.node(step[1], expansion)
+            return checker.added(checker.language.sequence, [effect, run(position + 1)], core.word)
+        items = {}
+        for index in repeats:
+            argument = expansion.arguments[index]
+            if isinstance(argument, tuple):
+                child, arg_expansion = argument
+                items[index] = [(each, arg_expansion) for each in (child[1] if child[0] == MANY else [child])]
+            else:
+                items[index] = argument
+        effects = []
+        for slot in range(len(items[repeats[0]])):
+            arguments = list(expansion.arguments)
+            for index in repeats:
+                arguments[index] = items[index][slot]
+            step_expansion = Expansion(expansion.number, expansion.feature, arguments, expansion.word, expansion.types)
+            effects.append(checker.node(step[1], step_expansion))
+        rest = run(position + 1)
+        for effect in reversed(effects):
+            rest = checker.added(checker.language.sequence, [effect, rest], core.word)
+        return rest
+
+    checker.table.open()
+    try:
+        return run(0)
+    finally:
+        checker.table.close()
 
 
 def constant(core: Core) -> bool:

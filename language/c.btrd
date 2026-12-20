@@ -457,6 +457,9 @@ core temporary;
 @emit("({name} = {value}, {result})", before = "{V} {name};")
 core temporary;
 
+@emit("({first}, {result})")
+core sequence;
+
 @emit("true") @include("stdbool.h")
 core true;
 

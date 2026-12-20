@@ -232,8 +232,8 @@ class LanguageFiles(Case):
                  '\n@core("both(a, b)") @negation\nbool both(bool a, bool b);\n'),
                 ("'isnt': @error goes on an @implicit(narrowed) feature, or on a @shorthand in place of its body",
                  '\n@core("isnt(a)") @error("no")\nbool isnt(bool a);\n'),
-                ("'isnt' is a @shorthand with a body, or a @core, an @implicit, a @temporary or a @virtualTable feature "
-                 "without one",
+                ("'isnt' is a @shorthand with a body, or a @core, an @implicit, a @temporary, a @sequence or a "
+                 "@virtualTable feature without one",
                  '\n@shorthand("isnt(a)") @error("no")\nbool isnt(bool a) {\n\t!a\n}\n'),
                 ("'orElse': it shares its pattern with 'or', so the two may differ only in the types of their parameters",
                  '\n@core("a || b", precedence = 4)\nbool orElse<T : number>(T a, T b);\n')):
@@ -360,8 +360,8 @@ class LanguageFiles(Case):
                  "\n@temporary\nT hold<T>(T value);\n"),
                 ("'hold': a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`",
                  "\n@temporary\nV hold<T, V>(Variable<V> name, V value, T result);\n"),
-                ("'hold' is a @shorthand with a body, or a @core, an @implicit, a @temporary or a @virtualTable feature "
-                 "without one",
+                ("'hold' is a @shorthand with a body, or a @core, an @implicit, a @temporary, a @sequence or a "
+                 "@virtualTable feature without one",
                  '\n@temporary @core("hold value")\nT hold<T>(T value);\n')):
             with self.subTest(added):
                 self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
@@ -509,8 +509,8 @@ class LanguageFiles(Case):
         self.refused(f"btrc.btrd:{ADDED}: @implicit has no word `exact`", "\n@implicit(exact)" + self.COUNT[0])
         self.refused(f"btrc.btrd:{ADDED}: 'count': an @implicit feature is an expression made from one expression",
                      "\n@implicit\ni32 count(bool value, bool other);\n")
-        self.refused(f"btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core, an @implicit, a @temporary or "
-                     "a @virtualTable feature without one", '\n@implicit @core("count value")' + self.COUNT[0])
+        self.refused(f"btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core, an @implicit, a @temporary, "
+                     "a @sequence or a @virtualTable feature without one", '\n@implicit @core("count value")' + self.COUNT[0])
 
     def test_an_operator_can_be_right_associative(self):
         implies = '\n@core("a => b", precedence = 2, right)\nbool implies(bool a, bool b);\n'
@@ -786,8 +786,8 @@ class LanguageFiles(Case):
                  "`Kind name<R>(Function<R> function)`", "\n@virtualTable\nMember entry(bool value);\n"),
                 ("'other': a language has one @virtualTable feature of each form, and 'virtualFunction' is one",
                  "\n@virtualTable\nMember other<R>(Function<R> function);\n"),
-                ("'other' is a @shorthand with a body, or a @core, an @implicit, a @temporary or a @virtualTable feature "
-                 "without one", '\n@virtualTable @core("other function")\nMember other<R>(Function<R> function);\n')):
+                ("'other' is a @shorthand with a body, or a @core, an @implicit, a @temporary, a @sequence or a "
+                 "@virtualTable feature without one", '\n@virtualTable @core("other function")\nMember other<R>(Function<R> function);\n')):
             with self.subTest(added):
                 self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
 
@@ -883,6 +883,25 @@ class LanguageFiles(Case):
             result = workspace.build()
             self.assertIsNone(result.executable)
             self.assertIn(expected, result.diagnostics[0])
+
+    def test_sequence_and_multi_statement_expression_shorthands_are_checked(self):
+        # An expression shorthand's body can be variable declarations, expression statements (repeating per item)
+        # and a final return statement.
+        total = ('\n@shorthand("sum(items, ...)")\ni64 sum(i64 items) {\n'
+                 "\ti64 total = 0;\n\ttotal += items;\n\treturn total;\n}\n")
+        self.prints(["0", "10"], "Console.print(sum());", "Console.print(sum(1, 2, 3, 4));", language=total)
+        # Misuse of @sequence and statement-body rules are refused when the language loads.
+        for expected, added in (
+                ("'seq': a language has one @sequence feature", "\n@sequence\nT seq<A, T>(A first, T result);\n"),
+                ("'seq': a @sequence feature is `T name<A, T>(A first, T result)`", "\n@sequence\nT seq<T>(T value);\n"),
+                ("'bad': in its body, only a variable declaration, an expression statement and a final result are allowed",
+                 '\n@shorthand("bad x")\ni64 bad(i64 x) {\n\tif (x > 0) {\n\t\treturn x;\n\t}\n\treturn 0;\n}\n'),
+                ("'bad': in its body, the final statement must come last",
+                 '\n@shorthand("bad x")\ni64 bad(i64 x) {\n\treturn x;\n\ti64 y = 1;\n}\n'),
+                ("'bad': its body must end with a final result",
+                 '\n@shorthand("bad x")\ni64 bad(i64 x) {\n\ti64 y = x;\n}\n')):
+            with self.subTest(expected):
+                self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
 
 
 if __name__ == "__main__":

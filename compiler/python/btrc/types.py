@@ -372,6 +372,9 @@ class Checker(Flow):
                 word = word.expansion.word
             raise CheckError(word, "E0121", feature.error[0 if variable(core.values[0]) else -1])
         if feature.body is not None:
+            if core.pending is not None and feature.steps is not None:
+                core.narrowed = self.narrowed
+                return core
             return lowering.expand(self, core)
         for index in feature.unwritten:
             parameter = feature.parameters[index]
@@ -447,6 +450,15 @@ class Checker(Flow):
             if local is not None:
                 self.store(local, None if kept is None else core.values[kept])
         return core
+
+    def expand_deferred(self, core: Core) -> None:
+        """Expands a shorthand whose expansion waited until its context inferred its type."""
+        saved, self.narrowed = self.narrowed, core.narrowed
+        try:
+            made = lowering.expand(self, core)
+        finally:
+            self.narrowed = saved
+        core.become(made)
 
     def constant(self, core: Core) -> None:
         """The value of a module's variable is worked out wherever the variable is read, so it

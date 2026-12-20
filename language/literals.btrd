@@ -5,6 +5,10 @@
 @prelude(Library.Core.String.string)
 type string;
 
+/// A growable list of values of type T, supplied by the prelude.
+@prelude(Library.Core.Vector.Vector)
+type Vector<T>;
+
 /// The UTF-8 bytes of a string in static storage. Only a package with `@native` and the language's
 /// own shorthands can use it.
 @core("@bytes(text)")
@@ -20,4 +24,12 @@ string stringLiteral(String text, @count(text) Number length) {
 @shorthand("Console.print(value)")
 void printString(string value) {
 	string.printLine(value)
+}
+
+/// A vector literal: `[1, 2, 3]`, or `[]` where its type is known.
+@shorthand("[items, ...]")
+Vector<T> vectorLiteral<T>(T items, @count(items) Number count) {
+	var vector = Vector<T>(count);
+	vector.push(items);
+	return vector;
 }

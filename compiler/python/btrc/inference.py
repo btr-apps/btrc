@@ -30,7 +30,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "type", "pending", "category", "deferred",
-                 "loose", "converted", "use")
+                 "loose", "converted", "use", "narrowed")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -44,6 +44,14 @@ class Core:
         # expression of a wider type can still change. None once the overload is chosen.
         self.loose: tuple | None = ()
         self.converted: tuple = ()  # (expression, the @implicit features it goes inside, each with its types)
+        self.narrowed: frozenset | None = None
+
+    def become(self, other: Core) -> None:
+        """Replaces this node in place with a lowered node once deferred inference finishes."""
+        self.feature, self.values, self.word = other.feature, other.values, other.word
+        self.generics, self.types, self.type = other.generics, other.types, other.type
+        self.pending, self.category = other.pending, other.category
+        self.deferred, self.converted = other.deferred, other.converted
 
     def slot(self, wanted: str | None) -> str | None:
         """The type parameter whose type a parameter expects, if it expects one: the feature's own,
@@ -55,7 +63,7 @@ class Core:
     def described(self, spell) -> str:
         """Its type for an error message. While that isn't inferred: its category, or else what
         is known of the type."""
-        if self.type or (self.category is None and "<" in (self.pending or "")):
+        if self.type or ("<" in (self.pending or "") and self.category not in self.feature.language.wraps):
             return spell(self.type or self.pending)
         return a(self.category or "value")
 
@@ -384,6 +392,8 @@ class Inference:
             raise self.unexpected(value, type) from None
         value.type, value.pending = type, None
         self.propagate(value)
+        if value.feature.body is not None:
+            self.expand_deferred(value)
 
     def unexpected(self, value: Core, type: str) -> CheckError:
         """The error for a deferred expression that can't have the type its context expects."""

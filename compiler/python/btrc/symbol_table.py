@@ -501,7 +501,12 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
                                     *(p.of for p in feature.parameters if p.of)]
                   if each for name in TYPE_NAME.findall(each) if name in known}
         patterns: set[int] = set()
-        body_prelude(language, feature.tree, direct, patterns)
+        if feature.tree is not None:
+            body_prelude(language, feature.tree, direct, patterns)
+        for step in feature.steps or []:
+            for each in step[1:]:
+                if isinstance(each, list):
+                    body_prelude(language, each, direct, patterns)
         required[feature.name], possible[feature.name], refs[feature.name] = set(direct), set(direct), patterns
     changed = True
     while changed:
