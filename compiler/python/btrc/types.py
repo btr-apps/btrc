@@ -315,7 +315,8 @@ class Checker(Flow):
         """A type that another declaration's interface names, which can have that declaration's
         type parameters in it. If there is no such type, that declaration reports it, so the
         error here has no code and isn't printed."""
-        inside = bool(core.unbound(type))  # with a type parameter in it, each of its names is checked by itself
+        # With a type parameter in it, each of its names is checked by itself.
+        inside = any(name in core.generics for name in TYPE_NAME.findall(type))
         for name in TYPE_NAME.findall(type) if inside else [type]:
             if name not in core.generics and not (inside and name in self.types.generic) and name not in self.types:
                 raise CheckError(word, "", f"unknown type '{type}'")

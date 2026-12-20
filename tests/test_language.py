@@ -416,6 +416,10 @@ class Generics(Case):
                 self.reports(expected, *self.START, "Console.print(broken(small));", "Console.print(broken(big));",
                              **self.geometry(broken))
 
+    def test_a_type_parameter_takes_the_wider_type_beside_an_optional_parameter(self):
+        self.prints(["5"], "i32 k = 2;", "i64 n = 5;", "Console.print(pick(null, k, n));",
+                    before="T pick<T>(T? a, T b, T c) {\n\treturn a || c;\n}\n\n")
+
     def test_a_type_parameter_that_is_declared_twice_is_an_error(self):
         self.reports("Program.btrc:1:11: error E0111: 'T' is already declared in 'pick'", "i64 n = 5;",
                      "Console.print(pick(n, n));", before="T pick<T, T>(T a, T b) {\n\treturn a;\n}\n\n")
