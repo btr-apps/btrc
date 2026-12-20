@@ -74,12 +74,17 @@ class UserType(Type):
 
 class TypeParameter(Type):
     """A type parameter, while its generic function is checked once for every type it can be. It
-    is in their category, and its range is the range that all of them share."""
+    is in the categories that all of them are in, and its range is the range that all of them
+    share."""
+    abstract = True
 
     def __init__(self, name: str, category: str, types: list[Type]):
-        integers = bool(types) and all(type.lowest is not None for type in types)
-        super().__init__(name, frozenset([category]), max(type.lowest for type in types) if integers else None,
-                         min(type.highest for type in types) if integers else None)
+        numbers = bool(types) and all(type.lowest is not None for type in types)
+        floating = numbers and all(type.mantissa is not None for type in types)
+        shared = frozenset.intersection(*(type.categories for type in types)) if types else frozenset()
+        super().__init__(name, shared | {category}, max(type.lowest for type in types) if numbers else None,
+                         min(type.highest for type in types) if numbers else None,
+                         min(type.mantissa for type in types) if floating else None)
         self.described = f"every type {name} can be"
 
 

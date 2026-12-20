@@ -55,6 +55,12 @@ annotation takes;
 @on(annotation) @takes(1, any)
 annotation named;
 
+/// The words an annotation takes among its values, each of which changes what it means, as `right`
+/// does in `@core("a = b", precedence = 1, right)`. An annotation without this takes names: of
+/// types, of categories, of parameters.
+@on(annotation) @takes(1, any)
+annotation words;
+
 // A language.
 
 /// The kind of code a source file is a list of. Each one is a top-level declaration: the compiler
@@ -68,10 +74,15 @@ annotation files;
 @on(type) @takes(1, any)
 annotation is;
 
-/// The lowest and highest whole number of an integer type. A number written in a program must be
-/// in this range.
+/// The lowest and highest value of a number type. A number written in a program must be in this
+/// range.
 @on(type) @takes(2)
 annotation range;
+
+/// A floating-point type's precision in bits: it holds every whole number up to 2 to that power
+/// exactly, and fractions. A number type without it holds whole numbers only.
+@on(type) @takes(1)
+annotation mantissa;
 
 /// The void type: it has no values. A function that returns it returns nothing: it may reach its
 /// end without returning, and a feature that returns from it takes no value. No variable can have
@@ -83,18 +94,29 @@ annotation void;
 
 /// A core feature: the target has a template for it. The annotation's value is the pattern.
 /// `precedence` orders the features whose pattern starts with a parameter of their own kind, like
-/// `a + b`: a higher number binds tighter, and they are left-associative. A feature whose pattern
-/// ends with such a parameter, like `-a`, takes there only code that binds at least as tight as
-/// it does.
-@on(feature) @takes(1) @named(precedence)
+/// `a + b`: a higher number binds tighter, and they are left-associative, or right-associative
+/// with the word `right` after the pattern. A feature whose pattern ends with such a parameter,
+/// like `-a`, takes there only code that binds at least as tight as it does.
+///
+/// A feature may take one expression where an earlier feature with the same pattern takes several,
+/// as `type(value)` does beside `function(arguments, ...)`. It is then an overload that fits a use
+/// with exactly one.
+@on(feature) @takes(1, 2) @named(precedence) @words(right)
 annotation core;
+
+/// A core feature that the type checker adds itself, so it has no pattern and no program writes
+/// it. Where an expression of its parameter's type is used and its result type is expected, the
+/// expression goes inside the feature. With `lossless`, only where every value of the parameter's
+/// type is exactly a value of the result type, by their @range and @mantissa.
+@on(feature) @takes(0, 1) @words(lossless)
+annotation implicit;
 
 /// A shorthand: lowering replaces each use of it with its body, which is written in the language
 /// itself. The code a program writes for a parameter goes where the body uses that parameter. The
 /// body uses each expression parameter exactly once, so the expression is evaluated once. A name
 /// the body declares is local to the body: it never collides with a name in the program. A body
 /// is one statement, block or expression: the kind of code that is the feature's result.
-@on(feature) @takes(1) @named(precedence)
+@on(feature) @takes(1, 2) @named(precedence) @words(right)
 annotation shorthand;
 
 /// Other modules can use what this feature declares.
@@ -172,6 +194,10 @@ annotation body;
 @on(value)
 annotation result;
 
+/// The number is written after a minus sign, so it is its negative that must fit in the type.
+@on(Number)
+annotation negative;
+
 // A target.
 
 /// The arguments the target's compiler gets for every file.
@@ -199,7 +225,7 @@ annotation probe;
 /// name or a literal is 0 and a call is 1. `family` names the group for @clarify. With the word
 /// `associative`, grouping doesn't change the result, as in `a && b && c`. Operators are
 /// left-associative, or right-associative with the word `right`.
-@on(target) @takes(1, any) @named(precedence, family)
+@on(target) @takes(1, any) @named(precedence, family) @words(associative, right)
 annotation binary;
 
 /// The target's prefix operators. A cast, a type in parentheses before an operand, has the same
@@ -233,14 +259,15 @@ annotation header;
 /// indent of its `{`.
 ///
 /// A named value is another template of the same feature or type. One with the name of a section
-/// of the @file layout is what a declaration puts in that section. {parameter.name} writes that
-/// template of each item of a parameter. On a feature that returns from the function, `cleanup`
-/// is written instead of the main template where the function still has references to release,
-/// and {cleanup} in it is those releases. On the feature that declares a reference-counted type,
-/// `type` is how the type is written, `retain` and `release` raise and lower an object's
-/// reference count, and `temporary`, `storeTemporary` and `releaseTemporary` keep a new object
-/// alive until its statement ends: there {value} is the object, and {n} tells one statement's
-/// temporaries apart.
+/// of the @file layout is what a declaration puts in that section, and what any other use of the
+/// feature or the type puts there, once, in the file that uses it: a helper function, for one.
+/// {parameter.name} writes that template of each item of a parameter. On a feature that returns
+/// from the function, `cleanup` is written instead of the main template where the function still
+/// has references to release, and {cleanup} in it is those releases. On the feature that declares
+/// a reference-counted type, `type` is how the type is written, `retain` and `release` raise and
+/// lower an object's reference count, and `temporary`, `storeTemporary` and `releaseTemporary`
+/// keep a new object alive until its statement ends: there {value} is the object, and {n} tells
+/// one statement's temporaries apart.
 @on(template) @takes(1) @named(any)
 annotation emit;
 
@@ -248,10 +275,22 @@ annotation emit;
 @on(template) @takes(1, any)
 annotation include;
 
+/// This template of a core feature is for some types: it is used where the type of a type
+/// parameter is one of the types or in one of the categories named after it, as in
+/// `@when(T, floating)`. With more than one @when, where each of them holds. Of two that hold, the
+/// first in the file is used. One template of the feature has no @when, and is for the rest.
+@on(template) @takes(2, any)
+annotation when;
+
 // The built-in kinds of parameter, besides a kind of code, a type and a type parameter.
 
-/// A whole number, as written. `Number<T>` must fit in T.
+/// A number, as written: whole, or with a fraction or an exponent. `Number<T>` must fit in T, and
+/// one with a fraction or an exponent needs T to be a floating-point type. The target gets it in
+/// decimal.
 kind Number;
+
+/// One character in single quotes. The target gets its code, as a number.
+kind Character;
 
 /// The name of a type. `Type<T>` is the type T.
 kind Type;

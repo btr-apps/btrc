@@ -46,5 +46,5 @@ functions = 25       # of this many functions each
 jobs = 10
 noop_ms = 2.0        # a build that changes nothing, at most
 edit_ms = 120        # a build after one function body changes, at most
-cold_ms = 1150       # a first build, at most
+cold_ms = 1140       # a first build, at most
 speedup = 3.5        # a first build with 1 job takes at least this many times longer than with `jobs`

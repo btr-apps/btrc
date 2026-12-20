@@ -12,11 +12,6 @@ from test_language import Case
 
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # E0105: 9223372036854775808 doesn't fit in i64
-    def test_the_smallest_integer_can_be_written(self):
-        self.prints(["-9223372036854775808", "-2147483648"], "i64 low = -9223372036854775808;", "Console.print(low);",
-                    "i32 small = -2147483648;", "Console.print(small);")
-
     @unittest.expectedFailure  # E0900: the linker finds Hello__Geo___one twice
     def test_two_functions_never_get_the_same_name_in_c(self):
         self.prints(["1", "2"], "Console.print(_one());", "Console.print(one());",
@@ -28,8 +23,7 @@ class KnownBugs(Case):
         workspace = Workspace(self)
         language = workspace.own_language() / "btrc.btrd"
         workspace.build()
-        language.write_text(language.read_text().replace("/// Compound assignment: wrapping addition.",
-                                                         "/// Compound assignment."))
+        language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
 

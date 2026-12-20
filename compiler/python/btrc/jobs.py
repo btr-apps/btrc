@@ -48,7 +48,7 @@ def parse(job: dict) -> bytes:
         found = parser.declarations(loaded.top)
     except ParseError:
         offset = tokens.starts[parser.furthest.token]
-        return encode({"diagnostics": [[*location(source, offset), "E0001", str(parser.furthest)]]})
+        return encode({"diagnostics": [[*location(source, offset), "E0001", parser.furthest.message(tokens)]]})
     separator, diagnostics = loaded.target.separator, []
     for index in range(len(tokens.kinds)) if separator in source else []:
         if tokens.kinds[index] == NAME and separator in tokens.text(index):
@@ -133,12 +133,12 @@ def check(job: dict) -> bytes:
         rules.check(checker, checked)
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             return encode({"definition": "", "forward": {"sections": {}, "includes": [], "uses": []}, "includes": [],
-                           "uses": [], "diagnostics": []})
-        definition, forward = writer.declaration(checked)
+                           "uses": [], "needs": {}, "diagnostics": []})
+        definition, forward, needs = writer.declaration(checked)
     except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),
-                   "uses": sorted(writer.uses), "diagnostics": []})
+                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": []})
 
 
 def written(data: dict | list) -> str:

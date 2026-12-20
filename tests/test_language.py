@@ -12,6 +12,9 @@ from pathlib import Path
 from test_build import HELLO, ROOT, Workspace
 
 GEOMETRY = "import Hello.Geometry;\n\n"  # with this before `main`, the first line of its body is line 4
+LANGUAGE = [(ROOT / "language" / name).read_text().splitlines() for name in ("btrc.btrd", "c.btrd")]
+ADDED, ADDED_C = len(LANGUAGE[0]) + 2, len(LANGUAGE[1]) + 2  # the line that a test's addition to each file starts on
+TARGET = 1 + next(index for index, line in enumerate(LANGUAGE[1]) if line.startswith("@flags"))  # where `c` is declared
 COUNTERS = "import Objects.Counters;\n\n"
 OBJECTS = ["3", "0", "1", "2", "2", "3", "10", "20", "30", "31", "true", "22", "3"]  # what the Objects package prints
 
@@ -106,6 +109,8 @@ class Programs(Case):
     def test_a_number_has_the_type_its_context_expects(self):
         self.prints(["2147483648", "-2147483648"], "i64 big = 2147483647;", "Console.print(big + 1);",
                     "i32 small = 2147483647;", "Console.print(small + 1);")
+        self.prints(["5", "2.5", "255"], "var count = i64(5);", "Console.print(count);", "Console.print(f32(2.5));",
+                    "var byte = u8(255);", "Console.print(byte);")
 
     def test_a_for_loop_has_its_own_variable(self):
         self.prints(["10", "9", "8", "3"], "i32 total = 0;",
@@ -143,6 +148,146 @@ class Programs(Case):
         self.prints(["1", "2"], "Console.print(x_one());", "Console.print(one());",
                     before="import Hello.Geo;\nimport Hello.Geo_x;\n\n",
                     Geo="public i32 x_one() {\n\treturn 1;\n}\n", Geo_x="public i32 one() {\n\treturn 2;\n}\n")
+
+
+class Numbers(Case):
+    """Numbers. Every type says its size, a number written in a program takes the type its context
+    expects, a narrower number widens by itself, and narrowing is written out."""
+
+    def test_each_integer_type_holds_its_range_and_wraps_past_it(self):
+        self.prints(["-128", "-128", "0", "-32768", "-32768", "0", "-2147483648", "-2147483648", "0",
+                     "-9223372036854775808", "-9223372036854775808", "0"],
+                    "i8 a = -128;", "Console.print(a);", "i8 b = 127;", "Console.print(b + 1);",
+                    "u8 c = 255;", "Console.print(c + 1);",
+                    "i16 d = -32768;", "Console.print(d);", "i16 e = 32767;", "Console.print(e + 1);",
+                    "u16 f = 65535;", "Console.print(f + 1);",
+                    "i32 g = -2147483648;", "Console.print(g);", "i32 h = 2147483647;", "Console.print(h + 1);",
+                    "u32 i = 4294967295;", "Console.print(i + 1);",
+                    "i64 j = -9223372036854775808;", "Console.print(j);", "i64 k = 9223372036854775807;",
+                    "Console.print(k + 1);", "u64 l = 18446744073709551615;", "Console.print(l + 1);")
+        # Math on a type narrower than C's `int` wraps at the type's own size.
+        self.prints(["1", "-128", "0", "144"], "u16 a = 65535;", "Console.print(a * a);", "i8 b = -128;",
+                    "Console.print(-b);", "Console.print(b - b);", "u8 c = 200;", "u8 d = 156;", "Console.print(c - d + c + d);")
+
+    def test_a_number_is_written_in_decimal_hexadecimal_binary_or_octal(self):
+        self.prints(["255", "5", "15", "97", "10", "39", "1500", "0.001", "18446744073709551615"],
+                    "i32 a = 0xFF;", "Console.print(a);", "i32 b = 0b101;", "Console.print(b);", "i32 c = 0o17;",
+                    "Console.print(c);", "u8 d = 'a';", "Console.print(d);", "u8 e = '\\n';", "Console.print(e);",
+                    "u8 f = '\\'';", "Console.print(f);", "f64 g = 1.5e3;", "Console.print(g);", "f64 h = 1e-3;",
+                    "Console.print(h);", "u64 i = 0xFFFFFFFFFFFFFFFF;", "Console.print(i);")
+
+    def test_a_floating_point_number_prints_with_the_fewest_digits_that_read_back(self):
+        self.prints(["0.1", "0.30000000000000004", "0.1", "0.3", "3", "1e+300", "inf", "-inf", "nan",
+                     "0.3333333333333333", "0.33333334", "-2.5"],
+                    "f64 a = 0.1;", "Console.print(a);", "Console.print(a + 0.2);", "f32 b = 0.1;", "Console.print(b);",
+                    "Console.print(b + 0.2);", "f32 c = 3;", "Console.print(c);", "f64 d = 1e300;", "Console.print(d);",
+                    "Console.print(d * d);", "Console.print(-d * d);", "Console.print(d * d - d * d);",
+                    "Console.print(1.0 / (a + 2.9));", "f32 e = 3.0;", "Console.print(1.0 / e);", "Console.print(-2.5 * a / a);")
+
+    def test_a_narrower_number_widens_by_itself(self):
+        before = "i64 twice(i64 n) {\n\treturn n * 2;\n}\n\nf64 half(i32 n) {\n\treturn n;\n}\n\n"
+        workspace = self.prints(["3000000001", "201", "200.5", "0.75", "true", "false", "6", "400", "7", "7", "7.5"],
+                                "i32 a = 1;", "i64 b = 3000000000;", "u8 c = 200;", "f32 d = 0.5;", "f64 e = 0.25;",
+                                "Console.print(a + b);", "Console.print(c + a);", "Console.print(c + d);",
+                                "Console.print(d + e);", "Console.print(b > a);", "Console.print(c < a);",
+                                "Console.print(twice(a + 2));", "Console.print(twice(c));", "b = a + 6;",
+                                "Console.print(b);", "Console.print(half(7));", "e = d;", "e += 7;", "Console.print(e);",
+                                before=before)
+        program = workspace.c("Hello.Program")
+        self.assertIn("(int64_t)((uint64_t)(int64_t)a + (uint64_t)b)", program)
+        self.assertIn("\treturn (double)n;\n", program)
+        self.assertIn("\te = (double)d;\n", program)
+
+    def test_a_number_is_never_narrowed_by_itself(self):
+        start = ("i32 small = 1;", "i64 big = 2;", "u32 positive = 3;", "f32 single = 0.5;", "f64 double = 0.5;")
+        for line, expected in [
+                ("small = big;", "9:8: error E0106: no '=' takes (i32, i64)"),
+                ("i32 x = big;", "9:10: error E0103: expected i32, found i64"),
+                ("single = double;", "9:9: error E0106: no '=' takes (f32, f64)"),
+                # An i64 has values that an f64 can't hold exactly, and an i32 has ones that an f32 can't.
+                ("double = big;", "9:9: error E0106: no '=' takes (f64, i64)"),
+                ("single = small;", "9:9: error E0106: no '=' takes (f32, i32)"),
+                ("Console.print(big + double);", "9:20: error E0106: no '+' takes (i64, f64)"),
+                # Neither of an i32 and a u32 holds every value of the other.
+                ("Console.print(small + positive);", "9:22: error E0106: no '+' takes (i32, u32)"),
+                ("Console.print(small < positive);", "9:22: error E0106: no '<' takes (i32, u32)"),
+                ("small += big;", "9:8: error E0106: no '+=' takes (i32, i64)"),
+                ("Console.print(square(big));", "9:23: error E0103: expected i32, found i64")]:
+            with self.subTest(line):
+                self.reports(f"Program.btrc:{expected}", *start, line)
+
+    def test_narrowing_is_written_out(self):
+        # Between integers it wraps around. From a floating-point number it drops the fraction and
+        # stops at the type's lowest and highest value, and what is not a number gives 0.
+        workspace = self.prints(["44", "44", "-1", "3", "-3", "127", "0", "9223372036854775807", "-9223372036854775808",
+                                 "0", "300", "0.5", "4000000000", "18446744073709551615"],
+                                "i64 wide = 300;", "Console.print(u8(wide));", "Console.print(i8(wide));",
+                                "u32 all = 0xFFFFFFFF;", "Console.print(i32(all));", "f64 x = 3.99;",
+                                "Console.print(i32(x));", "Console.print(i32(-x));", "Console.print(i8(x * 1000.0));",
+                                "Console.print(u8(-x));", "Console.print(i64(x * 1e300));",
+                                "Console.print(i64(-x * 1e300));", "Console.print(i32(x * 1e300 * 1e300 - x * 1e300 * 1e300));",
+                                "Console.print(f32(wide));", "Console.print(f32(0.5 + x - x));",
+                                "Console.print(i64(u32(4000000000)));", "i32 minus = -1;", "Console.print(u64(minus));")
+        # What narrowing from a floating-point number needs in C is written once in the file.
+        self.assertEqual(workspace.c("Hello.Program").count("static inline int32_t btrc__to__int32_t(double value) {"), 1)
+        self.reports("Program.btrc:4:10: error E0106: no 'i32' takes (bool)", "i32 a = i32(true);")
+        self.reports("Program.btrc:4:10: error E0106: no 'i32' takes (a number, a number)", "i32 a = i32(1, 2);")
+        self.reports("Program.btrc:5:11: error E0106: no 'bool' takes (i32)", "i32 a = 1;", "bool b = bool(a);")
+
+    def test_bits_and_shifts(self):
+        self.prints(["8", "14", "6", "-13", "48", "3", "-6", "15", "224", "15", "4611686018427387904", "9223372036854775808"],
+                    "i32 a = 0b1100;", "i32 b = 0b1010;", "Console.print(a & b);", "Console.print(a | b);",
+                    "Console.print(a ^ b);", "Console.print(~a);", "Console.print(a << 2);", "Console.print(a >> 2);",
+                    "Console.print(-a >> 1);", "u8 c = 0xF0;", "Console.print(~c);", "Console.print(c << 1);",
+                    "Console.print(c >> 4);", "i64 one = 1;", "Console.print(one << 62);", "u64 top = 1;",
+                    "Console.print(top << 63);")
+        # A shift uses the low bits of its count, so shifting an i32 by 33 shifts it by 1.
+        self.prints(["24", "1", "-64"], "i32 a = 12;", "Console.print(a << 33);", "i64 one = 1;", "Console.print(one << 64);",
+                    "i8 low = -128;", "Console.print(low >> 9);")
+        self.reports("Program.btrc:5:16: error E0106: no '~' takes (f64)", "f64 a = 1.5;", "Console.print(~a);")
+        self.reports("Program.btrc:6:18: error E0106: no '<<' takes (i32, f64)", "i32 a = 1;", "f64 b = 1.0;",
+                     "Console.print(a << b);")
+        self.reports("Program.btrc:4:18: error E0103: expected f64, found an integer", "f64 a = (1 + 2) & 3;")
+
+    def test_an_operator_binds_as_tightly_as_its_precedence_says(self):
+        # From tightest: `* /`, `+ -`, `<< >>`, `&`, `^`, `|`, comparisons, `== !=`, `&&`, `||`.
+        workspace = self.prints(["true", "8", "1", "13", "true", "-3"], "i32 a = 12;", "i32 b = 10;",
+                                "Console.print(a & b == 8);", "Console.print(1 + 1 << 2 + a - a);",
+                                "Console.print(1 | 2 ^ 6 & b + a - a);", "Console.print(a | 1 & 3 + a - a);",
+                                "Console.print(a >> 1 < b || a == b && a < b);", "Console.print(-1 - 1 - 1 + a - a);")
+        program = workspace.c("Hello.Program")
+        self.assertIn('puts((a & b) == 8 ? "true" : "false");', program)
+
+    def test_compound_assignment(self):
+        self.prints(["13", "2.5"], "i32 a = 12;", "a <<= 1;", "a |= 1;", "a &= 0xFF;", "a ^= 3;", "a >>= 1;",
+                    "Console.print(a);", "f64 b = 10.0;", "b /= 4.0;", "Console.print(b);")
+
+    def test_a_number_that_doesnt_fit_its_type_is_an_error(self):
+        for line, expected in [
+                ("i8 a = 128;", "4:9: error E0105: 128 doesn't fit in i8"),
+                ("i8 a = -129;", "4:10: error E0105: -129 doesn't fit in i8"),
+                ("u8 a = -1;", "4:10: error E0105: -1 doesn't fit in u8"),
+                ("u64 a = 18446744073709551616;", "4:10: error E0105: 18446744073709551616 doesn't fit in u64"),
+                ("i32 a = 0x80000000;", "4:10: error E0105: 0x80000000 doesn't fit in i32"),
+                ("i32 a = 1.5;", "4:10: error E0105: 1.5 doesn't fit in i32"),
+                ("i32 a = 1e3;", "4:10: error E0105: 1e3 doesn't fit in i32"),
+                ("f32 a = 1e39;", "4:10: error E0105: 1e39 doesn't fit in f32"),
+                # A whole number in a floating-point type is exact, or it is an error.
+                ("f32 a = 16777217;", "4:10: error E0105: 16777217 doesn't fit in f32"),
+                ("f64 a = 9007199254740993;", "4:10: error E0105: 9007199254740993 doesn't fit in f64"),
+                ("u32 a = -0;", None), ("f32 a = 16777216;", None), ("f64 a = 9007199254740992;", None),
+                ("f32 a = 0.1;", None), ("f64 a = -1.7976931348623157e308;", None)]:
+            with self.subTest(line):
+                if expected is None:
+                    self.prints(["true"], line, "Console.print(true);")
+                else:
+                    self.reports(f"Program.btrc:{expected}", line)
+
+    def test_unary_minus_is_for_numbers_that_have_a_sign(self):
+        self.prints(["-5", "-0.5", "5"], "i32 a = 5;", "Console.print(-a);", "f64 b = 0.5;", "Console.print(-b);",
+                    "Console.print(- -a);")
+        self.reports("Program.btrc:5:16: error E0106: no '-' takes (u32)", "u32 a = 1;", "Console.print(-a);")
+        self.reports("Program.btrc:5:18: error E0106: no '/' takes (i32, i32)", "i32 a = 1;", "Console.print(a / a);")
 
 
 class Generics(Case):
@@ -196,12 +341,22 @@ class Generics(Case):
                              **self.geometry(broken))
 
     def test_a_call_that_fits_no_type_is_an_error(self):
-        self.reports("Program.btrc:6:16: error E0106: no 'larger' takes (i32, i64)", *self.START,
-                     "Console.print(larger(small, big));", **self.geometry())
-        self.reports("Program.btrc:4:16: error E0106: no 'larger' takes (bool, bool)",
+        self.reports("Program.btrc:6:30: error E0103: expected i32, found bool", *self.START,
+                     "Console.print(larger(small, true));", **self.geometry())
+        self.reports("Program.btrc:4:23: error E0103: expected an integer, found bool",
                      "Console.print(larger(true, false));", **self.geometry())
-        self.reports("Program.btrc:4:16: error E0104: can't infer which integer type this is",
+        self.reports("Program.btrc:4:16: error E0104: can't infer which number type this is",
                      "Console.print(larger(1, 2));", **self.geometry())
+        self.reports("Program.btrc:7:30: error E0103: expected i32, found f64", *self.START, "f64 half = 0.5;",
+                     "Console.print(larger(small, half));", **self.geometry())
+
+    def test_arguments_of_two_types_give_the_type_parameter_the_wider_one(self):
+        # An i32 and an i64 are both an i64, so this is `larger<i64>`, whichever comes first.
+        workspace = self.prints(["3000000000", "3000000000", "3"], *self.START, "Console.print(larger(small, big));",
+                                "Console.print(larger(big, small));", "u8 byte = 2;",
+                                "Console.print(larger(byte, small));", **self.geometry())
+        self.assertIn("Hello__Geometry__larger__i64((int64_t)small, big)", workspace.c("Hello.Program"))
+        self.assertIn("Hello__Geometry__larger__i32((int32_t)byte, small)", workspace.c("Hello.Program"))
         self.reports("Geometry.btrc:17:19: error E0102: unknown category 'shape'", "Console.print(true);",
                      **self.geometry("\npublic T same<T : shape>(T a) {\n\treturn a;\n}\n"))
 
@@ -266,7 +421,7 @@ class Classes(Case):
         ("Program.btrc", PRINT, "\tConsole.print(Counter.step);",
          "Program.btrc:19:16: error E0101: 'Counter' is a type, not a variable"),
         ("Program.btrc", PRINT, "\tcounter = 5;",
-         "Program.btrc:19:10: error E0106: no '=' takes (Objects.Counters.Counter, an integer)"),
+         "Program.btrc:19:10: error E0106: no '=' takes (Objects.Counters.Counter, a number)"),
         ("Program.btrc", PRINT, "\tConsole.print(counter == counter);",
          "Program.btrc:19:24: error E0106: no '==' takes (Objects.Counters.Counter, Objects.Counters.Counter)"),
         ("Counters.btrc", ADD, "\tpublic void reset(Counter other) {\n\t\tother = Counter(0);\n\t}\n\n" + ADD,
@@ -315,6 +470,11 @@ class Errors(Case):
         self.reports("Program.btrc:4:8: error E0001: expected '=', found '1'", "i32 x 1;")
         self.reports("Program.btrc:4:6: error E0001: expected a name, found 'while'", "i32 while = 1;")
         self.reports("Program.btrc:4:18: error E0001: nothing here starts with '?'", "Console.print(1 ? 2);")
+        self.reports("Program.btrc:4:10: error E0001: '017' isn't a number", "i32 x = 017;")
+        self.reports("Program.btrc:4:10: error E0001: '0b102' isn't a number", "i32 x = 0b102;")
+        self.reports("Program.btrc:4:10: error E0001: '5u' isn't a number", "u32 x = 5u;")
+        self.reports("Program.btrc:4:9: error E0001: a character is one character in single quotes, like 'a'",
+                     "u8 x = 'ab';")
         self.reports("Program.btrc:4:6: error E0001: a name can't contain `__`", "i32 a__b = 1;")
         self.reports("Program.btrc:1:16: error E0001: expected '{', found ';'", "Console.print(cube(2));",
                      before="i32 cube(i32 x);\n\n")
@@ -344,13 +504,11 @@ class Errors(Case):
 
     def test_types(self):
         self.reports("Program.btrc:4:10: error E0103: expected i32, found bool", "i32 y = true;")
-        self.reports("Program.btrc:4:6: error E0103: expected bool, found an integer", "if (5) {", "}")
-        self.reports("Program.btrc:5:12: error E0106: no '+' takes (bool, an integer)", "bool b = true;", "i32 y = b + 1;")
-        self.reports("Program.btrc:6:18: error E0106: no '+' takes (i32, i64)", "i32 a = 1;", "i64 b = 2;",
-                     "Console.print(a + b);")
-        self.reports("Program.btrc:4:16: error E0106: no 'square' takes (bool)", "Console.print(square(true));")
-        self.reports("Program.btrc:4:16: error E0106: no 'square' takes (an integer, an integer)",
-                     "Console.print(square(1, 2));")
+        self.reports("Program.btrc:4:6: error E0103: expected bool, found a number", "if (5) {", "}")
+        self.reports("Program.btrc:5:12: error E0106: no '+' takes (bool, a number)", "bool b = true;", "i32 y = b + 1;")
+        # A call names its function, so the error says which argument is wrong, or how many there should be.
+        self.reports("Program.btrc:4:23: error E0103: expected i32, found bool", "Console.print(square(true));")
+        self.reports("Program.btrc:4:16: error E0103: 'square' takes 1 argument, not 2", "Console.print(square(1, 2));")
         self.reports("Program.btrc:5:2: error E0106: no 'Console.print' takes (void)", "Console.print(f());",
                      before="void f() {\n}\n\n")
         self.reports("Program.btrc:4:27: error E0106: no '+=' takes (i32, bool)", "for (i32 i = 0; i < 3; i += true) {", "}")
@@ -358,7 +516,8 @@ class Errors(Case):
     def test_numbers(self):
         self.reports("Program.btrc:4:10: error E0105: 3000000000 doesn't fit in i32", "i32 y = 3000000000;")
         self.reports("Program.btrc:4:10: error E0104: can't infer which type this is", "var y = 42;")
-        self.reports("Program.btrc:4:16: error E0104: can't infer which integer type this is", "Console.print(5);")
+        self.reports("Program.btrc:4:16: error E0104: can't infer which number type this is", "Console.print(5);")
+        self.reports("Program.btrc:4:16: error E0104: can't infer which number type this is", "Console.print(1 < 2);")
 
     def test_assignment(self):
         # Assignment has no value, so `if (a = b)` is an error.
@@ -415,13 +574,16 @@ class LanguageFiles(Case):
 
     EXCHANGE = ('\n@shorthand("exchange a, b;")\nStatement exchange<T>(@assignable T a, @assignable T b) {\n'
                 "\t{\n\t\tvar held = a;\n\t\ta = b;\n\t\tb = held;\n\t}\n}\n")
-    DIFFER = '\n@core("a <> b", precedence = 4)\nbool differ<T : integer>(T a, T b);\n'
+    DIFFER = '\n@core("a <> b", precedence = 6)\nbool differ<T : integer>(T a, T b);\n'
     AFTER = ('\n@core("after first when (condition) block")\nStatement after(Statement first, bool condition, Block block);\n',
              '\n@emit("{first}\\nif ({condition}) {block}")\ncore after;\n')
+    HALVE = '\n@core("halve a", precedence = 14)\nT halve<T : number>(T a);\n'
+    HALVE_C = ('\n@when(T, floating) @emit("{a} * 0.5{T.suffix}")\ncore halve;\n', '\n@emit("({T})({a} >> 1)")\ncore halve;\n')
+    COUNT = ("\ni32 count(bool value);\n", '\n@emit("(int32_t){value}")\ncore count;\n')
 
     def language(self, language: str = "", target: str = "", corpus: str = "Hello") -> Workspace:
         """A workspace whose own copy of the language has `language` added to btrc.btrd, on line
-        310 after an empty line, and `target` added to c.btrd, on line 245."""
+        ADDED after an empty line, and `target` added to c.btrd, on line ADDED_C."""
         workspace = self.workspace(corpus)
         folder = workspace.own_language()
         for name, text in (("btrc.btrd", language), ("c.btrd", target)):
@@ -482,8 +644,8 @@ class LanguageFiles(Case):
         # Only `value` says what T is, and `value` is checked after the statement before it.
         workspace = self.language('\n@core("after first take value")\nT take<T>(Statement first, T value);\n',
                                   '\n@emit("{first} {value}")\ncore take;\n')
-        workspace.main("i64 x = after i32 a = 1; take a;")
-        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:10: error E0103: expected i64, found i32"])
+        workspace.main("i32 x = after i64 a = 1; take a;")
+        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:10: error E0103: expected i32, found i64"])
 
     def test_an_error_in_a_shorthands_body_is_reported_where_the_shorthand_is_used(self):
         # This one's signature takes any integer variable, and its body then assigns a bool to it.
@@ -503,32 +665,82 @@ class LanguageFiles(Case):
         self.assertIn("check Hello.Geometry.sumOfSquares", result.ran())
         self.assertEqual(workspace.output(result), HELLO)
 
+    def test_a_core_feature_can_have_a_template_for_some_types(self):
+        self.prints(["3", "3.5", "127"], "i32 a = 7;", "f64 b = 7.0;", "u8 c = 255;", "Console.print(halve a);",
+                    "Console.print(halve b);", "Console.print(halve c);", language=self.HALVE, target="".join(self.HALVE_C))
+        self.refused(f"c.btrd:{ADDED_C}: every template of 'halve' has a @when, and one must be for the rest",
+                     self.HALVE, self.HALVE_C[0])
+        for wrong in ("S, floating", "T, half"):
+            self.refused(f"c.btrd:{ADDED_C}: @when names a type parameter of 'halve', then types and categories",
+                         self.HALVE, self.HALVE_C[0].replace("T, floating", wrong) + self.HALVE_C[1])
+        self.refused(f"c.btrd:{ADDED_C}: @when goes on a template of a core feature, and 'i32' is a type",
+                     target='\n@when(T, floating) @emit("int")\ntype i32;\n')
+
+    def test_a_template_can_put_a_helper_function_in_the_file_once(self):
+        helper = "static inline int32_t atLeastZero(int32_t a) {{\\n\\treturn a < 0 ? 0 : a;\\n}}"
+        workspace = self.prints(["0", "4"], "i32 low = -3;", "Console.print(floor low);", "Console.print(floor 4);",
+                                language='\n@core("floor a", precedence = 14)\ni32 floor(i32 a);\n',
+                                target=f'\n@emit("atLeastZero({{a}})", helpers = "{helper}")\ncore floor;\n')
+        self.assertEqual(workspace.c("Hello.Program").count("static inline int32_t atLeastZero(int32_t a) {\n"), 1)
+
+    def test_an_implicit_feature_converts_an_expression_to_the_type_that_is_expected(self):
+        self.prints(["1", "2"], "i32 x = true;", "Console.print(x);", "Console.print(x + x);",
+                    language="\n@implicit" + self.COUNT[0], target=self.COUNT[1])
+        # With `lossless`, only between number types where no value is lost, and bool is no number.
+        workspace = self.language("\n@implicit(lossless)" + self.COUNT[0], self.COUNT[1])
+        workspace.main("i32 x = true;")
+        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:10: error E0103: expected i32, found bool"])
+        self.refused(f"btrc.btrd:{ADDED}: @implicit has no word `exact`", "\n@implicit(exact)" + self.COUNT[0])
+        self.refused(f"btrc.btrd:{ADDED}: 'count': an @implicit feature is an expression made from one expression",
+                     "\n@implicit\ni32 count(bool value, bool other);\n")
+        self.refused(f"btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core or an @implicit feature "
+                     "without one", '\n@implicit @core("count value")' + self.COUNT[0])
+
+    def test_an_operator_can_be_right_associative(self):
+        implies = '\n@core("a => b", precedence = 2, right)\nbool implies(bool a, bool b);\n'
+        self.prints(["true", "false"], "Console.print(false => false => false);",
+                    "Console.print((false => false) => false);", language=implies,
+                    target='\n@emit("!{a} || {b}")\ncore implies;\n')
+        self.refused(f"btrc.btrd:{ADDED}: @core has no word `left`", implies.replace("right", "left"))
+
+    def test_a_feature_can_take_one_expression_where_another_takes_several(self):
+        # `i32(true)` has the pattern of a call. This overload fits it because it has exactly one argument.
+        added = ('\n@core("type(value)")\nT fromBool<T : integer>(Type<T> type, bool value);\n',
+                 '\n@emit("({T}){value}")\ncore fromBool;\n')
+        self.prints(["1", "2"], "Console.print(i32(true));", "Console.print(i32(false) + 2);", language=added[0],
+                    target=added[1])
+        workspace = self.language(*added)
+        workspace.main("Console.print(i32(true, false));")
+        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:16: error E0106: no 'i32' takes (bool, bool)"])
+
     def test_what_the_compiler_doesnt_declare_is_refused(self):
-        self.refused("btrc.btrd:310: there's no annotation @fast", '\n@fast @core("hurry;")\nStatement hurry();\n')
-        self.refused("btrc.btrd:311: @scope goes on `code`, not on `value`",
+        self.refused(f"btrc.btrd:{ADDED}: there's no annotation @fast", '\n@fast @core("hurry;")\nStatement hurry();\n')
+        self.refused(f"btrc.btrd:{ADDED + 1}: @scope goes on `code`, not on `value`",
                      '\n@core("keep value;")\nStatement keep(@scope bool value);\n')
-        self.refused("btrc.btrd:310: @entry takes 0 values, and this has 1",
+        self.refused(f"btrc.btrd:{ADDED}: @entry takes 0 values, and this has 1",
                      '\n@core("keep value;") @entry(1)\nStatement keep(bool value);\n')
-        self.refused("btrc.btrd:310: 'keep': the kind of 'value' is no kind, type or type parameter",
+        self.refused(f"btrc.btrd:{ADDED}: 'keep': the kind of 'value' is no kind, type or type parameter",
                      '\n@core("keep value;")\nStatement keep(Widget value);\n')
-        self.refused("btrc.btrd:310: 'keep': its result, Widget, is no kind, type or type parameter",
+        self.refused(f"btrc.btrd:{ADDED}: 'keep': its result, Widget, is no kind, type or type parameter",
                      '\n@core("keep value;")\nWidget keep(bool value);\n')
-        self.refused("btrc.btrd:310: a language's files don't declare a `package`", "\npackage Hello;\n")
+        self.refused(f"btrc.btrd:{ADDED}: a language's files don't declare a `package`", "\npackage Hello;\n")
+        self.refused(f"btrc.btrd:{ADDED}: @range takes two numbers, and @mantissa a whole number",
+                     "\n@is(value) @range(0, 1) @mantissa(1.5)\ntype half;\n")
 
     def test_a_wrong_feature_is_refused(self):
-        self.refused("btrc.btrd:310: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
-        self.refused("btrc.btrd:310: 'keep': its pattern names each of its parameters once, except the object of a "
+        self.refused(f"btrc.btrd:{ADDED}: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the object of a "
                      "member function", '\n@core("keep;")\nStatement keep(bool value);\n')
         # Only a target's file has the target's code.
-        self.refused("btrc.btrd:310: @emit goes on `template`, not on `feature`",
-                     '\n@core("a <> b", precedence = 4) @emit("{a} != {b}")\nbool differ<T : integer>(T a, T b);\n')
+        self.refused(f"btrc.btrd:{ADDED}: @emit goes on `template`, not on `feature`",
+                     '\n@core("a <> b", precedence = 6) @emit("{a} != {b}")\nbool differ<T : integer>(T a, T b);\n')
 
     def test_a_core_feature_and_its_template_must_match(self):
-        self.refused("c.btrd:7: c has no template for 'differ'", self.DIFFER)
-        self.refused("c.btrd:245: c has a template for 'differ', which the language doesn't declare",
+        self.refused(f"c.btrd:{TARGET}: c has no template for 'differ'", self.DIFFER)
+        self.refused(f"c.btrd:{ADDED_C}: c has a template for 'differ', which the language doesn't declare",
                      target='\n@emit("{a} != {b}")\ncore differ;\n')
-        self.refused("c.btrd:245: c already has a template for 'equal'", target='\n@emit("{a} != {b}")\ncore equal;\n')
-        self.refused("c.btrd:245: 'differ' has no parameter or type parameter 'c'", self.DIFFER,
+        self.refused(f"c.btrd:{ADDED_C}: c already has a template for 'equal'", target='\n@emit("{a} != {b}")\ncore equal;\n')
+        self.refused(f"c.btrd:{ADDED_C}: 'differ' has no parameter or type parameter 'c'", self.DIFFER,
                      '\n@emit("{a} != {c}")\ncore differ;\n')
 
     def test_a_second_target_is_refused_until_the_build_can_choose_one(self):
@@ -539,20 +751,20 @@ class LanguageFiles(Case):
 
     def test_a_wrong_shorthand_is_refused(self):
         # A body evaluates each expression it is given exactly once.
-        self.refused("btrc.btrd:310: 'twice': its body must use 'a' once, and uses it 2 times",
-                     '\n@shorthand("twice a", precedence = 7)\nT twice<T : integer>(T a) {\n\ta + a\n}\n')
-        self.refused("btrc.btrd:310: 'ignore': its body must use 'a' once, and uses it 0 times",
+        self.refused(f"btrc.btrd:{ADDED}: 'twice': its body must use 'a' once, and uses it 2 times",
+                     '\n@shorthand("twice a", precedence = 14)\nT twice<T : integer>(T a) {\n\ta + a\n}\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'ignore': its body must use 'a' once, and uses it 0 times",
                      '\n@shorthand("ignore a;")\nStatement ignore<T : integer>(T a) {\n\t{\n\t}\n}\n')
-        self.refused("btrc.btrd:310: 'again' is recursive: its body uses it, directly or through another shorthand",
+        self.refused(f"btrc.btrd:{ADDED}: 'again' is recursive: its body uses it, directly or through another shorthand",
                      '\n@shorthand("again block")\nStatement again(Block block) {\n\tagain block\n}\n')
-        self.refused("btrc.btrd:310: 'ping' is recursive: its body uses it, directly or through another shorthand",
+        self.refused(f"btrc.btrd:{ADDED}: 'ping' is recursive: its body uses it, directly or through another shorthand",
                      '\n@shorthand("ping block")\nStatement ping(Block block) {\n\tpong block\n}\n'
                      '\n@shorthand("pong block")\nStatement pong(Block block) {\n\tping block\n}\n')
         # A body is written in the language itself, and is one statement or one expression.
-        self.refused("btrc.btrd:310: 'lower': in its body, expected ';', found 'minus'",
+        self.refused(f"btrc.btrd:{ADDED}: 'lower': in its body, expected ';', found 'minus'",
                      '\n@shorthand("lower name by amount;")\nStatement lower<T : integer>(@assignable T name, T amount) '
                      "{\n\tname = name minus amount;\n}\n")
-        self.refused("btrc.btrd:310: 'both': in its body, expected the end of the body, found 'a'",
+        self.refused(f"btrc.btrd:{ADDED}: 'both': in its body, expected the end of the body, found 'a'",
                      '\n@shorthand("both a;")\nStatement both<T : integer>(@assignable T a) {\n\ta = a;\n\ta = a;\n}\n')
 
 

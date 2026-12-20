@@ -42,7 +42,7 @@ def prepare(language: Language) -> None:
         except LexError as error:
             raise LanguageError(f"{where}: in its body, {error}") from None
         except ParseError:
-            raise LanguageError(f"{where}: in its body, {parser.furthest}") from None
+            raise LanguageError(f"{where}: in its body, {parser.furthest.message(parser.tokens)}") from None
         found = uses(feature.tree, False, [])
         counts = collections.Counter(index for index, _ in found)
         repeating = {part[1] for part in feature.parts if part[0] == SEVERAL}

@@ -5,6 +5,9 @@ the feature's parameters. Generating a declaration's code is filling its templat
 out. This file parses templates and fills them, and knows no target: any target that writes
 expressions with operators and parentheses works the same way.
 
+A core feature can have more than one template: one with @when is for some types, as
+floating-point addition differs from integer addition, and the one without is for the rest.
+
 The code generator does three things itself, so that no template has to:
 
     parentheses   an expression gets them only where the target would parse the text differently
@@ -102,6 +105,39 @@ def only(declaration: Declaration, name: str) -> Annotation:
     return found[0]
 
 
+class Emit:
+    """One template of a core feature, with its named templates and its headers. `when` has, for
+    each type parameter the template depends on, the types and categories it is for."""
+
+    def __init__(self, target: Target, feature: Feature, written: Declaration, earlier: list[Emit]):
+        emit = only(written, "emit")
+        self.when = {str(each.values[0]): [str(value) for value in each.values[1:]] for each in written.all("when")}
+        language = target.language
+        for generic, wanted in self.when.items():
+            if generic not in feature.generics or set(wanted) - set(language.types) - language.categories:
+                raise LanguageError(f"{emit.where}: @when names a type parameter of '{feature.name}', then types "
+                                    f"and categories")
+        # The types each type parameter can have where the template is used: those of its category that
+        # the template is for, and that no earlier template takes whatever the other types are.
+        types = {generic: [type for type in language.types.values()
+                           if (category is None or category in type.categories) and self.takes(generic, type)
+                           and not any(list(each.when) == [generic] and each.takes(generic, type) for each in earlier)]
+                 for generic, category in feature.generics.items()}
+        self.template = target.template(emit.text(), feature, types, emit.where)
+        self.named = {name: target.template(text, feature, types, emit.where, BUILT_IN)
+                      for name, text in emit.named.items()}
+        self.includes = includes(written)
+        # What a use of the feature needs in the sections of its file, like a helper function. A feature
+        # that declares a function or a type puts its own forward declarations there instead.
+        declares = any(each.has("declares") and each.takes in ("Function", "Type") for each in feature.parameters)
+        self.needs = [] if declares else [(name, self.named[name]) for name in target.sections if name in self.named]
+
+    def takes(self, generic: str, type: Type | None) -> bool:
+        """Whether the template is for this type of a type parameter."""
+        wanted = self.when.get(generic)
+        return wanted is None or type is not None and (type.name in wanted or not type.categories.isdisjoint(wanted))
+
+
 class Target:
     """A target's file, read once: its operators, its templates and its reserved names."""
 
@@ -114,9 +150,8 @@ class Target:
         self.binary: dict[str, tuple] = {}  # operator -> (precedence, family, right-associative, associative)
         for each in declaration.all("binary"):
             words = each.words()
-            if each.number("precedence") is None or words - {"associative", "right"}:
-                raise LanguageError(f"{each.where}: @binary has a precedence, and takes the words `associative` and "
-                                    f"`right`")
+            if each.number("precedence") is None:
+                raise LanguageError(f"{each.where}: @binary has a precedence")
             for symbol in each.texts():
                 self.binary[symbol] = (each.number("precedence"), each.named.get("family"), "right" in words,
                                        "associative" in words)
@@ -135,31 +170,42 @@ class Target:
             for missing in sorted(set(declared) - set(templates)):
                 raise LanguageError(f"{declaration.where}: {name} has no template for '{missing}'")
             for extra in sorted(set(templates) - set(declared)):
-                raise LanguageError(f"{templates[extra].where}: {name} has a template for '{extra}', which the "
+                raise LanguageError(f"{templates[extra][0].where}: {name} has a template for '{extra}', which the "
                                     f"language doesn't declare")
-        self.types = {type: (only(written, "emit"), includes(written)) for type, written in file.types.items()}
-        self.templates: dict[str, Template] = {}
-        self.named: dict[str, dict[str, Template]] = {}  # each core feature's named templates
-        self.includes = {feature: includes(written) for feature, written in file.cores.items()}
+        self.types = {}  # each type's template, its headers, and what a file that uses it needs in each section
+        for type, written in file.types.items():
+            emit = only(written[-1], "emit")
+            self.types[type] = emit, includes(written[-1]), [(name, emit.named[name]) for name in self.sections
+                                                             if name in emit.named]
+        # Each core feature's templates: the ones for some types first, in the file's order, then the one for the rest.
+        self.emits: dict[str, list[Emit]] = {}
         for feature, written in file.cores.items():
-            emit = only(written, "emit")
-            self.templates[feature] = self.template(emit.text(), cores[feature], emit.where)
-            self.named[feature] = {name: self.template(text, cores[feature], emit.where, BUILT_IN)
-                                   for name, text in emit.named.items()}
+            made = self.emits[feature] = []
+            for each in sorted(written, key=lambda each: not each.all("when")):
+                made.append(Emit(self, cores[feature], each, list(made)))
+            if made[-1].when:
+                raise LanguageError(f"{written[-1].where}: every template of '{feature}' has a @when, and one must "
+                                    f"be for the rest")
 
-    def template(self, text: str, feature: Feature, where: str, more: tuple = ()) -> Template:
+    def template(self, text: str, feature: Feature, types: dict[str, list], where: str, more: tuple = ()) -> Template:
         """A core feature's template. Its slots can name only the feature's parameters and type
-        parameters."""
+        parameters, and `{T.name}` needs every type that T can have there to have that template."""
         made = Template(text, self)
         for slot in made.slots:
             if slot.name not in [*feature.generics, *(parameter.name for parameter in feature.parameters), *more]:
                 raise LanguageError(f"{where}: '{feature.name}' has no parameter or type parameter '{slot.name}'")
-            category = feature.generics.get(slot.name)
-            for type in self.language.types.values() if slot.named and slot.name in feature.generics else []:
-                written = self.types[type.name][0].named
-                if (category is None or category in type.categories) and slot.named not in written:
+            for type in types.get(slot.name, []) if slot.named else []:
+                if slot.named not in self.types[type.name][0].named:
                     raise LanguageError(f"{where}: '{type.name}' has no `{slot.named}`, which '{feature.name}' uses")
         return made
+
+    def emit(self, core: Core, types: dict[str, Type]) -> Emit:
+        """The template to write a node with: the first that is for the node's types."""
+        emits = self.emits[core.feature.name]
+        for emit in emits if len(emits) > 1 else []:
+            if all(emit.takes(generic, types.get(core.resolve(generic)[1])) for generic in emit.when):
+                return emit
+        return emits[-1]
 
     def scan(self, tokens: list) -> tuple[int, str]:
         """Scans a template the way the target parses an expression, far enough to find the
@@ -234,12 +280,14 @@ class Writer:
         self.uses: set[tuple] = set()  # the functions and types the code uses, each as (module, label, n, types...)
         self.scopes: list[list[Local]] = []  # the reference-counted variables of each open scope
         self.statements: list[tuple[list, list]] = [([], [])]  # for each open statement: lines before and after it
+        self.needs: dict[str, None] = {}  # what the code needs in the sections of its own file, once each
         self.temporaries = 0
         self.released = False  # whether the last {cleanup} had anything to release
 
-    def declaration(self, core: Core) -> tuple[str, dict]:
-        """A declaration's definition, and its forward declarations: its lines for the sections of
-        a file, with the headers and the other declarations that those lines need."""
+    def declaration(self, core: Core) -> tuple[str, dict, dict]:
+        """A declaration's definition; its forward declarations, which are its lines for the
+        sections of a file, with the headers and the other declarations that those lines need; and
+        what its definition needs in the sections of its own file, like a helper function."""
         definition = self.emit(core)[0]
         saved, self.includes, self.uses = (self.includes, self.uses), set(), set()
         sections = {name: self.named(core, name) for name in self.target.sections}
@@ -247,16 +295,19 @@ class Writer:
                    "includes": sorted(self.includes), "uses": sorted(self.uses)}
         self.includes |= saved[0]
         self.uses |= saved[1]
-        return definition, forward
+        needs: dict[str, list[str]] = {}
+        for name, text in self.needs:
+            needs.setdefault(name, []).append(text)
+        return definition, forward, needs
 
     def named(self, core: Core, name: str) -> str:
         """One of a node's named templates, filled: what the node puts in a section of the file, or
         what a template around it asks for with {parameter.name}. A node whose main template only
         passes one parameter through uses that parameter's named template."""
-        feature = core.feature
-        template, main = self.target.named[feature.name].get(name), self.target.templates[feature.name]
+        feature, emit = core.feature, self.target.emit(core, self.types)
+        template, main = emit.named.get(name), emit.template
         if template is not None:
-            self.includes.update(self.target.includes[feature.name])
+            self.includes.update(emit.includes)
             return template.fill(lambda slot: self.slot(core, slot)[0])
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
@@ -267,9 +318,11 @@ class Writer:
         """A node's code, its precedence, and its operator."""
         if core.values is None:  # a member that is checked by itself: its code is generated with it
             return "", 0, ""
-        template = self.target.templates[core.feature.name]
-        cleanup = self.target.named[core.feature.name].get("cleanup")
-        self.includes.update(self.target.includes[core.feature.name])
+        emit = self.target.emit(core, self.types)
+        template, cleanup = emit.template, emit.named.get("cleanup")
+        self.includes.update(emit.includes)
+        for name, needed in emit.needs:
+            self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = None
         if cleanup is not None:  # a return: if the function has references to release, they are released first
             text = cleanup.fill(lambda slot: self.slot(core, slot)[0])
             if self.released:
@@ -365,7 +418,7 @@ class Writer:
     def source(self, core: Core) -> Core:
         """The expression that this one only passes through, as parentheses do: the target writes
         the two the same way."""
-        feature, template = core.feature, self.target.templates[core.feature.name]
+        feature, template = core.feature, self.target.emit(core, self.types).template
         if template.passthrough and template.slots[0].name not in feature.generics:
             inner = core.values[[parameter.name for parameter in feature.parameters].index(template.slots[0].name)]
             return self.source(inner) if isinstance(inner, Core) else core
@@ -386,19 +439,22 @@ class Writer:
     def type_template(self, type: Type, name: str, value: str = "", number: str = "") -> str:
         """One of the target's named templates for a type that a program declares, filled with the
         type's name: how the type is written, or how its objects are retained and released."""
-        template = self.target.named[type.feature].get(name)
+        emit = self.target.emits[type.feature][-1]
+        template = emit.named.get(name)
         if template is None:
             raise LanguageError(f"{self.target.name}: '{type.feature}' has no `{name}`, which '{type.word}' needs")
         self.uses.add((type.module, type.word, 0))
-        self.includes.update(self.target.includes[type.feature])
+        self.includes.update(emit.includes)
         symbol = self.target.symbol(type.module, type.word)
         return template.fill(lambda slot: {"value": value, "n": number}.get(slot.name, symbol))
 
     def type(self, name: str, named: str | None) -> str:
         if name not in self.target.types:
             return self.type_template(self.types[name], named or "type")
-        emit, needed = self.target.types[name]
+        emit, needed, needs = self.target.types[name]
         self.includes.update(needed)
+        if needs:
+            self.needs.update(dict.fromkeys(needs))
         return emit.named[named] if named else emit.text()
 
     def local(self, local: Local) -> str:

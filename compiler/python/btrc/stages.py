@@ -290,8 +290,8 @@ class Stages(Run):
 
     def assembled(self, module: str, made: list[dict], seen: set[tuple]):
         """One file in the target, from the checks of the declarations in it: the headers, the
-        forward declarations of the file's own declarations and of the ones they use, and then the
-        definitions."""
+        forward declarations of the file's own declarations and of the ones they use, what the
+        definitions need in the file's sections, once each, and then the definitions."""
         [table] = yield [("table",)]
         forward = [each["forward"] for each in made]
         wanted = {tuple(use) for each in made for use in each["uses"]} - seen
@@ -302,8 +302,9 @@ class Stages(Run):
                 return None
             forward += answers
             wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
-        sections = {name: [each["sections"][name] for each in forward if name in each["sections"]]
-                    for name in self.target.sections}
+        sections = {name: list(dict.fromkeys([*(text for each in made for text in each["needs"].get(name, [])),
+                                              *(each["sections"][name] for each in forward if name in each["sections"])
+                                              ])) for name in self.target.sections}
         headers = sorted({header for each in [*made, *forward] for header in each["includes"]})
         definitions = [each["definition"] for each in made if each["definition"]]
         return self.target.module(module, headers, sections, definitions)

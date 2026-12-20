@@ -26,19 +26,53 @@ kind Statement;
 /// Statements in braces.
 kind Block;
 
-// Types.
+// Types. Every number type says its size, and there is no `int`.
 
 /// True or false.
-@is(value)
+@is(value, plain)
 type bool;
 
+/// An 8-bit signed integer.
+@is(value, plain, bitwise, number, scalar, integer, signed) @range(-128, 127)
+type i8;
+
+/// A 16-bit signed integer.
+@is(value, plain, bitwise, number, scalar, integer, signed) @range(-32768, 32767)
+type i16;
+
 /// A 32-bit signed integer.
-@is(value, integer) @range(-2147483648, 2147483647)
+@is(value, plain, bitwise, number, scalar, integer, signed) @range(-2147483648, 2147483647)
 type i32;
 
 /// A 64-bit signed integer.
-@is(value, integer) @range(-9223372036854775808, 9223372036854775807)
+@is(value, plain, bitwise, number, scalar, integer, signed) @range(-9223372036854775808, 9223372036854775807)
 type i64;
+
+/// A byte: an 8-bit unsigned integer.
+@is(value, plain, bitwise, number, scalar, integer, unsigned) @range(0, 255)
+type u8;
+
+/// A 16-bit unsigned integer.
+@is(value, plain, bitwise, number, scalar, integer, unsigned) @range(0, 65535)
+type u16;
+
+/// A 32-bit unsigned integer.
+@is(value, plain, bitwise, number, scalar, integer, unsigned) @range(0, 4294967295)
+type u32;
+
+/// A 64-bit unsigned integer.
+@is(value, plain, bitwise, number, scalar, integer, unsigned) @range(0, 18446744073709551615)
+type u64;
+
+/// A 32-bit floating-point number.
+@is(value, plain, bitwise, number, scalar, floating) @range(-3.4028234663852886e38, 3.4028234663852886e38)
+@mantissa(24)
+type f32;
+
+/// A 64-bit floating-point number.
+@is(value, plain, bitwise, number, scalar, floating) @range(-1.7976931348623157e308, 1.7976931348623157e308)
+@mantissa(53)
+type f64;
 
 /// The type of a function that returns nothing.
 @void
@@ -162,11 +196,26 @@ Statement returnValue<R>(@result R value);
 @core("return;") @ends
 Statement returnNothing();
 
-// Expressions. Integer math wraps around when a result is too large for its type.
+// Expressions. Integer math wraps around when a result is too large for its type, and
+// floating-point math follows IEEE 754.
 
-/// A whole number. It takes whichever integer type the code around it expects.
+/// A number: `42`, `0xFF`, `0b1010`, `0o17`, `0.5` or `1e9`. It takes whichever number type the
+/// code around it expects, and must fit in it.
 @core("digits")
-T integerLiteral<T : integer>(Number<T> digits);
+T numberLiteral<T : number>(Number<T> digits);
+
+/// A negative number.
+@core("-digits")
+T negativeLiteral<T : number>(@negative Number<T> digits);
+
+/// A character in single quotes is its byte: `'a'` is 97.
+@core("character")
+u8 characterLiteral(Character character);
+
+/// Widening: a number where a wider number type is expected, as an `i32` where an `i64` is. The
+/// type checker adds it wherever every value of the one type is exactly a value of the other.
+@implicit(lossless)
+To widen<From : number, To : number>(From value);
 
 @core("true")
 bool true();
@@ -179,15 +228,26 @@ bool false();
 T read<T>(Variable<T> name);
 
 /// Member access: reads a field of an object.
-@core("object.field", precedence = 9) @assignable
+@core("object.field", precedence = 15) @assignable
 T member<O : object, T>(O object, @memberOf(object) Field<T> field);
 
 /// Calls a function. A class's name calls its constructor.
 @core("function(arguments, ...)")
 R call<R>(Function<R> function, Arguments arguments);
 
+/// A number as that type: `i64(5)` is an `i64`, where a `5` by itself has no type of its own.
+@core("type(value)")
+T numberAs<T : number>(Type<T> type, T value);
+
+/// Narrowing, which a program writes out: `i32(count)`. To an integer type, an integer wraps
+/// around, and a floating-point number loses its fraction and stops at the type's lowest and
+/// highest value, where one that is not a number gives 0. To a floating-point type, a number is
+/// rounded to the nearest value the type has.
+@core("type(value)")
+To narrow<From : number, To : number>(Type<To> type, From value);
+
 /// Calls a method on an object.
-@core("object.method(arguments, ...)", precedence = 9)
+@core("object.method(arguments, ...)", precedence = 15)
 R callMethod<O : object, R>(O object, @memberOf(object) Function<R> method, Arguments arguments);
 
 /// Calls a method on a variable's object: the same, where the object is one word.
@@ -204,61 +264,90 @@ T group<T>(T inner);
 
 /// Prints a number on a line of its own.
 @core("Console.print(value)")
-void print<T : integer>(T value);
+void print<T : number>(T value);
 
 /// Prints true or false on a line of its own.
 @core("Console.print(value)")
 void printBool(bool value);
 
-/// Wrapping negation: negating the smallest value gives it back.
-@core("-a", precedence = 8)
-T negate<T : integer>(T a);
+/// Negation. Negating the smallest value of an integer type gives it back.
+@core("-a", precedence = 14)
+T negate<T : signed>(T a);
 
-@core("!a", precedence = 8)
+@core("-a", precedence = 14)
+T negateFloat<T : floating>(T a);
+
+@core("!a", precedence = 14)
 bool not(bool a);
 
-/// Wrapping multiplication.
-@core("a * b", precedence = 7)
-T multiply<T : integer>(T a, T b);
+/// Every bit flipped.
+@core("~a", precedence = 14)
+T bitwiseNot<T : integer>(T a);
 
-/// Wrapping addition.
-@core("a + b", precedence = 6)
-T add<T : integer>(T a, T b);
+@core("a * b", precedence = 13)
+T multiply<T : number>(T a, T b);
 
-/// Wrapping subtraction.
-@core("a - b", precedence = 6)
-T subtract<T : integer>(T a, T b);
+@core("a / b", precedence = 13)
+T divide<T : floating>(T a, T b);
 
-@core("a < b", precedence = 5)
-bool less<T : integer>(T a, T b);
+@core("a + b", precedence = 12)
+T add<T : number>(T a, T b);
 
-@core("a <= b", precedence = 5)
-bool lessOrEqual<T : integer>(T a, T b);
+@core("a - b", precedence = 12)
+T subtract<T : number>(T a, T b);
 
-@core("a > b", precedence = 5)
-bool greater<T : integer>(T a, T b);
+/// Shifts the bits left. Only the low bits of the count are used, as on a GPU, so every count has
+/// a result: an `i32` shifts by `b & 31`.
+@core("a << b", precedence = 11)
+T shiftLeft<T : integer>(T a, T b);
 
-@core("a >= b", precedence = 5)
-bool greaterOrEqual<T : integer>(T a, T b);
+/// Shifts the bits right, and keeps the sign of a signed number. Only the low bits of the count
+/// are used.
+@core("a >> b", precedence = 11)
+T shiftRight<T : integer>(T a, T b);
 
-@core("a == b", precedence = 4)
-bool equal<T : integer>(T a, T b);
+/// The bits that both have. It binds tighter than a comparison, so `a & b == c` is `(a & b) == c`.
+@core("a & b", precedence = 10)
+T bitwiseAnd<T : integer>(T a, T b);
 
-@core("a == b", precedence = 4)
+/// The bits that exactly one has.
+@core("a ^ b", precedence = 9)
+T bitwiseXor<T : integer>(T a, T b);
+
+/// The bits that either has.
+@core("a | b", precedence = 8)
+T bitwiseOr<T : integer>(T a, T b);
+
+@core("a < b", precedence = 7)
+bool less<T : number>(T a, T b);
+
+@core("a <= b", precedence = 7)
+bool lessOrEqual<T : number>(T a, T b);
+
+@core("a > b", precedence = 7)
+bool greater<T : number>(T a, T b);
+
+@core("a >= b", precedence = 7)
+bool greaterOrEqual<T : number>(T a, T b);
+
+@core("a == b", precedence = 6)
+bool equal<T : number>(T a, T b);
+
+@core("a == b", precedence = 6)
 bool equalBool(bool a, bool b);
 
-@core("a != b", precedence = 4)
-bool notEqual<T : integer>(T a, T b);
+@core("a != b", precedence = 6)
+bool notEqual<T : number>(T a, T b);
 
-@core("a != b", precedence = 4)
+@core("a != b", precedence = 6)
 bool notEqualBool(bool a, bool b);
 
 /// The right side runs only when the left one is true.
-@core("a && b", precedence = 3)
+@core("a && b", precedence = 5)
 bool and(bool a, bool b);
 
 /// The right side runs only when the left one is false.
-@core("a || b", precedence = 2)
+@core("a || b", precedence = 4)
 bool or(bool a, bool b);
 
 /// Assignment to a variable or a field. It binds loosest and has no value, so `if (a = b)` is an error.
@@ -272,22 +361,50 @@ void assignObject<T : object>(@assignable T left, @retains T value);
 
 // Shorthands: each has a body written in the features above, and lowering replaces each use with it.
 
-/// Compound assignment: wrapping addition.
+/// Compound assignment: `total += 5` is `total = total + 5`. Each operator below has one.
 @shorthand("left += value", precedence = 1)
-void addAssign<T : integer>(@assignable T left, T value) {
+void addAssign<T : number>(@assignable T left, T value) {
 	left = left + value
 }
 
-/// Compound assignment: wrapping subtraction.
 @shorthand("left -= value", precedence = 1)
-void subtractAssign<T : integer>(@assignable T left, T value) {
+void subtractAssign<T : number>(@assignable T left, T value) {
 	left = left - value
 }
 
-/// Compound assignment: wrapping multiplication.
 @shorthand("left *= value", precedence = 1)
-void multiplyAssign<T : integer>(@assignable T left, T value) {
+void multiplyAssign<T : number>(@assignable T left, T value) {
 	left = left * value
+}
+
+@shorthand("left /= value", precedence = 1)
+void divideAssign<T : floating>(@assignable T left, T value) {
+	left = left / value
+}
+
+@shorthand("left <<= value", precedence = 1)
+void shiftLeftAssign<T : integer>(@assignable T left, T value) {
+	left = left << value
+}
+
+@shorthand("left >>= value", precedence = 1)
+void shiftRightAssign<T : integer>(@assignable T left, T value) {
+	left = left >> value
+}
+
+@shorthand("left &= value", precedence = 1)
+void bitwiseAndAssign<T : integer>(@assignable T left, T value) {
+	left = left & value
+}
+
+@shorthand("left ^= value", precedence = 1)
+void bitwiseXorAssign<T : integer>(@assignable T left, T value) {
+	left = left ^ value
+}
+
+@shorthand("left |= value", precedence = 1)
+void bitwiseOrAssign<T : integer>(@assignable T left, T value) {
+	left = left | value
 }
 
 /// Runs `start` once, then the body and `step` for as long as the condition holds. A variable

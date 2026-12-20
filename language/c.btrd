@@ -3,8 +3,14 @@
 //!
 //! compiler/meta.btrd explains every annotation used here, and how a template is read.
 
-/// C11. Integer math is done in the unsigned type, where C defines overflow, so it wraps.
-@flags("-std=c11", "-pedantic-errors", "-O0", "-Wall", "-Wextra", "-Werror", "-Wno-unused", "-Wno-unused-parameter")
+/// C11. Integer math is done in an unsigned type, where C defines overflow, so it wraps. Two things
+/// that C leaves to the compiler are relied on, and every C compiler does them the same way: a
+/// number too large for a signed type wraps around when it is converted to it, and a negative
+/// number keeps its sign when it is shifted right. `-ffp-contract=off` keeps the compiler from
+/// merging a multiplication and an addition into one rounding, so floating-point math gives the
+/// same result on every machine.
+@flags("-std=c11", "-pedantic-errors", "-O0", "-Wall", "-Wextra", "-Werror", "-Wno-unused", "-Wno-unused-parameter",
+	"-ffp-contract=off")
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
 	"float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
 	"sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "main",
@@ -31,21 +37,58 @@
 @clarify("bitwise", "relational")
 @clarify("shift", "arithmetic")
 @clarify("relational", "relational")
-@file("// {module}, written by btrc. Don't edit.\n\n{includes:\n}\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{definitions:\n\n}\n",
+@file("// {module}, written by btrc. Don't edit.\n\n{includes:\n}\n\n{types:\n}\n\n{layouts:\n\n}\n\n{helpers:\n\n}\n\n{declarations:\n}\n\n{definitions:\n\n}\n",
 	extension = "c")
 @header("#include <{name}>")
 target c;
 
-// Types. `math` is the unsigned type an integer's arithmetic runs in, and `format` what prints it.
+// Types. For an integer type, `math` is the unsigned type its arithmetic runs in, which is never
+// narrower than `int`, since C would do the arithmetic of a narrower one in `int`; `format` prints
+// it; `bits` is its width; and `min` and `max` are its lowest and highest value. `suffix` ends a
+// number of the type as C writes it. For a floating-point type, `digits` is how many digits every
+// value of it survives being printed with, `exact` how many print each value exactly enough to
+// read back, and `parse` reads one back.
 
 @emit("bool") @include("stdbool.h")
 type bool;
 
-@emit("int32_t", math = "uint32_t", format = "PRId32") @include("stdint.h")
+@emit("int8_t", math = "uint32_t", format = "PRId8", bits = "8", suffix = "", min = "INT8_MIN", max = "INT8_MAX")
+@include("stdint.h")
+type i8;
+
+@emit("int16_t", math = "uint32_t", format = "PRId16", bits = "16", suffix = "", min = "INT16_MIN", max = "INT16_MAX")
+@include("stdint.h")
+type i16;
+
+@emit("int32_t", math = "uint32_t", format = "PRId32", bits = "32", suffix = "", min = "INT32_MIN", max = "INT32_MAX")
+@include("stdint.h")
 type i32;
 
-@emit("int64_t", math = "uint64_t", format = "PRId64") @include("stdint.h")
+@emit("int64_t", math = "uint64_t", format = "PRId64", bits = "64", suffix = "", min = "INT64_MIN", max = "INT64_MAX")
+@include("stdint.h")
 type i64;
+
+@emit("uint8_t", math = "uint32_t", format = "PRIu8", bits = "8", suffix = "", min = "0", max = "UINT8_MAX")
+@include("stdint.h")
+type u8;
+
+@emit("uint16_t", math = "uint32_t", format = "PRIu16", bits = "16", suffix = "", min = "0", max = "UINT16_MAX")
+@include("stdint.h")
+type u16;
+
+@emit("uint32_t", math = "uint32_t", format = "PRIu32", bits = "32", suffix = "U", min = "0", max = "UINT32_MAX")
+@include("stdint.h")
+type u32;
+
+@emit("uint64_t", math = "uint64_t", format = "PRIu64", bits = "64", suffix = "U", min = "0", max = "UINT64_MAX")
+@include("stdint.h")
+type u64;
+
+@emit("float", suffix = "f", digits = "6", exact = "9", parse = "strtof")
+type f32;
+
+@emit("double", suffix = "", digits = "15", exact = "17", parse = "strtod")
+type f64;
 
 @emit("void")
 type void;
@@ -155,8 +198,35 @@ core returnNothing;
 
 // Expressions.
 
-@emit("{digits}")
-core integerLiteral;
+@emit("{digits}{T.suffix}")
+core numberLiteral;
+
+// The number is negated in the unsigned type, since C can't write the lowest 64-bit number.
+@emit("({T})-({T.math}){digits}U")
+core negativeLiteral;
+
+@when(T, floating) @emit("-{digits}{T.suffix}")
+core negativeLiteral;
+
+@emit("{character}")
+core characterLiteral;
+
+@emit("({To}){value}")
+core widen;
+
+@emit("({T}){value}")
+core numberAs;
+
+@emit("({To}){value}")
+core narrow;
+
+// C leaves a floating-point number that is out of an integer type's range undefined, so the range
+// is checked first. The lowest and highest value are compared as floating-point numbers: the
+// highest of a 64-bit type rounds up to the first number past it, which is the right limit.
+@when(From, floating) @when(To, integer)
+@emit("btrc__to__{To}({value})",
+	helpers = "static inline {To} btrc__to__{To}(double value) {{\n\tif (value != value) {{\n\t\treturn 0;\n\t}}\n\tif (value <= (double){To.min}) {{\n\t\treturn {To.min};\n\t}}\n\tif (value >= (double){To.max}) {{\n\t\treturn {To.max};\n\t}}\n\treturn ({To})value;\n}}")
+core narrow;
 
 @emit("true") @include("stdbool.h")
 core true;
@@ -185,7 +255,14 @@ core callStatic;
 @emit("{inner}")
 core group;
 
-@emit("printf(\"%\" {T.format} \"\\n\", {value})") @include("inttypes.h", "stdio.h")
+@emit("printf(\"%\" {T.format} \"\\n\", ({T}){value})") @include("inttypes.h", "stdio.h")
+core print;
+
+// A floating-point number is printed with the fewest digits that read back as the same number.
+@when(T, floating)
+@emit("btrc__print__{T}({value})",
+	helpers = "static inline void btrc__print__{T}({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tputs(value != value ? \"nan\" : text);\n}}")
+@include("stdio.h", "stdlib.h")
 core print;
 
 @emit("puts({value} ? \"true\" : \"false\")") @include("stdio.h")
@@ -194,17 +271,51 @@ core printBool;
 @emit("({T})(({T.math})0 - ({T.math}){a})")
 core negate;
 
+@emit("-{a}")
+core negateFloat;
+
 @emit("!{a}")
 core not;
+
+@emit("({T})~{a}")
+core bitwiseNot;
 
 @emit("({T})(({T.math}){a} * ({T.math}){b})")
 core multiply;
 
+@when(T, floating) @emit("{a} * {b}")
+core multiply;
+
+@emit("{a} / {b}")
+core divide;
+
 @emit("({T})(({T.math}){a} + ({T.math}){b})")
+core add;
+
+@when(T, floating) @emit("{a} + {b}")
 core add;
 
 @emit("({T})(({T.math}){a} - ({T.math}){b})")
 core subtract;
+
+@when(T, floating) @emit("{a} - {b}")
+core subtract;
+
+// A shift uses the low bits of its count, so no count is undefined.
+@emit("({T})(({T.math}){a} << (({T.math}){b} & ({T.bits} - 1)))")
+core shiftLeft;
+
+@emit("({T})({a} >> (({T.math}){b} & ({T.bits} - 1)))")
+core shiftRight;
+
+@emit("{a} & {b}")
+core bitwiseAnd;
+
+@emit("{a} ^ {b}")
+core bitwiseXor;
+
+@emit("{a} | {b}")
+core bitwiseOr;
 
 @emit("{a} < {b}")
 core less;

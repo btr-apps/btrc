@@ -15,7 +15,7 @@ A tree is nested lists, so it can be cached and passed to a job:
                                           node's first token. `first` is the token the node starts
                                           at, and `children` are what the program wrote for the
                                           feature's parameters, in the pattern's order
-    [LEAF, token, text]                   a name or a number
+    [LEAF, token, text]                   a name, a number or a character
     [MANY, children]                      what the program wrote for a parameter that repeats
     [PARAMETER, index, token]             in a shorthand's body only: a use of one of the
                                           shorthand's own parameters
@@ -28,22 +28,29 @@ doesn't change when the code before it does.
 
 from __future__ import annotations
 
-from .lexer import END, NAME, NUMBER, SYMBOL, Tokens
+from .lexer import CHARACTER, END, NAME, NUMBER, SYMBOL, Tokens
 from .loader import LITERAL, ONE, VALUE, Feature, Language, LanguageError, a
 
 NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # What the parser reads for a parameter: (CODE, kind, minimum) code of that kind whose precedence is
-# at least `minimum`, (WORD, kind) one name or number, (PATH,) names joined by dots, and
+# at least `minimum`, (WORD, kind) one name, number or character, (PATH,) names joined by dots, and
 # (EACH, shape, separator) any number of the same.
 CODE, WORD, PATH, EACH = range(4)
 WORDS = {"Variable": NAME, "Function": NAME, "Type": NAME, "Field": NAME, "OfType": NAME,
-         "Number": NUMBER}
+         "Number": NUMBER, "Character": CHARACTER}
+EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character"}
 
 
 class ParseError(Exception):
-    def __init__(self, token: int, message: str):
-        super().__init__(message)
-        self.token = token
+    """What the parser expected at a token. Most are caught, since a pattern that fails is how the
+    parser moves on to the next, so the message is put together only for the one that is reported."""
+
+    def __init__(self, token: int, expected: str):
+        super().__init__(expected)
+        self.token, self.expected = token, expected
+
+    def message(self, tokens: Tokens) -> str:
+        return f"expected {self.expected}, found {tokens.quoted(self.token)}"
 
 
 class State:
@@ -79,7 +86,7 @@ def like(feature: Feature, index: int) -> tuple:
     annotations."""
     parameter = feature.parameters[index]
     annotations = sorted(annotation.name for annotation in parameter.annotations)
-    return "word" if parameter.kind in WORDS else parameter.takes, annotations
+    return "word" if parameter.kind in WORDS else "code" if parameter.takes == "code" else "value", annotations
 
 
 class Grammar:
@@ -90,7 +97,8 @@ class Grammar:
         self.infix = {kind: State() for kind in kinds}  # how a left-recursive pattern continues after its first operand
         self.patterns: list[list[Feature]] = []  # each pattern's overloads
         for feature in language.features:
-            self.add(feature)
+            if feature.parts:  # an @implicit feature has no pattern
+                self.add(feature)
 
     def add(self, feature: Feature) -> None:
         parts, where = feature.parts, f"{feature.where}: '{feature.name}'"
@@ -113,8 +121,17 @@ class Grammar:
             if wanted[0] == CODE:
                 # A pattern that ends with its own kind takes there only code of its own precedence
                 # or higher, and only higher if it is left-recursive, so `a - b - c` is `(a - b) - c`.
+                # A right-associative one takes its own precedence there, so `a ? b : c ? d : e`
+                # is `a ? b : (c ? d : e)`.
                 tight = last and wanted[1] == feature.kind and feature.precedence is not None
-                wanted = (CODE, wanted[1], feature.precedence + left_recursive if tight else 0)
+                looser = left_recursive and not feature.right
+                wanted = (CODE, wanted[1], feature.precedence + looser if tight else 0)
+                # Where an earlier feature takes several of these, this one is its overload that
+                # takes exactly one: `i32(count)` beside `function(arguments, ...)`.
+                several = [known for known, _ in state.parameters if known[0] == EACH and known[1] == wanted]
+                if part[0] == ONE and several:
+                    feature.single.add(part[1])
+                    wanted = several[0]
             if part[0] != ONE:
                 if last or parts[index + 1][0] != LITERAL:
                     raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
@@ -146,7 +163,7 @@ class Parser:
         return self.tokens.text(self.position) if kind in (NAME, SYMBOL) else ""
 
     def fail(self, expected: str):
-        error = ParseError(self.position, f"expected {expected}, found {self.tokens.quoted(self.position)}")
+        error = ParseError(self.position, expected)
         if self.furthest is None or error.token >= self.furthest.token:  # of two at one token, the outer one
             self.furthest = error
         raise error
@@ -191,6 +208,8 @@ class Parser:
                 self.position = here
                 del children[filled:]
         for wanted, after in state.parameters:
+            if wanted[0] == WORD and self.tokens.kinds[here] != wanted[1] and not self.parameters:
+                continue  # a token of another kind: this pattern can't go on, and no error is needed to say so
             try:
                 children.append(self.parameter(wanted, after))
                 return self.match(after, children)
@@ -208,7 +227,7 @@ class Parser:
             return " or ".join(f"'{word}'" for word in sorted(state.literals))
         wanted = state.parameters[0][0]
         wanted = wanted[1] if wanted[0] == EACH else wanted
-        return a(wanted[1]) if wanted[0] == CODE else "a number" if wanted == (WORD, NUMBER) else "a name"
+        return a(wanted[1]) if wanted[0] == CODE else EXPECTED[wanted[1]] if wanted[0] == WORD else "a name"
 
     def parameter(self, wanted: tuple, after: State) -> list:
         token = self.position
@@ -227,10 +246,10 @@ class Parser:
         return [LEAF, token - self.base, ".".join(names)]
 
     def one(self, kind: int) -> str:
-        """Steps over one name or number and returns it. A keyword is not a name."""
+        """Steps over one name, number or character and returns it. A keyword is not a name."""
         text = self.tokens.text(self.position)
         if self.tokens.kinds[self.position] != kind or text in self.grammar.language.keywords:
-            self.fail("a name" if kind == NAME else "a number")
+            self.fail(EXPECTED[kind])
         self.position += 1
         return text
 

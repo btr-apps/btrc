@@ -1,18 +1,21 @@
 """Source text to tokens.
 
-A token is a name, a whole number, a string in double quotes or a symbol. The symbols are data: a
-language's symbols are the ones in its patterns, matched longest first, so `<=` is one token in a
-language that has it and two in one that doesn't. A comment runs from `//` to the end of its line
-and isn't a token.
+A token is a name, a number, a string in double quotes, a character in single quotes or a symbol.
+A number is decimal, with an optional fraction and exponent, or a whole number in hexadecimal
+(`0xFF`), binary (`0b101`) or octal (`0o17`). No letter or digit follows it, so `017` and `5u` are
+errors and not two tokens. The symbols are data: a language's symbols are the
+ones in its patterns, matched longest first, so `<=` is one token in a language that has it and two
+in one that doesn't. A comment runs from `//` to the end of its line and isn't a token.
 """
 
 from __future__ import annotations
 
 import re
 
-NAME, NUMBER, STRING, SYMBOL, END = range(5)
+NAME, NUMBER, STRING, CHARACTER, SYMBOL, END = range(6)
 ALONE = "()[]{},;"  # each of these is a symbol of its own in every language, so brackets always pair up
-ESCAPES = {"n": "\n", "t": "\t"}
+ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+NUMBERS = r"0[xX][0-9A-Fa-f]+|0[bB][01]+|0[oO][0-7]+|(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _scanners: dict[tuple[str, ...], re.Pattern] = {}
 
 
@@ -49,18 +52,28 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
     if scanner is None:
         longest_first = sorted(symbols, key=lambda symbol: (-len(symbol), symbol))
         alternatives = "|".join(re.escape(symbol) for symbol in longest_first)
-        scanner = re.compile(r'(\s+|//[^\n]*)|([A-Za-z_]\w*)|(\d+)|("(?:[^"\\\n]|\\.)*")|(' + alternatives + ")")
+        scanner = re.compile(r'(\s+|//[^\n]*)|([A-Za-z_]\w*)|((?:' + NUMBERS + r')(?!\w))|("(?:[^"\\\n]|\\.)*")'
+                             r"|('(?:[ -&(-\[\]-~]|\\[ -~])')|(" + alternatives + ")")
         _scanners[symbols] = scanner
     tokens, offset = Tokens(source), 0
     while offset < len(source):
         found = scanner.match(source, offset)
         if found is None:
-            raise LexError(offset, f"nothing here starts with {source[offset]!r}")
+            raise LexError(offset, wrong(source, offset))
         if found.lastindex > 1:
             tokens.add(found.lastindex - 2, offset, found.end())
         offset = found.end()
     tokens.add(END, offset, offset)
     return tokens
+
+
+def wrong(source: str, offset: int) -> str:
+    """Why no token starts here."""
+    if source[offset] in "0123456789":
+        return f"'{re.compile(r'\w+').match(source, offset).group()}' isn't a number"
+    if source[offset] == "'":
+        return "a character is one character in single quotes, like 'a'"
+    return f"nothing here starts with {source[offset]!r}"
 
 
 def location(source: str, offset: int) -> tuple[int, int]:
@@ -69,5 +82,14 @@ def location(source: str, offset: int) -> tuple[int, int]:
 
 
 def unescape(text: str) -> str:
-    """A string literal's value: `\\n` is a new line, `\\t` a tab, and any other escaped character itself."""
+    """The value of a string or a character as written, without its quotes: `\\n` is a new line, `\\t`
+    a tab, `\\r` a carriage return, `\\0` the zero byte, and any other escaped character itself."""
     return re.sub(r"\\(.)", lambda found: ESCAPES.get(found.group(1), found.group(1)), text[1:-1])
+
+
+def number(text: str) -> int | float:
+    """The value of a number as written: whole unless it has a fraction or an exponent."""
+    try:
+        return int(text, 0)
+    except ValueError:
+        return float(text)

@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .lexer import ALONE, END, NAME, NUMBER, SYMBOL, STRING, LexError, lex, location, unescape
+from .lexer import ALONE, END, NAME, NUMBER, SYMBOL, STRING, LexError, lex, location, number, unescape
 
 META = Path(__file__).resolve().parents[2] / "meta.btrd"
 SYMBOLS = tuple("!#$%&()*+,-./:;<=>?@[]^`{|}~")  # btrd's own symbols: each punctuation character is one
@@ -61,12 +61,9 @@ class Parameter:
         self.name, self.kind, self.annotations = name, kind, annotations
         self.of = of  # the T in `Kind<T>`
         self.takes = ""  # what a program writes for it: `code`, a `value`, or one name or number of its kind
-
-    def has(self, name: str) -> bool:
-        return any(annotation.name == name for annotation in self.annotations)
-
-    def annotation(self, name: str) -> Annotation | None:
-        return next((annotation for annotation in self.annotations if annotation.name == name), None)
+        first = {annotation.name: annotation for annotation in reversed(annotations)}
+        # `has(name)` is whether it has an annotation of that name, and `annotation(name)` is the first one or None.
+        self.has, self.annotation = first.__contains__, first.get
 
 
 class Feature:
@@ -79,12 +76,13 @@ class Feature:
         self.parts: list[tuple] = []
         self.order: list[int] = []  # its parameters, in the order the pattern has them
         self.precedence: int | None = None
+        self.right = False  # whether it is right-associative
+        self.single: set[int] = set()  # its parameters that take one where another of its pattern takes several
         self.label = ""  # its name in an error message: the keywords its pattern starts with, or its first symbol
         self.pattern = -1  # the number of its pattern, which its overloads share
         self.tree: list | None = None  # a shorthand's body, once parsed
-
-    def annotation(self, name: str) -> Annotation | None:
-        return next((annotation for annotation in self.annotations if annotation.name == name), None)
+        # `annotation(name)` is its first annotation of that name, or None.
+        self.annotation = {annotation.name: annotation for annotation in reversed(annotations)}.get
 
 
 class Declaration:
@@ -100,23 +98,36 @@ class Declaration:
 
 class Type:
     reference_counted = False
+    abstract = False  # whether it stands for every type a type parameter can be: see symbol_table.TypeParameter
     fields: dict = {}  # a type that a program declares has members: see symbol_table.UserType
     functions: dict = {}
 
-    def __init__(self, name: str, categories: frozenset[str], lowest: int | None = None, highest: int | None = None):
+    def __init__(self, name: str, categories: frozenset[str], lowest: int | float | None = None,
+                 highest: int | float | None = None, mantissa: int | None = None):
         self.name, self.word, self.described, self.categories = name, name, name, categories
-        self.lowest, self.highest = lowest, highest  # its range, if it is an integer type
+        self.lowest, self.highest = lowest, highest  # its range, if it is a number type
+        self.mantissa = mantissa  # a floating-point type's precision in bits; a type without one has whole numbers only
         self.void = False  # whether it has no values
+
+    def holds(self, other: Type) -> bool:
+        """Whether every value of another number type is exactly a value of this one."""
+        numbers = None not in (self.lowest, other.lowest) and not (self.abstract or other.abstract)
+        if not numbers or not self.lowest <= other.lowest <= other.highest <= self.highest:
+            return False
+        if self.mantissa is None or other.mantissa is not None:
+            return other.mantissa is None if self.mantissa is None else other.mantissa <= self.mantissa
+        exact = 2 ** self.mantissa  # a floating-point type holds every whole number up to this one
+        return -exact <= other.lowest and other.highest <= exact
 
 
 class TargetFile:
-    """What one target's file declares: the target itself, and a template for each type and each
-    core feature."""
+    """What one target's file declares: the target itself, and the templates of each type and each
+    core feature. One with @when is for the types of a category; the one without is for the rest."""
 
     def __init__(self) -> None:
         self.target: Declaration | None = None
-        self.types: dict[str, Declaration] = {}
-        self.cores: dict[str, Declaration] = {}
+        self.types: dict[str, list[Declaration]] = {}
+        self.cores: dict[str, list[Declaration]] = {}
 
 
 class Reader:
@@ -181,12 +192,12 @@ class Reader:
 
     def value(self):
         if self.skip("-"):
-            return -int(self.take(NUMBER, "a number"))
+            return -number(self.take(NUMBER, "a number"))
         kind = self.tokens.kinds[self.position]
         if kind not in (STRING, NUMBER, NAME):
             raise self.fail("a string, a number or a name")
         text = self.take(kind, "")
-        return unescape(text) if kind == STRING else int(text) if kind == NUMBER else Bare(text)
+        return unescape(text) if kind == STRING else number(text) if kind == NUMBER else Bare(text)
 
     def feature(self, result: str, name: str, annotations: list[Annotation], where: str) -> Feature:
         generics, parameters, body = {}, [], None
@@ -228,12 +239,14 @@ class Meta:
     def __init__(self) -> None:
         declared = [each for each in read(META, META.name) if isinstance(each, Declaration)]
         self.kinds = {declaration.name for declaration in declared if declaration.keyword == "kind"}
-        self.rules: dict[str, tuple] = {}  # annotation -> (where it may be written, least, most, its values' names)
+        # annotation -> (where it may be written, least, most, the names of its named values, its words)
+        self.rules: dict[str, tuple] = {}
         for declaration in declared:
             if declaration.keyword == "annotation":
-                on, takes, names = (declaration.all(name) for name in ("on", "takes", "named"))
+                on, takes, names, words = (declaration.all(name) for name in ("on", "takes", "named", "words"))
                 least, most = (takes[0].values * 2)[:2] if takes else (0, 0)  # one number is both
-                self.rules[declaration.name] = (on[0].values, least, most, names[0].values if names else [])
+                self.rules[declaration.name] = (on[0].values, least, most, names[0].values if names else [],
+                                                words[0].values if words else None)
         for declaration in declared:
             self.check(declaration.annotations, declaration.keyword)
 
@@ -244,7 +257,7 @@ class Meta:
             name, where, count = annotation.name, annotation.where, len(annotation.values)
             if name not in self.rules:
                 raise LanguageError(f"{where}: there's no annotation @{name}")
-            allowed, least, most, names = self.rules[name]
+            allowed, least, most, names, words = self.rules[name]
             if on not in allowed:
                 raise LanguageError(f"{where}: @{name} goes on {' or '.join(f'`{each}`' for each in allowed)}, not on "
                                     f"`{on}`")
@@ -254,6 +267,8 @@ class Meta:
             for key in annotation.named:
                 if ANY not in names and key not in names:
                     raise LanguageError(f"{where}: @{name} has no value named `{key}`")
+            for word in sorted(annotation.words() - set(words)) if words is not None else []:
+                raise LanguageError(f"{where}: @{name} has no word `{word}`")
 
 
 class Language:
@@ -275,8 +290,12 @@ class Language:
         if target is not None and keyword in ("type", "core"):  # in a target's file, these carry its templates
             self.meta.check(declaration.annotations, "template")
             templates = self.targets[target].types if keyword == "type" else self.targets[target].cores
-            if templates.setdefault(name, declaration) is not declaration:
+            others = templates.setdefault(name, [])
+            if keyword == "type" and declaration.all("when"):
+                raise LanguageError(f"{where}: @when goes on a template of a core feature, and '{name}' is a type")
+            if not declaration.all("when") and not all(each.all("when") for each in others):
                 raise LanguageError(f"{where}: {target} already has a template for '{name}'")
+            others.append(declaration)
             return
         self.meta.check(declaration.annotations, keyword)
         if keyword == "target":
@@ -287,10 +306,12 @@ class Language:
             self.kinds.append(name)
         elif keyword == "type" and name not in self.types:
             categories = frozenset(str(value) for each in declaration.all("is") for value in each.values)
-            limits = [value for each in declaration.all("range") for value in each.values]
-            if any(type(limit) is not int for limit in limits):
-                raise LanguageError(f"{where}: @range takes two whole numbers")
-            self.types[name] = Type(name, categories, *limits)
+            limits = [value for each in declaration.all("range") for value in each.values] or [None, None]
+            mantissa = [value for each in declaration.all("mantissa") for value in each.values]
+            if any(type(limit) not in (int, float, type(None)) for limit in limits) or any(
+                    type(bits) is not int for bits in mantissa):
+                raise LanguageError(f"{where}: @range takes two numbers, and @mantissa a whole number")
+            self.types[name] = Type(name, categories, *limits, *mantissa)
             self.types[name].void = bool(declaration.all("void"))
         elif keyword in ("language", "kind", "type"):
             raise LanguageError(f"{where}: '{name}' is already declared")
@@ -300,10 +321,12 @@ class Language:
     def resolve(self, feature: Feature) -> None:
         """Checks a feature's declaration and works out its kind and the parts of its pattern."""
         where = f"{feature.where}: '{feature.name}'"
-        syntax = feature.annotation("core") or feature.annotation("shorthand")
-        if syntax is None or (feature.annotation("shorthand") is None) != (feature.body is None):
-            raise LanguageError(f"{where} is a @shorthand with a body, or a @core feature without one")
-        feature.precedence = syntax.number("precedence")
+        shorthand, implicit = feature.annotation("shorthand"), feature.annotation("implicit")
+        syntax = feature.annotation("core") or shorthand
+        if (syntax is None) == (implicit is None) or (shorthand is None) != (feature.body is None):
+            raise LanguageError(f"{where} is a @shorthand with a body, or a @core or an @implicit feature without one")
+        feature.precedence = syntax.number("precedence") if syntax else None
+        feature.right = syntax is not None and "right" in syntax.words()
         if feature.result in self.kinds:
             feature.kind = feature.result
         elif feature.result not in self.types and feature.result not in feature.generics:
@@ -322,7 +345,9 @@ class Language:
             member_of = parameter.annotation("memberOf")
             if member_of is not None and str(member_of.values[0]) not in names:
                 raise LanguageError(f"{where}: @memberOf names another of its parameters")
-        for word in PATTERN.findall(syntax.text()):
+        if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
+            raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
+        for word in PATTERN.findall(syntax.text() if syntax else ""):
             parts = feature.parts
             if word != "...":
                 parts.append((ONE, names.index(word)) if word in names else (LITERAL, word))
@@ -334,7 +359,7 @@ class Language:
                 raise LanguageError(f"{where}: `...` follows a parameter, or a parameter and its separator")
         feature.order = [part[1] for part in feature.parts if part[0] != LITERAL]
         written = [index for index, parameter in enumerate(feature.parameters) if not parameter.has("self")]
-        if sorted(feature.order) != written:
+        if syntax is not None and sorted(feature.order) != written:
             raise LanguageError(f"{where}: its pattern names each of its parameters once, except the object of "
                                 f"a member function")
         literals = [part[1] for part in feature.parts if part[0] == LITERAL]
@@ -382,6 +407,7 @@ def load(directory: Path) -> Language:
         keywords.update(literal for literal in literals if literal[0].isalpha() or literal[0] == "_")
         symbols.update(literal for literal in literals if literal not in keywords)
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
+    language.implicit = [feature for feature in language.features if feature.annotation("implicit") is not None]
     return language
 
 

@@ -122,7 +122,7 @@ class Incremental(unittest.TestCase):
         # sumOfSquares calls square. main calls sumOfSquares, so main isn't checked again.
         self.workspace.edit("Geometry.btrc", "square(i32 x) {", "square(i32 x, i32 scale) {")
         result = self.workspace.build()
-        self.assertEqual(result.diagnostics, ["Geometry.btrc:12:12: error E0106: no 'square' takes (i32)"])
+        self.assertEqual(result.diagnostics, ["Geometry.btrc:12:12: error E0103: 'square' takes 2 arguments, not 1"])
         self.assertEqual(result.ran(), ["parse Hello.Geometry", "check Hello.Geometry.square",
                                         "check Hello.Geometry.sumOfSquares"])
 
