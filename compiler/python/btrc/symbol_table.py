@@ -296,7 +296,7 @@ def interface(language: Language, node: list, found: dict, exported: bool = Fals
             continue
         category = [nodes(each) for other, each in parameters if other.kind == "OfType" and other.of == parameter.of]
         if parameter.has("declares") and parameter.kind == "TypeName" and category:
-            found["generics"].append([child[2], category[0][0][2] if category[0] else None])
+            found["generics"].append([child[2], category[0][0][2] if category[0] else None, child[1]])
         elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
             found.update(name=child[2], token=child[1], kind=parameter.kind, exported=exported, feature=feature.name,
                          result=types.get(parameter.of, parameter.of),

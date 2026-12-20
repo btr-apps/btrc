@@ -89,7 +89,7 @@ class Declarations:
                  "constructor": False, "exported": False, "generics": []}
         interface = symbol_table.interface(loaded, tree, empty)
         interface["exported"] = interface["exported"] or implicit
-        names, modules, fields = {"Function": set(), "TypeName": set()}, [], []
+        names, modules, fields, generics = {"Function": set(), "TypeName": set()}, [], [], []
         symbol_table.mentions(loaded, tree, names, modules)
         self.imports += [[module, *location(self.source, starts[first + token])] for module, token in modules]
         label = ".".join(filter(None, [owner, interface["name"] or interface["label"]
@@ -102,9 +102,13 @@ class Declarations:
             if self.counts[member] == 1:
                 fields.append([name, type, exported, uninitialized])
             else:  # a field's second declaration is an error, and the name still refers to the first
-                where = location(self.source, starts[first + (table[token] if table else token)])
-                self.diagnostics.append([*where, "E0111", f"'{name}' is already declared in '{interface['name']}'"])
-        interface["fields"] = fields
+                self.again(name, interface["name"], first + (table[token] if table else token))
+        for name, category, token in interface["generics"]:  # and so is a type parameter's
+            if all(name != known for known, _ in generics):
+                generics.append([name, category])
+            else:
+                self.again(name, label, first + (table[token] if table else token))
+        interface["fields"], interface["generics"] = fields, generics
         self.counts[label] = self.counts.get(label, 0) + 1
         text = written(tree)
         mentions = {kind: sorted(found) for kind, found in names.items()}
@@ -112,6 +116,11 @@ class Declarations:
                                   "interface": interface, "mentions": mentions, "exported": interface["exported"],
                                   "entry": interface["entry"], "first": first, "owner": owner, "tokens": table})
         return interface
+
+
+    def again(self, name: str, inside: str, token: int) -> None:
+        where = location(self.source, self.tokens.starts[token])
+        self.diagnostics.append([*where, "E0111", f"'{name}' is already declared in '{inside}'"])
 
 
 def numbers(node: list, found: set[int]) -> set[int]:
