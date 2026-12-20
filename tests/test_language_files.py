@@ -261,9 +261,9 @@ class LanguageFiles(Case):
                                 "Console.print(negated square(five));", language=negated, before=GEOMETRY)
         self.assertIn("(int32_t)((uint32_t)0 - (uint32_t)Hello__Geometry__square(3))", workspace.c("Hello.Program"))
         for expected, line in (("4:24: error E0101: unknown name 'cube'", "Console.print(negated cube(3));"),
-                               ("4:24: error E0106: no 'square' takes (a number, a number)",
+                               ("4:16: error E0103: 'square' takes 1 argument, not 2",
                                 "Console.print(negated square(3, 4));"),
-                               ("4:24: error E0106: no 'square' takes (bool)", "Console.print(negated square(true));")):
+                               ("4:31: error E0103: expected i32, found bool", "Console.print(negated square(true));")):
             workspace = self.language(negated)
             workspace.main(line, before=GEOMETRY)
             self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])

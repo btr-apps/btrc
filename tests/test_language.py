@@ -485,6 +485,12 @@ class Classes(Case):
         ("Program.btrc", PRINT, "\tCounter.add();",
          "Program.btrc:19:10: error E0101: 'add' is called on an object, not on 'Counter' itself"),
         ("Program.btrc", PRINT, "\ti32 n = 1;\n\tn.add();", "Program.btrc:20:2: error E0103: expected an object, found i32"),
+        # A call of a member names its function too, so the error says which argument is wrong, or how many there
+        # should be.
+        ("Program.btrc", PRINT, "\tcounter.add(1);", "Program.btrc:19:2: error E0103: 'Counter.add' takes 0 arguments, not 1"),
+        ("Program.btrc", PRINT, "\tpair.left.add(1);",
+         "Program.btrc:19:11: error E0103: 'Counter.add' takes 0 arguments, not 1"),
+        ("Program.btrc", PRINT, "\tCounter.starting(true);", "Program.btrc:19:19: error E0103: expected i32, found bool"),
         ("Program.btrc", PRINT, "\tConsole.print(Counter.step);",
          "Program.btrc:19:16: error E0101: 'Counter' is a type, not a variable"),
         ("Program.btrc", PRINT, "\tcounter = 5;",

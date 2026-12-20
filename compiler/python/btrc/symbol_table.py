@@ -44,13 +44,14 @@ class Word:
 class CheckError(Exception):
     """An error in a declaration, at one of its names. When every overload of a node fails, the one
     to report is chosen by `named`, whether each of its names refers to what its parameter
-    expects (a variable, a function, a field or a type), and by `reached`, how many of its
-    parameters it got through. An error with no code is one that
-    another declaration already reports, so the build prints nothing for it."""
+    expects (a variable, a function, a field or a type), by `reached`, how many of its parameters
+    it got through, and by `called`, whether those include the function it calls, so that the
+    error is about that function's arguments. An error with no code is one that another
+    declaration already reports, so the build prints nothing for it."""
 
     def __init__(self, word: Word, code: str, message: str, named: bool = True):
         super().__init__(message)
-        self.word, self.code, self.named, self.reached = word, code, named, 0
+        self.word, self.code, self.named, self.reached, self.called = word, code, named, 0, False
 
 
 class Local:

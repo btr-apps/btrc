@@ -70,12 +70,14 @@ class Checker(Flow):
         if fits:
             raise CheckError(where, "E0107", f"'{label}' is ambiguous here: more than one declaration matches")
         self.unchecked(overloads, given, word)
-        real = [miss for miss in tried if miss.named] or tried  # the overloads whose names fit, if any
+        # The overloads that found the function they call, if any. Else those whose names fit, if any.
+        real = [miss for miss in tried if miss.called] or [miss for miss in tried if miss.named] or tried
         precise = [miss for miss in real if miss.code != "E0103"]
         found = [each for value in given for each in (value if isinstance(value, list) else [value])]
         described = ", ".join(each.described(self.language.spell) for each in found if isinstance(each, Core))
         # The overload that got furthest explains best, unless several got as far and there are types to list.
-        if precise or not (described or called) or (len(real) == 1 and (len(tried) > 1 or first.kind != VALUE)):
+        alone = len(real) == 1 and (len(tried) > 1 or first.kind != VALUE or real[0].called)
+        if precise or not (described or called) or alone:
             raise max(precise or real, key=lambda miss: miss.reached)
         raise CheckError(where, "E0106", f"no '{label}' takes ({described})")
 
@@ -242,7 +244,8 @@ class Checker(Flow):
             self.compatible(core, deferred)
             core.deferred = deferred
         except CheckError as error:
-            error.reached = index
+            passed = [each.takes for each in feature.parameters[:index] if not each.has("declares")]
+            error.reached, error.called = index, "Function" in passed
             return error
         return core
 
