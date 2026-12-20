@@ -26,6 +26,20 @@ class KnownBugs(Case):
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
+    @unittest.expectedFailure  # E0900: the C compiler refuses the assignment to a constant
+    def test_an_assignable_expression_that_follows_code_is_checked(self):
+        # `target` follows a statement in this feature's pattern, so it is checked after the statement.
+        workspace = self.workspace()
+        folder = workspace.own_language()
+        for name, added in (("btrc.btrd", '\n@core("after first store target;")\nStatement storeAfter<T : integer>('
+                                          "Statement first, @assignable T target);\n"),
+                            ("c.btrd", '\n@emit("{first}\\n{target} = 0;")\ncore storeAfter;\n')):
+            with (folder / name).open("a") as file:
+                file.write(added)
+        workspace.main("const i32 b = 3;", "after i32 a = 1; store b;")
+        self.assertEqual(workspace.build().diagnostics,
+                         ["Program.btrc:3:25: error E0108: 'b' is a constant, so it can't be assigned"])
+
 
 if __name__ == "__main__":
     unittest.main()
