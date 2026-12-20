@@ -29,48 +29,48 @@ kind Block;
 // Types. Every number type says its size, and there is no `int`.
 
 /// True or false.
-@is(value, plain)
+@is(value)
 type bool;
 
 /// An 8-bit signed integer.
-@is(value, plain, bitwise, number, scalar, integer, signed) @range(-128, 127)
+@is(value, number, integer, signed) @range(-128, 127)
 type i8;
 
 /// A 16-bit signed integer.
-@is(value, plain, bitwise, number, scalar, integer, signed) @range(-32768, 32767)
+@is(value, number, integer, signed) @range(-32768, 32767)
 type i16;
 
 /// A 32-bit signed integer.
-@is(value, plain, bitwise, number, scalar, integer, signed) @range(-2147483648, 2147483647)
+@is(value, number, integer, signed) @range(-2147483648, 2147483647)
 type i32;
 
 /// A 64-bit signed integer.
-@is(value, plain, bitwise, number, scalar, integer, signed) @range(-9223372036854775808, 9223372036854775807)
+@is(value, number, integer, signed) @range(-9223372036854775808, 9223372036854775807)
 type i64;
 
 /// A byte: an 8-bit unsigned integer.
-@is(value, plain, bitwise, number, scalar, integer, unsigned) @range(0, 255)
+@is(value, number, integer, unsigned) @range(0, 255)
 type u8;
 
 /// A 16-bit unsigned integer.
-@is(value, plain, bitwise, number, scalar, integer, unsigned) @range(0, 65535)
+@is(value, number, integer, unsigned) @range(0, 65535)
 type u16;
 
 /// A 32-bit unsigned integer.
-@is(value, plain, bitwise, number, scalar, integer, unsigned) @range(0, 4294967295)
+@is(value, number, integer, unsigned) @range(0, 4294967295)
 type u32;
 
 /// A 64-bit unsigned integer.
-@is(value, plain, bitwise, number, scalar, integer, unsigned) @range(0, 18446744073709551615)
+@is(value, number, integer, unsigned) @range(0, 18446744073709551615)
 type u64;
 
 /// A 32-bit floating-point number.
-@is(value, plain, bitwise, number, scalar, floating) @range(-3.4028234663852886e38, 3.4028234663852886e38)
+@is(value, number, floating) @range(-3.4028234663852886e38, 3.4028234663852886e38)
 @mantissa(24)
 type f32;
 
 /// A 64-bit floating-point number.
-@is(value, plain, bitwise, number, scalar, floating) @range(-1.7976931348623157e308, 1.7976931348623157e308)
+@is(value, number, floating) @range(-1.7976931348623157e308, 1.7976931348623157e308)
 @mantissa(53)
 type f64;
 
@@ -112,6 +112,12 @@ Declaration main(Type<void> result, @body Statement body);
 /// One parameter of a function.
 @core("type name")
 Parameter parameter<T>(Type<T> type, @declares Variable<T> name);
+
+/// A constant of the module: a name for a value that is known when the program is built.
+///
+///     const i64 MAX_TRACKS = 128;
+@core("const type name = value;")
+Declaration constant<T : value>(Type<T> type, @declares @constant Variable<T> name, T value);
 
 // Classes.
 
@@ -168,6 +174,10 @@ Statement declare<T>(Type<T> type, @declares Variable<T> name, @retains T value)
 @core("var name = value;")
 Statement declareInferred<T>(@declares Variable<T> name, @retains T value);
 
+/// A variable that is never assigned again.
+@core("const type name = value;")
+Statement declareConstant<T>(Type<T> type, @declares @constant Variable<T> name, @retains T value);
+
 /// Statements in braces, with variables of their own.
 @core("{ statements ... }") @ends(statements)
 Block block(@scope Statement statements);
@@ -186,7 +196,24 @@ Statement ifElse(bool condition, Block then, Block otherwise);
 
 /// Repeats the body while the condition holds.
 @core("while (condition) body")
-Statement whileLoop(bool condition, Block body);
+Statement whileLoop(bool condition, @loop Block body);
+
+/// Runs the body, and repeats it while the condition holds.
+@core("do body while (condition);")
+Statement doWhile(@loop Block body, bool condition);
+
+/// Repeats the body while the condition holds, and runs `step` after each round, also after a
+/// `continue`.
+@core("for (; condition; step) body")
+Statement forStep<T>(bool condition, T step, @loop Block body);
+
+/// Leaves the loop it is in.
+@core("break;") @leaves
+Statement break();
+
+/// Goes on with the next round of the loop it is in.
+@core("continue;") @leaves
+Statement continue();
 
 /// Ends the function with its result.
 @core("return value;") @ends
@@ -350,6 +377,11 @@ bool and(bool a, bool b);
 @core("a || b", precedence = 4)
 bool or(bool a, bool b);
 
+/// One of two values: `then` when the condition is true, and `otherwise` when it isn't. Only that
+/// one runs.
+@core("condition ? then : otherwise", precedence = 3, right)
+T conditional<T>(bool condition, T then, T otherwise);
+
 /// Assignment to a variable or a field. It binds loosest and has no value, so `if (a = b)` is an error.
 @core("left = value", precedence = 1)
 void assign<T : value>(@assignable T left, @retains T value);
@@ -417,9 +449,18 @@ void bitwiseOrAssign<T : integer>(@assignable T left, T value) {
 Statement forLoop<T>(Statement start, bool condition, T step, Block body) {
 	{
 		start
-		while (condition) {
-			body
-			step;
-		}
+		for (; condition; step) body
 	}
+}
+
+/// Adds one to a variable or a field. It has no value, so it stands alone: `i++;`.
+@shorthand("variable++", precedence = 14)
+void increment<T : number>(@assignable T variable) {
+	variable = variable + 1
+}
+
+/// Takes one from a variable or a field.
+@shorthand("variable--", precedence = 14)
+void decrement<T : number>(@assignable T variable) {
+	variable = variable - 1
 }

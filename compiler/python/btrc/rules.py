@@ -83,12 +83,15 @@ def returns(core: Core) -> bool:
     return annotation is not None and not annotation.values
 
 
-def ends(code: Core | list) -> bool:
-    """Whether no code runs after this code, because every path through it leaves the function."""
+def ends(code: Core | list, leaves: bool = False) -> bool:
+    """Whether no code runs after this code, because every path through it leaves the function,
+    or with `leaves`, the function or the body of the loop the code is in."""
     if isinstance(code, list):
-        return any(ends(each) for each in code)
+        return any(ends(each, leaves) for each in code)
+    if leaves and code.feature.annotation("leaves") is not None:
+        return True
     annotation = code.feature.annotation("ends")
     if annotation is None:
         return False
     parameters = [parameter.name for parameter in code.feature.parameters]
-    return all(ends(code.values[parameters.index(name)]) for name in annotation.values)
+    return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)

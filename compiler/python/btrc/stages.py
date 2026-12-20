@@ -12,6 +12,7 @@ it sees. So an edit reaches only what reads the part that changed.
     signatures(path)             the functions and types a module declares, as written
     names(path, name)            the functions a name refers to in a module
     types(path)                  the types a module can name
+    variables(path)              the variables of modules that a module can name
     shape(path, type)            one type's fields and member functions
     check(path, label, n)        one declaration's code in the target, or its errors  job: check
     forward(path, label, n)      its forward declarations, for the files that use it
@@ -88,7 +89,8 @@ class Stages(Run):
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
-                "names": self.names, "types": self.types, "shape": self.shape, "check": self.check,
+                "names": self.names, "types": self.types, "variables": self.variables, "shape": self.shape,
+                "check": self.check,
                 "forward": self.forward, "text": self.text, "object": self.object, "used": self.used,
                 "instances used": self.instances_used, "instances of": self.instances_of,
                 "instances": self.instances, "instance objects": self.instance_objects,
@@ -147,10 +149,13 @@ class Stages(Run):
         functions. A second declaration of a name is an error reported elsewhere, and the name
         still refers to the first."""
         [parsed] = yield [("parse", path)]
-        functions, types = {}, {}
+        functions, types, variables = {}, {}, {}
         for each in (parsed or {}).get("declarations", []):
             interface, owner = each["interface"], each["owner"]
             if interface["name"] is None or each["n"]:
+                continue
+            if interface["kind"] == "Variable":
+                variables[interface["name"]] = {"exported": each["exported"], "type": interface["result"]}
                 continue
             if interface["kind"] == "Type":
                 types[interface["name"]] = {
@@ -166,7 +171,7 @@ class Stages(Run):
                 functions.setdefault(interface["name"], []).append(signature)
             elif owner in types:
                 types[owner]["functions"].setdefault(interface["name"], []).append(signature)
-        return {"functions": functions, "types": types}
+        return {"functions": functions, "types": types, "variables": variables}
 
     def names(self, path: str, name: str):
         """The functions a name refers to in a module: the module's own functions of that name, or
@@ -192,6 +197,19 @@ class Stages(Run):
                     found[word] = [other, table["modules"][other]]
         return found
 
+    def variables(self, path: str):
+        """The variables of modules that a module can name, each with its module and its type: its
+        own, and the ones that the modules it imports export."""
+        scope, table, own = yield [("scope", path), ("table",), ("signatures", path)]
+        files = [*scope["visible"], path]
+        answers = yield [*(("signatures", other) for other in scope["visible"]), *(("types", other) for other in files)]
+        found = {}
+        for other, signatures, visible in zip(files, [*answers[:len(files) - 1], own], answers[len(files) - 1:]):
+            for word, variable in signatures["variables"].items():
+                if variable["exported"] or other == path:
+                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
+        return found
+
     def shape(self, path: str, word: str):
         """One type's fields and member functions, with every type they name qualified."""
         own, visible, module = yield [("signatures", path), ("types", path), ("module", path)]
@@ -210,9 +228,11 @@ class Stages(Run):
         if declaration is None or module is None or not healthy:
             return None
         mentions, interface = declaration["mentions"], declaration["interface"]
-        answers = yield [("types", path), ("table",), *(("names", path, mention) for mention in mentions["Function"])]
+        answers = yield [("types", path), ("table",), ("variables", path),
+                         *(("names", path, mention) for mention in mentions["Function"])]
         visible, table = answers[:2]
-        functions = {mention: found for mention, found in zip(mentions["Function"], answers[2:]) if found}
+        functions = {mention: found for mention, found in zip(mentions["Function"], answers[3:]) if found}
+        variables = {word: answers[2][word] for word in mentions["Type"] if word in answers[2]}
         mentioned = {*mentions["Type"], declaration["owner"],
                      interface["name"] if interface.get("kind") == "Type" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible}
@@ -232,10 +252,10 @@ class Stages(Run):
                "result": interface.get("result"), "generics": interface["generics"], "types": list(types)}
         owner = declaration["owner"] and full(visible, declaration["owner"])
         job = {**self.base, "module": module, "tree": declaration["tree"], "own": own, "owner": owner,
-               "functions": functions, "types": shapes, "type_names": type_names}
+               "functions": functions, "types": shapes, "type_names": type_names, "variables": variables}
         output = yield Job("check", f"{module}.{label}" + (f"<{', '.join(types)}>" if types else ""), jobs.check, job,
                            key("check", self.identity, module, declaration["hash"], own, owner, functions, shapes,
-                               type_names))
+                               type_names, variables))
         return json.loads(output)
 
     def forward(self, path: str, label: str, n: int, *types: str):
@@ -302,7 +322,8 @@ class Stages(Run):
                 return None
             forward += answers
             wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
-        sections = {name: list(dict.fromkeys([*(text for each in made for text in each["needs"].get(name, [])),
+        both = [*made, *forward]
+        sections = {name: list(dict.fromkeys([*(text for each in both for text in each["needs"].get(name, [])),
                                               *(each["sections"][name] for each in forward if name in each["sections"])
                                               ])) for name in self.target.sections}
         headers = sorted({header for each in [*made, *forward] for header in each["includes"]})

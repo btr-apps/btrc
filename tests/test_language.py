@@ -33,11 +33,8 @@ int32_t Hello__Geometry__sumOfSquares(int32_t n) {
 	int32_t total = 0;
 	{
 		int32_t i = 1;
-		while (i <= n) {
-			{
-				total = (int32_t)((uint32_t)total + (uint32_t)Hello__Geometry__square(i));
-			}
-			i = (int32_t)((uint32_t)i + (uint32_t)1);
+		for (; i <= n; i = (int32_t)((uint32_t)i + (uint32_t)1)) {
+			total = (int32_t)((uint32_t)total + (uint32_t)Hello__Geometry__square(i));
 		}
 	}
 	return total;
@@ -290,6 +287,78 @@ class Numbers(Case):
         self.reports("Program.btrc:5:18: error E0106: no '/' takes (i32, i32)", "i32 a = 1;", "Console.print(a / a);")
 
 
+class Statements(Case):
+    """Loops, the conditional and constants."""
+
+    LIMITS = ("public const i64 MAX_TRACKS = 128;\nconst i32 HIDDEN = 3;\n"
+              "public const i64 DOUBLE = MAX_TRACKS * 2 + HIDDEN;\npublic const f64 HALF = 0.5;\n"
+              "public const bool ON = true;\npublic const u8 LETTER = 'a';\n")
+    IMPORT = "import Hello.Limits;\n\n"
+
+    def test_a_do_loop_runs_its_body_before_it_checks(self):
+        self.prints(["1", "2", "3"], "i32 i = 0;", "do {", "\ti++;", "\tConsole.print(i);", "} while (i < 3);")
+        self.reports("Program.btrc:6:11: error E0101: unknown name 'x'", "do {", "\ti32 x = 1;", "} while (x < 3);")
+
+    def test_break_leaves_a_loop_and_continue_goes_on_with_its_next_round(self):
+        self.prints(["1", "3", "4", "500"], "i32 i = 0;", "while (true) {", "\ti++;", "\tif (i == 2) {", "\t\tcontinue;",
+                    "\t}", "\tif (i > 4) {", "\t\tbreak;", "\t}", "\tConsole.print(i);", "}", "Console.print(i * 100);")
+        self.prints(["0", "10", "20"], "for (i32 i = 0; i < 3; i++) {", "\tfor (i32 j = 0; j < 3; j++) {",
+                    "\t\tif (j == 1) {", "\t\t\tbreak;", "\t\t}", "\t\tConsole.print(i * 10 + j);", "\t}", "}")
+        self.reports("Program.btrc:4:2: error E0117: 'break' is only for the body of a loop", "break;")
+        self.reports("Program.btrc:5:3: error E0117: 'continue' is only for the body of a loop", "if (true) {",
+                     "\tcontinue;", "}")
+
+    def test_continue_in_a_for_loop_still_runs_the_step(self):
+        workspace = self.prints(["0", "2", "3"], "for (i32 i = 0; i < 6; i++) {", "\tif (i == 1) {", "\t\tcontinue;",
+                                "\t}", "\tif (i == 4) {", "\t\tbreak;", "\t}", "\tConsole.print(i);", "}")
+        self.assertIn("\t\tfor (; i < 6; i = (int32_t)((uint32_t)i + (uint32_t)1)) {\n", workspace.c("Hello.Program"))
+        self.prints(["5", "4", "3"], "i32 i = 5;", "for (; i > 2; i--) {", "\tConsole.print(i);", "}")
+
+    def test_increment_and_decrement_stand_alone(self):
+        self.prints(["-0.5", "2"], "f64 x = 0.5;", "x++;", "x--;", "x--;", "Console.print(x);", "i32 i = 0;", "i++;",
+                    "i++;", "Console.print(i);")
+        self.reports("Program.btrc:4:2: error E0108: '++' needs an expression that can be assigned to", "5++;")
+        self.reports("Program.btrc:5:14: error E0106: no '+' takes (void, a number)", "i32 i = 0;", "i32 j = i++ + 1;")
+
+    def test_a_conditional_is_one_of_two_values(self):
+        self.prints(["3", "5", "2", "0.5", "false", "4"], "i32 a = 3;", "i64 b = 5;", "Console.print(a > 2 ? a : 7);",
+                    "Console.print(a > 3 ? a : b);", "i32 d = a < 2 ? 1 : a < 4 ? 2 : 3;", "Console.print(d);",
+                    "f64 c = a > 2 ? 0.5 : 1;", "Console.print(c);", "Console.print(true ? false : true);",
+                    "Console.print(a > 2 && a < 9 ? a + 1 : a - 1);")
+        self.reports("Program.btrc:5:22: error E0106: no '?' takes (bool, i32, bool)", "i32 a = 3;",
+                     "Console.print(a > 2 ? a : true);")
+
+    def test_a_constant_names_a_value_that_is_known_when_the_program_is_built(self):
+        workspace = self.prints(["128", "259", "1.5", "true", "97", "-1", "1"], "Console.print(MAX_TRACKS);",
+                                "Console.print(DOUBLE);", "Console.print(HALF * 3);", "Console.print(ON);",
+                                "Console.print(LETTER);", "const i32 local = 4;", "Console.print(local + OWN);",
+                                "i64 MAX_TRACKS = 1;", "Console.print(MAX_TRACKS);",
+                                before=self.IMPORT + "const i32 OWN = -5;\n\n", Limits=self.LIMITS)
+        self.assertIn("#define Hello__Limits__MAX_TRACKS ((int64_t)128)\n", workspace.c("Hello.Program"))
+        self.assertIn("\tconst int32_t local = 4;\n", workspace.c("Hello.Program"))
+
+    def test_a_constant_is_never_assigned(self):
+        modules = {"before": self.IMPORT, "Limits": self.LIMITS}
+        self.reports("Program.btrc:4:2: error E0108: 'MAX_TRACKS' is a constant, so it can't be assigned",
+                     "MAX_TRACKS = 5;", **modules)
+        self.reports("Program.btrc:5:2: error E0108: 'local' is a constant, so it can't be assigned",
+                     "const i32 local = 4;", "local += 1;")
+        self.reports("Program.btrc:4:16: error E0101: unknown name 'HIDDEN'", "Console.print(HIDDEN);", **modules)
+        self.reports("Program.btrc:1:16: error E0105: 256 doesn't fit in u8", before="const u8 BIG = 256;\n\n")
+        self.reports("Program.btrc:2:10: error E0111: 'BIG' is already declared in Hello.Program",
+                     before="const u8 BIG = 25;\nconst u8 BIG = 26;\n\n")
+        self.reports("Program.btrc:3:18: error E0118: the value of a module's constant is made of numbers, operators "
+                     "and other constants", before="import Hello.Geometry;\n\nconst i32 AREA = square(3);\n\n")
+
+    def test_a_new_value_for_a_constant_checks_nothing_else(self):
+        workspace = self.prints(["259"], "Console.print(DOUBLE);", before=self.IMPORT, Limits=self.LIMITS)
+        workspace.edit("Limits.btrc", "128", "256")
+        result = workspace.build()
+        self.assertEqual(result.ran(), ["parse Hello.Limits", "check Hello.Limits.MAX_TRACKS", "compile Hello.Program",
+                                        "link Hello"])
+        self.assertEqual(workspace.output(result), ["515"])
+
+
 class Generics(Case):
     LARGER = ("\n/// The larger of two numbers.\n"
               "public T larger<T : integer>(T a, T b) {\n\tif (a > b) {\n\t\treturn a;\n\t}\n\treturn b;\n}\n\n"
@@ -449,6 +518,23 @@ class Classes(Case):
          "Counters.btrc:16:25: error E0001: expected '(', found ';'"),
     ]
 
+    def test_leaving_a_loop_releases_what_its_body_declared(self):
+        self.prints(["101", "0", "1", "103", "2", "50", "3", "4000"], "i32 i = 0;", "while (true) {",
+                    "\tCounter c = Counter(i);", "\ti++;", "\tif (i == 2) {", "\t\tcontinue;", "\t}", "\tif (i == 4) {",
+                    "\t\tCounter d = Counter(50);", "\t\tbreak;", "\t}", "\tConsole.print(100 + i);", "}",
+                    "Console.print(i * 1000);", before=COUNTERS, corpus="Objects")
+        self.prints(["10", "12", "3"], "for (Counter c = Counter(0); c.value() < 3; c.add()) {", "\tif (c.value() == 1) {",
+                    "\t\tcontinue;", "\t}", "\tCounter seen = Counter(c.value() + 10);", "}", before=COUNTERS,
+                    corpus="Objects")
+        # A new object in a loop's condition lives until the next round makes the next one.
+        self.prints(["0", "1", "2", "3", "4"], "i32 n = 0;", "while (Counter(n).value() < 2) {", "\tn++;", "}", "do {",
+                    "\tn++;", "} while (Counter(n).value() < 4);", before=COUNTERS, corpus="Objects")
+
+    def test_a_conditional_of_objects_gives_one_of_them(self):
+        self.prints(["10", "9", "2", "1"], "Counter a = Counter(1);", "Counter b = Counter(2);",
+                    "Counter c = a.value() > 0 ? a : b;", "Counter d = a.value() > 5 ? a : Counter(9);",
+                    "Console.print(c.value() + d.value());", before=COUNTERS, corpus="Objects")
+
     def test_an_error_in_a_class_says_where_and_what(self):
         workspace = self.workspace("Objects")
         original = {name: (workspace.package / name).read_text() for name in ("Program.btrc", "Counters.btrc")}
@@ -469,7 +555,7 @@ class Errors(Case):
         self.reports("Program.btrc:4:19: error E0001: expected an expression, found ')'", "Console.print(1 +);")
         self.reports("Program.btrc:4:8: error E0001: expected '=', found '1'", "i32 x 1;")
         self.reports("Program.btrc:4:6: error E0001: expected a name, found 'while'", "i32 while = 1;")
-        self.reports("Program.btrc:4:18: error E0001: nothing here starts with '?'", "Console.print(1 ? 2);")
+        self.reports("Program.btrc:4:18: error E0001: nothing here starts with '$'", "Console.print(1 $ 2);")
         self.reports("Program.btrc:4:10: error E0001: '017' isn't a number", "i32 x = 017;")
         self.reports("Program.btrc:4:10: error E0001: '0b102' isn't a number", "i32 x = 0b102;")
         self.reports("Program.btrc:4:10: error E0001: '5u' isn't a number", "u32 x = 5u;")
@@ -623,9 +709,9 @@ class LanguageFiles(Case):
                     "Console.print(a.value());", language=self.EXCHANGE, before=COUNTERS, corpus="Objects")
 
     def test_a_statement_can_start_with_a_symbol(self):
-        increment = ('\n@shorthand("++ variable;")\nStatement increment<T : integer>(@assignable T variable) {\n'
-                     "\tvariable += 1;\n}\n")
-        self.prints(["2"], "i32 x = 1;", "++ x;", "Console.print(x);", language=increment)
+        raised = ('\n@shorthand("++ variable;")\nStatement raise<T : integer>(@assignable T variable) {\n'
+                  "\tvariable += 1;\n}\n")
+        self.prints(["2"], "i32 x = 1;", "++ x;", "Console.print(x);", language=raised)
 
     def test_an_expression_after_code_can_use_what_the_code_declares(self):
         # `after` takes a statement and then a condition, and here the condition uses the

@@ -132,8 +132,9 @@ def check(job: dict) -> bytes:
         checked = checker.declaration(json.loads(job["tree"]))
         rules.check(checker, checked)
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
-            return encode({"definition": "", "forward": {"sections": {}, "includes": [], "uses": []}, "includes": [],
-                           "uses": [], "needs": {}, "diagnostics": []})
+            forward = {"sections": {}, "includes": [], "uses": [], "needs": {}}
+            return encode({"definition": "", "forward": forward, "includes": [], "uses": [], "needs": {},
+                           "diagnostics": []})
         definition, forward, needs = writer.declaration(checked)
     except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})

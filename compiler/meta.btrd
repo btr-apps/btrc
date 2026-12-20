@@ -144,10 +144,20 @@ annotation constructor;
 @on(feature) @takes(0, any)
 annotation ends;
 
+/// The feature leaves the body of the loop it is in, as `break` and `continue` do: nothing runs
+/// after it there, and the variables the body has declared so far end. A program can write it
+/// only in the body of a loop. Its `cleanup` template is written where the body has references to
+/// release.
+@on(feature)
+annotation leaves;
+
 // A parameter.
 
 /// The parameter is a new name. On a `Variable<T>` it is a variable of type T from the end of
-/// this feature to the end of the scope. On a `Function<R>` it is a function that returns R, and
+/// this feature to the end of the scope. In a declaration that a file is a list of, it is a
+/// variable of the module, which other declarations can read; the feature's expression is then
+/// worked out where the variable is read, so it is made of literals, operators and other such
+/// variables, and calls nothing. On a `Function<R>` it is a function that returns R, and
 /// the variables the rest of the feature declares outside its @body are the function's parameters.
 /// On a `Type<T>` it is a new type, in the category that T requires, and the fields and functions
 /// that the code in the feature's parameters declares are its members. On a `Field<T>` it is a
@@ -189,6 +199,10 @@ annotation scope;
 @on(code)
 annotation body;
 
+/// The code in this parameter is the body of a loop: it can run more than once.
+@on(code)
+annotation loop;
+
 /// The expression in this parameter is the function's return value, so it has the function's
 /// return type.
 @on(value)
@@ -197,6 +211,10 @@ annotation result;
 /// The number is written after a minus sign, so it is its negative that must fit in the type.
 @on(Number)
 annotation negative;
+
+/// The new variable is a constant: no code can assign to it.
+@on(Variable)
+annotation constant;
 
 // A target.
 

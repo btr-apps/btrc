@@ -255,6 +255,14 @@ class Target:
         return re.sub(r"\n{3,}", "\n\n", text)
 
 
+def grouped(needs: dict[tuple[str, str], None]) -> dict[str, list[str]]:
+    """What code needs in the sections of its file, by section."""
+    found: dict[str, list[str]] = {}
+    for name, text in needs:
+        found.setdefault(name, []).append(text)
+    return found
+
+
 def includes(written: Declaration) -> list[str]:
     return [text for each in written.all("include") for text in each.texts()]
 
@@ -280,7 +288,8 @@ class Writer:
         self.uses: set[tuple] = set()  # the functions and types the code uses, each as (module, label, n, types...)
         self.scopes: list[list[Local]] = []  # the reference-counted variables of each open scope
         self.statements: list[tuple[list, list]] = [([], [])]  # for each open statement: lines before and after it
-        self.needs: dict[str, None] = {}  # what the code needs in the sections of its own file, once each
+        self.loops = [(0, 0)]  # how many scopes and statements were open where each loop's body began
+        self.needs: dict[tuple[str, str], None] = {}  # what the code needs in a section of its file, once each
         self.temporaries = 0
         self.released = False  # whether the last {cleanup} had anything to release
 
@@ -289,16 +298,13 @@ class Writer:
         sections of a file, with the headers and the other declarations that those lines need; and
         what its definition needs in the sections of its own file, like a helper function."""
         definition = self.emit(core)[0]
-        saved, self.includes, self.uses = (self.includes, self.uses), set(), set()
+        saved, self.includes, self.uses, self.needs = (self.includes, self.uses, self.needs), set(), set(), {}
         sections = {name: self.named(core, name) for name in self.target.sections}
         forward = {"sections": {name: text for name, text in sections.items() if text},
-                   "includes": sorted(self.includes), "uses": sorted(self.uses)}
+                   "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
         self.includes |= saved[0]
         self.uses |= saved[1]
-        needs: dict[str, list[str]] = {}
-        for name, text in self.needs:
-            needs.setdefault(name, []).append(text)
-        return definition, forward, needs
+        return definition, forward, grouped(saved[2])
 
     def named(self, core: Core, name: str) -> str:
         """One of a node's named templates, filled: what the node puts in a section of the file, or
@@ -338,14 +344,19 @@ class Writer:
             return self.type(core.resolve(slot.name)[1], slot.named), 0, ""
         names = [parameter.name for parameter in feature.parameters]
         if slot.name not in names:  # {cleanup}
-            lines = self.cleanup()
+            lines = self.cleanup(*self.loops[-1 if feature.annotation("leaves") is not None else 0])
             self.released = bool(lines)
             return slot.separator.join(lines), 0, ""
         parameter, value = feature.parameters[names.index(slot.name)], core.values[names.index(slot.name)]
         if not isinstance(value, list):
             if slot.named and isinstance(value, Core):
                 return self.named(value, slot.named), 0, ""
-            return self.value(core, parameter, value, slot)
+            if not parameter.has("loop"):
+                return self.value(core, parameter, value, slot)
+            self.loops.append((len(self.scopes), len(self.statements)))
+            made = self.value(core, parameter, value, slot)
+            self.loops.pop()
+            return made
         scoped, code, texts = parameter.has("scope") or parameter.has("body"), parameter.takes == "code", []
         if scoped:
             self.scopes.append([])
@@ -359,7 +370,7 @@ class Writer:
             texts.append(text)
         if scoped:  # the end of a scope releases its variables, last declared first
             locals = self.scopes.pop()
-            texts += [] if rules.ends(value) else [self.release(local) for local in reversed(locals)]
+            texts += [] if rules.ends(value, True) else [self.release(local) for local in reversed(locals)]
         texts = [text for text in texts if text]
         joined = "".join(slot.separator + text for text in texts) if slot.prefix else slot.separator.join(texts)
         return joined or slot.empty, 0, ""
@@ -424,14 +435,15 @@ class Writer:
             return self.source(inner) if isinstance(inner, Core) else core
         return core
 
-    def cleanup(self) -> list[str]:
-        """The lines that release every reference the function has at this point: this statement's
+    def cleanup(self, scopes: int, statements: int) -> list[str]:
+        """The lines that release the references the function has at this point: this statement's
         own temporaries, which then aren't released after it, those of the statements around it,
-        and the variables of every open scope, last declared first."""
+        and the variables of the open scopes, last declared first. A feature that leaves a loop's
+        body releases only what the body has: the scopes and statements opened after that many."""
         own = self.statements[-1][1]
-        lines = own + [line for _, after in reversed(self.statements[:-1]) for line in after]
+        lines = own + [line for _, after in reversed(self.statements[statements:-1]) for line in after]
         del own[:]
-        return lines + [self.release(local) for scope in reversed(self.scopes) for local in reversed(scope)]
+        return lines + [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)]
 
     def release(self, local: Local) -> str:
         return self.type_template(self.types[local.type], "release", self.local(local))
@@ -460,6 +472,9 @@ class Writer:
     def local(self, local: Local) -> str:
         """A variable's name in the target: its own, or its own and a number when the declaration
         already has that name or the name is reserved in the target."""
+        if local.module is not None:  # a module's variable has its module in its name, like a function
+            self.uses.add((local.module, local.text, 0))
+            return self.target.symbol(local.module, local.text)
         if not local.emitted:
             count = self.counts[local.text] = self.counts.get(local.text, 0) + 1
             reserved = (local.text in self.target.identifiers

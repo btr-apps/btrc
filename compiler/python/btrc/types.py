@@ -92,6 +92,7 @@ class Checker:
         self.in_body = False  # whether the @body has begun: a variable declared before it is a parameter
         self.result: str | None = None  # the return type of this declaration's function
         self.declared: Word | None = None  # that function's name
+        self.loops = 0  # how many loops' bodies the code being checked is inside
         self.expansions = 0  # how many shorthands this declaration has expanded so far
 
     def declaration(self, tree: list) -> Core:
@@ -266,6 +267,8 @@ class Checker:
         if target.feature.annotation("assignable") is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
         for value in target.values:
+            if isinstance(value, Local) and value.constant:
+                raise CheckError(target.word, "E0108", f"'{value.text}' is a constant, so it can't be assigned")
             if isinstance(value, Local) and value.borrowed and self.types[value.type].reference_counted:
                 raise CheckError(target.word, "E0108", f"'{value.text}' borrows its object from the caller, so it "
                                                        f"can't be assigned; copy it into a variable first")
@@ -404,6 +407,8 @@ class Checker:
         on it, expands a shorthand, declares what a core feature declares, and checks the code in
         its parameters, in the pattern's order."""
         feature, types, core.loose = core.feature, self.types, None
+        if feature.annotation("leaves") is not None and not self.loops:
+            raise CheckError(core.word, "E0117", f"'{feature.label}' is only for the body of a loop")
         if core.converted:
             self.convert(core)
         self.propagate(core)
@@ -433,19 +438,38 @@ class Checker:
             elif parameter.has("declares") and parameter.takes == "Variable":
                 if types[type].void:
                     raise CheckError(value, "E0103", f"'{value.text}' can't be {type}, which has no values")
-                core.values[index] = self.table.declare(value, type, not self.in_body)
+                made = core.values[index] = self.table.declare(value, type, not self.in_body)
+                made.constant = parameter.has("constant")
+                if feature.kind == self.language.top:  # a variable of the module
+                    made.module = self.table.module
+                    for each in core.values:
+                        if isinstance(each, Core):
+                            self.constant(each)
             elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
                 value.text = str(ord(unescape(value.text)))
             elif isinstance(value, tuple):  # code, or an expression that follows code
                 self.in_body = self.in_body or parameter.has("body")
                 if parameter.has("scope"):
                     self.table.open()
+                self.loops += parameter.has("loop")
                 core.values[index] = self.checked(*value)
+                self.loops -= parameter.has("loop")
                 if parameter.has("scope"):
                     self.table.close()
                 if parameter.takes == "value":
                     self.late(core, index)
         return core
+
+    def constant(self, core: Core) -> None:
+        """The value of a module's variable is worked out wherever the variable is read, so it
+        calls nothing and reads only other such variables."""
+        for parameter, value in zip(core.feature.parameters, core.values):
+            if parameter.takes in ("Function", "Field") or (isinstance(value, Local) and value.module is None):
+                raise CheckError(core.word, "E0118", "the value of a module's constant is made of numbers, operators "
+                                                     "and other constants")
+            for each in value if isinstance(value, list) else [value]:
+                if isinstance(each, Core):
+                    self.constant(each)
 
     def propagate(self, core: Core) -> None:
         """Infers the deferred types that depend on this overload's type parameters, now that those

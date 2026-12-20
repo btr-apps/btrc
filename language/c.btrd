@@ -117,6 +117,10 @@ core typeParameter;
 @emit("{type} {name}", name = "{name}")
 core parameter;
 
+// A module's constant is a macro, so that C takes it wherever it takes a number.
+@emit("", declarations = "#define {name} (({type}){value})")
+core constant;
+
 // Classes. An object is a struct on the heap that starts with its reference count. `types`,
 // `layouts` and `declarations` are what a class puts in those sections of a file; `type` is how the
 // class is written where a type goes; the rest allocate, retain, release and destroy its objects.
@@ -173,6 +177,9 @@ core declare;
 @emit("{T} {name} = {value};")
 core declareInferred;
 
+@emit("const {type} {name} = {value};")
+core declareConstant;
+
 @emit("{{\n\t{statements:\n}\n}}")
 core block;
 
@@ -187,6 +194,18 @@ core ifElse;
 
 @emit("while ({condition}) {body}")
 core whileLoop;
+
+@emit("do {body} while ({condition});")
+core doWhile;
+
+@emit("for (; {condition}; {step}) {body}")
+core forStep;
+
+@emit("break;", cleanup = "{cleanup:\n}\nbreak;")
+core break;
+
+@emit("continue;", cleanup = "{cleanup:\n}\ncontinue;")
+core continue;
 
 // `cleanup` is written instead where the function still has references to release: {cleanup} is those
 // releases.
@@ -346,6 +365,9 @@ core and;
 
 @emit("{a} || {b}")
 core or;
+
+@emit("{condition} ? {then} : {otherwise}")
+core conditional;
 
 @emit("{left} = {value}")
 core assign;

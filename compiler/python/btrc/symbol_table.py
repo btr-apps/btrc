@@ -53,12 +53,14 @@ class CheckError(Exception):
 
 
 class Local:
-    """A local variable. `borrowed` is whether it is a parameter: a parameter's object belongs to
-    the caller. `emitted` is its name in the target, once the code generator picks one."""
-    __slots__ = ("text", "type", "borrowed", "emitted")
+    """A variable. `borrowed` is whether it is a parameter: a parameter's object belongs to the
+    caller. `emitted` is its name in the target, once the code generator picks one. `constant` is
+    whether no code can assign to it, and `module` the module of a variable that a module declares."""
+    __slots__ = ("text", "type", "borrowed", "emitted", "constant", "module")
 
-    def __init__(self, text: str, type: str, borrowed: bool):
+    def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None):
         self.text, self.type, self.borrowed, self.emitted = text, type, borrowed, ""
+        self.constant, self.module = constant, module
 
 
 class UserType(Type):
@@ -95,6 +97,9 @@ class SymbolTable:
         self.module: str = job["module"]
         self.owner: str | None = job["owner"]  # the type this declaration is a member of, if it is one
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
+        # Each variable of a module that is named here: its Local, made from its module and its type.
+        self.variables = {name: Local(name, found["type"], True, True, found["module"])
+                          for name, found in job["variables"].items()}
         self.types: dict[str, Type] = {**language.types, **{name: UserType(name, shape)
                                                             for name, shape in job["types"].items()}}
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
@@ -124,6 +129,8 @@ class SymbolTable:
         for scope in reversed(self.scopes):
             if (word.text, word.expansion.number) in scope:
                 return scope[word.text, word.expansion.number]
+        if word.text in self.variables:
+            return self.variables[word.text]
         a_type = word.text in self.type_names
         raise CheckError(word, "E0101", f"'{word.text}' is a type, not a variable" if a_type
                          else f"unknown name '{word.text}'", False)
@@ -217,7 +224,7 @@ def interface(language: Language, node: list, found: dict, exported: bool = Fals
         category = [each[2] for other, each in parameters if other.kind == "OfType" and other.of == parameter.of]
         if parameter.has("declares") and parameter.kind == "Type" and category:
             found["generics"].append([child[2], category[0]])
-        elif parameter.has("declares") and parameter.kind in ("Function", "Type"):
+        elif parameter.has("declares") and (parameter.kind in ("Function", "Type") or feature.kind == language.top):
             found.update(name=child[2], token=child[1], kind=parameter.kind, exported=exported, feature=feature.name,
                          result=written.get(parameter.of, parameter.of),
                          categories=[feature.generics.get(parameter.of)],
