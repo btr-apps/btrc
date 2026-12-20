@@ -73,7 +73,7 @@ class Native(Case):
         later = "i64 later<T>(T n) {\n\treturn ticks();\n}\n\n"
         for expected, before, lines in (
                 ("2:16: " + NO_CODE.format("ticks"), "", ["Console.print(ticks());"]),
-                ("2:16: " + NO_CODE.format("Clock.now"), "", ["Console.print(Clock.now());"]),
+                ("2:22: " + NO_CODE.format("Clock.now"), "", ["Console.print(Clock.now());"]),
                 # In a generic function it is reported once, however many types the function is used with.
                 ("2:9: " + NO_CODE.format("ticks"), later, ["i32 a = 1;", "i64 b = 2;", "Console.print(later(a) + later(b));"])):
             result = self.gallery(*lines, before=before, Clock=CLOCK).build()

@@ -232,6 +232,10 @@ class Checker(Flow):
                     if parameter.has("memberOf"):
                         function = self.member(core, parameter, value)
                     core.values[index] = function if feature.body is None else value
+                    target = self.language.target  # only a function that the target supplies has `names`
+                    if "names" in function and feature.body is None and target.supplied(function) is None:
+                        raise CheckError(value, "E0124", f"{target.name} has no code for '{function['name']}', "
+                                                         f"which only the target can supply")
                     core.generics = {**feature.generics, **function.get("generics", {})}
                     for each in [*function["parameters"], function["result"]]:
                         self.known(core, each, value)

@@ -94,12 +94,12 @@ class Writer:
         """A node's code, its precedence, and its operator."""
         if core.values is None:  # a member that is checked by itself: its code is generated with it
             return "", 0, ""
-        values = dict(zip((each.takes for each in core.feature.parameters), core.values))
-        function = values.get("Function")
-        if isinstance(function, dict) and "names" in function:
+        called = self.target.calls.get(core.feature.name)
+        if called and "names" in core.values[called[0]]:
             # Only a function that the target supplies has the names of its parameters in its
             # signature. A call of one is written as a node of its own: the function's template.
-            made = Core(self.target.supplied(function), list(values["Arguments"]), core.word)
+            function = core.values[called[0]]
+            made = Core(self.target.supplied(function), list(core.values[called[1]]), core.word)
             made.types = {name.lstrip("$"): core.resolve(name)[1] for name in function["generics"]}
             core, made.type = made, core.type
         emit = self.target.emit(core, self.types)

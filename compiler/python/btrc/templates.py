@@ -156,6 +156,10 @@ class Target:
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
         cores = {feature.name: feature for feature in language.features
                  if feature.body is None and feature.kind != TYPE and not feature.error}
+        # Each core feature that calls a function: where the function and its arguments are among its parameters.
+        self.calls = {name: (kinds.index("Function"), kinds.index("Arguments")) for name, kinds in (
+            (name, [each.takes for each in feature.parameters]) for name, feature in cores.items())
+            if "Arguments" in kinds}
         types, self.natives = file.templates["type"], file.templates["native"]
         self.supplies: dict[str, tuple] = {}  # each function that it supplies: its signature and its feature
         for declared, templates in (({**language.types, **language.generic}, types), (cores, file.templates["core"])):
