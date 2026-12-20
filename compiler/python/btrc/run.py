@@ -242,9 +242,14 @@ class Run:
                     wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
                                  f"{self.display(path)}")
                 modules[path], names[name], owner[path] = name, path, index
+        inside: dict[str, list[str]] = {}  # for each module that has modules inside it: their names
+        for name in names:
+            outer, _, last = name.rpartition(".")
+            if outer in names:
+                inside.setdefault(names[outer], []).append(last)
         # For each package, the modules that each of its own imports unasked: those of the preludes it depends on.
         preludes = [[path for path, _ in package["modules"]] * package["prelude"] for package in packages]
-        return {"modules": modules, "names": names, "owner": owner, "uses": uses,
+        return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
                 "packages": [package["name"] for package in packages],
                 "native": [package["native"] for package in packages],
@@ -274,7 +279,8 @@ class Run:
                 visible.append(other)
             else:
                 missing.append([line, column, name])
-        return {"visible": [other for other in dict.fromkeys(visible) if other != path], "unknown": missing}
+        return {"visible": [other for other in dict.fromkeys(visible) if other != path], "unknown": missing,
+                "inside": table["inside"].get(path, [])}
 
     def healthy(self, path: str):
         [scope] = yield [("scope", path)]

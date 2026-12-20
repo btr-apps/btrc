@@ -132,6 +132,10 @@ class Target:
         self.flags = [text for each in declaration.all("flags") for text in each.texts()]
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
         self.separator, self.probe = declaration.only("separator").text(), declaration.only("probe").text()
+        # Two names joined by the separator must read one way, so no name has it or ends with a start of it.
+        self.endings = [self.separator[:size] for size in range(1, len(self.separator))]
+        self.unwritable = re.compile("|".join([re.escape(self.separator), *(
+            re.escape(each) + r"(?!\w)" for each in self.endings)]), re.ASCII)
         self.binary: dict[str, tuple] = {}  # operator -> (precedence, family, right-associative, associative)
         for each in declaration.all("binary"):
             words = each.words()
@@ -170,6 +174,10 @@ class Target:
                                                                       for name in self.sections if name in emit.named]
         self.emits = {name: self.templates(cores[name], written) for name, written in file.templates["core"].items()}
         self.generic = {name: self.templates(type, types[name], OF_TYPE) for name, type in language.generic.items()}
+
+    def reserves(self, name: str) -> bool:
+        """Whether a name is one of the target's reserved names, which it can't use as it is."""
+        return any(each.fullmatch(name) for each in self.reserved)
 
     def supplied(self, function: dict) -> Feature | None:
         """A function that the target supplies, as a feature: its parameters are the function's,

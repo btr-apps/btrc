@@ -50,11 +50,15 @@ def parse(job: dict) -> bytes:
     except ParseError:
         offset = tokens.starts[parser.furthest.token]
         return encode({"diagnostics": [[*location(source, offset), "E0001", parser.furthest.message(tokens)]]})
-    separator, diagnostics = loaded.target.separator, []
-    for index in range(len(tokens.kinds)) if separator in source else []:
-        if tokens.kinds[index] == NAME and separator in tokens.text(index):
-            where = location(source, tokens.starts[index])
-            diagnostics.append([*where, "E0001", f"a name can't contain `{separator}`"])
+    target, diagnostics, index, last = loaded.target, [], 0, None
+    for each in target.unwritable.finditer(source):  # rare, so only these look for the token they are in
+        while tokens.starts[index + 1] <= each.start():
+            index += 1
+        if tokens.kinds[index] == NAME and each.start() < tokens.ends[index] and index != last:
+            ends = "".join(f" or end with `{each}`" for each in target.endings)
+            diagnostics.append([*location(source, tokens.starts[index]), "E0001",
+                                f"a name can't contain `{target.separator}`{ends}"])
+            last = index
     file = Declarations(loaded, source, tokens, diagnostics)
     for base, whole in found:
         members: list = []

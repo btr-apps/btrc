@@ -183,6 +183,8 @@ class Writer:
                                                                     for name in value.get("generics", {})]
             self.uses.add((value["module"], value["name"], value["n"], *types))
             return self.target.symbol(value["module"], value["name"], types), 0, ""
+        if parameter.takes == "Field":  # a field with a reserved name has the separator after it
+            return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
         if not isinstance(value, Core):
             return value.text, 0, ""
         text, precedence, operator = self.emit(value)
@@ -279,7 +281,6 @@ class Writer:
             return self.target.symbol(local.module, local.text)
         if not local.emitted:
             count = self.counts[local.text] = self.counts.get(local.text, 0) + 1
-            reserved = (local.text in self.target.identifiers
-                        or any(each.fullmatch(local.text) for each in self.target.reserved))
+            reserved = local.text in self.target.identifiers or self.target.reserves(local.text)
             local.emitted = local.text if count == 1 and not reserved else f"{local.text}{self.target.separator}{count}"
         return local.emitted

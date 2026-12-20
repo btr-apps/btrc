@@ -232,7 +232,7 @@ class Numbers(Case):
                                 "Console.print(f32(wide));", "Console.print(f32(0.5 + x - x));",
                                 "Console.print(i64(u32(4000000000)));", "i32 minus = -1;", "Console.print(u64(minus));")
         # What narrowing from a floating-point number needs in C is written once in the file.
-        self.assertEqual(workspace.c("Hello.Program").count("static inline int32_t btrc__to__int32_t(double value) {"), 1)
+        self.assertEqual(workspace.c("Hello.Program").count("static inline int32_t btrc__to__int32_t__(double value) {"), 1)
         self.reports("Program.btrc:4:10: error E0106: no 'i32' takes (bool)", "i32 a = i32(true);")
         self.reports("Program.btrc:4:10: error E0106: no 'i32' takes (a number, a number)", "i32 a = i32(1, 2);")
         self.reports("Program.btrc:5:11: error E0106: no 'bool' takes (i32)", "i32 a = 1;", "bool b = bool(a);")
@@ -622,7 +622,7 @@ class Classes(Case):
                                 "Counter c = a.value() > 0 ? a : b;", "Counter d = a.value() > 5 ? a : Counter(9);",
                                 "Console.print(c.value() + d.value());", before=COUNTERS, corpus="Objects")
         # The conditional retains the one that a variable has already, and the new one has its one reference.
-        self.assertIn(" ? Objects__Counters__Counter__retain(a) : Objects__Counters__Counter__Counter(9);\n",
+        self.assertIn(" ? Objects__Counters__Counter__retain__(a) : Objects__Counters__Counter__Counter(9);\n",
                       workspace.c("Objects.Program"))
 
     def test_an_error_in_a_class_says_where_and_what(self):
@@ -654,7 +654,7 @@ class Errors(Case):
         self.reports("Program.btrc:4:10: error E0001: '5u' isn't a number", "u32 x = 5u;")
         self.reports("Program.btrc:4:9: error E0001: a character is one character in single quotes, like 'a'",
                      "u8 x = 'ab';")
-        self.reports("Program.btrc:4:6: error E0001: a name can't contain `__`", "i32 a__b = 1;")
+        self.reports("Program.btrc:4:6: error E0001: a name can't contain `__` or end with `_`", "i32 a__b = 1;")
         self.reports("Program.btrc:1:16: error E0001: expected '{', found ';'", "Console.print(cube(2));",
                      before="i32 cube(i32 x);\n\n")
         self.reports("Program.btrc:1:1: error E0001: expected a declaration, found 'static'", "Console.print(f());",

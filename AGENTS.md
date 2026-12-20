@@ -63,7 +63,9 @@ A package is a folder with a package.btrd and `.btrc` files, like `tests/corpus/
 is a module. Its package.btrd names the package, and then each package it depends on with the
 folder that one is in, as `tests/corpus/Gallery` does. A module imports from its own package and
 from the packages its package depends on. A folder inside a package with a package.btrd of its
-own is another package. A build reads the package's modules and the modules those import.
+own is another package. A build reads the package's modules and the modules those import. A
+module is named by its package, its folders and its file, and each of those is a name of the
+language. A module can't declare the name of a module inside it.
 A package with `@prelude`, as `tests/corpus/Core` has, needs no `import`: every module of a
 package that depends on it has imported all of its modules.
 
@@ -126,6 +128,12 @@ runtime package is btrc.
    does.
 3. `supplied` in `limits.toml` counts these functions. Raising it is the owner's call.
 4. Test it through the class that uses it, in `tests/test_native.py`.
+
+### Make up a name in a template
+
+A name that a template makes up ends with the target's separator, as `{name}__release__` and
+`btrc__allocate__` do in `language/c.btrd`. No name of a program can end that way, so the name
+is never one that a program declared.
 
 ### Add a target
 

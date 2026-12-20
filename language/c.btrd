@@ -146,15 +146,15 @@ core constant;
 // class is written where a type goes; the rest allocate, retain, release and destroy its objects.
 // `keep` and `drop` are the functions that retain and release one.
 
-@emit("{name} *{name}__new(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\tmade->references__ = 1;\n\t{members.start:\n}\n\treturn made;\n}}\n\n{name} *{name}__retain({name} *object) {{\n\tif (object != NULL) {{\n\t\tobject->references__ = object->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release({name} *object) {{\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\t{members.ending:\n}\n\t{members.last:\n}\n\tfree(object);\n}}\n\n{name} *{name}__store({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{name}__release(old);\n\treturn object;\n}}",
+@emit("{name} *{name}__new__(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\tmade->references__ = 1;\n\t{members.start:\n}\n\treturn made;\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\tobject->references__ = object->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\t{members.ending:\n}\n\t{members.last:\n}\n\tfree(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{name}__release__(old);\n\treturn object;\n}}",
 	types = "typedef struct {name} {name};",
 	layouts = "struct {name} {{\n\tint64_t references__;\n\t{members:\n}\n}};",
-	declarations = "{name} *{name}__new(void);\n{name} *{name}__retain({name} *object);\nvoid {name}__release({name} *object);\n{name} *{name}__store({name} **target, {name} *object);",
-	type = "{name} *", new = "{name}__new", destroy = "{name}__destroy", store = "{name}__store", drop = "{name}__release",
-	keep = "{name}__retain",
-	retain = "{name}__retain({value})", release = "{name}__release({value});",
-	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store(&temporary__{n}, {value})",
-	releaseTemporary = "{name}__store(&temporary__{n}, NULL);")
+	declarations = "{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
+	type = "{name} *", new = "{name}__new__", destroy = "{name}__destroy__", store = "{name}__store__", drop = "{name}__release__",
+	keep = "{name}__retain__",
+	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
+	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
+	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);")
 @include("stdint.h", "stdlib.h")
 core class;
 
@@ -178,7 +178,7 @@ core uninitializedField;
 @emit("{type} {name};")
 core uninitializedField;
 
-@emit("static void {name}__set({O} {self}{parameters+:, }) {{\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set(made{parameters.name+:, });\n\treturn made;\n}}",
+@emit("static void {name}__set__({O} {self}{parameters+:, }) {{\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\treturn made;\n}}",
 	declarations = "{O} {name}({parameters:, |void});")
 core constructor;
 
@@ -276,8 +276,8 @@ core narrow;
 // is checked first. The lowest and highest value are compared as floating-point numbers: the
 // highest of a 64-bit type rounds up to the first number past it, which is the right limit.
 @when(From, floating) @when(To, integer)
-@emit("btrc__to__{To}({value})",
-	helpers = "static inline {To} btrc__to__{To}(double value) {{\n\tif (value != value) {{\n\t\treturn 0;\n\t}}\n\tif (value <= (double){To.min}) {{\n\t\treturn {To.min};\n\t}}\n\tif (value >= (double){To.max}) {{\n\t\treturn {To.max};\n\t}}\n\treturn ({To})value;\n}}")
+@emit("btrc__to__{To}__({value})",
+	helpers = "static inline {To} btrc__to__{To}__(double value) {{\n\tif (value != value) {{\n\t\treturn 0;\n\t}}\n\tif (value <= (double){To.min}) {{\n\t\treturn {To.min};\n\t}}\n\tif (value >= (double){To.max}) {{\n\t\treturn {To.max};\n\t}}\n\treturn ({To})value;\n}}")
 core narrow;
 
 @when(T, object, address) @emit("NULL") @include("stddef.h")
@@ -340,8 +340,8 @@ core print;
 
 // A floating-point number is printed with the fewest digits that read back as the same number.
 @when(T, floating)
-@emit("btrc__print__{T}({value})",
-	helpers = "static inline void btrc__print__{T}({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tputs(value != value ? \"nan\" : text);\n}}")
+@emit("btrc__print__{T}__({value})",
+	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tputs(value != value ? \"nan\" : text);\n}}")
 @include("stdio.h", "stdlib.h")
 core print;
 
@@ -448,8 +448,8 @@ core assign;
 
 // Memory for `count` values, with every bit zero. The program stops when there is none left, as
 // it does when there is none for a new object.
-@emit("btrc__allocate({count}, sizeof({T}))",
-	helpers = "static inline void *btrc__allocate(int64_t slots, size_t size) {{\n\tvoid *memory = calloc(slots > 0 ? (size_t)slots : 1, size);\n\tif (memory == NULL) {{\n\t\tabort();\n\t}}\n\treturn memory;\n}}")
+@emit("btrc__allocate__({count}, sizeof({T}))",
+	helpers = "static inline void *btrc__allocate__(int64_t slots, size_t size) {{\n\tvoid *memory = calloc(slots > 0 ? (size_t)slots : 1, size);\n\tif (memory == NULL) {{\n\t\tabort();\n\t}}\n\treturn memory;\n}}")
 @include("stdint.h", "stdlib.h")
 native Library.Core.Memory.Memory.allocateZeroed;
 

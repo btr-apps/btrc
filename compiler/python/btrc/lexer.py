@@ -1,6 +1,7 @@
 """Source text to tokens.
 
 A token is a name, a number, a string in double quotes, a character in single quotes or a symbol.
+A name is a letter of ASCII or `_`, and then any number of those and digits.
 A number is decimal, with an optional fraction and exponent, or a whole number in hexadecimal
 (`0xFF`), binary (`0b101`) or octal (`0o17`). No letter or digit follows it, so `017` and `5u` are
 errors and not two tokens. The symbols are data: a language's symbols are the
@@ -15,6 +16,7 @@ import re
 NAME, NUMBER, STRING, CHARACTER, SYMBOL, END = range(6)
 ALONE = "()[]{},;"  # each of these is a symbol of its own in every language, so brackets always pair up
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+NAMED = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 NUMBERS = r"0[xX][0-9A-Fa-f]+|0[bB][01]+|0[oO][0-7]+|(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _scanners: dict[tuple[str, ...], re.Pattern] = {}
 
@@ -54,8 +56,9 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
         # A symbol that ends in a letter, as `@native` does, is a whole word.
         alternatives = "|".join(re.escape(symbol) + r"(?!\w)" * (symbol[-1].isalnum() or symbol[-1] == "_")
                                 for symbol in longest_first)
-        scanner = re.compile(r'(\s+|//[^\n]*)|([A-Za-z_]\w*)|((?:' + NUMBERS + r')(?!\w))|("(?:[^"\\\n]|\\.)*")'
-                             r"|('(?:[ -&(-\[\]-~]|\\[ -~])')|(" + alternatives + ")")
+        quoted = r'|("(?:[^"\\\n]|\\.)*")' r"|('(?:[ -&(-\[\]-~]|\\[ -~])')"
+        scanner = re.compile(r"(\s+|//[^\n]*)|(" + NAMED.pattern + r")|((?:" + NUMBERS + r")(?!\w))" + quoted
+                             + "|(" + alternatives + ")", re.ASCII)
         _scanners[symbols] = scanner
     tokens, offset = Tokens(source), 0
     while offset < len(source):

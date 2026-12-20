@@ -49,8 +49,8 @@ class Native(Case):
         # A template can put a helper function in the file, and name the headers it needs.
         storage = workspace.c("Library.Core.Storage", instances=True)
         self.assertIn("#include <stdlib.h>\n", storage)
-        self.assertIn("static inline void *btrc__allocate(int64_t slots, size_t size) {\n", storage)
-        self.assertIn("btrc__allocate(capacity, sizeof(int64_t))", storage)
+        self.assertIn("static inline void *btrc__allocate__(int64_t slots, size_t size) {\n", storage)
+        self.assertIn("btrc__allocate__(capacity, sizeof(int64_t))", storage)
         # The function has no code of its own, and no declaration.
         self.assertNotIn("allocateZeroed", storage + vector + workspace.c("Library.Core.Memory"))
 
@@ -63,11 +63,11 @@ class Native(Case):
                                 corpus="Gallery")
         # What a call is has a reference of its own, so the template that reads an object retains it.
         vector = workspace.c("Library.Core.Vector", instances=True)
-        self.assertIn("\treturn Gallery__Program__Note__retain(self->storage->start[index]);\n", vector)
-        self.assertIn("Gallery__Program__Note__store(&self->storage->start[index], Gallery__Program__Note__retain(", vector)
+        self.assertIn("\treturn Gallery__Program__Note__retain__(self->storage->start[index]);\n", vector)
+        self.assertIn("Gallery__Program__Note__store__(&self->storage->start[index], Gallery__Program__Note__retain__(", vector)
         # The helper that releases every object is written once for each type.
         storage = workspace.c("Library.Core.Storage", instances=True)
-        self.assertEqual(storage.count("static inline void btrc__destroy__Gallery__Program__Note__release("), 1)
+        self.assertEqual(storage.count("static inline void btrc__destroy__Gallery__Program__Note__release__("), 1)
 
     def test_a_target_with_no_code_for_a_function_refuses_the_program_that_calls_it(self):
         later = "i64 later<T>(T n) {\n\treturn ticks();\n}\n\n"

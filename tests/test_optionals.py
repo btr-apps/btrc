@@ -53,7 +53,7 @@ class Optionals(Case):
                                 before=COUNTERS, corpus="Objects")
         c = workspace.c("Objects.Program")
         self.assertIn("\tObjects__Counters__Counter * b = NULL;\n", c)
-        self.assertIn("\tObjects__Counters__Counter__store(&a, NULL);\n", c)
+        self.assertIn("\tObjects__Counters__Counter__store__(&a, NULL);\n", c)
         self.assertNotIn("Optional", c)
 
     def test_an_optional_field_is_released_with_its_object(self):
@@ -219,9 +219,9 @@ class Optionals(Case):
                                 "Console.print((slot.item || spare).value());", before=COUNTERS + self.SLOT + find,
                                 corpus="Objects")
         self.assertIn("\tObjects__Counters__Counter * value__1 = NULL;\n\tObjects__Counters__Counter * kept = ("
-                      "Objects__Counters__Counter__store(&value__1, Objects__Program__find(true)), value__1 != NULL ? "
-                      "Objects__Counters__Counter__retain(value__1) : Objects__Counters__Counter__retain(spare));\n"
-                      "\tObjects__Counters__Counter__store(&value__1, NULL);\n", workspace.c("Objects.Program"))
+                      "Objects__Counters__Counter__store__(&value__1, Objects__Program__find(true)), value__1 != NULL ? "
+                      "Objects__Counters__Counter__retain__(value__1) : Objects__Counters__Counter__retain__(spare));\n"
+                      "\tObjects__Counters__Counter__store__(&value__1, NULL);\n", workspace.c("Objects.Program"))
 
     def test_a_field_read_through_an_optional_is_an_optional(self):
         # Where there is no node, no field is read: `head.next.next.value` stops at the missing one.

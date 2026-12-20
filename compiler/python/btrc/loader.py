@@ -424,7 +424,7 @@ def package(source: str, file: str, meta: Meta) -> dict:
                             f"package it uses")
     for each in declared:
         meta.check(each.annotations, each.keyword)
-    return {"name": declared[0].name, "prelude": bool(declared[0].all("prelude")),
+    return {"name": declared[0].name, "where": declared[0].where, "prelude": bool(declared[0].all("prelude")),
             "native": bool(declared[0].all("native")),
             "uses": [[each.name, each.only("path").text(), each.where] for each in declared[1:]]}
 

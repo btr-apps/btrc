@@ -51,7 +51,7 @@ class GenericClasses(Case):
         # module's instances are in one file, and each is there once.
         c = workspace.c("Hello.Program", instances=True)
         for name in ("Hello__Program__Box__1__i64__0", "Hello__Program__Box__1__bool__0", "Hello__Program__Box__1__f64__0"):
-            self.assertEqual(c.count(f"{name} *{name}__new(void) {{\n"), 1)
+            self.assertEqual(c.count(f"{name} *{name}__new__(void) {{\n"), 1)
         self.assertIn("struct Hello__Program__Box__1__f64__0 {\n\tint64_t references__;\n\tdouble value;\n"
                       "\tint32_t reads;\n};\n", c)
         self.assertIn("int64_t Hello__Program__Box__get__1__i64__0(Hello__Program__Box__1__i64__0 * self) {\n", c)
@@ -137,8 +137,8 @@ class GenericClasses(Case):
         workspace = self.prints(["12", "true"], "Box<i64> box = Box(5);", "Box<bool> flag = Box(true);",
                                 "Console.print(box.get() + seven().get());", "Console.print(flag.get());",
                                 before="import Hello.Boxes;\n\n", Boxes=BOXES)
-        self.assertEqual(workspace.c("Hello.Boxes", instances=True).count("__new(void) {\n"), 2)
-        self.assertNotIn("__new(void) {\n", workspace.c("Hello.Program") + workspace.c("Hello.Boxes"))
+        self.assertEqual(workspace.c("Hello.Boxes", instances=True).count("__new__(void) {\n"), 2)
+        self.assertNotIn("__new__(void) {\n", workspace.c("Hello.Program") + workspace.c("Hello.Boxes"))
         # An edit of a member's body checks that member again, and its instances. The class and its
         # other members aren't checked again, and only the instances are compiled.
         workspace.edit("Boxes.btrc", "return self.value;", "T held = self.value;\n\t\treturn held;")

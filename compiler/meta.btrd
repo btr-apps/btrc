@@ -370,12 +370,15 @@ annotation flags;
 
 /// The target's reserved names, each a regular expression that must match a whole name. A variable
 /// with a reserved name is emitted with a number after it. So is one with the name of any
-/// identifier the target's own templates use, which needs no listing here.
+/// identifier the target's own templates use, which needs no listing here. A field with a
+/// reserved name is emitted with the separator after it.
 @on(target) @takes(1, any)
 annotation reserved;
 
 /// What joins the parts of a name the compiler emits: a module's parts and a function's name, or
-/// a variable's name and the number that makes it unique. No name in a program can contain it.
+/// a variable's name and the number that makes it unique. No name in a program, and no name of a
+/// package or a module, can contain it or end with a start of it, so two joined names always read
+/// one way. A name that a template makes up ends with it, and so is no name of a program.
 @on(target) @takes(1)
 annotation separator;
 

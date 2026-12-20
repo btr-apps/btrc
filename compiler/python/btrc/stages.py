@@ -40,7 +40,7 @@ import os
 
 from . import jobs, loader, reader
 from .build import ENGINE
-from .lexer import lex, location
+from .lexer import NAMED, lex, location
 from .loader import TYPE_NAME, split
 from .queries import Start, Untracked
 from .run import BuildError, Run, describe
@@ -162,12 +162,29 @@ class Stages(Run):
         # A folder inside the package that has a package file of its own is another package.
         inner = tuple(os.path.dirname(path) + os.sep for path in files if path.endswith(os.sep + DECLARED)
                       and path != declared)
-        name = found["name"]
-        modules = [[path, ".".join([name, *os.path.splitext(os.path.relpath(path, root))[0].split(os.sep)])]
-                   for path in files if path.endswith(self.suffix) and not path.startswith(inner)]
+        name, modules = found["name"], []
+        wrong = self.unnamed(name.split("."))
+        if wrong is not None:
+            result["diagnostics"].append(["", 0, 0, "E0004", f"{found['where']}: a package is named with names of the "
+                                                               f"language, and '{wrong}' isn't one"])
+            return result
+        for path in files:  # a module is named by its package, its folders and its file
+            if path.endswith(self.suffix) and not path.startswith(inner):
+                parts = os.path.splitext(os.path.relpath(path, root))[0].split(os.sep)
+                wrong = self.unnamed(parts)
+                if wrong is None:
+                    modules.append([path, ".".join([name, *parts])])
+                else:  # and a file that can't name one is no module
+                    result["diagnostics"].append([self.display(path), 0, 0, "E0004", "a module is named with names "
+                                                  f"of the language, and '{wrong}' isn't one"])
         uses = [[other, os.path.realpath(os.path.join(root, path)), where] for other, path, where in found["uses"]]
         result.update(name=name, prelude=found["prelude"], native=found["native"], modules=modules, uses=uses)
         return result
+
+    def unnamed(self, parts: list[str]) -> str | None:
+        """The first of these that isn't a name that a program can write and the target can use."""
+        return next((part for part in parts if not NAMED.fullmatch(part) or part in self.language.keywords
+                     or self.target.unwritable.search(part)), None)
 
     def declarations(self, path: str):
         """A module's declarations in order, each as [label, n, whether it is the entry point]."""
@@ -440,10 +457,14 @@ class Stages(Run):
             for token, code, message in each["diagnostics"] if each else []:
                 if code:  # an error without a code is reported by the declaration it is about
                     errors.append([first + (table[token] if table else token), code, message])
-            if declaration["n"] and declaration["interface"]["name"] is not None:
+            name, again = declaration["interface"]["name"], None
+            if declaration["n"] and name is not None:
+                again = f"'{declaration['label']}' is already declared in {module}"
+            elif not declaration["owner"] and name in scope["inside"]:
+                again = f"'{name}' is already declared: {module}.{name} is a module"
+            if again:
                 token = declaration["interface"]["token"]
-                errors.append([first + (table[token] if table else token), "E0111",
-                               f"'{declaration['label']}' is already declared in {module}"])
+                errors.append([first + (table[token] if table else token), "E0111", again])
             entries += declaration["entry"]
             if declaration["entry"] and entries > 1:
                 errors.append([first, "E0113", f"a program has one {self.entry}, and this is one more"])
