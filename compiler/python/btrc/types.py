@@ -359,6 +359,8 @@ class Checker(Flow):
         for index in feature.order:
             parameter, value = feature.parameters[index], core.values[index]
             type = core.resolve(parameter.of)[1] if parameter.has("declares") else None
+            if type is not None and parameter.takes in ("Variable", "Field") and types[type].void:
+                raise CheckError(value, "E0103", f"'{value.text}' can't be {types[type].word}, which has no values")
             if parameter.has("declares") and parameter.takes == "Function":
                 self.declared, core.values[index] = value, self.table.own
                 self.result = None if constructor or type is None or types[type].void else type
@@ -369,8 +371,6 @@ class Checker(Flow):
                 if not any(each.takes == "OfType" for each in feature.parameters):
                     self.owner = core.types[parameter.of] = f"{self.table.module}.{value.text}"
             elif parameter.has("declares") and parameter.takes == "Variable":
-                if types[type].void:
-                    raise CheckError(value, "E0103", f"'{value.text}' can't be {types[type].word}, which has no values")
                 made = core.values[index] = self.table.declare(value, type, not self.in_body)
                 made.constant = parameter.has("constant")
                 if feature.kind == self.language.top:  # a variable of the module

@@ -869,6 +869,19 @@ class Errors(Case):
                      before="void f() {\n}\n\n")
         self.reports("Program.btrc:4:27: error E0106: no '+=' takes (i32, bool)", "for (i32 i = 0; i < 3; i += true) {", "}")
 
+    def test_nothing_has_the_type_void(self):
+        quiet = "void quiet() {\n}\n\n"
+        for expected, lines, before in (
+                ("5:7: error E0103: 'x' can't be void, which has no values", ["void x = quiet();"], quiet),
+                ("5:6: error E0103: 'x' can't be void, which has no values", ["var x = quiet();"], quiet),
+                ("1:12: error E0103: 'x' can't be void, which has no values", ["Console.print(true);"],
+                 "i64 f(void x) {\n\treturn 1;\n}\n\n"),
+                ("2:14: error E0103: 'count' can't be void, which has no values", ["Console.print(true);"],
+                 "class Bad {\n\tpublic void count = quiet();\n}\n\n" + quiet),
+                ("5:10: error E0103: expected i64, found void", ["i64 x = quiet();"], quiet)):
+            with self.subTest(lines + [before]):
+                self.reports(f"Program.btrc:{expected}", *lines, before=before)
+
     def test_numbers(self):
         self.reports("Program.btrc:4:10: error E0105: 3000000000 doesn't fit in i32", "i32 y = 3000000000;")
         self.reports("Program.btrc:4:10: error E0104: can't infer which type this is", "var y = 42;")
