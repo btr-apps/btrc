@@ -108,7 +108,10 @@ class LanguageFiles(Case):
                                ("18: error E0106: no 'pair' takes (a number, bool)", "pair of i32 p = pair(3, true);"),
                                ("10: error E0103: expected i32, found pair of T", "i32 x = pair(3, 4);"),
                                ("16: error E0103: expected pair of i32, found a number", "i32 x = first 3;"),
-                               ("2: error E0102: 'pair of void' is no type: void has no values", "pair of void p = 3;")):
+                               ("2: error E0102: 'pair of void' is no type: void has no values", "pair of void p = 3;"),
+                               # An expression can't have that type either.
+                               ("2: error E0102: 'pair of void' is no type: void has no values",
+                                "pair(Console.print(true), Console.print(true));")):
             workspace.main(line)
             self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:2:{expected}"])
         # A type parameter of a generic type can ask for a category, as a feature's can.

@@ -239,6 +239,8 @@ class Checker(Flow):
             known, result = core.resolve(feature.result)
             if not known:
                 core.pending, core.category = result, self.category(core, result)
+            elif feature.kind == VALUE and result not in self.types:
+                raise CheckError(core.word, "E0102", self.types.instance(result))
             elif feature.kind == VALUE:
                 core.type = result
             self.compatible(core, deferred)

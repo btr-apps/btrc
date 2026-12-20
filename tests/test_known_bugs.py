@@ -7,7 +7,6 @@ on each mark is what happens today.
 
 import unittest
 
-import test_language_files
 from test_build import Workspace
 from test_language import Case
 
@@ -18,19 +17,6 @@ class KnownBugs(Case):
         self.prints(["1", "2"], "Console.print(_one());", "Console.print(one());",
                     before="import Hello.Geo;\nimport Hello.Geo_;\n\n",
                     Geo="public i32 _one() {\n\treturn 1;\n}\n", Geo_="public i32 one() {\n\treturn 2;\n}\n")
-
-    @unittest.expectedFailure  # E0900: the check job fails, and names no file or line
-    def test_an_expression_whose_type_is_no_type_is_an_error_where_it_is_written(self):
-        # With a generic type of the language's own, `Pair<T>`: a pair of two calls that return nothing.
-        files = test_language_files.LanguageFiles
-        workspace = Workspace(self)
-        folder = workspace.own_language()
-        for name, text in (("btrc.btrd", files.PAIR), ("c.btrd", "".join(files.PAIR_C))):
-            with (folder / name).open("a") as file:
-                file.write(text)
-        workspace.main("pair(Console.print(true), Console.print(true));")
-        self.assertEqual(workspace.build().diagnostics,
-                         ["Program.btrc:2:2: error E0102: 'pair of void' is no type: void has no values"])
 
     @unittest.expectedFailure  # every declaration is checked again, and every module compiled
     def test_a_comment_edit_in_the_language_checks_nothing_again(self):
