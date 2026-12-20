@@ -182,7 +182,7 @@ class Target:
         self.header = Template(only(declaration, "header").text(), self)
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
         cores = {feature.name: feature for feature in language.features
-                 if feature.body is None and feature.kind != TYPE}
+                 if feature.body is None and feature.kind != TYPE and not feature.error}
         for declared, templates in (({**language.types, **language.generic}, file.types), (cores, file.cores)):
             for missing in sorted(set(declared) - set(templates)):
                 raise LanguageError(f"{declaration.where}: {name} has no template for '{missing}'")

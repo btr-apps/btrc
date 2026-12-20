@@ -726,6 +726,12 @@ class Optionals(Case):
         self.assertIn("\tint64_t x = none.present ? none.value : 3;\n", c)
         self.assertIn("\tOptional__1__i64__0 value__1;\n\tprintf(\"%\" PRId64 \"\\n\", (int64_t)(value__1 = "
                       "Hello__Program__pick(true), value__1.present ? value__1.value : 3));\n", c)
+        # On a `bool?` it could mean two things, so it is refused. Two bools, and a `bool?` that a test has
+        # narrowed, are the `||` of two bools.
+        self.prints(["true", "true"], "bool? flag = false;", "Console.print(true || false);", "if (flag != null) {",
+                    "\tConsole.print(flag || true);", "}")
+        self.reports("Program.btrc:7:21: error E0121: `||` on a `bool?` is ambiguous: write `== true` to test it",
+                     "bool? flag = maybe();", "Console.print(flag || false);", before="bool? maybe() {\n\treturn null;\n}\n\n")
         for expected, lines in (
                 ("10:18: error E0106: no '||' takes (i64?, bool)", ["i64? a = pick(true);", "Console.print(a || true);"]),
                 ("10:18: error E0106: no '||' takes (i64, a number)", ["i64 a = 2;", "Console.print(a || 3);"]),

@@ -203,8 +203,9 @@ class Language:
         where = f"{feature.where}: '{feature.name}'"
         shorthand, implicit = feature.annotation("shorthand"), feature.annotation("implicit")
         syntax, temporary = feature.annotation("core") or shorthand, feature.annotation("temporary")
+        error = feature.annotation("error")
         if ((syntax is None) == ((implicit or temporary) is None) or (implicit and temporary)
-                or (shorthand is None) != (feature.body is None)):
+                or (feature.body is None) != (shorthand is None or error is not None)):
             raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit or a @temporary "
                                 f"feature without one")
         feature.precedence = syntax.number("precedence") if syntax else None
@@ -253,8 +254,10 @@ class Language:
         if temporary and (len(kinds) != 3 or kinds[0][::2] != ("Variable", kinds[1][1])
                           or kinds[2][:2] != ("value", feature.result)):
             raise LanguageError(f"{where}: a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`")
-        if feature.annotation("error") and not (implicit and "narrowed" in implicit.words()):
-            raise LanguageError(f"{where}: @error goes on an @implicit(narrowed) feature")
+        if error and not (shorthand or (implicit and "narrowed" in implicit.words())):
+            raise LanguageError(f"{where}: @error goes on an @implicit(narrowed) feature, or on a @shorthand in place "
+                                f"of its body")
+        feature.error = error.texts() if error and shorthand else None  # an overload that is an error to use
         for word in PATTERN.findall(syntax.text() if syntax else ""):
             parts = feature.parts
             if word != "...":

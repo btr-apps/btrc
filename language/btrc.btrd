@@ -434,6 +434,11 @@ T fallback<T>(Optional<T> value, @unless(value) T fallback) {
 	value != null ? value : fallback
 }
 
+/// On a `bool?`, `||` could mean that or the `||` of two bools, so it is refused.
+@shorthand("value || fallback", precedence = 4)
+@error("`||` on a `bool?` is ambiguous: write `== true` to test it")
+bool fallbackBool(Optional<bool> value, @unless(value) bool fallback);
+
 /// Assignment to a variable or a field. It binds loosest and has no value, so `if (a = b)` is an
 /// error. A variable or a field that referred to an object refers to the new one, and the old one
 /// is released.

@@ -179,7 +179,10 @@ class LanguageFiles(Case):
                  unless.replace('then")', 'then") @conjunction')),
                 ("'both': @negation goes on a feature whose parameters are one expression",
                  '\n@core("both(a, b)") @negation\nbool both(bool a, bool b);\n'),
-                ("'isnt': @error goes on an @implicit(narrowed) feature", '\n@core("isnt(a)") @error("no")\nbool isnt(bool a);\n'),
+                ("'isnt': @error goes on an @implicit(narrowed) feature, or on a @shorthand in place of its body",
+                 '\n@core("isnt(a)") @error("no")\nbool isnt(bool a);\n'),
+                ("'isnt' is a @shorthand with a body, or a @core, an @implicit or a @temporary feature without one",
+                 '\n@shorthand("isnt(a)") @error("no")\nbool isnt(bool a) {\n\t!a\n}\n'),
                 ("'orElse': it shares its pattern with 'or', so the two may differ only in the types of their parameters",
                  '\n@core("a || b", precedence = 4)\nbool orElse<T : number>(T a, T b);\n')):
             with self.subTest(language):
@@ -334,6 +337,28 @@ class LanguageFiles(Case):
             self.assertEqual(workspace.build().diagnostics, [
                 f"Program.btrc:2:2: error E0003: '{name}' is recursive: its body uses it with the same types, in the "
                 f"body of '{'pong' if name == 'ping' else name}'" + ", in the body of 'ping'" * (name == "ping")])
+
+    def test_a_shorthand_with_an_error_is_an_overload_that_no_program_may_use(self):
+        # Adding two bools fits no overload of `+` but this one, so the program gets its message: the first
+        # one where the left side is a variable, and the second one for any other expression.
+        added = ('\n@shorthand("a + b", precedence = 12)\n@error("a bool isn\'t a number: is this the wrong variable?", '
+                 '"a bool isn\'t a number")\nbool addBools(bool a, bool b);\n')
+        for expected, lines in (("3:20: error E0121: a bool isn't a number: is this the wrong variable?",
+                                 ["bool yes = true;", "Console.print(yes + true);"]),
+                                ("2:21: error E0121: a bool isn't a number", ["Console.print(true + true);"])):
+            workspace = self.language(added)
+            workspace.main(*lines)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])
+        # Numbers still add: the overload for them fits, and it converts nothing.
+        self.prints(["3"], "i32 one = 1;", "Console.print(one + 2);", language=added)
+        # The error is at the program's own code, also where a shorthand's body is what uses the overload.
+        both = added + '\n@shorthand("both(a, b)")\nbool both(bool a, bool b) {\n\ta + b\n}\n'
+        workspace = self.language(both)
+        workspace.main("Console.print(both(true, false));")
+        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:16: error E0121: a bool isn't a number"])
+        # It has no template, since it never reaches the code generator.
+        self.refused(f"c.btrd:{ADDED_C}: c has a template for 'addBools', which the language doesn't declare", added,
+                     '\n@emit("{a} + {b}")\ncore addBools;\n')
 
     def test_a_wrong_use_of_a_shorthands_value_is_the_programs_error(self):
         # The body of `==` is fine. The program uses its value where an i64 is expected.

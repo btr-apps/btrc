@@ -60,8 +60,9 @@ class Checker(Flow):
         for feature in overloads:
             tried += self.fit(feature, given, word, called)
         fits = [core for core in tried if isinstance(core, Core)]
-        fewest = min((len(core.feature.generics) for core in fits), default=0)
-        fits = [core for core in fits if len(core.feature.generics) == fewest]  # the most specific overloads
+        # Of those that fit: the ones that convert the fewest expressions, and of those the most specific.
+        best = min(((len(core.converted), len(core.feature.generics)) for core in fits), default=None)
+        fits = [core for core in fits if (len(core.converted), len(core.feature.generics)) == best]
         if len(fits) == 1:
             made = self.commit(fits[0])
             return self.narrow(made) if self.narrowed else made
@@ -338,6 +339,11 @@ class Checker(Flow):
         if core.converted:
             self.convert(core)
         self.propagate(core)
+        if feature.error:  # the program's own code is what is wrong, whichever body it is in
+            word = core.word
+            while word.expansion.feature is not None:
+                word = word.expansion.word
+            raise CheckError(word, "E0121", feature.error[0 if variable(core.values[0]) else -1])
         if feature.body is not None:
             return lowering.expand(self, core)
         for index, parameter in enumerate(feature.parameters):

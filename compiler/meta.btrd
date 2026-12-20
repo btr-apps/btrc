@@ -124,6 +124,15 @@ annotation implicit;
 /// On an @implicit(narrowed) feature: the message for an expression that isn't narrowed and would
 /// fit if it were, as an `i64?` where an `i64` is expected. The first message is for a variable,
 /// which a test can narrow. The second, if there is one, is for any other expression.
+///
+/// On a @shorthand, in place of its body: an overload that is an error to use. Where it is the
+/// overload that fits, the program gets the message, as `||` on a `bool?` does, which could mean
+/// two things. The first message is for a variable in the feature's first parameter, and the
+/// second, if there is one, for any other expression there.
+///
+/// Of the overloads that fit, the one that converts the fewest expressions is used, and of those
+/// the one with the fewest type parameters. So such an overload is written for the types that
+/// are an error, and a plainer overload still takes the rest.
 @on(feature) @takes(1, 2)
 annotation error;
 
