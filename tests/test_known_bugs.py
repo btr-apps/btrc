@@ -18,10 +18,6 @@ class KnownBugs(Case):
                     before="import Hello.Geo;\nimport Hello.Geo_;\n\n",
                     Geo="public i32 _one() {\n\treturn 1;\n}\n", Geo_="public i32 one() {\n\treturn 2;\n}\n")
 
-    @unittest.expectedFailure  # the message ends with ", in the body of '=='", and the body isn't what is wrong
-    def test_a_wrong_use_of_a_shorthands_value_is_the_programs_error(self):
-        self.reports("Program.btrc:5:12: error E0103: expected i64, found bool", "i64? a = 5;", "i64 x = a == null;")
-
     @unittest.expectedFailure  # every declaration is checked again, and every module compiled
     def test_a_comment_edit_in_the_language_checks_nothing_again(self):
         workspace = Workspace(self)

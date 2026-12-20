@@ -112,14 +112,16 @@ def expand(checker: types.Checker, core: Core) -> Core:
                                                                f"so it must be a variable or a field of one")
     late = [index for index, value in enumerate(core.values)
             if isinstance(value, tuple) and core.feature.parameters[index].takes == "value"]
-    made = checker.node(core.feature.tree, Expansion(checker.expansions, core.feature, core.values, core.word,
-                                                     core.types))
+    expansion = Expansion(checker.expansions, core.feature, core.values, core.word, core.types)
+    made = checker.node(core.feature.tree, expansion)
     for index in late:
         checker.late(core, index)
     if (made.type or made.category) != (core.type or core.category):
         spell = checker.language.spell
         raise CheckError(core.word, "E0003", f"'{core.feature.label}' is declared as {core.described(spell)}, and its "
                                              f"body is {made.described(spell)}")
+    if made.word.expansion is expansion:  # the body's own node is the value of this use, which the program uses
+        made.word = core.word
     return made
 
 

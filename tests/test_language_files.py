@@ -278,6 +278,12 @@ class LanguageFiles(Case):
                 f"Program.btrc:2:2: error E0003: '{name}' is recursive: its body uses it with the same types, in the "
                 f"body of '{'pong' if name == 'ping' else name}'" + ", in the body of 'ping'" * (name == "ping")])
 
+    def test_a_wrong_use_of_a_shorthands_value_is_the_programs_error(self):
+        # The body of `==` is fine. The program uses its value where an i64 is expected.
+        workspace = self.language()
+        workspace.main("i64? a = 5;", "i64 x = a == null;")
+        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:3:12: error E0103: expected i64, found bool"])
+
     def test_an_error_in_a_shorthands_body_is_reported_where_the_shorthand_is_used(self):
         # This one's signature takes any integer variable, and its body then assigns a bool to it.
         workspace = self.language('\n@shorthand("reset variable;")\nStatement reset<T : integer>(@assignable T variable) '
