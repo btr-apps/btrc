@@ -8,8 +8,9 @@ has no initial value before it uses the object for anything else.
 
 from __future__ import annotations
 
+from .inference import Core
 from .symbol_table import CheckError
-from .types import Checker, Core
+from .types import Checker
 
 
 def check(checker: Checker, declaration: Core) -> None:

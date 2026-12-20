@@ -29,9 +29,9 @@ import re
 from collections.abc import Callable
 
 from . import rules
+from .inference import Core
 from .loader import VALUE, Annotation, Declaration, Feature, Language, LanguageError, Parameter, TargetFile, Type
 from .symbol_table import Local
-from .types import Core
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
 FREE = 99  # a slot that accepts any expression without parentheses

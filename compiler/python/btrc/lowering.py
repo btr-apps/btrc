@@ -17,6 +17,7 @@ from __future__ import annotations
 import collections
 
 from . import types
+from .inference import Core
 from .lexer import END, LexError, lex
 from .loader import SEVERAL, Language, LanguageError
 from .parser import MANY, NODE, PARAMETER, ParseError, Parser, shape
@@ -86,7 +87,7 @@ def reaches(language: Language, node: list, wanted: object, seen: set[str]) -> b
     return False
 
 
-def expand(checker: types.Checker, core: types.Core) -> types.Core:
+def expand(checker: types.Checker, core: Core) -> Core:
     """One use of a shorthand, replaced by its body and checked with the program's arguments."""
     checker.expansions += 1
     for index in core.feature.repeated:  # the body evaluates this argument more than once
@@ -104,7 +105,7 @@ def expand(checker: types.Checker, core: types.Core) -> types.Core:
     return made
 
 
-def repeatable(core: types.Core) -> bool:
+def repeatable(core: Core) -> bool:
     """Whether evaluating an expression twice is the same as evaluating it once: a variable, or a
     field of one."""
     values = zip(core.feature.parameters, core.values)
