@@ -652,6 +652,30 @@ class LanguageFiles(Case):
         self.refused(f"c.btrd:{ADDED_C}: @native goes on `package` or `feature` or `type`, not on `template`",
                      target='\n@native @emit("{n} * 2")\nnative Hello.Program.twice;\n')
 
+    USE = ('\n@core("use prefix:(modules, ...);")\nDeclaration use(Module prefix, @inside(prefix) Module modules);\n'
+           '\n@core("uses modules, ...;")\nDeclaration uses(Module modules);\n',
+           '\n@emit("")\ncore use;\n\n@emit("")\ncore uses;\n')
+
+    def test_the_name_of_a_module_can_be_inside_the_name_of_another(self):
+        self.prints(["14"], "Console.print(sumOfSquares(3));", language=self.USE[0], target=self.USE[1],
+                    before="use Hello:(Geometry);\n\n")
+        workspace = self.prints(["14"], "Console.print(sumOfSquares(3));", language=self.USE[0], target=self.USE[1],
+                                before="uses Hello.Geometry;\n\n")
+        # The module that the others are inside is no module itself.
+        workspace.main("Console.print(true);", before="use Hello:(Geometry, Missing);\nuses Hello;\n\n")
+        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:1:22: error E0112: there's no module 'Hello.Missing'",
+                                                         "Program.btrc:2:6: error E0112: there's no module 'Hello'"])
+        named = "@inside names another of its parameters, a `Module`"
+        for expected, declared in (
+                (f"btrc.btrd:{ADDED}: 'use': {named}", "Module prefix, @inside(other) Module modules"),
+                (f"btrc.btrd:{ADDED}: 'use': {named}", "Module prefix, @inside(modules) Module modules"),
+                (f"btrc.btrd:{ADDED + 1}: @inside takes 1 values, and this has 0", "Module prefix, @inside Module modules")):
+            self.refused(expected, f'\n@core("use prefix:(modules, ...);")\nDeclaration use({declared});\n')
+        self.refused(f"btrc.btrd:{ADDED + 1}: @inside goes on `Module`, not on `value`",
+                     '\n@core("keep a in b;")\nStatement keep(bool a, @inside(a) bool b);\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'keep': {named}",
+                     '\n@core("keep a in b;")\nDeclaration keep(bool a, @inside(a) Module b);\n')
+
     def test_a_wrong_feature_is_refused(self):
         self.refused(f"btrc.btrd:{ADDED}: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
         self.refused(f"btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the object of a "

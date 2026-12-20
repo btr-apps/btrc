@@ -118,6 +118,9 @@ type Address;
 @emit("")
 core import;
 
+@emit("")
+core importSeveral;
+
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}", declarations = "{result} {name}({parameters:, |void});")
 core function;
 

@@ -262,10 +262,12 @@ class Language:
             if not (typed or parameter.kind in self.kinds or parameter.kind in self.meta.kinds) or not known:
                 raise LanguageError(f"{where}: the kind of '{parameter.name}' is no kind, type or type parameter")
             self.meta.check(parameter.annotations, parameter.takes)
-            for name, allowed in (("memberOf", [*names, *feature.generics]), ("where", names), ("unless", names)):
+            modules = [each.name for each in feature.parameters if each.kind == "Module" and each is not parameter]
+            for name, allowed, more in (("memberOf", [*names, *feature.generics], " or a type parameter"),
+                                        ("where", names, ""), ("unless", names, ""),
+                                        ("inside", modules, ", a `Module`")):
                 if parameter.has(name) and str(parameter.annotation(name).values[0]) not in allowed:
-                    raise LanguageError(f"{where}: @{name} names another of its parameters"
-                                        f"{' or a type parameter' * (name == 'memberOf')}")
+                    raise LanguageError(f"{where}: @{name} names another of its parameters{more}")
         if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
             raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
         declares = [each.takes for each in feature.parameters if each.has("declares")]
@@ -306,7 +308,7 @@ class Language:
         feature.repeats = {part[1] for index, part in enumerate(parts) if part[0] == SEVERAL or (
             part[0] == ONE and feature.optional(index))}
         for parameter in (feature.parameters[index] for index in feature.repeats):
-            if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Character", "Module"):
+            if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Character"):
                 raise LanguageError(f"{where}: '{parameter.name}' is one name, so its pattern has it once and not "
                                     f"in a part that a program can leave out")
         for index, parameter in enumerate(feature.parameters):

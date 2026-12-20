@@ -106,6 +106,12 @@ Type<G<A>> genericType<G, A>(TypeName<G> name, Type<A> arguments);
 @core("import module;")
 Declaration import(Module module);
 
+/// The same for several files whose names start the same way.
+///
+///     import Library.{System.Process, System.Platform};
+@core("import prefix.{modules, ...};")
+Declaration importSeveral(Module prefix, @inside(prefix) Module modules);
+
 /// A function. Only its own package can call it, unless it is `public`.
 ///
 /// With type parameters it is a generic function: written once for every type in a category. It

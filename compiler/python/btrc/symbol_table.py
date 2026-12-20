@@ -349,18 +349,25 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
 
 def mentioned(language: Language) -> list[list[tuple]]:
     """For each pattern: the children that are the name of a function, a type or a module that the
-    pattern uses without declaring it, each as its position and which of those it names. A name
-    that any overload reads as a type is looked up as a type. So is a name read as a variable, so
-    that a type's name used as a variable gets its own error message."""
+    pattern uses without declaring it, each as its position, which of those it names, and for a
+    module that is @inside another the position of that one. A name that any overload reads as a
+    type is looked up as a type. So is a name read as a variable, so that a type's name used as a
+    variable gets its own error message."""
     found = []
     for overloads, orders in zip(language.grammar.patterns, language.grammar.orders):
         names = set()
         for feature, (order, _) in zip(overloads, orders):
-            for position, parameter in [(position, feature.parameters[index]) for position, index in enumerate(order)
-                                        if index is not None]:
+            inside = {parameter.name: str(parameter.annotation("inside").values[0])
+                      for parameter in feature.parameters if parameter.has("inside")}
+            places = {feature.parameters[index].name: position for position, index in enumerate(order)
+                      if index is not None}
+            for name, position in places.items():
+                parameter = feature.parameters[order[position]]
                 used = not parameter.has("declares") and not parameter.has("memberOf")
-                if parameter.kind == "Module" or (used and parameter.kind in ("Function", "TypeName", "Variable")):
-                    names.add((position, "TypeName" if parameter.kind == "Variable" else parameter.kind))
+                if parameter.kind == "Module" and name not in inside.values():
+                    names.add((position, parameter.kind, places.get(inside.get(name), -1)))
+                elif used and parameter.kind in ("Function", "TypeName", "Variable"):
+                    names.add((position, "TypeName" if parameter.kind == "Variable" else parameter.kind, -1))
         found.append(sorted(names))
     return found
 
@@ -368,12 +375,13 @@ def mentioned(language: Language) -> list[list[tuple]]:
 def mentions(language: Language, node: list, found: dict[str, set], modules: list[list]) -> None:
     """The functions and types a declaration uses without declaring them, and the modules it names,
     with their tokens."""
-    for position, kind in language.mentioned[node[1]]:
+    for position, kind, outer in language.mentioned[node[1]]:
+        prefix = "" if outer < 0 else f"{node[4][outer][2]}."
         for each in nodes(node[4][position]):
             if each[0] == LEAF and kind != "Module":
                 found[kind].add(each[2])
-            elif each[0] == LEAF and [each[2], each[1]] not in modules:
-                modules.append([each[2], each[1]])
+            elif each[0] == LEAF and [prefix + each[2], each[1]] not in modules:
+                modules.append([prefix + each[2], each[1]])
     for child in node[4]:
         for each in nodes(child):
             if each[0] == NODE:

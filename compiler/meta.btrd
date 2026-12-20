@@ -301,6 +301,12 @@ annotation declares;
 @on(Field, Function) @takes(1)
 annotation memberOf;
 
+/// The module is inside the one that another parameter names: its name is that one's name, a dot,
+/// and what the program writes here. The parameter it names is then no module by itself, as
+/// `Library` isn't in `import Library.{System.Process, System.Platform};`.
+@on(Module) @takes(1)
+annotation inside;
+
 /// On a feature: the expression can be assigned to. It is a variable or a field. On a parameter:
 /// the expression written there must be one that can be assigned to, because the feature assigns
 /// to it. A shorthand's body can use an assignable parameter more than once.

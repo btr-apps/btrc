@@ -294,7 +294,7 @@ class Parser:
             self.position += 1
             return [PARAMETER, passed[0], token - self.base]
         names = [self.one(NAME if wanted[0] == PATH else wanted[1])]
-        while wanted[0] == PATH and self.word() == ".":
+        while wanted[0] == PATH and self.word() == "." and self.tokens.kinds[self.position + 1] == NAME:
             self.position, self.taken = self.position + 1, 0
             names.append(self.one(NAME))
         return [LEAF, token - self.base, ".".join(names)]

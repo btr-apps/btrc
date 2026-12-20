@@ -181,6 +181,29 @@ class Packages(Case):
         self.assertEqual(workspace.build().diagnostics,
                          ["../Deep/Numbers.btrc:2:9: error E0103: expected i64, found bool"])
 
+    def test_an_import_can_name_several_modules_that_start_the_same_way(self):
+        workspace = self.workspace("Gallery")
+        workspace.add("Shapes", "package Shapes;\n", Lids=LIDS)
+        (workspace.root / "Shapes" / "Solids").mkdir()
+        (workspace.root / "Shapes" / "Solids" / "Cubes.btrc").write_text(
+            "public i64 volume(i64 side) {\n\treturn side * side * side;\n}\n")
+        for before, expected in (("import Shapes.{Boxes, Lids, Solids.Cubes};", ["40"]),
+                                 ("import Shapes.{Boxes};\nimport Shapes.{Lids, Solids.Cubes};", ["40"]),
+                                 ("import Shapes.{};\nimport Shapes.Solids.{Cubes};\nimport Shapes.{Lids, Boxes};", ["40"])):
+            workspace.main("Console.print(area(Box(2)) + weigh(Lid.light()) + volume(3));", before=f"{before}\n\n")
+            result = workspace.build()
+            self.assertEqual(result.diagnostics, [])
+            self.assertEqual(workspace.output(result), expected)
+        # What the modules start with is no module by itself, and each module is one that exists.
+        for before, expected in (
+                ("import Shapes.{Boxes, Missing};", "1:23: error E0112: there's no module 'Shapes.Missing'"),
+                ("import Shapes.{Boxes};\nimport Shapes;", "2:8: error E0112: there's no module 'Shapes'"),
+                ("import Shapes.{Boxes, Solids.{Cubes}};", "1:29: error E0001: expected '}', found '.'"),
+                ("import Shapes.{Boxes,};", "1:22: error E0001: expected a name, found '}'"),
+                ("import Shapes.;", "1:15: error E0001: expected '{', found ';'")):
+            workspace.main("Console.print(true);", before=f"{before}\n\n")
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])
+
     def test_a_folder_with_a_package_file_of_its_own_is_another_package(self):
         workspace = self.workspace("Gallery")
         workspace.write("package.btrd", 'package Gallery;\n\n@path("Inner")\ndependency Parts.Small;\n')
