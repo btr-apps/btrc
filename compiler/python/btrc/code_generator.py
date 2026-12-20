@@ -1,22 +1,23 @@
-"""A checked unit as the target's text, by the target's templates alone.
+"""The code generator: a checked declaration to the target's code, by filling the target's templates.
 
-A target's file gives every type and every core feature a template: text with slots for what fills
-the feature's holes. Writing a unit is filling its templates from the inside out. This file reads
-templates and fills them, and knows no target: any that writes expressions with operators and
-parentheses is the same work.
+A target's file has a template for every type and every core feature: text with a slot for each of
+the feature's parameters. Generating a declaration's code is filling its templates from the inside
+out. This file parses templates and fills them, and knows no target: any target that writes
+expressions with operators and parentheses works the same way.
 
-Three things are left to it, so that no template has to say them:
+The code generator does three things itself, so that no template has to:
 
-    parentheses   an expression gets them where it lands only if the target would read the text
-                  another way without them, or if the target's compiler asks for them (@clarify).
-                  A template is read once for this: how tight it binds as a whole, and what each
-                  slot can take as it stands, given the operators beside it (@binary, @unary). A
-                  symbol after a name, a number or a closing bracket stands between two operands
-    names         a variable is called what the program calls it, with a number after it when the
-                  unit has that name already or the target keeps it for itself (@reserved, and
-                  every word the target's own templates use)
+    parentheses   an expression gets them only where the target would parse the text differently
+                  without them, or where the target's compiler warns without them (@clarify). Each
+                  template is scanned once for this: the precedence of the whole, and the loosest
+                  precedence each slot accepts without parentheses, given the operators next to it
+                  (@binary, @unary). A symbol after a name, a number or a closing bracket is a
+                  binary operator
+    names         a variable keeps its name from the program, with a number after it when the
+                  declaration already has a variable of that name or the name is reserved in the
+                  target (@reserved, and every identifier the target's own templates use)
     layout        the lines that fill a slot keep the indent of the slot's line, and a line whose
-                  slots all came out empty is left out
+                  slots are all empty is left out
 """
 
 from __future__ import annotations
@@ -24,23 +25,27 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from .loader import VALUE, Annotation, Feature, Hole, Language, LanguageError, Spelled, Thing
+from . import rules
+from .loader import VALUE, Annotation, Declaration, Feature, Language, LanguageError, Parameter, TargetFile, Type
 from .symbol_table import Local
 from .types import Core
 
-SLOT = re.compile(r"\{\{|\}\}|\{(\w+)(?:\.(\w+))?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
-FREE = 99  # a place that takes any expression as it stands
-LAYOUT = ("module", "includes", "declarations", "definitions")  # what a @file template can name
+SLOT = re.compile(r"\{\{|\}\}|\{(\w+)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
+FREE = 99  # a slot that accepts any expression without parentheses
+LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
+BUILT_IN = ("value", "n", "cleanup")  # the slots of a named template that the code generator fills itself
 
 
 class Slot:
-    """A place in a template. `limit` is the loosest an expression can bind and still go there as
-    it stands, `beside` the operators next to it, and `glue` an operator right before it that an
-    expression starting with the same character would run into."""
-    __slots__ = ("name", "facet", "between", "empty", "limit", "beside", "glue")
+    """A slot in a template: `{name}`, `{name.named}`, `{name:separator|empty}` or `{name+:prefix}`.
+    `limit` is the loosest precedence an expression can have and go there without parentheses,
+    `beside` the operators next to the slot, and `glue` a prefix operator right before it, which
+    an expression that starts with the same character would merge with."""
+    __slots__ = ("name", "named", "prefix", "separator", "empty", "limit", "beside", "glue")
 
-    def __init__(self, name: str, facet: str | None, between: str | None, empty: str | None):
-        self.name, self.facet, self.between, self.empty = name, facet, between or "", empty or ""
+    def __init__(self, name: str, named: str | None, prefix: str | None, separator: str | None, empty: str | None):
+        self.name, self.named, self.separator, self.empty = name, named, separator or "", empty or ""
+        self.prefix = bool(prefix)  # `{parameter+:text}` writes the text before each item, not between them
         self.limit, self.beside, self.glue = FREE, [], ""
 
 
@@ -52,7 +57,7 @@ class Template:
             position = found.end()
         parts.append(text[position:])
         self.slots = [part for part in parts if isinstance(part, Slot)]
-        self.lines: list[list] = [[]]  # each line's text and slots; its first part is text, which holds its indent
+        self.lines: list[list] = [[]]  # each line's text and slots; its first part is text, which has its indent
         tokens = []
         for part in parts:
             if isinstance(part, Slot):
@@ -63,46 +68,51 @@ class Template:
                 self.lines[-1].append(first)
                 self.lines += [[each] for each in rest]
                 tokens += target.scanner.findall(part)
-        self.through = len(tokens) == 1 and len(self.slots) == 1  # one slot and nothing else: it is what fills it
-        self.level, self.operator = target.scan(tokens)
+        self.passthrough = len(tokens) == 1 and len(self.slots) == 1  # one slot and nothing else
+        self.precedence, self.operator = target.scan(tokens)
         words = [token for token in tokens if isinstance(token, str)]
-        target.spells.update(word for word in words if word[0].isalpha() or word[0] == "_")
+        target.identifiers.update(word for word in words if word[0].isalpha() or word[0] == "_")
 
-    def fill(self, spell: Callable[[Slot], str]) -> str:
-        """The text with `spell(slot)` in each slot."""
+    def fill(self, value: Callable[[Slot], str]) -> str:
+        """The text with `value(slot)` in each slot."""
         made = []
         for line in self.lines:
             indent = line[0][:len(line[0]) - len(line[0].lstrip())]
-            text = "".join(part if isinstance(part, str) else spell(part).replace("\n", "\n" + indent) for part in line)
+            text = "".join(part if isinstance(part, str) else value(part).replace("\n", "\n" + indent) for part in line)
             if text.strip() or len(line) == 1:
                 made.append(text)
         return "\n".join(made)
 
 
 def ends(token: Slot | str) -> bool:
-    """Whether an operand can end with this token, so that a symbol after it stands between two."""
+    """Whether an operand can end with this token, so that a symbol after it is a binary operator."""
     return not isinstance(token, str) or token in (")", "]") or token[0].isalnum() or token[0] in "_\""
 
 
-def only(thing: Thing, name: str) -> Annotation:
-    """The one annotation of a name that a thing must have."""
-    found = thing.all(name)
+def calls(parameter: Parameter) -> bool:
+    """Whether a parameter names a function that its feature calls."""
+    return parameter.takes == "Function" and not parameter.has("declares")
+
+
+def only(declaration: Declaration, name: str) -> Annotation:
+    """The annotation of this name on a declaration, which must have exactly one."""
+    found = declaration.all(name)
     if len(found) != 1:
-        raise LanguageError(f"{thing.where}: '{thing.name}' needs one @{name}")
+        raise LanguageError(f"{declaration.where}: '{declaration.name}' needs one @{name}")
     return found[0]
 
 
 class Target:
-    """A target's file, read once: its operators, its templates, and what it keeps for itself."""
+    """A target's file, read once: its operators, its templates and its reserved names."""
 
-    def __init__(self, language: Language, name: str, spelled: Spelled):
-        thing = spelled.target
+    def __init__(self, language: Language, name: str, file: TargetFile):
+        declaration = file.target
         self.language, self.name = language, name
-        self.flags = [text for each in thing.all("flags") for text in each.texts()]
-        self.reserved = [re.compile(text) for each in thing.all("reserved") for text in each.texts()]
-        self.separator = only(thing, "separator").text()
-        self.binary: dict[str, tuple] = {}  # symbol -> (precedence, family, groups from the right, associative)
-        for each in thing.all("binary"):
+        self.flags = [text for each in declaration.all("flags") for text in each.texts()]
+        self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
+        self.separator, self.probe = only(declaration, "separator").text(), only(declaration, "probe").text()
+        self.binary: dict[str, tuple] = {}  # operator -> (precedence, family, right-associative, associative)
+        for each in declaration.all("binary"):
             words = each.words()
             if each.number("precedence") is None or words - {"associative", "right"}:
                 raise LanguageError(f"{each.where}: @binary has a precedence, and takes the words `associative` and "
@@ -110,169 +120,293 @@ class Target:
             for symbol in each.texts():
                 self.binary[symbol] = (each.number("precedence"), each.named.get("family"), "right" in words,
                                        "associative" in words)
-        self.unary = {symbol for each in thing.all("unary") for symbol in each.texts()}
-        self.prefix = max([each.number("precedence") or 0 for each in thing.all("unary")], default=0)
-        self.clarify = {tuple(each.texts()) for each in thing.all("clarify")}
+        self.unary = {symbol for each in declaration.all("unary") for symbol in each.texts()}
+        self.unary_precedence = max([each.number("precedence") or 0 for each in declaration.all("unary")], default=0)
+        self.clarify = {tuple(each.texts()) for each in declaration.all("clarify")}
         symbols = sorted({*self.binary, *self.unary}, key=len, reverse=True)
         self.scanner = re.compile("|".join([r'"(?:[^"\\]|\\.)*"', r"\w+", *map(re.escape, symbols), r"\S"]))
-        self.spells: set[str] = set()  # the words its templates use, which no variable can be called
-        layout = only(thing, "file")
+        self.identifiers: set[str] = set()  # the identifiers its templates use, which no variable can be named
+        layout = only(declaration, "file")
         self.file, self.extension = Template(layout.text(), self), layout.named.get("extension", "")
-        self.header = Template(only(thing, "header").text(), self)
-        if any(slot.name not in LAYOUT for slot in self.file.slots):
-            raise LanguageError(f"{layout.where}: a @file names {', '.join(LAYOUT)}")
+        self.header = Template(only(declaration, "header").text(), self)
+        self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
         cores = {feature.name: feature for feature in language.features if feature.body is None}
-        for missing in [*(set(language.types) ^ set(spelled.types)), *(set(cores) ^ set(spelled.cores))]:
-            raise LanguageError(f"{thing.where}: {name} and the language don't both have '{missing}'")
-        self.types = {type: (only(written, "emit"), includes(written)) for type, written in spelled.types.items()}
+        for declared, templates in ((language.types, file.types), (cores, file.cores)):
+            for missing in sorted(set(declared) - set(templates)):
+                raise LanguageError(f"{declaration.where}: {name} has no template for '{missing}'")
+            for extra in sorted(set(templates) - set(declared)):
+                raise LanguageError(f"{templates[extra].where}: {name} has a template for '{extra}', which the "
+                                    f"language doesn't declare")
+        self.types = {type: (only(written, "emit"), includes(written)) for type, written in file.types.items()}
         self.templates: dict[str, Template] = {}
-        self.declares: dict[str, Template] = {}  # the line that announces a function, for the features that have one
-        self.includes = {feature: includes(written) for feature, written in spelled.cores.items()}
-        for feature, written in spelled.cores.items():
+        self.named: dict[str, dict[str, Template]] = {}  # each core feature's named templates
+        self.includes = {feature: includes(written) for feature, written in file.cores.items()}
+        for feature, written in file.cores.items():
             emit = only(written, "emit")
-            if set(emit.named) - {"declare"}:
-                raise LanguageError(f"{emit.where}: the @emit of a core feature has no named value but `declare`")
             self.templates[feature] = self.template(emit.text(), cores[feature], emit.where)
-            if "declare" in emit.named:
-                self.declares[feature] = self.template(emit.named["declare"], cores[feature], emit.where)
+            self.named[feature] = {name: self.template(text, cores[feature], emit.where, BUILT_IN)
+                                   for name, text in emit.named.items()}
 
-    def template(self, text: str, feature: Feature, where: str) -> Template:
-        """A core feature's template, which can name only what the feature has."""
+    def template(self, text: str, feature: Feature, where: str, more: tuple = ()) -> Template:
+        """A core feature's template. Its slots can name only the feature's parameters and type
+        parameters."""
         made = Template(text, self)
         for slot in made.slots:
-            if slot.name not in feature.generics and slot.name not in [hole.name for hole in feature.holes]:
-                raise LanguageError(f"{where}: '{feature.name}' has no hole or type parameter '{slot.name}'")
+            if slot.name not in [*feature.generics, *(parameter.name for parameter in feature.parameters), *more]:
+                raise LanguageError(f"{where}: '{feature.name}' has no parameter or type parameter '{slot.name}'")
             category = feature.generics.get(slot.name)
-            for type in self.language.types.values() if slot.facet else []:
+            for type in self.language.types.values() if slot.named and slot.name in feature.generics else []:
                 written = self.types[type.name][0].named
-                if (category is None or category in type.categories) and slot.facet not in written:
-                    raise LanguageError(f"{where}: '{type.name}' has no `{slot.facet}`, which '{feature.name}' writes")
+                if (category is None or category in type.categories) and slot.named not in written:
+                    raise LanguageError(f"{where}: '{type.name}' has no `{slot.named}`, which '{feature.name}' uses")
         return made
 
     def scan(self, tokens: list) -> tuple[int, str]:
-        """Reads a template the way the target reads an expression, far enough to say how tight
-        the whole binds and by which operator, and sets what each slot can take as it stands."""
-        level, operator, depth = 0, "", 0
+        """Scans a template the way the target parses an expression, far enough to find the
+        precedence of the whole and its operator, and sets the limit of each slot."""
+        precedence, operator, depth = 0, "", 0
         for index, token in enumerate(tokens):
             before = tokens[index - 1] if index else ""
             after = tokens[index + 1] if index + 1 < len(tokens) else ""
-            between = index > 0 and ends(before)  # whether a symbol here stands between two operands
+            binary = index > 0 and ends(before)  # whether a symbol here is a binary operator
             if isinstance(token, Slot):
                 if isinstance(before, str) and before in self.binary and index > 1 and ends(tokens[index - 2]):
-                    precedence, _, right, associative = self.binary[before]
-                    token.limit = min(token.limit, precedence if right or associative else precedence - 1)
+                    level, _, right, associative = self.binary[before]
+                    token.limit = min(token.limit, level if right or associative else level - 1)
                     token.beside.append(before)
                 elif isinstance(before, str) and (before in self.unary or before == ")"):
-                    token.limit, token.glue = min(token.limit, self.prefix), before if before in self.unary else ""
+                    token.limit = min(token.limit, self.unary_precedence)
+                    token.glue = before if before in self.unary else ""
                 if isinstance(after, str) and after in self.binary:
-                    precedence, _, right, _ = self.binary[after]
-                    token.limit = min(token.limit, precedence - 1 if right else precedence)
+                    level, _, right, _ = self.binary[after]
+                    token.limit = min(token.limit, level - 1 if right else level)
                     token.beside.append(after)
                 elif after in ("(", "["):
                     token.limit = min(token.limit, 1)
             elif token in ("(", "["):
-                level = max(level, 1) if depth == 0 and between else level
+                precedence = max(precedence, 1) if depth == 0 and binary else precedence
                 depth += 1
             elif token in (")", "]"):
                 depth -= 1
                 if depth == 0 and after and (after == "(" or ends(after)) and after not in (")", "]"):
-                    level = max(level, self.prefix)  # a type in parentheses before an operand
-            elif depth == 0 and between and token in self.binary and self.binary[token][0] >= level:
-                level, operator = self.binary[token][0], token
-            elif depth == 0 and not between and token in self.unary:
-                level = max(level, self.prefix)
-        return level, operator
+                    precedence = max(precedence, self.unary_precedence)  # a cast: `(type)` before an operand
+            elif depth == 0 and binary and token in self.binary and self.binary[token][0] >= precedence:
+                precedence, operator = self.binary[token][0], token
+            elif depth == 0 and not binary and token in self.unary:
+                precedence = max(precedence, self.unary_precedence)
+        return precedence, operator
 
     def symbol(self, module: str, name: str) -> str:
-        """A function's name in the target: its module's parts and its own name."""
-        return self.separator.join([*module.split("."), name])
+        """The name in the target of a function or a type: its module's parts and its own, joined
+        by the separator."""
+        return self.separator.join([*module.split("."), *name.split(".")])
 
-    def module(self, name: str, headers: list[str], declarations: list[str], definitions: list[str]) -> str:
+    def module(self, name: str, headers: list[str], sections: dict[str, list[str]], definitions: list[str]) -> str:
         """One module's file, by the target's @file layout."""
         values = {"module": [name], "includes": [self.header.fill(lambda slot: header) for header in headers],
-                  "declarations": declarations, "definitions": definitions}
-        text = self.file.fill(lambda slot: slot.between.join(values[slot.name]) or slot.empty)
+                  "definitions": definitions, **sections}
+        text = self.file.fill(lambda slot: slot.separator.join(values[slot.name]) or slot.empty)
         return re.sub(r"\n{3,}", "\n\n", text)
 
 
-def includes(written: Thing) -> list[str]:
+def includes(written: Declaration) -> list[str]:
     return [text for each in written.all("include") for text in each.texts()]
 
 
 def target(language: Language) -> Target:
     """The language's one target."""
-    if len(language.spelled) != 1:
-        raise LanguageError(f"{language.name}: a language has one target for now, and this has {len(language.spelled)}")
-    [(name, spelled)] = language.spelled.items()
-    return Target(language, name, spelled)
+    if len(language.targets) != 1:
+        raise LanguageError(f"{language.name}: a language has one target for now, and this has "
+                            f"{len(language.targets)}")
+    [(name, file)] = language.targets.items()
+    return Target(language, name, file)
 
 
 class Writer:
-    """Writes one unit. It keeps the names it gave the unit's variables, the headers the text
-    needs and the functions the text names."""
+    """Generates the code of one declaration. It tracks the names it gave the declaration's
+    variables, the headers the code needs, the other declarations the code uses, and the references
+    the function has to release at each point."""
 
-    def __init__(self, target: Target):
-        self.target = target
+    def __init__(self, target: Target, types: dict[str, Type]):
+        self.target, self.types = target, types
         self.counts: dict[str, int] = {}
         self.includes: set[str] = set()
-        self.calls: set[tuple] = set()
+        self.uses: set[tuple] = set()  # the functions and types the code uses, each as (module, label, n, types...)
+        self.scopes: list[list[Local]] = []  # the reference-counted variables of each open scope
+        self.statements: list[tuple[list, list]] = [([], [])]  # for each open statement: lines before and after it
+        self.temporaries = 0
+        self.released = False  # whether the last {cleanup} had anything to release
 
-    def unit(self, core: Core) -> tuple[str, str]:
-        """A unit's text, and the line that announces it to other code, if its feature has one."""
-        text = self.written(core)[0]
-        declare = self.target.declares.get(core.feature.name)
-        return text, declare.fill(lambda slot: self.filled(core, slot)[0]) if declare else ""
+    def declaration(self, core: Core) -> tuple[str, dict]:
+        """A declaration's definition, and its forward declarations: its lines for the sections of
+        a file, with the headers and the other declarations that those lines need."""
+        definition = self.emit(core)[0]
+        saved, self.includes, self.uses = (self.includes, self.uses), set(), set()
+        sections = {name: self.named(core, name) for name in self.target.sections}
+        forward = {"sections": {name: text for name, text in sections.items() if text},
+                   "includes": sorted(self.includes), "uses": sorted(self.uses)}
+        self.includes |= saved[0]
+        self.uses |= saved[1]
+        return definition, forward
 
-    def written(self, core: Core) -> tuple[str, int, str]:
-        """A piece's text, how tight it binds, and the operator it binds by."""
+    def named(self, core: Core, name: str) -> str:
+        """One of a node's named templates, filled: what the node puts in a section of the file, or
+        what a template around it asks for with {parameter.name}. A node whose main template only
+        passes one parameter through uses that parameter's named template."""
+        feature = core.feature
+        template, main = self.target.named[feature.name].get(name), self.target.templates[feature.name]
+        if template is not None:
+            self.includes.update(self.target.includes[feature.name])
+            return template.fill(lambda slot: self.slot(core, slot)[0])
+        if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
+            return ""
+        inner = core.values[[parameter.name for parameter in feature.parameters].index(main.slots[0].name)]
+        return self.named(inner, name) if isinstance(inner, Core) else ""
+
+    def emit(self, core: Core) -> tuple[str, int, str]:
+        """A node's code, its precedence, and its operator."""
+        if core.values is None:  # a member that is checked by itself: its code is generated with it
+            return "", 0, ""
         template = self.target.templates[core.feature.name]
+        cleanup = self.target.named[core.feature.name].get("cleanup")
         self.includes.update(self.target.includes[core.feature.name])
-        if template.through:
-            return self.filled(core, template.slots[0])
-        return template.fill(lambda slot: self.filled(core, slot)[0]), template.level, template.operator
+        if cleanup is not None:  # a return: if the function has references to release, they are released first
+            text = cleanup.fill(lambda slot: self.slot(core, slot)[0])
+            if self.released:
+                return text, 0, ""
+        if template.passthrough:
+            return self.slot(core, template.slots[0])
+        return template.fill(lambda slot: self.slot(core, slot)[0]), template.precedence, template.operator
 
-    def filled(self, core: Core, slot: Slot) -> tuple[str, int, str]:
-        """What goes in one slot of a piece's template."""
+    def slot(self, core: Core, slot: Slot) -> tuple[str, int, str]:
+        """What goes in one slot of a node's template."""
         feature = core.feature
         if slot.name in feature.generics:
-            return self.type(core.types[slot.name], slot.facet), 0, ""
-        index = [hole.name for hole in feature.holes].index(slot.name)
-        hole, value = feature.holes[index], core.values[index]
-        if isinstance(value, list):
-            return slot.between.join(self.one(hole, each, slot)[0] for each in value) or slot.empty, 0, ""
-        return self.one(hole, value, slot)
+            return self.type(core.resolve(slot.name)[1], slot.named), 0, ""
+        names = [parameter.name for parameter in feature.parameters]
+        if slot.name not in names:  # {cleanup}
+            lines = self.cleanup()
+            self.released = bool(lines)
+            return slot.separator.join(lines), 0, ""
+        parameter, value = feature.parameters[names.index(slot.name)], core.values[names.index(slot.name)]
+        if not isinstance(value, list):
+            if slot.named and isinstance(value, Core):
+                return self.named(value, slot.named), 0, ""
+            return self.value(core, parameter, value, slot)
+        scoped, code, texts = parameter.has("scope") or parameter.has("body"), parameter.takes == "code", []
+        if scoped:
+            self.scopes.append([])
+        for each in value:
+            if code:
+                self.statements.append(([], []))
+            text = self.named(each, slot.named) if slot.named else self.value(core, parameter, each, slot)[0]
+            if code:  # a statement: its temporaries are declared before it and released after it
+                before, after = self.statements.pop()
+                text = "\n".join([*before, text, *after]) if text else text
+            texts.append(text)
+        if scoped:  # the end of a scope releases its variables, last declared first
+            locals = self.scopes.pop()
+            texts += [] if rules.ends(value) else [self.release(local) for local in reversed(locals)]
+        texts = [text for text in texts if text]
+        joined = "".join(slot.separator + text for text in texts) if slot.prefix else slot.separator.join(texts)
+        return joined or slot.empty, 0, ""
 
-    def one(self, hole: Hole, value, slot: Slot) -> tuple[str, int, str]:
-        """One thing that fills a hole, as the target writes it. An expression gets parentheses if
-        the slot would read it another way without them."""
-        if hole.takes == "Type":
-            return self.type(value.text, slot.facet), 0, ""
-        if hole.takes == "Variable":
+    def value(self, core: Core, parameter: Parameter, value, slot: Slot) -> tuple[str, int, str]:
+        """One value of a parameter, in the target's code. An expression gets parentheses if the
+        slot would parse differently without them.
+
+        A reference-counted object is retained where it is stored (@retains, or a return value),
+        unless it is a new object, which already has the one reference. Where it isn't stored,
+        the statement keeps it in a temporary until the statement ends in two cases: a new object,
+        which nothing else would release; and an object read from a field and passed to a
+        function, because the function can assign to that field and still needs the object."""
+        if parameter.takes == "Type":
+            type = core.types.get(parameter.of, value.text)
+            if parameter.has("declares"):
+                return self.target.symbol(self.types[type].module, self.types[type].word), 0, ""
+            return self.type(type, slot.named), 0, ""
+        if parameter.takes == "Variable" or parameter.has("self"):
+            owned = self.scopes and self.types[value.type].reference_counted
+            if parameter.has("declares") and owned and value not in self.scopes[-1]:
+                self.scopes[-1].append(value)
             return self.local(value), 0, ""
-        if hole.takes == "Function":
-            self.calls.add((value["module"], value["name"], value["n"]))
-            return self.target.symbol(value["module"], value["name"]), 0, ""
+        if parameter.takes == "Function":  # an instance of a generic function has its types in its name
+            types = value["types"] if parameter.has("declares") else [core.resolve(name)[1]
+                                                                    for name in value.get("generics", {})]
+            self.uses.add((value["module"], value["name"], value["n"], *types))
+            return self.target.symbol(value["module"], ".".join([value["name"], *types])), 0, ""
         if not isinstance(value, Core):
             return value.text, 0, ""
-        text, level, operator = self.written(value)
+        text, precedence, operator = self.emit(value)
+        type = self.types.get(value.type)
+        if type is not None and type.reference_counted:
+            source, stored = self.source(value), parameter.has("retains") or parameter.has("result")
+            new = any(calls(each) and each.of == source.feature.result for each in source.feature.parameters)
+            passed = any(calls(each) for each in core.feature.parameters)
+            from_field = (passed and source.feature.annotation("assignable") is not None
+                          and not any(isinstance(each, Local) for each in source.values))
+            if stored and not new:
+                text, precedence, operator = self.type_template(type, "retain", text), 1, ""
+            elif not stored and (new or from_field):
+                self.temporaries += 1
+                number = str(self.temporaries)
+                self.statements[-1][0].append(self.type_template(type, "temporary", "", number))
+                self.statements[-1][1].append(self.type_template(type, "releaseTemporary", "", number))
+                text = self.type_template(type, "retain", text) if from_field else text
+                text, precedence, operator = self.type_template(type, "storeTemporary", text, number), 1, ""
         binary, family = self.target.binary, self.target.binary[operator][1] if operator else None
         clarified = any((binary[beside][1], family) in self.target.clarify
                         and not (beside == operator and binary[operator][3]) for beside in slot.beside)
         glued = slot.glue and text.startswith(slot.glue[-1])
-        if value.feature.sort == VALUE and (level > slot.limit or clarified or glued):
+        if value.feature.kind == VALUE and (precedence > slot.limit or clarified or glued):
             return f"({text})", 0, ""
-        return text, level, operator
+        return text, precedence, operator
 
-    def type(self, name: str, facet: str | None) -> str:
+    def source(self, core: Core) -> Core:
+        """The expression that this one only passes through, as parentheses do: the target writes
+        the two the same way."""
+        feature, template = core.feature, self.target.templates[core.feature.name]
+        if template.passthrough and template.slots[0].name not in feature.generics:
+            inner = core.values[[parameter.name for parameter in feature.parameters].index(template.slots[0].name)]
+            return self.source(inner) if isinstance(inner, Core) else core
+        return core
+
+    def cleanup(self) -> list[str]:
+        """The lines that release every reference the function has at this point: this statement's
+        own temporaries, which then aren't released after it, those of the statements around it,
+        and the variables of every open scope, last declared first."""
+        own = self.statements[-1][1]
+        lines = own + [line for _, after in reversed(self.statements[:-1]) for line in after]
+        del own[:]
+        return lines + [self.release(local) for scope in reversed(self.scopes) for local in reversed(scope)]
+
+    def release(self, local: Local) -> str:
+        return self.type_template(self.types[local.type], "release", self.local(local))
+
+    def type_template(self, type: Type, name: str, value: str = "", number: str = "") -> str:
+        """One of the target's named templates for a type that a program declares, filled with the
+        type's name: how the type is written, or how its objects are retained and released."""
+        template = self.target.named[type.feature].get(name)
+        if template is None:
+            raise LanguageError(f"{self.target.name}: '{type.feature}' has no `{name}`, which '{type.word}' needs")
+        self.uses.add((type.module, type.word, 0))
+        self.includes.update(self.target.includes[type.feature])
+        symbol = self.target.symbol(type.module, type.word)
+        return template.fill(lambda slot: {"value": value, "n": number}.get(slot.name, symbol))
+
+    def type(self, name: str, named: str | None) -> str:
+        if name not in self.target.types:
+            return self.type_template(self.types[name], named or "type")
         emit, needed = self.target.types[name]
         self.includes.update(needed)
-        return emit.named[facet] if facet else emit.text()
+        return emit.named[named] if named else emit.text()
 
     def local(self, local: Local) -> str:
-        """A variable's name in the target: its own, or its own and a number when the unit has that
-        name already or the target keeps it."""
-        if not local.spelled:
+        """A variable's name in the target: its own, or its own and a number when the declaration
+        already has that name or the name is reserved in the target."""
+        if not local.emitted:
             count = self.counts[local.text] = self.counts.get(local.text, 0) + 1
-            kept = local.text in self.target.spells or any(each.fullmatch(local.text) for each in self.target.reserved)
-            local.spelled = local.text if count == 1 and not kept else f"{local.text}{self.target.separator}{count}"
-        return local.spelled
+            reserved = (local.text in self.target.identifiers
+                        or any(each.fullmatch(local.text) for each in self.target.reserved))
+            local.emitted = local.text if count == 1 and not reserved else f"{local.text}{self.target.separator}{count}"
+        return local.emitted

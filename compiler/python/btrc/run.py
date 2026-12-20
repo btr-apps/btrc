@@ -1,24 +1,23 @@
 """One build that has work to do: the inputs it hashes, the graph it loads and saves, the outputs
 it writes, and the queries that know no language.
 
-build.py comes here only when something changed since the package's last build. A subclass adds
-the queries that parse, check and write a program: `Pipeline` for the old language half, `Stages`
-for the mechanisms that replace it. Both get these:
+build.py comes here only when something changed since the package's last build. `Stages`, in
+stages.py, adds the queries that parse, check and generate code. These are the ones here:
 
     file(path)             a source file's SHA-256                          leaf
     files(root)            a package's source files                         leaf
     compiler()             the C compiler's identity                        leaf
-    toolchain()            how to run the compiler and linker directly      unit: probe
+    toolchain()            how to run the compiler and linker directly      job: probe
     table()                every module, by path and by name
     module(path)           a module's name
     imports(path), parsed ok(path)
                            parts of a parse
-    scope(path)            the modules a module sees
-    healthy(path)          whether it and everything it sees parsed cleanly
+    scope(path)            the modules a module imports
+    healthy(path)          whether it and every module it imports parsed without errors
 
-A subclass supplies `package(root)`, `parse(path)` and the root, `build()`. In `setup` it loads the
-language, sets `flags`, what the C compiler is given, and lists the packages' sources if build.py
-couldn't, with `inputs.find`.
+The subclass supplies `package(root)`, `parse(path)` and the root, `build()`. In `setup` it loads
+the language, sets `flags`, the arguments the C compiler gets, and lists the packages' source
+files with `inputs.find` if build.py couldn't.
 """
 
 from __future__ import annotations
@@ -43,8 +42,9 @@ class BuildError(RuntimeError):
 
 
 class Run:
-    failures: tuple = (BuildError,)  # the errors that stop a whole build and carry a code of their own
-    flags: list[str] = []
+    failures: tuple = (BuildError,)  # the errors that stop a whole build and have a code of their own
+    flags: list[str] = []  # the arguments the C compiler gets
+    probe = ""  # a small program in the target, which the toolchain probe compiles and links
 
     def __init__(self, package: str, store: str, jobs: int, inputs: Inputs, keep_seconds: float, last: dict | None):
         self.package = package
@@ -107,7 +107,7 @@ class Run:
         self.base = {"language": self.inputs.language, "identity": self.identity}
 
     def stamp(self, paths: list[str]) -> None:
-        """Hashes the files whose stat changed since the last build, and keeps the hashes of the rest."""
+        """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
         for path in paths:
             try:
                 status = os.stat(path)
@@ -153,7 +153,7 @@ class Run:
 
     def save(self, value: dict, steps: list) -> None:
         """Saves the graph and the record, and deletes the outputs of nodes that are gone or that ran
-        without writing them, like the C of a module that now has errors."""
+        without writing them, like the target file of a module that now has errors."""
         self.engine.prune({("build",)})
         for path, entry in list(self.outputs.items()):
             if path in self.written:
@@ -171,15 +171,15 @@ class Run:
             "store": str(self.store.root), "identity": self.identity, "environment": self.inputs.environment,
             "suffixes": list(self.inputs.suffixes), "list": self.inputs.files(), "inputs": self.stamps,
             "outputs": self.outputs, "saved": time.time_ns(),
-            "steps": [(step.stage, step.unit) for step in steps], "diagnostics": value["diagnostics"],
+            "steps": [(step.stage, step.name) for step in steps], "diagnostics": value["diagnostics"],
             "executable": value["executable"]})
         self.store.save_live(self.package, graph)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
 
     # Helpers for rules
 
-    def shown(self, path: str) -> str:
-        """The path diagnostics show: relative to the package, or to btrc for the standard library."""
+    def display(self, path: str) -> str:
+        """The path a diagnostic shows: relative to the package, or to this repository for its own files."""
         base = self.package if path.startswith(self.package + os.sep) else ROOT
         return os.path.relpath(path, base)
 
@@ -187,12 +187,12 @@ class Run:
         self.engine.use(self.engine.current, action)
         return self.store.find(action)
 
-    def keep(self, action: str, data: bytes) -> None:
+    def put(self, action: str, data: bytes) -> None:
         self.engine.use(self.engine.current, action)
-        self.store.keep(action, data)
+        self.store.put(action, data)
 
     def write(self, path: str, data: bytes, executable: bool = False) -> None:
-        """Writes a build output unless the file already holds those bytes, and notes which node wrote it."""
+        """Writes a build output unless the file already has those bytes, and records which node wrote it."""
         data_digest = digest(data)
         entry = self.outputs.get(path)
         if entry is None or entry[3] != data_digest or stamp_of(path) != entry[:3]:
@@ -227,15 +227,13 @@ class Run:
 
     def table(self):
         packages = yield [("package", root) for root in self.roots]
-        modules, names, prelude, owner = {}, {}, [], {}
+        modules, names, owner = {}, {}, {}
         for index, package in enumerate(packages):
             if package["name"] is None:
                 continue
             for path, name in package["modules"]:
                 modules[path], names[name], owner[path] = name, path, index
-                if package["prelude"]:
-                    prelude.append(path)
-        return {"modules": modules, "names": names, "prelude": prelude, "owner": owner}
+        return {"modules": modules, "names": names, "owner": owner}
 
     def module(self, path: str):
         [table] = yield [("table",)]
@@ -257,7 +255,6 @@ class Run:
                 visible.append(table["names"][name])
             else:
                 missing.append([line, column, name])
-        visible += table["prelude"]
         return {"visible": [other for other in dict.fromkeys(visible) if other != path], "missing": missing}
 
     def healthy(self, path: str):
@@ -271,9 +268,9 @@ class Run:
 
     def toolchain(self):
         [compiler] = yield [("compiler",)]
-        job = {"cc": self.inputs.cc, "flags": self.flags}
-        output = yield Job("probe", "cc", toolchain.probe, job, key("toolchain", self.identity, compiler, self.flags),
-                           process=True)
+        job = {"cc": self.inputs.cc, "flags": self.flags, "program": self.probe}
+        output = yield Job("probe", "cc", toolchain.probe, job,
+                           key("toolchain", self.identity, compiler, self.flags, self.probe), process=True)
         return json.loads(output)
 
     def compile(self, source: tuple, directory: str):
@@ -283,14 +280,14 @@ class Run:
         # The object doesn't depend on how the compiler is run, which the probe checked, so a
         # compile doesn't wait for the probe: until it's done, the compiler runs through `cc`.
         [tools] = yield Peek([("toolchain",)])
-        job = {"module": made["label"], "c": made["c"], "cc": self.inputs.cc, "flags": self.flags,
+        job = {"module": made["label"], "text": made["text"], "cc": self.inputs.cc, "flags": self.flags,
                "command": tools and tools["compile"]}
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
-                           key("compile", self.identity, compiler, digest(made["c"].encode())), process=True)
+                           key("compile", self.identity, compiler, digest(made["text"].encode())), process=True)
         # Objects live in the package's build directory, where no sweep of the store can reach them.
         location = os.path.join(self.output, directory, f"{made['label'].split()[0]}.o")
         self.write(location, output)
-        return {"digest": digest(output), "path": location, "shown": made["shown"]}
+        return {"digest": digest(output), "path": location}
 
     def link(self, name: str, objects: list[dict], compiler: str):
         """Links objects into the program `build/bin/<name>`. It has a folder of its own, since a
@@ -310,8 +307,8 @@ def in_order(step: tuple) -> tuple:
     return STAGES.index(step[0]), step[1]
 
 
-def describe(shown: str, line: int, column: int, code: str, message: str) -> str:
-    where = shown if not line else f"{shown}:{line}:{column}"
+def describe(file: str, line: int, column: int, code: str, message: str) -> str:
+    where = file if not line else f"{file}:{line}:{column}"
     return f"{where}: error {code}: {message}" if where else f"error {code}: {message}"
 
 

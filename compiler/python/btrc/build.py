@@ -2,10 +2,6 @@
 since the package's last build. Only when something did does it load the rest of the engine (run.py
 and the queries on top of it), so a build that changes nothing imports nothing but `os`, `time` and
 `marshal`.
-
-While the language half is being replaced there are two sets of queries. The old half reads a
-language folder laid out its way, which has a core.btrd, and builds it with pipeline.py. Any other
-language folder builds with the new mechanisms, through stages.py.
 """
 
 import marshal
@@ -16,11 +12,6 @@ ENGINE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(ENGINE)))
 META = os.path.join(ROOT, "compiler", "meta.btrd")
 LANGUAGE = os.path.join(ROOT, "language")
-# What the language half being replaced goes by: the file its language folders have, the library
-# every program of its gets, and what its source files end in.
-OLD_LAYOUT = "core.btrd"
-PRELUDE = os.path.join(ROOT, "stdlib", "Core")
-SOURCES = (".btrc", ".btrd")
 
 # Environment the C compiler reads besides its arguments: Nix's compiler wrapper takes flags from
 # these, so they're part of the compiler's identity.
@@ -28,10 +19,10 @@ COMPILER_ENVIRONMENT = ("NIX_CFLAGS", "NIX_LDFLAGS", "NIX_CC", "NIX_HARDENING", 
 
 
 class Step:
-    __slots__ = ("stage", "unit", "ran")
+    __slots__ = ("stage", "name", "ran")
 
-    def __init__(self, stage: str, unit: str, ran: bool):
-        self.stage, self.unit, self.ran = stage, unit, ran
+    def __init__(self, stage: str, name: str, ran: bool):
+        self.stage, self.name, self.ran = stage, name, ran
 
 
 class Result:
@@ -42,19 +33,19 @@ class Result:
         self.diagnostics: list[str] = diagnostics
         self.executable: str | None = executable
         self.files_read: int = files_read  # source files read from disk
-        self.lookups: int = lookups  # units looked up in the store
+        self.lookups: int = lookups  # jobs looked up in the cache
         self.seconds: float = seconds
-        self.in_workers: int = in_workers  # units run in subinterpreter workers
+        self.in_workers: int = in_workers  # jobs run in subinterpreter workers
 
     def ran(self) -> list[str]:
-        return [f"{step.stage} {step.unit}" for step in self.steps if step.ran]
+        return [f"{step.stage} {step.name}" for step in self.steps if step.ran]
 
 
 class Inputs:
     """Every file a build reads: the engine, the language, each package's sources and the C compiler."""
 
-    def __init__(self, package: str, language: str, libraries: tuple):
-        self.language, self.roots = language, (*libraries, package)
+    def __init__(self, package: str, language: str):
+        self.language, self.roots = language, (package,)
         python, btrd = sorted(engine_files(ENGINE)), sorted(sources(language, language, (".btrd",)))
         self.engine = python + [META] + btrd
         # What each engine file is called in the engine's identity, the same in every checkout.
@@ -79,19 +70,15 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
     last = read_record(package)
-    old = os.path.isfile(os.path.join(language, OLD_LAYOUT))
-    inputs = Inputs(package, language, (PRELUDE,) if old else ())
-    # What a package's sources end in comes from the language, which this module doesn't read: the
-    # last build noted it, and a build that has work to do finds it out again.
-    suffixes = SOURCES if old else last and last.get("suffixes")
+    inputs = Inputs(package, language)
+    # The extension of a package's source files comes from the language, which this module doesn't
+    # read: the last build recorded it, and a build that has work to do reads it again.
+    suffixes = last and last.get("suffixes")
     if suffixes:
         inputs.find(suffixes)
         if last is not None and unchanged(last, inputs, store):
-            steps = [Step(stage, unit, False) for stage, unit in last["steps"]]
+            steps = [Step(stage, name, False) for stage, name in last["steps"]]
             return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started)
-    if old:
-        from .pipeline import Pipeline
-        return Pipeline(package, store, jobs, inputs, keep_days * 86400, last).run(started)
     from .stages import Stages
     return Stages(package, store, jobs, inputs, keep_days * 86400, last).run(started)
 

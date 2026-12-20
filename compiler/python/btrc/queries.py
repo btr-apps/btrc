@@ -2,8 +2,8 @@
 
 A query is a name and its arguments, like ("parse", path). Its rule is a generator: it yields a
 list of queries and gets their values back, or yields a Job and gets its output back, and finally
-returns the query's value. The engine notes which queries each rule read and saves the graph:
-for every node, its value, the queries it read, the queries that read it, and the store actions it
+returns the query's value. The engine records which queries each rule read and saves the graph:
+for every node, its value, the queries it read, the queries that read it, and the cache entries it
 used.
 
 A build starts from the leaves that changed, such as a file whose contents changed, and marks
@@ -14,7 +14,7 @@ keeps its own, and only otherwise does its rule run again. A rule that returns t
 before stops the change there. This is the red-green algorithm of Salsa and rustc, with Adapton's
 dirty marking in front, so a build costs what changed rather than what exists.
 
-Rules run on the main thread, one step at a time, so many can wait on units at once: the units
+Rules run on the main thread, one step at a time, so many can wait on jobs at once: the jobs
 themselves run in the pool.
 """
 
@@ -26,7 +26,7 @@ from collections.abc import Callable, Generator
 from .scheduler import Job, Pool
 from .store import Store
 
-# A node in the saved graph: [value, the nodes it read, the nodes that read it, store actions it used].
+# A node in the saved graph: [value, the nodes it read, the nodes that read it, the cache entries it used].
 VALUE, DEPENDENCIES, DEPENDENTS, ACTIONS = range(4)
 
 
@@ -55,14 +55,14 @@ class Engine:
         self.store = store
         self.maybe: set = set(stale)  # nodes a change may reach, the last build's unchecked ones included
         self.forced: set = set()  # nodes whose rule runs again whatever their inputs say
-        self.done: dict = {}  # nodes settled in this build, and whether their value changed
+        self.done: dict = {}  # nodes finished in this build, and whether their value changed
         self.waits: dict = {}  # node being evaluated -> the waits for it
         self.ready: deque = deque()  # (task, what to send it)
         self.current = None  # the node whose rule is running
-        self.used: dict = {}  # node -> store actions its rule used in this build
+        self.used: dict = {}  # node -> the cache entries its rule used in this build
         self.ran: set = set()  # nodes whose rule ran in this build
         self.touched: list = []  # nodes whose rule ran or that lost a reader: where pruning starts
-        self.steps: list[tuple[str, str, bool]] = []  # (stage, label, ran) for every unit this build looked at
+        self.steps: list[tuple[str, str, bool]] = []  # (stage, label, ran) for every job this build asked for
 
     # Before the build
 
@@ -102,8 +102,8 @@ class Engine:
             if finished is None:
                 raise RuntimeError("the build is waiting on itself: some query needs its own value")
             job, output = finished
-            if job.keep and job.key:
-                self.store.keep(job.key, output)
+            if job.cache and job.key:
+                self.store.put(job.key, output)
             self.steps.append((job.stage, job.label, True))
             self.ready.append((job.token, output))
         return self.graph[root][VALUE]
@@ -157,7 +157,7 @@ class Engine:
         if entry is not None and node not in self.forced:
             changed = yield ("changes", list(entry[DEPENDENCIES]))
             if not any(changed):
-                return self.settle(node, entry[VALUE], entry[DEPENDENCIES], entry[ACTIONS])
+                return self.finish(node, entry[VALUE], entry[DEPENDENCIES], entry[ACTIONS])
         rule = self.rules[node[0]](*node[1:])
         dependencies, sent = [], None
         while True:
@@ -181,9 +181,9 @@ class Engine:
                 sent = yield ("values", list(request))
         self.ran.add(node)
         self.touched.append(node)
-        self.settle(node, value, tuple(dict.fromkeys(dependencies)), sorted(self.used.pop(node, ())))
+        self.finish(node, value, tuple(dict.fromkeys(dependencies)), sorted(self.used.pop(node, ())))
 
-    def settle(self, node: tuple, value, dependencies: tuple, actions: list) -> None:
+    def finish(self, node: tuple, value, dependencies: tuple, actions: list) -> None:
         entry = self.graph.get(node)
         changed = entry is None or entry[VALUE] != value
         dependents = entry[DEPENDENTS] if entry is not None else set()
@@ -202,7 +202,7 @@ class Engine:
                 self.ready.append((wait.task, self.answer(wait)))
 
     def peek(self, node: tuple):
-        """A node's value if this build settled it, or if nothing that changed can reach it."""
+        """A node's value if this build finished it, or if nothing that changed can reach it."""
         if node in self.done or (node in self.graph and node not in self.maybe):
             return self.graph[node][VALUE]
         return None

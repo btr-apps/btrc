@@ -7,11 +7,11 @@
     live/<id>.json      a package whose build graph says which actions it still uses
 
 Entries are written under a temporary name and renamed into place, and one key always names the
-same bytes, so builds running at the same time can share a store without a lock. A build keeps
-entries on a thread of their own, so the thread that runs the build never waits on the disk, and
-it finds what it kept itself in memory.
+same bytes, so builds running at the same time can share a store without a lock. A build writes
+entries on a separate thread, so the thread that runs the build never waits on the disk, and it
+reads its own entries back from memory.
 
-The store remembers results across packages, branches and clean checkouts. Within one package,
+The store caches results across packages, branches and clean checkouts. Within one package,
 the build graph (queries.py) does better still: a result whose inputs haven't changed is never
 looked up at all.
 """
@@ -54,8 +54,8 @@ class Store:
         self.costs: dict[str, float] = saved.get("costs", {})
         self.swept: int = saved.get("swept", 0)
         self.lookups = 0  # actions looked up during this build
-        self.used: set[str] = set()  # actions this build looked up or kept
-        self.kept: dict[str, bytes] = {}  # what this build kept, found here before it reaches the disk
+        self.used: set[str] = set()  # actions this build looked up or wrote
+        self.recent: dict[str, bytes] = {}  # what this build wrote, read from here before it reaches the disk
         self.writes: queue.SimpleQueue = queue.SimpleQueue()
         self.writer: threading.Thread | None = None
         self.directories: set[str] = set()  # directories this process knows exist
@@ -63,8 +63,8 @@ class Store:
     def find(self, action: str) -> bytes | None:
         self.lookups += 1
         self.used.add(action)
-        if action in self.kept:
-            return self.kept[action]
+        if action in self.recent:
+            return self.recent[action]
         try:
             with open(os.path.join(self.root, "actions", action[:2], action), "rb") as file:
                 entry = file.read()
@@ -75,11 +75,11 @@ class Store:
         except FileNotFoundError:
             return None
 
-    def keep(self, action: str, data: bytes) -> None:
+    def put(self, action: str, data: bytes) -> None:
         self.used.add(action)
-        if action in self.kept:
+        if action in self.recent:
             return
-        self.kept[action] = data
+        self.recent[action] = data
         if self.writer is None:
             self.writer = threading.Thread(target=self.write_entries, name="btrc store", daemon=True)
             self.writer.start()
@@ -96,7 +96,7 @@ class Store:
             self.write(os.path.join(self.root, "actions", action[:2], action), b"@" + blob.encode(), replace=False)
 
     def flush(self) -> None:
-        """Waits until everything kept so far is on disk."""
+        """Waits until everything written so far is on disk."""
         if self.writer is not None:
             self.writes.put(None)
             self.writer.join()
@@ -108,14 +108,14 @@ class Store:
         self.write(self.root / "costs.json", json.dumps(saved, sort_keys=True).encode(), replace=True)
 
     def save_live(self, package: str, graph: str) -> None:
-        """Notes where a package's build graph is, so a sweep keeps the actions it uses."""
+        """Records where a package's build graph is, so a sweep doesn't delete the actions it uses."""
         entry = json.dumps({"package": package, "graph": graph}).encode()
         self.write(self.root / "live" / f"{key(package)}.json", entry, replace=True)
 
     def sweep(self, keep_seconds: float, using: set[str]) -> int:
         """Deletes actions that no package's build graph uses and that are older than `keep_seconds`,
-        then the blobs nothing points to. `using` holds the actions of the package being built,
-        which are kept whatever their age. It runs at most once per `keep_seconds` and returns how
+        then the blobs nothing points to. `using` is the actions of the package being built,
+        which stay whatever their age. It runs at most once per `keep_seconds` and returns how
         many entries it deleted. Other packages not built within that time stop protecting theirs."""
         now = time.time_ns()
         age = int(keep_seconds * 1e9)

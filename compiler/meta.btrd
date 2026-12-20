@@ -1,43 +1,48 @@
-//! The words every language and every target is written in. The engine reads these and nothing
-//! else: a file that uses an annotation or a kind that isn't declared here is refused.
+//! The annotations and kinds that every language and every target is written in. The compiler
+//! reads these and nothing else: a file that uses an annotation or a kind that isn't declared here
+//! is an error.
 //!
-//! A btrd file is a list of declarations. Each is its annotations and then one of two forms:
+//! A btrd file is a list of declarations. Each one is its annotations, then one of two forms:
 //!
-//!     word name;                                   a thing
-//!     Result name<T : category>(Kind hole, ...)    a feature, ending in `;` or in `{ a body }`
+//!     keyword name;                                   a declaration
+//!     Result name<T : category>(Kind parameter, ...)  a feature, ending in `;` or in `{ a body }`
 //!
-//! A language's files declare one `language`, its `sort`s and `type`s, and its features. A target's
-//! file declares the `target`, and then says what the language's own things are written as there:
-//! `type name;` and `core name;` in a target file each carry the target's text for that type or core
-//! feature. A package's package.btrd declares its `package`. This file declares every `annotation`
-//! and every `kind`.
+//! A language's files declare one `language`, its `kind`s and `type`s, and its features. A target's
+//! file declares the `target`, and then a template for each of the language's types and core
+//! features: `type name;` and `core name;` in a target's file each carry the target's code for that
+//! type or core feature. A package's package.btrd declares its `package`. This file declares every
+//! `annotation` and the built-in `kind`s.
 //!
-//! A language named `tally` is written in files that end in `.tally`.
+//! A language named `btrc` is written in files that end in `.btrc`.
 //!
-//! A feature is one piece of syntax and what it means. Its pattern is the syntax. A word in the
-//! pattern that names one of the feature's holes stands for whatever fills that hole; `hole ...` is
-//! any number of them one after another, and `hole, ...` any number with that symbol between them.
-//! Every other word or symbol in the pattern must appear as written, and no name in a program can be
-//! one of those words. What fills a hole is given by its kind: a sort takes a piece of code of that
-//! sort, a type or a type parameter takes an expression of that type, and the kinds below each take
-//! one word. A feature's result is the sort of code it is, or the type of the expression it is.
-//! `Expression` is the sort of everything that has a type.
+//! A feature is one construct of the language: its syntax and its meaning. Its pattern is the
+//! syntax. Where the pattern has the name of one of the feature's parameters, a program writes
+//! that parameter; `parameter ...` is any number of them in a row, and `parameter, ...` any number
+//! separated by that symbol. Every other word or symbol in the pattern is a keyword or a symbol of
+//! the language: it must appear as written, and no name in a program can be a keyword.
 //!
-//! Features that share a pattern are overloads: the one whose holes fit is the one meant. A type
-//! parameter stands for one type throughout a feature, and `T : category` takes only types that are
-//! of that category. An expression whose type nothing inside it settles, like a number, takes the
-//! type its place asks for.
+//! A parameter's kind says what a program writes for it. For a kind of code, such as `Statement`,
+//! it is code of that kind. For a type or a type parameter, it is an expression of that type. For
+//! each kind at the end of this file, it is one name or number. A feature's result is the kind of
+//! code it is, or the type of the expression it is. `Expression` is the kind of all code that has
+//! a type.
 //!
-//! The code in a feature's holes is read in the pattern's order, so each piece sees the names
-//! declared before it. An expression that comes after code in the pattern is read in its turn too,
-//! so it can use what that code declares, and it takes no part in choosing among overloads. Every
-//! other expression and every word is read first, where the feature starts.
+//! Features that share a pattern are overloads: the type checker picks the one whose parameters
+//! fit. A type parameter is one type throughout a feature, and `T : category` allows only the
+//! types in that category. An expression whose type can't be inferred from the expression itself,
+//! like a number, gets the type its context expects.
+//!
+//! The code in a feature's parameters is checked in the pattern's order, so each statement sees the
+//! names declared before it. An expression that follows code in the pattern is checked in its turn
+//! too, so it can use what that code declares, and it plays no part in picking the overload. Every
+//! other expression and every name is checked first, where the feature starts.
 
-// What this file itself is written in.
+// The annotations this file itself uses.
 
-/// Where an annotation may be written: on a `feature`; on a thing, by its word; or on a hole, by
-/// what the hole takes: `code` for a sort, `value` for a type or a type parameter, or a kind by its
-/// name. `spelling` is a `type` or a `core` in a target file.
+/// Where an annotation may be written: on a `feature`; on a declaration, by its keyword; or on a
+/// parameter, by what the parameter takes: `code` for a kind of code, `value` for a type or a type
+/// parameter, or a built-in kind by its name. `template` is a `type` or a `core` declaration in a
+/// target's file.
 @on(annotation) @takes(1, any)
 annotation on;
 
@@ -52,109 +57,166 @@ annotation named;
 
 // A language.
 
-/// The sort a source file is a list of. Each piece of that sort is one unit: the engine checks it
-/// by itself, in a scope of its own, and knows of the other units only what they show.
+/// The kind of code a source file is a list of. Each one is a top-level declaration: the compiler
+/// checks it by itself, in a scope of its own, and it sees only the interfaces of the others.
 @on(language) @takes(1)
 annotation files;
 
-/// The categories a type is of, which a feature can ask for with `T : category`. An expression
-/// that still needs its type is described by its category: with `T : number`, as "a number".
+/// The categories a type is in, which a feature can require with `T : category`. An error message
+/// describes an expression whose type isn't inferred yet by its category: with `T : integer`, as
+/// "an integer".
 @on(type) @takes(1, any)
 annotation is;
 
-/// The lowest and highest whole number a type holds. A number written in a program must lie
-/// between them.
+/// The lowest and highest whole number of an integer type. A number written in a program must be
+/// in this range.
 @on(type) @takes(2)
 annotation range;
 
+/// The void type: it has no values. A function that returns it returns nothing: it may reach its
+/// end without returning, and a feature that returns from it takes no value. No variable can have
+/// this type.
+@on(type)
+annotation void;
+
 // A feature.
 
-/// A core feature: the target says what it becomes. Its value is the pattern. `precedence` orders
-/// the features that start with a hole of their own sort, like `a + b`: the higher binds tighter,
-/// and they group from the left. One that ends with such a hole, like `-a`, takes into that hole
-/// only what binds at least as tight as it does.
+/// A core feature: the target has a template for it. The annotation's value is the pattern.
+/// `precedence` orders the features whose pattern starts with a parameter of their own kind, like
+/// `a + b`: a higher number binds tighter, and they are left-associative. A feature whose pattern
+/// ends with such a parameter, like `-a`, takes there only code that binds at least as tight as
+/// it does.
 @on(feature) @takes(1) @named(precedence)
 annotation core;
 
-/// A shorthand: its body, written in the language itself, is what it means. Each piece of code a
-/// program puts in a hole goes where the body names that hole. An expression hole is named exactly
-/// once, so the expression runs once. A name the body makes up is the body's own: it never
-/// collides with a name in the program. A body is one piece of code of the feature's result.
+/// A shorthand: lowering replaces each use of it with its body, which is written in the language
+/// itself. The code a program writes for a parameter goes where the body uses that parameter. The
+/// body uses each expression parameter exactly once, so the expression is evaluated once. A name
+/// the body declares is local to the body: it never collides with a name in the program. A body
+/// is one statement, block or expression: the kind of code that is the feature's result.
 @on(feature) @takes(1) @named(precedence)
 annotation shorthand;
 
-/// Other modules can use what this declares.
+/// Other modules can use what this feature declares.
 @on(feature)
 annotation exported;
 
-/// A program starts at the unit this feature declares, and has exactly one.
+/// The declaration this feature declares is the program's entry point. A program has exactly one.
 @on(feature)
 annotation entry;
 
-/// Nothing runs after this feature: it leaves the function. With holes named, exactly one of them
-/// runs, and nothing runs after the feature only if that holds for each of them.
+/// The type this feature declares is reference counted. Its values are objects: each has a count
+/// of the references to it, the compiler retains and releases as references are made and dropped,
+/// and the object is destroyed when its count reaches zero.
+@on(feature)
+annotation referenceCounted;
+
+/// The function this feature declares is the constructor of the type it is a member of, and has
+/// the type's name. A call of it allocates a new object, runs the function on it and returns the
+/// object.
+@on(feature)
+annotation constructor;
+
+/// Nothing runs after this feature: it returns from the function. With parameters named, exactly
+/// one of them runs, and nothing runs after the feature only if that is true of each of them.
 @on(feature) @takes(0, any)
 annotation ends;
 
-// A hole.
+// A parameter.
 
-/// The hole's word is a new name. On a `Variable<T>` it is a variable of type T from the end of
-/// this feature to the end of the scope. On a `Function<R>` it is a function that gives R, and the
-/// variables the rest of the feature declares outside its @body are its parameters.
-@on(Variable, Function)
+/// The parameter is a new name. On a `Variable<T>` it is a variable of type T from the end of
+/// this feature to the end of the scope. On a `Function<R>` it is a function that returns R, and
+/// the variables the rest of the feature declares outside its @body are the function's parameters.
+/// On a `Type<T>` it is a new type, in the category that T requires, and the fields and functions
+/// that the code in the feature's parameters declares are its members. On a `Field<T>` it is a
+/// field of that type, of type T.
+@on(Variable, Function, Type, Field)
 annotation declares;
 
-/// The code in this hole is a scope of its own: the variables it declares end with it.
+/// Member access: the name is looked up in the type of another parameter. `@memberOf(object)` on a
+/// field or a function finds it among the members of the type of the expression in `object`. A
+/// function found through an expression or a variable is called on that object. A function found
+/// through a `Type` parameter is called on no object.
+@on(Field, Function) @takes(1)
+annotation memberOf;
+
+/// On a feature: the expression can be assigned to. It is a variable or a field. On a parameter:
+/// the expression written there must be one that can be assigned to, because the feature assigns
+/// to it. A shorthand's body can use an assignable parameter more than once.
+@on(feature, value)
+annotation assignable;
+
+/// The feature stores the value of this parameter in a variable or a field, so the value outlives
+/// the feature. A reference-counted object stored this way has one more reference: the compiler
+/// retains it.
+@on(value)
+annotation retains;
+
+/// This parameter is the object a member function is called on. No program writes it, so the
+/// pattern doesn't name it: in the function's body the object is a variable with the parameter's
+/// name.
+@on(value)
+annotation self;
+
+/// The code in this parameter is a scope of its own: the variables it declares end with it.
 @on(code)
 annotation scope;
 
-/// The code in this hole is the unit's own. No other unit sees it, so changing it rebuilds no
-/// other unit.
+/// The code in this parameter is the declaration's body. No other declaration sees it, so a change
+/// to it rebuilds no other declaration.
 @on(code)
 annotation body;
 
-/// The expression in this hole is the result of the function it is in, so it has that type.
+/// The expression in this parameter is the function's return value, so it has the function's
+/// return type.
 @on(value)
 annotation result;
 
 // A target.
 
-/// What the target's compiler is given for every file.
+/// The arguments the target's compiler gets for every file.
 @on(target) @takes(1, any)
 annotation flags;
 
-/// Names the target keeps for itself, each a regular expression that a whole name is held against.
-/// A variable with such a name is written with a number after it. So is one named like any word
-/// the target's own text uses, which needs no listing here.
+/// The target's reserved names, each a regular expression that must match a whole name. A variable
+/// with a reserved name is emitted with a number after it. So is one with the name of any
+/// identifier the target's own templates use, which needs no listing here.
 @on(target) @takes(1, any)
 annotation reserved;
 
-/// What joins the parts of a name the engine makes: a module's parts and a function's name, or a
-/// variable's name and the number that sets it apart. No name in a program can contain it.
+/// What joins the parts of a name the compiler emits: a module's parts and a function's name, or
+/// a variable's name and the number that makes it unique. No name in a program can contain it.
 @on(target) @takes(1)
 annotation separator;
 
-/// Operators the target writes between two operands. The lower the `precedence`, the tighter it
-/// binds; a name or literal is 0 and a call is 1. `family` names the group for @clarify. With the
-/// word `associative` they read the same however they group, as `a && b && c` does. They group
-/// from the left, or from the right with the word `right`.
+/// A small program in the target. The build compiles and links it once per compiler, to check
+/// that running the compiler and the linker directly gives the same bytes as running them through
+/// the `cc` command.
+@on(target) @takes(1)
+annotation probe;
+
+/// The target's binary operators. The lower the `precedence`, the tighter the operator binds; a
+/// name or a literal is 0 and a call is 1. `family` names the group for @clarify. With the word
+/// `associative`, grouping doesn't change the result, as in `a && b && c`. Operators are
+/// left-associative, or right-associative with the word `right`.
 @on(target) @takes(1, any) @named(precedence, family)
 annotation binary;
 
-/// Operators the target writes before one operand. A type in parentheses before an operand, a
-/// cast, binds the same.
+/// The target's prefix operators. A cast, a type in parentheses before an operand, has the same
+/// precedence.
 @on(target) @takes(1, any) @named(precedence)
 annotation unary;
 
-/// An operator of the second family right under one of the first gets parentheses the target
-/// doesn't need, because its compiler warns without them. An associative operator under itself
-/// doesn't.
+/// An operator of the second family directly inside one of the first gets parentheses that the
+/// target doesn't need, because the target's compiler warns without them. An associative operator
+/// inside itself doesn't.
 @on(target) @takes(2)
 annotation clarify;
 
-/// The layout of one module's file: {module} is its name, {includes} its header lines,
-/// {declarations} what it declares or uses from other modules, and {definitions} the units.
-/// `extension` is what the file's name ends in.
+/// The layout of one module's file: {module} is its name, {includes} its header lines and
+/// {definitions} its declarations. Every other name in braces is a section of the file. A
+/// declaration puts there the text that its features have under that name in @emit, and so does
+/// each declaration of another module that this one uses. `extension` is the file's extension.
 @on(target) @takes(1) @named(extension)
 annotation file;
 
@@ -162,24 +224,31 @@ annotation file;
 @on(target) @takes(1)
 annotation header;
 
-/// What a type or a core feature is written as in the target. The text is a template: {hole} is
-/// what fills a hole, {T} the type a type parameter stands for, and {T.facet} another spelling of
-/// that type, which the type gives as a named value here. {hole:between} writes a hole's pieces
-/// with that text between them, {hole:between|empty} writes `empty` when there are none, and {{
-/// and }} are braces. The engine adds the parentheses an expression needs where it lands, and
-/// keeps a hole's lines at the indent of its `{`. On a core feature that declares a function,
-/// `declare` is the line that announces it to code that comes before it or lives in other modules.
-@on(spelling) @takes(1) @named(any)
+/// The target's code for a type or a core feature. The text is a template: {parameter} is what the
+/// program wrote for a parameter, {T} the type of a type parameter, and {T.name} that type's
+/// template named `name`. {parameter:separator} writes a repeating parameter with that text
+/// between its items, {parameter+:prefix} with it before each one, {parameter:separator|empty}
+/// writes `empty` when there are none, and {{ and }} are braces. The code generator adds the
+/// parentheses an expression needs where it is written, and keeps a parameter's lines at the
+/// indent of its `{`.
+///
+/// A named value is another template of the same feature or type. One with the name of a section
+/// of the @file layout is what a declaration puts in that section. {parameter.name} writes that
+/// template of each item of a parameter. On a feature that returns from the function, `cleanup`
+/// is written instead of the main template where the function still has references to release,
+/// and {cleanup} in it is those releases. On the feature that declares a reference-counted type,
+/// `type` is how the type is written, `retain` and `release` raise and lower an object's
+/// reference count, and `temporary`, `storeTemporary` and `releaseTemporary` keep a new object
+/// alive until its statement ends: there {value} is the object, and {n} tells one statement's
+/// temporaries apart.
+@on(template) @takes(1) @named(any)
 annotation emit;
 
-/// The headers the target's text for a type or a core feature needs.
-@on(spelling) @takes(1, any)
+/// The headers that the target's code for a type or a core feature needs.
+@on(template) @takes(1, any)
 annotation include;
 
-// The kinds a hole can be, besides a sort, a type and a type parameter.
-
-/// A new word that means nothing yet: a shorthand's body decides what it is.
-kind Name;
+// The built-in kinds of parameter, besides a kind of code, a type and a type parameter.
 
 /// A whole number, as written. `Number<T>` must fit in T.
 kind Number;
@@ -190,12 +259,22 @@ kind Type;
 /// The name of a variable. `Variable<T>` has type T. With @declares it is a new one.
 kind Variable;
 
-/// The name of a function. `Function<R>` gives R. With @declares it is a new one.
+/// The name of a function. `Function<R>` returns R. With @declares it is a new one.
 kind Function;
 
-/// The expressions a function is called with: they must fit the parameters of the function the
-/// feature's `Function` hole names.
+/// The name of a field. `Field<T>` has type T. With @declares it is a new one.
+kind Field;
+
+/// The name of a category, as `integer` is in `T : integer`. An `OfType<T>` parameter beside a
+/// `@declares Type<T>` one makes that new name a type parameter of the declaration's function,
+/// which is then generic: T is any one type of that category. The function is checked once, for
+/// all of them, and instantiated once for each type it is called with.
+kind OfType;
+
+/// The expressions a function is called with: they must fit the parameters of the function that
+/// the feature's `Function` parameter names.
 kind Arguments;
 
-/// The name of a module, its parts joined by dots. The unit can use what that module exports.
+/// The name of a module, its parts joined by dots. The declaration can use what that module
+/// exports.
 kind Module;

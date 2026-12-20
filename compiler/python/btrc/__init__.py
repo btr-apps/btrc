@@ -1,36 +1,31 @@
-"""btrcpy, the Python engine of the btrc compiler.
+"""btrcpy, the btrc compiler in Python.
 
-A language lives in btrd files, not here. compiler/meta.btrd declares the words those files are
-written in: every annotation, and every kind of hole a feature can have. A language's files give
-its sorts, its types and its features, each feature with the pattern that is its syntax and, for a
-shorthand, the body it stands for. A target's file gives the text that each type and each core
-feature becomes. The mechanisms read those files and know no language:
+A language is declared in btrd files, not here. compiler/meta.btrd declares what those files can
+use: every annotation, and every built-in kind of parameter. A language's files declare its kinds
+of code, its types and its features: each feature has the pattern that is its syntax and, for a
+shorthand, the body that replaces it. A target's file has a template for each type and each core
+feature. The compiler's phases read those files and know no language:
 
-    loader.py          reads a language's files into tables, and refuses what meta.btrd doesn't declare
-    lexer.py           text to tokens, with the symbols the patterns spell
-    parser.py          tokens to a tree, by a grammar built from the patterns
-    symbol_table.py    what each name means: scopes, and what keeps a shorthand's own names its own
-    types.py           which overload a piece of code means, and the type of every expression
-    lowering.py        a use of a shorthand becomes its body, until only core features are left
-    rules.py           facts about a whole unit, worked out from the facts its core features state
-    code_generator.py  core features to the target's text, by the target's templates
+    loader.py          reads a language's files, and refuses what meta.btrd doesn't declare
+    lexer.py           source text to tokens, with the symbols that the patterns use
+    parser.py          tokens to a syntax tree, by a grammar built from the patterns
+    symbol_table.py    what each name refers to: scopes, and keeping the names in a shorthand's
+                       body apart from the program's
+    types.py           the type checker: overload resolution and type inference
+    lowering.py        replaces each use of a shorthand with its body, until only core features are left
+    rules.py           the checks that need a whole function, such as: every path returns a value
+    code_generator.py  a checked declaration to the target's code, by filling the target's templates
 
-    jobs.py            the units of work made of them: parse one file, check one unit
-    stages.py          the build's queries for a language read this way
+    jobs.py            the two jobs that run those phases: parse one file, check one declaration
+    stages.py          the build's queries for those jobs
 
-The build half, which knows no language:
+The build, which knows no language either:
 
     build.py           decides from one stat per file whether anything changed since the last build
     run.py             one build that has work to do: its inputs, its saved graph, its outputs, and the
-                       queries that know no language
+                       queries for files, modules, the C compiler and the linker
     queries.py         the build as queries over a saved graph, so a build reruns only what an edit reaches
-    scheduler.py       runs units on this thread and on workers it starts when they pay off
+    scheduler.py       runs jobs on this thread and on workers it starts when they pay off
     store.py           the content-addressed cache, shared by every package and branch
     toolchain.py       runs the C compiler and linker directly, once a probe shows that gives the same bytes
-
-btrc itself still builds with the language half those mechanisms replace: these two files and the
-ones in old/ (see its docstring), which only shrink.
-
-    pipeline.py        the queries that parse, check and write a btrc program
-    units.py           the units of work in Python: parse a file, check a function
 """

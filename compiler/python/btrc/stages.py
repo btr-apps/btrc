@@ -1,29 +1,34 @@
-"""The build's queries for a language read from btrd, on top of the ones in run.py.
+"""The build's queries for the language phases, on top of the ones in run.py.
 
-Each query is a small rule. queries.py runs them over the package's saved graph, so a rule runs
-again only when something it read changed value. A file's parse is split into its units, and each
-unit into what it shows the others and what only it holds, so an edit reaches only what reads the
-part that changed.
+Each query is a small rule. queries.py runs the rules over the package's saved graph, so a rule
+runs again only when the value of something it read changed. A file's parse is split into its
+declarations, and each declaration into its interface, which others see, and its body, which only
+it sees. So an edit reaches only what reads the part that changed.
 
-    parse(path)            a file's units                                   unit: parse
-    package(root)          its name and its modules
-    units(path)            the units a module holds, in order
-    unit(path, label, n)   one unit's tree, without where it is in the file
-    signatures(path)       the functions a module declares, as other units see them
-    names(path, name)      what a function's name means in a module
-    check(path, label, n)  one unit's text in the target, or its errors     unit: check
-    prototype(path, label, n)
-                           the line that announces a function to the modules that call it
-    text(path)             a module's file in the target
-    object(path)           its object file                                  unit: compile
-    diagnostics(path)      everything wrong with one file
-    program()              the executable                                   unit: link
-    build()                the root: every diagnostic, and the executable
+    parse(path)                  a file's declarations                              job: parse
+    package(root)                its name and its modules
+    declarations(path)           a module's declarations, in order
+    declaration(path, label, n)  one declaration's tree, without its position in the file
+    signatures(path)             the functions and types a module declares, as written
+    names(path, name)            the functions a name refers to in a module
+    types(path)                  the types a module can name
+    shape(path, type)            one type's fields and member functions
+    check(path, label, n)        one declaration's code in the target, or its errors  job: check
+    forward(path, label, n)      its forward declarations, for the files that use it
+    text(path)                   a module's file in the target
+    object(path)                 its object file                                    job: compile
+    diagnostics(path)            every error in one file
+    program()                    the executable                                     job: link
+    build()                      the root: every diagnostic, and the executable
 
-A unit is named by its function, or by the first word of its feature if it declares none, and by
-its number among the units of that name in its file. A check is kept in the store under the unit's
-tree, its module, and what the names it may call mean, so the store holds it across packages,
-branches and clean checkouts.
+A generic function is checked once for all types, and then once more per instance: `check` with
+the instance's types generates that instance's code, and `instances(path)` is the file of a
+module's instances.
+
+A declaration is identified by its label, which is its function's name, or the first keyword of
+its feature if it declares no function, and by its number among the declarations with that label
+in its file. A check is cached under the declaration's tree, its module, and the signatures of
+the names it uses, so the cache serves it across packages, branches and clean checkouts.
 """
 
 from __future__ import annotations
@@ -33,7 +38,7 @@ import os
 
 from . import jobs, loader
 from .build import ENGINE
-from .lexer import lex, place
+from .lexer import lex, location
 from .queries import Untracked
 from .run import BuildError, Run, describe
 from .scheduler import Job
@@ -42,24 +47,51 @@ from .store import key
 DECLARED = "package.btrd"  # the file that names a package
 
 
+def full(visible: dict, written: str) -> str:
+    """A type's qualified name, from its name as a module writes it."""
+    return f"{visible[written][1]}.{written}" if written in visible else written
+
+
+def qualified(module: str, visible: dict, signature: dict) -> dict:
+    """A function's signature with every type name qualified. Its type parameters are written
+    `<T>`, which can't be the name of a type in a program."""
+    generic = {name: f"<{name}>" for name, _ in signature["generics"]}
+    return {**signature, "module": module,
+            "parameters": [generic.get(each) or full(visible, each) for each in signature["parameters"]],
+            "result": generic.get(signature["result"]) or full(visible, signature["result"]),
+            "generics": {generic[name]: category for name, category in signature["generics"]}}
+
+
+def named(shape: dict) -> set[str]:
+    """The types that a type's members name."""
+    found = {field[0] for field in shape["fields"].values()}
+    for overloads in shape["functions"].values():
+        for each in overloads:
+            found.update([*each["parameters"], each["result"]])
+    return found
+
+
 class Stages(Run):
     failures = (BuildError, loader.LanguageError)
 
     def setup(self) -> str:
         self.language = jobs.language(self.base)
         self.target = self.language.target
-        self.flags = self.target.flags
-        self.suffix = f".{self.language.name}"  # a language's sources end in its name
+        self.flags, self.probe = self.target.flags, self.target.probe
+        self.suffix = f".{self.language.name}"  # a language's source files have its name as their extension
         self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1]))
-        entries = [feature.label for feature in self.language.features if feature.fact("entry") is not None]
+        entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in entries)
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
                 f"import btrc.jobs\nbtrc.jobs.language({self.base!r})")
 
     def rules(self) -> dict:
-        return {**super().rules(), "parse": self.parse, "package": self.package_rule, "units": self.units,
-                "unit": self.unit, "signatures": self.signatures, "names": self.names, "check": self.check,
-                "prototype": self.prototype, "text": self.text, "object": self.object,
+        return {**super().rules(), "parse": self.parse, "package": self.package_rule,
+                "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
+                "names": self.names, "types": self.types, "shape": self.shape, "check": self.check,
+                "forward": self.forward, "text": self.text, "object": self.object, "used": self.used,
+                "instances used": self.instances_used, "instances of": self.instances_of,
+                "instances": self.instances, "instance objects": self.instance_objects,
                 "diagnostics": self.diagnostics, "program": self.program, "build": self.build}
 
     # Files
@@ -70,20 +102,20 @@ class Stages(Run):
             return None
         [module] = yield Untracked([("module", path)])
         job = {**self.base, "source": self.read(path)}
-        output = yield Job("parse", module or self.shown(path), jobs.parse, job,
+        output = yield Job("parse", module or self.display(path), jobs.parse, job,
                            key("parse", self.identity, file_digest))
         return json.loads(output)
 
     def package_rule(self, root: str):
         [files] = yield [("files", root)]
         declared = os.path.join(root, DECLARED)
-        result = {"name": None, "prelude": False, "modules": [], "files": files, "diagnostics": []}
+        result = {"name": None, "modules": [], "files": files, "diagnostics": []}
         if declared not in files:
-            result["diagnostics"].append([self.shown(declared), 0, 0, "E0004", f"a package needs a {DECLARED}"])
+            result["diagnostics"].append([self.display(declared), 0, 0, "E0004", f"a package needs a {DECLARED}"])
             return result
         yield [("file", declared)]
         try:
-            name = loader.package(self.read(declared), self.shown(declared), self.language.meta)
+            name = loader.package(self.read(declared), self.display(declared), self.language.meta)
         except loader.LanguageError as error:
             result["diagnostics"].append(["", 0, 0, "E0004", str(error)])
             return result
@@ -92,91 +124,207 @@ class Stages(Run):
         result.update(name=name, modules=modules)
         return result
 
-    def units(self, path: str):
-        """A module's units in order, each as [label, n, whether a program starts there]."""
+    def declarations(self, path: str):
+        """A module's declarations in order, each as [label, n, whether it is the entry point]."""
         [parsed] = yield [("parse", path)]
-        return [[unit["label"], unit["n"], unit["entry"]] for unit in (parsed or {}).get("units", [])]
+        return [[each["label"], each["n"], each["entry"]] for each in (parsed or {}).get("declarations", [])]
 
-    def unit(self, path: str, label: str, n: int):
-        """What a check of one unit reads from its file: nothing that says where the unit is, so an
-        edit above it doesn't reach it."""
+    def declaration(self, path: str, label: str, n: int):
+        """What the check of one declaration reads from its file. Nothing here depends on where the
+        declaration is in the file, so an edit above it doesn't reach its check."""
         [parsed] = yield [("parse", path)]
-        for unit in (parsed or {}).get("units", []):
-            if (unit["label"], unit["n"]) == (label, n):
-                return {"tree": unit["tree"], "hash": unit["hash"], "mentions": unit["mentions"],
-                        "interface": unit["interface"]}
+        for each in (parsed or {}).get("declarations", []):
+            if (each["label"], each["n"]) == (label, n):
+                return {"tree": each["tree"], "hash": each["hash"], "mentions": each["mentions"],
+                        "interface": each["interface"], "owner": each["owner"]}
         return None
 
     # Names
 
     def signatures(self, path: str):
-        """The functions a module declares, by name: each as [n, exported, parameter types, result].
-        A name's second declaration is an error of its own and not something the name means."""
+        """What a module declares, by name, with types as written. Its functions, where a
+        constructor has its type's name. And its types, each with its fields and its member
+        functions. A second declaration of a name is an error reported elsewhere, and the name
+        still refers to the first."""
         [parsed] = yield [("parse", path)]
-        found = {}
-        for unit in (parsed or {}).get("units", []):
-            shown = unit["interface"]
-            if shown["name"] is not None and not unit["n"]:
-                signature = [unit["n"], unit["exported"], shown["takes"], shown["result"]]
-                found.setdefault(shown["name"], []).append(signature)
-        return found
+        functions, types = {}, {}
+        for each in (parsed or {}).get("declarations", []):
+            interface, owner = each["interface"], each["owner"]
+            if interface["name"] is None or each["n"]:
+                continue
+            if interface["kind"] == "Type":
+                types[interface["name"]] = {
+                    "exported": each["exported"], "fields": interface["fields"], "functions": {},
+                    "categories": interface["categories"], "reference_counted": interface["reference_counted"],
+                    "feature": interface["feature"]}
+                continue
+            signature = {"name": each["label"], "n": each["n"], "exported": each["exported"],
+                         "parameters": interface["parameters"], "result": interface["result"],
+                         "object": interface["object"], "generics": interface["generics"]}
+            if owner is None or interface["constructor"]:
+                signature["exported"] = each["exported"] and (owner is None or types.get(owner, {}).get("exported"))
+                functions.setdefault(interface["name"], []).append(signature)
+            elif owner in types:
+                types[owner]["functions"].setdefault(interface["name"], []).append(signature)
+        return {"functions": functions, "types": types}
 
     def names(self, path: str, name: str):
-        """What a function's name means in a module: the module's own functions of that name, or
-        else the ones that the modules it uses export. An empty answer is a value too, so declaring
-        the name somewhere later reaches whatever asked for it."""
+        """The functions a name refers to in a module: the module's own functions of that name, or
+        else the ones that the modules it imports export. An empty answer is a value too, so
+        declaring the name later reruns whatever asked for it."""
         scope, table, own = yield [("scope", path), ("table",), ("signatures", path)]
-        visible = [] if name in own else scope["visible"]
+        visible = [] if name in own["functions"] else scope["visible"]
         others = yield [("signatures", other) for other in visible]
-        found = []
-        for other, signatures in zip([path, *visible], [own, *others]):
-            for n, exported, takes, result in signatures.get(name, []):
-                if exported or other == path:
-                    found.append({"module": table["modules"][other], "name": name, "n": n, "takes": takes,
-                                  "result": result})
+        found = [(other, each) for other, signatures in zip([path, *visible], [own, *others])
+                 for each in signatures["functions"].get(name, []) if each["exported"] or other == path]
+        seen = yield [("types", other) for other, _ in found]
+        return [qualified(table["modules"][other], types, each) for (other, each), types in zip(found, seen)]
+
+    def types(self, path: str):
+        """The types a module can name, each as [the file that declares it, its module]: its own,
+        and the ones that the modules it imports export."""
+        scope, table, own = yield [("scope", path), ("table",), ("signatures", path)]
+        others = yield [("signatures", other) for other in scope["visible"]]
+        found = {}
+        for other, signatures in zip([*scope["visible"], path], [*others, own]):
+            for word, type in signatures["types"].items():
+                if type["exported"] or other == path:
+                    found[word] = [other, table["modules"][other]]
         return found
 
-    # Checking and the target's text
+    def shape(self, path: str, word: str):
+        """One type's fields and member functions, with every type they name qualified."""
+        own, visible, module = yield [("signatures", path), ("types", path), ("module", path)]
+        type = own["types"].get(word)
+        return type and {"module": module, "word": word, "categories": type["categories"],
+                         "reference_counted": type["reference_counted"], "feature": type["feature"],
+                         "fields": {name: [full(visible, written), exported, uninitialized]
+                                    for name, written, exported, uninitialized in type["fields"]},
+                         "functions": {name: [qualified(module, visible, each) for each in signatures]
+                                       for name, signatures in type["functions"].items()}}
 
-    def check(self, path: str, label: str, n: int):
-        unit, module, healthy = yield [("unit", path, label, n), ("module", path), ("healthy", path)]
-        if unit is None or module is None or not healthy:
+    # Checking and code generation
+
+    def check(self, path: str, label: str, n: int, *types: str):
+        declaration, module, healthy = yield [("declaration", path, label, n), ("module", path), ("healthy", path)]
+        if declaration is None or module is None or not healthy:
             return None
-        meanings = yield [("names", path, mention) for mention in unit["mentions"]]
-        functions = {mention: meaning for mention, meaning in zip(unit["mentions"], meanings) if meaning}
-        shown = unit["interface"]
-        own = shown["name"] and {"module": module, "name": label, "n": n, "takes": shown["takes"],
-                                 "result": shown["result"]}
-        job = {**self.base, "module": module, "tree": unit["tree"], "own": own, "functions": functions}
-        output = yield Job("check", f"{module}.{label}", jobs.check, job,
-                           key("check", self.identity, module, unit["hash"], own, functions))
+        mentions, interface = declaration["mentions"], declaration["interface"]
+        answers = yield [("types", path), ("table",), *(("names", path, mention) for mention in mentions["Function"])]
+        visible, table = answers[:2]
+        functions = {mention: found for mention, found in zip(mentions["Function"], answers[2:]) if found}
+        mentioned = {*mentions["Type"], declaration["owner"],
+                     interface["name"] if interface.get("kind") == "Type" else None}
+        type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible}
+        # Every type the declaration can reach: the ones it names, the ones in the signatures of the
+        # functions it calls, and the ones that the members of all those name in turn.
+        shapes, seen = {}, set()
+        wanted = {*type_names.values(), *types, *(each for found in functions.values() for one in found
+                                                  for each in [*one["parameters"], one["result"]])}
+        while wanted:
+            seen |= wanted
+            asked = sorted(each for each in wanted if each.rpartition(".")[0] in table["names"])
+            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2])
+                           for each in asked]
+            shapes.update((each, shape) for each, shape in zip(asked, found) if shape)
+            wanted = {each for shape in found if shape for each in named(shape)} - seen
+        own = {"module": module, "name": label, "n": n, "parameters": interface["parameters"],
+               "result": interface.get("result"), "generics": interface["generics"], "types": list(types)}
+        owner = declaration["owner"] and full(visible, declaration["owner"])
+        job = {**self.base, "module": module, "tree": declaration["tree"], "own": own, "owner": owner,
+               "functions": functions, "types": shapes, "type_names": type_names}
+        output = yield Job("check", f"{module}.{label}" + (f"<{', '.join(types)}>" if types else ""), jobs.check, job,
+                           key("check", self.identity, module, declaration["hash"], own, owner, functions, shapes,
+                               type_names))
         return json.loads(output)
 
-    def prototype(self, path: str, label: str, n: int):
-        [made] = yield [("check", path, label, n)]
-        return made["declare"] if made and not made["diagnostics"] else None
+    def forward(self, path: str, label: str, n: int, *types: str):
+        """A declaration's forward declarations: its lines for the sections of the files that use
+        it, with the headers and the other declarations that those lines need."""
+        [made] = yield [("check", path, label, n, *types)]
+        return made["forward"] if made and not made["diagnostics"] else None
+
+    def used(self, path: str):
+        """The instances of generic functions that a module's declarations use, and the instances
+        those use in turn: each as [module, label, n, types...]."""
+        declarations, table = yield [("declarations", path), ("table",)]
+        made = yield [("check", path, label, n) for label, n, _ in declarations]
+        found: set[tuple] = set()
+        while True:
+            wanted = {tuple(use) for each in made if each for use in each.get("uses", []) if len(use) > 3} - found
+            if not wanted:
+                return sorted(found)
+            found |= wanted
+            made = yield [("check", table["names"][other], *rest) for other, *rest in sorted(wanted)]
+
+    def instances_used(self):
+        """Every instance the program uses, by the module that declares its generic function."""
+        [table] = yield [("table",)]
+        used = yield [("used", path) for path in table["modules"]]
+        found: dict[str, list] = {}
+        for module, *rest in sorted({tuple(use) for each in used for use in each}):
+            found.setdefault(module, []).append(rest)
+        return found
+
+    def instances_of(self, path: str):
+        """The instances of one module's generic functions. It is a query of its own so that a new
+        instance of another module's function reruns nothing here."""
+        module, used = yield [("module", path), ("instances used",)]
+        return used.get(module, [])
+
+    def instances(self, path: str):
+        """The file of the instances of a module's generic functions. Each instance is generated
+        once for the whole program."""
+        module, mine = yield [("module", path), ("instances of", path)]
+        made = yield [("check", path, *rest) for rest in mine]
+        if not made or None in made or any(each["diagnostics"] for each in made):
+            return None
+        text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
+        if text is not None:
+            file = os.path.join(self.output, self.target.name, "instances", f"{module}.{self.target.extension}")
+            self.write(file, text.encode())
+        return text and {"label": f"{module} instances", "text": text}
+
+    def instance_objects(self, path: str):
+        return (yield from self.compile(("instances", path), os.path.join("objects", "instances")))
+
+    def assembled(self, module: str, made: list[dict], seen: set[tuple]):
+        """One file in the target, from the checks of the declarations in it: the headers, the
+        forward declarations of the file's own declarations and of the ones they use, and then the
+        definitions."""
+        [table] = yield [("table",)]
+        forward = [each["forward"] for each in made]
+        wanted = {tuple(use) for each in made for use in each["uses"]} - seen
+        while wanted:  # the forward declarations of what the file uses, and what those need in turn
+            seen |= wanted
+            answers = yield [("forward", table["names"][other], *rest) for other, *rest in sorted(wanted)]
+            if None in answers:
+                return None
+            forward += answers
+            wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
+        sections = {name: [each["sections"][name] for each in forward if name in each["sections"]]
+                    for name in self.target.sections}
+        headers = sorted({header for each in [*made, *forward] for header in each["includes"]})
+        definitions = [each["definition"] for each in made if each["definition"]]
+        return self.target.module(module, headers, sections, definitions)
 
     def text(self, path: str):
-        """One module's file in the target: its headers, what it declares and what it calls from
-        other modules, then its units in source order. It is put together from the checks, so it
-        costs no checking."""
-        module, units, wrong = yield [("module", path), ("units", path), ("diagnostics", path)]
-        if module is None or not units or wrong:
+        """One module's file in the target: its headers, the forward declarations it needs, then
+        its definitions in source order. It is assembled from the checks, so it costs no checking."""
+        module, declarations, errors = yield [("module", path), ("declarations", path), ("diagnostics", path)]
+        if module is None or not declarations or errors:
             return None
-        made = yield [("check", path, label, n) for label, n, _ in units]
-        if None in made or not any(each["definition"] for each in made):  # a file with nothing in it isn't written
+        made = yield [("check", path, label, n) for label, n, _ in declarations]
+        # An error in another module's signature has no code here, since that module reports it.
+        if None in made or any(each["diagnostics"] for each in made):
             return None
-        [table] = yield [("table",)]
-        own = {(module, label, n) for label, n, _ in units}
-        calls = sorted({tuple(call) for each in made for call in each["calls"]} - own)
-        prototypes = yield [("prototype", table["names"][other], label, n) for other, label, n in calls]
-        if None in prototypes:
+        if not any(each["definition"] for each in made):  # nothing to write: imports and generic functions only
             return None
-        text = self.target.module(module, sorted({header for each in made for header in each["includes"]}),
-                                  [each["declare"] for each in made if each["declare"]] + prototypes,
-                                  [each["definition"] for each in made if each["definition"]])
+        text = yield from self.assembled(module, made, {(module, label, n) for label, n, _ in declarations})
+        if text is None:
+            return None
         self.write(os.path.join(self.output, self.target.name, f"{module}.{self.target.extension}"), text.encode())
-        return {"label": module, "c": text, "shown": self.shown(path)}
+        return {"label": module, "text": text}
 
     def object(self, path: str):
         return (yield from self.compile(("text", path), "objects"))
@@ -187,28 +335,32 @@ class Stages(Run):
         parsed, module = yield [("parse", path), ("module", path)]
         if parsed is None:
             return []
-        shown = self.shown(path)
-        found = [[shown, *diagnostic] for diagnostic in parsed["diagnostics"]]
+        file = self.display(path)
+        found = [[file, *diagnostic] for diagnostic in parsed["diagnostics"]]
         if module is None or found:
             return found
         [scope] = yield [("scope", path)]
         for line, column, name in scope["missing"]:
-            found.append([shown, line, column, "E0112", f"there's no module '{name}'"])
-        made = yield [("check", path, unit["label"], unit["n"]) for unit in parsed["units"]]
-        wrong, entries = [], 0  # each error with its token, counted from the start of the file
-        for unit, each in zip(parsed["units"], made):
+            found.append([file, line, column, "E0112", f"there's no module '{name}'"])
+        made = yield [("check", path, each["label"], each["n"]) for each in parsed["declarations"]]
+        errors, entries = [], 0  # each error with its token, counted from the start of the file
+        for declaration, each in zip(parsed["declarations"], made):
+            # A type's declaration numbers its tokens without its members: `table` maps them back.
+            first, table = declaration["first"], declaration["tokens"]
             for token, code, message in each["diagnostics"] if each else []:
-                wrong.append([unit["first"] + token, code, message])
-            if unit["n"] and unit["interface"]["name"] is not None:
-                wrong.append([unit["first"] + unit["interface"]["token"], "E0111",
-                              f"'{unit['label']}' is already declared in {module}"])
-            entries += unit["entry"]
-            if unit["entry"] and entries > 1:
-                wrong.append([unit["first"], "E0113", f"a program has one {self.entry}, and this is one more"])
-        if wrong:  # where a token is comes from reading the file again, which only an error pays for
+                if code:  # an error without a code is reported by the declaration it is about
+                    errors.append([first + (table[token] if table else token), code, message])
+            if declaration["n"] and declaration["interface"]["name"] is not None:
+                token = declaration["interface"]["token"]
+                errors.append([first + (table[token] if table else token), "E0111",
+                               f"'{declaration['label']}' is already declared in {module}"])
+            entries += declaration["entry"]
+            if declaration["entry"] and entries > 1:
+                errors.append([first, "E0113", f"a program has one {self.entry}, and this is one more"])
+        if errors:  # a token's line and column come from lexing the file again, which only an error pays for
             source = self.read(path)
             starts = lex(source, self.language.symbols).starts
-            found += [[shown, *place(source, starts[token]), code, message] for token, code, message in wrong]
+            found += [[file, *location(source, starts[token]), code, message] for token, code, message in errors]
         return found
 
     def program(self):
@@ -218,18 +370,20 @@ class Stages(Run):
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
         answers = yield [*(("diagnostics", path) for path in modules), *(("object", path) for path in modules),
-                         *(("units", path) for path in modules), ("compiler",)]
-        diagnostics, objects = answers[:len(modules)], answers[len(modules):2 * len(modules)]
-        listed, compiler = answers[2 * len(modules):-1], answers[-1]
-        entries = [self.shown(path) for path, units in zip(modules, listed) if any(unit[2] for unit in units)]
+                         *(("instance objects", path) for path in modules),
+                         *(("declarations", path) for path in modules), ("compiler",)]
+        diagnostics, objects = answers[:len(modules)], answers[len(modules):3 * len(modules)]
+        listed, compiler = answers[3 * len(modules):-1], answers[-1]
+        entries = [self.display(path) for path, declarations in zip(modules, listed)
+                   if any(entry for _, _, entry in declarations)]
         if len(entries) > 1:
             return {"executable": None, "diagnostics": [["", 0, 0, "E0113", f"a program has one {self.entry}, and "
                                                                            f"this one has {len(entries)}: "
                                                                            f"{', '.join(entries)}"]]}
         if not entries or any(diagnostics) or any(package["diagnostics"] for package in packages):
             return {"executable": None, "diagnostics": []}
-        location = yield from self.link(packages[-1]["name"], [found for found in objects if found], compiler)
-        return {"executable": location, "diagnostics": []}
+        executable = yield from self.link(packages[-1]["name"], [found for found in objects if found], compiler)
+        return {"executable": executable, "diagnostics": []}
 
     def build(self):
         packages = yield [("package", root) for root in self.roots]

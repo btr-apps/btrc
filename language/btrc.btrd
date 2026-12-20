@@ -1,0 +1,308 @@
+//! btrc. Every feature of the language is one declaration here: its pattern is the syntax, its
+//! parameter types are the type check, and a shorthand's body is the btrc it is lowered to. What a
+//! core feature becomes in C is in c.btrd, under the same name.
+//!
+//! compiler/meta.btrd explains every annotation and kind used here.
+
+/// btrc. A file is a list of declarations.
+@files(Declaration)
+language btrc;
+
+/// What a file is made of: imports, functions and classes.
+kind Declaration;
+
+/// What a class is made of: fields, a constructor, a destructor and methods.
+kind Member;
+
+/// One parameter of a function.
+kind Parameter;
+
+/// One type parameter of a function.
+kind TypeParameter;
+
+/// One statement of a function.
+kind Statement;
+
+/// Statements in braces.
+kind Block;
+
+// Types.
+
+/// True or false.
+@is(value)
+type bool;
+
+/// A 32-bit signed integer.
+@is(value, integer) @range(-2147483648, 2147483647)
+type i32;
+
+/// A 64-bit signed integer.
+@is(value, integer) @range(-9223372036854775808, 9223372036854775807)
+type i64;
+
+/// The type of a function that returns nothing.
+@void
+type void;
+
+// Declarations.
+
+/// Lets this file call the public functions of another.
+@core("import module;")
+Declaration import(Module module);
+
+/// A function. Only its own file can call it, unless it is `public`.
+@core("result name(parameters, ...) { body ... }")
+Declaration function<R>(Type<R> result, @declares Function<R> name, Parameter parameters, @body Statement body);
+
+/// A generic function: written once for every type in a category. It is checked once, for all of
+/// them, and instantiated for each type a program calls it with.
+///
+///     T larger<T : integer>(T a, T b) { ... }
+@core("result name<typeParameters, ...>(parameters, ...) { body ... }")
+Declaration genericFunction<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
+	Parameter parameters, @body Statement body);
+
+/// One type parameter of a generic function, with its category. Inside the function the name is
+/// a type.
+@core("name : category")
+TypeParameter typeParameter<T>(@declares Type<T> name, OfType<T> category);
+
+/// Lets every file that imports this one use what the declaration declares.
+@core("public declaration") @exported
+Declaration public(Declaration declaration);
+
+/// Where the program starts.
+@core("result main() { body ... }") @entry
+Declaration main(Type<void> result, @body Statement body);
+
+/// One parameter of a function.
+@core("type name")
+Parameter parameter<T>(Type<T> type, @declares Variable<T> name);
+
+// Classes.
+
+/// A class: a new type. Its values are reference-counted objects. A variable or a field of the
+/// class refers to one, and an object is destroyed when its last reference goes.
+@core("class name { members ... }") @referenceCounted
+Declaration class<T : object>(@declares Type<T> name, Member members);
+
+/// Lets code outside the class use a member.
+@core("public member") @exported
+Member publicMember(Member member);
+
+/// Makes a member private: only the class's own code can use it. A member without `public` is
+/// private anyway.
+@core("private member")
+Member privateMember(Member member);
+
+/// A field of a value type. `value` is its initial value in every new object.
+@core("type name = value;")
+Member field<T : value>(Type<T> type, @declares Field<T> name, T value);
+
+/// A field that refers to an object. The constructor must set it.
+@core("type name;")
+Member objectField<T : object>(Type<T> type, @declares Field<T> name);
+
+/// The constructor, named after its class. `Counter(5)` makes a new object and runs this on it.
+@core("name(parameters, ...) { body ... }") @constructor
+Member constructor<O : object>(@self O self, @declares Function<O> name, Parameter parameters, @body Statement body);
+
+/// The destructor, named `~` and its class. It runs when the object's reference count reaches zero.
+@core("~name() { body ... }")
+Member destructor<O : object>(@self O self, Type<O> name, @body Statement body);
+
+/// A method: a function called on an object of the class, which its body knows as `self`.
+@core("result name(parameters, ...) { body ... }")
+Member method<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
+	@body Statement body);
+
+/// A function of the class itself, called on the class's name. It has no `self`.
+@core("static result name(parameters, ...) { body ... }")
+Member staticMethod<R>(Type<R> result, @declares Function<R> name, Parameter parameters, @body Statement body);
+
+// Statements.
+
+/// An expression run for what it does: a call, or an assignment.
+@core("value;")
+Statement expressionStatement<T>(T value);
+
+/// A new variable, from here to the end of its block.
+@core("type name = value;")
+Statement declare<T>(Type<T> type, @declares Variable<T> name, @retains T value);
+
+/// A new variable of the type its value has.
+@core("var name = value;")
+Statement declareInferred<T>(@declares Variable<T> name, @retains T value);
+
+/// Statements in braces, with variables of their own.
+@core("{ statements ... }") @ends(statements)
+Block block(@scope Statement statements);
+
+/// A block where a statement goes.
+@core("block") @ends(block)
+Statement nested(Block block);
+
+/// One-way branch.
+@core("if (condition) then")
+Statement ifThen(bool condition, Block then);
+
+/// Two-way branch.
+@core("if (condition) then else otherwise") @ends(then, otherwise)
+Statement ifElse(bool condition, Block then, Block otherwise);
+
+/// Repeats the body while the condition holds.
+@core("while (condition) body")
+Statement whileLoop(bool condition, Block body);
+
+/// Ends the function with its result.
+@core("return value;") @ends
+Statement returnValue<R>(@result R value);
+
+/// Returns from a function that returns nothing.
+@core("return;") @ends
+Statement returnNothing();
+
+// Expressions. Integer math wraps around when a result is too large for its type.
+
+/// A whole number. It takes whichever integer type the code around it expects.
+@core("digits")
+T integerLiteral<T : integer>(Number<T> digits);
+
+@core("true")
+bool true();
+
+@core("false")
+bool false();
+
+/// Reads a variable.
+@core("name") @assignable
+T read<T>(Variable<T> name);
+
+/// Member access: reads a field of an object.
+@core("object.field", precedence = 9) @assignable
+T member<O : object, T>(O object, @memberOf(object) Field<T> field);
+
+/// Calls a function. A class's name calls its constructor.
+@core("function(arguments, ...)")
+R call<R>(Function<R> function, Arguments arguments);
+
+/// Calls a method on an object.
+@core("object.method(arguments, ...)", precedence = 9)
+R callMethod<O : object, R>(O object, @memberOf(object) Function<R> method, Arguments arguments);
+
+/// Calls a method on a variable's object: the same, where the object is one word.
+@core("variable.method(arguments, ...)")
+R callOn<O : object, R>(Variable<O> variable, @memberOf(variable) Function<R> method, Arguments arguments);
+
+/// Calls a function of a class on the class's name.
+@core("type.function(arguments, ...)")
+R callStatic<O : object, R>(Type<O> type, @memberOf(type) Function<R> function, Arguments arguments);
+
+/// An expression in parentheses.
+@core("(inner)")
+T group<T>(T inner);
+
+/// Prints a number on a line of its own.
+@core("Console.print(value)")
+void print<T : integer>(T value);
+
+/// Prints true or false on a line of its own.
+@core("Console.print(value)")
+void printBool(bool value);
+
+/// Wrapping negation: negating the smallest value gives it back.
+@core("-a", precedence = 8)
+T negate<T : integer>(T a);
+
+@core("!a", precedence = 8)
+bool not(bool a);
+
+/// Wrapping multiplication.
+@core("a * b", precedence = 7)
+T multiply<T : integer>(T a, T b);
+
+/// Wrapping addition.
+@core("a + b", precedence = 6)
+T add<T : integer>(T a, T b);
+
+/// Wrapping subtraction.
+@core("a - b", precedence = 6)
+T subtract<T : integer>(T a, T b);
+
+@core("a < b", precedence = 5)
+bool less<T : integer>(T a, T b);
+
+@core("a <= b", precedence = 5)
+bool lessOrEqual<T : integer>(T a, T b);
+
+@core("a > b", precedence = 5)
+bool greater<T : integer>(T a, T b);
+
+@core("a >= b", precedence = 5)
+bool greaterOrEqual<T : integer>(T a, T b);
+
+@core("a == b", precedence = 4)
+bool equal<T : integer>(T a, T b);
+
+@core("a == b", precedence = 4)
+bool equalBool(bool a, bool b);
+
+@core("a != b", precedence = 4)
+bool notEqual<T : integer>(T a, T b);
+
+@core("a != b", precedence = 4)
+bool notEqualBool(bool a, bool b);
+
+/// The right side runs only when the left one is true.
+@core("a && b", precedence = 3)
+bool and(bool a, bool b);
+
+/// The right side runs only when the left one is false.
+@core("a || b", precedence = 2)
+bool or(bool a, bool b);
+
+/// Assignment to a variable or a field. It binds loosest and has no value, so `if (a = b)` is an error.
+@core("left = value", precedence = 1)
+void assign<T : value>(@assignable T left, @retains T value);
+
+/// Assignment of an object: the variable or field refers to the new object, and the one it referred to
+/// is released.
+@core("left = value", precedence = 1)
+void assignObject<T : object>(@assignable T left, @retains T value);
+
+// Shorthands: each has a body written in the features above, and lowering replaces each use with it.
+
+/// Compound assignment: wrapping addition.
+@shorthand("left += value", precedence = 1)
+void addAssign<T : integer>(@assignable T left, T value) {
+	left = left + value
+}
+
+/// Compound assignment: wrapping subtraction.
+@shorthand("left -= value", precedence = 1)
+void subtractAssign<T : integer>(@assignable T left, T value) {
+	left = left - value
+}
+
+/// Compound assignment: wrapping multiplication.
+@shorthand("left *= value", precedence = 1)
+void multiplyAssign<T : integer>(@assignable T left, T value) {
+	left = left * value
+}
+
+/// Runs `start` once, then the body and `step` for as long as the condition holds. A variable
+/// `start` declares belongs to the loop.
+///
+///     for (i32 i = 0; i < 3; i += 1) {
+///         Console.print(i);
+///     }
+@shorthand("for (start condition; step) body")
+Statement forLoop<T>(Statement start, bool condition, T step, Block body) {
+	{
+		start
+		while (condition) {
+			body
+			step;
+		}
+	}
+}

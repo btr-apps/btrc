@@ -12,15 +12,15 @@
       each = body: lib.genAttrs systems (system:
         body (if lib.hasSuffix "-darwin" system then nixpkgs-darwin else nixpkgs).legacyPackages.${system});
 
-      # The engine finds the language and stdlib beside it, so they ship together.
+      # The compiler finds the language's files beside it, so they ship together.
       source = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./compiler ./language ./stdlib ./tests ];
+        fileset = lib.fileset.unions [ ./compiler ./language ./tests ];
       };
       # What the tests read besides: the limits they enforce, and the rules whose paths they check.
       checked = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./compiler ./language ./stdlib ./tests ./rails.toml ./AGENTS.md ];
+        fileset = lib.fileset.unions [ ./compiler ./language ./tests ./limits.toml ./AGENTS.md ];
       };
     in {
       packages = each (pkgs: rec {

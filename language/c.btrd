@@ -1,0 +1,243 @@
+//! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This is the only
+//! file with C in it: the rest of the language and the compiler's Python have none.
+//!
+//! compiler/meta.btrd explains every annotation used here, and how a template is read.
+
+/// C11. Integer math is done in the unsigned type, where C defines overflow, so it wraps.
+@flags("-std=c11", "-pedantic-errors", "-O0", "-Wall", "-Wextra", "-Werror", "-Wno-unused", "-Wno-unused-parameter")
+@reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
+	"float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
+	"sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "main",
+	"bool", "true", "false", "stdin", "stdout", "stderr", "errno", "_.*", "[A-Z][A-Z0-9_]*", "PRI.*", "SCN.*")
+@separator("__")
+@probe("int main(void) {\n\treturn 0;\n}\n")
+@binary("->", precedence = 1, family = "member")
+@binary("*", "/", "%", precedence = 3, family = "arithmetic")
+@binary("+", "-", precedence = 4, family = "arithmetic")
+@binary("<<", ">>", precedence = 5, family = "shift")
+@binary("<", "<=", ">", ">=", precedence = 6, family = "relational")
+@binary("==", "!=", precedence = 7, family = "equality")
+@binary("&", associative, precedence = 8, family = "bitwise")
+@binary("^", associative, precedence = 9, family = "bitwise")
+@binary("|", associative, precedence = 10, family = "bitwise")
+@binary("&&", associative, precedence = 11, family = "logical")
+@binary("||", associative, precedence = 12, family = "logical")
+@binary("?", ":", right, precedence = 13, family = "conditional")
+@binary("=", right, precedence = 14, family = "assignment")
+@unary("!", "-", "~", "&", "*", precedence = 2)
+@clarify("logical", "logical")
+@clarify("bitwise", "bitwise")
+@clarify("bitwise", "equality")
+@clarify("bitwise", "relational")
+@clarify("shift", "arithmetic")
+@clarify("relational", "relational")
+@file("// {module}, written by btrc. Don't edit.\n\n{includes:\n}\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{definitions:\n\n}\n",
+	extension = "c")
+@header("#include <{name}>")
+target c;
+
+// Types. `math` is the unsigned type an integer's arithmetic runs in, and `format` what prints it.
+
+@emit("bool") @include("stdbool.h")
+type bool;
+
+@emit("int32_t", math = "uint32_t", format = "PRId32") @include("stdint.h")
+type i32;
+
+@emit("int64_t", math = "uint64_t", format = "PRId64") @include("stdint.h")
+type i64;
+
+@emit("void")
+type void;
+
+// Declarations.
+
+@emit("")
+core import;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}", declarations = "{result} {name}({parameters:, |void});")
+core function;
+
+@emit("{declaration}")
+core public;
+
+// The program's own `main` is a function C's `main` calls, so `return;` in it is C's too.
+@emit("static void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\treturn 0;\n}}")
+core main;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}", declarations = "{result} {name}({parameters:, |void});")
+core genericFunction;
+
+@emit("")
+core typeParameter;
+
+@emit("{type} {name}", name = "{name}")
+core parameter;
+
+// Classes. An object is a struct on the heap that starts with its reference count. `types`,
+// `layouts` and `declarations` are what a class puts in those sections of a file; `type` is how the
+// class is written where a type goes; the rest allocate, retain, release and destroy its objects.
+
+@emit("{name} *{name}__new(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\tmade->references__ = 1;\n\t{members.start:\n}\n\treturn made;\n}}\n\n{name} *{name}__retain({name} *object) {{\n\tobject->references__ = object->references__ + 1;\n\treturn object;\n}}\n\nvoid {name}__release({name} *object) {{\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\t{members.ending:\n}\n\t{members.last:\n}\n\tfree(object);\n}}\n\n{name} *{name}__store({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{name}__release(old);\n\treturn object;\n}}",
+	types = "typedef struct {name} {name};",
+	layouts = "struct {name} {{\n\tint64_t references__;\n\t{members:\n}\n}};",
+	declarations = "{name} *{name}__new(void);\n{name} *{name}__retain({name} *object);\nvoid {name}__release({name} *object);\n{name} *{name}__store({name} **target, {name} *object);",
+	type = "{name} *", new = "{name}__new", destroy = "{name}__destroy", store = "{name}__store", drop = "{name}__release",
+	retain = "{name}__retain({value})", release = "{name}__release({value});",
+	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store(&temporary__{n}, {value})",
+	releaseTemporary = "{name}__store(&temporary__{n}, NULL);")
+@include("stdint.h", "stdlib.h")
+core class;
+
+@emit("{member}")
+core publicMember;
+
+@emit("{member}")
+core privateMember;
+
+@emit("{type} {name};", start = "made->{name} = {value};")
+core field;
+
+@emit("{type} {name};", last = "{T.drop}(object->{name});")
+core objectField;
+
+@emit("static void {name}__set({O} {self}{parameters+:, }) {{\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set(made{parameters.name+:, });\n\treturn made;\n}}",
+	declarations = "{O} {name}({parameters:, |void});")
+core constructor;
+
+// The destructor runs with the count back at one, so that a retain and a release inside it can't destroy the
+// object a second time.
+@emit("void {O.destroy}({O} {self}) {{\n\t{body:\n}\n}}",
+	ending = "object->references__ = 1;\n{O.destroy}(object);\nobject->references__ = object->references__ - 1;\nif (object->references__ != 0) {{\n\treturn;\n}}",
+	declarations = "void {O.destroy}({O} {self});")
+core destructor;
+
+@emit("{result} {name}({O} {self}{parameters+:, }) {{\n\t{body:\n}\n}}",
+	declarations = "{result} {name}({O} {self}{parameters+:, });")
+core method;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}", declarations = "{result} {name}({parameters:, |void});")
+core staticMethod;
+
+// Statements.
+
+@emit("{value};")
+core expressionStatement;
+
+@emit("{type} {name} = {value};")
+core declare;
+
+@emit("{T} {name} = {value};")
+core declareInferred;
+
+@emit("{{\n\t{statements:\n}\n}}")
+core block;
+
+@emit("{block}")
+core nested;
+
+@emit("if ({condition}) {then}")
+core ifThen;
+
+@emit("if ({condition}) {then} else {otherwise}")
+core ifElse;
+
+@emit("while ({condition}) {body}")
+core whileLoop;
+
+// `cleanup` is written instead where the function still has references to release: {cleanup} is those
+// releases.
+@emit("return {value};", cleanup = "{{\n\t{R} value__return = {value};\n\t{cleanup:\n}\n\treturn value__return;\n}}")
+core returnValue;
+
+@emit("return;", cleanup = "{cleanup:\n}\nreturn;")
+core returnNothing;
+
+// Expressions.
+
+@emit("{digits}")
+core integerLiteral;
+
+@emit("true") @include("stdbool.h")
+core true;
+
+@emit("false") @include("stdbool.h")
+core false;
+
+@emit("{name}")
+core read;
+
+@emit("{object}->{field}")
+core member;
+
+@emit("{function}({arguments:, })")
+core call;
+
+@emit("{method}({object}{arguments+:, })")
+core callMethod;
+
+@emit("{method}({variable}{arguments+:, })")
+core callOn;
+
+@emit("{function}({arguments:, })")
+core callStatic;
+
+@emit("{inner}")
+core group;
+
+@emit("printf(\"%\" {T.format} \"\\n\", {value})") @include("inttypes.h", "stdio.h")
+core print;
+
+@emit("puts({value} ? \"true\" : \"false\")") @include("stdio.h")
+core printBool;
+
+@emit("({T})(({T.math})0 - ({T.math}){a})")
+core negate;
+
+@emit("!{a}")
+core not;
+
+@emit("({T})(({T.math}){a} * ({T.math}){b})")
+core multiply;
+
+@emit("({T})(({T.math}){a} + ({T.math}){b})")
+core add;
+
+@emit("({T})(({T.math}){a} - ({T.math}){b})")
+core subtract;
+
+@emit("{a} < {b}")
+core less;
+
+@emit("{a} <= {b}")
+core lessOrEqual;
+
+@emit("{a} > {b}")
+core greater;
+
+@emit("{a} >= {b}")
+core greaterOrEqual;
+
+@emit("{a} == {b}")
+core equal;
+
+@emit("{a} == {b}")
+core equalBool;
+
+@emit("{a} != {b}")
+core notEqual;
+
+@emit("{a} != {b}")
+core notEqualBool;
+
+@emit("{a} && {b}")
+core and;
+
+@emit("{a} || {b}")
+core or;
+
+@emit("{left} = {value}")
+core assign;
+
+@emit("{T.store}(&{left}, {value})")
+core assignObject;

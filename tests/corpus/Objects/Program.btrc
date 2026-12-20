@@ -1,4 +1,4 @@
-//! Moves counters around, so each one goes when the last thing holding it lets go.
+//! Moves counters around, so each one is destroyed when its last reference is dropped.
 
 import Objects.Counters;
 

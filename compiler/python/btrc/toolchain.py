@@ -3,8 +3,9 @@
 `cc` is often a script that adds flags and runs the clang driver, as Nix's is, and the driver
 then runs the compiler proper or the linker, which may be a script too. Every layer is a process
 to start. So once per compiler, the build asks the driver what it would run (`-###`), asks Nix's
-linker wrapper the same (`NIX_DEBUG`), and tries those commands on a small program. A command is
-used only if it gives the same bytes as `cc`; otherwise the build keeps calling `cc`.
+linker wrapper the same (`NIX_DEBUG`), and tries those commands on a small program, which the
+target's file has (@probe). A command is used only if it gives the same bytes as `cc`; otherwise
+the build keeps calling `cc`.
 """
 
 from __future__ import annotations
@@ -18,14 +19,13 @@ import threading
 from pathlib import Path
 
 OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its output file and its objects
-PROGRAM = "int main(void) {\n\treturn 0;\n}\n"
 
 
 def probe(job: dict) -> bytes:
     """The commands that compile C from standard input and link objects, checked against `cc`,
     each None where only `cc` will do. Steps that don't wait on each other run at once, so the
     probe takes about as long as compiling and linking a small program through `cc`."""
-    cc, flags = job["cc"], job["flags"]
+    cc, flags, program = job["cc"], job["flags"], job["program"]
     found = {"compile": None, "link": None}
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         first, second = Path(directory, "first"), Path(directory, "second")
@@ -33,7 +33,7 @@ def probe(job: dict) -> bytes:
         second.mkdir()
         wrapped, stand_in = first / "probe.o", first / "stand-in.o"
         stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
-        compiled = Background(lambda: run([cc, *flags, "-x", "c", "-", "-c", "-o", str(wrapped)], first, PROGRAM))
+        compiled = Background(lambda: run([cc, *flags, "-x", "c", "-", "-c", "-o", str(wrapped)], first, program))
         compiler = Background(lambda: driver([cc, *flags, "-x", "c", "-", "-c", "-o", str(first / "out.o")], first))
         linkers = Background(lambda: candidates(driver([cc, str(stand_in), "-o", str(first / "out")], first), first))
         if compiled.result() is None:
@@ -41,11 +41,11 @@ def probe(job: dict) -> bytes:
         linked = Background(lambda: run([cc, str(wrapped), "-o", str(first / "program")], first))
         # Tries run in another directory, so a command that depends on where it runs is caught.
         compile = template(compiler.result(), {str(first / "out.o"): OUTPUT})
-        if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, PROGRAM)):
+        if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, program)):
             found["compile"] = compile
         for command in linkers.result():
             link = template(command, {str(stand_in): OBJECT, str(first / "out"): OUTPUT})
-            # Named as the reference is: an ad-hoc signature holds the program's file name.
+            # It has the same file name as the reference: an ad-hoc signature contains the file name.
             if link and same(linked.result(), run(fill(link, second / "program", [str(wrapped)]), second)):
                 found["link"] = link
                 break
@@ -83,7 +83,7 @@ def compile_c(job: dict) -> bytes:
         output = Path(directory) / "module.o"
         command = fill(job["command"], output) if job["command"] else \
             [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", str(output)]
-        process = subprocess.run(command, input=job["c"], capture_output=True, text=True, timeout=120)
+        process = subprocess.run(command, input=job["text"], capture_output=True, text=True, timeout=120)
         if process.returncode != 0:
             raise RuntimeError(f"the C compiler rejected {job['module']}:\n{process.stderr}")
         return output.read_bytes()
@@ -108,14 +108,14 @@ def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]
     return filled
 
 
-def template(command: list[str] | None, places: dict[str, str]) -> list[str] | None:
-    """`command` with each path in `places` replaced by its placeholder, if each appears exactly once."""
+def template(command: list[str] | None, paths: dict[str, str]) -> list[str] | None:
+    """`command` with each path in `paths` replaced by its placeholder, if each appears exactly once."""
     if command is None:
         return None
-    replaced = [places.get(argument, argument) for argument in command]
-    if any(replaced.count(placeholder) != 1 for placeholder in places.values()):
+    replaced = [paths.get(argument, argument) for argument in command]
+    if any(replaced.count(placeholder) != 1 for placeholder in paths.values()):
         return None
-    if any(path in argument for argument in replaced for path in places):
+    if any(path in argument for argument in replaced for path in paths):
         return None
     return replaced
 
@@ -132,8 +132,8 @@ def unwrap(command: list[str] | None, directory: Path) -> list[str] | None:
     it writes when NIX_DEBUG is set."""
     if command is None or not is_script(command[0]):
         return None
-    # The wrapper reports before it runs the linker, so the report holds even when the link fails,
-    # as it does on the empty stand-in object.
+    # The wrapper reports before it runs the linker, so the report is complete even when the link
+    # fails, as it does on the empty stand-in object.
     process = subprocess.run(command, capture_output=True, text=True, cwd=directory, timeout=120,
                              env={**os.environ, "NIX_DEBUG": "1"})
     sections, program, current = {}, None, None

@@ -1,4 +1,4 @@
-//! Counters, which say their count when they go.
+//! Counters, which print their count when they are destroyed.
 
 /// Counts up from a start.
 public class Counter {

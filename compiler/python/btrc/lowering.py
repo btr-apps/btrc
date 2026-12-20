@@ -1,15 +1,15 @@
-"""Shorthands: each use of one becomes its body.
+"""Lowering: each use of a shorthand is replaced by its body, until only core features are left.
 
-A shorthand's body is written in the language itself and is read once, when the language loads.
-Where the body names one of the shorthand's holes, the tree has a hole instead of a word. To check
-a use of the shorthand is to check that tree with what the program put in each hole: its
-expressions, already checked where the program wrote them, its words, and its code, which is
-checked where the body puts it. So is an expression that follows code in the pattern. The body's
-own words get a color no other word has, so the names it makes up are its own. What comes back
-holds core features only.
+A shorthand's body is written in the language itself and parsed once, when the language loads.
+Where the body uses one of the shorthand's parameters, its tree has a PARAMETER node. To expand a
+use of the shorthand, the type checker checks that tree with the arguments the program wrote:
+expressions, already checked where the program wrote them; names; and code, which is checked where
+the body uses it, as is an expression that follows code in the pattern. The names in the body get
+an expansion number of their own, so its variables never collide with the program's (see
+symbol_table.py). The result has core features only.
 
-A body is checked each time it is used, with the types that use gives it. So a mistake in a body
-shows up where a program uses the shorthand, and says which body it is in.
+A body is checked every time it is used, with the types of that use. So an error in a body is
+reported where a program uses the shorthand, and the message names the shorthand.
 """
 
 from __future__ import annotations
@@ -19,22 +19,24 @@ import collections
 from . import types
 from .lexer import END, LexError, lex
 from .loader import SEVERAL, Language, LanguageError
-from .symbol_table import CheckError, Frame
-from .parser import HOLE, MANY, NODE, ParseError, Parser, shape
+from .parser import MANY, NODE, PARAMETER, ParseError, Parser, shape
+from .symbol_table import CheckError, Expansion
 
 
 def prepare(language: Language) -> None:
-    """Reads every shorthand's body, and refuses one that names an expression's hole other than
-    once, since the expression runs where it is named, or that reaches its own shorthand again."""
+    """Parses every shorthand's body. Reports a body that doesn't use an expression parameter
+    exactly once, since the expression is evaluated where the body uses it, and a shorthand that
+    is recursive."""
     shorthands = [feature for feature in language.features if feature.body is not None]
     for feature in shorthands:
         where = f"{feature.where}: '{feature.name}'"
-        if any(hole.takes in ("Function", "Arguments") for hole in feature.holes):
+        if any(parameter.takes in ("Function", "Arguments") for parameter in feature.parameters):
             raise LanguageError(f"{where}: a shorthand can't take a function or its arguments yet")
-        holes = {hole.name: (index, shape(feature, index)) for index, hole in enumerate(feature.holes)}
+        parameters = {parameter.name: (index, shape(feature, index))
+                      for index, parameter in enumerate(feature.parameters)}
         try:
-            parser = Parser(lex(feature.body, language.symbols), language.grammar, holes)
-            feature.tree = parser.piece(feature.sort)
+            parser = Parser(lex(feature.body, language.symbols), language.grammar, parameters)
+            feature.tree = parser.node(feature.kind)
             if parser.tokens.kinds[parser.position] != END:
                 parser.fail("the end of the body")
         except LexError as error:
@@ -44,19 +46,25 @@ def prepare(language: Language) -> None:
         found = uses(feature.tree, False, [])
         counts = collections.Counter(index for index, _ in found)
         repeating = {part[1] for part in feature.parts if part[0] == SEVERAL}
-        for index, hole in enumerate(feature.holes):
-            if hole.takes == "value" and counts[index] != 1:
-                raise LanguageError(f"{where}: its body must use '{hole.name}' once, and uses it {counts[index]} times")
+        # An @assignable parameter may be used more than once: the checker then requires its argument to be repeatable.
+        feature.repeated = [index for index, parameter in enumerate(feature.parameters)
+                            if parameter.has("assignable") and counts[index] > 1]
+        for index, parameter in enumerate(feature.parameters):
+            once = counts[index] == 1 or (parameter.has("assignable") and counts[index])
+            if parameter.takes == "value" and not once:
+                raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
+                                    f"times")
         if any(index in repeating and not several for index, several in found):
-            raise LanguageError(f"{where}: its body names a hole that repeats where one piece goes")
+            raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
     for feature in shorthands:
         if reaches(language, feature.tree, feature, set()):
-            raise LanguageError(f"{feature.where}: '{feature.name}' reaches itself through its body")
+            raise LanguageError(f"{feature.where}: '{feature.name}' is recursive: its body uses it, directly or "
+                                f"through another shorthand")
 
 
 def uses(node: list, several: bool, found: list) -> list[tuple]:
-    """Every place a body names a hole: the hole, and whether it stands among pieces that repeat."""
-    if node[0] == HOLE:
+    """Every use of a parameter in a body: the parameter, and whether the use is where nodes repeat."""
+    if node[0] == PARAMETER:
         found.append((node[1], several))
     for each in node[1] if node[0] == MANY else node[4] if node[0] == NODE else []:
         uses(each, node[0] == MANY, found)
@@ -79,24 +87,36 @@ def reaches(language: Language, node: list, wanted: object, seen: set[str]) -> b
 
 
 def expand(checker: types.Checker, core: types.Core) -> types.Core:
-    """One use of a shorthand as its body, checked with what the program put in the holes."""
-    checker.colors += 1
-    waited = [index for index, value in enumerate(core.values)
-              if isinstance(value, tuple) and core.feature.holes[index].takes == "value"]
-    made = checker.piece(core.feature.tree, Frame(checker.colors, core.feature, core.values, core.word))
-    for index in waited:
+    """One use of a shorthand, replaced by its body and checked with the program's arguments."""
+    checker.expansions += 1
+    for index in core.feature.repeated:  # the body evaluates this argument more than once
+        if not repeatable(core.values[index]):
+            raise CheckError(core.values[index].word, "E0108", f"'{core.feature.label}' reads this more than once, "
+                                                               f"so it must be a variable or a field of one")
+    late = [index for index, value in enumerate(core.values)
+            if isinstance(value, tuple) and core.feature.parameters[index].takes == "value"]
+    made = checker.node(core.feature.tree, Expansion(checker.expansions, core.feature, core.values, core.word))
+    for index in late:
         checker.late(core, index)
-    if made.shown() != core.shown():
-        raise CheckError(core.word, "E0003", f"'{core.feature.label}' says it gives {core.shown()}, and its body gives "
-                                             f"{made.shown()}")
+    if made.described() != core.described():
+        raise CheckError(core.word, "E0003", f"'{core.feature.label}' is declared as {core.described()}, and its body "
+                                             f"is {made.described()}")
     return made
 
 
+def repeatable(core: types.Core) -> bool:
+    """Whether evaluating an expression twice is the same as evaluating it once: a variable, or a
+    field of one."""
+    values = zip(core.feature.parameters, core.values)
+    return core.feature.annotation("assignable") is not None and all(
+        repeatable(value) for parameter, value in values if parameter.takes == "value")
+
+
 def located(error: CheckError) -> list:
-    """An error as the build reports it: its token in the unit, its code and what it says. One at
-    a word of a shorthand's body is reported where the program used the shorthand."""
+    """An error as the build reports it: its token in the declaration, its code and its message. An
+    error at a name in a shorthand's body is reported where the program used the shorthand."""
     word, message = error.word, str(error)
-    while word.frame.feature is not None:
-        message += f", in the body of '{word.frame.feature.label}'"
-        word = word.frame.word
+    while word.expansion.feature is not None:
+        message += f", in the body of '{word.expansion.feature.label}'"
+        word = word.expansion.word
     return [word.token, error.code, message]

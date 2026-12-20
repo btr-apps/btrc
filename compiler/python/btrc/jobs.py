@@ -1,7 +1,7 @@
-"""The build's units of work for a language read from btrd: parse one file, check one unit.
+"""The two jobs that run the language phases: parse one file, and check one declaration.
 
 Each takes a dict of plain data and returns bytes, so it can run on any thread or in a
-subinterpreter, and its result can be kept under the hash of what it was given.
+subinterpreter, and its result can be cached under the hash of its input.
 """
 
 from __future__ import annotations
@@ -10,78 +10,135 @@ import json
 from pathlib import Path
 
 from . import code_generator, loader, lowering, rules, symbol_table
-from .lexer import NAME, LexError, lex, place
-from .parser import Grammar, ParseError, Parser
+from .lexer import NAME, LexError, lex, location
+from .parser import LEAF, Grammar, ParseError, Parser
 from .store import key
+from .symbol_table import renumbered
 from .types import Checker
 
 _languages: dict[tuple[str, str], loader.Language] = {}
 
 
 def language(job: dict) -> loader.Language:
-    """The language with all that is built from it once: its grammar, its shorthands' bodies and
-    its target. Loaded once per interpreter and kept."""
+    """The language, with everything that is built from it once: its grammar, its shorthands'
+    parsed bodies and its target. Loaded once per interpreter."""
     known = job["language"], job["identity"]
     if known not in _languages:
         loaded = loader.load(Path(job["language"]))
         loaded.grammar = Grammar(loaded)
         lowering.prepare(loaded)
         loaded.target = code_generator.target(loaded)
+        loaded.default_constructor = symbol_table.default_constructor(loaded)
         _languages[known] = loaded
     return _languages[known]
 
 
 def parse(job: dict) -> bytes:
-    """Reads one file into its units, and never needs another file. For each unit it keeps the
-    tree, as one text so that the build's saved graph loads fast, a hash of it, what the unit
-    shows the others, the names it may need from them, and the token it starts at. Comments and
-    spacing aren't tokens, so they change no tree."""
+    """Parses one file into its declarations, and never reads another file. For each declaration
+    the result has the tree, as one string so that the build's saved graph loads fast, the tree's
+    hash, the declaration's interface, the names it uses from other declarations, and the token it
+    starts at. Comments and whitespace aren't tokens, so they change no tree."""
     source, loaded = job["source"], language(job)
     try:
         tokens = lex(source, loaded.symbols)
     except LexError as error:
-        return encode({"diagnostics": [[*place(source, error.offset), "E0001", str(error)]]})
+        return encode({"diagnostics": [[*location(source, error.offset), "E0001", str(error)]]})
     parser = Parser(tokens, loaded.grammar)
     try:
-        found = parser.units(loaded.top)
+        found = parser.declarations(loaded.top)
     except ParseError:
         offset = tokens.starts[parser.furthest.token]
-        return encode({"diagnostics": [[*place(source, offset), "E0001", str(parser.furthest)]]})
+        return encode({"diagnostics": [[*location(source, offset), "E0001", str(parser.furthest)]]})
     separator, diagnostics = loaded.target.separator, []
     for index in range(len(tokens.kinds)) if separator in source else []:
         if tokens.kinds[index] == NAME and separator in tokens.text(index):
-            diagnostics.append([*place(source, tokens.starts[index]), "E0001", f"a name can't contain `{separator}`"])
-    units, imports, counts = [], [], {}
-    for base, tree in found:
-        feature = loaded.grammar.patterns[tree[1]][0]
-        shown = symbol_table.interface(loaded, tree, {"name": None, "takes": []})
-        functions, modules = set(), []
-        symbol_table.mentions(loaded, tree, functions, modules)
-        imports += [[module, *place(source, tokens.starts[base + token])] for module, token in modules]
-        label = shown["name"] or feature.label
-        counts[label] = counts.get(label, 0) + 1
+            where = location(source, tokens.starts[index])
+            diagnostics.append([*where, "E0001", f"a name can't contain `{separator}`"])
+    file = Declarations(loaded, source, tokens, diagnostics)
+    for base, whole in found:
+        members: list = []
+        symbol_table.members(loaded, whole, None, members)
+        # A type's declaration without its members has its tokens numbered as if the members
+        # weren't there, so its tree stays the same when a member's body changes.
+        own = sorted(numbers(whole, set())) if members else None
+        interface = file.add(None, renumbered(whole, own.index) if members else whole, base, own)
+        added = [file.add(owner, renumbered(each, lambda token, first=each[3]: token - first), base + each[3], None)
+                 for owner, each in members]
+        default = loaded.default_constructor
+        if interface.get("kind") == "Type" and default is not None and not any(each["constructor"] for each in added):
+            name, token = interface["name"], interface["token"]  # a type with no constructor gets the default one
+            tree = [*default[:4], [child or [LEAF, 0, name] for child in default[4]]]
+            file.add(name, tree, base + (own[token] if own else token), None, True)
+    return encode({"declarations": file.declarations, "imports": file.imports, "diagnostics": diagnostics})
+
+
+class Declarations:
+    """The declarations of one file, as its parse finds them."""
+
+    def __init__(self, loaded: loader.Language, source: str, tokens, diagnostics: list):
+        self.loaded, self.source, self.tokens, self.diagnostics = loaded, source, tokens, diagnostics
+        self.declarations: list[dict] = []
+        self.imports: list[list] = []
+        self.counts: dict[str, int] = {}  # how many times each name is declared so far
+
+    def add(self, owner: str | None, tree: list, first: int, table: list | None, implicit: bool = False) -> dict:
+        """Adds one declaration: its tree, the type it is a member of, the token it starts at and,
+        for a type's declaration, the file token of each of its own tokens. Returns its interface."""
+        loaded, starts = self.loaded, self.tokens.starts
+        empty = {"name": None, "label": "", "entry": False, "parameters": [], "fields": [], "object": False,
+                 "constructor": False, "exported": False, "generics": []}
+        interface = symbol_table.interface(loaded, tree, empty)
+        interface["exported"] = interface["exported"] or implicit
+        names, modules, fields = {"Function": set(), "Type": set()}, [], []
+        symbol_table.mentions(loaded, tree, names, modules)
+        self.imports += [[module, *location(self.source, starts[first + token])] for module, token in modules]
+        label = ".".join(filter(None, [owner, interface["name"] or interface["label"]
+                                       or loaded.grammar.patterns[tree[1]][0].label]))
+        if interface["constructor"]:
+            interface["result"] = owner
+        for name, type, exported, uninitialized, token in interface["fields"]:
+            member = f"{interface['name']}.{name}"
+            self.counts[member] = self.counts.get(member, 0) + 1
+            if self.counts[member] == 1:
+                fields.append([name, type, exported, uninitialized])
+            else:  # a field's second declaration is an error, and the name still refers to the first
+                where = location(self.source, starts[first + (table[token] if table else token)])
+                self.diagnostics.append([*where, "E0111", f"'{name}' is already declared in '{interface['name']}'"])
+        interface["fields"] = fields
+        self.counts[label] = self.counts.get(label, 0) + 1
         text = written(tree)
-        units.append({"label": label, "n": counts[label] - 1, "tree": text, "hash": key(text), "interface": shown,
-                      "mentions": sorted(functions), "exported": feature.fact("exported") is not None,
-                      "entry": feature.fact("entry") is not None, "first": base})
-    return encode({"units": units, "imports": imports, "diagnostics": diagnostics})
+        mentions = {kind: sorted(found) for kind, found in names.items()}
+        self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": text, "hash": key(text),
+                                  "interface": interface, "mentions": mentions, "exported": interface["exported"],
+                                  "entry": interface["entry"], "first": first, "owner": owner, "tokens": table})
+        return interface
+
+
+def numbers(node: list, found: set[int]) -> set[int]:
+    """Every token number in a tree."""
+    renumbered(node, lambda token: found.add(token) or token)
+    return found
 
 
 def check(job: dict) -> bytes:
-    """Checks one unit and writes it in the target. It sees the functions the build found for the
-    names it may call, and nothing else. An error points at a token of the unit, not at a line, so
-    the result holds wherever the unit moves."""
+    """Type-checks one declaration and generates its code for the target. It sees the functions
+    that the build resolved for the names it uses, and nothing else. An error points at a token of
+    the declaration, not at a line, so the result stays valid when the declaration moves in its
+    file."""
     loaded = language(job)
-    checker = Checker(loaded, symbol_table.SymbolTable(job["functions"], job["own"]))
-    writer = code_generator.Writer(loaded.target)
+    checker = Checker(loaded, symbol_table.SymbolTable(loaded, job))
+    writer = code_generator.Writer(loaded.target, checker.types)
     try:
-        unit = checker.unit(json.loads(job["tree"]))
-        rules.check(checker, unit)
-        definition, declare = writer.unit(unit)
+        checked = checker.declaration(json.loads(job["tree"]))
+        rules.check(checker, checked)
+        if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
+            return encode({"definition": "", "forward": {"sections": {}, "includes": [], "uses": []}, "includes": [],
+                           "uses": [], "diagnostics": []})
+        definition, forward = writer.declaration(checked)
     except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})
-    return encode({"definition": definition, "declare": declare, "includes": sorted(writer.includes),
-                   "calls": sorted(writer.calls), "diagnostics": []})
+    return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),
+                   "uses": sorted(writer.uses), "diagnostics": []})
 
 
 def written(data: dict | list) -> str:

@@ -1,23 +1,29 @@
-"""Tokens to a tree, by the patterns alone.
+"""Tokens to a syntax tree. The grammar is the features' patterns and nothing else.
 
-The grammar is built from every feature's pattern, so nothing here knows a statement from a
-declaration. Patterns of one sort that start alike share their steps, and the tokens decide between
-them as late as they can. A pattern that starts with a hole of its own sort, like `a + b`, goes on
-from whatever came before it, by precedence.
+The grammar is built from every feature's pattern, so nothing here knows what a statement or a
+declaration is. The patterns of one kind form a trie: patterns that start the same way share their
+first steps, and the parser chooses between them as late as the tokens allow. A pattern that
+starts with a parameter of its own kind, like `a + b`, is left-recursive: it continues from the
+node parsed before it, by operator precedence.
 
-A tree is lists, so it can be kept in the store and handed to a job:
+A tree is nested lists, so it can be cached and passed to a job:
 
-    [NODE, pattern, at, first, pieces]   the features that share a pattern, put to use. `pattern`
-                                         numbers them, `at` is the token a message points to,
-                                         `first` the token it starts at, and `pieces` fill its
-                                         holes, in the pattern's order
-    [LEAF, token, text]                  one word: a name or a number
-    [MANY, pieces]                       what fills a hole that repeats
-    [HOLE, index, token]                 in a shorthand's body only: the shorthand's own hole,
-                                         named where the code a program put in it goes
+    [NODE, pattern, at, first, children]  one use of a feature. `pattern` is the number of its
+                                          pattern, which its overloads share; the type checker
+                                          picks the overload. `at` is the token an error message
+                                          points to: the operator of `a + b`, and otherwise the
+                                          node's first token. `first` is the token the node starts
+                                          at, and `children` are what the program wrote for the
+                                          feature's parameters, in the pattern's order
+    [LEAF, token, text]                   a name or a number
+    [MANY, children]                      what the program wrote for a parameter that repeats
+    [PARAMETER, index, token]             in a shorthand's body only: a use of one of the
+                                          shorthand's own parameters
+    [MEMBER, pattern, token]              in a type's declaration only: a member that is checked
+                                          by itself, so only its feature is recorded here
 
-Tokens are numbered from the start of the unit the tree is in, so a unit's tree doesn't change
-when the code before it does.
+Tokens are numbered from the start of the declaration the tree belongs to, so a declaration's tree
+doesn't change when the code before it does.
 """
 
 from __future__ import annotations
@@ -25,12 +31,13 @@ from __future__ import annotations
 from .lexer import END, NAME, NUMBER, SYMBOL, Tokens
 from .loader import LITERAL, ONE, VALUE, Feature, Language, LanguageError, a
 
-NODE, LEAF, MANY, HOLE = range(4)
-# What a hole takes from the tokens: (PIECE, sort, floor) a piece of code that binds at least as
-# tight as `floor`, (WORD, kind) one name or number, (PATH,) names joined by dots, and
-# (EACH, shape, between) any number of the same.
-PIECE, WORD, PATH, EACH = range(4)
-WORDS = {"Name": NAME, "Variable": NAME, "Function": NAME, "Type": NAME, "Number": NUMBER}
+NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
+# What the parser reads for a parameter: (CODE, kind, minimum) code of that kind whose precedence is
+# at least `minimum`, (WORD, kind) one name or number, (PATH,) names joined by dots, and
+# (EACH, shape, separator) any number of the same.
+CODE, WORD, PATH, EACH = range(4)
+WORDS = {"Variable": NAME, "Function": NAME, "Type": NAME, "Field": NAME, "OfType": NAME,
+         "Number": NUMBER}
 
 
 class ParseError(Exception):
@@ -40,75 +47,77 @@ class ParseError(Exception):
 
 
 class State:
-    """A point in the patterns that share a beginning: what can come next from there."""
+    """A node of the trie of patterns: what can come next after the patterns' shared beginning."""
 
-    def __init__(self, sort: str | None = None):
-        self.sort = sort  # at the start of a sort's patterns: the sort, for a message to name
+    def __init__(self, kind: str | None = None):
+        self.kind = kind  # at the root of a kind's patterns: the kind, for an error message to name
         self.literals: dict[str, State] = {}
-        self.holes: list[tuple[tuple, State]] = []  # in the order the language declares them
+        self.parameters: list[tuple[tuple, State]] = []  # in the order the language declares them
         self.pattern: int | None = None  # the pattern that can end here
-        self.precedence: int | None = None  # after the first word of a pattern that goes on from a piece
+        self.precedence: int | None = None  # after the operator of a left-recursive pattern: its precedence
 
     def after(self, shape: tuple) -> State:
-        for known, state in self.holes:
+        for known, state in self.parameters:
             if known == shape:
                 return state
-        self.holes.append((shape, State()))
-        return self.holes[-1][1]
+        self.parameters.append((shape, State()))
+        return self.parameters[-1][1]
 
 
 def shape(feature: Feature, index: int) -> tuple:
-    """What a feature's hole takes from the tokens."""
-    hole = feature.holes[index]
-    if hole.kind in WORDS:
-        return WORD, WORDS[hole.kind]
-    if hole.kind == "Module":
+    """What the parser reads for one parameter of a feature."""
+    parameter = feature.parameters[index]
+    if parameter.kind in WORDS:
+        return WORD, WORDS[parameter.kind]
+    if parameter.kind == "Module":
         return (PATH,)
-    return PIECE, hole.kind if hole.takes == "code" else VALUE  # code, or an expression: a value, or an argument
+    return CODE, parameter.kind if parameter.takes == "code" else VALUE  # code of a kind, or an expression
 
 
 def like(feature: Feature, index: int) -> tuple:
-    """What overloads have in common at one hole: what it takes, and what it is marked with."""
-    hole = feature.holes[index]
-    return hole.takes, sorted(annotation.name for annotation in hole.annotations)
+    """What overloads must have in common at one parameter: what the parser reads for it, and its
+    annotations."""
+    parameter = feature.parameters[index]
+    annotations = sorted(annotation.name for annotation in parameter.annotations)
+    return "word" if parameter.kind in WORDS else parameter.takes, annotations
 
 
 class Grammar:
     def __init__(self, language: Language):
         self.language = language
-        sorts = [VALUE, *language.sorts]
-        self.lead = {sort: State(sort) for sort in sorts}  # how a piece of each sort can start
-        self.more = {sort: State() for sort in sorts}  # how one can go on, once something came before
+        kinds = [VALUE, *language.kinds]
+        self.prefix = {kind: State(kind) for kind in kinds}  # how a node of each kind can start
+        self.infix = {kind: State() for kind in kinds}  # how a left-recursive pattern continues after its first operand
         self.patterns: list[list[Feature]] = []  # each pattern's overloads
         for feature in language.features:
             self.add(feature)
 
     def add(self, feature: Feature) -> None:
         parts, where = feature.parts, f"{feature.where}: '{feature.name}'"
-        goes_on = parts[0][0] == ONE and shape(feature, parts[0][1]) == (PIECE, feature.sort)
-        if goes_on and (len(parts) < 2 or parts[1][0] != LITERAL or feature.precedence is None):
-            raise LanguageError(f"{where}: a pattern that starts with its own sort goes on with a word or a "
+        left_recursive = parts[0][0] == ONE and shape(feature, parts[0][1]) == (CODE, feature.kind)
+        if left_recursive and (len(parts) < 2 or parts[1][0] != LITERAL or feature.precedence is None):
+            raise LanguageError(f"{where}: a pattern that starts with its own kind continues with a keyword or a "
                                 f"symbol, and has a precedence")
-        state = (self.more if goes_on else self.lead)[feature.sort]
+        state = (self.infix if left_recursive else self.prefix)[feature.kind]
         for index, part in enumerate(parts):
             last = index == len(parts) - 1
-            if index == 0 and goes_on:
+            if index == 0 and left_recursive:
                 continue
             if part[0] == LITERAL:
                 state = state.literals.setdefault(part[1], State())
-                if goes_on and index == 1 and state.precedence not in (None, feature.precedence):
-                    raise LanguageError(f"{where}: `{part[1]}` already goes on a piece with another precedence")
-                state.precedence = feature.precedence if goes_on and index == 1 else state.precedence
+                if left_recursive and index == 1 and state.precedence not in (None, feature.precedence):
+                    raise LanguageError(f"{where}: `{part[1]}` already has another precedence")
+                state.precedence = feature.precedence if left_recursive and index == 1 else state.precedence
                 continue
             wanted = shape(feature, part[1])
-            if wanted[0] == PIECE:
-                # A pattern that ends with its own sort takes there only what binds at least as tight
-                # as it does, and tighter if it also starts with one, so `a - b - c` groups from the left.
-                tight = last and wanted[1] == feature.sort and feature.precedence is not None
-                wanted = (PIECE, wanted[1], feature.precedence + goes_on if tight else 0)
+            if wanted[0] == CODE:
+                # A pattern that ends with its own kind takes there only code of its own precedence
+                # or higher, and only higher if it is left-recursive, so `a - b - c` is `(a - b) - c`.
+                tight = last and wanted[1] == feature.kind and feature.precedence is not None
+                wanted = (CODE, wanted[1], feature.precedence + left_recursive if tight else 0)
             if part[0] != ONE:
                 if last or parts[index + 1][0] != LITERAL:
-                    raise LanguageError(f"{where}: a word or a symbol follows `...`, to end it")
+                    raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
                 wanted = (EACH, wanted, part[2])
             state = state.after(wanted)
         if state.pattern is None:
@@ -118,100 +127,99 @@ class Grammar:
         self.patterns[state.pattern].append(feature)
         first = self.patterns[state.pattern][0]
         if [like(first, index) for index in first.order] != [like(feature, index) for index in feature.order]:
-            raise LanguageError(f"{where}: it shares its pattern with '{first.name}', so it differs from it only in "
-                                f"the types its holes take")
+            raise LanguageError(f"{where}: it shares its pattern with '{first.name}', so the two may differ only "
+                                f"in the types of their parameters")
 
 
 class Parser:
-    def __init__(self, tokens: Tokens, grammar: Grammar, holes: dict[str, tuple] | None = None):
+    def __init__(self, tokens: Tokens, grammar: Grammar, parameters: dict[str, tuple] | None = None):
         self.tokens = tokens
         self.grammar = grammar
-        self.holes = holes or {}  # in a shorthand's body: each of its holes by name, as (index, shape)
+        self.parameters = parameters or {}  # in a shorthand's body: each of its parameters by name, as (index, shape)
         self.position = 0
-        self.base = 0  # the token the unit being read starts at
-        self.furthest: ParseError | None = None  # the failure that got furthest, which is the one to report
+        self.base = 0  # the token the declaration being parsed starts at
+        self.furthest: ParseError | None = None  # the error at the furthest token, which is the one to report
 
     def word(self) -> str:
-        """The word or symbol that is next, as a pattern would spell it; nothing for a number or the end."""
+        """The next token if it is a name or a symbol, which a pattern's literal can match; else ""."""
         kind = self.tokens.kinds[self.position]
         return self.tokens.text(self.position) if kind in (NAME, SYMBOL) else ""
 
     def fail(self, expected: str):
-        error = ParseError(self.position, f"expected {expected}, found {self.tokens.shown(self.position)}")
+        error = ParseError(self.position, f"expected {expected}, found {self.tokens.quoted(self.position)}")
         if self.furthest is None or error.token >= self.furthest.token:  # of two at one token, the outer one
             self.furthest = error
         raise error
 
-    def units(self, sort: str) -> list[tuple]:
-        """A file: pieces of one sort to its end. Each comes as the token it starts at and its
-        tree, whose own tokens are numbered from there."""
+    def declarations(self, kind: str) -> list[tuple]:
+        """Parses a file: nodes of one kind up to its end. Returns each as the token it starts at
+        and its tree, whose own tokens are numbered from there."""
         found = []
         while self.tokens.kinds[self.position] != END:
             self.base = self.position
-            found.append((self.base, self.piece(sort)))
+            found.append((self.base, self.node(kind)))
         return found
 
-    def piece(self, sort: str, floor: int = 0) -> list:
+    def node(self, kind: str, minimum: int = 0) -> list:
         first = self.position
-        passed = self.holes.get(self.word())
-        if passed is not None and passed[1][:2] == (PIECE, sort):
+        passed = self.parameters.get(self.word())
+        if passed is not None and passed[1][:2] == (CODE, kind):
             self.position += 1
-            node = [HOLE, passed[0], first - self.base]
+            node = [PARAMETER, passed[0], first - self.base]
         else:
-            pieces: list = []
-            pattern, at = self.match(self.grammar.lead[sort], pieces, None)
-            node = [NODE, pattern, (first if at is None else at) - self.base, first - self.base, pieces]
+            children: list = []
+            pattern = self.match(self.grammar.prefix[kind], children)
+            node = [NODE, pattern, first - self.base, first - self.base, children]
         while True:
-            step = self.grammar.more[sort].literals.get(self.word())
-            if step is None or step.precedence < floor:
+            step = self.grammar.infix[kind].literals.get(self.word())
+            if step is None or step.precedence < minimum:
                 return node
-            at, pieces = self.position, [node]
+            operator, children = self.position, [node]
             self.position += 1
-            pattern, _ = self.match(step, pieces, at)
-            node = [NODE, pattern, at - self.base, first - self.base, pieces]
+            node = [NODE, self.match(step, children), operator - self.base, first - self.base, children]
 
-    def match(self, state: State, pieces: list, at: int | None) -> tuple[int, int | None]:
-        """Follows the patterns from `state` as far as the tokens go. Returns the pattern that ends
-        there and the token of its first word or symbol, and leaves what filled its holes in `pieces`."""
-        here, filled = self.position, len(pieces)
+    def match(self, state: State, children: list) -> int:
+        """Follows the trie from `state` as far as the tokens match. Returns the pattern that ends
+        there, and appends what it parsed for the parameters to `children`."""
+        here, filled = self.position, len(children)
         after = state.literals.get(self.word())
         if after is not None:
             self.position += 1
             try:
-                return self.match(after, pieces, here if at is None else at)
+                return self.match(after, children)
             except ParseError:
                 self.position = here
-                del pieces[filled:]
-        for wanted, after in state.holes:
+                del children[filled:]
+        for wanted, after in state.parameters:
             try:
-                pieces.append(self.hole(wanted, after))
-                return self.match(after, pieces, at)
+                children.append(self.parameter(wanted, after))
+                return self.match(after, children)
             except ParseError:
                 self.position = here
-                del pieces[filled:]
+                del children[filled:]
         if state.pattern is None:
             self.fail(self.expected(state))
-        return state.pattern, at
+        return state.pattern
 
     def expected(self, state: State) -> str:
-        if state.sort is not None:
-            return a(state.sort)
+        if state.kind is not None:
+            return a(state.kind)
         if state.literals:
             return " or ".join(f"'{word}'" for word in sorted(state.literals))
-        wanted = state.holes[0][0]
+        wanted = state.parameters[0][0]
         wanted = wanted[1] if wanted[0] == EACH else wanted
-        return a(wanted[1]) if wanted[0] == PIECE else "a number" if wanted == (WORD, NUMBER) else "a name"
+        return a(wanted[1]) if wanted[0] == CODE else "a number" if wanted == (WORD, NUMBER) else "a name"
 
-    def hole(self, wanted: tuple, after: State) -> list:
+    def parameter(self, wanted: tuple, after: State) -> list:
         token = self.position
         if wanted[0] == EACH:
             return self.each(wanted[1], wanted[2], after)
-        if wanted[0] == PIECE:
-            return self.piece(wanted[1], wanted[2])
-        passed = self.holes.get(self.word())
+        if wanted[0] == CODE:
+            return self.node(wanted[1], wanted[2])
+        passed = self.parameters.get(self.word())
         if passed is not None and passed[1] == wanted:
             self.position += 1
-            return [HOLE, passed[0], token - self.base]
+            return [PARAMETER, passed[0], token - self.base]
         names = [self.one(NAME if wanted[0] == PATH else wanted[1])]
         while wanted[0] == PATH and self.word() == ".":
             self.position += 1
@@ -219,23 +227,23 @@ class Parser:
         return [LEAF, token - self.base, ".".join(names)]
 
     def one(self, kind: int) -> str:
-        """Steps over one name or number and returns it. A word the patterns spell is no name."""
+        """Steps over one name or number and returns it. A keyword is not a name."""
         text = self.tokens.text(self.position)
-        if self.tokens.kinds[self.position] != kind or text in self.grammar.language.words:
+        if self.tokens.kinds[self.position] != kind or text in self.grammar.language.keywords:
             self.fail("a name" if kind == NAME else "a number")
         self.position += 1
         return text
 
-    def each(self, wanted: tuple, between: str | None, after: State) -> list:
-        """What fills a hole that repeats: pieces up to a word or symbol that ends them."""
-        pieces: list = []
+    def each(self, wanted: tuple, separator: str | None, after: State) -> list:
+        """Parses a parameter that repeats: nodes up to the keyword or symbol that follows them."""
+        children: list = []
         while self.word() not in after.literals and self.tokens.kinds[self.position] != END:
-            pieces.append(self.hole(wanted, after))
-            if between is None:
+            children.append(self.parameter(wanted, after))
+            if separator is None:
                 continue
-            if self.word() != between:
+            if self.word() != separator:
                 break
             self.position += 1
             if self.word() in after.literals:
-                self.fail(self.expected(State(wanted[1])) if wanted[0] == PIECE else "a name")
-        return [MANY, pieces]
+                self.fail(self.expected(State(wanted[1])) if wanted[0] == CODE else "a name")
+        return [MANY, children]

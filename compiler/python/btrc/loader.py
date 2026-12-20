@@ -1,10 +1,10 @@
-"""Reads a language's files into tables, and refuses whatever it doesn't understand.
+"""Reads a language's files into tables, and reports an error for anything it doesn't know.
 
-Every file is btrd, the form compiler/meta.btrd describes: annotations, then `word name;` for a
-thing or `Result name<T>(Kind hole, ...)` for a feature. meta.btrd also declares every annotation
-and every kind of hole, so a language can say only what some mechanism reads.
+Every file is btrd, the format compiler/meta.btrd describes: annotations, then `keyword name;` for
+a declaration or `Result name<T>(Kind parameter, ...)` for a feature. meta.btrd also declares every
+annotation and every kind of parameter, so a language can use only what the compiler reads.
 
-    load(directory)       a language: its sorts, types and features, and what its target spells
+    load(directory)       a language: its kinds, types and features, and its target's templates
     package(source, ...)  the name a package.btrd declares
 """
 
@@ -13,13 +13,14 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .lexer import ALONE, END, NAME, NUMBER, SYMBOL, TEXT, LexError, lex, place, unescape
+from .lexer import ALONE, END, NAME, NUMBER, SYMBOL, STRING, LexError, lex, location, unescape
 
 META = Path(__file__).resolve().parents[2] / "meta.btrd"
-MARKS = tuple("!#$%&()*+,-./:;<=>?@[]^`{|}~")  # btrd's own symbols: every mark by itself
+SYMBOLS = tuple("!#$%&()*+,-./:;<=>?@[]^`{|}~")  # btrd's own symbols: each punctuation character is one
 PATTERN = re.compile(r"[A-Za-z_]\w*|\.\.\.|[()\[\]{},;]|[^\s\w()\[\]{},;]+")
-LITERAL, ONE, SEVERAL = range(3)  # a pattern's parts: (LITERAL, text), (ONE, hole), (SEVERAL, hole, between)
-VALUE = "Expression"  # the sort of everything that has a type
+# A pattern's parts: (LITERAL, text), (ONE, parameter) and (SEVERAL, parameter, separator).
+LITERAL, ONE, SEVERAL = range(3)
+VALUE = "Expression"  # the kind of all code that has a type
 ANY = "any"
 
 
@@ -28,13 +29,13 @@ class LanguageError(RuntimeError):
 
 
 class Bare(str):
-    """A bare word among an annotation's values, as opposed to a text in quotes."""
+    """An identifier among an annotation's values, as opposed to a string in quotes."""
 
 
 class Annotation:
     def __init__(self, name: str, where: str):
         self.name, self.where = name, where
-        self.values: list = []  # its texts, numbers and bare words, in order
+        self.values: list = []  # its strings, numbers and identifiers, in order
         self.named: dict = {}  # its values of the form `name = value`
 
     def texts(self) -> list[str]:
@@ -45,7 +46,7 @@ class Annotation:
 
     def text(self) -> str:
         if not self.values or type(self.values[0]) is not str:
-            raise LanguageError(f"{self.where}: @{self.name} starts with a text in quotes")
+            raise LanguageError(f"{self.where}: the first value of @{self.name} is a string in quotes")
         return self.values[0]
 
     def number(self, name: str) -> int | None:
@@ -55,83 +56,95 @@ class Annotation:
         return value
 
 
-class Hole:
+class Parameter:
     def __init__(self, name: str, kind: str, of: str | None, annotations: list[Annotation]):
         self.name, self.kind, self.annotations = name, kind, annotations
         self.of = of  # the T in `Kind<T>`
-        self.takes = ""  # what fills it: `code`, a `value`, or one word of its kind
+        self.takes = ""  # what a program writes for it: `code`, a `value`, or one name or number of its kind
 
-    def has(self, mark: str) -> bool:
-        return any(annotation.name == mark for annotation in self.annotations)
+    def has(self, name: str) -> bool:
+        return any(annotation.name == name for annotation in self.annotations)
 
-
-class Feature:
-    def __init__(self, name: str, result: str, generics: dict[str, str | None], holes: list[Hole],
-                 annotations: list[Annotation], body: str | None, where: str):
-        self.name, self.result, self.holes, self.annotations = name, result, holes, annotations
-        self.generics = generics  # each type parameter, and the category it asks for
-        self.body, self.where = body, where
-        self.sort = VALUE
-        self.parts: list[tuple] = []
-        self.order: list[int] = []  # its holes, in the order the pattern has them
-        self.precedence: int | None = None
-        self.label = ""  # what a message calls it: its first word or symbol
-        self.pattern = -1  # the overloads it is one of: the features that share its pattern
-        self.tree: list | None = None  # a shorthand's body, once read
-
-    def fact(self, name: str) -> Annotation | None:
+    def annotation(self, name: str) -> Annotation | None:
         return next((annotation for annotation in self.annotations if annotation.name == name), None)
 
 
-class Thing:
-    def __init__(self, word: str, name: str, annotations: list[Annotation], where: str):
-        self.word, self.name, self.annotations, self.where = word, name, annotations, where
+class Feature:
+    def __init__(self, name: str, result: str, generics: dict[str, str | None], parameters: list[Parameter],
+                 annotations: list[Annotation], body: str | None, where: str):
+        self.name, self.result, self.parameters, self.annotations = name, result, parameters, annotations
+        self.generics = generics  # each type parameter, and the category its type must be in
+        self.body, self.where = body, where
+        self.kind = VALUE
+        self.parts: list[tuple] = []
+        self.order: list[int] = []  # its parameters, in the order the pattern has them
+        self.precedence: int | None = None
+        self.label = ""  # its name in an error message: the keywords its pattern starts with, or its first symbol
+        self.pattern = -1  # the number of its pattern, which its overloads share
+        self.tree: list | None = None  # a shorthand's body, once parsed
+
+    def annotation(self, name: str) -> Annotation | None:
+        return next((annotation for annotation in self.annotations if annotation.name == name), None)
+
+
+class Declaration:
+    """`keyword name;` with its annotations: a language, a kind, a type, a target, an annotation or
+    a package."""
+
+    def __init__(self, keyword: str, name: str, annotations: list[Annotation], where: str):
+        self.keyword, self.name, self.annotations, self.where = keyword, name, annotations, where
 
     def all(self, name: str) -> list[Annotation]:
         return [annotation for annotation in self.annotations if annotation.name == name]
 
 
 class Type:
+    reference_counted = False
+    fields: dict = {}  # a type that a program declares has members: see symbol_table.UserType
+    functions: dict = {}
+
     def __init__(self, name: str, categories: frozenset[str], lowest: int | None = None, highest: int | None = None):
-        self.name, self.categories = name, categories
-        self.lowest, self.highest = lowest, highest  # the whole numbers it holds, if it holds them
+        self.name, self.word, self.described, self.categories = name, name, name, categories
+        self.lowest, self.highest = lowest, highest  # its range, if it is an integer type
+        self.void = False  # whether it has no values
 
 
-class Spelled:
-    """What one target file says: the target itself, and each type and core feature it spells."""
+class TargetFile:
+    """What one target's file declares: the target itself, and a template for each type and each
+    core feature."""
 
     def __init__(self) -> None:
-        self.target: Thing | None = None
-        self.types: dict[str, Thing] = {}
-        self.cores: dict[str, Thing] = {}
+        self.target: Declaration | None = None
+        self.types: dict[str, Declaration] = {}
+        self.cores: dict[str, Declaration] = {}
 
 
 class Reader:
     """Reads one btrd file's declarations."""
 
-    def __init__(self, source: str, shown: str):
-        self.source, self.shown, self.position = source, shown, 0
+    def __init__(self, source: str, file: str):
+        self.source, self.file, self.position = source, file, 0
         try:
-            self.tokens = lex(source, MARKS)
+            self.tokens = lex(source, SYMBOLS)
         except LexError as error:
-            raise LanguageError(f"{shown}:{place(source, error.offset)[0]}: {error}") from None
+            raise LanguageError(f"{file}:{location(source, error.offset)[0]}: {error}") from None
 
     def where(self) -> str:
-        return f"{self.shown}:{place(self.source, self.tokens.starts[self.position])[0]}"
+        return f"{self.file}:{location(self.source, self.tokens.starts[self.position])[0]}"
 
     def fail(self, expected: str) -> LanguageError:
-        return LanguageError(f"{self.where()}: expected {expected}, found {self.tokens.shown(self.position)}")
+        return LanguageError(f"{self.where()}: expected {expected}, found {self.tokens.quoted(self.position)}")
 
-    def skip(self, mark: str) -> bool:
-        """Steps over a mark if it is next."""
-        found = self.tokens.kinds[self.position] == SYMBOL and self.tokens.text(self.position) == mark
+    def skip(self, symbol: str) -> bool:
+        """Steps over a symbol if it is next."""
+        found = self.tokens.kinds[self.position] == SYMBOL and self.tokens.text(self.position) == symbol
         if found:
             self.position += 1
         return found
 
-    def mark(self, mark: str) -> None:
-        if not self.skip(mark):
-            raise self.fail(f"'{mark}'")
+    def expect(self, symbol: str) -> None:
+        if not self.skip(symbol):
+            raise self.fail(f"'{symbol}'")
 
     def take(self, kind: int, expected: str) -> str:
         if self.tokens.kinds[self.position] != kind:
@@ -144,7 +157,7 @@ class Reader:
         while self.tokens.kinds[self.position] != END:
             where, annotations = self.where(), self.annotations()
             first, name = self.take(NAME, "a declaration"), self.take(NAME, "a name")
-            found.append(Thing(first, name, annotations, where) if self.skip(";")
+            found.append(Declaration(first, name, annotations, where) if self.skip(";")
                          else self.feature(first, name, annotations, where))
         return found
 
@@ -162,7 +175,7 @@ class Reader:
                 else:
                     annotation.values.append(value)
                 if not self.skip(","):
-                    self.mark(")")
+                    self.expect(")")
                     break
         return found
 
@@ -170,32 +183,32 @@ class Reader:
         if self.skip("-"):
             return -int(self.take(NUMBER, "a number"))
         kind = self.tokens.kinds[self.position]
-        if kind not in (TEXT, NUMBER, NAME):
-            raise self.fail("a text, a number or a word")
+        if kind not in (STRING, NUMBER, NAME):
+            raise self.fail("a string, a number or a name")
         text = self.take(kind, "")
-        return unescape(text) if kind == TEXT else int(text) if kind == NUMBER else Bare(text)
+        return unescape(text) if kind == STRING else int(text) if kind == NUMBER else Bare(text)
 
     def feature(self, result: str, name: str, annotations: list[Annotation], where: str) -> Feature:
-        generics, holes, body = {}, [], None
+        generics, parameters, body = {}, [], None
         if self.skip("<"):
             while not generics or self.skip(","):
-                parameter = self.take(NAME, "a type parameter")
-                generics[parameter] = self.take(NAME, "a category") if self.skip(":") else None
-            self.mark(">")
-        self.mark("(")
+                generic = self.take(NAME, "a type parameter")
+                generics[generic] = self.take(NAME, "a category") if self.skip(":") else None
+            self.expect(">")
+        self.expect("(")
         while not self.skip(")"):
-            marks, kind, of = self.annotations(), self.take(NAME, "a hole's kind"), None
+            own, kind, of = self.annotations(), self.take(NAME, "a parameter's kind"), None
             if self.skip("<"):
                 of = self.take(NAME, "a type")
-                self.mark(">")
-            holes.append(Hole(self.take(NAME, "a hole's name"), kind, of, marks))
+                self.expect(">")
+            parameters.append(Parameter(self.take(NAME, "a parameter's name"), kind, of, own))
             if not self.skip(","):
-                self.mark(")")
+                self.expect(")")
                 break
         if not self.skip(";"):
-            self.mark("{")
+            self.expect("{")
             start, depth = self.tokens.starts[self.position], 1
-            while depth:  # to the brace that closes the body, which the language's own lexer reads later
+            while depth:  # to the brace that closes the body, which the language's own lexer reads later on
                 if self.tokens.kinds[self.position] == END:
                     raise self.fail("'}'")
                 if self.skip("{"):
@@ -205,33 +218,36 @@ class Reader:
                 else:
                     self.position += 1
             body = self.source[start:self.tokens.starts[self.position - 1]]
-        return Feature(name, result, generics, holes, annotations, body, where)
+        return Feature(name, result, generics, parameters, annotations, body, where)
 
 
 class Meta:
-    """What meta.btrd allows: where each annotation goes and the values it takes, and the kinds of hole."""
+    """What meta.btrd declares: where each annotation may be written, the values it takes, and the
+    built-in kinds of parameter."""
 
     def __init__(self) -> None:
-        declared = [each for each in read(META, META.name) if isinstance(each, Thing)]
-        self.kinds = {thing.name for thing in declared if thing.word == "kind"}
-        self.rules: dict[str, tuple] = {}  # annotation -> (the places it goes, least, most, its values' names)
-        for thing in declared:
-            if thing.word == "annotation":
-                on, takes, names = (thing.all(name) for name in ("on", "takes", "named"))
+        declared = [each for each in read(META, META.name) if isinstance(each, Declaration)]
+        self.kinds = {declaration.name for declaration in declared if declaration.keyword == "kind"}
+        self.rules: dict[str, tuple] = {}  # annotation -> (where it may be written, least, most, its values' names)
+        for declaration in declared:
+            if declaration.keyword == "annotation":
+                on, takes, names = (declaration.all(name) for name in ("on", "takes", "named"))
                 least, most = (takes[0].values * 2)[:2] if takes else (0, 0)  # one number is both
-                self.rules[thing.name] = (on[0].values, least, most, names[0].values if names else [])
-        for thing in declared:
-            self.check(thing.annotations, thing.word)
+                self.rules[declaration.name] = (on[0].values, least, most, names[0].values if names else [])
+        for declaration in declared:
+            self.check(declaration.annotations, declaration.keyword)
 
-    def check(self, annotations: list[Annotation], place: str) -> None:
+    def check(self, annotations: list[Annotation], on: str) -> None:
+        """Reports an annotation that isn't declared, is written where it may not be, or has the
+        wrong values. `on` is what the annotations are written on."""
         for annotation in annotations:
             name, where, count = annotation.name, annotation.where, len(annotation.values)
             if name not in self.rules:
                 raise LanguageError(f"{where}: there's no annotation @{name}")
-            places, least, most, names = self.rules[name]
-            if place not in places:
-                raise LanguageError(f"{where}: @{name} goes on {' or '.join(f'`{each}`' for each in places)}, not on "
-                                    f"`{place}`")
+            allowed, least, most, names = self.rules[name]
+            if on not in allowed:
+                raise LanguageError(f"{where}: @{name} goes on {' or '.join(f'`{each}`' for each in allowed)}, not on "
+                                    f"`{on}`")
             if count < least or (most != ANY and count > most):
                 raise LanguageError(f"{where}: @{name} takes {least if least == most else f'{least} to {most}'} "
                                     f"values, and this has {count}")
@@ -244,63 +260,68 @@ class Language:
     def __init__(self, meta: Meta):
         self.meta = meta
         self.name = ""
-        self.top = ""  # the sort a file is a list of
-        self.sorts: list[str] = []
+        self.top = ""  # the kind a file is a list of
+        self.kinds: list[str] = []
         self.types: dict[str, Type] = {}
         self.features: list[Feature] = []
-        self.spelled: dict[str, Spelled] = {}  # by target
+        self.targets: dict[str, TargetFile] = {}  # by target
         self.symbols: tuple[str, ...] = ()
-        self.words: frozenset[str] = frozenset()  # the words its patterns spell, which no name can be
-        self.grammar = None  # the mechanisms that read these tables keep what they build here
+        self.keywords: frozenset[str] = frozenset()  # the words in its patterns, which no name can be
+        self.grammar = None  # the parser, the lowering and the code generator each store here what they build once
         self.target = None
 
-    def thing(self, thing: Thing, target: str | None) -> None:
-        word, name, where = thing.word, thing.name, thing.where
-        if target is not None and word in ("type", "core"):  # in a target's file, these spell the language's own
-            self.meta.check(thing.annotations, "spelling")
-            kept = self.spelled[target].types if word == "type" else self.spelled[target].cores
-            if kept.setdefault(name, thing) is not thing:
-                raise LanguageError(f"{where}: {target} already spells '{name}'")
+    def declare(self, declaration: Declaration, target: str | None) -> None:
+        keyword, name, where = declaration.keyword, declaration.name, declaration.where
+        if target is not None and keyword in ("type", "core"):  # in a target's file, these carry its templates
+            self.meta.check(declaration.annotations, "template")
+            templates = self.targets[target].types if keyword == "type" else self.targets[target].cores
+            if templates.setdefault(name, declaration) is not declaration:
+                raise LanguageError(f"{where}: {target} already has a template for '{name}'")
             return
-        self.meta.check(thing.annotations, word)
-        if word == "target":
-            self.spelled[name].target = thing
-        elif word == "language" and not self.name:
-            self.name, self.top = name, str(thing.all("files")[0].values[0]) if thing.all("files") else ""
-        elif word == "sort" and name not in self.sorts and name != VALUE:
-            self.sorts.append(name)
-        elif word == "type" and name not in self.types:
-            categories = frozenset(str(value) for each in thing.all("is") for value in each.values)
-            limits = [value for each in thing.all("range") for value in each.values]
+        self.meta.check(declaration.annotations, keyword)
+        if keyword == "target":
+            self.targets[name].target = declaration
+        elif keyword == "language" and not self.name:
+            self.name, self.top = name, str(declaration.all("files")[0].values[0]) if declaration.all("files") else ""
+        elif keyword == "kind" and name not in self.kinds and name != VALUE:
+            self.kinds.append(name)
+        elif keyword == "type" and name not in self.types:
+            categories = frozenset(str(value) for each in declaration.all("is") for value in each.values)
+            limits = [value for each in declaration.all("range") for value in each.values]
             if any(type(limit) is not int for limit in limits):
                 raise LanguageError(f"{where}: @range takes two whole numbers")
             self.types[name] = Type(name, categories, *limits)
+            self.types[name].void = bool(declaration.all("void"))
+        elif keyword in ("language", "kind", "type"):
+            raise LanguageError(f"{where}: '{name}' is already declared")
         else:
-            raise LanguageError(f"{where}: a language's files can't declare this {word}, or it is declared twice")
+            raise LanguageError(f"{where}: a language's files don't declare a `{keyword}`")
 
-    def shape(self, feature: Feature) -> None:
-        """Works out what a feature's declaration says: its sort, and its pattern as parts."""
+    def resolve(self, feature: Feature) -> None:
+        """Checks a feature's declaration and works out its kind and the parts of its pattern."""
         where = f"{feature.where}: '{feature.name}'"
-        syntax = feature.fact("core") or feature.fact("shorthand")
-        if syntax is None or (feature.fact("shorthand") is None) != (feature.body is None):
+        syntax = feature.annotation("core") or feature.annotation("shorthand")
+        if syntax is None or (feature.annotation("shorthand") is None) != (feature.body is None):
             raise LanguageError(f"{where} is a @shorthand with a body, or a @core feature without one")
         feature.precedence = syntax.number("precedence")
-        if feature.result in self.sorts:
-            feature.sort = feature.result
+        if feature.result in self.kinds:
+            feature.kind = feature.result
         elif feature.result not in self.types and feature.result not in feature.generics:
-            raise LanguageError(f"{where} gives {feature.result}, which is no sort, type or type parameter")
-        categories = {category for type in self.types.values() for category in type.categories}
+            raise LanguageError(f"{where}: its result, {feature.result}, is no kind, type or type parameter")
         for category in feature.generics.values():
-            if category is not None and category not in categories:
+            if category is not None and category not in self.categories:
                 raise LanguageError(f"{where}: no type is {a(category)}")
-        names = [hole.name for hole in feature.holes]
-        for hole in feature.holes:
-            typed = hole.kind in self.types or hole.kind in feature.generics
-            hole.takes = "code" if hole.kind in self.sorts else "value" if typed else hole.kind
-            known = hole.of is None or hole.of in feature.generics or hole.of in self.types
-            if not (typed or hole.kind in self.sorts or hole.kind in self.meta.kinds) or not known:
-                raise LanguageError(f"{where}: '{hole.name}' takes no sort, type, type parameter or kind there is")
-            self.meta.check(hole.annotations, hole.takes)
+        names = [parameter.name for parameter in feature.parameters]
+        for parameter in feature.parameters:
+            typed = parameter.kind in self.types or parameter.kind in feature.generics
+            parameter.takes = "code" if parameter.kind in self.kinds else "value" if typed else parameter.kind
+            known = parameter.of is None or parameter.of in feature.generics or parameter.of in self.types
+            if not (typed or parameter.kind in self.kinds or parameter.kind in self.meta.kinds) or not known:
+                raise LanguageError(f"{where}: the kind of '{parameter.name}' is no kind, type or type parameter")
+            self.meta.check(parameter.annotations, parameter.takes)
+            member_of = parameter.annotation("memberOf")
+            if member_of is not None and str(member_of.values[0]) not in names:
+                raise LanguageError(f"{where}: @memberOf names another of its parameters")
         for word in PATTERN.findall(syntax.text()):
             parts = feature.parts
             if word != "...":
@@ -310,62 +331,77 @@ class Language:
             elif len(parts) > 1 and parts[-1][0] == LITERAL and parts[-2][0] == ONE:
                 parts[-2:] = [(SEVERAL, parts[-2][1], parts[-1][1])]
             else:
-                raise LanguageError(f"{where}: `...` follows a hole, or a hole and the mark between its pieces")
+                raise LanguageError(f"{where}: `...` follows a parameter, or a parameter and its separator")
         feature.order = [part[1] for part in feature.parts if part[0] != LITERAL]
-        if sorted(feature.order) != list(range(len(names))):
-            raise LanguageError(f"{where}: its pattern names each of its holes once")
+        written = [index for index, parameter in enumerate(feature.parameters) if not parameter.has("self")]
+        if sorted(feature.order) != written:
+            raise LanguageError(f"{where}: its pattern names each of its parameters once, except the object of "
+                                f"a member function")
         literals = [part[1] for part in feature.parts if part[0] == LITERAL]
-        feature.label = literals[0] if literals else feature.name
-        for value in (feature.fact("ends").values if feature.fact("ends") else []):
+        leading = []  # the words the pattern starts with, and the dots between them, as in `Console.print`
+        for part in feature.parts:
+            if part[0] != LITERAL or not (part[1] == "." or part[1][0].isalpha()):
+                break
+            leading.append(part[1])
+        feature.label = "".join(leading) or (literals[0] if literals else feature.name)
+        for value in (feature.annotation("ends").values if feature.annotation("ends") else []):
             if value not in names:
-                raise LanguageError(f"{where}: @ends names its holes, and '{value}' isn't one")
+                raise LanguageError(f"{where}: @ends names its parameters, and '{value}' isn't one")
 
 
 def load(directory: Path) -> Language:
     """A language folder's files, read and checked: every btrd file under it."""
-    language = Language(Meta())
+    language, names = Language(Meta()), set()
     for path in sorted(directory.rglob("*.btrd")):
         declarations = read(path, str(path.relative_to(directory)))
-        targets = [each.name for each in declarations if isinstance(each, Thing) and each.word == "target"]
-        if len(targets) > 1 or (targets and language.spelled.setdefault(targets[0], Spelled()).target is not None):
+        targets = [each.name for each in declarations if isinstance(each, Declaration) and each.keyword == "target"]
+        if len(targets) > 1 or (targets and language.targets.setdefault(targets[0], TargetFile()).target is not None):
             raise LanguageError(f"{path.name}: a target is declared once, in a file of its own")
         for declaration in declarations:
-            if isinstance(declaration, Thing):
-                language.thing(declaration, targets[0] if targets else None)
+            if isinstance(declaration, Declaration):
+                language.declare(declaration, targets[0] if targets else None)
             elif targets:
-                raise LanguageError(f"{declaration.where}: a target's file holds no features")
+                raise LanguageError(f"{declaration.where}: a target's file declares no features")
+            elif declaration.name in names:
+                raise LanguageError(f"{declaration.where}: '{declaration.name}' is already declared")
             else:
                 language.meta.check(declaration.annotations, "feature")
                 language.features.append(declaration)
-    if not language.name or language.top not in language.sorts:
-        raise LanguageError(f"{directory.name}: a language declares `@files(Sort) language name;` and that sort")
-    symbols, words = set(ALONE) | {"."}, set()
+                names.add(declaration.name)
+    if not language.name or language.top not in language.kinds:
+        raise LanguageError(f"{directory.name}: a language declares `@files(Kind) language name;` and that kind")
+    # Every category: those the built-in types are in, and those of the types that programs declare.
+    language.categories = {category for type in language.types.values() for category in type.categories}
+    language.categories |= {feature.generics.get(parameter.of) for feature in language.features
+                            for parameter in feature.parameters
+                            if parameter.kind == "Type" and parameter.has("declares")}
+    symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
-        language.shape(feature)
-        spelled = [part[-1] for part in feature.parts if part[0] != ONE and part[-1] is not None]
-        words.update(word for word in spelled if word[0].isalpha() or word[0] == "_")
-        symbols.update(word for word in spelled if word not in words)
-    language.symbols, language.words = tuple(sorted(symbols)), frozenset(words)
+        language.resolve(feature)
+        literals = [part[-1] for part in feature.parts if part[0] != ONE and part[-1] is not None]
+        keywords.update(literal for literal in literals if literal[0].isalpha() or literal[0] == "_")
+        symbols.update(literal for literal in literals if literal not in keywords)
+    language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
     return language
 
 
-def read(path: Path, shown: str) -> list:
+def read(path: Path, file: str) -> list:
     """One btrd file's declarations."""
     try:
-        return Reader(path.read_text(), shown).declarations()
+        return Reader(path.read_text(), file).declarations()
     except OSError:
-        raise LanguageError(f"{shown}: there's no such file") from None
+        raise LanguageError(f"{file}: there's no such file") from None
 
 
-def package(source: str, shown: str, meta: Meta) -> str:
+def package(source: str, file: str, meta: Meta) -> str:
     """The name a package's package.btrd declares."""
-    declared = Reader(source, shown).declarations()
-    if len(declared) != 1 or not isinstance(declared[0], Thing) or declared[0].word != "package":
-        raise LanguageError(f"{shown}: a package file holds one declaration, `package Name;`")
+    declared = Reader(source, file).declarations()
+    if len(declared) != 1 or not isinstance(declared[0], Declaration) or declared[0].keyword != "package":
+        raise LanguageError(f"{file}: a package file has one declaration, `package Name;`")
     meta.check(declared[0].annotations, "package")
     return declared[0].name
 
 
 def a(word: str) -> str:
-    """A word with its article, as a message says it: a statement, an expression."""
+    """A word with its article, for an error message: a statement, an expression."""
     return f"an {word.lower()}" if word[0] in "AEIOUaeiou" else f"a {word.lower()}"

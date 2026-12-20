@@ -1,13 +1,13 @@
-"""Runs units of work.
+"""Runs jobs.
 
-The main thread runs units while no worker is free to. Python units can also go to workers, each a
+The main thread runs jobs while no worker is free to. Python jobs can also go to workers, each a
 subinterpreter on its own thread with its own GIL, but a worker starts only when the queued work is
-estimated to take longer than starting one. Both costs are measured on this machine and kept in the
-store; with nothing measured yet, one worker starts, and its start sets the pace for the rest of the
-build. Units that run an outside program, like the C compiler, wait on plain threads. So more
-workers never make a build much slower than one.
+estimated to take longer than starting one. Both costs are measured on this machine and saved in
+the cache; with nothing measured yet, one worker starts, and how long it takes to start decides
+for the rest of the build. Jobs that run an outside program, like the C compiler, wait on plain
+threads. So more workers never make a build much slower than one.
 
-Queued units are taken deepest stage first: finishing a module's checks starts its C compile
+Queued jobs are taken latest stage first: finishing a module's checks starts its C compile
 sooner, and the C compiler is the slowest part of a build. A probe of the toolchain comes last,
 since nothing waits for it.
 """
@@ -26,22 +26,22 @@ STAGES = ("probe", "parse", "check", "compile", "link")
 
 
 class Job:
-    """A unit of work: run `unit` on `job`, unless the store holds its output under `key`."""
-    __slots__ = ("stage", "label", "unit", "job", "key", "process", "keep", "token")
+    """One job: `run(input)`, unless the cache has its output under `key`."""
+    __slots__ = ("stage", "label", "run", "input", "key", "process", "cache", "token")
 
-    def __init__(self, stage: str, label: str, unit: Callable[[dict], bytes], job: dict, key: str = "",
-                 process: bool = False, keep: bool = True):
-        self.stage, self.label, self.unit, self.job, self.key = stage, label, unit, job, key
+    def __init__(self, stage: str, label: str, run: Callable[[dict], bytes], input: dict, key: str = "",
+                 process: bool = False, cache: bool = True):
+        self.stage, self.label, self.run, self.input, self.key = stage, label, run, input, key
         self.process = process  # runs an outside program
-        self.keep = keep  # whether the output is kept under `key` once it runs
+        self.cache = cache  # whether the output is cached under `key` once it runs
         self.token = None  # whatever the caller needs back with the output
 
     def __lt__(self, other: Job) -> bool:
         return (-STAGES.index(self.stage), self.label) < (-STAGES.index(other.stage), other.label)
 
 
-def direct(unit: Callable[[dict], bytes], job: dict) -> bytes:
-    return unit(job)
+def direct(run: Callable[[dict], bytes], input: dict) -> bytes:
+    return run(input)
 
 
 class Pool:
@@ -49,19 +49,19 @@ class Pool:
         self.store = store
         self.jobs = jobs
         self.setup = setup  # what a worker runs first: imports and the language
-        self.ready: list[Job] = []  # a heap of Python units nobody has started
+        self.ready: list[Job] = []  # a heap of Python jobs nobody has started
         self.queued = dict.fromkeys(STAGES, 0)  # how many of `ready` are in each stage
         self.lock = threading.Condition()
         self.completions: queue.SimpleQueue = queue.SimpleQueue()
-        self.outside: queue.SimpleQueue = queue.SimpleQueue()  # units that run an outside program
-        self.running = 0  # units queued or running
+        self.outside: queue.SimpleQueue = queue.SimpleQueue()  # jobs that run an outside program
+        self.running = 0  # jobs queued or running
         self.workers: list[threading.Thread] = []
-        self.idle = 0  # workers waiting for a unit
+        self.idle = 0  # workers waiting for a job
         self.waiters: list[threading.Thread] = []  # threads that wait on outside programs
         self.stopping = False
-        self.spent = {stage: [0.0, 0] for stage in STAGES}  # seconds and units this build, by stage
+        self.spent = {stage: [0.0, 0] for stage in STAGES}  # seconds and jobs this build, by stage
         self.warmups: list[float] = []
-        self.in_workers = 0  # units the workers ran
+        self.in_workers = 0  # jobs the workers ran
 
     def submit(self, job: Job) -> None:
         self.running += 1
@@ -78,7 +78,7 @@ class Pool:
                 self.lock.notify()
 
     def next(self) -> tuple[Job, bytes] | None:
-        """One finished unit and its output: one that finished elsewhere, or one this thread runs.
+        """One finished job and its output: one that finished elsewhere, or one this thread runs.
         None when nothing is queued or running."""
         while True:
             if not self.completions.empty():
@@ -95,7 +95,7 @@ class Pool:
     def execute(self, job: Job, call: Callable) -> tuple:
         started = time.perf_counter()
         try:
-            return job, call(job.unit, job.job), None, time.perf_counter() - started
+            return job, call(job.run, job.input), None, time.perf_counter() - started
         except Exception as error:
             return job, None, error, time.perf_counter() - started
 

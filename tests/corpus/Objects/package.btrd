@@ -1,3 +1,2 @@
-/// Classes, and objects that let go of each other when nothing holds them.
-@version("0.1.0")
+/// Classes, and objects that are destroyed when their last reference is dropped.
 package Objects;

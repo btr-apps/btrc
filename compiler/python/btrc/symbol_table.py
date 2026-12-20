@@ -1,59 +1,105 @@
-"""What each name means.
+"""The symbol table: what each name refers to.
 
-A unit sees the variables its own code declares, in scopes that open and close where the features
-say, and the functions its module can see, which the build hands it by name. Every word has a
-color: 0 if the program wrote it, and a new one for each use of a shorthand, which the words of
-that shorthand's body get. A name is found only by a word of its own color, so a variable a
-shorthand makes up and a variable of the program never meet, whatever they are called.
+A declaration sees the variables its own code declares, in nested scopes that open and close where
+the features say, and the functions and types its module can see, which the build passes in by
+name.
 
-Two walks over a unit's tree need no check and no other unit, so the parse job does them: what the
-unit shows the others, and which names it may need from them.
+Shorthands are hygienic. Every name carries the expansion it came from: number 0 if the program
+wrote it, and a new number for each use of a shorthand, which the names in that shorthand's body
+get. A variable is found only by a name from the same expansion, so a variable declared in a
+shorthand's body and a variable of the program never collide, whatever they are called.
+
+Three passes over a file's trees need no type check and no other file, so the parse job runs them:
+which members of a type are checked by themselves, each declaration's interface, and the names it
+uses from other declarations.
 """
 
 from __future__ import annotations
 
-from .loader import Feature, Language
-from .parser import LEAF, MANY, NODE
+from collections.abc import Callable
+
+from .loader import SEVERAL, Feature, Language, Type
+from .parser import LEAF, MANY, MEMBER, NODE
 
 
-class Frame:
-    """Where words come from: the program, or one use of a shorthand. `passed` is what the program
-    put in each of that shorthand's holes, and `word` where it used the shorthand."""
-    __slots__ = ("color", "feature", "passed", "word")
+class Expansion:
+    """Where names come from: the program, or one use of a shorthand. `arguments` are what the
+    program wrote for each of that shorthand's parameters, and `word` is where it used the
+    shorthand."""
+    __slots__ = ("number", "feature", "arguments", "word")
 
-    def __init__(self, color: int, feature: Feature | None, passed: list, word: Word | None):
-        self.color, self.feature, self.passed, self.word = color, feature, passed, word
+    def __init__(self, number: int, feature: Feature | None, arguments: list, word: Word | None):
+        self.number, self.feature, self.arguments, self.word = number, feature, arguments, word
 
 
 class Word:
-    """A name or a number as written: its text, its token in the unit, and the frame it is from."""
-    __slots__ = ("text", "token", "frame")
+    """A name or a number in the source: its text, its token in the declaration, and its expansion."""
+    __slots__ = ("text", "token", "expansion")
 
-    def __init__(self, text: str, token: int, frame: Frame):
-        self.text, self.token, self.frame = text, token, frame
+    def __init__(self, text: str, token: int, expansion: Expansion):
+        self.text, self.token, self.expansion = text, token, expansion
 
 
 class CheckError(Exception):
-    """Something wrong in a unit, at one of its words."""
+    """An error in a declaration, at one of its names. When every overload of a node fails, the one
+    to report is chosen by `named`, whether each of its names refers to what its parameter
+    expects (a variable, a function, a field or a type), and by `reached`, how many of its
+    parameters it got through. An error with no code is one that
+    another declaration already reports, so the build prints nothing for it."""
 
-    def __init__(self, word: Word, code: str, message: str):
+    def __init__(self, word: Word, code: str, message: str, named: bool = True):
         super().__init__(message)
-        self.word, self.code = word, code
+        self.word, self.code, self.named, self.reached = word, code, named, 0
 
 
 class Local:
-    """A variable. `spelled` is its name in the target, once the code generator gives it one."""
-    __slots__ = ("text", "type", "spelled")
+    """A local variable. `borrowed` is whether it is a parameter: a parameter's object belongs to
+    the caller. `emitted` is its name in the target, once the code generator picks one."""
+    __slots__ = ("text", "type", "borrowed", "emitted")
 
-    def __init__(self, text: str, type: str):
-        self.text, self.type, self.spelled = text, type, ""
+    def __init__(self, text: str, type: str, borrowed: bool):
+        self.text, self.type, self.borrowed, self.emitted = text, type, borrowed, ""
+
+
+class UserType(Type):
+    """A type that a program declares: its module, the feature that declares it, its fields by
+    name, each as [type, exported, uninitialized], and its member functions by name."""
+
+    def __init__(self, name: str, shape: dict):
+        super().__init__(name, frozenset(shape["categories"]))
+        self.module, self.word, self.feature = shape["module"], shape["word"], shape["feature"]
+        self.reference_counted = shape["reference_counted"]
+        self.fields, self.functions = shape["fields"], shape["functions"]
+
+
+class TypeParameter(Type):
+    """A type parameter, while its generic function is checked once for every type it can be. It
+    is in their category, and its range is the range that all of them share."""
+
+    def __init__(self, name: str, category: str, types: list[Type]):
+        integers = bool(types) and all(type.lowest is not None for type in types)
+        super().__init__(name, frozenset([category]), max(type.lowest for type in types) if integers else None,
+                         min(type.highest for type in types) if integers else None)
+        self.described = f"every type {name} can be"
 
 
 class SymbolTable:
-    def __init__(self, functions: dict[str, list[dict]], own: dict | None):
-        self.functions = functions  # each name the unit may call: the functions it can mean
-        self.own = own  # the function the unit declares, if it declares one
+    def __init__(self, language: Language, job: dict):
+        self.functions: dict[str, list[dict]] = job["functions"]  # each function name used here: its overloads
+        self.own: dict | None = job["own"]  # the function this declaration declares, if it declares one
+        self.module: str = job["module"]
+        self.owner: str | None = job["owner"]  # the type this declaration is a member of, if it is one
+        self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
+        self.types: dict[str, Type] = {**language.types, **{name: UserType(name, shape)
+                                                            for name, shape in job["types"].items()}}
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
+        # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all of them.
+        own = job["own"]
+        for (name, category), type in zip(own["generics"], own["types"] or [None] * len(own["generics"])):
+            self.type_names[name] = type or name
+            if type is None:
+                self.types[name] = TypeParameter(name, category, [each for each in language.types.values()
+                                                                  if category in each.categories])
 
     def open(self) -> None:
         self.scopes.append({})
@@ -61,53 +107,142 @@ class SymbolTable:
     def close(self) -> None:
         self.scopes.pop()
 
-    def declare(self, word: Word, type: str) -> Local:
-        """A new variable in the innermost scope, which can't have one of that name already."""
-        named = word.text, word.frame.color
+    def declare(self, word: Word, type: str, borrowed: bool) -> Local:
+        """Declares a variable in the innermost scope, which can't have one of that name already."""
+        named = word.text, word.expansion.number
         if named in self.scopes[-1]:
             raise CheckError(word, "E0111", f"'{word.text}' is already declared in this scope")
-        self.scopes[-1][named] = Local(word.text, type)
+        self.scopes[-1][named] = Local(word.text, type, borrowed)
         return self.scopes[-1][named]
 
     def variable(self, word: Word) -> Local:
         for scope in reversed(self.scopes):
-            if (word.text, word.frame.color) in scope:
-                return scope[word.text, word.frame.color]
-        raise CheckError(word, "E0101", f"unknown name '{word.text}'")
+            if (word.text, word.expansion.number) in scope:
+                return scope[word.text, word.expansion.number]
+        a_type = word.text in self.type_names
+        raise CheckError(word, "E0101", f"'{word.text}' is a type, not a variable" if a_type
+                         else f"unknown name '{word.text}'", False)
 
 
-def filled(language: Language, node: list) -> list[tuple]:
-    """A node's holes with what fills each. Overloads differ only in the types their holes take, so
-    the first one of the node's pattern says what each hole is."""
+def children(language: Language, node: list) -> list[tuple]:
+    """A node's children, each with the parameter it was written for. Overloads differ only in the
+    types of their parameters, so the first overload of the node's pattern gives the parameters."""
     feature = language.grammar.patterns[node[1]][0]
-    return [(feature.holes[index], piece) for index, piece in zip(feature.order, node[4])]
+    return [(feature.parameters[index], child) for index, child in zip(feature.order, node[4])]
 
 
-def interface(language: Language, node: list, shown: dict) -> dict:
-    """What a unit shows the others: the function it declares, the types of its parameters and of
-    its result as written, and where it is named. Nothing in a @body is read."""
-    holes = filled(language, node)
-    written = {hole.of: piece[2] for hole, piece in holes if hole.kind == "Type" and piece[0] == LEAF}
-    for hole, piece in holes:
-        if hole.has("body"):
+def nodes(child: list) -> list:
+    return child[1] if child[0] == MANY else [child]
+
+
+def with_body(language: Language, node: list) -> list | None:
+    """The node with a @body that this node is, or wraps."""
+    for parameter, child in children(language, node):
+        if parameter.has("body"):
+            return node
+    for parameter, child in children(language, node):
+        for each in nodes(child):
+            found = each[0] == NODE and with_body(language, each)
+            if found:
+                return found
+    return None
+
+
+def members(language: Language, node: list, owner: str | None, found: list) -> None:
+    """Moves the members that have a @body out of a type's declaration, so each is checked by
+    itself, and leaves a MEMBER node where each was. `found` gets each one with the type it is a
+    member of."""
+    parameters = children(language, node)
+    declared = (child[2] for parameter, child in parameters if parameter.has("declares") and parameter.kind == "Type")
+    owner = next(declared, owner)
+    for position, (parameter, child) in enumerate(parameters):
+        if parameter.has("body"):
             continue
-        if hole.has("declares") and hole.kind == "Function":
-            shown.update(name=piece[2], token=piece[1], result=written.get(hole.of, hole.of))
-        elif hole.has("declares"):
-            shown["takes"].append(written.get(hole.of, hole.of))
-        for each in piece[1] if piece[0] == MANY else [piece]:
-            if each[0] == NODE:
-                interface(language, each, shown)
-    return shown
+        inside = child[1] if child[0] == MANY else node[4]
+        for index in range(len(inside)) if child[0] == MANY else [position]:
+            each = inside[index]
+            member = owner is not None and each[0] == NODE and with_body(language, each)
+            if member:
+                found.append((owner, each))
+                inside[index] = [MEMBER, member[1], each[2]]
+            elif each[0] == NODE:
+                members(language, each, owner, found)
 
 
-def mentions(language: Language, node: list, functions: set[str], modules: list[list]) -> None:
-    """The functions a unit names without declaring them, and the modules it names with their tokens."""
-    for hole, piece in filled(language, node):
-        if piece[0] == LEAF and hole.kind == "Function" and not hole.has("declares"):
-            functions.add(piece[2])
-        elif piece[0] == LEAF and hole.kind == "Module":
-            modules.append([piece[2], piece[1]])
-        for each in piece[1] if piece[0] == MANY else [piece]:
+def default_constructor(language: Language) -> list | None:
+    """The tree of a constructor with no parameters and an empty body, with None where the type's
+    name goes. A type that declares no constructor gets this one. None if the language's
+    constructor feature can't be written with the name alone."""
+    for pattern, overloads in enumerate(language.grammar.patterns):
+        feature = overloads[0]
+        repeats = {part[1] for part in feature.parts if part[0] == SEVERAL}
+        named = [index for index in feature.order if index not in repeats]
+        constructor = feature.annotation("constructor") is not None
+        if constructor and len(named) == 1 and feature.parameters[named[0]].has("declares"):
+            return [NODE, pattern, 0, 0, [[MANY, []] if index in repeats else None for index in feature.order]]
+    return None
+
+
+def renumbered(node: list, number: Callable[[int], int]) -> list:
+    """A copy of a tree with every token number mapped through `number`."""
+    if node[0] == NODE:
+        return [NODE, node[1], number(node[2]), number(node[3]), [renumbered(each, number) for each in node[4]]]
+    if node[0] == MANY:
+        return [MANY, [renumbered(each, number) for each in node[1]]]
+    return [node[0], number(node[1]), node[2]] if node[0] == LEAF else [node[0], node[1], number(node[2])]
+
+
+def interface(language: Language, node: list, found: dict, exported: bool = False) -> dict:
+    """A declaration's interface, which is all that other declarations see of it: the function or
+    type it declares, the types of its parameters, its result and its fields as written, and the
+    token of its name. Nothing in a @body is read."""
+    feature = language.grammar.patterns[node[1]][0]
+    exported = exported or feature.annotation("exported") is not None
+    parameters = children(language, node)
+    written = {parameter.of: child[2] for parameter, child in parameters
+               if parameter.kind == "Type" and child[0] == LEAF}
+    if any(parameter.has("body") or parameter.has("declares") for parameter in feature.parameters):
+        found.update(label=found["label"] or feature.label,
+                     entry=found["entry"] or feature.annotation("entry") is not None)
+    found["object"] = found["object"] or any(parameter.has("self") for parameter in feature.parameters)
+    found["constructor"] = found["constructor"] or feature.annotation("constructor") is not None
+    for parameter, child in parameters:
+        if parameter.has("body"):
+            continue
+        category = [each[2] for other, each in parameters if other.kind == "OfType" and other.of == parameter.of]
+        if parameter.has("declares") and parameter.kind == "Type" and category:
+            found["generics"].append([child[2], category[0]])
+        elif parameter.has("declares") and parameter.kind in ("Function", "Type"):
+            found.update(name=child[2], token=child[1], kind=parameter.kind, exported=exported, feature=feature.name,
+                         result=written.get(parameter.of, parameter.of),
+                         categories=[feature.generics.get(parameter.of)],
+                         reference_counted=feature.annotation("referenceCounted") is not None)
+            exported = exported and parameter.kind != "Type"  # each member of a type says whether it is exported
+        elif parameter.has("declares") and parameter.kind == "Field":
+            uninitialized = not any(each.takes == "value" for each in feature.parameters)
+            found["fields"].append([child[2], written.get(parameter.of, parameter.of), exported, uninitialized,
+                                    child[1]])
+        elif parameter.has("declares"):
+            found["parameters"].append(written.get(parameter.of, parameter.of))
+        for each in nodes(child):
             if each[0] == NODE:
-                mentions(language, each, functions, modules)
+                interface(language, each, found, exported)
+    return found
+
+
+def mentions(language: Language, node: list, found: dict[str, set], modules: list[list]) -> None:
+    """The functions and types a declaration uses without declaring them, and the modules it names,
+    with their tokens. A name that any overload reads as a type is looked up as a type. So is a
+    name read as a variable, so that a type's name used as a variable gets its own error message."""
+    for feature in language.grammar.patterns[node[1]]:
+        for index, child in zip(feature.order, node[4]):
+            parameter = feature.parameters[index]
+            used = not parameter.has("declares") and not parameter.has("memberOf")
+            if child[0] == LEAF and used and parameter.kind in ("Function", "Type", "Variable"):
+                found["Function" if parameter.kind == "Function" else "Type"].add(child[2])
+            elif child[0] == LEAF and parameter.kind == "Module" and [child[2], child[1]] not in modules:
+                modules.append([child[2], child[1]])
+    for child in node[4]:
+        for each in nodes(child):
+            if each[0] == NODE:
+                mentions(language, each, found, modules)

@@ -14,12 +14,12 @@ USAGE = """usage: btrc {build,run} <package> [options]
 
 Builds a package, and with `run`, runs the program.
 
-  <package>        the directory that holds package.btrd
+  <package>        the directory that has package.btrd
   --jobs N         workers (default: every core)
   --store DIR      the cache directory (default: ~/.cache/btrc/store)
   --keep-days N    how long the cache keeps results no package's last build used (default: 30)
   --language DIR   the btrd files that define the language the package is written in (default: btrc)
-  --trace          list every unit and whether it ran or came from the cache
+  --trace          list every job and whether it ran or came from the cache
 """
 
 OPTIONS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str}
@@ -53,8 +53,8 @@ def main(arguments: list[str] | None = None) -> int:
     result = build(package, values["--store"], values["--jobs"], values["--language"], values["--keep-days"])
     if trace:
         for step in result.steps:
-            print(f"{'ran   ' if step.ran else 'cached'}  {step.stage:<8} {step.unit}")
-        print(f"{len(result.steps)} units, {len(result.ran())} ran ({result.in_workers} in workers), "
+            print(f"{'ran   ' if step.ran else 'cached'}  {step.stage:<8} {step.name}")
+        print(f"{len(result.steps)} jobs, {len(result.ran())} ran ({result.in_workers} in workers), "
               f"{result.lookups} looked up, {result.files_read} files read, {result.seconds * 1000:.1f} ms")
     for diagnostic in result.diagnostics:
         print(diagnostic, file=sys.stderr)
