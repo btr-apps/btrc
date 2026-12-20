@@ -4,8 +4,9 @@ A shorthand's body is written in the language itself and is read once, when the 
 Where the body names one of the shorthand's holes, the tree has a hole instead of a word. To check
 a use of the shorthand is to check that tree with what the program put in each hole: its
 expressions, already checked where the program wrote them, its words, and its code, which is
-checked where the body puts it. The body's own words get a color no other word has, so the names
-it makes up are its own. What comes back holds core features only.
+checked where the body puts it. So is an expression that follows code in the pattern. The body's
+own words get a color no other word has, so the names it makes up are its own. What comes back
+holds core features only.
 
 A body is checked each time it is used, with the types that use gives it. So a mistake in a body
 shows up where a program uses the shorthand, and says which body it is in.
@@ -80,7 +81,11 @@ def reaches(language: Language, node: list, wanted: object, seen: set[str]) -> b
 def expand(checker: types.Checker, core: types.Core) -> types.Core:
     """One use of a shorthand as its body, checked with what the program put in the holes."""
     checker.colors += 1
+    waited = [index for index, value in enumerate(core.values)
+              if isinstance(value, tuple) and core.feature.holes[index].takes == "value"]
     made = checker.piece(core.feature.tree, Frame(checker.colors, core.feature, core.values, core.word))
+    for index in waited:
+        checker.late(core, index)
     if made.shown() != core.shown():
         raise CheckError(core.word, "E0003", f"'{core.feature.label}' says it gives {core.shown()}, and its body gives "
                                              f"{made.shown()}")

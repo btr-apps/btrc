@@ -6,7 +6,9 @@ of its type parameters stands for: the tree that the target's templates are fill
 A node is read in two steps. First its expressions are checked, each by itself, and every overload
 of its pattern is tried on them: one fits when its words name what they should and each expression
 can have the type its hole asks for. Then the one that fits declares what it declares and checks
-the code in its holes, in the pattern's order, so each piece of code sees the names before it.
+the code in its holes, in the pattern's order, so each piece of code sees the names before it. An
+expression that follows code in the pattern can use what that code declares, so it is checked with
+the code, in its turn, and takes no part in choosing the overload.
 
 An expression whose type nothing inside it settles, like a number, waits. The overload it fills
 settles it, or waits in turn for the place it lands in.
@@ -50,9 +52,8 @@ class Checker:
         return self.piece(tree, Frame(0, None, [], None))
 
     def piece(self, node: list, frame: Frame) -> Core:
-        if node[0] == HOLE:  # in a shorthand's body: what the program put in that hole
-            passed = frame.passed[node[1]]
-            return self.piece(*passed) if isinstance(passed, tuple) else passed
+        if node[0] == HOLE:
+            return self.put(node, frame)
         overloads = self.language.grammar.patterns[node[1]]
         first, word = overloads[0], Word("", node[2], frame)
         given = self.given(first, node[4], frame)
@@ -85,14 +86,15 @@ class Checker:
     def given(self, feature: Feature, pieces: list, frame: Frame) -> list:
         """A node's pieces as every overload of its pattern reads them, in the pattern's order: its
         expressions checked, its words as words, and its code as written, since what code means
-        depends on what is declared before it."""
-        found = []
+        depends on what is declared before it. So does an expression that follows code."""
+        found, waits = [], False
         for index, piece in zip(feature.order, pieces):
             takes = feature.holes[index].takes
-            if takes in ("value", "Arguments"):
-                found.append(self.code(piece, frame))
-            elif takes == "code":
+            if takes == "code" or (waits and takes == "value"):
                 found.append((piece, frame))
+                waits = True
+            elif takes in ("value", "Arguments"):
+                found.append(self.code(piece, frame))
             elif piece[0] == HOLE:
                 found.append(frame.passed[piece[1]])
             else:
@@ -106,14 +108,20 @@ class Checker:
             return self.piece(piece, frame)
         found = []
         for each in piece[1]:
-            passed = frame.passed[each[1]] if each[0] == HOLE else None
-            if isinstance(passed, list):
-                found += passed
-            elif isinstance(passed, tuple) and passed[0][0] == MANY:
-                found += self.code(*passed)
-            else:
-                found.append(self.piece(each, frame))
+            made = self.piece(each, frame)
+            found += made if isinstance(made, list) else [made]
         return found
+
+    def put(self, node: list, frame: Frame) -> Core | list[Core]:
+        """What the program put in the hole a shorthand's body names here. Its code is checked where
+        the body puts it. So is an expression that had to wait for code, which then stays checked."""
+        passed = frame.passed[node[1]]
+        if not isinstance(passed, tuple):
+            return passed
+        made = self.code(*passed)
+        if frame.feature.holes[node[1]].takes == "value":
+            frame.passed[node[1]] = made
+        return made
 
     def fit(self, core: Core, function: dict | None) -> Core | CheckError:
         """Tries one overload on a node's pieces. It fits when its words name what they should and
@@ -147,28 +155,44 @@ class Checker:
                         raise CheckError(core.word, "E0103", f"'{feature.label}' is for a function that gives a result")
                     if hole.has("result"):
                         core.types.setdefault(hole.kind, self.result)
-                    for each in piece if isinstance(piece, list) else [piece]:
-                        self.hold(core, hole.kind, each, later)
+                    for each in [] if isinstance(piece, tuple) else piece if isinstance(piece, list) else [piece]:
+                        self.hold(core, hole.kind, each, later)  # one that follows code is held by `late`
             result = feature.result
             if result in feature.generics and result not in core.types:
                 core.open, core.category = result, feature.generics[result]
             elif feature.sort == VALUE:
                 core.type = core.types.get(result, result)
-            for wanted, value in later:  # what has no type yet must be able to take the one its hole asks for
-                type, fine = core.types.get(wanted, wanted), True
-                found = value.category if isinstance(value, Core) else None
-                if type in self.language.types:
-                    fine = found is None or found in self.language.types[type].categories
-                elif wanted == core.open:
-                    fine = None in (found, core.category) or found == core.category
-                    core.category = core.category or found
-                if not fine:
-                    expected = type if type in self.language.types else a(core.category)
-                    raise CheckError(value.word, "E0103", f"expected {expected}, found {value.shown()}")
+            self.able(core, later)
             core.waiting = later
         except CheckError as error:
             return error
         return core
+
+    def able(self, core: Core, later: list) -> None:
+        """What has no type yet must be able to take the one its hole asks for."""
+        for wanted, value in later:
+            type, fine = core.types.get(wanted, wanted), True
+            found = value.category if isinstance(value, Core) else None
+            if type in self.language.types:
+                fine = found is None or found in self.language.types[type].categories
+            elif wanted == core.open:
+                fine = None in (found, core.category) or found == core.category
+                core.category = core.category or found
+            if not fine:
+                expected = type if type in self.language.types else a(core.category)
+                raise CheckError(value.word, "E0103", f"expected {expected}, found {value.shown()}")
+
+    def late(self, core: Core, index: int) -> None:
+        """Holds an expression that followed code, now that it is checked, against what its hole
+        asks for. If the overload's own type waited on it, that is settled too."""
+        value, later = core.values[index], []
+        for each in value if isinstance(value, list) else [value]:
+            self.hold(core, core.feature.holes[index].kind, each, later)
+        self.able(core, later)
+        if core.open in core.types:
+            core.type, core.open = core.types[core.open], None
+        core.waiting += later
+        self.release(core)
 
     def hold(self, core: Core, wanted: str, value: Core, later: list) -> None:
         """Holds an expression against the type its hole asks for, now if it has a type, later if not."""
@@ -203,12 +227,14 @@ class Checker:
                 self.result, self.declared, core.values[index] = core.types.get(hole.of, hole.of), value, self.table.own
             elif hole.has("declares"):
                 core.values[index] = self.table.declare(value, core.types.get(hole.of, hole.of))
-            elif hole.takes == "code":
+            elif isinstance(value, tuple):  # code, or an expression that follows code
                 if hole.has("scope"):
                     self.table.open()
                 core.values[index] = self.code(*value)
                 if hole.has("scope"):
                     self.table.close()
+                if hole.takes == "value":
+                    self.late(core, index)
         return core
 
     def release(self, core: Core) -> None:

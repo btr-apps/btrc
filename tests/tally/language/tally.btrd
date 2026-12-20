@@ -179,6 +179,18 @@ truth atLeast<T : number>(T a, T b) {
 	not a < b
 }
 
+/// Runs `first` once, and then the steps again and again until the condition holds. What `first`
+/// declares lasts as long as the loop does, and the condition can use it.
+@shorthand("loop first until condition body ... end")
+Statement loop(Statement first, truth condition, Statement body) {
+	do
+		first
+		until condition
+			body
+		end
+	end
+}
+
 /// Runs the steps once for each number from `first` to `last`, which `name` holds in turn.
 @shorthand("count name from first to last body ... end")
 Statement count(Name name, whole first, whole last, Statement body) {

@@ -27,6 +27,11 @@
 //! parameter stands for one type throughout a feature, and `T : category` takes only types that are
 //! of that category. An expression whose type nothing inside it settles, like a number, takes the
 //! type its place asks for.
+//!
+//! The code in a feature's holes is read in the pattern's order, so each piece sees the names
+//! declared before it. An expression that comes after code in the pattern is read in its turn too,
+//! so it can use what that code declares, and it takes no part in choosing among overloads. Every
+//! other expression and every word is read first, where the feature starts.
 
 // What this file itself is written in.
 

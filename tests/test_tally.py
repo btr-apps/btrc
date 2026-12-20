@@ -134,6 +134,17 @@ class Program(unittest.TestCase):
         self.assertIn("int32_t limit__2 = limit;", written)
         self.assertIn("total = (int32_t)((uint32_t)total + (uint32_t)limit);", written)
 
+    def test_an_expression_after_code_can_use_what_the_code_declares(self):
+        # `loop` takes a step and then a condition, and here the condition is about the step's variable.
+        output = self.run_main("let total: whole = 0",
+                               "loop let i: whole = 1 until 3 < i",
+                               "\traise total by i",
+                               "\traise i by 1",
+                               "end",
+                               "show total")
+        self.assertEqual(output, ["6"])
+        self.assertIn("\t\tint32_t i = 1;\n\t\twhile (!(3 < i)) {\n", self.workspace.written("Sums.Main"))
+
     def test_a_name_c_keeps_for_itself_is_written_with_a_number(self):
         output = self.run_main("let int: whole = 1",
                                "let printf: whole = 2",
@@ -306,6 +317,13 @@ class Errors(unittest.TestCase):
         self.reports("count i from 1 to yes\nend", "15:20: error E0103: expected whole, found truth")
         self.reports("let x: truth = yes\nraise x by 1", "16:2: error E0103: expected a number, found truth")
 
+    def test_an_expression_after_code_is_held_to_its_type_and_its_scope(self):
+        self.reports("loop let i: whole = 1 until i\nend", "15:30: error E0103: expected truth, found whole")
+        self.reports("loop let i: whole = 1 until 5\nend", "15:30: error E0103: expected truth, found a number")
+        self.reports("loop let i: whole = 1 until 3 < i\nend\nshow i", "17:7: error E0101: unknown name 'i'")
+        self.reports("loop let i: whole = 1 until 3 < j\n\tlet j: whole = 1\nend",
+                     "15:34: error E0101: unknown name 'j'")
+
     def test_modules(self):
         self.reports("show yes", "14:5: error E0112: there's no module 'Sums.Missing'", before="use Sums.Missing\n")
         twice = "define small(n: wide) gives truth\n\tgive yes\nend\n"
@@ -326,8 +344,12 @@ class DataAlone(unittest.TestCase):
         self.language = self.workspace.language / "tally.btrd"
         self.target = self.workspace.language / "c11.btrd"
 
-    def add(self, path: Path, text: str) -> None:
-        path.write_text(path.read_text() + text)
+    def add(self, path: Path, text: str) -> int:
+        """Adds a declaration to a file of the language. Returns the line it starts on, after the
+        empty line `text` begins with."""
+        before = path.read_text()
+        path.write_text(before + text)
+        return before.count("\n") + 2
 
     def refused(self) -> list[str]:
         result = self.workspace.build()
@@ -351,6 +373,30 @@ class DataAlone(unittest.TestCase):
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(self.workspace.output(result), ["7"])
 
+    AFTER = ('\n@core("after first when condition then body ... end")\n'
+             "Statement after(Statement first, truth condition, @scope Statement body);\n",
+             '\n@emit("{first}\\nif ({condition}) {{\\n\\t{body:\\n}\\n}}")\ncore after;\n')
+
+    def test_a_core_feature_reads_an_expression_after_the_code_before_it(self):
+        self.add(self.language, self.AFTER[0])
+        self.add(self.target, self.AFTER[1])
+        self.workspace.main("after let a: whole = 2 when a < 3 then", "\tshow a", "end", "show a + 1")
+        result = self.workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(self.workspace.output(result), ["2", "3"])
+        self.assertIn("\tint32_t a = 2;\n\tif (a < 3) {\n", self.workspace.written("Sums.Main"))
+        self.workspace.main("after let a: whole = 2 when a then", "end")
+        self.assertEqual(self.workspace.build().diagnostics,
+                         ["Main.tally:15:30: error E0103: expected truth, found whole"])
+
+    def test_an_expression_after_code_can_settle_the_type_its_feature_gives(self):
+        # Nothing but `value` says what T is, and `value` is read after the code before it.
+        self.add(self.language, '\n@core("after first take value")\nT take<T>(Statement first, T value);\n')
+        self.add(self.target, '\n@emit("{first} {value}")\ncore take;\n')
+        self.workspace.main("let x: wide = after let a: whole = 1 take a")
+        self.assertEqual(self.workspace.build().diagnostics,
+                         ["Main.tally:15:16: error E0103: expected wide, found whole"])
+
     def test_a_mistake_in_a_body_is_reported_where_the_shorthand_is_used(self):
         # This one's signature takes any variable, and its body then adds to it.
         self.add(self.language, '\n@shorthand("bump name")\nStatement bump<T>(Variable<T> name) {\n'
@@ -360,17 +406,17 @@ class DataAlone(unittest.TestCase):
                          ["Main.tally:16:2: error E0106: no '+' takes (truth, a number), in the body of 'bump'"])
 
     def test_an_annotation_the_engine_doesnt_declare_is_refused(self):
-        self.add(self.language, '\n@fast @core("hurry")\nStatement hurry();\n')
-        self.assertEqual(self.refused(), ["error E0003: tally.btrd:195: there's no annotation @fast"])
+        line = self.add(self.language, '\n@fast @core("hurry")\nStatement hurry();\n')
+        self.assertEqual(self.refused(), [f"error E0003: tally.btrd:{line}: there's no annotation @fast"])
 
     def test_an_annotation_in_the_wrong_place_is_refused(self):
-        self.add(self.language, '\n@core("hold value")\nStatement hold(@scope truth value);\n')
-        self.assertEqual(self.refused(), ["error E0003: tally.btrd:196: @scope goes on `code`, not on `value`"])
+        line = self.add(self.language, '\n@core("hold value")\nStatement hold(@scope truth value);\n')
+        self.assertEqual(self.refused(), [f"error E0003: tally.btrd:{line + 1}: @scope goes on `code`, not on `value`"])
 
     def test_a_hole_of_no_known_kind_is_refused(self):
-        self.add(self.language, '\n@core("hold value")\nStatement hold(Widget value);\n')
-        self.assertEqual(self.refused(), ["error E0003: tally.btrd:195: 'hold': 'value' takes no sort, type, type "
-                                          "parameter or kind there is"])
+        line = self.add(self.language, '\n@core("hold value")\nStatement hold(Widget value);\n')
+        self.assertEqual(self.refused(), [f"error E0003: tally.btrd:{line}: 'hold': 'value' takes no sort, type, type "
+                                          f"parameter or kind there is"])
 
     def test_a_second_target_is_refused_until_the_build_can_pick_one(self):
         (self.workspace.language / "other.btrd").write_text('@separator("_")\ntarget other;\n')
@@ -382,24 +428,25 @@ class DataAlone(unittest.TestCase):
 
     def test_a_template_that_names_no_hole_is_refused(self):
         self.add(self.language, '\n@core("a > b", precedence = 4)\ntruth more<T : number>(T a, T b);\n')
-        self.add(self.target, '\n@emit("{a} > {c}")\ncore more;\n')
-        self.assertEqual(self.refused(), ["error E0003: c11.btrd:145: 'more' has no hole or type parameter 'c'"])
+        line = self.add(self.target, '\n@emit("{a} > {c}")\ncore more;\n')
+        self.assertEqual(self.refused(), [f"error E0003: c11.btrd:{line}: 'more' has no hole or type parameter 'c'"])
 
     def test_a_shorthand_that_runs_an_expression_twice_is_refused(self):
-        self.add(self.language, '\n@shorthand("twice a", precedence = 7)\nT twice<T : number>(T a) {\n\ta + a\n}\n')
-        self.assertEqual(self.refused(), ["error E0003: tally.btrd:195: 'twice': its body must use 'a' once, and uses "
-                                          "it 2 times"])
+        line = self.add(self.language, '\n@shorthand("twice a", precedence = 7)\nT twice<T : number>(T a) {\n'
+                                       "\ta + a\n}\n")
+        self.assertEqual(self.refused(), [f"error E0003: tally.btrd:{line}: 'twice': its body must use 'a' once, and "
+                                          f"uses it 2 times"])
 
     def test_a_shorthand_that_reaches_itself_is_refused(self):
-        self.add(self.language, '\n@shorthand("again body ... end")\nStatement again(Statement body) {\n'
-                                "\tagain body end\n}\n")
-        self.assertEqual(self.refused(), ["error E0003: tally.btrd:195: 'again' reaches itself through its body"])
+        line = self.add(self.language, '\n@shorthand("again body ... end")\nStatement again(Statement body) {\n'
+                                       "\tagain body end\n}\n")
+        self.assertEqual(self.refused(), [f"error E0003: tally.btrd:{line}: 'again' reaches itself through its body"])
 
     def test_a_body_that_isnt_the_language_is_refused(self):
-        self.add(self.language, '\n@shorthand("lower name by amount")\nStatement lower<T : number>'
-                                "(Variable<T> name, T amount) {\n\tset name = name minus amount\n}\n")
-        self.assertEqual(self.refused(), ["error E0003: tally.btrd:195: 'lower': in its body, expected the end of the "
-                                          "body, found 'minus'"])
+        line = self.add(self.language, '\n@shorthand("lower name by amount")\nStatement lower<T : number>'
+                                       "(Variable<T> name, T amount) {\n\tset name = name minus amount\n}\n")
+        self.assertEqual(self.refused(), [f"error E0003: tally.btrd:{line}: 'lower': in its body, expected the end of "
+                                          f"the body, found 'minus'"])
 
 
 if __name__ == "__main__":
