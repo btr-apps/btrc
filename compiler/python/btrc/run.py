@@ -169,7 +169,8 @@ class Run:
         os.replace(graph + ".new", graph)
         write_record(self.package, {
             "store": str(self.store.root), "identity": self.identity, "environment": self.inputs.environment,
-            "suffixes": list(self.inputs.suffixes), "list": self.inputs.files(), "inputs": self.stamps,
+            "suffixes": list(self.inputs.suffixes), "roots": self.roots, "list": self.inputs.files(),
+            "inputs": self.stamps,
             "outputs": self.outputs, "saved": time.time_ns(),
             "steps": [(step.stage, step.name) for step in steps], "diagnostics": value["diagnostics"],
             "executable": value["executable"]})
@@ -179,9 +180,9 @@ class Run:
     # Helpers for rules
 
     def display(self, path: str) -> str:
-        """The path a diagnostic shows: relative to the package, or to this repository for its own files."""
-        base = self.package if path.startswith(self.package + os.sep) else ROOT
-        return os.path.relpath(path, base)
+        """The path a diagnostic shows: from the package's folder, or from this repository for its own files."""
+        under = any((path + os.sep).startswith(root + os.sep) for root in self.roots)
+        return os.path.relpath(path, self.package if under else ROOT)
 
     def find(self, action: str) -> bytes | None:
         self.engine.use(self.engine.current, action)
@@ -228,12 +229,21 @@ class Run:
     def table(self):
         packages = yield [("package", root) for root in self.roots]
         modules, names, owner = {}, {}, {}
+        # For each package, the packages it depends on. One that isn't the package its folder has is an error.
+        uses = [[self.roots.index(root) for _, root, _ in package["uses"]] for package in packages]
+        wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
+                 f"not '{name}'" for package in packages for name, root, where in package["uses"]
+                 if packages[self.roots.index(root)]["name"] not in (None, name)]
         for index, package in enumerate(packages):
             if package["name"] is None:
                 continue
             for path, name in package["modules"]:
+                if name in names:  # as a package `Library` with a folder Core has, beside a package `Library.Core`
+                    wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
+                                 f"{self.display(path)}")
                 modules[path], names[name], owner[path] = name, path, index
-        return {"modules": modules, "names": names, "owner": owner}
+        return {"modules": modules, "names": names, "owner": owner, "uses": uses,
+                "diagnostics": [["", 0, 0, "E0004", message] for message in wrong]}
 
     def module(self, path: str):
         [table] = yield [("table",)]
@@ -248,11 +258,14 @@ class Run:
         return parsed is not None and not parsed["diagnostics"]
 
     def scope(self, path: str):
+        """The modules that a module imports. It can import those of its own package and of the
+        packages that its package depends on."""
         imports, table = yield [("imports", path), ("table",)]
-        visible, missing = [], []
+        visible, missing, own = [], [], table["owner"].get(path)
         for name, line, column in imports:
-            if name in table["names"]:
-                visible.append(table["names"][name])
+            other = table["names"].get(name)
+            if other is not None and table["owner"][other] in (own, *table["uses"][own]):
+                visible.append(other)
             else:
                 missing.append([line, column, name])
         return {"visible": [other for other in dict.fromkeys(visible) if other != path], "unknown": missing}

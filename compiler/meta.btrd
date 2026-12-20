@@ -15,8 +15,8 @@
 //! A language's files declare one `language`, its `kind`s and `type`s, and its features. A target's
 //! file declares the `target`, and then a template for each of the language's types and core
 //! features: `type name;` and `core name;` in a target's file each carry the target's code for that
-//! type or core feature. A package's package.btrd declares its `package`. This file declares every
-//! `annotation` and the built-in `kind`s.
+//! type or core feature. A package's package.btrd declares its `package`, and then a `dependency`
+//! for each package it uses. This file declares every `annotation` and the built-in `kind`s.
 //!
 //! A language named `btrc` is written in files that end in `.btrc`.
 //!
@@ -73,6 +73,13 @@ annotation named;
 /// types, of categories, of parameters.
 @on(annotation) @takes(1, any)
 annotation words;
+
+// A package.
+
+/// The folder of a package that this one depends on, from this one's folder. A module can import
+/// the modules of its own package and of the packages that its package depends on, and no others.
+@on(dependency) @takes(1)
+annotation path;
 
 // A language.
 

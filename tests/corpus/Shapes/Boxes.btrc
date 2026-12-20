@@ -1,0 +1,19 @@
+//! Boxes.
+
+/// A box with a side.
+public class Box {
+	public i64 side;
+
+	public Box(i64 side) {
+		self.side = side;
+	}
+}
+
+/// The area of a box.
+public i64 area(Box box) {
+	return box.side * scale(box.side);
+}
+
+i64 scale(i64 side) {
+	return side;
+}

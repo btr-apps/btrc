@@ -42,7 +42,7 @@ from . import jobs, loader, reader
 from .build import ENGINE
 from .lexer import lex, location
 from .loader import TYPE_NAME, split
-from .queries import Untracked
+from .queries import Start, Untracked
 from .run import BuildError, Run, describe
 from .scheduler import Job
 from .store import key
@@ -94,11 +94,27 @@ class Stages(Run):
         self.target = self.language.target
         self.flags, self.probe = self.target.flags, self.target.probe
         self.suffix = f".{self.language.name}"  # a language's source files have its name as their extension
-        self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1]))
+        self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
+        self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1]), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in entries)
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
                 f"import btrc.jobs\nbtrc.jobs.language({self.base!r})")
+
+    def packages(self, root: str, found: list[str]) -> list[str]:
+        """Adds the folders of the packages that a package depends on, and of those that they
+        depend on in turn. A package file that can't be read names none: its package reports it."""
+        try:
+            with open(os.path.join(root, DECLARED)) as file:
+                uses = loader.package(file.read(), "", self.language.meta)["uses"]
+        except (OSError, reader.LanguageError):
+            uses = []
+        for _, path, _ in uses:
+            other = os.path.realpath(os.path.join(root, path))
+            if other not in found:
+                found.append(other)
+                self.packages(other, found)
+        return found
 
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
@@ -108,7 +124,8 @@ class Stages(Run):
                 "forward": self.forward, "text": self.text, "object": self.object, "used": self.used,
                 "instances used": self.instances_used, "instances of": self.instances_of,
                 "instances": self.instances, "instance objects": self.instance_objects,
-                "diagnostics": self.diagnostics, "program": self.program, "build": self.build}
+                "diagnostics": self.diagnostics, "reachable": self.reachable, "program": self.program,
+                "build": self.build}
 
     # Files
 
@@ -125,19 +142,24 @@ class Stages(Run):
     def package_rule(self, root: str):
         [files] = yield [("files", root)]
         declared = os.path.join(root, DECLARED)
-        result = {"name": None, "modules": [], "files": files, "diagnostics": []}
+        result = {"name": None, "uses": [], "modules": [], "files": files, "diagnostics": []}
         if declared not in files:
             result["diagnostics"].append([self.display(declared), 0, 0, "E0004", f"a package needs a {DECLARED}"])
             return result
         yield [("file", declared)]
         try:
-            name = loader.package(self.read(declared), self.display(declared), self.language.meta)
+            found = loader.package(self.read(declared), self.display(declared), self.language.meta)
         except reader.LanguageError as error:
             result["diagnostics"].append(["", 0, 0, "E0004", str(error)])
             return result
+        # A folder inside the package that has a package file of its own is another package.
+        inner = tuple(os.path.dirname(path) + os.sep for path in files if path.endswith(os.sep + DECLARED)
+                      and path != declared)
+        name = found["name"]
         modules = [[path, ".".join([name, *os.path.splitext(os.path.relpath(path, root))[0].split(os.sep)])]
-                   for path in files if path.endswith(self.suffix)]
-        result.update(name=name, modules=modules)
+                   for path in files if path.endswith(self.suffix) and not path.startswith(inner)]
+        uses = [[other, os.path.realpath(os.path.join(root, path)), where] for other, path, where in found["uses"]]
+        result.update(name=name, modules=modules, uses=uses)
         return result
 
     def declarations(self, path: str):
@@ -299,8 +321,8 @@ class Stages(Run):
 
     def instances_used(self):
         """Every instance the program uses, by the module that declares its generic function."""
-        [table] = yield [("table",)]
-        used = yield [("used", path) for path in table["modules"]]
+        [modules] = yield [("reachable",)]
+        used = yield [("used", path) for path in modules]
         found: dict[str, list] = {}
         for module, *rest in sorted({tuple(use) for each in used for use in each}):
             found.setdefault(module, []).append(rest)
@@ -413,10 +435,23 @@ class Stages(Run):
             found += [[file, *location(source, starts[token]), code, message] for token, code, message in errors]
         return found
 
+    def reachable(self):
+        """The modules of a build: the package's own, and the ones that those import in their
+        turn. A module of another package that nothing imports is never read. The work on a module
+        starts when it is found, so no module waits until the last one is."""
+        [table] = yield [("table",)]
+        found, wanted = [], [path for path, index in table["owner"].items() if index == len(table["uses"]) - 1]
+        while wanted:
+            found += wanted
+            yield Start(query for path in wanted for query in (("diagnostics", path), ("object", path)))
+            scopes = yield [("scope", path) for path in wanted]
+            wanted = [other for other in dict.fromkeys(other for scope in scopes for other in scope["visible"])
+                      if other not in found]
+        return found
+
     def program(self):
         packages = yield [("package", root) for root in self.roots]
-        [table] = yield [("table",)]
-        modules = list(table["modules"])
+        table, modules = yield [("table",), ("reachable",)]
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
         answers = yield [*(("diagnostics", path) for path in modules), *(("object", path) for path in modules),
@@ -430,17 +465,17 @@ class Stages(Run):
             return {"executable": None, "diagnostics": [["", 0, 0, "E0113", f"a program has one {self.entry}, and "
                                                                            f"this one has {len(entries)}: "
                                                                            f"{', '.join(entries)}"]]}
-        if not entries or any(diagnostics) or any(package["diagnostics"] for package in packages):
+        if not entries or any(diagnostics) or any(package["diagnostics"] for package in [table, *packages]):
             return {"executable": None, "diagnostics": []}
         executable = yield from self.link(packages[-1]["name"], [found for found in objects if found], compiler)
         return {"executable": executable, "diagnostics": []}
 
     def build(self):
         packages = yield [("package", root) for root in self.roots]
-        [table] = yield [("table",)]
         # The toolchain is asked for here, where nothing waits on it, so its probe starts at once.
-        answers = yield [*(("diagnostics", path) for path in table["modules"]), ("toolchain",), ("program",)]
-        found = [diagnostic for package in packages for diagnostic in package["diagnostics"]]
-        found += [diagnostic for each in answers[:-2] for diagnostic in each] + answers[-1]["diagnostics"]
+        table, modules, _ = yield [("table",), ("reachable",), ("toolchain",)]
+        answers = yield [*(("diagnostics", path) for path in modules), ("program",)]
+        found = [diagnostic for package in packages for diagnostic in package["diagnostics"]] + table["diagnostics"]
+        found += [diagnostic for each in answers[:-1] for diagnostic in each] + answers[-1]["diagnostics"]
         found.sort(key=lambda diagnostic: (diagnostic[0], diagnostic[1], diagnostic[2], diagnostic[3]))
         return {"diagnostics": [describe(*diagnostic) for diagnostic in found], "executable": answers[-1]["executable"]}

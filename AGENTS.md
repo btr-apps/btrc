@@ -60,7 +60,10 @@ kind of parameter, with a doc comment that says what it means. A language file t
 else is an error.
 
 A package is a folder with a package.btrd and `.btrc` files, like `tests/corpus/Hello`. Each file
-is a module.
+is a module. Its package.btrd names the package, and then each package it depends on with the
+folder that one is in, as `tests/corpus/Gallery` does. A module imports from its own package and
+from the packages its package depends on. A folder inside a package with a package.btrd of its
+own is another package. A build reads the package's modules and the modules those import.
 
 ## Changing things
 

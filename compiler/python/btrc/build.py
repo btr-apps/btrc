@@ -57,10 +57,12 @@ class Inputs:
         self.cc = executable_on_path("cc")
         self.environment = {name: value for name, value in os.environ.items() if name.startswith(COMPILER_ENVIRONMENT)}
 
-    def find(self, suffixes: tuple | list) -> None:
-        """Lists each package's sources: its files that end in one of `suffixes`."""
-        self.suffixes = tuple(suffixes)
-        self.packages = [(root, sorted(sources(root, root, self.suffixes))) for root in self.roots]
+    def find(self, suffixes: tuple | list, roots: tuple | list | None = None) -> None:
+        """Lists each package's sources: its files that end in one of `suffixes`. `roots` are the
+        folders of the package and of the packages it depends on, with the package last."""
+        self.suffixes, self.roots = tuple(suffixes), tuple(roots or self.roots)
+        self.packages = [(root, sorted(sources(root, root, self.suffixes)) if os.path.isdir(root) else [])
+                         for root in self.roots]
 
     def files(self) -> list[str]:
         return self.engine + [path for _, paths in self.packages for path in paths] + ([self.cc] if self.cc else [])
@@ -75,7 +77,7 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
     # read: the last build recorded it, and a build that has work to do reads it again.
     suffixes = last and last.get("suffixes")
     if suffixes:
-        inputs.find(suffixes)
+        inputs.find(suffixes, last.get("roots"))
         if last is not None and unchanged(last, inputs, store):
             steps = [Step(stage, name, False) for stage, name in last["steps"]]
             return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started)

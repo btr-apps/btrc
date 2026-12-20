@@ -404,13 +404,18 @@ def load(directory: Path) -> Language:
     return language
 
 
-def package(source: str, file: str, meta: Meta) -> str:
-    """The name a package's package.btrd declares."""
+def package(source: str, file: str, meta: Meta) -> dict:
+    """What a package's package.btrd declares: the package's name, and each package it depends on
+    as its name, its folder and where the file says so."""
     declared = Reader(source, file).declarations()
-    if len(declared) != 1 or not isinstance(declared[0], Declaration) or declared[0].keyword != "package":
-        raise LanguageError(f"{file}: a package file has one declaration, `package Name;`")
-    meta.check(declared[0].annotations, "package")
-    return declared[0].name
+    keywords = [each.keyword if isinstance(each, Declaration) else None for each in declared]
+    if keywords != ["package", *["dependency"] * (len(declared) - 1)]:
+        raise LanguageError(f"{file}: a package file is `package Name;`, and then a `dependency Name;` for each "
+                            f"package it uses")
+    for each in declared:
+        meta.check(each.annotations, each.keyword)
+    return {"name": declared[0].name, "uses": [[each.name, each.only("path").text(), each.where]
+                                               for each in declared[1:]]}
 
 
 def a(word: str) -> str:

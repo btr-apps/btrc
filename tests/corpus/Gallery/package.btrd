@@ -1,0 +1,5 @@
+/// A program that uses another package.
+package Gallery;
+
+@path("../Shapes")
+dependency Shapes;

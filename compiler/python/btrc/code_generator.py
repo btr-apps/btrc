@@ -31,7 +31,7 @@ from collections.abc import Callable
 from . import flow_analysis
 from .inference import Core
 from .loader import TYPE, VALUE, Language, TargetFile, Type, split
-from .reader import Annotation, Declaration, Feature, LanguageError, Parameter
+from .reader import Declaration, Feature, LanguageError, Parameter
 from .symbol_table import Local, Types
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
@@ -108,14 +108,6 @@ def owns(feature: Feature) -> bool:
     return any(each.has("retains") or (calls(each) and each.of == feature.result) for each in feature.parameters)
 
 
-def only(declaration: Declaration, name: str) -> Annotation:
-    """The annotation of this name on a declaration, which must have exactly one."""
-    found = declaration.all(name)
-    if len(found) != 1:
-        raise LanguageError(f"{declaration.where}: '{declaration.name}' needs one @{name}")
-    return found[0]
-
-
 class Emit:
     """One template of a core feature, or of a generic type, with its named templates and its
     headers. `when` has, for each type parameter the template depends on, the types and categories
@@ -123,7 +115,7 @@ class Emit:
 
     def __init__(self, target: Target, feature: Feature | Type, written: Declaration, earlier: list[Emit],
                  own: tuple = ()):
-        emit = only(written, "emit")
+        emit = written.only("emit")
         self.name = feature.name
         self.when = {str(each.values[0]): [str(value) for value in each.values[1:]] for each in written.all("when")}
         language = target.language
@@ -162,7 +154,7 @@ class Target:
         self.language, self.name = language, name
         self.flags = [text for each in declaration.all("flags") for text in each.texts()]
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
-        self.separator, self.probe = only(declaration, "separator").text(), only(declaration, "probe").text()
+        self.separator, self.probe = declaration.only("separator").text(), declaration.only("probe").text()
         self.binary: dict[str, tuple] = {}  # operator -> (precedence, family, right-associative, associative)
         for each in declaration.all("binary"):
             words = each.words()
@@ -177,9 +169,9 @@ class Target:
         symbols = sorted({*self.binary, *self.unary}, key=len, reverse=True)
         self.scanner = re.compile("|".join([r'"(?:[^"\\]|\\.)*"', r"\w+", *map(re.escape, symbols), r"\S"]))
         self.identifiers: set[str] = set()  # the identifiers its templates use, which no variable can be named
-        layout = only(declaration, "file")
+        layout = declaration.only("file")
         self.file, self.extension = Template(layout.text(), self), layout.named.get("extension", "")
-        self.header = Template(only(declaration, "header").text(), self)
+        self.header = Template(declaration.only("header").text(), self)
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
         cores = {feature.name: feature for feature in language.features
                  if feature.body is None and feature.kind != TYPE and not feature.error}
@@ -191,7 +183,7 @@ class Target:
                                     f"language doesn't declare")
         self.types = {}  # each type's template, its headers, and what a file that uses it needs in each section
         for type in language.types:
-            emit = only(file.types[type][-1], "emit")
+            emit = file.types[type][-1].only("emit")
             if any(each.all("when") for each in file.types[type]):
                 raise LanguageError(f"{emit.where}: @when goes on a template of a core feature or of a generic "
                                     f"type, and '{type}' is neither")

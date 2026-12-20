@@ -1,0 +1,8 @@
+//! Prints the area of a box from the Shapes package.
+
+import Shapes.Boxes;
+
+void main() {
+	Box box = Box(3);
+	Console.print(area(box));
+}

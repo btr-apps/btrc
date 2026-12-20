@@ -24,7 +24,7 @@ from btrc import loader, reader  # noqa: E402
 
 LIMITS = tomllib.loads((ROOT / "limits.toml").read_text())
 SIZE, PYTHON, WORDS, TARGET_TEXT = LIMITS["size"], LIMITS["python"], LIMITS["words"], LIMITS["target_text"]
-LANGUAGE = ROOT / "language"
+LANGUAGE, CORPUS = ROOT / "language", ROOT / "tests" / "corpus"
 QUIET = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
 
 
@@ -52,10 +52,10 @@ def declared() -> set[str]:
 
 
 def unused() -> list[str]:
-    """The annotations and kinds that compiler/meta.btrd declares and that neither it nor the
-    language uses."""
+    """The annotations and kinds that compiler/meta.btrd declares and that neither it, the language
+    nor a package of tests/corpus uses."""
     meta, used = loader.Meta(), set()
-    for path in [loader.META, *sorted(LANGUAGE.rglob("*.btrd"))]:
+    for path in [loader.META, *sorted(LANGUAGE.rglob("*.btrd")), *sorted(CORPUS.rglob("*.btrd"))]:
         for declaration in reader.read(path, path.name):
             parameters = declaration.parameters if isinstance(declaration, reader.Feature) else []
             used |= {parameter.kind for parameter in parameters}

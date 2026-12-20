@@ -23,15 +23,15 @@ HELLO = ["385", "3000000000", "-2147483648"]  # what the Hello package prints
 
 
 class Workspace:
-    """A private copy of a package from tests/corpus, with its own cache unless it is given one to
-    share."""
+    """A private copy of tests/corpus that builds one of its packages, with its own cache unless it
+    is given one to share."""
 
     def __init__(self, test: unittest.TestCase, corpus: str = "Hello", store: Path | None = None):
         directory = tempfile.TemporaryDirectory(prefix="btrc-test-")
         test.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.package = self.root / corpus
-        shutil.copytree(ROOT / "tests" / "corpus" / corpus, self.package)
+        shutil.copytree(ROOT / "tests" / "corpus", self.root, dirs_exist_ok=True)
         self.store = store or self.root / "store"
         self.language = ROOT / "language"
 
@@ -46,6 +46,15 @@ class Workspace:
 
     def write(self, name: str, text: str) -> None:
         (self.package / name).write_text(text)
+
+    def add(self, name: str, declared: str, **modules: str) -> None:
+        """Writes a package beside the workspace's own, or adds to one that is there: its package
+        file and these modules."""
+        folder = self.root / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "package.btrd").write_text(declared)
+        for module, text in modules.items():
+            (folder / f"{module}.btrc").write_text(text)
 
     def main(self, *lines: str, before: str = "") -> None:
         """Replaces Program.btrc with a `main` of these lines, after `before`."""
@@ -165,7 +174,8 @@ class Incremental(unittest.TestCase):
         # only for what it read on the strength of what is still true.
         self.workspace.write("package.btrd", "package Hello;\npackage Other;\n")
         self.assertEqual(self.workspace.build().diagnostics,
-                         ["error E0004: package.btrd: a package file has one declaration, `package Name;`"])
+                         ["error E0004: package.btrd: a package file is `package Name;`, and then a "
+                          "`dependency Name;` for each package it uses"])
         (self.workspace.package / "package.btrd").unlink()
         self.assertEqual(self.workspace.build().diagnostics,
                          ["package.btrd: error E0004: a package needs a package.btrd"])

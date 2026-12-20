@@ -44,6 +44,11 @@ class Peek(list):
     without waiting: each answer is the value, or None. The rule's value must not depend on them."""
 
 
+class Start(list):
+    """Queries a rule starts and doesn't wait for, because whatever reads the rule's value asks for
+    them next: they get a head start. The rule's value must not depend on them."""
+
+
 class Wait:
     __slots__ = ("task", "nodes", "changes", "remaining")
 
@@ -180,6 +185,8 @@ class Engine:
                 self.current = None
             if isinstance(request, Peek):
                 sent = [self.peek(other) for other in request]
+            elif isinstance(request, Start):
+                sent = self.ready.append((self.ask(list(request), changes=True), None))
             elif isinstance(request, Job):
                 if request.key:
                     self.use(node, request.key)

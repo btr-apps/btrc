@@ -89,8 +89,8 @@ class Feature:
 
 
 class Declaration:
-    """`keyword name;` with its annotations: a language, a kind, a type, a target, an annotation or
-    a package. A generic type is `type name<T>;`, with its type parameters."""
+    """`keyword name;` with its annotations: a language, a kind, a type, a target, an annotation, a
+    package or a dependency. A generic type is `type name<T>;`, with its type parameters."""
 
     def __init__(self, keyword: str, name: str, annotations: list[Annotation], where: str,
                  generics: dict[str, str | None] | None = None):
@@ -99,6 +99,13 @@ class Declaration:
 
     def all(self, name: str) -> list[Annotation]:
         return [annotation for annotation in self.annotations if annotation.name == name]
+
+    def only(self, name: str) -> Annotation:
+        """Its annotation of this name, of which it must have exactly one."""
+        found = self.all(name)
+        if len(found) != 1:
+            raise LanguageError(f"{self.where}: '{self.name}' needs one @{name}")
+        return found[0]
 
 
 class Reader:
@@ -139,10 +146,14 @@ class Reader:
         while self.tokens.kinds[self.position] != END:
             where, annotations = self.where(), self.annotations()
             (first, of), name = self.kind("a declaration"), self.take(NAME, "a name")
+            while self.skip("."):  # a declaration's name can have parts, as a package's has
+                name += "." + self.take(NAME, "a name")
             generics = self.generics()
             ended = self.skip(";")
             if ended and (of is not None or (generics and first != "type")):
                 raise LanguageError(f"{where}: only a type takes type parameters, after its name")
+            if not ended and "." in name:
+                raise self.fail("';'")
             found.append(Declaration(first, name, annotations, where, generics) if ended
                          else self.feature(first, of, name, generics, annotations, where))
         return found
