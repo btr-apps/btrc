@@ -306,10 +306,6 @@ R callOn<O : object, R>(Variable<O> variable, @memberOf(variable) Function<R> me
 @core("type.function(arguments, ...)")
 R callStatic<O : object, R>(TypeName<O> type, @memberOf(type) Function<R> function, Arguments arguments);
 
-/// An expression in parentheses.
-@core("(inner)")
-T group<T>(T inner);
-
 /// Prints a number on a line of its own.
 @core("Console.print(value)")
 void print<T : number>(T value);
@@ -414,6 +410,13 @@ T conditional<T>(bool condition, @retains T then, @retains T otherwise);
 void assign<T>(@assignable T left, @retains T value);
 
 // Shorthands: each has a body written in the features above, and lowering replaces each use with it.
+
+/// An expression in parentheses is that expression. The C that is written has parentheses where C
+/// needs them, which is not always where the program has them.
+@shorthand("(inner)")
+T group<T>(T inner) {
+	inner
+}
 
 /// Whether an optional has no value.
 @shorthand("value == null", precedence = 6)
