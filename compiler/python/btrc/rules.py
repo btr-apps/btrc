@@ -21,7 +21,7 @@ from .flow_analysis import ends, every
 from .inference import Core
 from .loader import TYPE
 from .reader import Parameter
-from .symbol_table import CheckError, Word
+from .symbol_table import CheckError, Local, Word
 from .types import Checker
 
 
@@ -32,6 +32,11 @@ def check(checker: Checker, declaration: Core) -> None:
         replaces(checker, declaration)
     function = within(declaration, lambda parameter: parameter.has("body"))
     if function is None:
+        declared = within(declaration, lambda parameter: parameter.has("declares") and parameter.takes == "Variable")
+        if declared is not None and declared.feature.kind == checker.language.top:
+            for value in declared.values:
+                if isinstance(value, Core):
+                    constant(value)
         return
     parameters = function.feature.parameters
     body = next(value for parameter, value in zip(parameters, function.values) if parameter.has("body"))
@@ -93,6 +98,18 @@ def assigned_field(nodes: list[Core], read: Core) -> str | None:
                 return next((value.text for each, value in zip(target.feature.parameters, target.values)
                              if each.takes == "Field"), None)
     return None
+
+
+def constant(core: Core) -> None:
+    """The value of a module's variable is worked out wherever the variable is read, so it calls
+    nothing and reads only other such variables."""
+    for parameter, value in zip(core.feature.parameters, core.values):
+        if parameter.takes in ("Function", "Field") or (isinstance(value, Local) and value.module is None):
+            raise CheckError(core.word, "E0118", "the value of a module's constant is made of numbers, operators and "
+                                                 "other constants")
+        for each in value if isinstance(value, list) else [value]:
+            if isinstance(each, Core):
+                constant(each)
 
 
 def returns(core: Core) -> bool:

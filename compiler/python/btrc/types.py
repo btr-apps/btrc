@@ -420,9 +420,6 @@ class Checker(Flow):
                 made.constant = parameter.has("constant")
                 if feature.kind == self.language.top:  # a variable of the module
                     made.module = self.table.module
-                    for each in core.values:
-                        if isinstance(each, Core):
-                            self.constant(each)
             elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
                 value.text = str(ord(unescape(value.text)))
             elif isinstance(value, tuple):  # code, or an expression that follows code
@@ -464,14 +461,3 @@ class Checker(Flow):
         finally:
             self.narrowed = saved
         core.become(made)
-
-    def constant(self, core: Core) -> None:
-        """The value of a module's variable is worked out wherever the variable is read, so it
-        calls nothing and reads only other such variables."""
-        for parameter, value in zip(core.feature.parameters, core.values):
-            if parameter.takes in ("Function", "Field") or (isinstance(value, Local) and value.module is None):
-                raise CheckError(core.word, "E0118", "the value of a module's constant is made of numbers, operators "
-                                                     "and other constants")
-            for each in value if isinstance(value, list) else [value]:
-                if isinstance(each, Core):
-                    self.constant(each)

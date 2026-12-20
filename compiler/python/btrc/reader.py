@@ -122,13 +122,20 @@ class Reader:
 
     def __init__(self, source: str, file: str):
         self.source, self.file, self.position = source, file, 0
+        self._line, self._at = 1, 0
         try:
             self.tokens = lex(source, SYMBOLS)
         except LexError as error:
             raise LanguageError(f"{file}:{location(source, error.offset)[0]}: {error}") from None
 
     def where(self) -> str:
-        return f"{self.file}:{location(self.source, self.tokens.starts[self.position])[0]}"
+        offset = self.tokens.starts[self.position]
+        if offset >= self._at:
+            self._line += self.source.count("\n", self._at, offset)
+            self._at = offset
+        else:
+            self._line, self._at = self.source.count("\n", 0, offset) + 1, offset
+        return f"{self.file}:{self._line}"
 
     def fail(self, expected: str) -> LanguageError:
         return LanguageError(f"{self.where()}: expected {expected}, found {self.tokens.quoted(self.position)}")
