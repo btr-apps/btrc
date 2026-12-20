@@ -67,12 +67,13 @@ class Feature:
         self.body, self.where = body, where
         self.kind = ""  # the kind of code it is, which the loader sets
         self.parts: list[tuple] = []
+        self.groups: list[tuple] = []  # the parts that a program can leave out: each as (its first part, the one after)
+        self.repeats: set[int] = set()  # its parameters that a program writes any number of
         self.order: list[int] = []  # its parameters, in the order the pattern has them
         self.precedence: int | None = None
         self.right = False  # whether it is right-associative
         self.single: set[int] = set()  # its parameters that take one where another of its pattern takes several
         self.label = ""  # its name in an error message: the keywords its pattern starts with, or its first symbol
-        self.pattern = -1  # the number of its pattern, which its overloads share
         self.tree: list | None = None  # a shorthand's body, once parsed
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
@@ -81,6 +82,10 @@ class Feature:
         self.language = None  # the Language it is a feature of, once that is loaded
         # `annotation(name)` is its first annotation of that name, or None.
         self.annotation = {annotation.name: annotation for annotation in reversed(annotations)}.get
+
+    def optional(self, part: int) -> bool:
+        """Whether a part of its pattern is one that a program can leave out."""
+        return any(first <= part < after for first, after in self.groups)
 
 
 class Declaration:

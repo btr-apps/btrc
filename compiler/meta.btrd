@@ -24,7 +24,10 @@
 //! syntax. Where the pattern has the name of one of the feature's parameters, a program writes
 //! that parameter; `parameter ...` is any number of them in a row, and `parameter, ...` any number
 //! separated by that symbol. Every other word or symbol in the pattern is a keyword or a symbol of
-//! the language: it must appear as written, and no name in a program can be a keyword.
+//! the language: it must appear as written, and no name in a program can be a keyword. A program
+//! can leave out a part of the pattern that is between `[[` and `]]`, as it can the type parameters
+//! in `name[[<typeParameters, ...>]](parameters, ...)`. The feature then has none of the
+//! parameters in that part, and a parameter there that doesn't repeat is one or none.
 //!
 //! A parameter's kind says what a program writes for it. For a kind of code, such as `Statement`,
 //! it is code of that kind. For a type or a type parameter, it is an expression of that type, and

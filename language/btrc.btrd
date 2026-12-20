@@ -97,15 +97,13 @@ Type<Optional<T>> optionalType<T>(Type<T> type);
 Declaration import(Module module);
 
 /// A function. Only its own file can call it, unless it is `public`.
-@core("result name(parameters, ...) { body ... }")
-Declaration function<R>(Type<R> result, @declares Function<R> name, Parameter parameters, @body Statement body);
-
-/// A generic function: written once for every type in a category. It is checked once, for all of
-/// them, and instantiated for each type a program calls it with.
+///
+/// With type parameters it is a generic function: written once for every type in a category. It
+/// is checked once, for all of them, and instantiated for each type a program calls it with.
 ///
 ///     T larger<T : integer>(T a, T b) { ... }
-@core("result name<typeParameters, ...>(parameters, ...) { body ... }")
-Declaration genericFunction<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
+@core("result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
+Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters, @body Statement body);
 
 /// One type parameter of a generic function, with its category. Inside the function the name is

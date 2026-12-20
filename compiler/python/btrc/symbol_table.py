@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from .loader import SEVERAL, TYPE, TYPE_NAME, Language, Type, a, split
+from .loader import TYPE, TYPE_NAME, Language, Type, a, split
 from .reader import Feature
 from .parser import LEAF, MANY, MEMBER, NODE
 
@@ -263,11 +263,10 @@ def default_constructor(language: Language) -> list | None:
     constructor feature can't be written with the name alone."""
     for pattern, overloads in enumerate(language.grammar.patterns):
         feature = overloads[0]
-        repeats = {part[1] for part in feature.parts if part[0] == SEVERAL}
-        named = [index for index in feature.order if index not in repeats]
+        named = [index for index in feature.order if index not in feature.repeats]
         constructor = feature.annotation("constructor") is not None
         if constructor and len(named) == 1 and feature.parameters[named[0]].has("declares"):
-            return [NODE, pattern, 0, 0, [[MANY, []] if index in repeats else None for index in feature.order]]
+            return [NODE, pattern, 0, 0, [[MANY, []] if index in feature.repeats else None for index in feature.order]]
     return None
 
 

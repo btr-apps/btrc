@@ -35,8 +35,8 @@ from .reader import Feature, LanguageError
 NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # What the parser reads for a parameter: (CODE, kind, minimum) code of that kind whose precedence is
 # at least `minimum`, (WORD, kind) one name, number or character, (PATH,) names joined by dots, and
-# (EACH, shape, separator) any number of the same.
-CODE, WORD, PATH, EACH = range(4)
+# (EACH, shape, separator) any number of the same, and (OPTIONAL, shape) one that the program could have left out.
+CODE, WORD, PATH, EACH, OPTIONAL = range(5)
 WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "OfType": NAME,
          "Number": NUMBER, "Character": CHARACTER}
 EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character"}
@@ -99,12 +99,19 @@ class Grammar:
         self.prefix = {kind: State(kind) for kind in kinds}  # how a node of each kind can start
         self.infix = {kind: State() for kind in kinds}  # how a left-recursive pattern continues after its first operand
         self.patterns: list[list[Feature]] = []  # each pattern's overloads
+        self.absent: list[list[int]] = []  # and where the parameters that it leaves out are among the children
         for feature in language.features:
-            if feature.parts:  # an @implicit feature has no pattern
-                self.add(feature)
+            # A pattern with parts that a program can leave out is one pattern for each choice of them.
+            for choice in range(1 << len(feature.groups)) if feature.parts else []:
+                left_out = [group for number, group in enumerate(feature.groups) if choice >> number & 1]
+                self.add(feature, [index for index in range(len(feature.parts))
+                                   if not any(first <= index < after for first, after in left_out)])
 
-    def add(self, feature: Feature) -> None:
-        parts, where = feature.parts, f"{feature.where}: '{feature.name}'"
+    def add(self, feature: Feature, written: list[int]) -> None:
+        """Adds one pattern of a feature to the trie: the parts of it that are `written`."""
+        parts, where = [feature.parts[index] for index in written], f"{feature.where}: '{feature.name}'"
+        absent = sorted(feature.order.index(part[1]) for index, part in enumerate(feature.parts)
+                        if part[0] != LITERAL and index not in written)
         left_recursive = parts[0][0] == ONE and shape(feature, parts[0][1]) == (CODE, feature.kind)
         if left_recursive and (len(parts) < 2 or parts[1][0] != LITERAL or feature.precedence is None):
             raise LanguageError(f"{where}: a pattern that starts with its own kind continues with a keyword or a "
@@ -139,14 +146,17 @@ class Grammar:
                 if last or parts[index + 1][0] != LITERAL:
                     raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
                 wanted = (EACH, wanted, part[2])
+            elif feature.optional(written[index]) and wanted[0] != EACH:
+                wanted = (OPTIONAL, wanted)
             state = state.after(wanted)
         if state.pattern is None:
             state.pattern = len(self.patterns)
             self.patterns.append([])
-        feature.pattern = state.pattern
+            self.absent.append(absent)
         self.patterns[state.pattern].append(feature)
         first = self.patterns[state.pattern][0]
-        if [like(first, index) for index in first.order] != [like(feature, index) for index in feature.order]:
+        same = [like(first, index) for index in first.order] == [like(feature, index) for index in feature.order]
+        if not same or self.absent[state.pattern] != absent:
             raise LanguageError(f"{where}: it shares its pattern with '{first.name}', so the two may differ only "
                                 f"in the types of their parameters")
 
@@ -224,6 +234,8 @@ class Parser:
                 del children[filled:]
         if state.pattern is None:
             self.fail(self.expected(state), state.kind is not None)
+        for position in self.grammar.absent[state.pattern]:  # what the program left out is none of it
+            children.insert(position, [MANY, []])
         return state.pattern
 
     def expected(self, state: State) -> str:
@@ -232,13 +244,15 @@ class Parser:
         if state.literals:
             return " or ".join(f"'{word}'" for word in sorted(state.literals))
         wanted = state.parameters[0][0]
-        wanted = wanted[1] if wanted[0] == EACH else wanted
+        wanted = wanted[1] if wanted[0] in (EACH, OPTIONAL) else wanted
         return a(wanted[1]) if wanted[0] == CODE else EXPECTED[wanted[1]] if wanted[0] == WORD else "a name"
 
     def parameter(self, wanted: tuple, after: State) -> list:
         token = self.position
         if wanted[0] == EACH:
             return self.each(wanted[1], wanted[2], after)
+        if wanted[0] == OPTIONAL:
+            return [MANY, [self.parameter(wanted[1], after)]]
         if wanted[0] == CODE:
             return self.node(wanted[1], wanted[2])
         passed = self.parameters.get(self.word())

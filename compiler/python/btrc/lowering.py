@@ -29,7 +29,7 @@ from . import types
 from .flow_analysis import variable
 from .inference import Core
 from .lexer import END, LexError, lex
-from .loader import SEVERAL, VALUE, Language
+from .loader import VALUE, Language
 from .reader import LanguageError
 from .parser import MANY, NODE, PARAMETER, ParseError, Parser, shape
 from .symbol_table import CheckError, Expansion, Local, Word
@@ -54,20 +54,19 @@ def prepare(language: Language) -> None:
             raise LanguageError(f"{where}: in its body, {parser.furthest.message(parser.tokens)}") from None
         found = uses(language, feature.tree, False, False, False, [])
         counts = collections.Counter(use[0] for use in found)
-        repeating = {part[1] for part in feature.parts if part[0] == SEVERAL}
         # A shorthand that is an expression, with no code in it, can keep an expression in a variable.
         keeps = language.temporary is not None and feature.kind == VALUE and not any(
             parameter.takes == "code" for parameter in feature.parameters)
         feature.repeated = []  # the expressions it reads more than once, or where code doesn't always run
         for index, parameter in enumerate(feature.parameters):
-            kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in repeating
+            kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in feature.repeats
             again = counts[index] > 1 and (kept or parameter.has("assignable"))
             if parameter.takes in ("value", "Arguments") and counts[index] != 1 and not again:
                 raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
                                     f"times")
             if again or (kept and not parameter.has("assignable") and any(use[0] == index and use[3] for use in found)):
                 feature.repeated.append(index)
-        if any(use[0] in repeating and not use[1] for use in found):
+        if any(use[0] in feature.repeats and not use[1] for use in found):
             raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
         for index, _, assigned, _ in found:
             if assigned and not feature.parameters[index].has("assignable"):

@@ -118,9 +118,6 @@ core public;
 @emit("static void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\treturn 0;\n}}")
 core main;
 
-@emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}", declarations = "{result} {name}({parameters:, |void});")
-core genericFunction;
-
 @emit("")
 core typeParameter;
 

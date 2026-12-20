@@ -98,8 +98,8 @@ is a module.
 ### Change the Python
 
 Only to move a special case into data, to fix something for every input, or for something the
-owner approved. Say what is needed without naming a btrc feature: "patterns need optional parts",
-not "the parser needs classes". Never branch on a name.
+owner approved. Say what is needed without naming a btrc feature: "a pattern needs a part that a
+program can leave out", not "the parser needs generic classes". Never branch on a name.
 
 ### Add a target
 

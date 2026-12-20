@@ -483,6 +483,33 @@ class LanguageFiles(Case):
         self.refused(f"btrc.btrd:{ADDED}: @range takes two numbers, and @mantissa a whole number",
                      "\n@is(value) @range(0, 1) @mantissa(1.5)\ntype half;\n")
 
+    def test_a_program_can_leave_out_a_part_of_a_pattern(self):
+        # `rest` repeats, and `second` is one or none: a parameter in such a part has no value where it is left out.
+        added = ('\n@core("summed(first [[plus rest, ...]])")\ni32 summed(i32 first, i32 rest);\n'
+                 '\n@core("pick(first [[or second]] [[times scale]])")\ni32 pick(i32 first, i32 second, i32 scale);\n',
+                 '\n@emit("({first}{rest+: + })")\ncore summed;\n'
+                 '\n@emit("({first}{second+: + }){scale+: * }")\ncore pick;\n')
+        workspace = self.prints(["1", "6", "1", "3", "4", "12"], "Console.print(summed(1));",
+                                "Console.print(summed(1 plus 2, 3));", "Console.print(pick(1));",
+                                "Console.print(pick(1 or 2));", "Console.print(pick(1 times 4));",
+                                "Console.print(pick(1 or 2 times 4));", language=added[0], target=added[1])
+        self.assertIn("(int32_t)(1 + 2) * 4);\n", workspace.c("Hello.Program"))
+        for line, expected in (("Console.print(pick(1 or 2 or 3));", "28: error E0001: expected ')' or 'times', found 'or'"),
+                               ("Console.print(pick(1 times 4 or 2));", "31: error E0001: expected ')', found 'or'"),
+                               ("Console.print(pick(1 or true));", "16: error E0106: no 'pick' takes (a number, bool)")):
+            workspace.main(line)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:2:{expected}"])
+        wrong = "`[[` and `]]` go around a part of the pattern that a program can leave out, and not inside one another"
+        for expected, pattern in ((f"'pick': {wrong}", "pick(first [[or [[second]] ]])"),
+                                  (f"'pick': {wrong}", "pick(first [[]] second)"),
+                                  (f"'pick': {wrong}", "pick(first ]] second)"),
+                                  ("'pick': `[[` has no `]]`", "pick(first [[or second)")):
+            self.refused(f"btrc.btrd:{ADDED}: {expected}", f'\n@core("{pattern}")\ni32 pick(i32 first, i32 second);\n')
+        # Overloads leave out the same parts.
+        self.refused(f"btrc.btrd:{ADDED + 3}: 'pickWide': it shares its pattern with 'pick', so the two may differ only "
+                     "in the types of their parameters", '\n@core("pick(first [[or second]])")\ni32 pick(i32 first, '
+                     'i32 second);\n\n@core("pick(first)")\ni64 pickWide(i64 first);\n')
+
     def test_a_wrong_feature_is_refused(self):
         self.refused(f"btrc.btrd:{ADDED}: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
         self.refused(f"btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the object of a "

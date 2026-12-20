@@ -17,9 +17,10 @@ from .lexer import ALONE
 from .reader import Annotation, Declaration, Feature, LanguageError, Reader, read
 
 META = Path(__file__).resolve().parents[2] / "meta.btrd"
-PATTERN = re.compile(r"[A-Za-z_]\w*|\.\.\.|[()\[\]{},;]|[^\s\w()\[\]{},;]+")
+PATTERN = re.compile(r"[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+")
 # A pattern's parts: (LITERAL, text), (ONE, parameter) and (SEVERAL, parameter, separator).
 LITERAL, ONE, SEVERAL = range(3)
+GROUP = ("[[", "]]")  # around the parts of a pattern that a program can leave out
 VALUE = "Expression"  # the kind of all code that has a type
 TYPE = "Type"  # the kind of the code that writes a type
 ANY = "any"
@@ -263,9 +264,15 @@ class Language:
             raise LanguageError(f"{where}: @error goes on an @implicit(narrowed) feature, or on a @shorthand in place "
                                 f"of its body")
         feature.error = error.texts() if error and shorthand else None  # an overload that is an error to use
+        parts, opened = feature.parts, None
         for word in PATTERN.findall(syntax.text() if syntax else ""):
-            parts = feature.parts
-            if word != "...":
+            if word in GROUP:
+                if (word == GROUP[0]) != (opened is None) or opened == len(parts):
+                    raise LanguageError(f"{where}: `[[` and `]]` go around a part of the pattern that a program "
+                                        f"can leave out, and not inside one another")
+                feature.groups += [] if opened is None else [(opened, len(parts))]
+                opened = len(parts) if opened is None else None
+            elif word != "...":
                 parts.append((ONE, names.index(word)) if word in names else (LITERAL, word))
             elif parts and parts[-1][0] == ONE:
                 parts[-1] = (SEVERAL, parts[-1][1], None)
@@ -273,7 +280,12 @@ class Language:
                 parts[-2:] = [(SEVERAL, parts[-2][1], parts[-1][1])]
             else:
                 raise LanguageError(f"{where}: `...` follows a parameter, or a parameter and its separator")
+        if opened is not None:
+            raise LanguageError(f"{where}: `[[` has no `]]`")
         feature.order = [part[1] for part in feature.parts if part[0] != LITERAL]
+        # The parameters that a program writes any number of: those with `...`, and those it can leave out.
+        feature.repeats = {part[1] for index, part in enumerate(parts) if part[0] == SEVERAL or (
+            part[0] == ONE and feature.optional(index))}
         feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
         positions = {index: position for position, index in enumerate(feature.order)}
         for index, parameter in enumerate(feature.parameters):
@@ -298,7 +310,7 @@ class Language:
         if syntax is not None and sorted(feature.order) != written:
             raise LanguageError(f"{where}: its pattern names each of its parameters once, except the object of "
                                 f"a member function")
-        literals = [part[1] for part in feature.parts if part[0] == LITERAL]
+        literals = [part[1] for index, part in enumerate(parts) if part[0] == LITERAL and not feature.optional(index)]
         leading = []  # the words the pattern starts with, and the dots between them, as in `Console.print`
         for part in feature.parts:
             if part[0] != LITERAL or not (part[1] == "." or part[1][0].isalpha()):
