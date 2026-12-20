@@ -26,12 +26,6 @@ class KnownBugs(Case):
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
-    @unittest.expectedFailure  # E0900: the C compiler rejects each of these lines, and the function, with a warning
-    def test_code_that_always_does_the_same_builds(self):
-        self.prints(["true", "false", "false", "3"], "i32 small = 3;", "Console.print(small == small);",
-                    "Console.print(small < 1 && small > 2);", "Console.print((small & 1) == 2);", "small = small;",
-                    "Console.print(small);", before="void forever() {\n\tforever();\n}\n\n")
-
     @unittest.expectedFailure  # the instance for i32 has no error of its own, so it is checked and compiled
     def test_a_generic_function_with_an_error_has_no_instances(self):
         workspace = Workspace(self)

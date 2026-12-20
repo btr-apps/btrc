@@ -101,6 +101,14 @@ class Programs(Case):
         # An operator right before itself gets parentheses too, so the two can't be read as one symbol.
         self.assertIn('puts(!(x < 1) && !(!a) ? "true" : "false");', program)
 
+    def test_a_program_that_a_c_compiler_finds_suspicious_builds(self):
+        # A C compiler warns about each of these lines and about the function. None is wrong, so none is an error.
+        self.prints(["true", "false", "false", "false", "true", "3"], "i32 small = 3;", "u8 byte = 2;",
+                    "Console.print(small == small);", "Console.print(small != small);",
+                    "Console.print(small < 1 && small > 2);", "Console.print((small & 1) == 2);",
+                    "Console.print(byte >= 0);", "small = small;", "Console.print(small);",
+                    before="void forever() {\n\tforever();\n}\n\n")
+
     def test_a_number_has_the_type_its_context_expects(self):
         self.prints(["2147483648", "-2147483648"], "i64 big = 2147483647;", "Console.print(big + 1);",
                     "i32 small = 2147483647;", "Console.print(small + 1);")

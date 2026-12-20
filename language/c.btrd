@@ -9,8 +9,13 @@
 /// number keeps its sign when it is shifted right. `-ffp-contract=off` keeps the compiler from
 /// merging a multiplication and an addition into one rounding, so floating-point math gives the
 /// same result on every machine.
-@flags("-std=c11", "-pedantic-errors", "-O0", "-Wall", "-Wextra", "-Werror", "-Wno-unused", "-Wno-unused-parameter",
-	"-ffp-contract=off")
+///
+/// A warning is an error only where the C is wrong or undefined, which a mistake in a template can
+/// cause and no program can. What a C compiler finds suspicious in a valid program is no error:
+/// a variable compared with itself, a function that always calls itself.
+@flags("-std=c11", "-pedantic-errors", "-O0", "-Werror=return-type", "-Werror=uninitialized", "-Werror=format",
+	"-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
+	"-Werror=strict-prototypes", "-ffp-contract=off")
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
 	"float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
 	"sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "main",
