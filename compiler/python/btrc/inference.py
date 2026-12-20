@@ -154,6 +154,7 @@ class Inference:
             return
         known, type = core.resolve(wanted)
         if not known:
+            given = (type,) if type in core.generics else tuple(core.unbound(type))  # the type parameters in it
             try:
                 self.bind(core, wanted, value.type, value.word)
             except CheckError:
@@ -161,7 +162,7 @@ class Inference:
                     raise
             else:
                 if not assigned and core.loose is not None:
-                    core.loose += (type,)
+                    core.loose += given
         elif type is not None and type != value.type and not self.own(core, wanted, value):
             conversion = None if assigned else self.conversion(value.type, type, value.word)
             if conversion is not None:

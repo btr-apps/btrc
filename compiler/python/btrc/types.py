@@ -245,6 +245,13 @@ class Checker(Flow):
             return error
         return core
 
+    def added(self, feature: Feature, values: list, word: Word) -> Core:
+        """A node of a feature that no program writes, which the checker adds itself."""
+        made = self.fitted(Core(feature, values, word), None)
+        if isinstance(made, CheckError):
+            raise made
+        return self.commit(made)
+
     def expressions(self, core: Core, index: int, deferred: list) -> None:
         """Checks the expressions that the program wrote for one parameter: each can have the type
         the parameter expects, and can be assigned to if the parameter is @assignable. A core

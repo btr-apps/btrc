@@ -272,6 +272,12 @@ Optional<T> present<T>(@retains T value);
 	"this may have no value: put it in a variable, and check that with `!= null` first")
 T unwrap<T>(Optional<T> value);
 
+/// A value that an expression reads more than once is kept in a variable for the length of its
+/// statement. No program writes this: lowering adds it where a shorthand's body needs it, as
+/// `find(name) || fallback` reads what `find` returns to test it and again for its value.
+@temporary
+T temporary<T, V>(Variable<V> name, @retains V value, @retains T result);
+
 @core("true")
 bool true();
 
@@ -420,6 +426,13 @@ bool or(bool a, @unless(a) bool b);
 /// one runs.
 @core("condition ? then : otherwise", precedence = 3, right)
 T conditional<T>(bool condition, @where(condition) @retains T then, @unless(condition) @retains T otherwise);
+
+/// The value of an optional, or another value where it has none: `title || "untitled"`. The right
+/// side runs only where the left one has no value.
+@shorthand("value || fallback", precedence = 4)
+T fallback<T>(Optional<T> value, @unless(value) T fallback) {
+	value != null ? value : fallback
+}
 
 /// Assignment to a variable or a field. It binds loosest and has no value, so `if (a = b)` is an
 /// error. A variable or a field that referred to an object refers to the new one, and the old one

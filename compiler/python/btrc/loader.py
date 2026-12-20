@@ -202,9 +202,11 @@ class Language:
         """Checks a feature's declaration and works out its kind and the parts of its pattern."""
         where = f"{feature.where}: '{feature.name}'"
         shorthand, implicit = feature.annotation("shorthand"), feature.annotation("implicit")
-        syntax = feature.annotation("core") or shorthand
-        if (syntax is None) == (implicit is None) or (shorthand is None) != (feature.body is None):
-            raise LanguageError(f"{where} is a @shorthand with a body, or a @core or an @implicit feature without one")
+        syntax, temporary = feature.annotation("core") or shorthand, feature.annotation("temporary")
+        if ((syntax is None) == ((implicit or temporary) is None) or (implicit and temporary)
+                or (shorthand is None) != (feature.body is None)):
+            raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit or a @temporary "
+                                f"feature without one")
         feature.precedence = syntax.number("precedence") if syntax else None
         feature.right = syntax is not None and "right" in syntax.words()
         feature.language = self
@@ -247,6 +249,10 @@ class Language:
                                         f"{' or a type parameter' * (name == 'memberOf')}")
         if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
             raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
+        kinds = [(each.takes, each.kind, each.of) for each in feature.parameters]
+        if temporary and (len(kinds) != 3 or kinds[0][::2] != ("Variable", kinds[1][1])
+                          or kinds[2][:2] != ("value", feature.result)):
+            raise LanguageError(f"{where}: a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`")
         if feature.annotation("error") and not (implicit and "narrowed" in implicit.words()):
             raise LanguageError(f"{where}: @error goes on an @implicit(narrowed) feature")
         for word in PATTERN.findall(syntax.text() if syntax else ""):
@@ -341,6 +347,14 @@ def load(directory: Path) -> Language:
     implicit = [feature for feature in language.features if feature.annotation("implicit") is not None]
     language.narrowed = [feature for feature in implicit if "narrowed" in feature.annotation("implicit").words()]
     language.implicit = [feature for feature in implicit if feature not in language.narrowed]
+    # The feature that gives a variable a value inside an expression, and the one that reads a variable.
+    temporary = [feature for feature in language.features if feature.annotation("temporary") is not None]
+    reads = [feature for feature in language.features if feature.annotation("assignable") is not None
+             and [parameter.takes for parameter in feature.parameters] == ["Variable"]]
+    if len(temporary) > 1 or (temporary and not reads):
+        raise LanguageError(f"{temporary[-1].where}: '{temporary[-1].name}': a language has one @temporary feature, "
+                            f"and an @assignable feature that reads a variable")
+    language.temporary, language.reads = (temporary[0], reads[0]) if temporary else (None, None)
     # The categories of the generic types that an @implicit feature makes from a value, as an optional is.
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
     language.wraps = {generic.category for generic in made if generic is not None}

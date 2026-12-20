@@ -265,6 +265,63 @@ class LanguageFiles(Case):
             workspace.main(line, before=GEOMETRY)
             self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])
 
+    LOUD = "i32 loud() {\n\tConsole.print(i32(100));\n\treturn 4;\n}\n\n"
+
+    def test_a_shorthand_that_is_an_expression_can_read_an_expression_more_than_once(self):
+        # The expression is still evaluated once: `loud` prints one line. What it returns is kept in a variable
+        # of the body's, which the language's @temporary feature gives its value before the body runs. A
+        # variable or a number needs no other variable: it is written at each place.
+        twice = '\n@shorthand("twice a", precedence = 14)\nT twice<T : integer>(T a) {\n\ta + a\n}\n'
+        workspace = self.prints(["100", "8", "6", "10"], "Console.print(twice loud());", "i32 x = 3;",
+                                "Console.print(twice x);", "i32 ten = twice 5;", "Console.print(ten);", language=twice,
+                                before=self.LOUD)
+        c = workspace.c("Hello.Program")
+        self.assertIn("\tint32_t a;\n\tprintf(\"%\" PRId32 \"\\n\", (int32_t)(a = Hello__Program__loud(), "
+                      "(int32_t)((uint32_t)a + (uint32_t)a)));\n", c)
+        self.assertIn("(int32_t)((uint32_t)x + (uint32_t)x)", c)
+        self.assertIn("\tint32_t ten = (int32_t)((uint32_t)5 + (uint32_t)5);\n", c)
+        # A number through such a shorthand still gets its type from its context, which must be one the
+        # shorthand is declared for.
+        workspace = self.language(twice)
+        workspace.main("f64 x = twice 5;")
+        self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:10: error E0103: expected f64, found an integer"])
+
+    def test_an_expression_that_a_body_reads_where_code_doesnt_always_run_is_evaluated_first(self):
+        # `a` is under the conditional's @unless, and the shorthand doesn't say that it runs only sometimes.
+        # So it runs every time, before the body: `loud` prints its line though the result is 0.
+        unless = '\n@shorthand("a unless b", precedence = 2)\nT unless<T : integer>(T a, bool b) {\n\tb ? 0 : a\n}\n'
+        self.prints(["100", "0", "100", "4"], "Console.print(loud() unless true);", "Console.print(loud() unless false);",
+                    language=unless, before=self.LOUD)
+        # With @unless on its own parameter, the shorthand says that `a` runs only where `b` is false.
+        guarded = unless.replace("T unless<T : integer>(T a, bool b)", "T unless<T : integer>(@unless(b) T a, bool b)")
+        self.refused(f"btrc.btrd:{ADDED}: 'unless': @where and @unless name one expression of the feature, which its "
+                     "pattern has before the parameters they are on", guarded)
+
+    def test_a_temporary_feature_is_one_variable_one_value_and_one_result(self):
+        for expected, added in (
+                ("'hold': a language has one @temporary feature, and an @assignable feature that reads a variable",
+                 "\n@temporary\nT hold<T, V>(Variable<V> name, V value, T result);\n"),
+                ("'hold': a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`",
+                 "\n@temporary\nT hold<T>(T value);\n"),
+                ("'hold': a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`",
+                 "\n@temporary\nV hold<T, V>(Variable<V> name, V value, T result);\n"),
+                ("'hold' is a @shorthand with a body, or a @core, an @implicit or a @temporary feature without one",
+                 '\n@temporary @core("hold value")\nT hold<T>(T value);\n')):
+            with self.subTest(added):
+                self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
+
+    def test_a_core_feature_can_put_a_line_before_its_statement_and_one_after_it(self):
+        # `after` is also written where the statement returns from the function.
+        mark = ('\n@core("mark value", precedence = 14)\nT mark<T : integer>(T value);\n',
+                '\n@emit("{value}", before = "puts(\\"before\\");", after = "puts(\\"after\\");") '
+                '@include("stdio.h")\ncore mark;\n')
+        same = "i32 same(i32 x) {\n\treturn mark x;\n}\n\n"
+        workspace = self.prints(["before", "5", "after", "before", "after", "6"], "i32 five = 5;",
+                                "Console.print(mark five);", "Console.print(same(6));", language=mark[0], target=mark[1],
+                                before=same)
+        self.assertIn("\tputs(\"before\");\n\t{\n\t\tint32_t value__return = x;\n\t\tputs(\"after\");\n"
+                      "\t\treturn value__return;\n\t}\n", workspace.c("Hello.Program"))
+
     def test_a_shorthand_that_uses_itself_with_the_same_types_is_reported(self):
         # A body can use its own shorthand with other types. With the same types it would never end. Which
         # overload a body's code means depends on the types, so this is found where a program uses the shorthand.
@@ -336,8 +393,8 @@ class LanguageFiles(Case):
         self.refused(f"btrc.btrd:{ADDED}: @implicit has no word `exact`", "\n@implicit(exact)" + self.COUNT[0])
         self.refused(f"btrc.btrd:{ADDED}: 'count': an @implicit feature is an expression made from one expression",
                      "\n@implicit\ni32 count(bool value, bool other);\n")
-        self.refused(f"btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core or an @implicit feature "
-                     "without one", '\n@implicit @core("count value")' + self.COUNT[0])
+        self.refused(f"btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core, an @implicit or a "
+                     "@temporary feature without one", '\n@implicit @core("count value")' + self.COUNT[0])
 
     def test_an_operator_can_be_right_associative(self):
         implies = '\n@core("a => b", precedence = 2, right)\nbool implies(bool a, bool b);\n'
@@ -393,9 +450,13 @@ class LanguageFiles(Case):
                          ["error E0003: btrc: a language has one target for now, and this has 2"])
 
     def test_a_wrong_shorthand_is_refused(self):
-        # A body evaluates each expression it is given exactly once.
+        # A body evaluates each expression it is given exactly once. Only a shorthand that is an expression
+        # can keep one in a variable, and so read it twice.
         self.refused(f"btrc.btrd:{ADDED}: 'twice': its body must use 'a' once, and uses it 2 times",
-                     '\n@shorthand("twice a", precedence = 14)\nT twice<T : integer>(T a) {\n\ta + a\n}\n')
+                     '\n@shorthand("twice a;")\nStatement twice<T : integer>(T a) {\n\ta + a;\n}\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'either': its body must use 'b' once, and uses it 2 times",
+                     '\n@shorthand("a either b", precedence = 2)\nbool either(bool a, @unless(a) bool b) {\n'
+                     "\ta ? b : b\n}\n")
         self.refused(f"btrc.btrd:{ADDED}: 'ignore': its body must use 'a' once, and uses it 0 times",
                      '\n@shorthand("ignore a;")\nStatement ignore<T : integer>(T a) {\n\t{\n\t}\n}\n')
         self.refused(f"btrc.btrd:{ADDED}: 'calls': its body must use 'arguments' once, and uses it 2 times",

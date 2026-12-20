@@ -712,6 +712,42 @@ class Optionals(Case):
         self.reports(f"Program.btrc:7:18: {self.UNCHECKED}", "i64? next = 5;", "if (next != null) {", "\tnext = null;",
                      "\tConsole.print((next));", "}")
 
+    def test_an_optional_or_another_value(self):
+        # `a || b` is the value of `a`, or `b` where `a` has none. Only there does `b` run.
+        loud = "i64 loud() {\n\tConsole.print(i64(100));\n\treturn 1;\n}\n\n"
+        workspace = self.prints(["3", "5", "5", "100", "1", "9", "5", "true"], "i64? none = pick(false);",
+                                "i64 x = none || 3;", "Console.print(x);", "Console.print(pick(true) || 3);",
+                                "Console.print(pick(true) || loud());", "Console.print(none || loud());",
+                                "Console.print(none || pick(false) || 9);", "Console.print(none || pick(true) || 9);",
+                                "i64? both = none || pick(true);", "Console.print(both != null);",
+                                before=self.PICK + loud)
+        # A variable is read twice. What a call returns is kept in a variable of its own for the statement.
+        c = workspace.c("Hello.Program")
+        self.assertIn("\tint64_t x = none.present ? none.value : 3;\n", c)
+        self.assertIn("\tOptional__1__i64__0 value__1;\n\tprintf(\"%\" PRId64 \"\\n\", (int64_t)(value__1 = "
+                      "Hello__Program__pick(true), value__1.present ? value__1.value : 3));\n", c)
+        for expected, lines in (
+                ("10:18: error E0106: no '||' takes (i64?, bool)", ["i64? a = pick(true);", "Console.print(a || true);"]),
+                ("10:18: error E0106: no '||' takes (i64, a number)", ["i64 a = 2;", "Console.print(a || 3);"]),
+                ("9:16: error E0104: can't infer which type this is", ["Console.print(null || 3);"])):
+            with self.subTest(lines):
+                self.reports(f"Program.btrc:{expected}", *lines, before=self.PICK)
+
+    def test_an_optional_object_or_another(self):
+        # The counter that `find` returns lives until its statement ends, unless a variable keeps it. A
+        # field is read once, since a call could change it between the test and the read.
+        find = "Counter? find(bool some) {\n\tif (some) {\n\t\treturn Counter(7);\n\t}\n\treturn null;\n}\n\n"
+        workspace = self.prints(["7", "7", "1", "1", "3", "3", "7", "1"], "Counter spare = Counter(1);",
+                                "Counter kept = find(true) || spare;", "Console.print((find(true) || spare).value());",
+                                "Console.print((find(false) || spare).value());", "Slot slot = Slot();",
+                                "Console.print((slot.item || spare).value());", "slot.item = Counter(3);",
+                                "Console.print((slot.item || spare).value());", before=COUNTERS + self.SLOT + find,
+                                corpus="Objects")
+        self.assertIn("\tObjects__Counters__Counter * value__1 = NULL;\n\tObjects__Counters__Counter * kept = ("
+                      "Objects__Counters__Counter__store(&value__1, Objects__Program__find(true)), value__1 != NULL ? "
+                      "Objects__Counters__Counter__retain(value__1) : Objects__Counters__Counter__retain(spare));\n"
+                      "\tObjects__Counters__Counter__store(&value__1, NULL);\n", workspace.c("Objects.Program"))
+
     def test_only_a_variable_is_narrowed(self):
         # A call can change a field, so a test of one tells nothing about the next read of it.
         self.prints(["7"], "Node head = Node(1);", "head.next = Node(7);", "Node? next = head.next;",

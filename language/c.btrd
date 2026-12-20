@@ -279,6 +279,15 @@ core unwrap;
 @emit("{value}.value")
 core unwrap;
 
+// The variable is declared before the statement. One that refers to an object is released after it.
+@when(V, referenceCounted)
+@emit("({V.store}(&{name}, {value}), {result})", before = "{V} {name} = NULL;", after = "{V.store}(&{name}, NULL);")
+@include("stddef.h")
+core temporary;
+
+@emit("({name} = {value}, {result})", before = "{V} {name};")
+core temporary;
+
 @emit("true") @include("stdbool.h")
 core true;
 

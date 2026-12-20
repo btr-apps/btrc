@@ -128,14 +128,28 @@ annotation implicit;
 annotation error;
 
 /// A shorthand: lowering replaces each use of it with its body, which is written in the language
-/// itself. The code a program writes for a parameter goes where the body uses that parameter. The
-/// body uses each expression parameter exactly once, so the expression is evaluated once. A name
-/// the body declares is local to the body: it never collides with a name in the program. A body
-/// is one statement, block or expression: the kind of code that is the feature's result. A body
-/// assigns only to an @assignable parameter. It can use its own shorthand with other types, and
-/// never with the same ones, which would not end.
+/// itself. The code a program writes for a parameter goes where the body uses that parameter. A
+/// name the body declares is local to the body: it never collides with a name in the program. A
+/// body is one statement, block or expression: the kind of code that is the feature's result. A
+/// body assigns only to an @assignable parameter. It can use its own shorthand with other types,
+/// and never with the same ones, which would not end.
+///
+/// An expression that a program writes for a parameter is evaluated once. So a body uses each
+/// expression parameter once, with one exception: a shorthand that is an expression and has no
+/// code in it can read a parameter more than once, or where code doesn't always run, if the
+/// language has a @temporary feature. The expression is then evaluated first, into a variable of
+/// the body's own, unless it only reads a variable or is made of numbers and operators. A
+/// parameter with @where or @unless is used once, and is evaluated where the body uses it.
 @on(feature) @takes(1, 2) @named(precedence) @words(right)
 annotation shorthand;
+
+/// A core feature that lowering adds itself, so it has no pattern and no program writes it:
+/// `T name<T, V>(Variable<V> name, V value, T result)`. It gives the variable the value, and is
+/// then the result, which reads the variable. Its templates `before` and `after` are a line
+/// before the statement it is in and one after it, where the target declares the variable and
+/// releases what it refers to. Any core feature can have those two templates.
+@on(feature)
+annotation temporary;
 
 /// Other modules can use what this feature declares.
 @on(feature)

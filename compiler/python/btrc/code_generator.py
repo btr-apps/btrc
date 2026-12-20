@@ -38,6 +38,7 @@ SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
 BUILT_IN = ("value", "n", "cleanup")  # the slots of a named template that the code generator fills itself
+AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
 
@@ -139,6 +140,7 @@ class Emit:
         self.template = target.template(emit.text(), feature, types, emit.where, own[:1])
         self.named = {name: target.template(text, feature, types, emit.where, own or BUILT_IN)
                       for name, text in emit.named.items()}
+        self.around = [(index, self.named[name]) for index, name in enumerate(AROUND) if name in self.named]
         self.includes = includes(written)
         # What a use of the feature needs in the sections of its file, like a helper function. A feature
         # that declares a function or a type puts its own forward declarations there instead.
@@ -361,6 +363,10 @@ class Writer:
         self.includes.update(emit.includes)
         for name, needed in emit.needs:
             self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = None
+        for index, around in emit.around:  # a line before the statement that the node is in, or one after it
+            line = around.fill(lambda slot: self.slot(core, slot)[0])
+            if line not in self.statements[-1][index]:
+                self.statements[-1][index].append(line)
         if cleanup is not None:  # a return: if the function has references to release, they are released first
             text = cleanup.fill(lambda slot: self.slot(core, slot)[0])
             if self.released:
