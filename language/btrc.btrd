@@ -106,9 +106,9 @@ Declaration import(Module module);
 Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters, @body Statement body);
 
-/// One type parameter of a generic function, with its category. Inside the function the name is
-/// a type.
-@core("name : category")
+/// One type parameter of a generic function. Inside the function the name is a type: any one
+/// type, or with a category any one type of that category.
+@core("name [[: category]]")
 TypeParameter typeParameter<T>(@declares TypeName<T> name, OfType<T> category);
 
 /// Lets every file that imports this one use what the declaration declares.

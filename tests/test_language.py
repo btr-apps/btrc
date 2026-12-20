@@ -455,6 +455,26 @@ class Generics(Case):
         self.reports("Geometry.btrc:17:19: error E0102: unknown category 'shape'", "Console.print(true);",
                      **self.geometry("\npublic T same<T : shape>(T a) {\n\treturn a;\n}\n"))
 
+    def test_a_type_parameter_with_no_category_is_any_one_type(self):
+        first = "T first<T>(T a, T b) {\n\treturn a;\n}\n\nA pick<A, B>(A a, B b) {\n\treturn a;\n}\n\n"
+        # The last three lines are the counters, which print their counts when they are destroyed.
+        self.prints(["3", "3000000000", "true", "5", "3", "5", "7", "5"], *self.START, "Console.print(first(small, 7));",
+                    "Console.print(first(big, 5));", "Console.print(first(true, false));", "i64? none = null;",
+                    "Console.print(first(none, big) || 5);", "Console.print(pick(small, true));",
+                    "Counter c = Counter(5);", "Console.print(first(c, Counter(7)).value());",
+                    before=COUNTERS + first, corpus="Objects")
+        self.reports("Program.btrc:14:29: error E0103: expected i32, found bool", *self.START,
+                     "Console.print(first(small, true));", before=COUNTERS + first, corpus="Objects")
+        # Nothing is known about the type, so the function can only pass its values on.
+        for statement, expected in (("Console.print(a);", "2: error E0106: no 'Console.print' takes (T)"),
+                                    ("T b = a + a;", "10: error E0106: no '+' takes (T, T)"),
+                                    ("bool b = a == a;", "13: error E0106: no '==' takes (T, T)"),
+                                    ("T b = null;", "8: error E0103: expected T, found an optional"),
+                                    ("i32 b = a;", "10: error E0103: expected i32, found T")):
+            with self.subTest(statement):
+                self.reports(f"Program.btrc:4:{expected}", *self.START, "Console.print(broken(small));",
+                             before=GEOMETRY + f"T broken<T>(T a) {{\n\t{statement}\n\treturn a;\n}}\n\n")
+
 
 class Classes(Case):
     """Classes. Their objects are reference counted: each is destroyed when its last reference is

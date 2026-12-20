@@ -447,8 +447,9 @@ kind Field;
 
 /// The name of a category, as `integer` is in `T : integer`. An `OfType<T>` parameter beside a
 /// `@declares TypeName<T>` one makes that new name a type parameter of the declaration's function,
-/// which is then generic: T is any one type of that category. The function is checked once, for
-/// all of them, and instantiated once for each type it is called with.
+/// which is then generic: T is any one type of that category, or any one type at all where the
+/// program leaves the category out. The function is checked once, for all of them, and
+/// instantiated once for each type it is called with.
 kind OfType;
 
 /// The expressions a function is called with: they must fit the parameters of the function that

@@ -82,11 +82,11 @@ class TypeParameter(Type):
     and it is reference counted if any of them can be."""
     abstract = True
 
-    def __init__(self, name: str, category: str, types: list[Type], reference_counted: bool):
+    def __init__(self, name: str, category: str | None, types: list[Type], reference_counted: bool):
         numbers = bool(types) and all(type.lowest is not None for type in types)
         floating = numbers and all(type.mantissa is not None for type in types)
         shared = frozenset.intersection(*(type.categories for type in types)) if types else frozenset()
-        super().__init__(name, shared | {category}, max(type.lowest for type in types) if numbers else None,
+        super().__init__(name, shared | ({category} - {None}), max(type.lowest for type in types) if numbers else None,
                          min(type.highest for type in types) if numbers else None,
                          min(type.mantissa for type in types) if floating else None)
         self.word, self.reference_counted = name.rpartition(".")[2], reference_counted
@@ -168,7 +168,7 @@ class SymbolTable:
             if type is None:
                 types = [each for each in language.types.values() if category in each.categories]
                 self.types[self.type_names[name]] = TypeParameter(self.type_names[name], category, types,
-                                                                  category in language.counted)
+                                                                  category is None or category in language.counted)
 
     def open(self) -> None:
         self.scopes.append({})
