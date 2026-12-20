@@ -37,6 +37,7 @@ def language(job: dict) -> loader.Language:
             feature.defaulted = [index for index, parameter in enumerate(feature.parameters)
                                  if parameter.kind in loaded.defaults]
         loaded.mentioned = symbol_table.mentioned(loaded)
+        loaded.pattern_prelude = symbol_table.prelude_uses(loaded)
         _languages[known] = loaded
     return _languages[known]
 

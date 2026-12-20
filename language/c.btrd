@@ -45,6 +45,7 @@
 @file("// {module}, written by btrc. Don't edit.\n\n{includes:\n}\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
 	extension = "c")
 @header("#include <{name}>")
+@escape("[ -!#->@-\\[\\]-~]", "\\{octal}")
 target c;
 
 // Types. For an integer type, `math` is the unsigned type its arithmetic runs in, which is never
@@ -398,6 +399,9 @@ core negativeLiteral;
 @emit("{character}")
 core characterLiteral;
 
+@emit("(uint8_t *)\"{text}\"") @include("stdint.h")
+core stringBytes;
+
 @emit("({To}){value}")
 core widen;
 
@@ -637,3 +641,7 @@ native Library.Core.Memory.Memory.offset;
 // The two may overlap.
 @emit("memmove({to}, {from}, (size_t){count} * sizeof({T}))") @include("string.h")
 native Library.Core.Memory.Memory.move;
+
+// Writes `length` bytes to standard output followed by a newline.
+@emit("((void)fwrite({start}, 1, (size_t){length}, stdout), (void)putchar('\\n'))") @include("stdio.h")
+native Library.Core.Memory.Memory.writeLine;

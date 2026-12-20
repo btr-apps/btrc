@@ -1,0 +1,23 @@
+//! Strings, collection literals and loops over collections. Each one is a shorthand that calls
+//! the prelude, so the compiler's Python knows none of these types.
+
+/// Text: a sequence of UTF-8 bytes, supplied by the prelude.
+@prelude(Library.Core.String.string)
+type string;
+
+/// The UTF-8 bytes of a string in static storage. Only a package with `@native` and the language's
+/// own shorthands can use it.
+@core("@bytes(text)")
+Address<u8> stringBytes(String text);
+
+/// A string literal: `"hello"`.
+@shorthand("text")
+string stringLiteral(String text, @count(text) Number length) {
+	string.literal(@bytes(text), length)
+}
+
+/// Prints text on a line of its own.
+@shorthand("Console.print(value)")
+void printString(string value) {
+	string.printLine(value)
+}

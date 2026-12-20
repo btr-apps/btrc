@@ -87,6 +87,7 @@ class Feature:
         # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.
         self.assigns: list[tuple] = []
         self.language = None  # the Language it is a feature of, once that is loaded
+        self.prelude: tuple[str, ...] = ()  # the @prelude types this feature requires
         # `annotation(name)` is its first annotation of that name, or None.
         self.annotation = {annotation.name: annotation for annotation in reversed(annotations)}.get
 
@@ -212,6 +213,8 @@ class Reader:
         if kind not in (STRING, NUMBER, NAME):
             raise self.fail("a string, a number or a name")
         text = self.take(kind, "")
+        while kind == NAME and self.skip("."):
+            text += "." + self.take(NAME, "a name")
         return unescape(text) if kind == STRING else number(text) if kind == NUMBER else Bare(text)
 
     def feature(self, result: str, of: str | None, name: str, generics: dict, annotations: list[Annotation],

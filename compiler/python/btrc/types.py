@@ -25,7 +25,7 @@ from .lexer import unescape
 from .loader import TYPE, VALUE, Language, split
 from .reader import Feature, Parameter
 from .parser import MANY, MEMBER, PARAMETER
-from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, written
+from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word
 
 
 class Checker(Flow):
@@ -59,13 +59,27 @@ class Checker(Flow):
         given, tried, called = self.given(first, node[4], expansion), [], []
         if expansion.feature is not None and len(given) == 1 and node[4][0][0] == PARAMETER and type(given[0]) is Word:
             word = given[0]  # in a shorthand's body, a node that is one name of the program's is at that name
-        for feature, order in zip(overloads, orders):
-            tried += self.fit(feature, order, given, word, called)
+        if self.language.pattern_prelude[node[1]]:
+            missing = [self.missing_prelude(feature) for feature in overloads]
+            if all(missing):
+                raise CheckError(word, "E0133", f"'{missing[0].rpartition('.')[2]}' is needed here, and no prelude of "
+                                                f"this package declares it")
+            for feature, order, absent in zip(overloads, orders, missing):
+                if absent is None:
+                    tried += self.fit(feature, order, given, word, called)
+        else:
+            for feature, order in zip(overloads, orders):
+                tried += self.fit(feature, order, given, word, called)
         fits = [core for core in tried if isinstance(core, Core)]
         # Of those that fit: the ones that convert the fewest expressions, and of those the most specific.
         best = min(((len(core.converted), len(core.feature.generics)) for core in fits), default=None)
         fits = [core for core in fits if (len(core.converted), len(core.feature.generics)) == best]
         if len(fits) == 1:
+            if self.types.has_native and not self.table.native and expansion.feature is None and fits[0].type:
+                found = self.types.get(fits[0].type)
+                if found is not None and found.native:
+                    raise CheckError(word, "E0123", f"only a package that says @native can name "
+                                                    f"'{found.instance_of or found.name}'")
             made = self.commit(fits[0])
             return self.narrow(made) if self.narrowed else made
         where, label = (called[0], called[0].text) if called else (word, first.label)
@@ -117,31 +131,6 @@ class Checker(Flow):
             return self.written(child, expansion)
         return expansion.arguments[child[1]] if child[0] == PARAMETER else Word(child[2], child[1], expansion)
 
-    def written(self, node: list, expansion: Expansion) -> Word:
-        """The type that type code writes, as a word at its first token."""
-        return self.named(Word(written(self.language, node, self.leaf, expansion), node[2], expansion))
-
-    def leaf(self, child: list, expansion: Expansion) -> str:
-        """A name in type code: a type, or a generic type. In a shorthand's body it can be the
-        type that the program wrote for one of the shorthand's parameters."""
-        if child[0] == PARAMETER:
-            return expansion.arguments[child[1]].text
-        qualified = self.table.type_names.get(child[2], child[2])
-        found = self.types.generic.get(qualified) or dict.get(self.types, qualified)
-        if found is not None and found.native and not self.table.native:
-            raise CheckError(Word(qualified, child[1], expansion), "E0123",
-                             f"only a package that says @native can name '{qualified}'")
-        if qualified not in self.types.generic:
-            self.named(Word(qualified, child[1], expansion))
-        return qualified
-
-    def named(self, word: Word) -> Word:
-        """Checks that a word is a type that a program can write, and gives the word back."""
-        found = self.types.get(word.text)
-        if found is None or (found.void and found.instance_of is not None):
-            raise CheckError(word, "E0102", self.types.instance(word.text, True), False)
-        return word
-
     def checked(self, child: list, expansion: Expansion) -> Core | list[Core]:
         """Checks what the program wrote for a parameter: one node, or each of several. Where a
         shorthand's body uses a parameter of its own that repeats, the program's nodes replace it."""
@@ -187,8 +176,13 @@ class Checker(Flow):
         # The functions that it can call: those of the name it has, or the constructors of the type
         # that this declaration's type extends, or none.
         extended = self.types.chain(self.table.owner)[1:2] if feature.inherits else []
-        functions = self.table.functions.get(names[0].text, []) if names else [
-            each for type in extended for each in type.shape["constructors"]] or [None]
+        if names and names[0].expansion.feature is not None and names[0].text in self.language.prelude:
+            prelude = self.language.prelude[names[0].text]
+            owner = self.types.generic.get(prelude) or self.types.get(prelude)
+            functions = owner.shape["constructors"] if owner and owner.shape else []
+        else:
+            functions = self.table.functions.get(names[0].text, []) if names else [
+                each for type in extended for each in type.shape["constructors"]] or [None]
         tried = [] if functions else [CheckError(names[0], "E0101", f"unknown name '{names[0].text}'", False)]
         for function in functions:
             wider: dict[str, str] = {}
@@ -217,8 +211,11 @@ class Checker(Flow):
                         raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called "
                                                              f"on an object")
                     self.bind(core, parameter.kind, self.table.owner, core.word)
+                if parameter.has("count"):
+                    core.values[index] = self.count_of(core, parameter)
+                    continue
                 if parameter.has("declares") or parameter.has("self") or parameter.has("virtual") or (
-                        parameter.takes in ("code", "Module", "Character")):
+                        parameter.takes in ("code", "Module", "Character", "String")):
                     continue
                 if parameter.takes == "Variable":  # a shorthand keeps the name, for its body to look up
                     local = value if isinstance(value, Local) else self.table.variable(value)
@@ -293,7 +290,7 @@ class Checker(Flow):
         if parameter.takes == TYPE:
             self.bind(core, parameter.of, value.text, value)
         elif parameter.takes == "TypeName":
-            qualified = Word(self.table.type_names.get(value.text, value.text), value.token, value.expansion)
+            qualified = Word(self.qualified_type(value.text, value.expansion), value.token, value.expansion)
             generic, (known, expected) = self.types.generic.get(qualified.text), core.resolve(parameter.of)
             if generic is None or not generic.shape:
                 self.bind(core, parameter.of, self.named(qualified).text, value)

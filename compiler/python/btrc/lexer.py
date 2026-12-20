@@ -78,6 +78,8 @@ def wrong(source: str, offset: int) -> str:
         return f"'{re.compile(r'\w+').match(source, offset).group()}' isn't a number"
     if source[offset] == "'":
         return "a character is one character in single quotes, like 'a'"
+    if source[offset] == '"':
+        return "a string is in double quotes on one line"
     return f"nothing here starts with {source[offset]!r}"
 
 
@@ -89,7 +91,8 @@ def location(source: str, offset: int) -> tuple[int, int]:
 def unescape(text: str) -> str:
     """The value of a string or a character as written, without its quotes: `\\n` is a new line, `\\t`
     a tab, `\\r` a carriage return, `\\0` the zero byte, and any other escaped character itself."""
-    return re.sub(r"\\(.)", lambda found: ESCAPES.get(found.group(1), found.group(1)), text[1:-1])
+    inner = text[1:-1] if text[:1] in ('"', "'") else text
+    return re.sub(r"\\(.)", lambda found: ESCAPES.get(found.group(1), found.group(1)), inner)
 
 
 def number(text: str) -> int | float:

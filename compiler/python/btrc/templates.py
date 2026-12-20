@@ -151,7 +151,8 @@ class Target:
         self.unary_precedence = max([each.number("precedence") or 0 for each in declaration.all("unary")], default=0)
         self.clarify = {tuple(each.texts()) for each in declaration.all("clarify")}
         symbols = sorted({*self.binary, *self.unary}, key=len, reverse=True)
-        self.scanner = re.compile("|".join([r'"(?:[^"\\]|\\.)*"', r"\w+", *map(re.escape, symbols), r"\S"]))
+        self.scanner = re.compile("|".join([r'"(?:[^"\\]|\\.)*"', r"'(?:[^'\\]|\\.)*'", r"\w+",
+                                            *map(re.escape, symbols), r"\S"]))
         self.identifiers: set[str] = set()  # the identifiers its templates use, which no variable can be named
         layout = declaration.only("file")
         self.file, self.extension = Template(layout.text(), self), layout.named.get("extension", "")
@@ -185,6 +186,11 @@ class Target:
                                                                       for name in self.sections if name in emit.named]
         self.emits = {name: self.templates(cores[name], written) for name, written in file.templates["core"].items()}
         self.generic = {name: self.templates(type, types[name], OF_TYPE) for name, type in language.generic.items()}
+        self.escaped = byte_escapes(declaration, name, cores)
+
+    def escape(self, text: str) -> str:
+        """The UTF-8 bytes of `text`, escaped as the target's @escape says."""
+        return "".join(self.escaped[byte] for byte in text.encode("utf-8"))
 
     def reserves(self, name: str) -> bool:
         """Whether a name is one of the target's reserved names, which it can't use as it is."""
@@ -301,6 +307,40 @@ class Target:
 
 def includes(written: Declaration) -> list[str]:
     return [text for each in written.all("include") for text in each.texts()]
+
+
+def escape_byte(pattern: str, byte: int, where: str) -> str:
+    """Writes one escaped byte by replacing `{octal}`, `{hex}` or `{decimal}` in `pattern`."""
+    values = {"octal": f"{byte:03o}", "hex": f"{byte:02x}", "decimal": str(byte)}
+
+    def replace(found: re.Match) -> str:
+        if found.group(1) is None:
+            return found.group()[0]
+        if found.group(1) not in values:
+            raise LanguageError(f"{where}: @escape knows `octal`, `hex` and `decimal`, not `{found.group(1)}`")
+        return values[found.group(1)]
+
+    return re.sub(r"\{\{|\}\}|\{(\w+)\}", replace, pattern)
+
+
+def byte_escapes(declaration: Declaration, name: str, cores: dict[str, Feature]) -> tuple[str, ...] | None:
+    """How a target writes each of the 256 byte values in a `String` parameter."""
+    escapes = declaration.all("escape")
+    if len(escapes) > 1:
+        raise LanguageError(f"{escapes[1].where}: {name} already has @escape")
+    if not escapes:
+        if any(parameter.takes == "String" for feature in cores.values() for parameter in feature.parameters):
+            raise LanguageError(f"{declaration.where}: {name} needs @escape for `String` parameters")
+        return None
+    texts = escapes[0].texts()
+    if len(texts) != 2:
+        raise LanguageError(f"{escapes[0].where}: @escape takes two strings")
+    try:
+        plain = re.compile(texts[0], re.ASCII)
+    except re.error as error:
+        raise LanguageError(f"{escapes[0].where}: @escape regex: {error}") from None
+    return tuple(chr(byte) if byte < 128 and plain.fullmatch(chr(byte))
+                 else escape_byte(texts[1], byte, escapes[0].where) for byte in range(256))
 
 
 def load(language: Language) -> Target:

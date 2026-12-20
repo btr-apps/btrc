@@ -841,6 +841,49 @@ class LanguageFiles(Case):
         self.refused(f"btrc.btrd:{ADDED}: 'both': in its body, expected the end of the body, found 'a'",
                      '\n@shorthand("both a;")\nStatement both<T : integer>(@assignable T a) {\n\ta = a;\n\ta = a;\n}\n')
 
+    def test_string_count_escape_and_prelude_types_are_checked(self):
+        # A core feature can take a String, count its UTF-8 bytes or a repeating parameter's items with @count.
+        language = ('\n@core("measure text")\ni64 measure(String text, @count(text) Number length);\n'
+                    '\n@core("howmany(items, ...)")\ni64 howmany<T : integer>(T items, @count(items) Number total);\n')
+        target = ('\n@emit("((void)\\"{text}\\", (int64_t){length})")\ncore measure;\n'
+                  '\n@emit("((int64_t){total})")\ncore howmany;\n')
+        self.prints(["5", "0", "3"], 'Console.print(measure "café");', "i64 one = 1;",
+                    "Console.print(howmany());", "Console.print(howmany(one, 2, 3));",
+                    language=language, target=target)
+        # @count names another parameter that repeats or is a String.
+        bad_count = "@count names another parameter that repeats or is a `String`"
+        for expected, added in (
+                (f"'bad': {bad_count}", '\n@core("bad x")\ni64 bad(i64 x, @count(x) Number n);\n'),
+                (f"'bad': {bad_count}", '\n@core("bad x")\ni64 bad(i64 x, @count(y) Number n);\n'),
+                (f"'bad': {bad_count}", '\n@core("bad")\ni64 bad(@count(n) Number n);\n')):
+            self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
+        self.refused(f"btrc.btrd:{ADDED + 1}: @count goes on `Number`, not on `value`",
+                     '\n@core("bad items, ...")\ni64 bad(i64 items, @count(items) i64 n);\n')
+        # @prelude on a type names Module.Type and takes no other annotations.
+        for expected, added in (
+                ("@prelude on a type names its full type, as Module.Type", "\n@prelude\ntype Thing;\n"),
+                ("@prelude on a type names its full type, as Module.Type", "\n@prelude(Plain)\ntype Thing;\n"),
+                ("@prelude on a type names its full type, as Module.Type", '\n@prelude("A.B")\ntype Thing;\n'),
+                ("a @prelude type takes no other annotations", "\n@prelude(A.B) @is(value)\ntype Thing;\n")):
+            self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
+        self.refused(f"btrc.btrd:{ADDED + 2}: 'Thing' is already declared",
+                     "\n@prelude(A.B)\ntype Thing;\n@prelude(A.B)\ntype Thing;\n")
+        # @escape on a target validates its regex and escape format.
+        workspace = self.language()
+        c_file = workspace.language / "c.btrd"
+        original = c_file.read_text()
+        for replacement, expected in (
+                ('@escape("[ -~]", "\\\\{octal}")\n@escape("[ -~]", "\\\\{hex}")\ntarget c;',
+                 "c already has @escape"),
+                ('@escape("[ -~]", "\\\\{bad}")\ntarget c;',
+                 "@escape knows `octal`, `hex` and `decimal`, not `bad`"),
+                ('@escape("[", "\\\\{hex}")\ntarget c;', "@escape regex:"),
+                ("target c;", "c needs @escape for `String` parameters")):
+            c_file.write_text(original.replace('@escape("[ -!#->@-\\\\[\\\\]-~]", "\\\\{octal}")\ntarget c;', replacement))
+            result = workspace.build()
+            self.assertIsNone(result.executable)
+            self.assertIn(expected, result.diagnostics[0])
+
 
 if __name__ == "__main__":
     unittest.main()

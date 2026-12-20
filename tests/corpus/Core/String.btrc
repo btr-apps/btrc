@@ -1,0 +1,50 @@
+//! Text: a sequence of UTF-8 bytes.
+
+import Library.Core.Memory;
+import Library.Core.Storage;
+
+/// Text: a sequence of UTF-8 bytes. A literal borrows its bytes from static storage; a built
+/// string owns them in a `Storage<u8>`.
+public class string {
+	Storage<u8>? owned;
+	Address<u8> start;
+	i64 bytes;
+
+	string(Storage<u8>? owned, Address<u8> start, i64 bytes) {
+		self.owned = owned;
+		self.start = start;
+		self.bytes = bytes;
+	}
+
+	/// A string whose bytes live in static storage.
+	public static string literal(Address<u8> start, i64 length) {
+		return string(null, start, length);
+	}
+
+	/// A string that owns its bytes in `storage`.
+	static string fromStorage(Storage<u8> storage, i64 length) {
+		return string(storage, storage.start, length);
+	}
+
+	/// How many bytes the string has.
+	public i64 length() {
+		return self.bytes;
+	}
+
+	/// The byte at an index.
+	public u8 byteAt(i64 index) {
+		return Memory.read(self.start, index);
+	}
+
+	/// Copies this string's bytes into `target` at `offset`.
+	void copyInto(Address<u8> target, i64 offset) {
+		if (self.bytes > 0) {
+			Memory.move(Memory.offset(target, offset), self.start, self.bytes);
+		}
+	}
+
+	/// Prints text on a line of its own.
+	public static void printLine(string value) {
+		Memory.writeLine(value.start, value.bytes);
+	}
+}

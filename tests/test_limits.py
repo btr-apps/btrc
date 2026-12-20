@@ -49,7 +49,7 @@ def declared() -> set[str]:
     each feature and type. A name that compiler/meta.btrd declares too is left out: Python reads
     those."""
     language, meta = loader.load(LANGUAGE), Meta()
-    words = set(language.types) | language.keywords | {feature.name for feature in language.features}
+    words = set(language.types) | set(language.prelude) | language.keywords | {feature.name for feature in language.features}
     return {word for word in words if word.isidentifier()} - set(meta.rules) - meta.kinds
 
 

@@ -252,6 +252,7 @@ class Run:
         return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
                 "packages": [package["name"] for package in packages],
+                "prelude": [package["prelude"] for package in packages],
                 "native": [package["native"] for package in packages],
                 "diagnostics": [["", 0, 0, "E0004", message] for message in wrong]}
 

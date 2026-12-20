@@ -14,17 +14,11 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
+from .features import ACCESS, GROUP, LITERAL, ONE, PATTERN, SEVERAL, TYPE, VALUE, resolve
 from .lexer import ALONE
 from .meta import Meta
-from .reader import Declaration, Feature, LanguageError, Reader, read
+from .reader import Bare, Declaration, Feature, LanguageError, Reader, read
 
-PATTERN = re.compile(r"@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+")
-# A pattern's parts: (LITERAL, text), (ONE, parameter) and (SEVERAL, parameter, separator).
-LITERAL, ONE, SEVERAL = range(3)
-GROUP = ("[[", "]]")  # around the parts of a pattern that a program can leave out
-ACCESS = ("exported", "private")  # the annotations of a feature that says who can use what its code declares
-VALUE = "Expression"  # the kind of all code that has a type
-TYPE = "Type"  # the kind of the code that writes a type
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
 TYPE_NAME = re.compile(r"[\w.$]+")  # one name in a type, as the compiler writes types: `Hello.Geometry.Point`
 
@@ -34,9 +28,6 @@ class Type:
     abstract = False  # whether it stands for every type a type parameter can be: see symbol_table.TypeParameter
     fields: dict = {}  # a type that a program declares has members: see symbol_table.UserType
     functions: dict = {}
-    # A generic type, like `Optional<T>`, has type parameters as a feature has, each with its
-    # category, and no parameters. It isn't a type itself. `Optional<i64>` is: an instance of it,
-    # which has the generic type's name and its type arguments, by type parameter.
     generics: dict = {}
     parameters: tuple = ()
     table = False  # a generic type has templates as a feature has, and is no feature of a virtual table
@@ -85,8 +76,8 @@ class Language:
         self.kinds: list[str] = []
         self.types: dict[str, Type] = {}
         self.generic: dict[str, Type] = {}  # the generic types, like `Optional<T>`, by name
-        # For each of those, the feature that writes an instance of it. Under "" is the one that writes an
-        # instance of any generic type by the type's name, which is how a program's generic class is written.
+        self.prelude: dict[str, str] = {}  # each @prelude type name -> its qualified name in a prelude
+        self.prelude_generic: dict[str, Type] = {}  # the generic @prelude types, by name
         self.spelled: dict[str, Feature] = {}
         self.features: list[Feature] = []
         self.targets: dict[str, TargetFile] = {}  # by target
@@ -95,15 +86,24 @@ class Language:
         self.grammar = None  # the parser, the lowering and the code generator each store here what they build once
         self.target = None
         self.flattens: frozenset[str] = frozenset()  # the generic types that have @flattens
+        self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
 
     def typed(self, type: str | None, generics: dict) -> bool:
-        """Whether a feature's signature names a type here: a type, one of the feature's type
-        parameters, or a generic type with those as its type arguments."""
+        """Whether a feature's signature names a type here: a type, a @prelude type, one of the
+        feature's type parameters, or a generic type with those as its type arguments."""
         head, arguments = split(type or "")
         if not arguments:
-            return head in self.types or head in generics
-        return (head in self.generic and len(arguments) == len(self.generic[head].generics)
+            return head in self.types or head in generics or (
+                head in self.prelude and head not in self.prelude_generic)
+        generic = self.generic.get(head) or self.prelude_generic.get(head)
+        return (generic is not None and len(arguments) == len(generic.generics)
                 and all(self.typed(each, generics) for each in arguments))
+
+    def qualify(self, type: str | None) -> str | None:
+        """Replaces each @prelude type name in a type string with its full name."""
+        if type is None or not self.prelude:
+            return type
+        return TYPE_NAME.sub(lambda found: self.prelude.get(found.group(), found.group()), type)
 
     def flat(self, type: str) -> str:
         """A type with each @flattens type of itself replaced by the inner one: a `T??` is a `T?`."""
@@ -122,7 +122,6 @@ class Language:
         if feature is None or not arguments:
             return (head if full else head.rpartition(".")[2]).lstrip("$")
         (generic, names), made = split(feature.of), ""
-        # What each type parameter of the feature writes: the generic type's name, or its type arguments.
         of = {generic: [head], **dict(zip(names, ([each] for each in arguments)))}
         of[names[-1]] = arguments[len(names) - 1:]  # the last one writes the rest of them
         for part in feature.parts:
@@ -148,201 +147,47 @@ class Language:
             self.name, self.top = name, str(declaration.all("files")[0].values[0]) if declaration.all("files") else ""
         elif keyword == "kind" and name not in self.kinds and name != VALUE:
             self.kinds.append(name)
-        elif keyword == "type" and name not in self.types and name not in self.generic:
-            categories = [str(value) for each in declaration.all("is") for value in each.values]
-            limits = [value for each in declaration.all("range") for value in each.values] or [None, None]
-            mantissa = [value for each in declaration.all("mantissa") for value in each.values]
-            if any(type(limit) not in (int, float, type(None)) for limit in limits) or any(
-                    type(bits) is not int for bits in mantissa):
-                raise LanguageError(f"{where}: @range takes two numbers, and @mantissa a whole number")
-            made = Type(name, frozenset(categories), *limits, *mantissa)
-            made.category = categories[0] if categories else None
-            made.generics, made.flattens = declaration.generics, bool(declaration.all("flattens"))
-            made.native = bool(declaration.all("native"))
-            counted, void = (declaration.all(name) for name in ("referenceCounted", "void"))
-            made.counted, made.valueless = (str(found[0].values[0]) if found and found[0].values else None
-                                            for found in (counted, void))
-            made.void = bool(void) and made.valueless is None
-            # Each names the type parameter that an instance has it with. Only a type that isn't generic is void itself.
-            for found, named, needed in ((counted, made.counted, True), (void, made.valueless, bool(made.generics))):
-                if found and (named in made.generics) != (needed or named is not None):
-                    raise LanguageError(f"{where}: @{found[0].name} on a type names one of its type parameters")
-            if made.flattens and len(made.generics) != 1:
-                raise LanguageError(f"{where}: @flattens goes on a generic type with one type parameter")
-            (self.generic if made.generics else self.types)[name] = made
+        elif keyword == "type" and name not in self.types and name not in self.generic and name not in self.prelude:
+            self.declare_type(declaration)
         elif keyword in ("language", "kind", "type"):
             raise LanguageError(f"{where}: '{name}' is already declared")
         else:
             raise LanguageError(f"{where}: a language's files don't declare a `{keyword}`")
 
-    def resolve(self, feature: Feature) -> None:
-        """Checks a feature's declaration and works out its kind and the parts of its pattern."""
-        where = f"{feature.where}: '{feature.name}'"
-        shorthand, implicit = feature.annotation("shorthand"), feature.annotation("implicit")
-        syntax, temporary = feature.annotation("core") or shorthand, feature.annotation("temporary")
-        error = feature.annotation("error")
-        table = feature.annotation("virtualTable")
-        added = implicit or temporary or table
-        if ((syntax is None) == (added is None) or (implicit and temporary)
-                or (feature.body is None) != (shorthand is None or error is not None)):
-            raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit, a @temporary or a "
-                                f"@virtualTable feature without one")
-        feature.precedence = syntax.number("precedence") if syntax else None
-        feature.right = syntax is not None and "right" in syntax.words()
-        feature.language = self
-        if feature.result in self.generic and feature.of:  # an expression of a generic type: `Optional<T>`
-            feature.result, feature.of = f"{feature.result}<{feature.of}>", None
-        if (feature.result == TYPE) != (feature.of is not None) or (feature.of and syntax is shorthand):
-            raise LanguageError(f"{where}: a feature that writes a type is a @core feature with the result `Type<T>`")
-        feature.kind = VALUE
-        if feature.result in self.kinds or feature.result == TYPE:
-            feature.kind = feature.result
-        elif not self.typed(feature.result, feature.generics):
-            raise LanguageError(f"{where}: its result, {feature.result}, is no kind, type or type parameter")
-        for generic, category in feature.generics.items():
-            if generic in self.types or generic in self.generic:
-                raise LanguageError(f"{where}: its type parameter '{generic}' has the name of a type")
-            if category is not None and category not in self.categories:
-                raise LanguageError(f"{where}: no type is {a(category)}")
-        if feature.of is not None and feature.of not in feature.generics:
-            # It writes an instance of a generic type, `Optional<T>`: each `Type` parameter writes one type argument.
-            # The generic type is one of the language's, or the one that the feature's `TypeName` parameter names.
-            head, written = split(feature.of)
-            named = [parameter.of for parameter in feature.parameters if parameter.kind == "TypeName"] == [head]
-            known = self.typed(feature.of, feature.generics) or (named and all(
-                self.typed(each, feature.generics) for each in written))
-            if not known or sorted(written) != sorted(
-                    parameter.of for parameter in feature.parameters if parameter.kind == TYPE):
-                raise LanguageError(f"{where}: `Type<{feature.of}>` is a type parameter of the feature, or a generic "
-                                    f"type of the types that its `Type` parameters write: one of the language's, or "
-                                    f"the one that its `TypeName` parameter names")
-            self.spelled.setdefault("" if named else head, feature)
-        names = [parameter.name for parameter in feature.parameters]
-        for parameter in feature.parameters:
-            if parameter.kind in self.generic and parameter.of:
-                parameter.kind, parameter.of = f"{parameter.kind}<{parameter.of}>", None
-            typed = self.typed(parameter.kind, feature.generics)
-            parameter.takes = "code" if parameter.kind in self.kinds else "value" if typed else parameter.kind
-            known = parameter.of is None or self.typed(parameter.of, feature.generics)
-            if not (typed or parameter.kind in self.kinds or parameter.kind in self.meta.kinds) or not known:
-                raise LanguageError(f"{where}: the kind of '{parameter.name}' is no kind, type or type parameter")
-            self.meta.check(parameter.annotations, parameter.takes)
-            modules = [each.name for each in feature.parameters if each.kind == "Module" and each is not parameter]
-            for name, allowed, more in (("memberOf", [*names, *feature.generics], " or a type parameter"),
-                                        ("where", names, ""), ("unless", names, ""),
-                                        ("inside", modules, ", a `Module`")):
-                if parameter.has(name) and str(parameter.annotation(name).values[0]) not in allowed:
-                    raise LanguageError(f"{where}: @{name} names another of its parameters{more}")
-        if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
-            raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
-        declares = feature.declares = [each.takes for each in feature.parameters if each.has("declares")]
-        if feature.annotation("native") and ("Function" not in declares or any(
-                each.has("body") for each in feature.parameters)):
-            raise LanguageError(f"{where}: a @native feature declares a function, and has no @body")
-        access = [name for name in ACCESS if feature.annotation(name) is not None]
-        if len(access) > 1 or (access and "code" not in [each.takes for each in feature.parameters]):
-            raise LanguageError(f"{where}: a feature has one of @exported and @private, for what its code declares")
-        kinds = [(each.takes, each.kind, each.of) for each in feature.parameters]
-        if temporary and (len(kinds) != 3 or kinds[0][::2] != ("Variable", kinds[1][1])
-                          or kinds[2][:2] != ("value", feature.result)):
-            raise LanguageError(f"{where}: a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`")
-        if error and not (shorthand or (implicit and "narrowed" in implicit.words())):
-            raise LanguageError(f"{where}: @error goes on an @implicit(narrowed) feature, or on a @shorthand in place "
-                                f"of its body")
-        feature.error = error.texts() if error and shorthand else None  # an overload that is an error to use
-        parts, opened = feature.parts, None
-        for word in PATTERN.findall(syntax.text() if syntax else ""):
-            if word in GROUP:
-                if (word == GROUP[0]) != (opened is None) or opened == len(parts):
-                    raise LanguageError(f"{where}: `[[` and `]]` go around a part of the pattern that a program "
-                                        f"can leave out, and not inside one another")
-                feature.groups += [] if opened is None else [(opened, len(parts))]
-                opened = len(parts) if opened is None else None
-            elif word != "...":
-                parts.append((ONE, names.index(word)) if word in names else (LITERAL, word))
-            elif parts and parts[-1][0] == ONE:
-                parts[-1] = (SEVERAL, parts[-1][1], None)
-            elif len(parts) > 1 and parts[-1][0] == LITERAL and parts[-2][0] == ONE:
-                parts[-2:] = [(SEVERAL, parts[-2][1], parts[-1][1])]
-            else:
-                raise LanguageError(f"{where}: `...` follows a parameter, or a parameter and its separator")
-        if opened is not None:
-            raise LanguageError(f"{where}: `[[` has no `]]`")
-        feature.order = [part[1] for part in feature.parts if part[0] != LITERAL]
-        # The parameters that a program writes any number of: those with `...`, and those it can leave out.
-        feature.repeats = {part[1] for index, part in enumerate(parts) if part[0] == SEVERAL or (
-            part[0] == ONE and feature.optional(index))}
-        for parameter in (feature.parameters[index] for index in feature.repeats):
-            if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Character"):
-                raise LanguageError(f"{where}: '{parameter.name}' is one name, so its pattern has it once and not "
-                                    f"in a part that a program can leave out")
-        for index, parameter in enumerate(feature.parameters):
-            before = [each.takes for each in feature.parameters[:index] if not each.has("declares")]
-            if parameter.takes in ("Arguments", "TypeArguments") and (
-                    index not in feature.repeats or "Function" not in before):
-                raise LanguageError(f"{where}: `{parameter.takes}` repeats, as `{parameter.name}, ...` does, and comes "
-                                    f"after the `Function` parameter that names the function they are for")
-        feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
-        feature.unwritten = [index for index, parameter in enumerate(feature.parameters)
-                             if parameter.has("self") or parameter.has("virtual")
-                             or (parameter.has("extended") and not parameter.has("memberOf"))]
-        feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), table is not None
-        feature.inherits = any(parameter.has("extended") and not parameter.has("memberOf")
-                               for parameter in feature.parameters)
-        positions = {index: position for position, index in enumerate(feature.order)}
-        for index, parameter in enumerate(feature.parameters):
-            named = [str(parameter.annotation(name).values[0]) for name in ("where", "unless") if parameter.has(name)]
-            position = positions.get(names.index(named[0])) if named else None
-            if named and (len(named) > 1 or position is None or position >= positions.get(index, 0)
-                          or feature.parameters[feature.order[position]].takes != "value"
-                          or feature.condition not in (None, position)):
-                raise LanguageError(f"{where}: @where and @unless name one expression of the feature, which its "
-                                    f"pattern has before the parameters they are on")
-            if named:
-                feature.condition, parameter.guard = position, parameter.has("where")
-        # A core feature assigns to each place it has: a new variable, or an expression that can be assigned to.
-        # With one place and one value of the place's type that it keeps, it keeps that value there.
-        places = [index for index, parameter in enumerate(feature.parameters) if parameter.has("assignable") or (
-            parameter.has("declares") and parameter.takes == "Variable")]
-        kept = [index for index, parameter in enumerate(feature.parameters) if parameter.has("retains") and places
-                and parameter.kind in (feature.parameters[places[0]].kind, feature.parameters[places[0]].of)]
-        feature.assigns = [] if syntax is shorthand else [
-            (place, kept[0] if len(places) == len(kept) == 1 else None) for place in places]
-        written = [index for index in range(len(feature.parameters)) if index not in feature.unwritten]
-        if syntax is not None and sorted(feature.order) != written:
-            raise LanguageError(f"{where}: its pattern names each of its parameters once, except the ones that no "
-                                f"program writes")
-        for name in ("virtual", "extended", "overrides"):
-            used = feature.annotation(name) or any(each.has(name) for each in feature.parameters)
-            if used and not any(each.has("self") for each in feature.parameters):
-                raise LanguageError(f"{where}: @{name} is for a function that is called on an object, so the "
-                                    f"feature has a parameter for that object")
-            if used and name != "extended" and "Function" not in declares:
-                raise LanguageError(f"{where}: @{name} goes on a feature that declares a function")
-        if feature.annotation("is") and "TypeName" not in declares:
-            raise LanguageError(f"{where}: @is goes on a feature that declares a type")
-        if feature.annotation("default") and (shorthand or not set(feature.order) <= feature.repeats):
-            raise LanguageError(f"{where}: a @default feature is a @core feature that a program can write with "
-                                f"nothing in it: each parameter in its pattern repeats")
-        if table and [each.takes for each in feature.parameters] not in ([TYPE, "Number"], ["Function"]):
-            raise LanguageError(f"{where}: a @virtualTable feature is `Kind name<T>(Type<T> type, Number first)` or "
-                                f"`Kind name<R>(Function<R> function)`")
-        literals = [part[1] for index, part in enumerate(parts) if part[0] == LITERAL and not feature.optional(index)]
-        leading = []  # the words the pattern starts with, and the dots between them, as in `Console.print`
-        for part in feature.parts:
-            if part[0] != LITERAL or not (part[1] == "." or part[1][0].isalpha()):
-                break
-            leading.append(part[1])
-        feature.label = "".join(leading) or (literals[0] if literals else feature.name)
-        for name in ("ends", "narrows"):
-            for value in (feature.annotation(name).values if feature.annotation(name) else []):
-                if value not in names:
-                    raise LanguageError(f"{where}: @{name} names its parameters, and '{value}' isn't one")
-        expressions = [parameter.takes == "value" for parameter in feature.parameters]
-        for name in ("conjunction", "disjunction", "negation", "narrows"):
-            if feature.annotation(name) and not (all(expressions) and (name != "negation" or len(expressions) == 1)):
-                raise LanguageError(f"{where}: @{name} goes on a feature whose parameters are "
-                                    f"{'one expression' if name == 'negation' else 'expressions'}")
+    def declare_type(self, declaration: Declaration) -> None:
+        name, where, prelude = declaration.name, declaration.where, declaration.all("prelude")
+        if prelude:
+            value = prelude[0].values[0] if len(prelude) == 1 and len(prelude[0].values) == 1 else None
+            if not isinstance(value, Bare) or "." not in value:
+                raise LanguageError(f"{where}: @prelude on a type names its full type, as Module.Type")
+            if len(declaration.annotations) > 1:
+                raise LanguageError(f"{where}: a @prelude type takes no other annotations")
+            self.prelude[name] = str(value)
+            if declaration.generics:
+                made = Type(name, frozenset())
+                made.generics = declaration.generics
+                self.prelude_generic[name] = made
+            return
+        categories = [str(value) for each in declaration.all("is") for value in each.values]
+        limits = [value for each in declaration.all("range") for value in each.values] or [None, None]
+        mantissa = [value for each in declaration.all("mantissa") for value in each.values]
+        if any(type(limit) not in (int, float, type(None)) for limit in limits) or any(
+                type(bits) is not int for bits in mantissa):
+            raise LanguageError(f"{where}: @range takes two numbers, and @mantissa a whole number")
+        made = Type(name, frozenset(categories), *limits, *mantissa)
+        made.category = categories[0] if categories else None
+        made.generics, made.flattens = declaration.generics, bool(declaration.all("flattens"))
+        made.native = bool(declaration.all("native"))
+        counted, void = (declaration.all(each) for each in ("referenceCounted", "void"))
+        made.counted, made.valueless = (str(found[0].values[0]) if found and found[0].values else None
+                                        for found in (counted, void))
+        made.void = bool(void) and made.valueless is None
+        for found, named, needed in ((counted, made.counted, True), (void, made.valueless, bool(made.generics))):
+            if found and (named in made.generics) != (needed or named is not None):
+                raise LanguageError(f"{where}: @{found[0].name} on a type names one of its type parameters")
+        if made.flattens and len(made.generics) != 1:
+            raise LanguageError(f"{where}: @flattens goes on a generic type with one type parameter")
+        (self.generic if made.generics else self.types)[name] = made
 
 
 def load(directory: Path) -> Language:
@@ -366,7 +211,6 @@ def load(directory: Path) -> Language:
                 names.add(declaration.name)
     if not language.name or language.top not in language.kinds:
         raise LanguageError(f"{directory.name}: a language declares `@files(Kind) language name;` and that kind")
-    # Every category: those the language's types are in, and those of the types that programs declare.
     language.categories = {category for type in [*language.types.values(), *language.generic.values()]
                            for category in type.categories}
     language.flattens = frozenset(name for name, type in language.generic.items() if type.flattens)
@@ -376,23 +220,20 @@ def load(directory: Path) -> Language:
                 if parameter.kind == "TypeName" and parameter.has("declares") for category in (
                     feature.generics.get(parameter.of), *feature.categories)]
     language.categories |= {category for _, category in declared}
-    # The categories that a reference-counted type can be in.
     language.counted = {category for feature, category in declared if feature.annotation("referenceCounted")} | {
         category for type in language.generic.values() if type.counted for category in type.categories}
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
-        language.resolve(feature)
+        resolve(language, feature, split, a)
         literals = [part[-1] for part in feature.parts if part[0] != ONE and part[-1] is not None]
-        keywords.update(literal for literal in literals if literal[0].isalpha() or literal[0] == "_")
+        keywords.update(literal for literal in literals if literal.isidentifier())
         symbols.update(literal for literal in literals if literal not in keywords)
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
-    # The @virtualTable features: the one for a type that a type inherits from, and the one for a function.
     language.tables = once([feature for feature in language.features if feature.table],
                            lambda feature: feature.parameters[0].takes, "a language has one @virtualTable feature of "
                                                                         "each form")
     once([feature for feature in language.features if feature.annotation("default")], lambda feature: feature.kind,
          "a kind of code has one @default feature")
-    # What a type inherits from is written where the type is declared.
     typed = {parameter.kind for feature in language.features if "TypeName" in feature.declares
              for parameter in feature.parameters}
     for feature, name in ((feature, name) for feature in language.features for name in ("extends", "implements")):
@@ -400,11 +241,9 @@ def load(directory: Path) -> Language:
                 each.has(name) for each in feature.parameters):
             raise LanguageError(f"{feature.where}: '{feature.name}': @{name} goes on a feature that declares a type, "
                                 f"or on one of a kind that such a feature takes")
-    # The @implicit features: those for a narrowed variable, and those that convert any expression of a type.
     implicit = [feature for feature in language.features if feature.annotation("implicit") is not None]
     language.narrowed = [feature for feature in implicit if "narrowed" in feature.annotation("implicit").words()]
     language.implicit = [feature for feature in implicit if feature not in language.narrowed]
-    # The feature that gives a variable a value inside an expression, and the one that reads a variable.
     temporary = [feature for feature in language.features if feature.annotation("temporary") is not None]
     reads = [feature for feature in language.features if feature.annotation("assignable") is not None
              and [parameter.takes for parameter in feature.parameters] == ["Variable"]]
@@ -412,7 +251,6 @@ def load(directory: Path) -> Language:
         raise LanguageError(f"{temporary[-1].where}: '{temporary[-1].name}': a language has one @temporary feature, "
                             f"and an @assignable feature that reads a variable")
     language.temporary, language.reads = (temporary[0], reads[0]) if temporary else (None, None)
-    # The categories of the generic types that an @implicit feature makes from a value, as an optional is.
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
     language.wraps = {generic.category for generic in made if generic is not None}
     return language
@@ -438,6 +276,9 @@ def package(source: str, file: str, meta: Meta) -> dict:
                             f"package it uses")
     for each in declared:
         meta.check(each.annotations, each.keyword)
+    for each in declared[0].all("prelude"):
+        if each.values:
+            raise LanguageError(f"{each.where}: @prelude takes 0 values, and this has {len(each.values)}")
     return {"name": declared[0].name, "where": declared[0].where, "prelude": bool(declared[0].all("prelude")),
             "native": bool(declared[0].all("native")),
             "uses": [[each.name, each.only("path").text(), each.where] for each in declared[1:]]}

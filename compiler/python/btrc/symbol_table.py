@@ -122,6 +122,7 @@ class Types(dict):
     def __init__(self, language: Language, shapes: dict):
         super().__init__(language.types)
         self.language, self.generic = language, dict(language.generic)
+        self.has_native = any(type.native for type in language.types.values())
         for name, shape in shapes.items():
             (self.generic if shape["generics"] else self)[name] = UserType(name, shape)
 
@@ -155,7 +156,9 @@ class Types(dict):
             made.described = self.language.spell(name)
             return made
         made = self[name] = Type(name, generic.categories)
-        made.category, made.instance_of = generic.category, head
+        made.category, made.instance_of, made.native = generic.category, head, generic.native
+        if generic.native:
+            self.has_native = True
         made.arguments, made.void = given, any(self[each].void for each in arguments)
         made.word = made.described = self.language.spell(name)
         made.reference_counted = generic.counted is not None and self[given[generic.counted]].reference_counted
@@ -473,9 +476,56 @@ def mentioned(language: Language) -> list[list[tuple]]:
     return found
 
 
+def body_prelude(language: Language, node, names: set[str], patterns: set[int]) -> None:
+    """Collects @prelude type names and pattern numbers referenced inside a shorthand's body."""
+    if node is None:
+        return
+    if node[0] == LEAF and node[2] in language.prelude:
+        names.add(language.prelude[node[2]])
+    elif node[0] == MANY:
+        for each in node[1]:
+            body_prelude(language, each, names, patterns)
+    elif node[0] == NODE:
+        patterns.add(node[1])
+        for child in node[4]:
+            body_prelude(language, child, names, patterns)
+
+
+def prelude_uses(language: Language) -> list[tuple[str, ...]]:
+    """For each feature: the @prelude types it requires. For each pattern: the @prelude types any
+    of its overloads or their shorthand bodies may use."""
+    known = set(language.prelude.values())
+    required, possible, refs = {}, {}, {}
+    for feature in language.features:
+        direct = {name for each in [feature.result, *(p.kind for p in feature.parameters),
+                                    *(p.of for p in feature.parameters if p.of)]
+                  if each for name in TYPE_NAME.findall(each) if name in known}
+        patterns: set[int] = set()
+        body_prelude(language, feature.tree, direct, patterns)
+        required[feature.name], possible[feature.name], refs[feature.name] = set(direct), set(direct), patterns
+    changed = True
+    while changed:
+        changed = False
+        for feature in language.features:
+            for pattern in refs[feature.name]:
+                overloads = language.grammar.patterns[pattern]
+                must = set.intersection(*(required[each.name] for each in overloads))
+                may = set().union(*(possible[each.name] for each in overloads))
+                if not must <= required[feature.name] or not may <= possible[feature.name]:
+                    required[feature.name] |= must
+                    possible[feature.name] |= may
+                    changed = True
+    for feature in language.features:
+        feature.prelude = tuple(sorted(required[feature.name]))
+    return [tuple(sorted({name for feature in overloads for name in possible[feature.name]}))
+            for overloads in language.grammar.patterns]
+
+
 def mentions(language: Language, node: list, found: dict[str, set], modules: list[list]) -> None:
     """The functions and types a declaration uses without declaring them, and the modules it names,
     with their tokens."""
+    if language.pattern_prelude[node[1]]:
+        found.setdefault("Prelude", set()).update(language.pattern_prelude[node[1]])
     for position, kind, outer in language.mentioned[node[1]]:
         prefix = "" if outer < 0 else f"{node[4][outer][2]}."
         for each in nodes(node[4][position]):

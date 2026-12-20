@@ -41,7 +41,7 @@ Each phase is one file in `compiler/python/btrc/`.
 
 | Phase | File | What it does | What it reads from the language |
 | --- | --- | --- | --- |
-| Loader | reader.py, meta.py, loader.py | Reads the language's files into tables. Reports anything that `compiler/meta.btrd` doesn't declare. | every file |
+| Loader | reader.py, meta.py, loader.py, features.py | Reads the language's files into tables. Reports anything that `compiler/meta.btrd` doesn't declare. | every file |
 | Lexer | lexer.py | Source text to tokens. | the symbols in the patterns |
 | Parser | parser.py | Tokens to a syntax tree with one kind of node: a use of a feature, with what the program wrote for each of its parameters. | every pattern: declarations, statements, expressions, types |
 | Symbol table | symbol_table.py | What each name refers to. A declaration's interface and the names it uses from other declarations are found when its file is parsed, and the signatures of those names are part of its check's cache key. A member is looked up in a type, then in the types it extends, then in the ones those implement. | what each feature declares, the scopes it opens, and what a type extends and implements |
@@ -51,9 +51,10 @@ Each phase is one file in `compiler/python/btrc/`.
 | Code generator | templates.py, code_generator.py | A checked declaration to the target's code, by filling the target's templates, which templates.py reads once. A core feature can have one template for some types and one for the rest. A generic type's template is filled once for each instance. A call of a function that the target supplies is filled from that function's template. It retains a reference-counted object where a feature keeps it, and releases it where its variable ends. | the target's file, which values a feature keeps, where a block or a loop ends |
 | Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a content-addressed cache, one scheduler, and the C compiler and linker. jobs.py, stages.py and program.py run the phases on it as jobs and queries. A generic function is generated once for each set of types that the program uses it with, and a method of a generic class for the sets that a call can reach it with: directly, through the parent class, or through an interface. | nothing |
 
-The language is two files. `language/btrc.btrd` declares btrc: its kinds of code, its types and
-its features. A core feature has a template in `language/c.btrd`, the C target. A shorthand has a
-body written in btrc, which lowering puts in its place.
+The language is btrd files under `language/`: `language/btrc.btrd` and `language/literals.btrd`
+declare btrc: its kinds of code, its types and its features. A core feature has a template in
+`language/c.btrd`, the C target. A shorthand has a body written in btrc, which lowering puts in its
+place.
 
 `compiler/meta.btrd` declares everything those files can use: each annotation and each built-in
 kind of parameter, with a doc comment that says what it means. A language file that uses anything

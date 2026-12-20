@@ -29,7 +29,7 @@ doesn't change when the code before it does.
 
 from __future__ import annotations
 
-from .lexer import CHARACTER, END, NAME, NUMBER, SYMBOL, Tokens
+from .lexer import CHARACTER, END, NAME, NUMBER, STRING, SYMBOL, Tokens
 from .loader import LITERAL, ONE, TYPE, VALUE, Language, a
 from .reader import Feature, LanguageError
 
@@ -39,8 +39,8 @@ NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # (EACH, shape, separator) any number of the same, and (OPTIONAL, shape) one that the program could have left out.
 CODE, WORD, PATH, EACH, OPTIONAL = range(5)
 WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "OfType": NAME,
-         "Number": NUMBER, "Character": CHARACTER}
-EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character"}
+         "Number": NUMBER, "Character": CHARACTER, "String": STRING}
+EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character", STRING: "a string"}
 
 
 class ParseError(Exception):
@@ -307,9 +307,9 @@ class Parser:
                                     and self.part(literals) > 0)
 
     def one(self, kind: int) -> str:
-        """Steps over one name, number or character and returns it. A keyword is not a name."""
+        """Steps over one name, number, character or string and returns it. A keyword is not a name."""
         text = self.tokens.text(self.position)
-        if self.tokens.kinds[self.position] != kind or text in self.grammar.language.keywords:
+        if self.tokens.kinds[self.position] != kind or (kind == NAME and text in self.grammar.language.keywords):
             self.fail(EXPECTED[kind], False)
         self.position += 1
         return text

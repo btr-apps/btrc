@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from . import flow_analysis
 from .inference import Core
+from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
 from .reader import Feature, LanguageError, Parameter
 from .symbol_table import Local, Types
@@ -201,6 +202,8 @@ class Writer:
             return self.target.symbol(value["module"], value["name"], types), 0, ""
         if parameter.takes == "Field":  # a field with a reserved name has the separator after it
             return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
+        if parameter.takes == "String":
+            return self.target.escape(unescape(value.text)), 0, ""
         if not isinstance(value, Core):
             return value.text, 0, ""
         text, precedence, operator = self.emit(value)

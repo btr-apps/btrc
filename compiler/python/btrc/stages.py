@@ -280,7 +280,7 @@ class Stages(Run):
         own, visible, module, table = yield [("signatures", path), ("types", path), ("module", path), ("table",)]
         type, package = own["types"].get(word), table["packages"][table["owner"][path]]
         generic = {name: f"${name}" for name, _ in type["generics"]} if type else {}
-        return type and {"module": module, "package": package, "word": word,
+        return type and {"module": module, "package": package, "word": word, "access": type["access"],
                          **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
                          "extends": full(visible, type["extends"], generic),
                          "implements": [full(visible, each, generic) for each in type["implements"]],
@@ -312,6 +312,19 @@ class Stages(Run):
         shapes, seen = {}, set()
         wanted = named([*type_names.values(), *types, *(each for found in functions.values() for one in found
                                                         for each in [*one["parameters"], one["result"]])])
+        if "Prelude" in mentions:
+            owner_index = table["owner"][path]
+            allowed, own_prelude = set(table["implicit"][owner_index]), table["prelude"][owner_index]
+            prelude_asked = [each for each in mentions["Prelude"] if (other := table["names"].get(
+                each.rpartition(".")[0])) is not None and (other in allowed or (
+                    own_prelude and table["owner"][other] == owner_index))]
+            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2])
+                           for each in prelude_asked]
+            for each, shape in zip(prelude_asked, found):
+                other = table["names"][each.rpartition(".")[0]]
+                if shape and (shape["access"] == "exported" or table["owner"][other] == owner_index):
+                    shapes[each], seen = shape, seen | {each}
+                    wanted |= members(shape) - seen
         while wanted:
             seen |= wanted
             asked = sorted(each for each in wanted if each.rpartition(".")[0] in table["names"])

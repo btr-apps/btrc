@@ -17,10 +17,11 @@ converts to.
 
 from __future__ import annotations
 
-from .lexer import number
+from .lexer import number, unescape
 from .loader import TYPE_NAME, Language, a, split
+from .parser import MANY, PARAMETER
 from .reader import Feature, Parameter
-from .symbol_table import CheckError, SymbolTable, Types, Word
+from .symbol_table import CheckError, Expansion, SymbolTable, Types, Word, written
 
 
 class Core:
@@ -406,3 +407,53 @@ class Inference:
             raise CheckError(word, "E0105", f"{'-' if negative else ''}{word.text} doesn't fit in {type.described}")
         if isinstance(value, int):
             word.text = f"{value}.0" if type.mantissa is not None else str(value)
+
+    def written(self, node: list, expansion: Expansion) -> Word:
+        """The type that type code writes, as a word at its first token."""
+        return self.named(Word(written(self.language, node, self.leaf, expansion), node[2], expansion))
+
+    def leaf(self, child: list, expansion: Expansion) -> str:
+        """A name in type code: a type, or a generic type. In a shorthand's body it can be the
+        type that the program wrote for one of the shorthand's parameters, one of the shorthand's
+        type parameters, or a @prelude type."""
+        if child[0] == PARAMETER:
+            return expansion.arguments[child[1]].text
+        qualified = self.qualified_type(child[2], expansion)
+        found = self.types.generic.get(qualified) or dict.get(self.types, qualified)
+        if found is not None and found.native and not self.table.native and expansion.feature is None:
+            raise CheckError(Word(qualified, child[1], expansion), "E0123",
+                             f"only a package that says @native can name '{qualified}'")
+        if qualified not in self.types.generic:
+            self.named(Word(qualified, child[1], expansion))
+        return qualified
+
+    def qualified_type(self, name: str, expansion: Expansion) -> str:
+        """A type name as resolved here: a shorthand's type parameter, a @prelude type inside a
+        shorthand's body, or the module's own visible types."""
+        if name in expansion.types:
+            return expansion.types[name]
+        if expansion.feature is not None and name in self.language.prelude:
+            return self.language.prelude[name]
+        return self.table.type_names.get(name, name)
+
+    def named(self, word: Word) -> Word:
+        """Checks that a word is a type that a program can write, and gives the word back."""
+        found = self.types.get(word.text)
+        if found is None or (found.void and found.instance_of is not None):
+            raise CheckError(word, "E0102", self.types.instance(word.text, True), False)
+        return word
+
+    def count_of(self, core: Core, parameter: Parameter) -> Word:
+        """The number for a @count parameter: how many items repeated, or how many UTF-8 bytes a
+        `String` parameter has."""
+        other = next(i for i, each in enumerate(core.feature.parameters)
+                     if each.name == str(parameter.annotation("count").values[0]))
+        value = core.values[other]
+        counted = (len(unescape(value.text).encode("utf-8")) if core.feature.parameters[other].takes == "String"
+                   else (len(value[0][1]) if value[0][0] == MANY else 1) if isinstance(value, tuple) else len(value))
+        return Word(str(counted), core.word.token, core.word.expansion)
+
+    def missing_prelude(self, feature: Feature) -> str | None:
+        """The first @prelude type that `feature` needs and that this package has no prelude for."""
+        return next((each for each in feature.prelude if each not in self.types and each not in self.types.generic),
+                    None)

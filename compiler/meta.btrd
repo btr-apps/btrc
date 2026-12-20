@@ -80,9 +80,14 @@ annotation words;
 
 // A package.
 
-/// The package is a prelude: every module of a package that depends on it imports every module
-/// of it, with no `import`. What a module declares itself or imports by name comes first.
-@on(package)
+/// On a package: every module of a package that depends on it imports every module of it, with no
+/// `import`. What a module declares itself or imports by name comes first.
+///
+/// On a type: names the full type (`Module.Type`) that a prelude package declares, which feature
+/// signatures and shorthand bodies in the language's files can name directly. No declaration in a
+/// program can change what it refers to, and a package with no prelude that declares it gets an
+/// error where a feature uses it.
+@on(package, type) @takes(0, 1)
 annotation prelude;
 
 /// On a package: its modules can declare functions that the target supplies, and name the types
@@ -368,6 +373,11 @@ annotation implements;
 @on(Number)
 annotation virtual;
 
+/// A number that no program writes: how many values the program wrote for the named parameter
+/// that repeats, or how many UTF-8 bytes the named `String` has.
+@on(Number) @takes(1)
+annotation count;
+
 /// The module is inside the one that another parameter names: its name is that one's name, a dot,
 /// and what the program writes here. The parameter it names is then no module by itself, as
 /// `Library` isn't in `import Library.{System.Process, System.Platform};`.
@@ -491,6 +501,13 @@ annotation file;
 @on(target) @takes(1)
 annotation header;
 
+/// How the target writes the UTF-8 bytes of a `String` parameter. The first value is a regular
+/// expression matching one ASCII byte that the target writes as it is. Any other byte is written
+/// with the second value, where `{octal}` is its three octal digits, `{hex}` its two hexadecimal
+/// digits and `{decimal}` its number in decimal.
+@on(target) @takes(2)
+annotation escape;
+
 /// The target's code for a type or a core feature. The text is a template: {parameter} is what the
 /// program wrote for a parameter, {T} the type of a type parameter, and {T.name} that type's
 /// template named `name`. A type made of type parameters goes there too: {Optional<T>}.
@@ -546,6 +563,10 @@ kind Number;
 
 /// One character in single quotes. The target gets its code, as a number.
 kind Character;
+
+/// Text in double quotes, or a piece of text inside an interpolated string. The target gets its
+/// UTF-8 bytes escaped as the target's `@escape` says.
+kind String;
 
 /// The name of a type. `TypeName<T>` is the type T. With @declares it is a new one. The name of
 /// a generic type that a program declares stands for an instance of it: the one that T already

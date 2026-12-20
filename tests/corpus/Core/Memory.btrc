@@ -26,4 +26,7 @@ class Memory {
 
 	/// Moves `count` values. The two regions may overlap.
 	@native static void move<T>(Address<T> to, Address<T> from, i64 count);
+
+	/// Writes `length` bytes to standard output followed by a newline.
+	@native static void writeLine(Address<u8> start, i64 length);
 }
