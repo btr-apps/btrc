@@ -76,6 +76,11 @@ annotation words;
 
 // A package.
 
+/// The package is a prelude: every module of a package that depends on it imports every module
+/// of it, with no `import`. What a module declares itself or imports by name comes first.
+@on(package)
+annotation prelude;
+
 /// The folder of a package that this one depends on, from this one's folder. A module can import
 /// the modules of its own package and of the packages that its package depends on, and no others.
 @on(dependency) @takes(1)

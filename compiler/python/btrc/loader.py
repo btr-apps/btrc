@@ -409,8 +409,8 @@ def load(directory: Path) -> Language:
 
 
 def package(source: str, file: str, meta: Meta) -> dict:
-    """What a package's package.btrd declares: the package's name, and each package it depends on
-    as its name, its folder and where the file says so."""
+    """What a package's package.btrd declares: the package's name, whether it is a prelude, and
+    each package it depends on as its name, its folder and where the file says so."""
     declared = Reader(source, file).declarations()
     keywords = [each.keyword if isinstance(each, Declaration) else None for each in declared]
     if keywords != ["package", *["dependency"] * (len(declared) - 1)]:
@@ -418,8 +418,8 @@ def package(source: str, file: str, meta: Meta) -> dict:
                             f"package it uses")
     for each in declared:
         meta.check(each.annotations, each.keyword)
-    return {"name": declared[0].name, "uses": [[each.name, each.only("path").text(), each.where]
-                                               for each in declared[1:]]}
+    return {"name": declared[0].name, "prelude": bool(declared[0].all("prelude")),
+            "uses": [[each.name, each.only("path").text(), each.where] for each in declared[1:]]}
 
 
 def a(word: str) -> str:

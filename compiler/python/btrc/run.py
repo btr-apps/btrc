@@ -242,7 +242,10 @@ class Run:
                     wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
                                  f"{self.display(path)}")
                 modules[path], names[name], owner[path] = name, path, index
+        # For each package, the modules that each of its own imports unasked: those of the preludes it depends on.
+        preludes = [[path for path, _ in package["modules"]] * package["prelude"] for package in packages]
         return {"modules": modules, "names": names, "owner": owner, "uses": uses,
+                "implicit": [[path for other in each for path in preludes[other]] for each in uses],
                 "packages": [package["name"] for package in packages],
                 "diagnostics": [["", 0, 0, "E0004", message] for message in wrong]}
 
@@ -260,9 +263,10 @@ class Run:
 
     def scope(self, path: str):
         """The modules that a module imports. It can import those of its own package and of the
-        packages that its package depends on."""
+        packages that its package depends on, and has imported those of a prelude among them."""
         imports, table = yield [("imports", path), ("table",)]
-        visible, missing, own = [], [], table["owner"].get(path)
+        own, missing = table["owner"][path], []
+        visible = list(table["implicit"][own])
         for name, line, column in imports:
             other = table["names"].get(name)
             if other is not None and table["owner"][other] in (own, *table["uses"][own]):

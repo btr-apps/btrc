@@ -1,5 +1,8 @@
-/// A program that uses another package.
+/// A program that uses another package, and the prelude.
 package Gallery;
+
+@path("../Core")
+dependency Library.Core;
 
 @path("../Shapes")
 dependency Shapes;

@@ -101,6 +101,44 @@ class Packages(Case):
             workspace.main(line, before=imports)
             self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:6:{expected}"])
 
+    def test_a_prelude_needs_no_import(self):
+        # The Gallery program calls `Math.max`, which the prelude package Library.Core declares.
+        workspace = self.workspace("Gallery")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["9"])
+        self.assertIn("int64_t Library__Core__Math__Math__max__1__i64__0(int64_t a, int64_t b) {\n",
+                      workspace.c("Library.Core.Math", instances=True))
+        # What a module declares itself, or imports by name, comes before the prelude's.
+        own = "class Math {\n\tpublic static i64 max(i64 a, i64 b) {\n\t\treturn 7;\n\t}\n}\n\n"
+        workspace.add("Core", "@prelude\npackage Library.Core;\n", Numbers="public i64 twice(i64 n) {\n\treturn n * 2;\n}\n")
+        workspace.add("Shapes", "package Shapes;\n", Math="public " + own.replace("7", "8"),
+                      Numbers="public i64 twice(i64 n) {\n\treturn n * 3;\n}\n")
+        for expected, before in ((["2", "4"], ""), (["7", "4"], own), (["8", "4"], "import Shapes.Math;\n\n"),
+                                 (["2", "6"], "import Shapes.Numbers;\n\n")):
+            workspace.main("i64 one = 1;", "Console.print(Math.max(one, 2));", "Console.print(twice(2));", before=before)
+            result = workspace.build()
+            self.assertEqual(result.diagnostics, [])
+            self.assertEqual(workspace.output(result), expected)
+        # A package gets the prelude that it depends on, and a prelude's own modules import one another.
+        workspace.main("Console.print(four());", before="import Shapes.Sums;\n\n")
+        workspace.add("Shapes", "package Shapes;\n", Sums="public i64 four() {\n\ti64 n = 3;\n\treturn Math.max(n, 4);\n}\n")
+        (workspace.root / "Shapes" / "Math.btrc").unlink()
+        self.assertEqual(workspace.build().diagnostics, ["../Shapes/Sums.btrc:3:9: error E0101: unknown name 'Math'"])
+        workspace.add("Shapes", 'package Shapes;\n\n@path("../Core")\ndependency Library.Core;\n')
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["4"])
+        workspace.add("Core", "@prelude\npackage Library.Core;\n",
+                      Numbers="public i64 twice(i64 n) {\n\treturn Math.max(n, 0) * 2;\n}\n")
+        workspace.main("Console.print(twice(2));")
+        self.assertEqual(workspace.build().diagnostics, ["../Core/Numbers.btrc:2:9: error E0101: unknown name 'Math'"])
+        workspace.add("Core", "@prelude\npackage Library.Core;\n", Numbers=(
+            "import Library.Core.Math;\n\npublic i64 twice(i64 n) {\n\treturn Math.max(n, 0) * 2;\n}\n"))
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["4"])
+
     def test_private_is_for_the_class_itself(self):
         self.prints(["3"], "Console.print(Token.of(3).n);", before=TOKEN)
         self.reports("Program.btrc:14:16: error E0115: 'Token.Token' is private to 'Token'", "Token token = Token(3);",
@@ -181,6 +219,7 @@ class Packages(Case):
                 ("package Gallery;\n\nvoid f();\n", f"error E0004: package.btrd: {ONE_PACKAGE}"),
                 ('@path("../Shapes")\npackage Gallery;\n',
                  "error E0004: package.btrd:1: @path goes on `dependency`, not on `package`"),
+                ("@prelude(1)\npackage Gallery;\n", "error E0004: package.btrd:1: @prelude takes 0 values, and this has 1"),
                 ('package Gallery;\n\n@path(3)\ndependency Shapes;\n',
                  "error E0004: package.btrd:3: the first value of @path is a string in quotes"),
                 ("package Gallery.;\n", "error E0004: package.btrd:1: expected a name, found ';'"),

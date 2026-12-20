@@ -1,0 +1,3 @@
+/// The prelude of the tests: a small stand-in for the standard library's.
+@prelude
+package Library.Core;

@@ -4,5 +4,5 @@ import Shapes.Boxes;
 
 void main() {
 	Box box = Box(3);
-	Console.print(area(box));
+	Console.print(Math.max(area(box), 4));
 }

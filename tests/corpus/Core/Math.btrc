@@ -1,0 +1,20 @@
+//! Math: functions on numbers.
+
+/// Functions on numbers.
+public class Math {
+	/// The larger of two numbers.
+	public static T max<T : number>(T a, T b) {
+		if (a > b) {
+			return a;
+		}
+		return b;
+	}
+
+	/// The smaller of two numbers.
+	public static T min<T : number>(T a, T b) {
+		if (a < b) {
+			return a;
+		}
+		return b;
+	}
+}

@@ -148,7 +148,7 @@ class Stages(Run):
     def package_rule(self, root: str):
         [files] = yield [("files", root)]
         declared = os.path.join(root, DECLARED)
-        result = {"name": None, "uses": [], "modules": [], "files": files, "diagnostics": []}
+        result = {"name": None, "prelude": False, "uses": [], "modules": [], "files": files, "diagnostics": []}
         if declared not in files:
             result["diagnostics"].append([self.display(declared), 0, 0, "E0004", f"a package needs a {DECLARED}"])
             return result
@@ -165,7 +165,7 @@ class Stages(Run):
         modules = [[path, ".".join([name, *os.path.splitext(os.path.relpath(path, root))[0].split(os.sep)])]
                    for path in files if path.endswith(self.suffix) and not path.startswith(inner)]
         uses = [[other, os.path.realpath(os.path.join(root, path)), where] for other, path, where in found["uses"]]
-        result.update(name=name, modules=modules, uses=uses)
+        result.update(name=name, prelude=found["prelude"], modules=modules, uses=uses)
         return result
 
     def declarations(self, path: str):
@@ -226,6 +226,8 @@ class Stages(Run):
         others = yield [("signatures", other) for other in visible]
         found = [(other, each) for other, signatures in zip([path, *visible], [own, *others])
                  for each in signatures["functions"].get(name, [])]
+        prelude = table["implicit"][table["owner"][path]]  # what a module imports by name comes before a prelude's
+        found = [each for each in found if each[0] not in prelude] or found
         seen = yield [("types", other) for other, _ in found]
         return [{**qualified(table["modules"][other], types, each),
                  "package": table["packages"][table["owner"][other]]} for (other, each), types in zip(found, seen)]

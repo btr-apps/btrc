@@ -64,6 +64,8 @@ is a module. Its package.btrd names the package, and then each package it depend
 folder that one is in, as `tests/corpus/Gallery` does. A module imports from its own package and
 from the packages its package depends on. A folder inside a package with a package.btrd of its
 own is another package. A build reads the package's modules and the modules those import.
+A package with `@prelude`, as `tests/corpus/Core` has, needs no `import`: every module of a
+package that depends on it has imported all of its modules.
 
 ## Changing things
 
