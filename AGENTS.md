@@ -30,8 +30,9 @@ type or feature, or has any of the target's code in it, it is data and belongs i
 
 The lower-case names are checks in `tests/test_limits.py`, against the limits in `limits.toml`.
 `tests/benchmark.py` checks the ones under `[speed]`. The capitalised names are test classes in
-`tests/test_build.py` and `tests/test_language.py`. Each `LanguageFiles` test adds a feature to
-a copy of the language by writing btrd only, and builds a program that uses it.
+`tests/test_build.py`, `tests/test_language.py` and `tests/test_language_files.py`. Each
+`LanguageFiles` test adds a feature to a copy of the language by writing btrd only, and builds a
+program that uses it.
 
 ## The compiler
 
@@ -108,7 +109,7 @@ call.
 ### Add an annotation or a kind of parameter
 
 The owner's call. Once approved, declare it in `compiler/meta.btrd` with its doc comment, use it
-in `language/`, and test it in `tests/test_language.py`, in the same commit: what it does, and
+in `language/`, and test it in `tests/test_language_files.py`, in the same commit: what it does, and
 what each misuse reports.
 
 ## What to work on
