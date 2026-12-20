@@ -499,6 +499,16 @@ class Classes(Case):
         self.prints(["true", "1", "1", "99"], "Box box = Box(Counter(1));", "box.replace(box.item);", before=COUNTERS,
                     corpus="Objects", Counters=counters + self.BOX)
 
+    def test_a_field_with_no_initial_value_is_set_by_the_constructor(self):
+        gain = ("class Gain {\n\tpublic f64 decibels;\n\tpublic i64? peak;\n\n\tpublic Gain(f64 decibels) {\n"
+                "\t\tself.decibels = decibels;\n\t\tself.peak = null;\n\t}\n}\n\n")
+        self.prints(["0.5", "7"], "Gain gain = Gain(0.5);", "Console.print(gain.decibels);",
+                    "Console.print(gain.peak || 7);", before=gain)
+        self.reports("Program.btrc:5:9: error E0116: the constructor must set 'peak'", "Gain gain = Gain(0.5);",
+                     before=gain.replace("\t\tself.peak = null;\n", ""))
+        self.reports("Program.btrc:1:7: error E0116: the constructor must set 'decibels'", "Gain gain = Gain();",
+                     before="class Gain {\n\tpublic f64 decibels;\n}\n\n")
+
     def test_a_class_without_a_constructor_gets_one_that_takes_nothing(self):
         self.prints(["3"], "Box box = Box();", "Console.print(box.v);", before="import Hello.Shapes;\n\n",
                     Shapes="public class Box {\n\tpublic i32 v = 3;\n}\n")

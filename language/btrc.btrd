@@ -149,9 +149,9 @@ Member privateMember(Member member);
 @core("type name = value;")
 Member field<T>(Type<T> type, @declares Field<T> name, @retains T value);
 
-/// A field that refers to an object. The constructor must set it.
+/// A field with no initial value. The constructor must set it.
 @core("type name;")
-Member objectField<T : object>(Type<T> type, @declares Field<T> name);
+Member uninitializedField<T>(Type<T> type, @declares Field<T> name);
 
 /// The constructor, named after its class. `Counter(5)` makes a new object and runs this on it.
 @core("name(parameters, ...) { body ... }") @constructor

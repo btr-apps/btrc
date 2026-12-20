@@ -161,8 +161,12 @@ core field;
 @emit("{type} {name};", start = "made->{name} = {value};")
 core field;
 
+@when(T, referenceCounted)
 @emit("{type} {name};", last = "{T.drop}(object->{name});")
-core objectField;
+core uninitializedField;
+
+@emit("{type} {name};")
+core uninitializedField;
 
 @emit("static void {name}__set({O} {self}{parameters+:, }) {{\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set(made{parameters.name+:, });\n\treturn made;\n}}",
 	declarations = "{O} {name}({parameters:, |void});")
