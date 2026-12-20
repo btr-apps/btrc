@@ -18,6 +18,11 @@ class KnownBugs(Case):
                     before="import Hello.Geo;\nimport Hello.Geo_;\n\n",
                     Geo="public i32 _one() {\n\treturn 1;\n}\n", Geo_="public i32 one() {\n\treturn 2;\n}\n")
 
+    @unittest.expectedFailure  # E0900: the linker finds no `main`, and btrc reports nothing
+    def test_a_type_parameter_takes_the_wider_type_beside_an_optional_parameter(self):
+        self.prints(["5"], "i32 k = 2;", "i64 n = 5;", "Console.print(pick(null, k, n));",
+                    before="T pick<T>(T? a, T b, T c) {\n\treturn a || c;\n}\n\n")
+
     @unittest.expectedFailure  # error E0103: expected an optional, found i64
     def test_a_value_goes_where_a_generic_function_takes_an_optional(self):
         self.prints(["5", "5", "2"], "i64 n = 5;", "i64? none = null;", "Console.print(orElse(n, n));",
