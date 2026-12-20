@@ -1,0 +1,36 @@
+//! Map: keys paired with values.
+
+import Library.Core.Vector;
+
+/// Keys paired with values, in the order they were added.
+public class Map<K, V> {
+	Vector<K> keys;
+	Vector<V> values;
+
+	/// An empty map with room for `capacity` entries.
+	public Map(i64 capacity) {
+		self.keys = Vector<K>(capacity);
+		self.values = Vector<V>(capacity);
+	}
+
+	/// How many entries the map has.
+	public i64 length() {
+		return self.keys.length();
+	}
+
+	/// Adds a key and its value.
+	public void set(K key, V value) {
+		self.keys.push(key);
+		self.values.push(value);
+	}
+
+	/// The key at an index.
+	public K keyAt(i64 index) {
+		return self.keys.get(index);
+	}
+
+	/// The value at an index.
+	public V valueAt(i64 index) {
+		return self.values.get(index);
+	}
+}

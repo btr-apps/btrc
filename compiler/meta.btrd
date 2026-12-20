@@ -33,7 +33,9 @@
 //! to `}` is code with braces nested and `\{` and `\}` are literal braces. A program
 //! can leave out a part of the pattern that is between `[[` and `]]`, as it can the type parameters
 //! in `name[[<typeParameters, ...>]](parameters, ...)`. The feature then has none of the
-//! parameters in that part, and a parameter there that doesn't repeat is one or none. Each of
+//! parameters in that part, and a parameter there that doesn't repeat is one or none. A group
+//! `[[...]]` followed by `...` or a separator and `...` repeats its parts together, as
+//! `{[[keys: values]], ...}` does. Each of
 //! several is checked the way one is, so every expression of `T values, ...` has the type T. A
 //! variable, a function, a character, a module and a name that the feature declares are one name:
 //! the pattern has each once, and not in a part that a program can leave out.

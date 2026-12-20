@@ -11,8 +11,8 @@ import re
 from .reader import Feature, LanguageError
 
 PATTERN = re.compile(r'[A-Za-z_]\w*"|@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+')
-# A pattern's parts: (LITERAL, text), (ONE, parameter) and (SEVERAL, parameter, separator).
-LITERAL, ONE, SEVERAL = range(3)
+# A pattern's parts: (LITERAL, text), (ONE, parameter), (SEVERAL, parameter, separator) and (REPEAT, inner, separator).
+LITERAL, ONE, SEVERAL, REPEAT = range(4)
 GROUP = ("[[", "]]")  # around the parts of a pattern that a program can leave out
 ACCESS = ("exported", "private")  # the annotations of a feature that says who can use what its code declares
 VALUE = "Expression"  # the kind of all code that has a type
@@ -166,16 +166,46 @@ def resolve(language, feature: Feature, split, a) -> None:
             parameter.of = language.qualify(parameter.of)
 
 
+def part_parameters(part: tuple) -> list[int]:
+    """The parameter indices inside one pattern part."""
+    if part[0] == REPEAT:
+        return [each[1] for each in part[1] if each[0] != LITERAL]
+    return [part[1]] if part[0] != LITERAL else []
+
+
+def part_literals(parts: list[tuple]) -> list[str]:
+    """Every literal keyword or symbol in a feature's pattern, including separators and repeating groups."""
+    found = []
+    for part in parts:
+        found += [each[1] for each in part[1] if each[0] == LITERAL] if part[0] == REPEAT else []
+        if part[0] != ONE and part[-1] is not None:
+            found.append(part[-1])
+    return found
+
+
 def parse_pattern(feature: Feature, syntax, names: list[str], where: str) -> None:
     """Breaks a feature's pattern string into literals, parameters, optional groups and repeats."""
     parts, opened = feature.parts, None
-    for word in PATTERN.findall(syntax.text() if syntax else ""):
+    words, position = PATTERN.findall(syntax.text() if syntax else ""), 0
+    while position < len(words):
+        word = words[position]
         if word in GROUP:
             if (word == GROUP[0]) != (opened is None) or opened == len(parts):
                 raise LanguageError(f"{where}: `[[` and `]]` go around a part of the pattern that a program "
                                     f"can leave out, and not inside one another")
-            feature.groups += [] if opened is None else [(opened, len(parts))]
-            opened = len(parts) if opened is None else None
+            if opened is None:
+                opened = len(parts)
+            elif position + 1 < len(words) and words[position + 1] == "...":
+                parts[opened:], opened, position = [repeat_group(parts[opened:], None, where)], None, position + 2
+                continue
+            elif (position + 2 < len(words) and words[position + 2] == "..."
+                  and words[position + 1] not in GROUP and words[position + 1] not in names):
+                parts[opened:] = [repeat_group(parts[opened:], words[position + 1], where)]
+                opened, position = None, position + 3
+                continue
+            else:
+                feature.groups.append((opened, len(parts)))
+                opened = None
         elif word != "...":
             parts.append((ONE, names.index(word)) if word in names else (LITERAL, word))
         elif parts and parts[-1][0] == ONE:
@@ -184,11 +214,12 @@ def parse_pattern(feature: Feature, syntax, names: list[str], where: str) -> Non
             parts[-2:] = [(SEVERAL, parts[-2][1], parts[-1][1])]
         else:
             raise LanguageError(f"{where}: `...` follows a parameter, or a parameter and its separator")
+        position += 1
     if opened is not None:
         raise LanguageError(f"{where}: `[[` has no `]]`")
-    feature.order = [part[1] for part in feature.parts if part[0] != LITERAL]
-    feature.repeats = {part[1] for index, part in enumerate(parts) if part[0] == SEVERAL or (
-        part[0] == ONE and feature.optional(index))}
+    feature.order = [index for part in feature.parts for index in part_parameters(part)]
+    feature.repeats = {index for pos, part in enumerate(parts) for index in part_parameters(part)
+                       if part[0] in (SEVERAL, REPEAT) or feature.optional(pos)}
     for parameter in (feature.parameters[index] for index in feature.repeats):
         if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Character"):
             raise LanguageError(f"{where}: '{parameter.name}' is one name, so its pattern has it once and not "
@@ -206,3 +237,10 @@ def parse_pattern(feature: Feature, syntax, names: list[str], where: str) -> Non
             break
         leading.append(part[1])
     feature.label = "".join(leading) or (literals[0] if literals else feature.name)
+
+
+def repeat_group(inner: list[tuple], separator: str | None, where: str) -> tuple:
+    """Validates a repeating `[[...]]` group of literals and parameters."""
+    if not any(each[0] == ONE for each in inner) or any(each[0] not in (LITERAL, ONE) for each in inner):
+        raise LanguageError(f"{where}: a repeating `[[...]]` group holds parameters and literals")
+    return REPEAT, tuple(inner), separator

@@ -21,6 +21,10 @@ type Vector<T>;
 @prelude(Library.Core.IIterable.IIterable)
 type IIterable<T>;
 
+/// Keys paired with values, supplied by the prelude.
+@prelude(Library.Core.Map.Map)
+type Map<K, V>;
+
 /// The UTF-8 bytes of a string in static storage. Only a package with `@native` and the language's
 /// own shorthands can use it.
 @core("@bytes(text)")
@@ -53,6 +57,27 @@ Statement forIn<T>(@declares Variable<T> item, IIterable<T> items, Block body) {
 		var source = items;
 		for (i64 index = 0; index < source.length(); index += 1) {
 			T item = source.get(index);
+			body
+		}
+	}
+}
+
+/// A map literal: `{"kick": 3, "snare": 1}`, or `{}` where its type is known.
+@shorthand("{[[keys: values]], ...}")
+Map<K, V> mapLiteral<K, V>(K keys, V values, @count(keys) Number count) {
+	var map = Map<K, V>(count);
+	map.set(keys, values);
+	return map;
+}
+
+/// Runs the body once for each key and value in a map, in order.
+@shorthand("for key, value in map body")
+Statement forInMap<K, V>(@declares Variable<K> key, @declares Variable<V> value, Map<K, V> map, Block body) {
+	{
+		var source = map;
+		for (i64 index = 0; index < source.length(); index += 1) {
+			K key = source.keyAt(index);
+			V value = source.valueAt(index);
 			body
 		}
 	}

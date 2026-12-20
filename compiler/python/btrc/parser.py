@@ -30,14 +30,15 @@ doesn't change when the code before it does.
 from __future__ import annotations
 
 from .lexer import CHARACTER, END, NAME, NUMBER, STRING, SYMBOL, Tokens
-from .loader import LITERAL, ONE, TYPE, VALUE, Language, a
+from .loader import LITERAL, ONE, REPEAT, TYPE, VALUE, Language, a, part_parameters
 from .reader import Feature, LanguageError
 
 NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # What the parser reads for a parameter: (CODE, kind, minimum) code of that kind whose precedence is
-# at least `minimum`, (WORD, kind) one name, number or character, (PATH,) names joined by dots, and
-# (EACH, shape, separator) any number of the same, and (OPTIONAL, shape) one that the program could have left out.
-CODE, WORD, PATH, EACH, OPTIONAL = range(5)
+# at least `minimum`, (WORD, kind) one name, number or character, (PATH,) names joined by dots,
+# (EACH, shape, separator) any number of the same, (OPTIONAL, shape) one that can be left out,
+# and (GROUP_EACH, steps, separator) any number of a repeating group of literals and parameters.
+CODE, WORD, PATH, EACH, OPTIONAL, GROUP_EACH = range(6)
 WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "OfType": NAME,
          "Number": NUMBER, "Character": CHARACTER, "String": STRING}
 EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character", STRING: "a string"}
@@ -116,8 +117,8 @@ class Grammar:
     def add(self, feature: Feature, written: list[int]) -> None:
         """Adds one pattern of a feature to the trie: the parts of it that are `written`."""
         parts, where = [feature.parts[index] for index in written], f"{feature.where}: '{feature.name}'"
-        absent = sorted(feature.order.index(part[1]) for index, part in enumerate(feature.parts)
-                        if part[0] != LITERAL and index not in written)
+        absent = sorted(feature.order.index(param) for index, part in enumerate(feature.parts)
+                        if index not in written for param in part_parameters(part))
         left_recursive = parts[0][0] == ONE and shape(feature, parts[0][1]) == (CODE, feature.kind)
         if left_recursive and (len(parts) < 2 or parts[1][0] != LITERAL or feature.precedence is None):
             raise LanguageError(f"{where}: a pattern that starts with its own kind continues with a keyword or a "
@@ -134,6 +135,16 @@ class Grammar:
                 if left_recursive and index == 1 and state.precedence not in (None, feature.precedence):
                     raise LanguageError(f"{where}: `{part[1]}` already has another precedence")
                 state.precedence = feature.precedence if left_recursive and index == 1 else state.precedence
+                state.guess = inside and state.guess is not False
+                continue
+            if part[0] == REPEAT:
+                if last or parts[index + 1][0] != LITERAL:
+                    raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
+                steps = tuple((LITERAL, each[1]) if each[0] == LITERAL
+                              else (ONE, (CODE, shape(feature, each[1])[1], 0)
+                                    if shape(feature, each[1])[0] == CODE else shape(feature, each[1]))
+                              for each in part[1])
+                state = state.after((GROUP_EACH, steps, part[2]))
                 state.guess = inside and state.guess is not False
                 continue
             wanted = shape(feature, part[1])
@@ -261,7 +272,10 @@ class Parser:
             if wanted[0] == WORD and self.tokens.kinds[here] != wanted[1] and not self.parameters:
                 continue  # a token of another kind: this pattern can't go on, and no error is needed to say so
             try:
-                children.append(self.parameter(wanted, after))
+                if wanted[0] == GROUP_EACH:
+                    children.extend(self.each_group(wanted[1], wanted[2], after))
+                else:
+                    children.append(self.parameter(wanted, after))
                 return self.match(after, children)
             except ParseError:
                 self.position, self.taken = here, taken
@@ -278,7 +292,13 @@ class Parser:
         if state.literals:
             return " or ".join(f"'{word}'" for word in sorted(state.literals))
         wanted = state.parameters[0][0]
+        if wanted[0] == GROUP_EACH:
+            first = wanted[1][0]
+            return f"'{first[1]}'" if first[0] == LITERAL else self.expected_of(first[1])
         wanted = wanted[1] if wanted[0] in (EACH, OPTIONAL) else wanted
+        return self.expected_of(wanted)
+
+    def expected_of(self, wanted: tuple) -> str:
         return a(wanted[1]) if wanted[0] == CODE else EXPECTED[wanted[1]] if wanted[0] == WORD else "a name"
 
     def parameter(self, wanted: tuple, after: State) -> list:
@@ -318,14 +338,28 @@ class Parser:
 
     def each(self, wanted: tuple, separator: str | None, after: State) -> list:
         """Parses a parameter that repeats: nodes up to the keyword or symbol that follows them."""
-        children, literals, kinds = [], after.literals, self.tokens.kinds
+        return self.each_group(((ONE, wanted),), separator, after)[0]
+
+    def each_group(self, steps: tuple, separator: str | None, after: State) -> list:
+        """Parses a repeating group of literals and parameters up to the symbol that follows them."""
+        groups = [[] for step in steps if step[0] != LITERAL]
+        literals, kinds = after.literals, self.tokens.kinds
         while not self.ends(literals) and kinds[self.position] != END:
-            children.append(self.parameter(wanted, after))
+            slot = 0
+            for step in steps:
+                if step[0] == LITERAL:
+                    if self.word() != step[1]:
+                        self.fail(f"'{step[1]}'", False)
+                    self.position, self.taken = self.position + 1, 0
+                else:
+                    groups[slot].append(self.parameter(step[1], after))
+                    slot += 1
             if separator is None:
                 continue
             if self.word() != separator:
                 break
             self.position, self.taken = self.position + 1, 0
             if self.ends(literals):
-                self.fail(self.expected(State(wanted[1])) if wanted[0] == CODE else "a name")
-        return [MANY, children]
+                first = steps[0]
+                self.fail(f"'{first[1]}'" if first[0] == LITERAL else self.expected_of(first[1]))
+        return [[MANY, group] for group in groups]

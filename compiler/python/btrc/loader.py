@@ -14,7 +14,8 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
-from .features import ACCESS, GROUP, LITERAL, ONE, PATTERN, SEVERAL, TYPE, VALUE, resolve
+from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
+                       part_literals, part_parameters, resolve)
 from .lexer import ALONE
 from .meta import Meta
 from .reader import Bare, Declaration, Feature, LanguageError, Reader, read
@@ -232,7 +233,7 @@ def load(directory: Path) -> Language:
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
         resolve(language, feature, split, a)
-        literals = [part[-1] for part in feature.parts if part[0] != ONE and part[-1] is not None]
+        literals = part_literals(feature.parts)
         keywords.update(literal for literal in literals if literal.isidentifier())
         symbols.update(literal for literal in literals if literal not in keywords)
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)

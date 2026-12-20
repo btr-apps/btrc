@@ -184,6 +184,65 @@ class Collections(Case):
                      "i64? a = 5;", "if (a != null) {", "\tfor x in [i64(1), 2] {", "\t\tConsole.print(a);",
                      "\t\ta = null;", "\t}", "}", before="", corpus="Gallery")
 
+    def test_map_literals_and_for_in_map_work_with_inference_and_objects(self):
+        before = NOTE + (
+            "i64 findByName(Map<string, Note> items) {\n"
+            "\tfor name, note in items {\n"
+            "\t\tif (note.pitch == 2) {\n"
+            "\t\t\treturn note.pitch;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\treturn 0;\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["2", "kick: 3", "snare: 1", "0", "3", "size=1", "2", "b: 1", "10", "-1", "-1", "-2", "-3"],
+            'Map<string, i64> plays = {"kick": 3, "snare": 1};',
+            "Console.print(plays.length());",
+            "for name, count in plays {",
+            '\tConsole.print(f"{name}: {count}");',
+            "}",
+            "Map<string, i64> empty = {};",
+            "Console.print(empty.length());",
+            'var widened = {"a": i32(1), "b": i64(2)};',
+            "i64 total = 0;",
+            "for key, value in widened {",
+            "\ttotal += value;",
+            "}",
+            "Console.print(total);",
+            # A map literal inside an f-string's braces nests braces properly.
+            'Console.print(f"size={ {"x": i64(1)}.length() }");',
+            # Reference-counted values and short-circuiting release cleanly.
+            'var notes = {"one": Note(1), "two": Note(2), "three": Note(3)};',
+            "Console.print(findByName(notes));",
+            "bool flag = false;",
+            'var chosen = flag ? {"a": Note(9)} : {"b": Note(1)};',
+            "for label, note in chosen {",
+            '\tConsole.print(f"{label}: {note.pitch}");',
+            "}",
+            "Console.print(i64(10));",
+            before=before, corpus="Gallery")
+
+    def test_map_literal_and_map_loop_errors_are_reported(self):
+        self.reports("Program.btrc:2:10: error E0104: can't infer which type this is",
+                     "var m = {};", before="", corpus="Gallery")
+        self.reports("Program.btrc:2:10: error E0104: can't infer which type this is",
+                     'var m = {"a": 1};', before="", corpus="Gallery")
+        self.reports("Program.btrc:2:10: error E0106: no '{' takes (string, string, i64, bool)",
+                     'var m = {"a": i64(1), "b": true};', before="", corpus="Gallery")
+        self.reports("Program.btrc:2:15: error E0001: expected ':', found '1'",
+                     'var m = {"a" 1};', before="", corpus="Gallery")
+        self.reports("Program.btrc:2:24: error E0001: expected an expression, found '}'",
+                     'var m = {"a": i64(1), };', before="", corpus="Gallery")
+        self.reports("Program.btrc:3:14: error E0103: expected an object, found i64",
+                     "i64 n = 5;", "for k, v in n {", "}", before="", corpus="Gallery")
+        self.reports("Program.btrc:3:14: error E0119: this may have no value: check it with `!= null` first",
+                     "Map<string, i64>? m = null;", "for k, v in m {", "}", before="", corpus="Gallery")
+        self.reports("Program.btrc:4:10: error E0133: 'Map' is needed here, and no prelude of this package "
+                     "declares it", "var m = {i64(1): i64(2)};")
+        self.reports("Program.btrc:5:2: error E0133: 'Map' is needed here, and no prelude of this package "
+                     "declares it", "i64 n = 5;", "for k, v in n {", "}")
+
 
 if __name__ == "__main__":
     unittest.main()

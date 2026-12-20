@@ -301,6 +301,11 @@ Member nativeStaticMethod<R>(Type<R> result, @declares Function<R> name, TypePar
 @core("type name = value;")
 Statement declare<T>(Type<T> type, @declares Variable<T> name, @retains T value);
 
+/// A block where a statement goes. It is declared before the expression statement so that `{ ... }`
+/// is parsed as a block rather than a map literal.
+@core("block") @ends(block)
+Statement nested(Block block);
+
 /// An expression run for what it does: a call, or an assignment.
 @core("value;")
 Statement expressionStatement<T>(T value);
@@ -316,10 +321,6 @@ Statement declareConstant<T>(Type<T> type, @declares @constant Variable<T> name,
 /// Statements in braces, with variables of their own.
 @core("{ statements ... }") @ends(statements)
 Block block(@scope Statement statements);
-
-/// A block where a statement goes.
-@core("block") @ends(block)
-Statement nested(Block block);
 
 /// One-way branch.
 @core("if (condition) then")

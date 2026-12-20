@@ -923,6 +923,16 @@ class LanguageFiles(Case):
         workspace.main("i64 x = orphan 5;")
         self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:10: error E0101: no value for 'host' here"])
 
+    def test_repeating_pattern_groups_are_checked(self):
+        # A repeating `[[...]]` group parses paired items in lockstep.
+        pairs = ('\n@shorthand("pairs([[left => right]], ...)")\ni64 pairs(i64 left, i64 right) {\n'
+                 "\ti64 total = 0;\n\ttotal += left * right;\n\treturn total;\n}\n")
+        self.prints(["0", "14"], "Console.print(pairs());", "Console.print(pairs(1 => 2, 3 => 4));", language=pairs)
+        self.refused(f"btrc.btrd:{ADDED}: 'bad': a repeating `[[...]]` group holds parameters and literals",
+                     '\n@core("bad([[x]], ...)")\ni64 bad();\n')
+        self.refused(f"btrc.btrd:{ADDED}: 'bad': a keyword or a symbol follows `...`, to end it",
+                     '\n@core("bad [[a: b]], ...")\ni64 bad(i64 a, i64 b);\n')
+
 
 if __name__ == "__main__":
     unittest.main()
