@@ -7,6 +7,11 @@ the cache; with nothing measured yet, one worker starts, and how long it takes t
 for the rest of the build. Jobs that run an outside program, like the C compiler, wait on plain
 threads. So more workers never make a build much slower than one.
 
+A worker's thread needs the main interpreter's GIL to start, and again to take each job and pass
+its output back. A thread that runs Python gives its GIL to one that waits only every switch
+interval: 5 ms unless a program sets it, which is as long as ten checks take. So that interval is
+short while a build has workers.
+
 Queued jobs are taken latest stage first: finishing a module's checks starts its C compile
 sooner, and the C compiler is the slowest part of a build. A probe of the toolchain comes last,
 since nothing waits for it.
@@ -16,6 +21,7 @@ from __future__ import annotations
 
 import heapq
 import queue
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -23,6 +29,7 @@ from collections.abc import Callable
 from .store import Store
 
 STAGES = ("probe", "parse", "check", "compile", "link")
+INTERVAL = 0.0001  # the switch interval while a build has workers, in seconds
 
 
 class Job:
@@ -62,6 +69,7 @@ class Pool:
         self.spent = {stage: [0.0, 0] for stage in STAGES}  # seconds and jobs this build, by stage
         self.warmups: list[float] = []
         self.in_workers = 0  # jobs the workers ran
+        self.interval = sys.getswitchinterval()  # the program's own, which `stop` puts back
 
     def submit(self, job: Job) -> None:
         self.running += 1
@@ -141,6 +149,7 @@ class Pool:
         else:
             wanted = work / (len(self.workers) + 1) > warmup
         if wanted:
+            sys.setswitchinterval(INTERVAL)
             worker = threading.Thread(target=self.work, name=f"btrc worker {len(self.workers) + 1}")
             self.workers.append(worker)
             worker.start()
@@ -171,6 +180,7 @@ class Pool:
             self.outside.put(None)
         for thread in self.workers + self.waiters:
             thread.join()
+        sys.setswitchinterval(self.interval)
         if self.warmups:
             self.store.costs["warmup"] = sum(self.warmups) / len(self.warmups)
         for stage in ("parse", "check"):
