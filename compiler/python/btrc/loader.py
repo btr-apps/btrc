@@ -266,10 +266,6 @@ class Language:
                 if parameter.has(name) and str(parameter.annotation(name).values[0]) not in allowed:
                     raise LanguageError(f"{where}: @{name} names another of its parameters"
                                         f"{' or a type parameter' * (name == 'memberOf')}")
-        takes = [each.takes for each in feature.parameters if not each.has("declares")]
-        if "Arguments" in takes and "Function" not in takes[:takes.index("Arguments")]:
-            raise LanguageError(f"{where}: `Arguments` comes after the `Function` parameter that names the function "
-                                f"they are for")
         if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
             raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
         kinds = [(each.takes, each.kind, each.of) for each in feature.parameters]
@@ -306,6 +302,11 @@ class Language:
             if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Character", "Module"):
                 raise LanguageError(f"{where}: '{parameter.name}' is one name, so its pattern has it once and not "
                                     f"in a part that a program can leave out")
+        for index, parameter in enumerate(feature.parameters):
+            before = [each.takes for each in feature.parameters[:index] if not each.has("declares")]
+            if parameter.takes == "Arguments" and (index not in feature.repeats or "Function" not in before):
+                raise LanguageError(f"{where}: `{parameter.takes}` repeats, as `{parameter.name}, ...` does, and comes "
+                                    f"after the `Function` parameter that names the function they are for")
         feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
         positions = {index: position for position, index in enumerate(feature.order)}
         for index, parameter in enumerate(feature.parameters):

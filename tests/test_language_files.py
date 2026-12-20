@@ -563,11 +563,14 @@ class LanguageFiles(Case):
         self.refused(f"btrc.btrd:{ADDED}: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
         self.refused(f"btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the object of a "
                      "member function", '\n@core("keep;")\nStatement keep(bool value);\n')
-        # The arguments of a call are checked against the parameters of a function, which the feature names first.
-        for apply in ('i32 apply(Arguments arguments);', 'R apply<R>(Arguments arguments, Function<R> function);'):
-            self.refused(f"btrc.btrd:{ADDED}: 'apply': `Arguments` comes after the `Function` parameter that names "
-                         f"the function they are for", f'\n@core("apply {apply.count("function") * "function"}'
-                                                       f'(arguments, ...)")\n{apply}\n')
+        # The arguments of a call are any number of expressions, checked against the parameters of a function,
+        # which the feature names first.
+        for pattern, apply in (("apply(arguments, ...)", "i32 apply(Arguments arguments);"),
+                               ("apply function(arguments, ...)", "R apply<R>(Arguments arguments, Function<R> function);"),
+                               ("apply function(arguments)", "R apply<R>(Function<R> function, Arguments arguments);")):
+            self.refused(f"btrc.btrd:{ADDED}: 'apply': `Arguments` repeats, as `arguments, ...` does, and comes after "
+                         f"the `Function` parameter that names the function they are for",
+                         f'\n@core("{pattern}")\n{apply}\n')
         # Only a target's file has the target's code.
         self.refused(f"btrc.btrd:{ADDED}: @emit goes on `template`, not on `feature`",
                      '\n@core("a <> b", precedence = 6) @emit("{a} != {b}")\nbool differ<T : integer>(T a, T b);\n')
