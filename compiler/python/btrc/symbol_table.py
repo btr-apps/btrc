@@ -78,18 +78,18 @@ class UserType(Type):
 
 class TypeParameter(Type):
     """A type parameter, while its generic function is checked once for every type it can be. It
-    is in the categories that all of them are in, and its range is the range that all of them
-    share."""
+    is in the categories that all of them are in, its range is the range that all of them share,
+    and it is reference counted if any of them can be."""
     abstract = True
 
-    def __init__(self, name: str, category: str, types: list[Type]):
+    def __init__(self, name: str, category: str, types: list[Type], reference_counted: bool):
         numbers = bool(types) and all(type.lowest is not None for type in types)
         floating = numbers and all(type.mantissa is not None for type in types)
         shared = frozenset.intersection(*(type.categories for type in types)) if types else frozenset()
         super().__init__(name, shared | {category}, max(type.lowest for type in types) if numbers else None,
                          min(type.highest for type in types) if numbers else None,
                          min(type.mantissa for type in types) if floating else None)
-        self.word = name.rpartition(".")[2]
+        self.word, self.reference_counted = name.rpartition(".")[2], reference_counted
         self.described = f"every type {self.word} can be"
 
 
@@ -167,7 +167,8 @@ class SymbolTable:
             self.type_names[name] = type or f"{own['module']}.{own['name']}.{name}"
             if type is None:
                 types = [each for each in language.types.values() if category in each.categories]
-                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], category, types)
+                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], category, types,
+                                                                  category in language.counted)
 
     def open(self) -> None:
         self.scopes.append({})

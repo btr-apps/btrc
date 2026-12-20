@@ -333,6 +333,17 @@ class LanguageFiles(Case):
             with self.subTest(added):
                 self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
 
+    def test_an_error_that_only_an_instance_of_a_generic_function_has_is_reported(self):
+        # Two overloads that both fit an i32, where only one fits every type T can be.
+        twin = ('\n@core("twin a", precedence = 14)\nT twinNumber<T : number>(T a);\n'
+                '\n@core("twin a", precedence = 14)\nT twinInteger<T : integer>(T a);\n')
+        workspace = self.language(twin, '\n@emit("{a}")\ncore twinNumber;\n\n@emit("{a}")\ncore twinInteger;\n')
+        workspace.main("i32 one = 1;", "Console.print(same(one));",
+                       before="T same<T : number>(T a) {\n\treturn twin a;\n}\n\n")
+        self.assertEqual(workspace.build().diagnostics, [
+            "error E0900: Hello.Program.same<i32> has an error that its check for every type didn't find: "
+            "'twin' is ambiguous here: more than one declaration matches"])
+
     def test_a_core_feature_can_put_a_line_before_its_statement_and_one_after_it(self):
         # `after` is also written where the statement returns from the function.
         mark = ('\n@core("mark value", precedence = 14)\nT mark<T : integer>(T value);\n',

@@ -341,9 +341,12 @@ def load(directory: Path) -> Language:
     language.categories = {category for type in [*language.types.values(), *language.generic.values()]
                            for category in type.categories}
     language.flattens = frozenset(name for name, type in language.generic.items() if type.flattens)
-    language.categories |= {feature.generics.get(parameter.of) for feature in language.features
-                            for parameter in feature.parameters
-                            if parameter.kind == "TypeName" and parameter.has("declares")}
+    declared = [(feature, feature.generics.get(parameter.of)) for feature in language.features
+                for parameter in feature.parameters if parameter.kind == "TypeName" and parameter.has("declares")]
+    language.categories |= {category for _, category in declared}
+    # The categories that a reference-counted type can be in.
+    language.counted = {category for feature, category in declared if feature.annotation("referenceCounted")} | {
+        category for type in language.generic.values() if type.counted for category in type.categories}
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
         language.resolve(feature)

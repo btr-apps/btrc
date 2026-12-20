@@ -408,6 +408,16 @@ class Generics(Case):
                 self.reports(expected, *self.START, "Console.print(broken(small));", "Console.print(broken(big));",
                              **self.geometry(broken))
 
+    def test_a_generic_function_cant_assign_a_parameter_that_can_be_an_object(self):
+        # The caller owns the reference of a parameter. T can be a type whose values are objects.
+        other = "T other<T : object>(T a, T b) {\n\ta = b;\n\treturn a;\n}\n\n"
+        self.reports("Program.btrc:4:2: error E0108: 'a' borrows its object from the caller, so it can't be "
+                     "assigned; copy it into a variable first", "Counter c = other(Counter(1), Counter(5));",
+                     before=COUNTERS + other, corpus="Objects")
+        kept = "T kept<T : object>(T a, T b) {\n\tT held = a;\n\theld = b;\n\treturn held;\n}\n\n"
+        self.prints(["5", "5", "1"], "Counter c = Counter(1);", "Counter d = kept(c, Counter(5));",
+                    "Console.print(d.value());", before=COUNTERS + kept, corpus="Objects")
+
     def test_a_call_that_fits_no_type_is_an_error(self):
         self.reports("Program.btrc:6:30: error E0103: expected i32, found bool", *self.START,
                      "Console.print(larger(small, true));", **self.geometry())

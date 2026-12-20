@@ -310,6 +310,12 @@ class Stages(Run):
         once for the whole program."""
         module, mine = yield [("module", path), ("instances of", path)]
         made = yield [("check", path, *rest) for rest in mine]
+        once = yield [("check", path, label, n) for label, n, *_ in mine]
+        for (label, _, *types), each, all_types in zip(mine, made, once):
+            # The check for every type finds every error, so one that only an instance has is the compiler's.
+            if each and each["diagnostics"] and all_types and not all_types["diagnostics"]:
+                raise BuildError("E0900", f"{module}.{label}<{', '.join(types)}> has an error that its check for "
+                                          f"every type didn't find: {each['diagnostics'][0][2]}")
         if not made or None in made or any(each["diagnostics"] for each in made):
             return None
         text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
