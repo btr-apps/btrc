@@ -18,6 +18,11 @@ class KnownBugs(Case):
                     before="import Hello.Geo;\nimport Hello.Geo_;\n\n",
                     Geo="public i32 _one() {\n\treturn 1;\n}\n", Geo_="public i32 one() {\n\treturn 2;\n}\n")
 
+    @unittest.expectedFailure  # E0900: the C compiler rejects the field `void count;`
+    def test_a_field_cant_be_void(self):
+        self.reports("Program.btrc:2:14: error E0103: 'count' can't be void, which has no values",
+                     "Console.print(i64(1));", before="class Bad {\n\tpublic void count = quiet();\n}\n\nvoid quiet() {\n}\n\n")
+
     @unittest.expectedFailure  # every declaration is checked again, and every module compiled
     def test_a_comment_edit_in_the_language_checks_nothing_again(self):
         workspace = Workspace(self)
