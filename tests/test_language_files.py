@@ -510,6 +510,34 @@ class LanguageFiles(Case):
                      "in the types of their parameters", '\n@core("pick(first [[or second]])")\ni32 pick(i32 first, '
                      'i32 second);\n\n@core("pick(first)")\ni64 pickWide(i64 first);\n')
 
+    def test_a_type_or_a_name_can_repeat_or_be_left_out(self):
+        # Each of several is checked the way one is: here every type is T, and every field is a field of the object.
+        added = ('\n@core("first(types, ...)")\ni32 first<T : integer>(Type<T> types);\n'
+                 '\n@core("sum(object [[with fields, ...]])")\n'
+                 'T sum<O : object, T : integer>(O object, @memberOf(object) Field<T> fields);\n',
+                 '\n@emit("(int32_t)({types:)(})1")\ncore first;\n'
+                 '\n@emit("((void){object}, ({T})sizeof(\\"{fields:_}\\"))")\ncore sum;\n')  # the length of the names
+        workspace = self.prints(["1", "10", "1", "4"], "Console.print(first(i64, i64));", "Counter c = Counter(4);",
+                                "Console.print(sum(c with step, step));", "i32 none = sum(c);",
+                                "Console.print(none);", language=added[0], target=added[1], before=COUNTERS,
+                                corpus="Objects")
+        for line, expected in (("first(i64, i32)", "27: error E0103: expected i64, found i32"),
+                               ("first(Counter, i64)", "22: error E0103: expected an integer, found Counter"),
+                               ("first(i64, Widget)", "27: error E0102: unknown type 'Widget'"),
+                               ("sum(Counter(4) with step, z)", "42: error E0101: 'Counter' has no member 'z'"),
+                               ("sum(Counter(4) with count)", "36: error E0115: 'count' is private to 'Counter'")):
+            workspace.main(f"Console.print({line});", before=COUNTERS)
+            self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:4:{expected}"])
+        once = "is one name, so its pattern has it once and not in a part that a program can leave out"
+        for expected, language in (
+                (f"'show': 'names' {once}", '@core("show names, ...;")\nStatement show<T>(Variable<T> names);'),
+                (f"'show': 'name' {once}", '@core("show [[name]];")\nStatement show<T>(Variable<T> name);'),
+                (f"'run': 'functions' {once}", '@core("run functions, ...;")\nStatement run<R>(Function<R> functions);'),
+                (f"'both': 'names' {once}", '@core("type names, ...;")\nStatement both<T>(Type<T> type, @declares '
+                                            'Variable<T> names);'),
+                (f"'spell': 'letters' {once}", '@core("spell letters ...")\ni32 spell(Character letters);')):
+            self.refused(f"btrc.btrd:{ADDED}: {expected}", f"\n{language}\n")
+
     def test_a_wrong_feature_is_refused(self):
         self.refused(f"btrc.btrd:{ADDED}: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
         self.refused(f"btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the object of a "

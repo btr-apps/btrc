@@ -102,13 +102,18 @@ class Checker(Flow):
                 self.narrowed &= after
             elif takes in ("value", "Arguments"):
                 found.append(self.checked(child, expansion))
-            elif takes == TYPE:
-                found.append(self.written(child, expansion))
-            elif child[0] == PARAMETER:
-                found.append(expansion.arguments[child[1]])
             else:
-                found.append(Word(child[2], child[1], expansion))
+                found.append(self.words(takes, child, expansion))
         return found
+
+    def words(self, takes: str, child: list, expansion: Expansion) -> Word | list[Word]:
+        """The type or the name that the program wrote for a parameter, as a word, or each of several."""
+        if child[0] == MANY:
+            found = [self.words(takes, each, expansion) for each in child[1]]
+            return [word for each in found for word in (each if isinstance(each, list) else [each])]
+        if takes == TYPE:
+            return self.written(child, expansion)
+        return expansion.arguments[child[1]] if child[0] == PARAMETER else Word(child[2], child[1], expansion)
 
     def written(self, node: list, expansion: Expansion) -> Word:
         """The type that type code writes, as a word at its first token."""
@@ -198,17 +203,10 @@ class Checker(Flow):
                 if parameter.has("declares") or parameter.has("self") or parameter.takes in ("code", "Module",
                                                                                              "Character"):
                     continue
-                if parameter.takes == TYPE:
-                    self.bind(core, parameter.of, value.text, value)
-                elif parameter.takes == "TypeName":
-                    qualified = Word(self.table.type_names.get(value.text, value.text), value.token, value.expansion)
-                    self.bind(core, parameter.of, self.named(qualified).text, value)
-                elif parameter.takes == "Variable":  # a shorthand keeps the name, for its body to look up
+                if parameter.takes == "Variable":  # a shorthand keeps the name, for its body to look up
                     local = value if isinstance(value, Local) else self.table.variable(value)
                     core.values[index] = local if feature.body is None else value
                     self.bind(core, parameter.of, local.type, core.word)
-                elif parameter.takes == "Field":
-                    self.bind(core, parameter.of, self.known(core, self.member(core, parameter, value), value), value)
                 elif parameter.takes == "Function":
                     if parameter.has("memberOf"):
                         function = self.member(core, parameter, value)
@@ -217,11 +215,6 @@ class Checker(Flow):
                     for each in [*function["parameters"], function["result"]]:
                         self.known(core, each, value)
                     self.bind(core, parameter.of, function["result"], value)
-                elif parameter.takes == "OfType":
-                    if value.text not in self.language.categories:
-                        raise CheckError(value, "E0102", f"unknown category '{value.text}'")
-                elif parameter.takes == "Number":
-                    deferred.append((parameter.of, value))
                 elif parameter.takes == "Arguments":
                     expected = function["parameters"]
                     if len(value) != len(expected):
@@ -229,6 +222,9 @@ class Checker(Flow):
                                                              f"{'s' * (len(expected) != 1)}, not {len(value)}")
                     for wanted, each in zip(expected, value):
                         self.expect(core, wanted, each, deferred)
+                elif parameter.takes != "value":
+                    for each in value if isinstance(value, list) else [value]:
+                        self.name(core, parameter, each, deferred)
                 else:
                     if parameter.has("result") and self.result is None:
                         raise CheckError(core.word, "E0103", f"'{feature.label}' can't have a value here: this "
@@ -251,6 +247,21 @@ class Checker(Flow):
             error.reached, error.called = index, "Function" in passed
             return error
         return core
+
+    def name(self, core: Core, parameter: Parameter, value: Word, deferred: list) -> None:
+        """Checks a type, the name of a type, a field, a category or a number that the program wrote
+        for a parameter. Where the parameter has several, each is checked the same way."""
+        if parameter.takes == TYPE:
+            self.bind(core, parameter.of, value.text, value)
+        elif parameter.takes == "TypeName":
+            qualified = Word(self.table.type_names.get(value.text, value.text), value.token, value.expansion)
+            self.bind(core, parameter.of, self.named(qualified).text, value)
+        elif parameter.takes == "Field":
+            self.bind(core, parameter.of, self.known(core, self.member(core, parameter, value), value), value)
+        elif parameter.takes == "OfType" and value.text not in self.language.categories:
+            raise CheckError(value, "E0102", f"unknown category '{value.text}'")
+        elif parameter.takes == "Number":
+            deferred.append((parameter.of, value))
 
     def added(self, feature: Feature, values: list, word: Word) -> Core:
         """A node of a feature that no program writes, which the checker adds itself."""

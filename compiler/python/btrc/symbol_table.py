@@ -210,14 +210,13 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
     """The type that type code writes. The result of each feature of that kind says which type it
     writes, from the types that its own parameters write. `leaf` gives the type of a name: the
     name itself, unless the caller knows better."""
+    if node[0] == MANY:  # each of several, as the arguments of a generic type are written
+        return ",".join(written(language, each, leaf, context) for each in node[1])
     if node[0] != NODE:
         return leaf(node, context)
     feature = language.grammar.patterns[node[1]][0]
-    found = {}
-    for index, child in zip(feature.order, node[4]):
-        found[feature.parameters[index].of] = (
-            ",".join(written(language, each, leaf, context) for each in child[1]) if child[0] == MANY
-            else written(language, child, leaf, context))
+    found = {feature.parameters[index].of: written(language, child, leaf, context)
+             for index, child in zip(feature.order, node[4])}
     return found.get(feature.of) or language.flat(
         TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
 
@@ -295,9 +294,9 @@ def interface(language: Language, node: list, found: dict, exported: bool = Fals
     for parameter, child in parameters:
         if parameter.has("body"):
             continue
-        category = [each[2] for other, each in parameters if other.kind == "OfType" and other.of == parameter.of]
+        category = [nodes(each) for other, each in parameters if other.kind == "OfType" and other.of == parameter.of]
         if parameter.has("declares") and parameter.kind == "TypeName" and category:
-            found["generics"].append([child[2], category[0]])
+            found["generics"].append([child[2], category[0][0][2] if category[0] else None])
         elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
             found.update(name=child[2], token=child[1], kind=parameter.kind, exported=exported, feature=feature.name,
                          result=types.get(parameter.of, parameter.of),
@@ -324,10 +323,11 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
         for index, child in zip(feature.order, node[4]):
             parameter = feature.parameters[index]
             used = not parameter.has("declares") and not parameter.has("memberOf")
-            if child[0] == LEAF and used and parameter.kind in ("Function", "TypeName", "Variable"):
-                found["Function" if parameter.kind == "Function" else "TypeName"].add(child[2])
-            elif child[0] == LEAF and parameter.kind == "Module" and [child[2], child[1]] not in modules:
-                modules.append([child[2], child[1]])
+            for each in nodes(child):
+                if each[0] == LEAF and used and parameter.kind in ("Function", "TypeName", "Variable"):
+                    found["Function" if parameter.kind == "Function" else "TypeName"].add(each[2])
+                elif each[0] == LEAF and parameter.kind == "Module" and [each[2], each[1]] not in modules:
+                    modules.append([each[2], each[1]])
     for child in node[4]:
         for each in nodes(child):
             if each[0] == NODE:

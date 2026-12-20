@@ -286,6 +286,10 @@ class Language:
         # The parameters that a program writes any number of: those with `...`, and those it can leave out.
         feature.repeats = {part[1] for index, part in enumerate(parts) if part[0] == SEVERAL or (
             part[0] == ONE and feature.optional(index))}
+        for parameter in (feature.parameters[index] for index in feature.repeats):
+            if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Character", "Module"):
+                raise LanguageError(f"{where}: '{parameter.name}' is one name, so its pattern has it once and not "
+                                    f"in a part that a program can leave out")
         feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
         positions = {index: position for position, index in enumerate(feature.order)}
         for index, parameter in enumerate(feature.parameters):
