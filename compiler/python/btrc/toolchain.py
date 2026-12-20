@@ -83,7 +83,7 @@ def compile_c(job: dict) -> bytes:
         output = Path(directory) / "module.o"
         command = fill(job["command"], output) if job["command"] else \
             [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", str(output)]
-        process = subprocess.run(command, input=job["text"], capture_output=True, text=True, timeout=120)
+        process = start(command, job["text"])
         if process.returncode != 0:
             raise RuntimeError(f"the C compiler rejected {job['module']}:\n{process.stderr}")
         return output.read_bytes()
@@ -95,10 +95,18 @@ def link(job: dict) -> bytes:
         output = Path(directory) / "program"
         command = fill(job["command"], output, job["objects"]) if job["command"] else \
             [job["cc"], *job["objects"], "-o", str(output)]
-        process = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        process = start(command)
         if process.returncode != 0:
             raise RuntimeError(f"the linker failed:\n{process.stderr}")
         return output.read_bytes()
+
+
+def start(command: list[str], stdin: str | None = None) -> subprocess.CompletedProcess:
+    """Runs the C compiler or the linker and waits for it. With `close_fds=False` Python starts a
+    program without a fork of the build, which holds the GIL while the build's memory map is
+    copied. Nothing leaks to the program: Python opens its own files so that no program it starts
+    inherits them."""
+    return subprocess.run(command, input=stdin, capture_output=True, text=True, timeout=120, close_fds=False)
 
 
 def fill(command: list[str], output: Path, objects: list[str] = ()) -> list[str]:
