@@ -1,9 +1,10 @@
 """The rules that need a whole function. Each is worked out from annotations on core features.
 
-There are two. A function that returns a value returns one on every path: a core feature with
-@ends always leaves the function, and one with @ends(parameters) leaves it when the code in each
-of those parameters does, where exactly one of them runs. And a @constructor sets every field that
-has no initial value before it uses the object for anything else.
+There are three. The target has code for every function that the declaration calls and that
+only the target can supply. A function that returns a value returns one on every path: a core
+feature with @ends always leaves the function, and one with @ends(parameters) leaves it when the
+code in each of those parameters does, where exactly one of them runs. And a @constructor sets
+every field that has no initial value before it uses the object for anything else.
 """
 
 from __future__ import annotations
@@ -15,6 +16,11 @@ from .types import Checker
 
 
 def check(checker: Checker, declaration: Core) -> None:
+    for node in every(declaration):
+        for value in node.values:
+            if isinstance(value, dict) and "names" in value and not checker.language.target.supplied(value):
+                raise CheckError(node.word, "E0124", f"{checker.language.target.name} has no code for "
+                                                     f"'{value['name']}', which only the target can supply")
     function = with_body(declaration)
     if function is None:
         return

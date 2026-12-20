@@ -15,8 +15,10 @@
 //! A language's files declare one `language`, its `kind`s and `type`s, and its features. A target's
 //! file declares the `target`, and then a template for each of the language's types and core
 //! features: `type name;` and `core name;` in a target's file each carry the target's code for that
-//! type or core feature. A package's package.btrd declares its `package`, and then a `dependency`
-//! for each package it uses. This file declares every `annotation` and the built-in `kind`s.
+//! type or core feature, and `native Module.name;` carries it for a function that a package
+//! declares with no code of its own: see @native. A package's package.btrd declares its `package`,
+//! and then a `dependency` for each package it uses. This file declares every `annotation` and the
+//! built-in `kind`s.
 //!
 //! A language named `btrc` is written in files that end in `.btrc`.
 //!
@@ -24,7 +26,8 @@
 //! syntax. Where the pattern has the name of one of the feature's parameters, a program writes
 //! that parameter; `parameter ...` is any number of them in a row, and `parameter, ...` any number
 //! separated by that symbol. Every other word or symbol in the pattern is a keyword or a symbol of
-//! the language: it must appear as written, and no name in a program can be a keyword. A program
+//! the language: it must appear as written, and no name in a program can be a keyword. `@` and a
+//! word are one symbol, as `@native` is, so the word stays free for names. A program
 //! can leave out a part of the pattern that is between `[[` and `]]`, as it can the type parameters
 //! in `name[[<typeParameters, ...>]](parameters, ...)`. The feature then has none of the
 //! parameters in that part, and a parameter there that doesn't repeat is one or none. Each of
@@ -80,6 +83,22 @@ annotation words;
 /// of it, with no `import`. What a module declares itself or imports by name comes first.
 @on(package)
 annotation prelude;
+
+/// On a package: its modules can declare functions that the target supplies, and name the types
+/// that only such a package can name.
+///
+/// On a feature: the function it declares is one that the target supplies. It has no code in the
+/// program, so the feature has no @body. The target's file has a template for the function,
+/// `native Module.name;`, under the function's name with its module's before it, and with its
+/// type's between the two if it is a member. A call of the function is written with that
+/// template, where {parameter} is the argument for one of the function's parameters and {T} the
+/// type of one of its type parameters. What the call is has a reference of its own, as what any
+/// call is has, so a template that reads an object retains it. A target with no template for
+/// the function refuses a program that calls it.
+///
+/// On a type: only a module of a package with @native can name the type.
+@on(package, feature, type)
+annotation native;
 
 /// The folder of a package that this one depends on, from this one's folder. A module can import
 /// the modules of its own package and of the packages that its package depends on, and no others.

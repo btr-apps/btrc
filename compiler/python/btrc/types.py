@@ -126,6 +126,10 @@ class Checker(Flow):
         if child[0] == PARAMETER:
             return expansion.arguments[child[1]].text
         qualified = self.table.type_names.get(child[2], child[2])
+        found = self.types.generic.get(qualified) or dict.get(self.types, qualified)
+        if found is not None and found.native and not self.table.native:
+            raise CheckError(Word(qualified, child[1], expansion), "E0123",
+                             f"only a package that says @native can name '{qualified}'")
         if qualified not in self.types.generic:
             self.named(Word(qualified, child[1], expansion))
         return qualified
@@ -388,6 +392,9 @@ class Checker(Flow):
         on it, expands a shorthand, declares what a core feature declares, and checks the code in
         its parameters, in the pattern's order."""
         feature, types, core.loose = core.feature, self.types, None
+        if feature.annotation("native") is not None and not self.table.native:
+            raise CheckError(core.word, "E0123", f"only a package that says @native can declare a function with "
+                                                 f"'{feature.label}'")
         if feature.annotation("leaves") is not None and not self.loops:
             raise CheckError(core.word, "E0117", f"'{feature.label}' is only for the body of a loop")
         if core.converted:

@@ -1,0 +1,20 @@
+//! Storage: the one owner of heap memory.
+
+import Library.Core.Memory;
+
+/// `capacity` slots, of which the first `count` hold values.
+class Storage<T> {
+	Address<T> start;
+	i64 capacity;
+	i64 count = 0;
+
+	Storage(i64 capacity) {
+		self.start = Memory.allocateZeroed<T>(capacity);
+		self.capacity = capacity;
+	}
+
+	~Storage() {
+		Memory.destroy(self.start, self.count);
+		Memory.free(self.start);
+	}
+}

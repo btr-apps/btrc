@@ -1,0 +1,29 @@
+//! Memory: the functions that reach memory by its address. Only this package can call them:
+//! every other package reaches memory through its classes.
+
+/// Memory by its address. The target supplies each of these.
+class Memory {
+	/// Zeroed memory for `count` values. The program stops when the system has none left.
+	@native static Address<T> allocateZeroed<T>(i64 count);
+
+	/// Gives memory back. Nothing may use it after this.
+	@native static void free<T>(Address<T> start);
+
+	/// The value in a slot.
+	@native static T read<T>(Address<T> start, i64 index);
+
+	/// Puts a value in an empty slot: nothing is released.
+	@native static void initialize<T>(Address<T> start, i64 index, T value);
+
+	/// Replaces the value in a full slot, and releases the object that the slot referred to.
+	@native static void write<T>(Address<T> start, i64 index, T value);
+
+	/// Ends the values in the first `count` slots.
+	@native static void destroy<T>(Address<T> start, i64 count);
+
+	/// The address `count` slots further on.
+	@native static Address<T> offset<T>(Address<T> start, i64 count);
+
+	/// Moves `count` values. The two regions may overlap.
+	@native static void move<T>(Address<T> to, Address<T> from, i64 count);
+}

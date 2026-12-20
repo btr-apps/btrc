@@ -1,0 +1,124 @@
+"""Functions that the target supplies: a package that says `@native` declares one with no code,
+and the target's file has the code that a call of it becomes.
+
+The Core package of tests/corpus stands in for the runtime package. Its `Vector<T>` keeps its
+values in memory that C supplies, through the functions of its `Memory` module. The Gallery
+package depends on it.
+
+From the repository root:
+    nix develop -c python3 -B -m unittest discover -s tests
+"""
+
+import unittest
+
+from test_build import Workspace
+from test_language import Case
+
+CORE = "@prelude @native\npackage Library.Core;\n"
+CLOCK = ("public @native i64 ticks();\n\npublic @native i64 sum(i64 a, i64 b);\n\n"
+         "public class Clock {\n\tpublic @native static i64 now();\n}\n")
+SUM = '\n@emit("{a} + {b}")\nnative Library.Core.Clock.sum;\n'
+NOTE = ("class Note {\n\tpublic i64 pitch;\n\n\tpublic Note(i64 pitch) {\n\t\tself.pitch = pitch;\n\t}\n\n"
+        "\t~Note() {\n\t\tConsole.print(0 - self.pitch);\n\t}\n}\n\n")
+NO_CODE = "error E0124: c has no code for '{}', which only the target can supply"
+
+
+class Native(Case):
+    def gallery(self, *lines: str, before: str = "", target: str = "", **core: str) -> Workspace:
+        """A Gallery program whose runtime package has these modules too, and whose own copy of
+        the C target has `target` added."""
+        workspace = self.workspace("Gallery")
+        if target:
+            with (workspace.own_language() / "c.btrd").open("a") as file:
+                file.write(target)
+        workspace.add("Core", CORE, **core)
+        workspace.main(*lines, before=before)
+        return workspace
+
+    def test_a_call_is_written_with_the_targets_code_for_the_function(self):
+        workspace = self.prints(["20", "368"], "Vector<i64> numbers = Vector<i64>(0);",
+                                "for (i64 i = 0; i < 20; i += 1) {", "\tnumbers.push(i * i);", "}", "numbers.set(3, 7);",
+                                "Console.print(numbers.length());", "Console.print(numbers.get(3) + numbers.get(19));",
+                                before="", corpus="Gallery")
+        # A call is the function's template: a slot is the argument for one of the function's
+        # parameters, or the type for one of its type parameters.
+        vector = workspace.c("Library.Core.Vector", instances=True)
+        self.assertIn("\treturn self->storage->start[index];\n", vector)
+        self.assertIn("\tmemmove(larger->start, self->storage->start, (size_t)self->storage->count * sizeof(int64_t));\n",
+                      vector)
+        # A template can put a helper function in the file, and name the headers it needs.
+        storage = workspace.c("Library.Core.Storage", instances=True)
+        self.assertIn("#include <stdlib.h>\n", storage)
+        self.assertIn("static inline void *btrc__allocate(int64_t slots, size_t size) {\n", storage)
+        self.assertIn("btrc__allocate(capacity, sizeof(int64_t))", storage)
+        # The function has no code of its own, and no declaration.
+        self.assertNotIn("allocateZeroed", storage + vector + workspace.c("Library.Core.Memory"))
+
+    def test_a_template_for_some_types_keeps_the_references_of_objects(self):
+        workspace = self.prints(["6", "-3", "-2", "101", "-1"], "Vector<Note> notes = Vector<Note>(1);",
+                                "notes.push(Note(1));", "notes.push(Note(2));", "Note first = notes.get(0);",
+                                "notes.set(0, Note(3));",
+                                "Console.print(first.pitch + notes.get(0).pitch + notes.get(1).pitch);",
+                                "notes = Vector<Note>(0);", "Console.print(100 + first.pitch);", before=NOTE,
+                                corpus="Gallery")
+        # What a call is has a reference of its own, so the template that reads an object retains it.
+        vector = workspace.c("Library.Core.Vector", instances=True)
+        self.assertIn("\treturn Gallery__Program__Note__retain(self->storage->start[index]);\n", vector)
+        self.assertIn("Gallery__Program__Note__store(&self->storage->start[index], Gallery__Program__Note__retain(", vector)
+        # The helper that releases every object is written once for each type.
+        storage = workspace.c("Library.Core.Storage", instances=True)
+        self.assertEqual(storage.count("static inline void btrc__destroy__Gallery__Program__Note__release("), 1)
+
+    def test_a_target_with_no_code_for_a_function_refuses_the_program_that_calls_it(self):
+        later = "i64 later<T>(T n) {\n\treturn ticks();\n}\n\n"
+        for expected, before, lines in (
+                ("2:16: " + NO_CODE.format("ticks"), "", ["Console.print(ticks());"]),
+                ("2:16: " + NO_CODE.format("Clock.now"), "", ["Console.print(Clock.now());"]),
+                # In a generic function it is reported once, however many types the function is used with.
+                ("2:9: " + NO_CODE.format("ticks"), later, ["i32 a = 1;", "i64 b = 2;", "Console.print(later(a) + later(b));"])):
+            result = self.gallery(*lines, before=before, Clock=CLOCK).build()
+            self.assertIsNone(result.executable)
+            self.assertEqual(result.diagnostics, [f"Program.btrc:{expected}"])
+        # A function that nothing calls needs no code.
+        workspace = self.gallery("Console.print(sum(2, 3) * 2);", target=SUM, Clock=CLOCK)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["10"])
+        self.assertIn('(int64_t)((uint64_t)(2 + 3) * (uint64_t)2)', workspace.c("Gallery.Program"))
+
+    def test_a_template_names_the_functions_parameters(self):
+        added = len((self.workspace().language / "c.btrd").read_text().splitlines()) + 2
+        for target, expected in (
+                (SUM.replace("{b}", "{c}"), "'Library.Core.Clock.sum' has no parameter or type parameter 'c'"),
+                (SUM.replace("@emit", "@when(T, integer) @emit"),
+                 "@when names a type parameter of 'Library.Core.Clock.sum', then types and categories")):
+            result = self.gallery("Console.print(sum(2, 3));", target=target, Clock=CLOCK).build()
+            self.assertEqual(result.diagnostics, [f"error E0900: check Gallery.Program.main: c.btrd:{added}: {expected}"])
+        result = self.gallery("Console.print(sum(2, 3));", target=SUM + SUM, Clock=CLOCK).build()
+        self.assertEqual(result.diagnostics, [f"error E0003: c.btrd:{added + 3}: c already has a template for "
+                                              f"'Library.Core.Clock.sum'"])
+
+    def test_only_a_package_that_says_native_can_declare_one(self):
+        only = "error E0123: only a package that says @native can"
+        self.reports(f"Program.btrc:1:1: {only} declare a function with '@native'", "Console.print(true);",
+                     before="@native i64 ticks();\n\n", corpus="Gallery")
+        self.reports(f"Program.btrc:2:2: {only} name 'Address'", "Address<i64>? start = null;", before="", corpus="Gallery")
+        self.reports(f"Program.btrc:1:12: {only} name 'Address'", "Console.print(true);",
+                     before="void clear(Address<i64> start) {\n}\n\n", corpus="Gallery")
+        # The runtime package keeps its own to itself: what it doesn't export, no other package can call.
+        self.reports("Program.btrc:2:16: error E0101: unknown name 'Memory'", "Console.print(Memory.read(1, 2));",
+                     before="", corpus="Gallery")
+        # `@native` is one symbol, so it is no name that a program can't use, and no start of another word.
+        self.reports("Program.btrc:1:1: error E0001: nothing here starts with '@'", "Console.print(true);",
+                     before="@natives i64 ticks();\n\n", corpus="Gallery")
+        self.prints(["3"], "i64 native = 3;", "Console.print(native);", before="", corpus="Gallery")
+
+    def test_a_function_that_the_target_supplies_has_no_body(self):
+        workspace = self.gallery("Console.print(1 < 2);", Clock="public @native i64 ticks() {\n\treturn 1;\n}\n")
+        self.assertEqual(workspace.build().diagnostics, ["../Core/Clock.btrc:1:28: error E0001: expected ';', found '{'"])
+        workspace = self.gallery("Console.print(1 < 2);", Clock="public i64 ticks();\n")
+        self.assertEqual(workspace.build().diagnostics, ["../Core/Clock.btrc:1:19: error E0001: expected '{', found ';'"])
+
+
+if __name__ == "__main__":
+    unittest.main()

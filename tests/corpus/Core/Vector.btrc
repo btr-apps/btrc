@@ -1,0 +1,47 @@
+//! Vector: a list that grows at the end.
+
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
+
+/// A list that grows at the end. An index must be at least 0 and less than the length.
+public class Vector<T> {
+	Storage<T> storage;
+
+	/// An empty list with room for `capacity` values.
+	public Vector(i64 capacity) {
+		self.storage = Storage<T>(capacity);
+	}
+
+	/// How many values the list has.
+	public i64 length() {
+		return self.storage.count;
+	}
+
+	/// The value at an index.
+	public T get(i64 index) {
+		return Memory.read(self.storage.start, index);
+	}
+
+	/// Replaces the value at an index.
+	public void set(i64 index, T value) {
+		Memory.write(self.storage.start, index, value);
+	}
+
+	/// Adds a value at the end, and moves to larger storage when this one is full.
+	public void push(T value) {
+		if (self.storage.count == self.storage.capacity) {
+			self.grow();
+		}
+		Memory.initialize(self.storage.start, self.storage.count, value);
+		self.storage.count += 1;
+	}
+
+	private void grow() {
+		Storage<T> larger = Storage<T>(Math.max(8, self.storage.capacity * 2));
+		Memory.move(larger.start, self.storage.start, self.storage.count);
+		larger.count = self.storage.count;
+		self.storage.count = 0;
+		self.storage = larger;
+	}
+}

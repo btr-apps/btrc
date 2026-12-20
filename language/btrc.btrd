@@ -82,6 +82,11 @@ type void;
 @is(optional) @referenceCounted(T) @void(T) @flattens
 type Optional<T>;
 
+/// The address of a T in memory. Only a package that says `@native` can name it: every other
+/// package reaches memory through the classes of such a package.
+@is(address) @native
+type Address<T>;
+
 /// A type by its name.
 @core("name")
 Type<T> typeName<T>(TypeName<T> name);
@@ -110,6 +115,14 @@ Declaration import(Module module);
 @core("result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
 Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters, @body Statement body);
+
+/// A function that the target supplies. It has no body: the target's file has its code, under
+/// the function's name. Only a package that says `@native` can declare one.
+///
+///     @native i64 clock();
+@core("@native result name[[<typeParameters, ...>]](parameters, ...);") @native
+Declaration nativeFunction<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
+	Parameter parameters);
 
 /// One type parameter of a generic function or a generic class. Inside it the name is a type: any
 /// one type, or with a category any one type of that category.
@@ -182,6 +195,13 @@ Member method<O : object, R>(@self O self, Type<R> result, @declares Function<R>
 @core("static result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
 Member staticMethod<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters, @body Statement body);
+
+/// A function of the class itself that the target supplies.
+///
+///     @native static Address<T> allocateZeroed<T>(i64 count);
+@core("@native static result name[[<typeParameters, ...>]](parameters, ...);") @native
+Member nativeStaticMethod<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
+	Parameter parameters);
 
 // Statements.
 

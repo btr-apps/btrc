@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import code_generator, loader, lowering, rules, symbol_table
+from . import code_generator, loader, lowering, rules, symbol_table, templates
 from .lexer import NAME, LexError, lex, location
 from .parser import LEAF, Grammar, ParseError, Parser
 from .store import key
@@ -27,7 +27,7 @@ def language(job: dict) -> loader.Language:
         loaded = loader.load(Path(job["language"]))
         loaded.grammar = Grammar(loaded)
         lowering.prepare(loaded)
-        loaded.target = code_generator.target(loaded)
+        loaded.target = templates.load(loaded)
         loaded.default_constructor = symbol_table.default_constructor(loaded)
         loaded.mentioned = symbol_table.mentioned(loaded)
         _languages[known] = loaded

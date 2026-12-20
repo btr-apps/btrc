@@ -148,7 +148,8 @@ class Stages(Run):
     def package_rule(self, root: str):
         [files] = yield [("files", root)]
         declared = os.path.join(root, DECLARED)
-        result = {"name": None, "prelude": False, "uses": [], "modules": [], "files": files, "diagnostics": []}
+        result = {"name": None, "prelude": False, "native": False, "uses": [], "modules": [], "files": files,
+                  "diagnostics": []}
         if declared not in files:
             result["diagnostics"].append([self.display(declared), 0, 0, "E0004", f"a package needs a {DECLARED}"])
             return result
@@ -165,7 +166,7 @@ class Stages(Run):
         modules = [[path, ".".join([name, *os.path.splitext(os.path.relpath(path, root))[0].split(os.sep)])]
                    for path in files if path.endswith(self.suffix) and not path.startswith(inner)]
         uses = [[other, os.path.realpath(os.path.join(root, path)), where] for other, path, where in found["uses"]]
-        result.update(name=name, prelude=found["prelude"], modules=modules, uses=uses)
+        result.update(name=name, prelude=found["prelude"], native=found["native"], modules=modules, uses=uses)
         return result
 
     def declarations(self, path: str):
@@ -208,6 +209,8 @@ class Stages(Run):
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          "parameters": interface["parameters"], "result": interface["result"],
                          "object": interface["object"], "generics": interface["generics"]}
+            if "names" in interface:  # a function that the target supplies
+                signature["names"] = interface["names"]
             if not owner or interface["constructor"]:
                 if owner and each["access"] == "exported":  # a constructor is exported as far as its type is
                     signature["access"] = types.get(owner, {}).get("access", "")
@@ -303,11 +306,13 @@ class Stages(Run):
                "parameters": interface["parameters"],
                "result": interface.get("result"), "generics": interface["generics"], "types": list(types)}
         owner = declaration["owner"] and full(visible, declaration["owner"])
+        native = table["native"][table["owner"][path]]
         job = {**self.base, "module": module, "tree": declaration["tree"], "own": own, "owner": owner,
-               "functions": functions, "types": shapes, "type_names": type_names, "variables": variables}
+               "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
+               "native": native}
         output = yield Job("check", f"{module}.{label}" + (f"<{', '.join(types)}>" if types else ""), jobs.check, job,
                            key("check", self.identity, module, declaration["hash"], own, owner, functions, shapes,
-                               type_names, variables))
+                               type_names, variables, native))
         return json.loads(output)
 
     def forward(self, path: str, label: str, n: int, *types: str):

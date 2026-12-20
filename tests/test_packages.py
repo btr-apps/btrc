@@ -111,7 +111,8 @@ class Packages(Case):
                       workspace.c("Library.Core.Math", instances=True))
         # What a module declares itself, or imports by name, comes before the prelude's.
         own = "class Math {\n\tpublic static i64 max(i64 a, i64 b) {\n\t\treturn 7;\n\t}\n}\n\n"
-        workspace.add("Core", "@prelude\npackage Library.Core;\n", Numbers="public i64 twice(i64 n) {\n\treturn n * 2;\n}\n")
+        core = "@prelude @native\npackage Library.Core;\n"
+        workspace.add("Core", core, Numbers="public i64 twice(i64 n) {\n\treturn n * 2;\n}\n")
         workspace.add("Shapes", "package Shapes;\n", Math="public " + own.replace("7", "8"),
                       Numbers="public i64 twice(i64 n) {\n\treturn n * 3;\n}\n")
         for expected, before in ((["2", "4"], ""), (["7", "4"], own), (["8", "4"], "import Shapes.Math;\n\n"),
@@ -129,11 +130,10 @@ class Packages(Case):
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
         self.assertEqual(workspace.output(result), ["4"])
-        workspace.add("Core", "@prelude\npackage Library.Core;\n",
-                      Numbers="public i64 twice(i64 n) {\n\treturn Math.max(n, 0) * 2;\n}\n")
+        workspace.add("Core", core, Numbers="public i64 twice(i64 n) {\n\treturn Math.max(n, 0) * 2;\n}\n")
         workspace.main("Console.print(twice(2));")
         self.assertEqual(workspace.build().diagnostics, ["../Core/Numbers.btrc:2:9: error E0101: unknown name 'Math'"])
-        workspace.add("Core", "@prelude\npackage Library.Core;\n", Numbers=(
+        workspace.add("Core", core, Numbers=(
             "import Library.Core.Math;\n\npublic i64 twice(i64 n) {\n\treturn Math.max(n, 0) * 2;\n}\n"))
         result = workspace.build()
         self.assertEqual(result.diagnostics, [])
@@ -220,6 +220,7 @@ class Packages(Case):
                 ('@path("../Shapes")\npackage Gallery;\n',
                  "error E0004: package.btrd:1: @path goes on `dependency`, not on `package`"),
                 ("@prelude(1)\npackage Gallery;\n", "error E0004: package.btrd:1: @prelude takes 0 values, and this has 1"),
+                ("@native(1)\npackage Gallery;\n", "error E0004: package.btrd:1: @native takes 0 values, and this has 1"),
                 ('package Gallery;\n\n@path(3)\ndependency Shapes;\n',
                  "error E0004: package.btrd:3: the first value of @path is a string in quotes"),
                 ("package Gallery.;\n", "error E0004: package.btrd:1: expected a name, found ';'"),

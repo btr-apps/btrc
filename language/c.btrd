@@ -42,7 +42,7 @@
 @clarify("bitwise", "relational")
 @clarify("shift", "arithmetic")
 @clarify("relational", "relational")
-@file("// {module}, written by btrc. Don't edit.\n\n{includes:\n}\n\n{types:\n}\n\n{layouts:\n\n}\n\n{helpers:\n\n}\n\n{declarations:\n}\n\n{definitions:\n\n}\n",
+@file("// {module}, written by btrc. Don't edit.\n\n{includes:\n}\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
 	extension = "c")
 @header("#include <{name}>")
 target c;
@@ -99,14 +99,19 @@ type f64;
 type void;
 
 // An optional reference is the reference itself, and C's null pointer is the missing one. It is
-// retained and released as the reference is, and both do nothing to the missing one.
-@when(T, object) @emit("{T}")
+// retained and released as the reference is, and both do nothing to the missing one. An optional
+// address is the address itself, in the same way.
+@when(T, object, address) @emit("{T}")
 type Optional;
 
 // Any other optional is a struct of the value and whether it is there.
 @emit("{name}", layouts = "typedef struct {name} {{\n\t{T} value;\n\tbool present;\n}} {name};")
 @include("stdbool.h")
 type Optional;
+
+// An address is a pointer.
+@emit("{T} *")
+type Address;
 
 // Declarations.
 
@@ -115,6 +120,9 @@ core import;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}", declarations = "{result} {name}({parameters:, |void});")
 core function;
+
+@emit("")
+core nativeFunction;
 
 @emit("{declaration}")
 core public;
@@ -136,12 +144,14 @@ core constant;
 // Classes. An object is a struct on the heap that starts with its reference count. `types`,
 // `layouts` and `declarations` are what a class puts in those sections of a file; `type` is how the
 // class is written where a type goes; the rest allocate, retain, release and destroy its objects.
+// `keep` and `drop` are the functions that retain and release one.
 
 @emit("{name} *{name}__new(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\tmade->references__ = 1;\n\t{members.start:\n}\n\treturn made;\n}}\n\n{name} *{name}__retain({name} *object) {{\n\tif (object != NULL) {{\n\t\tobject->references__ = object->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release({name} *object) {{\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\t{members.ending:\n}\n\t{members.last:\n}\n\tfree(object);\n}}\n\n{name} *{name}__store({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{name}__release(old);\n\treturn object;\n}}",
 	types = "typedef struct {name} {name};",
 	layouts = "struct {name} {{\n\tint64_t references__;\n\t{members:\n}\n}};",
 	declarations = "{name} *{name}__new(void);\n{name} *{name}__retain({name} *object);\nvoid {name}__release({name} *object);\n{name} *{name}__store({name} **target, {name} *object);",
 	type = "{name} *", new = "{name}__new", destroy = "{name}__destroy", store = "{name}__store", drop = "{name}__release",
+	keep = "{name}__retain",
 	retain = "{name}__retain({value})", release = "{name}__release({value});",
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store(&temporary__{n}, NULL);")
@@ -185,6 +195,9 @@ core method;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}", declarations = "{result} {name}({parameters:, |void});")
 core staticMethod;
+
+@emit("")
+core nativeStaticMethod;
 
 // Statements.
 
@@ -267,7 +280,7 @@ core narrow;
 	helpers = "static inline {To} btrc__to__{To}(double value) {{\n\tif (value != value) {{\n\t\treturn 0;\n\t}}\n\tif (value <= (double){To.min}) {{\n\t\treturn {To.min};\n\t}}\n\tif (value >= (double){To.max}) {{\n\t\treturn {To.max};\n\t}}\n\treturn ({To})value;\n}}")
 core narrow;
 
-@when(T, object) @emit("NULL") @include("stddef.h")
+@when(T, object, address) @emit("NULL") @include("stddef.h")
 core missing;
 
 // Nothing, where a call that returns nothing isn't made.
@@ -277,13 +290,13 @@ core missing;
 @emit("({Optional<T>}){{ .present = false }}") @include("stdbool.h")
 core missing;
 
-@when(T, object, void) @emit("{value}")
+@when(T, object, address, void) @emit("{value}")
 core present;
 
 @emit("({Optional<T>}){{ .value = {value}, .present = true }}") @include("stdbool.h")
 core present;
 
-@when(T, object) @emit("{value}")
+@when(T, object, address) @emit("{value}")
 core unwrap;
 
 @emit("{value}.value")
@@ -408,7 +421,7 @@ core notEqual;
 @emit("{a} != {b}")
 core notEqualBool;
 
-@when(T, object) @emit("{value} != NULL") @include("stddef.h")
+@when(T, object, address) @emit("{value} != NULL") @include("stddef.h")
 core isPresent;
 
 @emit("{value}.present")
@@ -428,3 +441,54 @@ core assign;
 
 @emit("{left} = {value}")
 core assign;
+
+// The functions of the runtime package that C supplies: each is the C for one function that the
+// package declares with `@native`, under that function's name. A call is written as this C, so a
+// program that never calls one has none of it.
+
+// Memory for `count` values, with every bit zero. The program stops when there is none left, as
+// it does when there is none for a new object.
+@emit("btrc__allocate({count}, sizeof({T}))",
+	helpers = "static inline void *btrc__allocate(int64_t slots, size_t size) {{\n\tvoid *memory = calloc(slots > 0 ? (size_t)slots : 1, size);\n\tif (memory == NULL) {{\n\t\tabort();\n\t}}\n\treturn memory;\n}}")
+@include("stdint.h", "stdlib.h")
+native Library.Core.Memory.Memory.allocateZeroed;
+
+@emit("free({start})") @include("stdlib.h")
+native Library.Core.Memory.Memory.free;
+
+// What a call is has a reference of its own, so an object that is read is retained.
+@when(T, referenceCounted) @emit("{T.keep}({start}[{index}])")
+native Library.Core.Memory.Memory.read;
+
+@emit("{start}[{index}]")
+native Library.Core.Memory.Memory.read;
+
+// The slot is empty, so nothing is released. It gets a reference of its own.
+@when(T, referenceCounted) @emit("{start}[{index}] = {T.keep}({value})")
+native Library.Core.Memory.Memory.initialize;
+
+@emit("{start}[{index}] = {value}")
+native Library.Core.Memory.Memory.initialize;
+
+// The slot is full: the object that it referred to is released.
+@when(T, referenceCounted) @emit("{T.store}(&{start}[{index}], {T.keep}({value}))")
+native Library.Core.Memory.Memory.write;
+
+@emit("{start}[{index}] = {value}")
+native Library.Core.Memory.Memory.write;
+
+@when(T, referenceCounted)
+@emit("btrc__destroy__{T.drop}({start}, {count})",
+	helpers = "static inline void btrc__destroy__{T.drop}({T} *memory, int64_t slots) {{\n\tfor (int64_t slot = 0; slot < slots; slot = slot + 1) {{\n\t\t{T.drop}(memory[slot]);\n\t}}\n}}")
+@include("stdint.h")
+native Library.Core.Memory.Memory.destroy;
+
+@emit("((void){start}, (void){count})")
+native Library.Core.Memory.Memory.destroy;
+
+@emit("{start} + {count}")
+native Library.Core.Memory.Memory.offset;
+
+// The two may overlap.
+@emit("memmove({to}, {from}, (size_t){count} * sizeof({T}))") @include("string.h")
+native Library.Core.Memory.Memory.move;

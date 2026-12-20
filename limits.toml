@@ -35,6 +35,7 @@ files = ["language/c.btrd"]
 [native]             # no hand-written file of these kinds anywhere in the repo
 extensions = [".c", ".h", ".cc", ".cpp", ".hpp", ".m", ".mm", ".java", ".kt", ".swift", ".rs", ".go", ".js", ".ts",
     ".s", ".asm", ".wgsl", ".hlsl", ".glsl", ".metal", ".cu", ".sh"]
+supplied = 8         # functions that a package declares with @native, for the target to supply
 
 [rules]              # AGENTS.md is the one rules file: any of these would hide it from a harness or split it
 others = ["CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "GEMINI.md", ".agents/rules"]

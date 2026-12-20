@@ -51,7 +51,9 @@ def lex(source: str, symbols: tuple[str, ...]) -> Tokens:
     scanner = _scanners.get(symbols)
     if scanner is None:
         longest_first = sorted(symbols, key=lambda symbol: (-len(symbol), symbol))
-        alternatives = "|".join(re.escape(symbol) for symbol in longest_first)
+        # A symbol that ends in a letter, as `@native` does, is a whole word.
+        alternatives = "|".join(re.escape(symbol) + r"(?!\w)" * (symbol[-1].isalnum() or symbol[-1] == "_")
+                                for symbol in longest_first)
         scanner = re.compile(r'(\s+|//[^\n]*)|([A-Za-z_]\w*)|((?:' + NUMBERS + r')(?!\w))|("(?:[^"\\\n]|\\.)*")'
                              r"|('(?:[ -&(-\[\]-~]|\\[ -~])')|(" + alternatives + ")")
         _scanners[symbols] = scanner

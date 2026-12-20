@@ -17,7 +17,7 @@ from .lexer import ALONE
 from .reader import Annotation, Declaration, Feature, LanguageError, Reader, read
 
 META = Path(__file__).resolve().parents[2] / "meta.btrd"
-PATTERN = re.compile(r"[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+")
+PATTERN = re.compile(r"@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+")
 # A pattern's parts: (LITERAL, text), (ONE, parameter) and (SEVERAL, parameter, separator).
 LITERAL, ONE, SEVERAL = range(3)
 GROUP = ("[[", "]]")  # around the parts of a pattern that a program can leave out
@@ -43,6 +43,7 @@ class Type:
     shape: dict | None = None  # what the build knows of a type that a program declares: see symbol_table.UserType
     counted: str | None = None  # the type parameter that it is reference counted with: see @referenceCounted
     valueless: str | None = None  # the type parameter that it has no values with: see @void
+    native = False  # whether only a package with @native can name it
     flattens = False  # whether one of itself is itself: see @flattens
     category: str | None = None  # the first category it is in, which a message names it by
 
@@ -65,13 +66,13 @@ class Type:
 
 
 class TargetFile:
-    """What one target's file declares: the target itself, and the templates of each type and each
-    core feature. One with @when is for the types of a category; the one without is for the rest."""
+    """What one target's file declares: the target itself, and the templates of each type, of each
+    core feature and of each function that the target supplies, by the keyword that declares them.
+    One with @when is for the types of a category; the one without is for the rest."""
 
     def __init__(self) -> None:
         self.target: Declaration | None = None
-        self.types: dict[str, list[Declaration]] = {}
-        self.cores: dict[str, list[Declaration]] = {}
+        self.templates: dict[str, dict[str, list[Declaration]]] = {"type": {}, "core": {}, "native": {}}
 
 
 class Meta:
@@ -170,10 +171,9 @@ class Language:
 
     def declare(self, declaration: Declaration, target: str | None) -> None:
         keyword, name, where = declaration.keyword, declaration.name, declaration.where
-        if target is not None and keyword in ("type", "core"):  # in a target's file, these carry its templates
+        if target is not None and keyword in self.targets[target].templates:  # these carry the target's templates
             self.meta.check(declaration.annotations, "template")
-            templates = self.targets[target].types if keyword == "type" else self.targets[target].cores
-            others = templates.setdefault(name, [])
+            others = self.targets[target].templates[keyword].setdefault(name, [])
             if not declaration.all("when") and not all(each.all("when") for each in others):
                 raise LanguageError(f"{where}: {target} already has a template for '{name}'")
             others.append(declaration)
@@ -195,6 +195,7 @@ class Language:
             made = Type(name, frozenset(categories), *limits, *mantissa)
             made.category = categories[0] if categories else None
             made.generics, made.flattens = declaration.generics, bool(declaration.all("flattens"))
+            made.native = bool(declaration.all("native"))
             counted, void = (declaration.all(name) for name in ("referenceCounted", "void"))
             made.counted, made.valueless = (str(found[0].values[0]) if found and found[0].values else None
                                             for found in (counted, void))
@@ -267,6 +268,10 @@ class Language:
                                         f"{' or a type parameter' * (name == 'memberOf')}")
         if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
             raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
+        declares = [each.takes for each in feature.parameters if each.has("declares")]
+        if feature.annotation("native") and ("Function" not in declares or any(
+                each.has("body") for each in feature.parameters)):
+            raise LanguageError(f"{where}: a @native feature declares a function, and has no @body")
         access = [name for name in ACCESS if feature.annotation(name) is not None]
         if len(access) > 1 or (access and "code" not in [each.takes for each in feature.parameters]):
             raise LanguageError(f"{where}: a feature has one of @exported and @private, for what its code declares")
@@ -409,8 +414,9 @@ def load(directory: Path) -> Language:
 
 
 def package(source: str, file: str, meta: Meta) -> dict:
-    """What a package's package.btrd declares: the package's name, whether it is a prelude, and
-    each package it depends on as its name, its folder and where the file says so."""
+    """What a package's package.btrd declares: the package's name, whether it is a prelude,
+    whether it can declare what the target supplies, and each package it depends on as its name,
+    its folder and where the file says so."""
     declared = Reader(source, file).declarations()
     keywords = [each.keyword if isinstance(each, Declaration) else None for each in declared]
     if keywords != ["package", *["dependency"] * (len(declared) - 1)]:
@@ -419,6 +425,7 @@ def package(source: str, file: str, meta: Meta) -> dict:
     for each in declared:
         meta.check(each.annotations, each.keyword)
     return {"name": declared[0].name, "prelude": bool(declared[0].all("prelude")),
+            "native": bool(declared[0].all("native")),
             "uses": [[each.name, each.only("path").text(), each.where] for each in declared[1:]]}
 
 

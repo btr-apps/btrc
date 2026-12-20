@@ -17,6 +17,7 @@ feature. The compiler's phases read those files and know no language:
     flow_analysis.py   what a test tells about a variable in the code that runs after it
     lowering.py        replaces each use of a shorthand with its body, until only core features are left
     rules.py           the checks that need a whole function, such as: every path returns a value
+    templates.py       a target's file, read once: its operators, its reserved names and its templates
     code_generator.py  a checked declaration to the target's code, by filling the target's templates
 
     jobs.py            the two jobs that run those phases: parse one file, check one declaration

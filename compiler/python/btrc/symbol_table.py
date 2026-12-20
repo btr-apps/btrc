@@ -167,6 +167,7 @@ class SymbolTable:
         self.functions: dict[str, list[dict]] = job["functions"]  # each function name used here: its overloads
         self.own: dict | None = job["own"]  # the function this declaration declares, if it declares one
         self.module: str = job["module"]
+        self.native: bool = job["native"]  # whether its package can declare what the target supplies
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {name: Local(name, found["type"], True, True, found["module"])
@@ -238,23 +239,24 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
         TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
 
 
-def with_body(language: Language, node: list) -> list | None:
-    """The node with a @body that this node is, or wraps."""
+def by_itself(language: Language, node: list) -> list | None:
+    """The node with a @body, or with a new function, that this node is or wraps: a member of a
+    type that is checked by itself."""
     for parameter, child in children(language, node):
-        if parameter.has("body"):
+        if parameter.has("body") or (parameter.has("declares") and parameter.kind == "Function"):
             return node
     for parameter, child in children(language, node):
         for each in nodes(child):
-            found = each[0] == NODE and with_body(language, each)
+            found = each[0] == NODE and by_itself(language, each)
             if found:
                 return found
     return None
 
 
 def members(language: Language, node: list, owner: str | None, found: list) -> None:
-    """Moves the members that have a @body out of a type's declaration, so each is checked by
-    itself, and leaves a MEMBER node where each was. `found` gets each one with that node, which
-    the parse completes with the member's label and number."""
+    """Moves the members that have a @body or declare a function out of a type's declaration, so
+    each is checked by itself, and leaves a MEMBER node where each was. `found` gets each one with
+    that node, which the parse completes with the member's label and number."""
     parameters = children(language, node)
     declared = (child[2] for parameter, child in parameters
                 if parameter.has("declares") and parameter.kind == "TypeName")
@@ -265,7 +267,7 @@ def members(language: Language, node: list, owner: str | None, found: list) -> N
         inside = child[1] if child[0] == MANY else node[4]
         for index in range(len(inside)) if child[0] == MANY else [position]:
             each = inside[index]
-            member = owner is not None and each[0] == NODE and with_body(language, each)
+            member = owner is not None and each[0] == NODE and by_itself(language, each)
             if member:
                 inside[index] = [MEMBER, member[1], each[2]]
                 found.append((each, inside[index]))
@@ -316,6 +318,8 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
                      entry=found["entry"] or feature.annotation("entry") is not None)
     found["object"] = found["object"] or any(parameter.has("self") for parameter in feature.parameters)
     found["constructor"] = found["constructor"] or feature.annotation("constructor") is not None
+    if feature.annotation("native") is not None:  # the target's template names the function's parameters
+        found["names"] = []
     for parameter, child in parameters:
         if parameter.has("body"):
             continue
@@ -333,6 +337,7 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
             found["fields"].append([child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1]])
         elif parameter.has("declares"):
             found["parameters"].append(types.get(parameter.of, parameter.of))
+            found.get("names", []).append(child[2])
         for each in nodes(child):
             if each[0] == NODE:
                 interface(language, each, found, access)

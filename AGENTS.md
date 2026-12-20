@@ -24,7 +24,7 @@ type or feature, or has any of the target's code in it, it is data and belongs i
 | Cached | A job's result depends only on what it read, and its cache key is the content of exactly that: no paths, times or environment. An edit reruns only the jobs that read what changed. The same source gives the same bytes on any machine with any number of jobs. | `Incremental`, `Cache`, `Parallel` tests |
 | Fast | An edit costs the same however large the program is. The C compiler runs only for a module whose C changed. | `Scale` tests, `[speed]` |
 | Many targets | C is one target. The GPU targets come the same way: Metal, Vulkan, Direct3D 12, WebGPU, CUDA. A target is one file, and no other file has the target's code. The C is ISO C11 with no extensions, so gcc and MSVC take what clang takes. | `target_text`, `-pedantic-errors` |
-| No native code | No hand-written C, C++, Objective-C, Java, JavaScript or shader source, here or in the runtime and standard library, which are btrc. A program can't write the target's code. | `native`, `target_text` |
+| No native code | No hand-written C, C++, Objective-C, Java, JavaScript or shader source, here or in the runtime and standard library, which are btrc. A program can't write the target's code. What only the target can do is a function that the runtime package declares with `@native` and no code: the target's file has its code, and the number of them is a limit. | `native`, `target_text`, `supplied` |
 | Truthful | Nothing is accepted and then ignored or miscompiled. What the compiler can't handle is an error that says so. If btrcpy accepts a program, the C compiler accepts its C. | `Errors` tests |
 | Portable | The Python ports to btrc line for line: standard library only, no reflection. | `imports`, `reflection` |
 
@@ -47,8 +47,8 @@ Each phase is one file in `compiler/python/btrc/`.
 | Symbol table | symbol_table.py | What each name refers to. A declaration's interface and the names it uses from other declarations are found when its file is parsed, and the signatures of those names are part of its check's cache key. | what each feature declares, and the scopes it opens |
 | Types | types.py, inference.py, flow_analysis.py | Overload resolution and type inference: picks the feature or function that each use means, gives every expression a type, and puts an expression inside an implicit feature where its type converts to the one expected. Flow analysis follows what a test tells about a variable: where `next != null` is true, `next` is read as its value, until it is assigned. | parameter types, type parameters and their categories, the generic types, each number type's range, the implicit features, which features are tests and where each feature's code runs |
 | Lowering | lowering.py | Replaces each use of a shorthand with its body, until only core features are left. An expression that a body reads more than once is still evaluated once: it goes into a variable first. | shorthand bodies, the feature that keeps a value in a variable for a statement |
-| Rules | rules.py | The checks that need a whole function: every path returns a value, and a constructor sets every field that has no initial value. | annotations on core features |
-| Code generator | code_generator.py | A checked declaration to the target's code, by filling the target's templates. A core feature can have one template for some types and one for the rest. A generic type's template is filled once for each instance. It retains a reference-counted object where a feature keeps it, and releases it where its variable ends. | the target's file, which values a feature keeps, where a block or a loop ends |
+| Rules | rules.py | The checks that need a whole function: every path returns a value, a constructor sets every field that has no initial value, and the target has code for every function it is asked to supply. | annotations on core features |
+| Code generator | templates.py, code_generator.py | A checked declaration to the target's code, by filling the target's templates, which templates.py reads once. A core feature can have one template for some types and one for the rest. A generic type's template is filled once for each instance. A call of a function that the target supplies is filled from that function's template. It retains a reference-counted object where a feature keeps it, and releases it where its variable ends. | the target's file, which values a feature keeps, where a block or a loop ends |
 | Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a content-addressed cache, one scheduler, and the C compiler and linker. jobs.py and stages.py run the phases on it as jobs and queries. | nothing |
 
 The language is two files. `language/btrc.btrd` declares btrc: its kinds of code, its types and
@@ -66,6 +66,13 @@ from the packages its package depends on. A folder inside a package with a packa
 own is another package. A build reads the package's modules and the modules those import.
 A package with `@prelude`, as `tests/corpus/Core` has, needs no `import`: every module of a
 package that depends on it has imported all of its modules.
+
+That package stands in for the runtime package until the standard library is written. It says
+`@native` too, so its modules can declare a function with no code, for the target to supply:
+`@native static T read<T>(Address<T> start, i64 index);`. The function's code is a `native`
+template in the target's file, under the function's full name: its module, its class, then its
+own name. A call is written with that template. Only such a package can name `Address<T>`. Every
+other package reaches memory through its classes.
 
 ## Changing things
 
@@ -105,6 +112,20 @@ package that depends on it has imported all of its modules.
 Only to move a special case into data, to fix something for every input, or for something the
 owner approved. Say what is needed without naming a btrc feature: "a pattern needs a part that a
 program can leave out", not "the parser needs generic classes". Never branch on a name.
+
+### Add a function that the target supplies
+
+Only for what btrc can't say: memory, the operating system, the hardware. Everything else in the
+runtime package is btrc.
+
+1. Declare it in a module of the runtime package with `@native`, no body and a doc comment. Leave
+   out `public`: the package's own classes call it, and programs use those.
+2. Add its code to the target's file as a `native` template with `@emit`, under the function's
+   full name. A slot is one of the function's parameters or type parameters. What a call is has
+   a reference of its own, so a template that reads an object retains it, as the one for `read`
+   does.
+3. `supplied` in `limits.toml` counts these functions. Raising it is the owner's call.
+4. Test it through the class that uses it, in `tests/test_native.py`.
 
 ### Add a target
 
@@ -148,7 +169,7 @@ feature, core feature, shorthand, pattern, parameter, kind, category, target, te
 overload, precedence, literal, implicit conversion, widening, narrowing, flow analysis;
 declaration, interface, job, cache, limit; constructor, method, field, reference counted, retain,
 release, generic function, generic class, generic type, type parameter, type argument, instance, optional, entry
-point. A test narrows a variable, and a program narrows a number when it writes `i32(count)`. If
+point, package, prelude, a function that the target supplies. A test narrows a variable, and a program narrows a number when it writes `i32(count)`. If
 something has a name in C, Swift or Go, use that name. Never coin a word, and that goes for the name of a function, a file or an
 annotation too. Explain with btrc code.
 

@@ -9,6 +9,7 @@ one found:
 import ast
 import collections
 import io
+import json
 import os
 import re
 import sys
@@ -20,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "compiler" / "python"))
 
-from btrc import loader, reader  # noqa: E402
+from btrc import jobs, loader, reader  # noqa: E402
 
 LIMITS = tomllib.loads((ROOT / "limits.toml").read_text())
 SIZE, PYTHON, WORDS, TARGET_TEXT = LIMITS["size"], LIMITS["python"], LIMITS["words"], LIMITS["target_text"]
@@ -61,6 +62,22 @@ def unused() -> list[str]:
             used |= {parameter.kind for parameter in parameters}
             used |= {each.name for owner in [declaration, *parameters] for each in owner.annotations}
     return sorted((set(meta.rules) | meta.kinds) - used)
+
+
+def supplied() -> tuple[list[str], list[str]]:
+    """The functions that a package of tests/corpus declares with @native, and each template of a
+    target's file that is for a function none of them declares."""
+    language, meta, declared = loader.load(LANGUAGE), loader.Meta(), []
+    for path in sorted(CORPUS.rglob("*.btrc")):
+        root = next(folder for folder in path.parents if (folder / "package.btrd").exists())
+        package = loader.package((root / "package.btrd").read_text(), "package.btrd", meta)["name"]
+        module = ".".join([package, *path.relative_to(root).with_suffix("").parts])
+        parsed = json.loads(jobs.parse({"source": path.read_text(), "language": str(LANGUAGE), "identity": ""}))
+        declared += [f"{module}.{each['label']}" for each in parsed.get("declarations", [])
+                     if "names" in each["interface"]]
+    extra = [f"{target} has code for {name}, which no package of tests/corpus declares"
+             for target, file in language.targets.items() for name in file.templates["native"] if name not in declared]
+    return declared, extra
 
 
 def check_python(path: Path, alone: set[str], anywhere: re.Pattern, read: set[str], found: dict[str, list[str]]) -> int:
@@ -117,7 +134,8 @@ def measured() -> dict[str, tuple[int, int, list[str]]]:
             found["target_text"] += [f"{name}:{number}: {line.strip()}" for number, line in enumerate(lines, 1)
                                      for _ in target_text.findall(line)]
     found["rules"] = [name for name in LIMITS["rules"]["others"] if (ROOT / name).exists()]
-    found["unused"] = unused()
+    natives, extra = supplied()
+    found["unused"] = unused() + extra
     quoted = " ".join(re.findall(r"`([^`\n]+)`", (ROOT / "AGENTS.md").read_text()))
     for name in re.findall(r"[\w./-]+", quoted):
         looks_like_a_path = ("/" in name or "." in name.strip(".")) and not name.startswith(("-", ".", "/"))
@@ -125,6 +143,7 @@ def measured() -> dict[str, tuple[int, int, list[str]]]:
             found["paths"].append(f"AGENTS.md names {name}, which doesn't exist")
     checks = {"lines": (sum(sizes.values()), SIZE["lines"], [f"{name}: {size}" for name, size in sizes.items()])}
     checks |= {f"file {name}": (size, SIZE["file"], []) for name, size in sizes.items()}
+    checks["supplied"] = (len(natives), LIMITS["native"]["supplied"], natives)
     counted = ("width", "packed", "words", "imports", "reflection", "target_text", "unused", "native", "source",
                "rules", "paths")
     checks |= {name: (len(found[name]), 0, found[name]) for name in counted}

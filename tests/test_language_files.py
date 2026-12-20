@@ -619,6 +619,39 @@ class LanguageFiles(Case):
         self.refused(f"btrc.btrd:{ADDED}: 'loud': {one}", '\n@core("loud a", precedence = 14) @exported\n'
                                                            'bool loud(bool a);\n')
 
+    SUPPLIED = ('\n@core("supplied result name(parameters, ...);") @native\n'
+                "Declaration supplied<R>(Type<R> result, @declares Function<R> name, Parameter parameters);\n"
+                "\n/// A place in a file.\n@is(address) @native\ntype Place<T>;\n",
+                '\n@emit("")\ncore supplied;\n\n@emit("{T} *")\ntype Place;\n'
+                '\n@emit("{n} * 2")\nnative Hello.Program.twice;\n')
+
+    def test_a_feature_can_declare_a_function_that_the_target_supplies(self):
+        workspace = self.language(*self.SUPPLIED)
+        workspace.write("package.btrd", "@native\npackage Hello;\n")
+        workspace.main("Place<i64>? place = null;", "Console.print(twice(4) + 1);", "Console.print(place == null);",
+                       before="supplied i64 twice(i64 n);\n\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["9", "true"])
+        # A call is the target's template for the function, and the function itself is no code.
+        self.assertIn("(int64_t)((uint64_t)(4 * 2) + (uint64_t)1)", workspace.c("Hello.Program"))
+        self.assertNotIn("twice", workspace.c("Hello.Program"))
+        # Only a package that says `@native` can declare one, or name a type that is for such packages.
+        only = "error E0123: only a package that says @native can"
+        workspace.write("package.btrd", "package Hello;\n")
+        self.assertEqual(workspace.build().diagnostics, [
+            f"Program.btrc:1:1: {only} declare a function with 'supplied'", f"Program.btrc:4:2: {only} name 'Place'"])
+        one = "a @native feature declares a function, and has no @body"
+        self.refused(f"btrc.btrd:{ADDED}: 'supplied': {one}", '\n@core("supplied result name() body") @native\n'
+                     "Declaration supplied<R>(Type<R> result, @declares Function<R> name, @body Block body);\n")
+        self.refused(f"btrc.btrd:{ADDED}: 'supplied': {one}", '\n@core("supplied a;") @native\nStatement supplied(bool a);\n')
+        self.refused(f"btrc.btrd:{ADDED}: @native takes 0 values, and this has 1",
+                     '\n@core("supplied a;") @native(1)\nStatement supplied(bool a);\n')
+        self.refused(f"btrc.btrd:{ADDED + 1}: @native goes on `package` or `feature` or `type`, not on `value`",
+                     '\n@core("supplied a;")\nStatement supplied(@native bool a);\n')
+        self.refused(f"c.btrd:{ADDED_C}: @native goes on `package` or `feature` or `type`, not on `template`",
+                     target='\n@native @emit("{n} * 2")\nnative Hello.Program.twice;\n')
+
     def test_a_wrong_feature_is_refused(self):
         self.refused(f"btrc.btrd:{ADDED}: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
         self.refused(f"btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the object of a "
