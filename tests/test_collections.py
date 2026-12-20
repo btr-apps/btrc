@@ -86,6 +86,104 @@ class Collections(Case):
         self.reports("Program.btrc:4:11: error E0133: 'Vector' is needed here, and no prelude of this package "
                      "declares it", "var xs = [i64(1)];")
 
+    def test_for_in_iterates_vectors_custom_iterables_and_generics(self):
+        before = (
+            "class Range implements IIterable<i64> {\n"
+            "\tpublic i64 start;\n"
+            "\tpublic i64 count;\n\n"
+            "\tpublic Range(i64 start, i64 count) {\n"
+            "\t\tself.start = start;\n"
+            "\t\tself.count = count;\n"
+            "\t}\n\n"
+            "\tpublic i64 length() {\n"
+            "\t\treturn self.count;\n"
+            "\t}\n\n"
+            "\tpublic i64 get(i64 index) {\n"
+            "\t\treturn self.start + index;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 countAll<T>(IIterable<T> items) {\n"
+            "\ti64 seen = 0;\n"
+            "\tfor item in items {\n"
+            "\t\tseen += 1;\n"
+            "\t}\n"
+            "\treturn seen;\n"
+            "}\n\n"
+        )
+        # Iterates over Vector<T>, inline literals, empty vectors, custom IIterable<T>, nested loops,
+        # generic functions, and keeps its internal variables (`source`, `index`) hygienic.
+        self.prints(
+            ["kick", "snare", "60", "13", "0", "3", "2", "99", "88"],
+            "i64 source = 99;",
+            "i64 index = 88;",
+            'for name in ["kick", "snare"] {',
+            "\tConsole.print(name);",
+            "}",
+            "i64 total = 0;",
+            "for n in [i64(10), 20, 30] {",
+            "\ttotal += n;",
+            "}",
+            "Console.print(total);",
+            "i64 rangeSum = 0;",
+            "for n in Range(3, 4) {",
+            "\tif (n == 5) {",
+            "\t\tcontinue;",
+            "\t}",
+            "\trangeSum += n;",
+            "}",
+            "Console.print(rangeSum);",
+            "Vector<i64> none = [];",
+            "i64 emptyCount = 0;",
+            "for x in none {",
+            "\temptyCount += 1;",
+            "}",
+            "Console.print(emptyCount);",
+            "Console.print(countAll([i64(1), 2, 3]));",
+            "i64 nested = 0;",
+            "for row in [[i64(1)], [i64(2), 3]] {",
+            "\tfor cell in row {",
+            "\t\tif (cell == 3) {",
+            "\t\t\tbreak;",
+            "\t\t}",
+            "\t\tnested += 1;",
+            "\t}",
+            "}",
+            "Console.print(nested);",
+            "Console.print(source);",
+            "Console.print(index);",
+            before=before, corpus="Gallery")
+
+    def test_for_in_releases_objects_on_continue_break_and_return(self):
+        before = NOTE + (
+            "i64 findPitch(Vector<Note> notes, i64 wanted) {\n"
+            "\tfor note in notes {\n"
+            "\t\tif (note.pitch == wanted) {\n"
+            "\t\t\treturn note.pitch;\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\treturn 0;\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["2", "10", "-1", "-2", "-3"],
+            "var notes = [Note(1), Note(2), Note(3)];",
+            "Console.print(findPitch(notes, 2));",
+            "Console.print(i64(10));",
+            before=before, corpus="Gallery")
+
+    def test_for_in_errors_and_narrowing_are_reported(self):
+        # Non-iterable value, optional iterable, missing prelude, and narrowing inside loop body.
+        self.reports("Program.btrc:3:11: error E0103: expected an object, found i64",
+                     "i64 n = 5;", "for x in n {", "\tConsole.print(x);", "}", before="", corpus="Gallery")
+        self.reports("Program.btrc:3:11: error E0119: this may have no value: check it with `!= null` first",
+                     "Vector<i64>? xs = null;", "for x in xs {", "\tConsole.print(x);", "}", before="",
+                     corpus="Gallery")
+        self.reports("Program.btrc:5:2: error E0133: 'IIterable' is needed here, and no prelude of this package "
+                     "declares it", "i64 n = 5;", "for x in n {", "}")
+        self.reports("Program.btrc:5:18: error E0119: this may have no value: check it with `!= null` first",
+                     "i64? a = 5;", "if (a != null) {", "\tfor x in [i64(1), 2] {", "\t\tConsole.print(a);",
+                     "\t\ta = null;", "\t}", "}", before="", corpus="Gallery")
+
 
 if __name__ == "__main__":
     unittest.main()

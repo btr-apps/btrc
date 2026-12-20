@@ -1,11 +1,12 @@
 //! Vector: a list that grows at the end.
 
+import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.Memory;
 import Library.Core.Storage;
 
 /// A list that grows at the end. An index must be at least 0 and less than the length.
-public class Vector<T> {
+public class Vector<T> implements IIterable<T> {
 	Storage<T> storage;
 
 	/// An empty list with room for `capacity` values.

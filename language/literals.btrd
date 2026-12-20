@@ -9,6 +9,10 @@ type string;
 @prelude(Library.Core.Vector.Vector)
 type Vector<T>;
 
+/// A sequence of values of type T, supplied by the prelude.
+@prelude(Library.Core.IIterable.IIterable)
+type IIterable<T>;
+
 /// The UTF-8 bytes of a string in static storage. Only a package with `@native` and the language's
 /// own shorthands can use it.
 @core("@bytes(text)")
@@ -32,4 +36,16 @@ Vector<T> vectorLiteral<T>(T items, @count(items) Number count) {
 	var vector = Vector<T>(count);
 	vector.push(items);
 	return vector;
+}
+
+/// Runs the body once for each item in an iterable, in order.
+@shorthand("for item in items body")
+Statement forIn<T>(@declares Variable<T> item, IIterable<T> items, Block body) {
+	{
+		var source = items;
+		for (i64 index = 0; index < source.length(); index += 1) {
+			T item = source.get(index);
+			body
+		}
+	}
 }

@@ -212,9 +212,9 @@ class Inference:
             except CheckError:
                 if self.own(core, wanted, value):
                     return
-                # A feature's own type parameter takes an expression's type as it is, so that its overloads differ.
-                if assigned or not set(given).isdisjoint(core.feature.generics) or not self.converts(
-                        core, wanted, type, value):
+                # A feature's own type parameter takes an expression's type as it is, except subtype inheritance.
+                if assigned or not self.converts(core, wanted, type, value,
+                                                 not set(given).isdisjoint(core.feature.generics)):
                     raise
             if not assigned and core.loose is not None:
                 core.loose += given
@@ -230,15 +230,16 @@ class Inference:
                 raise self.mismatch(value.word, type, value.type)
             raise Wider(name, value.type)
 
-    def converts(self, core: Core, wanted: str, type: str, value: Core) -> bool:
+    def converts(self, core: Core, wanted: str, type: str, value: Core, subtype_only: bool = False) -> bool:
         """Whether an @implicit feature makes the type that a function's parameter expects from
         this expression's, where a type parameter in the expected type has no type yet: a `T?`
         takes an `i64`, and a `Box<T>` takes an object of a type that inherits from a `Box<i64>`.
         The type parameter then takes its type from the expression."""
         saved = dict(core.types)
-        sources = [made.resolve(feature.parameters[0].kind)[1] for feature in self.language.implicit
-                   for made in [Core(feature, [None], value.word)]
-                   if self.binds(made, feature.result, type, value.word)]
+        sources = [] if subtype_only else [
+            made.resolve(feature.parameters[0].kind)[1] for feature in self.language.implicit
+            for made in [Core(feature, [None], value.word)]
+            if self.binds(made, feature.result, type, value.word)]
         for source, found in [*((each, value.type) for each in sources),
                               *((wanted, each.name) for each in self.types.inherited(value.type))]:
             if self.binds(core, source, found, value.word):
