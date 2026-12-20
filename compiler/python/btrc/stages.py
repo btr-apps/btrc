@@ -279,7 +279,8 @@ class Stages(Run):
 
     def used(self, path: str):
         """The instances of generic functions that a module's declarations use, and the instances
-        those use in turn: each as [module, label, n, types...]."""
+        those use in turn: each as [module, label, n, types...]. A generic function with an error
+        has no instances: its check for every type reports the error, once."""
         declarations, table = yield [("declarations", path), ("table",)]
         made = yield [("check", path, label, n) for label, n, _ in declarations]
         found: set[tuple] = set()
@@ -288,7 +289,9 @@ class Stages(Run):
             if not wanted:
                 return sorted(found)
             found |= wanted
-            made = yield [("check", table["names"][other], *rest) for other, *rest in sorted(wanted)]
+            once = yield [("check", table["names"][other], label, n) for other, label, n, *_ in sorted(wanted)]
+            made = yield [("check", table["names"][other], *rest) for (other, *rest), all_types
+                          in zip(sorted(wanted), once) if all_types and not all_types["diagnostics"]]
 
     def instances_used(self):
         """Every instance the program uses, by the module that declares its generic function."""
@@ -309,15 +312,17 @@ class Stages(Run):
         """The file of the instances of a module's generic functions. Each instance is generated
         once for the whole program."""
         module, mine = yield [("module", path), ("instances of", path)]
-        made = yield [("check", path, *rest) for rest in mine]
         once = yield [("check", path, label, n) for label, n, *_ in mine]
-        for (label, _, *types), each, all_types in zip(mine, made, once):
+        if not mine or any(each is None or each["diagnostics"] for each in once):
+            return None  # a generic function with an error has no instances
+        made = yield [("check", path, *rest) for rest in mine]
+        if None in made:
+            return None
+        for (label, _, *types), each in zip(mine, made):
             # The check for every type finds every error, so one that only an instance has is the compiler's.
-            if each and each["diagnostics"] and all_types and not all_types["diagnostics"]:
+            if each["diagnostics"]:
                 raise BuildError("E0900", f"{module}.{label}<{', '.join(types)}> has an error that its check for "
                                           f"every type didn't find: {each['diagnostics'][0][2]}")
-        if not made or None in made or any(each["diagnostics"] for each in made):
-            return None
         text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
         if text is not None:
             file = os.path.join(self.output, self.target.name, "instances", f"{module}.{self.target.extension}")

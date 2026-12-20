@@ -26,15 +26,6 @@ class KnownBugs(Case):
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
 
-    @unittest.expectedFailure  # the instance for i32 has no error of its own, so it is checked and compiled
-    def test_a_generic_function_with_an_error_has_no_instances(self):
-        workspace = Workspace(self)
-        workspace.main("i32 small = 3;", "Console.print(broken(small));",
-                       before="T broken<T : integer>(T a) {\n\ti32 b = a;\n\treturn a;\n}\n\n")
-        result = workspace.build()
-        self.assertEqual(result.diagnostics, ["Program.btrc:2:10: error E0103: expected i32, found T"])
-        self.assertEqual([step for step in result.ran() if "<" in step or "instances" in step], [])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -416,6 +416,15 @@ class Generics(Case):
                 self.reports(expected, *self.START, "Console.print(broken(small));", "Console.print(broken(big));",
                              **self.geometry(broken))
 
+    def test_a_generic_function_with_an_error_has_no_instances(self):
+        # The instance for i32 has no error of its own. It is neither checked nor compiled.
+        workspace = Workspace(self)
+        workspace.main("i32 small = 3;", "Console.print(broken(small));",
+                       before="T broken<T : integer>(T a) {\n\ti32 b = a;\n\treturn a;\n}\n\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, ["Program.btrc:2:10: error E0103: expected i32, found T"])
+        self.assertEqual([step for step in result.ran() if "<" in step or "instances" in step], [])
+
     def test_a_generic_function_cant_assign_a_parameter_that_can_be_an_object(self):
         # The caller owns the reference of a parameter. T can be a type whose values are objects.
         other = "T other<T : object>(T a, T b) {\n\ta = b;\n\treturn a;\n}\n\n"
