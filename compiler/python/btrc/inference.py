@@ -109,15 +109,24 @@ class Inference:
 
     def compatible(self, core: Core, deferred: list) -> None:
         """An expression with no type yet must be in the category of the type its parameter
-        expects, or in the category of a type that an @implicit feature makes that type from."""
+        expects, or in the category of a type that an @implicit feature makes that type from.
+        Otherwise the type parameter takes a type of the expression's category, if an expression
+        gave it the type it has and that type converts to this one: in `flag ? count : null` the
+        `null` makes an `i64?` of the two."""
         for wanted, value in deferred:
             (known, type), fine = core.resolve(wanted), True
             found = value.category if isinstance(value, Core) else None
             if known:
                 fine = (found is None or found in self.types[type].categories
                         or self.through(type, found, value.word) is not None)
-            elif type == core.pending:
-                narrower = self.narrower(core.category, found)
+                name = core.slot(wanted)
+                for generic in self.types.generic.values() if not fine and name in (core.loose or ()) else []:
+                    wider = f"{generic.name}<{type}>"
+                    if found in generic.categories and self.conversion(type, wider, value.word) is not None:
+                        raise Wider(name, wider)
+            elif type == core.pending:  # a type that an @implicit feature makes from another can hold both
+                wraps = [each for each in (core.category, found) if each in self.language.wraps]
+                narrower = self.narrower(core.category, found) or (wraps[0] if wraps else None)
                 fine, core.category = narrower is not None or found is None, narrower or core.category
             if not fine:
                 expected = self.language.spell(type) if known else a(core.category)

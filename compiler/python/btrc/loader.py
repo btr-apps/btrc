@@ -340,6 +340,9 @@ def load(directory: Path) -> Language:
     implicit = [feature for feature in language.features if feature.annotation("implicit") is not None]
     language.narrowed = [feature for feature in implicit if "narrowed" in feature.annotation("implicit").words()]
     language.implicit = [feature for feature in implicit if feature not in language.narrowed]
+    # The categories of the generic types that an @implicit feature makes from a value, as an optional is.
+    made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
+    language.wraps = {generic.category for generic in made if generic is not None}
     return language
 
 

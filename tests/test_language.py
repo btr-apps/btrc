@@ -701,6 +701,16 @@ class Optionals(Case):
                      "\tConsole.print(head.next.value);", "}", before=self.NODES)
         self.reports(f"Program.btrc:9:16: {self.NO_VARIABLE}", "Console.print(pick(true) + 1);", before=self.PICK)
 
+    def test_null_as_one_value_of_a_conditional_makes_it_an_optional(self):
+        self.prints(["true", "false", "true", "false"], "bool flag = true;", "i64 count = 3;",
+                    "i64? a = flag ? count : null;", "Console.print(a != null);", "var b = flag ? null : count;",
+                    "Console.print(b != null);", "i64? c = flag ? 3 : null;", "Console.print(c != null);",
+                    "c = flag ? null : 4;", "Console.print(c != null);")
+        self.reports("Program.btrc:5:15: error E0104: can't infer which type this is", "bool flag = true;",
+                     "var a = flag ? 3 : null;")
+        self.reports("Program.btrc:5:15: error E0103: expected i64, found an optional", "bool flag = true;",
+                     "i64 a = flag ? 3 : null;")
+
     def test_the_error_is_at_the_first_optional_that_has_to_be_checked(self):
         both = "i64 both(i64? a, i64 b) {\n\treturn b;\n}\n\n"
         self.reports(f"Program.btrc:15:24: {self.UNCHECKED}", "i64? a = pick(true);", "i64? b = pick(true);",
