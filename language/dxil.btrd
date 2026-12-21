@@ -47,20 +47,24 @@ target dxil;
 @emit("{declaration}") core public;
 @emit("{declaration}") core effectDeclaration;
 @emit("{declaration}") core producedDeclaration;
+@emit("") core gpuPublic;
 @emit("{declaration}") core inlineDeclaration;
 @emit("") core constant;
 
-@emit("{type}", paramBind = "(rec 19 {type} 0)") core parameter;
+@emit("{type}") core parameter;
+@emit("", paramBind = "(rec 19 {type} 0)") core gpuReadBufferParam;
+@emit("", paramBind = "(rec 19 {type} 0)") core gpuRwBufferParam;
+@emit("", paramBind = "(rec 19 {type} 0)") core gpuValueParam;
 
-@emit("(once ft_{name} 1 (def_sym %ft_{name} (rec 21 0 {result} {parameters: })))\n(sec 2 (def_sym %fn_{name} (rec 8 %ft_{name} 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{body:\n}\n\t(rec 10)\n))",
-	compute = "(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 2 64 1 1))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))",
-	vertex = "(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 1 ascii:\"vs_6_0\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))",
-	pixel = "(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 1 ascii:\"ps_6_0\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))")
+@emit("(once ft_{name} 1 (def_sym %ft_{name} (rec 21 0 {result} {parameters: })))\n(sec 2 (def_sym %fn_{name} (rec 8 %ft_{name} 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{body:\n}\n\t(rec 10)\n))")
 core function;
 
-@emit("{declaration.compute}") core gpuCompute;
-@emit("{declaration.vertex}") core gpuVertex;
-@emit("{declaration.pixel}") core gpuPixel;
+@emit("(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 2 64 1 1))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))")
+core gpuCompute;
+@emit("(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 1 ascii:\"vs_6_0\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))")
+core gpuVertex;
+@emit("(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 1 ascii:\"ps_6_0\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))")
+core gpuPixel;
 
 // Statements (`FUNCTION_BLOCK` records).
 

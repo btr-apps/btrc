@@ -291,23 +291,44 @@ T rwBufferGetI<T : gpuElement, I : integer>(ReadWriteBuffer<T> buffer, I index) 
 // Checked `@dsp` (realtime SIMD audio) and `@gpu(compute, vertex, pixel)` entry points and intrinsics.
 
 /// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, or GPU-only intrinsics.
-@core("@dsp") @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly)
+@core("@dsp") @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly, gpuEntry)
 Effect dspEffect();
 
-/// GPU compute shader entry point.
-@core("@gpu(compute) declaration") @contextual("compute")
-@forbids(throws, allocates, arena, blocks, gpuVertexOnly, gpuPixelOnly)
-Declaration gpuCompute(Declaration declaration);
+/// Optional `public` export marker on a `@gpu(...)` entry point.
+kind GpuExport;
 
-/// GPU vertex shader entry point.
-@core("@gpu(vertex) declaration") @contextual("vertex")
-@forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuPixelOnly)
-Declaration gpuVertex(Declaration declaration);
+@core("public")
+GpuExport gpuPublic();
 
-/// GPU pixel (fragment) shader entry point.
-@core("@gpu(pixel) declaration") @contextual("pixel")
-@forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly)
-Declaration gpuPixel(Declaration declaration);
+/// A GPU shader entry-point parameter (host-shareable value or storage buffer only: no heap objects or `bool`).
+kind GpuParameter;
+
+@core("type name")
+GpuParameter gpuReadBufferParam<E : gpuElement>(Type<ReadBuffer<E>> type, @declares Variable<ReadBuffer<E>> name);
+
+@core("type name")
+GpuParameter gpuRwBufferParam<E : gpuElement>(Type<ReadWriteBuffer<E>> type, @declares Variable<ReadWriteBuffer<E>> name);
+
+@core("type name")
+GpuParameter gpuValueParam<T : gpuElement>(Type<T> type, @declares Variable<T> name);
+
+/// GPU compute shader entry point (must return `void`; not callable from shader code).
+@core("@gpu(compute) [[exported]] result name(parameters, ...) { body ... }") @contextual("compute")
+@effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuVertexOnly, gpuPixelOnly, gpuEntry)
+Declaration gpuCompute(GpuExport exported, Type<void> result, @declares Function<void> name,
+	GpuParameter parameters, @body Statement body);
+
+/// GPU vertex shader entry point (must return `f32x4`; not callable from shader code).
+@core("@gpu(vertex) [[exported]] result name(parameters, ...) { body ... }") @contextual("vertex")
+@effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuPixelOnly, gpuEntry)
+Declaration gpuVertex(GpuExport exported, Type<Vec4<f32>> result, @declares Function<Vec4<f32>> name,
+	GpuParameter parameters, @body Statement body);
+
+/// GPU pixel (fragment) shader entry point (must return a color `f32` or vector; not callable from shader code).
+@core("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
+@effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
+Declaration gpuPixel<R : gpuColor>(GpuExport exported, Type<R> result, @declares Function<R> name,
+	GpuParameter parameters, @body Statement body);
 
 /// Global invocation ID inside a `@gpu(compute)` shader.
 @core("Gpu.globalId()") @contextual("Gpu", "globalId") @effect(gpuComputeOnly)

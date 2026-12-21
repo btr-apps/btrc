@@ -324,7 +324,8 @@ class Control:
 
     def emit_hoisted(self, core: Core, emit: Emit) -> tuple[str, int, str]:
         """Emits short-circuit expressions or loop headers using sub-frames when hoisting occurs."""
-        feature, slots = core.feature, {s.name: s for s in emit.template.slots}
+        feature = core.feature
+        slots = {s.name: s for s in (*emit.named["hoisted"].slots, *emit.template.slots)}
         if feature.kind == VALUE:
             c_name = feature.parameters[feature.order[feature.condition]].name
             texts, subs = {c_name: self.slot(core, slots[c_name])[0]}, {}
@@ -333,7 +334,7 @@ class Control:
                     self.statements.append(([], []))
                     texts[p.name] = self.slot(core, slots[p.name])[0]
                     subs[(p.name, "before")], subs[(p.name, "after")] = self.statements.pop()
-            if not any(subs.values()):
+            if not any(subs.values()) and emit.template.slots:
                 return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
             self.temporaries += 1
             void = core.type is None or self.types[core.type].void
@@ -356,7 +357,7 @@ class Control:
                 subs[(p.name, "before")], subs[(p.name, "after")] = self.statements.pop()
         loop_p = next(p for p in feature.parameters if p.has("loop"))
         texts[loop_p.name] = self.slot(core, slots[loop_p.name])[0]
-        if not any(subs.values()):
+        if not any(subs.values()) and emit.template.slots:
             return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
         self.temporaries += 1
         return self.fill(emit.named["hoisted"], subs=subs, n=str(self.temporaries), **texts), 0, ""

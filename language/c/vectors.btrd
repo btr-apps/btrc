@@ -730,6 +730,14 @@ core rwBufferGet;
 core dspEffect;
 
 @emit("")
+core gpuPublic;
+@emit("{type} {name}")
+core gpuReadBufferParam;
+@emit("{type} {name}")
+core gpuRwBufferParam;
+@emit("{type} {name}")
+core gpuValueParam;
+@emit("")
 core gpuCompute;
 @emit("")
 core gpuVertex;

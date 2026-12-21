@@ -68,32 +68,33 @@ helper vout;
 @emit("{declaration}") core public;
 @emit("{declaration}") core effectDeclaration;
 @emit("{declaration}") core producedDeclaration;
-@emit("{declaration}", declarations = "{declaration.inlineDeclarations}", helpers = "{declaration.inlineHelpers}")
+@emit("") core gpuPublic;
+@emit("", declarations = "{declaration.inlineDeclarations}", helpers = "{declaration.inlineHelpers}")
 core inlineDeclaration;
 @emit("", declarations = "constant {type} {name} = {value};")
 core constant;
 
-@when(T, readBuffer)
-@emit("{type} {name}", name = "{name}", implParam = "{type} {name}", gpuParam = "{type} {name} [[buffer({n})]]")
-core parameter;
-@when(T, rwBuffer)
-@emit("{type} {name}", name = "{name}", implParam = "{type} {name}", gpuParam = "{type} {name} [[buffer({n})]]")
-core parameter;
-@emit("{type} {name}", name = "{name}", implParam = "constant {type}& {name}", gpuParam = "constant {type}& {name} [[buffer({n})]]")
-core parameter;
+@emit("{type} {name}") core parameter;
+
+@emit("{type} {name}", name = "{name}", implParam = "const device {E}* {name}", gpuParam = "const device {E}* {name} [[buffer({n})]]")
+core gpuReadBufferParam;
+@emit("{type} {name}", name = "{name}", implParam = "device {E}* {name}", gpuParam = "device {E}* {name} [[buffer({n})]]")
+core gpuRwBufferParam;
+@emit("{type} {name}", name = "{name}", implParam = "constant {T}& {name}", gpuParam = "constant {T}& {name} [[buffer({n})]]")
+core gpuValueParam;
 
 @emit("static inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}",
 	declarations = "static inline {result} {name}({parameters:, });",
 	inlineDeclarations = "static inline {result} {name}({parameters:, });",
-	inlineHelpers = "static inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}",
-	compute = "kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }) {{\n\t{body:\n}\n}}",
-	vertex = "static inline {result} {name}_qimpl(uint btrc_qvid, uint btrc_qiid{parameters.implParam+:, }) {{\n\t{body:\n}\n}}\n\nvertex {helper.vout} {name}(uint btrc_qvid [[vertex_id]], uint btrc_qiid [[instance_id]]{parameters.gpuParam+:, }) {{\n\treturn {helper.vout}{{ {name}_qimpl(btrc_qvid, btrc_qiid{parameters.name+:, }) }};\n}}",
-	pixel = "fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\t{body:\n}\n}}")
+	inlineHelpers = "static inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}")
 core function;
 
-@emit("{declaration.compute}") core gpuCompute;
-@emit("{declaration.vertex}") core gpuVertex;
-@emit("{declaration.pixel}") core gpuPixel;
+@emit("kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }) {{\n\t{body:\n}\n}}")
+core gpuCompute;
+@emit("static inline {result} {name}_qimpl(uint btrc_qvid, uint btrc_qiid{parameters.implParam+:, }) {{\n\t{body:\n}\n}}\n\nvertex {helper.vout} {name}(uint btrc_qvid [[vertex_id]], uint btrc_qiid [[instance_id]]{parameters.gpuParam+:, }) {{\n\treturn {helper.vout}{{ {name}_qimpl(btrc_qvid, btrc_qiid{parameters.name+:, }) }};\n}}")
+core gpuVertex;
+@emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\t{body:\n}\n}}")
+core gpuPixel;
 
 // Statements.
 
@@ -105,9 +106,15 @@ core function;
 @emit("{block}") core nested;
 @emit("if ({condition}) {then}") core ifThen;
 @emit("if ({condition}) {then} else {otherwise}") core ifElse;
-@emit("while ({condition}) {body}") core whileLoop;
-@emit("do {body} while ({condition});") core doWhile;
-@emit("for (; {condition}; {step}) {body}") core forStep;
+@emit("while ({condition}) {body}",
+	hoisted = "for (;;) {{\n\t{condition.before:\n}\n\tbool loop_q{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop_q{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
+core whileLoop;
+@emit("do {body} while ({condition});",
+	hoisted = "for (bool first_q{n} = true; ; first_q{n} = false) {{\n\tif (!first_q{n}) {{\n\t\t{condition.before:\n}\n\t\tbool loop_q{n} = {condition};\n\t\t{condition.after:\n}\n\t\tif (!loop_q{n}) {{\n\t\t\tbreak;\n\t\t}}\n\t}}\n\t{body}\n}}")
+core doWhile;
+@emit("for (; {condition}; {step}) {body}",
+	hoisted = "for (bool first_q{n} = true; ; first_q{n} = false) {{\n\tif (!first_q{n}) {{\n\t\t{step.before:\n}\n\t\t{step};\n\t\t{step.after:\n}\n\t}}\n\t{condition.before:\n}\n\tbool loop_q{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop_q{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
+core forStep;
 @emit("break;") core break;
 @emit("continue;") core continue;
 @emit("return {value};") core returnValue;
@@ -156,9 +163,19 @@ core function;
 @emit("{a} == {b}") core equalBool;
 @emit("{a} != {b}") core notEqual;
 @emit("{a} != {b}") core notEqualBool;
-@emit("{a} && {b}") core and;
-@emit("{a} || {b}") core or;
-@emit("{condition} ? {then} : {otherwise}") core conditional;
+@emit("{a} && {b}",
+	hoisted = "bool cond_q{n} = false;\nif ({a}) {{\n\t{b.before:\n}\n\tcond_q{n} = {b};\n\t{b.after:\n}\n}}",
+	hoistRef = "cond_q{n}")
+core and;
+@emit("{a} || {b}",
+	hoisted = "bool cond_q{n} = true;\nif (!({a})) {{\n\t{b.before:\n}\n\tcond_q{n} = {b};\n\t{b.after:\n}\n}}",
+	hoistRef = "cond_q{n}")
+core or;
+@emit("{condition} ? {then} : {otherwise}",
+	hoisted = "{ret} cond_q{n};\nif ({condition}) {{\n\t{then.before:\n}\n\tcond_q{n} = {then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\tcond_q{n} = {otherwise};\n\t{otherwise.after:\n}\n}}",
+	hoistedVoid = "if ({condition}) {{\n\t{then.before:\n}\n\t{then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\t{otherwise};\n\t{otherwise.after:\n}\n}}",
+	hoistRef = "cond_q{n}", hoistEmpty = "(void)0")
+core conditional;
 @emit("{left} = {value}") core assign;
 
 // Native MSL vectors, matrices, swizzles, buffers, and stage intrinsics.
@@ -200,8 +217,12 @@ core function;
 @emit("all({a} == {b})") core vec2Eq;
 @emit("all({a} == {b})") core vec3Eq;
 @emit("all({a} == {b})") core vec4Eq;
-@emit("(all({a}[0] == {b}[0]) && all({a}[1] == {b}[1]) && all({a}[2] == {b}[2]))") core mat3Eq;
-@emit("(all({a}[0] == {b}[0]) && all({a}[1] == {b}[1]) && all({a}[2] == {b}[2]) && all({a}[3] == {b}[3]))") core mat4Eq;
+@emit("btrc_qeqm3_q{Mat3<T>}({a}, {b})",
+	helpers = "static inline bool btrc_qeqm3_q{Mat3<T>}({Mat3<T>} a_q, {Mat3<T>} b_q) {{ return all(a_q[0] == b_q[0]) && all(a_q[1] == b_q[1]) && all(a_q[2] == b_q[2]); }}")
+core mat3Eq;
+@emit("btrc_qeqm4_q{Mat4<T>}({a}, {b})",
+	helpers = "static inline bool btrc_qeqm4_q{Mat4<T>}({Mat4<T>} a_q, {Mat4<T>} b_q) {{ return all(a_q[0] == b_q[0]) && all(a_q[1] == b_q[1]) && all(a_q[2] == b_q[2]) && all(a_q[3] == b_q[3]); }}")
+core mat4Eq;
 
 @emit("dot({a}, {b})") core dot2;
 @emit("dot({a}, {b})") core dot3;

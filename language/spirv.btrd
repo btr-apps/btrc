@@ -119,49 +119,49 @@ helper iid;
 @emit("{declaration}") core public;
 @emit("{declaration}") core effectDeclaration;
 @emit("{declaration}") core producedDeclaration;
+@emit("") core gpuPublic;
 @emit("{declaration}") core inlineDeclaration;
 @emit("") core constant;
 
 @when(T, readBuffer)
-@emit("({type} %p_{name})",
-	paramType = "{type}",
-	paramInit = "(alias_sym %v_{name} %p_{name})",
+@emit("({type} %p_{name})", paramType = "{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
+core parameter;
+@when(T, rwBuffer)
+@emit("({type} %p_{name})", paramType = "{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
+core parameter;
+@emit("({type} %p_{name})", paramType = "{type}", paramInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) %p_{name})")
+core parameter;
+
+@emit("",
 	gpuBind = "(var_glb 8 59 {type} %g_{enclosing}_qb{n} 12)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}) (ins 71 %g_{enclosing}_qb{n} 24))",
 	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
-core parameter;
+core gpuReadBufferParam;
 
-@when(T, rwBuffer)
-@emit("({type} %p_{name})",
-	paramType = "{type}",
-	paramInit = "(alias_sym %v_{name} %p_{name})",
+@emit("",
 	gpuBind = "(var_glb 8 59 {type} %g_{enclosing}_qb{n} 12)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
 	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
-core parameter;
+core gpuRwBufferParam;
 
 @when(T, matrix)
-@emit("({type} %p_{name})",
-	paramType = "{type}",
-	paramInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) %p_{name})",
+@emit("",
 	gpuBind = "(once ubo_st_{enclosing}_qb{n} 6 (ins 30 %ubo_st_{enclosing}_qb{n} {type}))\n(once dec_ust_{enclosing}_qb{n} 5 (ins 71 %ubo_st_{enclosing}_qb{n} 2) (ins 72 %ubo_st_{enclosing}_qb{n} 0 35 0) (ins 72 %ubo_st_{enclosing}_qb{n} 0 5) (ins 72 %ubo_st_{enclosing}_qb{n} 0 7 16))\n(once ubo_pt_{enclosing}_qb{n} 6 (ins 32 %ubo_pt_{enclosing}_qb{n} 2 %ubo_st_{enclosing}_qb{n}))\n(var_glb 8 59 %ubo_pt_{enclosing}_qb{n} %g_{enclosing}_qb{n} 2)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
 	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (ld {type} (res 65 {T.ptrUni} %g_{enclosing}_qb{n} (kon 43 %t_i32 0))))")
-core parameter;
+core gpuValueParam;
 
-@emit("({type} %p_{name})",
-	paramType = "{type}",
-	paramInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) %p_{name})",
+@emit("",
 	gpuBind = "(once ubo_st_{enclosing}_qb{n} 6 (ins 30 %ubo_st_{enclosing}_qb{n} {type}))\n(once dec_ust_{enclosing}_qb{n} 5 (ins 71 %ubo_st_{enclosing}_qb{n} 2) (ins 72 %ubo_st_{enclosing}_qb{n} 0 35 0))\n(once ubo_pt_{enclosing}_qb{n} 6 (ins 32 %ubo_pt_{enclosing}_qb{n} 2 %ubo_st_{enclosing}_qb{n}))\n(var_glb 8 59 %ubo_pt_{enclosing}_qb{n} %g_{enclosing}_qb{n} 2)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
 	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (ld {type} (res 65 {T.ptrUni} %g_{enclosing}_qb{n} (kon 43 %t_i32 0))))")
-core parameter;
+core gpuValueParam;
 
-@emit("(once ft_{result}_{parameters.paramType:_} 6 (ins 33 %ft_{result}_{parameters.paramType:_} {result} {parameters.paramType: }))\n(proc 9 {result} %fn_{name} %ft_{result}_{parameters.paramType:_} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)",
-	compute = "{parameters.gpuBind:\n}\n(ent 3 15 5 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 17 64 1 1))\n(proc 9 %t_void %fn_{name} %ft_void ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)",
-	vertex = "{parameters.gpuBind:\n}\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_vpos 3)\n(once dec_vpos 5 (ins 71 %g_vpos 11 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 0 %fn_{name} zstr:\"{name}\")\n(proc 9 %t_void %fn_{name} %ft_void ()\n\t(st %g_vpos (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)",
-	pixel = "{parameters.gpuBind:\n}\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout 3)\n(once dec_fout 5 (ins 71 %g_fout 30 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_void ()\n\t(st %g_fout (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+@emit("(once ft_{result}_{parameters.paramType:_} 6 (ins 33 %ft_{result}_{parameters.paramType:_} {result} {parameters.paramType: }))\n(proc 9 {result} %fn_{name} %ft_{result}_{parameters.paramType:_} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
 core function;
 
-@emit("{declaration.compute}") core gpuCompute;
-@emit("{declaration.vertex}") core gpuVertex;
-@emit("{declaration.pixel}") core gpuPixel;
+@emit("{parameters.gpuBind:\n}\n(ent 3 15 5 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 17 64 1 1))\n(proc 9 %t_void %fn_{name} %ft_void ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)")
+core gpuCompute;
+@emit("{parameters.gpuBind:\n}\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_vpos 3)\n(once dec_vpos 5 (ins 71 %g_vpos 11 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 0 %fn_{name} zstr:\"{name}\")\n(proc 9 %t_void %fn_{name} %ft_void ()\n\t(st %g_vpos (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+core gpuVertex;
+@emit("{parameters.gpuBind:\n}\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_void ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+core gpuPixel;
 
 // Statements.
 

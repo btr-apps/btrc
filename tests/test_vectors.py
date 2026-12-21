@@ -166,9 +166,9 @@ class Vectors(Case):
         # Writing to a ReadBuffer fails with E0108.
         bad_ro = "@gpu(compute) void bad(ReadBuffer<f32> ro) {\n\tro[0] = 1.0;\n}\n\n"
         self.reports("Program.btrc:2:4: error E0108: '=' needs an expression that can be assigned to", "", before=bad_ro)
-        # @gpu on a class is rejected with E0122.
+        # @gpu on a class is rejected cleanly (entry-point syntax requires a return type).
         bad_cls = "@gpu(compute) class C {}\n\n"
-        self.reports("Program.btrc:1:1: error E0122: '@gpu' is for a function with a body", "", before=bad_cls)
+        self.reports("Program.btrc:1:15: error E0001: expected a type, found 'class'", "", before=bad_cls)
 
 
 if __name__ == "__main__":
