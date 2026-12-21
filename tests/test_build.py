@@ -155,7 +155,7 @@ class Incremental(unittest.TestCase):
         extra.write_text("public i32 one() {\n\treturn 1;\n}\n")
         self.rebuild()
         build = self.workspace.package / "build"
-        outputs = [build / "c" / "Hello.Extra.c", build / "objects" / "Hello.Extra.o"]
+        outputs = [build / "c" / "Hello.Extra.c", build / "objects" / "c" / "Hello.Extra.o"]
         self.assertTrue(all(path.exists() for path in outputs))
         extra.unlink()
         self.assertEqual(self.rebuild(), [])  # the program is the first build's again, and the cache has its link
@@ -209,7 +209,7 @@ class Incremental(unittest.TestCase):
         self.assertFalse(any("Hello.Program" in step.name for step in third.steps), third.steps)
         # Valid cross-module builds record zero `has private` edges in build/graph.
         import marshal
-        graph, _ = marshal.loads((self.workspace.package / "build" / "graph").read_bytes())
+        graph, _ = marshal.loads((self.workspace.package / "build" / "graph.c").read_bytes())
         self.assertFalse(any(node[0] == "has private" for node in graph))
         # Failing private lookups still trigger lazy `has private` checks and update cleanly when fixed.
         self.workspace.main("Console.print(Counter().helper());", before="import Hello.Counter;\n\n")
@@ -222,7 +222,7 @@ class Incremental(unittest.TestCase):
             "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.helper();\n\t}\n}\n")
         fifth = self.workspace.build()
         self.assertEqual((fifth.diagnostics, self.workspace.output(fifth)), ([], ["6"]))
-        graph, _ = marshal.loads((self.workspace.package / "build" / "graph").read_bytes())
+        graph, _ = marshal.loads((self.workspace.package / "build" / "graph.c").read_bytes())
         self.assertFalse(any(node[0] == "has private" for node in graph))
         # Missing member error (E0101) upgrades to E0115 if a matching private member is added later.
         self.workspace.main("Console.print(Counter().later());", before="import Hello.Counter;\n\n")

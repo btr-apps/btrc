@@ -146,23 +146,87 @@ class Program(Stages):
                                           f"every type didn't find: {each['diagnostics'][0][2]}")
         if target_errs:
             [parsed] = yield [("parse", path)]
-            source = self.read(path)
-            starts = lex(source, self.language.symbols).starts
-            dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
-            diags = []
-            for label, n, tok, code, msg in target_errs:
-                first, tbl = dmap.get((label, n), (0, None))
-                diags.append([self.display(path), *location(source, starts[first + (tbl[tok] if tbl else tok)]),
-                              code, msg])
-            return {"label": f"{module} instances", "path": None, "diagnostics": diags}
+            return {"label": f"{module} instances", "path": None,
+                    "diagnostics": self.format_diags(path, parsed, target_errs)}
         text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
         if text is None:
             return None
         file = os.path.join(self.output, self.target.name, "instances", f"{module}.{self.target.extension}")
-        data = encoder.encode(self.target, text) if self.target.format else text.encode()
+        data = self.encode_output(text)
         self.write(file, data)
         self.generated[file] = text
         return {"label": f"{module} instances", "path": file, "digest": digest(data)}
+
+    def encode_output(self, text: str) -> bytes:
+        if not self.target.format:
+            return text.encode()
+        try:
+            return encoder.encode(self.target, text)
+        except ValueError as err:
+            raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
+
+    def format_diags(self, path: str, parsed: dict, items: list[tuple]) -> list[list]:
+        source = self.read(path)
+        starts = lex(source, self.language.symbols).starts
+        dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
+        out = []
+        for label, n, tok, code, msg in items:
+            first, tbl = dmap.get((label, n), (0, None))
+            out.append([self.display(path), *location(source, starts[first + (tbl[tok] if tbl else tok)]), code, msg])
+        return out
+
+    def bundled(self, module: str, made: list[dict], seen: set[tuple]):
+        """Assembles a self-contained output for a non-linked target, bundling transitively used
+        external declarations and generic instances before the module's own definitions."""
+        [table] = yield [("table",)]
+        extra, order, visited = {}, [], set(seen)
+        wanted = {tuple(use) for each in made for use in each["uses"]} - visited
+        while wanted:
+            batch = sorted(wanted)
+            visited |= wanted
+            checks = yield [("check", table["names"][other], *rest) for other, *rest in batch]
+            diags: list[list] = []
+            nxt: set[tuple] = set()
+            for (other, *rest), each in zip(batch, checks):
+                if each is None:
+                    return None, []
+                if each["diagnostics"]:
+                    p = table["names"][other]
+                    [parsed] = yield [("parse", p)]
+                    diags += self.format_diags(p, parsed, [(rest[0], rest[1], *d) for d in each["diagnostics"]])
+                    continue
+                extra[(other, *rest)] = each
+                order.append((other, *rest))
+                nxt |= {tuple(use) for use in each["uses"]} - visited
+            if diags:
+                return None, diags
+            wanted = nxt
+        placed, done, active = [], set(), set()
+
+        def visit_dep(k: tuple) -> None:
+            if k in done or k in active or k not in extra:
+                return
+            active.add(k)
+            for use in extra[k]["uses"]:
+                visit_dep(tuple(use))
+            active.remove(k)
+            done.add(k)
+            placed.append(extra[k])
+
+        for k in order:
+            visit_dep(k)
+        all_made = [*placed, *made]
+        forward = [each["forward"] for each in all_made]
+        forward.sort(key=lambda each: each.get("inline", False))
+        both = [*all_made, *forward]
+        sections = {name: order_section([
+            *(item for each in both for item in each["needs"].get(name, [])),
+            *([[*each["layout"], each["sections"][name]] if each.get("layout") else each["sections"][name]
+               for each in forward if name in each["sections"]])])
+            for name in self.target.sections}
+        headers = sorted({header for each in both for header in each["includes"]})
+        definitions = [each["definition"] for each in all_made if each["definition"]]
+        return self.target.module(module, headers, sections, definitions), []
 
     def instance_objects(self, path: str):
         return (yield from self.compile(("instances", path), os.path.join("objects", "instances")))
@@ -212,11 +276,17 @@ class Program(Stages):
             return None
         if not any(each["definition"] for each in made):  # nothing to write: imports and generic functions only
             return None
-        text = yield from self.assembled(module, made, {(module, label, n) for label, n, _ in declarations})
+        own_keys = {(module, label, n) for label, n, _ in declarations}
+        if not self.compiles:
+            text, diags = yield from self.bundled(module, made, own_keys)
+            if diags:
+                return {"label": module, "path": None, "diagnostics": diags}
+        else:
+            text = yield from self.assembled(module, made, own_keys)
         if text is None:
             return None
         file = os.path.join(self.output, self.target.name, f"{module}.{self.target.extension}")
-        data = encoder.encode(self.target, text) if self.target.format else text.encode()
+        data = self.encode_output(text)
         self.write(file, data)
         self.generated[file] = text
         return {"label": module, "path": file, "digest": digest(data)}
@@ -229,11 +299,15 @@ class Program(Stages):
         turn. A module of another package that nothing imports is never read. The work on a module
         starts when it is found, so no module waits until the last one is."""
         [table] = yield [("table",)]
-        found, wanted = [], [path for path, index in table["owner"].items() if index == len(table["uses"]) - 1]
+        root_idx = len(table["uses"]) - 1
+        found, wanted = [], [path for path, index in table["owner"].items() if index == root_idx]
         while wanted:
             found += wanted
-            stage = "object" if self.compiles else "text"
-            yield Start(query for path in wanted for query in (("diagnostics", path), (stage, path)))
+            if self.compiles:
+                yield Start(query for path in wanted for query in (("diagnostics", path), ("object", path)))
+            else:
+                yield Start(query for path in wanted if table["owner"][path] == root_idx
+                            for query in (("diagnostics", path), ("text", path)))
             scopes = yield [("scope", path) for path in wanted]
             wanted = [other for other in dict.fromkeys(other for scope in scopes for other in scope["visible"])
                       if other not in found]
@@ -256,19 +330,20 @@ class Program(Stages):
 
     def effect_diagnostics(self):
         """Cross-module transitive effect violations (`E0136`). Zero cost when no declaration uses @forbids."""
-        [modules] = yield [("reachable",)]
-        parsed_all = yield [("parse", path) for path in modules]
+        table, modules = yield [("table",), ("reachable",)]
+        active = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
+        parsed_all = yield [("parse", path) for path in active]
         if not any(p and p.get("has_forbids") for p in parsed_all):
             return []
-        mods = yield [("module effects", path) for path in modules]
+        mods = yield [("module effects", path) for path in active]
         if not any(m and m["has_forbids"] for m in mods):
             return []
-        raw = effects.verify([(p, m["module"], m) for p, m in zip(modules, mods) if m and m["module"]],
+        raw = effects.verify([(p, m["module"], m) for p, m in zip(active, mods) if m and m["module"]],
                              self.language.error_effect)
         if not raw:
             return []
         by_path = {}
-        for p, parsed in zip(modules, parsed_all):
+        for p, parsed in zip(active, parsed_all):
             if any(item[0] == p for item in raw):
                 source = self.read(p)
                 starts = lex(source, self.language.symbols).starts
@@ -277,8 +352,8 @@ class Program(Stages):
         out = []
         for p, lbl, n, token, code, message in raw:
             source, starts, decls_map = by_path[p]
-            first, table = decls_map.get((lbl, n), (0, None))
-            offset = starts[first + (table[token] if table else token)]
+            first, tbl = decls_map.get((lbl, n), (0, None))
+            offset = starts[first + (tbl[token] if tbl else token)]
             out.append([self.display(p), *location(source, offset), code, message])
         return out
 
@@ -286,15 +361,16 @@ class Program(Stages):
         packages = yield [("package", root) for root in self.roots]
         table, modules = yield [("table",), ("reachable",)]
         if not self.compiles:
-            answers = yield [*(("diagnostics", path) for path in modules), *(("text", path) for path in modules),
-                             *(("instances", path) for path in modules), ("effect diagnostics",)]
-            n = len(modules)
-            diagnostics, texts, insts, eff_diags = answers[:n], answers[n:2 * n], answers[2 * n:3 * n], answers[-1]
-            inst_diags = [d for each in insts if each for d in each.get("diagnostics", ())]
-            extra_diags = eff_diags + inst_diags
+            active = [p for p in modules if table["owner"][p] == len(table["uses"]) - 1]
+            answers = yield [*(("diagnostics", path) for path in active), *(("text", path) for path in active),
+                             ("effect diagnostics",)]
+            n = len(active)
+            diagnostics, texts, eff_diags = answers[:n], answers[n:2 * n], answers[-1]
+            bundle_diags = [d for each in texts if each for d in each.get("diagnostics", ())]
+            extra_diags = eff_diags + bundle_diags
             if any(diagnostics) or extra_diags or any(package["diagnostics"] for package in [table, *packages]):
                 return {"executable": None, "outputs": [], "diagnostics": extra_diags}
-            outputs = [found["path"] for found in (*texts, *insts) if found and found.get("path")]
+            outputs = [found["path"] for found in texts if found and found.get("path")]
             return {"executable": None, "outputs": outputs, "diagnostics": []}
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
@@ -303,15 +379,17 @@ class Program(Stages):
                          *(("declarations", path) for path in modules), ("effect diagnostics",), ("compiler",)]
         diagnostics, objects = answers[:len(modules)], answers[len(modules):3 * len(modules)]
         listed, eff_diags, compiler = answers[3 * len(modules):-2], answers[-2], answers[-1]
+        inst_diags = [d for each in objects if each for d in each.get("diagnostics", ())]
+        extra_diags = eff_diags + inst_diags
         entries = [self.display(path) for path, declarations in zip(modules, listed)
                    if any(entry for _, _, entry in declarations)]
         if len(entries) > 1:
             return {"executable": None, "outputs": [], "diagnostics": [
                 ["", 0, 0, "E0113", f"a program has one {self.entry}, and this one has {len(entries)}: "
                                     f"{', '.join(entries)}"]]}
-        if (not entries or any(diagnostics) or eff_diags
+        if (not entries or any(diagnostics) or extra_diags
                 or any(package["diagnostics"] for package in [table, *packages])):
-            return {"executable": None, "outputs": [], "diagnostics": eff_diags}
+            return {"executable": None, "outputs": [], "diagnostics": extra_diags}
         executable = yield from self.link(packages[-1]["name"], [found for found in objects if found], compiler)
         return {"executable": executable, "outputs": [], "diagnostics": []}
 
@@ -320,7 +398,8 @@ class Program(Stages):
         # The toolchain is asked for here, where nothing waits on it, so its probe starts at once.
         top = [("table",), ("reachable",), *([("toolchain",)] if self.compiles else [])]
         table, modules, *_ = yield top
-        answers = yield [*(("diagnostics", path) for path in modules), ("program",)]
+        active = modules if self.compiles else [p for p in modules if table["owner"][p] == len(table["uses"]) - 1]
+        answers = yield [*(("diagnostics", path) for path in active), ("program",)]
         found = [diagnostic for package in packages for diagnostic in package["diagnostics"]] + table["diagnostics"]
         found += [diagnostic for each in answers[:-1] for diagnostic in each] + answers[-1]["diagnostics"]
         found.sort(key=lambda diagnostic: (diagnostic[0], diagnostic[1], diagnostic[2], diagnostic[3]))

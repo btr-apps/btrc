@@ -55,8 +55,21 @@ class Inputs:
         self.labels[META] = os.path.basename(META)
         self.suffixes: tuple = ()
         self.packages: list[tuple] = []
-        self.cc = executable_on_path("cc")
-        self.environment = {name: value for name, value in os.environ.items() if name.startswith(COMPILER_ENVIRONMENT)}
+        self._cc: str | None = None
+        self._cc_done = False
+        self._env: dict[str, str] | None = None
+
+    @property
+    def cc(self) -> str | None:
+        if not self._cc_done:
+            self._cc, self._cc_done = executable_on_path("cc"), True
+        return self._cc
+
+    @property
+    def environment(self) -> dict[str, str]:
+        if self._env is None:
+            self._env = {k: v for k, v in os.environ.items() if k.startswith(COMPILER_ENVIRONMENT)}
+        return self._env
 
     def find(self, suffixes: tuple | list, roots: tuple | list | None = None) -> None:
         """Lists each package's sources: its files that end in one of `suffixes`. `roots` are the
@@ -73,14 +86,15 @@ class Inputs:
 def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30, target: str = "") -> Result:
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
-    last = read_record(package, target)
+    resolved = target or read_default_target(package)
+    last = read_record(package, resolved) if resolved else None
     inputs = Inputs(package, language, target)
     # The extension of a package's source files comes from the language, which this module doesn't
     # read: the last build recorded it, and a build that has work to do reads it again.
     suffixes = last and last.get("suffixes")
     if suffixes:
         inputs.find(suffixes, last.get("roots"))
-        if last is not None and unchanged(last, inputs, store):
+        if last is not None and unchanged(last, inputs, store, resolved):
             steps = [Step(stage, name, False) for stage, name in last["steps"]]
             return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started,
                           outputs=last.get("outputs_list", ()))
@@ -88,12 +102,12 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
     return Program(package, store, jobs, inputs, keep_days * 86400, last).run(started)
 
 
-def unchanged(last: dict, inputs: Inputs, store: str) -> bool:
+def unchanged(last: dict, inputs: Inputs, store: str, target: str) -> bool:
     """Whether every file the last build read or wrote is as it left them. As in git's index, a file
     stamped no earlier than the record counts as changed, so an edit in the same clock tick as the
     last build is never missed."""
     compiles = last.get("compiles", True)
-    if (last.get("store") != store or last.get("target", "") != inputs.target
+    if (last.get("store") != store or last.get("target", "") != target
             or last.get("list") != inputs.files(compiles)
             or (compiles and last["environment"] != inputs.environment)):
         return False
@@ -108,6 +122,23 @@ def unchanged(last: dict, inputs: Inputs, store: str) -> bool:
                     or status.st_mtime_ns >= saved:
                 return False
     return True
+
+
+def read_default_target(package: str) -> str:
+    try:
+        with open(os.path.join(package, "build", "default-target"), "rb") as file:
+            return file.read().decode("ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def write_default_target(package: str, target: str) -> None:
+    path = os.path.join(package, "build", "default-target")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "wb") as file:
+        file.write(target.encode("ascii"))
+    os.replace(tmp, path)
 
 
 def record_path(package: str, target: str = "") -> str:

@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 from . import reader, toolchain
-from .build import ROOT, Inputs, Result, Step, write_record
+from .build import ROOT, Inputs, Result, Step, read_record, write_default_target, write_record
 from .queries import Engine, Peek
 from .scheduler import STAGES, Job, Pool
 from .store import Store, digest, key
@@ -67,6 +67,13 @@ class Run:
         try:
             self.identify()
             in_a_worker = self.setup()
+            self.target_name = self.target.name
+            self.base["target"] = self.target_name
+            if self.last is None or self.last.get("target") != self.target_name:
+                found = read_record(self.package, self.target_name)
+                self.last = found if found is not None and found.get("store") == str(self.store.root) else None
+                if self.last is not None:
+                    self.record = self.last
             self.compiles = bool(self.probe)
             if self.compiles:
                 if self.inputs.cc is None:
@@ -188,13 +195,16 @@ class Run:
             marshal.dump((self.engine.graph, self.engine.stale()), file)
         os.replace(graph + ".new", graph)
         write_record(self.package, {
-            "store": str(self.store.root), "identity": self.identity, "environment": self.inputs.environment,
+            "store": str(self.store.root), "identity": self.identity,
+            "environment": self.inputs.environment if self.compiles else {},
             "target": self.target_name, "compiles": self.compiles, "outputs_list": list(value.get("outputs", ())),
             "suffixes": list(self.inputs.suffixes), "roots": self.roots, "list": self.inputs.files(self.compiles),
             "inputs": self.stamps,
             "outputs": self.outputs, "saved": time.time_ns(),
             "steps": [(step.stage, step.name) for step in steps], "diagnostics": value["diagnostics"],
             "executable": value["executable"]}, self.target_name)
+        if not self.inputs.target:
+            write_default_target(self.package, self.target_name)
         live_key = f"{self.package}:{self.target_name}" if self.target_name else self.package
         self.store.save_live(live_key, graph)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
@@ -323,7 +333,11 @@ class Run:
 
     def compile(self, source: tuple, directory: str):
         made, compiler = yield [source, ("compiler",)]
-        if made is None or not made.get("path"):
+        if made is None:
+            return None
+        if made.get("diagnostics"):
+            return made
+        if not made.get("path"):
             return None
         # The object doesn't depend on how the compiler is run, which the probe checked, so a
         # compile doesn't wait for the probe: until it's done, the compiler runs through `cc`.
@@ -331,21 +345,21 @@ class Run:
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "path": made["path"],
                "cc": self.inputs.cc, "flags": self.flags, "command": tools and tools["compile"]}
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
-                           key("compile", self.identity, compiler, made["digest"]), process=True)
+                           key("compile", self.identity, self.target_name, compiler, self.flags, made["digest"]),
+                           process=True)
         # Objects live in the package's build directory, where no sweep of the store can reach them.
-        location = os.path.join(self.output, directory, f"{made['label'].split()[0]}.o")
+        location = os.path.join(self.output, directory, self.target_name, f"{made['label'].split()[0]}.o")
         self.write(location, output)
         return {"digest": digest(output), "path": location}
 
     def link(self, name: str, objects: list[dict], compiler: str):
-        """Links objects into the program `build/bin/<name>`. It has a folder of its own, since a
-        file system that ignores case would take a package named Objects for the objects folder."""
+        """Links objects into the program `build/bin/<target>/<name>`."""
         [tools] = yield Peek([("toolchain",)])
         paths, digests = [found["path"] for found in objects], [found["digest"] for found in objects]
         job = {"cc": self.inputs.cc, "objects": paths, "command": tools and tools["link"]}
-        output = yield Job("link", name, toolchain.link, job, key("link", self.identity, compiler, digests),
-                           process=True)
-        location = os.path.join(self.output, "bin", name)
+        output = yield Job("link", name, toolchain.link, job,
+                           key("link", self.identity, self.target_name, compiler, digests), process=True)
+        location = os.path.join(self.output, "bin", self.target_name, name)
         self.write(location, output, executable=True)
         return location
 
