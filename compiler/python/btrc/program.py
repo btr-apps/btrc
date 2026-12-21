@@ -26,6 +26,39 @@ from .stages import Stages
 from .store import digest
 
 
+def order_section(items: list) -> list[str]:
+    """Deduplicates section entries and orders keyed items topologically after their dependencies."""
+    unique: list[tuple[str, tuple[str, ...], str]] = []
+    by_text: dict[str, int] = {}
+    by_key: dict[str, list[int]] = {}
+    for raw in items:
+        item_key, deps, text = (raw[0], tuple(raw[1]), raw[2]) if isinstance(raw, list) else ("", (), raw)
+        if text in by_text:
+            continue
+        idx = len(unique)
+        by_text[text] = idx
+        unique.append((item_key, deps, text))
+        if item_key:
+            by_key.setdefault(item_key, []).append(idx)
+    out: list[str] = []
+    done, active = set(), set()
+
+    def visit(idx: int) -> None:
+        if idx in done or idx in active:
+            return
+        active.add(idx)
+        for dep in unique[idx][1]:
+            for dep_idx in by_key.get(dep, ()):
+                visit(dep_idx)
+        active.remove(idx)
+        done.add(idx)
+        out.append(unique[idx][2])
+
+    for idx in range(len(unique)):
+        visit(idx)
+    return out
+
+
 class Program(Stages):
     def rules(self) -> dict:
         return {**super().rules(), "text": self.text, "object": self.object, "used": self.used,
@@ -136,13 +169,15 @@ class Program(Stages):
                 return None
             forward += answers
             wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
-        # Non-inline helpers come before inline bodies, and a type's lines come after the type it extends.
-        forward.sort(key=lambda each: (each.get("inline", False), each.get("depth", 0)))
+        # Non-inline helpers come before inline bodies; layouts and type helpers order topologically.
+        forward.sort(key=lambda each: each.get("inline", False))
         both = [*made, *forward]
-        sections = {name: list(dict.fromkeys([*(text for each in both for text in each["needs"].get(name, [])),
-                                              *(each["sections"][name] for each in forward if name in each["sections"]),
-                                              *(each[name] for each in absent if name in each)]))
-                    for name in self.target.sections}
+        sections = {name: order_section([
+            *(item for each in both for item in each["needs"].get(name, [])),
+            *([[*each["layout"], each["sections"][name]] if each.get("layout") else each["sections"][name]
+               for each in forward if name in each["sections"]]),
+            *(each[name] for each in absent if name in each)])
+            for name in self.target.sections}
         headers = sorted({header for each in [*made, *forward] for header in each["includes"]})
         definitions = [each["definition"] for each in made if each["definition"]]
         return self.target.module(module, headers, sections, definitions)

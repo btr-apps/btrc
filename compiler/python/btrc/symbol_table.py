@@ -71,7 +71,8 @@ class UserType(Type):
     def __init__(self, name: str, shape: dict, arguments: dict | None = None, flat: Callable = str):
         super().__init__(name, frozenset(shape["categories"]))
         self.module, self.word, self.feature = shape["module"], shape["word"], shape["feature"]
-        self.reference_counted, self.shape, self.category = shape["reference_counted"], shape, shape["categories"][0]
+        self.heap, self.shape = shape["reference_counted"] is True, shape
+        self.reference_counted, self.category = bool(shape["reference_counted"]), shape["categories"][0]
         self.fields, self.functions, self.flat = shape["fields"], shape["functions"], flat
         self.private_names = frozenset(shape.get("private", ()))
         self.extends, self.implements = shape["extends"], shape["implements"]
@@ -121,10 +122,27 @@ class Types(dict):
         self.has_native = any(type.native for type in language.types.values())
         for name, shape in shapes.items():
             (self.generic if shape["generics"] else self)[name] = UserType(name, shape)
+        for name, found in list(self.items()):
+            if isinstance(found, UserType) and found.shape["reference_counted"] is None:
+                found.reference_counted = self.resolve_rc(name, set())
         if language.operator_categories:
             for found in list(self.values()):
                 if isinstance(found, UserType):
                     self.add_protocols(found)
+
+    def resolve_rc(self, name: str, visiting: set[str]) -> bool:
+        """Whether `name` is reference counted, resolving field-driven value types transitively."""
+        if name in visiting:
+            return False
+        visiting.add(name)
+        found = self.get(name)
+        if found is None:
+            return False
+        if not isinstance(found, UserType) or found.shape["reference_counted"] is not None:
+            return found.reference_counted
+        nested = [ft for ft, *_ in found.fields.values()]
+        nested += [found.of(p) for fns in found.functions.values() for fn in fns for p in fn["parameters"]]
+        return any(self.resolve_rc(each, visiting) for each in nested)
 
     def __missing__(self, name: str | None) -> Type:
         found = self.instance(name)
@@ -154,6 +172,8 @@ class Types(dict):
         if generic.shape is not None:  # an instance of a generic class of the program
             made = self[name] = UserType(name, generic.shape, given, self.language.flat)
             made.described = self.language.spell(name)
+            if made.shape["reference_counted"] is None:
+                made.reference_counted = self.resolve_rc(name, set())
             if self.language.operator_categories:
                 self.add_protocols(made)
             return made
@@ -163,7 +183,9 @@ class Types(dict):
             self.has_native = True
         made.arguments, made.void = given, any(self[each].void for each in arguments)
         made.word = made.described = self.language.spell(name)
-        made.reference_counted = generic.counted is not None and self[given[generic.counted]].reference_counted
+        made.reference_counted = any(
+            any(self.resolve_rc(e, set()) for e in (given[p] if isinstance(given[p], tuple) else (given[p],)))
+            for p in generic.counted)
         return made
 
     def chain(self, name: str | None) -> list[UserType]:

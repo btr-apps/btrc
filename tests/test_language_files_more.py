@@ -239,6 +239,10 @@ class LanguageFilesMore(Case):
                  '\n@core("bad a") @logic("negation")\nbool bad(bool a);\n'),
                 (f"btrc.btrd:{ADDED}: 'bad': @implicit takes a word",
                  '\n@implicit("lossless")\ni64 bad(i32 x);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @referenceCounted goes on a feature that declares a type",
+                 '\n@core("bad x") @referenceCounted\ni64 bad(i64 x);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @referenceCounted on a feature names its code parameters",
+                 '\n@core("bad name") @referenceCounted(name)\nDeclaration bad<T>(@declares TypeName<T> name);\n'),
                 (f"btrc.btrd:{ADDED}: 'loopProp' is recursive: its body expands to 'loopProp'",
                  '\n@shorthand("loop type name;") @contextual("loop")\n'
                  'Member loopProp<T>(Type<T> type, Name name) {\n\tloop type name;\n}\n'),

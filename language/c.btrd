@@ -105,6 +105,20 @@ type void;
 @when(T, object, address) @emit("{T}")
 type Optional;
 
+// A reference-counted value type (such as a data enum or tuple containing objects) wraps a value
+// and presence flag, retaining and releasing the inner value only when present.
+@when(T, referenceCounted)
+@emit("{name}",
+	layouts = "typedef struct {name} {{\n\t{T} value;\n\tbool present;\n}} {name};",
+	helpers = "static inline {name} {name}__retain__({name} value) {{\n\tif (value.present) {{\n\t\tvalue.value = {T.keep}(value.value);\n\t}}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\tif (value.present) {{\n\t\t{T.drop}(value.value);\n\t}}\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", empty = "({name}){{ 0 }}",
+	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
+	temporary = "{name} temporary__{n} = {{ 0 }};",
+	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
+	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});")
+@include("stdbool.h")
+type Optional;
+
 // Any other optional is a struct of the value and whether it is there.
 @emit("{name}", layouts = "typedef struct {name} {{\n\t{T} value;\n\tbool present;\n}} {name};")
 @include("stdbool.h")
@@ -217,7 +231,7 @@ helper abstract;
 	layouts = "struct {name} {{\n\tunion {{\n\t\t{helper.object} object__;\n\t\t{parent.embedded:\n}\n\t}};\n\t{members:\n}\n}};",
 	declarations = "extern const {helper.slot} {name}__class__[];\nvoid {name}__finalize__(void *finalized);\nvoid {name}__drop__(void *dropped);\nvoid {name}__start__({name} *made);\n{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
 	type = "{name} *", new = "{name}__new__", start = "{name}__start__", destroy = "{name}__destroy__",
-	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", empty = "NULL",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);",
@@ -235,7 +249,7 @@ core abstractDeclaration;
 @emit("const char {name}__type__ = 0;\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\t(({helper.object} *)object)->references__ = (({helper.object} *)object)->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
 	types = "typedef struct {name} {name};",
 	declarations = "extern const char {name}__type__;\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
-	type = "{name} *", store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__",
+	type = "{name} *", store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", empty = "NULL",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
 	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);",
@@ -486,7 +500,7 @@ core unwrap;
 
 // The variable is declared before the statement. One that refers to an object is released after it.
 @when(V, referenceCounted)
-@emit("({V.store}(&{name}, {value}), {result})", before = "{V} {name} = NULL;", after = "{V.store}(&{name}, NULL);")
+@emit("({V.store}(&{name}, {value}), {result})", before = "{V} {name} = {V.empty};", after = "{V.store}(&{name}, {V.empty});")
 @include("stddef.h")
 core temporaryValue;
 

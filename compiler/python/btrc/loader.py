@@ -26,6 +26,7 @@ TYPE_NAME = re.compile(r"[\w.$]+")  # one name in a type, as the compiler writes
 
 class Type:
     reference_counted = False
+    heap = False  # whether values are heap-allocated references (0-arg @referenceCounted)
     abstract = False  # whether it stands for every type a type parameter can be: see symbol_table.TypeParameter
     fields: dict = {}  # a type that a program declares has members: see symbol_table.UserType
     functions: dict = {}
@@ -35,7 +36,7 @@ class Type:
     instance_of: str | None = None
     arguments: dict = {}
     shape: dict | None = None  # what the build knows of a type that a program declares: see symbol_table.UserType
-    counted: str | None = None  # the type parameter that it is reference counted with: see @referenceCounted
+    counted: tuple[str, ...] = ()  # the type parameters it is reference counted with: see @referenceCounted
     valueless: str | None = None  # the type parameter that it has no values with: see @void
     native = False  # whether only a package with @native can name it
     flattens = False  # whether one of itself is itself: see @flattens
@@ -195,12 +196,13 @@ class Language:
         made.generics, made.flattens = declaration.generics, bool(declaration.all("flattens"))
         made.native = bool(declaration.all("native"))
         counted, void = (declaration.all(each) for each in ("referenceCounted", "void"))
-        made.counted, made.valueless = (str(found[0].values[0]) if found and found[0].values else None
-                                        for found in (counted, void))
+        made.counted = tuple(str(v) for each in counted for v in each.values)
+        made.valueless = str(void[0].values[0]) if void and void[0].values else None
         made.void = bool(void) and made.valueless is None
-        for found, named, needed in ((counted, made.counted, True), (void, made.valueless, bool(made.generics))):
-            if found and (named in made.generics) != (needed or named is not None):
-                raise LanguageError(f"{where}: @{found[0].name} on a type names one of its type parameters")
+        if counted and (not made.counted or any(v not in made.generics for v in made.counted)):
+            raise LanguageError(f"{where}: @referenceCounted on a type names one of its type parameters")
+        if void and (made.valueless in made.generics) != (bool(made.generics) or made.valueless is not None):
+            raise LanguageError(f"{where}: @{void[0].name} on a type names one of its type parameters")
         if made.flattens and len(made.generics) != 1:
             raise LanguageError(f"{where}: @flattens goes on a generic type with one type parameter")
         (self.generic if made.generics else self.types)[name] = made

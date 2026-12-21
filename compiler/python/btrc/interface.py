@@ -219,10 +219,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         if parameter.has("declares") and parameter.kind == "TypeName" and category:
             found["generics"].append([child[2], category[0][0][2] if category[0] else None, child[1]])
         elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
+            rc = feature.annotation("referenceCounted")
             found.update(name=child[2], token=child[1], kind=parameter.kind, access=access, feature=feature.name,
                          result=types.get(parameter.of, parameter.of),
                          categories=[feature.generics.get(parameter.of), *feature.categories],
-                         reference_counted=feature.annotation("referenceCounted") is not None,
+                         reference_counted=None if rc is not None and rc.values else (rc is not None),
                          constructed=language.constructed in [each.kind for each in feature.parameters])
             if parameter.kind == "Function":
                 found.update({k: v for k, v in (("virtual", virt and access != "private" and not inlined),

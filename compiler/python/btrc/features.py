@@ -200,6 +200,12 @@ def resolve(language, feature: Feature, split, a) -> None:
             raise LanguageError(f"{where}: @{name} goes on a feature that declares a function")
     if feature.annotation("is") and "TypeName" not in declares:
         raise LanguageError(f"{where}: @is goes on a feature that declares a type")
+    if (rc := feature.annotation("referenceCounted")) is not None:
+        if "TypeName" not in declares:
+            raise LanguageError(f"{where}: @referenceCounted goes on a feature that declares a type")
+        code_names = {p.name for p in feature.parameters if p.takes == "code"}
+        if len(rc.words()) != len(rc.values) or any(str(v) not in code_names for v in rc.values):
+            raise LanguageError(f"{where}: @referenceCounted on a feature names its code parameters")
     if feature.annotation("default") and (shorthand or not set(feature.order) <= feature.repeats):
         raise LanguageError(f"{where}: a @default feature is a @core feature that a program can write with "
                             f"nothing in it: each parameter in its pattern repeats")

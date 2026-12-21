@@ -268,6 +268,28 @@ def inherits(checker: Checker, core: Core) -> None:
     for each in filter(None, [type.extends, *type.implements]):
         if type in [*types.chain(each)[:1], *types.inherited(each)]:
             raise CheckError(name, "E0129", f"'{type.word}' can't inherit from itself")
+    if not type.heap:
+        seen_val: set[str] = set()
+
+        def contains(target_name: str) -> bool:
+            if target_name == type.name:
+                return True
+            if target_name in seen_val or (t := types.get(target_name)) is None or t.heap or t.native:
+                return False
+            seen_val.add(target_name)
+            if t.instance_of is not None:
+                args = [e for a in t.arguments.values() for e in (a if isinstance(a, tuple) else (a,))]
+                return any(contains(e) for e in args)
+            if t.shape is None:
+                return False
+            parts = [ft for ft, *_ in t.fields.values()]
+            parts += [t.of(p) for fns in t.functions.values() for fn in fns for p in fn["parameters"]]
+            return any(contains(e) for e in parts)
+
+        parts = [ft for ft, *_ in type.fields.values()]
+        parts += [type.of(p) for fns in type.functions.values() for fn in fns for p in fn["parameters"]]
+        if any(contains(e) for e in parts):
+            raise CheckError(name, "E0134", f"'{type.word}' contains itself by value")
     for node in every(core):
         for parameter, value in zip(node.feature.parameters, node.values):
             if parameter.takes == "Field" and parameter.has("declares") and extended and "." not in value.text:

@@ -295,11 +295,12 @@ annotation private;
 @on(feature)
 annotation entry;
 
-/// The type this feature declares is reference counted. Its values are objects: each has a count
-/// of the references to it, the compiler retains and releases as references are made and dropped,
-/// and the object is destroyed when its count reaches zero. On a generic type, with one of its
-/// type parameters: an instance is reference counted where that type argument is.
-@on(feature, type) @takes(0, 1)
+/// The type this feature declares is reference counted. With no values, its values are heap
+/// objects with a reference count. With parameter names, a declared value type is reference
+/// counted when any field or variant declared in those parameters is reference counted. On a
+/// generic type, names one or more of its type parameters: an instance is reference counted when
+/// any argument for those type parameters is.
+@on(feature, type) @takes(0, any)
 annotation referenceCounted;
 
 /// On a generic type with one type parameter: an instance of an instance is that instance, so

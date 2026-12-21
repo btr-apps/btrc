@@ -37,11 +37,11 @@ def owns(feature: Feature) -> bool:
     return any(each.has("retains") or (calls(each) and each.of == feature.result) for each in feature.parameters)
 
 
-def grouped(needs: dict[tuple[str, str], None]) -> dict[str, list[str]]:
+def grouped(needs: dict[tuple[str, str], tuple[str, tuple[str, ...]] | None]) -> dict[str, list]:
     """What code needs in the sections of its file, by section."""
-    found: dict[str, list[str]] = {}
-    for name, text in needs:
-        found.setdefault(name, []).append(text)
+    found: dict[str, list] = {}
+    for (name, text), meta in needs.items():
+        found.setdefault(name, []).append([meta[0], list(meta[1]), text] if meta else text)
     return found
 
 
@@ -58,7 +58,7 @@ class Writer:
         self.scopes: list[list[Local]] = []  # the reference-counted variables of each open scope
         self.statements: list[tuple[list, list]] = [([], [])]  # for each open statement: lines before and after it
         self.loops = [(0, 0)]  # how many scopes and statements were open where each loop's body began
-        self.needs: dict[tuple[str, str], None] = {}  # what the code needs in a section of its file, once each
+        self.needs: dict[tuple[str, str], tuple[str, tuple[str, ...]] | None] = {}
         # The instances of generic functions that a virtual table has, each with the table's nodes for it.
         self.entries: dict[tuple, list[Core]] = {}
         self.temporaries = 0
@@ -128,8 +128,10 @@ class Writer:
         emit = self.target.emit(core, self.types)
         template, cleanup = emit.template, emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
+        emit_deps = tuple(sorted({d for t in core.types.values() if isinstance(t, str) and (d := self.value_dep(t))}))
+        emit_meta = ("", emit_deps) if emit_deps else None
         for name, needed in emit.needs:
-            self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = None
+            self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
         for index, around in emit.around:  # a line before the statement that the node is in, or one after it
             line = around.fill(lambda slot: self.slot(core, slot)[0])
             if line not in self.statements[-1][index]:
@@ -281,8 +283,9 @@ class Writer:
             return emit.named[named] if named else emit.text()
         type = self.types[name]
         if type.instance_of is None:  # a type that a program declares: the templates of the feature that declares it
-            emit, symbol = self.target.emits[type.feature][-1], self.symbol(type)
-            template = emit.named.get(named or "type")
+            emits = self.target.emits[type.feature]
+            emit = next((each for each in emits[:-1] if all(each.takes(g, type) for g in each.when)), emits[-1])
+            symbol, template = self.symbol(type), emit.named.get(named or "type")
             self.uses.add((type.module, type.word, 0, *type.arguments.values()))
         else:  # an instance of a generic type: that type's templates for these type arguments
             emit = next(each for each in self.target.generic[type.instance_of]
@@ -302,9 +305,41 @@ class Writer:
 
         text = template.fill(fill)
         self.includes.update(emit.includes)
+        meta = (symbol, tuple(self.type_deps(type))) if type.instance_of else None
         for section, needed in emit.needs if type.instance_of else []:
-            self.needs[section, needed.fill(fill)] = None
+            self.needs[section, needed.fill(fill)] = meta
         return text
+
+    def value_dep(self, name: str) -> str | None:
+        """Symbol of a non-heap type whose layout/helpers must precede anything containing it by value."""
+        found = self.types.get(name)
+        if found is None or found.heap or found.native:
+            return None
+        if found.instance_of is not None:
+            return self.target.identifier(found.name)
+        return self.symbol(found) if found.shape is not None else None
+
+    def type_deps(self, type: Type) -> list[str]:
+        """Symbols whose layouts/helpers must precede `type`'s own layout/helpers."""
+        deps: set[str] = set()
+        if type.instance_of is not None:
+            for arg in type.arguments.values():
+                for each in (arg if isinstance(arg, tuple) else (arg,)):
+                    if dep := self.value_dep(each):
+                        deps.add(dep)
+        elif type.shape is not None:
+            if type.extends and (parent := self.types.get(type.extends)) is not None:
+                deps.add(self.symbol(parent))
+            for field_type, *_ in type.fields.values():
+                if dep := self.value_dep(field_type):
+                    deps.add(dep)
+            if not type.heap:
+                for fns in type.functions.values():
+                    for fn in fns:
+                        for param in fn["parameters"]:
+                            if dep := self.value_dep(type.of(param)):
+                                deps.add(dep)
+        return sorted(deps)
 
     def helper(self, name: str) -> str:
         """A helper's code. What the helper has for the sections of a file goes there once, after
