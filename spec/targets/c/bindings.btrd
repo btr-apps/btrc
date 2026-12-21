@@ -103,7 +103,7 @@ irreducible externIsNull;
 @include("stdint.h", "string.h")
 irreducible externStrLen;
 
-@emit("({range}->start)")
+@emit("({range}->rangeAddr)")
 irreducible externRangeStart;
 
 @emit("if (({count}) > 0) {{\n\tmemcpy((void *)({dst}), (const void *)({src}), (size_t)({count}));\n}}")

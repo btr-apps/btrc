@@ -8,12 +8,12 @@ import Library.Core.Storage;
 /// Contiguous bounds-checked range over `count` elements of type `T`, keeping its backing storage alive.
 public class MemoryRange<T> {
 	Storage<T>? owned;
-	Address<T> start;
+	Address<T> rangeAddr;
 	i64 count;
 
-	MemoryRange(Storage<T>? owned, Address<T> start, i64 count) {
+	MemoryRange(Storage<T>? owned, Address<T> rangeAddr, i64 count) {
 		self.owned = owned;
-		self.start = start;
+		self.rangeAddr = rangeAddr;
 		self.count = count;
 	}
 
@@ -32,7 +32,7 @@ public class MemoryRange<T> {
 		if (index < 0 || index >= self.count) {
 			throw IndexError(index, self.count);
 		}
-		return Memory.read(self.start, index);
+		return Memory.read(self.rangeAddr, index);
 	}
 
 	/// Writes `value` at `index`.
@@ -40,7 +40,7 @@ public class MemoryRange<T> {
 		if (index < 0 || index >= self.count) {
 			throw IndexError(index, self.count);
 		}
-		Memory.write(self.start, index, value);
+		Memory.write(self.rangeAddr, index, value);
 	}
 
 	/// Returns a sub-range starting at `offset` with `length` elements.
@@ -48,13 +48,13 @@ public class MemoryRange<T> {
 		if (offset < 0 || length < 0 || offset > self.count - length) {
 			throw IndexError(offset, self.count);
 		}
-		return MemoryRange<T>(self.owned, Memory.offset(self.start, offset), length);
+		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), length);
 	}
 
 	/// Fills every slot of this range with `value`.
 	public void fill(T value) {
 		for (i64 i = 0; i < self.count; i += 1) {
-			Memory.write(self.start, i, value);
+			Memory.write(self.rangeAddr, i, value);
 		}
 	}
 
@@ -62,7 +62,7 @@ public class MemoryRange<T> {
 	public void copyFrom(MemoryRange<T> source) {
 		i64 n = Math.min(self.count, source.count);
 		for (i64 i = 0; i < n; i += 1) {
-			Memory.write(self.start, i, Memory.read(source.start, i));
+			Memory.write(self.rangeAddr, i, Memory.read(source.rangeAddr, i));
 		}
 	}
 }

@@ -64,7 +64,7 @@ public class string implements IFormattable {
 		}
 		Storage<u8> storage = Storage<u8>(length);
 		if (length > 0) {
-			Memory.move(storage.start, bytes.start, length);
+			Memory.move(storage.start, bytes.rangeAddr, length);
 		}
 		storage.count = length;
 		return string.fromStorage(storage, length);
