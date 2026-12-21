@@ -30,7 +30,7 @@ class Concurrency(Case):
         class Job {
             public i64 base;
             public Job(i64 base) { self.base = base; }
-            public i64 run() { return self.base * 3; }
+            @send public i64 run() { return self.base * 3; }
         }
         class Boxed {
             public string tag;

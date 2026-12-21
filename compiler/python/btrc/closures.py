@@ -13,12 +13,6 @@ from .reader import qualifiers, qualify_type
 from .symbol_table import CheckError, Local, Word
 
 
-def box_effects(language) -> frozenset[str]:
-    """Effect tags declared on `@generated(cell)`'s value parameter (mutable-capture effects)."""
-    return frozenset(str(v) for p in (language.cell.parameters if language.cell else ())
-                     if (ea := p.annotation("effect")) is not None for v in ea.values)
-
-
 def fit(checker, core: Core, function: dict | None) -> Core:
     """Type-checks a `@callable(expression|statements|reference|bound)` node during overload fitting."""
     feat, kind = core.feature, core.feature.callable
@@ -83,7 +77,9 @@ def fit(checker, core: Core, function: dict | None) -> Core:
     known, base = core.resolve(feat.result)
     forbids = frozenset(fn_ref.get("forbids", ()))
     full_type = qualify_type(forbids, base)
-    core.closure = {"kind": kind, "fn": fn_ref, "forbids": forbids, "no_box": True}
+    non_virt = not ((fn_ref.get("virtual") or fn_ref.get("abstract")) and not fn_ref.get("inline")
+                    and fn_ref.get("access") != "private")
+    core.closure = {"kind": kind, "fn": fn_ref, "forbids": forbids, "no_box": non_virt}
     if not known:
         core.pending, core.category = full_type, cat
     elif full_type not in checker.types:
@@ -135,7 +131,7 @@ def match_shape(checker, core: Core, target: str, value: Core) -> bool:
         if len(args) - 1 != len(params):
             return False
         return all(t is None or core.unbound(exp) or t == exp for (_, t, _, _), exp in zip(params, args[1:]))
-    avail = value.closure["forbids"] | (box_effects(checker.language) if value.closure.get("no_box") else frozenset())
+    avail = value.closure["forbids"] | (checker.language.box_effects if value.closure.get("no_box") else frozenset())
     if not (forbids <= avail):
         return False
     saved = dict(value.types)
@@ -240,7 +236,7 @@ def infer(checker, value: Core, expected_type: str) -> None:
             raise checker.unexpected(value, expected_type)
         resolve_lambda(checker, value, args[0], args[1:], forbids)
         return
-    box = box_effects(checker.language) if value.closure.get("no_box") else frozenset()
+    box = checker.language.box_effects if value.closure.get("no_box") else frozenset()
     if not (forbids <= (value.closure["forbids"] | box)):
         raise checker.unexpected(value, expected_type)
     try:

@@ -122,6 +122,7 @@ class Language:
         self.forbid_labels: list[tuple[frozenset[str], str]] = []  # (forbids, label) sorted largest-first for spelling
         self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference
+        self.box_effects: frozenset[str] = frozenset()  # @effect tags on `@generated(cell)` value parameter
         self.heap_categories: frozenset[str] = frozenset()  # categories whose every type is a heap object
 
     def typed(self, type: str | None, generics: dict) -> bool:
@@ -398,6 +399,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.weak_declare = only_one([f for f in language.features if f.weak and "Variable" in f.declares],
                                      "@weak variable declaration")
     language.weak_effects = tuple(dict.fromkeys(e for f in language.features if f.weak for e in f.effects))
+    language.box_effects = frozenset(str(v) for p in (language.cell.parameters if language.cell else ())
+                                     if (ea := p.annotation("effect")) is not None for v in ea.values)
     language.forbid_labels = sorted(
         [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and f.kind in language.effect_kinds],
         key=lambda item: (-len(item[0]), item[1]))

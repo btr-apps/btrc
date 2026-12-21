@@ -36,37 +36,38 @@ def join_envs(envs: list, opts: dict[Local, bool]) -> dict[Local, int] | None:
     return out
 
 
-def check(checker, declaration: Core, all_nodes: list[Core], info_fn) -> None:
-    """Validates `@closes` parameters and runs linear obligation tracking if any `@closes` type appears."""
-    closes_params: set[Local] = set()
-    has_closes = False
-    for node in all_nodes:
-        if node.feature.closes and node.values and isinstance(node.values[0], Core):
-            inner = node.values[0]
-            if "Variable" in inner.feature.declares:
-                loc = next((v for p, v in zip(inner.feature.parameters, inner.values)
-                            if p.has("declares") and isinstance(v, Local)), None)
-                if loc is not None:
-                    if not info_fn(checker, loc.type)[0]:
-                        raise CheckError(node.word, "E0141",
-                                         f"'@closes' parameter '{loc.text}' must have a type with '@closes' functions")
-                    closes_params.add(loc)
-                    has_closes = True
-        if not has_closes and (
-                (node.type and info_fn(checker, node.type)[0])
-                or any(isinstance(v, dict) and v.get("closes") for v in node.values)):
-            has_closes = True
-    if has_closes:
-        ClosesFlow(checker, closes_params, info_fn).run(declaration)
+def null_facts(cond: Core, truth: bool) -> set[Local]:
+    """Optional locals proven null (ABSENT) when `cond` evaluates to `truth`."""
+    if not isinstance(cond, Core) or cond.values is None:
+        return set()
+    feat = cond.feature
+    if feat.logic == "negation":
+        return null_facts(cond.values[0], not truth)
+    if feat.logic == "conjunction":
+        return null_facts(cond.values[0], True) | null_facts(cond.values[1], True) if truth else set()
+    if feat.logic == "disjunction":
+        return null_facts(cond.values[0], False) | null_facts(cond.values[1], False) if not truth else set()
+    if not truth and (nar := feat.annotation("narrows")) is not None:
+        idx = feat.by_name[str(nar.values[0])]
+        loc = flow_analysis.variable(cond.values[idx], True)
+        return {loc} if loc is not None else set()
+    return set()
 
 
 class ClosesFlow:
     """Path-sensitive linear resource obligation analyzer for `@closes` types (`E0141`)."""
 
-    def __init__(self, checker, closes_params: set[Local], info_fn):
-        self.checker, self.closes_params, self.info_fn = checker, closes_params, info_fn
-        self.opts, self.cache, self.handlers, self.loops = {}, {}, [], []
-        self.own_closes, self.self_local = bool(checker.table.own.get("closes")), checker.object
+    def __init__(self, checker, closes_params: list[Local], info_fn, tag: str):
+        self.checker = checker
+        self.closes_params = closes_params
+        self.info_fn = info_fn
+        self.tag = tag
+        self.opts: dict[Local, bool] = {}
+        self.cache: dict[str, tuple[bool, bool]] = {}
+        self.handlers: list[dict] = []
+        self.loops: list[dict] = []
+        self.own_closes = bool(checker.table.own.get("closes"))
+        self.self_local = checker.object
         self.err_eff = checker.language.error_effect
 
     def info(self, type_name: str | None) -> tuple[bool, bool]:
@@ -100,7 +101,8 @@ class ClosesFlow:
             return
         env: dict[Local, int] = {}
         for loc in self.closes_params:
-            self.opts[loc], env[loc] = self.info(loc.type)[1], OPEN
+            self.opts[loc] = self.info(loc.type)[1]
+            env[loc] = OPEN
         body = next(v for p, v in zip(body_node.feature.parameters, body_node.values) if p.has("body"))
         if (after := self.stmts(body, env, body_node.word)) is not None:
             self.ensure_closed(after, list(after), body_node.word, " before leaving this function")
@@ -143,7 +145,7 @@ class ClosesFlow:
 
     def apply_truth(self, env: dict[Local, int], cond: Core, truth: bool) -> dict[Local, int]:
         out = dict(env)
-        for loc in self.checker.facts(cond, not truth):
+        for loc in null_facts(cond, truth):
             if loc in out and self.opts.get(loc):
                 out[loc] = ABSENT
         return out
@@ -185,7 +187,8 @@ class ClosesFlow:
                          if p.takes == "value" and isinstance(v, Core)), None)
             st = self.eval_init(init, env) if init is not None else ABSENT
             if (ci := self.info(loc.type))[0]:
-                self.opts[loc], env[loc] = ci[1], st
+                self.opts[loc] = ci[1]
+                env[loc] = st
                 owned.append(loc)
             return env
         if feat.scrutinee is not None:
@@ -197,7 +200,8 @@ class ClosesFlow:
             self.expr(cond, env, False)
             t_p = next((v for p, v in zip(feat.parameters, node.values) if p.guard is True), None)
             e_p = next((v for p, v in zip(feat.parameters, node.values) if p.guard is False), None)
-            t_e, e_e = self.apply_truth(env, cond, True), self.apply_truth(env, cond, False)
+            t_e = self.apply_truth(env, cond, True)
+            e_e = self.apply_truth(env, cond, False)
             return join_envs([self.stmt(t_p, t_e, []) if isinstance(t_p, Core) else t_e,
                               self.stmt(e_p, e_e, []) if isinstance(e_p, Core) else e_e], self.opts)
         for p, v in zip(feat.parameters, node.values):
@@ -233,7 +237,7 @@ class ClosesFlow:
         frame = {"loop": True, "depth": len(self.loops), "outer": set(env), "brk": [], "cont": []}
         self.loops.append(frame)
         try:
-            for _ in range(2):
+            while True:
                 frame["cont"].clear()
                 if feat.condition is None:
                     back = join_envs([self.stmt(body, dict(cur), []), *frame["cont"]], self.opts)
@@ -264,10 +268,14 @@ class ClosesFlow:
         handlers, cleanup = node.values[h_idx], node.values[c_idx]
         all_err = any(isinstance(h, Core) and h.resolve(p.of)[1] == p.subtype
                       for h in handlers for p in h.feature.parameters if p.subtype is not None)
+        outer = set(env)
         frame = {"err": [], "ret": [], "brk": [], "cont": [], "fin": bool(cleanup), "loops": len(self.loops)}
         self.handlers.append(frame)
         norm = self.stmt(node.values[g_idx], dict(env), [])
-        caught = list(frame["err"])
+        caught = []
+        for e, w in frame["err"]:
+            self.ensure_closed(e, [k for k in e if k not in outer], w, " if an error occurs")
+            caught.append(({k: v for k, v in e.items() if k in outer}, w))
         frame["err"].clear()
         outs = [norm] if norm is not None else []
         if handlers:
@@ -295,7 +303,7 @@ class ClosesFlow:
                 self.check_alive(env, cap, node.word)
                 if env.get(cap) in UNCLOSED:
                     raise CheckError(node.word, "E0141", f"'{cap.text}' must be closed here, not captured while open")
-            inner = ClosesFlow(self.checker, set(), self.info_fn)
+            inner = ClosesFlow(self.checker, [], self.info_fn, self.tag)
             body = next(v for p, v in zip(feat.parameters, node.values) if p.has("body"))
             if (after := inner.stmt(body, {}, node.word)) is not None:
                 inner.ensure_closed(after, list(after), node.word, " before leaving this closure")
@@ -304,7 +312,8 @@ class ClosesFlow:
             loc, init, res = node.values[0], node.values[1], node.values[2]
             st, ci = self.eval_init(init, env), self.info(loc.type)
             if ci[0]:
-                self.opts[loc], env[loc] = ci[1], st
+                self.opts[loc] = ci[1]
+                env[loc] = st
             out = self.expr(res, env, consume)
             if ci[0]:
                 self.ensure_closed(env, [loc], node.word, " before leaving this expression")
@@ -347,9 +356,12 @@ class ClosesFlow:
             if consume == "close" and st == OPEN:
                 env[loc] = CLOSED
                 return CLOSED
-            if consume in ("store", "transfer") and st == OPEN:
+            if consume == "transfer" and st == OPEN:
+                env[loc] = CLOSED
+                return OPEN
+            if consume == "store" and st == OPEN:
                 env[loc] = STORED
-                return OPEN if consume == "transfer" else STORED
+                return STORED
             return STORED if st is None else st
         if not feat.parameters and self.info(node.type)[1]:
             return ABSENT
@@ -360,6 +372,13 @@ class ClosesFlow:
             return STORED
         fn = next((v for p, v in zip(feat.parameters, node.values)
                    if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)), None)
+        if feat.callable in ("reference", "bound"):
+            for p, v in zip(feat.parameters, node.values):
+                if p.takes == "value" and isinstance(v, Core):
+                    self.expr(v, env, False)
+            if fn is not None and (fn.get("closes") or fn.get("closes_params")):
+                raise CheckError(node.word, "E0141", f"'{fn['name']}' uses '{self.tag}' and can't be a function value")
+            return STORED
         c_params = set(fn.get("closes_params", ())) if fn is not None else set()
         for p, v in zip(feat.parameters, node.values):
             if p.takes == "Arguments" and isinstance(v, list):
@@ -378,13 +397,13 @@ class ClosesFlow:
                 if loc.borrowed and loc not in self.closes_params:
                     if not (loc is self.self_local and self.own_closes):
                         raise CheckError(node.word, "E0141",
-                                         f"'{loc.text}' is borrowed: mark parameter '{loc.text}' with '@closes'")
+                                         f"'{loc.text}' is borrowed: mark parameter '{loc.text}' with '{self.tag}'")
                 elif loc in env:
                     self.check_alive(env, loc, node.word)
                     env[loc] = CLOSED
         if self.may_throw(node):
             self.emit_exit("err", env, node.word)
-        if self.info(node.type)[0] and fn is not None and not feat.accessor:
+        if self.info(node.type)[0] and (fn is not None or feat.callable == "apply") and not feat.accessor:
             if not consume:
                 raise CheckError(node.word, "E0141", f"resource of type '{self.checker.language.spell(node.type)}' "
                                                      f"must be closed, stored, or returned")
@@ -399,7 +418,8 @@ class ClosesFlow:
             if env.get(loc) in UNCLOSED:
                 raise CheckError(node.word, "E0141", f"'{loc.text}' must be closed before being overwritten")
             if (ci := self.info(loc.type))[0]:
-                self.opts[loc], env[loc] = ci[1], st
+                self.opts[loc] = ci[1]
+                env[loc] = st
             return STORED
         for p, v in zip(left.feature.parameters, left.values):
             if p.takes == "value" and isinstance(v, Core):

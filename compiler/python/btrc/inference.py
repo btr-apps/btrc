@@ -200,7 +200,7 @@ class Inference:
             return
         known, type = core.resolve(wanted)
         if value.closure and value.closure.get("no_box") and type:
-            add = qualifiers(type)[0] & self.closures.box_effects(self.language)
+            add = qualifiers(type)[0] & self.language.box_effects
             if add:
                 vf, vb = qualifiers(value.type)
                 if not (add <= vf):

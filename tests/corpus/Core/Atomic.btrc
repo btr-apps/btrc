@@ -42,22 +42,22 @@ public class Atomic<T : scalar> {
 	}
 
 	/// Atomically reads the current value.
-	@realtime public T get(MemoryOrder order = MemoryOrder.AcquireRelease) {
+	@inline @realtime public T get(MemoryOrder order = MemoryOrder.AcquireRelease) {
 		return Memory.atomicLoad(self.cell, memoryOrderCode(order));
 	}
 
 	/// Atomically writes `value`.
-	@realtime public void set(T value, MemoryOrder order = MemoryOrder.AcquireRelease) {
+	@inline @realtime public void set(T value, MemoryOrder order = MemoryOrder.AcquireRelease) {
 		Memory.atomicStore(self.cell, value, memoryOrderCode(order));
 	}
 
 	/// Atomically stores `desired` if the current value equals `expected`, returning whether it swapped.
-	@realtime public bool trySet(T expected, T desired, MemoryOrder order = MemoryOrder.AcquireRelease) {
+	@inline @realtime public bool trySet(T expected, T desired, MemoryOrder order = MemoryOrder.AcquireRelease) {
 		return Memory.atomicCompareExchange(self.cell, expected, desired, memoryOrderCode(order));
 	}
 
 	/// Atomically applies `transform` in a compare-and-swap loop until the swap lands, returning the new value.
-	public T update(Function<T(T)> transform, MemoryOrder order = MemoryOrder.AcquireRelease) {
+	@inline @send public T update(@send Function<T(T)> transform, MemoryOrder order = MemoryOrder.AcquireRelease) {
 		i32 code = memoryOrderCode(order);
 		T current = Memory.atomicLoad(self.cell, code);
 		T desired = transform(current);

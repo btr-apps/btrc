@@ -183,7 +183,28 @@ def check(checker, declaration: Core) -> None:
             if fparam is None:
                 raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field or local variable")
             check_weak_type(checker, inner.resolve(fparam.of)[1], feat.weak_category, feat.label, node.word)
-    closes.check(checker, declaration, all_nodes, closes_info)
+    tag = closes_label(checker.language)
+    closes_params: list[Local] = []
+    has_closes = False
+    for node in all_nodes:
+        if node.feature.closes and node.values and isinstance(node.values[0], Core):
+            inner = node.values[0]
+            if "Variable" in inner.feature.declares:
+                loc = next((v for p, v in zip(inner.feature.parameters, inner.values)
+                            if p.has("declares") and isinstance(v, Local)), None)
+                if loc is not None:
+                    if not closes_info(checker, loc.type)[0]:
+                        raise CheckError(node.word, "E0141",
+                                         f"'{tag}' parameter '{loc.text}' must have a type with '{tag}' functions")
+                    if loc not in closes_params:
+                        closes_params.append(loc)
+                    has_closes = True
+        if not has_closes and (
+                (node.type and closes_info(checker, node.type)[0])
+                or any(isinstance(v, dict) and v.get("closes") for v in node.values)):
+            has_closes = True
+    if has_closes:
+        closes.ClosesFlow(checker, closes_params, closes_info, tag).run(declaration)
 
 
 def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:

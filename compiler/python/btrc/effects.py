@@ -134,8 +134,7 @@ def summarize(checker, declaration: Core) -> dict:
     effect_kinds, op_cats = checker.language.effect_kinds, set(checker.language.operator_categories.values())
     op_feats = {f.name for p in checker.language.pattern_operators for f in checker.language.grammar.patterns[p]}
     cell_effs = checker.language.cell.effects if checker.language.cell is not None else ()
-    box_effs = tuple(str(v) for p in (checker.language.cell.parameters if checker.language.cell else ())
-                     if (ea := p.annotation("effect")) is not None for v in ea.values)
+    box_effs = tuple(sorted(checker.language.box_effects))
     weak_effs = checker.language.weak_effects
 
     def collect(node, into_direct: dict, into_calls: dict, into_vcalls: list,
@@ -161,17 +160,21 @@ def summarize(checker, declaration: Core) -> dict:
                         record(eff, item.word, feat.label, is_caught)
                 lam_forbids = sorted(item.closure["forbids"])
                 lam_dir, lam_calls, lam_vcalls = {}, {}, []
-                if box_effs and any(c.boxed for c in item.closure["captures"]):
-                    for eff in box_effs:
-                        lam_dir.setdefault(eff, origin(item.word))
-                        if (forbid := matching_forbid(lam_forbids, eff)) is not None:
-                            raise CheckError(item.word, "E0136",
-                                             f"'{feat.label}' has effect '{eff}', forbidden here ({forbid})")
+                if box_effs:
+                    bad_cap = any(
+                        c.boxed or (checker.language.closure_category in checker.types[c.type].categories
+                                    and not set(box_effs).issubset(checker.types[c.type].forbids))
+                        for c in item.closure["captures"])
+                    if bad_cap:
+                        for eff in box_effs:
+                            lam_dir.setdefault(eff, origin(item.word))
+                            if (forbid := matching_forbid(lam_forbids, eff)) is not None:
+                                raise CheckError(item.word, "E0136",
+                                                 f"'{feat.label}' has effect '{eff}', forbidden here ({forbid})")
                 body = next(v for p, v in zip(feat.parameters, item.values) if p.has("body"))
                 collect(body, lam_dir, lam_calls, lam_vcalls, lam_forbids, False)
-                call_forbids = [f for f in lam_forbids if f not in box_effs]
-                if call_forbids and lam_calls:
-                    inners.append([call_forbids, sorted([[*k, t] for k, t in lam_calls.items()])])
+                if lam_forbids and lam_calls:
+                    inners.append([lam_forbids, sorted([[*k, t] for k, t in lam_calls.items()])])
                 return
             if feat.default_value:
                 fn_d = next(v for p, v in zip(feat.parameters, item.values)
@@ -229,6 +232,21 @@ def summarize(checker, declaration: Core) -> dict:
                         raise CheckError(item.word, "E0136",
                                          f"call to '{feat.label}' can't guarantee avoiding '{forbid}'")
             is_raise = feat.annotation("ends") is not None and err_eff and err_eff in feat.effects
+            if feat.callable in ("reference", "bound") and item.type:
+                ref_forbids = sorted(checker.types[item.type].forbids)
+                val = next((v for p, v in zip(feat.parameters, item.values)
+                            if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)), None)
+                if ref_forbids and val is not None and "names" not in val and val.get("module"):
+                    is_virt = bool((val.get("virtual") or val.get("abstract")) and not val.get("inline")
+                                   and val.get("access") != "private")
+                    if is_virt:
+                        for forbid in ref_forbids:
+                            if forbid not in val.get("forbids", ()):
+                                raise CheckError(item.word, "E0136",
+                                                 f"'{val['name']}' can't guarantee avoiding '{forbid}'")
+                    else:
+                        edge = (val["module"], val.get("declared_in", val["name"]), val["n"], False)
+                        inners.append([ref_forbids, [[*edge, origin(item.word)]]])
             if feat.callable not in ("reference", "bound"):
                 for param, val in zip(feat.parameters, item.values):
                     if (is_raise or param.takes != "Function" or param.has("declares") or param.has("defaultValue")
@@ -243,8 +261,7 @@ def summarize(checker, declaration: Core) -> dict:
                     if is_virtual:
                         into_vcalls.append([val["name"], list(fn_forbids), origin(item.word), is_caught])
                         for forbid in enforced:
-                            if (forbid not in box_effs and not (is_caught and forbid == err_eff)
-                                    and forbid not in fn_forbids):
+                            if not (is_caught and forbid == err_eff) and forbid not in fn_forbids:
                                 raise CheckError(item.word, "E0136",
                                                  f"call to '{val['name']}' can't guarantee avoiding '{forbid}'")
                     elif "names" not in val and val.get("module"):
