@@ -15,7 +15,7 @@ from pathlib import Path
 from . import code_generator, interface as declarations, loader, lowering, meta, reader, rules, symbol_table, templates
 from .interface import renumber
 from .lexer import NAME, LexError, lex, location
-from .parser import LEAF, Grammar, ParseError, Parser
+from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
 from .store import key
 from .types import Checker
 
@@ -86,15 +86,21 @@ def parse(job: dict) -> bytes:
     except ParseError:
         offset = tokens.starts[parser.furthest.token]
         return encode({"diagnostics": [[*location(source, offset), "E0001", parser.furthest.message(tokens)]]})
-    target, diagnostics, index, last = loaded.target, [], 0, None
-    for each in target.unwritable.finditer(source):  # rare, so only these look for the token they are in
-        while tokens.starts[index + 1] <= each.start():
-            index += 1
-        if tokens.kinds[index] == NAME and each.start() < tokens.ends[index] and index != last:
-            ends = "".join(f" or end with `{each}`" for each in target.endings)
-            diagnostics.append([*location(source, tokens.starts[index]), "E0001",
-                                f"a name can't contain `{target.separator}`{ends}"])
-            last = index
+    target, diagnostics = loaded.target, []
+    if target.unwritable.search(source):  # rare: only check parsed identifier leaves when the file contains one
+        ends = "".join(f" or end with `{each}`" for each in target.endings)
+        bad = f"a name can't contain `{target.separator}`{ends}"
+
+        def check_names(base: int, node: list) -> None:
+            if node[0] == LEAF:
+                if tokens.kinds[base + node[1]] == NAME and target.unwritable.search(node[2]):
+                    diagnostics.append([*location(source, tokens.starts[base + node[1]]), "E0001", bad])
+            elif node[0] in (NODE, MANY):
+                for each in node[4 if node[0] == NODE else 1]:
+                    check_names(base, each)
+
+        for base, raw in found:
+            check_names(base, raw)
     file = Declarations(loaded, source, tokens, diagnostics)
     for base, raw in found:
         for whole in declarations.expand_structural(loaded, raw):

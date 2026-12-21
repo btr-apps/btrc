@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from .loader import ACCESS, TYPE, TYPE_NAME, Language
+from .loader import ACCESS, TYPE, TYPE_NAME, Language, split
 from .parser import LEAF, MANY, MEMBER, NODE, PARAMETER
 
 
@@ -36,8 +36,15 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
     feature = language.grammar.patterns[node[1]][0]
     found = {feature.parameters[index].of: written(language, child, leaf, context)
              for index, child in zip(feature.order, node[4])}
-    return found.get(feature.of) or language.flat(
-        TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
+    if feature.of in found:
+        return found[feature.of]
+    head, args = split(feature.of)
+    if args:
+        head = found.get(head, head)
+        expanded = [part for arg in args for part in (
+            [found[arg]] if arg in found else [TYPE_NAME.sub(lambda n: found.get(n.group(), n.group()), arg)]) if part]
+        return language.flat(f"{head}<{','.join(expanded)}>")
+    return language.flat(TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
 
 
 def peel_wrappers(language: Language, node: list) -> tuple[list[tuple], list]:

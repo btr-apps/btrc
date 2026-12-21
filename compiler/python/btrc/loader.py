@@ -31,6 +31,7 @@ class Type:
     fields: dict = {}  # a type that a program declares has members: see symbol_table.UserType
     functions: dict = {}
     generics: dict = {}
+    variadic: str | None = None  # the trailing variadic type parameter, if any (`<T...>`)
     parameters: tuple = ()
     table = False  # a generic type has templates as a feature has, and is no feature of a virtual table
     instance_of: str | None = None
@@ -111,8 +112,9 @@ class Language:
             return head in self.types or head in generics or (
                 head in self.prelude and head not in self.prelude_generic)
         generic = self.generic.get(head) or self.prelude_generic.get(head)
-        return (generic is not None and len(arguments) == len(generic.generics)
-                and all(self.typed(each, generics) for each in arguments))
+        arity = (generic is not None and (len(arguments) >= len(generic.generics) - 1 if generic.variadic is not None
+                                          else len(arguments) == len(generic.generics)))
+        return arity and all(self.typed(each, generics) for each in arguments)
 
     def qualify(self, type: str | None) -> str | None:
         """Replaces each @prelude type name in a type string with its full name."""
@@ -140,10 +142,25 @@ class Language:
         of = {generic: [head], **dict(zip(names, ([each] for each in arguments)))}
         of[names[-1]] = arguments[len(names) - 1:]  # the last one writes the rest of them
         for part in feature.parts:
-            written = [part[1]] if part[0] == LITERAL else of[feature.parameters[part[1]].of]
-            texts = written if part[0] == LITERAL else [self.spell(each, full) for each in written]
-            text = f"{part[2]} ".join(texts) if part[0] == SEVERAL else texts[0]
-            made += f" {text}" if made and made[-1].isalnum() and text[0].isalnum() else text  # a space between words
+            if part[0] == REPEAT:
+                first_param = next(each[1] for each in part[1] if each[0] != LITERAL)
+                count = len(of.get(feature.parameters[first_param].of, ()))
+                chunks = []
+                for idx in range(count):
+                    chunk = ""
+                    for inner in part[1]:
+                        piece = inner[1] if inner[0] == LITERAL else self.spell(
+                            of[feature.parameters[inner[1]].of][idx], full)
+                        gap = chunk and piece and (chunk[-1] == "," or (chunk[-1].isalnum() and piece[0].isalnum()))
+                        chunk += f" {piece}" if gap else piece
+                    chunks.append(chunk)
+                text = (f"{part[2]} " if part[2] else "").join(chunks)
+            else:
+                written = [part[1]] if part[0] == LITERAL else of[feature.parameters[part[1]].of]
+                texts = written if part[0] == LITERAL else [self.spell(each, full) for each in written]
+                text = f"{part[2]} ".join(texts) if part[0] == SEVERAL else texts[0]
+            gap = made and text and (made[-1] == "," or (made[-1].isalnum() and text[0].isalnum()))
+            made += f" {text}" if gap else text
         return made
 
     def declare(self, declaration: Declaration, target: str | None) -> None:
@@ -182,7 +199,7 @@ class Language:
             self.prelude[name] = str(value)
             if declaration.generics:
                 made = Type(name, frozenset())
-                made.generics = declaration.generics
+                made.generics, made.variadic = declaration.generics, declaration.variadic
                 self.prelude_generic[name] = made
             return
         categories = [str(value) for each in declaration.all("is") for value in each.values]
@@ -193,8 +210,8 @@ class Language:
             raise LanguageError(f"{where}: @range takes two numbers, and @mantissa a whole number")
         made = Type(name, frozenset(categories), *limits, *mantissa)
         made.category = categories[0] if categories else None
-        made.generics, made.flattens = declaration.generics, bool(declaration.all("flattens"))
-        made.native = bool(declaration.all("native"))
+        made.generics, made.variadic = declaration.generics, declaration.variadic
+        made.flattens, made.native = bool(declaration.all("flattens")), bool(declaration.all("native"))
         counted, void = (declaration.all(each) for each in ("referenceCounted", "void"))
         made.counted = tuple(str(v) for each in counted for v in each.values)
         made.valueless = str(void[0].values[0]) if void and void[0].values else None
@@ -203,7 +220,7 @@ class Language:
             raise LanguageError(f"{where}: @referenceCounted on a type names one of its type parameters")
         if void and (made.valueless in made.generics) != (bool(made.generics) or made.valueless is not None):
             raise LanguageError(f"{where}: @{void[0].name} on a type names one of its type parameters")
-        if made.flattens and len(made.generics) != 1:
+        if made.flattens and (len(made.generics) != 1 or made.variadic is not None):
             raise LanguageError(f"{where}: @flattens goes on a generic type with one type parameter")
         (self.generic if made.generics else self.types)[name] = made
 

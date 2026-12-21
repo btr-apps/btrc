@@ -289,7 +289,9 @@ class Writer:
             self.uses.add((type.module, type.word, 0, *type.arguments.values()))
         else:  # an instance of a generic type: that type's templates for these type arguments
             emit = next(each for each in self.target.generic[type.instance_of]
-                        if all(each.takes(generic, self.types[type.arguments[generic]]) for generic in each.when))
+                        if all(each.takes(g, tuple(self.types[e] for e in arg) if isinstance(arg, tuple)
+                                          else self.types[arg])
+                               for g in each.when for arg in [type.arguments[g]]))
             template, symbol = emit.named.get(named) if named else emit.template, self.target.identifier(name)
             if template is None and emit.template.passthrough and emit.template.slots[0].name in type.arguments:
                 return self.type(type.arguments[emit.template.slots[0].name], named, value, number)  # like that type
@@ -300,7 +302,12 @@ class Writer:
             if slot.name == HELPER:
                 return self.helper(slot.named)
             if slot.name in type.arguments:
-                return self.type(type.arguments[slot.name], slot.named)
+                arg = type.arguments[slot.name]
+                if isinstance(arg, tuple):
+                    items = [t for i, each in enumerate(arg) if (t := self.type_helper(slot.named, each, str(i)))]
+                    joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
+                    return joined or slot.empty
+                return self.type(arg, slot.named)
             return {"value": value, "n": number}.get(slot.name, symbol)
 
         text = template.fill(fill)
@@ -341,10 +348,29 @@ class Writer:
                                 deps.add(dep)
         return sorted(deps)
 
+    def type_helper(self, name: str | None, type_name: str, number: str) -> str:
+        """Fills a parameterized helper template (or the plain type if `name` is None) for one variadic element."""
+        if name is None:
+            return self.type(type_name, None)
+        found = self.types[type_name]
+        emit = next(each for each in self.target.helpers[name] if all(each.takes(g, found) for g in each.when))
+        self.includes.update(emit.includes)
+
+        def fill(slot: Slot) -> str:
+            if slot.name == HELPER:
+                return self.helper(slot.named)
+            if slot.name == emit.param:
+                return self.type(type_name, slot.named)
+            return number
+
+        for section, needed in emit.needs:
+            self.needs[section, needed.fill(fill)] = None
+        return emit.template.fill(fill)
+
     def helper(self, name: str) -> str:
         """A helper's code. What the helper has for the sections of a file goes there once, after
         what the helpers that it uses have."""
-        emit = self.target.helpers[name]
+        emit = self.target.helpers[name][-1]
         self.includes.update(emit.includes)
         for section, needed in emit.needs:
             self.needs[section, needed.fill(lambda slot: self.helper(slot.named))] = None

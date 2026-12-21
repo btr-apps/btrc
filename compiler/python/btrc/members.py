@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from .inference import Core, Inference
 from .loader import TYPE, split
+from .parser import MANY
 from .reader import Feature, Parameter
 from .symbol_table import CheckError, Local, UserType, Word
 
@@ -256,3 +257,34 @@ class Members(Inference):
                         core.values[i] = (self.table.own if p.takes == "Function"
                                           else Word(str(self.param_index), value.token, value.expansion))
                 self.param_index += 1
+
+    def commit_binds(self, core: Core, index: int, parameter: Parameter, value: tuple, start: int) -> int:
+        """Checks a @binds code parameter, supplying each binding's type and 0-based position."""
+        target = str(parameter.annotation("binds").values[0])
+        if target in core.packs:
+            bound_types = [core.resolve(name)[1] for name in core.packs[target]]
+        elif target in core.feature.generics:
+            bound_types = [core.resolve(target)[1]]
+        else:
+            fn = core.values[core.feature.by_name[target]]
+            bound_types = [core.resolve(each)[1] for each in fn["parameters"]]
+        child, expansion = value
+        saved = self.binding
+        try:
+            if child[0] == MANY:
+                items = child[1]
+                if len(items) != len(bound_types):
+                    raise CheckError(core.word, "E0103",
+                                     f"expected {len(bound_types)} binding{'s' * (len(bound_types) != 1)}, "
+                                     f"found {len(items)}")
+                made = []
+                for offset, (each, bound_type) in enumerate(zip(items, bound_types)):
+                    self.binding = (bound_type, start + offset)
+                    made.append(self.node(each, expansion))
+                core.values[index] = made
+            else:
+                self.binding = (bound_types[0], start)
+                core.values[index] = self.node(child, expansion)
+        finally:
+            self.binding = saved
+        return len(bound_types)

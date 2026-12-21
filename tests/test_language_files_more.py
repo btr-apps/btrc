@@ -340,6 +340,21 @@ class LanguageFilesMore(Case):
                       "\tret ((let a = x + 1; a + a) + y) * 3\n}", text)
         self.assertNotIn("__", text)
 
+    def test_variadic_and_binds_misuse_is_refused(self):
+        for expected, added in (
+                ("btrc.btrd:749: a variadic type parameter must be last",
+                 "\ntype BadVar<A..., B>;\n"),
+                ("btrc.btrd:749: @flattens goes on a generic type with one type parameter",
+                 "\n@flattens\ntype BadFlat<T...>;\n"),
+                ("btrc.btrd:749: 'badPack': variadic parameter 'items' must repeat in the pattern",
+                 '\n@core("pack items")\nvoid badPack<R...>(R items);\n'),
+                ("btrc.btrd:749: 'badBinds': @binds names a type parameter or a `Function` parameter",
+                 '\n@core("badb x")\nStatement badBinds(@binds(Unknown) Binding x);\n'),
+                ("btrc.btrd:749: 'badBindNum': @binds on a `Number` parameter takes no values",
+                 '\n@core("badn x")\nBinding badBindNum<T>(@declares Variable<T> x, @binds(T) Number index);\n')):
+            with self.subTest(expected):
+                self.refused(expected, added)
+
 
 if __name__ == "__main__":
     unittest.main()

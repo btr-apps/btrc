@@ -7,16 +7,18 @@
 //!     keyword name;                                   a declaration
 //!     Result name<T : category>(Kind parameter, ...)  a feature, ending in `;` or in `{ a body }`
 //!
-//! `type name<T>;` declares a generic type, with its type parameters: `Optional<T>`. It is no type
-//! by itself. `Optional<i64>` is one: an instance of it, with `i64` as its type argument. A
-//! feature's signature can name `Optional<T>` with its own type parameter T wherever it can name a
-//! type. `T : category` allows only the types in that category as the type argument.
+//! `type name<T>;` declares a generic type, with its type parameters: `Optional<T>`. A trailing
+//! `...` makes the last type parameter variadic, taking zero or more type arguments: `Tuple<T...>`.
+//! It is no type by itself. `Optional<i64>` is one: an instance of it, with `i64` as its type
+//! argument. A feature's signature can name `Optional<T>` with its own type parameter T wherever
+//! it can name a type. `T : category` allows only the types in that category as the type argument.
 //!
 //! A language's files declare one `language`, its `kind`s and `type`s, and its features. A target's
 //! file declares the `target`, and then a template for each of the language's types and core
 //! features: `type name;` and `core name;` in a target's file each carry the target's code for that
 //! type or core feature, and `native Module.name;` carries it for a function that a package
-//! declares with no code of its own: see @native. `helper name;` carries code of the target's own
+//! declares with no code of its own: see @native. `helper name;` (or `helper name<T>;` for a
+//! type-parameterized helper used across variadic type arguments) carries code of the target's own
 //! that its templates share: see @emit. A package's package.btrd declares its `package`, and then
 //! a `dependency` for each package it uses. This file declares every `annotation` and the built-in
 //! `kind`s.
@@ -269,6 +271,12 @@ annotation accessor;
 /// function and the parameter's 0-based index, so the target can emit its default helper.
 @on(feature, Function, Number)
 annotation defaultValue;
+
+/// On a `code` parameter: names a type parameter (single or variadic) or a `Function` parameter
+/// whose types are supplied to the code's bindings in order. On an unwritten `Number` parameter:
+/// receives the 0-based position of this binding.
+@on(code, Number) @takes(0, 1)
+annotation binds;
 
 /// On a `@core` feature whose result is `Arguments`: declares the syntax for a named argument
 /// (such as `name = value`) inside an `Arguments` list.

@@ -30,13 +30,14 @@ class Core:
     is checked. `values` has one entry per parameter: a Core, a list of them, or what a name
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
-    __slots__ = ("feature", "values", "word", "generics", "types", "type", "pending", "category", "deferred",
+    __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
                  "loose", "converted", "use", "narrowed")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
         self.generics = feature.generics  # its type parameters and those of the function it calls: each one's category
         self.types: dict[str, str] = {}  # the type of each type parameter, once inferred
+        self.packs: dict[str, tuple[str, ...]] = {}  # variadic type parameter -> expanded member type parameters
         self.type: str | None = None  # an expression's type, once it has one
         self.pending: str | None = None  # what is known of its type, while a type parameter in it isn't inferred yet
         self.category: str | None = None  # the category that type must be in
@@ -50,7 +51,7 @@ class Core:
     def become(self, other: Core) -> None:
         """Replaces this node in place with a lowered node once deferred inference finishes."""
         self.feature, self.values, self.word = other.feature, other.values, other.word
-        self.generics, self.types, self.type = other.generics, other.types, other.type
+        self.generics, self.types, self.packs, self.type = other.generics, other.types, other.packs, other.type
         self.pending, self.category = other.pending, other.category
         self.deferred, self.converted = other.deferred, other.converted
 
@@ -81,10 +82,21 @@ class Core:
                 return False, wanted
             wanted = self.types[wanted]
         elif wanted is not None and "<" in wanted:  # a generic type: each type parameter in it, the same way
+            if self.packs:
+                wanted = self.expand_packs(wanted)
             for _ in range(2):
                 wanted = TYPE_NAME.sub(lambda name: self.types.get(name.group(), name.group()), wanted)
             return not self.unbound(wanted), self.feature.language.flat(wanted)
         return True, wanted
+
+    def expand_packs(self, type: str) -> str:
+        """Replaces each variadic type parameter inside a generic type with its expanded pack members."""
+        head, args = split(type)
+        if not args:
+            return type
+        expanded = [item for arg in args for item in (
+            self.packs[arg] if arg in self.packs else (self.expand_packs(arg),))]
+        return f"{head}<{','.join(expanded)}>"
 
     def unbound(self, type: str) -> list[str]:
         """The type parameters in a type that have no type yet."""
@@ -324,6 +336,9 @@ class Inference:
             return
         (head, arguments), (found, types) = split(expected), split(type)
         if head != found or len(arguments) != len(types):
+            if head == found:
+                raise CheckError(word, "E0103",
+                                 f"expected {len(arguments)} elements, found {self.language.spell(type)}")
             category = self.category(core, expected)
             raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}") if (
                 category) else self.mismatch(word, expected, type)

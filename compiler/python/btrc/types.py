@@ -40,6 +40,7 @@ class Checker(Flow):
         self.loops = 0  # how many loops' bodies the code being checked is inside
         self.expansions = 0  # how many shorthands this declaration has expanded so far
         self.provided: list[Local] = []  # variables of enclosing shorthand bodies, for @given parameters
+        self.binding: tuple[str, int] | None = None  # current (type, 0-based index) inside a @binds child
 
     def declaration(self, tree: list) -> Core:
         return self.node(tree, Expansion(0, None, [], None, {}))
@@ -126,10 +127,12 @@ class Checker(Flow):
         what is declared before it. An expression that follows code stays unchecked too."""
         found, after_code = [], False
         for index, child in zip(feature.order, children):
-            takes = feature.parameters[index].takes
-            if takes == "code" or feature.parameters[index].has("body") or (after_code and takes == "value"):
+            param = feature.parameters[index]
+            takes = param.takes
+            if takes == "code" or param.has("body") or (after_code and takes == "value"):
                 found.append((child, expansion))
-                after_code = True
+                if not param.has("binds"):
+                    after_code = True
             elif feature.condition is not None and feature.parameters[index].guard is not None:
                 # It runs only where the condition is true, or only where it is false.
                 facts = self.facts(found[feature.condition], feature.parameters[index].guard)
@@ -223,6 +226,17 @@ class Checker(Flow):
 
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
         feature, deferred, index = core.feature, [], 0
+        if feature.variadic is not None:
+            pack = feature.variadic
+            pack_len = next((
+                len(v[0][1]) if isinstance(v, tuple) and v[0][0] == MANY else len(v)
+                for i, p in enumerate(feature.parameters) if isinstance(v := core.values[i], (list, tuple))
+                and (p.kind == pack or p.of == pack
+                     or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
+            ), 0)
+            names = tuple(f"{pack}${i}" for i in range(pack_len))
+            core.packs = {pack: names}
+            core.generics = {**feature.generics, **{n: feature.generics[pack] for n in names}}
         try:
             for index, parameter in enumerate(feature.parameters):
                 value = core.values[index]
@@ -241,6 +255,15 @@ class Checker(Flow):
                     if parameter.has("given"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
                                                         core.word)
+                        continue
+                    if parameter.has("binds") and parameter.takes == "Number":
+                        if self.binding is None:
+                            raise CheckError(core.word, "E0101", "nothing to bind here")
+                        bound_type, bound_index = self.binding
+                        core.values[index] = Word(str(bound_index), core.word.token, core.word.expansion)
+                        for other in feature.parameters:
+                            if other.has("declares") and other.of in feature.generics:
+                                self.bind(core, other.of, bound_type, core.word)
                         continue
                     if parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue"):
                         continue
@@ -324,12 +347,14 @@ class Checker(Flow):
             places = [self.place(each) for each in values]
             if core.feature.body is None:
                 values, core.values[index] = places, places if isinstance(value, list) else places[0]
-        for each, place in zip(values, places):
+        pack = core.packs.get(parameter.kind)
+        for pos, (each, place) in enumerate(zip(values, places)):
             if each.feature.named_argument:
                 raise CheckError(each.word, "E0103", "named arguments are only for function calls")
             if parameter.has("assignable"):
                 self.assignable(core.feature, place)
-            self.expect(core, parameter.kind, each, deferred, parameter.has("assignable"))
+            self.expect(core, pack[pos] if pack is not None else parameter.kind, each, deferred,
+                        parameter.has("assignable"))
 
     def late(self, core: Core, index: int) -> None:
         """Checks an expression that followed code, now that the code is checked. If the overload's
@@ -374,7 +399,7 @@ class Checker(Flow):
         if returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
             raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
                                                  f"returns {self.language.spell(self.result)}")
-        sides, saved_param = {}, self.param_index
+        sides, saved_param, bind_pos = {}, self.param_index, 0
         if "Function" in feature.declares:
             self.param_index = 0
         for index in feature.order:
@@ -383,6 +408,8 @@ class Checker(Flow):
                 self.declare_item(core, index, parameter, value, constructor)
             elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
                 value.text = str(ord(unescape(value.text)))
+            elif isinstance(value, tuple) and parameter.has("binds"):
+                bind_pos += self.commit_binds(core, index, parameter, value, bind_pos)
             elif isinstance(value, tuple):  # code, or an expression that follows code
                 self.commit_code(core, index, parameter, value, sides)
         if "Function" in feature.declares:

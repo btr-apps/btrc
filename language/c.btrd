@@ -128,6 +128,39 @@ type Optional;
 @emit("{T} *")
 type Address;
 
+// Parameterized helpers for per-element code generation in variadic types such as Tuple<T...>.
+@emit("{T} item__{n};")
+helper field<T>;
+
+@when(T, referenceCounted) @emit("value.item__{n} = {T.keep}(value.item__{n});")
+helper retainField<T>;
+
+@emit("")
+helper retainField<T>;
+
+@when(T, referenceCounted) @emit("{T.drop}(value.item__{n});")
+helper releaseField<T>;
+
+@emit("")
+helper releaseField<T>;
+
+// Tuples. A tuple is a value struct with positional fields `item__0`, `item__1`, ... and gets
+// retain/release/store helpers only when at least one element type is reference counted.
+@when(T, referenceCounted)
+@emit("{name}",
+	layouts = "typedef struct {name} {{\n\t{T.field:\n}\n}} {name};",
+	helpers = "static inline {name} {name}__retain__({name} value) {{\n\t{T.retainField:\n}\n\treturn value;\n}}\n\nstatic inline void {name}__release__({name} value) {{\n\t{T.releaseField:\n}\n}}\n\nstatic inline {name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", empty = "({name}){{ 0 }}",
+	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
+	temporary = "{name} temporary__{n} = {{ 0 }};",
+	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
+	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});")
+type Tuple;
+
+@emit("{name}",
+	layouts = "typedef struct {name} {{\n\t{T.field:\n}\n}} {name};")
+type Tuple;
+
 // Declarations.
 
 @emit("")
@@ -398,6 +431,24 @@ core declareInferred;
 
 @emit("const {type} {name} = {value};")
 core declareConstant;
+
+@emit("({Tuple<A,B,R>}){{ {first}, {second}{rest+:, } }}")
+core tupleLiteral;
+
+@emit("", declare = "", assign = "", bind = "")
+core discard;
+
+@when(T, referenceCounted)
+@emit("", declare = "{T} {name} = {T.empty};", assign = "{name} = {T.keep}(value__.item__{index});",
+	bind = "{T} {name} = {T.keep}(value__.p__{index});")
+core bindVariable;
+
+@emit("", declare = "{T} {name};", assign = "{name} = value__.item__{index};",
+	bind = "{T} {name} = value__.p__{index};")
+core bindVariable;
+
+@emit("{first.declare}\n{second.declare}\n{rest.declare:\n}\n{{\n\t{Tuple<A,B,R>} value__ = {value};\n\t(void)value__;\n\t{first.assign}\n\t{second.assign}\n\t{rest.assign:\n}\n}}")
+core destructure;
 
 @emit("{{\n\t{statements:\n}\n}}")
 core block;

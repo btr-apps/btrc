@@ -103,6 +103,15 @@ def resolve(language, feature: Feature, split, a) -> None:
                                     ("where", names, ""), ("unless", names, ""), ("inside", modules, ", a `Module`")):
             if parameter.has(name) and str(parameter.annotation(name).values[0]) not in allowed:
                 raise LanguageError(f"{where}: @{name} names another of its parameters{more}")
+        if (binds := parameter.annotation("binds")) is not None:
+            if parameter.takes == "Number":
+                if binds.values:
+                    raise LanguageError(f"{where}: @binds on a `Number` parameter takes no values")
+            else:
+                fn_names = [p.name for p in feature.parameters if p.kind == "Function"]
+                if (len(binds.values) != 1 or len(binds.words()) != 1
+                        or str(binds.values[0]) not in [*feature.generics, *fn_names]):
+                    raise LanguageError(f"{where}: @binds names a type parameter or a `Function` parameter")
     if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
         raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
     declares = feature.declares = [each.takes for each in feature.parameters if each.has("declares")]
@@ -157,7 +166,12 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: a @setter feature is an expression")
     feature.unwritten = [index for index, p in enumerate(feature.parameters)
                          if any(p.has(a) for a in ("self", "virtual", "count", "given", "overload", "defaultValue"))
+                         or (p.has("binds") and p.takes == "Number")
                          or (p.has("extended") and not p.has("memberOf"))]
+    if feature.variadic is not None:
+        for index, p in enumerate(feature.parameters):
+            if p.kind == feature.variadic and p.takes == "value" and index not in feature.repeats:
+                raise LanguageError(f"{where}: variadic parameter '{p.name}' must repeat in the pattern")
     feature.callee = next((i for i, p in enumerate(feature.parameters) if p.takes == "Function"
                            and i not in feature.unwritten and not (p.has("declares") or p.has("memberOf"))), None)
     feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), generated == "virtualTable"

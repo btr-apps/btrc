@@ -62,11 +62,13 @@ class Parameter:
 
 class Feature:
     def __init__(self, name: str, result: str, of: str | None, generics: dict[str, str | None],
-                 parameters: list[Parameter], annotations: list[Annotation], body: str | None, where: str):
+                 parameters: list[Parameter], annotations: list[Annotation], body: str | None, where: str,
+                 variadic: str | None = None):
         self.name, self.result, self.parameters, self.annotations = name, result, parameters, annotations
         self.by_name = {parameter.name: index for index, parameter in enumerate(parameters)}
         self.of = of  # the T in a result `Type<T>`: the type that the feature writes
         self.generics = generics  # each type parameter, and the category its type must be in
+        self.variadic = variadic  # the trailing variadic type parameter, if any (`<A, R...>`)
         self.body, self.where = body, where
         self.kind = ""  # the kind of code it is, which the loader sets
         self.parts: list[tuple] = []
@@ -115,9 +117,9 @@ class Declaration:
     package or a dependency. A generic type is `type name<T>;`, with its type parameters."""
 
     def __init__(self, keyword: str, name: str, annotations: list[Annotation], where: str,
-                 generics: dict[str, str | None] | None = None):
+                 generics: dict[str, str | None] | None = None, variadic: str | None = None):
         self.keyword, self.name, self.annotations, self.where = keyword, name, annotations, where
-        self.generics = generics or {}
+        self.generics, self.variadic = generics or {}, variadic
 
     def all(self, name: str) -> list[Annotation]:
         return [annotation for annotation in self.annotations if annotation.name == name]
@@ -177,25 +179,32 @@ class Reader:
             (first, of), name = self.kind("a declaration"), self.take(NAME, "a name")
             while self.skip("."):  # a declaration's name can have parts, as a package's has
                 name += "." + self.take(NAME, "a name")
-            generics = self.generics()
+            generics, variadic = self.generics()
             ended = self.skip(";")
-            if ended and (of is not None or (generics and first != "type")):
-                raise LanguageError(f"{where}: only a type takes type parameters, after its name")
+            if ended and (of is not None or (generics and first not in ("type", "helper"))
+                          or (variadic is not None and first != "type")):
+                raise LanguageError(f"{where}: only a type or helper takes type parameters, after its name")
             if not ended and "." in name:
                 raise self.fail("';'")
-            found.append(Declaration(first, name, annotations, where, generics) if ended
-                         else self.feature(first, of, name, generics, annotations, where))
+            found.append(Declaration(first, name, annotations, where, generics, variadic) if ended
+                         else self.feature(first, of, name, generics, annotations, where, variadic))
         return found
 
-    def generics(self) -> dict[str, str | None]:
-        """Type parameters, if they are next: `<T, U : category>`."""
-        found = {}
+    def generics(self) -> tuple[dict[str, str | None], str | None]:
+        """Type parameters, if they are next: `<T, U : category>` or `<A, R...>`."""
+        found, variadic = {}, None
         if self.skip("<"):
             while not found or self.skip(","):
+                if variadic is not None:
+                    raise LanguageError(f"{self.where()}: a variadic type parameter must be last")
                 generic = self.take(NAME, "a type parameter")
                 found[generic] = self.take(NAME, "a category") if self.skip(":") else None
+                if self.skip("."):
+                    self.expect(".")
+                    self.expect(".")
+                    variadic = generic
             self.expect(">")
-        return found
+        return found, variadic
 
     def kind(self, expected: str) -> tuple[str, str | None]:
         """A kind as a signature writes it: `Name`, or `Name<kinds>`, as the name and the text
@@ -205,6 +214,9 @@ class Reader:
             return name, None
         while not inside or self.skip(","):
             head, of = self.kind("a type")
+            if of is None and self.skip("."):
+                self.expect(".")
+                self.expect(".")
             inside.append(f"{head}<{of}>" if of else head)
         self.expect(">")
         return name, ",".join(inside)
@@ -239,7 +251,7 @@ class Reader:
         return unescape(text) if kind == STRING else number(text) if kind == NUMBER else Bare(text)
 
     def feature(self, result: str, of: str | None, name: str, generics: dict, annotations: list[Annotation],
-                where: str) -> Feature:
+                where: str, variadic: str | None = None) -> Feature:
         parameters, body = [], None
         self.expect("(")
         while not self.skip(")"):
@@ -261,7 +273,7 @@ class Reader:
                 else:
                     self.position += 1
             body = self.source[start:self.tokens.starts[self.position - 1]]
-        return Feature(name, result, of, generics, parameters, annotations, body, where)
+        return Feature(name, result, of, generics, parameters, annotations, body, where, variadic)
 
 
 def read(path: Path, file: str) -> list:
@@ -285,11 +297,11 @@ def pack(declarations: list) -> list:
     def ann(a: Annotation):
         return (a.name, a.where, [val(v) for v in a.values], [(k, *val(v)) for k, v in a.named.items()])
 
-    return [(0, d.keyword, d.name, [ann(a) for a in d.annotations], d.where, list(d.generics.items()))
+    return [(0, d.keyword, d.name, [ann(a) for a in d.annotations], d.where, list(d.generics.items()), d.variadic)
             if isinstance(d, Declaration) else
             (1, d.name, d.result, d.of, list(d.generics.items()),
              [(p.name, p.kind, p.of, [ann(a) for a in p.annotations]) for p in d.parameters],
-             [ann(a) for a in d.annotations], d.body, d.where)
+             [ann(a) for a in d.annotations], d.body, d.where, d.variadic)
             for d in declarations]
 
 
@@ -300,8 +312,8 @@ def unpack(raw: list) -> list:
         made.values = [Bare(v) if bare else v for bare, v in item[2]]
         made.named = {k: Bare(v) if bare else v for k, bare, v in item[3]}
         return made
-    return [Declaration(r[1], r[2], [ann(a) for a in r[3]], r[4], dict(r[5])) if r[0] == 0 else
+    return [Declaration(r[1], r[2], [ann(a) for a in r[3]], r[4], dict(r[5]), r[6]) if r[0] == 0 else
             Feature(r[1], r[2], r[3], dict(r[4]),
                     [Parameter(n, k, of, [ann(a) for a in anns]) for n, k, of, anns in r[5]],
-                    [ann(a) for a in r[6]], r[7], r[8])
+                    [ann(a) for a in r[6]], r[7], r[8], r[9])
             for r in raw]

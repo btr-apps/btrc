@@ -157,10 +157,13 @@ class Types(dict):
         generic, word = self.generic.get(head), head.rpartition(".")[2]
         if generic is None:
             return f"'{word}' isn't a generic type" if dict.__contains__(self, head) else f"unknown type '{word}'"
-        if len(arguments) != len(generic.generics):
-            return (f"'{word}' takes {len(generic.generics)} type argument{'s' * (len(generic.generics) != 1)}, "
-                    f"not {len(arguments)}")
-        for (parameter, category), each in zip(generic.generics.items(), arguments):
+        fixed = len(generic.generics) - (1 if generic.variadic is not None else 0)
+        if len(arguments) < fixed or (generic.variadic is None and len(arguments) != fixed):
+            need = f"at least {fixed}" if generic.variadic is not None else str(fixed)
+            return f"'{word}' takes {need} type argument{'s' * (fixed != 1)}, not {len(arguments)}"
+        params = list(generic.generics.items())
+        for index, each in enumerate(arguments):
+            parameter, category = params[min(index, fixed)]
             argument, spelled, inner = self.get(each), self.language.spell(name), self.language.spell(each)
             if argument is None:
                 return self.instance(each)
@@ -168,7 +171,9 @@ class Types(dict):
                 return f"'{spelled}' is no type: {inner} has no values"
             if category is not None and category not in argument.categories:
                 return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
-        given = dict(zip(generic.generics, arguments))
+        given = dict(zip(generic.generics, arguments[:fixed]))
+        if generic.variadic is not None:
+            given[generic.variadic] = tuple(arguments[fixed:])
         if generic.shape is not None:  # an instance of a generic class of the program
             made = self[name] = UserType(name, generic.shape, given, self.language.flat)
             made.described = self.language.spell(name)
@@ -215,6 +220,8 @@ class Types(dict):
         one, other = self.get(found), self.get(wanted)
         if one is not None and other is not None and one.instance_of is not None and (
                 one.instance_of == other.instance_of):
+            if one.instance_of in self.generic and self.generic[one.instance_of].variadic is not None:
+                return False
             return all(given == expected or self.subtype(given, expected)
                        for given, expected in zip(one.arguments.values(), other.arguments.values()))
         return other in self.inherited(found)
