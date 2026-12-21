@@ -699,6 +699,12 @@ core gpuCompute;
 core gpuVertex;
 @emit("")
 core gpuPixel;
+@emit("")
+core gpuPixel2;
+@emit("")
+core gpuPixel3;
+@emit("")
+core gpuPixel4;
 
 @partial core gpuGlobalId;
 @partial core gpuLocalId;

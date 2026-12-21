@@ -120,6 +120,15 @@ core gpuVertex;
 @emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 core gpuPixel;
+@emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+	bindings = "{parameters.wgslBind:\n}")
+core gpuPixel2;
+@emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+	bindings = "{parameters.wgslBind:\n}")
+core gpuPixel3;
+@emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+	bindings = "{parameters.wgslBind:\n}")
+core gpuPixel4;
 
 // Statements.
 

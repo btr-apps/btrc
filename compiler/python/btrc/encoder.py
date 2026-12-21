@@ -230,21 +230,24 @@ class Lowerer:
             self.emit_tpl("var_loc", {"$vt": node[1], "$vn": sym, "$et": node[3] if len(node) > 3 else node[1]},
                           self.entry_vars, out_sym=sym)
         elif h == "st" and not self.term:
-            lval, rval, ext_op = node[1], self.expr(node[2]), self.cfg.get("ext_lval")
+            lval, rval = node[1], self.expr(node[2])
             if isinstance(lval, list) and lval and lval[0] == "ld":
                 self.emit_tpl("st", {"$ptr": self.expr(lval[2]), "$val": rval, "$ty": lval[1]})
-            elif (ext_op is not None and isinstance(lval, list) and lval and lval[0] in ("res", "op")
-                  and int(lval[1]) == ext_op):
-                src = lval[3] if lval[0] == "res" else lval[2]
-                src = src[1] if isinstance(src, list) and src and src[0] == "rel" else src
+            elif (isinstance(lval, list) and len(lval) > 3 and lval[0] == "res"
+                  and int(lval[1]) == self.cfg.get("conv_lval")
+                  and isinstance(lval[3], list) and lval[3] and lval[3][0] == "ld"):
+                self.emit_tpl("st_conv", {"$ty": lval[3][1], "$cv": self.fresh(),
+                                          "$ptr": self.expr(lval[3][2]), "$val": rval})
+            elif (isinstance(lval, list) and lval and lval[0] in ("res", "op")
+                  and int(lval[1]) == self.cfg.get("ext_lval")
+                  and isinstance(src := (lval[3] if lval[0] == "res" else lval[2]), list)
+                  and (src := src[1] if src and src[0] == "rel" else src)
+                  and isinstance(src, list) and src and src[0] == "ld"):
                 lane_n = lval[4] if lval[0] == "res" else lval[3]
                 lane_n = lane_n[1] if isinstance(lane_n, list) and lane_n and lane_n[0] == "rel" else lane_n
-                if isinstance(src, list) and src and src[0] == "ld":
-                    lane_v = self.expr(lane_n) if isinstance(lane_n, list) else int(lane_n)
-                    self.emit_tpl("st_lane", {"$vty": src[1], "$cur": self.fresh(), "$upd": self.fresh(),
-                                              "$ptr": self.expr(src[2]), "$val": rval, "$lane": lane_v})
-                else:
-                    self.emit_tpl("st", {"$ptr": self.expr(lval), "$val": rval, "$ty": ""})
+                lane_v = self.expr(lane_n) if isinstance(lane_n, list) else int(lane_n)
+                self.emit_tpl("st_lane", {"$vty": src[1], "$cur": self.fresh(), "$upd": self.fresh(),
+                                          "$ptr": self.expr(src[2]), "$val": rval, "$lane": lane_v})
             else:
                 self.emit_tpl("st", {"$ptr": self.expr(lval), "$val": rval, "$ty": ""})
         elif h == "eff" and not self.term:

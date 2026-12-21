@@ -46,11 +46,11 @@ type bool;
 type i8;
 
 /// A 16-bit signed integer.
-@is(value, scalar, number, integer, signed, gpuElement, gpuParam, IEquatable, IComparable) @range(-32768, 32767)
+@is(value, scalar, number, integer, signed, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-32768, 32767)
 type i16;
 
 /// A 32-bit signed integer.
-@is(value, scalar, number, integer, signed, gpuElement, gpuParam, IEquatable, IComparable) @range(-2147483648, 2147483647)
+@is(value, scalar, number, integer, signed, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-2147483648, 2147483647)
 type i32;
 
 /// A 64-bit signed integer.
@@ -62,11 +62,11 @@ type i64;
 type u8;
 
 /// A 16-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, gpuElement, gpuParam, IEquatable, IComparable) @range(0, 65535)
+@is(value, scalar, number, integer, unsigned, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(0, 65535)
 type u16;
 
 /// A 32-bit unsigned integer.
-@is(value, scalar, number, integer, unsigned, gpuElement, gpuParam, IEquatable, IComparable) @range(0, 4294967295)
+@is(value, scalar, number, integer, unsigned, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(0, 4294967295)
 type u32;
 
 /// A 64-bit unsigned integer.

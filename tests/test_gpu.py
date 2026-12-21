@@ -867,12 +867,15 @@ class GpuTargets(unittest.TestCase):
                     info = verify_dxil(raw)
                     verify_dxil_live(raw, info["bc"])
 
-        # 4. Round-4 regressions: helper returning gpuBuffer stored in local on spirv/dxil,
+        # 4. Round-4/5 regressions: helpers returning scalar & matrix gpuBuffers on spirv/dxil,
         # hoisted `?:` in module const rejected truthfully on wgsl, and empty-code dependency/prelude errors.
         pass_buf = (
             "ReadBuffer<f32> passBuf(ReadBuffer<f32> b) { return b; }\n"
-            "@gpu(compute)\npublic void k(ReadBuffer<f32> src, ReadWriteBuffer<f32> dst) {\n"
-            "\tu32 i = Gpu.globalId().x;\n\tvar cur = passBuf(src);\n\tdst[i] = cur[i];\n}\n"
+            "ReadBuffer<f32x4x4> passMat(ReadBuffer<f32x4x4> m) { return m; }\n"
+            "ReadWriteBuffer<f16x4x4> passRwMat(ReadWriteBuffer<f16x4x4> m) { return m; }\n"
+            "@gpu(compute)\npublic void k(ReadBuffer<f32> src, ReadBuffer<f32x4x4> ms, ReadWriteBuffer<f16x4x4> mrw, ReadWriteBuffer<f32> dst) {\n"
+            "\tu32 i = Gpu.globalId().x;\n\tvar cur = passBuf(src);\n\tvar cm = passMat(ms);\n\tvar rm = passRwMat(mrw);\n"
+            "\trm[i] = transpose(rm[i]);\n\tdst[i] = cur[i] + cm[i][0].x + f32(rm[i][0].x);\n}\n"
         )
         pb_p, pb_s = self.make_pkg({"Kernels.btrc": pass_buf})
         for tgt in ("spirv", "dxil"):
@@ -899,7 +902,7 @@ class GpuTargets(unittest.TestCase):
         for tgt in ("metal", "cuda", "spirv", "dxil"):
             with self.subTest(hoist_const=tgt):
                 self.assertEqual(build(hc_p, hc_s, target=tgt).diagnostics, [])
-        # Broken non-prelude dependency (empty-code signature propagation) reports E0101 on dxil, NOT E0900.
+        # Broken non-prelude dependency (empty-code signature propagation) reports E0102 on dxil, NOT E0900.
         bdep = root / "BadDep"
         bdep.mkdir()
         (bdep / "package.btrd").write_text("package BadDep;\n")

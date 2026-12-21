@@ -106,6 +106,12 @@ core gpuCompute;
 core gpuVertex;
 @emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, btrc_qfpos }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 core gpuPixel;
+@emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, btrc_qfpos }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+core gpuPixel2;
+@emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, btrc_qfpos }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+core gpuPixel3;
+@emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, btrc_qfpos }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
+core gpuPixel4;
 
 // Statements.
 

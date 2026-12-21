@@ -5,7 +5,7 @@
 // exact literal range/mantissa checks work automatically via @range and @mantissa.
 
 /// 16-bit IEEE 754 binary16 floating-point number (5-bit exponent, 11-bit significand).
-@is(value, scalar, number, floating, gpuElement, gpuParam, IEquatable, IComparable) @range(-65504.0, 65504.0) @mantissa(11)
+@is(value, scalar, number, floating, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-65504.0, 65504.0) @mantissa(11)
 type f16;
 
 /// 16-bit brain floating-point number (8-bit exponent, 8-bit significand).
@@ -15,15 +15,15 @@ type bf16;
 // Generic SIMD lane vector and column-major matrix families.
 
 /// 2-lane SIMD vector of a numeric type `T`.
-@is(vector, value, gpuElement, gpuParam, gpuColor, IEquatable) @components(2)
+@is(vector, value, gpuElement, gpuParam, IEquatable) @components(2)
 type Vec2<T : number>;
 
 /// 3-lane SIMD vector of a numeric type `T`.
-@is(vector, value, gpuElement, gpuParam, gpuColor, IEquatable) @components(3)
+@is(vector, value, gpuElement, gpuParam, IEquatable) @components(3)
 type Vec3<T : number>;
 
 /// 4-lane SIMD vector of a numeric type `T`.
-@is(vector, value, gpuElement, gpuParam, gpuColor, IEquatable) @components(4)
+@is(vector, value, gpuElement, gpuParam, IEquatable) @components(4)
 type Vec4<T : number>;
 
 /// 3x3 column-major matrix of a floating-point type `T`.
@@ -347,10 +347,25 @@ Declaration gpuCompute(GpuExport exported, Type<void> result, @declares Function
 Declaration gpuVertex(GpuExport exported, Type<Vec4<f32>> result, @declares Function<Vec4<f32>> name,
 	GpuParameter parameters, @body Statement body);
 
-/// GPU pixel (fragment) shader entry point (must return a color `f32` or vector; not callable from shader code).
+/// GPU pixel (fragment) shader entry point (render-target color scalar or 2/3/4-lane vector).
 @core("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
-Declaration gpuPixel<R : gpuColor>(GpuExport exported, Type<R> result, @declares Function<R> name,
+Declaration gpuPixel<T : gpuColor>(GpuExport exported, Type<T> result, @declares Function<T> name,
+	GpuParameter parameters, @body Statement body);
+
+@core("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
+@effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
+Declaration gpuPixel2<T : gpuColor>(GpuExport exported, Type<Vec2<T>> result, @declares Function<Vec2<T>> name,
+	GpuParameter parameters, @body Statement body);
+
+@core("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
+@effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
+Declaration gpuPixel3<T : gpuColor>(GpuExport exported, Type<Vec3<T>> result, @declares Function<Vec3<T>> name,
+	GpuParameter parameters, @body Statement body);
+
+@core("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
+@effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
+Declaration gpuPixel4<T : gpuColor>(GpuExport exported, Type<Vec4<T>> result, @declares Function<Vec4<T>> name,
 	GpuParameter parameters, @body Statement body);
 
 /// Global invocation ID inside a `@gpu(compute)` shader.

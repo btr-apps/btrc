@@ -235,8 +235,8 @@ class Target:
         for type in language.types:
             if type not in types or (types[type][0].all("partial") and not any(e.all("when") for e in types[type])):
                 continue
-            if any(each.all("when") for each in types[type]):
-                raise LanguageError(f"{types[type][0].where}: @when goes on a template of a core feature or of a "
+            if (bad := next((each for each in types[type] if each.all("when")), None)) is not None:
+                raise LanguageError(f"{bad.where}: @when goes on a template of a core feature or of a "
                                     f"generic type, and '{type}' is neither")
             emit = types[type][-1].only("emit")
             self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])

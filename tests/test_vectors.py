@@ -235,6 +235,11 @@ class Vectors(Case):
                      "", before="@gpu(vertex) void b() {}\n\n")
         self.reports("Program.btrc:1:13: error E0103: expected a gpucolor, found void",
                      "", before="@gpu(pixel) void b() {}\n\n")
+        # Non-render-target vector element types (`bf16x4`, `i8x4`, `u64x4`) are rejected on `@gpu(pixel)`.
+        self.reports("Program.btrc:1:13: error E0103: expected a gpucolor, found bf16x4",
+                     "", before="@gpu(pixel) bf16x4 b() { return bf16x4(1.0); }\n\n")
+        self.reports("Program.btrc:1:13: error E0103: expected a gpucolor, found i8x4",
+                     "", before="@gpu(pixel) i8x4 b() { return i8x4(1); }\n\n")
         # Shader-to-shader, CPU-to-shader, helper-to-shader, and function-value references to @gpu entries are forbidden.
         self.reports("Program.btrc:2:26: error E0136: 'a' has effect 'gpuEntry', so it can't be called directly",
                      "", before="@gpu(compute) void a() {}\n@gpu(compute) void b() { a(); }\n\n")

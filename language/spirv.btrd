@@ -5,7 +5,7 @@
 @partial
 @format(words)
 @separator("_q")
-@file("; {module}\n(cfg (word_header 16 1) (id_base 1) (collect_refs 1) (sec_const 7) (term 249 250 253 254 252 255) (call_op 57) (ext_lval 81) (tpl fn_begin (ins 54 $ret $fn 0 $fnt)) (tpl fn_param (ins 55 $pt $pn)) (tpl fn_end (ins 56)) (tpl label (ins 248 $lbl)) (tpl var_loc (ins 59 $vt $vn 7)) (tpl br (ins 249 $dst)) (tpl cbr (ins 250 $cond $t $f)) (tpl sel_head (ins 247 $mrg 0) (ins 250 $cond $t $f)) (tpl loop_head (ins 246 $mrg $cnt 0) (ins 249 $chk)) (tpl loop_post (ins 246 $mrg $cnt 0) (ins 249 $bdy)) (tpl ret_void (ins 253)) (tpl ret_val (ins 254 $val)) (tpl unreach (ins 255)) (tpl ld (ins 61 $ty $out $ptr)) (tpl st (ins 62 $ptr $val)) (tpl st_lane (ins 61 $vty $cur $ptr) (ins 82 $vty $upd $val $cur $lane) (ins 62 $ptr $upd)) (tpl ext (ins $op $ty $out $set $inst *args)))\n(raw 0x07230203 0x00010500 0 $bound 0)\n(once cap_shader 0 (ins 17 1))\n(once mem_model 2 (ins 14 0 1))\n(once t_void 6 (ins 19 %t_void))\n(once t_bool 6 (ins 20 %t_bool))\n(once t_i32 6 (ins 21 %t_i32 32 1))\n(once t_u32 6 (ins 21 %t_u32 32 0))\n(once t_f32 6 (ins 22 %t_f32 32))\n(once pfn_bool 6 (ins 32 %pfn_bool 7 %t_bool))\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{helpers:\n}\n{definitions:\n}\n",
+@file("; {module}\n(cfg (word_header 16 1) (id_base 1) (collect_refs 1) (sec_const 7) (term 249 250 253 254 252 255) (call_op 57) (ext_lval 81) (conv_lval 400) (tpl fn_begin (ins 54 $ret $fn 0 $fnt)) (tpl fn_param (ins 55 $pt $pn)) (tpl fn_end (ins 56)) (tpl label (ins 248 $lbl)) (tpl var_loc (ins 59 $vt $vn 7)) (tpl br (ins 249 $dst)) (tpl cbr (ins 250 $cond $t $f)) (tpl sel_head (ins 247 $mrg 0) (ins 250 $cond $t $f)) (tpl loop_head (ins 246 $mrg $cnt 0) (ins 249 $chk)) (tpl loop_post (ins 246 $mrg $cnt 0) (ins 249 $bdy)) (tpl ret_void (ins 253)) (tpl ret_val (ins 254 $val)) (tpl unreach (ins 255)) (tpl ld (ins 61 $ty $out $ptr)) (tpl st (ins 62 $ptr $val)) (tpl st_conv (ins 400 $ty $cv $val) (ins 62 $ptr $cv)) (tpl st_lane (ins 61 $vty $cur $ptr) (ins 82 $vty $upd $val $cur $lane) (ins 62 $ptr $upd)) (tpl ext (ins $op $ty $out $set $inst *args)))\n(raw 0x07230203 0x00010500 0 $bound 0)\n(once cap_shader 0 (ins 17 1))\n(once mem_model 2 (ins 14 0 1))\n(once t_void 6 (ins 19 %t_void))\n(once t_bool 6 (ins 20 %t_bool))\n(once t_i32 6 (ins 21 %t_i32 32 1))\n(once t_u32 6 (ins 21 %t_u32 32 0))\n(once t_f32 6 (ins 22 %t_f32 32))\n(once pfn_bool 6 (ins 32 %pfn_bool 7 %t_bool))\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{helpers:\n}\n{definitions:\n}\n",
 	extension = "spv")
 target spirv;
 
@@ -81,19 +81,25 @@ type Vec3;
 	layouts = "(once t_{name} 6 (ins 23 %t_{name} {T} 4))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %t_{name}))\n(once puni_{name} 6 (ins 32 %puni_{name} 2 %t_{name}))")
 type Vec4;
 
-@emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", ptrUni = "%puni_{name}",
-	stride = "{T.m3stride}", colStride = "{T.stride3}",
-	layouts = "(once t_{name} 6 (ins 24 %t_{name} {Vec3<T>} 3))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %t_{name}))\n(once puni_{name} 6 (ins 32 %puni_{name} 2 %t_{name}))")
+@emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", ptrUni = "%puni_m_{name}",
+	sbTy = "%sba_{name}", uboTy = "%m_{name}", stride = "{T.m3stride}",
+	toMat = "(res 80 %m_{name} (res 81 {Vec3<T>} %_a 0) (res 81 {Vec3<T>} %_a 1) (res 81 {Vec3<T>} %_a 2))",
+	toMatB = "(res 80 %m_{name} (res 81 {Vec3<T>} %_b 0) (res 81 {Vec3<T>} %_b 1) (res 81 {Vec3<T>} %_b 2))",
+	fromMat = "(res 80 %t_{name} (res 81 {Vec3<T>} %_r 0) (res 81 {Vec3<T>} %_r 1) (res 81 {Vec3<T>} %_r 2))",
+	layouts = "(once k_u32_3 6 (ins 43 %t_u32 %k_u32_3 3))\n(once t_{name} 6 (ins 28 %t_{name} {Vec3<T>} %k_u32_3))\n(once sba_{name} 6 (ins 28 %sba_{name} {Vec3<T>} %k_u32_3))\n(once dec_sba_{name} 5 (ins 71 %sba_{name} 6 {T.stride3}))\n(once m_{name} 6 (ins 24 %m_{name} {Vec3<T>} 3))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %sba_{name}))\n(once puni_m_{name} 6 (ins 32 %puni_m_{name} 2 %m_{name}))")
 type Mat3;
 
-@emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", ptrUni = "%puni_{name}",
-	stride = "{T.m4stride}", colStride = "{T.stride4}",
-	layouts = "(once t_{name} 6 (ins 24 %t_{name} {Vec4<T>} 4))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %t_{name}))\n(once puni_{name} 6 (ins 32 %puni_{name} 2 %t_{name}))")
+@emit("%t_{name}", ptrFn = "%pfn_{name}", ptrSb = "%psb_{name}", ptrUni = "%puni_m_{name}",
+	sbTy = "%sba_{name}", uboTy = "%m_{name}", stride = "{T.m4stride}",
+	toMat = "(res 80 %m_{name} (res 81 {Vec4<T>} %_a 0) (res 81 {Vec4<T>} %_a 1) (res 81 {Vec4<T>} %_a 2) (res 81 {Vec4<T>} %_a 3))",
+	toMatB = "(res 80 %m_{name} (res 81 {Vec4<T>} %_b 0) (res 81 {Vec4<T>} %_b 1) (res 81 {Vec4<T>} %_b 2) (res 81 {Vec4<T>} %_b 3))",
+	fromMat = "(res 80 %t_{name} (res 81 {Vec4<T>} %_r 0) (res 81 {Vec4<T>} %_r 1) (res 81 {Vec4<T>} %_r 2) (res 81 {Vec4<T>} %_r 3))",
+	layouts = "(once k_u32_4 6 (ins 43 %t_u32 %k_u32_4 4))\n(once t_{name} 6 (ins 28 %t_{name} {Vec4<T>} %k_u32_4))\n(once sba_{name} 6 (ins 28 %sba_{name} {Vec4<T>} %k_u32_4))\n(once dec_sba_{name} 5 (ins 71 %sba_{name} 6 {T.stride4}))\n(once m_{name} 6 (ins 24 %m_{name} {Vec4<T>} 4))\n(once pfn_{name} 6 (ins 32 %pfn_{name} 7 %t_{name}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %sba_{name}))\n(once puni_m_{name} 6 (ins 32 %puni_m_{name} 2 %m_{name}))")
 type Mat4;
 
 @when(T, matrix)
-@emit("%psb_{name}", elem = "{T}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
-	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0) (ins 72 %st_{name} 0 5) (ins 72 %st_{name} 0 7 {T.colStride}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
+@emit("%psb_{name}", elem = "{T.sbTy}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
+	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T.sbTy}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
 type ReadBuffer;
 
 @emit("%psb_{name}", elem = "{T}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
@@ -101,8 +107,8 @@ type ReadBuffer;
 type ReadBuffer;
 
 @when(T, matrix)
-@emit("%psb_{name}", elem = "{T}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
-	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0) (ins 72 %st_{name} 0 5) (ins 72 %st_{name} 0 7 {T.colStride}))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
+@emit("%psb_{name}", elem = "{T.sbTy}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
+	layouts = "(once arr_{name} 6 (ins 29 %arr_{name} {T.sbTy}))\n(once dec_arr_{name} 5 (ins 71 %arr_{name} 6 {T.stride}))\n(once st_{name} 6 (ins 30 %st_{name} %arr_{name}))\n(once dec_st_{name} 5 (ins 71 %st_{name} 2) (ins 72 %st_{name} 0 35 0))\n(once psb_{name} 6 (ins 32 %psb_{name} 12 %st_{name}))")
 type ReadWriteBuffer;
 
 @emit("%psb_{name}", elem = "{T}", elemStride = "{T.stride}", elemPtr = "{T.ptrSb}",
@@ -168,8 +174,8 @@ core gpuRwBufferParam;
 
 @when(T, matrix)
 @emit("",
-	gpuBind = "(once ubo_st_{enclosing}_qb{n} 6 (ins 30 %ubo_st_{enclosing}_qb{n} {type}))\n(once dec_ust_{enclosing}_qb{n} 5 (ins 71 %ubo_st_{enclosing}_qb{n} 2) (ins 72 %ubo_st_{enclosing}_qb{n} 0 35 0) (ins 72 %ubo_st_{enclosing}_qb{n} 0 5) (ins 72 %ubo_st_{enclosing}_qb{n} 0 7 16))\n(once ubo_pt_{enclosing}_qb{n} 6 (ins 32 %ubo_pt_{enclosing}_qb{n} 2 %ubo_st_{enclosing}_qb{n}))\n(var_glb 8 59 %ubo_pt_{enclosing}_qb{n} %g_{enclosing}_qb{n} 2)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
-	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (ld {type} (res 65 {T.ptrUni} %g_{enclosing}_qb{n} (kon 43 %t_i32 0))))")
+	gpuBind = "(once ubo_st_{enclosing}_qb{n} 6 (ins 30 %ubo_st_{enclosing}_qb{n} {T.uboTy}))\n(once dec_ust_{enclosing}_qb{n} 5 (ins 71 %ubo_st_{enclosing}_qb{n} 2) (ins 72 %ubo_st_{enclosing}_qb{n} 0 35 0) (ins 72 %ubo_st_{enclosing}_qb{n} 0 5) (ins 72 %ubo_st_{enclosing}_qb{n} 0 7 16))\n(once ubo_pt_{enclosing}_qb{n} 6 (ins 32 %ubo_pt_{enclosing}_qb{n} 2 %ubo_st_{enclosing}_qb{n}))\n(var_glb 8 59 %ubo_pt_{enclosing}_qb{n} %g_{enclosing}_qb{n} 2)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
+	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (let_tmp %_r (ld {T.uboTy} (res 65 {T.ptrUni} %g_{enclosing}_qb{n} (kon 43 %t_i32 0))) {T.fromMat}))")
 core gpuValueParam;
 
 @emit("",
@@ -188,6 +194,12 @@ core gpuCompute;
 core gpuVertex;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void_ 6 (ins 33 %ft_%t_void_ %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void_ ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
 core gpuPixel;
+@emit("{parameters.gpuBind:\n}\n(once ft_%t_void_ 6 (ins 33 %ft_%t_void_ %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void_ ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+core gpuPixel2;
+@emit("{parameters.gpuBind:\n}\n(once ft_%t_void_ 6 (ins 33 %ft_%t_void_ %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void_ ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+core gpuPixel3;
+@emit("{parameters.gpuBind:\n}\n(once ft_%t_void_ 6 (ins 33 %ft_%t_void_ %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void_ ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+core gpuPixel4;
 
 // Statements.
 
@@ -387,18 +399,20 @@ core conditional;
 @emit("(res 148 {T} {a} {b})") core dot4;
 @emit("(ext 12 {helper.glsl450} 68 {Vec3<T>} {a} {b})") core cross3;
 @emit("(ext 12 {helper.glsl450} 31 {T} {x})") core sqrtScalar;
-@emit("(res 145 {Vec3<T>} {a} {b})") core mat3MulVec;
-@emit("(res 145 {Vec4<T>} {a} {b})") core mat4MulVec;
-@emit("(res 146 {Mat3<T>} {a} {b})") core mat3MulMat;
-@emit("(res 146 {Mat4<T>} {a} {b})") core mat4MulMat;
-@emit("(res 84 {Mat3<T>} {m})") core transpose3;
-@emit("(res 84 {Mat4<T>} {m})") core transpose4;
+@emit("(let_tmp %_a {a} (res 145 {Vec3<T>} {Mat3<T>.toMat} {b}))") core mat3MulVec;
+@emit("(let_tmp %_a {a} (res 145 {Vec4<T>} {Mat4<T>.toMat} {b}))") core mat4MulVec;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (let_tmp %_r (res 146 {Mat3<T>.uboTy} {Mat3<T>.toMat} {Mat3<T>.toMatB}) {Mat3<T>.fromMat})))") core mat3MulMat;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (let_tmp %_r (res 146 {Mat4<T>.uboTy} {Mat4<T>.toMat} {Mat4<T>.toMatB}) {Mat4<T>.fromMat})))") core mat4MulMat;
+@emit("(let_tmp %_a {m} (let_tmp %_r (res 84 {Mat3<T>.uboTy} {Mat3<T>.toMat}) {Mat3<T>.fromMat}))") core transpose3;
+@emit("(let_tmp %_a {m} (let_tmp %_r (res 84 {Mat4<T>.uboTy} {Mat4<T>.toMat}) {Mat4<T>.fromMat}))") core transpose4;
 @emit("(let_tmp %_m {m} (let_tmp %_i {index} (res 169 {Vec3<T>} (res 170 %t_bool %_i (kon 43 %t_u32 0)) (res 81 {Vec3<T>} %_m 0) (res 169 {Vec3<T>} (res 170 %t_bool %_i (kon 43 %t_u32 1)) (res 81 {Vec3<T>} %_m 1) (res 81 {Vec3<T>} %_m 2)))))")
 core mat3Col;
 @emit("(let_tmp %_m {m} (let_tmp %_i {index} (res 169 {Vec4<T>} (res 170 %t_bool %_i (kon 43 %t_u32 0)) (res 81 {Vec4<T>} %_m 0) (res 169 {Vec4<T>} (res 170 %t_bool %_i (kon 43 %t_u32 1)) (res 81 {Vec4<T>} %_m 1) (res 169 {Vec4<T>} (res 170 %t_bool %_i (kon 43 %t_u32 2)) (res 81 {Vec4<T>} %_m 2) (res 81 {Vec4<T>} %_m 3))))))")
 core mat4Col;
 
+@when(T, matrix) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") core readBufferGet;
 @emit("(ld {T} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))") core readBufferGet;
+@when(T, matrix) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") core rwBufferGet;
 @emit("(ld {T} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))") core rwBufferGet;
 
 @emit("(ld {Vec3<u32>} %g_gid)",

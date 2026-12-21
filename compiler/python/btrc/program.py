@@ -30,9 +30,7 @@ from .store import digest
 
 def order_section(items: list) -> list[str]:
     """Deduplicates section entries and orders keyed items topologically after their dependencies."""
-    unique: list[tuple[str, tuple[str, ...], str]] = []
-    by_text: dict[str, int] = {}
-    by_key: dict[str, list[int]] = {}
+    unique, by_text, by_key = [], {}, {}
     for raw in items:
         item_key, deps, text = (raw[0], tuple(raw[1]), raw[2]) if isinstance(raw, list) else ("", (), raw)
         if text in by_text:
@@ -42,8 +40,7 @@ def order_section(items: list) -> list[str]:
         unique.append((item_key, deps, text))
         if item_key:
             by_key.setdefault(item_key, []).append(idx)
-    out: list[str] = []
-    done, active = set(), set()
+    out, done, active = [], set(), set()
 
     def visit(idx: int) -> None:
         if idx in done or idx in active:
