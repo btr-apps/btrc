@@ -828,8 +828,9 @@ class LanguageFiles(Case):
         self.assertEqual(workspace.build().diagnostics, [])
         # Removing @default from c makes selection ambiguous unless --target is given.
         c_file.write_text(c_text.replace("@default\n", ""))
+        n_targets = sum(1 for p in workspace.language.glob("*.btrd") if "\ntarget " in "\n" + p.read_text())
         self.assertEqual(workspace.build().diagnostics,
-                         ["error E0003: btrc: has 2 targets, and none has @default"])
+                         [f"error E0003: btrc: has {n_targets} targets, and none has @default"])
         self.assertEqual(workspace.build(target="c").diagnostics, [])
         # Two @default targets are refused.
         c_file.write_text(c_text)

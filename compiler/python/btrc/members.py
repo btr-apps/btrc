@@ -23,7 +23,9 @@ class Members(Inference):
         if target.feature.annotation("assignable") is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
         if target.feature.components:
-            base = target.values[0]
+            fp = next(p for p in target.feature.parameters if p.takes == "Field" and p.has("memberOf"))
+            of = str(fp.annotation("memberOf").values[0])
+            base = target.values[next(i for i, p in enumerate(target.feature.parameters) if p.name == of)]
             if not isinstance(base, Core) or base.feature.name in self.language.setters:
                 raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
             self.assignable(feature, base)
@@ -55,7 +57,7 @@ class Members(Inference):
                 self.bind(core, parameter.of, got, value)
             elif generic is None or not generic.shape:
                 self.bind(core, parameter.of, self.named(qualified).text, value)
-            elif not known:  # a generic class by its name: the instance of it that the rest of the node infers
+            elif not known and parameter.of in core.generics:
                 core.types[parameter.of] = f"{qualified.text}<{','.join(generic.generics)}>"
             elif split(expected)[0] != qualified.text:  # or the instance of it that is expected here
                 raise self.mismatch(value, expected, qualified.text)

@@ -76,8 +76,7 @@ def target_of(job: dict) -> templates.Target:
     loaded, name = language(job), job.get("target", "")
     if name not in loaded.compiled_targets:
         loaded.compiled_targets[name] = templates.load(loaded, name)
-    loaded.target = loaded.compiled_targets[name]
-    return loaded.target
+    return loaded.compiled_targets[name]
 
 
 def check_names(loaded: loader.Language, tree: list, target: templates.Target) -> list[list]:
@@ -376,7 +375,7 @@ def check(job: dict) -> bytes:
     tree = json.loads(job["tree"])
     if target.unwritable.search(job["tree"]) and (bad := check_names(loaded, tree, target)):
         return encode({"diagnostics": bad})
-    checker = Checker(loaded, symbol_table.SymbolTable(loaded, job))
+    checker = Checker(loaded, symbol_table.SymbolTable(loaded, job), target)
     own = job["own"]
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing)

@@ -408,6 +408,6 @@ class SymbolTable:
                 return scope[word.text, word.expansion.number]
         if word.text in self.variables:
             return self.variables[word.text]
-        a_type = word.text in self.type_names or word.text in self.types
+        a_type = word.text in self.type_names or word.text in self.types or word.text in self.types.language.aliases
         raise CheckError(word, "E0101", f"'{word.text}' is a type, not a variable" if a_type
                          else f"unknown name '{word.text}'", False)

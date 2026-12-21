@@ -1,5 +1,5 @@
 //! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This file
-//! and its companion `language/c/runtime.btrd` are the only files with C in them: the rest of the
+//! and its companion files `language/c/runtime.btrd` and `language/c/vectors.btrd` are the only files with C in them: the rest of the
 //! language and the compiler's Python have none.
 //!
 //! compiler/meta.btrd explains every annotation used here, and how a template is read.

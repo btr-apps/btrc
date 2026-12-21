@@ -638,10 +638,10 @@ annotation constant;
 
 // A target.
 
-/// Marks a target that covers a subset of the language (such as a GPU shader target): missing
-/// templates are allowed at load time and report a compile error (`E0143`) only if a program
-/// uses them.
-@on(target)
+/// Marks a target that covers a subset of the language (such as a GPU shader target), or an
+/// individual template inside a complete target that the target intentionally leaves unsupported:
+/// missing or `@partial` templates report a compile error (`E0143`) only if a program uses them.
+@on(target, template)
 annotation partial;
 
 /// Marks a binary target and selects its wire encoder: `words` for 32-bit little-endian opcode

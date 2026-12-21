@@ -21,7 +21,8 @@ def cell_emit(writer, type_name: str, register: bool = True):
     cell_id = writer.target.identifier(base_name)
     emits = writer.target.emits.get(cell_feat.name)
     if not emits:
-        raise CheckError(writer.current_word, "E0143", f"target '{writer.target.name}' doesn't support closures")
+        raise CheckError(writer.current_word, "E0143",
+                         f"target '{writer.target.name}' doesn't support '{cell_feat.label}'")
     emit = next((e for e in emits[:-1] if all(e.takes(g, t_obj) for g in e.when)), emits[-1])
     writer.includes.update(emit.includes)
     if register and emit.needs:

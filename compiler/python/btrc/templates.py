@@ -162,6 +162,8 @@ class Target:
         self.partial = bool(declaration.all("partial"))
         fmt = optional_only(declaration, "format")
         self.format = next(iter(fmt.words())) if fmt is not None else ""
+        if self.format and self.probe:
+            raise LanguageError(f"{declaration.where}: {name} can't combine @format with @probe")
         self.has_cast = any("cast" in each.words() for each in declaration.all("unary"))
         # Two names joined by the separator must read one way, so no name has it or ends with a start of it.
         self.endings = [self.separator[:size] for size in range(1, len(self.separator))]
@@ -219,9 +221,14 @@ class Target:
             for extra in sorted(set(templates) - set(declared)):
                 raise LanguageError(f"{templates[extra][0].where}: {name} has a template for '{extra}', which the "
                                     f"language doesn't declare")
+        for decls in (types, file.templates["core"]):
+            for item, written in decls.items():
+                if any(e.all("partial") for e in written) and (
+                        len(written) > 1 or any(e.all("emit") or e.all("when") for e in written)):
+                    raise LanguageError(f"{written[0].where}: @partial on '{item}' stands alone without @emit")
         self.types = {}  # each type's template, its headers, and what a file that uses it needs in each section
         for type in language.types:
-            if type not in types:
+            if type not in types or types[type][0].all("partial"):
                 continue
             emit = types[type][-1].only("emit")
             if any(each.all("when") for each in types[type]):
@@ -229,10 +236,11 @@ class Target:
                                     f"type, and '{type}' is neither")
             self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])
                                                                       for name in self.sections if name in emit.named]
-        self.emits = {name: self.templates(cores[name], written) for name, written in file.templates["core"].items()}
+        self.emits = {name: self.templates(cores[name], written) for name, written in file.templates["core"].items()
+                      if not written[0].all("partial")}
         self.generic = {name: self.templates(type, types[name], OF_TYPE) for name, type in language.generic.items()
-                        if name in types}
-        active_cores = {n: cores[n] for n in file.templates["core"]} if self.partial else cores
+                        if name in types and not types[name][0].all("partial")}
+        active_cores = {n: cores[n] for n in self.emits}
         self.escaped = byte_escapes(declaration, name, active_cores)
 
     def escape(self, text: str) -> str:

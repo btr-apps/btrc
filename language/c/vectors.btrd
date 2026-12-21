@@ -3,10 +3,10 @@
 
 // 16-bit float types stored as `uint16_t` with strict-aliasing-safe IEEE-754 RNE helpers.
 
-@emit("uint16_t") @include("stdint.h")
+@emit("uint16_t", suffix = "f", digits = "3", exact = "5", parse = "strtof") @include("stdint.h")
 type f16;
 
-@emit("uint16_t") @include("stdint.h")
+@emit("uint16_t", suffix = "f", digits = "2", exact = "4", parse = "strtof") @include("stdint.h")
 type bf16;
 
 @emit("btrc__f16_to_f32__",
@@ -28,6 +28,36 @@ helper bf16ToF32;
 	helpers = "static inline uint16_t btrc__f32_to_bf16__(float f__) {{\n\tuint32_t bits__ = 0;\n\tmemcpy(&bits__, &f__, sizeof bits__);\n\tif ((bits__ & 0x7FFFFFFFU) > 0x7F800000U) {{\n\t\treturn (uint16_t)((bits__ >> 16) | 0x0040U);\n\t}}\n\tuint32_t bias__ = 0x7FFFU + ((bits__ >> 16) & 1U);\n\treturn (uint16_t)((bits__ + bias__) >> 16);\n}}")
 @include("stdint.h", "string.h")
 helper f32ToBf16;
+
+@emit("btrc__f64_to_f16__",
+	helpers = "static inline uint16_t btrc__f64_to_f16__(double d__) {{\n\tuint64_t bits__ = 0;\n\tmemcpy(&bits__, &d__, sizeof bits__);\n\tuint16_t sign__ = (uint16_t)((bits__ >> 48) & 0x8000U);\n\tint exp__ = (int)((bits__ >> 52) & 0x7FFU) - 1023;\n\tuint64_t mant__ = bits__ & 0x000FFFFFFFFFFFFFULL;\n\tif (exp__ == 1024) {{\n\t\treturn mant__ == 0ULL ? (uint16_t)(sign__ | 0x7C00U) : (uint16_t)(sign__ | 0x7E00U | (uint16_t)(mant__ >> 42));\n\t}}\n\tif (exp__ > 15) {{\n\t\treturn (uint16_t)(sign__ | 0x7C00U);\n\t}}\n\tif (exp__ < -25) {{\n\t\treturn sign__;\n\t}}\n\tif (exp__ < -14) {{\n\t\tuint64_t m__ = mant__ | 0x0010000000000000ULL;\n\t\tint shift__ = 28 - exp__;\n\t\tuint64_t half__ = 1ULL << (shift__ - 1);\n\t\tuint64_t rem__ = m__ & ((1ULL << shift__) - 1ULL);\n\t\tuint64_t q__ = m__ >> shift__;\n\t\tif (rem__ > half__ || (rem__ == half__ && (q__ & 1ULL) != 0ULL)) {{\n\t\t\tq__ = q__ + 1ULL;\n\t\t}}\n\t\treturn (uint16_t)(sign__ | (uint16_t)q__);\n\t}}\n\tuint64_t half__ = 1ULL << 41;\n\tuint64_t rem__ = mant__ & ((1ULL << 42) - 1ULL);\n\tuint64_t q__ = mant__ >> 42;\n\tif (rem__ > half__ || (rem__ == half__ && (q__ & 1ULL) != 0ULL)) {{\n\t\tq__ = q__ + 1ULL;\n\t}}\n\tuint32_t he__ = (uint32_t)(exp__ + 15);\n\tif (q__ == 0x0400ULL) {{\n\t\tq__ = 0ULL;\n\t\the__ = he__ + 1U;\n\t}}\n\tif (he__ >= 31U) {{\n\t\treturn (uint16_t)(sign__ | 0x7C00U);\n\t}}\n\treturn (uint16_t)(sign__ | (uint16_t)(he__ << 10) | (uint16_t)q__);\n}}")
+@include("stdint.h", "string.h")
+helper f64ToF16;
+
+@emit("btrc__f64_to_bf16__",
+	helpers = "static inline uint16_t btrc__f64_to_bf16__(double d__) {{\n\tuint64_t bits__ = 0;\n\tmemcpy(&bits__, &d__, sizeof bits__);\n\tuint16_t sign__ = (uint16_t)((bits__ >> 48) & 0x8000U);\n\tint exp__ = (int)((bits__ >> 52) & 0x7FFU) - 1023;\n\tuint64_t mant__ = bits__ & 0x000FFFFFFFFFFFFFULL;\n\tif (exp__ == 1024) {{\n\t\treturn mant__ == 0ULL ? (uint16_t)(sign__ | 0x7F80U) : (uint16_t)(sign__ | 0x7FC0U | (uint16_t)(mant__ >> 45));\n\t}}\n\tif (exp__ > 127) {{\n\t\treturn (uint16_t)(sign__ | 0x7F80U);\n\t}}\n\tif (exp__ < -134) {{\n\t\treturn sign__;\n\t}}\n\tif (exp__ < -126) {{\n\t\tuint64_t m__ = mant__ | 0x0010000000000000ULL;\n\t\tint shift__ = -81 - exp__;\n\t\tuint64_t half__ = 1ULL << (shift__ - 1);\n\t\tuint64_t rem__ = m__ & ((1ULL << shift__) - 1ULL);\n\t\tuint64_t q__ = m__ >> shift__;\n\t\tif (rem__ > half__ || (rem__ == half__ && (q__ & 1ULL) != 0ULL)) {{\n\t\t\tq__ = q__ + 1ULL;\n\t\t}}\n\t\treturn (uint16_t)(sign__ | (uint16_t)q__);\n\t}}\n\tuint64_t half__ = 1ULL << 44;\n\tuint64_t rem__ = mant__ & ((1ULL << 45) - 1ULL);\n\tuint64_t q__ = mant__ >> 45;\n\tif (rem__ > half__ || (rem__ == half__ && (q__ & 1ULL) != 0ULL)) {{\n\t\tq__ = q__ + 1ULL;\n\t}}\n\tuint32_t be__ = (uint32_t)(exp__ + 127);\n\tif (q__ == 0x0080ULL) {{\n\t\tq__ = 0ULL;\n\t\tbe__ = be__ + 1U;\n\t}}\n\tif (be__ >= 255U) {{\n\t\treturn (uint16_t)(sign__ | 0x7F80U);\n\t}}\n\treturn (uint16_t)(sign__ | (uint16_t)(be__ << 7) | (uint16_t)q__);\n}}")
+@include("stdint.h", "string.h")
+helper f64ToBf16;
+
+@emit("btrc__u64_to_bf16__",
+	helpers = "static inline uint16_t btrc__u64_to_bf16__(uint64_t u__) {{\n\tuint64_t sticky__ = 0ULL;\n\tdouble scale__ = 1.0;\n\twhile (u__ >= 0x0020000000000000ULL) {{\n\t\tsticky__ = sticky__ | (u__ & 1ULL);\n\t\tu__ = u__ >> 1;\n\t\tscale__ = scale__ * 2.0;\n\t}}\n\treturn {helper.f64ToBf16}((double)(u__ | sticky__) * scale__);\n}}")
+@include("stdint.h")
+helper u64ToBf16;
+
+@emit("btrc__i64_to_bf16__",
+	helpers = "static inline uint16_t btrc__i64_to_bf16__(int64_t s__) {{\n\tuint64_t mag__ = s__ < 0 ? (uint64_t)0 - (uint64_t)s__ : (uint64_t)s__;\n\tuint16_t h__ = {helper.u64ToBf16}(mag__);\n\treturn s__ < 0 ? (uint16_t)(h__ | 0x8000U) : h__;\n}}")
+@include("stdint.h")
+helper i64ToBf16;
+
+@emit("btrc__u64_to_f16__",
+	helpers = "static inline uint16_t btrc__u64_to_f16__(uint64_t u__) {{\n\tif (u__ >= 65520ULL) {{\n\t\treturn 0x7C00U;\n\t}}\n\treturn {helper.f64ToF16}((double)u__);\n}}")
+@include("stdint.h")
+helper u64ToF16;
+
+@emit("btrc__i64_to_f16__",
+	helpers = "static inline uint16_t btrc__i64_to_f16__(int64_t s__) {{\n\tuint64_t mag__ = s__ < 0 ? (uint64_t)0 - (uint64_t)s__ : (uint64_t)s__;\n\tuint16_t h__ = {helper.u64ToF16}(mag__);\n\treturn s__ < 0 ? (uint16_t)(h__ | 0x8000U) : h__;\n}}")
+@include("stdint.h")
+helper i64ToF16;
 
 @emit("btrc__sqrt_f32__",
 	helpers = "static inline float btrc__sqrt_f32__(float x__) {{\n\tif (x__ != x__ || x__ < 0.0f) {{\n\t\tuint32_t nan__ = 0x7FC00000U;\n\t\tfloat r__ = 0.0f;\n\t\tmemcpy(&r__, &nan__, sizeof r__);\n\t\treturn r__;\n\t}}\n\tif (x__ == 0.0f) {{\n\t\treturn x__;\n\t}}\n\tuint32_t bits__ = 0;\n\tmemcpy(&bits__, &x__, sizeof bits__);\n\tif (bits__ == 0x7F800000U) {{\n\t\treturn x__;\n\t}}\n\tfloat scale__ = 1.0f;\n\tif (bits__ < 0x00800000U) {{\n\t\tx__ = x__ * 16777216.0f;\n\t\tscale__ = 0.000244140625f;\n\t\tmemcpy(&bits__, &x__, sizeof bits__);\n\t}}\n\tuint32_t guess__ = (bits__ >> 1) + 0x1FC00000U;\n\tfloat y__ = 0.0f;\n\tmemcpy(&y__, &guess__, sizeof y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\treturn y__ * scale__;\n}}")
@@ -156,9 +186,25 @@ core narrow;
 core narrow;
 @when(From, bf16) @emit("({To}){helper.bf16ToF32}({value})")
 core narrow;
-@when(To, f16) @emit("{helper.f32ToF16}((float){value})")
+@when(From, f64) @when(To, f16) @emit("{helper.f64ToF16}({value})")
 core narrow;
-@when(To, bf16) @emit("{helper.f32ToBf16}((float){value})")
+@when(From, f64) @when(To, bf16) @emit("{helper.f64ToBf16}({value})")
+core narrow;
+@when(From, u64) @when(To, f16) @emit("{helper.u64ToF16}({value})")
+core narrow;
+@when(From, i64) @when(To, f16) @emit("{helper.i64ToF16}({value})")
+core narrow;
+@when(From, u64) @when(To, bf16) @emit("{helper.u64ToBf16}({value})")
+core narrow;
+@when(From, i64) @when(To, bf16) @emit("{helper.i64ToBf16}({value})")
+core narrow;
+@when(From, f32) @when(To, f16) @emit("{helper.f32ToF16}({value})")
+core narrow;
+@when(From, f32) @when(To, bf16) @emit("{helper.f32ToBf16}({value})")
+core narrow;
+@when(To, f16) @emit("{helper.f64ToF16}((double){value})")
+core narrow;
+@when(To, bf16) @emit("{helper.f64ToBf16}((double){value})")
 core narrow;
 
 @when(T, f16) @emit("{value}")
@@ -662,14 +708,14 @@ core transpose3;
 	helpers = "static inline {Mat4<T>} btrc__tr4__{Mat4<T>}__({Mat4<T>} m__) {{\n\t{Mat4<T>} r__ = {{ {{ {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = m__.col[i__].lane[c__];\n\t\t}}\n\t}}\n\treturn r__;\n}}")
 core transpose4;
 
-@emit("btrc__m3col__{Mat3<T>}__({m}, (int64_t){index})",
-	helpers = "static inline {Vec3<T>} btrc__m3col__{Mat3<T>}__({Mat3<T>} m__, int64_t i__) {{\n\treturn m__.col[i__];\n}}")
-@include("stdint.h")
+@emit("btrc__m3col__{Mat3<T>}__({m}, (uint32_t){index})",
+	helpers = "static inline {Vec3<T>} btrc__m3col__{Mat3<T>}__({Mat3<T>} m__, uint32_t i__) {{\n\tif (i__ >= 3U) {{\n\t\tfputs(\"matrix column index out of bounds\\n\", stderr);\n\t\tabort();\n\t}}\n\treturn m__.col[i__];\n}}")
+@include("stdint.h", "stdio.h", "stdlib.h")
 core mat3Col;
 
-@emit("btrc__m4col__{Mat4<T>}__({m}, (int64_t){index})",
-	helpers = "static inline {Vec4<T>} btrc__m4col__{Mat4<T>}__({Mat4<T>} m__, int64_t i__) {{\n\treturn m__.col[i__];\n}}")
-@include("stdint.h")
+@emit("btrc__m4col__{Mat4<T>}__({m}, (uint32_t){index})",
+	helpers = "static inline {Vec4<T>} btrc__m4col__{Mat4<T>}__({Mat4<T>} m__, uint32_t i__) {{\n\tif (i__ >= 4U) {{\n\t\tfputs(\"matrix column index out of bounds\\n\", stderr);\n\t\tabort();\n\t}}\n\treturn m__.col[i__];\n}}")
+@include("stdint.h", "stdio.h", "stdlib.h")
 core mat4Col;
 
 // Buffers, `@dsp`, and CPU fallbacks for `@gpu(...)` declarations and intrinsics.
@@ -683,26 +729,18 @@ core rwBufferGet;
 @emit("", enter = "{helper.rtEnter}();", leave = "{helper.rtLeave}();")
 core dspEffect;
 
-@emit("{declaration}")
+@emit("")
 core gpuCompute;
-@emit("{declaration}")
+@emit("")
 core gpuVertex;
-@emit("{declaration}")
+@emit("")
 core gpuPixel;
 
-@emit("({Vec3<u32>}){{ {{ 0U, 0U, 0U, 0U }} }}")
-core gpuGlobalId;
-@emit("({Vec3<u32>}){{ {{ 0U, 0U, 0U, 0U }} }}")
-core gpuLocalId;
-@emit("({Vec3<u32>}){{ {{ 0U, 0U, 0U, 0U }} }}")
-core gpuWorkgroupId;
-@emit("0U")
-core gpuVertexIndex;
-@emit("0U")
-core gpuInstanceIndex;
-@emit("({Vec4<f32>}){{ {{ 0.0f, 0.0f, 0.0f, 1.0f }} }}")
-core gpuPixelPosition;
-@emit("(void)0")
-core workgroupBarrier;
-@emit("(void)0")
-core discardPixel;
+@partial core gpuGlobalId;
+@partial core gpuLocalId;
+@partial core gpuWorkgroupId;
+@partial core gpuVertexIndex;
+@partial core gpuInstanceIndex;
+@partial core gpuPixelPosition;
+@partial core workgroupBarrier;
+@partial core discardPixel;

@@ -62,7 +62,10 @@ def main(arguments: list[str] | None = None) -> int:
         print(diagnostic, file=sys.stderr)
     if result.diagnostics:
         return 1
-    if command == "run" and result.executable is not None:
+    if command == "run":
+        if result.executable is None:
+            print("btrc: this target doesn't produce an executable", file=sys.stderr)
+            return 1
         sys.stdout.flush()  # the trace comes before the program's own output
         if os.name == "nt":
             import subprocess

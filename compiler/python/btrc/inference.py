@@ -171,6 +171,9 @@ class Inference:
                 wraps = [each for each in (core.category, found) if each in self.language.wraps]
                 narrower = self.narrower(core.category, found) or (wraps[0] if wraps else None)
                 fine, core.category = narrower is not None or found is None, narrower or core.category
+            elif found is not None and (cat := self.category(core, type)) is not None:
+                fine = (self.narrower(cat, found) is not None
+                        or (cat in self.language.wraps and found in self.language.wraps))
             if not fine:
                 expected = self.language.spell(type) if known else a(core.category)
                 raise CheckError(value.word, "E0103", f"expected {expected}, found "

@@ -355,19 +355,19 @@ def resolve(language, feature: Feature, split, a) -> None:
             raise LanguageError(f"{where}: @proven({feature.proven}) wraps a member with {need_n} `Name` parameter(s)")
     if (ar := ann("arity")) is not None:
         pname, count = ar.values
-        if (not isinstance(pname, Bare) or type(count) is not int or count <= 0 or str(pname) not in names
-                or names.index(str(pname)) not in feature.repeats):
-            raise LanguageError(f"{where}: @arity names a repeating parameter and a positive whole number")
+        if (feature.body is not None or not isinstance(pname, Bare) or type(count) is not int or count <= 0
+                or str(pname) not in names or names.index(str(pname)) not in feature.repeats):
+            raise LanguageError(f"{where}: @arity names a repeating parameter and a positive whole number on @core")
         feature.exact[names.index(str(pname))] = count
     comp_params = [p for p in feature.parameters if p.has("components")]
     if (comp := ann("components")) is not None:
         texts = comp.texts()
         has_field = any(p.takes == "Field" and p.has("memberOf") for p in feature.parameters)
-        if (not texts or len(texts) != len(comp.values) or not texts[0]
+        if (feature.body is not None or not texts or len(texts) != len(comp.values) or not texts[0]
                 or any(len(t) != len(texts[0]) or len(set(t)) != len(t) for t in texts)
                 or not comp_params or not has_field):
             raise LanguageError(f"{where}: @components takes equal-length component alphabets, a `@memberOf` `Field`, "
-                                f"and `@components` `Number` parameters")
+                                f"and `@components` `Number` parameters on @core")
         feature.components = tuple(texts)
     elif comp_params:
         raise LanguageError(f"{where}: @components on a parameter goes on a @components feature")

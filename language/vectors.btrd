@@ -5,33 +5,33 @@
 // exact literal range/mantissa checks work automatically via @range and @mantissa.
 
 /// 16-bit IEEE 754 binary16 floating-point number (5-bit exponent, 11-bit significand).
-@is(value, number, floating, IEquatable, IComparable) @range(-65504.0, 65504.0) @mantissa(11)
+@is(value, scalar, number, floating, gpuElement, gpuParam, IEquatable, IComparable) @range(-65504.0, 65504.0) @mantissa(11)
 type f16;
 
 /// 16-bit brain floating-point number (8-bit exponent, 8-bit significand).
-@is(value, number, floating, IEquatable, IComparable) @range(-3.3895313892515355e38, 3.3895313892515355e38) @mantissa(8)
+@is(value, scalar, number, floating, gpuElement, gpuParam, IEquatable, IComparable) @range(-3.3895313892515355e38, 3.3895313892515355e38) @mantissa(8)
 type bf16;
 
 // Generic SIMD lane vector and column-major matrix families.
 
 /// 2-lane SIMD vector of a numeric type `T`.
-@is(value, vector, IEquatable) @components(2)
+@is(vector, value, gpuElement, gpuParam, gpuColor, IEquatable) @components(2)
 type Vec2<T : number>;
 
 /// 3-lane SIMD vector of a numeric type `T`.
-@is(value, vector, IEquatable) @components(3)
+@is(vector, value, gpuElement, gpuParam, gpuColor, IEquatable) @components(3)
 type Vec3<T : number>;
 
 /// 4-lane SIMD vector of a numeric type `T`.
-@is(value, vector, IEquatable) @components(4)
+@is(vector, value, gpuElement, gpuParam, gpuColor, IEquatable) @components(4)
 type Vec4<T : number>;
 
 /// 3x3 column-major matrix of a floating-point type `T`.
-@is(value, matrix, IEquatable)
+@is(matrix, value, gpuElement, gpuParam, IEquatable)
 type Mat3<T : floating>;
 
 /// 4x4 column-major matrix of a floating-point type `T`.
-@is(value, matrix, IEquatable)
+@is(matrix, value, gpuElement, gpuParam, IEquatable)
 type Mat4<T : floating>;
 
 // Named lane-vector and matrix aliases (`f32x4`, `f16x4`, `i32x3`, `f32x4x4`, ...).
@@ -55,14 +55,22 @@ type Mat4<T : floating>;
 @alias("Vec3<u32>") type u32x3;
 @alias("Vec4<u32>") type u32x4;
 @alias("Vec2<i16>") type i16x2;
+@alias("Vec3<i16>") type i16x3;
 @alias("Vec4<i16>") type i16x4;
 @alias("Vec2<u16>") type u16x2;
+@alias("Vec3<u16>") type u16x3;
 @alias("Vec4<u16>") type u16x4;
+@alias("Vec2<i8>") type i8x2;
+@alias("Vec3<i8>") type i8x3;
 @alias("Vec4<i8>") type i8x4;
+@alias("Vec2<u8>") type u8x2;
+@alias("Vec3<u8>") type u8x3;
 @alias("Vec4<u8>") type u8x4;
 @alias("Vec2<i64>") type i64x2;
+@alias("Vec3<i64>") type i64x3;
 @alias("Vec4<i64>") type i64x4;
 @alias("Vec2<u64>") type u64x2;
+@alias("Vec3<u64>") type u64x3;
 @alias("Vec4<u64>") type u64x4;
 @alias("Mat3<f32>") type f32x3x3;
 @alias("Mat4<f32>") type f32x4x4;
@@ -70,16 +78,18 @@ type Mat4<T : floating>;
 @alias("Mat4<f64>") type f64x4x4;
 @alias("Mat3<f16>") type f16x3x3;
 @alias("Mat4<f16>") type f16x4x4;
+@alias("Mat3<bf16>") type bf16x3x3;
+@alias("Mat4<bf16>") type bf16x4x4;
 
-// GPU storage buffer parameter types (plain value elements only).
+// GPU storage buffer parameter types (host-shareable plain numeric/vector/matrix elements only).
 
-/// Read-only GPU storage buffer of plain value elements `T`.
-@is(gpuBuffer, readBuffer)
-type ReadBuffer<T : value>;
+/// Read-only GPU storage buffer of host-shareable elements `T`.
+@is(gpuBuffer, readBuffer, gpuParam)
+type ReadBuffer<T : gpuElement>;
 
-/// Read-write GPU storage buffer of plain value elements `T`.
-@is(gpuBuffer, rwBuffer)
-type ReadWriteBuffer<T : value>;
+/// Read-write GPU storage buffer of host-shareable elements `T`.
+@is(gpuBuffer, rwBuffer, gpuParam)
+type ReadWriteBuffer<T : gpuElement>;
 
 // Vector and matrix constructors and scalar splats.
 
@@ -217,6 +227,20 @@ Vec4<T> lane4<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane,
 @shorthand("a * b", precedence = 13) Vec4<T> vec4SMul<T : number>(T a, Vec4<T> b) { splat4(a) * b }
 @shorthand("a / b", precedence = 13) Vec4<T> vec4DivS<T : floating>(Vec4<T> a, T b) { a / splat4(b) }
 
+// Scalar broadcast compound assignments (`v += s`, `v -= s`, `v *= s`, `v /= s`).
+@shorthand("left += value", precedence = 1) void vec2AddEqS<T : number>(@assignable Vec2<T> left, T value) { left += splat2(value) }
+@shorthand("left -= value", precedence = 1) void vec2SubEqS<T : number>(@assignable Vec2<T> left, T value) { left -= splat2(value) }
+@shorthand("left *= value", precedence = 1) void vec2MulEqS<T : number>(@assignable Vec2<T> left, T value) { left *= splat2(value) }
+@shorthand("left /= value", precedence = 1) void vec2DivEqS<T : floating>(@assignable Vec2<T> left, T value) { left /= splat2(value) }
+@shorthand("left += value", precedence = 1) void vec3AddEqS<T : number>(@assignable Vec3<T> left, T value) { left += splat3(value) }
+@shorthand("left -= value", precedence = 1) void vec3SubEqS<T : number>(@assignable Vec3<T> left, T value) { left -= splat3(value) }
+@shorthand("left *= value", precedence = 1) void vec3MulEqS<T : number>(@assignable Vec3<T> left, T value) { left *= splat3(value) }
+@shorthand("left /= value", precedence = 1) void vec3DivEqS<T : floating>(@assignable Vec3<T> left, T value) { left /= splat3(value) }
+@shorthand("left += value", precedence = 1) void vec4AddEqS<T : number>(@assignable Vec4<T> left, T value) { left += splat4(value) }
+@shorthand("left -= value", precedence = 1) void vec4SubEqS<T : number>(@assignable Vec4<T> left, T value) { left -= splat4(value) }
+@shorthand("left *= value", precedence = 1) void vec4MulEqS<T : number>(@assignable Vec4<T> left, T value) { left *= splat4(value) }
+@shorthand("left /= value", precedence = 1) void vec4DivEqS<T : floating>(@assignable Vec4<T> left, T value) { left /= splat4(value) }
+
 // Dot product, cross product, square root, length, normalize, matrix multiply, and transpose.
 
 @core("dot(a, b)") @contextual("dot") T dot2<T : floating>(Vec2<T> a, Vec2<T> b);
@@ -249,15 +273,20 @@ Vec4<T> lane4<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane,
 // GPU storage buffer indexing (`ReadBuffer` is read-only; `ReadWriteBuffer` is `@assignable`).
 
 @core("buffer[index]", precedence = 15)
-T readBufferGet<T : value>(ReadBuffer<T> buffer, u32 index);
+T readBufferGet<T : gpuElement>(ReadBuffer<T> buffer, u32 index);
 
 @shorthand("buffer[index]", precedence = 15) @overload
-T readBufferGetI<T : value, I : integer>(ReadBuffer<T> buffer, I index) {
+T readBufferGetI<T : gpuElement, I : integer>(ReadBuffer<T> buffer, I index) {
 	buffer[u32(index)]
 }
 
 @core("buffer[index]", precedence = 15) @assignable
-T rwBufferGet<T : value>(ReadWriteBuffer<T> buffer, u32 index);
+T rwBufferGet<T : gpuElement>(ReadWriteBuffer<T> buffer, u32 index);
+
+@shorthand("buffer[index]", precedence = 15) @overload
+T rwBufferGetI<T : gpuElement, I : integer>(ReadWriteBuffer<T> buffer, I index) {
+	buffer[u32(index)]
+}
 
 // Checked `@dsp` (realtime SIMD audio) and `@gpu(compute, vertex, pixel)` entry points and intrinsics.
 

@@ -298,7 +298,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                              or (found["name"] is None and not found.get("body"))),
          f"'{eff_label or feature.label}' is for a function or property"),
         (bool(feature.forbids) and not is_effect_wrap and feature.kind == language.top
-         and (found.get("kind") != "Function" or not found.get("body")),
+         and ((found.get("kind") != "Function" and not found["entry"]) or not found.get("body")),
          f"'{feature.label}' is for a function with a body"),
         (feature.contract and (not by_itself(language, node) or not found.get("body")
                                or found.get("kind") == "TypeName"),

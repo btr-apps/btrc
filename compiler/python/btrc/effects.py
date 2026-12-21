@@ -119,8 +119,11 @@ def summarize(checker, declaration: Core) -> dict:
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
     decl_name = decl_word.text or own["name"]
+    self_eff, self_forb = set(declaration.feature.effects), list(declaration.feature.forbids)
     for eff in own_effects:
         if (forbid := matching_forbid(own_forbids, eff)) is not None:
+            if eff in self_eff and matching_forbid(self_forb, eff) is not None:
+                continue
             raise CheckError(decl_word, "E0136",
                              f"effect '{eff}' conflicts with restriction '{forbid}' on '{decl_name}'")
     keep_tok = bool(own_forbids)
@@ -290,7 +293,8 @@ def summarize(checker, declaration: Core) -> dict:
     return {k: v for k, v in (
         ("forbids", own_forbids),
         ("direct", sorted([e, t] for e, t in direct.items()) if keep_tok else sorted(direct)),
-        ("calls", sorted([[*k, t] for k, t in calls.items()] if keep_tok else [list(k) for k in calls])),
+        ("calls", sorted([[*k, t] for k, t in calls.items()] if keep_tok else [list(k) for k in calls],
+                         key=lambda row: (len(row), row))),
         ("vcalls", vcalls if keep_tok else [[v[0], v[1], v[3]] for v in vcalls]),
         ("defaults", sorted([fn_n, n, idx, sub] for (fn_n, n, idx), sub in defaults.items())),
         ("inner", inners),

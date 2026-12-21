@@ -73,7 +73,8 @@ def validate_aliases(language, split) -> None:
     for name, target in language.aliases.items():
         where = language.alias_where[name]
         head, args = split(target)
-        ok = target not in language.aliases and language.typed(target, {})
+        ok = (target not in language.aliases and not any(a in language.aliases for a in args)
+              and language.typed(target, {}))
         if ok and args and (gen := language.generic.get(head)) is not None:
             cats = list(gen.generics.values())
             ok = all(cat is None or (arg in language.types and cat in language.types[arg].categories)
@@ -88,7 +89,8 @@ def type_components(declaration: Declaration) -> int:
     if not comps:
         return 0
     vals = comps[0].values
-    if len(comps) > 1 or not declaration.generics or len(vals) != 1 or type(vals[0]) is not int or vals[0] <= 0:
+    if (len(comps) > 1 or len(declaration.generics) != 1 or declaration.variadic
+            or len(vals) != 1 or type(vals[0]) is not int or vals[0] <= 0):
         raise LanguageError(f"{declaration.where}: @components on a type takes one positive whole number on a "
                             f"generic type")
     return vals[0]

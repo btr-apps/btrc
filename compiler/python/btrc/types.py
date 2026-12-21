@@ -31,8 +31,8 @@ from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word
 class Checker(Flow):
     closures = closures
 
-    def __init__(self, language: Language, table: SymbolTable):
-        self.language, self.table, self.types = language, table, table.types
+    def __init__(self, language: Language, table: SymbolTable, target=None):
+        self.language, self.table, self.types, self.target = language, table, table.types, target
         self.owner: str | None = None  # the type this declaration declares, while its members are checked
         self.object: Local | None = None  # the object that this declaration's function is called on, if it is
         self.in_body = False  # whether the @body has begun: a variable declared before it is a parameter
@@ -199,9 +199,9 @@ class Checker(Flow):
         the name of the function that the node calls, if it calls one. `order` says which
         parameter each child is for: see Grammar.orders."""
         values = [None] * len(feature.parameters)
-        for index, each in zip(order[0], given):
-            if index is not None:  # one of several: see Grammar.add
-                values[index] = each[0] if feature.exact.get(index) == 1 and len(each) == 1 else each
+        for i, each in zip(order[0], given):
+            if i is not None:  # one of several: see Grammar.add
+                values[i] = each[0] if i not in feature.repeats and isinstance(each, list) and len(each) == 1 else each
         for index in order[1]:  # what the pattern leaves out is none of it
             values[index] = []
         callee = None if feature.callee is None else values[feature.callee]
@@ -296,7 +296,7 @@ class Checker(Flow):
                         raise CheckError(value, "E0125", f"'{split(function['result'])[0].rpartition('.')[2]}' has no "
                                                          f"objects of its own: only a type that extends it has")
                     core.values[index] = function if feature.body is None else value
-                    target = self.language.target  # only a function that the target supplies has `names`
+                    target = self.target or self.language.target  # only a function that the target supplies has `names`
                     if "names" in function and feature.body is None and target.supplied(function) is None:
                         raise CheckError(value, "E0124", f"{target.name} has no code for '{function['name']}', "
                                                          f"which only the target can supply")
