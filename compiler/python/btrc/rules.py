@@ -242,7 +242,7 @@ def replaces(checker: Checker, declaration: Core) -> None:
         return same or (found[0] if not exact and found and (not is_op or own.get("overrides")) else None)
 
     inherited = (next((e for e in extended if match(e, True) is not None), None) if (is_op or acc) else None) or next(
-        (e for e in extended if word.text in e.fields or match(e) is not None), None)
+        (e for e in extended if word.text in e.fields or word.text in e.private_names or match(e) is not None), None)
     replaced = match(inherited, (is_op or bool(acc)) and match(inherited, True) is not None) if inherited else None
     same = bool(replaced) and replaced.get("accessor", "") == acc and (own["access"], type.signature(own)) == (
         replaced["access"], inherited.signature(replaced))
@@ -271,8 +271,8 @@ def inherits(checker: Checker, core: Core) -> None:
     for node in every(core):
         for parameter, value in zip(node.feature.parameters, node.values):
             if parameter.takes == "Field" and parameter.has("declares") and extended and "." not in value.text:
-                inherited = next((each for each in extended
-                                  if value.text in each.fields or value.text in each.functions), None)
+                inherited = next((each for each in extended if value.text in each.fields
+                                  or value.text in each.functions or value.text in each.private_names), None)
                 if inherited is not None:
                     raise CheckError(value, "E0127", f"'{value.text}' is already a member of '{inherited.word}'")
     entry, slot = language.tables.get(TYPE), language.tables.get("Function")

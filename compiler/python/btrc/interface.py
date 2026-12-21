@@ -273,6 +273,8 @@ def mentioned(language: Language) -> list[list[tuple]]:
                     names.add((position, parameter.kind, places.get(inside.get(name), -1)))
                 elif used and parameter.kind in ("Function", "TypeName", "Variable"):
                     names.add((position, "TypeName" if parameter.kind == "Variable" else parameter.kind, -1))
+                elif parameter.has("memberOf") and parameter.kind in ("Field", "Function"):
+                    names.add((position, "Member", -1))
         found.append(sorted(names))
     return found
 
@@ -338,7 +340,7 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
         prefix = "" if outer < 0 else f"{node[4][outer][2]}."
         for each in nodes(node[4][position]):
             if each[0] == LEAF and kind != "Module":
-                found[kind].add(each[2])
+                found.setdefault(kind, set()).add(each[2])
             elif each[0] == LEAF and [prefix + each[2], each[1]] not in modules:
                 modules.append([prefix + each[2], each[1]])
     for child in node[4]:

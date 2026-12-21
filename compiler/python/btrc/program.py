@@ -29,8 +29,9 @@ class Program(Stages):
     def rules(self) -> dict:
         return {**super().rules(), "text": self.text, "object": self.object, "used": self.used,
                 "instances used": self.instances_used, "instances of": self.instances_of,
-                "instances": self.instances, "instance objects": self.instance_objects,
-                "reachable": self.reachable, "program": self.program, "build": self.build}
+                "used instance": self.used_instance, "instances": self.instances,
+                "instance objects": self.instance_objects, "reachable": self.reachable,
+                "program": self.program, "build": self.build}
 
     def used(self, path: str):
         """The instances of generic functions and classes that a module's declarations use, and the
@@ -82,6 +83,11 @@ class Program(Stages):
         module, used = yield [("module", path), ("instances used",)]
         return used.get(module, [])
 
+    def used_instance(self, path: str, label: str, n: int, *types: str):
+        """Whether one specific generic instance is live, giving per-entry early cutoff for vtables."""
+        [mine] = yield [("instances of", path)]
+        return [label, n, *types] in mine
+
     def instances(self, path: str):
         """The file of the instances of a module's generic functions. Each instance is generated
         once for the whole program."""
@@ -118,9 +124,9 @@ class Program(Stages):
         wanted = {tuple(use) for each in made for use in each["uses"]} - seen
         entries = [entry for each in made for entry in each.get("entries", [])]
         if entries:  # a function of a virtual table that the program doesn't use has the entry's lines instead
-            [used] = yield [("instances used",)]
-            unused = [entry for entry in entries if entry[1][1:] not in used.get(entry[1][0], [])]
-            wanted |= {tuple(entry[1]) for entry in entries if entry not in unused} - seen
+            live = yield [("used instance", table["names"][entry[1][0]], *entry[1][1:]) for entry in entries]
+            unused = [entry for entry, kept in zip(entries, live) if not kept]
+            wanted |= {tuple(entry[1]) for entry, kept in zip(entries, live) if kept} - seen
             absent = [lines for _, _, lines in unused]
         while wanted:  # the forward declarations of what the file uses, and what those need in turn
             seen |= wanted

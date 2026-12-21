@@ -73,6 +73,7 @@ class UserType(Type):
         self.module, self.word, self.feature = shape["module"], shape["word"], shape["feature"]
         self.reference_counted, self.shape, self.category = shape["reference_counted"], shape, shape["categories"][0]
         self.fields, self.functions, self.flat = shape["fields"], shape["functions"], flat
+        self.private_names = frozenset(shape.get("private", ()))
         self.extends, self.implements = shape["extends"], shape["implements"]
         if arguments is None:
             self.generics = shape["generics"]
@@ -291,6 +292,8 @@ class SymbolTable:
                 return each, found[0]
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
+        if priv := next((each for each in searched if word.text in each.private_names), None):
+            raise CheckError(word, "E0115", f"'{word.text}' is private to '{priv.word}'")
         if accessor == "set" and any(any(fn.get("accessor") == "get" for fn in each.functions.get(word.text, []))
                                      for each in searched):
             raise CheckError(word, "E0108", f"'{word.text}' has no setter, so it can't be assigned")

@@ -123,7 +123,8 @@ class Stages(Run):
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
                 "names": self.names, "types": self.types, "variables": self.variables, "shape": self.shape,
-                "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
+                "private members": self.private_members, "check": self.check, "forward": self.forward,
+                "diagnostics": self.diagnostics}
 
     # Files
 
@@ -282,23 +283,35 @@ class Stages(Run):
                     found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
         return found
 
-    def shape(self, path: str, word: str, named: bool = False):
+    def private_members(self, path: str, word: str):
+        """Names of private fields and methods declared on one type, for E0115/E0127 diagnostics."""
+        [own] = yield [("signatures", path)]
+        type = own["types"].get(word)
+        if not type:
+            return []
+        return sorted({n for n, _, a, _ in type["fields"] if a == "private" and "." not in n}
+                      | {n for n, fns in type["functions"].items() if any(f["access"] == "private" for f in fns)})
+
+    def shape(self, path: str, word: str, named: bool = False, own: bool = True):
         """One type's fields and member functions, with every type they name qualified. A generic
-        type's type parameters are written `$T`, as a generic function's are."""
-        own, visible, module, table = yield [("signatures", path), ("types", path), ("module", path), ("table",)]
-        type, package = own["types"].get(word), table["packages"][table["owner"][path]]
+        type's type parameters are written `$T`, as a generic function's are. When `own` is False,
+        private members are omitted so private edits don't invalidate other types or modules."""
+        sig, visible, module, table = yield [("signatures", path), ("types", path), ("module", path), ("table",)]
+        type, package = sig["types"].get(word), table["packages"][table["owner"][path]]
         generic = {name: f"${name}" for name, _ in type["generics"]} if type else {}
         return type and {"module": module, "package": package, "word": word, "access": type["access"],
                          **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
                          "extends": full(visible, type["extends"], generic),
                          "implements": [full(visible, each, generic) for each in type["implements"]],
                          "constructors": [{**qualified(module, visible, each, named), "package": package}
-                                          for each in own["functions"].get(word, [])],
+                                          for each in sig["functions"].get(word, [])],
                          "generics": {generic[name]: category for name, category in type["generics"]},
                          "fields": {name: [full(visible, written, generic), access, uninitialized]
-                                    for name, written, access, uninitialized in type["fields"]},
-                         "functions": {name: [qualified(module, visible, each, named) for each in signatures]
-                                       for name, signatures in type["functions"].items()}}
+                                    for name, written, access, uninitialized in type["fields"]
+                                    if own or access != "private"},
+                         "functions": {name: vis for name, signatures in type["functions"].items()
+                                       if (vis := [qualified(module, visible, each, named) for each in signatures
+                                                   if own or each["access"] != "private"])}}
 
     # Checking and code generation
 
@@ -318,6 +331,14 @@ class Stages(Run):
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible}
         # Every type the declaration can reach: the ones it names, the ones in the signatures of the
         # functions it calls, and the ones that the members of all those name in turn.
+        own_word = split(declaration["owner"] or "")[0] or (
+            interface["name"] if interface.get("kind") == "TypeName" else "")
+        own_type = f"{module}.{own_word}" if own_word else ""
+        member_names = set(mentions.get("Member", ()))
+        if declaration["owner"] and interface["name"]:
+            member_names.add(interface["name"])
+        elif interface.get("kind") == "TypeName":
+            member_names.update(f[0] for f in interface["fields"] if "." not in f[0])
         shapes, seen = {}, set()
         wanted = named([*type_names.values(), *types, *(each for found in functions.values() for one in found
                                                         for each in [*one["parameters"], one["result"]])])
@@ -327,8 +348,8 @@ class Stages(Run):
             prelude_asked = [each for each in mentions["Prelude"] if (other := table["names"].get(
                 each.rpartition(".")[0])) is not None and (other in allowed or (
                     own_prelude and table["owner"][other] == owner_index))]
-            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2], *named_arg)
-                           for each in prelude_asked]
+            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2],
+                            bool(named_arg), each == own_type) for each in prelude_asked]
             for each, shape in zip(prelude_asked, found):
                 other = table["names"][each.rpartition(".")[0]]
                 if shape and (shape["access"] == "exported" or table["owner"][other] == owner_index):
@@ -337,10 +358,17 @@ class Stages(Run):
         while wanted:
             seen |= wanted
             asked = sorted(each for each in wanted if each.rpartition(".")[0] in table["names"])
-            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2], *named_arg)
-                           for each in asked]
+            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2],
+                            bool(named_arg), each == own_type) for each in asked]
             shapes.update((each, shape) for each, shape in zip(asked, found) if shape)
             wanted = {each for shape in found if shape for each in members(shape)} - seen
+        if member_names and any(each != own_type for each in shapes):
+            external = [each for each in sorted(shapes) if each != own_type]
+            privs = yield [("private members", table["names"][e.rpartition(".")[0]], e.rpartition(".")[2])
+                           for e in external]
+            for each, names in zip(external, privs):
+                if hit := sorted(member_names.intersection(names)):
+                    shapes[each] = {**shapes[each], "private": hit}
         own = {"module": module, "package": table["packages"][table["owner"][path]], "name": label, "n": n,
                "parameters": interface["parameters"], "labels": interface.get("labels", []),
                "defaults": interface.get("defaults", []), "inline": bool(interface.get("inline")),

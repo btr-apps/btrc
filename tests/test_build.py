@@ -183,6 +183,50 @@ class Incremental(unittest.TestCase):
         second = workspace.build().diagnostics[0]
         self.assertEqual(int(second.split(":")[2]) - int(first.split(":")[2]), 1)
 
+    def test_a_private_member_edit_checks_no_other_module(self):
+        self.workspace.write(
+            "Counter.btrc",
+            "public class Counter {\n\tprivate i64 secret = 1;\n\tpublic i64 value() {\n\t\treturn self.secret;\n\t}\n}\n")
+        self.workspace.main("Console.print(Counter().value());", before="import Hello.Counter;\n\n")
+        first = self.workspace.build()
+        self.assertEqual((first.diagnostics, self.workspace.output(first)), ([], ["1"]))
+        # Changing a private field's type and adding a private field check nothing in Program.
+        self.workspace.write(
+            "Counter.btrc",
+            "public class Counter {\n\tprivate i32 secret = 2;\n\tprivate i64 extra = 3;\n"
+            "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.extra;\n\t}\n}\n")
+        second = self.workspace.build()
+        self.assertEqual((second.diagnostics, self.workspace.output(second)), ([], ["5"]))
+        self.assertFalse(any(step.startswith("check Hello.Program") for step in second.ran()), second.ran())
+        # Adding a private helper method neither checks nor recompiles Program.
+        self.workspace.write(
+            "Counter.btrc",
+            "public class Counter {\n\tprivate i32 secret = 2;\n\tprivate i64 extra = 3;\n"
+            "\tprivate i64 helper() {\n\t\treturn self.extra * 2;\n\t}\n"
+            "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.helper();\n\t}\n}\n")
+        third = self.workspace.build()
+        self.assertEqual((third.diagnostics, self.workspace.output(third)), ([], ["8"]))
+        self.assertFalse(any("Hello.Program" in step for step in third.ran()), third.ran())
+
+    def test_an_unrelated_generic_instance_recompiles_no_other_vtable_module(self):
+        self.workspace.write(
+            "Box.btrc",
+            "public class Box<T> {\n\tpublic T value;\n\tpublic Box(T value) {\n\t\tself.value = value;\n\t}\n"
+            "\tpublic T get() {\n\t\treturn self.value;\n\t}\n}\n")
+        self.workspace.write(
+            "UseInt.btrc",
+            "import Hello.Box;\n\npublic class IntBox extends Box<i64> {\n\tpublic IntBox(i64 v) { super(v); }\n}\n"
+            "public i64 readInt() {\n\treturn IntBox(7).get();\n}\n")
+        self.workspace.main("Console.print(readInt());", before="import Hello.Box;\nimport Hello.UseInt;\n\n")
+        first = self.workspace.build()
+        self.assertEqual((first.diagnostics, self.workspace.output(first)), ([], ["7"]))
+        # Instantiating Box<f64> in Program must not recompile UseInt, even though IntBox has generic vtable entries.
+        self.workspace.main("Console.print(readInt());", "Console.print(Box<f64>(2.5).get());",
+                            before="import Hello.Box;\nimport Hello.UseInt;\n\n")
+        second = self.workspace.build()
+        self.assertEqual((second.diagnostics, self.workspace.output(second)), ([], ["7", "2.5"]))
+        self.assertNotIn("compile Hello.UseInt", second.ran())
+
     def test_a_package_file_that_breaks_is_reported(self):
         # The package has no modules any more, and nothing asks about the ones it had: a rule asks again
         # only for what it read on the strength of what is still true.

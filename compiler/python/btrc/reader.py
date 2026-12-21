@@ -284,39 +284,27 @@ def canonical(data: bytes) -> bytes:
     return "".join(out).encode()
 
 
-def pack_ann(ann: Annotation) -> tuple:
-    val = lambda v: (isinstance(v, Bare), str(v) if isinstance(v, Bare) else v)
-    return ann.name, ann.where, [val(v) for v in ann.values], [(k, *val(v)) for k, v in ann.named.items()]
-
-
-def unpack_ann(raw: tuple) -> Annotation:
-    ann = Annotation(raw[0], raw[1])
-    ann.values = [Bare(v) if bare else v for bare, v in raw[2]]
-    ann.named = {k: Bare(v) if bare else v for k, bare, v in raw[3]}
-    return ann
-
-
 def pack(declarations: list) -> list:
     """Serializes parsed btrd declarations into marshal-safe tuples."""
-    out = []
-    for d in declarations:
-        anns = [pack_ann(a) for a in d.annotations]
-        if isinstance(d, Declaration):
-            out.append((0, d.keyword, d.name, anns, d.where, list(d.generics.items())))
-        else:
-            params = [(p.name, p.kind, p.of, [pack_ann(a) for a in p.annotations]) for p in d.parameters]
-            out.append((1, d.name, d.result, d.of, list(d.generics.items()), params, anns, d.body, d.where))
-    return out
+    val = lambda v: (isinstance(v, Bare), str(v) if isinstance(v, Bare) else v)
+    ann = lambda a: (a.name, a.where, [val(v) for v in a.values], [(k, *val(v)) for k, v in a.named.items()])
+    return [(0, d.keyword, d.name, [ann(a) for a in d.annotations], d.where, list(d.generics.items()))
+            if isinstance(d, Declaration) else
+            (1, d.name, d.result, d.of, list(d.generics.items()),
+             [(p.name, p.kind, p.of, [ann(a) for a in p.annotations]) for p in d.parameters],
+             [ann(a) for a in d.annotations], d.body, d.where)
+            for d in declarations]
 
 
 def unpack(raw: list) -> list:
     """Rebuilds Declaration and Feature objects from `pack()` tuples."""
-    out = []
-    for item in raw:
-        if item[0] == 0:
-            out.append(Declaration(item[1], item[2], [unpack_ann(a) for a in item[3]], item[4], dict(item[5])))
-        else:
-            params = [Parameter(n, k, of, [unpack_ann(a) for a in anns]) for n, k, of, anns in item[5]]
-            out.append(Feature(item[1], item[2], item[3], dict(item[4]), params, [unpack_ann(a) for a in item[6]],
-                               item[7], item[8]))
-    return out
+    def ann(item: tuple) -> Annotation:
+        made = Annotation(item[0], item[1])
+        made.values = [Bare(v) if bare else v for bare, v in item[2]]
+        made.named = {k: Bare(v) if bare else v for k, bare, v in item[3]}
+        return made
+    return [Declaration(r[1], r[2], [ann(a) for a in r[3]], r[4], dict(r[5])) if r[0] == 0 else
+            Feature(r[1], r[2], r[3], dict(r[4]),
+                    [Parameter(n, k, of, [ann(a) for a in anns]) for n, k, of, anns in r[5]],
+                    [ann(a) for a in r[6]], r[7], r[8])
+            for r in raw]
