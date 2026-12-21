@@ -2,7 +2,7 @@
 //! and `@gpu(compute, vertex, pixel)` shader entry points, buffers, and intrinsics.
 
 // 16-bit floating-point types. Widening (`i8`/`u8` -> `f16`/`bf16` -> `f32` -> `f64`) and
-// exact literal range/mantissa checks work automatically via @range and @precision.
+// exact literal range/precision checks work automatically via @range and @precision.
 
 /// 16-bit IEEE 754 binary16 floating-point number (5-bit exponent, 11-bit significand).
 @is(value, scalar, number, floating, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-65504.0, 65504.0) @precision(11)

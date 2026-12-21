@@ -60,7 +60,7 @@ def unused() -> list[str]:
     """The annotations and kinds that spec/schema.btrd declares and that neither it, the language
     nor a package of tests/corpus uses."""
     meta, used = Meta(), set()
-    for path in [META, *sorted(LANGUAGE.rglob("*.btrd")), *sorted(CORPUS.rglob("*.btrd"))]:
+    for path in sorted({META, *LANGUAGE.rglob("*.btrd"), *CORPUS.rglob("*.btrd")}):
         for declaration in reader.read(path, path.name):
             parameters = declaration.parameters if isinstance(declaration, reader.Feature) else []
             used |= {parameter.kind for parameter in parameters}

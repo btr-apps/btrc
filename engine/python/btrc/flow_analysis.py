@@ -146,7 +146,7 @@ class Flow(Members):
 
     def store(self, local: Local, value) -> None:
         """A variable that gets a new value isn't narrowed any more. It is narrowed from here if
-        the value is a narrowed variable, or one of the narrowed type, which an @coercion feature
+        the value is a narrowed variable, or one of the narrowed type, which a @coercion feature
         made the variable's type from: after `next = Track()`, `next` has a value."""
         made = self.narrowing(value) if isinstance(value, Core) and value.feature in self.language.implicit else None
         if (not local.weak and not self.is_closure_mutated(local)

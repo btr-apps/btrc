@@ -51,7 +51,7 @@ class CheckError(Exception):
 
 class Local:
     """A variable. `borrowed` is whether it is a parameter: a parameter's object belongs to the
-    caller. `emitted` is its name in the target, once the code generator picks one. `constant` is
+    caller. `emitted` is its name in the target, once the code generator picks one. `immutable` is
     whether no code can assign to it, and `module` the module of a variable that a module declares."""
     __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token", "weak")
 

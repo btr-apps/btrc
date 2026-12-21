@@ -1,8 +1,8 @@
 //! btrc. Every feature of the language is one declaration here: its pattern is the syntax, its
-//! parameter types are the type check, and a reducible feature's body is the btrc it is lowered to. What a
-//! irreducible feature becomes in C is in c.btrd, under the same name.
+//! parameter types are the type check, and a reducible feature's body is the btrc it is lowered to.
+//! What an irreducible feature becomes in C is in `spec/targets/c.btrd`, under the same name.
 //!
-//! spec/schema.btrd explains every annotation and kind used here.
+//! `spec/schema.btrd` explains every annotation and node used here.
 
 /// btrc. A file is a list of declarations.
 @root(Declaration)
@@ -659,7 +659,7 @@ bool fallbackBool(Optional<bool> value, @whenFalse(value) bool fallback);
 @irreducible("left = value", precedence = 1)
 void assign<T>(@lvalue T left, @retains T value);
 
-// Shorthands: each has a body written in the features above, and lowering replaces each use with it.
+// Reducible features: each has a body written in the features above, and lowering replaces each use with it.
 
 /// An expression in parentheses is that expression. The C that is written has parentheses where C
 /// needs them, which is not always where the program has them.

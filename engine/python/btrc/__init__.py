@@ -1,23 +1,23 @@
 """btrcpy, the btrc compiler in Python.
 
 A language is declared in btrd files, not here. spec/schema.btrd declares what those files can
-use: every annotation, and every built-in kind of parameter. A language's files declare its kinds
-of code, its types and its features: each feature has the pattern that is its syntax and, for a
-shorthand, the body that replaces it. A target's file has a template for each type and each core
-feature. The compiler's phases read those files and know no language:
+use: every annotation, and every built-in parameter node. A language's files declare its grammar
+nodes, its types and its features: each feature has the pattern that is its syntax and, for a
+reducible feature, the body that replaces it. A target's file has a template for each type and each
+irreducible feature. The compiler's phases read those files and know no language:
 
     reader.py          reads one btrd file into its declarations and features
     loader.py          a language's files to its tables, and refuses what schema.btrd doesn't declare
     lexer.py           source text to tokens, with the symbols that the patterns use
     parser.py          tokens to a syntax tree, by a grammar built from the patterns
-    symbol_table.py    what each name refers to: scopes, and keeping the names in a shorthand's
+    symbol_table.py    what each name refers to: scopes, and keeping the names in a reducible's
                        body apart from the program's
     interface.py       parse-time passes: independent members, declaration interfaces and mentions
     types.py           the type checker: overload resolution and type inference
     inference.py       infers the types that the type checker needs
-    members.py         resolves member accesses, operators and setters
+    members.py         resolves member accesses, operators and assignment targets
     flow_analysis.py   what a test tells about a variable in the code that runs after it
-    lowering.py        replaces each use of a shorthand with its body, until only core features are left
+    lowering.py        replaces each reducible use with its body, until only irreducible features remain
     rules.py           the checks that need a whole function, such as: every path returns a value
     templates.py       a target's file, read once: its operators, its reserved names and its templates
     code_generator.py  a checked declaration to the target's code, by filling the target's templates

@@ -130,7 +130,7 @@ helper raise;
 @include("stdatomic.h", "stddef.h", "stdlib.h")
 helper dropPartial;
 
-// Ownership core templates.
+// Ownership irreducible templates.
 @emit("{member.weak}", start = "{member.weakStart}", last = "{member.weakLast}", visit = "{member.weakVisit}")
 irreducible weakMember;
 
@@ -157,7 +157,7 @@ irreducible closesSignature;
 @emit("{parameter}")
 irreducible closesParameter;
 
-// Concurrency types, core templates, and C11 atomic / pthread helpers.
+// Concurrency types, irreducible templates, and C11 atomic / pthread helpers.
 @emit("_Atomic({T})")
 @include("stdatomic.h")
 type AtomicCell;

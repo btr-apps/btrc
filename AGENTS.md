@@ -3,8 +3,8 @@
 The btrc compiler, built as a compiler of compilers. The language and its targets are data: btrd
 files in `spec/language/` and `spec/targets/`, written with the annotations and nodes that
 `spec/schema.btrd` declares. The Python in `engine/python/btrc/` reads those files and knows no
-language. btrcpy is this Python compiler. btrcc, the same compiler written in btrc in `engine/`,
-comes later and must emit the same bytes.
+language. btrcpy is this Python compiler. btrcc, the same compiler written in btrc in engine/btrc
+(Step 17), comes later and must emit the same bytes.
 
 Read this file before any change. The numbers are in `limits.toml`. This is the only rules file
 here, so every harness reads the same thing. Don't add a CLAUDE.md or GEMINI.md: Claude Code

@@ -7,7 +7,7 @@ in its place.
 An expression whose type can't be inferred from the expression itself, like a number, is deferred.
 Its type is inferred from the overload it is an argument of, or from that overload's own context.
 
-Where an expression has one type and its parameter expects another, the checker looks for an
+Where an expression has one type and its parameter expects another, the checker looks for a
 @coercion feature that makes the one from the other, as widening makes an `i64` from an `i32`, and
 puts the expression inside it. It tries two, one inside the other, where one isn't enough: an
 `i32` becomes an `i64?` by widening and then by the feature that makes an optional. Where two
@@ -149,7 +149,7 @@ class Inference:
 
     def compatible(self, core: Core, deferred: list) -> None:
         """An expression with no type yet must be in the category of the type its parameter
-        expects, or in the category of a type that an @coercion feature makes that type from.
+        expects, or in the category of a type that a @coercion feature makes that type from.
         Otherwise the type parameter takes a type of the expression's category, if an expression
         gave it the type it has and that type converts to this one: in `flag ? count : null` the
         `null` makes an `i64?` of the two."""
@@ -167,7 +167,7 @@ class Inference:
                     wider = f"{generic.name}<{type}>"
                     if found in generic.categories and self.conversion(type, wider, value.word) is not None:
                         raise Wider(name, wider)
-            elif type == core.pending:  # a type that an @coercion feature makes from another can hold both
+            elif type == core.pending:  # a type that a @coercion feature makes from another can hold both
                 wraps = [each for each in (core.category, found) if each in self.language.wraps]
                 narrower = self.narrower(core.category, found) or (wraps[0] if wraps else None)
                 fine, core.category = narrower is not None or found is None, narrower or core.category
@@ -242,7 +242,7 @@ class Inference:
             raise Wider(name, value.type)
 
     def converts(self, core: Core, wanted: str, type: str, value: Core, subtype_only: bool = False) -> bool:
-        """Whether an @coercion feature makes the type that a function's parameter expects from
+        """Whether a @coercion feature makes the type that a function's parameter expects from
         this expression's, where a type parameter in the expected type has no type yet: a `T?`
         takes an `i64`, and a `Box<T>` takes an object of a type that inherits from a `Box<i64>`.
         The type parameter then takes its type from the expression."""
@@ -391,7 +391,7 @@ class Inference:
                 self.literal(core, value, self.types[type])
             elif known and (value.category is None or value.category in self.types[type].categories):
                 self.infer(value, type)
-            elif known:  # the expression gets a type that an @coercion feature makes this one from
+            elif known:  # the expression gets a type that a @coercion feature makes this one from
                 found = self.through(type, value.category, value.word)
                 if found is None:
                     raise self.unexpected(value, type)

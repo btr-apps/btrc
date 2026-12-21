@@ -223,7 +223,7 @@ class Members(Inference):
         return self.finish_operator(target, vals, found[0], found[1], given[1:], word, commit)
 
     def setter_call(self, first: Feature, given: list, word: Word, commit: bool = True) -> Core:
-        """Redirects assignment to an @lvalue node whose feature has a @assignTarget."""
+        """Redirects assignment to an @lvalue node whose feature has an @assignTarget."""
         left, recv, setter = given[0], given[0].values[0], self.language.setters[given[0].feature.name]
         while isinstance(recv, Core) and recv.feature.cast:
             recv = recv.values[0]

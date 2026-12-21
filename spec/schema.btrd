@@ -5,7 +5,7 @@
 //! A btrd file is a list of declarations. Each one is its annotations, then one of two forms:
 //!
 //!     keyword name;                                   a declaration
-//!     Result name<T : category>(Kind parameter, ...)  a feature, ending in `;` or in `{ a body }`
+//!     Result name<T : category>(Node parameter, ...)  a feature, ending in `;` or in `{ a body }`
 //!
 //! `type name<T>;` declares a generic type, with its type parameters: `Optional<T>`. A trailing
 //! `...` makes the last type parameter variadic, taking zero or more type arguments: `Tuple<T...>`.
@@ -14,10 +14,10 @@
 //! it can name a type. `T : category` allows only the types in that category as the type argument.
 //!
 //! A language's files declare one `language`, its `node`s and `type`s, and its features. A target's
-//! file declares the `target`, and then a template for each of the language's types and core
-//! features: `type name;` and `irreducible name;` in a target's file each carry the target's code for that
-//! type or core feature, and `native Module.name;` carries it for a function that a package
-//! declares with no code of its own: see @native. `helper name;` (or `helper name<T>;` for a
+//! file declares the `target`, and then a template for each of the language's types and irreducible
+//! features: `type name;` and `irreducible name;` in a target's file each carry the target's code
+//! for that type or irreducible feature, and `native Module.name;` carries it for a function that a
+//! package declares with no code of its own: see @native. `helper name;` (or `helper name<T>;` for a
 //! type-parameterized helper used across variadic type arguments) carries code of the target's own
 //! that its templates share: see @emit. A package's package.btrd declares its `package`, and then
 //! a `dependency` for each package it uses. This file declares every `annotation` and the built-in
@@ -29,8 +29,8 @@
 //! syntax. Where the pattern has the name of one of the feature's parameters, a program writes
 //! that parameter; `parameter ...` is any number of them in a row, and `parameter, ...` any number
 //! separated by that symbol. A keyword or symbol follows `...` to end it, except an unseparated
-//! trailing `parameter ...` on an auxiliary clause kind (such as `Case` or `Catch`), which ends
-//! when the next token no longer starts a clause of that kind (such as the next clause's leading
+//! trailing `parameter ...` on an auxiliary clause node (such as `Case` or `Catch`), which ends
+//! when the next token no longer starts a clause of that node (such as the next clause's leading
 //! keyword or the enclosing construct's closing symbol). Every other word or symbol in the pattern is a keyword or a symbol of
 //! the language: it must appear as written, and no name in a program can be a keyword. `@` and a
 //! word are one symbol, as `@native` is, so the word stays free for names. A word followed by `"`
@@ -45,12 +45,12 @@
 //! variable, a function, a character, a module and a name that the feature declares are one name:
 //! the pattern has each once, and not in a part that a program can leave out.
 //!
-//! A parameter's kind says what a program writes for it. For a kind of code, such as `Statement`,
-//! it is code of that kind. For a type or a type parameter, it is an expression of that type, and
+//! A parameter's node says what a program writes for it. For a grammar node, such as `Statement`,
+//! it is code of that node. For a type or a type parameter, it is an expression of that type, and
 //! so it is for a generic type: an expression that fits `Optional<T>` gives T its type. For
-//! each kind at the end of this file, it is what that kind says: for most, one name or number. A
-//! feature's result is the kind of code it is, or the type of the expression it is. `Expression`
-//! is the kind of all code that has a type.
+//! each built-in node at the end of this file, it is what that node says: for most, one name or
+//! number. A feature's result is the node it belongs to, or the type of the expression it is.
+//! `Expression` is the node of all code that has a type.
 //!
 //! Features that share a pattern are overloads: the type checker picks the one whose parameters
 //! fit. A pattern with parts that a program can leave out is one pattern for each choice of them,
@@ -66,9 +66,9 @@
 // The annotations this file itself uses.
 
 /// Where an annotation may be written: on a `feature`; on a declaration, by its keyword; or on a
-/// parameter, by what the parameter takes: `code` for a kind of code, `value` for a type or a type
-/// parameter, or a built-in kind by its name. `template` is a `type`, a `irreducible`, a `native` or a
-/// `helper` declaration in a target's file.
+/// parameter, by what the parameter takes: `code` for a grammar node, `value` for a type or a type
+/// parameter, or a built-in node by its name. `template` is a `type`, an `irreducible`, a `native`
+/// or a `helper` declaration in a target's file.
 @on(annotation) @takes(1, any)
 annotation on;
 
@@ -122,13 +122,13 @@ annotation path;
 
 // A language.
 
-/// The kind of code a source file is a list of. Each one is a top-level declaration: the compiler
+/// The root node a source file is a list of. Each one is a top-level declaration: the compiler
 /// checks it by itself, in a scope of its own, and it sees only the interfaces of the others.
 @on(language) @takes(1)
 annotation root;
 
-/// On a `node`: every feature of this kind is a @reducible whose body is code of the named kind,
-/// so lowering replaces each node of this kind with a node of that kind.
+/// On a `node`: every feature of this node is a @reducible whose body is code of the named node,
+/// so lowering replaces each instance of this node with one of that node.
 @on(node) @takes(1)
 annotation reducesTo;
 
@@ -166,7 +166,7 @@ annotation void;
 // A feature.
 
 /// An irreducible feature: the target has a template for it. The annotation's value is the pattern.
-/// `precedence` orders the features whose pattern starts with a parameter of their own kind, like
+/// `precedence` orders the features whose pattern starts with a parameter of their own node, like
 /// `a + b`: a higher number binds tighter, and they are left-associative, or right-associative
 /// with the word `right` after the pattern. A feature whose pattern ends with such a parameter,
 /// like `-a`, takes there only code that binds at least as tight as it does.
@@ -190,7 +190,7 @@ annotation irreducible;
 @on(feature) @takes(0, 1) @words(lossless, narrowed, subtype)
 annotation coercion;
 
-/// On an @coercion(narrowed) feature: the message for an expression that isn't narrowed and would
+/// On a @coercion(narrowed) feature: the message for an expression that isn't narrowed and would
 /// fit if it were, as an `i64?` where an `i64` is expected. The first message is for a variable,
 /// which a test can narrow. The second, if there is one, is for any other expression.
 ///
@@ -208,15 +208,15 @@ annotation compileError;
 /// A reducible feature: lowering replaces each use of it with its body, which is written in the language
 /// itself. The code a program writes for a parameter goes where the body uses that parameter. A
 /// name the body declares is local to the body: it never collides with a name in the program. A
-/// body is one statement, block or expression: the kind of code that is the feature's result. A
-/// shorthand of a declaration or member kind may have one or more declarations or members in its
-/// body, expanded at parse time into the enclosing list (with outer modifiers kept unless an
+/// body is one statement, block or expression: the node that is the feature's result. A
+/// reducible feature of a declaration or member node may have one or more declarations or members
+/// in its body, expanded at parse time into the enclosing list (with outer modifiers kept unless an
 /// emitted member sets its own access, and literal fields declared in the body scoped to the
 /// enclosing type). A reducible feature that is an expression may also have a body of statements ending
 /// in a return statement: variable declarations (lowered to `@synthesized(temporary)`), expression
 /// statements (lowered to `@synthesized(sequence)`, and repeated once per item where they use
 /// repeating parameters), and a final return. A body assigns only to an @lvalue parameter. It
-/// can use its own shorthand with other types, and never with the same ones, which would not end.
+/// can use itself recursively with other types, and never with the same ones, which would not end.
 ///
 /// An expression that a program writes for a parameter is evaluated once. So a body uses each
 /// expression parameter once, with one exception: a reducible feature that is an expression and has no
@@ -230,17 +230,17 @@ annotation reducible;
 /// An irreducible feature that no program writes directly because the compiler inserts nodes of it:
 /// - `temporary`: `T name<T, V>(Variable<V> name, V value, T result)` gives the variable the value
 ///   and is then `result`, which reads it. Its `before` and `after` templates are a line before the
-///   statement it is in and one after it (any core feature can have those two templates).
+///   statement it is in and one after it (any irreducible feature can have those two templates).
 /// - `sequence`: `T name<A, T>(A first, @retains T result)` evaluates `first` for its effect and is
 ///   then `result`, used with `temporary` for statement-bodied expression reducible features.
 /// - `virtualTable`: nodes added to a type's declaration for the target to write its virtual table.
-///   `Kind name<T>(Type<T> type, Number first)` is a type that the new type is, with where its
-///   virtual functions start; `Kind name<R>(Function<R> function)` is one virtual function. Extended
+///   `Node name<T>(Type<T> type, Number first)` is a type that the new type is, with where its
+///   virtual functions start; `Node name<R>(Function<R> function)` is one virtual function. Extended
 ///   types come first down to the type itself, then implemented interfaces, each in name order,
 ///   with implemented type nodes before the rest.
 /// - `defaultArgument`: `T name<T>(Function<T> owner, Number index)` fills an omitted parameter
 ///   that has a `@defaultValue`, passing the called function and the parameter's 0-based index.
-/// - `unreachable`: `Kind name()` is appended to an `@exhaustive` branch that handles every case
+/// - `unreachable`: `Node name()` is appended to an `@exhaustive` branch that handles every case
 ///   without a `wildcard` case, so the target knows no path falls off the end.
 /// - `cell`: `T name<T>(T value)` declares the target's closure capture and shared mutable cell
 ///   templates (both immutable environment fields and reference-counted mutable boxes). Any
@@ -254,15 +254,15 @@ annotation synthesized;
 @on(feature) @takes(1)
 annotation assignTarget;
 
-/// On a `@irreducible` feature whose result is `Function` or `Function<T>`: declares an operator name
+/// On an `@irreducible` feature whose result is `Function` or `Function<T>`: declares an operator name
 /// (such as `operator +`) that a type's member function can use, naming the expression pattern(s)
 /// that it overloads and optionally a `category` added to any type that defines it for itself.
 ///
 /// On a `@reducible` expression feature (with no values): marks a derived overload that yields to
 /// direct overloads when both fit.
 ///
-/// On a `Function` parameter of a core or `@assignTarget` feature: an unwritten parameter filled by the
-/// program-declared operator resolved on the receiver.
+/// On a `Function` parameter of an `@irreducible` or `@assignTarget` feature: an unwritten parameter
+/// filled by the program-declared operator resolved on the receiver.
 @on(feature, Function) @takes(0, any) @named(category)
 annotation overload;
 
@@ -271,7 +271,7 @@ annotation overload;
 @on(feature) @takes(1, any)
 annotation contextual;
 
-/// On a `@irreducible` wrapper feature (or an expression/`@assignTarget` feature with a `@memberOf` `Function`
+/// On an `@irreducible` wrapper feature (or an expression/`@assignTarget` feature with a `@memberOf` `Function`
 /// parameter): marks a member function declaration or lookup as a property `get` (0 parameters) or
 /// `set` (1 parameter) accessor instead of a regular method.
 @on(feature) @takes(1) @words(get, set)
@@ -289,7 +289,7 @@ annotation defaultValue;
 @on(code, Number) @takes(0, 1)
 annotation binds;
 
-/// On a `@irreducible` feature whose result is `Arguments`: declares the syntax for a named argument
+/// On an `@irreducible` feature whose result is `Arguments`: declares the syntax for a named argument
 /// (such as `name = value`) inside an `Arguments` list.
 @on(feature)
 annotation namedArgument;
@@ -347,7 +347,7 @@ annotation abstract;
 @on(feature)
 annotation overrides;
 
-/// Where a program leaves this kind of code out, the type checker adds a node of this feature
+/// Where a program leaves this node out, the type checker adds an instance of this feature
 /// with nothing in it, so the feature's pattern is made of parts that a program can leave out.
 /// The call of the constructor of the type that a type extends is one: a constructor without it
 /// calls that constructor with no arguments.
@@ -609,19 +609,19 @@ annotation bounds;
 @on(feature) @takes(1) @words(index, nonzero, safeDiv)
 annotation proven;
 
-/// On a `type`: declares a reducible feature type name that resolves to the named type (including generic
+/// On a `type`: declares a type alias that resolves to the named type (including generic
 /// instances such as `"Vec4<f32>"`), and is spelled back by its alias in diagnostics.
 @on(type) @takes(1)
 annotation alias;
 
-/// On a `@irreducible` feature: requires the named repeating parameter to receive exactly N arguments
+/// On an `@irreducible` feature: requires the named repeating parameter to receive exactly N arguments
 /// (for example `@arity(values, 4)` on a 4-lane vector constructor).
 @on(feature) @takes(2)
 annotation arity;
 
 /// Declares lane counts and swizzle alphabets for vector component access:
 /// - On a generic `type`: `@components(4)` gives the type's lane count.
-/// - On a `@irreducible` feature taking a receiver, a `@memberOf` `Field`, and K unwritten `@components`
+/// - On an `@irreducible` feature taking a receiver, a `@memberOf` `Field`, and K unwritten `@components`
 ///   `Number` parameters: `@components("xyzw", "rgba")` matches any K-letter component name from
 ///   one alphabet within the receiver's lane count, fills the K `Number`s with 0-based lane
 ///   indices, and normalizes the `Field` text to the first alphabet.
@@ -795,7 +795,7 @@ annotation include;
 @on(template) @takes(2, any)
 annotation when;
 
-// The built-in kinds of parameter, besides a kind of code, a type and a type parameter.
+// The built-in parameter nodes, besides a grammar node, a type and a type parameter.
 
 /// A number, as written: whole, or with a fraction or an exponent. `Number<T>` must fit in T, and
 /// one with a fraction or an exponent needs T to be a floating-point type. The target gets it in
