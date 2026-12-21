@@ -132,8 +132,12 @@ public class PlatformError extends Error {
 	public i32 code;
 
 	public PlatformError(string operation, i32 code) {
-		super(f"{operation} failed ({code})");
+		super(operation);
 		self.operation = operation;
 		self.code = code;
+	}
+
+	public override string message() {
+		return f"{self.operation} failed ({self.code})";
 	}
 }

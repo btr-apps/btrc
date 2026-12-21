@@ -367,7 +367,7 @@ class WebIdlReader:
 
     def _parse_idl_params(self, toks: list[str]) -> list[RawParam]:
         out, s_opt = [], self.conv.syntax_set("idl_optional")
-        for ch in split_delim(toks, ",", "<", ">"):
+        for ch in split_delim(toks, ",", "<([", ">)]"):
             _, i = self._read_ext_attrs(ch, 0)
             opt = False
             while i < len(ch) and ch[i] in s_opt:

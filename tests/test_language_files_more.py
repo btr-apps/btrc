@@ -794,13 +794,18 @@ class LanguageFilesMore(Case):
         res_ok = build(ws_ok.package, ws_ok.store, language=ws_ok.language)
         self.assertEqual(res_ok.diagnostics, [])
         self.assertEqual(ws_ok.output(res_ok), ["2", "7", "99", "3", "hi", "open", "2", "open failed (2)"])
-        # Schema misuse: @surface, @extern, @reader, @syntax, @map rejected at load time.
+        # Schema misuse: @surface, @extern, @reader, @syntax, @map, @extends arity, and broken built-in conventions
+        # are all rejected at load time (never silently ignored or deferred).
         for fname, snippet in (
             ("language/bindings.btrd", '\n@surface("x")\n@irreducible("zzz")\nDeclaration badSurf();\n'),
             ("language/bindings.btrd", '\n@extern\ntype BadExtType;\n'),
             ("conventions/c.btrd", '\n@map(foreign = "x", to = "i32")\nsyntax badMapOnSyn;\n'),
             ("conventions/c.btrd", '\n@syntax("x")\ntypeMap badSynOnMap;\n'),
+            ("conventions/c.btrd", '\n@syntax("x", extra = "ignored")\nsyntax badNamedSyn;\n'),
+            ("conventions/c.btrd", '\n@map("pos_ignored", foreign = "x", to = "i32")\ntypeMap badPosMap;\n'),
             ("conventions/c.btrd", '\n@reader(invalid_reader)\nconvention badReaderConv;\n'),
+            ("conventions/c.btrd", '\n@map(pattern = "[unclosed", ownership = "rc")\nhandle badRegexHandle;\n'),
+            ("language/btrc.btrd", '\n@irreducible("badext t")\nDeclaration badExt<T>(@extends(c) Type<T> t);\n'),
         ):
             bad_s = self.workspace()
             bad_b = bad_s.own_language() / fname

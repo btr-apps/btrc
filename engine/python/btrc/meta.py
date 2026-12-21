@@ -84,6 +84,12 @@ def validate_aliases(language, split) -> None:
                      for arg, cat in zip(args, cats))
         if not ok:
             raise LanguageError(f"{where}: @alias target '{target}' isn't a valid declared type")
+    if language.surfaces or language.conventions_raw:
+        from . import conventions
+        if language.surfaces:
+            language.surface_cache = conventions.load_surface(language)
+        if language.conventions_raw:
+            language.conventions_cache = conventions.resolve_conventions(language.conventions_raw)
 
 
 def type_components(declaration: Declaration) -> int:

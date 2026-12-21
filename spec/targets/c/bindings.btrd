@@ -8,11 +8,12 @@ irreducible externHeader;
 irreducible externLocalHeader;
 
 @when(T, address)
-@emit("{type} {name}", arg = "({cType})(uintptr_t){name}", abi = "{cType}")
+@emit("{type} {name}", arg = "({cType})(uintptr_t){name}", abi = "{cType}",
+	objcArg = "({cType})(uintptr_t){name}", objcAbi = "{cType}")
 @include("stdint.h")
 irreducible externParam;
 
-@emit("{type} {name}", arg = "({cType}){name}", abi = "{cType}")
+@emit("{type} {name}", arg = "({cType}){name}", abi = "{cType}", objcArg = "{name}", objcAbi = "{type}")
 irreducible externParam;
 
 @when(R, void)
@@ -31,24 +32,28 @@ irreducible externFn;
 irreducible externFn;
 
 @when(R, void)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t((void (*)({parameters.abi:, |void}))objc_msgSend)({parameters.arg:, });\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t((void (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, });\n}}",
 	types = "extern id objc_retain(id);\nextern void objc_release(id);",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("objc/message.h", "objc/runtime.h", "stdint.h")
 irreducible externObjcMsg;
 
 @when(R, address)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t(void)\"{cResult}\";\n\treturn ({result})(uintptr_t)(((id (*)({parameters.abi:, |void}))objc_msgSend)({parameters.arg:, }));\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t(void)\"{cResult}\";\n\treturn ({result})(uintptr_t)(((void * (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, }));\n}}",
 	types = "extern id objc_retain(id);\nextern void objc_release(id);",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("objc/message.h", "objc/runtime.h", "stdint.h")
 irreducible externObjcMsg;
 
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t(void)\"{cResult}\";\n\treturn (({result} (*)({parameters.abi:, |void}))objc_msgSend)({parameters.arg:, });\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{selector}\";\n\t(void)\"{cResult}\";\n\treturn (({result} (*)({parameters.objcAbi:, |void}))objc_msgSend)({parameters.objcArg:, });\n}}",
 	types = "extern id objc_retain(id);\nextern void objc_release(id);",
 	declarations = "{result} {name}({parameters:, |void});")
 @include("objc/message.h", "objc/runtime.h", "stdint.h")
 irreducible externObjcMsg;
+
+@emit("", types = "extern id objc_retain(id);\nextern void objc_release(id);")
+@include("objc/runtime.h")
+irreducible externObjcRuntime;
 
 @emit("((uint8_t *)(uintptr_t)sel_registerName(\"{name}\"))")
 @include("objc/runtime.h", "stdint.h")

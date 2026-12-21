@@ -28,14 +28,18 @@ Declaration externLocalHeader(String header);
 ExternParam externParam<T>(String cType, Type<T> type, @declares Variable<T> name);
 
 /// Declares a private low-level bridge wrapper calling a foreign C symbol.
-@extern @irreducible("@externFn(symbol, cResult) result name(parameters, ...);")
+@extern @forbids(throws) @irreducible("@externFn(symbol, cResult) result name(parameters, ...);")
 Declaration externFn<R>(String symbol, String cResult, Type<R> result, @declares Function<R> name,
 	ExternParam parameters);
 
 /// Declares a private Objective-C message-send bridge using typed C11 `objc_msgSend`.
-@extern @irreducible("@externObjcMsg(selector, cResult) result name(parameters, ...);")
+@extern @forbids(throws) @irreducible("@externObjcMsg(selector, cResult) result name(parameters, ...);")
 Declaration externObjcMsg<R>(String selector, String cResult, Type<R> result, @declares Function<R> name,
 	ExternParam parameters);
+
+/// Includes the Objective-C runtime header and ARC `objc_retain`/`objc_release` C11 prototypes.
+@extern @irreducible("@externObjcRuntime;")
+Declaration externObjcRuntime();
 
 /// Registers an Objective-C selector (`sel_registerName`) as an opaque address.
 @extern @irreducible("@externObjcSel(name)")
@@ -46,12 +50,12 @@ Address<u8> externObjcSel(String name);
 Address<u8> externObjcClass(String name);
 
 /// Declares a private JNI method bridge for Android bindings.
-@extern @irreducible("@externJni(owner, symbol, sig) result name(parameters, ...);")
+@extern @forbids(throws) @irreducible("@externJni(owner, symbol, sig) result name(parameters, ...);")
 Declaration externJni<R>(String owner, String symbol, String sig, Type<R> result, @declares Function<R> name,
 	ExternParam parameters);
 
 /// Declares a private WebAssembly import bridge for Web bindings.
-@extern @irreducible("@externWasm(moduleName, symbol) result name(parameters, ...);")
+@extern @forbids(throws) @irreducible("@externWasm(moduleName, symbol) result name(parameters, ...);")
 Declaration externWasm<R>(String moduleName, String symbol, Type<R> result, @declares Function<R> name,
 	ExternParam parameters);
 
@@ -96,6 +100,7 @@ Statement externCopyBytes(Address<u8> dst, Address<u8> src, i64 count);
 @surface("//! Generated safe bindings for {module}. Do not edit.\n\n{headers}\n\n{body}\n",
 	sysHeader = "@externHeader(\"{header}\");",
 	localHeader = "@externLocalHeader(\"{header}\");",
+	objcRuntime = "@externObjcRuntime;",
 	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	objcBridge = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	jniBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\") {raw_result} {raw_name}({raw_params});",
@@ -117,36 +122,48 @@ surface module;
 @surface("public class {name} {{\n\t{raw_type} raw;\n\tbool closed = false;\n\n\t{name}({raw_type} raw) {{\n\t\tself.raw = raw;\n\t}}\n\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{extra}}}",
 	rcRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	scalarRelease = "if (!self.closed) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
-	closeMethod = "\n\t@closes public void close() {{\n\t\t{close_body}\n\t}}\n",
-	rawGetter = "\n\t{raw_type} rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n",
-	consumeMethod = "\n\t{raw_type} takeRaw() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n",
-	consumeClosesMethod = "\n\t@closes {raw_type} takeRaw() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n")
+	noopRelease = "self.closed = true;",
+	closeMethod = "\n\t@closes @noThrow public void close() {{\n\t\t{close_body}\n\t}}\n",
+	rawGetter = "\n\t@ui {raw_type} rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n",
+	consumeMethod = "\n\t@noThrow @ui {raw_type} takeRaw() {{\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n",
+	consumeClosesMethod = "\n\t@closes @noThrow @ui {raw_type} takeRaw() {{\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n")
 surface handle;
 
 @surface("{attrs}public {ret_type} {name}({params}) {{\n{body}}}",
 	param = "{type} {name}",
 	paramCloses = "@closes {type} {name}",
 	nonNegCheck = "\tif ({name} < 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	strDecl = "\tMemoryRange<u8>? {name}_buf = null;\n\tAddress<u8> {name}_raw = @externNull<u8>();",
+	strFill = "\tvar {name}_tmp = {name}.toNullTerminatedBytes();\n\t{name}_buf = {name}_tmp;\n\t{name}_raw = @externRangeStart({name}_tmp);",
+	optStrFill = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.toNullTerminatedBytes();\n\t\t{name}_buf = {name}_tmp;\n\t\t{name}_raw = @externRangeStart({name}_tmp);\n\t}}",
 	strPrep = "\tMemoryRange<u8> {name}_buf = {name}.toNullTerminatedBytes();",
 	optStrPrep = "\tMemoryRange<u8>? {name}_buf = null;\n\tAddress<u8> {name}_raw = @externNull<u8>();\n\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.toNullTerminatedBytes();\n\t\t{name}_buf = {name}_tmp;\n\t\t{name}_raw = @externRangeStart({name}_tmp);\n\t}}",
 	strArg = "@externRangeStart({name}_buf)",
 	optStrArg = "{name}_raw",
 	rangeArg = "@externRangeStart({name})",
 	rangeLen = "{name}.length",
-	handleBorrowed = "{name}.rawHandle()",
-	optHandlePrep = "\t{raw_type} {name}_raw = {zero};\n\tif ({name} != null) {{\n\t\t{name}_raw = {name}.rawHandle();\n\t}}",
-	optHandleTakePrep = "\t{raw_type} {name}_raw = {zero};\n\tif ({name} != null) {{\n\t\t{name}_raw = {name}.takeRaw();\n\t}}",
-	optHandleConsumedRetainPrep = "\t{raw_type} {name}_raw = {zero};\n\tif ({name} != null) {{\n\t\t{name}_raw = {retain_fn}({name}.rawHandle());\n\t}}",
-	optHandleArg = "{name}_raw",
-	handleConsumedRetain = "{retain_fn}({name}.rawHandle())",
-	handleConsumedTake = "{name}.takeRaw()",
+	handleDecl = "\t{raw_type} {name}_raw = {zero};",
+	handleVal = "\t{name}_raw = {name}.rawHandle();",
+	optHandleVal = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.rawHandle();\n\t}}",
+	handleRetain = "\t{name}_raw = {retain_fn}({name}_raw);",
+	optHandleRetain = "\tif (!@externIsNull({name}_raw)) {{\n\t\t{name}_raw = {retain_fn}({name}_raw);\n\t}}",
+	handleTake = "\t{name}_raw = {name}.takeRaw();",
+	optHandleTake = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.takeRaw();\n\t}}",
+	handleArg = "{name}_raw",
 	objcClassRecv = "@externObjcClass(\"{owner}\")",
 	objcSel = "@externObjcSel(\"{selector}\")",
 	outInit = "\t{raw_type} {name}_out = {zero};",
 	outArg = "@addressOf({name}_out)",
+	outArrDecl = "\tMemoryRange<{elem}>? {name}_arr = null;\n\tAddress<{elem}> {name}_raw = @externNull<{elem}>();",
+	outArrFill = "\tvar {name}_tmp = MemoryRange.allocate<{elem}>({count});\n\t{name}_arr = {name}_tmp;\n\t{name}_raw = @externRangeStart({name}_tmp);",
 	outArrInit = "\tMemoryRange<{elem}> {name}_arr = MemoryRange.allocate<{elem}>({count});",
 	outArrArg = "@externRangeStart({name}_arr)",
+	outArrRawArg = "{name}_raw",
+	outArrGuard = "\tif ({name}_arr == null) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	outArrElem = "{name}_arr[{idx}]",
+	closeParam = "\t\t{name}.close();",
+	closeOptParam = "\t\tif ({name} != null) {{\n\t\t\t{name}.close();\n\t\t}}",
+	guardBlock = "\ttry {{\n{body}\n\t}} catch (IError e_prep) {{\n{closes}\n\t\tthrow e_prep;\n\t}}",
 	callVoid = "\t{raw_name}({args});",
 	callAssign = "\t{raw_result} raw_res = {raw_name}({args});",
 	checkErrno = "\tif (raw_res == {fail_val}) {{\n\t\ti32 err_code = @externErrno;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
@@ -170,6 +187,8 @@ surface handle;
 surface wrapper;
 
 @surface("public {type} {name}() {{\n\treturn @externConst(\"{symbol}\", {type});\n}}",
+	lit = "public {type} {name}() {{\n\treturn {value};\n}}",
+	litStr = "public string {name}() {{\n\treturn {value};\n}}",
 	cstr = "public string {name}() {{\n\tAddress<u8> raw_s = @externConst(\"{symbol}\", Address<u8>);\n\ti64 str_len = @externStrLen(raw_s);\n\tMemoryRange<u8> str_buf = MemoryRange.allocate<u8>(str_len);\n\t@externCopyBytes(@externRangeStart(str_buf), raw_s, str_len);\n\treturn string.fromBytes(str_buf, str_len);\n}}",
 	handle = "public {type} {name}() {{\n\treturn {type}({retain_fn}(@externConst(\"{symbol}\", {raw_type})));\n}}",
 	handleDirect = "public {type} {name}() {{\n\treturn {type}(@externConst(\"{symbol}\", {raw_type}));\n}}",

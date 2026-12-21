@@ -11,8 +11,98 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .meta import Meta
 from .reader import Bare, Declaration, LanguageError, read
+
+
+class BindingError(RuntimeError):
+    """Error raised when a binding symbol cannot be classified (`E0144`) or lock drifts (`E0145`)."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass
+class HandleSpec:
+    name: str
+    ownership: str
+    raw_type: str
+    c_type: str
+    retain: str = ""
+    release: str = ""
+    closes: bool = False
+    nullable: bool = False
+
+
+@dataclass
+class BoundParam:
+    name: str
+    role: str
+    btrc_type: str
+    raw_type: str
+    c_type: str
+    raw_c: str
+    tier: str
+    nullable: bool = False
+    ownership: str = ""
+    handle: str = ""
+    elem_type: str = ""
+    count: int = 0
+    check: str = ""
+    paired_idx: int = -1
+    orig_idx: int = -1
+
+
+@dataclass
+class BoundFunc:
+    name: str
+    sym_key: str
+    kind: str
+    owner: str
+    is_static: bool
+    jni_sig: str
+    raw_result: str
+    c_result: str
+    ret_role: str
+    ret_type: str
+    ret_nullable: bool
+    ret_ownership: str
+    ret_handle: str
+    ret_tier: str
+    status: dict[str, str]
+    params: list[BoundParam] = field(default_factory=list)
+    thread: str = ""
+    blocking: str = ""
+    availability: str = ""
+    header: str = ""
+    safe_name: str = ""
+
+
+@dataclass
+class BoundConst:
+    name: str
+    symbol: str
+    kind: str
+    btrc_type: str
+    handle: str = ""
+    nullable: bool = False
+    value: str = ""
+
+
+@dataclass
+class ClassifiedModule:
+    module: str
+    convention: str
+    reader: str
+    headers: list[tuple[str, bool]] = field(default_factory=list)
+    handles: dict[str, HandleSpec] = field(default_factory=dict)
+    functions: list[BoundFunc] = field(default_factory=list)
+    consts: list[BoundConst] = field(default_factory=list)
+    enums: list[tuple[str, str, list[tuple[str, int]]]] = field(default_factory=list)
+    link_flags: list[str] = field(default_factory=list)
+    report: dict = field(default_factory=dict)
+    report_json: str = ""
+    digest: str = ""
 
 
 @dataclass
@@ -32,6 +122,7 @@ class RawTypeRef:
     is_promise: bool = False
     seq_elem: str = ""
     in_nonnull_region: bool = False
+    sal_bytes: bool = False
 
 
 @dataclass
@@ -147,6 +238,8 @@ class Surface:
 
 def load_surface(language) -> Surface:
     """Extracts `@surface` templates declared on `language`."""
+    if language.surface_cache is not None:
+        return language.surface_cache
     out: dict[str, tuple[str, dict[str, str]]] = {}
     for name, decl in language.surfaces.items():
         anns = decl.all("surface")
@@ -277,12 +370,15 @@ def resolve_conventions(declarations: list[Declaration]) -> dict[str, Convention
     return resolved
 
 
-def load_conventions(language, extra_files: list[Path] = ()) -> dict[str, Convention]:
+def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) -> dict[str, Convention]:
     """Loads built-in conventions from `language` plus optional package-local `.btrd` convention files."""
+    if not extra_files and language.conventions_cache is not None:
+        return dict(language.conventions_cache)
     decls = list(language.conventions_raw)
-    meta: Meta = language.meta
-    for path in extra_files:
-        for item in read(path, str(path)):
+    meta = language.meta
+    for spec in extra_files:
+        label, path = spec if isinstance(spec, tuple) else (spec.name, spec)
+        for item in read(path, label):
             if not isinstance(item, Declaration):
                 raise LanguageError(f"{item.where}: convention files declare no features")
             if item.keyword not in ("convention", "syntax", "typeMap", "handle", "rule"):

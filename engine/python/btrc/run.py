@@ -118,8 +118,9 @@ class Run:
     def rules(self) -> dict:
         return {"file": self.file, "files": self.files, "compiler": self.compiler_leaf, "sdkroot": self.sdkroot_leaf,
                 "toolchain": self.toolchain, "bindings": self.bindings_rule, "bind entry": self.bind_entry_rule,
-                "link flags": self.link_flags_rule, "table": self.table, "module": self.module,
-                "imports": self.imports, "parsed ok": self.parsed_ok, "scope": self.scope, "healthy": self.healthy}
+                "bind inc": self.bind_inc_rule, "link flags": self.link_flags_rule, "table": self.table,
+                "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
+                "scope": self.scope, "healthy": self.healthy}
 
     # Before and after the queries
 
@@ -142,6 +143,8 @@ class Run:
     def stamp(self, paths: list[str], canonicalize: set[str] = frozenset()) -> None:
         """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
         for path in paths:
+            if path in self.digests and (path not in canonicalize or path in self.canon):
+                continue
             try:
                 status = os.stat(path)
             except OSError:
@@ -167,7 +170,8 @@ class Run:
         language are the ones that made it."""
         self.listing = dict(self.inputs.packages)
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
-        prev_extra = [p for p in self.record.get("extra_inputs", ()) if p not in self.digests]
+        prev_extra = [p for p in (*self.record.get("extra_inputs", ()), *self.record.get("absent_inputs", ()))
+                      if p not in self.digests]
         if prev_extra:
             self.stamp(prev_extra)
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
@@ -187,7 +191,7 @@ class Run:
         engine = self.engine
         for root in self.roots:
             engine.change(("files", root), self.listing[root])
-        for path in set(self.record["inputs"]) | set(self.digests):
+        for path in set(self.record["inputs"]) | set(self.record.get("absent_inputs", ())) | set(self.digests):
             engine.change(("file", path), self.digests.get(path))
         engine.change(("compiler",), self.compiler)
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
@@ -215,6 +219,8 @@ class Run:
         os.replace(graph + ".new", graph)
         live_extra = sorted({p for node, entry in self.engine.graph.items()
                              if node[0] == "bindings" for p in entry[0].get("deps", ())})
+        live_absent = sorted({p for node, entry in self.engine.graph.items()
+                              if node[0] == "bindings" for p in entry[0].get("absent", ())})
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
         write_record(self.package, {
@@ -223,7 +229,7 @@ class Run:
             "target": self.target_name, "profile": self.profile, "compiles": self.compiles,
             "outputs_list": list(value.get("outputs", ())),
             "suffixes": list(self.inputs.suffixes), "roots": self.roots, "list": self.inputs.files(self.compiles),
-            "inputs": live_stamps, "extra_inputs": live_extra,
+            "inputs": live_stamps, "extra_inputs": live_extra, "absent_inputs": live_absent,
             "outputs": self.outputs, "saved": time.time_ns(),
             "steps": [(step.stage, step.name) for step in steps], "diagnostics": value["diagnostics"],
             "executable": value["executable"]}, self.target_name, self.profile)
@@ -287,13 +293,18 @@ class Run:
         toml_path, lock_path = os.path.join(root, "btrc.toml"), os.path.join(root, "btrc.lock")
         toml_d, lock_d = yield [("file", toml_path), ("file", lock_path)]
         if toml_d is None:
-            return {"modules": [], "digests": {}, "link_flags": [], "local_incs": {}, "deps": [], "diagnostics": []}
+            return {"modules": [], "digests": {}, "link_flags": [], "local_incs": {}, "deps": [],
+                    "absent": [], "diagnostics": []}
         from . import bind_gen
         return (yield from bind_gen.bindings(self, root, toml_path, lock_path, lock_d))
 
-    def bind_entry_rule(self, root: str, idx: int, host: str, entry_json: str, lock_expected: str):
+    def bind_entry_rule(self, root: str, mod_key: str, host: str, entry_json: str, lock_expected: str):
         from . import bind_gen
         return (yield from bind_gen.bind_entry(self, root, host, entry_json, lock_expected))
+
+    def bind_inc_rule(self, owner: str, path: str):
+        [binfo] = yield [("bindings", owner)]
+        return binfo.get("local_incs", {}).get(path, [[], []])
 
     def link_flags_rule(self):
         """Deduplicated linker flags across all packages' bindings, isolated from `table()`."""
@@ -345,7 +356,7 @@ class Run:
             bind_diags.extend(binfo["diagnostics"])
             for gpath, gname in binfo["modules"]:
                 generated.append(gpath)
-                if gname in names and owner[names[gname]] == index:
+                if gname in names and owner[names[gname]] == index and names[gname] not in generated:
                     comp_name = f"{gname}.Bindings"
                     if comp_name in names:
                         wrong.append(f"two modules are named '{comp_name}': {self.display(names[comp_name])} and "
@@ -422,8 +433,7 @@ class Run:
             return made if made and made.get("diagnostics") else None
         inc_dirs, inc_digs = (), ()
         if source[0] == "text" and (owner := self.bound_root(source[1])) is not None:
-            [binfo] = yield [("bindings", owner)]
-            inc_dirs, inc_digs = binfo.get("local_incs", {}).get(source[1], ((), ()))
+            [inc_dirs, inc_digs] = (yield [("bind inc", owner, source[1])])[0]
         cflags = [*self.flags, *(f"-I{d}" for d in inc_dirs)] if inc_dirs else self.flags
         [tools] = yield Peek([("toolchain",)])
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "path": made["path"],

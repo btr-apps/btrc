@@ -118,6 +118,8 @@ def resolve(language, feature: Feature, split, a) -> None:
         for ename in ("effect", "forbids"):
             if (eann := parameter.annotation(ename)) is not None and len(eann.words()) != len(eann.values):
                 raise LanguageError(f"{where}: @{ename} takes a word")
+        if parameter.has("extends") and parameter.annotation("extends").values:
+            raise LanguageError(f"{where}: @extends on a `Type` parameter takes no values")
     if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
         raise LanguageError(f"{where}: a @coercion feature is an expression made from one expression")
     declares = feature.declares = [each.takes for each in feature.parameters if each.has("declares")]

@@ -132,12 +132,12 @@ annotation reader;
 
 /// On a `syntax` declaration inside a convention file: lexical keywords, attributes, or tokens
 /// belonging to a reader role, keeping foreign syntax tables out of the compiler engine.
-@on(syntax) @takes(1, any) @named(any)
+@on(syntax) @takes(1, any)
 annotation syntax;
 
 /// On a `typeMap`, `handle`, or `rule` declaration inside a convention file: declarative type
 /// mapping, handle lifecycle, or parameter/status/callback classification parameters.
-@on(typeMap, handle, rule) @takes(0, any) @named(any)
+@on(typeMap, handle, rule) @named(any)
 annotation map;
 
 /// The folder of a package that this one depends on, from this one's folder. A module can import

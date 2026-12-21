@@ -25,7 +25,7 @@ from .lexer import unescape
 from .loader import TYPE, VALUE, Language, split
 from .reader import Feature, Parameter
 from .parser import LEAF, MANY, MEMBER, NODE, PARAMETER
-from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word
+from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word, merge_generics
 
 
 class Checker(Flow):
@@ -300,8 +300,7 @@ class Checker(Flow):
                     if "names" in function and feature.body is None and target.supplied(function) is None:
                         raise CheckError(value, "E0124", f"{target.name} has no code for '{function['name']}', "
                                                          f"which only the target can supply")
-                    core.generics = {**core.generics, **function.get("generics", {}),
-                                     **dict(function.get("constraints", ()))}
+                    core.generics = merge_generics(core.generics, function, self.language.types)
                     for each in [*function["parameters"], function["result"]]:
                         self.known(core, each, value)
                     self.bind(core, parameter.of, function["result"], value)

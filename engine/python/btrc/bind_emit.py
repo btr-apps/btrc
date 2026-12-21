@@ -1,0 +1,289 @@
+"""Safe `.btrc` binding source emitter driven exclusively by `spec/language/bindings.btrd` `@surface`."""
+
+from __future__ import annotations
+
+import re
+
+from . import bind_scan
+from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
+                          HandleSpec, RawUnit, Surface)
+
+STATUS_TPL = {
+    "errno": "checkErrno", "nonZero": "checkNonZero", "negative": "checkNeg",
+    "winBool": "checkWinBool", "nullErrno": "checkNullErr",
+}
+
+
+def _hlp_name(sym: str) -> str:
+    clean = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", sym)).strip("_") or "fn"
+    return f"hlp_{clean}"
+
+
+def _zero_for(surf: Surface, btrc_type: str, float_types: frozenset[str]) -> str:
+    if btrc_type == surf.part("module", "rawPtr"):
+        return surf.part("wrapper", "zeroPtr")
+    if btrc_type == surf.part("module", "rawBool"):
+        return surf.part("wrapper", "zeroBool")
+    return surf.part("wrapper", "zeroFloat" if btrc_type in float_types else "zeroInt")
+
+
+def _emit_helper(surf: Surface, reader_kind: str, sym: str, unit: RawUnit, raw_ret: str, c_ret: str,
+                 raw_arg: str, c_arg: str, emitted: set[str]) -> str | None:
+    if not sym or sym in emitted:
+        return None
+    emitted.add(sym)
+    hname, ap = _hlp_name(sym), surf.part("module", "abiParam")
+    if reader_kind in ("java", "webidl"):
+        p_str = ap.format(c_type=raw_arg, raw_type=raw_arg, name="h_raw")
+        tpl = "jniBridge" if reader_kind == "java" else "wasmBridge"
+        owner = "btrc/jni" if reader_kind == "java" else "env"
+        return surf.part("module", tpl).format(
+            owner=owner, symbol=sym, sig="(J)J", c_result=raw_ret, raw_result=raw_ret,
+            raw_name=hname, raw_params=p_str,
+        )
+    fn = unit.functions.get(sym)
+    actual_c_ret = fn.result.raw if fn is not None else c_ret
+    actual_c_arg = fn.params[0].type.raw if fn is not None and fn.params else c_arg
+    p_str = ap.format(c_type=actual_c_arg, raw_type=raw_arg, name="h_raw")
+    return surf.part("module", "cBridge").format(
+        symbol=sym, c_result=actual_c_ret, raw_result=raw_ret, raw_name=hname, raw_params=p_str,
+    )
+
+
+def _emit_handle(surf: Surface, h: HandleSpec) -> str:
+    is_ptr = h.raw_type == surf.part("module", "rawPtr")
+    body = (surf.part("handle", "rcRelease" if is_ptr else "scalarRelease").format(release_fn=_hlp_name(h.release))
+            if h.release else "")
+    extra = surf.part("handle", "rawGetter").format(raw_type=h.raw_type, name=h.name)
+    if h.ownership == "unique":
+        cm = "consumeClosesMethod" if h.closes else "consumeMethod"
+        extra += surf.part("handle", cm).format(raw_type=h.raw_type, name=h.name)
+    if h.closes:
+        cb = body or surf.part("handle", "noopRelease")
+        extra += surf.part("handle", "closeMethod").format(close_body=cb)
+    return surf.main("handle").format(name=h.name, raw_type=h.raw_type, dtor_body=body, extra=extra)
+
+
+def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str, str]]:
+    orig = unit.functions.get(fn.sym_key) or unit.functions.get(fn.name)
+    slots: list[tuple[int, BoundParam | str, str]] = [(p.orig_idx, p, p.c_type) for p in fn.params]
+    for p in fn.params:
+        if p.role == "buffer" and p.paired_idx >= 0 and orig and p.paired_idx < len(orig.params):
+            slots.append((p.paired_idx, p.name, orig.params[p.paired_idx].type.raw))
+    slots.sort(key=lambda item: item[0])
+    return slots
+
+
+def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) -> str:
+    ap, ptr = surf.part("module", "abiParam"), surf.part("module", "rawPtr")
+    raw_params = []
+    if fn.kind == "objc_msg":
+        raw_params.append(ap.format(c_type=conv.first_token("objc_id") or ptr, raw_type=ptr, name="recv_obj"))
+        raw_params.append(ap.format(c_type=conv.first_token("objc_sel") or ptr, raw_type=ptr, name="cmd_sel"))
+    ordered = (_abi_order(fn, unit) if fn.kind == "c_fn"
+               else [(p.orig_idx, p, p.c_type) for p in fn.params if p.role != "objc_self"])
+    for _, item, c_type in ordered:
+        if isinstance(item, BoundParam):
+            raw_params.append(ap.format(c_type=item.c_type, raw_type=item.raw_type, name=item.name))
+        else:
+            raw_params.append(ap.format(c_type=c_type, raw_type=surf.part("module", "rawI64"), name=f"{item}_len"))
+    bridges = {"c_fn": "cBridge", "objc_msg": "objcBridge", "jvm_fn": "jniBridge", "idl_fn": "wasmBridge"}
+    return surf.part("module", bridges.get(fn.kind, "wasmBridge")).format(
+        owner=fn.owner, symbol=fn.name, sig=fn.jni_sig, c_result=fn.c_result,
+        raw_result=fn.raw_result, raw_name=f"raw_{fn.safe_name}", raw_params=", ".join(raw_params),
+    )
+
+
+def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
+               float_types: frozenset[str]) -> str:
+    wp = lambda k: surf.part("wrapper", k)
+    closes_ps = [p for p in fn.params if p.role == "handle" and p.ownership == "consumed"
+                 and handles[p.handle].closes and handles[p.handle].ownership == "unique"]
+    has_c = bool(closes_ps)
+    safe_params, decls, preps, commits, outs, arg_by_idx = [], [], [], [], [], {}
+    objc_recv = ""
+    for p in fn.params:
+        if p.role in ("out_scalar", "out_handle"):
+            decls.append(wp("outInit").format(raw_type=p.elem_type, name=p.name,
+                                              zero=_zero_for(surf, p.elem_type, float_types)))
+            arg_by_idx[p.orig_idx] = wp("outArg").format(name=p.name)
+            outs.append(p)
+            continue
+        if p.role == "out_array":
+            if has_c:
+                decls.append(wp("outArrDecl").format(elem=p.elem_type, name=p.name))
+                preps.append(wp("outArrFill").format(elem=p.elem_type, name=p.name, count=p.count))
+                arg_by_idx[p.orig_idx] = wp("outArrRawArg").format(name=p.name)
+            else:
+                preps.append(wp("outArrInit").format(elem=p.elem_type, name=p.name, count=p.count))
+                arg_by_idx[p.orig_idx] = wp("outArrArg").format(name=p.name)
+            outs.append(p)
+            continue
+        safe_params.append(wp("paramCloses" if p in closes_ps else "param").format(type=p.btrc_type, name=p.name))
+        if p.check == "nonNegative":
+            preps.append(wp("nonNegCheck").format(name=p.name, op=fn.name))
+        if p.role == "text":
+            if has_c or p.nullable:
+                decls.append(wp("strDecl").format(name=p.name))
+                preps.append(wp("optStrFill" if p.nullable else "strFill").format(name=p.name))
+                arg_by_idx[p.orig_idx] = wp("optStrArg").format(name=p.name)
+            else:
+                preps.append(wp("strPrep").format(name=p.name))
+                arg_by_idx[p.orig_idx] = wp("strArg").format(name=p.name)
+        elif p.role == "buffer":
+            arg_by_idx[p.orig_idx] = wp("rangeArg").format(name=p.name)
+            if p.paired_idx >= 0:
+                arg_by_idx[p.paired_idx] = wp("rangeLen").format(name=p.name)
+        elif p.role in ("handle", "objc_self"):
+            h = handles[p.handle]
+            decls.append(wp("handleDecl").format(raw_type=h.raw_type, name=p.name,
+                                                 zero=_zero_for(surf, h.raw_type, float_types)))
+            preps.append(wp("optHandleVal" if p.nullable else "handleVal").format(name=p.name))
+            if p.role == "objc_self":
+                objc_recv = wp("handleArg").format(name=p.name)
+            else:
+                if p.ownership == "consumed":
+                    if h.ownership == "rc" and h.retain:
+                        tpl = "optHandleRetain" if p.nullable else "handleRetain"
+                        commits.append(wp(tpl).format(name=p.name, retain_fn=_hlp_name(h.retain)))
+                    else:
+                        commits.append(wp("optHandleTake" if p.nullable else "handleTake").format(name=p.name))
+                arg_by_idx[p.orig_idx] = wp("handleArg").format(name=p.name)
+        else:
+            arg_by_idx[p.orig_idx] = p.name
+    args = [arg_by_idx[idx] for idx in sorted(arg_by_idx)]
+    if fn.kind == "objc_msg":
+        recv = objc_recv or wp("objcClassRecv").format(owner=fn.owner)
+        args = [recv, wp("objcSel").format(selector=fn.name), *args]
+    lines = list(decls)
+    if has_c and preps:
+        ind = "\n".join("\t" + ln for blk in preps for ln in blk.splitlines())
+        cl_lines = "\n".join(wp("closeOptParam" if cp.nullable else "closeParam").format(name=cp.name)
+                             for cp in closes_ps)
+        lines.append(wp("guardBlock").format(body=ind, closes=cl_lines))
+    else:
+        lines.extend(preps)
+    lines.extend(commits)
+    if fn.raw_result == surf.part("module", "rawVoid"):
+        lines.append(wp("callVoid").format(raw_name=f"raw_{fn.safe_name}", args=", ".join(args)))
+    else:
+        lines.append(wp("callAssign").format(raw_result=fn.raw_result, raw_name=f"raw_{fn.safe_name}",
+                                             args=", ".join(args)))
+    if fn.status and (tpl := STATUS_TPL.get(fn.status.get("check", ""))):
+        lines.append(wp(tpl).format(fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"), op=fn.name))
+    if has_c:
+        lines.extend(wp("outArrGuard").format(name=o.name, op=fn.name) for o in outs if o.role == "out_array")
+    ret_type, ret_lines = _emit_return(surf, fn, outs, handles)
+    lines.extend(ret_lines)
+    attrs = (wp("attrUi") if fn.thread == "ui" else "") + (
+        wp("attrBlocking").format(kind=fn.blocking) if fn.blocking else ""
+    )
+    body = ("\n".join(lines) + "\n") if lines else ""
+    return surf.main("wrapper").format(attrs=attrs, ret_type=ret_type, name=fn.safe_name,
+                                       params=", ".join(safe_params), body=body)
+
+
+def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec]) -> tuple[str, list[str], str]:
+    wp = lambda k: surf.part("wrapper", k)
+    if fn.ret_role == "handle":
+        h = handles[fn.ret_handle]
+        needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
+        rfn = _hlp_name(h.retain) if h.retain else ""
+        if fn.ret_nullable:
+            tpl = "wrapOptRetainHandleStmt" if needs_ret else "wrapOptHandleStmt"
+            return fn.ret_type, [wp(tpl).format(type=h.name, out="res_out", expr="raw_res", retain_fn=rfn)], "res_out"
+        tpl = "wrapRetainHandle" if needs_ret else "wrapHandle"
+        return fn.ret_type, [], wp(tpl).format(type=h.name, retain_fn=rfn, expr="raw_res")
+    if fn.ret_role == "text":
+        st = wp("wrapOptText" if fn.ret_nullable else "wrapText").format(out="str_out", expr="raw_res")
+        return fn.ret_type, [st], "str_out"
+    return fn.ret_type, [], "raw_res"
+
+
+def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
+                 handles: dict[str, HandleSpec]) -> tuple[str, list[str]]:
+    wp = lambda k: surf.part("wrapper", k)
+    status_consumes = bool(fn.status) and fn.status.get("consumes", "").startswith("t")
+    if outs:
+        r_types, r_exprs, pre_lines = [], [], []
+        if fn.ret_role != "unit" and not status_consumes:
+            pt, pl, pe = _wrap_primary(surf, fn, handles)
+            r_types.append(pt)
+            pre_lines.extend(pl)
+            r_exprs.append(pe)
+        for o in outs:
+            if o.role == "out_array":
+                r_types.extend([o.elem_type] * o.count)
+                r_exprs.extend(wp("outArrElem").format(name=o.name, idx=k) for k in range(o.count))
+            elif o.role == "out_handle":
+                r_types.append(o.btrc_type)
+                if o.nullable:
+                    out_v = f"{o.name}_wrap"
+                    pre_lines.append(wp("wrapOptHandleStmt").format(type=o.handle, out=out_v, expr=f"{o.name}_out"))
+                    r_exprs.append(out_v)
+                else:
+                    r_exprs.append(wp("wrapHandle").format(type=o.handle, expr=f"{o.name}_out"))
+            else:
+                r_types.append(o.btrc_type)
+                r_exprs.append(f"{o.name}_out")
+        if len(r_types) == 1:
+            return r_types[0], [*pre_lines, wp("retStmt").format(expr=r_exprs[0])]
+        pt = surf.part("module", "pairType")
+        return pt.format(elems=", ".join(r_types)), [*pre_lines, wp("retStmt").format(
+            expr=pt.format(elems=", ".join(r_exprs)))]
+    if fn.ret_role == "unit" or (fn.status and fn.status.get("check") in ("nonZero", "negative", "winBool")):
+        return surf.part("module", "rawVoid"), []
+    pt, pl, pe = _wrap_primary(surf, fn, handles)
+    return pt, [*pl, wp("retStmt").format(expr=pe)]
+
+
+def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[str, HandleSpec]) -> str:
+    if reader_kind != "c":
+        if c.kind == "cstr":
+            return surf.part("value_const", "litStr").format(name=c.name, value=c.value)
+        ev = bind_scan.eval_int(c.value, {})
+        if ev is None:
+            raise BindingError("E0144", f"non-C constant '{c.symbol}' has non-literal value '{c.value}'")
+        return surf.part("value_const", "lit").format(type=c.btrc_type, name=c.name, value=str(ev))
+    if c.kind == "cstr":
+        return surf.part("value_const", "cstr").format(name=c.name, symbol=c.symbol)
+    if c.kind == "handle" and c.handle in handles:
+        h = handles[c.handle]
+        has_ret, is_ptr = h.ownership == "rc" and bool(h.retain), h.raw_type == surf.part("module", "rawPtr")
+        tpl = (("optHandle" if has_ret else "optHandleDirect") if (c.nullable and is_ptr)
+               else ("handle" if has_ret else "handleDirect"))
+        return surf.part("value_const", tpl).format(
+            type=h.name, name=c.name, symbol=c.symbol, raw_type=h.raw_type,
+            retain_fn=_hlp_name(h.retain) if h.retain else "",
+        )
+    return surf.main("value_const").format(type=c.btrc_type, name=c.name, symbol=c.symbol)
+
+
+def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
+                float_types: frozenset[str] = frozenset()) -> str:
+    """Renders the complete safe `.btrc` source for `mod` using `@surface` templates."""
+    hdrs = [surf.part("module", "sysHeader" if is_sdk else "localHeader").format(header=h)
+            for h, is_sdk in mod.headers if mod.reader == "c" and h not in unit.objc_headers]
+    blocks, emitted_hlp, emitted_raw, preludes = [], set(), set(), set()
+    raw_void = surf.part("module", "rawVoid")
+    rt_rules = [({s.strip() for s in r.get("symbols", "").split(",") if s.strip()}, r.get("role", ""))
+                for r in conv.rules_of("runtime_prelude")]
+    for h in sorted(mod.handles.values(), key=lambda x: x.name):
+        for sym, r_ret, c_ret in ((h.retain, h.raw_type, h.c_type), (h.release, raw_void, raw_void)):
+            if (ln := _emit_helper(surf, mod.reader, sym, unit, r_ret, c_ret, h.raw_type, h.c_type, emitted_hlp)):
+                blocks.append(ln)
+                for syms, role in rt_rules:
+                    if sym in syms and role and role not in preludes:
+                        preludes.add(role)
+                        hdrs.append(surf.part("module", role))
+    for fn in mod.functions:
+        if fn.safe_name not in emitted_raw:
+            emitted_raw.add(fn.safe_name)
+            blocks.append(_emit_extern(surf, conv, fn, unit))
+    blocks.extend(_emit_handle(surf, h) for h in sorted(mod.handles.values(), key=lambda x: x.name))
+    for ename, under, variants in mod.enums:
+        vlines = ",\n".join(surf.part("choice_set", "variant").format(name=vn, value=vv) for vn, vv in variants)
+        blocks.append(surf.main("choice_set").format(name=ename, underlying=under, variants=vlines))
+    blocks.extend(_emit_const(surf, mod.reader, c, mod.handles) for c in mod.consts)
+    blocks.extend(_emit_func(surf, fn, mod.handles, float_types) for fn in mod.functions)
+    return surf.main("module").format(module=mod.module, headers="\n".join(hdrs), body="\n\n".join(blocks))

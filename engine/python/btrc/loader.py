@@ -91,7 +91,7 @@ class Language:
         self.prelude: dict[str, str] = {}  # each @prelude type name -> its qualified name in a prelude
         self.prelude_generic: dict[str, Type] = {}  # the generic @prelude types, by name
         self.spelled: dict[str, Feature] = {}
-        self.surfaces, self.conventions_raw = {}, []
+        self.surfaces, self.conventions_raw, self.surface_cache, self.conventions_cache = {}, [], None, None
         self.features: list[Feature] = []
         self.targets: dict[str, TargetFile] = {}  # by target
         self.symbols: tuple[str, ...] = ()

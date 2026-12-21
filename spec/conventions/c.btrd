@@ -27,6 +27,20 @@ syntax ignored;
 syntax pp_include;
 @syntax("define")
 syntax pp_define;
+@syntax("if")
+syntax pp_if;
+@syntax("ifdef")
+syntax pp_ifdef;
+@syntax("ifndef")
+syntax pp_ifndef;
+@syntax("elif")
+syntax pp_elif;
+@syntax("else")
+syntax pp_else;
+@syntax("endif")
+syntax pp_endif;
+@syntax("__OBJC__")
+syntax objc_macro;
 @syntax("_Nullable", "__nullable", "nullable", "__null_unspecified", "_Null_unspecified")
 syntax nullable;
 @syntax("_Nonnull", "__nonnull", "nonnull")
@@ -133,3 +147,9 @@ rule c_const_text_ret;
 rule c_named_buffer_pair;
 @map(kind = "out_name", names = "out,result,outValue,outResult,outError,ret,outId,assertionID,existing")
 rule c_out_param_names;
+
+// Base SDK header search locations (relative to `$SDKROOT` or host `/usr/include`).
+@map(kind = "sdk_path", root = "sdk", pattern = "usr/include/{name}")
+rule c_sdk_usr_include;
+@map(kind = "sdk_path", root = "abs", pattern = "/usr/include/{name}")
+rule c_abs_usr_include;

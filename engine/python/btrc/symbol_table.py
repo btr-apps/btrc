@@ -470,3 +470,14 @@ def members(shape: dict) -> set[str]:
         for each in overloads:
             found += [*each["parameters"], each["result"]]
     return named(found)
+
+
+def merge_generics(base: dict, function: dict, types: dict) -> dict:
+    """Merges function type parameters and `@when` constraints without weakening narrower bounds."""
+    out = {**base, **function.get("generics", {})}
+    for gk, gc in function.get("constraints", ()):
+        cur = out.get(gk)
+        if cur is None or (gc is not None and {t for t in types.values() if gc in t.categories}
+                           <= {t for t in types.values() if cur in t.categories}):
+            out[gk] = gc
+    return out
