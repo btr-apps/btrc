@@ -222,6 +222,32 @@ class Incremental(unittest.TestCase):
             "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.helper();\n\t}\n}\n")
         fifth = self.workspace.build()
         self.assertEqual((fifth.diagnostics, self.workspace.output(fifth)), ([], ["6"]))
+        graph, _ = marshal.loads((self.workspace.package / "build" / "graph").read_bytes())
+        self.assertFalse(any(node[0] == "has private" for node in graph))
+        # Missing member error (E0101) upgrades to E0115 if a matching private member is added later.
+        self.workspace.main("Console.print(Counter().later());", before="import Hello.Counter;\n\n")
+        self.assertEqual(self.workspace.build().diagnostics,
+                         ["Program.btrc:4:26: error E0101: 'Counter' has no member 'later'"])
+        self.workspace.write(
+            "Counter.btrc",
+            "public class Counter {\n\tprivate i64 later() {\n\t\treturn 9;\n\t}\n}\n")
+        self.assertEqual(self.workspace.build().diagnostics,
+                         ["Program.btrc:4:26: error E0115: 'later' is private to 'Counter'"])
+        # Adding a conflicting private member to a parent triggers E0127 on a subclass in another module.
+        self.workspace.main("Console.print(Sub().tag());",
+                            before="import Hello.Counter;\n\nclass Sub extends Counter {\n"
+                                   "\tpublic i64 tag() { return 1; }\n}\n\n")
+        self.assertEqual(self.workspace.build().diagnostics, [])
+        self.workspace.write(
+            "Counter.btrc",
+            "public class Counter {\n\tprivate i64 tag() {\n\t\treturn 2;\n\t}\n}\n")
+        self.assertEqual(self.workspace.build().diagnostics,
+                         ["Program.btrc:4:13: error E0127: 'tag' is already a member of 'Counter'"])
+        # Self-cycle inheritance must not mark own_type as private inside its own body.
+        self.workspace.main("Console.print(true);",
+                            before="class Loop extends Loop {\n\tprivate i64 f() { return self.f; }\n}\n\n")
+        self.assertIn("Program.btrc:2:32: error E0101: 'f' is a function of 'Loop', not a field",
+                      self.workspace.build().diagnostics)
 
     def test_an_unrelated_generic_instance_recompiles_no_other_vtable_module(self):
         self.workspace.write(

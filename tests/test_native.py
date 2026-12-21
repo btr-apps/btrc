@@ -123,13 +123,18 @@ class Native(Case):
         holder = NOTE + "class Holder {\n\tpublic Note item;\n\tpublic Holder(Note item) { self.item = item; }\n}\n\n"
         peek = "public @native i64 peek<T>(T value);\n"
         target = '\n@emit("((void)({value}), (int64_t)7)")\nnative Library.Core.Peek.peek;\n'
-        workspace = self.gallery("Holder h = Holder(Note(5));", "Console.print(peek(h.item));",
+        workspace = self.gallery("Holder h = Holder(Note(5));", "Note local = Note(6);",
+                                 "Console.print(peek(h.item));", "Console.print(peek(local));",
+                                 "Console.print(peek(Note(8)));",
                                  before=holder, target=target, Peek=peek)
         result = workspace.build()
-        self.assertEqual((result.diagnostics, workspace.output(result)), ([], ["7", "-5"]))
+        self.assertEqual((result.diagnostics, workspace.output(result)), ([], ["7", "7", "7", "-8", "-6", "-5"]))
         c = workspace.c("Gallery.Program")
         self.assertIn("Gallery__Program__Note__store__(&temporary__2, Gallery__Program__Note__retain__(h->item))", c)
         self.assertIn("Gallery__Program__Note__store__(&temporary__2, NULL)", c)
+        self.assertIn("((void)(local), (int64_t)7)", c)
+        self.assertIn("Gallery__Program__Note__store__(&temporary__3, Gallery__Program__Note__Note(8))", c)
+        self.assertNotIn("Gallery__Program__Note__retain__(Gallery__Program__Note__Note(8))", c)
 
 
 if __name__ == "__main__":

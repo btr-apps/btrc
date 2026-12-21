@@ -3,7 +3,7 @@
     actions/ef/efgh...  what an action produced, named by the hash of its inputs: "=" and the bytes
                         themselves when they're small, or "@" and the name of a blob
     blobs/ab/abcd...    larger outputs, named by their SHA-256, so equal ones are kept once
-    lang/<id>           marshal-packed parsed .btrd tables, keyed by raw .btrd and reader.py digests
+    lang/<id>           marshal-packed parsed .btrd tables, keyed by raw .btrd, reader.py and lexer.py digests
     costs.json          what the scheduler has measured on this machine, and when the store was last swept
     live/<id>.json      a package whose build graph says which actions it still uses
 

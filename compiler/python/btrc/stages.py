@@ -377,11 +377,11 @@ class Stages(Run):
                             bool(named_arg), each == own_type) for each in asked]
             shapes.update((each, shape) for each, shape in zip(asked, found) if shape)
             wanted = {each for shape in found if shape for each in members(shape)} - seen
-        ancestors, cur = [], shapes.get(own_type)
+        ancestors, cur = [own_type], shapes.get(own_type)
         while cur and (ext := cur.get("extends")) and (parent := split(ext)[0]) in shapes and parent not in ancestors:
             ancestors.append(parent)
             cur = shapes[parent]
-        asked_priv = [(each, name) for each in ancestors for name in sorted(own_members)]
+        asked_priv = [(each, name) for each in ancestors[1:] for name in sorted(own_members)]
         if asked_priv:
             yield from self.mark_private(table, shapes, asked_priv)
         own = {"module": module, "package": table["packages"][table["owner"][path]], "name": label, "n": n,
