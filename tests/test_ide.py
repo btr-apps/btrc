@@ -240,10 +240,54 @@ class IdeTests(unittest.TestCase):
         self.assertEqual(ide.serve(server, io.StringIO(stream), out), 0)
         self.assertIn('"id":1', out.getvalue())
         self.assertIn('"id":2', out.getvalue())
-        # Malformed JSON returns an error response instead of crashing.
+        # Malformed JSON and non-object JSON return an error response instead of crashing.
         bad_out = io.StringIO()
-        self.assertEqual(ide.serve(server, io.StringIO("{not json\n"), bad_out), 0)
-        self.assertIn("invalid request", bad_out.getvalue())
+        self.assertEqual(ide.serve(server, io.StringIO("{not json\nnull\n[]\n123\n"), bad_out), 0)
+        lines = [json.loads(ln) for ln in bad_out.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 4)
+        for resp in lines:
+            self.assertIn("invalid request", resp["error"])
+
+    def test_interleaved_multi_file_invalidation_and_field_definition_disambiguation(self):
+        ws = Workspace(self)
+        ws.write("A.btrc", "public i64 fa() { return 1; }\n")
+        ws.write("B.btrc", "public i64 fb() { return 2; }\n")
+        ws.write("Two.btrc", (
+            "public i64 first(i64 x) { return x + 1; }\n"
+            "public i64 second(i64 y) { return y + 2; }\n"
+        ))
+        ws.write("Fields.btrc", (
+            "public i64 x() { return 0; }\n"
+            "public class A { public i64 x() { return 1; } }\n"
+            "public class B { public i64 x = 2; }\n"
+            "public i64 readB(B b) { return b.x; }\n"
+        ))
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        # Prime A, B, Two.first, Two.second.
+        self.assertEqual(server.diagnostics("A.btrc"), [])
+        self.assertEqual(server.diagnostics("B.btrc"), [])
+        self.assertEqual(server.hover("Two.btrc", 1, 34)["type"], "i64")
+        self.assertEqual(server.hover("Two.btrc", 2, 35)["type"], "i64")
+        # Interleaved edit B -> query A -> edit A -> query B MUST see B's edit.
+        server.change("B.btrc", "public i64 fb() { return true; }\n")
+        self.assertEqual(server.diagnostics("A.btrc"), [])
+        server.change("A.btrc", "public i64 fa() { return 9; }\n")
+        b_diags = server.diagnostics("B.btrc")
+        self.assertTrue(any(d["code"] == "E0103" for d in b_diags), b_diags)
+        # Edit Two.second -> hover only Two.first -> edit A -> hover Two.second MUST see bool.
+        server.change("Two.btrc", (
+            "public i64 first(i64 x) { return x + 1; }\n"
+            "public bool second(bool y) { return y; }\n"
+        ))
+        self.assertEqual(server.hover("Two.btrc", 1, 34)["type"], "i64")
+        server.change("A.btrc", "public i64 fa() { return 10; }\n")
+        self.assertEqual(server.hover("Two.btrc", 2, 37)["type"], "bool")
+        # Field `b.x` jumps to class B (line 3), not top-level `x()` (line 1) or `A.x()` (line 2).
+        df = server.definition("Fields.btrc", 4, 34)
+        self.assertIsNotNone(df)
+        self.assertEqual(df["line"], 3)
+        self.assertEqual(df["symbol"], "x")
 
 
 if __name__ == "__main__":

@@ -232,7 +232,7 @@ def parse_flags(declaration: Declaration) -> tuple[list[str], dict[str, list[str
         if prof is None:
             base.extend(each.texts())
             if "lines" in each.words():
-                line_profiles.add("default")
+                line_profiles.add("*")
         else:
             name = str(prof)
             if not name:

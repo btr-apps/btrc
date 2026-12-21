@@ -124,7 +124,7 @@ class DocsTests(unittest.TestCase):
                 "/// ```btrc\n"
                 "/// @noThrow void main() { Console.print(i64(5)); }\n"
                 "/// ```\n"
-                "public class Box { public i64 x = 1; }\n\n"
+                "public class Box<T> { public T x; }\n\n"
                 "public i64 undoc(i64 n) { return n; }\n"
             )
             b_file.write_text("public i64 other() { return 2; }\n")

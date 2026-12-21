@@ -83,9 +83,14 @@ class IdeWorkspace:
     def set_buffer(self, path: str | Path, text: str | None) -> str:
         real, eng = self.norm(path), self.prog.engine
         if not self.in_edit:
-            eng.maybe = set(eng.stale())
-            for col in (eng.done, eng.forced, eng.ran, eng.touched, eng.waits, eng.ready, eng.used):
+            stale = set(eng.stale())
+            forced = {n for n in eng.forced if n not in eng.done and n in eng.graph}
+            forced |= {dep for x, ch in eng.done.items() if ch and x in eng.graph
+                       for dep in eng.graph[x][2] if dep not in eng.done}
+            eng.maybe = stale | forced
+            for col in (eng.done, eng.ran, eng.touched, eng.waits, eng.ready, eng.used):
                 col.clear()
+            eng.forced = forced
             self.in_edit = True
         if text is None:
             self.overlays.pop(real, None)
@@ -173,7 +178,7 @@ class IdeWorkspace:
             return {"hovers": [], "defs": [], "locals": [], "table": None}
         self.query(("check", real, lbl, n))
         entry = self.prog.engine.graph.get(("check", real, lbl, n))
-        ck = entry[3][0] if entry and entry[3] else None
+        ck = tuple(entry[3]) if entry and entry[3] else None
         if ck is not None and ck in self.facts_cache:
             return self.facts_cache[ck]
         tree_s = self.prog.trees.get(real, {}).get((lbl, n))
@@ -185,6 +190,9 @@ class IdeWorkspace:
         visible, table, all_vars = self.query(("types", real)), self.query(("table",)), self.query(("variables", real))
         fns = {m: f for m in mentions["Function"] if (f := self.query(("names", real, m, *named_arg)))}
         vrs = {w: all_vars[w] for w in mentions["TypeName"] if w in all_vars}
+        if "Exhaustive" in mentions and vrs:
+            vrs = {w: ({**vi, "const_value": cv} if (cv := self.query(("const value", table["names"][vi["module"]], w)))
+                       is not None else vi) for w, vi in vrs.items()}
         own_w = split(info["owner"] or "")[0] or (iface["name"] if iface.get("kind") == "TypeName" else "")
         own_t = f"{module}.{own_w}" if own_w else ""
         ment = {*mentions["TypeName"], split(info["owner"] or "")[0],
@@ -204,13 +212,11 @@ class IdeWorkspace:
                     shapes[each] = sh
             wanted = {e for sh in shapes.values() for e in symbol_table.members(sh)} - seen
         own = {**iface, "module": module, "package": table["packages"][table["owner"][real]], "name": lbl, "n": n,
-               "labels": iface.get("labels", []), "defaults": iface.get("defaults", []),
                "inline": bool(iface.get("inline")), "accessor": iface.get("accessor", ""), "types": [],
                "constructor": bool(iface.get("constructor")), "closes": bool(iface.get("closes")),
-               "closes_params": iface.get("closes_params", []), "constraints": iface.get("constraints", []),
-               "param_ranges": iface.get("param_ranges", []), "result_range": iface.get("result_range"),
-               "proven": iface.get("proven", []), "effects": iface.get("effects", []),
-               "forbids": iface.get("forbids", [])}
+               "result_range": iface.get("result_range")}
+        for k in ("labels", "defaults", "closes_params", "constraints", "param_ranges", "proven", "effects", "forbids"):
+            own.setdefault(k, [])
         job = {**self.prog.base, "module": module, "tree": tree_s, "own": own,
                "owner": info["owner"] and symbol_table.full(visible, info["owner"]),
                "functions": fns, "types": shapes, "type_names": tnames, "variables": vrs,
@@ -298,23 +304,18 @@ class IdeWorkspace:
             return None
         tsrc, lim = self.prog.read(tpath), len(ttokens.starts) - 1
         decls = [d for d in tparsed["declarations"] if not d.get("implicit")]
-        for d in decls:
-            if sym and d["label"] == sym:
-                iface = d["declares"]
-                tok = d["first"] + (d["tokens"][iface["token"]] if d["tokens"] else iface["token"])
-                ln, c = location(tsrc, ttokens.starts[min(tok, lim)])
-                return {"path": self.prog.display(tpath), "line": ln, "column": c, "symbol": sym}
+        want_label = sym if (sym and owner == sym) else owner
         for d in decls:
             iface = d["declares"]
-            if d["label"] in (sym, owner) or iface.get("name") in (sym, owner):
-                if sym and sym != owner and iface.get("kind") == "TypeName":
-                    for fname, *_ in iface.get("fields", ()):
-                        if fname == sym:
-                            ln, c = location(tsrc, ttokens.starts[min(d["first"], lim)])
-                            return {"path": self.prog.display(tpath), "line": ln, "column": c, "symbol": sym}
-                tok = d["first"] + (d["tokens"][iface["token"]] if d["tokens"] else iface["token"])
-                ln, c = location(tsrc, ttokens.starts[min(tok, lim)])
-                return {"path": self.prog.display(tpath), "line": ln, "column": c, "symbol": sym or owner}
+            if d["label"] != want_label:
+                continue
+            if sym and owner != sym and iface.get("kind") == "TypeName":
+                if any(fname == sym for fname, *_ in iface.get("fields", ())):
+                    ln, c = location(tsrc, ttokens.starts[min(d["first"], lim)])
+                    return {"path": self.prog.display(tpath), "line": ln, "column": c, "symbol": sym}
+            tok = d["first"] + (d["tokens"][iface["token"]] if d["tokens"] else iface["token"])
+            ln, c = location(tsrc, ttokens.starts[min(tok, lim)])
+            return {"path": self.prog.display(tpath), "line": ln, "column": c, "symbol": sym or owner}
         return None
 
     def completions(self, path: str | Path, line: int, col: int) -> list[dict]:
@@ -330,6 +331,13 @@ class IdeWorkspace:
         facts = self.decl_facts(real, decl) if decl is not None else {"locals": [], "hovers": [], "table": None}
         loc_list = [(sp[0], ln, ty, rt) for tok, ln, ty, rt in facts["locals"]
                     if decl is not None and tokens is not None and (sp := tok_span(decl, tokens, tok)) is not None]
+        items, seen = [], set()
+
+        def add(label: str, kind: str, detail: str) -> None:
+            if label.startswith(typed) and label not in seen:
+                seen.add(label)
+                items.append({"label": label, "kind": kind, "detail": detail})
+
         if dot_pos >= 0 and prefix_s[dot_pos + 1:] == typed:
             recv_s = prefix_s[:dot_pos].rstrip()
             r_start = len(recv_s)
@@ -342,44 +350,26 @@ class IdeWorkspace:
                 tname = v.type if v else facts["table"].type_names.get(rname)
             st = facts["table"]
             if tname and st is not None and isinstance(ut := st.types.get(tname), symbol_table.UserType):
-                items, seen = [], set()
                 for each in [ut, *st.types.inherited(ut.name)]:
                     for fn, (ft, *_) in sorted(each.fields.items()):
-                        if "." not in fn and fn.startswith(typed) and fn not in seen:
-                            seen.add(fn)
-                            items.append({"label": fn, "kind": "Field", "detail": self.prog.language.spell(ft)})
+                        if "." not in fn:
+                            add(fn, "Field", self.prog.language.spell(ft))
                     for mn, mlist in sorted(each.functions.items()):
-                        if mn.startswith(typed) and mn not in seen:
-                            seen.add(mn)
-                            f0 = mlist[0]
-                            detail = fmt_sig(self.prog.language, mn, f0["parameters"], f0["result"])
-                            items.append({"label": mn, "kind": "Function", "detail": detail})
+                        add(mn, "Function", fmt_sig(self.prog.language, mn, mlist[0]["parameters"], mlist[0]["result"]))
                 return items
-        items, seen = [], set()
         for lo, ln, ty, _ in loc_list:
-            if lo <= off and ln.startswith(typed) and ln not in seen:
-                seen.add(ln)
-                items.append({"label": ln, "kind": "Variable", "detail": ty})
+            if lo <= off:
+                add(ln, "Variable", ty)
         for vn, vi in sorted((self.query(("variables", real)) or {}).items()):
-            if vn.startswith(typed) and vn not in seen:
-                seen.add(vn)
-                items.append({"label": vn, "kind": "Variable", "detail": self.prog.language.spell(vi["type"])})
+            add(vn, "Variable", self.prog.language.spell(vi["type"]))
         scope = self.query(("scope", real)) or {"visible": []}
         for mod_p in [real, *scope["visible"]]:
             for fn, flist in sorted((self.query(("signatures", mod_p)) or {"functions": {}})["functions"].items()):
-                if fn.startswith(typed) and fn not in seen:
-                    seen.add(fn)
-                    f0 = flist[0]
-                    detail = fmt_sig(self.prog.language, fn, f0["parameters"], f0["result"])
-                    items.append({"label": fn, "kind": "Function", "detail": detail})
+                add(fn, "Function", fmt_sig(self.prog.language, fn, flist[0]["parameters"], flist[0]["result"]))
         for tn in sorted(self.query(("types", real)) or ()):
-            if tn.startswith(typed) and tn not in seen:
-                seen.add(tn)
-                items.append({"label": tn, "kind": "TypeName", "detail": tn})
+            add(tn, "TypeName", tn)
         for kw in sorted(self.prog.language.keywords):
-            if kw.startswith(typed) and kw not in seen:
-                seen.add(kw)
-                items.append({"label": kw, "kind": "keyword", "detail": ""})
+            add(kw, "keyword", "")
         return items
 
 
@@ -433,7 +423,10 @@ def serve(ws: IdeWorkspace, stdin=None, stdout=None) -> int:
                 raw = read_utf8(inp, size, is_bytes)
             else:
                 raw = stripped
-            resp, stop = dispatch(ws, json.loads(raw))
+            obj = json.loads(raw)
+            if not isinstance(obj, dict):
+                raise ValueError("request must be a JSON object")
+            resp, stop = dispatch(ws, obj)
         except (ValueError, json.JSONDecodeError) as err:
             resp, stop = {"id": None, "error": f"invalid request: {err}"}, False
         write_frame(out, json.dumps(resp, separators=(",", ":"), ensure_ascii=False), framed, out_bytes)

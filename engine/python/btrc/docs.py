@@ -160,7 +160,7 @@ def source_docs(path: Path, loaded: loader.Language, lang_dir: str) -> dict:
         if iface.get("kind") == "TypeName":
             owner_name_tok[decl["label"]] = tok
         # Skip compiler-synthesized default constructors (they sit on the class name token).
-        if iface.get("constructor") and decl["first"] == owner_name_tok.get(decl.get("owner") or ""):
+        if iface.get("constructor") and decl["first"] == owner_name_tok.get(loader.split(decl.get("owner") or "")[0]):
             continue
         doc_ln = location(source, tokens.starts[min(decl["first"], len(tokens.starts) - 1)])[0] if tokens else 1
         ln = location(source, tokens.starts[min(tok, len(tokens.starts) - 1)])[0] if tokens else 1
@@ -248,9 +248,7 @@ def run_samples(paths: list[str | Path], store: str | Path, language: str | Path
     results: list[dict] = []
     if not samples:
         return results
-    dep_lines = []
-    for dep_name, dep_dir in deps:
-        dep_lines.append(f'@path("{os.path.realpath(dep_dir)}")\ndependency {dep_name};')
+    dep_lines = [f'@path("{os.path.realpath(d)}")\ndependency {n};' for n, d in deps]
     pkg_header = "package DocSample;\n" + ("\n".join(dep_lines) + "\n" if dep_lines else "")
     suffix = f".{loaded.name}"
     with tempfile.TemporaryDirectory(prefix="btrc-docs-") as tmp:

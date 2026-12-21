@@ -699,7 +699,7 @@ annotation clarify;
 /// declaration puts there the text that its features have under that name in @emit, and so does
 /// each declaration of another module that this one uses. `extension` is the file's extension.
 /// Optional `line` is a line-mapping directive template with `{line}` and `{file}` slots, emitted
-/// in debug and live profiles so debuggers map generated code back to source lines.
+/// in profiles declared with `@flags(..., lines)` so debuggers map generated code back to source lines.
 @on(target) @takes(1) @named(extension, line)
 annotation file;
 

@@ -77,7 +77,8 @@ class Run:
                 raise BuildError("E0004", f"target '{self.target_name}' has no profile '{self.profile}'")
             self.flags = chosen_flags
             self.emit_lines = bool(self.target.line_template
-                                   and (self.profile or "default") in self.target.line_profiles)
+                                   and ((self.profile or "default") in self.target.line_profiles
+                                        or "*" in self.target.line_profiles))
             if (self.last is None or self.last.get("target") != self.target_name
                     or self.last.get("profile", "") != self.profile):
                 found = read_record(self.package, self.target_name, self.profile)

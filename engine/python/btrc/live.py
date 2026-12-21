@@ -103,22 +103,24 @@ class LiveSession:
         self.emitted_digests: dict[Path, str] = {}
         self.entry_mods: set[str] = set()
 
-    def start(self) -> list[str]:
+    def start(self, capture: bool = True) -> list[str]:
         """Builds the live executable, primes debug module sources, and launches the process."""
         res = build(self.package, self.store, jobs=self.parallel, language=self.language,
                     target=self.target, profile="live")
         if res.diagnostics or res.executable is None:
             return res.diagnostics or ["error E0004: live target produced no executable"]
-        build(self.package, self.store, jobs=self.parallel, language=self.language,
-              target=self.target, profile="debug")
+        dbg = build(self.package, self.store, jobs=self.parallel, language=self.language,
+                    target=self.target, profile="debug")
+        if dbg.diagnostics:
+            return dbg.diagnostics
         if self.manifest.exists():
             self.manifest.unlink()
         self.last_snap = snapshot_sources(self.package, self.suffix)
         self.emitted_digests = snapshot_emitted(self.out_dir, self.tgt.extension)
         self.entry_mods = entry_module_stems(self.package, self.suffix, self.language)
         env = {**os.environ, "BTRC_LIVE_MANIFEST": str(self.manifest)}
-        self.proc = subprocess.Popen([res.executable], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     text=True, env=env)
+        pipe = subprocess.PIPE if capture else None
+        self.proc = subprocess.Popen([res.executable], stdout=pipe, stderr=pipe, text=True, env=env)
         return []
 
     def poll(self) -> tuple[bool, list[str]]:
@@ -155,7 +157,7 @@ class LiveSession:
 
     def run_loop(self, interval_ms: int = 100, max_cycles: int = 0) -> int:
         """Polls for changes while the child process runs."""
-        errs = self.start()
+        errs = self.start(capture=False)
         if errs:
             return 1
         cycles = 0
@@ -182,4 +184,4 @@ class LiveSession:
             self.proc.kill()
             out, err = self.proc.communicate()
         self.proc = None
-        return out, err
+        return out or "", err or ""

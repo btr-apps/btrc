@@ -148,6 +148,39 @@ class FormatterTests(unittest.TestCase):
         self.assertNotIn("\t\tcatch", try_fmt)
         self.assertEqual(formatter.format_source(try_fmt, self.loaded), try_fmt)
         self.assertEqual(ast_of(try_fmt, self.loaded), ast_of(try_src, self.loaded))
+        # 6. Float/string dots, adjacent `- -x`, constructors, tuples, @blocking, implements, enums.
+        more = (
+            "public f64 flt() {\n\treturn 3.14 + 1.0;\n}\n\n"
+            'public string strs(string s) {\n\tstring a = "hello.world";\n\tstring b = "foo";\n'
+            '\tif (s == "a.b.c") {\n\t\treturn a + b;\n\t}\n\treturn b;\n}\n\n'
+            "public i64 dblNeg(i64 x) {\n\treturn - -x;\n}\n\n"
+            "public (i64, i64, i64) triple() {\n\treturn (1, 2, 3);\n}\n\n"
+            "public class Sub {\n\tpublic i64 x;\n\tpublic Sub(i64 v) {\n\t\ti64 k = v + 1;\n\t\tself.x = k;\n\t}\n}\n"
+        )
+        m_fmt = formatter.format_source(more, self.loaded)
+        self.assertIn("return 3.14 + 1.0;\n}", m_fmt)
+        self.assertIn('string a = "hello.world";\n\tstring b = "foo";', m_fmt)
+        self.assertIn('if (s == "a.b.c") {', m_fmt)
+        self.assertIn("return - -x;", m_fmt)
+        self.assertIn("public (i64, i64, i64) triple()", m_fmt)
+        self.assertIn("return (1, 2, 3);", m_fmt)
+        self.assertIn("\tpublic Sub(i64 v) {\n\t\ti64 k = v + 1;\n\t\tself.x = k;\n\t}", m_fmt)
+        self.assertEqual(formatter.format_source(m_fmt, self.loaded), m_fmt)
+        self.assertEqual(ast_of(m_fmt, self.loaded), ast_of(more, self.loaded))
+        # Real Core corpus formatting checks (constructors, @blocking, implements, enums).
+        core = ROOT / "tests" / "corpus" / "Core"
+        self.assertIn("@blocking(spawn, threadWait)", formatter.format_source((core / "Parallel.btrc").read_text(), self.loaded))
+        self.assertIn("implements IIterable<T> {", formatter.format_source((core / "Vector.btrc").read_text(), self.loaded))
+        self.assertIn("\tStorage(i64 capacity) {\n\t\tif (capacity < 0) {",
+                      formatter.format_source((core / "Storage.btrc").read_text(), self.loaded))
+        self.assertIn("SequentiallyConsistent = 4 }",
+                      formatter.format_source((core / "Atomic.btrc").read_text(), self.loaded))
+        # Constructor with `parent` (`super(...)`) + body statements formats cleanly.
+        sup_src = "public class Base { public i64 a; public Base(i64 x) { self.a = x; } }\npublic class Der extends Base { public i64 b; public Der(i64 x) { super(x); self.b = x; } }\n"
+        sup_fmt = formatter.format_source(sup_src, self.loaded)
+        self.assertIn("\tpublic Der(i64 x) {\n\t\tsuper(x);\n\t\tself.b = x;\n\t}", sup_fmt)
+        self.assertEqual(formatter.format_source(sup_fmt, self.loaded), sup_fmt)
+        self.assertEqual(ast_of(sup_fmt, self.loaded), ast_of(sup_src, self.loaded))
 
 
 if __name__ == "__main__":
