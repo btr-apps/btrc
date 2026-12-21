@@ -1,0 +1,229 @@
+//! WebGPU Shading Language (WGSL) baseline target for `@gpu(compute, vertex, pixel)` shaders.
+
+@partial
+@reserved("fn", "var", "let", "const", "struct", "return", "if", "else", "for", "while", "loop",
+	"break", "continue", "discard", "switch", "case", "default", "true", "false", "bool",
+	"i32", "u32", "f32", "f16", "vec2", "vec3", "vec4", "mat2x2", "mat3x3", "mat4x4", "array",
+	"ptr", "storage", "uniform", "private", "function", "workgroup", "read", "read_write",
+	"dot", "cross", "sqrt", "length", "normalize", "transpose", "select", "all", "any",
+	"workgroupBarrier", "bitcast", "alias", "override", "enable")
+@separator("_q")
+@binary(".", precedence = 1, family = "member")
+@binary("*", "/", "%", precedence = 3, family = "arithmetic")
+@binary("+", "-", precedence = 4, family = "arithmetic")
+@binary("<<", ">>", precedence = 5, family = "shift")
+@binary("<", "<=", ">", ">=", precedence = 6, family = "relational")
+@binary("==", "!=", precedence = 7, family = "equality")
+@binary("&", associative, precedence = 8, family = "bitwise")
+@binary("^", associative, precedence = 9, family = "bitwise")
+@binary("|", associative, precedence = 10, family = "bitwise")
+@binary("&&", associative, precedence = 11, family = "logical")
+@binary("||", associative, precedence = 12, family = "logical")
+@binary("=", right, precedence = 14, family = "assignment")
+@unary("!", "-", "~", precedence = 2)
+@file("// {module}, written by btrc for WebGPU (WGSL). Don't edit.\n\n{bindings:\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
+	extension = "wgsl")
+target wgsl;
+
+// WebGPU baseline types (`i8`/`u8`/`i16`/`u16`/`i64`/`u64`/`f16`/`bf16`/`f64` omitted -> E0143).
+
+@emit("bool") type bool;
+@emit("i32", suffix = "i", bits = "32u") type i32;
+@emit("u32", suffix = "u", bits = "32u") type u32;
+@emit("f32", suffix = "f") type f32;
+@emit("void") type void;
+
+@emit("vec2<{T}>") type Vec2;
+@emit("vec3<{T}>") type Vec3;
+@emit("vec4<{T}>") type Vec4;
+@emit("mat3x3<{T}>") type Mat3;
+@emit("mat4x4<{T}>") type Mat4;
+@emit("ptr<storage, array<{T}>, read>", elem = "{T}") type ReadBuffer;
+@emit("ptr<storage, array<{T}>, read_write>", elem = "{T}") type ReadWriteBuffer;
+
+// Declarations and entry points with collision-free per-kernel `{enclosing}` bindings.
+
+@emit("") core import;
+@emit("") core importSeveral;
+@emit("") core typeParameter;
+@emit("") core dspEffect;
+@emit("") core noThrowEffect;
+@emit("") core realtimeEffect;
+@emit("") core allocNoneEffect;
+@emit("{declaration}") core public;
+@emit("{declaration}") core effectDeclaration;
+@emit("{declaration}") core producedDeclaration;
+@emit("{declaration}", helpers = "{declaration.inlineHelpers}")
+core inlineDeclaration;
+@emit("", declarations = "const {name}: {type} = {value};")
+core constant;
+
+@when(T, readBuffer)
+@emit("{name}: {type}",
+	wgslBind = "@group(0) @binding({n}) var<storage, read> {enclosing}_qb{n}: array<{T.elem}>;",
+	wgslInit = "let {name} = &{enclosing}_qb{n};")
+core parameter;
+@when(T, rwBuffer)
+@emit("{name}: {type}",
+	wgslBind = "@group(0) @binding({n}) var<storage, read_write> {enclosing}_qb{n}: array<{T.elem}>;",
+	wgslInit = "let {name} = &{enclosing}_qb{n};")
+core parameter;
+@emit("{name}: {type}",
+	wgslBind = "@group(0) @binding({n}) var<uniform> {enclosing}_qb{n}: {type};",
+	wgslInit = "var {name}: {type} = {enclosing}_qb{n};")
+core parameter;
+
+@when(R, void)
+@emit("fn {name}({parameters:, }) {{\n\t{body:\n}\n}}",
+	inlineHelpers = "fn {name}({parameters:, }) {{\n\t{body:\n}\n}}",
+	compute = "@compute @workgroup_size(64)\nfn {name}(@builtin(global_invocation_id) btrc_qgid: vec3<u32>, @builtin(local_invocation_id) btrc_qlid: vec3<u32>, @builtin(workgroup_id) btrc_qwgid: vec3<u32>) {{\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+	wgslBindings = "{parameters.wgslBind:\n}")
+core function;
+
+@emit("fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}",
+	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}",
+	vertex = "@vertex\nfn {name}(@builtin(vertex_index) btrc_qvid: u32, @builtin(instance_index) btrc_qiid: u32) -> @builtin(position) {result} {{\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+	pixel = "@fragment\nfn {name}(@builtin(position) btrc_qfpos: vec4<f32>) -> @location(0) {result} {{\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+	wgslBindings = "{parameters.wgslBind:\n}")
+core function;
+
+@emit("{declaration.compute}", bindings = "{declaration.wgslBindings}")
+core gpuCompute;
+@emit("{declaration.vertex}", bindings = "{declaration.wgslBindings}")
+core gpuVertex;
+@emit("{declaration.pixel}", bindings = "{declaration.wgslBindings}")
+core gpuPixel;
+
+// Statements.
+
+@emit("{value};") core expressionStatement;
+@emit("var {name}: {type} = {value};") core declare;
+@emit("var {name}: {T} = {value};") core declareInferred;
+@emit("let {name}: {type} = {value};") core declareConstant;
+@emit("{{\n\t{statements:\n}\n}}") core block;
+@emit("{block}") core nested;
+@emit("if ({condition}) {then}") core ifThen;
+@emit("if ({condition}) {then} else {otherwise}") core ifElse;
+@emit("while ({condition}) {body}") core whileLoop;
+@emit("loop {{\n\t{body}\n\tif (!({condition})) {{ break; }}\n}}") core doWhile;
+@emit("for (; {condition}; {step}) {body}") core forStep;
+@emit("break;") core break;
+@emit("continue;") core continue;
+@emit("return {value};") core returnValue;
+@emit("return;") core returnNothing;
+
+// Literals, conversions, variables, and calls.
+
+@emit("{digits}{T.suffix}") core numberLiteral;
+@when(T, floating) @emit("-{digits}{T.suffix}") core negativeLiteral;
+@emit("{T}(-{digits})") core negativeLiteral;
+@emit("{To}({value})") core widen;
+@emit("{T}({value})") core numberAs;
+@emit("{To}({value})") core narrow;
+@emit("{result}", before = "let {name}: {V} = {value};") core temporaryValue;
+@emit("{result}", before = "{first};") core sequenceValue;
+@emit("true") core true;
+@emit("false") core false;
+@emit("{name}") core read;
+@emit("{function}({arguments:, })") core call;
+
+// Scalar operators.
+
+@emit("(-{a})") core negate;
+@emit("(-{a})") core negateFloat;
+@emit("(!{a})") core not;
+@emit("(~{a})") core bitwiseNot;
+@emit("{a} * {b}") core multiply;
+@emit("{a} / {b}") core divide;
+@emit("{a} / {b}") core divideUnchecked;
+@emit("{a} % {b}") core remainderUnchecked;
+@emit("{a} + {b}") core add;
+@emit("{a} - {b}") core subtract;
+@emit("{a} << (u32({b}) & ({T.bits} - 1u))") core shiftLeft;
+@emit("{a} >> (u32({b}) & ({T.bits} - 1u))") core shiftRight;
+@emit("{a} & {b}") core bitwiseAnd;
+@emit("{a} ^ {b}") core bitwiseXor;
+@emit("{a} | {b}") core bitwiseOr;
+@emit("{a} < {b}") core less;
+@emit("{a} <= {b}") core lessOrEqual;
+@emit("{a} > {b}") core greater;
+@emit("{a} >= {b}") core greaterOrEqual;
+@emit("{a} == {b}") core equal;
+@emit("{a} == {b}") core equalBool;
+@emit("{a} != {b}") core notEqual;
+@emit("{a} != {b}") core notEqualBool;
+@emit("{a} && {b}") core and;
+@emit("{a} || {b}") core or;
+@emit("select({otherwise}, {then}, {condition})") core conditional;
+@emit("{left} = {value}") core assign;
+
+// Native WGSL vectors, matrices, swizzles, buffers, and stage intrinsics.
+
+@emit("{Vec2<T>}({s})") core splat2;
+@emit("{Vec3<T>}({s})") core splat3;
+@emit("{Vec4<T>}({s})") core splat4;
+@emit("{Vec2<T>}({values:, })") core vec2New;
+@emit("{Vec3<T>}({values:, })") core vec3New;
+@emit("{Vec4<T>}({values:, })") core vec4New;
+@emit("{Mat3<T>}({columns:, })") core mat3New;
+@emit("{Mat4<T>}({columns:, })") core mat4New;
+@emit("btrc_qmat3_diag_q{T}({s})",
+	helpers = "fn btrc_qmat3_diag_q{T}(s_q: {T}) -> mat3x3<{T}> {{\n\tlet z_q = {T}(0);\n\treturn mat3x3<{T}>(vec3<{T}>(s_q, z_q, z_q), vec3<{T}>(z_q, s_q, z_q), vec3<{T}>(z_q, z_q, s_q));\n}}")
+core mat3Diag;
+@emit("btrc_qmat4_diag_q{T}({s})",
+	helpers = "fn btrc_qmat4_diag_q{T}(s_q: {T}) -> mat4x4<{T}> {{\n\tlet z_q = {T}(0);\n\treturn mat4x4<{T}>(vec4<{T}>(s_q, z_q, z_q, z_q), vec4<{T}>(z_q, s_q, z_q, z_q), vec4<{T}>(z_q, z_q, s_q, z_q), vec4<{T}>(z_q, z_q, z_q, s_q));\n}}")
+core mat4Diag;
+
+@emit("{vector}.{lane}") core lane1;
+@emit("{vector}.{lane}") core lane2;
+@emit("{vector}.{lane}") core lane3;
+@emit("{vector}.{lane}") core lane4;
+
+@emit("{a} + {b}") core vec2Add;
+@emit("{a} + {b}") core vec3Add;
+@emit("{a} + {b}") core vec4Add;
+@emit("{a} - {b}") core vec2Sub;
+@emit("{a} - {b}") core vec3Sub;
+@emit("{a} - {b}") core vec4Sub;
+@emit("{a} * {b}") core vec2Mul;
+@emit("{a} * {b}") core vec3Mul;
+@emit("{a} * {b}") core vec4Mul;
+@emit("{a} / {b}") core vec2Div;
+@emit("{a} / {b}") core vec3Div;
+@emit("{a} / {b}") core vec4Div;
+@emit("(-{a})") core vec2Neg;
+@emit("(-{a})") core vec3Neg;
+@emit("(-{a})") core vec4Neg;
+@emit("(-{a})") core vec2NegInt;
+@emit("(-{a})") core vec3NegInt;
+@emit("(-{a})") core vec4NegInt;
+@emit("all({a} == {b})") core vec2Eq;
+@emit("all({a} == {b})") core vec3Eq;
+@emit("all({a} == {b})") core vec4Eq;
+@emit("(all({a}[0] == {b}[0]) && all({a}[1] == {b}[1]) && all({a}[2] == {b}[2]))") core mat3Eq;
+@emit("(all({a}[0] == {b}[0]) && all({a}[1] == {b}[1]) && all({a}[2] == {b}[2]) && all({a}[3] == {b}[3]))") core mat4Eq;
+
+@emit("dot({a}, {b})") core dot2;
+@emit("dot({a}, {b})") core dot3;
+@emit("dot({a}, {b})") core dot4;
+@emit("cross({a}, {b})") core cross3;
+@emit("sqrt({x})") core sqrtScalar;
+@emit("{a} * {b}") core mat3MulVec;
+@emit("{a} * {b}") core mat4MulVec;
+@emit("{a} * {b}") core mat3MulMat;
+@emit("{a} * {b}") core mat4MulMat;
+@emit("transpose({m})") core transpose3;
+@emit("transpose({m})") core transpose4;
+@emit("{m}[{index}]") core mat3Col;
+@emit("{m}[{index}]") core mat4Col;
+@emit("(*{buffer})[{index}]") core readBufferGet;
+@emit("(*{buffer})[{index}]") core rwBufferGet;
+
+@emit("btrc_qgid") core gpuGlobalId;
+@emit("btrc_qlid") core gpuLocalId;
+@emit("btrc_qwgid") core gpuWorkgroupId;
+@emit("btrc_qvid") core gpuVertexIndex;
+@emit("btrc_qiid") core gpuInstanceIndex;
+@emit("btrc_qfpos") core gpuPixelPosition;
+@emit("workgroupBarrier()") core workgroupBarrier;
+@emit("discard") core discardPixel;

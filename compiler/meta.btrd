@@ -638,6 +638,12 @@ annotation constant;
 
 // A target.
 
+/// Marks a target that covers a subset of the language (such as a GPU shader target): missing
+/// templates are allowed at load time and report a compile error (`E0143`) only if a program
+/// uses them.
+@on(target)
+annotation partial;
+
 /// The arguments the target's compiler gets for every file.
 @on(target) @takes(1, any)
 annotation flags;

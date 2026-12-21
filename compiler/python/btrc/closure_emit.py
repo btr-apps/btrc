@@ -9,7 +9,7 @@ from __future__ import annotations
 from . import flow_analysis
 from .inference import Core
 from .loader import HELPER
-from .symbol_table import Local
+from .symbol_table import CheckError, Local
 from .templates import Slot
 
 
@@ -19,7 +19,9 @@ def cell_emit(writer, type_name: str, register: bool = True):
     t_obj = writer.types[type_name]
     base_name = t_obj.base_type or type_name
     cell_id = writer.target.identifier(base_name)
-    emits = writer.target.emits[cell_feat.name]
+    emits = writer.target.emits.get(cell_feat.name)
+    if not emits:
+        raise CheckError(writer.current_word, "E0143", f"target '{writer.target.name}' doesn't support closures")
     emit = next((e for e in emits[:-1] if all(e.takes(g, t_obj) for g in e.when)), emits[-1])
     writer.includes.update(emit.includes)
     if register and emit.needs:
@@ -159,7 +161,8 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     c_enter: list[str] = []
     if c_forbids := core.closure.get("forbids"):
         for ef in writer.target.language.features:
-            if ef.forbids and ef.kind in writer.target.language.effect_kinds and frozenset(ef.forbids) <= c_forbids:
+            if (ef.forbids and ef.kind in writer.target.language.effect_kinds and frozenset(ef.forbids) <= c_forbids
+                    and ef.name in writer.target.emits):
                 e_emit = writer.target.emits[ef.name][-1]
                 if "enter" in e_emit.named and "leave" in e_emit.named:
                     writer.includes.update(e_emit.includes)

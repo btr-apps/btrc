@@ -111,8 +111,8 @@ class Control:
         return None if name is None and any(p.has("body") for p in feat.parameters) else self.return_type
 
     def handler_emit(self) -> Emit | None:
-        handler = self.target.language.handler
-        return self.target.emits[handler.name][-1] if handler is not None else None
+        h = self.target.language.handler
+        return self.target.emits[h.name][-1] if h is not None and h.name in self.target.emits else None
 
     def fill(self, tpl: Template, subs: dict[tuple[str, str], list[str]] | None = None, **values) -> str:
         """Fills a control-flow template with string/list values, named param sub-frames, and helpers."""
@@ -135,7 +135,7 @@ class Control:
     def throws(self, core: Core) -> bool:
         """Whether `core` calls a function or closure that may produce the language's error effect."""
         err = self.target.language.error_effect
-        if not err or self.target.language.handler is None or core.feature.kind != VALUE:
+        if not err or self.handler_emit() is None or core.feature.kind != VALUE:
             return False
         if core.feature.callable in ("reference", "bound"):
             return False

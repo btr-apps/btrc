@@ -1,0 +1,241 @@
+//! NVIDIA CUDA C++ compute target for `@gpu(compute)` kernels (`vertex` and `pixel` omitted -> E0143).
+
+@partial
+@reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum",
+	"extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "return", "short", "signed",
+	"sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while",
+	"bool", "true", "false", "class", "namespace", "using", "threadIdx", "blockIdx", "blockDim", "gridDim",
+	"float2", "float3", "float4", "int2", "int3", "int4", "uint2", "uint3", "uint4", "double2", "double3", "double4")
+@separator("_q")
+@binary("->", ".", precedence = 1, family = "member")
+@binary("*", "/", "%", precedence = 3, family = "arithmetic")
+@binary("+", "-", precedence = 4, family = "arithmetic")
+@binary("<<", ">>", precedence = 5, family = "shift")
+@binary("<", "<=", ">", ">=", precedence = 6, family = "relational")
+@binary("==", "!=", precedence = 7, family = "equality")
+@binary("&", associative, precedence = 8, family = "bitwise")
+@binary("^", associative, precedence = 9, family = "bitwise")
+@binary("|", associative, precedence = 10, family = "bitwise")
+@binary("&&", associative, precedence = 11, family = "logical")
+@binary("||", associative, precedence = 12, family = "logical")
+@binary("?", ":", right, precedence = 13, family = "conditional")
+@binary("=", right, precedence = 14, family = "assignment")
+@unary("!", "-", "~", cast, precedence = 2)
+@file("// {module}, written by btrc for CUDA. Don't edit.\n\n#include <stdint.h>\n#include <math.h>\n{includes:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
+	extension = "cu")
+@header("#include <{name}>")
+target cuda;
+
+// Full scalar set including `f16` (`__half`), `bf16` (`__nv_bfloat16`), `f64`, and `i64`/`u64`.
+
+@emit("bool") type bool;
+@emit("int8_t", math = "uint32_t", bits = "8", suffix = "") type i8;
+@emit("int16_t", math = "uint32_t", bits = "16", suffix = "") type i16;
+@emit("int32_t", math = "uint32_t", bits = "32", suffix = "") type i32;
+@emit("int64_t", math = "uint64_t", bits = "64", suffix = "LL") type i64;
+@emit("uint8_t", math = "uint32_t", bits = "8", suffix = "U") type u8;
+@emit("uint16_t", math = "uint32_t", bits = "16", suffix = "U") type u16;
+@emit("uint32_t", math = "uint32_t", bits = "32", suffix = "U") type u32;
+@emit("uint64_t", math = "uint64_t", bits = "64", suffix = "ULL") type u64;
+@emit("__half", suffix = "f") @include("cuda_fp16.h") type f16;
+@emit("__nv_bfloat16", suffix = "f") @include("cuda_bf16.h") type bf16;
+@emit("float", suffix = "f") type f32;
+@emit("double", suffix = "") type f64;
+@emit("void") type void;
+
+// Aligned CUDA vector, matrix, and device buffer types.
+
+@emit("{name}", layouts = "struct {name} {{\n\t{T} x;\n\t{T} y;\n}};") type Vec2;
+@emit("{name}", layouts = "struct {name} {{\n\t{T} x;\n\t{T} y;\n\t{T} z;\n}};") type Vec3;
+@emit("{name}", layouts = "struct __align__(16) {name} {{\n\t{T} x;\n\t{T} y;\n\t{T} z;\n\t{T} w;\n}};") type Vec4;
+@emit("{name}", layouts = "struct {name} {{\n\t{Vec3<T>} col[3];\n}};") type Mat3;
+@emit("{name}", layouts = "struct {name} {{\n\t{Vec4<T>} col[4];\n}};") type Mat4;
+@emit("const {T}*") type ReadBuffer;
+@emit("{T}*") type ReadWriteBuffer;
+
+// Declarations and compute entry point (`gpuVertex` and `gpuPixel` intentionally omitted).
+
+@emit("") core import;
+@emit("") core importSeveral;
+@emit("") core typeParameter;
+@emit("") core dspEffect;
+@emit("") core noThrowEffect;
+@emit("") core realtimeEffect;
+@emit("") core allocNoneEffect;
+@emit("{declaration}") core public;
+@emit("{declaration}") core effectDeclaration;
+@emit("{declaration}") core producedDeclaration;
+@emit("{declaration}", declarations = "{declaration.inlineDeclarations}", helpers = "{declaration.inlineHelpers}")
+core inlineDeclaration;
+@emit("", declarations = "__device__ static constexpr {type} {name} = {value};")
+core constant;
+@emit("{type} {name}") core parameter;
+
+@emit("static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}",
+	declarations = "static __device__ inline {result} {name}({parameters:, });",
+	inlineDeclarations = "static __device__ inline {result} {name}({parameters:, });",
+	inlineHelpers = "static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}",
+	compute = "extern \"C\" __global__ void {name}({parameters:, }) {{\n\t{body:\n}\n}}")
+core function;
+
+@emit("{declaration.compute}") core gpuCompute;
+
+// Statements.
+
+@emit("{value};") core expressionStatement;
+@emit("{type} {name} = {value};") core declare;
+@emit("{T} {name} = {value};") core declareInferred;
+@emit("const {type} {name} = {value};") core declareConstant;
+@emit("{{\n\t{statements:\n}\n}}") core block;
+@emit("{block}") core nested;
+@emit("if ({condition}) {then}") core ifThen;
+@emit("if ({condition}) {then} else {otherwise}") core ifElse;
+@emit("while ({condition}) {body}") core whileLoop;
+@emit("do {body} while ({condition});") core doWhile;
+@emit("for (; {condition}; {step}) {body}") core forStep;
+@emit("break;") core break;
+@emit("continue;") core continue;
+@emit("return {value};") core returnValue;
+@emit("return;") core returnNothing;
+
+// Literals, conversions, variables, and calls.
+
+@when(T, f16) @emit("__float2half({digits}f)") core numberLiteral;
+@when(T, bf16) @emit("__float2bfloat16({digits}f)") core numberLiteral;
+@emit("{digits}{T.suffix}") core numberLiteral;
+@when(T, f16) @emit("__float2half(-{digits}f)") core negativeLiteral;
+@when(T, bf16) @emit("__float2bfloat16(-{digits}f)") core negativeLiteral;
+@when(T, floating) @emit("-{digits}{T.suffix}") core negativeLiteral;
+@emit("({T})-({T.math}){digits}U") core negativeLiteral;
+@when(From, f16) @emit("({To})__half2float({value})") core widen;
+@when(From, bf16) @emit("({To})__bfloat162float({value})") core widen;
+@when(To, f16) @emit("__float2half((float){value})") core widen;
+@when(To, bf16) @emit("__float2bfloat16((float){value})") core widen;
+@emit("({To}){value}") core widen;
+@emit("({T}){value}") core numberAs;
+@when(From, f16) @emit("({To})__half2float({value})") core narrow;
+@when(From, bf16) @emit("({To})__bfloat162float({value})") core narrow;
+@when(To, f16) @emit("__float2half((float){value})") core narrow;
+@when(To, bf16) @emit("__float2bfloat16((float){value})") core narrow;
+@emit("({To}){value}") core narrow;
+@emit("{result}", before = "{V} {name} = {value};") core temporaryValue;
+@emit("{result}", before = "{first};") core sequenceValue;
+@emit("true") core true;
+@emit("false") core false;
+@emit("{name}") core read;
+@emit("{function}({arguments:, })") core call;
+
+// Scalar operators.
+
+@emit("({T})(({T.math})0 - ({T.math}){a})") core negate;
+@emit("-{a}") core negateFloat;
+@emit("!{a}") core not;
+@emit("({T})~{a}") core bitwiseNot;
+@when(T, floating) @emit("{a} * {b}") core multiply;
+@emit("({T})(({T.math}){a} * ({T.math}){b})") core multiply;
+@emit("{a} / {b}") core divide;
+@emit("({T})({a} / {b})") core divideUnchecked;
+@emit("({T})({a} % {b})") core remainderUnchecked;
+@when(T, floating) @emit("{a} + {b}") core add;
+@emit("({T})(({T.math}){a} + ({T.math}){b})") core add;
+@when(T, floating) @emit("{a} - {b}") core subtract;
+@emit("({T})(({T.math}){a} - ({T.math}){b})") core subtract;
+@emit("({T})(({T.math}){a} << (({T.math}){b} & ({T.bits} - 1)))") core shiftLeft;
+@emit("({T})({a} >> (({T.math}){b} & ({T.bits} - 1)))") core shiftRight;
+@emit("{a} & {b}") core bitwiseAnd;
+@emit("{a} ^ {b}") core bitwiseXor;
+@emit("{a} | {b}") core bitwiseOr;
+@emit("{a} < {b}") core less;
+@emit("{a} <= {b}") core lessOrEqual;
+@emit("{a} > {b}") core greater;
+@emit("{a} >= {b}") core greaterOrEqual;
+@emit("{a} == {b}") core equal;
+@emit("{a} == {b}") core equalBool;
+@emit("{a} != {b}") core notEqual;
+@emit("{a} != {b}") core notEqualBool;
+@emit("{a} && {b}") core and;
+@emit("{a} || {b}") core or;
+@emit("{condition} ? {then} : {otherwise}") core conditional;
+@emit("{left} = {value}") core assign;
+
+// CUDA vector, matrix, swizzle, buffer, and compute intrinsics.
+
+@emit("btrc_qsplat2_q{Vec2<T>}({s})",
+	helpers = "static __device__ inline {Vec2<T>} btrc_qsplat2_q{Vec2<T>}({T} s_q) {{ return {Vec2<T>}{{ s_q, s_q }}; }}")
+core splat2;
+@emit("btrc_qsplat3_q{Vec3<T>}({s})",
+	helpers = "static __device__ inline {Vec3<T>} btrc_qsplat3_q{Vec3<T>}({T} s_q) {{ return {Vec3<T>}{{ s_q, s_q, s_q }}; }}")
+core splat3;
+@emit("btrc_qsplat4_q{Vec4<T>}({s})",
+	helpers = "static __device__ inline {Vec4<T>} btrc_qsplat4_q{Vec4<T>}({T} s_q) {{ return {Vec4<T>}{{ s_q, s_q, s_q, s_q }}; }}")
+core splat4;
+@emit("{Vec2<T>}{{ {values:, } }}") core vec2New;
+@emit("{Vec3<T>}{{ {values:, } }}") core vec3New;
+@emit("{Vec4<T>}{{ {values:, } }}") core vec4New;
+@emit("{Mat3<T>}{{ {{ {columns:, } }} }}") core mat3New;
+@emit("{Mat4<T>}{{ {{ {columns:, } }} }}") core mat4New;
+@emit("btrc_qm3d_q{Mat3<T>}({s})",
+	helpers = "static __device__ inline {Mat3<T>} btrc_qm3d_q{Mat3<T>}({T} s_q) {{ {T} z_q = ({T})0; return {Mat3<T>}{{ {{ {{ s_q, z_q, z_q }}, {{ z_q, s_q, z_q }}, {{ z_q, z_q, s_q }} }} }}; }}")
+core mat3Diag;
+@emit("btrc_qm4d_q{Mat4<T>}({s})",
+	helpers = "static __device__ inline {Mat4<T>} btrc_qm4d_q{Mat4<T>}({T} s_q) {{ {T} z_q = ({T})0; return {Mat4<T>}{{ {{ {{ s_q, z_q, z_q, z_q }}, {{ z_q, s_q, z_q, z_q }}, {{ z_q, z_q, s_q, z_q }}, {{ z_q, z_q, z_q, s_q }} }} }}; }}")
+core mat4Diag;
+
+@emit("{vector}.{lane}") core lane1;
+@emit("btrc_qsw2_q{V}({vector}, {i0}, {i1})",
+	helpers = "static __device__ inline {Vec2<T>} btrc_qsw2_q{V}({V} v_q, int a_q, int b_q) {{ const {T} *p_q = &v_q.x; return {Vec2<T>}{{ p_q[a_q], p_q[b_q] }}; }}")
+core lane2;
+@emit("btrc_qsw3_q{V}({vector}, {i0}, {i1}, {i2})",
+	helpers = "static __device__ inline {Vec3<T>} btrc_qsw3_q{V}({V} v_q, int a_q, int b_q, int c_q) {{ const {T} *p_q = &v_q.x; return {Vec3<T>}{{ p_q[a_q], p_q[b_q], p_q[c_q] }}; }}")
+core lane3;
+@emit("btrc_qsw4_q{V}({vector}, {i0}, {i1}, {i2}, {i3})",
+	helpers = "static __device__ inline {Vec4<T>} btrc_qsw4_q{V}({V} v_q, int a_q, int b_q, int c_q, int d_q) {{ const {T} *p_q = &v_q.x; return {Vec4<T>}{{ p_q[a_q], p_q[b_q], p_q[c_q], p_q[d_q] }}; }}")
+core lane4;
+
+@emit("btrc_qadd2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qadd2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ a_q.x + b_q.x, a_q.y + b_q.y }}; }}") core vec2Add;
+@emit("btrc_qadd3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qadd3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ a_q.x + b_q.x, a_q.y + b_q.y, a_q.z + b_q.z }}; }}") core vec3Add;
+@emit("btrc_qadd4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qadd4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ a_q.x + b_q.x, a_q.y + b_q.y, a_q.z + b_q.z, a_q.w + b_q.w }}; }}") core vec4Add;
+@emit("btrc_qsub2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qsub2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ a_q.x - b_q.x, a_q.y - b_q.y }}; }}") core vec2Sub;
+@emit("btrc_qsub3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qsub3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ a_q.x - b_q.x, a_q.y - b_q.y, a_q.z - b_q.z }}; }}") core vec3Sub;
+@emit("btrc_qsub4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qsub4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ a_q.x - b_q.x, a_q.y - b_q.y, a_q.z - b_q.z, a_q.w - b_q.w }}; }}") core vec4Sub;
+@emit("btrc_qmul2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qmul2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ a_q.x * b_q.x, a_q.y * b_q.y }}; }}") core vec2Mul;
+@emit("btrc_qmul3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qmul3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ a_q.x * b_q.x, a_q.y * b_q.y, a_q.z * b_q.z }}; }}") core vec3Mul;
+@emit("btrc_qmul4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qmul4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ a_q.x * b_q.x, a_q.y * b_q.y, a_q.z * b_q.z, a_q.w * b_q.w }}; }}") core vec4Mul;
+@emit("btrc_qdiv2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {Vec2<T>} btrc_qdiv2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return {Vec2<T>}{{ a_q.x / b_q.x, a_q.y / b_q.y }}; }}") core vec2Div;
+@emit("btrc_qdiv3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qdiv3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ a_q.x / b_q.x, a_q.y / b_q.y, a_q.z / b_q.z }}; }}") core vec3Div;
+@emit("btrc_qdiv4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qdiv4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return {Vec4<T>}{{ a_q.x / b_q.x, a_q.y / b_q.y, a_q.z / b_q.z, a_q.w / b_q.w }}; }}") core vec4Div;
+@emit("btrc_qneg2_q{Vec2<T>}({a})", helpers = "static __device__ inline {Vec2<T>} btrc_qneg2_q{Vec2<T>}({Vec2<T>} a_q) {{ return {Vec2<T>}{{ -a_q.x, -a_q.y }}; }}") core vec2Neg;
+@emit("btrc_qneg3_q{Vec3<T>}({a})", helpers = "static __device__ inline {Vec3<T>} btrc_qneg3_q{Vec3<T>}({Vec3<T>} a_q) {{ return {Vec3<T>}{{ -a_q.x, -a_q.y, -a_q.z }}; }}") core vec3Neg;
+@emit("btrc_qneg4_q{Vec4<T>}({a})", helpers = "static __device__ inline {Vec4<T>} btrc_qneg4_q{Vec4<T>}({Vec4<T>} a_q) {{ return {Vec4<T>}{{ -a_q.x, -a_q.y, -a_q.z, -a_q.w }}; }}") core vec4Neg;
+@emit("btrc_qneg2i_q{Vec2<T>}({a})", helpers = "static __device__ inline {Vec2<T>} btrc_qneg2i_q{Vec2<T>}({Vec2<T>} a_q) {{ return {Vec2<T>}{{ -a_q.x, -a_q.y }}; }}") core vec2NegInt;
+@emit("btrc_qneg3i_q{Vec3<T>}({a})", helpers = "static __device__ inline {Vec3<T>} btrc_qneg3i_q{Vec3<T>}({Vec3<T>} a_q) {{ return {Vec3<T>}{{ -a_q.x, -a_q.y, -a_q.z }}; }}") core vec3NegInt;
+@emit("btrc_qneg4i_q{Vec4<T>}({a})", helpers = "static __device__ inline {Vec4<T>} btrc_qneg4i_q{Vec4<T>}({Vec4<T>} a_q) {{ return {Vec4<T>}{{ -a_q.x, -a_q.y, -a_q.z, -a_q.w }}; }}") core vec4NegInt;
+@emit("btrc_qeq2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline bool btrc_qeq2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return a_q.x == b_q.x && a_q.y == b_q.y; }}") core vec2Eq;
+@emit("btrc_qeq3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline bool btrc_qeq3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return a_q.x == b_q.x && a_q.y == b_q.y && a_q.z == b_q.z; }}") core vec3Eq;
+@emit("btrc_qeq4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline bool btrc_qeq4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return a_q.x == b_q.x && a_q.y == b_q.y && a_q.z == b_q.z && a_q.w == b_q.w; }}") core vec4Eq;
+@emit("btrc_qeqm3_q{Mat3<T>}({a}, {b})", helpers = "static __device__ inline bool btrc_qeqm3_q{Mat3<T>}({Mat3<T>} a_q, {Mat3<T>} b_q) {{ for (int i_q = 0; i_q < 3; i_q = i_q + 1) {{ if (a_q.col[i_q].x != b_q.col[i_q].x || a_q.col[i_q].y != b_q.col[i_q].y || a_q.col[i_q].z != b_q.col[i_q].z) return false; }} return true; }}") core mat3Eq;
+@emit("btrc_qeqm4_q{Mat4<T>}({a}, {b})", helpers = "static __device__ inline bool btrc_qeqm4_q{Mat4<T>}({Mat4<T>} a_q, {Mat4<T>} b_q) {{ for (int i_q = 0; i_q < 4; i_q = i_q + 1) {{ if (a_q.col[i_q].x != b_q.col[i_q].x || a_q.col[i_q].y != b_q.col[i_q].y || a_q.col[i_q].z != b_q.col[i_q].z || a_q.col[i_q].w != b_q.col[i_q].w) return false; }} return true; }}") core mat4Eq;
+
+@emit("btrc_qdot2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {T} btrc_qdot2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return a_q.x * b_q.x + a_q.y * b_q.y; }}") core dot2;
+@emit("btrc_qdot3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {T} btrc_qdot3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return a_q.x * b_q.x + a_q.y * b_q.y + a_q.z * b_q.z; }}") core dot3;
+@emit("btrc_qdot4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline {T} btrc_qdot4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return a_q.x * b_q.x + a_q.y * b_q.y + a_q.z * b_q.z + a_q.w * b_q.w; }}") core dot4;
+@emit("btrc_qcross_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qcross_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return {Vec3<T>}{{ a_q.y * b_q.z - a_q.z * b_q.y, a_q.z * b_q.x - a_q.x * b_q.z, a_q.x * b_q.y - a_q.y * b_q.x }}; }}") core cross3;
+@when(T, f32) @emit("sqrtf({x})") core sqrtScalar;
+@when(T, f16) @emit("hsqrt({x})") core sqrtScalar;
+@when(T, bf16) @emit("__float2bfloat16(sqrtf(__bfloat162float({x})))") core sqrtScalar;
+@emit("sqrt({x})") core sqrtScalar;
+@emit("btrc_qm3v_q{Mat3<T>}({a}, {b})", helpers = "static __device__ inline {Vec3<T>} btrc_qm3v_q{Mat3<T>}({Mat3<T>} m_q, {Vec3<T>} v_q) {{ return {Vec3<T>}{{ m_q.col[0].x * v_q.x + m_q.col[1].x * v_q.y + m_q.col[2].x * v_q.z, m_q.col[0].y * v_q.x + m_q.col[1].y * v_q.y + m_q.col[2].y * v_q.z, m_q.col[0].z * v_q.x + m_q.col[1].z * v_q.y + m_q.col[2].z * v_q.z }}; }}") core mat3MulVec;
+@emit("btrc_qm4v_q{Mat4<T>}({a}, {b})", helpers = "static __device__ inline {Vec4<T>} btrc_qm4v_q{Mat4<T>}({Mat4<T>} m_q, {Vec4<T>} v_q) {{ return {Vec4<T>}{{ m_q.col[0].x * v_q.x + m_q.col[1].x * v_q.y + m_q.col[2].x * v_q.z + m_q.col[3].x * v_q.w, m_q.col[0].y * v_q.x + m_q.col[1].y * v_q.y + m_q.col[2].y * v_q.z + m_q.col[3].y * v_q.w, m_q.col[0].z * v_q.x + m_q.col[1].z * v_q.y + m_q.col[2].z * v_q.z + m_q.col[3].z * v_q.w, m_q.col[0].w * v_q.x + m_q.col[1].w * v_q.y + m_q.col[2].w * v_q.z + m_q.col[3].w * v_q.w }}; }}") core mat4MulVec;
+@emit("btrc_qm3m_q{Mat3<T>}({a}, {b})", helpers = "static __device__ inline {Mat3<T>} btrc_qm3m_q{Mat3<T>}({Mat3<T>} a_q, {Mat3<T>} b_q) {{ {Mat3<T>} r_q; for (int c_q = 0; c_q < 3; c_q = c_q + 1) {{ r_q.col[c_q] = btrc_qm3v_q{Mat3<T>}(a_q, b_q.col[c_q]); }} return r_q; }}") core mat3MulMat;
+@emit("btrc_qm4m_q{Mat4<T>}({a}, {b})", helpers = "static __device__ inline {Mat4<T>} btrc_qm4m_q{Mat4<T>}({Mat4<T>} a_q, {Mat4<T>} b_q) {{ {Mat4<T>} r_q; for (int c_q = 0; c_q < 4; c_q = c_q + 1) {{ r_q.col[c_q] = btrc_qm4v_q{Mat4<T>}(a_q, b_q.col[c_q]); }} return r_q; }}") core mat4MulMat;
+@emit("btrc_qtr3_q{Mat3<T>}({m})", helpers = "static __device__ inline {Mat3<T>} btrc_qtr3_q{Mat3<T>}({Mat3<T>} m_q) {{ return {Mat3<T>}{{ {{ {{ m_q.col[0].x, m_q.col[1].x, m_q.col[2].x }}, {{ m_q.col[0].y, m_q.col[1].y, m_q.col[2].y }}, {{ m_q.col[0].z, m_q.col[1].z, m_q.col[2].z }} }} }}; }}") core transpose3;
+@emit("btrc_qtr4_q{Mat4<T>}({m})", helpers = "static __device__ inline {Mat4<T>} btrc_qtr4_q{Mat4<T>}({Mat4<T>} m_q) {{ return {Mat4<T>}{{ {{ {{ m_q.col[0].x, m_q.col[1].x, m_q.col[2].x, m_q.col[3].x }}, {{ m_q.col[0].y, m_q.col[1].y, m_q.col[2].y, m_q.col[3].y }}, {{ m_q.col[0].z, m_q.col[1].z, m_q.col[2].z, m_q.col[3].z }}, {{ m_q.col[0].w, m_q.col[1].w, m_q.col[2].w, m_q.col[3].w }} }} }}; }}") core transpose4;
+@emit("{m}.col[{index}]") core mat3Col;
+@emit("{m}.col[{index}]") core mat4Col;
+@emit("{buffer}[{index}]") core readBufferGet;
+@emit("{buffer}[{index}]") core rwBufferGet;
+
+@emit("{Vec3<u32>}{{ blockIdx.x * blockDim.x + threadIdx.x, blockIdx.y * blockDim.y + threadIdx.y, blockIdx.z * blockDim.z + threadIdx.z }}") core gpuGlobalId;
+@emit("{Vec3<u32>}{{ threadIdx.x, threadIdx.y, threadIdx.z }}") core gpuLocalId;
+@emit("{Vec3<u32>}{{ blockIdx.x, blockIdx.y, blockIdx.z }}") core gpuWorkgroupId;
+@emit("__syncthreads()") core workgroupBarrier;

@@ -253,6 +253,20 @@ class MultiTargetEngine(unittest.TestCase):
                 self.assertEqual(len(res.diagnostics), 1)
                 self.assertIn(expected, res.diagnostics[0])
 
+    def test_partial_target_allows_missing_templates_and_reports_e0143(self):
+        lang, pkg, store = self.make_mini()
+        partial_t = MINI_ALT.replace('@separator("_k")', '@partial\n@separator("_k")').replace(
+            '@emit("f64")\ntype f64;\n', "")
+        (lang / "alt.btrd").write_text(partial_t)
+        # Using f64 fails cleanly at the exact source token with E0143; removing sum64 builds cleanly.
+        bad = build(pkg, store, language=lang, target="alt")
+        self.assertEqual(len(bad.diagnostics), 1)
+        self.assertIn("error E0143: target 'alt' doesn't support type 'f64'", bad.diagnostics[0])
+        (pkg / "Math.mini").write_text("fn sum32(f32 a, f32 b) -> f32 {\n\treturn a + b;\n}\n")
+        ok = build(pkg, store, language=lang, target="alt")
+        self.assertEqual(ok.diagnostics, [])
+        self.assertIn("f32 Demo_kMath_ksum32(f32 a, f32 b)", Path(ok.outputs[0]).read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

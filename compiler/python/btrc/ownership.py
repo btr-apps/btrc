@@ -262,6 +262,8 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
 def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str, int, str]:
     """Fills a named template (`load`, `store`, `release`) on the language's `@weak` declaration."""
     feat = writer.target.language.weak_declare
+    if feat is None or feat.name not in writer.target.emits:
+        raise CheckError(writer.current_word, "E0143", f"target '{writer.target.name}' doesn't support '{feat.label}'")
     emit = writer.target.emits[feat.name][-1]
     writer.includes.update(emit.includes)
     tpl = emit.named[named]
