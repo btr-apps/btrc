@@ -8,11 +8,13 @@ that, and builds a language's tables from what the reader gives it.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .lexer import END, NAME, NUMBER, SYMBOL, STRING, LexError, lex, location, number, unescape
 
 SYMBOLS = tuple("!#$%&()*+,-./:;<=>?@[]^`{|}~")  # btrd's own symbols: each punctuation character is one
+COMMENTS = re.compile(rb'("(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\')|//[^\n]*')
 
 
 class LanguageError(RuntimeError):
@@ -271,17 +273,8 @@ def read(path: Path, file: str) -> list:
 
 
 def canonical(data: bytes) -> bytes:
-    """The tokens of a btrd file without comments, preserving token adjacency."""
-    try:
-        tokens = lex(data.decode(), SYMBOLS)
-    except (UnicodeDecodeError, LexError):
-        return data
-    out = []
-    for index in range(len(tokens.kinds) - 1):
-        if index and tokens.starts[index] > tokens.ends[index - 1]:
-            out.append(" ")
-        out.append(tokens.text(index))
-    return "".join(out).encode()
+    """A btrd file's non-empty lines with comments stripped, preserving string literals."""
+    return b"\n".join(stripped for line in COMMENTS.sub(rb"\1", data).splitlines() if (stripped := line.strip()))
 
 
 def pack(declarations: list) -> list:
