@@ -51,10 +51,20 @@ class Properties(Case):
             "\t\tget => self.raw + 1;\n"
             "\t\tset { self.raw = value; }\n"
             "\t}\n\n"
+            "\tpublic i64 guarded {\n"
+            "\t\tget { return self.raw * 3; }\n"
+            "\t\tprivate set { self.raw = value; }\n"
+            "\t}\n\n"
+            "\tpublic i64 arrowGuarded {\n"
+            "\t\tget => self.raw + 100;\n"
+            "\t\tprivate set { self.raw = value; }\n"
+            "\t}\n\n"
             "\tpublic string summary { get => f\"p={self.plays}\"; }\n\n"
             "\tpublic void bump() {\n"
             "\t\tself.locked += 1;\n"
             "\t\tself.hidden += 3;\n"
+            "\t\tself.guarded = 2;\n"
+            "\t\tself.arrowGuarded = 4;\n"
             "\t}\n\n"
             "\tpublic i64 secretTotal() {\n"
             "\t\treturn self.hidden;\n"
@@ -73,7 +83,7 @@ class Properties(Case):
         )
         self.prints(
             ["0", "4", "8", "10", "11", "10", "0", "6", "7", "p=4", "10", "-10", "20",
-             "4", "-1", "99", "30", "1", "2", "-30", "-20"],
+             "4", "-1", "false", "18", "106", "6", "99", "30", "1", "2", "-30", "-20"],
             "Track t = Track(10, Note(10));",
             "Console.print(t.plays);",
             "t.plays = 3;",
@@ -98,6 +108,13 @@ class Properties(Case):
             "Track? missing = maybeTrack(false, t);",
             "Console.print(present.plays || -1);",
             "Console.print(missing.plays || -1);",
+            "Console.print(present.extra != null);",
+            "Console.print(t.guarded);",
+            "Console.print(t.arrowGuarded);",
+            "if (present != null) {",
+            "\tpresent.plays += 2;",
+            "\tConsole.print(present.plays);",
+            "}",
             "Holder<i64> hi = Holder<i64>(99);",
             "Console.print(hi.copy);",
             "Holder<Note> hn = Holder<Note>(Note(30));",
@@ -114,20 +131,32 @@ class Properties(Case):
             "\ti64 score { get; set; }\n"
             "\ti64 doubled { get; }\n"
             "}\n\n"
+            "interface IBox<T> {\n"
+            "\tT item { get; set; }\n"
+            "}\n\n"
+            "class GenericBox<T> implements IBox<T> {\n"
+            "\tpublic T item { get; set; }\n"
+            "\tpublic GenericBox(T item) { self.item = item; }\n"
+            "}\n\n"
             "abstract class Base {\n"
             "\tpublic abstract i64 weight { get; }\n"
             "\tpublic abstract i64 meter { get; set; }\n"
+            "\tpublic abstract i64 initProp { get; set; }\n"
             "\tpublic i64 bonus { get => 10; }\n"
+            "\tpublic i64 guarded { get; private set; } = 3;\n"
             "}\n\n"
             "class Child extends Base implements INamed {\n"
             "\tprivate i64 w;\n"
             "\tpublic i64 score { get; set; } = 0;\n"
-            "\tpublic override i64 meter { get; set; } = 5;\n\n"
+            "\tpublic override i64 meter { get; set; } = 5;\n"
+            "\tpublic override i64 initProp { get; set; }\n\n"
             "\tpublic Child(i64 w) {\n"
             "\t\tself.w = w;\n"
+            "\t\tself.initProp = w * 10;\n"
             "\t}\n\n"
             "\tpublic override i64 weight { get => self.w; }\n"
             "\tpublic override i64 bonus { get => 25; }\n"
+            "\tpublic override i64 guarded { get => 30; }\n"
             "\tpublic i64 doubled { get => self.score * 2; }\n"
             "}\n\n"
             "class GrandChild extends Child {\n"
@@ -135,19 +164,21 @@ class Properties(Case):
             "\t\tsuper(w);\n"
             "\t}\n\n"
             "\tpublic override i64 meter {\n"
-            "\t\tget { return self.weight + 100; }\n"
+            "\t\tget => self.weight + 100;\n"
             "\t\tset { self.score = value; }\n"
             "\t}\n"
             "}\n\n"
         )
         self.prints(
-            ["7", "5", "12", "25", "9", "18", "103", "42"],
+            ["7", "5", "12", "70", "25", "30", "9", "18", "103", "42", "71", "55", "88"],
             "Base b = Child(7);",
             "Console.print(b.weight);",
             "Console.print(b.meter);",
             "b.meter += 7;",
             "Console.print(b.meter);",
+            "Console.print(b.initProp);",
             "Console.print(b.bonus);",
+            "Console.print(b.guarded);",
             "INamed n = Child(1);",
             "n.score = 9;",
             "Console.print(n.score);",
@@ -157,7 +188,34 @@ class Properties(Case):
             "Console.print(bg.meter);",
             "bg.meter = 42;",
             "Console.print(g.score);",
+            "Child ch = Child(7);",
+            "ch.initProp += 1;",
+            "Console.print(ch.initProp);",
+            "IBox<i64> ib = GenericBox<i64>(55);",
+            "Console.print(ib.item);",
+            "ib.item = 88;",
+            "Console.print(ib.item);",
             before=before)
+
+    def test_editing_property_access_and_initializer_rebuilds_cleanly(self):
+        workspace = self.workspace("Hello")
+        mod = "public class Counter {\n\tpublic i64 n { get; private set; } = 1;\n}\n"
+        workspace.write("Mod.btrc", mod)
+        workspace.main("Counter c = Counter();", "Console.print(c.n);", before="import Hello.Mod;\n\n")
+        first = workspace.build()
+        self.assertEqual(first.diagnostics, [])
+        self.assertEqual(workspace.output(first), ["1"])
+
+        workspace.write("Mod.btrc", mod.replace("= 1", "= 9"))
+        second = workspace.build()
+        self.assertEqual(second.diagnostics, [])
+        self.assertEqual(workspace.output(second), ["9"])
+
+        workspace.write("Mod.btrc", mod.replace("private set", "set").replace("= 1", "= 9"))
+        workspace.main("Counter c = Counter();", "c.n = 42;", "Console.print(c.n);", before="import Hello.Mod;\n\n")
+        third = workspace.build()
+        self.assertEqual(third.diagnostics, [])
+        self.assertEqual(workspace.output(third), ["42"])
 
     def test_property_misuses_report_real_names(self):
         track = (
@@ -206,6 +264,30 @@ class Properties(Case):
                 ("Program.btrc:5:13: error E0127: 'x' is already a member of 'A'",
                  "class A {\n\tpublic i64 x { get; set; } = 0;\n}\n"
                  "class B extends A {\n\tpublic i64 x() { return 1; }\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:5:13: error E0127: 'x' is already a member of 'A': a member that replaces it says 'override'",
+                 "class A {\n\tpublic i64 x { get; set; } = 0;\n}\n"
+                 "class B extends A {\n\tpublic i64 x { get; set; } = 1;\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:5:22: error E0128: 'x' must match 'x' of 'A': the same type and the same access",
+                 "class A {\n\tpublic i64 x { get; set; } = 0;\n}\n"
+                 "class B extends A {\n\tpublic override i64 x { get => 1; }\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:7:3: error E0116: 'self' can't be used until the constructor sets 'own'",
+                 "class A {\n\tpublic i64 other { get; set; } = 0;\n}\n"
+                 "class B extends A {\n\tpublic i64 own { get; set; }\n"
+                 "\tpublic B() {\n\t\tself.other = 1;\n\t\tself.own = 2;\n\t}\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:7:14: error E0119: this may have no value: check it with `!= null` first",
+                 "class A {\n\tpublic i64 plays { get; set; } = 0;\n}\n\n",
+                 "i64? v = null;\n\tA().plays = v;", "Hello"),
+                ("Program.btrc:10:7: error E0108: '+=' reads this more than once, so it must be a variable or a field "
+                 "of one",
+                 "class Inner {\n\tpublic i64 v { get; set; } = 0;\n}\n"
+                 "class Outer {\n\tpublic Inner box { get => Inner(); }\n}\n\n",
+                 "Outer o = Outer();\n\to.box.v += 1;", "Hello"),
+                ("Program.btrc:2:14: error E0109: 'bad' returns i64?, but it can reach its end without returning",
+                 "class A {\n\tpublic i64? bad { get { if (true) { return 1; } } }\n}\n\n",
                  "Console.print(true);", "Hello")):
             with self.subTest(expected):
                 self.reports(expected, line, before=before, corpus=corpus)

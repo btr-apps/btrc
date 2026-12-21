@@ -22,7 +22,7 @@ from .inference import Core
 from .loader import HELPER, TYPE, VALUE, Language, TargetFile, Type, split
 from .reader import Declaration, Feature, LanguageError, Parameter
 
-SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
+SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?([+?])?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
 BUILT_IN = ("value", "n", "before", "cleanup")  # the slots of a named template that the code generator fills itself
@@ -37,11 +37,11 @@ class Slot:
     `limit` is the loosest precedence an expression can have and go there without parentheses,
     `beside` the operators next to the slot, and `glue` a prefix operator right before it, which
     an expression that starts with the same character would merge with."""
-    __slots__ = ("name", "named", "prefix", "separator", "empty", "limit", "beside", "glue")
+    __slots__ = ("name", "named", "prefix", "optional", "separator", "empty", "limit", "beside", "glue")
 
     def __init__(self, name: str, named: str | None, prefix: str | None, separator: str | None, empty: str | None):
         self.name, self.named, self.separator, self.empty = name, named, separator or "", empty or ""
-        self.prefix = bool(prefix)  # `{parameter+:text}` writes the text before each item, not between them
+        self.prefix, self.optional = prefix == "+", prefix == "?"  # `+`: prefix each item; `?`: drop line if empty
         self.limit, self.beside, self.glue = FREE, [], ""
 
 
@@ -53,19 +53,21 @@ class Template:
             position = found.end()
         parts.append(text[position:])
         self.slots = [part for part in parts if isinstance(part, Slot)]
-        self.lines: list[list] = [[]]  # each line's text and slots; its first part is text, which has its indent
+        lines: list[list] = [[]]  # each line's text and slots; its first part is text, which has its indent
         tokens = []
         for part in parts:
             if isinstance(part, Slot):
-                self.lines[-1].append(part)
+                lines[-1].append(part)
                 tokens.append(part)
             else:
                 first, *rest = part.split("\n")
-                self.lines[-1].append(first)
-                self.lines += [[each] for each in rest]
+                lines[-1].append(first)
+                lines += [[each] for each in rest]
                 tokens += target.scanner.findall(part)
+        self.lines: list[tuple[str, list]] = [(line[0][:len(line[0]) - len(line[0].lstrip())], line) for line in lines]
         # One slot and nothing else, which a parameter fills.
         self.passthrough = len(tokens) == 1 and len(self.slots) == 1 and self.slots[0].name != HELPER
+        self.has_optional = any(slot.optional for slot in self.slots)
         self.precedence, self.operator = target.scan(tokens)
         words = [token for token in tokens if isinstance(token, str)]
         target.identifiers.update(word for word in words if word[0].isalpha() or word[0] == "_")
@@ -73,11 +75,19 @@ class Template:
     def fill(self, value: Callable[[Slot], str]) -> str:
         """The text with `value(slot)` in each slot."""
         made = []
-        for line in self.lines:
-            indent = line[0][:len(line[0]) - len(line[0].lstrip())]
-            text = "".join(part if isinstance(part, str) else value(part).replace("\n", "\n" + indent) for part in line)
-            if text.strip() or len(line) == 1:
-                made.append(text)
+        if not self.has_optional:
+            for indent, line in self.lines:
+                text = ("".join(p if isinstance(p, str) else value(p).replace("\n", "\n" + indent) for p in line)
+                        if indent else "".join(p if isinstance(p, str) else value(p) for p in line))
+                if text.strip() or len(line) == 1:
+                    made.append(text)
+            return "\n".join(made)
+        for indent, line in self.lines:
+            parts = [p if isinstance(p, str) else (p.optional, value(p)) for p in line]
+            if not any(isinstance(p, tuple) and p[0] and not p[1] for p in parts):
+                text = "".join(p if isinstance(p, str) else p[1].replace("\n", "\n" + indent) for p in parts)
+                if text.strip() or len(line) == 1:
+                    made.append(text)
         return "\n".join(made)
 
 
@@ -285,18 +295,14 @@ class Target:
                 precedence = max(precedence, self.unary_precedence)
         return precedence, operator
 
-    def symbol(self, module: str, name: str, types: list[str] | tuple = (), n: int = 0, suffix: str = "") -> str:
-        """The name in the target of a function or a type: its module's parts and its own, joined
-        by the separator. Non-identifier operator names are hex-encoded with a trailing underscore
-        so they never collide with program identifiers."""
-        parts = [part if part.isidentifier() else "op_" + "_".join(f"{ord(c):x}" for c in part) + "_"
-                 for part in [*module.split("."), *name.split(".")]]
-        if n:
-            parts.append(f"{n}_")
-        tail = [str(len(types)), *map(self.identifier, types)] if types else []
-        if suffix:
-            tail.append(suffix)
-        return self.separator.join(parts + tail)
+    def symbol(self, module: str, name: str, types: list[str] | tuple = (), n: int = 0, write: bool = False) -> str:
+        """The name in the target of a function, property or type: its module's parts and its own,
+        joined by the separator. Non-identifier operator names and overload numbers are encoded
+        with a leading digit so they never collide with program identifiers on any target."""
+        parts = [part if part.isidentifier() else "0x" + "x".join(f"{ord(c):x}" for c in part)
+                 for part in [*module.split("."), *(name.split(".", 1) if "." in name else [name])]]
+        parts += [f"0n{n}"] * bool(n) + ([str(len(types)), *map(self.identifier, types)] if types else [])
+        return self.separator.join(parts + ["setter"] * write)
 
     def identifier(self, type: str) -> str:
         """A type as part of a name in the target: its own parts, how many type arguments it has,

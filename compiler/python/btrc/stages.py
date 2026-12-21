@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import jobs, loader, reader
+from . import interface as decls, jobs, loader, reader
 from .build import ENGINE
 from .lexer import NAMED, lex, location
 from .loader import TYPE_NAME, split
@@ -56,14 +56,16 @@ def full(visible: dict, written: str, generic: dict | None = None) -> str:
     return TYPE_NAME.sub(lambda name: full(visible, name.group(), generic), written)
 
 
-def qualified(module: str, visible: dict, signature: dict) -> dict:
+def qualified(module: str, visible: dict, signature: dict, named: bool = False) -> dict:
     """A function's signature with every type name qualified. Its type parameters are written
     `$T`, which can't be the name of a type in a program."""
     generic = {name: f"${name}" for name, _ in signature["generics"]}
-    return {**signature, "module": module,
-            "parameters": [full(visible, each, generic) for each in signature["parameters"]],
-            "result": full(visible, signature["result"], generic),
-            "generics": {generic[name]: category for name, category in signature["generics"]}}
+    out = {**signature, "module": module, "result": full(visible, signature["result"], generic),
+           "parameters": [full(visible, each, generic) for each in signature["parameters"]],
+           "generics": {generic[name]: category for name, category in signature["generics"]}}
+    if not named:
+        out.pop("labels", None)
+    return out
 
 
 def usable(table: dict, path: str, other: str, declared: dict) -> bool:
@@ -204,8 +206,9 @@ class Stages(Run):
             interface, owner = each["declares"], split(each["owner"] or "")[0]
             if interface["name"] is None:
                 continue
-            distinct_op = (each["n"] and owner in types and interface["name"] in self.language.operators
-                           and all(len(old["parameters"]) != len(interface["parameters"])
+            arity = decls.operator_arity(self.language, owner, interface)
+            distinct_op = (each["n"] and arity is not None and owner in types
+                           and all(len(old["parameters"]) != arity
                                    for old in types[owner]["functions"].get(interface["name"], [])))
             if each["n"] and not distinct_op:
                 continue
@@ -213,56 +216,35 @@ class Stages(Run):
                 variables[interface["name"]] = {"access": each["access"], "type": interface["result"]}
                 continue
             if interface["kind"] == "TypeName":
-                props = {prop["name"]: {
-                    "name": f"{interface['name']}.{prop['name']}", "decl": interface["name"], "n": 0,
-                    "result": prop["type"], "access": prop["access"], "set_access": prop["set_access"],
-                    "setter": prop["setter"], "storage": True, "uninitialized": prop["uninitialized"],
-                    "generics": interface["generics"], "virtual": prop["virtual"] and prop["access"] != "private",
-                    "set_virtual": prop["virtual"] and prop["setter"] and prop["set_access"] != "private",
-                    "overrides": prop["overrides"], "abstract": False} for prop in interface["properties"]}
+                props = {p["name"]: {**p, "name": f"{interface['name']}.{p['name']}", "decl": interface["name"],
+                                     "n": 0, "generics": interface["generics"]} for p in interface["properties"]}
                 types[interface["name"]] = {
                     "access": each["access"], "functions": {}, "properties": props, "extends": interface.get("extends"),
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
-                    **{name: interface[name] for name in ("fields", "categories", "reference_counted", "feature",
-                                                          "generics")}}
+                    **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")}}
                 continue
             if interface["kind"] == "Property" and owner in types:
-                acc, set_acc = each["access"], interface.get("set_access", each["access"])
-                has_set, virt = bool(interface.get("setter")), bool(interface.get("virtual"))
-                inlined = bool(interface.get("inline"))
+                keys = ("result", "access", "set_access", "setter", "storage", "uninitialized", "generics", "virtual",
+                        "set_virtual", "inline", "overrides", "abstract")
                 types[owner]["properties"][interface["name"]] = {
-                    "name": each["label"], "decl": each["label"], "n": each["n"], "result": interface["result"],
-                    "access": acc, "set_access": set_acc, "setter": has_set, "storage": False, "uninitialized": False,
-                    "generics": interface["generics"], "virtual": virt and acc != "private" and not inlined,
-                    "set_virtual": virt and has_set and set_acc != "private" and not inlined,
-                    "inline": inlined, "overrides": bool(interface.get("overrides")),
-                    "abstract": not interface.get("body")}
+                    **{k: interface[k] for k in keys}, "name": each["label"], "decl": each["label"], "n": each["n"]}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
-                         **{name: interface[name] for name in ("parameters", "result", "object", "generics")}}
-            if "names" in interface:  # a function that the target supplies
-                signature["names"] = interface["names"]
-            if interface.get("labels"):
-                signature["labels"] = interface["labels"]
-            if interface.get("defaults"):
-                signature["defaults"] = interface["defaults"]
-            # What few functions are is left out of the others. A virtual function that only its type's
-            # members can use is called as it is. Nothing runs for an abstract one: it has no code, or it is
-            # the constructor of a type with no objects of its own.
-            code, inlined = interface.get("body") or "names" in interface, bool(interface.get("inline"))
-            flags = {"virtual": interface.get("virtual") and each["access"] != "private" and not inlined,
-                     "inline": inlined, "overrides": interface.get("overrides"),
-                     "abstract": types.get(owner, {}).get("abstract") if interface.get("constructor") else not code}
-            signature.update({name: True for name, value in flags.items() if value})
+                         **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
+                         **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides")
+                            if interface.get(k)},
+                         **({"names": interface["names"]} if "names" in interface else {}),
+                         **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
+                                                   else not (interface.get("body") or "names" in interface)) else {})}
             if not owner or interface.get("constructor"):
-                if owner and each["access"] == "exported":  # a constructor is exported as far as its type is
+                if owner and each["access"] == "exported":
                     signature["access"] = types.get(owner, {}).get("access", "")
                 functions.setdefault(interface["name"], []).append(signature)
             elif owner in types:
                 types[owner]["functions"].setdefault(interface["name"], []).append(signature)
         return {"functions": functions, "types": types, "variables": variables}
 
-    def names(self, path: str, name: str):
+    def names(self, path: str, name: str, named: bool = False):
         """The functions a name refers to in a module: the module's own functions of that name, or
         else the ones of the modules it imports, each with its package: the check says which of
         them the module can use. An empty answer is a value too, so declaring the name later
@@ -275,7 +257,7 @@ class Stages(Run):
         prelude = table["implicit"][table["owner"][path]]  # what a module imports by name comes before a prelude's
         found = [each for each in found if each[0] not in prelude] or found
         seen = yield [("types", other) for other, _ in found]
-        return [{**qualified(table["modules"][other], types, each),
+        return [{**qualified(table["modules"][other], types, each, named),
                  "package": table["packages"][table["owner"][other]]} for (other, each), types in zip(found, seen)]
 
     def types(self, path: str):
@@ -303,7 +285,7 @@ class Stages(Run):
                     found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
         return found
 
-    def shape(self, path: str, word: str):
+    def shape(self, path: str, word: str, named: bool = False):
         """One type's fields and member functions, with every type they name qualified. A generic
         type's type parameters are written `$T`, as a generic function's are."""
         own, visible, module, table = yield [("signatures", path), ("types", path), ("module", path), ("table",)]
@@ -313,7 +295,7 @@ class Stages(Run):
                          **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
                          "extends": full(visible, type["extends"], generic),
                          "implements": [full(visible, each, generic) for each in type["implements"]],
-                         "constructors": [{**qualified(module, visible, each), "package": package}
+                         "constructors": [{**qualified(module, visible, each, named), "package": package}
                                           for each in own["functions"].get(word, [])],
                          "generics": {generic[name]: category for name, category in type["generics"]},
                          "fields": {name: [full(visible, written, generic), access, uninitialized]
@@ -322,7 +304,7 @@ class Stages(Run):
                              **prop, "module": module, "result": full(visible, prop["result"], generic),
                              "generics": {generic[g]: c for g, c in prop["generics"]}}
                              for name, prop in type["properties"].items()},
-                         "functions": {name: [qualified(module, visible, each) for each in signatures]
+                         "functions": {name: [qualified(module, visible, each, named) for each in signatures]
                                        for name, signatures in type["functions"].items()}}
 
     # Checking and code generation
@@ -332,8 +314,9 @@ class Stages(Run):
         if declaration is None or module is None or not healthy:
             return None
         mentions, interface = declaration["mentions"], declaration["declares"]
+        named_arg = (True,) if mentions.get("Arguments") else ()
         answers = yield [("types", path), ("table",), ("variables", path),
-                         *(("names", path, mention) for mention in mentions["Function"])]
+                         *(("names", path, mention, *named_arg) for mention in mentions["Function"])]
         visible, table = answers[:2]
         functions = {mention: found for mention, found in zip(mentions["Function"], answers[3:]) if found}
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
@@ -351,7 +334,7 @@ class Stages(Run):
             prelude_asked = [each for each in mentions["Prelude"] if (other := table["names"].get(
                 each.rpartition(".")[0])) is not None and (other in allowed or (
                     own_prelude and table["owner"][other] == owner_index))]
-            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2])
+            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2], *named_arg)
                            for each in prelude_asked]
             for each, shape in zip(prelude_asked, found):
                 other = table["names"][each.rpartition(".")[0]]
@@ -361,7 +344,7 @@ class Stages(Run):
         while wanted:
             seen |= wanted
             asked = sorted(each for each in wanted if each.rpartition(".")[0] in table["names"])
-            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2])
+            found = yield [("shape", table["names"][each.rpartition(".")[0]], each.rpartition(".")[2], *named_arg)
                            for each in asked]
             shapes.update((each, shape) for each, shape in zip(asked, found) if shape)
             wanted = {each for shape in found if shape for each in members(shape)} - seen
@@ -407,8 +390,7 @@ class Stages(Run):
                 if code:  # an error without a code is reported by the declaration it is about
                     errors.append([first + (table[token] if table else token), code, message])
             name, again = declaration["declares"]["name"], None
-            arity = (len(declaration["declares"]["parameters"])
-                     if declaration["owner"] and name in self.language.operators else None)
+            arity = decls.operator_arity(self.language, declaration["owner"], declaration["declares"])
             slot = (declaration["label"], arity)
             if name is not None and (slot in seen or (declaration["n"] and arity is None)):
                 again = f"'{declaration['label']}' is already declared in {module}"

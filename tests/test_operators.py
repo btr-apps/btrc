@@ -214,19 +214,64 @@ class Operators(Case):
             "\t\tself.level = value - index;\n"
             "\t}\n"
             "}\n\n"
+            "class BoostMeter extends Meter {\n"
+            "\tpublic BoostMeter(i64 level) {\n"
+            "\t\tsuper(level);\n"
+            "\t}\n\n"
+            "\tpublic override i64 operator -(Metric other) {\n"
+            "\t\treturn ((-other) - (-self)) * 10;\n"
+            "\t}\n"
+            "}\n\n"
+            "class ReadBase {\n"
+            "\tpublic i64 x = 0;\n"
+            "\tpublic i64 operator [](i64 index) {\n"
+            "\t\treturn self.x + index;\n"
+            "\t}\n"
+            "}\n\n"
+            "class WriteChild extends ReadBase {\n"
+            "\tpublic void operator []=(i64 index, i64 value) {\n"
+            "\t\tself.x = value - index;\n"
+            "\t}\n"
+            "}\n\n"
+            "class Key<T : IEquatable> {\n"
+            "\tpublic T item;\n"
+            "\tpublic Key(T item) { self.item = item; }\n"
+            "\tpublic bool operator ==(Key<T> other) {\n"
+            "\t\treturn self.item == other.item;\n"
+            "\t}\n"
+            "}\n\n"
         )
         self.prints(
-            ["-4", "6", "12", "7", "20"],
+            ["-4", "6", "-5", "30", "12", "7", "20", "10", "9", "true", "99", "16", "21"],
             "Metric m = Meter(4);",
             "Metric n = Meter(10);",
             "Console.print(-m);",
             "Console.print(n - m);",
+            "Metric bm = BoostMeter(5);",
+            "Metric bm2 = BoostMeter(8);",
+            "Console.print(-bm);",
+            "Console.print(bm2 - bm);",
             "IScalable s = Meter(4);",
             "Console.print(s * 3);",
             "Console.print(s[3]);",
             "s[5] = 25;",
             "Console.print(s[0]);",
-            before=before)
+            "WriteChild wc = WriteChild();",
+            "wc[1] = 10;",
+            "Console.print(wc[1]);",
+            "Console.print(wc.x);",
+            "Console.print(Key<i64>(1) != Key<i64>(2));",
+            "Map<Key<i64>, i64> km = {Key<i64>(7): 99};",
+            "Console.print(km[Key<i64>(7)] || 0);",
+            "Vector<i64>? maybeVec = [15, 20];",
+            "if (maybeVec != null) {",
+            "\tmaybeVec[0] += 1;",
+            "\ti32 idx = 1;",
+            "\tmaybeVec[idx]++;",
+            "\tConsole.print(maybeVec[0]);",
+            "\tConsole.print(maybeVec[1]);",
+            "}",
+            before=before, corpus="Gallery")
 
     def test_operator_misuses_report_real_names(self):
         box = "class Box {\n\tpublic i64 v;\n\tpublic Box(i64 v) {\n\t\tself.v = v;\n\t}\n}\n\n"
@@ -289,7 +334,27 @@ class Operators(Case):
                 ("Program.btrc:7:4: error E0108: '+=' reads this more than once, so it must be a variable or a field "
                  "of one",
                  "i64 pick() {\n\treturn 0;\n}\n\n",
-                 "Vector<i64> xs = [1, 2];\n\txs[pick()] += 1;", "Gallery")):
+                 "Vector<i64> xs = [1, 2];\n\txs[pick()] += 1;", "Gallery"),
+                ("Program.btrc:2:20: error E0101: 'operator +' is for an object member of a type",
+                 "class A {\n\tpublic static i64 operator +(i64 a) {\n\t\treturn a;\n\t}\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:2:11: error E0103: 'operator +' can't have type parameters of its own",
+                 "class A {\n\tpublic T operator +<T>(T a) {\n\t\treturn a;\n\t}\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:2:11: error E0106: no '==' takes (T, T)",
+                 "bool eq<T : IComparable>(T a, T b) {\n\treturn a == b;\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:47:17: error E0119: this may have no value: check it with `!= null` first",
+                 GAIN, "Gain? a = null;\n\tConsole.print((a + Gain(2.0)).db);", "Hello"),
+                ("Program.btrc:48:21: error E0119: this may have no value: check it with `!= null` first",
+                 GAIN, "Gain a = Gain(1.0);\n\tGain? b = null;\n\tConsole.print((a + b).db);", "Hello"),
+                ("Program.btrc:4:19: error E0119: this may have no value: check it with `!= null` first",
+                 "", "Vector<i64> xs = [1, 2];\n\ti64? idx = null;\n\tConsole.print(xs[idx]);", "Gallery"),
+                ("Program.btrc:4:10: error E0119: this may have no value: check it with `!= null` first",
+                 "", "Vector<i64> xs = [1, 2];\n\ti64? v = null;\n\txs[0] = v;", "Gallery"),
+                ("Program.btrc:3:9: error E0108: '+=' reads this more than once, so it must be a variable or a field "
+                 "of one",
+                 "", "Vector<Vector<i64>> grid = [[1, 2]];\n\tgrid[0][0] += 1;", "Gallery")):
             with self.subTest(expected):
                 self.reports(expected, line, before=before, corpus=corpus)
 

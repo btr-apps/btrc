@@ -96,19 +96,20 @@ class Writer:
             self.includes.update(emit.includes)
             if core.values is None:  # the type's own code uses this member
                 self.uses.add(core.use)
-            if (core.feature.default_value and "defaultCleanup" in emit.named
-                    and any(s.name == "value" for s in template.slots)):
+            if feature.default_value and "cleanup" in emit.named and any(
+                    s.name in {p.name for p in feature.parameters if p.takes == "value"} for s in template.slots):
                 self.statements.append(([], []))
-                filled = {s.name: self.slot(core, s)[0] for s in template.slots}
+                filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
                 before, after = self.statements.pop()
-                chosen = emit.named["defaultCleanup"] if before or after else template
-                return chosen.fill(lambda s: s.separator.join(before) if s.name == "before"
-                                   else s.separator.join(after) if s.name == "cleanup"
-                                   else filled[s.name] if s.name in filled else self.slot(core, s)[0])
+                chosen = emit.named["cleanup"] if before or after else template
+                return chosen.fill(lambda s: s.separator.join(before if s.name == "before" else after)
+                                   if s.name in ("before", "cleanup")
+                                   else filled.get((s.name, s.named), "") if (s.name, s.named) in filled
+                                   else self.slot(core, s)[0])
             return template.fill(lambda slot: self.slot(core, slot)[0])
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
-        inner = core.values[[parameter.name for parameter in feature.parameters].index(main.slots[0].name)]
+        inner = core.values[feature.by_name[main.slots[0].name]]
         return self.named(inner, name) if isinstance(inner, Core) else ""
 
     def emit(self, core: Core) -> tuple[str, int, str]:
@@ -124,7 +125,7 @@ class Writer:
             made.types = {name.lstrip("$"): core.resolve(name)[1] for name in function["generics"]}
             core, made.type = made, core.type
         emit = self.target.emit(core, self.types)
-        template, cleanup = emit.template, emit.named.get("cleanup")
+        template, cleanup = emit.template, None if core.feature.default_value else emit.named.get("cleanup")
         self.includes.update(emit.includes)
         for name, needed in emit.needs:
             self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = None
@@ -147,12 +148,12 @@ class Writer:
             return self.helper(slot.named), 0, ""
         if slot.name in feature.generics or "<" in slot.name:
             return self.type(core.resolve(slot.name)[1], slot.named), 0, ""
-        names = [parameter.name for parameter in feature.parameters]
-        if slot.name not in names:  # {cleanup}
+        index = feature.by_name.get(slot.name)
+        if index is None:  # {cleanup}
             lines = self.cleanup(*self.loops[-1 if feature.annotation("leaves") is not None else 0])
             self.released = bool(lines)
             return slot.separator.join(lines), 0, ""
-        parameter, value = feature.parameters[names.index(slot.name)], core.values[names.index(slot.name)]
+        parameter, value = feature.parameters[index], core.values[index]
         if not isinstance(value, list):
             if slot.named and isinstance(value, Core):
                 return self.named(value, slot.named), 0, ""
@@ -212,7 +213,8 @@ class Writer:
                 self.entries.setdefault(use, []).append(core)
             elif not (own_fn and (parameter.has("defaultValue") or decl != value["name"])):
                 self.uses.add(use)
-            return self.target.symbol(value["module"], value["name"], types, value["n"], value.get("suffix", "")), 0, ""
+            return self.target.symbol(value["module"], value["name"], types, value["n"],
+                                      bool(value.get("write"))), 0, ""
         if parameter.takes == "Field":  # a field with a reserved name has the separator after it
             return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
         if parameter.takes == "String":
@@ -248,8 +250,7 @@ class Writer:
         the two the same way. An object as a type that it inherits from is that object too."""
         feature, template = core.feature, self.target.emit(core, self.types).template
         if feature.cast or (template.passthrough and template.slots[0].name not in feature.generics):
-            names = [parameter.name for parameter in feature.parameters]
-            inner = core.values[0 if feature.cast else names.index(template.slots[0].name)]
+            inner = core.values[0 if feature.cast else feature.by_name[template.slots[0].name]]
             return self.source(inner) if isinstance(inner, Core) else core
         return core
 

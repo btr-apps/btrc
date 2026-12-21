@@ -323,16 +323,19 @@ class Parser:
                 self.position += 1
                 return [PARAMETER, passed[0], token - self.base]
             state = self.grammar.prefix["Arguments"]
-            if self.tokens.kinds[token] == NAME and state.parameters and not self.parameters:
-                follow = state.parameters[0][1].literals
-                if token + 1 < len(self.tokens.kinds) and self.tokens.text(token + 1) in follow:
-                    here, taken = self.position, self.taken
-                    try:
-                        children: list = []
-                        pattern = self.match(state, children)
-                        return [NODE, pattern, here - self.base, here - self.base, children]
-                    except ParseError:
-                        self.position, self.taken = here, taken
+            starts_named = (bool(state.literals) and self.word() in state.literals) or (
+                self.tokens.kinds[token] == NAME and bool(state.parameters)
+                and (not self.parameters or self.word() not in self.parameters)
+                and token + 1 < len(self.tokens.kinds)
+                and self.tokens.text(token + 1) in state.parameters[0][1].literals)
+            if starts_named:
+                here, taken = self.position, self.taken
+                try:
+                    children: list = []
+                    pattern = self.match(state, children)
+                    return [NODE, pattern, here - self.base, here - self.base, children]
+                except ParseError:
+                    self.position, self.taken = here, taken
             return self.node(VALUE, 0)
         if wanted[0] == FUNCTION_NAME:
             state = self.grammar.prefix["Function"]

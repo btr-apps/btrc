@@ -294,12 +294,16 @@ def constant(core: Core) -> bool:
     return all(isinstance(value, Word) or (isinstance(value, Core) and constant(value)) for value in core.values)
 
 
-def repeatable(core: Core) -> bool:
+def repeatable(core: Core, root: bool = True) -> bool:
     """Whether evaluating an expression twice is the same as evaluating it once: a variable, a
-    field of one, or an indexed element with repeatable or constant operands."""
-    values = zip(core.feature.parameters, core.values)
-    return core.feature.annotation("assignable") is not None and all(
-        repeatable(value) or constant(value) for parameter, value in values if parameter.takes == "value")
+    field of one, or a root property/index whose operands are repeatable or constant."""
+    if core.feature.annotation("implicit") is not None:
+        return repeatable(core.values[0], False)
+    if core.feature.annotation("assignable") is None or (not root and any(
+            p.takes in ("Function", "Property") and not p.has("declares") for p in core.feature.parameters)):
+        return False
+    return all(repeatable(value, False) or constant(value)
+               for parameter, value in zip(core.feature.parameters, core.values) if parameter.takes == "value")
 
 
 def located(error: CheckError) -> list:

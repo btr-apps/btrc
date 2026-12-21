@@ -127,47 +127,41 @@ def resolve(language, feature: Feature, split, a) -> None:
                             f"of its body")
     feature.error = error.texts() if error and shorthand else None  # an overload that is an error to use
     parse_pattern(feature, syntax, names, where)
-    contextual = feature.annotation("contextual")
-    if contextual is not None:
+    if (contextual := feature.annotation("contextual")) is not None:
         texts, literals = contextual.texts(), set(part_literals(feature.parts))
         if len(texts) != len(contextual.values) or any(not t.isidentifier() or t not in literals for t in texts):
             raise LanguageError(f"{where}: @contextual names identifier literals from the feature's pattern")
         feature.contextual = frozenset(texts)
-    prop = feature.annotation("property")
-    if prop is not None:
+    if (prop := feature.annotation("property")) is not None:
         if "Property" not in declares:
             raise LanguageError(f"{where}: @property goes on a feature that declares a `Property`")
-        words = prop.words()
-        feature.property_storage, feature.property_private_set = "storage" in words, "privateSet" in words
-    for parameter in feature.parameters:
-        if parameter.has("property") and ("Property" not in declares or (
-                parameter.takes == "Number" and not parameter.has("virtual"))):
-            raise LanguageError(f"{where}: @property on a parameter goes on a `Property`-declaring feature's "
-                                f"`Variable` or `@virtual` `Number`")
-    if feature.annotation("namedArgument") is not None and (
-            not feature.named_argument or [p.takes for p in feature.parameters] != ["Name", "value"]):
+        feature.property_storage, feature.property_private_set = "storage" in prop.words(), "privateSet" in prop.words()
+    if any(p.has("property") and ("Property" not in declares or (p.takes == "Number" and not p.has("virtual")))
+           for p in feature.parameters):
+        raise LanguageError(f"{where}: @property on a parameter goes on a `Property`-declaring feature's "
+                            f"`Variable` or `@virtual` `Number`")
+    takes = [p.takes for p in feature.parameters]
+    if feature.annotation("namedArgument") is not None and (not feature.named_argument or takes != ["Name", "value"]):
         raise LanguageError(f"{where}: a @namedArgument feature is `Arguments name<T>(Name name, T value)`")
-    if default_arg is not None:
-        if (feature.kind != VALUE or [p.takes for p in feature.parameters] != ["Function", "Number"]
-                or feature.parameters[0].of != feature.result):
-            raise LanguageError(f"{where}: a @defaultArgument feature is `T name<T>(Function<T> owner, Number index)`")
-        feature.default_argument = True
-    if feature.annotation("defaultValue") is not None:
-        if "Variable" not in declares or not any(p.takes == "value" for p in feature.parameters):
-            raise LanguageError(f"{where}: @defaultValue goes on a feature that declares a `Variable` with a value")
-        feature.default_value = True
-    for parameter in feature.parameters:
-        if parameter.has("defaultValue") and not feature.default_value:
-            raise LanguageError(f"{where}: @defaultValue on a parameter goes on a @defaultValue feature")
+    feature.default_argument = default_arg is not None
+    if feature.default_argument and (feature.kind != VALUE or takes != ["Function", "Number"]
+                                     or feature.parameters[0].of != feature.result):
+        raise LanguageError(f"{where}: a @defaultArgument feature is `T name<T>(Function<T> owner, Number index)`")
+    feature.default_value = feature.annotation("defaultValue") is not None
+    if feature.default_value and ("Variable" not in declares or "value" not in takes):
+        raise LanguageError(f"{where}: @defaultValue goes on a feature that declares a `Variable` with a value")
+    if any(p.has("defaultValue") for p in feature.parameters) and not feature.default_value:
+        raise LanguageError(f"{where}: @defaultValue on a parameter goes on a @defaultValue feature")
     feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
     feature.setter_for = str(setter.values[0]) if setter else None
     if setter and feature.kind != VALUE:
         raise LanguageError(f"{where}: a @setter feature is an expression")
-    feature.unwritten = [index for index, parameter in enumerate(feature.parameters)
-                         if parameter.has("self") or parameter.has("virtual") or parameter.has("count")
-                         or parameter.has("given") or parameter.has("overload") or parameter.has("defaultValue")
-                         or (parameter.has("property") and parameter.takes == "Variable")
-                         or (parameter.has("extended") and not parameter.has("memberOf"))]
+    feature.unwritten = [index for index, p in enumerate(feature.parameters)
+                         if any(p.has(a) for a in ("self", "virtual", "count", "given", "overload", "defaultValue"))
+                         or (p.has("property") and p.takes == "Variable")
+                         or (p.has("extended") and not p.has("memberOf"))]
+    feature.callee = next((i for i, p in enumerate(feature.parameters) if p.takes == "Function"
+                           and i not in feature.unwritten and not (p.has("declares") or p.has("memberOf"))), None)
     feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), table is not None
     feature.inherits = any(parameter.has("extended") and not parameter.has("memberOf")
                            for parameter in feature.parameters)

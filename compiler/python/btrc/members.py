@@ -1,7 +1,7 @@
-"""Member, operator and setter resolution inside the type checker.
+"""Member, argument, name, assignable, operator and setter resolution inside the type checker.
 
-Looks up fields, methods and operators on an object's type (handling inheritance upcasts and
-generic class arguments), and redirects assignments on @assignable nodes to their @setter feature.
+Resolves fields, methods, properties, operators, named/default arguments, assignable targets,
+declaration bindings, and @setter redirections on an object's type.
 """
 
 from __future__ import annotations
@@ -96,44 +96,40 @@ class Members(Inference):
             for wanted, each in zip(expected, value):
                 self.expect(core, wanted, each, deferred)
             return
-        ordered: list = [None] * len(expected)
-        seen_named, pos = False, 0
+        ordered, seen_named, pos = [None] * len(expected), False, 0
         for each in value:
             if each.feature.named_argument:
-                seen_named = True
-                label_word, expr = each.values
+                seen_named, (label_word, expr) = True, each.values
                 if label_word.text not in labels:
                     raise CheckError(label_word, "E0103", f"'{function['name']}' has no parameter '{label_word.text}'")
                 slot = labels.index(label_word.text)
                 if ordered[slot] is not None:
                     raise CheckError(label_word, "E0103", f"argument for '{label_word.text}' is already given")
                 ordered[slot] = expr
+            elif seen_named:
+                raise CheckError(each.word, "E0103", "positional argument can't follow a named argument")
+            elif pos >= len(expected):
+                raise CheckError(core.word, "E0103", f"'{function['name']}' takes at most {len(expected)} "
+                                                     f"argument{'s' * (len(expected) != 1)}, not {len(value)}")
             else:
-                if seen_named:
-                    raise CheckError(each.word, "E0103", "positional argument can't follow a named argument")
-                if pos >= len(expected):
-                    raise CheckError(core.word, "E0103", f"'{function['name']}' takes at most {len(expected)} "
-                                                         f"argument{'s' * (len(expected) != 1)}, not {len(value)}")
                 ordered[pos], pos = each, pos + 1
-        for slot, (wanted, each) in enumerate(zip(expected, ordered)):
+        for wanted, each in zip(expected, ordered):
             if each is not None:
                 self.expect(core, wanted, each, deferred)
         for slot, wanted in enumerate(expected):
             if ordered[slot] is not None:
                 continue
             if slot not in defaults:
-                if not named and defaults:
-                    least = len(expected) - len(defaults)
-                    raise CheckError(core.word, "E0103", f"'{function['name']}' takes at least {least} argument"
-                                                         f"{'s' * (least != 1)}, not {len(value)}")
-                raise CheckError(core.word, "E0103", f"'{function['name']}' needs an argument for '{labels[slot]}'")
+                least = len(expected) - len(defaults)
+                msg = (f"'{function['name']}' takes at least {least} argument{'s' * (least != 1)}, not {len(value)}"
+                       if not named and defaults else f"'{function['name']}' needs an argument for '{labels[slot]}'")
+                raise CheckError(core.word, "E0103", msg)
             arg = Core(self.language.default_argument,
                        [function, Word(str(slot), core.word.token, core.word.expansion)], core.word)
             arg.generics = {**arg.feature.generics, **function.get("generics", {})}
-            arg.types = core.types
             known, resolved = core.resolve(wanted)
             if known:
-                arg.type = resolved
+                arg.type, arg.types[arg.feature.result] = resolved, resolved
             else:
                 arg.pending = resolved
                 deferred.append((wanted, arg))
@@ -142,15 +138,16 @@ class Members(Inference):
             core.values[index] = ordered
 
     def operator_member(self, recv_type: UserType, name: str, arity: int, word: Word) -> tuple | None:
-        """Looks up a program-declared operator member by name and arity, returning None if absent."""
+        """Looks up a program-declared instance operator member by name and arity, or None if absent."""
         try:
-            return self.table.member(recv_type, Word(name, word.token, word.expansion), False, False, arity)
+            declaring, fn = self.table.member(recv_type, Word(name, word.token, word.expansion), False, False, arity)
+            return (declaring, fn) if fn["object"] and len(fn["generics"]) == len(declaring.shape["generics"]) else None
         except CheckError as error:
             if error.code == "E0101":
                 return None
             raise
 
-    def operator_call(self, pattern: int, first: Feature, given: list, word: Word) -> Core | None:
+    def operator_call(self, pattern: int, first: Feature, given: list, word: Word, commit: bool = True) -> Core | None:
         """Resolves a program-declared operator overload on the receiver's type (or an abstract
         type parameter carrying the operator's protocol category)."""
         op_name, arity, category, fixed = self.language.pattern_operators[pattern]
@@ -162,44 +159,46 @@ class Members(Inference):
                 return None
             made = Core(first, list(given), word)
             made.type = fixed or recv.name
+            made.types = {p.kind: v.type for p, v in zip(first.parameters, given)
+                          if p.kind in first.generics and isinstance(v, Core) and v.type}
+            if first.result in first.generics:
+                made.types.setdefault(first.result, made.type)
             return made
         found = self.operator_member(recv, op_name, arity, word) if isinstance(recv, UserType) else None
         if not found:
             return None
-        if first.annotation("assignable") is not None:
-            return self.finish_operator(first, [given[0], *given[1:], found[1]], found[0], found[1], given[1:], word)
-        return self.finish_operator(self.language.method_call, [given[0], found[1], [], list(given[1:])],
-                                    found[0], found[1], given[1:], word)
+        target, vals = ((first, [given[0], *given[1:], found[1]]) if first.annotation("assignable") is not None
+                        else (self.language.method_call, [given[0], found[1], [], list(given[1:])]))
+        return self.finish_operator(target, vals, found[0], found[1], given[1:], word, commit)
 
-    def setter_call(self, first: Feature, given: list, word: Word) -> Core:
+    def setter_call(self, first: Feature, given: list, word: Word, commit: bool = True) -> Core:
         """Redirects assignment to an @assignable node whose feature has a @setter."""
-        left = given[0]
-        setter = self.language.setters[left.feature.name]
-        recv, recv_type = left.values[0], self.types[left.values[0].type]
+        left, recv, setter = given[0], given[0].values[0], self.language.setters[given[0].feature.name]
+        while isinstance(recv, Core) and recv.feature.cast:
+            recv = recv.values[0]
+        recv_type = self.types[recv.type]
         if setter.name not in self.language.setter_operators:
             prop_name = left.values[1]["name"].rpartition(".")[2]
             declaring, fn = self.table.member(recv_type, Word(prop_name, word.token, word.expansion),
                                               False, False, prop=True, write=True)
-            return self.finish_operator(setter, [recv, fn, given[1]], declaring, fn, [given[1]], word)
+            return self.finish_operator(setter, [recv, fn, given[1]], declaring, fn, [given[1]], word, commit)
         op_name, arity, _ = self.language.setter_operators[setter.name]
         found = self.operator_member(recv_type, op_name, arity, word) if isinstance(recv_type, UserType) else None
         if not found:
             raise CheckError(word, "E0108", f"'{left.feature.label}' can't be assigned")
         extra = [left.values[index] for index in left.feature.order[1:]] + [given[1]]
-        return self.finish_operator(setter, [recv, *extra, found[1]], found[0], found[1], extra, word)
+        return self.finish_operator(setter, [recv, *extra, found[1]], found[0], found[1], extra, word, commit)
 
     def finish_operator(self, feature: Feature, values: list, declaring: UserType, fn: dict, args: list,
-                        word: Word) -> Core:
+                        word: Word, commit: bool = True) -> Core:
         """Type-checks arguments and receiver upcast for a resolved operator or setter call."""
         core, deferred = Core(feature, values, word), []
-        core.generics = {**feature.generics, **fn.get("generics", {})}
-        core.types.update(declaring.arguments)
+        core.generics, core.types = {**feature.generics, **fn.get("generics", {})}, dict(declaring.arguments)
         if feature.parameters[0].kind in feature.generics:
             core.types[feature.parameters[0].kind] = declaring.name
         if values[0].type != declaring.name:
-            conversion = self.conversion(values[0].type, declaring.name, values[0].word)
-            if conversion is not None:
-                core.converted += ((values[0], conversion),)
+            if (conv := self.conversion(values[0].type, declaring.name, values[0].word)) is not None:
+                core.converted += ((values[0], conv),)
         for each in [*fn["parameters"], fn["result"]]:
             self.known(core, each, word)
         self.bind(core, feature.result, fn["result"], word)
@@ -207,7 +206,53 @@ class Members(Inference):
             self.expect(core, wanted, each, deferred)
         known, result = core.resolve(feature.result)
         core.type, core.pending = (result, None) if known else (None, result)
-        core.category = None if known else self.category(core, result)
+        core.category, core.deferred = None if known else self.category(core, result), deferred
         self.compatible(core, deferred)
-        core.deferred = deferred
-        return self.commit(core)
+        return self.commit(core) if commit else core
+
+    def bind_self(self, core: Core) -> None:
+        """Declares or binds unwritten @self parameters on a member feature."""
+        feature = core.feature
+        for index in () if feature.property_storage else feature.unwritten:
+            if not (parameter := feature.parameters[index]).has("self"):
+                continue
+            if ("Function" in feature.declares or "Property" in feature.declares
+                    or any(each.has("body") for each in feature.parameters)):
+                exp = next((core.values[i].expansion for i, p in enumerate(feature.parameters)
+                            if p.has("declares") and isinstance(core.values[i], Word)), core.word.expansion)
+                self.object = self.table.declare(Word(parameter.name, core.word.token, exp),
+                                                 core.types[parameter.kind], True)
+            elif self.object is None:
+                raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called on an object")
+            core.values[index] = self.object
+
+    def declare_item(self, core: Core, index: int, parameter: Parameter, value: Word, constructor: bool) -> None:
+        """Declares a property, function, type, or variable (and default parameter metadata) in commit()."""
+        feature, types, type = core.feature, self.types, core.resolve(parameter.of)[1]
+        if type is not None and parameter.takes in ("Variable", "Field", "Property") and types[type].void:
+            raise CheckError(value, "E0103", f"'{value.text}' can't be {types[type].word}, which has no values")
+        if parameter.takes == "Property" and feature.property_storage:
+            core.values[index] = {"module": self.table.module, "name": f"{self.table.own['name']}.{value.text}",
+                                  "decl": self.table.own["name"], "n": 0, "types": self.table.own["types"],
+                                  "token": value.token}
+        elif parameter.takes in ("Function", "Property"):
+            self.declared, core.values[index] = value, self.table.own
+            self.result = None if constructor or type is None or types[type].void else type
+            if constructor and value.text != types[type].word:
+                raise CheckError(value, "E0101", f"the constructor of '{types[type].word}' is named "
+                                                 f"'{types[type].word}'")
+        elif parameter.takes == "TypeName" and not any(each.takes == "OfType" for each in feature.parameters):
+            given = [self.table.type_names[name] for name, _ in self.table.own["generics"]]
+            self.owner = core.types[parameter.of] = f"{self.table.module}.{value.text}" + (
+                f"<{','.join(given)}>" if given else "")
+        elif parameter.takes == "Variable":
+            made = core.values[index] = self.table.declare(value, type, not self.in_body)
+            made.constant = parameter.has("constant")
+            if feature.kind == self.language.top:
+                made.module = self.table.module
+            elif not self.in_body:
+                for i, p in enumerate(feature.parameters) if feature.default_value else ():
+                    if p.has("defaultValue"):
+                        core.values[i] = (self.table.own if p.takes == "Function"
+                                          else Word(str(self.param_index), value.token, value.expansion))
+                self.param_index += 1

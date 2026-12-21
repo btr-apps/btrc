@@ -334,6 +334,10 @@ class Inference:
         """Infers the deferred types that depend on this overload's type parameters, now that those
         have types. What depends on the overload's own result type stays deferred until the
         overload's context gives that type."""
+        if len(core.generics) > len(core.feature.generics):
+            for arg in (v for r in (core.values or ()) if isinstance(r, list) for v in r
+                        if isinstance(v, Core) and v.feature.default_argument):
+                arg.types.update((n, core.resolve(n)[1]) for n in arg.values[0].get("generics", {}) if n in core.types)
         deferred, core.deferred = core.deferred, []
         for wanted, value in deferred:
             known, type = core.resolve(wanted)
@@ -363,11 +367,10 @@ class Inference:
 
     def infer(self, value: Core, type: str) -> None:
         """Gives a deferred expression the type its context expects."""
-        if not value.feature.default_argument:
-            try:
-                self.bind(value, value.feature.result, type, value.word)
-            except CheckError:
-                raise self.unexpected(value, type) from None
+        try:
+            self.bind(value, value.feature.result, type, value.word)
+        except CheckError:
+            raise self.unexpected(value, type) from None
         value.type, value.pending = type, None
         self.propagate(value)
         if value.feature.body is not None:

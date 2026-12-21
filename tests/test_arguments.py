@@ -46,16 +46,37 @@ class Arguments(Case):
             "string formatLabel(string tag = f\"v{i64(1) + 1}\") {\n"
             "\treturn tag;\n"
             "}\n\n"
-            "class Player {\n"
+            "interface IPlay {\n"
+            "\ti64 play(i64 speed = 1, i64 volume = 10);\n"
+            "}\n\n"
+            "abstract class BasePlayer {\n"
             "\tpublic i64 gain;\n\n"
-            "\tpublic Player(i64 gain = 5) {\n"
+            "\tpublic BasePlayer(i64 gain = 5) {\n"
             "\t\tself.gain = gain;\n"
             "\t}\n\n"
-            "\tpublic i64 play(i64 speed = 1, i64 volume = 10) {\n"
+            "\tpublic abstract i64 boost(i64 amount = 2);\n\n"
+            "\tpublic i64 basePlay(i64 speed = 1, i64 volume = 10) {\n"
             "\t\treturn self.gain * speed + volume;\n"
+            "\t}\n"
+            "}\n\n"
+            "class Player extends BasePlayer implements IPlay {\n"
+            "\tpublic Player(i64 gain = 5) {\n"
+            "\t\tsuper(gain = gain);\n"
+            "\t}\n\n"
+            "\tpublic override i64 boost(i64 amount) {\n"
+            "\t\treturn self.gain + amount;\n"
+            "\t}\n\n"
+            "\tpublic i64 play(i64 speed = 1, i64 volume = 10) {\n"
+            "\t\treturn super.basePlay(volume = volume, speed = speed);\n"
             "\t}\n\n"
             "\tpublic static i64 mix(i64 a, i64 b = 2) {\n"
             "\t\treturn a * 100 + b;\n"
+            "\t}\n"
+            "}\n\n"
+            "class DefaultChild extends BasePlayer {\n"
+            "\tpublic DefaultChild() {}\n"
+            "\tpublic override i64 boost(i64 amount) {\n"
+            "\t\treturn self.gain * amount;\n"
             "\t}\n"
             "}\n\n"
             "Player? maybePlayer(bool present) {\n"
@@ -63,8 +84,8 @@ class Arguments(Case):
             "}\n\n"
         )
         self.prints(
-            ["100", "150", "120", "10", "50", "12", "7", "9", "-10", "11", "-11", "v2",
-             "15", "20", "35", "23", "-1", "402", "409", "0", "0"],
+            ["100", "150", "120", "10", "50", "12", "7", "9", "50", "-50", "-10", "11", "-11", "v2",
+             "15", "20", "35", "15", "7", "10", "23", "23", "-1", "402", "409", "0", "0", "0"],
             "Console.print(clampLevel(150));",
             "Console.print(clampLevel(150, high = 200));",
             "Console.print(clampLevel(high = 120, value = 150));",
@@ -74,20 +95,33 @@ class Arguments(Case):
             "i64 r1 = withFallback(7);",
             "Console.print(r1);",
             "Console.print(withFallback(i64(7), extra = 9));",
+            "Console.print(withFallback(Note(50)).value);",
             "Console.print(useNote());",
             "Console.print(formatLabel());",
             "Player p = Player();",
             "Console.print(p.play());",
             "Console.print(p.play(volume = 15));",
             "Console.print(p.play(volume = 20, speed = 3));",
+            "IPlay ip = p;",
+            "Console.print(ip.play());",
+            "BasePlayer bp = p;",
+            "Console.print(bp.boost());",
+            "BasePlayer dc = DefaultChild();",
+            "Console.print(dc.boost());",
+            "Player? mp = maybePlayer(true);",
+            "if (mp != null) {",
+            "\tConsole.print(mp.play(volume = 20));",
+            "}",
             "Console.print(maybePlayer(true)?.play(volume = 20) || -1);",
             "Console.print(maybePlayer(false)?.play(volume = 20) || -1);",
             "Console.print(Player.mix(4));",
             "Console.print(Player.mix(b = 9, a = 4));",
             "Vector<i64> v1 = Vector<i64>();",
             "Vector<i64> v2 = Vector<i64>(capacity = 16);",
+            "Map<string, i64> m1 = Map<string, i64>();",
             "Console.print(v1.length);",
             "Console.print(v2.length);",
+            "Console.print(m1.length);",
             before=before, corpus="Gallery")
 
     def test_editing_a_default_expression_does_not_recompile_callers(self):
@@ -109,6 +143,29 @@ class Arguments(Case):
         self.assertEqual(workspace.c("Hello.Program"), caller_c_before)
         self.assertNotIn("check Hello.Program.main", second.ran())
         self.assertNotIn("compile Hello.Program", second.ran())
+
+    def test_renaming_a_parameter_rechecks_named_callers_only(self):
+        workspace = self.workspace("Hello")
+        lib = "public i64 pick(i64 value = 0) {\n\treturn value;\n}\n"
+        workspace.write("Lib.btrc", lib)
+        workspace.write("Pos.btrc", "import Hello.Lib;\n\npublic i64 pos() {\n\treturn pick(5);\n}\n")
+        workspace.main("Console.print(pick(value = 7));", before="import Hello.Lib;\nimport Hello.Pos;\n\n")
+        first = workspace.build()
+        self.assertEqual(first.diagnostics, [])
+
+        workspace.write("Lib.btrc", "public i64 pick(i64 amount = 0) {\n\treturn amount;\n}\n")
+        second = workspace.build()
+        self.assertEqual(second.diagnostics, ["Program.btrc:5:21: error E0103: 'pick' has no parameter 'value'"])
+        self.assertIn("check Hello.Program.main", second.ran())
+        self.assertNotIn("check Hello.Pos.pos", second.ran())
+
+    def test_native_declaration_cannot_have_default_values(self):
+        workspace = self.workspace("Hello")
+        workspace.write("package.btrd", "@native\npackage Hello;\n")
+        workspace.main("Console.print(true);", before="@native i64 f(i64 x = 5);\n\n")
+        result = workspace.build()
+        self.assertEqual(result.diagnostics,
+                         ["Program.btrc:1:13: error E0103: 'f' can't declare default values with '@native'"])
 
     def test_named_and_default_argument_misuses_are_reported(self):
         fn = "i64 clamp(i64 value, i64 low = 0, i64 high = 100) {\n\treturn value + low + high;\n}\n\n"
@@ -137,8 +194,10 @@ class Arguments(Case):
                  fn, "Console.print(clamp());"),
                 ("Program.btrc:6:16: error E0103: 'clamp' takes at most 3 arguments, not 4",
                  fn, "Console.print(clamp(1, 2, 3, 4));"),
-                ("Program.btrc:2:16: error E0106: no 'i32' takes (a value)",
-                 "", "Console.print(i32(x = 5));")):
+                ("Program.btrc:2:20: error E0103: named arguments are only for function calls",
+                 "", "Console.print(i32(x = 5));"),
+                ("Program.btrc:7:30: error E0119: this may have no value: check it with `!= null` first",
+                 fn, "i64? opt = null;\n\tConsole.print(clamp(value = opt));")):
             with self.subTest(expected):
                 self.reports(expected, line, before=before)
 

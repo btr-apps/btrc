@@ -89,6 +89,7 @@ class Language:
         self.target = None
         self.flattens: frozenset[str] = frozenset()  # the generic types that have @flattens
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
+        self.pattern_named: set[int] = set()  # patterns that use or expand to @namedArgument
         self.setters: dict[str, Feature] = {}  # @assignable core feature name -> its @setter feature
         self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature
         self.operator_categories: dict[str, str] = {}  # operator name -> category added to types declaring it
@@ -236,13 +237,11 @@ def load(directory: Path) -> Language:
     declared = [(feature, category) for feature in language.features for parameter in feature.parameters
                 if parameter.kind == "TypeName" and parameter.has("declares") for category in (
                     feature.generics.get(parameter.of), *feature.categories)]
-    language.categories |= {category for _, category in declared} | {
-        str(feature.annotation("overload").named["category"]) for feature in language.features
-        if feature.annotation("overload") and "category" in feature.annotation("overload").named}
-    language.counted = {category for feature, category in declared if feature.annotation("referenceCounted")} | {
-        category for type in language.generic.values() if type.counted for category in type.categories} | {
-        str(feature.annotation("overload").named["category"]) for feature in language.features
-        if feature.annotation("overload") and "category" in feature.annotation("overload").named}
+    op_cats = {str(f.annotation("overload").named["category"]) for f in language.features
+               if f.annotation("overload") and "category" in f.annotation("overload").named}
+    language.categories |= {category for _, category in declared} | op_cats
+    language.counted = ({c for f, c in declared if f.annotation("referenceCounted")} | op_cats
+                        | {c for t in language.generic.values() if t.counted for c in t.categories})
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
         resolve(language, feature, split, a)
@@ -292,25 +291,20 @@ def load(directory: Path) -> Language:
         raise LanguageError(f"{temporary[-1].where}: '{temporary[-1].name}': a language has one @temporary feature, "
                             f"and an @assignable feature that reads a variable")
     language.temporary, language.reads = (temporary[0], reads[0]) if temporary else (None, None)
-    sequence = [feature for feature in language.features if feature.annotation("sequence") is not None]
-    if len(sequence) > 1:
-        raise LanguageError(f"{sequence[-1].where}: '{sequence[-1].name}': a language has one @sequence feature")
-    language.sequence = sequence[0] if sequence else None
-    named_args = [feature for feature in language.features if feature.named_argument]
-    if len(named_args) > 1:
-        raise LanguageError(f"{named_args[-1].where}: '{named_args[-1].name}': a language has one @namedArgument "
-                            f"feature")
-    language.named_argument = named_args[0] if named_args else None
-    default_args = [feature for feature in language.features if feature.default_argument]
-    if len(default_args) > 1:
-        raise LanguageError(f"{default_args[-1].where}: '{default_args[-1].name}': a language has one "
-                            f"@defaultArgument feature")
-    language.default_argument = default_args[0] if default_args else None
+    language.sequence = only_one([f for f in language.features if f.annotation("sequence")], "@sequence")
+    language.named_argument = only_one([f for f in language.features if f.named_argument], "@namedArgument")
+    language.default_argument = only_one([f for f in language.features if f.default_argument], "@defaultArgument")
     results = [feature.kind for feature in language.features if any(p.has("result") for p in feature.parameters)]
     language.statement_kind = results[0] if results else None
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
     language.wraps = {generic.category for generic in made if generic is not None}
     return language
+
+
+def only_one(features: list[Feature], label: str) -> Feature | None:
+    if len(features) > 1:
+        raise LanguageError(f"{features[-1].where}: '{features[-1].name}': a language has one {label} feature")
+    return features[0] if features else None
 
 
 def once(features: list[Feature], key: Callable[[Feature], str], rule: str) -> dict[str, Feature]:

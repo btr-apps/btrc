@@ -62,6 +62,7 @@ class Feature:
     def __init__(self, name: str, result: str, of: str | None, generics: dict[str, str | None],
                  parameters: list[Parameter], annotations: list[Annotation], body: str | None, where: str):
         self.name, self.result, self.parameters, self.annotations = name, result, parameters, annotations
+        self.by_name = {parameter.name: index for index, parameter in enumerate(parameters)}
         self.of = of  # the T in a result `Type<T>`: the type that the feature writes
         self.generics = generics  # each type parameter, and the category its type must be in
         self.body, self.where = body, where
@@ -74,6 +75,7 @@ class Feature:
         self.right = False  # whether it is right-associative
         self.single: set[int] = set()  # its parameters that take one where another of its pattern takes several
         self.unwritten: list[int] = []  # its parameters that no program writes, which the type checker fills
+        self.callee: int | None = None  # index of the written Function parameter this feature calls, if any
         self.categories: list[str] = []  # the categories of the type it declares, after the one its name requires: @is
         self.cast = False  # whether its value is the object that its one parameter's is: @implicit(subtype)
         self.table = False  # whether its nodes are what a type's virtual table is written from: @virtualTable
@@ -88,11 +90,8 @@ class Feature:
         self.derived = False  # whether this @shorthand is a derived @overload that yields to direct overloads
         self.setter_for: str | None = None  # the @assignable core feature whose assignments redirect here
         self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names
-        self.property_storage = False  # whether this property feature has a backing field in its type
-        self.property_private_set = False  # whether this property feature's setter is private to its type
-        self.default_value = False  # whether this Parameter feature declares a default value expression
-        self.named_argument = False  # whether this feature parses a named argument inside Arguments
-        self.default_argument = False  # whether this unwritten core feature fills an omitted defaulted parameter
+        self.property_storage = self.property_private_set = False  # backing field / private setter on a property
+        self.default_value = self.named_argument = self.default_argument = False  # default and named arguments
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
         # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.

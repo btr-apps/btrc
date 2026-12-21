@@ -2,33 +2,20 @@
 //! auto-properties (`{ get; set; }`, `{ get; set; } = value;`, `{ get; private set; }`),
 //! `override`, `abstract`, and interface properties.
 
-/// An auto-property with an initial value: `public i64 plays { get; set; } = 0;`.
-@core("type name { get; set; } = value;") @contextual("get", "set") @property(storage)
+/// An auto-property, with an optional initial value: `public i64 plays { get; set; } = 0;`.
+/// When left uninitialized, the constructor must set it.
+@core("type name { get; set; } [[= value;]]") @contextual("get", "set") @property(storage)
 Member autoProperty<O : object, T>(@self O self, Type<T> type, @declares Property<T> name, @retains T value,
 	@virtual Number place, @virtual @property Number setPlace);
 
-/// An auto-property with no initial value; the constructor must set it.
-@core("type name { get; set; }") @contextual("get", "set") @property(storage)
-Member uninitializedAutoProperty<O : object, T>(@self O self, Type<T> type, @declares Property<T> name,
-	@virtual Number place, @virtual @property Number setPlace);
-
-/// An auto-property with a private setter and an initial value: `public i64 plays { get; private set; } = 0;`.
-@core("type name { get; private set; } = value;") @contextual("get", "set") @property(storage, privateSet)
+/// An auto-property with a private setter and an optional initial value.
+@core("type name { get; private set; } [[= value;]]") @contextual("get", "set") @property(storage, privateSet)
 Member autoPropertyPrivateSet<O : object, T>(@self O self, Type<T> type, @declares Property<T> name, @retains T value,
 	@virtual Number place);
 
-/// An auto-property with a private setter and no initial value; the constructor must set it.
-@core("type name { get; private set; }") @contextual("get", "set") @property(storage, privateSet)
-Member uninitializedAutoPropertyPrivateSet<O : object, T>(@self O self, Type<T> type, @declares Property<T> name,
-	@virtual Number place);
-
-/// An auto-property replacing a parent property, with an initial value.
-@core("override type name { get; set; } = value;") @contextual("get", "set") @property(storage) @overrides
+/// An auto-property replacing a parent property, with an optional initial value.
+@core("override type name { get; set; } [[= value;]]") @contextual("get", "set") @property(storage) @overrides
 Member overrideAutoProperty<O : object, T>(@self O self, Type<T> type, @declares Property<T> name, @retains T value);
-
-/// An auto-property replacing a parent property, initialized by the constructor.
-@core("override type name { get; set; }") @contextual("get", "set") @property(storage) @overrides
-Member overrideUninitializedAutoProperty<O : object, T>(@self O self, Type<T> type, @declares Property<T> name);
 
 /// A computed read-only property: `public i64 length { get { return self.bytes; } }`.
 @core("type name { get { body ... } }") @contextual("get")
@@ -75,6 +62,20 @@ Member overrideArrowProperty<O : object, T>(@self O self, Type<T> type, @declare
 Member computedPropertyArrowWrite<O : object, T>(@self O self, Type<T> type, @declares Property<T> name,
 	@body T expr, @body Statement setter, @virtual Number place, @virtual @property Number setPlace) {
 	type name { get { return expr; } set { setter } }
+}
+
+/// A computed property with an arrow getter and private block setter.
+@shorthand("type name { get => expr; private set { setter ... } }") @contextual("get", "set") @property(privateSet)
+Member computedPropertyArrowPrivateSet<O : object, T>(@self O self, Type<T> type, @declares Property<T> name,
+	@body T expr, @body Statement setter, @virtual Number place) {
+	type name { get { return expr; } private set { setter } }
+}
+
+/// An overriding computed property with an arrow getter and block setter.
+@shorthand("override type name { get => expr; set { setter ... } }") @contextual("get", "set") @overrides
+Member overridePropertyArrowWrite<O : object, T>(@self O self, Type<T> type, @declares Property<T> name,
+	@body T expr, @body Statement setter) {
+	override type name { get { return expr; } set { setter } }
 }
 
 /// An abstract read-only property, in an abstract class.

@@ -131,7 +131,49 @@ class Flow(Members):
                 self.fresh(value, narrowed if parameter.guard is None else narrowed | self.facts(
                     core.values[feature.order[feature.condition]], parameter.guard))
 
-    def unchecked(self, overloads: list, orders: list, given: list, word: Word) -> None:
+    def fits_any(self, overloads: list, orders: list, other: list, word: Word, pattern: int, setter: bool) -> bool:
+        """Whether any setter, operator overload, or feature overload fits `other` without committing."""
+        if setter or pattern in self.language.pattern_operators:
+            try:
+                if (self.setter_call(overloads[0], other, word, False) if setter
+                        else self.operator_call(pattern, overloads[0], other, word, False)) is not None:
+                    return True
+            except CheckError:
+                if setter:
+                    return False
+        return any(isinstance(core, Core) for feature, order in zip(overloads, orders)
+                   for core in self.fit(feature, order, other, word, []))
+
+    def commit_code(self, core: Core, index: int, parameter, value: tuple, prop_val: int | None,
+                    bodies: int, sides: dict) -> None:
+        """Checks one code or late-expression child inside commit(), handling scopes, loops and property setters."""
+        feature, setter_body, saved = core.feature, bodies == 2 and prop_val is not None, self.result
+        self.in_body, self.result = self.in_body or parameter.has("body"), None if setter_body else self.result
+        if parameter.has("scope"):
+            self.table.open()
+        if setter_body:
+            vp, exp = feature.parameters[prop_val], self.declared.expansion if self.declared else core.word.expansion
+            core.values[prop_val] = self.table.declare(
+                Word(vp.name, core.word.token, exp), core.resolve(vp.of)[1], True)
+        self.loops += parameter.has("loop")
+        facts = frozenset() if parameter.guard is None else self.facts(
+            core.values[feature.order[feature.condition]], parameter.guard)
+        core.values[index], after = self.guarded(facts, *value)
+        if parameter.has("loop"):
+            self.loops -= 1
+        elif parameter.guard is None:
+            self.narrowed = after
+        else:
+            sides[parameter.guard] = None if ends(core.values[index], True) else after
+        if parameter.has("scope"):
+            self.table.close()
+        if setter_body:
+            self.result = saved
+        if parameter.takes == "value":
+            self.late(core, index)
+
+    def unchecked(self, overloads: list, orders: list, given: list, word: Word, pattern: int = -1,
+                  setter: bool = False) -> None:
         """Where no overload fits a node: reports the first of its expressions that isn't narrowed
         and has to be for an overload to fit. The message is the @error of the @implicit(narrowed)
         feature that would narrow it: its first one for a variable, which a test can narrow, and
@@ -140,14 +182,14 @@ class Flow(Members):
         for row in reversed(rows):  # from the last one, so that the one which makes an overload fit is the first needed
             for index in reversed(range(len(row))):
                 each = row[index]
-                made = self.narrowing(each) if isinstance(each, Core) and each.type else None
+                target = each.values[1] if isinstance(each, Core) and each.feature.named_argument else each
+                made = self.narrowing(target) if isinstance(target, Core) and target.type else None
                 if made is not None and made.feature.annotation("error") is not None:
-                    row[index] = made
+                    row[index] = Core(each.feature, [each.values[0], made], each.word) if target is not each else made
                     other = [one if isinstance(value, list) else one[0] for one, value in zip(rows, given)]
-                    if any(isinstance(core, Core) for feature, order in zip(overloads, orders)
-                           for core in self.fit(feature, order, other, word, [])):
-                        raise CheckError(each.word, "E0119", made.feature.annotation("error").texts()[
-                            0 if variable(each) else -1])
+                    if self.fits_any(overloads, orders, other, word, pattern, setter):
+                        raise CheckError(target.word, "E0119", made.feature.annotation("error").texts()[
+                            0 if variable(target) else -1])
 
 
 def variable(core) -> Local | None:

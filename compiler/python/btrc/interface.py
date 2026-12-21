@@ -105,7 +105,12 @@ def renumber(node: list, number: Callable[[int], int]) -> list:
     return node
 
 
-def interface(language: Language, node: list, found: dict, access: str = "") -> dict:
+def operator_arity(language: Language, owner: str | None, declared: dict) -> int | None:
+    """The parameter count of a member operator declaration, or None for any other declaration."""
+    return len(declared["parameters"]) if owner and declared["name"] in language.operators else None
+
+
+def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False) -> dict:
     """A declaration's interface, which is all that other declarations see of it: the function or
     type it declares, the types of its parameters, its result and its fields as written, and the
     token of its name. Nothing in a @body is read. `access` is who can use what the node
@@ -115,20 +120,18 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
     if said and access:
         found["errors"].append([node[2], f"a declaration says once who can use it, and '{feature.label}' says it "
                                          f"again"])
-    access = said or access
-    parameters = children(language, node)
+    access, is_inline = said or access, feature.annotation("inline") is not None
+    if is_inline and inlined:
+        found["errors"].append([node[2], f"'{feature.label}' is already on this declaration"])
+    inlined, parameters = is_inline or inlined, children(language, node)
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
-    if any(parameter.has("body") or parameter.has("declares") for parameter in feature.parameters):
-        found.update(label=found["label"] or feature.label,
-                     entry=found["entry"] or feature.annotation("entry") is not None)
-    found["object"] = found["object"] or any(parameter.has("self") for parameter in feature.parameters)
-    # What few declarations are is left out of the others, so that what a build saves of each stays small.
-    if feature.annotation("inline") is not None:
-        if found.get("inline"):
-            found["errors"].append([node[2], f"'{feature.label}' is already on this declaration"])
-        found["inline"] = True
+    if any(p.has("body") or p.has("declares") for p in feature.parameters):
+        found.update(label=found["label"] or feature.label, entry=found["entry"] or bool(feature.annotation("entry")))
+    found["object"] = found["object"] or any(p.has("self") for p in feature.parameters)
     found.update({name: True for name in ("constructor", "abstract", "overrides") if feature.annotation(name)})
-    found.update({name: True for name in ("virtual", "body") if any(each.has(name) for each in feature.parameters)})
+    has_body, virt = any(e.has("body") for e in feature.parameters), any(e.has("virtual") for e in feature.parameters)
+    if has_body:
+        found["body"] = True
     if feature.annotation("native") is not None:  # the target's template names the function's parameters
         found["names"] = []
     for parameter, child in parameters:
@@ -143,27 +146,33 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
                          categories=[feature.generics.get(parameter.of), *feature.categories],
                          reference_counted=feature.annotation("referenceCounted") is not None,
                          constructed=language.constructed in [each.kind for each in feature.parameters])
-            access = "" if parameter.kind == "TypeName" else access  # each member of a type says who can use it
+            if parameter.kind == "Function":
+                found.update({k: True for k, v in (("virtual", virt and access != "private" and not inlined),
+                                                   ("inline", inlined)) if v})
+            if parameter.kind == "TypeName":  # each member of a type says its own access and @inline
+                access, inlined = "", False
         elif parameter.has("declares") and parameter.kind == "Field":
-            uninitialized = not any(each.takes == "value" for each in feature.parameters)
+            uninitialized = not any(each.takes == "value" and nodes(each_child) for each, each_child in parameters)
             found["fields"].append([child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1]])
         elif parameter.has("declares") and parameter.kind == "Property":
             has_set = (feature.property_storage or feature.property_private_set
                        or any(each.has("property") for each in feature.parameters)
-                       or sum(1 for each in feature.parameters if each.has("body")) > 1)
-            set_access = "private" if feature.property_private_set else access
+                       or sum(each.has("body") for each in feature.parameters) > 1)
+            set_acc = "private" if feature.property_private_set else access
+            uninit = feature.property_storage and not any(
+                e.takes == "value" and not e.has("self") and nodes(c) for e, c in parameters)
+            prop = {"name": child[2], "result": types.get(parameter.of, parameter.of), "access": access,
+                    "set_access": set_acc, "setter": has_set, "storage": feature.property_storage,
+                    "uninitialized": uninit, "virtual": virt and access != "private" and not inlined,
+                    "set_virtual": virt and has_set and set_acc != "private" and not inlined,
+                    "inline": inlined and not feature.property_storage,
+                    "overrides": bool(feature.annotation("overrides")),
+                    "abstract": not feature.property_storage and not has_body}
             if feature.property_storage:
-                uninitialized = not any(each.takes == "value" and not each.has("self") for each in feature.parameters)
-                found["properties"].append({
-                    "name": child[2], "type": types.get(parameter.of, parameter.of), "access": access,
-                    "set_access": set_access, "setter": has_set, "storage": True, "uninitialized": uninitialized,
-                    "virtual": any(each.has("virtual") for each in feature.parameters),
-                    "overrides": feature.annotation("overrides") is not None, "token": child[1]})
+                found["properties"].append({**prop, "token": child[1]})
             else:
-                found.update(name=child[2], token=child[1], kind="Property", access=access, feature=feature.name,
-                             result=types.get(parameter.of, parameter.of), setter=has_set, set_access=set_access,
-                             categories=[feature.generics.get(parameter.of), *feature.categories],
-                             reference_counted=False, constructed=False)
+                found.update(**prop, token=child[1], kind="Property", feature=feature.name, reference_counted=False,
+                             categories=[feature.generics.get(parameter.of), *feature.categories], constructed=False)
         elif parameter.has("declares"):
             found["parameters"].append(types.get(parameter.of, parameter.of))
             found["labels"].append(child[2])
@@ -178,15 +187,14 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
             continue
         for each in nodes(child):
             if each[0] == NODE:
-                interface(language, each, found, access)
+                interface(language, each, found, access, inlined)
     if said and feature.kind == language.top and found["name"] is None:
         found["errors"].append([node[2], f"'{feature.label}' is for a declaration with a name, which other code "
                                          f"can use"])
     if feature.annotation("abstract") is not None and found.get("kind") != "TypeName":
         found["errors"].append([node[2], f"'{feature.label}' is for the declaration of a type"])
-    if feature.annotation("inline") is not None and (
-            not found.get("body") or found.get("constructor") or found["name"] is None
-            or found.get("kind") == "TypeName"):
+    if is_inline and (not found.get("body") or found.get("constructor") or found["name"] is None
+                      or found.get("kind") == "TypeName"):
         found["errors"].append([node[2], f"'{feature.label}' is for a function or property with a body"])
     return found
 
@@ -237,18 +245,14 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
     known = set(language.prelude.values())
     required, possible, refs = {}, {}, {}
     for feature in language.features:
-        direct = {name for each in [feature.result, *(p.kind for p in feature.parameters),
-                                    *(p.of for p in feature.parameters if p.of)]
-                  if each for name in TYPE_NAME.findall(each) if name in known}
+        specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of)]
+        direct = {name for each in specs if each for name in TYPE_NAME.findall(each) if name in known}
         patterns: set[int] = set()
-        if feature.tree is not None:
-            body_prelude(language, feature.tree, direct, patterns)
-        for step in feature.steps or []:
-            for each in step[1:]:
-                if isinstance(each, list):
-                    body_prelude(language, each, direct, patterns)
+        for each in ([feature.tree] if feature.tree is not None else []) + [
+                part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
+            body_prelude(language, each, direct, patterns)
         required[feature.name], possible[feature.name], refs[feature.name] = set(direct), set(direct), patterns
-    changed = True
+    named_feat, changed = {feature.name for feature in language.features if feature.named_argument}, True
     while changed:
         changed = False
         for feature in language.features:
@@ -257,11 +261,15 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
                 must = set.intersection(*(required[each.name] for each in overloads))
                 may = set().union(*(possible[each.name] for each in overloads))
                 if not must <= required[feature.name] or not may <= possible[feature.name]:
-                    required[feature.name] |= must
-                    possible[feature.name] |= may
+                    required[feature.name], possible[feature.name], changed = (
+                        required[feature.name] | must, possible[feature.name] | may, True)
+                if feature.name not in named_feat and any(each.name in named_feat for each in overloads):
+                    named_feat.add(feature.name)
                     changed = True
     for feature in language.features:
         feature.prelude = tuple(sorted(required[feature.name]))
+    language.pattern_named = {i for i, overloads in enumerate(language.grammar.patterns)
+                              if any(each.name in named_feat for each in overloads)}
     return [tuple(sorted({name for feature in overloads for name in possible[feature.name]}))
             for overloads in language.grammar.patterns]
 
@@ -271,6 +279,8 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     with their tokens."""
     if language.pattern_prelude[node[1]]:
         found.setdefault("Prelude", set()).update(language.pattern_prelude[node[1]])
+    if node[1] in language.pattern_named:
+        found.setdefault("Arguments", set()).add("1")
     for position, kind, outer in language.mentioned[node[1]]:
         prefix = "" if outer < 0 else f"{node[4][outer][2]}."
         for each in nodes(node[4][position]):

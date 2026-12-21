@@ -86,13 +86,11 @@ class UserType(Type):
 
     def accessor(self, prop: dict, setter: bool = False, void_type: str = "") -> dict:
         """A property's getter or setter as a function signature dict."""
-        return {"module": prop["module"], "name": prop["name"], "decl": prop["decl"], "n": prop["n"],
-                "suffix": "setter" if setter else "", "parameters": [prop["result"]] if setter else [],
-                "result": void_type if setter else prop["result"],
-                "access": prop["set_access"] if setter else prop["access"], "object": True,
-                "generics": prop["generics"], "virtual": prop["set_virtual"] if setter else prop["virtual"],
-                "inline": prop.get("inline", False), "overrides": prop["overrides"],
-                "abstract": prop["abstract"], "storage": prop["storage"]}
+        return {**{k: prop[k] for k in ("module", "name", "decl", "n", "generics", "overrides", "abstract", "storage")},
+                "write": setter, "parameters": [prop["result"]] if setter else [], "object": True,
+                "result": void_type if setter else prop["result"], "inline": prop.get("inline", False),
+                "access": prop["set_access"] if setter else prop["access"],
+                "virtual": prop["set_virtual"] if setter else prop["virtual"]}
 
     def of(self, written: str) -> str:
         """A type that a member of this type names, with this type's type arguments where its type
@@ -210,11 +208,13 @@ class Types(dict):
 
     def add_protocols(self, user: UserType) -> None:
         """Adds categories declared via `@overload(..., category = ...)` to a user type when it
-        or a type it inherits from defines a non-private operator taking that type."""
+        or a type it inherits from defines a non-private instance operator taking that type."""
         extra = set()
         for owner in [user, *self.inherited(user.name)]:
             for op_name, category in self.language.operator_categories.items():
-                if any(fn["access"] != "private" and [owner.of(p) for p in fn["parameters"]] == [owner.name]
+                if any(fn["object"] and fn["access"] != "private"
+                       and len(fn["generics"]) == len(owner.shape["generics"])
+                       and [owner.of(p) for p in fn["parameters"]] == [owner.name]
                        for fn in owner.functions.get(op_name, [])):
                     extra.add(category)
         if extra:
@@ -232,19 +232,18 @@ class Types(dict):
                 if prop["virtual"]:
                     items.append((word, type.accessor(prop)))
                 if prop["set_virtual"]:
-                    items.append((f"{word}.setter", type.accessor(prop, True, self.language.void_type)))
+                    items.append((word, type.accessor(prop, True, self.language.void_type)))
             found.append((type, items))
         return found
 
-    def used(self, name: str, word: str, arity: int | None = None, prop: bool = False) -> tuple | None:
+    def used(self, name: str, word: str, arity: int | None = None, prop: bool = False,
+             write: bool = False) -> tuple | None:
         """The function or property accessor that an object of a type runs: the type's own, or that
         of the nearest type it extends that has one. With its type."""
-        if prop or word.endswith(".setter"):
-            setter = word.endswith(".setter")
-            base = word.removesuffix(".setter") if setter else word
-            return next(((type, type.accessor(type.properties[base], setter, self.language.void_type))
-                         for type in self.chain(name) if base in type.properties
-                         and (not setter or type.properties[base]["setter"])), None)
+        if prop:
+            return next(((type, type.accessor(type.properties[word], write, self.language.void_type))
+                         for type in self.chain(name) if word in type.properties
+                         and (not write or type.properties[word]["setter"])), None)
         return next(((type, fn) for type in self.chain(name) for fn in type.functions.get(word, [])
                      if arity is None or len(fn["parameters"]) == arity), None)
 
@@ -305,14 +304,14 @@ class SymbolTable:
         if prop:
             for each in searched:
                 found = each.properties.get(word.text)
-                if found is None or (not extended and found["overrides"]):
+                if found is None or found["overrides"]:
                     continue
                 if write and not found["setter"]:
                     raise CheckError(word, "E0108", f"'{word.text}' has no setter, so it can't be assigned")
                 access = found["set_access"] if write else found["access"]
                 hidden = self.hidden(word, word.text, access, each.shape["package"], each.name)
-                if hidden is not None or (extended and found["abstract"]):
-                    raise hidden or CheckError(word, "E0101", f"'{word.text}' has no code in '{each.word}'")
+                if hidden is not None:
+                    raise hidden
                 return each, each.accessor(found, write, self.types.language.void_type)
             raise CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'", False)
         for each in searched:

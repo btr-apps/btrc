@@ -64,13 +64,23 @@ class Checker(Flow):
         if expansion.feature is not None and len(given) == 1 and node[4][0][0] == PARAMETER and type(given[0]) is Word:
             word = given[0]  # in a shorthand's body, a node that is one name of the program's is at that name
         if first.assigns and given and isinstance(given[0], Core) and given[0].feature.name in self.language.setters:
-            return self.setter_call(first, given, word)
+            try:
+                return self.setter_call(first, given, word)
+            except CheckError as error:
+                if error.code == "E0103":
+                    self.unchecked(overloads, orders, given, word, node[1], True)
+                raise
         if node[1] in self.language.pattern_operators:
-            op_made = self.operator_call(node[1], first, given, word)
-            if op_made is not None:
-                return self.narrow(op_made) if self.narrowed else op_made
+            try:
+                if (op_made := self.operator_call(node[1], first, given, word)) is not None:
+                    return self.narrow(op_made) if self.narrowed else op_made
+            except CheckError as error:
+                if error.code != "E0103":
+                    raise
+                error.called, error.reached = True, 1
+                tried.append(error)
         if self.language.pattern_prelude[node[1]]:
-            missing = [self.missing_prelude(feature) for feature in overloads]
+            missing = [self.missing_prelude(f) for f in overloads]
             if all(missing):
                 raise CheckError(word, "E0133", f"'{missing[0].rpartition('.')[2]}' is needed here, and no prelude of "
                                                 f"this package declares it")
@@ -97,7 +107,7 @@ class Checker(Flow):
         where, label = (called[0], called[0].text) if called else (word, first.label)
         if fits:
             raise CheckError(where, "E0107", f"'{label}' is ambiguous here: more than one declaration matches")
-        self.unchecked(overloads, orders, given, word)
+        self.unchecked(overloads, orders, given, word, node[1])
         # The overloads that found the function they call, if any. Else those whose names fit, if any.
         real = [miss for miss in tried if miss.called] or [miss for miss in tried if miss.named] or tried
         precise = [miss for miss in real if miss.code != "E0103"]
@@ -105,7 +115,8 @@ class Checker(Flow):
         described = ", ".join(each.described(self.language.spell) for each in found if isinstance(each, Core))
         # The overload that got furthest explains best, unless several got as far and there are types to list.
         alone = len(real) == 1 and (len(tried) > 1 or first.kind != VALUE or real[0].called)
-        if precise or not (described or called) or alone:
+        has_named = not real[0].called and any(isinstance(each, Core) and each.feature.named_argument for each in found)
+        if precise or not (described or called) or alone or has_named:
             raise max(precise or real, key=lambda miss: miss.reached)
         raise CheckError(where, "E0106", f"no '{label}' takes ({described})")
 
@@ -182,24 +193,22 @@ class Checker(Flow):
                 values[index] = each[0] if index in feature.single and len(each) == 1 else each
         for index in order[1]:  # what the pattern leaves out is none of it
             values[index] = []
-        names = [value for index, (parameter, value) in enumerate(zip(feature.parameters, values))
-                 if parameter.takes == "Function" and index not in feature.unwritten
-                 and not (parameter.has("declares") or parameter.has("memberOf"))]
-        called += [] if called else names
+        callee = None if feature.callee is None else values[feature.callee]
+        called += [callee] if callee is not None and not called else []
         # The functions that it can call: those of the name it has, or the constructors of the type
         # that this declaration's type extends, or none.
         extended = self.types.chain(self.table.owner)[1:2] if feature.inherits else []
-        if names and names[0].expansion.feature is not None and names[0].text in self.language.prelude:
-            prelude = self.language.prelude[names[0].text]
+        if callee is not None and callee.expansion.feature is not None and callee.text in self.language.prelude:
+            prelude = self.language.prelude[callee.text]
             owner = self.types.generic.get(prelude) or self.types.get(prelude)
             functions = owner.shape["constructors"] if owner and owner.shape else []
         else:
-            functions = self.table.functions.get(names[0].text, []) if names else [
+            functions = self.table.functions.get(callee.text, []) if callee is not None else [
                 each for type in extended for each in type.shape["constructors"]] or [None]
-        tried = [] if functions else [CheckError(names[0], "E0101", f"unknown name '{names[0].text}'", False)]
+        tried = [] if functions else [CheckError(callee, "E0101", f"unknown name '{callee.text}'", False)]
         for function in functions:
             wider: dict[str, str] = {}
-            hidden = function and self.table.hidden(names[0] if names else word, function["name"], function["access"],
+            hidden = function and self.table.hidden(callee or word, function["name"], function["access"],
                                                     function["package"], function["result"])
             while not hidden:
                 core = Core(feature, list(values), word)
@@ -219,23 +228,25 @@ class Checker(Flow):
                 value = core.values[index]
                 if index in feature.single and isinstance(value, list):
                     raise CheckError(core.word, "E0103", f"expected one value here, found {len(value)}")
-                if parameter.has("self"):
-                    owner = self.table.owner or (self.owner if feature.property_storage else None)
-                    if owner is None:
-                        raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called "
-                                                             f"on an object")
-                    self.bind(core, parameter.kind, owner, core.word)
-                if parameter.has("count"):
-                    core.values[index] = self.count_of(core, parameter)
-                    continue
-                if parameter.has("given"):
-                    provided = self.provided_for(core, parameter)
-                    core.values[index] = self.added(self.language.reads, [provided], core.word)
-                    continue
-                if parameter.has("declares") or parameter.has("self") or parameter.has("virtual") or (
-                        parameter.has("defaultValue")) or (
-                        parameter.has("property") and parameter.takes == "Variable") or (
-                        parameter.takes in ("code", "Module", "Character", "String", "Name")):
+                if parameter.annotations:
+                    if parameter.has("self"):
+                        owner = self.table.owner or (self.owner if feature.property_storage else None)
+                        if owner is None:
+                            raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called "
+                                                                 f"on an object")
+                        self.bind(core, parameter.kind, owner, core.word)
+                        continue
+                    if parameter.has("count"):
+                        core.values[index] = self.count_of(core, parameter)
+                        continue
+                    if parameter.has("given"):
+                        core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
+                                                        core.word)
+                        continue
+                    if (parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue")
+                            or (parameter.has("property") and parameter.takes == "Variable")):
+                        continue
+                if parameter.takes in ("code", "Module", "Character", "String", "Name"):
                     continue
                 if parameter.takes == "Variable":  # a shorthand keeps the name, for its body to look up
                     local = value if isinstance(value, Local) else self.table.variable(value)
@@ -317,7 +328,7 @@ class Checker(Flow):
                 values, core.values[index] = places, places if isinstance(value, list) else places[0]
         for each, place in zip(values, places):
             if each.feature.named_argument:
-                raise CheckError(each.word, "E0103", f"'{core.feature.label}' doesn't take named arguments")
+                raise CheckError(each.word, "E0103", "named arguments are only for function calls")
             if parameter.has("assignable"):
                 self.assignable(core.feature, place)
             self.expect(core, parameter.kind, each, deferred, parameter.has("assignable"))
@@ -358,91 +369,29 @@ class Checker(Flow):
                 core.narrowed = self.narrowed
                 return core
             return lowering.expand(self, core)
-        declared_exp = next((core.values[i].expansion for i, p in enumerate(feature.parameters)
-                             if p.has("declares") and isinstance(core.values[i], Word)), core.word.expansion)
-        for index in feature.unwritten:
-            parameter = feature.parameters[index]
-            if not parameter.has("self") or feature.property_storage:
-                continue
-            if "Function" in feature.declares or "Property" in feature.declares or any(
-                    each.has("body") for each in feature.parameters):
-                # The object a member function or property is called on: a variable with this name.
-                word = Word(parameter.name, core.word.token, declared_exp)
-                self.object = self.table.declare(word, core.types[parameter.kind], True)
-            elif self.object is None:
-                raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called on an object")
-            core.values[index] = self.object  # in the code of that function: the same object
+        if feature.unwritten:
+            self.bind_self(core)
         constructor = feature.annotation("constructor") is not None
         returns = feature.annotation("ends") is not None and not feature.annotation("ends").values
         if returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
             raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
                                                  f"returns {self.language.spell(self.result)}")
-        prop_val = next((i for i, p in enumerate(feature.parameters)
-                         if p.has("property") and p.takes == "Variable"), None)
-        sides, bodies = {}, 0
+        prop_val = (next((i for i, p in enumerate(feature.parameters) if p.has("property") and p.takes == "Variable"),
+                         None) if "Property" in feature.declares else None)
+        sides, bodies, saved_param = {}, 0, self.param_index
+        if "Function" in feature.declares:
+            self.param_index = 0
         for index in feature.order:
             parameter, value = feature.parameters[index], core.values[index]
-            type = core.resolve(parameter.of)[1] if parameter.has("declares") else None
-            if type is not None and parameter.takes in ("Variable", "Field", "Property") and types[type].void:
-                raise CheckError(value, "E0103", f"'{value.text}' can't be {types[type].word}, which has no values")
-            if parameter.has("declares") and parameter.takes == "Property" and feature.property_storage:
-                core.values[index] = {"module": self.table.module, "name": f"{self.table.own['name']}.{value.text}",
-                                      "decl": self.table.own["name"], "n": 0, "types": self.table.own["types"]}
-            elif parameter.has("declares") and parameter.takes in ("Function", "Property"):
-                self.declared, core.values[index], self.param_index = value, self.table.own, 0
-                self.result = None if constructor or type is None or types[type].void else type
-                if constructor and value.text != types[type].word:
-                    raise CheckError(value, "E0101", f"the constructor of '{types[type].word}' is named "
-                                                     f"'{types[type].word}'")
-            elif parameter.has("declares") and parameter.takes == "TypeName":  # a new type, or a type parameter
-                if not any(each.takes == "OfType" for each in feature.parameters):
-                    # A generic class is checked as the type it is with its own type parameters.
-                    given = [self.table.type_names[name] for name, _ in self.table.own["generics"]]
-                    self.owner = core.types[parameter.of] = f"{self.table.module}.{value.text}" + (
-                        f"<{','.join(given)}>" if given else "")
-            elif parameter.has("declares") and parameter.takes == "Variable":
-                made = core.values[index] = self.table.declare(value, type, not self.in_body)
-                made.constant = parameter.has("constant")
-                if feature.kind == self.language.top:  # a variable of the module
-                    made.module = self.table.module
-                elif not self.in_body:
-                    if feature.default_value:
-                        for i, p in enumerate(feature.parameters):
-                            if p.has("defaultValue"):
-                                core.values[i] = (self.table.own if p.takes == "Function"
-                                                  else Word(str(self.param_index), value.token, value.expansion))
-                    self.param_index += 1
+            if parameter.has("declares"):
+                self.declare_item(core, index, parameter, value, constructor)
             elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
                 value.text = str(ord(unescape(value.text)))
             elif isinstance(value, tuple):  # code, or an expression that follows code
-                self.in_body = self.in_body or parameter.has("body")
                 bodies += parameter.has("body")
-                setter_body, saved_result = bodies == 2 and prop_val is not None, self.result
-                if setter_body:
-                    self.result = None
-                if parameter.has("scope"):
-                    self.table.open()
-                if setter_body:
-                    vp = feature.parameters[prop_val]
-                    core.values[prop_val] = self.table.declare(
-                        Word(vp.name, core.word.token, declared_exp), core.resolve(vp.of)[1], True)
-                self.loops += parameter.has("loop")
-                # With @where or @unless it runs only where the condition is true, or only where it is false.
-                facts = frozenset() if parameter.guard is None else self.facts(
-                    core.values[feature.order[feature.condition]], parameter.guard)
-                core.values[index], after = self.guarded(facts, *value)
-                if parameter.has("loop"):  # it can run again, or not at all: what it narrows isn't narrowed after it
-                    self.loops -= 1
-                elif parameter.guard is None:
-                    self.narrowed = after
-                else:
-                    sides[parameter.guard] = None if ends(core.values[index], True) else after
-                if parameter.has("scope"):
-                    self.table.close()
-                if setter_body:
-                    self.result = saved_result
-                if parameter.takes == "value":
-                    self.late(core, index)
+                self.commit_code(core, index, parameter, value, prop_val, bodies, sides)
+        if "Function" in feature.declares:
+            self.param_index = saved_param
         for index in feature.defaulted:  # code that the program left out: see @default
             if not core.values[index]:
                 blank, at = self.language.defaults[feature.parameters[index].kind], core.word.token

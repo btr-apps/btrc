@@ -138,6 +138,73 @@ class LanguageFilesMore(Case):
             with self.subTest(expected):
                 self.refused(expected, added)
 
+    def test_default_value_named_argument_default_argument_and_inline_work_from_btrd(self):
+        workspace = self.workspace("Hello")
+        folder = workspace.own_language()
+        btrc_path, c_path = folder / "btrc.btrd", folder / "c.btrd"
+        # Replace `@namedArgument` with leading-literal `.name = value`, add custom `@defaultValue` whose value
+        # parameter isn't named `value`, use `{T}` in `@defaultArgument`, add a shorthand calling with named args,
+        # add a custom `@inline` wrapper `fast`, and add `operator ..` (containing dots).
+        btrc_text = btrc_path.read_text().replace(
+            '@core("name = value") @namedArgument', '@core(".name = value") @namedArgument')
+        btrc_text += (
+            '\n@core("type name := expr") @defaultValue\n'
+            'Parameter colonDefault<T>(Type<T> type, @declares Variable<T> name, @retains T expr,\n'
+            '\t@defaultValue Function<void> owner, @defaultValue Number index);\n'
+            '\n@core("fast declaration") @inline\n'
+            'Declaration fastDecl(Declaration declaration);\n'
+            '\n@shorthand("callWith(v)")\n'
+            'i64 callWith(i64 v) {\n\tcompute(.b = v)\n}\n'
+            '\n@core("operator ..") @overload("a .. b")\n'
+            'Function<R> operatorRange<R>();\n'
+            '\n@shorthand("a .. b", precedence = 10)\n'
+            '@error("no \'..\' takes these types")\n'
+            'T rangeFallback<T : number>(T a, T b);\n'
+        )
+        btrc_path.write_text(btrc_text)
+        c_text = c_path.read_text().replace(
+            '@emit("{owner}__default__{index}()")\ncore defaultArgument;',
+            '@emit("(({T}){owner}__default__{index}())")\ncore defaultArgument;')
+        c_text += (
+            '\n@emit("{type} {name}", name = "{name}", type = "{type}",\n'
+            '\tdefaults = "{type} {owner}__default__{index}(void) {{\\n\\treturn {expr};\\n}}",\n'
+            '\tcleanup = "{type} {owner}__default__{index}(void) {{\\n\\t{before:\\n}\\n\\t{type} value__default = '
+            '{expr};\\n\\t{cleanup:\\n}\\n\\treturn value__default;\\n}}",\n'
+            '\tdefaultDeclarations = "{type} {owner}__default__{index}(void);")\n'
+            'core colonDefault;\n'
+            '\n@emit("{declaration.defaults}", declarations = "{declaration.inlineDeclarations}",\n'
+            '\thelpers = "{declaration.inlineHelpers}")\n'
+            'core fastDecl;\n'
+        )
+        c_path.write_text(c_text)
+        workspace.write(
+            "Extra.btrc",
+            "fast public i64 triple(i64 x) {\n\treturn x * 3;\n}\n")
+        before = (
+            "import Hello.Extra;\n\n"
+            "class Note {\n"
+            "\tpublic i64 v;\n"
+            "\tpublic Note(i64 v) { self.v = v; }\n"
+            "\t~Note() { Console.print(0 - self.v); }\n"
+            "\tpublic i64 operator ..(Note other) { return other.v - self.v; }\n"
+            "}\n\n"
+            "Note bump(Note n) { return Note(n.v + 1); }\n\n"
+            "i64 takeNote(Note item := bump(Note(5))) { return item.v; }\n\n"
+            "i64 compute(i64 a := 10, i64 b := 2) { return a * 10 + b; }\n\n"
+        )
+        workspace.main(
+            "Console.print(compute());",
+            "Console.print(compute(.b = 7));",
+            "Console.print(callWith(9));",
+            "Console.print(takeNote());",
+            "Console.print(triple(8));",
+            "Console.print(Note(3) .. Note(10));",
+            before=before)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), ["102", "107", "109", "-5", "6", "-6", "24", "7", "-3", "-10"])
+        self.assertIn("static inline int64_t Hello__Extra__triple(int64_t x) {", workspace.c("Hello.Program"))
+
     def test_default_value_named_argument_and_default_argument_misuses_are_reported(self):
         for expected, added in (
                 (f"btrc.btrd:{ADDED}: 'bad': a feature returning `Arguments` is a @core @namedArgument feature",
