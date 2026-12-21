@@ -1,0 +1,117 @@
+"""Tests for Step 13.4: Markdown doc generator and doc-sample compile-and-run runner."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc import docs  # noqa: E402
+from btrc.build import LANGUAGE  # noqa: E402
+
+
+class DocsTests(unittest.TestCase):
+    def test_generates_markdown_from_btrc_and_btrd_docs(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-docgen-") as tmp:
+            out_dir = Path(tmp) / "docs"
+            written = docs.write_docs([ROOT / "tests" / "corpus" / "Hello" / "Geometry.btrc",
+                                       ROOT / "spec" / "language" / "tuples.btrd"], out_dir)
+            names = {p.name for p in written}
+            self.assertEqual(names, {"Geometry.md", "tuples.md", "index.md"})
+            geom_md = (out_dir / "Geometry.md").read_text()
+            self.assertIn("# Geometry", geom_md)
+            self.assertIn("Small integer helpers.", geom_md)
+            self.assertIn("## `square`", geom_md)
+            self.assertIn("i32 square(i32)", geom_md)
+            self.assertIn("Overflow wraps.", geom_md)
+            self.assertIn("[Geometry](Geometry.md)", (out_dir / "index.md").read_text())
+
+    def test_runs_fenced_samples_including_bare_snippets_compile_only_error_and_ignore(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-docrun-") as tmp:
+            root = Path(tmp)
+            store = root / "store"
+            src = root / "Guide.btrc"
+            src.write_text(
+                "//! Guide with runnable, compile-only, error, and ignored samples.\n"
+                "//! ```btrc\n"
+                "//! i64 x = 20 + 22;\n"
+                "//! Console.print(x); // => 42\n"
+                "//! ```\n"
+                "//! ```btrc compile-only\n"
+                "//! public i64 helper(i64 a) { return a * 2; }\n"
+                "//! ```\n"
+                "//! ```btrc error E0103\n"
+                "//! i64 bad = true;\n"
+                "//! ```\n"
+                "//! ```btrc ignore\n"
+                "//! this is not valid syntax at all\n"
+                "//! ```\n\n"
+                "/// Adds one.\n"
+                "/// ```btrc\n"
+                "/// i64 a = 1;\n"
+                "/// i64 b = a + 2;\n"
+                "/// Console.print(b); // => 3\n"
+                "/// ```\n"
+                "public i64 inc(i64 n) { return n + 1; }\n"
+            )
+            results = docs.run_samples([src], store, deps=[("Library.Core", ROOT / "tests" / "corpus" / "Core")])
+            self.assertEqual(len(results), 5)
+            for item in results:
+                self.assertTrue(item["ok"], f"sample at line {item['line']} failed: {item['message']}")
+            self.assertEqual(results[0]["output"], ["42"])
+            self.assertEqual(results[1]["mode"], "compile-only")
+            self.assertEqual(results[2]["mode"], "error")
+            self.assertEqual(results[3]["mode"], "ignore")
+            self.assertEqual(results[4]["output"], ["3"])
+
+    def test_failing_expected_output_is_reported(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-docfail-") as tmp:
+            root = Path(tmp)
+            src = root / "Bad.btrc"
+            src.write_text(
+                "//! ```btrc\n"
+                "//! Console.print(i64(7)); // => 99\n"
+                "//! ```\n"
+                "public i64 ok() { return 1; }\n"
+            )
+            results = docs.run_samples([src], root / "store")
+            self.assertEqual(len(results), 1)
+            self.assertFalse(results[0]["ok"])
+            self.assertIn("99", results[0]["message"])
+
+    def test_runs_samples_in_non_btrc_mini_language_via_entry_pattern(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-mini-doc-") as tmp:
+            root = Path(tmp)
+            mini = root / "lang"
+            mini.mkdir()
+            (mini / "mini.btrd").write_text(
+                '//! Mini language.\n'
+                '//! ```mini\n'
+                '//! say 7 ~\n'
+                '//! ```\n'
+                '@root(Decl)\nlanguage mini;\nnode Decl;\nnode Stmt;\n'
+                '@is(num) @range(-2147483648, 2147483647) type num;\n'
+                '@entry @irreducible("start { body ... }")\nDecl entry(@body Stmt body);\n'
+                '@irreducible("say value ~")\nStmt say(num value);\n'
+                '@irreducible("n")\nnum lit(Number<num> n);\n'
+            )
+            (mini / "c.btrd").write_text(
+                '@flags("-std=c11")\n@reserved("return")\n@separator("_")\n'
+                '@probe("int main(void){return 0;}")\n'
+                '@file("{includes:\\n}\\n{definitions:\\n}", extension = "c")\n@header("#include <{name}>")\n'
+                '@escape("[ -~]", "\\\\{octal}")\ntarget c;\n'
+                '@emit("int") type num;\n'
+                '@emit("int main(void) {{\\n\\t{body:\\n}\\n\\treturn 0;\\n}}") irreducible entry;\n'
+                '@emit("printf(\\\"%d\\\\n\\\", {value});") @include("stdio.h") irreducible say;\n'
+                '@emit("{n}") irreducible lit;\n'
+            )
+            results = docs.run_samples([mini / "mini.btrd"], root / "store", language=mini)
+            self.assertEqual(len(results), 1)
+            self.assertTrue(results[0]["ok"], results[0]["message"])
+            self.assertEqual(results[0]["output"], ["7"])
+
+
+if __name__ == "__main__":
+    unittest.main()
