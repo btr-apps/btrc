@@ -130,11 +130,12 @@ class Native(Case):
         result = workspace.build()
         self.assertEqual((result.diagnostics, workspace.output(result)), ([], ["7", "7", "7", "-8", "-6", "-5"]))
         c = workspace.c("Gallery.Program")
-        self.assertIn("Gallery__Program__Note__store__(&temporary__2, Gallery__Program__Note__retain__(h->item))", c)
-        self.assertIn("Gallery__Program__Note__store__(&temporary__2, NULL)", c)
+        self.assertIn("Gallery__Program__Note__store__(&temporary__4, Gallery__Program__Note__retain__(h->item))", c)
+        self.assertIn("Gallery__Program__Note__store__(&temporary__4, NULL)", c)
         self.assertIn("((void)(local), (int64_t)7)", c)
-        self.assertIn("Gallery__Program__Note__store__(&temporary__3, Gallery__Program__Note__Note(8))", c)
-        self.assertNotIn("Gallery__Program__Note__retain__(Gallery__Program__Note__Note(8))", c)
+        self.assertIn("Gallery__Program__Note * call__5 = Gallery__Program__Note__Note(8);", c)
+        self.assertIn("Gallery__Program__Note__release__(call__5);", c)
+        self.assertNotIn("Gallery__Program__Note__retain__(call__5)", c)
 
 
 if __name__ == "__main__":

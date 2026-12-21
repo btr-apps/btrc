@@ -193,8 +193,9 @@ class Optionals(Case):
         # A variable is read twice. What a call returns is kept in a variable of its own for the statement.
         c = workspace.c("Hello.Program")
         self.assertIn("\tint64_t x = none.present ? none.value : 3;\n", c)
-        self.assertIn("\tOptional__1__i64__0 value__1;\n\tprintf(\"%\" PRId64 \"\\n\", (int64_t)(value__1 = "
-                      "Hello__Program__pick(true), value__1.present ? value__1.value : 3));\n", c)
+        self.assertIn("\tOptional__1__i64__0 call__2 = Hello__Program__pick(true);\n", c)
+        self.assertIn("\tOptional__1__i64__0 value__1 = call__2;\n"
+                      "\tprintf(\"%\" PRId64 \"\\n\", (int64_t)(value__1.present ? value__1.value : 3));\n", c)
         # On a `bool?` it could mean two things, so it is refused. Two bools, and a `bool?` that a test has
         # narrowed, are the `||` of two bools.
         self.prints(["true", "true"], "bool? flag = false;", "Console.print(true || false);", "if (flag != null) {",
@@ -218,10 +219,13 @@ class Optionals(Case):
                                 "Console.print((slot.item || spare).value());", "slot.item = Counter(3);",
                                 "Console.print((slot.item || spare).value());", before=COUNTERS + self.SLOT + find,
                                 corpus="Objects")
-        self.assertIn("\tObjects__Counters__Counter * value__1 = NULL;\n\tObjects__Counters__Counter * kept = ("
-                      "Objects__Counters__Counter__store__(&value__1, Objects__Program__find(true)), value__1 != NULL ? "
-                      "Objects__Counters__Counter__retain__(value__1) : Objects__Counters__Counter__retain__(spare));\n"
-                      "\tObjects__Counters__Counter__store__(&value__1, NULL);\n", workspace.c("Objects.Program"))
+        c = workspace.c("Objects.Program")
+        self.assertIn("\tObjects__Counters__Counter * call__2 = Objects__Program__find(true);\n", c)
+        self.assertIn("\tObjects__Counters__Counter * value__1 = Objects__Counters__Counter__retain__(call__2);\n"
+                      "\tObjects__Counters__Counter * kept = value__1 != NULL ? "
+                      "Objects__Counters__Counter__retain__(value__1) : Objects__Counters__Counter__retain__(spare);\n"
+                      "\tObjects__Counters__Counter__release__(call__2);\n"
+                      "\tObjects__Counters__Counter__store__(&value__1, NULL);\n", c)
 
     def test_a_field_read_through_an_optional_is_an_optional(self):
         # Where there is no node, no field is read: `head.next.next.value` stops at the missing one.
@@ -262,7 +266,7 @@ class Optionals(Case):
                                 "Node? none = null;", "none?.show();", "some?.add(loud());", "none?.add(loud());",
                                 "some?.show();", "Console.print(some?.twice() || 0);", "Console.print(none?.twice() || 0);",
                                 "i64? doubled = some?.twice();", "Console.print(doubled == 16);", before=self.CALLS)
-        self.assertIn("\tsome != NULL ? Hello__Program__Node__show(some) : (void)0;\n", workspace.c("Hello.Program"))
+        self.assertIn("\tif (some != NULL) {\n\t\tHello__Program__Node__show(some);\n", workspace.c("Hello.Program"))
 
     def test_the_object_of_a_call_that_may_not_happen_is_evaluated_once(self):
         # The statement keeps it, and releases it at its end: -7 is the node that `find` made. A call on what

@@ -18,10 +18,18 @@ OBJECTS = ["3", "0", "1", "2", "2", "3", "10", "20", "30", "31", "true", "22", "
 
 GEOMETRY_C = """// Hello.Geometry, written by btrc. Don't edit.
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
+extern _Thread_local void *btrc__error__;
+extern _Thread_local void (*btrc__report__)(void *);
 int32_t Hello__Geometry__square(int32_t x);
 int32_t Hello__Geometry__sumOfSquares(int32_t n);
+
+static inline bool btrc__failed__(void) {
+	return btrc__error__ != NULL;
+}
 
 int32_t Hello__Geometry__square(int32_t x) {
 	return (int32_t)((uint32_t)x * (uint32_t)x);
@@ -32,7 +40,11 @@ int32_t Hello__Geometry__sumOfSquares(int32_t n) {
 	{
 		int32_t i = 1;
 		for (; i <= n; i = (int32_t)((uint32_t)i + (uint32_t)1)) {
-			total = (int32_t)((uint32_t)total + (uint32_t)Hello__Geometry__square(i));
+			int32_t call__1 = Hello__Geometry__square(i);
+			if (btrc__failed__()) {
+				return (int32_t){ 0 };
+			}
+			total = (int32_t)((uint32_t)total + (uint32_t)call__1);
 		}
 	}
 	return total;
@@ -290,7 +302,10 @@ class Numbers(Case):
         self.prints(["-5", "-0.5", "5"], "i32 a = 5;", "Console.print(-a);", "f64 b = 0.5;", "Console.print(-b);",
                     "Console.print(- -a);")
         self.reports("Program.btrc:5:16: error E0106: no '-' takes (u32)", "u32 a = 1;", "Console.print(-a);")
-        self.reports("Program.btrc:5:18: error E0106: no '/' takes (i32, i32)", "i32 a = 1;", "Console.print(a / a);")
+        self.reports("Program.btrc:5:18: error E0106: no '/' takes (bool, bool)", "bool a = true;",
+                     "Console.print(a / a);")
+        self.reports("Program.btrc:5:18: error E0133: 'ArithmeticError' is needed here, and no prelude of this "
+                     "package declares it", "i32 a = 1;", "Console.print(a / a);")
 
 
 class Statements(Case):
@@ -379,7 +394,8 @@ class Generics(Case):
         workspace = self.prints(["7", "3000000000"], *self.START, "Console.print(larger(small, 7));",
                                 "Console.print(largest(big, 5, 4));", **self.geometry())
         instances = workspace.c("Hello.Geometry", instances=True)
-        definitions = [line for line in instances.splitlines() if line.endswith("{") and not line.startswith("\t")]
+        definitions = [line for line in instances.splitlines()
+                       if line.endswith("{") and not line.startswith(("\t", "static inline "))]
         # An instance has its types in its name: how many there are, then each one.
         self.assertEqual(definitions, ["int32_t Hello__Geometry__larger__1__i32__0(int32_t a, int32_t b) {",
                                        "int64_t Hello__Geometry__larger__1__i64__0(int64_t a, int64_t b) {",
@@ -621,9 +637,10 @@ class Classes(Case):
         workspace = self.prints(["10", "9", "2", "1"], "Counter a = Counter(1);", "Counter b = Counter(2);",
                                 "Counter c = a.value() > 0 ? a : b;", "Counter d = a.value() > 5 ? a : Counter(9);",
                                 "Console.print(c.value() + d.value());", before=COUNTERS, corpus="Objects")
-        # The conditional retains the one that a variable has already, and the new one has its one reference.
-        self.assertIn(" ? Objects__Counters__Counter__retain__(a) : Objects__Counters__Counter__Counter(9);\n",
-                      workspace.c("Objects.Program"))
+        # The conditional retains the one that a variable has already, and the new one is constructed only on its arm.
+        c = workspace.c("Objects.Program")
+        self.assertIn("Objects__Counters__Counter__retain__(a)", c)
+        self.assertIn("Objects__Counters__Counter__Counter(9);", c)
 
     def test_an_error_in_a_class_says_where_and_what(self):
         workspace = self.workspace("Objects")
@@ -666,7 +683,7 @@ class Errors(Case):
         self.reports("Program.btrc:1:1: error E0001: nothing here starts with '@'", "Console.print(f());",
                      before='@emit("41 + 1")\ni32 f() {\n\treturn 1;\n}\n\n')
         self.reports("Program.btrc:1:1: error E0001: nothing here starts with '@'", "Console.print(true);",
-                     before="@realtime\n")
+                     before="@bogus\n")
 
     def test_names(self):
         self.reports("Program.btrc:4:10: error E0101: unknown name 'z'", "i32 y = z;")

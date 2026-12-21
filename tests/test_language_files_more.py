@@ -95,7 +95,7 @@ class LanguageFilesMore(Case):
                  '\n@core("operator ^^") @overload("nope")\nFunction<R> bad<R>();\n'),
                 (f"btrc.btrd:{ADDED}: 'bad': @setter names an @assignable @core feature",
                  '\n@setter(add)\nvoid bad<T>(T a, T b);\n'),
-                ("operators.btrd:57: 'indexSet': 'indexGet' already has a @setter",
+                ("operators.btrd:52: 'indexSet': 'indexGet' already has a @setter",
                  '\n@setter(indexGet)\nvoid bad<T>(T a, T b);\n'),
                 (f"btrc.btrd:{ADDED}: 'bad': a @setter feature is an expression",
                  '\n@setter(indexGet)\nStatement bad<T>(T a, T b);\n')):
@@ -383,6 +383,48 @@ class LanguageFilesMore(Case):
                 ("only a type or helper takes type parameters, after its name", '\n@emit("")\nhelper badV<T...>;\n')):
             with self.subTest(expected):
                 self.refused(f"c.btrd:{c_line}: {expected}", "", target=target_added)
+
+    def test_effect_handler_contract_and_subtype_misuse_is_refused(self):
+        for expected, added in (
+                ("btrc.btrd:749: 'badEff': @effect takes a word",
+                 '\n@core("badeff;") @effect("io")\nStatement badEff();\n'),
+                ("btrc.btrd:749: 'badForb': @forbids takes a word",
+                 '\n@core("badforb;") @forbids("io")\nStatement badForb();\n'),
+                ("btrc.btrd:749: 'badRet': @retains on a feature goes on an expression",
+                 '\n@core("badret;") @retains\nStatement badRet();\n'),
+                ("btrc.btrd:749: 'badSub': @subtype names a declared type",
+                 '\n@core("badsub t;")\nStatement badSub<T>(@subtype(NoSuchType) Type<T> t);\n'),
+                ("btrc.btrd:749: 'badHandle': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
+                 '\n@core("badh a b") @handles(throws, guarded = a, handlers = a, cleanup = b)\n'
+                 'Statement badHandle(Block a, Block b);\n'),
+                ("btrc.btrd:749: 'badHandle2': @handles `guarded`, `handlers`, `cleanup` are code parameters "
+                 "(with `handlers` and `cleanup` repeating)",
+                 '\n@core("badh2 a b c") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
+                 'Statement badHandle2(Block a, Block b, Block c);\n'),
+                ("btrc.btrd:749: 'badCon': @contract(precondition) wraps code with one condition",
+                 '\n@core("badc x") @contract(precondition)\nStatement badCon(bool x);\n'),
+                ("btrc.btrd:749: 'badPost': @contract(postcondition) wraps code with one condition and one @result Variable",
+                 '\n@core("badp x d") @contract(postcondition)\nDeclaration badPost(bool x, Declaration d);\n')):
+            with self.subTest(expected):
+                self.refused(expected, added)
+        # Custom effect, contract, and @forbids defined purely in .btrd (no btrc words in Python).
+        custom = (
+            '\n@core("fails;") @effect(customFail)\nStatement doCustomFail();\n'
+            '\n@core("@pure") @forbids(customFail)\nEffect pureEffect();\n'
+            '\n@core("check (cond) d") @contract(precondition)\nDeclaration checkDecl(bool cond, Declaration d);\n'
+        )
+        custom_c = (
+            '\n@emit("(void)0;")\ncore doCustomFail;\n'
+            '\n@emit("")\ncore pureEffect;\n'
+            '\n@emit("{d}", check = "if (!({cond})) {{\\n\\t{helper.contract}(\\"custom check\\");\\n}}")\ncore checkDecl;\n'
+        )
+        self.prints(["7"], "Console.print(ok(7));",
+                    before="check (x > 0)\n@pure\ni64 ok(i64 x) {\n\treturn x;\n}\n\n",
+                    language=custom, target=custom_c)
+        ws = self.language(custom, custom_c)
+        ws.main("bad();", before="@pure\nvoid bad() {\n\tfails;\n}\n\n")
+        self.assertEqual(ws.build().diagnostics,
+                         ["Program.btrc:3:2: error E0136: 'fails' has effect 'customFail', forbidden here (customFail)"])
 
 
 if __name__ == "__main__":

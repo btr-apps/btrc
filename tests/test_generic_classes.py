@@ -167,9 +167,9 @@ class TypeArguments(Case):
                                 "Console.print(pair.swapped().first);", "i64 n = 3;",
                                 "Console.print(first<i64>(n, 4));", "Console.print(first<f64>(1, 2) + 0.5);",
                                 "i32 small = 3;", "Console.print(first<i64>(small, n));", before=PLAIN + PAIR + FIRST)
-        self.assertIn("\tHello__Program__Plain__1__i64__0 * box = Hello__Program__Plain__Plain__1__i64__0(5);\n",
-                      workspace.c("Hello.Program"))
-        self.assertIn("(Hello__Program__first__1__f64__0(1.0, 2.0) + 0.5);\n", workspace.c("Hello.Program"))
+        c = workspace.c("Hello.Program")
+        self.assertIn("\tHello__Program__Plain__1__i64__0 * call__1 = Hello__Program__Plain__Plain__1__i64__0(5);\n", c)
+        self.assertIn("= Hello__Program__first__1__f64__0(1.0, 2.0);\n", c)
         # The types that a call writes out are the ones it has: a wider argument doesn't change them.
         self.reports("Program.btrc:8:34: error E0103: expected i32, found i64", "i32 small = 3;", "i64 n = 4;",
                      "Console.print(first<i32>(small, n));", before=FIRST)

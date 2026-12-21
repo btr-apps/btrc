@@ -113,7 +113,8 @@ class LanguageFiles(Case):
         c = workspace.c("Hello.Program")
         made = ["Pair__1__i32__0", "Pair__1__i64__0", "Optional__1__i64__0", "Pair__1__Optional__1__i64__0",
                 "Pair__1__Pair__1__i32__0"]
-        self.assertEqual([line.split()[2] for line in c.splitlines() if line.startswith("typedef struct ")], made)
+        self.assertEqual([line.split()[2] for line in c.splitlines()
+                          if line.startswith("typedef struct ") and not line.startswith("typedef struct btrc__")], made)
         self.assertIn("\tPair__1__Pair__1__i32__0 s = (Pair__1__Pair__1__i32__0){ p, p };\n", c)
         for expected, line in (("18: error E0103: expected pair of i32, found a number", "pair of i32 p = 3;"),
                                ("18: error E0106: no 'pair' takes (a number, bool)", "pair of i32 p = pair(3, true);"),
@@ -311,7 +312,9 @@ class LanguageFiles(Case):
                    "Arguments arguments) {\n\t-function(arguments)\n}\n")
         workspace = self.prints(["-9", "-25"], "Console.print(negated square(3));", "i32 five = 5;",
                                 "Console.print(negated square(five));", language=negated, before=GEOMETRY)
-        self.assertIn("(int32_t)((uint32_t)0 - (uint32_t)Hello__Geometry__square(3))", workspace.c("Hello.Program"))
+        c = workspace.c("Hello.Program")
+        self.assertIn("int32_t call__1 = Hello__Geometry__square(3);\n", c)
+        self.assertIn("(int32_t)((uint32_t)0 - (uint32_t)call__1)", c)
         for expected, line in (("4:24: error E0101: unknown name 'cube'", "Console.print(negated cube(3));"),
                                ("4:16: error E0103: 'square' takes 1 argument, not 2",
                                 "Console.print(negated square(3, 4));"),
@@ -331,8 +334,8 @@ class LanguageFiles(Case):
                                 "Console.print(twice x);", "i32 ten = twice 5;", "Console.print(ten);", language=twice,
                                 before=self.LOUD)
         c = workspace.c("Hello.Program")
-        self.assertIn("\tint32_t a;\n\tprintf(\"%\" PRId32 \"\\n\", (int32_t)(a = Hello__Program__loud(), "
-                      "(int32_t)((uint32_t)a + (uint32_t)a)));\n", c)
+        self.assertIn("\tint32_t call__1 = Hello__Program__loud();\n", c)
+        self.assertIn("\tint32_t a = call__1;\n\tprintf(\"%\" PRId32 \"\\n\", (int32_t)(int32_t)((uint32_t)a + (uint32_t)a));\n", c)
         self.assertIn("(int32_t)((uint32_t)x + (uint32_t)x)", c)
         self.assertIn("\tint32_t ten = (int32_t)((uint32_t)5 + (uint32_t)5);\n", c)
         # A number through such a shorthand still gets its type from its context, which must be one the

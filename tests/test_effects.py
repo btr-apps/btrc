@@ -1,0 +1,303 @@
+"""Checked effect annotations, override subtyping, runtime contracts, and cache isolation.
+
+From the repository root:
+    nix develop -c python3 -B -m unittest tests/test_effects.py
+"""
+
+import subprocess
+import unittest
+
+from test_language import Case
+
+
+class Effects(Case):
+    """@noThrow, @realtime, @alloc, @ui, @blocking, @allocates, @arenaAllocates, @requires, @ensures."""
+
+    def run_program(self, *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
+        workspace = self.program(lines, before, corpus, modules)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        proc = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=10)
+        return workspace, proc
+
+    def test_valid_effects_and_contextual_words(self):
+        before = (
+            "@noThrow\n"
+            "i64 safeDiv(i64 a, i64 b) {\n"
+            "\ttry {\n"
+            "\t\treturn a / b;\n"
+            "\t} catch (IError e) {\n"
+            "\t\treturn 0;\n"
+            "\t}\n"
+            "}\n\n"
+            "@realtime\n"
+            "i64 mix(Vector<i64> xs, string s, i64 a, i64 b) {\n"
+            "\ti64 io = 1;\n"
+            "\ti64 gpuWait = 2;\n"
+            "\ti64 threadWait = 3;\n"
+            "\ti64 compute = 4;\n"
+            "\ti64 spawn = 5;\n"
+            "\ti64 none = 6;\n"
+            "\ti64 arena = 7;\n"
+            "\treturn Math.max(a, b) + xs.length + s.length + io + gpuWait + threadWait + compute + spawn + none + arena;\n"
+            "}\n\n"
+            "@arenaAllocates\n"
+            "i64 scratch(i64 x) { return x + 1; }\n\n"
+            "@alloc(arena)\n"
+            "i64 arenaOk(i64 x) { return scratch(x); }\n\n"
+            "@ui\n"
+            "i64 uiOk() {\n"
+            "\tVector<i64> xs = [1, 2];\n"
+            "\treturn xs.length;\n"
+            "}\n\n"
+            "@blocking(io, gpuWait, threadWait, compute, spawn)\n"
+            "void heavy() { Console.print(i64(8)); }\n\n"
+        )
+        self.prints(
+            ["5", "0", "39", "10", "2", "8"],
+            "Console.print(safeDiv(10, 2));",
+            "Console.print(safeDiv(10, 0));",
+            "Vector<i64> xs = [1, 2];",
+            'Console.print(mix(xs, "abc", 4, 6));',
+            "Console.print(arenaOk(9));",
+            "Console.print(uiOk());",
+            "heavy();",
+            before=before, corpus="Gallery")
+
+    def test_direct_and_transitive_effect_violations(self):
+        # @noThrow: direct throw, checked /, narrower catch, throwing field init, destructor throwing.
+        self.reports(
+            "Program.btrc:3:2: error E0136: '@raise' has effect 'throws', forbidden here (throws)",
+            "bad();",
+            before='@noThrow\nvoid bad() {\n\tthrow Error("x");\n}\n\n', corpus="Gallery")
+        self.reports(
+            "Program.btrc:3:11: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > ArithmeticError.divideSigned",
+            "Console.print(bad(4, 2));",
+            before="@noThrow\ni64 bad(i64 a, i64 b) {\n\treturn a / b;\n}\n\n", corpus="Gallery")
+        self.reports(
+            "Program.btrc:4:3: error E0136: '@raise' has effect 'throws', forbidden here (throws)",
+            "bad();",
+            before='@noThrow\nvoid bad() {\n\ttry {\n\t\tthrow Error("x");\n\t} catch (ArithmeticError e) {\n\t}\n}\n\n',
+            corpus="Gallery")
+        self.reports(
+            "Program.btrc:7:10: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > Bad.Bad > Bad > ArithmeticError.divideSigned",
+            "bad();",
+            before="class Bad {\n\tpublic i64 x = i64(1) / i64(1);\n}\n\n@noThrow\nvoid bad() {\n\tBad b = Bad();\n}\n\n",
+            corpus="Gallery")
+        self.reports(
+            "Program.btrc:3:3: error E0136: '@raise' has effect 'throws', forbidden here (throws)",
+            "D d = D();",
+            before='class D {\n\t~D() {\n\t\tthrow Error("dtor");\n\t}\n}\n\n', corpus="Gallery")
+        # @realtime: constructor (allocates), @arenaAllocates, Console.print (blocks), try/catch allocating Error.
+        self.reports(
+            "Program.btrc:6:10: error E0136: 'Box.Box' has effect 'allocates', forbidden here (allocates)",
+            "bad();",
+            before="class Box {\n\tpublic i64 x = 1;\n}\n@realtime\nvoid bad() {\n\tBox b = Box();\n}\n\n",
+            corpus="Gallery")
+        self.reports(
+            "Program.btrc:5:2: error E0136: 'scratch' has effect 'arena', forbidden here (arena)",
+            "bad();",
+            before="@arenaAllocates\nvoid scratch() {}\n@realtime\nvoid bad() {\n\tscratch();\n}\n\n",
+            corpus="Gallery")
+        self.reports(
+            "Program.btrc:3:2: error E0136: 'Console.print' has effect 'blocks', forbidden here (blocks)",
+            "bad();",
+            before="@realtime\nvoid bad() {\n\tConsole.print(i64(1));\n}\n\n", corpus="Gallery")
+        # @alloc(none) vs @alloc(arena).
+        self.reports(
+            "Program.btrc:5:2: error E0136: 'scratch' has effect 'arena', forbidden here (arena)",
+            "bad();",
+            before="@arenaAllocates\nvoid scratch() {}\n@alloc(none)\nvoid bad() {\n\tscratch();\n}\n\n",
+            corpus="Gallery")
+        self.reports(
+            "Program.btrc:6:10: error E0136: 'Box.Box' has effect 'allocates', forbidden here (allocates)",
+            "bad();",
+            before="class Box {\n\tpublic i64 x = 1;\n}\n@alloc(arena)\nvoid bad() {\n\tBox b = Box();\n}\n\n",
+            corpus="Gallery")
+        # @ui forbids @blocking(...) and Console.print (including transitive string.printLine -> Memory.writeLine).
+        self.reports(
+            "Program.btrc:5:2: error E0136: 'ioWork' has effect 'blocks:io', forbidden here (blocks)",
+            "bad();",
+            before="@blocking(io)\nvoid ioWork() {}\n@ui\nvoid bad() {\n\tioWork();\n}\n\n", corpus="Gallery")
+        self.reports(
+            "Program.btrc:3:2: error E0136: 'bad' forbids 'blocks', reached 'blocks:io' via bad > string.printLine",
+            "bad();",
+            before='@ui\nvoid bad() {\n\tConsole.print("hi");\n}\n\n', corpus="Gallery")
+        # Self-contradictory annotations.
+        self.reports(
+            "Program.btrc:3:6: error E0136: effect 'blocks:io' conflicts with restriction 'blocks' on 'bad'",
+            "bad();",
+            before="@ui\n@blocking(io)\nvoid bad() {}\n\n", corpus="Gallery")
+        # Cross-module transitive BFS and virtual/interface dispatch checks.
+        leaf = "@blocking(gpuWait)\npublic void waitGpu() {}\n"
+        mid = "import Gallery.Leaf;\n\npublic void step() {\n\twaitGpu();\n}\n"
+        self.reports(
+            "Program.btrc:5:2: error E0136: 'tick' forbids 'blocks', reached 'blocks:gpuWait' via tick > step",
+            "tick();",
+            before="import Gallery.Mid;\n\n@ui\nvoid tick() {\n\tstep();\n}\n\n",
+            corpus="Gallery", Leaf=leaf, Mid=mid)
+        self.reports(
+            "Program.btrc:5:9: error E0136: call to 'IRun.go' can't guarantee avoiding 'throws'",
+            "Console.print(i64(1));",
+            before="interface IRun { i64 go(); }\n\n@noThrow\ni64 run(IRun r) {\n\treturn r.go();\n}\n\n",
+            corpus="Gallery")
+        # Calling a @realtime interface method from @noThrow succeeds.
+        self.prints(
+            ["7"],
+            "IRun r = Fast();",
+            "Console.print(run(r));",
+            before="interface IRun { @realtime i64 go(); }\nclass Fast implements IRun { @realtime public i64 go() { return 7; } }\n"
+                   "@noThrow\ni64 run(IRun r) { return r.go(); }\n\n",
+            corpus="Gallery")
+
+    def test_override_and_interface_effect_subtyping(self):
+        # Valid covariant overrides: adding @noThrow, strengthening @alloc(arena) -> @alloc(none), dropping @blocking.
+        before = (
+            "class Base {\n"
+            "\tpublic i64 a() { return 1; }\n"
+            "\t@alloc(arena) public i64 b() { return 2; }\n"
+            "\t@blocking(io) public i64 c() { return 3; }\n"
+            "}\n\n"
+            "class Sub extends Base {\n"
+            "\t@noThrow public override i64 a() { return 10; }\n"
+            "\t@alloc(none) public override i64 b() { return 20; }\n"
+            "\tpublic override i64 c() { return 30; }\n"
+            "}\n\n"
+        )
+        self.prints(["10", "20", "30"], "Base b = Sub();", "Console.print(b.a());", "Console.print(b.b());",
+                    "Console.print(b.c());", before=before, corpus="Gallery")
+        # E0137: dropping @noThrow on override.
+        self.reports(
+            "Program.btrc:2:46: error E0137: 'f' must keep effect restriction 'throws' from 'Base'",
+            "Console.print(i64(1));",
+            before="class Base { @noThrow public i64 f() { return 1; } }\n"
+                   "class Sub extends Base { public override i64 f() { return 2; } }\n\n",
+            corpus="Gallery")
+        # E0137: adding @blocking(compute) when base only allows @blocking(io).
+        self.reports(
+            "Program.btrc:2:66: error E0137: 'f' adds effect 'blocks:compute', which 'Base' doesn't allow",
+            "Console.print(i64(1));",
+            before="class Base { @blocking(io) public void f() {} }\n"
+                   "class Sub extends Base { @blocking(compute) public override void f() {} }\n\n",
+            corpus="Gallery")
+        # E0137: class missing interface's @realtime, including via inherited method.
+        self.reports(
+            "Program.btrc:2:7: error E0137: 'f' must keep effect restriction 'throws' from 'IFast'",
+            "Console.print(i64(1));",
+            before="interface IFast { @realtime i64 f(); }\n"
+                   "class Slow implements IFast { public i64 f() { return 1; } }\n\n",
+            corpus="Gallery")
+        self.reports(
+            "Program.btrc:3:7: error E0137: 'f' must keep effect restriction 'throws' from 'IFast'",
+            "Console.print(i64(1));",
+            before="interface IFast { @realtime i64 f(); }\n"
+                   "class Base { public i64 f() { return 1; } }\n"
+                   "class Sub extends Base implements IFast {}\n\n",
+            corpus="Gallery")
+
+    def test_requires_and_ensures_contracts(self):
+        before = (
+            "class Box {\n"
+            "\tpublic i64 n;\n"
+            "\t@requires(n >= 0)\n"
+            "\t@ensures(self.n >= 0)\n"
+            "\tpublic Box(i64 n) { self.n = n; }\n"
+            "\t~Box() { Console.print(-self.n); }\n"
+            "}\n\n"
+            "@requires(x != null)\n"
+            "@ensures(result > 0)\n"
+            "@realtime\n"
+            "i64 bump(i64? x) {\n"
+            "\treturn x + 1;\n"
+            "}\n\n"
+            "@requires(n > 0)\n"
+            "@ensures(result.n == n)\n"
+            "Box makeBox(i64 n) {\n"
+            "\ttry {\n"
+            "\t\treturn Box(n);\n"
+            "\t} finally {\n"
+            "\t\tConsole.print(i64(50));\n"
+            "\t}\n"
+            "}\n\n"
+            "@inline\n"
+            "@requires(x >= 0)\n"
+            "@ensures(result == x * 2)\n"
+            "i64 dbl(i64 x) { return x * 2; }\n\n"
+        )
+        self.prints(
+            ["6", "50", "4", "-4", "14"],
+            "i64? v = 5;",
+            "Console.print(bump(v));",
+            "{",
+            "\tBox b = makeBox(4);",
+            "\tConsole.print(b.n);",
+            "}",
+            "Console.print(dbl(7));",
+            before=before, corpus="Gallery")
+        # Runtime precondition & postcondition failure exit code 1 + stderr.
+        _, pre_proc = self.run_program(
+            "Console.print(pos(-1));",
+            before="@requires(x > 0)\ni64 pos(i64 x) { return x; }\n\n")
+        self.assertEqual(pre_proc.returncode, 1)
+        self.assertEqual(pre_proc.stderr.splitlines(), ["precondition failed"])
+        _, post_proc = self.run_program(
+            "Console.print(broken(5));",
+            before="@ensures(result > 10)\ni64 broken(i64 x) { return x; }\n\n")
+        self.assertEqual(post_proc.returncode, 1)
+        self.assertEqual(post_proc.stderr.splitlines(), ["postcondition failed"])
+        # Invalid placements and types.
+        self.reports("Program.btrc:1:11: error E0103: expected bool, found i64",
+                     "f(1);", before="@requires(x)\nvoid f(i64 x) {}\n\n", corpus="Gallery")
+        self.reports("Program.btrc:1:10: error E0101: unknown name 'result'",
+                     "f();", before="@ensures(result > 0)\nvoid f() {}\n\n", corpus="Gallery")
+        self.reports("Program.btrc:1:1: error E0122: '@noThrow' is for a function or property",
+                     "Console.print(i64(1));", before="@noThrow\nclass Bad {}\n\n", corpus="Gallery")
+        self.reports("Program.btrc:1:1: error E0122: '@requires' is for a function or constructor with a body",
+                     "Console.print(i64(1));", before="@requires(true)\nclass Bad {}\n\n", corpus="Gallery")
+        self.reports("Program.btrc:1:16: error E0001: expected a signature, found '@requires'",
+                     "Console.print(i64(1));", before="interface IB { @requires(true) void f(); }\n\n", corpus="Gallery")
+        self.reports("Program.btrc:1:21: error E0122: '@requires' is for a function or constructor with a body",
+                     "Console.print(i64(1));",
+                     before="abstract class AB { @requires(true) public abstract void f(); }\n\n", corpus="Gallery")
+
+    def test_incremental_invalidation_and_parallel_determinism(self):
+        helper = "public i64 calc(i64 x) {\n\treturn x + 1;\n}\n"
+        main_before = (
+            "import Gallery.Helper;\n\n"
+            "@noThrow\n"
+            "i64 useCalc(i64 x) {\n"
+            "\treturn calc(x);\n"
+            "}\n\n"
+        )
+        ws = self.program(("Console.print(useCalc(4));",), main_before, "Gallery", {"Helper": helper})
+        first = ws.build()
+        self.assertEqual(first.diagnostics, [])
+        self.assertEqual(ws.output(first), ["5"])
+        # Editing Helper.calc to throw invalidates cross-module effect check on Program.useCalc.
+        ws.edit("Helper.btrc", "return x + 1;", 'throw Error("boom");')
+        bad = ws.build()
+        self.assertEqual(bad.diagnostics, [
+            "Program.btrc:5:9: error E0136: 'useCalc' forbids 'throws', reached 'throws' via useCalc > calc"])
+        # Reverting Helper.calc makes it pass again cleanly.
+        ws.edit("Helper.btrc", 'throw Error("boom");', "return x + 2;")
+        fixed = ws.build()
+        self.assertEqual(fixed.diagnostics, [])
+        self.assertEqual(ws.output(fixed), ["6"])
+        # Toggling @noThrow on Helper.calc updates caller C to drop btrc__failed__().
+        self.assertIn("btrc__failed__", ws.c("Gallery.Program"))
+        ws.edit("Helper.btrc", "public i64 calc", "@noThrow\npublic i64 calc")
+        fast = ws.build()
+        self.assertEqual(fast.diagnostics, [])
+        use_body = ws.c("Gallery.Program").split("int64_t Gallery__Program__useCalc(int64_t x) {")[1].split("\n}\n")[0]
+        self.assertNotIn("btrc__failed__", use_body)
+        # Parallel build (jobs=4) produces byte-identical C to jobs=1.
+        ws1 = self.program(("Console.print(useCalc(4));",), main_before, "Gallery", {"Helper": "@noThrow\n" + helper})
+        ws4 = self.program(("Console.print(useCalc(4));",), main_before, "Gallery", {"Helper": "@noThrow\n" + helper})
+        self.assertEqual(ws1.build(jobs=1).diagnostics, [])
+        self.assertEqual(ws4.build(jobs=4).diagnostics, [])
+        for mod in ("Gallery.Program", "Gallery.Helper"):
+            self.assertEqual(ws1.c(mod), ws4.c(mod))
+
+
+if __name__ == "__main__":
+    unittest.main()
