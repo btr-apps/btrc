@@ -95,7 +95,7 @@ class ProfilesAndLines(unittest.TestCase):
             '@flags("-O2", profile = release)\n@flags("-O0", profile = trace, lines)',
         ).replace(
             '@emit("return {value};",',
-            '@emit("return {value};", trace = "/* trace */ return {value};",',
+            '@emit("return {value};", profile_trace = "/* trace */ return {value};",',
         ))
         r = build(ws.package, ws.store, language=lang, profile="trace")
         self.assertEqual(r.diagnostics, [])
@@ -140,6 +140,16 @@ class ProfilesAndLines(unittest.TestCase):
             # Duplicate target split across a comment falls back to full load (None) so loader reports it.
             (d / "dup.btrd").write_text('target // dup\nc;\n')
             self.assertIsNone(meta.select_btrd_files(d, "c"))
+
+    def test_release_and_live_profiles_on_gallery_with_classes_and_core(self):
+        ws = Workspace(self, "Gallery")
+        r_def = build(ws.package, ws.store, language=ws.language)
+        r_rel = build(ws.package, ws.store, language=ws.language, profile="release")
+        r_live = build(ws.package, ws.store, language=ws.language, profile="live")
+        for res in (r_def, r_rel, r_live):
+            self.assertEqual(res.diagnostics, [])
+        self.assertEqual(ws.output(r_rel), ws.output(r_def))
+        self.assertEqual(ws.output(r_live), ws.output(r_def))
 
 
 if __name__ == "__main__":

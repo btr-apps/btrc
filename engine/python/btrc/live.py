@@ -165,7 +165,9 @@ class LiveSession:
         cycles = 0
         try:
             while self.proc is not None and self.proc.poll() is None:
-                self.poll()
+                _, poll_errs = self.poll()
+                if poll_errs:
+                    print("\n".join(poll_errs), file=sys.stderr)
                 cycles += 1
                 if max_cycles and cycles >= max_cycles:
                     break

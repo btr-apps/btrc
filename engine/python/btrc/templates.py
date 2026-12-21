@@ -204,11 +204,10 @@ class Target:
                         if includes(each):
                             raise LanguageError(f"{each.where}: {name} uses @include without @header")
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
-        skip_prof = {*self.sections, *AROUND}
         self.profile_templates = frozenset(
-            k for decls in file.templates["irreducible"].values() for each in decls
+            k[8:] for decls in file.templates["irreducible"].values() for each in decls
             if (em := optional_only(each, "emit")) is not None
-            for k in em.named if k in self.profile_flags and k not in skip_prof)
+            for k in em.named if k.startswith("profile_") and k[8:] in self.profile_flags)
         cores = {feature.name: feature for feature in language.features
                  if feature.body is None and feature.kind not in (TYPE, "Function", "Arguments", *language.type_kinds)
                  and not feature.error}

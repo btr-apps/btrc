@@ -90,9 +90,9 @@ def must_separate(tokens: Tokens, prev: int, cur: int, symbols: frozenset[str] |
     pt, ct = tokens.text(prev), tokens.text(cur)
     if (pt[-1].isalnum() or pt[-1] == "_") and (ct[0].isalnum() or ct[0] == "_"):
         return True
-    if tokens.kinds[prev] == NAME and tokens.kinds[cur] == STRING and f'{pt}"' in symbols:
+    if tokens.kinds[prev] in (NAME, SYMBOL) and tokens.kinds[cur] == STRING and f'{pt}"' in symbols:
         return True
-    if tokens.kinds[prev] == SYMBOL and tokens.kinds[cur] == SYMBOL:
+    if tokens.kinds[prev] == SYMBOL and tokens.kinds[cur] in (NAME, SYMBOL):
         joined = pt + ct
         if joined.startswith("//") or any(joined[:k] in symbols for k in range(len(pt) + 1, len(joined) + 1)):
             return True

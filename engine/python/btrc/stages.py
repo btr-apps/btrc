@@ -426,7 +426,7 @@ class Stages(Run):
             tree = self.trees[path][(label, n)]
         tag = f"{module}.{label}" + (f"<{', '.join(types)}>" if types else "")
         for retry in range(2):
-            prof_tpl = self.profile if self.profile in self.target.profile_templates else ""
+            prof_tpl = f"profile_{self.profile}" if self.profile in self.target.profile_templates else ""
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
                    "native": native, **({"lines": True} if self.emit_lines else {}),
