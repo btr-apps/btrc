@@ -481,7 +481,7 @@ class LanguageFilesMore(Case):
             'Decl postDecl<R>(bool cond, @result Variable<R> out, Decl d);\n'
             '@core("return value;") @ends\nStmt ret<R>(@result R value);\n'
             '@core("name")\nType<T> tn<T>(TypeName<T> name);\n'
-            '@core("name")\nT rd<T>(Variable<T> name);\n'
+            '@core("name")\n@assignable T rd<T>(Variable<T> name);\n'
             '@core("a > b", precedence = 6)\nbool gt(i32 a, i32 b);\n'
             '@core("n")\nT lit<T : num>(Number<T> n);\n'
             '@is(bool) type bool;\n'
@@ -635,6 +635,77 @@ class LanguageFilesMore(Case):
                 with self.assertRaises(loader.LanguageError) as err:
                     jobs.language({"language": str(bad_dir), "identity": f"bad-{bad_dir.name}"})
                 self.assertIn(expected, str(err.exception))
+
+    def test_ownership_concurrency_and_bounds_annotations_misuse_and_mini_language(self):
+        for expected, added in (
+                ("btrc.btrd:749: 'badWeakCat': @weak names a declared category",
+                 '\n@core("badw m") @weak(noSuchCat)\nMember badWeakCat(Member m);\n'),
+                ("btrc.btrd:749: 'badWeakExpr': @weak goes on a wrapper or a variable declaration",
+                 '\n@core("badw2 x") @weak\ni64 badWeakExpr(i64 x);\n'),
+                ("btrc.btrd:749: 'badClosesExpr': @closes goes on a feature that wraps a member, signature or parameter",
+                 '\n@core("badc x") @closes\ni64 badClosesExpr(i64 x);\n'),
+                ("btrc.btrd:749: 'badConstraint': @constraint wraps a member with `TypeName` and `OfType` parameters",
+                 '\n@core("badcon m") @constraint\nMember badConstraint(Member m);\n'),
+                ("btrc.btrd:749: 'badBoundsMin': @bounds(min) wraps code with 1 `Number` parameter(s)",
+                 '\n@core("badmin m") @bounds(min)\nMember badBoundsMin(Member m);\n'),
+                ("btrc.btrd:749: 'badBoundsRange': @bounds(range) wraps code with 2 `Number` parameter(s)",
+                 '\n@core("badrng n m") @bounds(range)\nMember badBoundsRange(Number<i64> n, Member m);\n'),
+                ("btrc.btrd:749: 'badBoundsLt': @bounds(lt) goes on a two-operand expression",
+                 '\n@core("badlt x") @bounds(lt)\nbool badBoundsLt(i64 x);\n'),
+                ("btrc.btrd:749: 'badProvenIdx': @proven(index) wraps a member with 2 `Name` parameter(s)",
+                 '\n@core("badpi f m") @proven(index)\nMember badProvenIdx(Name f, Member m);\n'),
+                ("btrc.btrd:749: 'badProvenNz': @proven(nonzero) wraps a member with 1 `Name` parameter(s)",
+                 '\n@core("badpnz m") @proven(nonzero)\nMember badProvenNz(Member m);\n'),
+                ("btrc.btrd:750: @forbids goes on `feature` or `value`, not on `Name`",
+                 '\n@core("badpf n")\nStatement badParamForbids(@forbids(throws) Name n);\n')):
+            with self.subTest(expected):
+                self.refused(expected, added)
+        # Standalone custom language proving @bounds(min, lt) + dead-branch elimination without btrc names.
+        tmp = tempfile.TemporaryDirectory(prefix="btrc-mini-bnd-")
+        self.addCleanup(tmp.cleanup)
+        mini_dir = Path(tmp.name)
+        (mini_dir / "mini.btrd").write_text(
+            '@files(Decl)\nlanguage mini;\nkind Decl;\nkind Stmt;\nkind Param;\n'
+            '@is(num) @range(-2147483648, 2147483647) type i32;\n@is(bool) type bool;\n'
+            '@core("fn name(params, ...) -> res { body ... }")\n'
+            'Decl fn<R>(@declares Function<R> name, Param params, Type<R> res, @body Stmt body);\n'
+            '@core("atLeast(low) p") @bounds(min)\nParam atLeast(Number<i32> low, Param p);\n'
+            '@core("type name")\nParam param<T>(Type<T> type, @declares Variable<T> name);\n'
+            '@core("when (cond) { yes ... } else { no ... }") @ends(yes, no)\n'
+            'Stmt branch(bool cond, @where(cond) Stmt yes, @unless(cond) Stmt no);\n'
+            '@core("return value;") @ends\nStmt ret<R>(@result R value);\n'
+            '@core("name")\nType<T> tn<T>(TypeName<T> name);\n'
+            '@core("name")\n@assignable T rd<T>(Variable<T> name);\n'
+            '@core("a < b", precedence = 6) @bounds(lt)\nbool lt(i32 a, i32 b);\n'
+            '@core("n")\nT lit<T : num>(Number<T> n);\n'
+        )
+        (mini_dir / "c.btrd").write_text(
+            '@flags("-std=c11")\n@reserved("return")\n@separator("_")\n@probe("int main(void){return 0;}")\n'
+            '@binary("<", precedence = 6, family = "rel")\n'
+            '@file("{includes:\\n}\\n{definitions:\\n}", extension = "c")\n@header("#include <{name}>")\n'
+            '@escape("[ -~]", "\\\\{octal}")\ntarget c;\n'
+            '@emit("int") type i32;\n@emit("int") type bool;\n'
+            '@emit("{p}") core atLeast;\n@emit("{type} {name}") core param;\n'
+            '@emit("{res} {name}({params:, }) {{\\n\\t{body:\\n}\\n}}") core fn;\n'
+            '@emit("if ({cond}) {{\\n\\t{yes:\\n}\\n}} else {{\\n\\t{no:\\n}\\n}}") core branch;\n'
+            '@emit("return {value};") core ret;\n@emit("{name}") core rd;\n'
+            '@emit("{a} < {b}") core lt;\n@emit("{n}") core lit;\n'
+        )
+        mbase = {"language": str(mini_dir), "identity": "mini-bnd"}
+        src = "fn clamp(atLeast(1) i32 x) -> i32 { when (x < 0) { return 99; } else { return x; } }\n"
+        mp = json.loads(jobs.parse({**mbase, "source": src}))
+        self.assertEqual(mp["diagnostics"], [])
+        md = mp["declarations"][0]
+        mown = {"module": "M", "package": "M", "name": md["label"], "n": 0,
+                "parameters": md["declares"]["parameters"], "labels": md["declares"]["labels"],
+                "defaults": [], "inline": False, "accessor": "", "result": md["declares"]["result"],
+                "param_ranges": md["declares"].get("param_ranges", []), "generics": [], "types": []}
+        mc = json.loads(jobs.check({
+            **mbase, "module": "M", "tree": md["tree"], "own": mown, "owner": None,
+            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
+        self.assertEqual(mc["diagnostics"], [])
+        self.assertNotIn("return 99;", mc["definition"])
+        self.assertIn("return x;", mc["definition"])
 
 
 if __name__ == "__main__":
