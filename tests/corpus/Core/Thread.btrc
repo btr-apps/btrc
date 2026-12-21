@@ -7,8 +7,9 @@ public class Thread {
 	/// Starts `entry` on a new OS thread and returns its handle, or `null` if thread creation fails.
 	@blocking(spawn) @allocates @native static Address<ThreadSlot>? start(@send Function<void()> entry);
 
-	/// Waits for the thread to finish, frees its handle, and returns any uncaught error it threw.
-	@blocking(threadWait) @native static IError? join(Address<ThreadSlot> handle);
+	/// Waits for the thread to finish and returns any uncaught error it threw. When `releaseHandle` is true,
+	/// releases the caller's ownership of `handle` after joining.
+	@blocking(threadWait) @native static IError? join(Address<ThreadSlot> handle, bool releaseHandle);
 
 	/// Number of online hardware threads available (at least 1).
 	@noThrow public @native static i64 cpuCount();

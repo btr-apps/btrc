@@ -85,6 +85,8 @@ class Writer(Control):
         self.saved_emitted: dict[Local, str] = {}  # original parameter emitted names before entry boxing
         self.fn_enter: list[str] = []  # effect entry hooks (e.g. @realtime depth enter) for current body
         self.fn_leave: list[str] = []  # effect exit hooks (e.g. @realtime depth leave) for current body
+        self.fn_entered = False  # True once `fn_enter` has been emitted for the current body
+        self.in_inline = False  # True while emitting an `@inline` helper body
         self.in_weak = False  # True while emitting a direct weak field/assignment initializer
         self.skip_weak_id = 0  # id of the weak lvalue Core currently being emitted without weakLoad
 
@@ -135,6 +137,8 @@ class Writer(Control):
             if core.values is None:  # the type's own code uses this member
                 self.uses.add(core.use)
             saved_ret, saved_params, saved_weak = self.return_type, self.fn_params, self.in_weak
+            saved_hooks = (self.fn_entered, self.in_inline)
+            self.in_inline = self.in_inline or name == "inlineHelpers"
             if feature.weak:
                 self.in_weak = True
             is_fn = bool(core.values and "Function" in feature.declares
@@ -160,6 +164,7 @@ class Writer(Control):
                     p.emitted = old
                     self.boxed_active.discard(p)
                 self.return_type, self.fn_params, self.in_weak = saved_ret, saved_params, saved_weak
+                self.fn_entered, self.in_inline = saved_hooks
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
         inner = core.values[feature.by_name[main.slots[0].name]]
@@ -291,8 +296,7 @@ class Writer(Control):
             self.scopes.append([])
         if parameter.has("body") and self.fn_params:
             texts += closure_emit.box_params(self, self.fn_params)
-        if parameter.has("body") and self.fn_enter:
-            texts += self.fn_enter
+        saved_hook_state = self.enter_body_hooks(value, texts) if parameter.has("body") else None
         if parameter.has("body") and self.preconditions and not self.pre_done:
             texts += self.emit_contracts(self.preconditions)
         if branch:
@@ -322,8 +326,10 @@ class Writer(Control):
             locals = self.scopes.pop()
             if not flow_analysis.ends(value, "any"):
                 texts += [self.release(local) for local in reversed(locals)]
-                if parameter.has("body") and self.fn_leave:
+                if parameter.has("body") and self.fn_leave and self.fn_entered:
                     texts += list(reversed(self.fn_leave))
+        if saved_hook_state is not None:
+            self.fn_entered, self.fn_leave[:] = saved_hook_state
         texts = [text for text in texts if text]
         joined = "".join(slot.separator + text for text in texts) if slot.prefix else slot.separator.join(texts)
         return joined or slot.empty, 0, ""

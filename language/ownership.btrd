@@ -12,7 +12,7 @@ Statement weakDeclare<T>(Type<T> type, @declares Variable<T> name, T value);
 /// Declares that a class owns `count` initialized elements of type `T` starting at `start`,
 /// so the cycle collector visits them when `T` is reference counted.
 @core("@trace(start, count);")
-Member traceBuffer<O : object, T, C : integer>(@self O self, @memberOf(O) Field<Address<T>> start,
+Member traceBuffer<O : object, T, C : integer>(@self O self, @trace @memberOf(O) Field<Address<T>> start,
 	@memberOf(O) Field<C> count);
 
 /// Marks a method as ending its receiver object's resource obligation. Every object whose type

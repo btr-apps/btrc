@@ -20,27 +20,23 @@ class TaskBox<T> {
 			Memory.destroy(self.slot, self.count);
 		}
 		Memory.free(self.slot);
+		self.count = 0;
 	}
 }
 
 /// A background task producing a value of type `T`.
 public class Task<T> {
-	private Address<ThreadSlot>? handle = null;
+	private Address<ThreadSlot> handle;
 	private TaskBox<T> box;
-	private IError? error = null;
 
 	Task(Address<ThreadSlot> handle, TaskBox<T> box) {
 		self.handle = handle;
 		self.box = box;
 	}
 
-	/// Joins any still-running thread before releasing the result box.
+	/// Joins any still-running thread and releases its handle before releasing the result box.
 	public ~Task() {
-		Address<ThreadSlot>? h = self.handle;
-		if (h != null) {
-			self.handle = null;
-			Thread.join(h);
-		}
+		Thread.join(self.handle, true);
 	}
 
 	/// Starts `entry` on a new background thread.
@@ -62,12 +58,7 @@ public class Task<T> {
 
 	/// Waits for the task to complete, re-throwing any error from the worker thread, and returns its value.
 	@blocking(threadWait) public T join() {
-		Address<ThreadSlot>? h = self.handle;
-		if (h != null) {
-			self.handle = null;
-			self.error = Thread.join(h);
-		}
-		IError? err = self.error;
+		IError? err = Thread.join(self.handle, false);
 		if (err != null) {
 			throw err;
 		}
@@ -80,20 +71,15 @@ public class Task<T> {
 
 /// A background task returning no value.
 public class VoidTask {
-	private Address<ThreadSlot>? handle = null;
-	private IError? error = null;
+	private Address<ThreadSlot> handle;
 
 	VoidTask(Address<ThreadSlot> handle) {
 		self.handle = handle;
 	}
 
-	/// Joins any still-running thread on destruction.
+	/// Joins any still-running thread and releases its handle on destruction.
 	public ~VoidTask() {
-		Address<ThreadSlot>? h = self.handle;
-		if (h != null) {
-			self.handle = null;
-			Thread.join(h);
-		}
+		Thread.join(self.handle, true);
 	}
 
 	/// Starts `entry` on a new background thread.
@@ -107,12 +93,7 @@ public class VoidTask {
 
 	/// Waits for the task to complete, re-throwing any error from the worker thread.
 	@blocking(threadWait) public void join() {
-		Address<ThreadSlot>? h = self.handle;
-		if (h != null) {
-			self.handle = null;
-			self.error = Thread.join(h);
-		}
-		IError? err = self.error;
+		IError? err = Thread.join(self.handle, false);
 		if (err != null) {
 			throw err;
 		}

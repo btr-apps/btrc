@@ -1,5 +1,5 @@
 """Ownership checks and codegen helpers: `@weak` validation and emission, cycle-edge analysis,
-delegation to `closes.py`, and (in Commit 7) borrowed-local ARC elision.
+delegation to `closes.py`, and borrowed-local ARC elision.
 
 Knows no target syntax and no btrc keywords: reads `@weak` and `@closes` directly from the
 language's `.btrd` definitions and fills named templates from the language's `@weak` feature.
@@ -10,19 +10,25 @@ from __future__ import annotations
 from . import closes
 from .flow_analysis import every, variable
 from .inference import Core
-from .loader import ACCESS, HELPER
+from .loader import ACCESS, HELPER, VALUE
 from .symbol_table import CheckError, Local, Types, UserType, Word
 from .templates import Slot
 
 
-def check_override(word: Word, own: dict, base: dict, base_word: str) -> None:
+def closes_label(language) -> str:
+    """The language's written label for `@closes`, for diagnostics."""
+    return next((f.label for f in language.features if f.closes), "")
+
+
+def check_override(language, word: Word, own: dict, base: dict, base_word: str) -> None:
     """Verifies `@closes` function and parameter agreement on overrides and interface impls (`E0141`)."""
+    tag = closes_label(language)
     if bool(own.get("closes")) != bool(base.get("closes")):
-        msg = (f"'{word.text}' must keep '@closes' from '{base_word}'" if base.get("closes")
-               else f"'{word.text}' adds '@closes', which '{base_word}' doesn't have")
+        msg = (f"'{word.text}' must keep '{tag}' from '{base_word}'" if base.get("closes")
+               else f"'{word.text}' adds '{tag}', which '{base_word}' doesn't have")
         raise CheckError(word, "E0141", msg)
     if list(own.get("closes_params", ())) != list(base.get("closes_params", ())):
-        raise CheckError(word, "E0141", f"'{word.text}' must match '@closes' parameters of '{base_word}'")
+        raise CheckError(word, "E0141", f"'{word.text}' must match '{tag}' parameters of '{base_word}'")
 
 
 def unwrap_opt(checker, type_name: str, word: Word) -> str | None:
@@ -62,10 +68,54 @@ def is_weak_field(types: Types, obj_type: str | None, field_name: str) -> bool:
     return False
 
 
+def private_rc(language, shape_raw: dict, qualify) -> list[str]:
+    """Qualified non-weak/traced private field types that may hold RC edges (for subclass cycle tracing)."""
+    traced = set(shape_raw.get("traced", ()))
+    ltypes = language.types
+    return sorted({ft for name, written, acc, _, wk in shape_raw["fields"]
+                   if acc == "private" and (not wk or name in traced)
+                   for ft in (qualify(written),)
+                   if name in traced or ft not in ltypes or ltypes[ft].reference_counted})
+
+
+def body_may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
+    """Whether `body` can execute a reference release (so `@inline` effect hooks must stay)."""
+    for node in every(body):
+        feat = node.feature
+        if feat.callable == "apply":
+            return True
+        if feat.assigns and (lhs := node.values[feat.assigns[0][0]]):
+            ty = lhs.type if isinstance(lhs, (Core, Local)) else None
+            if (isinstance(lhs, Local) and lhs not in borrowed and (
+                    lhs.weak or lhs.boxed or (ty and types[ty].reference_counted))) or (
+                    isinstance(lhs, Core) and ty and types[ty].reference_counted):
+                return True
+        for p, v in zip(feat.parameters, node.values):
+            if p.takes == "Function" and not p.has("declares") and isinstance(v, dict):
+                if "names" not in v:
+                    return True
+                if (node.type is None or types[node.type].void) and any(
+                        isinstance(t, str) and t in types and types[t].reference_counted
+                        for t in node.types.values()):
+                    return True
+    return False
+
+
 def has_rc_edges(types: Types, owner_name: str | None) -> bool:
     """Whether instances of `owner_name` can hold any outgoing strong reference-counted edge."""
     if not owner_name:
         return False
+
+    def traced_rc(ft) -> bool:
+        if ft is None or not ft.arguments:
+            return False
+        for arg in ft.arguments.values():
+            for elem in (arg if isinstance(arg, tuple) else (arg,)):
+                et = types.get(elem)
+                if et is not None and et.reference_counted:
+                    return True
+        return False
+
     for each in types.chain(owner_name):
         skip = each.shape.get("variants") or ()
         for fname, info in each.fields.items():
@@ -76,13 +126,12 @@ def has_rc_edges(types: Types, owner_name: str | None) -> bool:
                 return True
         for fname in each.shape.get("traced") or ():
             info = each.fields.get(fname)
-            ft = types.get(info[0]) if info else None
-            if ft is not None and ft.arguments:
-                for arg in ft.arguments.values():
-                    for elem in (arg if isinstance(arg, tuple) else (arg,)):
-                        et = types.get(elem)
-                        if et is not None and et.reference_counted:
-                            return True
+            if info and traced_rc(types.get(info[0])):
+                return True
+        for written in each.shape.get("private_rc") or ():
+            ft = types.get(each.of(written))
+            if ft is not None and (ft.reference_counted or traced_rc(ft)):
+                return True
     return False
 
 
@@ -152,7 +201,7 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
     borrowed: set[Local] = set()
     for node in nodes:
         feat = node.feature
-        if feat.kind == "Expression" or feat.weak or feat.handles is not None:
+        if feat.kind == VALUE or feat.weak or feat.handles is not None:
             continue
         loc = next((v for p, v in zip(feat.parameters, node.values)
                     if p.has("declares") and p.takes == "Variable" and isinstance(v, Local)), None)

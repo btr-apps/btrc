@@ -327,7 +327,7 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
     if overrides and replaced is not None:
         effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
                                replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
-        ownership.check_override(word, own, replaced, inherited.word)
+        ownership.check_override(checker.language, word, own, replaced, inherited.word)
 
 
 def set_virtual(node: Core, word: Word, place: Callable[[Parameter], int]) -> None:
@@ -444,7 +444,8 @@ def inherits(checker: Checker, core: Core) -> None:
         for word, function in functions:
             used = types.used(type.name, word, len(function["parameters"]) if word in language.operators else None,
                               function.get("accessor", ""))
-            if used is None or not (used[1].get("virtual") or used[1].get("overrides") or used[1].get("inline")):
+            if used is None or used[1].get("constraints") or not (
+                    used[1].get("virtual") or used[1].get("overrides") or used[1].get("inline")):
                 used = (declaring, function)
             if not type.shape["abstract"] and used[1].get("abstract") and used[0] is not type:
                 raise CheckError(name, "E0130", f"'{type.word}' needs code for '{word}' of '{declaring.word}'")
@@ -457,7 +458,7 @@ def inherits(checker: Checker, core: Core) -> None:
                 w = Word(word, name.token, name.expansion)
                 effects.check_override(w, used[1].get("forbids", ()), used[1].get("effects", ()),
                                        function.get("forbids", ()), function.get("effects", ()), declaring.word)
-                ownership.check_override(w, used[1], function, declaring.word)
+                ownership.check_override(checker.language, w, used[1], function, declaring.word)
             if slot is not None:
                 slots.append(Core(slot, [used[1]], name))
                 slots[-1].types, slots[-1].generics = dict(used[0].arguments), used[1]["generics"]

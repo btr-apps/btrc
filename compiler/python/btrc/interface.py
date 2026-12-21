@@ -253,7 +253,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             uninitialized = not any(each.takes == "value" and nodes(each_child) for each, each_child in parameters)
             found["fields"].append(
                 [child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1], weak])
-        elif not parameter.has("declares") and parameter.has("memberOf") and parameter.kind == "Field":
+        elif parameter.has("trace"):
             found.setdefault("traced", []).append(child[2])
         elif parameter.has("declares"):
             found["parameters"].append(types.get(parameter.of, parameter.of))

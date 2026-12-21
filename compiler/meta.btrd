@@ -580,6 +580,11 @@ annotation callable;
 @on(feature) @takes(0, 1)
 annotation weak;
 
+/// Marks a `@memberOf` `Field` parameter as a dynamically sized element buffer whose reference-counted
+/// elements the cycle collector visits alongside strong fields.
+@on(Field)
+annotation trace;
+
 /// Marks a method or interface signature as ending its receiver object's resource obligation, or
 /// marks a parameter as taking over the caller's resource obligation.
 @on(feature)

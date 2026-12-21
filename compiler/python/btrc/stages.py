@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import interface as decls, jobs, loader, reader
+from . import interface as decls, jobs, loader, ownership, reader
 from .build import ENGINE
 from .lexer import NAMED, lex, location
 from .loader import TYPE_NAME, split
@@ -84,7 +84,8 @@ def named(types: list) -> set[str]:
 
 def members(shape: dict) -> set[str]:
     """The types that a type's members name, and the types that it inherits from."""
-    found = [shape["extends"], *shape["implements"], *(field[0] for field in shape["fields"].values())]
+    found = [shape["extends"], *shape["implements"], *(field[0] for field in shape["fields"].values()),
+             *shape.get("private_rc", ())]
     for overloads in [shape["constructors"], *shape["functions"].values()]:
         for each in overloads:
             found += [*each["parameters"], each["result"]]
@@ -335,9 +336,12 @@ class Stages(Run):
         sig, visible, module, table = yield [("signatures", path), ("types", path), ("module", path), ("table",)]
         type, package = sig["types"].get(word), table["packages"][table["owner"][path]]
         generic = {name: f"${name}" for name, _ in type["generics"]} if type else {}
+        priv_rc = (ownership.private_rc(self.language, type, lambda w: full(visible, w, generic))
+                   if type and not own else [])
         return type and {"module": module, "package": package, "word": word, "access": type["access"],
                          **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
                          **{name: type[name] for name in ("underlying", "variants", "spare", "traced") if name in type},
+                         **({"private_rc": priv_rc} if priv_rc else {}),
                          "extends": full(visible, type["extends"], generic),
                          "implements": [full(visible, each, generic) for each in type["implements"]],
                          "constructors": [{**qualified(module, visible, each, named), "package": package}

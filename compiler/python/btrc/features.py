@@ -356,6 +356,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     if feature.kind == VALUE:
         feature.result = language.qualify(feature.result)
     for parameter in feature.parameters:
+        if parameter.has("trace") and (parameter.has("declares") or not parameter.has("memberOf")):
+            raise LanguageError(f"{where}: @trace goes on a `@memberOf` `Field` parameter")
         if parameter.takes == "value":
             parameter.kind = language.qualify(parameter.kind)
             if (pf := parameter.annotation("forbids")) is not None:

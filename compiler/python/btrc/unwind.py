@@ -139,7 +139,7 @@ class Control:
             del self.statements[-1][1][:]
         lines = own + [line for _, after in reversed(self.statements[statements:-1]) for line in after]
         lines += [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)]
-        if scopes == 0 and statements == 0 and self.fn_leave:
+        if scopes == 0 and statements == 0 and self.fn_leave and self.fn_entered:
             lines += list(reversed(self.fn_leave))
         return lines
 
@@ -403,6 +403,18 @@ class Control:
                         self.fn_enter.append(enter_s)
                     if leave_s and leave_s not in self.fn_leave:
                         self.fn_leave.append(leave_s)
+
+    def enter_body_hooks(self, body, texts: list[str]) -> tuple[bool, list[str]]:
+        """Emits queued effect entry hooks when needed, returning saved `(fn_entered, fn_leave)` state."""
+        saved = (self.fn_entered, list(self.fn_leave))
+        active = bool(self.fn_enter and (not self.in_inline or ownership.body_may_release(
+            self.types, self.borrowed_locals, body)))
+        self.fn_entered = active
+        if active:
+            texts += self.fn_enter
+        else:
+            self.fn_leave.clear()
+        return saved
 
     def visit_slot(self, core: Core) -> str:
         """Fills `{visit}` on a type declaration from `visitSlot` (cyclic) or `noVisitSlot` (acyclic)."""

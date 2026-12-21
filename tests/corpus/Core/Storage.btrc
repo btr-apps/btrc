@@ -26,5 +26,6 @@ class Storage<T> {
 		Memory.destroy(self.start, self.count);
 		Memory.free(self.start);
 		self.count = 0;
+		self.capacity = 0;
 	}
 }

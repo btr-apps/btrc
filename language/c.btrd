@@ -1,5 +1,6 @@
-//! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This is the only
-//! file with C in it: the rest of the language and the compiler's Python have none.
+//! btrc in ISO C11 with no extensions, so any C11 compiler takes what clang takes. This file
+//! and its companion `language/c/runtime.btrd` are the only files with C in them: the rest of the
+//! language and the compiler's Python have none.
 //!
 //! compiler/meta.btrd explains every annotation used here, and how a template is read.
 
@@ -13,8 +14,8 @@
 /// A warning is an error only where the C is wrong or undefined, which a mistake in a template can
 /// cause and no program can. What a C compiler finds suspicious in a valid program is no error:
 /// a variable compared with itself, a function that always calls itself.
-@flags("-std=c11", "-pedantic-errors", "-O0", "-Werror=return-type", "-Werror=uninitialized", "-Werror=format",
-	"-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
+@flags("-std=c11", "-pedantic-errors", "-D_DEFAULT_SOURCE", "-O0", "-Werror=return-type", "-Werror=uninitialized",
+	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
 	"-Werror=strict-prototypes", "-ffp-contract=off")
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
 	"float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
