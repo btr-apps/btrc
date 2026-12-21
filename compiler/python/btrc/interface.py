@@ -10,8 +10,9 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from .lexer import number, unescape
-from .loader import ACCESS, TYPE, TYPE_NAME, Language, split
-from .parser import LEAF, MANY, MEMBER, NODE, PARAMETER
+from .loader import ACCESS, TYPE, TYPE_NAME, VALUE, Language, split
+from .parser import LEAF, MANY, MEMBER, NODE
+from .reader import LanguageError, qualifiers, qualify_type
 
 
 def children(language: Language, node: list) -> list[tuple]:
@@ -35,100 +36,39 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
     if node[0] != NODE:
         return leaf(node, context)
     feature = language.grammar.patterns[node[1]][0]
-    found = {feature.parameters[index].of: written(language, child, leaf, context)
-             for index, child in zip(feature.order, node[4])}
+    if feature.of is None:  # helper kind inside a Type feature (e.g. a named/unnamed parameter type)
+        return next(written(language, child, leaf, context) for index, child in zip(feature.order, node[4])
+                    if feature.parameters[index].kind == TYPE)
+    forbids, bad_eff, found = [], False, {}
+    for index, child in zip(feature.order, node[4]):
+        param = feature.parameters[index]
+        if param.kind in language.effect_kinds:
+            for each in nodes(child):
+                if each[0] == NODE:
+                    before = len(forbids)
+                    collect_effects(language, each, [], forbids)
+                    if len(forbids) == before:
+                        bad_eff = True
+        else:
+            found[param.of] = written(language, child, leaf, context)
     if feature.of in found:
-        return found[feature.of]
-    head, args = split(feature.of)
-    if args:
-        head = found.get(head, head)
-        expanded = [part for arg in args for part in (
-            [found[arg]] if arg in found else [TYPE_NAME.sub(lambda n: found.get(n.group(), n.group()), arg)]) if part]
-        return language.flat(f"{head}<{','.join(expanded)}>")
-    return language.flat(TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
-
-
-def peel_wrappers(language: Language, node: list) -> tuple[list[tuple], list]:
-    """Peels same-kind core wrapper nodes (access, @inline, effects, contracts), preserving siblings."""
-    wrappers, inner = [], node
-    while inner[0] == NODE:
-        feat = language.grammar.patterns[inner[1]][0]
-        is_fn_wrap = (feat.contract or any(p.kind in language.effect_kinds for p in feat.parameters[:-1]))
-        if feat.order and feat.parameters[feat.order[-1]].kind == feat.kind and feat.body is None and (
-                len(feat.order) == 1 or is_fn_wrap):
-            is_acc = any(feat.annotation(a) is not None for a in ACCESS)
-            wrappers.append((inner[1], inner[2], inner[3], inner[4][:-1], is_acc, bool(is_fn_wrap)))
-            inner = inner[4][-1]
-            continue
-        break
-    return wrappers, inner
-
-
-def subst_tree(language: Language, node: list, args: dict[int, list] | None, at: int = 0, first: int = 0,
-               rename: dict[str, str] | None = None, as_field: bool = False) -> list:
-    """Clones a tree; when `args` is given, substitutes PARAMETER nodes and renames literal fields."""
-    if args is not None and node[0] == PARAMETER:
-        return subst_tree(language, args[node[1]], None)
-    if node[0] == LEAF:
-        return [LEAF, at, rename.get(node[2], node[2]) if as_field else node[2]] if args is not None else list(node)
-    if node[0] == MANY:
-        return [MANY, [item for each in node[1] for item in (
-            [subst_tree(language, e, None) for e in args[each[1]][1]]
-            if args is not None and each[0] == PARAMETER and args[each[1]][0] == MANY
-            else [subst_tree(language, each, args, at, first, rename, as_field)])]]
-    if node[0] != NODE:
-        return list(node)
-    overloads, orders = language.grammar.patterns[node[1]], language.grammar.orders[node[1]]
-    return [NODE, node[1], at if args is not None else node[2], first if args is not None else node[3],
-            [subst_tree(language, c, args, at, first, rename, any(
-                f.parameters[o[pos]].kind == "Field" for f, (o, _) in zip(overloads, orders) if o[pos] is not None))
-             for pos, c in enumerate(node[4])]]
-
-
-def expand_item(language: Language, node: list, owner: str | None) -> list[list]:
-    """Expands a structural @shorthand (with outer modifier wrappers preserved) into 1+ trees."""
-    wrappers, inner = peel_wrappers(language, node)
-    if inner[0] != NODE or (feat := language.grammar.patterns[inner[1]][0]).trees is None:
-        return [node]
-    args = dict(zip(feat.order, inner[4]))
-    name_leaf = next((args[i] for i in feat.order if feat.parameters[i].kind == "Name" and args[i][0] == LEAF), None)
-    at, first = name_leaf[1] if name_leaf else inner[2], wrappers[0][2] if wrappers else inner[3]
-    rename = {name: f"{owner or '0'}.{name_leaf[2] if name_leaf else feat.name}.{name}" for name in feat.literal_fields}
-    expanded = []
-    for tree in feat.trees:
-        made = subst_tree(language, tree, args, at, first, rename)
-        made_wraps, made_inner = peel_wrappers(language, made)
-        already = any(w[4] for w in made_wraps)
-        is_field = (made_inner[0] == NODE and any(
-            p.has("declares") and p.kind == "Field" for p in language.grammar.patterns[made_inner[1]][0].parameters))
-        for w_pat, w_at, _, siblings, is_acc, fn_only in reversed(wrappers):
-            if not (already and is_acc) and not (is_field and fn_only):
-                cloned = [subst_tree(language, s, None) for s in siblings]
-                made = [NODE, w_pat, w_at, first, [*cloned, made]]
-        expanded.extend(expand_item(language, made, owner))
-    return expanded
-
-
-def expand_structural(language: Language, node: list, owner: str | None = None) -> list[list]:
-    """Expands declaration/member structural shorthands across a parsed tree before member splitting."""
-    items = expand_item(language, node, owner)
-    for item in items:
-        if item[0] != NODE:
-            continue
-        feat = language.grammar.patterns[item[1]][0]
-        if not any(p.takes == "code" and not p.has("body") for p in feat.parameters):
-            continue
-        params = children(language, item)
-        next_owner = next((c[2] for p, c in params if p.has("declares") and p.kind == "TypeName"), owner)
-        for pos, (p, child) in enumerate(params):
-            if not p.has("body") and p.takes == "code":
-                if child[0] == MANY and p.kind in language.structural:
-                    child[1] = [out for each in child[1] for out in expand_structural(language, each, next_owner)]
-                elif child[0] == NODE:
-                    replaced = expand_structural(language, child, next_owner)
-                    if len(replaced) == 1:
-                        item[4][pos] = replaced[0]
-    return items
+        made = found[feature.of]
+    else:
+        head, args = split(feature.of)
+        if args:
+            head = found.get(head, head)
+            expanded = [part for arg in args for part in (
+                [found[arg]] if arg in found
+                else [TYPE_NAME.sub(lambda n: found.get(n.group(), n.group()), arg)]) if part]
+            made = language.flat(f"{head}<{','.join(expanded)}>")
+        else:
+            made = language.flat(TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
+    if bad_eff:
+        return f"@!{qualifiers(made)[1]}"
+    if forbids:
+        prev, base = qualifiers(made)
+        return qualify_type(prev | set(forbids), base)
+    return made
 
 
 def by_itself(language: Language, node: list) -> list | None:
@@ -140,7 +80,7 @@ def by_itself(language: Language, node: list) -> list | None:
         if parameter.has("body") or (parameter.has("declares") and parameter.kind == "Function"):
             return node
     for parameter, child in children(language, node):
-        if parameter.takes == "value":
+        if parameter.takes in ("value", TYPE):
             continue
         for each in nodes(child):
             found = each[0] == NODE and by_itself(language, each)
@@ -304,7 +244,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found.setdefault("implements", []).append(types[parameter.of])
         if parameter.kind in language.variant_kinds and not nodes(child):
             found["errors"].append([node[2], f"'{found['name']}' needs at least one variant"])
-        if parameter.takes == "value":
+        if parameter.takes in ("value", TYPE):
             continue
         for each in nodes(child):
             if each[0] == NODE:
@@ -454,25 +394,80 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
             for overloads in language.grammar.patterns]
 
 
-def mentions(language: Language, node: list, found: dict[str, set], modules: list[list]) -> None:
+def bind_overloads(language: Language) -> None:
+    """Connects each @overload operator feature to the expression patterns and @setter features it
+    overloads, and records the valid parameter counts (arities) of each operator."""
+    by_syntax: dict[str, tuple[int, int]] = {}
+    for pattern, overloads in enumerate(language.grammar.patterns):
+        feature = overloads[0]
+        syntax = feature.annotation("core") or feature.annotation("shorthand")
+        if syntax and feature.kind == VALUE:
+            operands = sum(1 for index in feature.order if feature.parameters[index].takes == "value")
+            by_syntax.setdefault(syntax.text(), (pattern, operands - 1))
+    by_setter = {feature.name: sum(1 for p in feature.parameters if p.takes == "value") - 1
+                 for feature in language.setters.values()}
+    for name, feature in language.operators.items():
+        fixed = None if feature.of is None or feature.of in feature.generics else feature.of
+        arities = set()
+        for target in feature.overloads:
+            if target in by_syntax:
+                pattern, arity = by_syntax[target]
+                if arity < 0:
+                    raise LanguageError(f"{feature.where}: '{feature.name}': '{target}' has no receiver operand")
+                language.pattern_operators[pattern] = (name, arity, feature.overload_category, fixed)
+                arities.add(arity)
+            elif target in by_setter:
+                arity = by_setter[target]
+                language.setter_operators[target] = (name, arity, fixed)
+                arities.add(arity)
+            else:
+                raise LanguageError(f"{feature.where}: '{feature.name}': @overload names unknown pattern or @setter "
+                                    f"'{target}'")
+        feature.arities = frozenset(arities)
+
+
+def mentions(language: Language, node: list, found: dict[str, set], modules: list[list],
+             scopes: list[set[str]] | None = None) -> None:
     """The functions and types a declaration uses without declaring them, and the modules it names,
     with their tokens."""
+    if scopes is None:
+        scopes = [set()]
     if language.pattern_prelude[node[1]]:
         found.setdefault("Prelude", set()).update(language.pattern_prelude[node[1]])
     if language.pattern_members[node[1]]:
         found.setdefault("Member", set()).update(language.pattern_members[node[1]])
     if node[1] in language.pattern_named:
         found.setdefault("Arguments", set()).add("1")
-    if language.grammar.patterns[node[1]][0].scrutinee is not None:
+    first = language.grammar.patterns[node[1]][0]
+    if first.scrutinee is not None:
         found.setdefault("Exhaustive", set()).add("1")
-    for position, kind, outer in language.mentioned[node[1]]:
-        prefix = "" if outer < 0 else f"{node[4][outer][2]}."
-        for each in nodes(node[4][position]):
-            if each[0] == LEAF and kind != "Module":
-                found.setdefault(kind, set()).add(each[2])
-            elif each[0] == LEAF and [prefix + each[2], each[1]] not in modules:
-                modules.append([prefix + each[2], each[1]])
-    for child in node[4]:
+    if first.forbids:
+        found.setdefault("Forbids", set()).add("1")
+    skip_read = (first is language.reads and len(node[4]) == 1 and node[4][0][0] == LEAF
+                 and any(node[4][0][2] in s for s in scopes))
+    if not skip_read:
+        for position, kind, outer in language.mentioned[node[1]]:
+            prefix = "" if outer < 0 else f"{node[4][outer][2]}."
+            for each in nodes(node[4][position]):
+                if each[0] == LEAF and kind != "Module":
+                    found.setdefault(kind, set()).add(each[2])
+                elif each[0] == LEAF and [prefix + each[2], each[1]] not in modules:
+                    modules.append([prefix + each[2], each[1]])
+    pushed = first.scoped or first.loops or "Function" in first.declares
+    if pushed:
+        scopes.append(set())
+    for index, child in zip(first.order, node[4]):
+        param = first.parameters[index]
+        if param.has("declares") and param.takes == "Variable" and child[0] == LEAF:
+            scopes[-1].add(child[2])
+            continue
+        inner_scope = param.has("scope") or param.has("body")
+        if inner_scope:
+            scopes.append(set())
         for each in nodes(child):
             if each[0] == NODE:
-                mentions(language, each, found, modules)
+                mentions(language, each, found, modules, scopes)
+        if inner_scope:
+            scopes.pop()
+    if pushed:
+        scopes.pop()

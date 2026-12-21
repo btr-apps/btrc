@@ -60,7 +60,7 @@ def language(job: dict) -> loader.Language:
             feature.defaulted = [index for index, parameter in enumerate(feature.parameters)
                                  if parameter.kind in loaded.defaults]
         loaded.mentioned = declarations.mentioned(loaded)
-        loader.bind_overloads(loaded)
+        declarations.bind_overloads(loaded)
         loaded.pattern_prelude = declarations.prelude_uses(loaded)
         if packed is not None and cache is not None:
             cache.parent.mkdir(parents=True, exist_ok=True)
@@ -104,7 +104,7 @@ def parse(job: dict) -> bytes:
             check_names(base, raw)
     file = Declarations(loaded, source, tokens, diagnostics)
     for base, raw in found:
-        for whole in declarations.expand_structural(loaded, raw):
+        for whole in lowering.expand_structural(loaded, raw):
             members: list = []
             declarations.members(loaded, whole, None, members)
             # A type's declaration without its members has its tokens numbered as if the members
@@ -125,7 +125,8 @@ def parse(job: dict) -> bytes:
         each["tree"] = written(each["tree"])
         each["hash"] = key(each["tree"])
     return encode({"declarations": file.declarations, "imports": file.imports, "diagnostics": diagnostics,
-                   "has_forbids": any(d["declares"].get("forbids") for d in file.declarations)})
+                   "has_forbids": any(d["declares"].get("forbids") or "Forbids" in d["mentions"]
+                                      for d in file.declarations)})
 
 
 class Declarations:
@@ -247,7 +248,9 @@ def check(job: dict) -> bytes:
     file."""
     loaded = language(job)
     checker = Checker(loaded, symbol_table.SymbolTable(loaded, job))
-    writer = code_generator.Writer(loaded.target, checker.types)
+    own = job["own"]
+    enclosing = loaded.target.symbol(job["module"], own["name"], own["types"], own["n"])
+    writer = code_generator.Writer(loaded.target, checker.types, enclosing)
     try:
         checked = checker.declaration(json.loads(job["tree"]))
         rules.check(checker, checked)

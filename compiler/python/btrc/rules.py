@@ -17,10 +17,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from . import effects
+from . import closures, effects
 from .flow_analysis import ends, every
 from .inference import Core
-from .loader import TYPE
+from .loader import TYPE, VALUE
 from .reader import Parameter
 from .symbol_table import CheckError, Local, Word
 from .types import Checker
@@ -34,6 +34,11 @@ def check(checker: Checker, declaration: Core) -> None:
         default_parameters(checker, declaration)
         if checker.table.owner is not None:
             replaces(checker, declaration)
+    closures.analyze(declaration)
+    if checker.has_exhaustive:
+        check_exhaustive(checker, declaration)
+    if checker.has_handles:
+        check_handles(checker, declaration)
     function = within(declaration, lambda parameter: parameter.has("body"))
     if function is None:
         declared = within(declaration, lambda parameter: parameter.has("declares") and parameter.takes == "Variable")
@@ -44,10 +49,6 @@ def check(checker: Checker, declaration: Core) -> None:
         return
     parameters = function.feature.parameters
     body = next(value for parameter, value in zip(parameters, function.values) if parameter.has("body"))
-    if checker.has_exhaustive:
-        check_exhaustive(checker, body)
-    if checker.has_handles:
-        check_handles(checker, body)
     if checker.result is not None and not ends(body):
         raise CheckError(checker.declared, "E0109", f"'{checker.declared.text}' returns "
                                                     f"{checker.language.spell(checker.result)}, but it can reach its "
@@ -96,7 +97,7 @@ def field_label(name: str) -> str:
 
 def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
     """The node that this node is, or wraps, which has a parameter that `wanted` holds for."""
-    if core.values is None:
+    if core.values is None or core.feature.kind == VALUE:
         return None
     if any(wanted(parameter) for parameter in core.feature.parameters):
         return core
@@ -132,6 +133,8 @@ def constant(core: Core, code: str = "E0118", message: str = "") -> None:
     """The value of a module's variable is worked out wherever the variable is read, so it calls
     nothing and reads only other such variables."""
     msg = message or "the value of a module's constant is made of numbers, operators and other constants"
+    if core.feature.callable:
+        raise CheckError(core.word, code, msg)
     has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
     for parameter, value in zip(core.feature.parameters, core.values):
         is_field = parameter.takes == "Field" and not has_type
@@ -267,11 +270,19 @@ def default_parameters(checker: Checker, declaration: Core, own: dict | None = N
     if missing is not None:
         raise CheckError(word, "E0103", f"parameter '{missing}' needs a default value because an earlier parameter "
                                         f"has one")
-    for inner in (i for n in all_nodes if n.feature.default_value for p, v in zip(n.feature.parameters, n.values)
-                  if p.takes == "value" and isinstance(v, Core) for i in every(v)):
-        bad = next((e for e in inner.values if isinstance(e, Local) and e.module is None and e.borrowed), None)
-        if bad is not None:
-            raise CheckError(inner.word, "E0101", f"a default value can't use '{bad.text}'")
+    for n in all_nodes:
+        if not n.feature.default_value:
+            continue
+        for p, val in zip(n.feature.parameters, n.values):
+            if p.takes != "value" or not isinstance(val, Core):
+                continue
+            nodes = every(val)
+            lam_params = {loc for i in nodes if i.closure for loc in i.closure.get("param_locals", ())}
+            for inner in nodes:
+                bad = next((e for e in inner.values if isinstance(e, Local) and e.module is None
+                            and e.borrowed and e not in lam_params), None)
+                if bad is not None:
+                    raise CheckError(inner.word, "E0101", f"a default value can't use '{bad.text}'")
 
 
 def overload_signature(checker: Checker) -> None:

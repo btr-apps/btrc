@@ -246,7 +246,7 @@ class Incremental(unittest.TestCase):
         # Self-cycle inheritance must not mark own_type as private inside its own body.
         self.workspace.main("Console.print(true);",
                             before="class Loop extends Loop {\n\tprivate i64 f() { return self.f; }\n}\n\n")
-        self.assertIn("Program.btrc:2:32: error E0101: 'f' is a function of 'Loop', not a field",
+        self.assertIn("Program.btrc:2:31: error E0103: expected i64, found Function<i64()>",
                       self.workspace.build().diagnostics)
 
     def test_an_unrelated_generic_instance_recompiles_no_other_vtable_module(self):

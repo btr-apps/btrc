@@ -501,6 +501,98 @@ class LanguageFilesMore(Case):
         self.assertIn("out_val = x;", mc["definition"])
         self.assertIn("if (!(out_val > 0)) abort();", mc["definition"])
 
+    def test_callable_mini_language_and_misuse_is_refused(self):
+        for expected, added in (
+                ("btrc.btrd:749: 'badCallExpr': @callable(expression) doesn't match this feature's signature",
+                 '\n@core("badce x") @callable(expression)\nStatement badCallExpr(i64 x);\n'),
+                ("btrc.btrd:749: 'badCallApply': @callable(apply) doesn't match this feature's signature",
+                 '\n@core("badca x") @callable(apply)\ni64 badCallApply(i64 x);\n'),
+                ("btrc.btrd:749: 'badCell': a @generated(cell) feature is `T name<T>(T value)`",
+                 '\n@generated(cell)\ni64 badCell(i64 a, i64 b);\n'),
+                ("btrc.btrd:749: @void on a type names one of its type parameters",
+                 '\n@void(allow = Z)\ntype BadAllow<T>;\n')):
+            with self.subTest(expected):
+                self.refused(expected, added)
+        # Standalone custom language with its own Func<R(P...)> syntax and `fn(x) -> expr` lambdas.
+        tmp = tempfile.TemporaryDirectory(prefix="btrc-mini-fn-")
+        self.addCleanup(tmp.cleanup)
+        mini_dir = Path(tmp.name)
+        (mini_dir / "mini.btrd").write_text(
+            '@files(Decl)\nlanguage mini;\nkind Decl;\nkind Stmt;\nkind Block;\nkind Param;\n'
+            'kind FnParam;\nkind LamParam;\n'
+            '@is(num) @range(-2147483648, 2147483647) type i32;\n'
+            '@void type unit;\n'
+            '@is(fn) @referenceCounted @void(allow = R) type BoxFn<R, P...>;\n'
+            '@core("name") Type<T> tn<T>(TypeName<T> name);\n'
+            '@core("type") FnParam fp<T>(Type<T> type);\n'
+            '@core("Func<res(params, ...)>") Type<BoxFn<R, P...>> fnType<R, P...>(Type<R> res, FnParam<P> params);\n'
+            '@core("type name") Param pDecl<T>(Type<T> type, @declares Variable<T> name);\n'
+            '@core("type name") LamParam lpTyped<T>(Type<T> type, @declares Variable<T> name);\n'
+            '@core("name") LamParam lpInf<T>(@declares Variable<T> name);\n'
+            '@core("fn name(params, ...) -> res body")\n'
+            'Decl defFn<R>(@declares Function<R> name, Param params, Type<R> res, @body Block body);\n'
+            '@core("{ body ... }") @scope @ends(body) Block blk(Stmt body);\n'
+            '@core("type name = value;") Stmt declVar<T>(Type<T> type, @declares Variable<T> name, @retains T value);\n'
+            '@core("value;") Stmt exprStmt<T>(T value);\n'
+            '@core("return value;") @ends Stmt retVal<R>(@result R value);\n'
+            '@core("name") @assignable T rd<T>(Variable<T> name);\n'
+            '@core("n") T lit<T : num>(Number<T> n);\n'
+            '@core("a + b", precedence = 12) T add<T : num>(T a, T b);\n'
+            '@core("fn(params, ...) -> body", precedence = 2) @callable(expression)\n'
+            'BoxFn<R, P...> arrLam<R, P...>(LamParam params, @body R body);\n'
+            '@core("fn(params, ...) body", precedence = 2) @callable(statements)\n'
+            'BoxFn<R, P...> blkLam<R, P...>(LamParam params, @body Block body);\n'
+            '@core("target(args, ...)", precedence = 15) @callable(apply)\n'
+            'R callFn<R, P...>(BoxFn<R, P...> target, P args);\n'
+            '@generated(cell) T cell<T>(T value);\n'
+        )
+        (mini_dir / "c.btrd").write_text(
+            '@flags("-std=c11")\n@reserved("return")\n@separator("_")\n@probe("int main(void){return 0;}")\n'
+            '@binary("+", precedence = 4, family = "add")\n'
+            '@file("{includes:\\n}\\n{types:\\n}\\n{layouts:\\n}\\n{helpers:\\n}\\n{definitions:\\n}", extension = "c")\n'
+            '@header("#include <{name}>")\n@escape("[ -~]", "\\\\{octal}")\ntarget c;\n'
+            '@emit("int") type i32;\n@emit("void") type unit;\n'
+            '@emit("{type} {name}") core pDecl;\n@emit("{type} {name}") core lpTyped;\n'
+            '@emit("{T} {name}") core lpInf;\n'
+            '@emit("{res} {name}({params:, }) {body}") core defFn;\n'
+            '@emit("{{\\n\\t{body:\\n}\\n}}") core blk;\n'
+            '@emit("{type} {name} = {value};") core declVar;\n'
+            '@emit("{value};") core exprStmt;\n@emit("return {value};") core retVal;\n'
+            '@emit("{name}") core rd;\n@emit("{n}") core lit;\n@emit("{a} + {b}") core add;\n'
+            '@emit("struct btrc_obj {{ long ref; void (*drop)(void *); }};") helper obj;\n'
+            '@emit("static void drop_obj(void *p) {{ struct btrc_obj *o = p; if (o && o->ref > 0 && --o->ref == 0) {{ if (o->drop) o->drop(o); free(o); }} }}") @include("stdlib.h") helper drop;\n'
+            '@emit("{name} *", types = "typedef struct {name} {name};", '
+            'layouts = "struct {name} {{ struct btrc_obj o; {R} (*f)(void *{P.argParam+:, }); }};", '
+            'helpers = "static inline {R} {name}_call({name} *c{P.argParam+:, }) {{ return c->f(c{P.argName+:, }); }}", '
+            'retain = "({value})", release = "{helper.drop}({value});", keep = "({value})", drop = "{helper.drop}", '
+            'struct = "{name}", call = "{name}_call", empty = "NULL") '
+            '@include("stddef.h") type BoxFn;\n'
+            '@emit("{T} a_{n}") helper argParam<T>;\n@emit("a_{n}") helper argName<T>;\n'
+            '@emit("{BoxFn<R,P>.call}({target}{args+:, })") core callFn;\n'
+            '@emit("") core arrLam;\n'
+            '@emit("({BoxFn<R,P>})&{env}", '
+            'staticDef = "static {R} {env}inv(void *e{params+:, }) {{ (void)e; {body:\\n} }}\\nstatic const {BoxFn<R,P>.struct} {env} = {{ {{-1, NULL}}, {env}inv }};", '
+            'heapPlainDef = "typedef struct {{ {BoxFn<R,P>.struct} b; {fields:\\n} }} {env}t;\\nstatic {R} {env}inv(void *raw{params+:, }) {{ {env}t *e = raw; {body:\\n} }}\\nstatic {BoxFn<R,P>} {env}new({envParams:, }) {{ {env}t *c = calloc(1, sizeof(*c)); c->b.o.ref = 1; c->b.f = {env}inv; {inits:\\n} return ({BoxFn<R,P>})c; }}", '
+            'heapDef = "", heapExpr = "{env}new({captureArgs:, })") @include("stdlib.h") core blkLam;\n'
+            '@emit("", plainField = "{T} {name};", plainParam = "{T} {name}", plainInit = "c->{name} = {name};", '
+            'plainDrop = "", envRead = "e->{name}") core cell;\n'
+        )
+        mbase = {"language": str(mini_dir), "identity": "mini-fn"}
+        src = "fn run(i32 k) -> i32 {\n\tFunc<i32(i32)> addK = fn(x) -> x + k;\n\treturn addK(5);\n}\n"
+        mp = json.loads(jobs.parse({**mbase, "source": src}))
+        self.assertEqual(mp["diagnostics"], [])
+        md = mp["declarations"][0]
+        mown = {"module": "M", "package": "M", "name": md["label"], "n": 0,
+                "parameters": md["declares"]["parameters"], "labels": md["declares"]["labels"],
+                "defaults": [], "inline": False, "accessor": "", "result": md["declares"]["result"],
+                "generics": [], "types": []}
+        mc = json.loads(jobs.check({
+            **mbase, "module": "M", "tree": md["tree"], "own": mown, "owner": None,
+            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
+        self.assertEqual(mc["diagnostics"], [])
+        self.assertIn("M_run_fn_0_new(k)", mc["definition"])
+        self.assertIn("BoxFn_2_i32_0_i32_0_call(addK, 5)", mc["definition"])
+
 
 if __name__ == "__main__":
     unittest.main()

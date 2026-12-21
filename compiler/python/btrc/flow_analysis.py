@@ -253,6 +253,25 @@ class Flow(Members):
         self.convert(core)
         self.propagate(core)
 
+    def expressions(self, core: Core, index: int, deferred: list, retry: list | None = None) -> None:
+        """Checks the expressions that the program wrote for one parameter: each can have the type
+        the parameter expects, and can be assigned to if the parameter is @assignable. A core
+        feature assigns to the variable itself, whether a test has narrowed it or not."""
+        parameter, value = core.feature.parameters[index], core.values[index]
+        values = places = value if isinstance(value, list) else [value]
+        if self.unwraps and parameter.has("assignable"):  # a narrowed read is assigned to as the variable it reads
+            places = [self.place(each) for each in values]
+            if core.feature.body is None:
+                values, core.values[index] = places, places if isinstance(value, list) else places[0]
+        pack = core.packs.get(parameter.kind)
+        for pos, (each, place) in enumerate(zip(values, places)):
+            if each.feature.named_argument:
+                raise CheckError(each.word, "E0103", "named arguments are only for function calls")
+            if parameter.has("assignable"):
+                self.assignable(core.feature, place)
+            self.expect(core, pack[pos] if pack is not None else parameter.kind, each, deferred,
+                        parameter.has("assignable"), retry)
+
     def unchecked(self, overloads: list, orders: list, given: list, word: Word, pattern: int = -1,
                   setter: bool = False) -> None:
         """Where no overload fits a node: reports the first of its expressions that isn't narrowed

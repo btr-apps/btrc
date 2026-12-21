@@ -232,7 +232,7 @@ class TypeArguments(Case):
                 ("Console.print(n<i64>(4));", "16: error E0101: unknown name 'n'"),
                 ("bool flag = first<i64>(n, 4);", "14: error E0103: expected bool, found i64"),
                 ("Console.print(first<>(1, 2));", "16: error E0104: can't infer which number type this is"),
-                ("Console.print(first<i64(n, 4));", "16: error E0101: unknown name 'first'")):
+                ("Console.print(first<i64(n, 4));", "22: error E0106: no 'i64' takes (i64, a number)")):
             self.reports(f"Program.btrc:11:{expected}", "i64 n = 3;", line,
                          before=FIRST + "i64 twice(i64 a) {\n\treturn a + a;\n}\n\n")
         cell = "Cell<i64> cell = Cell(5);"

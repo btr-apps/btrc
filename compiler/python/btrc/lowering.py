@@ -28,7 +28,7 @@ from . import types
 from .flow_analysis import variable
 from .inference import Core
 from .lexer import END, LexError, lex
-from .loader import TYPE, VALUE, Language
+from .loader import ACCESS, TYPE, VALUE, Language
 from .parser import CODE, LEAF, MANY, NODE, PARAMETER, ParseError, Parser, shape
 from .reader import Feature, LanguageError
 from .symbol_table import CheckError, Expansion, Local, Word
@@ -368,6 +368,16 @@ def repeatable(core: Core, root: bool = True) -> bool:
                for parameter, value in zip(core.feature.parameters, core.values) if parameter.takes == "value")
 
 
+def expand_deferred(checker: types.Checker, core: Core) -> None:
+    """Expands a shorthand whose expansion waited until its context inferred its type."""
+    saved, checker.narrowed = checker.narrowed, core.narrowed
+    try:
+        made = expand(checker, core)
+    finally:
+        checker.narrowed = saved
+    core.become(made)
+
+
 def located(error: CheckError) -> list:
     """An error as the build reports it: its token in the declaration, its code and its message. An
     error at a name in a shorthand's body is reported where the program used the shorthand."""
@@ -376,3 +386,86 @@ def located(error: CheckError) -> list:
         message += f", in the body of '{word.expansion.feature.label}'"
         word = word.expansion.word
     return [word.token, error.code, message]
+
+
+def peel_wrappers(language: Language, node: list) -> tuple[list[tuple], list]:
+    """Peels same-kind core wrapper nodes (access, @inline, effects, contracts), preserving siblings."""
+    wrappers, inner = [], node
+    while inner[0] == NODE:
+        feat = language.grammar.patterns[inner[1]][0]
+        is_fn_wrap = (feat.contract or any(p.kind in language.effect_kinds for p in feat.parameters[:-1]))
+        if feat.order and feat.parameters[feat.order[-1]].kind == feat.kind and feat.body is None and (
+                len(feat.order) == 1 or is_fn_wrap):
+            is_acc = any(feat.annotation(a) is not None for a in ACCESS)
+            wrappers.append((inner[1], inner[2], inner[3], inner[4][:-1], is_acc, bool(is_fn_wrap)))
+            inner = inner[4][-1]
+            continue
+        break
+    return wrappers, inner
+
+
+def subst_tree(language: Language, node: list, args: dict[int, list] | None, at: int = 0, first: int = 0,
+               rename: dict[str, str] | None = None, as_field: bool = False) -> list:
+    """Clones a tree; when `args` is given, substitutes PARAMETER nodes and renames literal fields."""
+    if args is not None and node[0] == PARAMETER:
+        return subst_tree(language, args[node[1]], None)
+    if node[0] == LEAF:
+        return [LEAF, at, rename.get(node[2], node[2]) if as_field else node[2]] if args is not None else list(node)
+    if node[0] == MANY:
+        return [MANY, [item for each in node[1] for item in (
+            [subst_tree(language, e, None) for e in args[each[1]][1]]
+            if args is not None and each[0] == PARAMETER and args[each[1]][0] == MANY
+            else [subst_tree(language, each, args, at, first, rename, as_field)])]]
+    if node[0] != NODE:
+        return list(node)
+    overloads, orders = language.grammar.patterns[node[1]], language.grammar.orders[node[1]]
+    return [NODE, node[1], at if args is not None else node[2], first if args is not None else node[3],
+            [subst_tree(language, c, args, at, first, rename, any(
+                f.parameters[o[pos]].kind == "Field" for f, (o, _) in zip(overloads, orders) if o[pos] is not None))
+             for pos, c in enumerate(node[4])]]
+
+
+def expand_item(language: Language, node: list, owner: str | None) -> list[list]:
+    """Expands a structural @shorthand (with outer modifier wrappers preserved) into 1+ trees."""
+    wrappers, inner = peel_wrappers(language, node)
+    if inner[0] != NODE or (feat := language.grammar.patterns[inner[1]][0]).trees is None:
+        return [node]
+    args = dict(zip(feat.order, inner[4]))
+    name_leaf = next((args[i] for i in feat.order if feat.parameters[i].kind == "Name" and args[i][0] == LEAF), None)
+    at, first = name_leaf[1] if name_leaf else inner[2], wrappers[0][2] if wrappers else inner[3]
+    rename = {name: f"{owner or '0'}.{name_leaf[2] if name_leaf else feat.name}.{name}" for name in feat.literal_fields}
+    expanded = []
+    for tree in feat.trees:
+        made = subst_tree(language, tree, args, at, first, rename)
+        made_wraps, made_inner = peel_wrappers(language, made)
+        already = any(w[4] for w in made_wraps)
+        is_field = (made_inner[0] == NODE and any(
+            p.has("declares") and p.kind == "Field" for p in language.grammar.patterns[made_inner[1]][0].parameters))
+        for w_pat, w_at, _, siblings, is_acc, fn_only in reversed(wrappers):
+            if not (already and is_acc) and not (is_field and fn_only):
+                cloned = [subst_tree(language, s, None) for s in siblings]
+                made = [NODE, w_pat, w_at, first, [*cloned, made]]
+        expanded.extend(expand_item(language, made, owner))
+    return expanded
+
+
+def expand_structural(language: Language, node: list, owner: str | None = None) -> list[list]:
+    """Expands declaration/member structural shorthands across a parsed tree before member splitting."""
+    items = expand_item(language, node, owner)
+    for item in items:
+        if item[0] != NODE:
+            continue
+        feat = language.grammar.patterns[item[1]][0]
+        if not any(p.takes == "code" and not p.has("body") for p in feat.parameters):
+            continue
+        params = [(feat.parameters[index], child) for index, child in zip(feat.order, item[4])]
+        next_owner = next((c[2] for p, c in params if p.has("declares") and p.kind == "TypeName"), owner)
+        for pos, (p, child) in enumerate(params):
+            if not p.has("body") and p.takes == "code":
+                if child[0] == MANY and p.kind in language.structural:
+                    child[1] = [out for each in child[1] for out in expand_structural(language, each, next_owner)]
+                elif child[0] == NODE:
+                    replaced = expand_structural(language, child, next_owner)
+                    if len(replaced) == 1:
+                        item[4][pos] = replaced[0]
+    return items

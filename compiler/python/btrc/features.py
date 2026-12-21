@@ -25,7 +25,7 @@ def resolve(language, feature: Feature, split, a) -> None:
     shorthand, implicit, setter, error = (ann(n) for n in ("shorthand", "implicit", "setter", "error"))
     syntax, overload, gen = ann("core") or shorthand, ann("overload"), ann("generated")
     for each in (implicit, gen, ann("accessor"), ann("logic"), ann("leaves"), ann("exhaustive"),
-                 ann("effect"), ann("forbids"), ann("contract")):
+                 ann("effect"), ann("forbids"), ann("contract"), ann("callable")):
         if each is not None and len(each.words()) != len(each.values):
             raise LanguageError(f"{where}: @{each.name} takes a word")
     generated = feature.generated = next(iter(gen.words())) if gen is not None else ""
@@ -84,7 +84,7 @@ def resolve(language, feature: Feature, split, a) -> None:
         known = language.typed(feature.of, feature.generics) or (named and all(
             language.typed(each, feature.generics) for each in written))
         if not known or sorted(written) != sorted(
-                parameter.of for parameter in feature.parameters if parameter.kind == TYPE):
+                p.of for p in feature.parameters if p.kind == TYPE or (p.kind in language.kinds and p.of is not None)):
             raise LanguageError(f"{where}: `Type<{feature.of}>` is a type parameter of the feature, or a generic "
                                 f"type of the types that its `Type` parameters write: one of the language's, or "
                                 f"the one that its `TypeName` parameter names")
@@ -144,6 +144,7 @@ def resolve(language, feature: Feature, split, a) -> None:
             "virtualTable": (takes in ([TYPE, "Number"], ["Function"]),
                              "`Kind name<T>(Type<T> type, Number first)` or `Kind name<R>(Function<R> function)`"),
             "unreachable": (not takes and feature.kind in language.kinds, "`Kind name()`"),
+            "cell": (feature.kind == VALUE and len(k) == 1 and k[0][:2] == ("value", r), "`T name<T>(T value)`"),
         }[generated]
         if not ok:
             raise LanguageError(f"{where}: a @generated({generated}) feature is {desc}")
@@ -307,6 +308,18 @@ def resolve(language, feature: Feature, split, a) -> None:
                                 f"{' and one @result Variable' if feature.contract == 'postcondition' else ''}")
     elif any(p.has("result") and p.takes == "Variable" for p in feature.parameters):
         raise LanguageError(f"{where}: @result on a `Variable` goes on a @contract(postcondition) feature")
+    if (call := ann("callable")) is not None:
+        feature.callable = next(iter(call.words()))
+        ok_call = feature.kind == VALUE and shorthand is None and {
+            "expression": any(p.has("body") and p.takes == "value" for p in feature.parameters),
+            "statements": any(p.has("body") and p.takes == "code" for p in feature.parameters),
+            "reference": any(p.takes == "Function" and not p.has("declares") for p in feature.parameters),
+            "bound": any(p.takes == "Function" and p.has("memberOf") for p in feature.parameters) and "value" in takes,
+            "apply": (feature.variadic is not None
+                      and any(p.takes == "value" and p.kind == feature.variadic for p in feature.parameters)),
+        }[feature.callable]
+        if not ok_call:
+            raise LanguageError(f"{where}: @callable({feature.callable}) doesn't match this feature's signature")
     # Qualify @prelude type names in the signature so they always refer to the prelude's own types.
     if feature.kind == VALUE:
         feature.result = language.qualify(feature.result)

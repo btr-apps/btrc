@@ -52,7 +52,7 @@ def full(visible: dict, written: str, generic: dict | None = None) -> str:
         return generic[written]
     if written in visible:
         return f"{visible[written][1]}.{written}"
-    if written is None or "<" not in written:
+    if written is None or ("<" not in written and "!" not in written):
         return written
     return TYPE_NAME.sub(lambda name: full(visible, name.group(), generic), written)
 
@@ -239,7 +239,8 @@ class Stages(Run):
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
                          **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
-                                                      "accessor", "effects", "forbids") if interface.get(k)},
+                                                      "accessor", "effects", "forbids", "constructor")
+                            if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
                                                    else not (interface.get("body") or "names" in interface)) else {})}

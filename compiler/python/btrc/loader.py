@@ -18,10 +18,10 @@ from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TY
                        part_literals, part_parameters, resolve)
 from .lexer import ALONE
 from .meta import Meta
-from .reader import Bare, Declaration, Feature, LanguageError, Reader, read
+from .reader import Bare, Declaration, Feature, LanguageError, Reader, a, package, qualifiers, read, split
 
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
-TYPE_NAME = re.compile(r"[\w.$]+")  # one name in a type, as the compiler writes types: `Hello.Geometry.Point`
+TYPE_NAME = re.compile(r"(?<![@:\w.$])[\w.$]+")  # one name in a type, skipping `@tag` effect prefixes
 
 
 class Type:
@@ -40,6 +40,9 @@ class Type:
     shape: dict | None = None  # what the build knows of a type that a program declares: see symbol_table.UserType
     counted: tuple[str, ...] = ()  # the type parameters it is reference counted with: see @referenceCounted
     valueless: str | None = None  # the type parameter that it has no values with: see @void
+    allows_void: str | None = None  # the type parameter that may be void without making the type void: @void(allow=T)
+    forbids: frozenset[str] = frozenset()  # effect families forbidden by an effect-qualified callable type
+    base_type: str | None = None  # unqualified underlying type sharing the same target representation
     native = False  # whether only a package with @native can name it
     flattens = False  # whether one of itself is itself: see @flattens
     category: str | None = None  # the first category it is in, which a message names it by
@@ -110,6 +113,14 @@ class Language:
         self.variant_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @variant items
         self.effect_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @effect or @forbids
         self.void_type = ""  # the name of the language's @void type, if any
+        self.cell: Feature | None = None  # @generated(cell) mutable capture cell feature
+        self.block_lambda: Feature | None = None  # @callable(block) feature that expression lambdas lower to
+        self.expr_stmt: Feature | None = None  # core statement evaluating one expression (for void arrow lambdas)
+        self.return_stmt: Feature | None = None  # core statement returning one @result value (for arrow lambdas)
+        self.block_feat: Feature | None = None  # core @scope block feature wrapping lambda statements
+        self.closure_category = ""  # category of the callable type accepting effect qualifiers
+        self.type_kinds: frozenset[str] = frozenset()  # helper code kinds used only inside Type features
+        self.forbid_labels: list[tuple[frozenset[str], str]] = []  # (forbids, label) sorted largest-first for spelling
 
     def typed(self, type: str | None, generics: dict) -> bool:
         """Whether a feature's signature names a type here: a type, a @prelude type, one of the
@@ -141,13 +152,15 @@ class Language:
     def spell(self, type: str, full: bool = False) -> str:
         """A type as a program writes it, for a message: `i64?` for `Optional<i64>`, and `Box<i64>`
         for a generic class of the program. A name is written without its module, unless `full`."""
+        forbids, type = qualifiers(type)
+        prefix = self.spell_forbids(forbids)
         head, arguments = split(type)
         feature = self.spelled.get(head, self.spelled.get(""))
         if feature is None or not arguments:
-            return (head if full else head.rpartition(".")[2]).lstrip("$")
+            return prefix + (head if full else head.rpartition(".")[2]).lstrip("$")
         (generic, names), made = split(feature.of), ""
         if len(arguments) < len(names) - (1 if feature.variadic else 0):
-            return f"{head}<{', '.join(self.spell(a, full) for a in arguments)}>"
+            return prefix + f"{head}<{', '.join(self.spell(a, full) for a in arguments)}>"
         of = {generic: [head], **dict(zip(names, ([each] for each in arguments)))}
         of[names[-1]] = arguments[len(names) - 1:]  # the last one writes the rest of them
         for part in feature.parts:
@@ -170,7 +183,19 @@ class Language:
                 text = f"{part[2]} ".join(texts) if part[0] == SEVERAL else texts[0]
             gap = made and text and (made[-1] == "," or (made[-1].isalnum() and text[0].isalnum()))
             made += f" {text}" if gap else text
-        return made
+        return prefix + made
+
+    def spell_forbids(self, forbids: frozenset[str]) -> str:
+        """Greedily spells effect-forbid qualifiers using the language's declared @forbids labels."""
+        if not forbids:
+            return ""
+        rem, labels = set(forbids), []
+        for tags, label in self.forbid_labels:
+            if tags and tags <= rem:
+                labels.append(label)
+                rem -= tags
+        labels += [f"@{tag}" for tag in sorted(rem)]
+        return " ".join(labels) + " "
 
     def declare(self, declaration: Declaration, target: str | None) -> None:
         keyword, name, where = declaration.keyword, declaration.name, declaration.where
@@ -223,12 +248,19 @@ class Language:
         made.flattens, made.native = bool(declaration.all("flattens")), bool(declaration.all("native"))
         counted, void = (declaration.all(each) for each in ("referenceCounted", "void"))
         made.counted = tuple(str(v) for each in counted for v in each.values)
+        made.heap = bool(counted) and not made.counted
+        made.reference_counted = made.heap
+        allow = void[0].named.get("allow") if void else None
         made.valueless = str(void[0].values[0]) if void and void[0].values else None
-        made.void = bool(void) and made.valueless is None
-        if counted and (not made.counted or any(not isinstance(v, Bare) or str(v) not in made.generics
-                                                for each in counted for v in each.values)):
+        made.allows_void = str(allow) if isinstance(allow, Bare) else None
+        made.void = bool(void) and made.valueless is None and allow is None
+        if counted and (not made.generics or any(not isinstance(v, Bare) or str(v) not in made.generics
+                                                 for each in counted for v in each.values)):
             raise LanguageError(f"{where}: @referenceCounted on a type names one of its type parameters")
-        if void and (made.valueless in made.generics) != (bool(made.generics) or made.valueless is not None):
+        if void and (allow is not None and (made.valueless is not None or not isinstance(allow, Bare)
+                                            or made.allows_void not in made.generics)
+                     or allow is None and (made.valueless in made.generics) != (
+                         bool(made.generics) or made.valueless is not None)):
             raise LanguageError(f"{where}: @{void[0].name} on a type names one of its type parameters")
         if made.flattens and (len(made.generics) != 1 or made.variadic is not None):
             raise LanguageError(f"{where}: @flattens goes on a generic type with one type parameter")
@@ -281,7 +313,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
                 var_cats.add(str(cat))
     language.categories |= {category for _, category in declared if category is not None} | op_cats | var_cats
     language.counted = ({c for f, c in declared if f.annotation("referenceCounted")} | op_cats
-                        | {c for t in language.generic.values() if t.counted for c in t.categories})
+                        | {c for t in language.generic.values() if t.counted or t.heap for c in t.categories})
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
         resolve(language, feature, split, a)
@@ -349,9 +381,27 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
                                     "@generated(unreachable)")
     language.handler = only_one([f for f in language.features if f.handles is not None], "@handles")
     language.error_effect = language.handler.handles[0] if language.handler is not None else ""
-    results = [feature.kind for feature in language.features
-               if any(p.has("result") and p.takes == "value" for p in feature.parameters)]
-    language.statement_kind = results[0] if results else None
+    language.cell = only_one([f for f in language.features if f.generated == "cell"], "@generated(cell)")
+    language.block_lambda = only_one([f for f in language.features if f.callable == "statements"],
+                                     "@callable(statements)")
+    language.forbid_labels = sorted(
+        [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and f.kind in language.effect_kinds],
+        key=lambda item: (-len(item[0]), item[1]))
+    in_type = {p.kind for f in language.features if f.kind == TYPE for p in f.parameters if p.takes == "code"}
+    in_other = {p.kind for f in language.features if f.kind != TYPE for p in f.parameters if p.takes == "code"}
+    language.type_kinds = frozenset(in_type - in_other)
+    results = [f for f in language.features if f.body is None
+               and any(p.has("result") and p.takes == "value" for p in f.parameters)]
+    language.statement_kind = results[0].kind if results else None
+    language.return_stmt = results[0] if results else None
+    language.expr_stmt = next((f for f in language.features if f.body is None and f.kind == language.statement_kind
+                               and [p.takes for p in f.parameters] == ["value"] and not f.exits), None)
+    if language.block_lambda is not None:
+        bk = next(p.kind for p in language.block_lambda.parameters if p.has("body"))
+        language.block_feat = next((f for f in language.features if f.body is None and f.kind == bk
+                                    and len(f.parameters) == 1 and (f.scoped or f.parameters[0].has("scope"))), None)
+        ct = language.generic.get(split(language.block_lambda.result)[0])
+        language.closure_category = ct.category or "" if ct is not None else ""
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
     language.wraps = {generic.category for generic in made if generic is not None}
     return language
@@ -370,74 +420,3 @@ def once(features: list[Feature], key: Callable[[Feature], str], rule: str) -> d
         if found.setdefault(key(feature), feature) is not feature:
             raise LanguageError(f"{feature.where}: '{feature.name}': {rule}, and '{found[key(feature)].name}' is one")
     return found
-
-
-def package(source: str, file: str, meta: Meta) -> dict:
-    """What a package's package.btrd declares: the package's name, whether it is a prelude,
-    whether it can declare what the target supplies, and each package it depends on as its name,
-    its folder and where the file says so."""
-    declared = Reader(source, file).declarations()
-    keywords = [each.keyword if isinstance(each, Declaration) else None for each in declared]
-    if keywords != ["package", *["dependency"] * (len(declared) - 1)]:
-        raise LanguageError(f"{file}: a package file is `package Name;`, and then a `dependency Name;` for each "
-                            f"package it uses")
-    for each in declared:
-        meta.check(each.annotations, each.keyword)
-    for each in declared[0].all("prelude"):
-        if each.values:
-            raise LanguageError(f"{each.where}: @prelude takes 0 values, and this has {len(each.values)}")
-    return {"name": declared[0].name, "where": declared[0].where, "prelude": bool(declared[0].all("prelude")),
-            "native": bool(declared[0].all("native")),
-            "uses": [[each.name, each.only("path").text(), each.where] for each in declared[1:]]}
-
-
-def a(word: str) -> str:
-    """A word with its article, for an error message: a statement, an expression, an IEquatable."""
-    shown = word if word[0].isupper() and len(word) > 1 and word[1].isupper() else word.lower()
-    return f"an {shown}" if shown[0] in "AEIOUaeiou" else f"a {shown}"
-
-
-def bind_overloads(language: Language) -> None:
-    """Connects each @overload operator feature to the expression patterns and @setter features it
-    overloads, and records the valid parameter counts (arities) of each operator."""
-    by_syntax: dict[str, tuple[int, int]] = {}
-    for pattern, overloads in enumerate(language.grammar.patterns):
-        feature = overloads[0]
-        syntax = feature.annotation("core") or feature.annotation("shorthand")
-        if syntax and feature.kind == VALUE:
-            operands = sum(1 for index in feature.order if feature.parameters[index].takes == "value")
-            by_syntax.setdefault(syntax.text(), (pattern, operands - 1))
-    by_setter = {feature.name: sum(1 for p in feature.parameters if p.takes == "value") - 1
-                 for feature in language.setters.values()}
-    for name, feature in language.operators.items():
-        fixed = None if feature.of is None or feature.of in feature.generics else feature.of
-        arities = set()
-        for target in feature.overloads:
-            if target in by_syntax:
-                pattern, arity = by_syntax[target]
-                if arity < 0:
-                    raise LanguageError(f"{feature.where}: '{feature.name}': '{target}' has no receiver operand")
-                language.pattern_operators[pattern] = (name, arity, feature.overload_category, fixed)
-                arities.add(arity)
-            elif target in by_setter:
-                arity = by_setter[target]
-                language.setter_operators[target] = (name, arity, fixed)
-                arities.add(arity)
-            else:
-                raise LanguageError(f"{feature.where}: '{feature.name}': @overload names unknown pattern or @setter "
-                                    f"'{target}'")
-        feature.arities = frozenset(arities)
-
-
-def split(type: str) -> tuple[str, list[str]]:
-    """A type's name and its type arguments: `Map<K,Vector<V>>` is `Map`, with `K` and `Vector<V>`."""
-    if not type.endswith(">"):
-        return type, []
-    head, _, inside = type[:-1].partition("<")
-    found, depth, start = [], 0, 0
-    for index, character in enumerate(inside):
-        depth += (character == "<") - (character == ">")
-        if character == "," and not depth:
-            found.append(inside[start:index])
-            start = index + 1
-    return head, [*found, inside[start:]] if inside else []

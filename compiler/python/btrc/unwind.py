@@ -8,12 +8,68 @@ from __future__ import annotations
 
 from . import flow_analysis
 from .inference import Core
-from .loader import HELPER, VALUE
+from .loader import HELPER, VALUE, Type
+from .symbol_table import Local
 from .templates import Emit, Slot, Template
 
 
 class Control:
     """Error unwinding, expression hoisting, @handles frames, and @contract emission for `Writer`."""
+
+    def declared_params(self, core: Core) -> list[Local]:
+        """Parameter `Local`s declared on a function/constructor node with a `@body`, or `self.fn_params`."""
+        feat = core.feature
+        if core.values and "Function" in feat.declares and any(p.has("body") for p in feat.parameters):
+            return [v for p, c in zip(feat.parameters, core.values)
+                    if p.takes == "code" and not p.has("body") and isinstance(c, list)
+                    for item in c if isinstance(item, Core) and item.values
+                    for pp, v in zip(item.feature.parameters, item.values)
+                    if pp.has("declares") and isinstance(v, Local)]
+        return self.fn_params
+
+    def fresh_name(self, base: str) -> str:
+        count = self.counts[base] = self.counts.get(base, 0) + 1
+        reserved = base in self.target.identifiers or self.target.reserves(base)
+        return base if count == 1 and not reserved else f"{base}{self.target.separator}{count}"
+
+    def raw_local(self, local: Local) -> str:
+        """A variable's target identifier (or captured env access), without dereferencing a box."""
+        if local in self.env_map:
+            return self.env_map[local]
+        if local.module is not None:  # a module's variable has its module in its name, like a function
+            self.uses.add((local.module, local.text, 0))
+            return self.target.symbol(local.module, local.text)
+        if not local.emitted:
+            local.emitted = self.fresh_name(local.text)
+        return local.emitted
+
+    def value_dep(self, name: str) -> str | None:
+        """Symbol of a non-heap type whose layout/helpers must precede anything containing it by value."""
+        found = self.types.get(name)
+        if found is None or found.heap or found.native:
+            return None
+        if found.instance_of is not None:
+            return self.target.identifier(found.name)
+        return self.symbol(found) if found.shape is not None else None
+
+    def type_deps(self, type: Type) -> list[str]:
+        """Symbols whose layouts/helpers must precede `type`'s own layout/helpers."""
+        deps: set[str] = set()
+        if type.instance_of is not None:
+            for arg in type.arguments.values():
+                for each in (arg if isinstance(arg, tuple) else (arg,)):
+                    if dep := self.value_dep(each):
+                        deps.add(dep)
+        elif type.shape is not None:
+            if type.extends and (parent := self.types.get(type.extends)) is not None:
+                deps.add(self.symbol(parent))
+            skip = type.shape.get("variants") or ()
+            deps.update(dep for fname, (ft, *_) in type.fields.items()
+                        if fname not in skip and (dep := self.value_dep(ft)))
+            if not type.heap:
+                deps.update(dep for fns in type.functions.values() for fn in fns if "tag" in fn
+                            for param in fn["parameters"] if (dep := self.value_dep(type.of(param))))
+        return sorted(deps)
 
     def body_return_type(self, core: Core, name: str | None = None) -> str | None:
         """Non-void return type for a declaration's body, default helper, or start helper."""
@@ -43,10 +99,17 @@ class Control:
         return tpl.fill(sub)
 
     def throws(self, core: Core) -> bool:
-        """Whether `core` calls a function that may produce the language's error effect."""
+        """Whether `core` calls a function or closure that may produce the language's error effect."""
         err = self.target.language.error_effect
         if not err or self.target.language.handler is None or core.feature.kind != VALUE:
             return False
+        if core.feature.callable in ("reference", "bound"):
+            return False
+        if core.feature.callable == "apply":
+            target = core.values[0]
+            while isinstance(target, Core) and target.feature.cast:
+                target = target.values[0]
+            return err not in self.types[target.type].forbids
         fn = next((v for p, v in zip(core.feature.parameters, core.values)
                    if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)
                    and ("tag" not in v or core.feature.default_argument)), None)
@@ -259,3 +322,36 @@ class Control:
             return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
         self.temporaries += 1
         return self.fill(emit.named["hoisted"], subs=subs, n=str(self.temporaries), **texts), 0, ""
+
+    def type_helper(self, name: str | None, type_name: str, number: str) -> str:
+        """Fills a parameterized helper template (or the plain type if `name` is None) for one variadic element."""
+        if name is None:
+            return self.type(type_name, None)
+        found = self.types[type_name]
+        emit = next(each for each in self.target.helpers[name] if all(each.takes(g, found) for g in each.when))
+        self.includes.update(emit.includes)
+
+        def fill(slot: Slot) -> str:
+            if slot.name == HELPER:
+                return self.helper(slot.named)
+            if slot.name == emit.param:
+                return self.type(type_name, slot.named)
+            return number
+
+        for section, needed in emit.needs:
+            self.needs[section, needed.fill(fill)] = None
+        return emit.template.fill(fill)
+
+    def helper(self, name: str) -> str:
+        """A helper's code. What the helper has for the sections of a file goes there once, after
+        what the helpers that it uses have."""
+        emit = self.target.helpers[name][-1]
+        self.includes.update(emit.includes)
+        for section, needed in emit.needs:
+            self.needs[section, needed.fill(lambda slot: self.helper(slot.named))] = None
+        return emit.template.fill(lambda slot: self.helper(slot.named))
+
+    def symbol(self, type: Type) -> str:
+        """The name in the target of a type that a program declares. An instance of a generic class
+        has its type arguments in its name, as an instance of a generic function has."""
+        return self.target.symbol(type.module, type.word, [*type.arguments.values()])

@@ -104,6 +104,7 @@ class Feature:
         self.forbids: tuple[str, ...] = ()  # @forbids effect families declared on this feature
         self.handles: tuple[str, int, int, int] | None = None  # @handles: (effect, guarded, handlers, cleanup)
         self.contract = ""  # @contract role: "precondition", "postcondition", or ""
+        self.callable = ""  # @callable role: "expression", "block", "reference", "bound", "call", or ""
         self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
@@ -295,6 +296,58 @@ def read(path: Path, file: str) -> list:
 def canonical(data: bytes) -> bytes:
     """A btrd file's non-empty lines with comments stripped, preserving string literals."""
     return b"\n".join(stripped for line in COMMENTS.sub(rb"\1", data).splitlines() if (stripped := line.strip()))
+
+
+def qualifiers(type: str) -> tuple[frozenset[str], str]:
+    """Splits leading `@tag1@tag2!Base` effect qualifiers from a type string."""
+    if type.startswith("@") and "!" in type:
+        prefix, _, base = type.partition("!")
+        return frozenset(t for t in prefix.split("@") if t), base
+    return frozenset(), type
+
+
+def qualify_type(forbids, base: str) -> str:
+    """Attaches sorted `@tag` effect qualifiers to a base type string."""
+    tags = sorted(set(forbids))
+    return f"{''.join(f'@{t}' for t in tags)}!{base}" if tags else base
+
+
+def a(word: str) -> str:
+    """A word with its article, for an error message: a statement, an expression, an IEquatable."""
+    shown = word if word[0].isupper() and len(word) > 1 and word[1].isupper() else word.lower()
+    return f"an {shown}" if shown[0] in "AEIOUaeiou" else f"a {shown}"
+
+
+def split(type: str) -> tuple[str, list[str]]:
+    """A type's name and its type arguments: `Map<K,Vector<V>>` is `Map`, with `K` and `Vector<V>`."""
+    if not type.endswith(">"):
+        return type, []
+    head, _, inside = type[:-1].partition("<")
+    found, depth, start = [], 0, 0
+    for index, character in enumerate(inside):
+        depth += (character == "<") - (character == ">")
+        if character == "," and not depth:
+            found.append(inside[start:index])
+            start = index + 1
+    return head, [*found, inside[start:]] if inside else []
+
+
+def package(source: str, file: str, meta) -> dict:
+    """What a package's package.btrd declares: the package's name, whether it is a prelude,
+    whether it can declare what the target supplies, and each package it depends on."""
+    declared = Reader(source, file).declarations()
+    keywords = [each.keyword if isinstance(each, Declaration) else None for each in declared]
+    if keywords != ["package", *["dependency"] * (len(declared) - 1)]:
+        raise LanguageError(f"{file}: a package file is `package Name;`, and then a `dependency Name;` for each "
+                            f"package it uses")
+    for each in declared:
+        meta.check(each.annotations, each.keyword)
+    for each in declared[0].all("prelude"):
+        if each.values:
+            raise LanguageError(f"{each.where}: @prelude takes 0 values, and this has {len(each.values)}")
+    return {"name": declared[0].name, "where": declared[0].where, "prelude": bool(declared[0].all("prelude")),
+            "native": bool(declared[0].all("native")),
+            "uses": [[each.name, each.only("path").text(), each.where] for each in declared[1:]]}
 
 
 def pack(declarations: list) -> list:

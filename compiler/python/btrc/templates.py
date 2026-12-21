@@ -20,12 +20,13 @@ from collections.abc import Callable
 
 from .inference import Core
 from .loader import HELPER, TYPE, VALUE, Language, TargetFile, Type, split
-from .reader import Declaration, Feature, LanguageError, Parameter
+from .reader import Declaration, Feature, LanguageError, Parameter, qualifiers
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
-BUILT_IN = ("value", "n", "before", "cleanup", "unwind", "expr", "ret", "check", "after")
+BUILT_IN = ("value", "n", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell", "params",
+            "fields", "drops", "envParams", "inits", "captureArgs", "name")
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
@@ -108,11 +109,15 @@ class Emit:
                            if (category is None or category in type.categories) and self.takes(generic, type)
                            and not any(list(each.when) == [generic] and each.takes(generic, type) for each in earlier)]
                  for generic, category in feature.generics.items()}
-        extra_own = (("cleanup",) if isinstance(feature, Feature) and feature.scoped else ()) + (
+        extra_own = (("cleanup",) if isinstance(feature, Feature) and (
+            feature.scoped or feature.annotation("constructor")) else ()) + (
             ("preconditions",) if isinstance(feature, Feature) and feature.annotation("constructor") else ()) + (
             ("unwind",) if isinstance(feature, Feature) and language.handler is not None
             and feature.kind != VALUE else ()) + (
-            ("n", "ret", "expr") if isinstance(feature, Feature) and (feature.handles or feature.effects) else ())
+            ("n", "ret", "expr") if isinstance(feature, Feature) and (feature.handles or feature.effects) else ()) + (
+            ("env",) if isinstance(feature, Feature)
+            and feature.callable in ("statements", "reference", "bound") else ()) + (
+            ("cell",) if isinstance(feature, Feature) and feature.generated == "cell" else ())
         main_own = (*own[:1], *extra_own)
         self.template = target.template(emit.text(), feature, types, emit.where, main_own)
         self.named = {name: target.template(text, feature, types, emit.where, own or BUILT_IN)
@@ -122,8 +127,9 @@ class Emit:
         # What a use of the feature needs in the sections of its file, like a helper function. A feature
         # that declares a function or a type puts its own forward declarations there instead, and one that a
         # virtual table is written from the lines for a function that the program doesn't use.
-        declares = any(each.has("declares") and each.takes in ("Function", "TypeName", "Field")
-                       for each in feature.parameters)
+        declares = (any(each.has("declares") and each.takes in ("Function", "TypeName", "Field")
+                        for each in feature.parameters)
+                    or (isinstance(feature, Feature) and feature.annotation("inline") is not None))
         self.needs = [] if declares or feature.table else [
             (name, self.named[name]) for name in target.sections if name in self.named]
 
@@ -171,7 +177,8 @@ class Target:
         self.header = Template(declaration.only("header").text(), self)
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
         cores = {feature.name: feature for feature in language.features
-                 if feature.body is None and feature.kind not in (TYPE, "Function", "Arguments") and not feature.error}
+                 if feature.body is None and feature.kind not in (TYPE, "Function", "Arguments", *language.type_kinds)
+                 and not feature.error}
         # Each core feature that calls a function: where the function and its arguments are among its parameters.
         self.calls = {name: (kinds.index("Function"), kinds.index("Arguments")) for name, kinds in (
             (name, [each.takes for each in feature.parameters]) for name, feature in cores.items())
@@ -255,7 +262,7 @@ class Target:
             if slot.name not in [*named, HELPER] and not (
                     "<" in slot.name and self.language.typed(slot.name, feature.generics)):
                 raise LanguageError(f"{where}: '{feature.name}' has no parameter or type parameter '{slot.name}'")
-            if slot.named and isinstance(feature, Type) and slot.name == feature.variadic:
+            if slot.named and slot.name == feature.variadic:
                 if slot.named not in self.helpers or self.helpers[slot.named][-1].param is None:
                     raise LanguageError(f"{where}: there's no parameterized helper '{slot.named}' before "
                                         f"'{feature.name}'")
@@ -323,8 +330,10 @@ class Target:
         """A type as part of a name in the target: its own parts, how many type arguments it has,
         and each of those the same way. No two types get the same one, since no part of a name is
         a number."""
-        head, arguments = split(type)
-        return self.separator.join([*head.split("."), str(len(arguments)), *map(self.identifier, arguments)])
+        forbids, base = qualifiers(type)
+        head, arguments = split(base)
+        prefix = [f"0e{len(forbids)}", *sorted(forbids)] if forbids else []
+        return self.separator.join([*prefix, *head.split("."), str(len(arguments)), *map(self.identifier, arguments)])
 
     def module(self, name: str, headers: list[str], sections: dict[str, list[str]], definitions: list[str]) -> str:
         """One module's file, by the target's @file layout."""

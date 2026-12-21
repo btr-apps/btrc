@@ -59,6 +59,43 @@ public class Vector<T> implements IIterable<T> {
 		self.storage.count += 1;
 	}
 
+	/// Transforms each element with `transform`, returning a new vector.
+	public Vector<U> map<U>(Function<U(T)> transform) {
+		Vector<U> result = Vector<U>(self.storage.count);
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			result.push(transform(Memory.read(self.storage.start, i)));
+		}
+		return result;
+	}
+
+	/// Keeps elements where `predicate` returns `true`, returning a new vector.
+	public Vector<T> filter(Function<bool(T)> predicate) {
+		Vector<T> result = Vector<T>();
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			T item = Memory.read(self.storage.start, i);
+			if (predicate(item)) {
+				result.push(item);
+			}
+		}
+		return result;
+	}
+
+	/// Calls `visit` on each element in order.
+	public void each(Function<void(T)> visit) {
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			visit(Memory.read(self.storage.start, i));
+		}
+	}
+
+	/// Folds all elements into one value starting from `initial`.
+	public U reduce<U>(U initial, Function<U(U, T)> combine) {
+		U acc = initial;
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			acc = combine(acc, Memory.read(self.storage.start, i));
+		}
+		return acc;
+	}
+
 	private void grow() {
 		Storage<T> larger = Storage<T>(Math.max(8, self.storage.capacity * 2));
 		Memory.move(larger.start, self.storage.start, self.storage.count);

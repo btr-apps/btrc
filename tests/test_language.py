@@ -574,7 +574,7 @@ class Classes(Case):
         ("Program.btrc", PRINT, "\tConsole.print(counter.step());",
          "Program.btrc:19:24: error E0101: 'step' is a field of 'Counter', not a function"),
         ("Program.btrc", PRINT, "\ti32 v = counter.value;",
-         "Program.btrc:19:18: error E0101: 'value' is a function of 'Counter', not a field"),
+         "Program.btrc:19:17: error E0103: expected i32, found Function<i32()>"),
         ("Program.btrc", PRINT, "\tcounter.starting(1);",
          "Program.btrc:19:10: error E0101: 'starting' is called on 'Counter' itself, not on an object"),
         ("Program.btrc", PRINT, "\tCounter.add();",
@@ -688,7 +688,8 @@ class Errors(Case):
     def test_names(self):
         self.reports("Program.btrc:4:10: error E0101: unknown name 'z'", "i32 y = z;")
         self.reports("Program.btrc:4:10: error E0101: unknown name 'cube'", "i32 y = cube(2);")
-        self.reports("Program.btrc:4:16: error E0101: unknown name 'sumOfSquares'", "Console.print(sumOfSquares);")
+        self.reports("Program.btrc:4:2: error E0106: no 'Console.print' takes (Function<i32(i32)>)",
+                     "Console.print(sumOfSquares);")
         self.reports("Program.btrc:4:2: error E0102: unknown type 'huge'", "huge x = 1;")
         self.reports("Program.btrc:1:7: error E0102: unknown type 'huge'", "Console.print(true);",
                      before="i32 f(huge x) {\n\treturn 1;\n}\n\n")

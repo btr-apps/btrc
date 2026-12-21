@@ -158,7 +158,9 @@ annotation mantissa;
 /// argument has none. `next?.play()` is a `void?` where `play` returns nothing. Such a type is
 /// the type of an expression only: no program can write it, and the expression goes only where
 /// any expression can, which is where a feature expects one of its own type parameters.
-@on(type) @takes(0, 1)
+/// With `allow = T`, a generic type accepts the void type for `T` even in written types without
+/// making its instances void (as `Function<void()>` and `Task<void>` do).
+@on(type) @takes(0, 1) @named(allow)
 annotation void;
 
 // A feature.
@@ -240,7 +242,9 @@ annotation shorthand;
 ///   that has a `@defaultValue`, passing the called function and the parameter's 0-based index.
 /// - `unreachable`: `Kind name()` is appended to an `@exhaustive` branch that handles every case
 ///   without a `wildcard` case, so the target knows no path falls off the end.
-@on(feature) @takes(1) @words(temporary, sequence, virtualTable, defaultArgument, unreachable)
+/// - `cell`: `T name<T>(T value)` declares the target's shared reference-counted heap cell used to
+///   box mutable variables captured by closures.
+@on(feature) @takes(1) @words(temporary, sequence, virtualTable, defaultArgument, unreachable, cell)
 annotation generated;
 
 /// A core feature that no program writes directly: assignment to a node of the named @assignable
@@ -308,11 +312,11 @@ annotation private;
 @on(feature)
 annotation entry;
 
-/// The type this feature declares is reference counted. With no values, its values are heap
-/// objects with a reference count. With parameter names, a declared value type is reference
-/// counted when any field or variant declared in those parameters is reference counted. On a
-/// generic type, names one or more of its type parameters: an instance is reference counted when
-/// any argument for those type parameters is.
+/// The type this feature declares is reference counted. With no values on a feature or generic
+/// type, its values are heap objects with a reference count. With parameter names on a feature, a
+/// declared value type is reference counted when any field or variant declared in those parameters
+/// is reference counted. With type-parameter names on a generic type, an instance is reference
+/// counted when any argument for those type parameters is.
 @on(feature, type) @takes(0, any)
 annotation referenceCounted;
 
@@ -558,6 +562,15 @@ annotation contract;
 /// `@handles` handler clause, matching the exact base type suppresses the handled effect.
 @on(Type) @takes(1)
 annotation subtype;
+
+/// Marks a feature that constructs or invokes a first-class callable value:
+/// - `expression`: anonymous function with an expression body (`(x) => expr`)
+/// - `statements`: anonymous function with a statement-block body (`(x) => { ... }`)
+/// - `reference`: function value referencing a declared top-level or static function
+/// - `bound`: function value binding an instance method to a receiver object
+/// - `apply`: calls a callable value with arguments
+@on(feature) @takes(1) @words(expression, statements, reference, bound, apply)
+annotation callable;
 
 /// The number is written after a minus sign, so it is its negative that must fit in the type.
 @on(Number)

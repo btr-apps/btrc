@@ -18,7 +18,7 @@ expressions that have none by themselves.
 
 from __future__ import annotations
 
-from . import effects, lowering
+from . import closures, effects, lowering
 from .flow_analysis import Flow, ends, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -29,6 +29,8 @@ from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word
 
 
 class Checker(Flow):
+    closures = closures
+
     def __init__(self, language: Language, table: SymbolTable):
         self.language, self.table, self.types = language, table, table.types
         self.owner: str | None = None  # the type this declaration declares, while its members are checked
@@ -49,9 +51,13 @@ class Checker(Flow):
         self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         self.has_exhaustive = self.has_handles = False  # fast-path flags for rules.py
+        self.root_tree: list = []  # declaration root tree for closure narrowing soundness
+        self.root_exp: Expansion | None = None
+        self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type
 
     def declaration(self, tree: list) -> Core:
-        return self.node(tree, Expansion(0, None, [], None, {}))
+        self.root_tree, self.root_exp = tree, Expansion(0, None, [], None, {})
+        return self.node(tree, self.root_exp)
 
     def node(self, node: list, expansion: Expansion) -> Core:
         """Checks one node: picks the overload of its pattern that fits, or reports why none does."""
@@ -210,6 +216,8 @@ class Checker(Flow):
         else:
             functions = self.table.functions.get(callee.text, []) if callee is not None else [
                 each for type in extended for each in type.shape["constructors"]] or [None]
+        if feature.callable == "reference":
+            functions = [fn for fn in functions if fn is None or not fn.get("constructor")]
         tried = [] if functions else [CheckError(callee, "E0101", f"unknown name '{callee.text}'", False)]
         for function in functions:
             wider: dict[str, str] = {}
@@ -228,6 +236,11 @@ class Checker(Flow):
 
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
         feature, deferred, retry, index = core.feature, [], [], 0
+        if feature.callable in ("expression", "statements", "reference", "bound"):
+            try:
+                return closures.fit(self, core, function)
+            except CheckError as error:
+                return error
         if feature.variadic is not None:
             self.setup_variadic(core)
         try:
@@ -284,7 +297,7 @@ class Checker(Flow):
                     if "names" in function and feature.body is None and target.supplied(function) is None:
                         raise CheckError(value, "E0124", f"{target.name} has no code for '{function['name']}', "
                                                          f"which only the target can supply")
-                    core.generics = {**feature.generics, **function.get("generics", {})}
+                    core.generics = {**core.generics, **function.get("generics", {})}
                     for each in [*function["parameters"], function["result"]]:
                         self.known(core, each, value)
                     self.bind(core, parameter.of, function["result"], value)
@@ -303,17 +316,18 @@ class Checker(Flow):
                     for each in value if isinstance(value, list) else [value]:
                         self.name(core, parameter, each, deferred)
                 else:
-                    if parameter.has("result") and self.result is None:
+                    if parameter.has("result") and self.result is None and self.inferred_returns is None:
                         raise CheckError(core.word, "E0103", f"'{feature.label}' can't have a value here: this "
                                                              f"function returns nothing")
-                    if parameter.has("result"):
+                    if parameter.has("result") and self.result is not None:
                         core.types.setdefault(parameter.kind, self.result)
                     if not isinstance(value, tuple):  # an expression that follows code: `late` checks it
                         if isinstance(value, Word):
                             raise CheckError(value, "E0101", f"'{value.text}' is a type, not a variable", False)
                         if parameter.has("matches") and self.matched is not None and feature.scrutinee is None:
                             self.bind(core, parameter.kind, self.matched, core.word)
-                        self.expressions(core, index, deferred, retry)
+                        if not (parameter.has("result") and self.inferred_returns is not None):
+                            self.expressions(core, index, deferred, retry)
             for wanted, val in retry:
                 if not core.resolve(wanted)[0]:
                     self.bind(core, wanted, val.type, val.word)
@@ -334,25 +348,6 @@ class Checker(Flow):
             return error
         return core
 
-    def expressions(self, core: Core, index: int, deferred: list, retry: list | None = None) -> None:
-        """Checks the expressions that the program wrote for one parameter: each can have the type
-        the parameter expects, and can be assigned to if the parameter is @assignable. A core
-        feature assigns to the variable itself, whether a test has narrowed it or not."""
-        parameter, value = core.feature.parameters[index], core.values[index]
-        values = places = value if isinstance(value, list) else [value]
-        if self.unwraps and parameter.has("assignable"):  # a narrowed read is assigned to as the variable it reads
-            places = [self.place(each) for each in values]
-            if core.feature.body is None:
-                values, core.values[index] = places, places if isinstance(value, list) else places[0]
-        pack = core.packs.get(parameter.kind)
-        for pos, (each, place) in enumerate(zip(values, places)):
-            if each.feature.named_argument:
-                raise CheckError(each.word, "E0103", "named arguments are only for function calls")
-            if parameter.has("assignable"):
-                self.assignable(core.feature, place)
-            self.expect(core, pack[pos] if pack is not None else parameter.kind, each, deferred,
-                        parameter.has("assignable"), retry)
-
     def commit(self, core: Core) -> Core:
         """Makes the overload that fits the node's meaning. It infers the deferred types that depend
         on it, expands a shorthand, declares what a core feature declares, and checks the code in
@@ -366,6 +361,8 @@ class Checker(Flow):
                 raise CheckError(core.word, "E0117", f"'{feature.label}' is only for the body of a loop")
             if not (self.loops or self.breaks):
                 raise CheckError(core.word, "E0117", f"'{feature.label}' is only for a loop or a branch")
+        if feature.callable in ("expression", "statements"):
+            return closures.commit_lambda(self, core)
         if core.converted:
             self.convert(core)
         self.propagate(core)
@@ -385,7 +382,10 @@ class Checker(Flow):
         ends_ann = feature.annotation("ends")
         returns = (ends_ann is not None and not ends_ann.values and not ends_ann.named
                    and not (self.language.error_effect and self.language.error_effect in feature.effects))
-        if returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
+        if returns and self.inferred_returns is not None:
+            v_i = next((i for i, p in enumerate(feature.parameters) if p.has("result") and p.takes == "value"), None)
+            self.inferred_returns.append((core, None if v_i is None else core.values[v_i]))
+        elif returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
             raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
                                                  f"returns {self.language.spell(self.result)}")
         sides = {}
@@ -448,10 +448,4 @@ class Checker(Flow):
         return core
 
     def expand_deferred(self, core: Core) -> None:
-        """Expands a shorthand whose expansion waited until its context inferred its type."""
-        saved, self.narrowed = self.narrowed, core.narrowed
-        try:
-            made = lowering.expand(self, core)
-        finally:
-            self.narrowed = saved
-        core.become(made)
+        lowering.expand_deferred(self, core)

@@ -21,7 +21,7 @@ from .interface import written
 from .lexer import number, unescape
 from .loader import TYPE_NAME, Language, a, split
 from .parser import MANY, PARAMETER
-from .reader import Feature, Parameter
+from .reader import Feature, Parameter, qualifiers, qualify_type
 from .symbol_table import CheckError, Expansion, SymbolTable, Types, Word
 
 
@@ -31,7 +31,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "use", "narrowed", "choices")
+                 "loose", "converted", "use", "narrowed", "choices", "closure")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -48,13 +48,15 @@ class Core:
         self.converted: tuple = ()  # (expression, the @implicit features it goes inside, each with its types)
         self.narrowed: frozenset | None = None
         self.choices: tuple[Core, ...] = ()
+        self.closure: dict | None = None
 
     def become(self, other: Core) -> None:
         """Replaces this node in place with a lowered node once deferred inference finishes."""
         self.feature, self.values, self.word = other.feature, other.values, other.word
         self.generics, self.types, self.packs, self.type = other.generics, other.types, other.packs, other.type
         self.pending, self.category = other.pending, other.category
-        self.deferred, self.converted, self.choices = other.deferred, other.converted, other.choices
+        self.deferred, self.converted, self.choices, self.closure = (
+            other.deferred, other.converted, other.choices, other.closure)
 
     def slot(self, wanted: str | None) -> str | None:
         """The type parameter whose type a parameter expects, if it expects one: the feature's own,
@@ -75,7 +77,7 @@ class Core:
         """What a parameter expects here: (True, a type), or (False, what is known of it) while a
         type parameter in it has no type yet. A feature's type parameter can be a type parameter
         of the function it calls, which has a type in its turn."""
-        if wanted in self.feature.generics:
+        if wanted in self.generics:
             if wanted not in self.types:
                 return False, wanted
             wanted = self.types[wanted]
@@ -83,7 +85,7 @@ class Core:
             if wanted not in self.types:
                 return False, wanted
             wanted = self.types[wanted]
-        elif wanted is not None and "<" in wanted:  # a generic type: each type parameter in it, the same way
+        elif wanted is not None and ("<" in wanted or "!" in wanted):  # a generic or qualified type
             if self.packs:
                 wanted = self.expand_packs(wanted)
             for _ in range(2):
@@ -93,12 +95,13 @@ class Core:
 
     def expand_packs(self, type: str) -> str:
         """Replaces each variadic type parameter inside a generic type with its expanded pack members."""
-        head, args = split(type)
+        forbids, base = qualifiers(type)
+        head, args = split(base)
         if not args:
             return type
         expanded = [item for arg in args for item in (
             self.packs[arg] if arg in self.packs else (self.expand_packs(arg),))]
-        return f"{head}<{','.join(expanded)}>"
+        return qualify_type(forbids, f"{head}<{','.join(expanded)}>")
 
     def unbound(self, type: str) -> list[str]:
         """The type parameters in a type that have no type yet."""
@@ -152,6 +155,9 @@ class Inference:
         `null` makes an `i64?` of the two."""
         for wanted, value in deferred:
             (known, type), fine = core.resolve(wanted), True
+            if isinstance(value, Core) and value.closure is not None:
+                self.closures.check_compatible(self, core, wanted, value)
+                continue
             found = value.category if isinstance(value, Core) else None
             if known:
                 fine = (found is None or found in self.types[type].categories
@@ -218,6 +224,9 @@ class Inference:
             conversion = None if assigned else self.conversion(value.type, type, value.word)
             if conversion is not None:
                 core.converted += ((value, conversion),)
+                return
+            if not assigned and self.closures.can_adopt(self, value, type):
+                core.converted += ((value, type),)
                 return
             name = core.slot(wanted)
             category = core.generics.get(name)
@@ -318,6 +327,10 @@ class Inference:
         """Puts each expression that the overload converts inside its @implicit features. One with
         none is a narrowed variable that is read as it is."""
         for value, conversion in core.converted:
+            if isinstance(conversion, str):
+                value.type = conversion
+                value.closure["forbids"] = self.types[conversion].forbids
+                continue
             made = value if conversion is not None else value.values[0]
             for feature, types in conversion or []:
                 made = Core(feature, [made], value.word)
@@ -327,7 +340,7 @@ class Inference:
                            if isinstance(each, list) else each for each in core.values]
         core.converted = ()
 
-    def bind(self, core: Core, wanted: str | None, type: str, word: Word) -> None:
+    def bind(self, core: Core, wanted: str | None, type: str, word: Word, top: bool = True) -> None:
         """Checks a type against what a parameter expects. A type parameter in that with no type
         yet takes the type that stands in its place."""
         known, expected = core.resolve(wanted)
@@ -342,7 +355,11 @@ class Inference:
                 raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}")
             core.types[expected] = type
             return
-        (head, arguments), (found, types) = split(expected), split(type)
+        exp_q, exp_base = qualifiers(expected)
+        got_q, got_base = qualifiers(type)
+        if exp_q != got_q and not (top and exp_q <= got_q):
+            raise self.mismatch(word, expected, type)
+        (head, arguments), (found, types) = split(exp_base), split(got_base)
         if head != found or len(arguments) != len(types):
             if head == found:
                 raise CheckError(word, "E0103",
@@ -350,8 +367,9 @@ class Inference:
             category = self.category(core, expected)
             raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}") if (
                 category) else self.mismatch(word, expected, type)
+        child_top = top and head in self.language.flattens
         for each, given in zip(arguments, types):
-            self.bind(core, each, given, word)
+            self.bind(core, each, given, word, child_top)
 
     def propagate(self, core: Core) -> None:
         """Infers the deferred types that depend on this overload's type parameters, now that those
@@ -361,7 +379,7 @@ class Inference:
             for arg in (v for r in (core.values or ()) if isinstance(r, list) for v in r
                         if isinstance(v, Core) and v.feature.default_argument):
                 arg.types.update((n, core.resolve(n)[1]) for n in arg.values[0].get("generics", {}) if n in core.types)
-        deferred, core.deferred = core.deferred, []
+        deferred, core.deferred = self.closures.propagate_partial(self, core, core.deferred), []
         for wanted, value in deferred:
             known, type = core.resolve(wanted)
             if known and isinstance(value, Word):
@@ -402,6 +420,9 @@ class Inference:
 
     def infer(self, value: Core, type: str) -> None:
         """Gives a deferred expression the type its context expects."""
+        if value.closure is not None:
+            self.closures.infer(self, value, type)
+            return
         if value.choices:
             matches = [c for c in value.choices if c.category in self.types[type].categories]
             if len(matches) != 1:
@@ -479,6 +500,8 @@ class Inference:
 
     def named(self, word: Word) -> Word:
         """Checks that a word is a type that a program can write, and gives the word back."""
+        if word.text.startswith("@!"):
+            raise CheckError(word, "E0139", self.types.instance(word.text, True), False)
         found = self.types.get(word.text)
         if found is None or (found.void and found.instance_of is not None):
             raise CheckError(word, "E0102", self.types.instance(word.text, True), False)

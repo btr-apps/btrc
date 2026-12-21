@@ -70,6 +70,7 @@ class State:
         self.guess: bool | None = None  # whether every pattern has it inside a part that a program can leave out
         self.stop_kind: str | None = None  # enclosing clause kind whose prefixes terminate a trailing `...`
         self.start_kind: str | None = None  # keyword-headed item kind whose prefixes continue an open `...`
+        self.guards: dict[int, tuple[str, str, str]] = {}  # edge index -> (open, close, marker) lookahead guard
 
     def after(self, shape: tuple) -> State:
         for known, state in self.parameters:
@@ -135,6 +136,34 @@ class Grammar:
                 raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
         self.type_first = [any(f.precedence is not None and f.order and f.parameters[f.order[0]].takes == "TypeName"
                                for f in ovs) for ovs in self.patterns]
+        self.add_guards()
+
+    def add_guards(self) -> None:
+        """Marks ambiguous delimited parameter edges whose closing delimiter is followed by a fixed marker."""
+        seen: set[int] = set()
+        stack = [*self.prefix.values(), *self.infix.values()]
+        while stack:
+            state = stack.pop()
+            if id(state) in seen:
+                continue
+            seen.add(id(state))
+            for lit, sub in state.literals.items():
+                if len(sub.parameters) > 1:
+                    guarded, plain = [], []
+                    for edge in sub.parameters:
+                        after = edge[1]
+                        guard = None
+                        if len(after.literals) == 1:
+                            [(close_lit, post)] = after.literals.items()
+                            if (close_lit != lit and post.pattern is None and not post.parameters
+                                    and len(post.literals) == 1):
+                                guard = (lit, close_lit, next(iter(post.literals)))
+                        (guarded if guard else plain).append((edge, guard))
+                    if guarded:
+                        sub.parameters = [e for e, _ in guarded] + [e for e, _ in plain]
+                        sub.guards = {i: g for i, (_, g) in enumerate(guarded)}
+                stack.append(sub)
+            stack.extend(after for _, after in state.parameters)
 
     def add(self, feature: Feature, written: list[int]) -> None:
         """Adds one pattern of a feature to the trie: the parts of it that are `written`."""
@@ -194,6 +223,8 @@ class Grammar:
                     trailing_open = True
                 elif last or parts[index + 1][0] != LITERAL:
                     raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
+                if wanted == (CODE, VALUE, 0) and any(k == (EACH, (ARGUMENT,), part[2]) for k, _ in state.parameters):
+                    wanted = (ARGUMENT,)
                 wanted = (EACH, wanted, part[2])
             elif feature.optional(written[index]) and wanted[0] != EACH:
                 wanted = (OPTIONAL, wanted)
@@ -300,7 +331,9 @@ class Parser:
             except ParseError:
                 self.position, self.taken = here, taken
                 del children[filled:]
-        for wanted, after in state.parameters:
+        for idx, (wanted, after) in enumerate(state.parameters):
+            if idx in state.guards and not self.has_marker(*state.guards[idx]):
+                continue
             if wanted[0] == WORD and self.tokens.kinds[here] != wanted[1] and not self.parameters:
                 continue  # a token of another kind: this pattern can't go on, and no error is needed to say so
             try:
@@ -317,6 +350,19 @@ class Parser:
         for position in self.grammar.absent[state.pattern]:  # what the program left out is none of it
             children.insert(position, [MANY, []])
         return state.pattern
+
+    def has_marker(self, open_lit: str, close_lit: str, marker: str) -> bool:
+        """Flat token scan: True iff matching `close_lit` for already-consumed `open_lit` precedes `marker`."""
+        kinds, pos, depth = self.tokens.kinds, self.position, 1
+        while depth and kinds[pos] != END:
+            if kinds[pos] in (NAME, SYMBOL):
+                text = self.tokens.text(pos)
+                if text == open_lit:
+                    depth += 1
+                elif text == close_lit:
+                    depth -= 1
+            pos += 1
+        return depth == 0 and kinds[pos] in (NAME, SYMBOL) and self.tokens.text(pos) == marker
 
     def expected(self, state: State) -> str:
         if state.kind is not None:

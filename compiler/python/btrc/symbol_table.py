@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from .loader import TYPE_NAME, Language, Type, a, split
-from .reader import Feature
+from .reader import Feature, qualifiers
 
 
 class Expansion:
@@ -53,12 +53,12 @@ class Local:
     """A variable. `borrowed` is whether it is a parameter: a parameter's object belongs to the
     caller. `emitted` is its name in the target, once the code generator picks one. `constant` is
     whether no code can assign to it, and `module` the module of a variable that a module declares."""
-    __slots__ = ("text", "type", "borrowed", "emitted", "constant", "module", "const_value")
+    __slots__ = ("text", "type", "borrowed", "emitted", "constant", "module", "const_value", "boxed")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
                  const_value: int | None = None):
         self.text, self.type, self.borrowed, self.emitted = text, type, borrowed, ""
-        self.constant, self.module, self.const_value = constant, module, const_value
+        self.constant, self.module, self.const_value, self.boxed = constant, module, const_value, False
 
 
 class UserType(Type):
@@ -153,6 +153,23 @@ class Types(dict):
     def instance(self, name: str | None, written: bool = False) -> Type | str:
         """The instance of a generic type that a name is, or else why the name is no type. One with
         no values is the type of an expression only, so it is no type that a program has `written`."""
+        if name and name.startswith("@") and "!" in name:
+            forbids, base = qualifiers(name)
+            if not forbids:
+                return f"effect qualifier on '{self.language.spell(base)}' must restrict an effect"
+            inner = self.get(base)
+            if inner is None:
+                return self.instance(base, written)
+            cat = self.language.closure_category
+            if cat and cat not in inner.categories:
+                return f"'{self.language.spell(name)}' is no type: effect qualifiers only go on {a(cat)}"
+            made = self[name] = Type(name, inner.categories)
+            made.category, made.instance_of, made.native = inner.category, inner.instance_of, inner.native
+            made.arguments, made.void = inner.arguments, inner.void
+            made.reference_counted, made.heap = inner.reference_counted, inner.heap
+            made.forbids, made.base_type = forbids, inner.base_type or inner.name
+            made.word = made.described = self.language.spell(name)
+            return made
         head, arguments = split(name or "")
         generic, word = self.generic.get(head), head.rpartition(".")[2]
         if generic is None:
@@ -168,7 +185,7 @@ class Types(dict):
             argument, spelled, inner = self.get(each), self.language.spell(name), self.language.spell(each)
             if argument is None:
                 return self.instance(each)
-            if argument.void and (written or parameter != generic.valueless):
+            if argument.void and parameter != generic.allows_void and (written or parameter != generic.valueless):
                 return f"'{spelled}' is no type: {inner} has no values"
             if category is not None and category not in argument.categories:
                 return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
@@ -187,9 +204,12 @@ class Types(dict):
         made.category, made.instance_of, made.native = generic.category, head, generic.native
         if generic.native:
             self.has_native = True
-        made.arguments, made.void = given, any(self[each].void for each in arguments)
+        made.arguments = given
+        made.void = any(self[each].void for index, each in enumerate(arguments)
+                        if params[min(index, split_at)][0] != generic.allows_void)
         made.word = made.described = self.language.spell(name)
-        made.reference_counted = any(
+        made.heap = generic.heap
+        made.reference_counted = generic.heap or any(
             any(self.resolve_rc(e, set()) for e in (given[p] if isinstance(given[p], tuple) else (given[p],)))
             for p in generic.counted)
         return made
@@ -219,6 +239,8 @@ class Types(dict):
         """Whether every value of one type is a value of another: the type inherits from the
         other, or they are instances of one generic type whose type arguments are subtypes."""
         one, other = self.get(found), self.get(wanted)
+        if one is not None and other is not None and (one.base_type or one.name) == (other.base_type or other.name):
+            return other.forbids < one.forbids
         if one is not None and other is not None and one.instance_of is not None and (
                 one.instance_of == other.instance_of):
             if one.instance_of in self.generic and self.generic[one.instance_of].variadic is not None:
@@ -257,7 +279,7 @@ class Types(dict):
 
     def get(self, name: str | None, default: Type | None = None) -> Type | None:
         found = dict.get(self, name, default)
-        if found is None and name is not None and "<" in name:
+        if found is None and name is not None and ("<" in name or "!" in name):
             try:
                 return self[name]
             except LookupError:

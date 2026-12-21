@@ -13,7 +13,7 @@ from collections import deque
 from collections.abc import Iterable
 
 from .inference import Core
-from .symbol_table import CheckError, TypeParameter, Word
+from .symbol_table import CheckError, Local, TypeParameter, Word
 
 
 def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
@@ -104,8 +104,10 @@ def summarize(checker, declaration: Core) -> dict:
         calls[(checker.table.module, checker.types[checker.table.owner].word, 0, False)] = origin(decl_word)
     vcalls: list[list] = []
     defaults: dict[tuple[str, int, int], dict] = {}
+    inners: list[list] = []
     effect_kinds, op_cats = checker.language.effect_kinds, set(checker.language.operator_categories.values())
     op_feats = {f.name for p in checker.language.pattern_operators for f in checker.language.grammar.patterns[p]}
+    alloc_eff = next((e for f in checker.language.features if f.callable == "bound" for e in f.effects), "")
 
     def collect(node, into_direct: dict, into_calls: dict, into_vcalls: list,
                 enforced: list[str], caught: bool) -> None:
@@ -124,6 +126,16 @@ def summarize(checker, declaration: Core) -> dict:
             if not isinstance(item, Core) or item.values is None or item.feature.table:
                 return
             feat = item.feature
+            if feat.callable == "statements" and item.closure is not None:
+                if item.closure["captures"] and alloc_eff:
+                    record(alloc_eff, item.word, feat.label, is_caught)
+                lam_forbids = sorted(item.closure["forbids"])
+                lam_dir, lam_calls, lam_vcalls = {}, {}, []
+                body = next(v for p, v in zip(feat.parameters, item.values) if p.has("body"))
+                collect(body, lam_dir, lam_calls, lam_vcalls, lam_forbids, False)
+                if lam_forbids and lam_calls:
+                    inners.append([lam_forbids, sorted([[*k, t] for k, t in lam_calls.items()])])
+                return
             if feat.default_value:
                 fn_d = next(v for p, v in zip(feat.parameters, item.values)
                             if p.has("defaultValue") and isinstance(v, dict))
@@ -150,9 +162,22 @@ def summarize(checker, declaration: Core) -> dict:
                 walk(handlers, is_caught)
                 walk(item.values[c_idx], is_caught)
                 return
+            if alloc_eff and any(p.has("declares") and isinstance(v, Local) and v.boxed
+                                 for p, v in zip(feat.parameters, item.values)):
+                record(alloc_eff, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and "Function" not in feat.declares and "TypeName" not in feat.declares:
                 for eff in feat.effects:
                     record(eff, item.word, feat.label, is_caught)
+            if feat.callable == "apply":
+                target = item.values[0]
+                while isinstance(target, Core) and target.feature.cast:
+                    target = target.values[0]
+                t_forbids = sorted(checker.types[target.type].forbids)
+                into_vcalls.append([feat.label, t_forbids, origin(item.word), is_caught])
+                for forbid in enforced:
+                    if not (is_caught and forbid == err_eff) and forbid not in t_forbids:
+                        raise CheckError(item.word, "E0136",
+                                         f"call to '{feat.label}' can't guarantee avoiding '{forbid}'")
             if (feat.name in op_feats and item.values and isinstance(item.values[0], Core)
                     and item.values[0].type and isinstance(tp := checker.types[item.values[0].type], TypeParameter)
                     and tp.reference_counted and not op_cats.isdisjoint(tp.categories)):
@@ -162,34 +187,35 @@ def summarize(checker, declaration: Core) -> dict:
                         raise CheckError(item.word, "E0136",
                                          f"call to '{feat.label}' can't guarantee avoiding '{forbid}'")
             is_raise = feat.annotation("ends") is not None and err_eff and err_eff in feat.effects
-            for param, val in zip(feat.parameters, item.values):
-                if (is_raise or param.takes != "Function" or param.has("declares") or param.has("defaultValue")
-                        or not isinstance(val, dict)):
-                    continue
-                fn_forbids = val.get("forbids", ())
-                is_virtual = bool((val.get("virtual") or val.get("abstract")) and not val.get("inline")
-                                  and val.get("access") != "private" and not param.has("extended")
-                                  and not feat.default_argument)
-                for eff in val.get("effects", ()):
-                    record(eff, item.word, val["name"], is_caught)
-                if is_virtual:
-                    into_vcalls.append([val["name"], list(fn_forbids), origin(item.word), is_caught])
-                    for forbid in enforced:
-                        if not (is_caught and forbid == err_eff) and forbid not in fn_forbids:
-                            raise CheckError(item.word, "E0136",
-                                             f"call to '{val['name']}' can't guarantee avoiding '{forbid}'")
-                elif "names" not in val and val.get("module"):
-                    if feat.default_argument:
-                        idx_s = item.values[1].text
-                        into_calls.setdefault((val["module"], f"{val['name']}#default#{idx_s}", val["n"], is_caught),
-                                              origin(item.word))
-                    elif "tag" not in val:
-                        c_types = tuple(item.resolve(g)[1] for g in val.get("generics", ()))
-                        concrete = c_types and all(
-                            t in checker.types and not isinstance(checker.types[t], TypeParameter) for t in c_types)
-                        target = (val["module"], val.get("declared_in", val["name"]), val["n"], is_caught,
-                                  *(c_types if concrete else ()))
-                        into_calls.setdefault(target, origin(item.word))
+            if feat.callable not in ("reference", "bound"):
+                for param, val in zip(feat.parameters, item.values):
+                    if (is_raise or param.takes != "Function" or param.has("declares") or param.has("defaultValue")
+                            or not isinstance(val, dict)):
+                        continue
+                    fn_forbids = val.get("forbids", ())
+                    is_virtual = bool((val.get("virtual") or val.get("abstract")) and not val.get("inline")
+                                      and val.get("access") != "private" and not param.has("extended")
+                                      and not feat.default_argument)
+                    for eff in val.get("effects", ()):
+                        record(eff, item.word, val["name"], is_caught)
+                    if is_virtual:
+                        into_vcalls.append([val["name"], list(fn_forbids), origin(item.word), is_caught])
+                        for forbid in enforced:
+                            if not (is_caught and forbid == err_eff) and forbid not in fn_forbids:
+                                raise CheckError(item.word, "E0136",
+                                                 f"call to '{val['name']}' can't guarantee avoiding '{forbid}'")
+                    elif "names" not in val and val.get("module"):
+                        if feat.default_argument:
+                            idx_s = item.values[1].text
+                            edge = (val["module"], f"{val['name']}#default#{idx_s}", val["n"], is_caught)
+                            into_calls.setdefault(edge, origin(item.word))
+                        elif "tag" not in val:
+                            c_types = tuple(item.resolve(g)[1] for g in val.get("generics", ()))
+                            concrete = c_types and all(
+                                t in checker.types and not isinstance(checker.types[t], TypeParameter) for t in c_types)
+                            target = (val["module"], val.get("declared_in", val["name"]), val["n"], is_caught,
+                                      *(c_types if concrete else ()))
+                            into_calls.setdefault(target, origin(item.word))
             for param, val in zip(feat.parameters, item.values):
                 if isinstance(val, (Core, list)) and param.kind not in effect_kinds:
                     walk(val, is_caught)
@@ -203,6 +229,7 @@ def summarize(checker, declaration: Core) -> dict:
         ("calls", sorted([[*k, t] for k, t in calls.items()] if keep_tok else [list(k) for k in calls])),
         ("vcalls", vcalls if keep_tok else [[v[0], v[1], v[3]] for v in vcalls]),
         ("defaults", sorted([fn_n, n, idx, sub] for (fn_n, n, idx), sub in defaults.items())),
+        ("inner", inners),
     ) if v}
 
 
@@ -216,29 +243,43 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str) -> list[tuple[str
             for fn_n, fn_i, d_idx, sub in info.get("defaults", ()):
                 nodes[(mod, f"{fn_n}#default#{d_idx}", fn_i)] = sub
             if info.get("forbids") and not ctypes:
-                roots.append((path, mod, lbl, n, info))
+                roots.append((path, mod, lbl, n, info["forbids"], info.get("calls", ()), True))
+            if not ctypes:
+                for n_forbids, n_calls in info.get("inner", ()):
+                    roots.append((path, mod, lbl, n, n_forbids, n_calls, False))
     found: list[tuple[str, str, int, int, str, str]] = []
-    for path, mod_name, lbl, n, info in roots:
+    for path, mod_name, lbl, n, forbids, start_calls, is_decl in roots:
         start = (mod_name, lbl, n)
-        for forbid in info["forbids"]:
-            queue, visited, hit = deque([(start, [lbl], None)]), {start}, None
+        for forbid in forbids:
+            queue = deque()
+            visited = {start} if is_decl else set()
+            for call in start_calls:
+                tok, body = call[-1], call[:-1]
+                cm, cl, cn, caught, *ctypes = body
+                if not (caught and forbid == err_eff):
+                    nxt = (cm, cl, cn, *ctypes)
+                    nxt = nxt if (nxt in nodes or not ctypes) else (cm, cl, cn)
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        step = cl.split("#default#")[0]
+                        queue.append((nxt, [lbl] if step == lbl else [lbl, step], tok))
+            hit = None
             while queue and hit is None:
                 cur, chain, first_tok = queue.popleft()
                 cur_info = nodes.get(cur) or {}
                 cur_tok = bool(cur_info.get("forbids"))
-                if cur != start:
-                    for item in cur_info.get("direct", ()):
-                        eff = item[0] if cur_tok else item
-                        if matching_forbid((forbid,), eff) is not None:
-                            hit = (first_tok or 0,
-                                   f"'{lbl}' forbids '{forbid}', reached '{eff}' via {' > '.join(chain)}")
-                            break
-                    for v in () if hit else cur_info.get("vcalls", ()):
-                        vname, vforbids, vcaught = (v[0], v[1], v[3]) if cur_tok else (v[0], v[1], v[2])
-                        if not (vcaught and forbid == err_eff) and forbid not in vforbids:
-                            via = " > ".join([*chain, vname])
-                            hit = (first_tok or 0, f"'{lbl}' forbids '{forbid}', reached unguaranteed call via {via}")
-                            break
+                for item in cur_info.get("direct", ()):
+                    eff = item[0] if cur_tok else item
+                    if matching_forbid((forbid,), eff) is not None:
+                        hit = (first_tok or 0,
+                               f"'{lbl}' forbids '{forbid}', reached '{eff}' via {' > '.join(chain)}")
+                        break
+                for v in () if hit else cur_info.get("vcalls", ()):
+                    vname, vforbids, vcaught = (v[0], v[1], v[3]) if cur_tok else (v[0], v[1], v[2])
+                    if not (vcaught and forbid == err_eff) and forbid not in vforbids:
+                        via = " > ".join([*chain, vname])
+                        hit = (first_tok or 0, f"'{lbl}' forbids '{forbid}', reached unguaranteed call via {via}")
+                        break
                 for call in () if hit else cur_info.get("calls", ()):
                     tok, body = (call[-1], call[:-1]) if cur_tok else (None, call)
                     cm, cl, cn, caught, *ctypes = body
