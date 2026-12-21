@@ -20,11 +20,16 @@ class Control:
         """Parameter `Local`s declared on a function/constructor node with a `@body`, or `self.fn_params`."""
         feat = core.feature
         if core.values and "Function" in feat.declares and any(p.has("body") for p in feat.parameters):
-            return [v for p, c in zip(feat.parameters, core.values)
-                    if p.takes == "code" and not p.has("body") and isinstance(c, list)
-                    for item in c if isinstance(item, Core) and item.values
-                    for pp, v in zip(item.feature.parameters, item.values)
-                    if pp.has("declares") and isinstance(v, Local)]
+            out = []
+            for p, c in zip(feat.parameters, core.values):
+                if p.takes == "code" and not p.has("body") and isinstance(c, list):
+                    for item in c:
+                        while isinstance(item, Core) and item.feature.closes and item.values:
+                            item = item.values[0]
+                        if isinstance(item, Core) and item.values:
+                            out += [v for pp, v in zip(item.feature.parameters, item.values)
+                                    if pp.has("declares") and isinstance(v, Local)]
+            return out
         return self.fn_params
 
     def fresh_name(self, base: str) -> str:

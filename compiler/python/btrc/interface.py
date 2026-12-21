@@ -159,7 +159,7 @@ def collect_effects(language: Language, node: list, effects_out: list[str], forb
 
 
 def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
-              accessor: str = "", weak: bool = False) -> dict:
+              accessor: str = "", weak: bool = False, closes: bool = False) -> dict:
     """A declaration's interface, which is all that other declarations see of it: the function or
     type it declares, the types of its parameters, its result and its fields as written, and the
     token of its name. Nothing in a @body is read. `access` is who can use what the node
@@ -170,12 +170,12 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found["errors"].append([node[2], f"a declaration says once who can use it, and '{feature.label}' says it "
                                          f"again"])
     access, is_inline, acc = said or access, feature.annotation("inline") is not None, feature.accessor
-    if is_inline and inlined:
+    if (is_inline and inlined) or (feature.closes and closes):
         found["errors"].append([node[2], f"'{feature.label}' is already on this declaration"])
     if acc and accessor:
         found["errors"].append([node[2], f"'{feature.label}' can't be combined with another property accessor"])
     inlined, accessor, weak = is_inline or inlined, acc or accessor, feature.weak or weak
-    parameters = children(language, node)
+    closes, parameters = feature.closes or closes, children(language, node)
     is_effect_wrap = (bool(feature.order) and feature.parameters[feature.order[-1]].kind == feature.kind
                       and any(p.kind in language.effect_kinds for p in feature.parameters[:-1]))
     if is_effect_wrap:
@@ -184,15 +184,16 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     for key, vals in (("effects", feature.effects), ("forbids", feature.forbids)):
         if vals and not is_effect_wrap:
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
-    before = len(found["errors"])
+    before, before_params = len(found["errors"]), len(found["parameters"])
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     if any(p.has("body") or p.has("declares") for p in feature.parameters):
         found.update(label=found["label"] or feature.label, entry=found["entry"] or bool(feature.annotation("entry")))
     found["object"] = found["object"] or any(p.has("self") for p in feature.parameters)
-    found.update({name: True for name in ("constructor", "abstract", "overrides") if feature.annotation(name)})
+    found.update({k: True for k, cond in (
+        ("body", any(e.has("body") for e in feature.parameters)),
+        ("constructor", feature.annotation("constructor")), ("abstract", feature.annotation("abstract")),
+        ("overrides", feature.annotation("overrides"))) if cond})
     virt = any(e.has("virtual") for e in feature.parameters)
-    if any(e.has("body") for e in feature.parameters):
-        found["body"] = True
     if feature.annotation("native") is not None:  # the target's template names the function's parameters
         found["names"] = []
     if feature.annotation("variant") is not None:
@@ -212,9 +213,10 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                          constructed=language.constructed in [each.kind for each in feature.parameters])
             if parameter.kind == "Function":
                 found.update({k: v for k, v in (("virtual", virt and access != "private" and not inlined),
-                                                ("inline", inlined), ("accessor", accessor)) if v})
-            if parameter.kind == "TypeName":  # each member of a type says its own access, @inline, @accessor and @weak
-                access, inlined, accessor, weak = "", False, "", False
+                                                ("inline", inlined), ("accessor", accessor), ("closes", closes)) if v})
+                closes = False
+            if parameter.kind == "TypeName":  # each member says its own access, @inline, @accessor, @weak, @closes
+                access, inlined, accessor, weak, closes = "", False, "", False, False
                 spare = next((str(p.annotation("variant").named["category"]) for p in feature.parameters
                               if p.has("variant") and "category" in p.annotation("variant").named), None)
                 if spare is not None:
@@ -241,6 +243,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         elif parameter.has("declares"):
             found["parameters"].append(types.get(parameter.of, parameter.of))
             found["labels"].append(child[2])
+            if closes:
+                found.setdefault("closes_params", []).append(len(found["parameters"]) - 1)
             if feature.default_value:
                 found["defaults"].append(len(found["parameters"]) - 1)
             found.get("names", []).append(child[2])
@@ -255,15 +259,15 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             continue
         for each in nodes(child):
             if each[0] == NODE:
-                interface(language, each, found, access, inlined, accessor, weak)
+                interface(language, each, found, access, inlined, accessor, weak, closes)
     if said and feature.kind == language.top and found["name"] is None:
         found["errors"].append([node[2], f"'{feature.label}' is for a declaration with a name, which other code "
                                          f"can use"])
     if feature.annotation("abstract") is not None and "TypeName" not in feature.declares and (
             found.get("kind") != "TypeName" or not found.get("constructed")):
-        found["errors"].append([node[2], f"'{feature.label}' is for the declaration of a type"
-                                         if found.get("kind") != "TypeName"
-                                         else f"'{feature.label}' can't go on '{found['name']}'"])
+        msg = (f"'{feature.label}' is for the declaration of a type" if found.get("kind") != "TypeName"
+               else f"'{feature.label}' can't go on '{found['name']}'")
+        found["errors"].append([node[2], msg])
     if is_inline and (not found.get("body") or found.get("constructor") or found["name"] is None
                       or found.get("kind") == "TypeName"):
         found["errors"].append([node[2], f"'{feature.label}' is for a function or property with a body"])
@@ -272,6 +276,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found["errors"].append([node[2], f"'{eff_label or feature.label}' is for a function or property"])
     if feature.contract and (not by_itself(language, node) or not found.get("body") or found.get("kind") == "TypeName"):
         found["errors"].append([node[2], f"'{feature.label}' is for a function or constructor with a body"])
+    if feature.closes and len(found["errors"]) == before and not (
+            (not by_itself(language, node) and len(found["parameters"]) > before_params)
+            or (by_itself(language, node) and found.get("kind") == "Function" and found["object"]
+                and not found.get("constructor") and not accessor)):
+        found["errors"].append([node[2], f"'{feature.label}' is for an object function or parameter"])
     if acc and len(found["errors"]) == before and (
             found.get("kind") != "Function" or not found["object"] or found.get("constructor")
             or found["generics"] or found["defaults"] or found["name"] in language.operators
@@ -293,13 +302,10 @@ def variant_interface(language: Language, parameters: list[tuple], found: dict) 
             found["variants"].append([child[2], child[1], lit[0], lit[1], None])
         elif parameter.has("declares") and parameter.kind == "Function":
             sub = {"name": child[2], "label": "", "entry": False, "parameters": [], "labels": [], "defaults": [],
-                   "fields": [], "object": False, "access": access, "generics": [], "errors": [],
-                   "variants": [], "variant_functions": []}
-            for other, each_child in parameters:
-                if other.takes == "code":
-                    for item in nodes(each_child):
-                        if item[0] == NODE:
-                            interface(language, item, sub, access)
+                   "fields": [], "object": False, "access": access, "generics": [], "errors": [], "variants": [],
+                   "variant_functions": []}
+            for item in (i for o, ec in parameters if o.takes == "code" for i in nodes(ec) if i[0] == NODE):
+                interface(language, item, sub, access)
             found["errors"].extend(sub["errors"])
             if not sub["parameters"]:
                 found["errors"].append([child[1], f"'{child[2]}' needs at least one parameter"])

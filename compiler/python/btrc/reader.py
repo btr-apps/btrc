@@ -107,6 +107,7 @@ class Feature:
         self.callable = ""  # @callable role: "expression", "statements", "reference", "bound", "apply", or ""
         self.weak = False  # @weak feature (field wrapper or local declaration)
         self.weak_category: str | None = None  # required inner category declared by @weak(category)
+        self.closes = False  # @closes wrapper on a method, interface signature, or parameter
         self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name

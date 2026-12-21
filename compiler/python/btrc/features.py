@@ -331,8 +331,11 @@ def resolve(language, feature: Feature, split, a) -> None:
             raise LanguageError(f"{where}: @weak names a declared category")
         if "Variable" not in declares and "code" not in takes:
             raise LanguageError(f"{where}: @weak goes on a wrapper or a variable declaration")
-        feature.weak = True
-        feature.weak_category = str(weak.values[0]) if weak.values else None
+        feature.weak, feature.weak_category = True, str(weak.values[0]) if weak.values else None
+    if ann("closes") is not None:
+        if "code" not in takes:
+            raise LanguageError(f"{where}: @closes goes on a feature that wraps a member, signature or parameter")
+        feature.closes = True
     # Qualify @prelude type names in the signature so they always refer to the prelude's own types.
     if feature.kind == VALUE:
         feature.result = language.qualify(feature.result)

@@ -14,3 +14,16 @@ Statement weakDeclare<T>(Type<T> type, @declares Variable<T> name, T value);
 @core("@trace(start, count);")
 Member traceBuffer<O : object, T, C : integer>(@self O self, @memberOf(O) Field<Address<T>> start,
 	@memberOf(O) Field<C> count);
+
+/// Marks a method as ending its receiver object's resource obligation. Every object whose type
+/// declares `@closes` methods must have one called, be returned, or be stored on every path.
+@core("@closes member") @closes
+Member closesMember(Member member);
+
+/// Marks an interface method signature as ending its receiver object's resource obligation.
+@core("@closes signature") @closes
+Signature closesSignature(Signature signature);
+
+/// Marks a parameter as taking over the caller's closing obligation for that resource.
+@core("@closes parameter") @closes
+Parameter closesParameter(Parameter parameter);

@@ -1,17 +1,54 @@
-"""Ownership checks and codegen helpers: `@weak` validation, weak reads/writes, and (in later
-commits) `@closes` linear obligations and borrowed-local ARC elision.
+"""Ownership checks and codegen helpers: `@weak` validation and emission, cycle-edge analysis,
+delegation to `closes.py`, and (in Commit 7) borrowed-local ARC elision.
 
-Knows no target syntax and no btrc keywords: reads `@weak` directly from the language's `.btrd`
-definitions and fills named templates from the language's `@weak` declaration feature.
+Knows no target syntax and no btrc keywords: reads `@weak` and `@closes` directly from the
+language's `.btrd` definitions and fills named templates from the language's `@weak` feature.
 """
 
 from __future__ import annotations
 
+from . import closes
 from .flow_analysis import every
 from .inference import Core
 from .loader import ACCESS, HELPER
-from .symbol_table import CheckError, Local, Types, Word
+from .symbol_table import CheckError, Local, Types, UserType, Word
 from .templates import Slot
+
+
+def check_override(word: Word, own: dict, base: dict, base_word: str) -> None:
+    """Verifies `@closes` function and parameter agreement on overrides and interface impls (`E0141`)."""
+    if bool(own.get("closes")) != bool(base.get("closes")):
+        msg = (f"'{word.text}' must keep '@closes' from '{base_word}'" if base.get("closes")
+               else f"'{word.text}' adds '@closes', which '{base_word}' doesn't have")
+        raise CheckError(word, "E0141", msg)
+    if list(own.get("closes_params", ())) != list(base.get("closes_params", ())):
+        raise CheckError(word, "E0141", f"'{word.text}' must match '@closes' parameters of '{base_word}'")
+
+
+def unwrap_opt(checker, type_name: str, word: Word) -> str | None:
+    """Unwraps an optional type via `@implicit(narrowed)`, or returns None."""
+    for feat in checker.language.narrowed:
+        probe = Core(feat, [None], word)
+        if checker.binds(probe, feat.parameters[0].kind, type_name, word):
+            known, inner = probe.resolve(feat.result)
+            if known:
+                return inner
+    return None
+
+
+def closes_info(checker, type_name: str | None) -> tuple[bool, bool]:
+    """Returns `(has_closes, is_optional)` for `type_name`."""
+    if not type_name:
+        return False, False
+    inner = unwrap_opt(checker, type_name, Word("", 0, checker.root_exp))
+    target, opt = (inner, True) if inner is not None else (type_name, False)
+    t_obj = checker.types.get(target)
+    if not isinstance(t_obj, UserType):
+        return False, False
+    for each in (t_obj, *checker.types.inherited(t_obj.name)):
+        if any(fn.get("closes") for fns in each.functions.values() for fn in fns):
+            return True, opt
+    return False, False
 
 
 def is_weak_field(types: Types, obj_type: str | None, field_name: str) -> bool:
@@ -64,20 +101,9 @@ def is_weak_expr(types: Types, core) -> bool:
     return recv_idx is not None and is_weak_field(types, core.values[recv_idx].type, core.values[field_idx].text)
 
 
-def unwrap_narrowed(checker, type_name: str, word: Word) -> str | None:
-    """Unwraps an optional type via the language's `@implicit(narrowed)` feature, or None."""
-    for feat in checker.language.narrowed:
-        probe = Core(feat, [None], word)
-        if checker.binds(probe, feat.parameters[0].kind, type_name, word):
-            known, inner = probe.resolve(feat.result)
-            if known:
-                return inner
-    return None
-
-
 def check_weak_type(checker, type_name: str | None, category: str | None, label: str, word: Word) -> None:
     """Validates that a `@weak` variable or field has an optional heap-object type (`E0140`)."""
-    inner_name = unwrap_narrowed(checker, type_name, word) if type_name else None
+    inner_name = unwrap_opt(checker, type_name, word) if type_name else None
     inner = checker.types.get(inner_name) if inner_name else None
     ok = inner is not None and (category in inner.categories if category else inner.heap)
     if not ok:
@@ -87,8 +113,9 @@ def check_weak_type(checker, type_name: str | None, category: str | None, label:
 
 
 def check(checker, declaration: Core) -> None:
-    """Validates every `@weak` member wrapper and variable declaration in `declaration`."""
-    for node in every(declaration):
+    """Validates `@weak` usage (`E0140`) and `@closes` linear obligations (`E0141`) in `declaration`."""
+    all_nodes = every(declaration)
+    for node in all_nodes:
         feat = node.feature
         if not feat.weak:
             continue
@@ -96,18 +123,18 @@ def check(checker, declaration: Core) -> None:
             local = next(v for p, v in zip(feat.parameters, node.values)
                          if p.has("declares") and isinstance(v, Local))
             check_weak_type(checker, local.type, feat.weak_category, feat.label, node.word)
-            continue
-        inner = next((v for p, v in zip(feat.parameters, node.values) if p.takes == "code" and isinstance(v, Core)),
-                     None)
-        while inner is not None and any(inner.feature.annotation(a) is not None for a in ACCESS):
-            inner = next((v for p, v in zip(inner.feature.parameters, inner.values)
+        else:
+            inner = next((v for p, v in zip(feat.parameters, node.values)
                           if p.takes == "code" and isinstance(v, Core)), None)
-        field_param = (next((p for p in inner.feature.parameters if p.has("declares") and p.takes == "Field"), None)
-                       if inner is not None and inner.values is not None else None)
-        if field_param is None:
-            raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field or local variable")
-        field_type = inner.resolve(field_param.of)[1]
-        check_weak_type(checker, field_type, feat.weak_category, feat.label, node.word)
+            while inner is not None and any(inner.feature.annotation(a) is not None for a in ACCESS):
+                inner = next((v for p, v in zip(inner.feature.parameters, inner.values)
+                              if p.takes == "code" and isinstance(v, Core)), None)
+            fparam = (next((p for p in inner.feature.parameters if p.has("declares") and p.takes == "Field"), None)
+                      if inner is not None and inner.values is not None else None)
+            if fparam is None:
+                raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field or local variable")
+            check_weak_type(checker, inner.resolve(fparam.of)[1], feat.weak_category, feat.label, node.word)
+    closes.check(checker, declaration, all_nodes, closes_info)
 
 
 def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str, int, str]:

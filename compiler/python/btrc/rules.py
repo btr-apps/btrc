@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from . import effects
+from . import effects, ownership
 from .flow_analysis import analyze_captures, ends, every
 from .inference import Core
 from .loader import TYPE, VALUE
@@ -325,6 +325,7 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
     if overrides and replaced is not None:
         effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
                                replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
+        ownership.check_override(word, own, replaced, inherited.word)
 
 
 def set_virtual(node: Core, word: Word, place: Callable[[Parameter], int]) -> None:
@@ -451,9 +452,10 @@ def inherits(checker: Checker, core: Core) -> None:
                                                 f"'{declaring.word}': the same parameters, the same result and the "
                                                 f"same access")
             if declaring not in chain:
-                effects.check_override(Word(word, name.token, name.expansion),
-                                       used[1].get("forbids", ()), used[1].get("effects", ()),
+                w = Word(word, name.token, name.expansion)
+                effects.check_override(w, used[1].get("forbids", ()), used[1].get("effects", ()),
                                        function.get("forbids", ()), function.get("effects", ()), declaring.word)
+                ownership.check_override(w, used[1], function, declaring.word)
             if slot is not None:
                 slots.append(Core(slot, [used[1]], name))
                 slots[-1].types, slots[-1].generics = dict(used[0].arguments), used[1]["generics"]

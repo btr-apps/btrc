@@ -135,6 +135,15 @@ core traceBuffer;
 @emit("", visit = "")
 core traceBuffer;
 
+@emit("{member}")
+core closesMember;
+
+@emit("{signature}")
+core closesSignature;
+
+@emit("{parameter}")
+core closesParameter;
+
 // Runtime functions supplied by C under `@native`.
 @emit("btrc__allocate__({count}, sizeof({T}))",
 	helpers = "static inline void *btrc__allocate__(int64_t slots__, size_t size__) {{\n\tif (slots__ < 0 || (uint64_t)slots__ > SIZE_MAX) {{\n\t\treturn NULL;\n\t}}\n\tsize_t count__ = slots__ > 0 ? (size_t)slots__ : 1;\n\tif (size__ > 0 && count__ > SIZE_MAX / size__) {{\n\t\treturn NULL;\n\t}}\n\treturn calloc(count__, size__);\n}}")
