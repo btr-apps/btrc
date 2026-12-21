@@ -69,9 +69,12 @@ target cuda;
 @emit("") core gpuPublic;
 @emit("{declaration}") core public;
 @emit("{declaration}") core effectDeclaration;
+@emit("{member}") core effectMember;
 @emit("{declaration}") core producedDeclaration;
 @emit("", declarations = "{declaration.inlineDeclarations}", helpers = "{declaration.inlineHelpers}")
 core inlineDeclaration;
+@emit("", declarations = "{member.inlineDeclarations}", helpers = "{member.inlineHelpers}")
+core inlineMember;
 @when(T, f16, bf16)
 @emit("", declarations = "__device__ static const {type} {name} = {value};")
 core constant;
@@ -87,6 +90,11 @@ core constant;
 	inlineDeclarations = "static __device__ inline {result} {name}({parameters:, });",
 	inlineHelpers = "static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}")
 core function;
+@emit("static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}",
+	declarations = "static __device__ inline {result} {name}({parameters:, });",
+	inlineDeclarations = "static __device__ inline {result} {name}({parameters:, });",
+	inlineHelpers = "static __device__ inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}")
+core staticMethod;
 
 @emit("extern \"C\" __global__ void {name}({parameters:, }) {{\n\t{body:\n}\n}}")
 core gpuCompute;
@@ -147,6 +155,7 @@ core forStep;
 @emit("false") core false;
 @emit("{name}") core read;
 @emit("{function}({arguments:, })") core call;
+@emit("{function}({arguments:, })") core callStatic;
 
 // Scalar operators.
 

@@ -5,6 +5,7 @@ From the repository root:
     nix develop -c env PYTHONPATH=tests:compiler/python python3 -B -m unittest test_vectors
 """
 
+import subprocess
 import unittest
 
 from test_language import Case
@@ -169,6 +170,75 @@ class Vectors(Case):
         # @gpu on a class is rejected cleanly (entry-point syntax requires a return type).
         bad_cls = "@gpu(compute) class C {}\n\n"
         self.reports("Program.btrc:1:15: error E0001: expected a type, found 'class'", "", before=bad_cls)
+
+    def test_single_rounding_half_casts_compound_broadcast_and_matrix_oob(self):
+        # Single-rounding f64/i64/u64 -> f16/bf16 (no double rounding via f32!), subnormals,
+        # scalar compound broadcast ops, and Atomic<f16>.
+        self.prints(
+            ["true", "true", "true", "true", "true", "true", "true", "true"],
+            # 1.0 + 2^-11 - 2^-30 = 1.0004882803186774 -> exact f16 is 1.0 (double rounding via f32 would give 1.0009765625!)
+            "f64 trapF16 = 1.0004882803186774;",
+            "Console.print(f32(f16(trapF16)) == 1.0);",
+            # 1.0 + 2^-8 - 2^-30 = 1.0039062490686774 -> exact bf16 is 1.0 (double rounding via f32 would give 1.0078125!)
+            "f64 trapBf16 = 1.0039062490686774;",
+            "Console.print(f32(bf16(trapBf16)) == 1.0);",
+            # i64/u64 -> f16/bf16 exact rounding without intermediate f32 double rounding:
+            # 2049 = 0x801 (ties to even 2048); 2049*16 = 32784; 2051 = 0x803 (ties to even 2052).
+            "i64 bigI = 2049;",
+            "Console.print(f32(f16(bigI)) == 2048.0);",
+            "u64 bigU = 2051;",
+            "Console.print(f32(f16(bigU)) == 2052.0);",
+            # Subnormal f16 round-trip (2^-24 = 5.960464477539063e-8).
+            "f16 sub = f16(5.960464477539063e-8);",
+            "Console.print(f32(sub) > 0.0 && f32(sub) < 1.0e-7);",
+            # Scalar compound broadcast assignments on Vec2/Vec3/Vec4.
+            "f32x4 v = f32x4(2.0, 4.0, 6.0, 8.0);",
+            "v += 2.0;",
+            "v *= 0.5;",
+            "v -= 1.0;",
+            "Console.print(v == f32x4(1.0, 2.0, 3.0, 4.0));",
+            # Atomic<f16> works because f16 has `scalar` category.
+            "Atomic<f16> ah = Atomic<f16>(1.5);",
+            "Console.print(ah.get() == 1.5);",
+            "f32x3x3 m3 = f32x3x3(2.0);",
+            "Console.print(m3[1] == f32x3(0.0, 2.0, 0.0));",
+            before="",
+            corpus="Gallery",
+        )
+        # Matrix column index out-of-bounds traps cleanly at runtime instead of reading past the struct.
+        ws = self.program(("f32x3x3 m3 = f32x3x3(1.0);", "u32 idx = 3;", "f32x3 bad = m3[idx];",
+                           "Console.print(bad.x);"), "", "Hello", {})
+        res = ws.build()
+        self.assertEqual(res.diagnostics, [])
+        proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("matrix column index out of bounds", proc.stderr)
+
+    def test_gpu_entry_validation_buffer_restrictions_and_cpu_e0143(self):
+        # GPU-only intrinsics in CPU main() fail cleanly with E0143.
+        self.reports("Program.btrc:4:10: error E0143: target 'c' doesn't support 'Gpu.globalId'",
+                     "u32 i = Gpu.globalId().x;")
+        self.reports("Program.btrc:4:2: error E0143: target 'c' doesn't support 'workgroupBarrier'",
+                     "workgroupBarrier();")
+        # Buffer element types reject non-host-shareable types (`bool`, RC tuples).
+        self.reports("Program.btrc:1:22: error E0102: 'ReadBuffer<bool>' is no type: it takes a gpuelement, not bool",
+                     "", before="@gpu(compute) void b(ReadBuffer<bool> x) {}\n\n")
+        # Entry-point return types and parameter types are enforced.
+        self.reports("Program.btrc:1:15: error E0103: expected void, found i32",
+                     "", before="@gpu(compute) i32 b() { return 1; }\n\n")
+        self.reports("Program.btrc:1:14: error E0103: expected f32x4, found void",
+                     "", before="@gpu(vertex) void b() {}\n\n")
+        self.reports("Program.btrc:1:13: error E0103: expected a gpucolor, found void",
+                     "", before="@gpu(pixel) void b() {}\n\n")
+        # Shader-to-shader calls are forbidden via @effect(gpuEntry) @forbids(..., gpuEntry).
+        self.reports("Program.btrc:2:26: error E0136: 'a' has effect 'gpuEntry', forbidden here (gpuEntry)",
+                     "", before="@gpu(compute) void a() {}\n@gpu(compute) void b() { a(); }\n\n")
+        # Bare alias used as a value reports a clear type-not-variable error.
+        self.reports("Program.btrc:4:12: error E0101: 'f32x4' is a type, not a variable",
+                     "f32x4 x = f32x4;")
+        # Non-vector arguments to dot() report a clean type error instead of crashing.
+        self.reports("Program.btrc:4:10: error E0106: no 'dot' takes (a number, a number)",
+                     "f32 x = dot(1, 2);")
 
 
 if __name__ == "__main__":

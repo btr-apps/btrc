@@ -1,39 +1,88 @@
-//! Direct3D 12 DXIL binary target (`@format(bitstream)`). Emits a checksummed DXBC container
-//! (`SFI0`, `ISG1`, `OSG1`, `DXIL`) wrapping an LLVM 3.7 bitcode module (`MODULE_BLOCK 8`,
+//! Direct3D 12 DXIL binary target (`@format(bitstream)`). Emits a framed-MD5 DXBC container
+//! (`SFI0`, `ISG1`, `OSG1`, `DXIL`) wrapping a real LLVM 3.7 bitcode module (`MODULE_BLOCK 8`,
 //! `TYPE_BLOCK_ID_NEW 17`, `CONSTANTS_BLOCK 11`, `FUNCTION_BLOCK 12`, `VALUE_SYMTAB_BLOCK 14`,
-//! and `METADATA_BLOCK 15`). All container tags, block IDs, and record codes live in this file.
+//! and `METADATA_BLOCK 15`). Every container field, block ID, record code, and DXIL opcode lives here.
 
 @partial
 @format(bitstream)
 @separator("_q")
-@file("; {module}\n(once t_void 1 (def_sym %t_void (rec 2)))\n(once t_i1 1 (def_sym %t_i1 (rec 7 1)))\n(once t_i32 1 (def_sym %t_i32 (rec 7 32)))\n(once t_f32 1 (def_sym %t_f32 (rec 3)))\n(once t_v3i32 1 (def_sym %t_v3i32 (rec 12 3 %t_i32)))\n(once t_v4f32 1 (def_sym %t_v4f32 (rec 12 4 %t_f32)))\n(once t_fn_v 1 (def_sym %t_fn_v (rec 21 0 %t_void)))\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{helpers:\n}\n{definitions:\n}\n(pack \"DXBC\" 1 md5\n\t(chunk \"SFI0\" (raw 0 0))\n\t(chunk \"ISG1\" (raw 0 8))\n\t(chunk \"OSG1\" (raw 0 8))\n\t(chunk \"DXIL\"\n\t\t(hdr 0x00050060 $dxil_dwords 0x4C495844 0x00000100 16 $bc_size)\n\t\t(raw 0xDEC04342)\n\t\t(sub 8 3\n\t\t\t(rec 1 1)\n\t\t\t(rec 2 ascii:\"dxil-ms-dx\")\n\t\t\t(rec 3 ascii:\"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64\")\n\t\t\t(sub 17 4\n\t\t\t\t(rec 1 $cnt:1)\n\t\t\t\t(emit_sec 1)\n\t\t\t)\n\t\t\t(emit_sec 2)\n\t\t\t(sub 11 4\n\t\t\t\t(rec 1 %t_i32)\n\t\t\t\t(rec 4 0)\n\t\t\t\t(emit_sec 3)\n\t\t\t)\n\t\t\t(emit_sec 4)\n\t\t\t(sub 14 4\n\t\t\t\t(emit_sec 5)\n\t\t\t)\n\t\t\t(sub 15 4\n\t\t\t\t(rec 1 ascii:\"dx.version\")\n\t\t\t\t(rec 2 1 0)\n\t\t\t\t(rec 1 ascii:\"dx.valver\")\n\t\t\t\t(rec 2 1 0)\n\t\t\t\t(rec 1 ascii:\"dx.shaderModel\")\n\t\t\t\t(rec 1 ascii:\"cs_6_0\")\n\t\t\t\t(rec 1 ascii:\"dx.entryPoints\")\n\t\t\t\t(emit_sec 6)\n\t\t\t)\n\t\t)\n\t)\n)\n",
+@file("; {module}\n(cfg (bit_cfg 2 1 0 3 8 4 6) (fn_blk 12 4 1) (sec_const 3) (const_set_op 1) (term 11 10 15) (ext_lval 6) (idx_kon 4 %t_i32) (prop_default stage 0x00050060) (prop_multi stage 0x00060063) (tpl var_loc (ins 19 ty:$vt ty:%t_i32 val:%k_i32_1 0)) (tpl br (ins 11 blk:$dst)) (tpl cbr (ins 11 blk:$t blk:$f rel:$cond)) (tpl ret_void (ins 10)) (tpl ret_val (ins 10 rel:$val)) (tpl unreach (ins 15)) (tpl ld (ins 20 rel:$ptr ty:$ty 0 0)) (tpl st (ins 24 rel:$ptr rel:$val 0 0)) (tpl st_lane (def $cur (ins 20 rel:$ptr ty:$vty 0 0)) (def $upd (ins 7 rel:$cur rel:$val rel:$lane)) (ins 24 rel:$ptr rel:$upd 0 0)) (tpl vec_ins (ins 7 rel:$acc rel:$elt rel:$ik)) (tpl agg_ins (ins 27 rel:$acc rel:$elt $i)))\n(once t_base 1 (def_id ty %t_void (rec 2)) (def_id ty %t_i1 (rec 7 1)) (def_id ty %t_i32 (rec 7 32)) (def_id ty %t_f32 (rec 3)) (def_id ty %t_md (rec 16)) (def_id ty %p_i1 (rec 8 ty:%t_i1 0)) (def_id ty %p_i32 (rec 8 ty:%t_i32 0)) (def_id ty %p_f32 (rec 8 ty:%t_f32 0)))\n(once k_base 3 (rec 1 ty:%t_i32) (def_id val %k_i32_0 (rec 4 svbr:0)) (def_id val %k_i32_1 (rec 4 svbr:1)))\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{helpers:\n}\n{definitions:\n}\n(container (word_tag \"DXBC\") (digest framed 16) (word 1) (word_total) (word_parts) (part_offsets)\n\t(part \"SFI0\" (raw 0 0))\n\t(part \"ISG1\" (raw 0 8))\n\t(part \"OSG1\" (raw 0 8))\n\t(part \"DXIL\"\n\t\t(hdr $prop:stage $part_words 0x4C495844 0x00000100 16 $body_bytes)\n\t\t(raw 0xDEC04342)\n\t\t(sub 8 3\n\t\t\t(rec 1 1)\n\t\t\t(rec 2 ascii:\"dxil-ms-dx\")\n\t\t\t(rec 3 ascii:\"e-m:e-p:32:32-i1:8-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64\")\n\t\t\t(sub 17 4 (rec 1 $cnt:ty) (emit_sec 1))\n\t\t\t(emit_sec 2)\n\t\t\t(sub 11 4 (emit_sec 3))\n\t\t\t(emit_sec 4)\n\t\t\t(sub 14 4 (emit_sec 5))\n\t\t\t(sub 15 4\n\t\t\t\t(def_id md %md_1 (rec 2 ty:%t_i32 val:%k_i32_1))\n\t\t\t\t(def_id md %md_0 (rec 2 ty:%t_i32 val:%k_i32_0))\n\t\t\t\t(def_id md %md_ver (rec 3 md1:%md_1 md1:%md_0))\n\t\t\t\t(rec 4 ascii:\"dx.version\") (rec 10 md:%md_ver)\n\t\t\t\t(rec 4 ascii:\"dx.valver\") (rec 10 md:%md_ver)\n\t\t\t\t(emit_sec 6)\n\t\t\t\t(rec 4 ascii:\"dx.entryPoints\") (rec 10 (emit_ops 7))\n\t\t\t)\n\t\t)\n\t)\n)\n",
 	extension = "dxil")
 target dxil;
 
 // Scalar types (`f64`/`bf16` omitted -> E0143).
 
-@emit("%t_void") type void;
-@emit("%t_i1") type bool;
-@emit("%t_i8", types = "(once t_i8 1 (def_sym %t_i8 (rec 7 8)))") type i8;
-@emit("%t_i8", types = "(once t_i8 1 (def_sym %t_i8 (rec 7 8)))") type u8;
-@emit("%t_i16", types = "(once t_i16 1 (def_sym %t_i16 (rec 7 16)))") type i16;
-@emit("%t_i16", types = "(once t_i16 1 (def_sym %t_i16 (rec 7 16)))") type u16;
-@emit("%t_i32") type i32;
-@emit("%t_i32") type u32;
-@emit("%t_i64", types = "(once t_i64 1 (def_sym %t_i64 (rec 7 64)))") type i64;
-@emit("%t_i64", types = "(once t_i64 1 (def_sym %t_i64 (rec 7 64)))") type u64;
-@emit("%t_f16", types = "(once t_f16 1 (def_sym %t_f16 (rec 10)))") type f16;
-@emit("%t_f32") type f32;
+@emit("%t_void", ptrFn = "") type void;
+@emit("%t_i1", ptrFn = "%p_i1") type bool;
+@emit("%t_i8", ptrFn = "%p_i8", mask = "7",
+	types = "(once t_i8 1 (def_id ty %t_i8 (rec 7 8)) (def_id ty %p_i8 (rec 8 ty:%t_i8 0)))")
+type i8;
+@emit("%t_i8", ptrFn = "%p_i8", mask = "7",
+	types = "(once t_i8 1 (def_id ty %t_i8 (rec 7 8)) (def_id ty %p_i8 (rec 8 ty:%t_i8 0)))")
+type u8;
+@emit("%t_i16", ptrFn = "%p_i16", mask = "15",
+	types = "(once t_i16 1 (def_id ty %t_i16 (rec 7 16)) (def_id ty %p_i16 (rec 8 ty:%t_i16 0)))")
+type i16;
+@emit("%t_i16", ptrFn = "%p_i16", mask = "15",
+	types = "(once t_i16 1 (def_id ty %t_i16 (rec 7 16)) (def_id ty %p_i16 (rec 8 ty:%t_i16 0)))")
+type u16;
+@emit("%t_i32", ptrFn = "%p_i32", mask = "31") type i32;
+@emit("%t_i32", ptrFn = "%p_i32", mask = "31") type u32;
+@emit("%t_i64", ptrFn = "%p_i64", mask = "63",
+	types = "(once t_i64 1 (def_id ty %t_i64 (rec 7 64)) (def_id ty %p_i64 (rec 8 ty:%t_i64 0)))")
+type i64;
+@emit("%t_i64", ptrFn = "%p_i64", mask = "63",
+	types = "(once t_i64 1 (def_id ty %t_i64 (rec 7 64)) (def_id ty %p_i64 (rec 8 ty:%t_i64 0)))")
+type u64;
+@emit("%t_f16", ptrFn = "%p_f16", zero = "fl16:0", negZero = "fl16:-0.0",
+	types = "(once t_f16 1 (def_id ty %t_f16 (rec 10)) (def_id ty %p_f16 (rec 8 ty:%t_f16 0)))")
+type f16;
+@emit("%t_f32", ptrFn = "%p_f32", zero = "fl32:0", negZero = "fl32:-0.0") type f32;
 
-// Vector, matrix, and DXIL buffer handle types.
+// Vector, matrix, and DXIL buffer pointer types.
 
-@emit("%t_{name}", layouts = "(once t_{name} 1 (def_sym %t_{name} (rec 12 2 {T})))") type Vec2;
-@emit("%t_{name}", layouts = "(once t_{name} 1 (def_sym %t_{name} (rec 12 3 {T})))") type Vec3;
-@emit("%t_{name}", layouts = "(once t_{name} 1 (def_sym %t_{name} (rec 12 4 {T})))") type Vec4;
-@emit("%t_{name}", layouts = "(once t_{name} 1 (def_sym %t_{name} (rec 11 3 {Vec3<T>})))") type Mat3;
-@emit("%t_{name}", layouts = "(once t_{name} 1 (def_sym %t_{name} (rec 11 4 {Vec4<T>})))") type Mat4;
-@emit("%p_{name}", layouts = "(once p_{name} 1 (def_sym %p_{name} (rec 8 {T} 0)))") type ReadBuffer;
-@emit("%p_{name}", layouts = "(once p_{name} 1 (def_sym %p_{name} (rec 8 {T} 0)))") type ReadWriteBuffer;
+@emit("%t_{name}", ptrFn = "%p_{name}",
+	layouts = "(once t_{name} 1 (def_id ty %t_{name} (rec 12 2 ty:{T})) (def_id ty %p_{name} (rec 8 ty:%t_{name} 0)))")
+type Vec2;
+@emit("%t_{name}", ptrFn = "%p_{name}",
+	layouts = "(once t_{name} 1 (def_id ty %t_{name} (rec 12 3 ty:{T})) (def_id ty %p_{name} (rec 8 ty:%t_{name} 0)))")
+type Vec3;
+@emit("%t_{name}", ptrFn = "%p_{name}",
+	layouts = "(once t_{name} 1 (def_id ty %t_{name} (rec 12 4 ty:{T})) (def_id ty %p_{name} (rec 8 ty:%t_{name} 0)))")
+type Vec4;
+@emit("%t_{name}", ptrFn = "%p_{name}",
+	layouts = "(once t_{name} 1 (def_id ty %t_{name} (rec 11 3 ty:{Vec3<T>})) (def_id ty %p_{name} (rec 8 ty:%t_{name} 0)))")
+type Mat3;
+@emit("%t_{name}", ptrFn = "%p_{name}",
+	layouts = "(once t_{name} 1 (def_id ty %t_{name} (rec 11 4 ty:{Vec4<T>})) (def_id ty %p_{name} (rec 8 ty:%t_{name} 0)))")
+type Mat4;
+@emit("%p_{name}", ptrFn = "%p_{name}",
+	layouts = "(once p_{name} 1 (def_id ty %p_{name} (rec 8 ty:{T} 0)))")
+type ReadBuffer;
+@emit("%p_{name}", ptrFn = "%p_{name}",
+	layouts = "(once p_{name} 1 (def_id ty %p_{name} (rec 8 ty:{T} 0)))")
+type ReadWriteBuffer;
+
+// External DXIL runtime intrinsic declarations (`@dx.op.*`).
+
+@emit("%dx_un_f32", declarations = "(once dx_un_f32_t 1 (def_id ty %ft_dx_uf32 (rec 21 0 ty:%t_f32 ty:%t_i32 ty:%t_f32)) (def_id ty %pft_dx_uf32 (rec 8 ty:%ft_dx_uf32 0)))\n(once dx_un_f32_d 2 (def_id val %dx_un_f32 (rec 8 ty:%pft_dx_uf32 0 1 0 0 0 0 0 0 0)))\n(once dx_un_f32_s 5 (rec 1 val:%dx_un_f32 ascii:\"dx.op.unary.f32\"))")
+helper dx_un_f32;
+@emit("%dx_un_f16", declarations = "(once t_f16 1 (def_id ty %t_f16 (rec 10)) (def_id ty %p_f16 (rec 8 ty:%t_f16 0)))\n(once dx_un_f16_t 1 (def_id ty %ft_dx_uf16 (rec 21 0 ty:%t_f16 ty:%t_i32 ty:%t_f16)) (def_id ty %pft_dx_uf16 (rec 8 ty:%ft_dx_uf16 0)))\n(once dx_un_f16_d 2 (def_id val %dx_un_f16 (rec 8 ty:%pft_dx_uf16 0 1 0 0 0 0 0 0 0)))\n(once dx_un_f16_s 5 (rec 1 val:%dx_un_f16 ascii:\"dx.op.unary.f16\"))")
+helper dx_un_f16;
+@emit("%dx_tid", declarations = "(once dx_ii_t 1 (def_id ty %ft_dx_ii (rec 21 0 ty:%t_i32 ty:%t_i32 ty:%t_i32)) (def_id ty %pft_dx_ii (rec 8 ty:%ft_dx_ii 0)))\n(once dx_tid_d 2 (def_id val %dx_tid (rec 8 ty:%pft_dx_ii 0 1 0 0 0 0 0 0 0)))\n(once dx_tid_s 5 (rec 1 val:%dx_tid ascii:\"dx.op.threadId\"))")
+helper dx_tid;
+@emit("%dx_tidg", declarations = "(once dx_ii_t 1 (def_id ty %ft_dx_ii (rec 21 0 ty:%t_i32 ty:%t_i32 ty:%t_i32)) (def_id ty %pft_dx_ii (rec 8 ty:%ft_dx_ii 0)))\n(once dx_tidg_d 2 (def_id val %dx_tidg (rec 8 ty:%pft_dx_ii 0 1 0 0 0 0 0 0 0)))\n(once dx_tidg_s 5 (rec 1 val:%dx_tidg ascii:\"dx.op.threadIdInGroup\"))")
+helper dx_tidg;
+@emit("%dx_gid", declarations = "(once dx_ii_t 1 (def_id ty %ft_dx_ii (rec 21 0 ty:%t_i32 ty:%t_i32 ty:%t_i32)) (def_id ty %pft_dx_ii (rec 8 ty:%ft_dx_ii 0)))\n(once dx_gid_d 2 (def_id val %dx_gid (rec 8 ty:%pft_dx_ii 0 1 0 0 0 0 0 0 0)))\n(once dx_gid_s 5 (rec 1 val:%dx_gid ascii:\"dx.op.groupId\"))")
+helper dx_gid;
+@emit("%dx_li32", declarations = "(once t_i8 1 (def_id ty %t_i8 (rec 7 8)) (def_id ty %p_i8 (rec 8 ty:%t_i8 0)))\n(once dx_li32_t 1 (def_id ty %ft_dx_li32 (rec 21 0 ty:%t_i32 ty:%t_i32 ty:%t_i32 ty:%t_i32 ty:%t_i8 ty:%t_i32)) (def_id ty %pft_dx_li32 (rec 8 ty:%ft_dx_li32 0)))\n(once dx_li32_d 2 (def_id val %dx_li32 (rec 8 ty:%pft_dx_li32 0 1 0 0 0 0 0 0 0)))\n(once dx_li32_s 5 (rec 1 val:%dx_li32 ascii:\"dx.op.loadInput.i32\"))")
+helper dx_li32;
+@emit("%dx_lf32", declarations = "(once t_i8 1 (def_id ty %t_i8 (rec 7 8)) (def_id ty %p_i8 (rec 8 ty:%t_i8 0)))\n(once dx_lf32_t 1 (def_id ty %ft_dx_lf32 (rec 21 0 ty:%t_f32 ty:%t_i32 ty:%t_i32 ty:%t_i32 ty:%t_i8 ty:%t_i32)) (def_id ty %pft_dx_lf32 (rec 8 ty:%ft_dx_lf32 0)))\n(once dx_lf32_d 2 (def_id val %dx_lf32 (rec 8 ty:%pft_dx_lf32 0 1 0 0 0 0 0 0 0)))\n(once dx_lf32_s 5 (rec 1 val:%dx_lf32 ascii:\"dx.op.loadInput.f32\"))")
+helper dx_lf32;
+@emit("%dx_bar", declarations = "(once dx_bar_t 1 (def_id ty %ft_dx_bar (rec 21 0 ty:%t_void ty:%t_i32 ty:%t_i32)) (def_id ty %pft_dx_bar (rec 8 ty:%ft_dx_bar 0)))\n(once dx_bar_d 2 (def_id val %dx_bar (rec 8 ty:%pft_dx_bar 0 1 0 0 0 0 0 0 0)))\n(once dx_bar_s 5 (rec 1 val:%dx_bar ascii:\"dx.op.barrier\"))")
+helper dx_bar;
+@emit("%dx_dis", declarations = "(once dx_dis_t 1 (def_id ty %ft_dx_dis (rec 21 0 ty:%t_void ty:%t_i32 ty:%t_i1)) (def_id ty %pft_dx_dis (rec 8 ty:%ft_dx_dis 0)))\n(once dx_dis_d 2 (def_id val %dx_dis (rec 8 ty:%pft_dx_dis 0 1 0 0 0 0 0 0 0)))\n(once dx_dis_s 5 (rec 1 val:%dx_dis ascii:\"dx.op.discard\"))")
+helper dx_dis;
 
 // Declarations and entry points.
 
@@ -46,152 +95,251 @@ target dxil;
 @emit("") core allocNoneEffect;
 @emit("{declaration}") core public;
 @emit("{declaration}") core effectDeclaration;
+@emit("{member}") core effectMember;
 @emit("{declaration}") core producedDeclaration;
 @emit("") core gpuPublic;
 @emit("{declaration}") core inlineDeclaration;
-@emit("") core constant;
+@emit("{member}") core inlineMember;
+@emit("(const_glb %v_{name} {value})") core constant;
 
-@emit("{type}") core parameter;
-@emit("", paramBind = "(rec 19 {type} 0)") core gpuReadBufferParam;
-@emit("", paramBind = "(rec 19 {type} 0)") core gpuRwBufferParam;
-@emit("", paramBind = "(rec 19 {type} 0)") core gpuValueParam;
+@when(T, readBuffer)
+@emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
+core parameter;
+@when(T, rwBuffer)
+@emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
+core parameter;
+@emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) %p_{name})")
+core parameter;
 
-@emit("(once ft_{name} 1 (def_sym %ft_{name} (rec 21 0 {result} {parameters: })))\n(sec 2 (def_sym %fn_{name} (rec 8 %ft_{name} 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{body:\n}\n\t(rec 10)\n))")
+@emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
+core gpuReadBufferParam;
+@emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
+core gpuRwBufferParam;
+@emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) %p_{name})")
+core gpuValueParam;
+
+@emit("(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
 core function;
+@emit("(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
+core staticMethod;
 
-@emit("(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 2 64 1 1))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))")
+@emit("(prop stage 0x00050060)\n(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:%t_void {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(sec 6 (def_id md %md_f_{name} (rec 2 ty:%pft_{name} val:%fn_{name})) (def_id md %md_s_{name} (rec 1 ascii:\"{name}\")) (def_id md %md_ep_{name} (rec 3 md1:%md_f_{name} md1:%md_s_{name} 0 0 0)))\n(sec 7 md:%md_ep_{name})\n(proc 4 %t_void %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
 core gpuCompute;
-@emit("(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 1 ascii:\"vs_6_0\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))")
+@emit("(prop stage 0x00010060)\n(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(sec 6 (def_id md %md_f_{name} (rec 2 ty:%pft_{name} val:%fn_{name})) (def_id md %md_s_{name} (rec 1 ascii:\"{name}\")) (def_id md %md_ep_{name} (rec 3 md1:%md_f_{name} md1:%md_s_{name} 0 0 0)))\n(sec 7 md:%md_ep_{name})\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
 core gpuVertex;
-@emit("(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 1 ascii:\"ps_6_0\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))")
+@emit("(prop stage 0x00000060)\n(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(sec 6 (def_id md %md_f_{name} (rec 2 ty:%pft_{name} val:%fn_{name})) (def_id md %md_s_{name} (rec 1 ascii:\"{name}\")) (def_id md %md_ep_{name} (rec 3 md1:%md_f_{name} md1:%md_s_{name} 0 0 0)))\n(sec 7 md:%md_ep_{name})\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
 core gpuPixel;
 
-// Statements (`FUNCTION_BLOCK` records).
+// Statements.
 
 @emit("{value}") core expressionStatement;
-@emit("(seq (rec 19 {type} 0) {value} (rec 24 0 0 4 0))") core declare;
-@emit("(seq (rec 19 {T} 0) {value} (rec 24 0 0 4 0))") core declareInferred;
-@emit("(seq (rec 19 {type} 0) {value} (rec 24 0 0 4 0))") core declareConstant;
+@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") core declare;
+@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {T} %v_{name}) {value}))") core declareInferred;
+@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") core declareConstant;
 @emit("(seq {statements:\n})") core block;
 @emit("{block}") core nested;
-@emit("(seq {condition} (rec 11 1 2 0) {then})") core ifThen;
-@emit("(seq {condition} (rec 11 1 2 0) {then} {otherwise})") core ifElse;
-@emit("(seq {condition} (rec 11 1 2 0) {body})") core whileLoop;
-@emit("(seq {condition} (rec 11 1 2 0) {body} {step})") core forStep;
-@emit("(rec 11 0)") core break;
-@emit("(rec 11 0)") core continue;
-@emit("(seq {value} (rec 10 0))") core returnValue;
-@emit("(rec 10)") core returnNothing;
+@emit("(sel {condition} ({then}) ())") core ifThen;
+@emit("(sel {condition} ({then}) ({otherwise}))") core ifElse;
+@emit("(rep () {condition} () ({body}))",
+	hoisted = "(rep ({condition.before:\n}) {condition} () ({body}))")
+core whileLoop;
+@emit("(rep_post ({body}) () {condition})",
+	hoisted = "(rep_post ({body}) ({condition.before:\n}) {condition})")
+core doWhile;
+@emit("(rep () {condition} ({step}) ({body}))",
+	hoisted = "(rep ({condition.before:\n}) {condition} ({step.before:\n} {step}) ({body}))")
+core forStep;
+@emit("(exit_loop)") core break;
+@emit("(next_loop)") core continue;
+@emit("(retv {value})") core returnValue;
+@emit("(eff 10)") core returnNothing;
 
 // Literals, conversions, variables, and calls.
 
-@when(T, f32) @emit("(sec 3 (rec 1 %t_f32) (rec 6 fl32:{digits}))") core numberLiteral;
-@when(T, f16) @emit("(sec 3 (rec 1 %t_f16) (rec 6 fl16:{digits}))") core numberLiteral;
-@emit("(sec 3 (rec 1 {T}) (rec 4 {digits}))") core numberLiteral;
-@when(T, f32) @emit("(sec 3 (rec 1 %t_f32) (rec 6 fl32:-{digits}))") core negativeLiteral;
-@when(T, f16) @emit("(sec 3 (rec 1 %t_f16) (rec 6 fl16:-{digits}))") core negativeLiteral;
-@emit("(sec 3 (rec 1 {T}) (rec 4 -{digits}))") core negativeLiteral;
+@when(T, f32) @emit("(kon 6 %t_f32 fl32:{digits})") core numberLiteral;
+@when(T, f16) @emit("(kon 6 %t_f16 fl16:{digits})") core numberLiteral;
+@emit("(kon 4 {T} svbr:{digits})") core numberLiteral;
+@when(T, f32) @emit("(kon 6 %t_f32 fl32:-{digits})") core negativeLiteral;
+@when(T, f16) @emit("(kon 6 %t_f16 fl16:-{digits})") core negativeLiteral;
+@emit("(kon 4 {T} svbr:-{digits})") core negativeLiteral;
 
-@emit("(seq {value} (rec 3 0 {To} 6))") core widen;
+@when(From, floating) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 8)") core widen;
+@when(From, signed) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 6)") core widen;
+@when(From, unsigned) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 5)") core widen;
+@when(From, signed) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 2)") core widen;
+@when(From, unsigned) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 1)") core widen;
+
 @emit("{value}") core numberAs;
-@emit("(seq {value} (rec 3 0 {To} 5))") core narrow;
-@emit("(seq {value} {result})") core temporaryValue;
-@emit("(seq {first} {result})") core sequenceValue;
-@emit("(sec 3 (rec 1 %t_i1) (rec 4 1))") core true;
-@emit("(sec 3 (rec 1 %t_i1) (rec 4 0))") core false;
-@emit("(rec 20 0 {T} 4 0)") core read;
-@emit("(seq {arguments:\n} (rec 34 0 0 %fn_{function}))") core call;
 
-// Operators (`BINOP = 2`, `CMP2 = 28`, `CAST = 3`, `STORE = 24`).
+@when(From, i8, u8) @when(To, i8, u8) @emit("{value}") core narrow;
+@when(From, i16, u16) @when(To, i16, u16) @emit("{value}") core narrow;
+@when(From, i32, u32) @when(To, i32, u32) @emit("{value}") core narrow;
+@when(From, i64, u64) @when(To, i64, u64) @emit("{value}") core narrow;
+@when(From, f16) @when(To, f16) @emit("{value}") core narrow;
+@when(From, f32) @when(To, f32) @emit("{value}") core narrow;
+@when(From, f32) @when(To, f16) @emit("(op 3 (rel {value}) ty:{To} 7)") core narrow;
+@when(From, f16) @when(To, f32) @emit("(op 3 (rel {value}) ty:{To} 8)") core narrow;
+@when(From, floating) @when(To, signed) @emit("(op 3 (rel {value}) ty:{To} 4)") core narrow;
+@when(From, floating) @when(To, unsigned) @emit("(op 3 (rel {value}) ty:{To} 3)") core narrow;
+@when(From, signed) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 6)") core narrow;
+@when(From, unsigned) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 5)") core narrow;
+@when(From, i64, u64) @when(To, i32, u32, i16, u16, i8, u8) @emit("(op 3 (rel {value}) ty:{To} 0)") core narrow;
+@when(From, i32, u32) @when(To, i16, u16, i8, u8) @emit("(op 3 (rel {value}) ty:{To} 0)") core narrow;
+@when(From, i16, u16) @when(To, i8, u8) @emit("(op 3 (rel {value}) ty:{To} 0)") core narrow;
+@when(From, signed) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 2)") core narrow;
+@when(From, unsigned) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 1)") core narrow;
 
-@emit("(seq {a} (rec 2 0 0 1))") core negate;
-@emit("(seq {a} (rec 2 0 0 1))") core negateFloat;
-@emit("(seq {a} (rec 2 0 0 8))") core not;
-@emit("(seq {a} (rec 2 0 0 8))") core bitwiseNot;
-@emit("(seq {a} {b} (rec 2 0 0 2))") core multiply;
-@emit("(seq {a} {b} (rec 2 0 0 4))") core divide;
-@emit("(seq {a} {b} (rec 2 0 0 4))") core divideUnchecked;
-@emit("(seq {a} {b} (rec 2 0 0 5))") core remainderUnchecked;
-@emit("(seq {a} {b} (rec 2 0 0 0))") core add;
-@emit("(seq {a} {b} (rec 2 0 0 1))") core subtract;
-@emit("(seq {a} {b} (rec 2 0 0 9))") core shiftLeft;
-@emit("(seq {a} {b} (rec 2 0 0 10))") core shiftRight;
-@emit("(seq {a} {b} (rec 2 0 0 6))") core bitwiseAnd;
-@emit("(seq {a} {b} (rec 2 0 0 8))") core bitwiseXor;
-@emit("(seq {a} {b} (rec 2 0 0 7))") core bitwiseOr;
-@emit("(seq {a} {b} (rec 28 0 0 4))") core less;
-@emit("(seq {a} {b} (rec 28 0 0 5))") core lessOrEqual;
-@emit("(seq {a} {b} (rec 28 0 0 2))") core greater;
-@emit("(seq {a} {b} (rec 28 0 0 3))") core greaterOrEqual;
-@emit("(seq {a} {b} (rec 28 0 0 1))") core equal;
-@emit("(seq {a} {b} (rec 28 0 0 32))") core equalBool;
-@emit("(seq {a} {b} (rec 28 0 0 6))") core notEqual;
-@emit("(seq {a} {b} (rec 28 0 0 33))") core notEqualBool;
-@emit("(seq {a} {b} (rec 2 0 0 6))") core and;
-@emit("(seq {a} {b} (rec 2 0 0 7))") core or;
-@emit("(seq {condition} {then} {otherwise} (rec 29 0 0 0))") core conditional;
-@emit("(seq {left} {value} (rec 24 0 0 4 0))") core assign;
+@emit("{result}", before = "(seq (var_loc {V.ptrFn} %v_{name}) (st (ld {V} %v_{name}) {value}))") core temporaryValue;
+@emit("{result}", before = "{first}") core sequenceValue;
+@emit("(kon 4 %t_i1 svbr:1)") core true;
+@emit("(kon 4 %t_i1 svbr:0)") core false;
+@when(T, gpuBuffer) @emit("%v_{name}") core read;
+@emit("(ld {T} %v_{name})") core read;
+@when(R, void) @emit("(eff_rel 34 2 0 0 %fn_{function} {arguments: })") core call;
+@emit("(op_rel 34 2 0 0 %fn_{function} {arguments: })") core call;
+@when(R, void) @emit("(eff_rel 34 2 0 0 %fn_{function} {arguments: })") core callStatic;
+@emit("(op_rel 34 2 0 0 %fn_{function} {arguments: })") core callStatic;
+
+// Scalar operators (LLVM 3.7 BINOP=2, CMP2=28, and short-circuiting).
+
+@emit("(op 2 (rel (kon 4 {T} svbr:0)) (rel {a}) 1)") core negate;
+@emit("(op 2 (rel (kon 6 {T} {T.negZero})) (rel {a}) 1)") core negateFloat;
+@emit("(op 2 (rel {a}) (rel (kon 4 %t_i1 svbr:1)) 12)") core not;
+@emit("(op 2 (rel {a}) (rel (kon 4 {T} svbr:-1)) 12)") core bitwiseNot;
+@emit("(op 2 (rel {a}) (rel {b}) 2)") core multiply;
+@emit("(op 2 (rel {a}) (rel {b}) 4)") core divide;
+@when(T, signed) @emit("(op 2 (rel {a}) (rel {b}) 4)") core divideUnchecked;
+@emit("(op 2 (rel {a}) (rel {b}) 3)") core divideUnchecked;
+@when(T, signed) @emit("(op 2 (rel {a}) (rel {b}) 6)") core remainderUnchecked;
+@emit("(op 2 (rel {a}) (rel {b}) 5)") core remainderUnchecked;
+@emit("(op 2 (rel {a}) (rel {b}) 0)") core add;
+@emit("(op 2 (rel {a}) (rel {b}) 1)") core subtract;
+@emit("(op 2 (rel {a}) (rel (op 2 (rel {b}) (rel (kon 4 {T} svbr:{T.mask})) 10)) 7)") core shiftLeft;
+@when(T, signed) @emit("(op 2 (rel {a}) (rel (op 2 (rel {b}) (rel (kon 4 {T} svbr:{T.mask})) 10)) 9)") core shiftRight;
+@emit("(op 2 (rel {a}) (rel (op 2 (rel {b}) (rel (kon 4 {T} svbr:{T.mask})) 10)) 8)") core shiftRight;
+@emit("(op 2 (rel {a}) (rel {b}) 10)") core bitwiseAnd;
+@emit("(op 2 (rel {a}) (rel {b}) 12)") core bitwiseXor;
+@emit("(op 2 (rel {a}) (rel {b}) 11)") core bitwiseOr;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 4)") core less;
+@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 40)") core less;
+@emit("(op 28 (rel {a}) (rel {b}) 36)") core less;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 5)") core lessOrEqual;
+@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 41)") core lessOrEqual;
+@emit("(op 28 (rel {a}) (rel {b}) 37)") core lessOrEqual;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 2)") core greater;
+@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 38)") core greater;
+@emit("(op 28 (rel {a}) (rel {b}) 34)") core greater;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 3)") core greaterOrEqual;
+@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 39)") core greaterOrEqual;
+@emit("(op 28 (rel {a}) (rel {b}) 35)") core greaterOrEqual;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 1)") core equal;
+@emit("(op 28 (rel {a}) (rel {b}) 32)") core equal;
+@emit("(op 28 (rel {a}) (rel {b}) 32)") core equalBool;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 14)") core notEqual;
+@emit("(op 28 (rel {a}) (rel {b}) 33)") core notEqual;
+@emit("(op 28 (rel {a}) (rel {b}) 33)") core notEqualBool;
+@emit("",
+	hoisted = "(seq (var_loc %p_i1 %v_cond_q{n}) (st (ld %t_i1 %v_cond_q{n}) (kon 4 %t_i1 svbr:0)) (sel {a} ({b.before:\n} (st (ld %t_i1 %v_cond_q{n}) {b})) ()))",
+	hoistRef = "(ld %t_i1 %v_cond_q{n})")
+core and;
+@emit("",
+	hoisted = "(seq (var_loc %p_i1 %v_cond_q{n}) (st (ld %t_i1 %v_cond_q{n}) (kon 4 %t_i1 svbr:1)) (sel {a} () ({b.before:\n} (st (ld %t_i1 %v_cond_q{n}) {b}))))",
+	hoistRef = "(ld %t_i1 %v_cond_q{n})")
+core or;
+@emit("",
+	hoisted = "(seq (var_loc {T.ptrFn} %v_cond_q{n}) (sel {condition} ({then.before:\n} (st (ld {T} %v_cond_q{n}) {then})) ({otherwise.before:\n} (st (ld {T} %v_cond_q{n}) {otherwise}))))",
+	hoistedVoid = "(sel {condition} ({then.before:\n} {then}) ({otherwise.before:\n} {otherwise}))",
+	hoistRef = "(ld {T} %v_cond_q{n})", hoistEmpty = "")
+core conditional;
+@emit("(st {left} {value})") core assign;
 
 // Vectors, matrices, swizzles, buffers, and DXIL stage intrinsics.
 
-@emit("(seq {s} (rec 7 0 0 0) (rec 7 0 0 1))") core splat2;
-@emit("(seq {s} (rec 7 0 0 0) (rec 7 0 0 1) (rec 7 0 0 2))") core splat3;
-@emit("(seq {s} (rec 7 0 0 0) (rec 7 0 0 1) (rec 7 0 0 2) (rec 7 0 0 3))") core splat4;
-@emit("(seq {values:\n} (rec 7 0 0 0) (rec 7 0 0 1))") core vec2New;
-@emit("(seq {values:\n} (rec 7 0 0 0) (rec 7 0 0 1) (rec 7 0 0 2))") core vec3New;
-@emit("(seq {values:\n} (rec 7 0 0 0) (rec 7 0 0 1) (rec 7 0 0 2) (rec 7 0 0 3))") core vec4New;
-@emit("(seq {columns:\n} (rec 7 0 0 0))") core mat3New;
-@emit("(seq {columns:\n} (rec 7 0 0 0))") core mat4New;
-@emit("(seq {s} (rec 7 0 0 0))") core mat3Diag;
-@emit("(seq {s} (rec 7 0 0 0))") core mat4Diag;
+@emit("(let_tmp %_s {s} (pack_seq vec_ins (kon 3 {Vec2<T>}) %_s %_s))") core splat2;
+@emit("(let_tmp %_s {s} (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))") core splat3;
+@emit("(let_tmp %_s {s} (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))") core splat4;
+@emit("(pack_seq vec_ins (kon 3 {Vec2<T>}) {values: })") core vec2New;
+@emit("(pack_seq vec_ins (kon 3 {Vec3<T>}) {values: })") core vec3New;
+@emit("(pack_seq vec_ins (kon 3 {Vec4<T>}) {values: })") core vec4New;
+@emit("(pack_seq agg_ins (kon 3 {Mat3<T>}) {columns: })") core mat3New;
+@emit("(pack_seq agg_ins (kon 3 {Mat4<T>}) {columns: })") core mat4New;
+@emit("(let_tmp %_d {s} (pack_seq agg_ins (kon 3 {Mat3<T>}) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_d (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero})) (pack_seq vec_ins (kon 3 {Vec3<T>}) (kon 6 {T} {T.zero}) %_d (kon 6 {T} {T.zero})) (pack_seq vec_ins (kon 3 {Vec3<T>}) (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero}) %_d)))")
+core mat3Diag;
+@emit("(let_tmp %_d {s} (pack_seq agg_ins (kon 3 {Mat4<T>}) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_d (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero})) (pack_seq vec_ins (kon 3 {Vec4<T>}) (kon 6 {T} {T.zero}) %_d (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero})) (pack_seq vec_ins (kon 3 {Vec4<T>}) (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero}) %_d (kon 6 {T} {T.zero})) (pack_seq vec_ins (kon 3 {Vec4<T>}) (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero}) %_d)))")
+core mat4Diag;
 
-@emit("(seq {vector} (rec 6 0 {i0}))") core lane1;
-@emit("(seq {vector} (rec 8 0 0 {i0} {i1}))") core lane2;
-@emit("(seq {vector} (rec 8 0 0 {i0} {i1} {i2}))") core lane3;
-@emit("(seq {vector} (rec 8 0 0 {i0} {i1} {i2} {i3}))") core lane4;
+@emit("(op 6 (rel {vector}) (rel (kon 4 %t_i32 svbr:{i0})))") core lane1;
+@emit("(let_tmp %_v {vector} (pack_seq vec_ins (kon 3 {Vec2<T>}) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i0}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i1})))))") core lane2;
+@emit("(let_tmp %_v {vector} (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i0}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i1}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i2})))))") core lane3;
+@emit("(let_tmp %_v {vector} (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i0}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i1}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i2}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i3})))))") core lane4;
 
-@emit("(seq {a} {b} (rec 2 0 0 0))") core vec2Add;
-@emit("(seq {a} {b} (rec 2 0 0 0))") core vec3Add;
-@emit("(seq {a} {b} (rec 2 0 0 0))") core vec4Add;
-@emit("(seq {a} {b} (rec 2 0 0 1))") core vec2Sub;
-@emit("(seq {a} {b} (rec 2 0 0 1))") core vec3Sub;
-@emit("(seq {a} {b} (rec 2 0 0 1))") core vec4Sub;
-@emit("(seq {a} {b} (rec 2 0 0 2))") core vec2Mul;
-@emit("(seq {a} {b} (rec 2 0 0 2))") core vec3Mul;
-@emit("(seq {a} {b} (rec 2 0 0 2))") core vec4Mul;
-@emit("(seq {a} {b} (rec 2 0 0 4))") core vec2Div;
-@emit("(seq {a} {b} (rec 2 0 0 4))") core vec3Div;
-@emit("(seq {a} {b} (rec 2 0 0 4))") core vec4Div;
-@emit("(seq {a} (rec 2 0 0 1))") core vec2Neg;
-@emit("(seq {a} (rec 2 0 0 1))") core vec3Neg;
-@emit("(seq {a} (rec 2 0 0 1))") core vec4Neg;
-@emit("(seq {a} (rec 2 0 0 1))") core vec2NegInt;
-@emit("(seq {a} (rec 2 0 0 1))") core vec3NegInt;
-@emit("(seq {a} (rec 2 0 0 1))") core vec4NegInt;
-@emit("(seq {a} {b} (rec 28 0 0 1))") core vec2Eq;
-@emit("(seq {a} {b} (rec 28 0 0 1))") core vec3Eq;
-@emit("(seq {a} {b} (rec 28 0 0 1))") core vec4Eq;
+@emit("(op 2 (rel {a}) (rel {b}) 0)") core vec2Add;
+@emit("(op 2 (rel {a}) (rel {b}) 0)") core vec3Add;
+@emit("(op 2 (rel {a}) (rel {b}) 0)") core vec4Add;
+@emit("(op 2 (rel {a}) (rel {b}) 1)") core vec2Sub;
+@emit("(op 2 (rel {a}) (rel {b}) 1)") core vec3Sub;
+@emit("(op 2 (rel {a}) (rel {b}) 1)") core vec4Sub;
+@emit("(op 2 (rel {a}) (rel {b}) 2)") core vec2Mul;
+@emit("(op 2 (rel {a}) (rel {b}) 2)") core vec3Mul;
+@emit("(op 2 (rel {a}) (rel {b}) 2)") core vec4Mul;
+@emit("(op 2 (rel {a}) (rel {b}) 4)") core vec2Div;
+@emit("(op 2 (rel {a}) (rel {b}) 4)") core vec3Div;
+@emit("(op 2 (rel {a}) (rel {b}) 4)") core vec4Div;
+@emit("(op 2 (rel (kon 2 {Vec2<T>})) (rel {a}) 1)") core vec2Neg;
+@emit("(op 2 (rel (kon 2 {Vec3<T>})) (rel {a}) 1)") core vec3Neg;
+@emit("(op 2 (rel (kon 2 {Vec4<T>})) (rel {a}) 1)") core vec4Neg;
+@emit("(op 2 (rel (kon 2 {Vec2<T>})) (rel {a}) 1)") core vec2NegInt;
+@emit("(op 2 (rel (kon 2 {Vec3<T>})) (rel {a}) 1)") core vec3NegInt;
+@emit("(op 2 (rel (kon 2 {Vec4<T>})) (rel {a}) 1)") core vec4NegInt;
 
-@emit("(seq {a} {b} (rec 34 0 0 54))") core dot2;
-@emit("(seq {a} {b} (rec 34 0 0 55))") core dot3;
-@emit("(seq {a} {b} (rec 34 0 0 56))") core dot4;
-@emit("(seq {a} {b} (rec 34 0 0 57))") core cross3;
-@emit("(seq {x} (rec 34 0 0 24))") core sqrtScalar;
-@emit("(seq {a} {b} (rec 2 0 0 2))") core mat3MulVec;
-@emit("(seq {a} {b} (rec 2 0 0 2))") core mat4MulVec;
-@emit("(seq {a} {b} (rec 2 0 0 2))") core mat3MulMat;
-@emit("(seq {a} {b} (rec 2 0 0 2))") core mat4MulMat;
-@emit("(seq {m} (rec 8 0 0 0))") core transpose3;
-@emit("(seq {m} (rec 8 0 0 0))") core transpose4;
+@when(T, floating) @emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 1)) 10)))") core vec2Eq;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 32)) 10)))") core vec2Eq;
+@when(T, floating) @emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 1)) 10)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 1)) 10)))") core vec3Eq;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 32)) 10)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 32)) 10)))") core vec3Eq;
+@when(T, floating) @emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 1)) 10)) (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:3)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:3)))) 1)) 10)) 10)))") core vec4Eq;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 32)) 10)) (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:3)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:3)))) 32)) 10)) 10)))") core vec4Eq;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (let_tmp %_v (op 2 (rel (op 2 (rel (op 28 (rel (op 26 (rel %_a) 0)) (rel (op 26 (rel %_b) 0)) 1)) (rel (op 28 (rel (op 26 (rel %_a) 1)) (rel (op 26 (rel %_b) 1)) 1)) 10)) (rel (op 28 (rel (op 26 (rel %_a) 2)) (rel (op 26 (rel %_b) 2)) 1)) 10) (op 2 (rel (op 2 (rel (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:1)))) 10)) (rel (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:2)))) 10))))") core mat3Eq;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (let_tmp %_v (op 2 (rel (op 2 (rel (op 28 (rel (op 26 (rel %_a) 0)) (rel (op 26 (rel %_b) 0)) 1)) (rel (op 28 (rel (op 26 (rel %_a) 1)) (rel (op 26 (rel %_b) 1)) 1)) 10)) (rel (op 2 (rel (op 28 (rel (op 26 (rel %_a) 2)) (rel (op 26 (rel %_b) 2)) 1)) (rel (op 28 (rel (op 26 (rel %_a) 3)) (rel (op 26 (rel %_b) 3)) 1)) 10)) 10) (op 2 (rel (op 2 (rel (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:1)))) 10)) (rel (op 2 (rel (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:3)))) 10)) 10))))") core mat4Eq;
 
-@emit("(seq {buffer} {index} (rec 43 0 {T} 0) (rec 20 0 {T} 4 0))") core readBufferGet;
-@emit("(seq {buffer} {index} (rec 43 0 {T} 0) (rec 20 0 {T} 4 0))") core rwBufferGet;
+@emit("(let_tmp %_p (op 2 (rel {a}) (rel {b}) 2) (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:1)))) 0))") core dot2;
+@emit("(let_tmp %_p (op 2 (rel {a}) (rel {b}) 2) (op 2 (rel (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:1)))) 0)) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:2)))) 0))") core dot3;
+@emit("(let_tmp %_p (op 2 (rel {a}) (rel {b}) 2) (op 2 (rel (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:1)))) 0)) (rel (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:3)))) 0)) 0))") core dot4;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 2 (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 2)) (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 2)) 1) (op 2 (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 2)) (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 2)) 1) (op 2 (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 2)) (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 2)) 1))))")
+core cross3;
+@when(T, f32) @emit("(op_rel 34 2 0 0 {helper.dx_un_f32} (kon 4 %t_i32 svbr:24) {x})") core sqrtScalar;
+@when(T, f16) @emit("(op_rel 34 2 0 0 {helper.dx_un_f16} (kon 4 %t_i32 svbr:24) {x})") core sqrtScalar;
 
-@emit("(rec 34 0 0 93)") core gpuGlobalId;
-@emit("(rec 34 0 0 95)") core gpuLocalId;
-@emit("(rec 34 0 0 94)") core gpuWorkgroupId;
-@emit("(rec 34 0 0 96)") core gpuVertexIndex;
-@emit("(rec 34 0 0 97)") core gpuInstanceIndex;
-@emit("(rec 34 0 0 4)") core gpuPixelPosition;
-@emit("(rec 34 0 0 80)") core workgroupBarrier;
-@emit("(rec 34 0 0 83)") core discardPixel;
+@emit("(let_tmp %_m {a} (let_tmp %_v {b} (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_m) 0)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_m) 1)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 26 (rel %_m) 2)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)))")
+core mat3MulVec;
+@emit("(let_tmp %_m {a} (let_tmp %_v {b} (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_m) 0)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_m) 1)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 2 (rel (op 26 (rel %_m) 2)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_m) 3)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:3))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) 0)))")
+core mat4MulVec;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (pack_seq agg_ins (kon 3 {Mat3<T>}) (let_tmp %_c (op 26 (rel %_b) 0) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (let_tmp %_c (op 26 (rel %_b) 1) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (let_tmp %_c (op 26 (rel %_b) 2) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)))))")
+core mat3MulMat;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (pack_seq agg_ins (kon 3 {Mat4<T>}) (let_tmp %_c (op 26 (rel %_b) 0) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 3)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:3))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) 0)) (let_tmp %_c (op 26 (rel %_b) 1) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 3)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:3))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) 0)) (let_tmp %_c (op 26 (rel %_b) 2) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 3)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:3))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) 0)) (let_tmp %_c (op 26 (rel %_b) 3) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 3)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:3))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) 0)))))")
+core mat4MulMat;
+@emit("(let_tmp %_m {m} (pack_seq agg_ins (kon 3 {Mat3<T>}) (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:0))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:0))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:0)))) (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:1))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:1))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:1)))) (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:2))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:2))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:2))))))")
+core transpose3;
+@emit("(let_tmp %_m {m} (pack_seq agg_ins (kon 3 {Mat4<T>}) (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:0))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:0))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:0))) (op 6 (rel (op 26 (rel %_m) 3)) (rel (kon 4 %t_i32 svbr:0)))) (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:1))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:1))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:1))) (op 6 (rel (op 26 (rel %_m) 3)) (rel (kon 4 %t_i32 svbr:1)))) (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:2))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:2))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:2))) (op 6 (rel (op 26 (rel %_m) 3)) (rel (kon 4 %t_i32 svbr:2)))) (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:3))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:3))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:3))) (op 6 (rel (op 26 (rel %_m) 3)) (rel (kon 4 %t_i32 svbr:3))))))")
+core transpose4;
+@emit("(let_tmp %_m {m} (let_tmp %_i {index} (op 29 (rel (op 26 (rel %_m) 0)) (rel (op 29 (rel (op 26 (rel %_m) 1)) (rel (op 26 (rel %_m) 2)) (rel (op 28 (rel %_i) (rel (kon 4 %t_i32 svbr:1)) 32)))) (rel (op 28 (rel %_i) (rel (kon 4 %t_i32 svbr:0)) 32)))))")
+core mat3Col;
+@emit("(let_tmp %_m {m} (let_tmp %_i {index} (op 29 (rel (op 26 (rel %_m) 0)) (rel (op 29 (rel (op 26 (rel %_m) 1)) (rel (op 29 (rel (op 26 (rel %_m) 2)) (rel (op 26 (rel %_m) 3)) (rel (op 28 (rel %_i) (rel (kon 4 %t_i32 svbr:2)) 32)))) (rel (op 28 (rel %_i) (rel (kon 4 %t_i32 svbr:1)) 32)))) (rel (op 28 (rel %_i) (rel (kon 4 %t_i32 svbr:0)) 32)))))")
+core mat4Col;
+
+@emit("(ld {T} (op 43 0 ty:{T} (rel {buffer}) (rel {index})))") core readBufferGet;
+@emit("(ld {T} (op 43 0 ty:{T} (rel {buffer}) (rel {index})))") core rwBufferGet;
+
+@emit("(pack_seq vec_ins (kon 3 {Vec3<u32>}) (op_rel 34 2 0 0 {helper.dx_tid} (kon 4 %t_i32 svbr:93) (kon 4 %t_i32 svbr:0)) (op_rel 34 2 0 0 {helper.dx_tid} (kon 4 %t_i32 svbr:93) (kon 4 %t_i32 svbr:1)) (op_rel 34 2 0 0 {helper.dx_tid} (kon 4 %t_i32 svbr:93) (kon 4 %t_i32 svbr:2)))")
+core gpuGlobalId;
+@emit("(pack_seq vec_ins (kon 3 {Vec3<u32>}) (op_rel 34 2 0 0 {helper.dx_tidg} (kon 4 %t_i32 svbr:95) (kon 4 %t_i32 svbr:0)) (op_rel 34 2 0 0 {helper.dx_tidg} (kon 4 %t_i32 svbr:95) (kon 4 %t_i32 svbr:1)) (op_rel 34 2 0 0 {helper.dx_tidg} (kon 4 %t_i32 svbr:95) (kon 4 %t_i32 svbr:2)))")
+core gpuLocalId;
+@emit("(pack_seq vec_ins (kon 3 {Vec3<u32>}) (op_rel 34 2 0 0 {helper.dx_gid} (kon 4 %t_i32 svbr:94) (kon 4 %t_i32 svbr:0)) (op_rel 34 2 0 0 {helper.dx_gid} (kon 4 %t_i32 svbr:94) (kon 4 %t_i32 svbr:1)) (op_rel 34 2 0 0 {helper.dx_gid} (kon 4 %t_i32 svbr:94) (kon 4 %t_i32 svbr:2)))")
+core gpuWorkgroupId;
+@emit("(op_rel 34 2 0 0 {helper.dx_li32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:0) (kon 3 %t_i32))")
+core gpuVertexIndex;
+@emit("(op_rel 34 2 0 0 {helper.dx_li32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:1) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:0) (kon 3 %t_i32))")
+core gpuInstanceIndex;
+@emit("(pack_seq vec_ins (kon 3 {Vec4<f32>}) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:0) (kon 3 %t_i32)) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:1) (kon 3 %t_i32)) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:2) (kon 3 %t_i32)) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:3) (kon 3 %t_i32)))")
+core gpuPixelPosition;
+@emit("(eff_rel 34 2 0 0 {helper.dx_bar} (kon 4 %t_i32 svbr:80) (kon 4 %t_i32 svbr:2))") core workgroupBarrier;
+@emit("(eff_rel 34 2 0 0 {helper.dx_dis} (kon 4 %t_i32 svbr:83) (kon 4 %t_i1 svbr:1))") core discardPixel;

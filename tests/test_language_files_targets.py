@@ -273,14 +273,15 @@ class MultiTargetEngine(unittest.TestCase):
         (pkg / "Math.mini").write_text("fn sum32(f32 a, f32 b) -> f32 {\n\treturn a + b;\n}\n")
         (lang / "binw.btrd").write_text(
             '@partial\n@format(words)\n@separator("_q")\n'
-            '@file("(cfg op_ld=1 op_st=2 op_ins=3 op_ext=4 op_var=5 sc_fn=7 op_lbl=6 op_br=7 op_brc=8 '
-            'op_selm=9 op_loopm=10 op_ret=11 op_retv=12 op_fn=13 op_fnp=14 op_fne=15 op_call=16 op_kill=17 '
-            'sec_const=2)\\n(raw 0xCAFEBABE $bound)\\n(once t_f32 1 (ins 20 %t_f32))\\n{definitions:\\n}\\n", extension = "wbin")\n'
+            '@file("(cfg (word_header 16 1) (id_base 1) (sec_const 2) (term 11 12) '
+            '(tpl fn_begin (ins 13 $ret $fn 0 $fnt)) (tpl fn_param (ins 14 $pt $pn)) (tpl fn_end (ins 15)) '
+            '(tpl label (ins 6 $lbl)) (tpl ret_void (ins 11)) (tpl ret_val (ins 12 $val)))\\n'
+            '(raw 0xCAFEBABE $bound)\\n(once t_f32 1 (ins 20 %t_f32))\\n{definitions:\\n}\\n", extension = "wbin")\n'
             'target binw;\n'
             '@emit("%t_f32") type f32;\n'
             '@emit("(%t_f32 %p_{name})") core param;\n'
             '@emit("(proc 3 %t_f32 %fn_{name} %ft ({params: }) {body:\\n})") core func;\n'
-            '@emit("(eff 12 {value})") core ret;\n'
+            '@emit("(retv {value})") core ret;\n'
             '@emit("%p_{name}") core readVar;\n'
             '@emit("(res 30 %t_f32 {a} {b})") core add;\n'
             '@emit("{a}") core group;\n'
@@ -289,7 +290,9 @@ class MultiTargetEngine(unittest.TestCase):
         )
         (lang / "binb.btrd").write_text(
             '@partial\n@format(bitstream)\n@separator("_q")\n'
-            '@file("{definitions:\\n}\\n(pack \\"TINY\\" 1 (chunk \\"DATA\\" (raw 0x11223344) (sub 8 3 (emit_sec 1))))\\n", extension = "bbin")\n'
+            '@file("(cfg (bit_cfg 2 1 0 3 8 4 6))\\n{definitions:\\n}\\n'
+            '(container (word_tag \\"TINY\\") (word 1) (word_total) (word_parts) (part_offsets) '
+            '(part \\"DATA\\" (raw 0x11223344) (sub 8 3 (emit_sec 1))))\\n", extension = "bbin")\n'
             'target binb;\n'
             '@emit("1") type f32;\n'
             '@emit("1") core param;\n'
@@ -309,6 +312,37 @@ class MultiTargetEngine(unittest.TestCase):
         self.assertEqual(int.from_bytes(wbytes[:4], "little"), 0xCAFEBABE)
         self.assertEqual(bbytes[:4], b"TINY")
         self.assertIn(b"DATA", bbytes)
+        # Malformed S-expression from a broken binary template reports E0900 cleanly instead of crashing.
+        (lang / "binw.btrd").write_text((lang / "binw.btrd").read_text().replace("(res 30 %t_f32 {a} {b})", "(res 30"))
+        bad = build(pkg, store, language=lang, target="binw")
+        self.assertEqual(len(bad.diagnostics), 1)
+        self.assertIn("error E0900: binw encoder failed: unclosed '('", bad.diagnostics[0])
+
+    def test_default_and_explicit_target_share_cache_and_run_rejects_non_executable(self):
+        lang, pkg, store = self.make_mini()
+        r1 = build(pkg, store, language=lang)
+        r2 = build(pkg, store, language=lang, target="ir")
+        self.assertEqual(r1.diagnostics, [])
+        self.assertEqual(r2.diagnostics, [])
+        self.assertEqual((r2.files_read, r2.lookups, r2.ran()), (0, 0, []))
+        # `btrc run` on a non-executable target fails cleanly with exit code 1.
+        rc = cli_main(["run", str(pkg), "--store", str(store), "--language", str(lang), "--target", "ir"])
+        self.assertEqual(rc, 1)
+
+    def test_format_probe_conflict_and_nested_alias_misuse_refused(self):
+        lang, pkg, store = self.make_mini()
+        (lang / "badfmt.btrd").write_text(
+            '@partial\n@format(words)\n@probe("int main(){return 0;}")\n@separator("_q")\n'
+            '@file("{definitions:\\n}", extension = "x")\ntarget badfmt;\n@emit("1") type f32;\n'
+        )
+        res = build(pkg, store, language=lang, target="badfmt")
+        self.assertEqual(len(res.diagnostics), 1)
+        self.assertIn("can't combine @format with @probe", res.diagnostics[0])
+        lang2, pkg2, store2 = self.make_mini()
+        (lang2 / "mini.btrd").write_text(MINI_LANG + '\n@alias("f32") type a1;\n@alias("a1") type a2;\n')
+        res2 = build(pkg2, store2, language=lang2, target="ir")
+        self.assertEqual(len(res2.diagnostics), 1)
+        self.assertIn("@alias target 'a1' isn't a valid declared type", res2.diagnostics[0])
 
 
 if __name__ == "__main__":

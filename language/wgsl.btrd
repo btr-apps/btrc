@@ -51,10 +51,13 @@ target wgsl;
 @emit("") core allocNoneEffect;
 @emit("{declaration}") core public;
 @emit("{declaration}") core effectDeclaration;
+@emit("{member}") core effectMember;
 @emit("{declaration}") core producedDeclaration;
 @emit("") core gpuPublic;
 @emit("", helpers = "{declaration.inlineHelpers}")
 core inlineDeclaration;
+@emit("", helpers = "{member.inlineHelpers}")
+core inlineMember;
 @emit("", declarations = "const {name}: {type} = {value};")
 core constant;
 
@@ -81,6 +84,15 @@ core function;
 @emit("fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}",
 	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}")
 core function;
+
+@when(R, void)
+@emit("fn {name}({parameters:, }) {{\n\t{body:\n}\n}}",
+	inlineHelpers = "fn {name}({parameters:, }) {{\n\t{body:\n}\n}}")
+core staticMethod;
+
+@emit("fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}",
+	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}")
+core staticMethod;
 
 @emit("@compute @workgroup_size(64)\nfn {name}(@builtin(global_invocation_id) btrc_qgid: vec3<u32>, @builtin(local_invocation_id) btrc_qlid: vec3<u32>, @builtin(workgroup_id) btrc_qwgid: vec3<u32>) {{\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
@@ -130,6 +142,7 @@ core forStep;
 @emit("false") core false;
 @emit("{name}") core read;
 @emit("{function}({arguments:, })") core call;
+@emit("{function}({arguments:, })") core callStatic;
 
 // Scalar operators.
 

@@ -114,11 +114,13 @@ class Control:
         h = self.target.language.handler
         return self.target.emits[h.name][-1] if h is not None and h.name in self.target.emits else None
 
-    def fill(self, tpl: Template, subs: dict[tuple[str, str], list[str]] | None = None, **values) -> str:
-        """Fills a control-flow template with string/list values, named param sub-frames, and helpers."""
+    def fill(self, tpl: Template, subs=None, types=None, **values) -> str:
+        """Fills a control-flow template with string/list values, named param sub-frames, types, and helpers."""
         def sub(slot: Slot) -> str:
             if slot.name == HELPER:
                 return self.helper(slot.named)
+            if types and slot.name in types:
+                return self.type(types[slot.name], slot.named)
             val = subs.get((slot.name, slot.named), "") if subs and slot.named else values.get(slot.name, "")
             return (slot.separator.join(v for v in val if v) if isinstance(val, list) else val) or slot.empty
         return tpl.fill(sub)
@@ -129,15 +131,13 @@ class Control:
         number = str(self.temporaries)
         self.statements[-1][0].append(self.type(type_name, "temporary", "", number))
         self.statements[-1][1].append(self.type(type_name, "releaseTemporary", "", number))
-        val = self.type(type_name, "retain", text) if retain else text
-        return self.type(type_name, "storeTemporary", val, number)
+        return self.type(type_name, "storeTemporary", self.type(type_name, "retain", text) if retain else text, number)
 
     def throws(self, core: Core) -> bool:
         """Whether `core` calls a function or closure that may produce the language's error effect."""
         err = self.target.language.error_effect
-        if not err or self.handler_emit() is None or core.feature.kind != VALUE:
-            return False
-        if core.feature.callable in ("reference", "bound"):
+        if not err or self.handler_emit() is None or core.feature.kind != VALUE or core.feature.callable in (
+                "reference", "bound"):
             return False
         if core.feature.callable == "apply":
             target = next(v for p, v in zip(core.feature.parameters, core.values)
@@ -325,7 +325,7 @@ class Control:
     def emit_hoisted(self, core: Core, emit: Emit) -> tuple[str, int, str]:
         """Emits short-circuit expressions or loop headers using sub-frames when hoisting occurs."""
         feature = core.feature
-        slots = {s.name: s for s in (*emit.named["hoisted"].slots, *emit.template.slots)}
+        slots = {s.name: s for s in (*emit.named["hoisted"].slots, *emit.template.slots) if s.named is None}
         if feature.kind == VALUE:
             c_name = feature.parameters[feature.order[feature.condition]].name
             texts, subs = {c_name: self.slot(core, slots[c_name])[0]}, {}
@@ -341,10 +341,10 @@ class Control:
             vals: dict = {"n": str(self.temporaries), **texts, "ret": "" if void else self.type(core.type, None)}
             self.statements[-1][0].append(
                 self.fill(emit.named["hoistedVoid" if void and "hoistedVoid" in emit.named else "hoisted"],
-                          subs=subs, **vals))
+                          subs=subs, types=core.types, **vals))
             if void:
-                return self.fill(emit.named["hoistEmpty"], **vals), 0, ""
-            ref = self.fill(emit.named["hoistRef"], **vals)
+                return self.fill(emit.named["hoistEmpty"], types=core.types, **vals), 0, ""
+            ref = self.fill(emit.named["hoistRef"], types=core.types, **vals)
             if self.types[core.type].reference_counted:
                 self.statements[-1][1].append(self.type(core.type, "release", ref))
                 self.hoisted.add(id(core))
@@ -360,7 +360,7 @@ class Control:
         if not any(subs.values()) and emit.template.slots:
             return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
         self.temporaries += 1
-        return self.fill(emit.named["hoisted"], subs=subs, n=str(self.temporaries), **texts), 0, ""
+        return self.fill(emit.named["hoisted"], subs=subs, types=core.types, n=str(self.temporaries), **texts), 0, ""
 
     def type_helper(self, name: str | None, type_name: str, number: str) -> str:
         """Fills a parameterized helper template (or the plain type if `name` is None) for one variadic element."""

@@ -44,13 +44,16 @@ def python() -> list[Path]:
     return [path for path in hand_written() if path.suffix == ".py" and path.relative_to(ROOT).parts[0] != "tests"]
 
 
-def declared() -> set[str]:
-    """The words that the language's files declare: the keywords in its patterns, and the name of
-    each feature and type. A name that compiler/meta.btrd declares too is left out: Python reads
-    those."""
+def declared() -> tuple[set[str], set[str]]:
+    """The words that the language's files declare: keywords, features, types, generic types,
+    aliases, and targets. Multi-char target names are also checked inside strings."""
     language, meta = loader.load(LANGUAGE), Meta()
-    words = set(language.types) | set(language.prelude) | language.keywords | {feature.name for feature in language.features}
-    return {word for word in words if word.isidentifier()} - set(meta.rules) - meta.kinds
+    words = (set(language.types) | set(language.generic) | set(language.aliases) | set(language.prelude)
+             | {name for name in language.targets if len(name) > 1}
+             | language.keywords | {feature.name for feature in language.features})
+    alone = {word for word in words if word.isidentifier()} - set(meta.rules) - meta.kinds
+    targets = {name for name in language.targets if len(name) > 1 and name.isidentifier()} - set(meta.rules) - meta.kinds
+    return alone, targets
 
 
 def unused() -> list[str]:
@@ -118,9 +121,11 @@ def measured() -> dict[str, tuple[int, int, list[str]]]:
     """Each check by name: its value today, its limit, and what it found."""
     found = collections.defaultdict(list)
     meta = Meta()
-    alone, read = declared() | set(WORDS["alone"]), set(meta.rules) | meta.kinds
-    anywhere = re.compile("|".join(rf"(?<!\w){re.escape(word)}(?!\w)" if word.isidentifier() else re.escape(word)
-                                   for word in WORDS["anywhere"]))
+    decl_alone, decl_targets = declared()
+    alone, read = decl_alone | set(WORDS["alone"]), set(meta.rules) | meta.kinds
+    parts = [rf"(?<!\w){re.escape(w)}(?!\w)" if w.isidentifier() else re.escape(w) for w in WORDS["anywhere"]]
+    parts += [re.escape(t) for t in sorted(decl_targets)]
+    anywhere = re.compile("|".join(parts))
     sizes = {str(path.relative_to(ROOT)): check_python(path, alone, anywhere, read, found) for path in python()}
     target_text = re.compile(r"@(?:%s)\(" % "|".join(TARGET_TEXT["annotations"]))
     for path in hand_written():

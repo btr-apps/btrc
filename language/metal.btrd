@@ -67,10 +67,13 @@ helper vout;
 @emit("") core allocNoneEffect;
 @emit("{declaration}") core public;
 @emit("{declaration}") core effectDeclaration;
+@emit("{member}") core effectMember;
 @emit("{declaration}") core producedDeclaration;
 @emit("") core gpuPublic;
 @emit("", declarations = "{declaration.inlineDeclarations}", helpers = "{declaration.inlineHelpers}")
 core inlineDeclaration;
+@emit("", declarations = "{member.inlineDeclarations}", helpers = "{member.inlineHelpers}")
+core inlineMember;
 @emit("", declarations = "constant {type} {name} = {value};")
 core constant;
 
@@ -88,6 +91,11 @@ core gpuValueParam;
 	inlineDeclarations = "static inline {result} {name}({parameters:, });",
 	inlineHelpers = "static inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}")
 core function;
+@emit("static inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}",
+	declarations = "static inline {result} {name}({parameters:, });",
+	inlineDeclarations = "static inline {result} {name}({parameters:, });",
+	inlineHelpers = "static inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}")
+core staticMethod;
 
 @emit("kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }) {{\n\t{body:\n}\n}}")
 core gpuCompute;
@@ -134,6 +142,7 @@ core forStep;
 @emit("false") core false;
 @emit("{name}") core read;
 @emit("{function}({arguments:, })") core call;
+@emit("{function}({arguments:, })") core callStatic;
 
 // Scalar operators.
 
