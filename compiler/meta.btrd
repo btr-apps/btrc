@@ -644,6 +644,11 @@ annotation constant;
 @on(target)
 annotation partial;
 
+/// Marks a binary target and selects its wire encoder: `words` for 32-bit little-endian opcode
+/// word streams, or `bitstream` for container-wrapped variable-width bitstreams.
+@on(target) @takes(1) @words(words, bitstream)
+annotation format;
+
 /// The arguments the target's compiler gets for every file.
 @on(target) @takes(1, any)
 annotation flags;

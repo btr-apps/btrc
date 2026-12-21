@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import os
 
-from . import effects
+from . import effects, encoder
 from .lexer import lex, location
 from .queries import Start
 from .run import BuildError, describe
@@ -159,7 +159,7 @@ class Program(Stages):
         if text is None:
             return None
         file = os.path.join(self.output, self.target.name, "instances", f"{module}.{self.target.extension}")
-        data = text.encode()
+        data = encoder.encode(self.target, text) if self.target.format else text.encode()
         self.write(file, data)
         self.generated[file] = text
         return {"label": f"{module} instances", "path": file, "digest": digest(data)}
@@ -216,7 +216,7 @@ class Program(Stages):
         if text is None:
             return None
         file = os.path.join(self.output, self.target.name, f"{module}.{self.target.extension}")
-        data = text.encode()
+        data = encoder.encode(self.target, text) if self.target.format else text.encode()
         self.write(file, data)
         self.generated[file] = text
         return {"label": module, "path": file, "digest": digest(data)}

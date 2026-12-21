@@ -1,0 +1,193 @@
+//! Direct3D 12 DXIL binary target (`@format(bitstream)`). Emits a checksummed DXBC container
+//! (`SFI0`, `ISG1`, `OSG1`, `DXIL`) wrapping an LLVM 3.7 bitcode module (`MODULE_BLOCK 8`,
+//! `TYPE_BLOCK_ID_NEW 17`, `CONSTANTS_BLOCK 11`, `FUNCTION_BLOCK 12`, `VALUE_SYMTAB_BLOCK 14`,
+//! and `METADATA_BLOCK 15`). All container tags, block IDs, and record codes live in this file.
+
+@partial
+@format(bitstream)
+@separator("_q")
+@file("; {module}\n(once t_void 1 (def_sym %t_void (rec 2)))\n(once t_i1 1 (def_sym %t_i1 (rec 7 1)))\n(once t_i32 1 (def_sym %t_i32 (rec 7 32)))\n(once t_f32 1 (def_sym %t_f32 (rec 3)))\n(once t_v3i32 1 (def_sym %t_v3i32 (rec 12 3 %t_i32)))\n(once t_v4f32 1 (def_sym %t_v4f32 (rec 12 4 %t_f32)))\n(once t_fn_v 1 (def_sym %t_fn_v (rec 21 0 %t_void)))\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{helpers:\n}\n{definitions:\n}\n(pack \"DXBC\" 1 md5\n\t(chunk \"SFI0\" (raw 0 0))\n\t(chunk \"ISG1\" (raw 0 8))\n\t(chunk \"OSG1\" (raw 0 8))\n\t(chunk \"DXIL\"\n\t\t(hdr 0x00050060 $dxil_dwords 0x4C495844 0x00000100 16 $bc_size)\n\t\t(raw 0xDEC04342)\n\t\t(sub 8 3\n\t\t\t(rec 1 1)\n\t\t\t(rec 2 ascii:\"dxil-ms-dx\")\n\t\t\t(rec 3 ascii:\"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64\")\n\t\t\t(sub 17 4\n\t\t\t\t(rec 1 $cnt:1)\n\t\t\t\t(emit_sec 1)\n\t\t\t)\n\t\t\t(emit_sec 2)\n\t\t\t(sub 11 4\n\t\t\t\t(rec 1 %t_i32)\n\t\t\t\t(rec 4 0)\n\t\t\t\t(emit_sec 3)\n\t\t\t)\n\t\t\t(emit_sec 4)\n\t\t\t(sub 14 4\n\t\t\t\t(emit_sec 5)\n\t\t\t)\n\t\t\t(sub 15 4\n\t\t\t\t(rec 1 ascii:\"dx.version\")\n\t\t\t\t(rec 2 1 0)\n\t\t\t\t(rec 1 ascii:\"dx.valver\")\n\t\t\t\t(rec 2 1 0)\n\t\t\t\t(rec 1 ascii:\"dx.shaderModel\")\n\t\t\t\t(rec 1 ascii:\"cs_6_0\")\n\t\t\t\t(rec 1 ascii:\"dx.entryPoints\")\n\t\t\t\t(emit_sec 6)\n\t\t\t)\n\t\t)\n\t)\n)\n",
+	extension = "dxil")
+target dxil;
+
+// Scalar types (`f64`/`bf16` omitted -> E0143).
+
+@emit("%t_void") type void;
+@emit("%t_i1") type bool;
+@emit("%t_i8", types = "(once t_i8 1 (def_sym %t_i8 (rec 7 8)))") type i8;
+@emit("%t_i8", types = "(once t_i8 1 (def_sym %t_i8 (rec 7 8)))") type u8;
+@emit("%t_i16", types = "(once t_i16 1 (def_sym %t_i16 (rec 7 16)))") type i16;
+@emit("%t_i16", types = "(once t_i16 1 (def_sym %t_i16 (rec 7 16)))") type u16;
+@emit("%t_i32") type i32;
+@emit("%t_i32") type u32;
+@emit("%t_i64", types = "(once t_i64 1 (def_sym %t_i64 (rec 7 64)))") type i64;
+@emit("%t_i64", types = "(once t_i64 1 (def_sym %t_i64 (rec 7 64)))") type u64;
+@emit("%t_f16", types = "(once t_f16 1 (def_sym %t_f16 (rec 10)))") type f16;
+@emit("%t_f32") type f32;
+
+// Vector, matrix, and DXIL buffer handle types.
+
+@emit("%t_{name}", layouts = "(once t_{name} 1 (def_sym %t_{name} (rec 12 2 {T})))") type Vec2;
+@emit("%t_{name}", layouts = "(once t_{name} 1 (def_sym %t_{name} (rec 12 3 {T})))") type Vec3;
+@emit("%t_{name}", layouts = "(once t_{name} 1 (def_sym %t_{name} (rec 12 4 {T})))") type Vec4;
+@emit("%t_{name}", layouts = "(once t_{name} 1 (def_sym %t_{name} (rec 11 3 {Vec3<T>})))") type Mat3;
+@emit("%t_{name}", layouts = "(once t_{name} 1 (def_sym %t_{name} (rec 11 4 {Vec4<T>})))") type Mat4;
+@emit("%p_{name}", layouts = "(once p_{name} 1 (def_sym %p_{name} (rec 8 {T} 0)))") type ReadBuffer;
+@emit("%p_{name}", layouts = "(once p_{name} 1 (def_sym %p_{name} (rec 8 {T} 0)))") type ReadWriteBuffer;
+
+// Declarations and entry points.
+
+@emit("") core import;
+@emit("") core importSeveral;
+@emit("") core typeParameter;
+@emit("") core dspEffect;
+@emit("") core noThrowEffect;
+@emit("") core realtimeEffect;
+@emit("") core allocNoneEffect;
+@emit("{declaration}") core public;
+@emit("{declaration}") core effectDeclaration;
+@emit("{declaration}") core producedDeclaration;
+@emit("{declaration}") core inlineDeclaration;
+@emit("") core constant;
+
+@emit("{type}", paramBind = "(rec 19 {type} 0)") core parameter;
+
+@emit("(once ft_{name} 1 (def_sym %ft_{name} (rec 21 0 {result} {parameters: })))\n(sec 2 (def_sym %fn_{name} (rec 8 %ft_{name} 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{body:\n}\n\t(rec 10)\n))",
+	compute = "(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 2 64 1 1))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))",
+	vertex = "(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 1 ascii:\"vs_6_0\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))",
+	pixel = "(sec 2 (def_sym %fn_{name} (rec 8 %t_fn_v 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 %fn_{name} ascii:\"{name}\"))\n(sec 6 (rec 1 ascii:\"{name}\") (rec 1 ascii:\"ps_6_0\"))\n(sec 4 (sub 12 4 (rec 1 1)\n\t{parameters.paramBind:\n}\n\t{body:\n}\n\t(rec 10)\n))")
+core function;
+
+@emit("{declaration.compute}") core gpuCompute;
+@emit("{declaration.vertex}") core gpuVertex;
+@emit("{declaration.pixel}") core gpuPixel;
+
+// Statements (`FUNCTION_BLOCK` records).
+
+@emit("{value}") core expressionStatement;
+@emit("(seq (rec 19 {type} 0) {value} (rec 24 0 0 4 0))") core declare;
+@emit("(seq (rec 19 {T} 0) {value} (rec 24 0 0 4 0))") core declareInferred;
+@emit("(seq (rec 19 {type} 0) {value} (rec 24 0 0 4 0))") core declareConstant;
+@emit("(seq {statements:\n})") core block;
+@emit("{block}") core nested;
+@emit("(seq {condition} (rec 11 1 2 0) {then})") core ifThen;
+@emit("(seq {condition} (rec 11 1 2 0) {then} {otherwise})") core ifElse;
+@emit("(seq {condition} (rec 11 1 2 0) {body})") core whileLoop;
+@emit("(seq {condition} (rec 11 1 2 0) {body} {step})") core forStep;
+@emit("(rec 11 0)") core break;
+@emit("(rec 11 0)") core continue;
+@emit("(seq {value} (rec 10 0))") core returnValue;
+@emit("(rec 10)") core returnNothing;
+
+// Literals, conversions, variables, and calls.
+
+@when(T, f32) @emit("(sec 3 (rec 1 %t_f32) (rec 6 fl32:{digits}))") core numberLiteral;
+@when(T, f16) @emit("(sec 3 (rec 1 %t_f16) (rec 6 fl16:{digits}))") core numberLiteral;
+@emit("(sec 3 (rec 1 {T}) (rec 4 {digits}))") core numberLiteral;
+@when(T, f32) @emit("(sec 3 (rec 1 %t_f32) (rec 6 fl32:-{digits}))") core negativeLiteral;
+@when(T, f16) @emit("(sec 3 (rec 1 %t_f16) (rec 6 fl16:-{digits}))") core negativeLiteral;
+@emit("(sec 3 (rec 1 {T}) (rec 4 -{digits}))") core negativeLiteral;
+
+@emit("(seq {value} (rec 3 0 {To} 6))") core widen;
+@emit("{value}") core numberAs;
+@emit("(seq {value} (rec 3 0 {To} 5))") core narrow;
+@emit("(seq {value} {result})") core temporaryValue;
+@emit("(seq {first} {result})") core sequenceValue;
+@emit("(sec 3 (rec 1 %t_i1) (rec 4 1))") core true;
+@emit("(sec 3 (rec 1 %t_i1) (rec 4 0))") core false;
+@emit("(rec 20 0 {T} 4 0)") core read;
+@emit("(seq {arguments:\n} (rec 34 0 0 %fn_{function}))") core call;
+
+// Operators (`BINOP = 2`, `CMP2 = 28`, `CAST = 3`, `STORE = 24`).
+
+@emit("(seq {a} (rec 2 0 0 1))") core negate;
+@emit("(seq {a} (rec 2 0 0 1))") core negateFloat;
+@emit("(seq {a} (rec 2 0 0 8))") core not;
+@emit("(seq {a} (rec 2 0 0 8))") core bitwiseNot;
+@emit("(seq {a} {b} (rec 2 0 0 2))") core multiply;
+@emit("(seq {a} {b} (rec 2 0 0 4))") core divide;
+@emit("(seq {a} {b} (rec 2 0 0 4))") core divideUnchecked;
+@emit("(seq {a} {b} (rec 2 0 0 5))") core remainderUnchecked;
+@emit("(seq {a} {b} (rec 2 0 0 0))") core add;
+@emit("(seq {a} {b} (rec 2 0 0 1))") core subtract;
+@emit("(seq {a} {b} (rec 2 0 0 9))") core shiftLeft;
+@emit("(seq {a} {b} (rec 2 0 0 10))") core shiftRight;
+@emit("(seq {a} {b} (rec 2 0 0 6))") core bitwiseAnd;
+@emit("(seq {a} {b} (rec 2 0 0 8))") core bitwiseXor;
+@emit("(seq {a} {b} (rec 2 0 0 7))") core bitwiseOr;
+@emit("(seq {a} {b} (rec 28 0 0 4))") core less;
+@emit("(seq {a} {b} (rec 28 0 0 5))") core lessOrEqual;
+@emit("(seq {a} {b} (rec 28 0 0 2))") core greater;
+@emit("(seq {a} {b} (rec 28 0 0 3))") core greaterOrEqual;
+@emit("(seq {a} {b} (rec 28 0 0 1))") core equal;
+@emit("(seq {a} {b} (rec 28 0 0 32))") core equalBool;
+@emit("(seq {a} {b} (rec 28 0 0 6))") core notEqual;
+@emit("(seq {a} {b} (rec 28 0 0 33))") core notEqualBool;
+@emit("(seq {a} {b} (rec 2 0 0 6))") core and;
+@emit("(seq {a} {b} (rec 2 0 0 7))") core or;
+@emit("(seq {condition} {then} {otherwise} (rec 29 0 0 0))") core conditional;
+@emit("(seq {left} {value} (rec 24 0 0 4 0))") core assign;
+
+// Vectors, matrices, swizzles, buffers, and DXIL stage intrinsics.
+
+@emit("(seq {s} (rec 7 0 0 0) (rec 7 0 0 1))") core splat2;
+@emit("(seq {s} (rec 7 0 0 0) (rec 7 0 0 1) (rec 7 0 0 2))") core splat3;
+@emit("(seq {s} (rec 7 0 0 0) (rec 7 0 0 1) (rec 7 0 0 2) (rec 7 0 0 3))") core splat4;
+@emit("(seq {values:\n} (rec 7 0 0 0) (rec 7 0 0 1))") core vec2New;
+@emit("(seq {values:\n} (rec 7 0 0 0) (rec 7 0 0 1) (rec 7 0 0 2))") core vec3New;
+@emit("(seq {values:\n} (rec 7 0 0 0) (rec 7 0 0 1) (rec 7 0 0 2) (rec 7 0 0 3))") core vec4New;
+@emit("(seq {columns:\n} (rec 7 0 0 0))") core mat3New;
+@emit("(seq {columns:\n} (rec 7 0 0 0))") core mat4New;
+@emit("(seq {s} (rec 7 0 0 0))") core mat3Diag;
+@emit("(seq {s} (rec 7 0 0 0))") core mat4Diag;
+
+@emit("(seq {vector} (rec 6 0 {i0}))") core lane1;
+@emit("(seq {vector} (rec 8 0 0 {i0} {i1}))") core lane2;
+@emit("(seq {vector} (rec 8 0 0 {i0} {i1} {i2}))") core lane3;
+@emit("(seq {vector} (rec 8 0 0 {i0} {i1} {i2} {i3}))") core lane4;
+
+@emit("(seq {a} {b} (rec 2 0 0 0))") core vec2Add;
+@emit("(seq {a} {b} (rec 2 0 0 0))") core vec3Add;
+@emit("(seq {a} {b} (rec 2 0 0 0))") core vec4Add;
+@emit("(seq {a} {b} (rec 2 0 0 1))") core vec2Sub;
+@emit("(seq {a} {b} (rec 2 0 0 1))") core vec3Sub;
+@emit("(seq {a} {b} (rec 2 0 0 1))") core vec4Sub;
+@emit("(seq {a} {b} (rec 2 0 0 2))") core vec2Mul;
+@emit("(seq {a} {b} (rec 2 0 0 2))") core vec3Mul;
+@emit("(seq {a} {b} (rec 2 0 0 2))") core vec4Mul;
+@emit("(seq {a} {b} (rec 2 0 0 4))") core vec2Div;
+@emit("(seq {a} {b} (rec 2 0 0 4))") core vec3Div;
+@emit("(seq {a} {b} (rec 2 0 0 4))") core vec4Div;
+@emit("(seq {a} (rec 2 0 0 1))") core vec2Neg;
+@emit("(seq {a} (rec 2 0 0 1))") core vec3Neg;
+@emit("(seq {a} (rec 2 0 0 1))") core vec4Neg;
+@emit("(seq {a} (rec 2 0 0 1))") core vec2NegInt;
+@emit("(seq {a} (rec 2 0 0 1))") core vec3NegInt;
+@emit("(seq {a} (rec 2 0 0 1))") core vec4NegInt;
+@emit("(seq {a} {b} (rec 28 0 0 1))") core vec2Eq;
+@emit("(seq {a} {b} (rec 28 0 0 1))") core vec3Eq;
+@emit("(seq {a} {b} (rec 28 0 0 1))") core vec4Eq;
+
+@emit("(seq {a} {b} (rec 34 0 0 54))") core dot2;
+@emit("(seq {a} {b} (rec 34 0 0 55))") core dot3;
+@emit("(seq {a} {b} (rec 34 0 0 56))") core dot4;
+@emit("(seq {a} {b} (rec 34 0 0 57))") core cross3;
+@emit("(seq {x} (rec 34 0 0 24))") core sqrtScalar;
+@emit("(seq {a} {b} (rec 2 0 0 2))") core mat3MulVec;
+@emit("(seq {a} {b} (rec 2 0 0 2))") core mat4MulVec;
+@emit("(seq {a} {b} (rec 2 0 0 2))") core mat3MulMat;
+@emit("(seq {a} {b} (rec 2 0 0 2))") core mat4MulMat;
+@emit("(seq {m} (rec 8 0 0 0))") core transpose3;
+@emit("(seq {m} (rec 8 0 0 0))") core transpose4;
+
+@emit("(seq {buffer} {index} (rec 43 0 {T} 0) (rec 20 0 {T} 4 0))") core readBufferGet;
+@emit("(seq {buffer} {index} (rec 43 0 {T} 0) (rec 20 0 {T} 4 0))") core rwBufferGet;
+
+@emit("(rec 34 0 0 93)") core gpuGlobalId;
+@emit("(rec 34 0 0 95)") core gpuLocalId;
+@emit("(rec 34 0 0 94)") core gpuWorkgroupId;
+@emit("(rec 34 0 0 96)") core gpuVertexIndex;
+@emit("(rec 34 0 0 97)") core gpuInstanceIndex;
+@emit("(rec 34 0 0 4)") core gpuPixelPosition;
+@emit("(rec 34 0 0 80)") core workgroupBarrier;
+@emit("(rec 34 0 0 83)") core discardPixel;

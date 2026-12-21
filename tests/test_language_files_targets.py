@@ -267,6 +267,49 @@ class MultiTargetEngine(unittest.TestCase):
         self.assertEqual(ok.diagnostics, [])
         self.assertIn("f32 Demo_kMath_ksum32(f32 a, f32 b)", Path(ok.outputs[0]).read_text())
 
+    def test_custom_binary_targets_drive_encoder_in_words_and_bitstream_modes(self):
+        # A tiny standalone non-btrc binary target works in both `words` and `bitstream` modes with zero Python changes.
+        lang, pkg, store = self.make_mini()
+        (pkg / "Math.mini").write_text("fn sum32(f32 a, f32 b) -> f32 {\n\treturn a + b;\n}\n")
+        (lang / "binw.btrd").write_text(
+            '@partial\n@format(words)\n@separator("_q")\n'
+            '@file("(cfg op_ld=1 op_st=2 op_ins=3 op_ext=4 op_var=5 sc_fn=7 op_lbl=6 op_br=7 op_brc=8 '
+            'op_selm=9 op_loopm=10 op_ret=11 op_retv=12 op_fn=13 op_fnp=14 op_fne=15 op_call=16 op_kill=17 '
+            'sec_const=2)\\n(raw 0xCAFEBABE $bound)\\n(once t_f32 1 (ins 20 %t_f32))\\n{definitions:\\n}\\n", extension = "wbin")\n'
+            'target binw;\n'
+            '@emit("%t_f32") type f32;\n'
+            '@emit("(%t_f32 %p_{name})") core param;\n'
+            '@emit("(proc 3 %t_f32 %fn_{name} %ft ({params: }) {body:\\n})") core func;\n'
+            '@emit("(eff 12 {value})") core ret;\n'
+            '@emit("%p_{name}") core readVar;\n'
+            '@emit("(res 30 %t_f32 {a} {b})") core add;\n'
+            '@emit("{a}") core group;\n'
+            '@emit("(res 31 %t_f32 {a})") core neg;\n'
+            '@emit("(res 16 %t_f32 %fn_{function} {arguments: })") core call;\n'
+        )
+        (lang / "binb.btrd").write_text(
+            '@partial\n@format(bitstream)\n@separator("_q")\n'
+            '@file("{definitions:\\n}\\n(pack \\"TINY\\" 1 (chunk \\"DATA\\" (raw 0x11223344) (sub 8 3 (emit_sec 1))))\\n", extension = "bbin")\n'
+            'target binb;\n'
+            '@emit("1") type f32;\n'
+            '@emit("1") core param;\n'
+            '@emit("(sec 1 (rec 5 ascii:\\"{name}\\"))") core func;\n'
+            '@emit("") core ret;\n'
+            '@emit("") core readVar;\n'
+            '@emit("") core add;\n'
+            '@emit("") core group;\n'
+            '@emit("") core neg;\n'
+            '@emit("") core call;\n'
+        )
+        rw = build(pkg, store, language=lang, target="binw")
+        rb = build(pkg, store, language=lang, target="binb")
+        self.assertEqual(rw.diagnostics, [])
+        self.assertEqual(rb.diagnostics, [])
+        wbytes, bbytes = Path(rw.outputs[0]).read_bytes(), Path(rb.outputs[0]).read_bytes()
+        self.assertEqual(int.from_bytes(wbytes[:4], "little"), 0xCAFEBABE)
+        self.assertEqual(bbytes[:4], b"TINY")
+        self.assertIn(b"DATA", bbytes)
+
 
 if __name__ == "__main__":
     unittest.main()
