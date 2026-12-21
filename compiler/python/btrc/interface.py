@@ -201,6 +201,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     if acc and accessor:
         found["errors"].append([node[2], f"'{feature.label}' can't be combined with another property accessor"])
     inlined, accessor, parameters = is_inline or inlined, acc or accessor, children(language, node)
+    before = len(found["errors"])
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     if any(p.has("body") or p.has("declares") for p in feature.parameters):
         found.update(label=found["label"] or feature.label, entry=found["entry"] or bool(feature.annotation("entry")))
@@ -254,7 +255,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     if is_inline and (not found.get("body") or found.get("constructor") or found["name"] is None
                       or found.get("kind") == "TypeName"):
         found["errors"].append([node[2], f"'{feature.label}' is for a function or property with a body"])
-    if acc and not found["errors"] and (
+    if acc and len(found["errors"]) == before and (
             found.get("kind") != "Function" or not found["object"] or found.get("constructor")
             or found["generics"] or found["defaults"] or found["name"] in language.operators
             or len(found["parameters"]) != (0 if acc == "get" else 1)
