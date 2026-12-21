@@ -34,8 +34,21 @@ syntax storage;
 	"AVAILABLE_MAC_OS_X_VERSION_10_3_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_4_AND_LATER",
 	"AVAILABLE_MAC_OS_X_VERSION_10_5_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_6_AND_LATER",
 	"AVAILABLE_MAC_OS_X_VERSION_10_7_AND_LATER", "DEPRECATED_IN_MAC_OS_X_VERSION_10_6_AND_LATER",
-	"__header_always_inline", "__sized_by", "__counted_by", "__ended_by", "__null_terminated")
+	"__header_always_inline", "__sized_by", "__counted_by", "__ended_by", "__null_terminated",
+	"CF_FORMAT_ARGUMENT", "CF_BRIDGED_TYPE", "CF_BRIDGED_MUTABLE_TYPE", "CF_IMPLICIT_BRIDGING_ENABLED",
+	"CF_IMPLICIT_BRIDGING_DISABLED", "CF_EXTERN_C_BEGIN", "CF_EXTERN_C_END", "__BEGIN_DECLS", "__END_DECLS",
+	"CF_AUDIT_BEGIN", "CF_AUDIT_END", "NS_HEADER_AUDIT_BEGIN", "NS_HEADER_AUDIT_END",
+	"IOKIT_EXPORT", "IOKIT_AVAILABLE", "AVAILABLE_MAC_OS_X_VERSION_10_5_AND_LATER")
 syntax ignored;
+@syntax("include")
+syntax pp_include;
+@syntax("define")
+syntax pp_define;
+@syntax("CFSTR")
+syntax cf_str_macro;
+@syntax("API_AVAILABLE", "__API_AVAILABLE", "__OSX_AVAILABLE_STARTING", "AVAILABLE_MAC_OS_X_VERSION_10_6_AND_LATER",
+	"AVAILABLE_MAC_OS_X_VERSION_10_7_AND_LATER", "CF_AVAILABLE")
+syntax avail_macro;
 @syntax("_Nullable", "__nullable", "nullable", "__null_unspecified", "_Null_unspecified")
 syntax nullable;
 @syntax("_Nonnull", "__nonnull", "nonnull")
@@ -152,7 +165,7 @@ typeMap c_uintptr_t;
 typeMap c_ptrdiff_t;
 
 // Base pointer classification rules.
-@map(kind = "text", foreign = "const char *", direction = "in")
+@map(kind = "text", foreign = "const char *", direction = "inp")
 rule c_const_text_in;
 @map(kind = "text", foreign = "const char *", direction = "out")
 rule c_const_text_ret;
@@ -160,5 +173,5 @@ rule c_const_text_ret;
 rule c_named_buffer_pair;
 @map(kind = "callback_pair", ctxNames = "ctx,context,userData,userdata,user_data,opaque,arg,info,refcon,refCon")
 rule c_callback_pair;
-@map(kind = "out_name", names = "out,result,outValue,outResult,outError,ret,outId,assertionID")
+@map(kind = "out_name", names = "out,result,outValue,outResult,outError,ret,outId,assertionID,existing")
 rule c_out_param_names;

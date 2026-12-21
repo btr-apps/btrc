@@ -75,9 +75,9 @@ typeMap w_lstatus;
 typeMap w_wchar;
 
 // Windows text & handles.
-@map(kind = "text", foreign = "LPCSTR", direction = "in")
+@map(kind = "text", foreign = "LPCSTR", direction = "inp")
 rule win_lpcstr_in;
-@map(kind = "text", foreign = "LPCWSTR", direction = "in")
+@map(kind = "text", foreign = "LPCWSTR", direction = "inp")
 rule win_lpcwstr_in;
 @map(pattern = "^HANDLE$", name = "WinHandle", ownership = "unique", release = "CloseHandle", closes = "true", rawType = "Address<u8>", cType = "HANDLE")
 handle win_handle;

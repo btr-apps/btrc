@@ -17,6 +17,10 @@ syntax java_worker_thread;
 syntax java_availability;
 @syntax("java/io/Closeable", "java/lang/AutoCloseable")
 syntax java_closeable;
+@syntax(".class")
+syntax java_class_ext;
+@syntax(".jar")
+syntax java_jar_ext;
 
 // JVM descriptor primitive and built-in reference mappings.
 @map(foreign = "V", to = "void")

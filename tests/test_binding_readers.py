@@ -1,0 +1,202 @@
+"""Tests for Step 14 declaration readers: C, Objective-C, Windows SAL, JVM .class/.jar, Web IDL."""
+
+import os
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc import bind_c, bind_foreign, conventions, jobs  # noqa: E402
+
+
+def build_synthetic_classfile() -> bytes:
+    """Synthesizes a valid JVMS §4 `.class` binary for `android/os/PowerManager` with annotations."""
+    pool: list[bytes] = []
+
+    def add(entry: bytes) -> int:
+        pool.append(entry)
+        return len(pool)
+
+    def utf8(s: str) -> int:
+        b = s.encode("utf-8")
+        return add(b"\x01" + len(b).to_bytes(2, "big") + b)
+
+    def cls(name: str) -> int:
+        return add(b"\x07" + utf8(name).to_bytes(2, "big"))
+
+    def cint(v: int) -> int:
+        return add(b"\x03" + (v & 0xFFFFFFFF).to_bytes(4, "big"))
+
+    this_c = cls("android/os/PowerManager")
+    super_c = cls("java/lang/Object")
+    closeable_c = cls("java/lang/AutoCloseable")
+    f_name = utf8("PARTIAL_WAKE_LOCK")
+    f_desc = utf8("I")
+    cv_attr = utf8("ConstantValue")
+    f_val = cint(1)
+    m_name = utf8("newWakeLock")
+    m_desc = utf8("(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;")
+    mp_attr = utf8("MethodParameters")
+    p0_name = utf8("levelAndFlags")
+    p1_name = utf8("tag")
+    rva_attr = utf8("RuntimeVisibleAnnotations")
+    rvpa_attr = utf8("RuntimeVisibleParameterAnnotations")
+    ui_ann = utf8("Landroidx/annotation/UiThread;")
+    req_ann = utf8("Landroidx/annotation/RequiresApi;")
+    api_key = utf8("api")
+    api_val = cint(29)
+    nn_ann = utf8("Landroidx/annotation/NonNull;")
+    nl_ann = utf8("Landroidx/annotation/Nullable;")
+
+    # Field: public static final int PARTIAL_WAKE_LOCK = 1;
+    field_bytes = (
+        (0x0019).to_bytes(2, "big") + f_name.to_bytes(2, "big") + f_desc.to_bytes(2, "big")
+        + (1).to_bytes(2, "big") + cv_attr.to_bytes(2, "big") + (2).to_bytes(4, "big") + f_val.to_bytes(2, "big")
+    )
+    # Method attrs: MethodParameters + RuntimeVisibleAnnotations(@UiThread, @RequiresApi(api=29), @Nullable) + ParamAnn
+    mp_body = bytes([2]) + p0_name.to_bytes(2, "big") + b"\x00\x00" + p1_name.to_bytes(2, "big") + b"\x00\x00"
+    rva_body = (
+        (3).to_bytes(2, "big")
+        + ui_ann.to_bytes(2, "big") + (0).to_bytes(2, "big")
+        + req_ann.to_bytes(2, "big") + (1).to_bytes(2, "big") + api_key.to_bytes(2, "big") + b"I" + api_val.to_bytes(2, "big")
+        + nl_ann.to_bytes(2, "big") + (0).to_bytes(2, "big")
+    )
+    rvpa_body = (
+        bytes([2])
+        + (0).to_bytes(2, "big")
+        + (1).to_bytes(2, "big") + nn_ann.to_bytes(2, "big") + (0).to_bytes(2, "big")
+    )
+    m_attrs = (
+        mp_attr.to_bytes(2, "big") + len(mp_body).to_bytes(4, "big") + mp_body
+        + rva_attr.to_bytes(2, "big") + len(rva_body).to_bytes(4, "big") + rva_body
+        + rvpa_attr.to_bytes(2, "big") + len(rvpa_body).to_bytes(4, "big") + rvpa_body
+    )
+    method_bytes = (
+        (0x0001).to_bytes(2, "big") + m_name.to_bytes(2, "big") + m_desc.to_bytes(2, "big")
+        + (3).to_bytes(2, "big") + m_attrs
+    )
+    return (
+        b"\xCA\xFE\xBA\xBE" + (0).to_bytes(2, "big") + (55).to_bytes(2, "big")
+        + (len(pool) + 1).to_bytes(2, "big") + b"".join(pool)
+        + (0x0021).to_bytes(2, "big") + this_c.to_bytes(2, "big") + super_c.to_bytes(2, "big")
+        + (1).to_bytes(2, "big") + closeable_c.to_bytes(2, "big")
+        + (1).to_bytes(2, "big") + field_bytes
+        + (1).to_bytes(2, "big") + method_bytes
+        + (0).to_bytes(2, "big")
+    )
+
+
+class BindingReaderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.loaded = jobs.language({"language": str(ROOT / "spec"), "identity": "readers-test"})
+        cls.convs = conventions.load_conventions(cls.loaded)
+
+    def test_c_reader_parses_c_objc_and_windows_sal(self):
+        # 1. C + Apple Objective-C header.
+        apple_r = bind_c.CReader(self.convs["apple"])
+        apple_r.read_text(
+            "CF_ASSUME_NONNULL_BEGIN\n"
+            "typedef uint32_t IOPMAssertionID;\n"
+            "typedef CF_ENUM(uint32_t, MyMode) { MyModeOff = 0, MyModeOn = 255 };\n"
+            "#define kWakeReason CFSTR(\"DisplaySleep\")\n"
+            "typedef void (*EventCb)(void *ctx, int code);\n"
+            "CFStringRef _Nullable CFStringCreateWithCString(CFAllocatorRef _Nullable alloc, const char *cStr, uint32_t enc) CF_RETURNS_RETAINED;\n"
+            "void registerCb(EventCb cb, void *ctx);\n"
+            "@interface NSString : NSObject\n"
+            "- (NSUInteger)length;\n"
+            "+ (instancetype)stringWithUTF8String:(const char *)nullTerminatedCString;\n"
+            "@property (readonly) const char *UTF8String;\n"
+            "@end\n"
+            "CF_ASSUME_NONNULL_END\n"
+        )
+        u = apple_r.unit
+        self.assertIn("CFStringCreateWithCString", u.functions)
+        fn = u.functions["CFStringCreateWithCString"]
+        self.assertTrue(fn.result.nullable)
+        self.assertEqual(fn.result.ownership_attr, "retained")
+        self.assertEqual(len(fn.params), 3)
+        self.assertEqual(u.consts["MyModeOn"].value, "255")
+        self.assertEqual(u.consts["kWakeReason"].type_hint, "cfstr")
+        self.assertIn("NSString.length", u.functions)
+        self.assertIn("NSString.stringWithUTF8String:", u.functions)
+        self.assertTrue(u.functions["NSString.stringWithUTF8String:"].is_static)
+        self.assertIn("NSString.UTF8String", u.functions)
+        # 2. Windows SAL header.
+        win_r = bind_c.CReader(self.convs["windows"])
+        win_r.read_text(
+            "NTSTATUS WINAPI BCryptGenRandom(_In_opt_ BCRYPT_ALG_HANDLE hAlgorithm, "
+            "_Out_writes_bytes_(cbBuffer) BYTE *pbBuffer, _In_ ULONG cbBuffer, _In_ ULONG dwFlags);\n"
+            "HANDLE WINAPI CreateFileW(_In_ LPCWSTR lpFileName, _In_ DWORD dwDesiredAccess);\n"
+        )
+        bc = win_r.unit.functions["BCryptGenRandom"]
+        self.assertEqual(bc.result.base, "NTSTATUS")
+        self.assertTrue(bc.params[0].type.nullable)
+        self.assertEqual(bc.params[1].type.sal_dir, "out")
+        self.assertEqual(bc.params[1].type.sal_count, "cbBuffer")
+        self.assertEqual(win_r.unit.functions["CreateFileW"].result.base, "HANDLE")
+
+    def test_jvm_classfile_and_jar_reader(self):
+        class_bytes = build_synthetic_classfile()
+        with tempfile.TemporaryDirectory(prefix="btrc-jvm-") as tmp:
+            jar = Path(tmp) / "android.jar"
+            with zipfile.ZipFile(jar, "w") as zf:
+                zf.writestr("android/os/PowerManager.class", class_bytes)
+            u = bind_foreign.read_java_files(self.convs["android"], [jar])
+        self.assertTrue(u.types["PowerManager"].closeable)
+        self.assertEqual(u.consts["PowerManager.PARTIAL_WAKE_LOCK"].value, "1")
+        fn = u.functions["PowerManager.newWakeLock"]
+        self.assertEqual([p.name for p in fn.params], ["levelAndFlags", "tag"])
+        self.assertTrue(fn.result.nullable)
+        self.assertFalse(fn.params[1].type.nullable)
+        self.assertEqual(fn.thread, "ui")
+        self.assertEqual(fn.availability, "api 29")
+
+    def test_webidl_reader(self):
+        idl = (
+            "[Exposed=Window]\n"
+            "interface BatteryManager {\n"
+            "  readonly attribute boolean charging;\n"
+            "  readonly attribute double level;\n"
+            "  Promise<undefined> disconnect(optional DOMString? reason);\n"
+            "};\n"
+            'enum WakeLockType { "screen", "system" };\n'
+        )
+        u = bind_foreign.WebIdlReader(self.convs["web"]).read_text(idl, "battery.idl")
+        self.assertIn("BatteryManager.charging", u.functions)
+        self.assertEqual(u.functions["BatteryManager.charging"].thread, "ui")
+        disc = u.functions["BatteryManager.disconnect"]
+        self.assertTrue(disc.result.is_promise)
+        self.assertTrue(disc.params[0].optional)
+        self.assertTrue(disc.params[0].type.nullable)
+        self.assertEqual(u.types["WakeLockType"].variants, [("screen", 0), ("system", 1)])
+
+    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
+    def test_c_reader_reads_live_macos_sdk_headers(self):
+        u_posix = bind_c.read_c_headers(self.convs["posix"], [("unistd.h", True)])
+        for sym in ("getpid", "pipe", "read", "write", "close"):
+            self.assertIn(sym, u_posix.functions)
+        self.assertEqual(u_posix.functions["pipe"].params[0].type.array_len, 2)
+        self.assertEqual(len(u_posix.functions["read"].params), 3)
+        u_apple = bind_c.read_c_headers(self.convs["apple"], [
+            ("CoreFoundation/CFBase.h", True),
+            ("CoreFoundation/CFString.h", True),
+            ("IOKit/pwr_mgt/IOPMLib.h", True),
+            ("IOKit/ps/IOPowerSources.h", True),
+            ("IOKit/IOKitLib.h", True),
+        ])
+        for sym in ("CFRetain", "CFRelease", "CFStringCreateWithCString", "CFStringGetLength",
+                    "IOPMAssertionCreateWithName", "IOPMAssertionRelease",
+                    "IOPSCopyPowerSourcesInfo", "IOServiceGetMatchingServices"):
+            self.assertIn(sym, u_apple.functions, f"missing {sym}")
+        self.assertIn("kCFStringEncodingUTF8", u_apple.consts)
+        self.assertIn("kIOPMAssertionLevelOn", u_apple.consts)
+        self.assertIn("kCFAllocatorDefault", u_apple.consts)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,6 +16,84 @@ from .reader import Bare, Declaration, LanguageError, read
 
 
 @dataclass
+class RawTypeRef:
+    """Unified foreign type reference emitted by all 4 declaration readers."""
+
+    raw: str
+    base: str
+    pointers: int = 0
+    is_const: bool = False
+    nullable: bool | None = None
+    array_len: int | None = None
+    fn_ptr: RawFunc | None = None
+    sal_dir: str = ""
+    sal_count: str = ""
+    ownership_attr: str = ""
+    is_promise: bool = False
+    seq_elem: str = ""
+
+
+@dataclass
+class RawParam:
+    """One foreign function or method parameter."""
+
+    name: str
+    type: RawTypeRef
+    optional: bool = False
+
+
+@dataclass
+class RawFunc:
+    """One foreign function, Objective-C method, JVM method, or Web IDL operation."""
+
+    name: str
+    result: RawTypeRef
+    params: list[RawParam] = field(default_factory=list)
+    variadic: bool = False
+    kind: str = "c_fn"
+    owner: str = ""
+    is_static: bool = False
+    jni_sig: str = ""
+    thread: str = ""
+    availability: str = ""
+    header: str = ""
+
+
+@dataclass
+class RawConst:
+    """One foreign macro, enum value, or global constant."""
+
+    name: str
+    value: str
+    type_hint: str = ""
+    header: str = ""
+
+
+@dataclass
+class RawType:
+    """One foreign typedef/alias, struct/dictionary, enum, or interface declaration."""
+
+    name: str
+    kind: str
+    target: RawTypeRef | None = None
+    fields: list[RawParam] = field(default_factory=list)
+    variants: list[tuple[str, int]] = field(default_factory=list)
+    underlying: str = ""
+    closeable: bool = False
+    header: str = ""
+
+
+@dataclass
+class RawUnit:
+    """All declarations parsed from a set of foreign SDK headers, classfiles, or IDL files."""
+
+    functions: dict[str, RawFunc] = field(default_factory=dict)
+    types: dict[str, RawType] = field(default_factory=dict)
+    consts: dict[str, RawConst] = field(default_factory=dict)
+    files_read: list[Path] = field(default_factory=list)
+
+
+@dataclass
 class Convention:
     """Resolved foreign SDK convention family (after `@extends` inheritance merge)."""
 
@@ -26,9 +104,19 @@ class Convention:
     type_maps: dict[str, dict[str, str]] = field(default_factory=dict)
     handles: list[dict[str, str]] = field(default_factory=list)
     rules: list[dict[str, str]] = field(default_factory=list)
+    _sets: dict[str, frozenset[str]] = field(default_factory=dict, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._sets = {k: frozenset(v) for k, v in self.syntax.items()}
 
     def syntax_set(self, role: str) -> frozenset[str]:
-        return frozenset(self.syntax.get(role, ()))
+        return self._sets.get(role, frozenset())
+
+    def syntax_union(self, *roles: str) -> frozenset[str]:
+        out: set[str] = set()
+        for r in roles:
+            out.update(self._sets.get(r, ()))
+        return frozenset(out)
 
     def first_token(self, role: str) -> str:
         vals = self.syntax.get(role, ())
