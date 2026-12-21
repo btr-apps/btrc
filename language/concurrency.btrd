@@ -1,0 +1,49 @@
+//! Concurrency: constrained generic members (`@when`), thread-safe closure restriction (`@send`),
+//! atomic and thread native primitives, `spawn(...)`, and `parallel for`.
+
+/// Atomic storage cell for a scalar value. Only a `@native` package can name it.
+@is(address) @native
+type AtomicCell<T : scalar>;
+
+/// Opaque OS thread state backing `Thread.start` and `Thread.join`. Only `@native` packages name it.
+@is(address) @native
+type ThreadSlot;
+
+/// Background task producing a value of type `T`, supplied by the prelude.
+@prelude(Library.Core.Task.Task)
+type Task<T>;
+
+/// Background task with no return value, supplied by the prelude.
+@prelude(Library.Core.Task.VoidTask)
+type VoidTask;
+
+/// Multi-threaded iteration helper, supplied by the prelude.
+@prelude(Library.Core.Parallel.Parallel)
+type Parallel;
+
+/// Restricts a closure or function from capturing shared mutable locals across threads.
+@core("@send") @forbids(sharedMut)
+Effect sendEffect();
+
+/// Constrains an enclosing generic type's type parameter to a category for one member:
+/// `@when(T : integer) public T add(T delta) { ... }`.
+@core("@when(type : category) member") @constraint
+Member constrainedMember<T>(TypeName<T> type, OfType<T> category, Member member);
+
+/// Starts `entry` on a background thread and returns a `Task<T>` for its result.
+@shorthand("spawn(entry)") @contextual("spawn")
+Task<T> spawnTask<T>(@forbids(sharedMut) Closure<T> entry) {
+	Task.start(entry)
+}
+
+/// Starts a void `entry` on a background thread and returns a `VoidTask`.
+@shorthand("spawn(entry)") @contextual("spawn") @overload
+VoidTask spawnVoid(@forbids(sharedMut) Closure<void> entry) {
+	VoidTask.start(entry)
+}
+
+/// Runs `body` for every item in `items` across worker threads.
+@shorthand("parallel for item in items body") @contextual("parallel")
+Statement parallelForIn<T>(@declares Variable<T> item, IIterable<T> items, Block body) {
+	Parallel.forEach(items, (item) => body);
+}

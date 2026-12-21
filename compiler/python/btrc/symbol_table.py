@@ -102,11 +102,11 @@ class TypeParameter(Type):
     and it is reference counted if any of them can be."""
     abstract = True
 
-    def __init__(self, name: str, category: str | None, types: list[Type], reference_counted: bool, heap: bool = False):
+    def __init__(self, name: str, categories: set[str], types: list[Type], reference_counted: bool, heap: bool = False):
         numbers = bool(types) and all(type.lowest is not None for type in types)
         floating = numbers and all(type.mantissa is not None for type in types)
         shared = frozenset.intersection(*(type.categories for type in types)) if types else frozenset()
-        super().__init__(name, shared | ({category} - {None}), max(type.lowest for type in types) if numbers else None,
+        super().__init__(name, shared | frozenset(categories), max(type.lowest for type in types) if numbers else None,
                          min(type.highest for type in types) if numbers else None,
                          min(type.mantissa for type in types) if floating else None)
         self.word, self.reference_counted, self.heap = name.rpartition(".")[2], reference_counted, heap
@@ -307,13 +307,19 @@ class SymbolTable:
         # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all
         # of them, which has the function's name before its own, as a module's type has its module's.
         own = job["own"]
+        cons: dict[str, list[str]] = {}
+        for cname, ccat in own.get("constraints", ()):
+            cons.setdefault(cname, []).append(ccat)
         for (name, category), type in zip(own["generics"], own["types"] or [None] * len(own["generics"])):
             self.type_names[name] = type or f"{own['module']}.{own['name']}.{name}"
             if type is None:
-                counted = category is None or category in language.counted
-                types = [] if counted else [each for each in language.types.values() if category in each.categories]
-                heap = category in language.heap_categories
-                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], category, types, counted, heap)
+                cats = ({category} - {None}) | set(cons.get(name, ()))
+                counted = not cats or all(c in language.counted for c in cats)
+                concrete = [c for c in cats if c not in language.counted]
+                types = ([] if counted else [each for each in language.types.values()
+                                             if all(c in each.categories for c in concrete)])
+                heap = any(c in language.heap_categories for c in cats)
+                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], cats, types, counted, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and TYPE_NAME.sub(
             lambda found: self.type_names.get(found.group(), found.group()), job["owner"])

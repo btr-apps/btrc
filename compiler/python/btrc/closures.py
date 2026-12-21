@@ -8,9 +8,15 @@ from __future__ import annotations
 
 from . import flow_analysis, inference
 from .loader import TYPE, a, split
-from .parser import MANY
+from .parser import MANY, PARAMETER
 from .reader import qualifiers, qualify_type
 from .symbol_table import CheckError, Local, Word
+
+
+def box_effects(language) -> frozenset[str]:
+    """Effect tags declared on `@generated(cell)`'s value parameter (mutable-capture effects)."""
+    return frozenset(str(v) for p in (language.cell.parameters if language.cell else ())
+                     if (ea := p.annotation("effect")) is not None for v in ea.values)
 
 
 def fit(checker, core: Core, function: dict | None) -> Core:
@@ -28,7 +34,7 @@ def fit(checker, core: Core, function: dict | None) -> Core:
             p_feat = checker.language.grammar.patterns[each[1]][0]
             t_node = next((c for idx, c in zip(p_feat.order, each[4]) if p_feat.parameters[idx].takes == TYPE), None)
             n_leaf = next(c for idx, c in zip(p_feat.order, each[4]) if p_feat.parameters[idx].has("declares"))
-            word = Word(n_leaf[2], n_leaf[1], p_exp)
+            word = p_exp.arguments[n_leaf[1]] if n_leaf[0] == PARAMETER else Word(n_leaf[2], n_leaf[1], p_exp)
             if word.text in seen:
                 raise CheckError(word, "E0111", f"'{word.text}' is already declared in this scope")
             seen.add(word.text)
@@ -72,12 +78,12 @@ def fit(checker, core: Core, function: dict | None) -> Core:
             else:
                 checker.name(core, parameter, value, deferred)
     except CheckError as error:
-        error.reached, error.called = index, found_fn
+        error.reached, error.called = index, error.called or found_fn
         raise
     known, base = core.resolve(feat.result)
     forbids = frozenset(fn_ref.get("forbids", ()))
     full_type = qualify_type(forbids, base)
-    core.closure = {"kind": kind, "fn": fn_ref, "forbids": forbids}
+    core.closure = {"kind": kind, "fn": fn_ref, "forbids": forbids, "no_box": True}
     if not known:
         core.pending, core.category = full_type, cat
     elif full_type not in checker.types:
@@ -129,7 +135,8 @@ def match_shape(checker, core: Core, target: str, value: Core) -> bool:
         if len(args) - 1 != len(params):
             return False
         return all(t is None or core.unbound(exp) or t == exp for (_, t, _, _), exp in zip(params, args[1:]))
-    if not (forbids <= value.closure["forbids"]):
+    avail = value.closure["forbids"] | (box_effects(checker.language) if value.closure.get("no_box") else frozenset())
+    if not (forbids <= avail):
         return False
     saved = dict(value.types)
     try:
@@ -160,14 +167,14 @@ def propagate_partial(checker, core: Core, deferred: list, allow_eager: bool = F
     return deferred
 
 
-def resolve_eager(checker, value) -> bool:
+def resolve_eager(checker, value, forbids: frozenset[str] = frozenset()) -> bool:
     """Resolves an all-typed lambda (or pending wrapper/container holding one) without outer context."""
     if not isinstance(value, inference.Core) or value.pending is None:
         return False
     if value.closure is not None and "params" in value.closure:
         params = value.closure["params"]
         if all(t is not None for _, t, _, _ in params):
-            return resolve_lambda(checker, value, None, [t for _, t, _, _ in params], frozenset(), eager=True)
+            return resolve_lambda(checker, value, None, [t for _, t, _, _ in params], forbids, eager=True)
         return False
     if value.deferred:
         value.deferred = propagate_partial(checker, value, value.deferred, allow_eager=True)
@@ -233,7 +240,8 @@ def infer(checker, value: Core, expected_type: str) -> None:
             raise checker.unexpected(value, expected_type)
         resolve_lambda(checker, value, args[0], args[1:], forbids)
         return
-    if not (forbids <= value.closure["forbids"]):
+    box = box_effects(checker.language) if value.closure.get("no_box") else frozenset()
+    if not (forbids <= (value.closure["forbids"] | box)):
         raise checker.unexpected(value, expected_type)
     try:
         checker.bind(value, value.feature.result, base, value.word)
@@ -242,7 +250,7 @@ def infer(checker, value: Core, expected_type: str) -> None:
     for name in value.closure["fn"].get("generics", {}):
         if name not in value.types:
             raise CheckError(value.word, "E0104", f"can't infer which type '{name.lstrip('$')}' is")
-    value.type = qualify_type(value.closure["forbids"], value.resolve(value.feature.result)[1])
+    value.type = qualify_type(value.closure["forbids"] | (forbids & box), value.resolve(value.feature.result)[1])
     value.pending = None
 
 
@@ -360,6 +368,17 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
     return True
 
 
+def disambiguate(checker, fits: list[Core], given: list) -> bool:
+    """Resolves all-typed deferred lambdas when multiple overloads fit, passing shared `@forbids`."""
+    changed = False
+    for val in given:
+        if (isinstance(val, inference.Core) and val.pending is not None and val.closure
+                and "params" in val.closure and all(t is not None for _, t, _, _ in val.closure["params"])):
+            fsets = [qualifiers(w)[0] for c in fits for w, v in c.deferred if v is val]
+            changed = resolve_eager(checker, val, frozenset.intersection(*fsets) if fsets else frozenset()) or changed
+    return changed
+
+
 def check_arrow_result(checker, expr: Core, expected_r: str) -> tuple[str, Core]:
     """Checks an expression lambda's body expression against its expected return type."""
     if checker.types[expected_r].void:
@@ -370,11 +389,10 @@ def check_arrow_result(checker, expr: Core, expected_r: str) -> tuple[str, Core]
         return expected_r, expr
     if expr.pending is not None:
         checker.infer(expr, expected_r)
-        return expected_r, expr
-    if expr.type != expected_r:
-        if (conv := checker.conversion(expr.type, expected_r, expr.word)) is not None:
-            return expected_r, wrap_implicit(expr, conv)
-        raise checker.mismatch(expr.word, expected_r, expr.type)
+    elif expr.type != expected_r:
+        if (conv := checker.conversion(expr.type, expected_r, expr.word)) is None:
+            raise checker.mismatch(expr.word, expected_r, expr.type)
+        expr = wrap_implicit(expr, conv)
     return expected_r, expr
 
 

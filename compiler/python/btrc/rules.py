@@ -79,6 +79,8 @@ def check(checker: Checker, declaration: Core) -> None:
         field = direct and len(used) == 1 and assigned_field(nodes, used[0], own_type)
         if field:
             unset = [each for each in unset if each != field]
+            if not unset:
+                break
         elif used:
             raise CheckError(used[0].word, "E0116", f"'{object.text}' can't be used until the constructor sets "
                                                     f"'{field_label(unset[0])}'")

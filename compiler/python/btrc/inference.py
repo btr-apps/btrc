@@ -199,6 +199,12 @@ class Inference:
             deferred.append((wanted, value))
             return
         known, type = core.resolve(wanted)
+        if value.closure and value.closure.get("no_box") and type:
+            add = qualifiers(type)[0] & self.closures.box_effects(self.language)
+            if add:
+                vf, vb = qualifiers(value.type)
+                if not (add <= vf):
+                    value.type = qualify_type(vf | add, vb)
         if not known and wanted not in core.feature.generics and self.types[value.type].void:
             # What has no value goes only where any expression does: where a feature's own type parameter is expected.
             raise CheckError(value.word, "E0103", f"expected a value, found {self.language.spell(value.type)}")

@@ -1,0 +1,80 @@
+//! Atomic: lock-free atomic scalars with acquire-release defaults and integer fetch-add/sub.
+
+import Library.Core.Error;
+import Library.Core.Memory;
+
+/// Memory ordering for atomic operations. Defaults to `AcquireRelease`; pass another only to weaken or strengthen it.
+public enum MemoryOrder : i32 {
+	Relaxed = 0,
+	Acquire = 1,
+	Release = 2,
+	AcquireRelease = 3,
+	SequentiallyConsistent = 4
+}
+
+@inline @realtime i32 memoryOrderCode(MemoryOrder order) {
+	switch (order) {
+		case MemoryOrder.Relaxed: return 0;
+		case MemoryOrder.Acquire: return 1;
+		case MemoryOrder.Release: return 2;
+		case MemoryOrder.AcquireRelease: return 3;
+		case MemoryOrder.SequentiallyConsistent: return 4;
+	}
+}
+
+/// Lock-free atomic wrapper around a scalar value (`bool`, integers, or floats).
+public class Atomic<T : scalar> {
+	Address<AtomicCell<T>> cell;
+
+	/// Creates an atomic initialized to `initial`.
+	public Atomic(T initial) {
+		Address<AtomicCell<T>>? allocated = Memory.allocateZeroed<AtomicCell<T>>(1);
+		if (allocated == null) {
+			throw OutOfMemory(1);
+		}
+		self.cell = allocated;
+		Memory.atomicStore(self.cell, initial, 0);
+	}
+
+	/// Frees the atomic storage cell.
+	public ~Atomic() {
+		Memory.free(self.cell);
+	}
+
+	/// Atomically reads the current value.
+	@realtime public T get(MemoryOrder order = MemoryOrder.AcquireRelease) {
+		return Memory.atomicLoad(self.cell, memoryOrderCode(order));
+	}
+
+	/// Atomically writes `value`.
+	@realtime public void set(T value, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		Memory.atomicStore(self.cell, value, memoryOrderCode(order));
+	}
+
+	/// Atomically stores `desired` if the current value equals `expected`, returning whether it swapped.
+	@realtime public bool trySet(T expected, T desired, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		return Memory.atomicCompareExchange(self.cell, expected, desired, memoryOrderCode(order));
+	}
+
+	/// Atomically applies `transform` in a compare-and-swap loop until the swap lands, returning the new value.
+	public T update(Function<T(T)> transform, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		i32 code = memoryOrderCode(order);
+		T current = Memory.atomicLoad(self.cell, code);
+		T desired = transform(current);
+		while (!Memory.atomicCompareExchange(self.cell, current, desired, code)) {
+			current = Memory.atomicLoad(self.cell, code);
+			desired = transform(current);
+		}
+		return desired;
+	}
+
+	/// Atomically adds `delta` and returns the previous value (integers only).
+	@when(T : integer) @realtime public T add(T delta, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		return Memory.atomicFetchAdd(self.cell, delta, memoryOrderCode(order));
+	}
+
+	/// Atomically subtracts `delta` and returns the previous value (integers only).
+	@when(T : integer) @realtime public T sub(T delta, MemoryOrder order = MemoryOrder.AcquireRelease) {
+		return Memory.atomicFetchAdd(self.cell, 0 - delta, memoryOrderCode(order));
+	}
+}

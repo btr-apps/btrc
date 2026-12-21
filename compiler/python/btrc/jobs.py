@@ -61,7 +61,7 @@ def language(job: dict) -> loader.Language:
                                  if parameter.kind in loaded.defaults]
         loaded.mentioned = declarations.mentioned(loaded)
         bind_overloads(loaded)
-        loaded.pattern_prelude = declarations.prelude_uses(loaded)
+        loaded.pattern_prelude = prelude_uses(loaded)
         if packed is not None and cache is not None:
             cache.parent.mkdir(parents=True, exist_ok=True)
             tmp = cache.parent / f".{cache.name}.{os.getpid()}.{threading.get_ident()}"
@@ -101,6 +101,72 @@ def bind_overloads(language: loader.Language) -> None:
                 raise reader.LanguageError(f"{feature.where}: '{feature.name}': @overload names unknown pattern or "
                                            f"@setter '{target}'")
         feature.arities = frozenset(arities)
+
+
+def body_prelude(language: loader.Language, node, names: set[str], patterns: set[int]) -> None:
+    """Collects @prelude type names and pattern numbers referenced inside a shorthand's body."""
+    if node is None:
+        return
+    if node[0] == LEAF and node[2] in language.prelude:
+        names.add(language.prelude[node[2]])
+    elif node[0] == MANY:
+        for each in node[1]:
+            body_prelude(language, each, names, patterns)
+    elif node[0] == NODE:
+        patterns.add(node[1])
+        for child in node[4]:
+            body_prelude(language, child, names, patterns)
+
+
+def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
+    """For each feature: the @prelude types it requires. For each pattern: the @prelude types and
+    operator member names any of its overloads or their shorthand bodies may use."""
+    known = set(language.prelude.values())
+    required, possible, ops, refs = {}, {}, {}, {}
+    for feature in language.features:
+        specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of),
+                 *(p.subtype for p in feature.parameters if p.subtype)]
+        sig_direct = {name for each in specs if each for name in loader.TYPE_NAME.findall(each) if name in known}
+        feature.sig_prelude = tuple(sorted(sig_direct))
+        direct, patterns = set(sig_direct), set()
+        for each in ([feature.tree] if feature.tree is not None else []) + list(feature.trees or ()) + [
+                part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
+            body_prelude(language, each, direct, patterns)
+        setter = language.setters.get(feature.name)
+        direct_ops = ({language.setter_operators[setter.name][0]}
+                      if setter is not None and setter.name in language.setter_operators else set())
+        direct_ops |= {language.pattern_operators[p][0] for p in patterns if p in language.pattern_operators}
+        required[feature.name], possible[feature.name], ops[feature.name], refs[feature.name] = (
+            set(direct), set(direct), direct_ops, patterns)
+    named_feat, changed = {feature.name for feature in language.features if feature.named_argument}, True
+    while changed:
+        changed = False
+        for feature in language.features:
+            for pattern in refs[feature.name]:
+                overloads = language.grammar.patterns[pattern]
+                must = (set() if pattern in language.pattern_operators
+                        else set.intersection(*(required[each.name] for each in overloads)))
+                may = set().union(*(possible[each.name] for each in overloads))
+                op_may = set().union(*(ops[each.name] for each in overloads))
+                if not (must <= required[feature.name] and may <= possible[feature.name]
+                        and op_may <= ops[feature.name]):
+                    required[feature.name] |= must
+                    possible[feature.name] |= may
+                    ops[feature.name] |= op_may
+                    changed = True
+                if feature.name not in named_feat and any(each.name in named_feat for each in overloads):
+                    named_feat.add(feature.name)
+                    changed = True
+    for feature in language.features:
+        feature.prelude = tuple(sorted(required[feature.name]))
+    language.pattern_named = {i for i, overloads in enumerate(language.grammar.patterns)
+                              if any(each.name in named_feat for each in overloads)}
+    language.pattern_members = [
+        tuple(sorted({*(language.pattern_operators[i][:1] if i in language.pattern_operators else ()),
+                      *(op for feature in overloads for op in ops[feature.name])}))
+        for i, overloads in enumerate(language.grammar.patterns)]
+    return [tuple(sorted({name for feature in overloads for name in possible[feature.name]}))
+            for overloads in language.grammar.patterns]
 
 
 def parse(job: dict) -> bytes:
@@ -213,6 +279,18 @@ class Declarations:
                 generics.append([name, category])
             else:
                 self.again(name, label, first + (table[token] if table else token))
+        if raw_cons := interface.pop("constraints", None):
+            owner_gens = {g for g, _ in (outer["declares"]["generics"] if outer else ())}
+            kept_cons = []
+            for t_name, cat_name, token in raw_cons:
+                if t_name not in owner_gens:
+                    where = location(self.source, starts[first + (table[token] if table else token)])
+                    msg = f"'{t_name}' isn't a type parameter of '{word or label}'"
+                    self.diagnostics.append([*where, "E0122", msg])
+                else:
+                    kept_cons.append([t_name, cat_name])
+            if kept_cons:
+                interface["constraints"] = kept_cons
         interface["fields"], interface["generics"] = fields, generics
         self.counts[label] = self.counts.get(label, 0) + 1
         mentions = {kind: sorted(found) for kind, found in names.items()}

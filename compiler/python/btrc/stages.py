@@ -64,6 +64,8 @@ def qualified(module: str, visible: dict, signature: dict, named: bool = False) 
     out = {**signature, "module": module, "result": full(visible, signature["result"], generic),
            "parameters": [full(visible, each, generic) for each in signature["parameters"]],
            "generics": {generic[name]: category for name, category in signature["generics"]}}
+    if "constraints" in signature:
+        out["constraints"] = [[generic.get(n, f"${n}"), cat] for n, cat in signature["constraints"]]
     if not named:
         out.pop("labels", None)
     return out
@@ -240,7 +242,7 @@ class Stages(Run):
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
                          **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
                                                       "accessor", "effects", "forbids", "constructor", "closes",
-                                                      "closes_params")
+                                                      "closes_params", "constraints")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
@@ -422,7 +424,7 @@ class Stages(Run):
                "accessor": interface.get("accessor", ""), "result": interface.get("result"),
                "generics": interface["generics"], "types": list(types),
                "constructor": bool(interface.get("constructor")), "closes": bool(interface.get("closes")),
-               "closes_params": interface.get("closes_params", []),
+               "closes_params": interface.get("closes_params", []), "constraints": interface.get("constraints", []),
                "effects": interface.get("effects", []), "forbids": interface.get("forbids", [])}
         owner = declaration["owner"] and full(visible, declaration["owner"])
         native = table["native"][table["owner"][path]]

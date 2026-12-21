@@ -1,0 +1,15 @@
+//! Thread: OS thread lifecycle and online hardware thread count.
+
+import Library.Core.IError;
+
+/// OS thread primitives. `start` and `join` are package-private; applications use `spawn` and `Task`.
+public class Thread {
+	/// Starts `entry` on a new OS thread and returns its handle, or `null` if thread creation fails.
+	@blocking(spawn) @allocates @native static Address<ThreadSlot>? start(@send Function<void()> entry);
+
+	/// Waits for the thread to finish, frees its handle, and returns any uncaught error it threw.
+	@blocking(threadWait) @native static IError? join(Address<ThreadSlot> handle);
+
+	/// Number of online hardware threads available (at least 1).
+	@noThrow public @native static i64 cpuCount();
+}

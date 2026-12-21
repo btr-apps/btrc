@@ -98,15 +98,17 @@ class Checker(Flow):
         if self.language.pattern_prelude[node[1]]:
             missing = [self.missing_prelude(f, True) for f in overloads]
             if all(missing):
-                raise CheckError(word, "E0133", f"'{missing[0].rpartition('.')[2]}' is needed here, and no prelude of "
-                                                f"this package declares it")
-            for feature, order, absent in zip(overloads, orders, missing):
-                if absent is None:
-                    tried += self.fit(feature, order, given, word, called)
+                miss = missing[0].rpartition(".")[2]
+                raise CheckError(word, "E0133", f"'{miss}' is needed here, and no prelude of this package declares it")
+            over = [(f, o) for f, o, m in zip(overloads, orders, missing) if m is None]
         else:
-            for feature, order in zip(overloads, orders):
-                tried += self.fit(feature, order, given, word, called)
+            over = list(zip(overloads, orders))
+        for feature, order in over:
+            tried += self.fit(feature, order, given, word, called)
         fits = [core for core in tried if isinstance(core, Core)]
+        if len(fits) > 1 and closures.disambiguate(self, fits, given):
+            tried, called = [r for f, o in over for r in self.fit(f, o, given, word, [])], []
+            fits = [core for core in tried if isinstance(core, Core)]
         # Of those that fit: the ones that convert the fewest expressions, and of those the most specific.
         best = min(((len(core.converted), core.feature.derived, len(core.feature.generics)) for core in fits),
                    default=None)
@@ -114,13 +116,13 @@ class Checker(Flow):
                 if (len(core.converted), core.feature.derived, len(core.feature.generics)) == best]
         if len(fits) == 1:
             if absent := self.missing_prelude(fits[0].feature):
-                raise CheckError(word, "E0133", f"'{absent.rpartition('.')[2]}' is needed here, and no prelude of "
-                                                f"this package declares it")
+                miss = absent.rpartition(".")[2]
+                raise CheckError(word, "E0133", f"'{miss}' is needed here, and no prelude of this package declares it")
             if self.types.has_native and not self.table.native and expansion.feature is None and fits[0].type:
                 found = self.types.get(fits[0].type)
                 if found is not None and found.native:
-                    raise CheckError(word, "E0123", f"only a package that says @native can name "
-                                                    f"'{found.instance_of or found.name}'")
+                    who = found.instance_of or found.name
+                    raise CheckError(word, "E0123", f"only a package that says @native can name '{who}'")
             made = self.commit(fits[0])
             return self.narrow(made) if self.narrowed else made
         if len(fits) > 1 and all(c.pending is not None and c.category is not None for c in fits):
@@ -134,12 +136,10 @@ class Checker(Flow):
         if fallback_err is not None and not any(miss.named for miss in tried):
             raise fallback_err
         self.unchecked(overloads, orders, given, word, node[1])
-        # The overloads that found the function they call, if any. Else those whose names fit, if any.
         real = [miss for miss in tried if miss.called] or [miss for miss in tried if miss.named] or tried
-        precise = [miss for miss in real if miss.code != "E0103"]
-        found = [each for value in given for each in (value if isinstance(value, list) else [value])]
+        precise, found = [miss for miss in real if miss.code != "E0103"], [
+            each for value in given for each in (value if isinstance(value, list) else [value])]
         described = ", ".join(each.described(self.language.spell) for each in found if isinstance(each, Core))
-        # The overload that got furthest explains best, unless several got as far and there are types to list.
         alone = len(real) == 1 and (len(tried) > 1 or first.kind != VALUE or real[0].called)
         has_named = not real[0].called and any(isinstance(each, Core) and each.feature.named_argument for each in found)
         if precise or not (described or called) or alone or has_named:
@@ -347,7 +347,7 @@ class Checker(Flow):
             core.deferred = deferred
         except CheckError as error:
             passed = [each.takes for each in feature.parameters[:index] if not each.has("declares")]
-            error.reached, error.called = index, "Function" in passed
+            error.reached, error.called = index, error.called or "Function" in passed
             return error
         return core
 
@@ -381,22 +381,21 @@ class Checker(Flow):
             return lowering.expand(self, core)
         if feature.unwritten:
             self.bind_self(core)
-        constructor = feature.annotation("constructor") is not None
-        ends_ann = feature.annotation("ends")
+        constructor, ends_ann = feature.annotation("constructor") is not None, feature.annotation("ends")
         returns = (ends_ann is not None and not ends_ann.values and not ends_ann.named
                    and not (self.language.error_effect and self.language.error_effect in feature.effects))
         if returns and self.inferred_returns is not None:
             closures.record_return(self, core)
         elif returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
-            raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
-                                                 f"returns {self.language.spell(self.result)}")
-        sides = {}
-        saves_fn, saves_type = "Function" in feature.declares, "TypeName" in feature.declares
+            want = self.language.spell(self.result)
+            msg = f"'{feature.label}' needs a value here: '{self.declared.text}' returns {want}"
+            raise CheckError(core.word, "E0109", msg)
+        sides, saves_fn, saves_type = {}, "Function" in feature.declares, "TypeName" in feature.declares
         saved_fn = (self.param_index, self.current_fn) if saves_fn else None
         saved_type = (self.underlying, self.variant_next) if saves_type else None
         scrut = feature.scrutinee
-        self.has_exhaustive = self.has_exhaustive or scrut is not None
-        self.has_handles = self.has_handles or feature.handles is not None
+        self.has_exhaustive |= scrut is not None
+        self.has_handles |= feature.handles is not None
         saved_match = (self.matched, self.breaks) if scrut is not None else None
         if scrut is not None:
             self.matched, self.breaks = core.values[scrut].type, self.breaks + 1

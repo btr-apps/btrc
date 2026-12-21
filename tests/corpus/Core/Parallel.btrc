@@ -1,0 +1,54 @@
+//! Parallel: multi-threaded iteration over collections backing `parallel for`.
+
+import Library.Core.IError;
+import Library.Core.IIterable;
+import Library.Core.Math;
+import Library.Core.Task;
+import Library.Core.Thread;
+import Library.Core.Vector;
+
+/// Multi-threaded collection operations.
+public class Parallel {
+	/// Runs `body` on every element of `items` across worker threads, re-throwing the first error if any occurs.
+	@blocking(spawn, threadWait)
+	public static void forEach<T>(IIterable<T> items, @send Function<void(T)> body) {
+		i64 total = items.length;
+		if (total <= 0) {
+			return;
+		}
+		i64 workers = Math.min(total, Thread.cpuCount());
+		if (workers <= 1) {
+			for (i64 i = 0; i < total; i += 1) {
+				body(items.get(i));
+			}
+			return;
+		}
+		i64 chunk = (total + workers - 1) / workers;
+		Vector<VoidTask> tasks = Vector<VoidTask>(workers);
+		for (i64 w = 0; w < workers; w += 1) {
+			i64 start = w * chunk;
+			i64 end = Math.min(total, start + chunk);
+			if (start >= end) {
+				break;
+			}
+			tasks.push(VoidTask.start(() => {
+				for (i64 i = start; i < end; i += 1) {
+					body(items.get(i));
+				}
+			}));
+		}
+		IError? firstError = null;
+		for (i64 i = 0; i < tasks.length; i += 1) {
+			try {
+				tasks.get(i).join();
+			} catch (IError err) {
+				if (firstError == null) {
+					firstError = err;
+				}
+			}
+		}
+		if (firstError != null) {
+			throw firstError;
+		}
+	}
+}

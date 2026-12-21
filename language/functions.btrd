@@ -59,7 +59,7 @@ Closure<R, P...> arrowLambda<R, P...>(LambdaParameter parameters, @body R body);
 
 /// Shared reference-counted heap cell for mutable captured locals and closure capture templates.
 @generated(cell) @effect(allocates)
-T captureCell<T>(T value);
+T captureCell<T>(@effect(sharedMut) T value);
 
 /// Named top-level function value (static constant closure, zero heap allocation).
 @core("function") @callable(reference)

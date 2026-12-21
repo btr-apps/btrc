@@ -1,0 +1,248 @@
+"""Tests for Step 11 concurrency: `@when` constrained generic methods, `Atomic<T>`, `MemoryOrder`,
+`Thread.cpuCount`, `Task<T>`, `VoidTask`, `spawn(...)`, `parallel for`, and `@send`/`sharedMut`.
+"""
+
+import unittest
+
+from test_language import Case
+
+
+class Concurrency(Case):
+    """End-to-end compile, run, and negative safety tests for concurrency and atomics."""
+
+    def prints(self, expected: list[str], *lines: str, before: str = "", corpus: str = "Gallery", **modules: str):
+        return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
+
+    def reports_code(self, code: str, *lines: str, before: str = "", corpus: str = "Gallery", **modules: str) -> str:
+        result = self.program(lines, before, corpus, modules).build()
+        self.assertIsNone(result.executable)
+        self.assertTrue(any(f"error {code}:" in d for d in result.diagnostics),
+                        f"expected {code}, got {result.diagnostics}")
+        return "\n".join(result.diagnostics)
+
+    def test_spawn_value_and_void_tasks(self):
+        before = """
+        i64 fib(i64 n) {
+            if (n <= 1) { return n; }
+            return fib(n - 1) + fib(n - 2);
+        }
+        i64 compute42() { return 42; }
+        class Job {
+            public i64 base;
+            public Job(i64 base) { self.base = base; }
+            public i64 run() { return self.base * 3; }
+        }
+        class Boxed {
+            public string tag;
+            public Boxed(string tag) { self.tag = tag; }
+        }
+        """
+        self.prints(
+            ["55", "55", "1", "42", "21", "hello", "lit:99", "cpus:ok"],
+            "var worker = spawn(() => fib(10));",
+            "i64 answer = worker.join();",
+            'Console.print(f"{answer}");',
+            'Console.print(f"{worker.join()}");',
+            "var done = Atomic<i64>(0);",
+            "var bg = spawn(() => { done.add(1); });",
+            "bg.join();",
+            'Console.print(f"{done.get()}");',
+            "var t1 = spawn(compute42);",
+            'Console.print(f"{t1.join()}");',
+            "var job = Job(7);",
+            "var t2 = spawn(job.run);",
+            'Console.print(f"{t2.join()}");',
+            'var t3 = spawn(() => Boxed("hello"));',
+            "Console.print(t3.join().tag);",
+            "Task<i64> t4 = spawn(() => 99);",
+            'Console.print(f"lit:{t4.join()}");',
+            "var dropped = spawn(() => fib(12));",
+            "var droppedVoid = spawn(() => { done.add(10); });",
+            'Console.print(Thread.cpuCount() >= 1 ? "cpus:ok" : "cpus:bad");',
+            before=before,
+        )
+
+    def test_task_and_parallel_error_propagation(self):
+        before = """
+        class WorkerError implements IError {
+            public string detail;
+            public WorkerError(string detail) { self.detail = detail; }
+            public string message() { return self.detail; }
+        }
+        i64 failInt() {
+            throw WorkerError("bad-worker");
+        }
+        void failVoid() {
+            throw WorkerError("bad-void");
+        }
+        """
+        self.prints(
+            ["caught:bad-worker", "void:bad-void", "par:bad-item"],
+            "var t = spawn(() => failInt());",
+            "try {",
+            "    i64 x = t.join();",
+            '    Console.print(f"unexpected:{x}");',
+            "} catch (WorkerError e) {",
+            '    Console.print(f"caught:{e.message()}");',
+            "}",
+            "var v = spawn(() => { failVoid(); });",
+            "try {",
+            "    v.join();",
+            "} catch (WorkerError e) {",
+            '    Console.print(f"void:{e.message()}");',
+            "}",
+            "Vector<i64> xs = [1, 2, 3, 4, 5, 6, 7, 8];",
+            "try {",
+            "    parallel for x in xs {",
+            '        if (x == 5) { throw WorkerError("bad-item"); }',
+            "    }",
+            "} catch (WorkerError e) {",
+            '    Console.print(f"par:{e.message()}");',
+            "}",
+            before=before,
+        )
+
+    def test_atomic_operations_and_contention(self):
+        before = """
+        @realtime i64 rtBump(Atomic<i64> a) {
+            i64 prev = a.add(2, MemoryOrder.Relaxed);
+            a.sub(1);
+            a.trySet(999, 1000, MemoryOrder.SequentiallyConsistent);
+            return prev + a.get();
+        }
+        """
+        self.prints(
+            ["true", "false", "true", "7", "3.5", "4000", "2000", "rt:1"],
+            "var wakeNeeded = Atomic<bool>(false);",
+            'Console.print(f"{wakeNeeded.trySet(false, true)}");',
+            'Console.print(f"{wakeNeeded.trySet(false, true)}");',
+            'Console.print(f"{wakeNeeded.get()}");',
+            "var wake = Atomic<u32>(4);",
+            "u32 updated = wake.update((u32 current) => 3 | (current & 4));",
+            'Console.print(f"{updated}");',
+            "var gain = Atomic<f64>(1.5);",
+            "gain.update((f64 g) => g + 2.0);",
+            'Console.print(f"{gain.get()}");',
+            "var total = Atomic<i64>(0);",
+            "var w1 = spawn(() => { for (i64 i = 0; i < 2000; i += 1) { total.add(1); } });",
+            "var w2 = spawn(() => { for (i64 i = 0; i < 2000; i += 1) { total.add(1); } });",
+            "var w3 = spawn(() => { for (i64 i = 0; i < 2000; i += 1) { total.add(1); } });",
+            "var w4 = spawn(() => { for (i64 i = 0; i < 2000; i += 1) { total.add(1); } });",
+            "var s1 = spawn(() => { for (i64 i = 0; i < 2000; i += 1) { total.sub(1); } });",
+            "var s2 = spawn(() => { for (i64 i = 0; i < 2000; i += 1) { total.sub(1); } });",
+            "w1.join(); w2.join(); w3.join(); w4.join(); s1.join(); s2.join();",
+            'Console.print(f"{total.get()}");',
+            "var cas = Atomic<i64>(0);",
+            "var c1 = spawn(() => { for (i64 i = 0; i < 500; i += 1) { cas.update((i64 v) => v + 1); } });",
+            "var c2 = spawn(() => { for (i64 i = 0; i < 500; i += 1) { cas.update((i64 v) => v + 1); } });",
+            "var c3 = spawn(() => { for (i64 i = 0; i < 500; i += 1) { cas.update((i64 v) => v + 1); } });",
+            "var c4 = spawn(() => { for (i64 i = 0; i < 500; i += 1) { cas.update((i64 v) => v + 1); } });",
+            "c1.join(); c2.join(); c3.join(); c4.join();",
+            'Console.print(f"{cas.get()}");',
+            "var rt = Atomic<i64>(0);",
+            'Console.print(f"rt:{rtBump(rt)}");',
+            before=before,
+        )
+
+    def test_parallel_for_contextual_names_and_weak_rc_stress(self):
+        before = """
+        class Item {
+            public i64 id;
+            public Item(i64 id) { self.id = id; }
+        }
+        class Holder {
+            @weak public Item? ref = null;
+            public Holder(Item target) { self.ref = target; }
+        }
+        """
+        self.prints(
+            ["count:200", "sum:20100", "empty:0", "one:7", "names:15", "stress:ok"],
+            "Vector<i64> nums = Vector<i64>(200);",
+            "for (i64 i = 1; i <= 200; i += 1) { nums.push(i); }",
+            "var done = Atomic<i64>(0);",
+            "var sum = Atomic<i64>(0);",
+            "parallel for x in nums { done.add(1); sum.add(x); }",
+            'Console.print(f"count:{done.get()}");',
+            'Console.print(f"sum:{sum.get()}");',
+            "Vector<i64> empty = [];",
+            "var eCount = Atomic<i64>(0);",
+            "parallel for x in empty { eCount.add(1); }",
+            'Console.print(f"empty:{eCount.get()}");',
+            "Vector<i64> one = [7];",
+            "var oSum = Atomic<i64>(0);",
+            "parallel for x in one { oSum.add(x); }",
+            'Console.print(f"one:{oSum.get()}");',
+            "i64 parallel = 7;",
+            "i64 spawn = 8;",
+            'Console.print(f"names:{parallel + spawn}");',
+            "Item? live = Item(42);",
+            "var holder = Holder(live);",
+            "var saw = Atomic<i64>(0);",
+            "var t1 = spawn(() => {",
+            "    for (i64 i = 0; i < 400; i += 1) {",
+            "        Item? got = holder.ref;",
+            "        if (got != null && got.id == 42) { saw.add(1); }",
+            "    }",
+            "});",
+            "var t2 = spawn(() => {",
+            "    for (i64 i = 0; i < 400; i += 1) {",
+            "        Item? got = holder.ref;",
+            "        if (got != null && got.id == 42) { saw.add(1); }",
+            "    }",
+            "});",
+            "live = null;",
+            "t1.join(); t2.join();",
+            'Console.print(holder.ref == null && saw.get() >= 0 ? "stress:ok" : "stress:bad");',
+            before=before,
+        )
+
+    def test_constrained_generic_methods_and_misuse(self):
+        before = """
+        class Holder<T> {
+            public T value;
+            public Holder(T value) { self.value = value; }
+            @when(T : integer) public T doubled() { return self.value + self.value; }
+        }
+        """
+        self.prints(
+            ["14"],
+            "var h = Holder<i64>(7);",
+            'Console.print(f"{h.doubled()}");',
+            before=before,
+        )
+        self.reports_code("E0103", "var a = Atomic<bool>(false);", "a.add(true);")
+        self.reports_code("E0103", "var a = Atomic<f64>(1.0);", "a.sub(1.0);")
+        self.reports_code("E0103", "var a = Atomic<bool>(false);", "var fn = a.add;")
+        self.reports_code("E0103", 'var h = Holder<string>("hi");', "h.doubled();", before=before)
+        self.reports_code("E0122", before="""
+        class Bad<T> {
+            @when(U : integer) public void f() {}
+        }
+        """)
+        self.reports_code("E0122", before="""
+        class Bad<T> {
+            @when(T : integer) public i64 x = 0;
+        }
+        """)
+
+    def test_concurrency_effects_and_send_safety(self):
+        self.reports_code("E0136", before="@realtime void bad() { i64 x = 1; var w = spawn(() => x); w.join(); }")
+        self.reports_code("E0136", before="@ui void bad() { i64 x = 1; var w = spawn(() => x); }")
+        self.reports_code("E0136", before="@ui void bad(Task<i64> t) { i64 x = t.join(); }")
+        self.reports_code("E0136", before="@realtime void bad(Vector<i64> xs) { parallel for x in xs { } }")
+        self.reports_code("E0136", before="@ui void bad(Vector<i64> xs) { parallel for x in xs { } }")
+        self.reports_code("E0136", "i64 sum = 0;", "var w = spawn(() => { sum += 1; return sum; });", "w.join();")
+        self.reports_code("E0136", "i64 sum = 0;", "var w = spawn(() => sum);", "sum = 5;", "w.join();")
+        self.reports_code("E0136", "i64 sum = 0;", "Vector<i64> xs = [1, 2];",
+                          "parallel for x in xs { sum += x; }")
+        self.reports_code("E0136", "i64 x = 0;", "Function<void()> bad = () => { x += 1; };",
+                          "var w = spawn(() => { bad(); });", "w.join();")
+        self.reports_code("E0106", "i64 x = 0;", "Function<i64()> f = () => { x += 1; return x; };",
+                          "var w = spawn(f);")
+        self.reports_code("E0117", "Vector<i64> xs = [1, 2];", "parallel for x in xs { break; }")
+        self.reports_code("E0117", "Vector<i64> xs = [1, 2];", "parallel for x in xs { continue; }")
+        self.reports_code("E0115", "Thread.start(() => {});")
+
+
+if __name__ == "__main__":
+    unittest.main()

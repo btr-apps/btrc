@@ -178,9 +178,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     closes, parameters = feature.closes or closes, children(language, node)
     is_effect_wrap = (bool(feature.order) and feature.parameters[feature.order[-1]].kind == feature.kind
                       and any(p.kind in language.effect_kinds for p in feature.parameters[:-1]))
-    if is_effect_wrap:
-        eff_label = next((collect_effects(language, c, found.setdefault("effects", []), found.setdefault("forbids", []))
-                          for p, c in parameters[:-1] if p.kind in language.effect_kinds and c[0] == NODE), "")
+    eff_label = (next((collect_effects(language, c, found.setdefault("effects", []), found.setdefault("forbids", []))
+                       for p, c in parameters[:-1] if p.kind in language.effect_kinds and c[0] == NODE), "")
+                 if is_effect_wrap else "")
     for key, vals in (("effects", feature.effects), ("forbids", feature.forbids)):
         if vals and not is_effect_wrap:
             found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
@@ -196,6 +196,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     virt = any(e.has("virtual") for e in feature.parameters)
     if feature.annotation("native") is not None:  # the target's template names the function's parameters
         found["names"] = []
+    if feature.constraint:
+        cons = [(p.takes, c) for p, c in parameters if p.takes in ("TypeName", "OfType")]
+        if len(cons) == 2:
+            t_c, cat_c = (cons[0][1], cons[1][1]) if cons[0][0] == "TypeName" else (cons[1][1], cons[0][1])
+            found.setdefault("constraints", []).append([t_c[2], cat_c[2], t_c[1]])
     if feature.annotation("variant") is not None:
         return variant_interface(language, parameters, found) or found
     for parameter, child in parameters:
@@ -212,8 +217,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                          reference_counted=None if rc is not None and rc.values else (rc is not None),
                          constructed=language.constructed in [each.kind for each in feature.parameters])
             if parameter.kind == "Function":
-                found.update({k: v for k, v in (("virtual", virt and access != "private" and not inlined),
-                                                ("inline", inlined), ("accessor", accessor), ("closes", closes)) if v})
+                is_virt = virt and access != "private" and not inlined and not found.get("constraints")
+                found.update({k: v for k, v in (("virtual", is_virt), ("inline", inlined),
+                                                ("accessor", accessor), ("closes", closes)) if v})
                 closes = False
             if parameter.kind == "TypeName":  # each member says its own access, @inline, @accessor, @weak, @closes
                 access, inlined, accessor, weak, closes = "", False, "", False, False
@@ -260,35 +266,40 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         for each in nodes(child):
             if each[0] == NODE:
                 interface(language, each, found, access, inlined, accessor, weak, closes)
-    if said and feature.kind == language.top and found["name"] is None:
-        found["errors"].append([node[2], f"'{feature.label}' is for a declaration with a name, which other code "
-                                         f"can use"])
-    if feature.annotation("abstract") is not None and "TypeName" not in feature.declares and (
-            found.get("kind") != "TypeName" or not found.get("constructed")):
-        msg = (f"'{feature.label}' is for the declaration of a type" if found.get("kind") != "TypeName"
-               else f"'{feature.label}' can't go on '{found['name']}'")
-        found["errors"].append([node[2], msg])
-    if is_inline and (not found.get("body") or found.get("constructor") or found["name"] is None
-                      or found.get("kind") == "TypeName"):
-        found["errors"].append([node[2], f"'{feature.label}' is for a function or property with a body"])
-    if is_effect_wrap and (not by_itself(language, node) or found.get("kind") == "TypeName"
-                           or (found["name"] is None and not found.get("body"))):
-        found["errors"].append([node[2], f"'{eff_label or feature.label}' is for a function or property"])
-    if feature.contract and (not by_itself(language, node) or not found.get("body") or found.get("kind") == "TypeName"):
-        found["errors"].append([node[2], f"'{feature.label}' is for a function or constructor with a body"])
-    if feature.closes and len(found["errors"]) == before and not (
+    bad_acc = (acc and len(found["errors"]) == before and (
+        found.get("kind") != "Function" or not found["object"] or found.get("constructor")
+        or found["generics"] or found["defaults"] or found["name"] in language.operators
+        or len(found["parameters"]) != (0 if acc == "get" else 1)
+        or (acc == "set" and found.get("result") != language.void_type)))
+    role = "getter with no parameters" if acc == "get" else f"{language.void_type} setter with one parameter".strip()
+    checks = [
+        (said and feature.kind == language.top and found["name"] is None,
+         f"'{feature.label}' is for a declaration with a name, which other code can use"),
+        (feature.annotation("abstract") is not None and "TypeName" not in feature.declares
+         and (found.get("kind") != "TypeName" or not found.get("constructed")),
+         f"'{feature.label}' is for the declaration of a type" if found.get("kind") != "TypeName"
+         else f"'{feature.label}' can't go on '{found['name']}'"),
+        (is_inline and (not found.get("body") or found.get("constructor") or found["name"] is None
+                        or found.get("kind") == "TypeName"),
+         f"'{feature.label}' is for a function or property with a body"),
+        (is_effect_wrap and (not by_itself(language, node) or found.get("kind") == "TypeName"
+                             or (found["name"] is None and not found.get("body"))),
+         f"'{eff_label or feature.label}' is for a function or property"),
+        (feature.contract and (not by_itself(language, node) or not found.get("body")
+                               or found.get("kind") == "TypeName"),
+         f"'{feature.label}' is for a function or constructor with a body"),
+        (feature.constraint and len(found["errors"]) == before and (
+            not by_itself(language, node) or found.get("kind") != "Function" or found.get("constructor")
+            or found.get("overrides") or (not found.get("body") and "names" not in found)),
+         f"'{feature.label}' is for a non-overriding member function"),
+        (feature.closes and len(found["errors"]) == before and not (
             (not by_itself(language, node) and len(found["parameters"]) > before_params)
             or (by_itself(language, node) and found.get("kind") == "Function" and found["object"]
-                and not found.get("constructor") and not accessor)):
-        found["errors"].append([node[2], f"'{feature.label}' is for an object function or parameter"])
-    if acc and len(found["errors"]) == before and (
-            found.get("kind") != "Function" or not found["object"] or found.get("constructor")
-            or found["generics"] or found["defaults"] or found["name"] in language.operators
-            or len(found["parameters"]) != (0 if acc == "get" else 1)
-            or (acc == "set" and found.get("result") != language.void_type)):
-        role = ("getter with no parameters" if acc == "get"
-                else f"{language.void_type + ' ' if language.void_type else ''}setter with one parameter")
-        found["errors"].append([node[2], f"'{feature.label}' is for an object property {role}"])
+                and not found.get("constructor") and not accessor)),
+         f"'{feature.label}' is for an object function or parameter"),
+        (bad_acc, f"'{feature.label}' is for an object property {role}"),
+    ]
+    found["errors"].extend([node[2], msg] for bad, msg in checks if bad)
     return found
 
 
@@ -338,73 +349,6 @@ def mentioned(language: Language) -> list[list[tuple]]:
                     names.add((position, "Member", -1))
         found.append(sorted(names))
     return found
-
-
-def body_prelude(language: Language, node, names: set[str], patterns: set[int]) -> None:
-    """Collects @prelude type names and pattern numbers referenced inside a shorthand's body."""
-    if node is None:
-        return
-    if node[0] == LEAF and node[2] in language.prelude:
-        names.add(language.prelude[node[2]])
-    elif node[0] == MANY:
-        for each in node[1]:
-            body_prelude(language, each, names, patterns)
-    elif node[0] == NODE:
-        patterns.add(node[1])
-        for child in node[4]:
-            body_prelude(language, child, names, patterns)
-
-
-def prelude_uses(language: Language) -> list[tuple[str, ...]]:
-    """For each feature: the @prelude types it requires. For each pattern: the @prelude types and
-    operator member names any of its overloads or their shorthand bodies may use."""
-    known = set(language.prelude.values())
-    required, possible, ops, refs = {}, {}, {}, {}
-    for feature in language.features:
-        specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of),
-                 *(p.subtype for p in feature.parameters if p.subtype)]
-        sig_direct = {name for each in specs if each for name in TYPE_NAME.findall(each) if name in known}
-        feature.sig_prelude = tuple(sorted(sig_direct))
-        direct = set(sig_direct)
-        patterns: set[int] = set()
-        for each in ([feature.tree] if feature.tree is not None else []) + list(feature.trees or ()) + [
-                part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
-            body_prelude(language, each, direct, patterns)
-        setter = language.setters.get(feature.name)
-        direct_ops = ({language.setter_operators[setter.name][0]}
-                      if setter is not None and setter.name in language.setter_operators else set())
-        direct_ops |= {language.pattern_operators[p][0] for p in patterns if p in language.pattern_operators}
-        required[feature.name], possible[feature.name], ops[feature.name], refs[feature.name] = (
-            set(direct), set(direct), direct_ops, patterns)
-    named_feat, changed = {feature.name for feature in language.features if feature.named_argument}, True
-    while changed:
-        changed = False
-        for feature in language.features:
-            for pattern in refs[feature.name]:
-                overloads = language.grammar.patterns[pattern]
-                must = (set() if pattern in language.pattern_operators
-                        else set.intersection(*(required[each.name] for each in overloads)))
-                may = set().union(*(possible[each.name] for each in overloads))
-                op_may = set().union(*(ops[each.name] for each in overloads))
-                if not (must <= required[feature.name] and may <= possible[feature.name]
-                        and op_may <= ops[feature.name]):
-                    required[feature.name] |= must
-                    possible[feature.name] |= may
-                    ops[feature.name] |= op_may
-                    changed = True
-                if feature.name not in named_feat and any(each.name in named_feat for each in overloads):
-                    named_feat.add(feature.name)
-                    changed = True
-    for feature in language.features:
-        feature.prelude = tuple(sorted(required[feature.name]))
-    language.pattern_named = {i for i, overloads in enumerate(language.grammar.patterns)
-                              if any(each.name in named_feat for each in overloads)}
-    language.pattern_members = [
-        tuple(sorted({*(language.pattern_operators[i][:1] if i in language.pattern_operators else ()),
-                      *(op for feature in overloads for op in ops[feature.name])}))
-        for i, overloads in enumerate(language.grammar.patterns)]
-    return [tuple(sorted({name for feature in overloads for name in possible[feature.name]}))
-            for overloads in language.grammar.patterns]
 
 
 def mentions(language: Language, node: list, found: dict[str, set], modules: list[list],

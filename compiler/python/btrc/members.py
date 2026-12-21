@@ -7,7 +7,7 @@ declaration bindings, and @setter redirections on an object's type.
 from __future__ import annotations
 
 from .inference import Core, Inference
-from .loader import TYPE, split
+from .loader import TYPE, a, split
 from .parser import LEAF, MANY, NODE
 from .reader import Feature, Parameter
 from .symbol_table import CheckError, Local, UserType, Word
@@ -99,6 +99,12 @@ class Members(Inference):
             core.converted += ((core.values[core.feature.parameters.index(other)], conversion),)
             core.types[generic] = declaring.name
         if not field:  # a function of a generic class has the class's type parameters
+            for g, cat in member.get("constraints", ()):
+                if g in declaring.arguments and cat not in self.types[declaring.arguments[g]].categories:
+                    got = self.language.spell(declaring.arguments[g])
+                    err = CheckError(word, "E0103", f"'{word.text}' requires {a(cat)}, not {got}")
+                    err.called = True
+                    raise err
             core.types.update(declaring.arguments)
         if field:
             is_static = word.text in (declaring.shape.get("variants") or ())

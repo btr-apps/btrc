@@ -108,6 +108,7 @@ class Feature:
         self.weak = False  # @weak feature (field wrapper or local declaration)
         self.weak_category: str | None = None  # required inner category declared by @weak(category)
         self.closes = False  # @closes wrapper on a method, interface signature, or parameter
+        self.constraint = False  # @constraint wrapper narrowing an enclosing type parameter for one member
         self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
@@ -381,3 +382,88 @@ def unpack(raw: list) -> list:
                     [Parameter(n, k, of, [ann(a) for a in anns]) for n, k, of, anns in r[5]],
                     [ann(a) for a in r[6]], r[7], r[8], r[9])
             for r in raw]
+
+
+PATTERN = re.compile(r'[A-Za-z_]\w*"|@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+')
+LITERAL, ONE, SEVERAL, REPEAT = range(4)
+GROUP = ("[[", "]]")
+
+
+def part_parameters(part: tuple) -> list[int]:
+    """The parameter indices inside one pattern part."""
+    if part[0] == REPEAT:
+        return [each[1] for each in part[1] if each[0] != LITERAL]
+    return [part[1]] if part[0] != LITERAL else []
+
+
+def part_literals(parts: list[tuple]) -> list[str]:
+    """Every literal keyword or symbol in a feature's pattern, including separators and repeating groups."""
+    found = []
+    for part in parts:
+        found += [each[1] for each in part[1] if each[0] == LITERAL] if part[0] == REPEAT else []
+        if part[0] != ONE and part[-1] is not None:
+            found.append(part[-1])
+    return found
+
+
+def parse_pattern(feature: Feature, syntax, names: list[str], where: str) -> None:
+    """Breaks a feature's pattern string into literals, parameters, optional groups and repeats."""
+    parts, opened = feature.parts, None
+    words, position = PATTERN.findall(syntax.text() if syntax else ""), 0
+    while position < len(words):
+        word = words[position]
+        if word in GROUP:
+            if (word == GROUP[0]) != (opened is None) or opened == len(parts):
+                raise LanguageError(f"{where}: `[[` and `]]` go around a part of the pattern that a program "
+                                    f"can leave out, and not inside one another")
+            if opened is None:
+                opened = len(parts)
+            elif position + 1 < len(words) and words[position + 1] == "...":
+                parts[opened:], opened, position = [repeat_group(parts[opened:], None, where)], None, position + 2
+                continue
+            elif (position + 2 < len(words) and words[position + 2] == "..."
+                  and words[position + 1] not in GROUP and words[position + 1] not in names):
+                parts[opened:] = [repeat_group(parts[opened:], words[position + 1], where)]
+                opened, position = None, position + 3
+                continue
+            else:
+                feature.groups.append((opened, len(parts)))
+                opened = None
+        elif word != "...":
+            parts.append((ONE, names.index(word)) if word in names else (LITERAL, word))
+        elif parts and parts[-1][0] == ONE:
+            parts[-1] = (SEVERAL, parts[-1][1], None)
+        elif len(parts) > 1 and parts[-1][0] == LITERAL and parts[-2][0] == ONE:
+            parts[-2:] = [(SEVERAL, parts[-2][1], parts[-1][1])]
+        else:
+            raise LanguageError(f"{where}: `...` follows a parameter, or a parameter and its separator")
+        position += 1
+    if opened is not None:
+        raise LanguageError(f"{where}: `[[` has no `]]`")
+    feature.order = [index for part in feature.parts for index in part_parameters(part)]
+    feature.repeats = {index for pos, part in enumerate(parts) for index in part_parameters(part)
+                       if part[0] in (SEVERAL, REPEAT) or feature.optional(pos)}
+    for parameter in (feature.parameters[index] for index in feature.repeats):
+        if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Name", "Character"):
+            raise LanguageError(f"{where}: '{parameter.name}' is one name, so its pattern has it once and not "
+                                f"in a part that a program can leave out")
+    for index, parameter in enumerate(feature.parameters):
+        before = [each.takes for each in feature.parameters[:index] if not each.has("declares")]
+        if parameter.takes in ("Arguments", "TypeArguments") and (
+                index not in feature.repeats or "Function" not in before):
+            raise LanguageError(f"{where}: `{parameter.takes}` repeats, as `{parameter.name}, ...` does, and comes "
+                                f"after the `Function` parameter that names the function they are for")
+    literals = [part[1] for index, part in enumerate(parts) if part[0] == LITERAL and not feature.optional(index)]
+    leading = []  # the words the pattern starts with, and the dots between them, as in `Console.print`
+    for part in feature.parts:
+        if part[0] != LITERAL or not (part[1] == "." or part[1][0].isalpha()):
+            break
+        leading.append(part[1])
+    feature.label = "".join(leading) or (literals[0] if literals else feature.name)
+
+
+def repeat_group(inner: list[tuple], separator: str | None, where: str) -> tuple:
+    """Validates a repeating `[[...]]` group of literals and parameters."""
+    if not any(each[0] == ONE for each in inner) or any(each[0] not in (LITERAL, ONE) for each in inner):
+        raise LanguageError(f"{where}: a repeating `[[...]]` group holds parameters and literals")
+    return REPEAT, tuple(inner), separator

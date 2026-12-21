@@ -144,6 +144,55 @@ core closesSignature;
 @emit("{parameter}")
 core closesParameter;
 
+// Concurrency types, core templates, and C11 atomic / pthread helpers.
+@emit("_Atomic({T})")
+@include("stdatomic.h")
+type AtomicCell;
+
+@emit("btrc__thread__", types = "typedef struct btrc__thread__ btrc__thread__;")
+type ThreadSlot;
+
+@emit("{member}", helpers = "{member.direct}")
+core constrainedMember;
+
+@emit("")
+core sendEffect;
+
+@emit("btrc__mo__",
+	helpers = "static inline memory_order btrc__mo__(int32_t ord__) {{\n\tswitch (ord__) {{\n\tcase 0: return memory_order_relaxed;\n\tcase 1: return memory_order_acquire;\n\tcase 2: return memory_order_release;\n\tcase 3: return memory_order_acq_rel;\n\tdefault: return memory_order_seq_cst;\n\t}}\n}}")
+@include("stdatomic.h", "stdint.h")
+helper mo;
+
+@emit("btrc__mo_load__",
+	helpers = "static inline memory_order btrc__mo_load__(int32_t ord__) {{\n\tswitch (ord__) {{\n\tcase 0: return memory_order_relaxed;\n\tcase 1: case 3: return memory_order_acquire;\n\tdefault: return memory_order_seq_cst;\n\t}}\n}}")
+@include("stdatomic.h", "stdint.h")
+helper moLoad;
+
+@emit("btrc__mo_store__",
+	helpers = "static inline memory_order btrc__mo_store__(int32_t ord__) {{\n\tswitch (ord__) {{\n\tcase 0: return memory_order_relaxed;\n\tcase 2: case 3: return memory_order_release;\n\tdefault: return memory_order_seq_cst;\n\t}}\n}}")
+@include("stdatomic.h", "stdint.h")
+helper moStore;
+
+@emit("btrc__mo_fail__",
+	helpers = "static inline memory_order btrc__mo_fail__(int32_t ord__) {{\n\tswitch (ord__) {{\n\tcase 0: case 2: return memory_order_relaxed;\n\tcase 1: case 3: return memory_order_acquire;\n\tdefault: return memory_order_seq_cst;\n\t}}\n}}")
+@include("stdatomic.h", "stdint.h")
+helper moFail;
+
+@emit("struct btrc__thread__",
+	layouts = "struct btrc__void_fn__ {{\n\t{helper.object} object__;\n\tvoid (*invoke__)(void *);\n}};\nstruct btrc__thread__ {{\n\tpthread_t tid__;\n\tstruct btrc__void_fn__ *entry__;\n\tvoid *err__;\n}};")
+@include("pthread.h")
+helper threadState;
+
+@emit("btrc__thread_start__",
+	helpers = "static void *btrc__thread_run__(void *raw__) {{\n\t{helper.threadState} *th__ = raw__;\n\tth__->entry__->invoke__(th__->entry__);\n\tth__->err__ = {helper.error};\n\t{helper.error} = NULL;\n\tbtrc__report__ = NULL;\n\t{helper.release}(th__->entry__);\n\tth__->entry__ = NULL;\n\treturn NULL;\n}}\nstatic inline {helper.threadState} *btrc__thread_start__(void *entry__) {{\n\t{helper.threadState} *th__ = calloc(1, sizeof({helper.threadState}));\n\tif (th__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tth__->entry__ = (struct btrc__void_fn__ *){helper.retain}(entry__);\n\tif (pthread_create(&th__->tid__, NULL, btrc__thread_run__, th__) != 0) {{\n\t\t{helper.release}(th__->entry__);\n\t\tfree(th__);\n\t\treturn NULL;\n\t}}\n\treturn th__;\n}}")
+@include("pthread.h", "stddef.h", "stdlib.h")
+helper threadStart;
+
+@emit("btrc__thread_join__",
+	helpers = "static inline void *btrc__thread_join__({helper.threadState} *th__) {{\n\t(void)pthread_join(th__->tid__, NULL);\n\tvoid *err__ = th__->err__;\n\tfree(th__);\n\treturn err__;\n}}")
+@include("pthread.h", "stdlib.h")
+helper threadJoin;
+
 // Runtime functions supplied by C under `@native`.
 @emit("btrc__allocate__({count}, sizeof({T}))",
 	helpers = "static inline void *btrc__allocate__(int64_t slots__, size_t size__) {{\n\tif (slots__ < 0 || (uint64_t)slots__ > SIZE_MAX) {{\n\t\treturn NULL;\n\t}}\n\tsize_t count__ = slots__ > 0 ? (size_t)slots__ : 1;\n\tif (size__ > 0 && count__ > SIZE_MAX / size__) {{\n\t\treturn NULL;\n\t}}\n\treturn calloc(count__, size__);\n}}")
@@ -188,3 +237,24 @@ native Library.Core.Memory.Memory.formatNumber;
 native Library.Core.Memory.Memory.formatNumber;
 @emit("{helper.gcDecl}()")
 native Library.Core.Memory.Memory.collectCycles;
+@emit("atomic_load_explicit({cell}, {helper.moLoad}({order}))")
+@include("stdatomic.h")
+native Library.Core.Memory.Memory.atomicLoad;
+@emit("atomic_store_explicit({cell}, {value}, {helper.moStore}({order}))")
+@include("stdatomic.h")
+native Library.Core.Memory.Memory.atomicStore;
+@emit("btrc__cas__{T}__({cell}, {expected}, {desired}, {order})",
+	helpers = "static inline bool btrc__cas__{T}__(_Atomic({T}) *cell__, {T} expected__, {T} desired__, int32_t ord__) {{\n\treturn atomic_compare_exchange_strong_explicit(cell__, &expected__, desired__, {helper.mo}(ord__), {helper.moFail}(ord__));\n}}")
+@include("stdatomic.h", "stdbool.h", "stdint.h")
+native Library.Core.Memory.Memory.atomicCompareExchange;
+@emit("atomic_fetch_add_explicit({cell}, {delta}, {helper.mo}({order}))")
+@include("stdatomic.h")
+native Library.Core.Memory.Memory.atomicFetchAdd;
+@emit("{helper.threadStart}({entry})")
+native Library.Core.Thread.Thread.start;
+@emit("{helper.threadJoin}({handle})")
+native Library.Core.Thread.Thread.join;
+@emit("btrc__cpu_count__()",
+	helpers = "static inline int64_t btrc__cpu_count__(void) {{\n\tlong n__ = sysconf(_SC_NPROCESSORS_ONLN);\n\treturn n__ > 0 ? (int64_t)n__ : 1;\n}}")
+@include("stdint.h", "unistd.h")
+native Library.Core.Thread.Thread.cpuCount;

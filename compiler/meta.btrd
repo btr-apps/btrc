@@ -538,15 +538,16 @@ annotation unless;
 @on(value, Variable)
 annotation result;
 
-/// Effect tag(s) produced by a core feature, or carried by a declaration/member/signature wrapper.
-/// When a wrapper takes code parameters whose features also carry @effect, each child's label
-/// specializes that effect family as `family:label` (for example `blocks:io`).
-@on(feature) @takes(1, any)
+/// Effect tag(s) produced by a core feature, carried by a declaration/member/signature wrapper,
+/// or attached to a `@generated(cell)` parameter for mutable-capture tracking. When a wrapper
+/// takes code parameters whose features also carry @effect, each child's label specializes that
+/// effect family as `family:label` (for example `blocks:io`).
+@on(feature, value) @takes(1, any)
 annotation effect;
 
-/// Effect families that a declaration, member or signature carrying this feature must not produce
+/// Effect families that a declaration, member, signature, or closure parameter must not produce
 /// or transitively reach (for example `@forbids(throws)` or `@forbids(throws, allocates, blocks)`).
-@on(feature) @takes(1, any)
+@on(feature, value) @takes(1, any)
 annotation forbids;
 
 /// Structured unwind and cleanup handler for the named effect: `guarded` is the body being
@@ -583,6 +584,11 @@ annotation weak;
 /// marks a parameter as taking over the caller's resource obligation.
 @on(feature)
 annotation closes;
+
+/// Marks a member wrapper that constrains an enclosing generic type's type parameter to a
+/// category for that member (such as `@when(T : integer) member`).
+@on(feature)
+annotation constraint;
 
 /// The number is written after a minus sign, so it is its negative that must fit in the type.
 @on(Number)
