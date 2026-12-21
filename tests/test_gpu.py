@@ -14,6 +14,7 @@ import glob
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -262,8 +263,8 @@ def verify_metal_live(path: str, expect_fns: tuple[str, ...] = ()) -> None:
 
 
 def verify_cuda_syntax(path: str) -> None:
-    cc = find_oracle("/nix/store/*clang*/bin/clang++") or "/usr/bin/clang++"
-    if not os.path.isfile(cc):
+    cc = shutil.which("clang++") or shutil.which("cc")
+    if not cc:
         return
     with tempfile.TemporaryDirectory(prefix="btrc-cuda-inc-") as inc:
         (Path(inc) / "cuda_fp16.h").write_text(CUDA_STUB_HEADER)

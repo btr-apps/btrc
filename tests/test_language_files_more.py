@@ -336,10 +336,10 @@ class LanguageFilesMore(Case):
             **base, "module": "Demo.Math", "tree": decl["tree"], "own": own, "owner": None,
             "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
         self.assertEqual(checked["diagnostics"], [])
-        loaded = jobs.language(base)
-        self.assertEqual(loaded.target.extension, "ir")
+        target = jobs.target_of(base)
+        self.assertEqual(target.extension, "ir")
         sections = {section: [entry] for section, entry in checked["forward"]["sections"].items()}
-        text = loaded.target.module("Demo.Math", [], sections, [checked["definition"]])
+        text = target.module("Demo.Math", [], sections, [checked["definition"]])
         self.assertIn("declare Demo_Math_scale(x: int32, y: int32) -> int32", text)
         self.assertIn("fn Demo_Math_scale(x: int32, y: int32) -> int32 {\n"
                       "\tret ((let a = x + 1; a + a) + y) * 3\n}", text)
