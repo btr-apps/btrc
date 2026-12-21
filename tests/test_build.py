@@ -427,6 +427,29 @@ class Parallel(unittest.TestCase):
         serial.edit("Defs.btrc", "public const i64 CODE = 10;", "public const i64 CODE = 20;")
         self.assertEqual(serial.build().diagnostics, ["Program.btrc:14:5: error E0135: duplicate value 20"])
 
+    def test_scaling_pass_early_cutoff_and_lazy_worker_determinism(self):
+        # Editing an unrelated public function's signature in an imported module must not re-check
+        # callers of another function in that module, and lazy worker templates must emit identical C.
+        ws = Workspace(self)
+        ws.write("Lib.btrc", (
+            "public i64 alpha(i64 x) { return x + 1; }\n"
+            "public i64 beta(i64 x) { return x + 2; }\n"
+        ))
+        ws.main("Console.print(alpha(5));", before="import Hello.Lib;\n\n")
+        self.assertEqual(ws.build().diagnostics, [])
+        # Changing beta's signature (i64 -> i32) must NOT re-check Program.main (which only calls alpha).
+        ws.edit("Lib.btrc", "public i64 beta(i64 x) { return x + 2; }", "public i32 beta(i32 x) { return x + 2; }")
+        r = ws.build()
+        self.assertEqual(r.diagnostics, [])
+        self.assertNotIn("check Hello.Program.main", r.ran())
+        # Adding a second unrelated public function must NOT re-check Program.main either.
+        ws.edit("Lib.btrc", "public i32 beta(i32 x) { return x + 2; }",
+                "public i32 beta(i32 x) { return x + 2; }\npublic i64 gamma(i64 x) { return x + 3; }")
+        r2 = ws.build()
+        self.assertEqual(r2.diagnostics, [])
+        self.assertNotIn("check Hello.Program.main", r2.ran())
+        self.assertEqual(ws.output(r2), ["6"])
+
 
 if __name__ == "__main__":
     unittest.main()

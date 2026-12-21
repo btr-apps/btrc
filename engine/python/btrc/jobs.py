@@ -20,31 +20,54 @@ from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
 from .store import key
 from .types import Checker
 
-_languages: dict[tuple[str, str], loader.Language] = {}
+_languages: dict[tuple[str, str, str], loader.Language] = {}
+
+
+def _write_cache(cache: Path, data: bytes) -> None:
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache.parent / f".{cache.name}.{os.getpid()}.{threading.get_ident()}"
+    tmp.write_bytes(data)
+    os.replace(tmp, cache)
 
 
 def language(job: dict) -> loader.Language:
     """The language, with everything that is built from it once: its grammar, its shorthands'
     parsed bodies and its target. Loaded once per interpreter, using cached parsed btrd tables
-    when the store has them."""
-    raw_id = job.get("raw", job["identity"])
-    known = job["language"], raw_id
+    for the requested target when the store has them."""
+    raw_id, req = job.get("raw", job["identity"]), job.get("target", "")
+    known = job["language"], raw_id, req
+    store_dir = Path(job["store"]) / "lang" if job.get("store") and raw_id else None
+    if known in _languages:
+        loaded = _languages[known]
+        if store_dir is not None and loaded._packed and loaded._cache_target:
+            cache = store_dir / f"{raw_id}-{loaded._cache_target}"
+            if not cache.exists():
+                _write_cache(cache, loaded._packed)
+        return loaded
     if known not in _languages:
         directory = Path(job["language"])
-        cache = Path(job["store"]) / "lang" / raw_id if job.get("store") and raw_id else None
+        chosen, selected = req, None
+        cache = store_dir / f"{raw_id}-{req}" if store_dir is not None and req else None
         cached, packed = None, None
+        if cache is None or not cache.exists():
+            picked = meta.select_btrd_files(directory, req)
+            if picked is not None:
+                chosen, selected = picked
+                cache = store_dir / f"{raw_id}-{chosen}" if store_dir is not None else None
         if cache is not None and cache.exists():
             try:
-                meta_raw, files_raw = marshal.loads(cache.read_bytes())
+                packed = cache.read_bytes()
+                meta_raw, files_raw = marshal.loads(packed)
                 cached = (meta.Meta(reader.unpack(meta_raw)), [(rel, reader.unpack(r)) for rel, r in files_raw])
             except (OSError, EOFError, ValueError, TypeError, IndexError):
-                cached = None
+                cached, packed = None, None
         if cached is not None:
             loaded = loader.load(directory, cached[0], cached[1])
         else:
             meta_decls = reader.read(meta.META, meta.META.name)
-            files = [(rel, reader.read(p, rel)) for p in sorted(directory.rglob("*.btrd"))
-                     if (rel := str(p.relative_to(directory))) != meta.META.name]
+            scan = selected if selected is not None else [
+                p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != meta.META.name]
+            files = [(rel := str(p.relative_to(directory)), reader.read(p, rel)) for p in scan]
             if cache is not None:
                 packed = marshal.dumps((reader.pack(meta_decls), [(rel, reader.pack(d)) for rel, d in files]))
             loaded = loader.load(directory, meta.Meta(meta_decls), files)
@@ -62,20 +85,44 @@ def language(job: dict) -> loader.Language:
         loaded.mentioned = declarations.mentioned(loaded)
         bind_overloads(loaded)
         loaded.pattern_prelude = prelude_uses(loaded)
-        if packed is not None and cache is not None:
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            tmp = cache.parent / f".{cache.name}.{os.getpid()}.{threading.get_ident()}"
-            tmp.write_bytes(packed)
-            os.replace(tmp, cache)
+        loaded.pattern_heads = overload_heads(loaded)
+        loaded.lambda_tags = tuple(f"[{NODE},{p}," for p, ov in enumerate(loaded.grammar.patterns)
+                                   if any(f.callable in ("expression", "statements") for f in ov))
+        loaded._packed, loaded._cache_target = packed, chosen
+        if packed is not None and cache is not None and not cache.exists():
+            _write_cache(cache, packed)
         _languages[known] = loaded
+        if chosen and chosen != req:
+            _languages[job["language"], raw_id, chosen] = loaded
     return _languages[known]
 
 
-def target_of(job: dict) -> templates.Target:
+def overload_heads(loaded: loader.Language) -> list[tuple]:
+    """Per-pattern generic-head guards for sound overload pre-filtering on concrete argument types."""
+    excluded = ({loader.split(f.result)[0] for f in loaded.implicit}
+                | {loader.split(f.parameters[0].kind)[0] for f in loaded.narrowed}
+                | {loader.split(f.result)[0] for f in loaded.features if f.callable})
+    open_coercion = any(f.result in f.generics and not (f.annotation("coercion").words() & {"lossless", "subtype"})
+                        for f in loaded.implicit)
+    out = []
+    for overloads, orders in zip(loaded.grammar.patterns, loaded.grammar.orders):
+        if open_coercion or len(overloads) <= 2:
+            out.append(())
+            continue
+        guards = tuple(tuple(
+            (pos, head + "<", loaded.generic[head].categories) for pos, idx in enumerate(order[0])
+            if idx is not None and feat.parameters[idx].takes == "value"
+            and (head := loader.split(feat.parameters[idx].kind)[0]) in loaded.generic and head not in excluded)
+            for feat, order in zip(overloads, orders))
+        out.append(guards if any(guards) else ())
+    return out
+
+
+def target_of(job: dict, lazy: bool = False, identifiers: list[str] | None = None) -> templates.Target:
     """Returns the compiled target requested by `job`, caching each target once per language."""
     loaded, name = language(job), job.get("target", "")
     if name not in loaded.compiled_targets:
-        compiled = templates.load(loaded, name)
+        compiled = templates.load(loaded, name, lazy, set(identifiers) if identifiers is not None else None)
         loaded.compiled_targets[name] = loaded.compiled_targets.setdefault(compiled.name, compiled)
     return loaded.compiled_targets[name]
 
@@ -131,6 +178,7 @@ def bind_overloads(language: loader.Language) -> None:
                 raise reader.LanguageError(f"{feature.where}: '{feature.name}': @overload names unknown pattern or "
                                            f"@assignTarget '{target}'")
         feature.arities = frozenset(arities)
+    language.op_feats = frozenset(f.name for p in language.pattern_operators for f in language.grammar.patterns[p])
 
 
 def body_prelude(language: loader.Language, node, names: set[str], patterns: set[int]) -> None:
@@ -377,6 +425,9 @@ def check(job: dict) -> bytes:
     if target.unwritable.search(job["tree"]) and (bad := check_names(loaded, tree, target)):
         return encode({"diagnostics": bad})
     checker = Checker(loaded, symbol_table.SymbolTable(loaded, job), target)
+    if not any(tag in job["tree"] for tag in loaded.lambda_tags):
+        checker.has_lambdas = False
+        checker.closure_mutated_tokens = frozenset()
     own = job["own"]
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
     writer = code_generator.Writer(target, checker.types, enclosing)

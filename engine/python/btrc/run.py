@@ -85,11 +85,12 @@ class Run:
             self.start()
             try:
                 value = self.engine.run(("build",))
+                pool.begin_stop()
+                steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
+                self.save(value, steps)
             finally:
                 pool.stop()
                 in_workers = pool.in_workers
-            steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
-            self.save(value, steps)
             diagnostics, executable, outputs = value["diagnostics"], value["executable"], value.get("outputs", ())
         except RuntimeError as error:
             code = error.code if isinstance(error, self.failures) else "E0900"

@@ -81,16 +81,17 @@ class Core:
             if wanted not in self.types:
                 return False, wanted
             wanted = self.types[wanted]
-        if wanted in self.generics:
-            if wanted not in self.types:
-                return False, wanted
-            wanted = self.types[wanted]
-        elif wanted is not None and ("<" in wanted or "!" in wanted):  # a generic or qualified type
+            if wanted in self.generics:
+                if wanted not in self.types:
+                    return False, wanted
+                wanted = self.types[wanted]
+        if wanted is not None and ("<" in wanted or "!" in wanted):  # a generic or qualified type
             if self.packs:
                 wanted = self.expand_packs(wanted)
-            for _ in range(2):
-                wanted = TYPE_NAME.sub(lambda name: self.types.get(name.group(), name.group()), wanted)
-            return not self.unbound(wanted), self.feature.language.flat(wanted)
+            if self.types:
+                wanted = TYPE_NAME.sub(lambda n: self.types.get(n.group(), n.group()),
+                                       TYPE_NAME.sub(lambda n: self.types.get(n.group(), n.group()), wanted))
+            return not (self.generics and self.unbound(wanted)), self.feature.language.flat(wanted)
         return True, wanted
 
     def expand_packs(self, type: str) -> str:

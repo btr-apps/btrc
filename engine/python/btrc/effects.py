@@ -140,7 +140,7 @@ def summarize(checker, declaration: Core) -> dict:
     defaults: dict[tuple[str, int, int], dict] = {}
     inners: list[list] = []
     effect_kinds, op_cats = checker.language.effect_kinds, set(checker.language.operator_categories.values())
-    op_feats = {f.name for p in checker.language.pattern_operators for f in checker.language.grammar.patterns[p]}
+    op_feats = checker.language.op_feats
     cell_effs = checker.language.cell.effects if checker.language.cell is not None else ()
     box_effs = tuple(sorted(checker.language.box_effects))
     weak_effs = checker.language.weak_effects

@@ -36,60 +36,14 @@ import os
 from . import interface as decls, jobs, loader, ownership, reader
 from .build import ENGINE
 from .lexer import NAMED, lex, location
-from .loader import TYPE_NAME, split
+from .loader import split
 from .queries import Untracked
 from .run import BuildError, Run
 from .scheduler import Job
 from .store import key
+from .symbol_table import full, members, named, qualified, usable
 
 DECLARED = "package.btrd"  # the file that names a package
-
-
-def full(visible: dict, written: str, generic: dict | None = None) -> str:
-    """A type as a module writes it, with every name in it qualified, and each of `generic` in its
-    other spelling."""
-    if generic and written in generic:
-        return generic[written]
-    if written in visible:
-        return f"{visible[written][1]}.{written}"
-    if written is None or ("<" not in written and "!" not in written):
-        return written
-    return TYPE_NAME.sub(lambda name: full(visible, name.group(), generic), written)
-
-
-def qualified(module: str, visible: dict, signature: dict, named: bool = False) -> dict:
-    """A function's signature with every type name qualified. Its type parameters are written
-    `$T`, which can't be the name of a type in a program."""
-    generic = {name: f"${name}" for name, _ in signature["generics"]}
-    out = {**signature, "module": module, "result": full(visible, signature["result"], generic),
-           "parameters": [full(visible, each, generic) for each in signature["parameters"]],
-           "generics": {generic[name]: category for name, category in signature["generics"]}}
-    if "constraints" in signature:
-        out["constraints"] = [[generic.get(n, f"${n}"), cat] for n, cat in signature["constraints"]]
-    if not named:
-        out.pop("labels", None)
-    return out
-
-
-def usable(table: dict, path: str, other: str, declared: dict) -> bool:
-    """Whether a module can use what another module declares: every package can use it, or the two
-    modules are in one package."""
-    return declared["access"] == "public" or table["owner"][other] == table["owner"][path]
-
-
-def named(types: list) -> set[str]:
-    """Every type that some types name: each one's own name, and those of its type arguments."""
-    return {name for each in types if each for name in TYPE_NAME.findall(each)}
-
-
-def members(shape: dict) -> set[str]:
-    """The types that a type's members name, and the types that it inherits from."""
-    found = [shape["extends"], *shape["implements"], *(field[0] for field in shape["fields"].values()),
-             *shape.get("private_rc", ())]
-    for overloads in [shape["constructors"], *shape["functions"].values()]:
-        for each in overloads:
-            found += [*each["parameters"], each["result"]]
-    return named(found)
 
 
 class Stages(Run):
@@ -99,6 +53,7 @@ class Stages(Run):
         self.trees: dict[str, dict[tuple[str, int], str]] = {}
         self.language = jobs.language(self.base)
         self.target = jobs.target_of(self.base)
+        self.base["target"] = self.target.name
         self.flags, self.probe = self.target.flags, self.target.probe
         self.suffix = f".{self.language.name}"  # a language's source files have its name as their extension
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
@@ -106,7 +61,7 @@ class Stages(Run):
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in entries)
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
-                f"import btrc.jobs\nbtrc.jobs.target_of({self.base!r})")
+                f"import btrc.jobs\nbtrc.jobs.target_of({self.base!r}, True, {sorted(self.target.identifiers)!r})")
 
     def packages(self, root: str, found: list[str]) -> list[str]:
         """Adds the folders of the packages that a package depends on, and of those that they
@@ -126,8 +81,11 @@ class Stages(Run):
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
-                "names": self.names, "types": self.types, "variables": self.variables, "const value": self.const_value,
-                "shape": self.shape, "private members": self.private_members, "has private": self.has_private,
+                "exported types": self.exported_types, "module variables": self.module_variables,
+                "function signature": self.function_signature, "type raw": self.type_raw,
+                "has generics": self.has_generics, "names": self.names, "types": self.types,
+                "variables": self.variables, "const value": self.const_value, "shape": self.shape,
+                "private members": self.private_members, "has private": self.has_private,
                 "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
 
     # Files
@@ -257,16 +215,37 @@ class Stages(Run):
                 types[owner]["functions"].setdefault(interface["name"], []).append(signature)
         return {"functions": functions, "types": types, "variables": variables}
 
+    def exported_types(self, path: str):
+        [sig] = yield [("signatures", path)]
+        return {word: {"access": t["access"]} for word, t in sig["types"].items()}
+
+    def module_variables(self, path: str):
+        [sig] = yield [("signatures", path)]
+        return sig["variables"]
+
+    def function_signature(self, path: str, name: str):
+        [sig] = yield [("signatures", path)]
+        return sig["functions"].get(name, [])
+
+    def type_raw(self, path: str, word: str):
+        [sig] = yield [("signatures", path)]
+        return [sig["types"].get(word), sig["functions"].get(word, [])]
+
+    def has_generics(self, path: str):
+        [sig] = yield [("signatures", path)]
+        return (any(f["generics"] for fns in sig["functions"].values() for f in fns)
+                or any(t["generics"] or any(f["generics"] for fns in t["functions"].values() for f in fns)
+                       for t in sig["types"].values()))
+
     def names(self, path: str, name: str, named: bool = False):
         """The functions a name refers to in a module: the module's own functions of that name, or
         else the ones of the modules it imports, each with its package: the check says which of
         them the module can use. An empty answer is a value too, so declaring the name later
         reruns whatever asked for it."""
-        scope, table, own = yield [("scope", path), ("table",), ("signatures", path)]
-        visible = [] if name in own["functions"] else scope["visible"]
-        others = yield [("signatures", other) for other in visible]
-        found = [(other, each) for other, signatures in zip([path, *visible], [own, *others])
-                 for each in signatures["functions"].get(name, [])]
+        scope, table, own = yield [("scope", path), ("table",), ("function signature", path, name)]
+        visible = [] if own else scope["visible"]
+        others = yield [("function signature", other, name) for other in visible]
+        found = [(other, each) for other, fns in zip([path, *visible], [own, *others]) for each in fns]
         prelude = table["implicit"][table["owner"][path]]  # what a module imports by name comes before a prelude's
         found = [each for each in found if each[0] not in prelude] or found
         seen = yield [("types", other) for other, _ in found]
@@ -276,11 +255,11 @@ class Stages(Run):
     def types(self, path: str):
         """The types a module can name, each as [the file that declares it, its module]: its own,
         and the ones that the modules it imports export."""
-        scope, table, own = yield [("scope", path), ("table",), ("signatures", path)]
-        others = yield [("signatures", other) for other in scope["visible"]]
+        scope, table, own = yield [("scope", path), ("table",), ("exported types", path)]
+        others = yield [("exported types", other) for other in scope["visible"]]
         found = {}
-        for other, signatures in zip([*scope["visible"], path], [*others, own]):
-            for word, type in signatures["types"].items():
+        for other, declared in zip([*scope["visible"], path], [*others, own]):
+            for word, type in declared.items():
                 if usable(table, path, other, type):
                     found[word] = [other, table["modules"][other]]
         return found
@@ -288,12 +267,13 @@ class Stages(Run):
     def variables(self, path: str):
         """The variables of modules that a module can name, each with its module and its type: its
         own, and the ones that the modules it imports export."""
-        scope, table, own = yield [("scope", path), ("table",), ("signatures", path)]
+        scope, table, own = yield [("scope", path), ("table",), ("module variables", path)]
         files = [*scope["visible"], path]
-        answers = yield [*(("signatures", other) for other in scope["visible"]), *(("types", other) for other in files)]
+        answers = yield [*(("module variables", other) for other in scope["visible"]),
+                         *(("types", other) for other in files)]
         found = {}
-        for other, signatures, visible in zip(files, [*answers[:len(files) - 1], own], answers[len(files) - 1:]):
-            for word, variable in signatures["variables"].items():
+        for other, mod_vars, visible in zip(files, [*answers[:len(files) - 1], own], answers[len(files) - 1:]):
+            for word, variable in mod_vars.items():
                 if usable(table, path, other, variable):
                     found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
         return found
@@ -317,8 +297,7 @@ class Stages(Run):
 
     def private_members(self, path: str, word: str):
         """Names of private fields and methods declared on one type, for E0115/E0127 diagnostics."""
-        [own] = yield [("signatures", path)]
-        type = own["types"].get(word)
+        [[type, _]] = yield [("type raw", path, word)]
         if not type:
             return []
         return sorted({n for n, _, a, *_ in type["fields"] if a == "private" and "." not in n}
@@ -333,27 +312,30 @@ class Stages(Run):
         """One type's fields and member functions, with every type they name qualified. A generic
         type's type parameters are written `$T`, as a generic function's are. When `own` is False,
         private members are omitted so private edits don't invalidate other types or modules."""
-        sig, visible, module, table = yield [("signatures", path), ("types", path), ("module", path), ("table",)]
-        type, package = sig["types"].get(word), table["packages"][table["owner"][path]]
-        generic = {name: f"${name}" for name, _ in type["generics"]} if type else {}
-        priv_rc = (ownership.private_rc(self.language, type, lambda w: full(visible, w, generic))
-                   if type and not own else [])
-        return type and {"module": module, "package": package, "word": word, "access": type["access"],
-                         **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
-                         **{name: type[name] for name in ("underlying", "variants", "spare", "traced") if name in type},
-                         **({"private_rc": priv_rc} if priv_rc else {}),
-                         **({"native": True} if table["native"][table["owner"][path]] else {}),
-                         "extends": full(visible, type["extends"], generic),
-                         "implements": [full(visible, each, generic) for each in type["implements"]],
-                         "constructors": [{**qualified(module, visible, each, named), "package": package}
-                                          for each in sig["functions"].get(word, [])],
-                         "generics": {generic[name]: category for name, category in type["generics"]},
-                         "fields": {name: [full(visible, written, generic), access, uninitialized, weak]
-                                    for name, written, access, uninitialized, weak in type["fields"]
-                                    if own or access != "private"},
-                         "functions": {name: vis for name, signatures in type["functions"].items()
-                                       if (vis := [qualified(module, visible, each, named) for each in signatures
-                                                   if own or each["access"] != "private"])}}
+        (type, ctors), visible, module, table = yield [("type raw", path, word), ("types", path),
+                                                       ("module", path), ("table",)]
+        if not type:
+            return None
+        package = table["packages"][table["owner"][path]]
+        generic = {name: f"${name}" for name, _ in type["generics"]}
+        priv_rc = ownership.private_rc(self.language, type, lambda w: full(visible, w, generic)) if not own else []
+        made = {"module": module, "package": package, "word": word, "access": type["access"],
+                **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
+                **{name: type[name] for name in ("underlying", "variants", "spare", "traced") if name in type},
+                **({"private_rc": priv_rc} if priv_rc else {}),
+                **({"native": True} if table["native"][table["owner"][path]] else {}),
+                "extends": full(visible, type["extends"], generic),
+                "implements": [full(visible, each, generic) for each in type["implements"]],
+                "constructors": [{**qualified(module, visible, each, named), "package": package} for each in ctors],
+                "generics": {generic[name]: category for name, category in type["generics"]},
+                "fields": {name: [full(visible, written, generic), access, uninitialized, weak]
+                           for name, written, access, uninitialized, weak in type["fields"]
+                           if own or access != "private"},
+                "functions": {name: vis for name, signatures in type["functions"].items()
+                              if (vis := [qualified(module, visible, each, named) for each in signatures
+                                          if own or each["access"] != "private"])}}
+        made["_d"] = key("shape", made)
+        return made
 
     def mark_private(self, table: dict, shapes: dict, pairs: list[tuple[str, str]]):
         """Populates `shape["private"]` for matching `(type, name)` pairs via per-name queries."""
@@ -447,8 +429,9 @@ class Stages(Run):
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
                    "native": native}
+            shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
-                               declaration["hash"], own, owner, functions, shapes, type_names, variables, native))
+                               declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native))
             result = json.loads(output)
             rest = ([] if retry or not result["diagnostics"] or not member_names
                     else [(e, nm) for e in sorted(shapes) if e != own_type for nm in sorted(member_names)

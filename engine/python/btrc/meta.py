@@ -5,12 +5,15 @@ what the compiler reads.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
-from .reader import Annotation, Declaration, LanguageError, read
+from .reader import COMMENTS, Annotation, Declaration, LanguageError, read
 
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
+TARGET_DECL = re.compile(rb"(?:^|[;}\s])target\s+([A-Za-z_]\w*)\s*;")
+DEFAULT_ANN = re.compile(rb"@default\b")
 
 
 class Meta:
@@ -94,3 +97,75 @@ def type_components(declaration: Declaration) -> int:
         raise LanguageError(f"{declaration.where}: @components on a type takes one positive whole number on a "
                             f"generic type")
     return vals[0]
+
+
+def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[Path]] | None:
+    """Finds the `.btrd` files needed for one target without parsing unselected targets. Returns
+    `(target_name, paths)`, or None when errors/ambiguity require loading every file."""
+    paths = [p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != META.name]
+    targets: dict[str, tuple[Path, Path, bool]] = {}
+    for p in paths:
+        raw = p.read_bytes()
+        if not TARGET_DECL.search(raw):
+            continue
+        clean = COMMENTS.sub(lambda m: b'""' if m.group(1) else b"", raw)
+        found = list(TARGET_DECL.finditer(clean))
+        if len(found) > 1:
+            return None
+        if len(found) == 1:
+            name = found[0].group(1).decode("ascii")
+            if name in targets:
+                return None
+            prev = max(clean.rfind(b";", 0, found[0].start()), clean.rfind(b"}", 0, found[0].start()))
+            is_def = bool(DEFAULT_ANN.search(clean[prev + 1:found[0].start()]))
+            targets[name] = (p, p.relative_to(directory).parent / name, is_def)
+    if not targets:
+        return None
+    if requested:
+        if requested not in targets:
+            return None
+        chosen = requested
+    elif len(targets) == 1:
+        chosen = next(iter(targets))
+    else:
+        defs = [name for name, (*_, is_def) in targets.items() if is_def]
+        if len(defs) != 1:
+            return None
+        chosen = defs[0]
+    skip_files = {tp for n, (tp, _, _) in targets.items() if n != chosen}
+    skip_dirs = {td for n, (_, td, _) in targets.items() if n != chosen}
+    return chosen, [p for p in paths if p not in skip_files and p.relative_to(directory).parent not in skip_dirs]
+
+
+def escape_byte(pattern: str, byte: int, where: str) -> str:
+    """Writes one escaped byte by replacing `{octal}`, `{hex}` or `{decimal}` in `pattern`."""
+    values = {"octal": f"{byte:03o}", "hex": f"{byte:02x}", "decimal": str(byte)}
+
+    def replace(found: re.Match) -> str:
+        if found.group(1) is None:
+            return found.group()[0]
+        if found.group(1) not in values:
+            raise LanguageError(f"{where}: @escape knows `octal`, `hex` and `decimal`, not `{found.group(1)}`")
+        return values[found.group(1)]
+
+    return re.sub(r"\{\{|\}\}|\{(\w+)\}", replace, pattern)
+
+
+def byte_escapes(declaration: Declaration, name: str, cores: dict) -> tuple[str, ...] | None:
+    """How a target writes each of the 256 byte values in a `String` parameter."""
+    escapes = declaration.all("escape")
+    if len(escapes) > 1:
+        raise LanguageError(f"{escapes[1].where}: {name} already has @escape")
+    if not escapes:
+        if any(parameter.takes == "String" for feature in cores.values() for parameter in feature.parameters):
+            raise LanguageError(f"{declaration.where}: {name} needs @escape for `String` parameters")
+        return None
+    texts = escapes[0].texts()
+    if len(texts) != 2:
+        raise LanguageError(f"{escapes[0].where}: @escape takes two strings")
+    try:
+        plain = re.compile(texts[0], re.ASCII)
+    except re.error as error:
+        raise LanguageError(f"{escapes[0].where}: @escape regex: {error}") from None
+    return tuple(chr(byte) if byte < 128 and plain.fullmatch(chr(byte))
+                 else escape_byte(texts[1], byte, escapes[0].where) for byte in range(256))

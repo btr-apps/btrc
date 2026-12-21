@@ -51,6 +51,7 @@ class Checker(Flow):
         self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
         self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         self.has_exhaustive = self.has_handles = False  # fast-path flags for rules.py
+        self.has_lambdas = True  # narrowed to False by jobs.check when tree has no closure nodes
         self.root_tree: list = []  # declaration root tree for closure narrowing soundness
         self.root_exp: Expansion | None = None
         self.inferred_returns: list | None = None  # active return list while inferring a block lambda's return type
@@ -103,9 +104,11 @@ class Checker(Flow):
             over = [(f, o) for f, o, m in zip(overloads, orders, missing) if m is None]
         else:
             over = list(zip(overloads, orders))
-        for feature, order in over:
-            tried += self.fit(feature, order, given, word, called)
-        fits = [core for core in tried if isinstance(core, Core)]
+        for group in self.filter_overloads(over, node[1], given):
+            for feature, order in group:
+                tried += self.fit(feature, order, given, word, called)
+            if fits := [core for core in tried if isinstance(core, Core)]:
+                break
         if len(fits) > 1 and closures.disambiguate(self, fits, given):
             tried, called = [r for f, o in over for r in self.fit(f, o, given, word, [])], []
             fits = [core for core in tried if isinstance(core, Core)]
@@ -152,8 +155,7 @@ class Checker(Flow):
         what is declared before it. An expression that follows code stays unchecked too."""
         found, after_code, fallback_err = [], False, None
         for pos, (index, child) in enumerate(zip(feature.order, children)):
-            param = feature.parameters[index]
-            takes = param.takes
+            param, takes = feature.parameters[index], feature.parameters[index].takes
             if takes == "code" or param.has("body") or (after_code and takes == "value") or (
                     feature.contract and takes == "value"):
                 found.append((child, expansion))
@@ -238,14 +240,11 @@ class Checker(Flow):
 
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
         feature, deferred, retry, index = core.feature, [], [], 0
-        if feature.callable in ("expression", "statements", "reference", "bound"):
-            try:
-                return closures.fit(self, core, function)
-            except CheckError as error:
-                return error
         if feature.variadic is not None:
             self.setup_variadic(core)
         try:
+            if feature.callable in ("expression", "statements", "reference", "bound"):
+                return closures.fit(self, core, function)
             if feature.annotation("variant") is not None:
                 self.fit_variant(core)
             for index, parameter in enumerate(feature.parameters):

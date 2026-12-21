@@ -104,8 +104,7 @@ class Language:
         self.setters: dict[str, Feature] = {}  # @lvalue core feature name -> its @assignTarget feature
         self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature
         self.operator_categories: dict[str, str] = {}  # operator name -> category added to types declaring it
-        self.pattern_operators: dict[int, tuple] = {}  # pattern id -> (op_name, arity, category, result)
-        self.setter_operators: dict[str, tuple] = {}  # setter feature name -> (op_name, arity, result)
+        self.pattern_operators, self.setter_operators, self.op_feats = {}, {}, frozenset()
         self.method_call: Feature | None = None  # the core feature that calls a method on an object
         self.named_argument: Feature | None = None  # the @namedArgument feature for `name = value` arguments
         self.default_argument: Feature | None = None  # @synthesized(defaultArgument) filling omitted defaults
@@ -150,9 +149,9 @@ class Language:
 
     def flat(self, type: str) -> str:
         """A type with each @flattens type of itself replaced by the inner one: a `T??` is a `T?`."""
-        head, arguments = split(type)
-        if not arguments or not self.flattens:
+        if "<" not in type or not self.flattens or not any(f in type for f in self.flattens):
             return type
+        head, arguments = split(type)
         arguments = [self.flat(each) for each in arguments]
         nested = head in self.flattens and split(arguments[0])[0] == head
         return arguments[0] if nested else f"{head}<{','.join(arguments)}>"

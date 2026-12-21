@@ -20,6 +20,7 @@ from collections.abc import Callable
 
 from .inference import Core
 from .loader import ACCESS, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
+from .meta import byte_escapes
 from .reader import Annotation, Declaration, Feature, LanguageError, Parameter, qualifiers
 from .symbol_table import CheckError, Word
 
@@ -151,10 +152,32 @@ class Emit:
                                      or (type.reference_counted and COUNTED in wanted))
 
 
+class LazyMap(dict):
+    """Compiles a feature's or generic type's Emit list on first lookup when a target loads lazily."""
+
+    def __init__(self, pending: dict[str, tuple], build: Callable):
+        super().__init__()
+        self._pending, self._build = pending, build
+
+    def __contains__(self, key: object) -> bool:
+        return super().__contains__(key) or key in self._pending
+
+    def __missing__(self, key: str):
+        if key in self._pending:
+            val = self._build(*self._pending.pop(key))
+            self[key] = val
+            return val
+        raise KeyError(key)
+
+    def get(self, key: str, default=None):
+        return self[key] if key in self else default
+
+
 class Target:
     """A target's file, read once: its operators, its templates and its reserved names."""
 
-    def __init__(self, language: Language, name: str, file: TargetFile):
+    def __init__(self, language: Language, name: str, file: TargetFile, lazy: bool = False,
+                 identifiers: set[str] | None = None):
         declaration = file.target
         self.language, self.name = language, name
         self.flags = [text for each in declaration.all("flags") for text in each.texts()]
@@ -188,7 +211,7 @@ class Target:
         symbols = sorted({*self.binary, *self.unary}, key=len, reverse=True)
         self.scanner = re.compile("|".join([r'"(?:[^"\\]|\\.)*"', r"'(?:[^'\\]|\\.)*'", r"\w+",
                                             *map(re.escape, symbols), r"\S"]))
-        self.identifiers: set[str] = set()  # the identifiers its templates use, which no variable can be named
+        self.identifiers: set[str] = set(identifiers) if identifiers is not None else set()
         layout = declaration.only("file")
         self.file, self.extension = Template(layout.text(), self), layout.named.get("extension", "")
         hdr = optional_only(declaration, "header")
@@ -219,33 +242,41 @@ class Target:
                 each.param = next(iter(generics), None)
             self.helpers[helper] = emits
         self.supplies: dict[str, tuple] = {}  # each function that it supplies: its signature and its feature
-        for declared, tpls in (({**language.types, **language.generic}, types), (cores, file.templates["irreducible"])):
-            if not self.partial:
-                for missing in sorted(set(declared) - set(tpls)):
-                    raise LanguageError(f"{declaration.where}: {name} has no template for '{missing}'")
-            for extra in sorted(set(tpls) - set(declared)):
-                raise LanguageError(f"{tpls[extra][0].where}: {name} has a template for '{extra}', which the "
-                                    f"language doesn't declare")
-        for decls in (types, file.templates["irreducible"]):
-            for item, written in decls.items():
-                if any(e.all("partial") and (e.all("emit") or (not e.all("when") and len(written) > 1))
-                       for e in written):
-                    raise LanguageError(f"{written[0].where}: @partial on '{item}' stands alone without @emit")
+        if not lazy:
+            for declared, tpls in (({**language.types, **language.generic}, types),
+                                   (cores, file.templates["irreducible"])):
+                if not self.partial:
+                    for missing in sorted(set(declared) - set(tpls)):
+                        raise LanguageError(f"{declaration.where}: {name} has no template for '{missing}'")
+                for extra in sorted(set(tpls) - set(declared)):
+                    raise LanguageError(f"{tpls[extra][0].where}: {name} has a template for '{extra}', which the "
+                                        f"language doesn't declare")
+            for decls in (types, file.templates["irreducible"]):
+                for item, written in decls.items():
+                    if any(e.all("partial") and (e.all("emit") or (not e.all("when") and len(written) > 1))
+                           for e in written):
+                        raise LanguageError(f"{written[0].where}: @partial on '{item}' stands alone without @emit")
         self.types = {}  # each type's template, its headers, and what a file that uses it needs in each section
         for type in language.types:
             if type not in types or (types[type][0].all("partial") and not any(e.all("when") for e in types[type])):
                 continue
-            if (bad := next((each for each in types[type] if each.all("when")), None)) is not None:
+            if not lazy and (bad := next((each for each in types[type] if each.all("when")), None)) is not None:
                 raise LanguageError(f"{bad.where}: @when goes on a template of an irreducible feature or of a "
                                     f"generic type, and '{type}' is neither")
             emit = types[type][-1].only("emit")
             self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])
                                                                       for name in self.sections if name in emit.named]
-        self.emits = {name: self.templates(cores[name], w) for name, w in file.templates["irreducible"].items()
-                      if not (w[0].all("partial") and not w[0].all("when"))}
-        self.generic = {name: self.templates(type, types[name], OF_TYPE) for name, type in language.generic.items()
-                        if name in types and not (types[name][0].all("partial") and not types[name][0].all("when"))}
-        active_cores = {n: cores[n] for n in self.emits}
+        raw_emits = {name: (cores[name], w) for name, w in file.templates["irreducible"].items()
+                     if not (w[0].all("partial") and not w[0].all("when"))}
+        raw_generic = {name: (type, types[name], OF_TYPE) for name, type in language.generic.items()
+                       if name in types and not (types[name][0].all("partial") and not types[name][0].all("when"))}
+        if lazy:
+            self.emits = LazyMap(raw_emits, self.templates)
+            self.generic = LazyMap(raw_generic, self.templates)
+        else:
+            self.emits = {name: self.templates(*spec) for name, spec in raw_emits.items()}
+            self.generic = {name: self.templates(*spec) for name, spec in raw_generic.items()}
+        active_cores = {n: cores[n] for n in raw_emits}
         self.escaped = byte_escapes(declaration, name, active_cores)
 
     def escape(self, text: str) -> str:
@@ -338,11 +369,20 @@ class Target:
         emits = self.emits.get(core.feature.name)
         if emits is None:
             raise CheckError(core.word, "E0143", f"target '{self.name}' doesn't support '{core.feature.label}'")
+        if len(emits) == 1 and not emits[0].when and not emits[0].partial:
+            return emits[0]
         for emit in emits:
-            if not emit.when or all(emit.takes(g, types.get(core.resolve(g)[1])) for g in emit.when):
-                if emit.partial:
-                    break
-                return emit
+            if emit.when:
+                ok = True
+                for g in emit.when:
+                    if not emit.takes(g, types.get(core.resolve(g)[1])):
+                        ok = False
+                        break
+                if not ok:
+                    continue
+            if emit.partial:
+                break
+            return emit
         raise CheckError(core.word, "E0143",
                          f"target '{self.name}' doesn't support '{core.feature.label}' for these types")
 
@@ -439,41 +479,7 @@ def includes(written: Declaration) -> list[str]:
     return [text for each in written.all("include") for text in each.texts()]
 
 
-def escape_byte(pattern: str, byte: int, where: str) -> str:
-    """Writes one escaped byte by replacing `{octal}`, `{hex}` or `{decimal}` in `pattern`."""
-    values = {"octal": f"{byte:03o}", "hex": f"{byte:02x}", "decimal": str(byte)}
-
-    def replace(found: re.Match) -> str:
-        if found.group(1) is None:
-            return found.group()[0]
-        if found.group(1) not in values:
-            raise LanguageError(f"{where}: @escape knows `octal`, `hex` and `decimal`, not `{found.group(1)}`")
-        return values[found.group(1)]
-
-    return re.sub(r"\{\{|\}\}|\{(\w+)\}", replace, pattern)
-
-
-def byte_escapes(declaration: Declaration, name: str, cores: dict[str, Feature]) -> tuple[str, ...] | None:
-    """How a target writes each of the 256 byte values in a `String` parameter."""
-    escapes = declaration.all("escape")
-    if len(escapes) > 1:
-        raise LanguageError(f"{escapes[1].where}: {name} already has @escape")
-    if not escapes:
-        if any(parameter.takes == "String" for feature in cores.values() for parameter in feature.parameters):
-            raise LanguageError(f"{declaration.where}: {name} needs @escape for `String` parameters")
-        return None
-    texts = escapes[0].texts()
-    if len(texts) != 2:
-        raise LanguageError(f"{escapes[0].where}: @escape takes two strings")
-    try:
-        plain = re.compile(texts[0], re.ASCII)
-    except re.error as error:
-        raise LanguageError(f"{escapes[0].where}: @escape regex: {error}") from None
-    return tuple(chr(byte) if byte < 128 and plain.fullmatch(chr(byte))
-                 else escape_byte(texts[1], byte, escapes[0].where) for byte in range(256))
-
-
-def load(language: Language, name: str = "") -> Target:
+def load(language: Language, name: str = "", lazy: bool = False, identifiers: set[str] | None = None) -> Target:
     """Selects and compiles one target of `language`: `name` if given, the sole target, or the
     unique `@default` target."""
     if not language.targets:
@@ -481,13 +487,13 @@ def load(language: Language, name: str = "") -> Target:
     if name:
         if name not in language.targets:
             raise LanguageError(f"{language.name}: unknown target '{name}'")
-        return Target(language, name, language.targets[name])
+        return Target(language, name, language.targets[name], lazy, identifiers)
     if len(language.targets) == 1:
         [(only, file)] = language.targets.items()
-        return Target(language, only, file)
+        return Target(language, only, file, lazy, identifiers)
     defaults = [each for each, file in language.targets.items() if file.target.all("default")]
     if len(defaults) == 1:
-        return Target(language, defaults[0], language.targets[defaults[0]])
+        return Target(language, defaults[0], language.targets[defaults[0]], lazy, identifiers)
     if len(defaults) > 1:
         raise LanguageError(f"{language.name}: more than one target has @default")
     raise LanguageError(f"{language.name}: has {len(language.targets)} targets, and none has @default")

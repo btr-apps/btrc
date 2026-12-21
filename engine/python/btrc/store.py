@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
+WRITERS = 4  # background store writer threads, started on demand as the queue grows
 
 
 def digest(data: bytes) -> str:
@@ -58,8 +59,9 @@ class Store:
         self.used: set[str] = set()  # actions this build looked up or wrote
         self.recent: dict[str, bytes] = {}  # what this build wrote, read from here before it reaches the disk
         self.writes: queue.SimpleQueue = queue.SimpleQueue()
-        self.writer: threading.Thread | None = None
+        self.writers: list[threading.Thread] = []
         self.directories: set[str] = set()  # directories this process knows exist
+        self.dir_lock = threading.Lock()
 
     def find(self, action: str) -> bytes | None:
         self.lookups += 1
@@ -81,10 +83,12 @@ class Store:
         if action in self.recent:
             return
         self.recent[action] = data
-        if self.writer is None:
-            self.writer = threading.Thread(target=self.write_entries, name="btrc store", daemon=True)
-            self.writer.start()
         self.writes.put((action, data))
+        if not self.writers or (len(self.writers) < WRITERS and self.writes.qsize() > len(self.writers) * 8):
+            worker = threading.Thread(target=self.write_entries, name=f"btrc store {len(self.writers) + 1}",
+                                      daemon=True)
+            self.writers.append(worker)
+            worker.start()
 
     def write_entries(self) -> None:
         while (entry := self.writes.get()) is not None:
@@ -98,10 +102,12 @@ class Store:
 
     def flush(self) -> None:
         """Waits until everything written so far is on disk."""
-        if self.writer is not None:
-            self.writes.put(None)
-            self.writer.join()
-            self.writer = None
+        if self.writers:
+            for _ in self.writers:
+                self.writes.put(None)
+            for worker in self.writers:
+                worker.join()
+            self.writers.clear()
 
     def save(self) -> None:
         self.flush()
@@ -163,7 +169,8 @@ class Store:
         directory, name = os.path.split(path)
         if directory not in self.directories:
             os.makedirs(directory, exist_ok=True)
-            self.directories.add(directory)
+            with self.dir_lock:
+                self.directories.add(directory)
         temporary = os.path.join(directory, f".{name}.{os.getpid()}.{threading.get_ident()}")
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
         try:

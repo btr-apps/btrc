@@ -30,6 +30,7 @@ from .store import Store
 
 STAGES = ("probe", "parse", "check", "compile", "link")
 INTERVAL = 0.0001  # the switch interval while a build has workers, in seconds
+DEFAULT_WARMUP, DEFAULT_COST = 0.04, 0.002  # estimates before a fresh store has measured this machine
 
 
 class Job:
@@ -143,12 +144,9 @@ class Pool:
         with self.lock:
             queued = sum(self.queued.values())
             work = sum(count * self.cost(stage) for stage, count in self.queued.items())
-        warmup = sum(self.warmups) / len(self.warmups) if self.warmups else self.store.costs.get("warmup")
-        if warmup is None:
-            wanted = queued > 1 and not self.workers
-        else:
-            wanted = work / (len(self.workers) + 1) > warmup
-        if wanted:
+        warmup = sum(self.warmups) / len(self.warmups) if self.warmups else self.store.costs.get(
+            "warmup", DEFAULT_WARMUP)
+        if work / (len(self.workers) + 1) > warmup:
             sys.setswitchinterval(INTERVAL)
             worker = threading.Thread(target=self.work, name=f"btrc worker {len(self.workers) + 1}")
             self.workers.append(worker)
@@ -156,7 +154,7 @@ class Pool:
 
     def cost(self, stage: str) -> float:
         seconds, count = self.spent[stage]
-        return seconds / count if count else self.store.costs.get(stage, 0.0)
+        return seconds / count if count else self.store.costs.get(stage, DEFAULT_COST)
 
     def work(self) -> None:
         from concurrent import interpreters
@@ -172,12 +170,17 @@ class Pool:
         finally:
             interpreter.close()
 
-    def stop(self) -> None:
+    def begin_stop(self) -> None:
+        """Signals workers and waiters to exit so they can close in parallel with saving build state."""
+        if self.stopping:
+            return
         with self.lock:
             self.stopping = True
             self.lock.notify_all()
         for _ in self.waiters:
             self.outside.put(None)
+
+    def finish_stop(self) -> None:
         for thread in self.workers + self.waiters:
             thread.join()
         sys.setswitchinterval(self.interval)
@@ -186,3 +189,7 @@ class Pool:
         for stage in ("parse", "check"):
             if self.spent[stage][1]:
                 self.store.costs[stage] = self.cost(stage)
+
+    def stop(self) -> None:
+        self.begin_stop()
+        self.finish_stop()

@@ -44,7 +44,7 @@ def unwrap_opt(checker, type_name: str, word: Word) -> str | None:
 
 def closes_info(checker, type_name: str | None) -> tuple[bool, bool]:
     """Returns `(has_closes, is_optional)` for `type_name`."""
-    if not type_name:
+    if not type_name or type_name in checker.language.types:
         return False, False
     inner = unwrap_opt(checker, type_name, Word("", 0, checker.root_exp))
     target, opt = (inner, True) if inner is not None else (type_name, False)
@@ -220,6 +220,8 @@ def check(checker, declaration: Core) -> None:
 def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
     """Identifies non-reassigned, non-weak, non-boxed RC locals initialized directly from a borrowed
     parameter or non-reassigned outer local so codegen skips redundant retain and release."""
+    if not checker.table.has_rc:
+        return frozenset()
     nodes = every(declaration)
     assigned: set[Local] = set()
     captured: set[Local] = set()

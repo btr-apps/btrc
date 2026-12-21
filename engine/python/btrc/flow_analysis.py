@@ -363,6 +363,23 @@ class Flow(Members):
                         raise CheckError(target.word, "E0119", made.feature.annotation("compileError").texts()[
                             0 if variable(target) else -1])
 
+    def filter_overloads(self, over: list, pattern: int, given: list) -> tuple:
+        """Partitions overloads into fast-matching and generic-head-mismatched groups."""
+        heads = self.language.pattern_heads[pattern]
+        if not heads or len(over) != len(heads):
+            return (over,)
+        fast, rest = [], []
+        for item, h in zip(over, heads):
+            ok = True
+            for p, pf, cats in h:
+                g = given[p]
+                if isinstance(g, Core) and ((g.type and not g.type.startswith(pf)) or (
+                        g.type is None and g.category is not None and g.category not in cats)):
+                    ok = False
+                    break
+            (fast if ok else rest).append(item)
+        return (fast, rest) if fast and rest else (over,)
+
 
 def variable(core, include_weak: bool = False) -> Local | None:
     """The variable that an expression reads, if reading it is all the expression does."""

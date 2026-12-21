@@ -35,7 +35,8 @@ def check(checker: Checker, declaration: Core) -> None:
         default_parameters(checker, declaration)
         if checker.table.owner is not None:
             replaces(checker, declaration)
-    analyze_captures(declaration)
+    if checker.has_lambdas:
+        analyze_captures(declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:

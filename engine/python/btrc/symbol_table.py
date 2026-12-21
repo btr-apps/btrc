@@ -305,6 +305,7 @@ class SymbolTable:
                           for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]
+        self.has_rc = False
         # A type parameter's name is a type: the one this instance is for, or a TypeParameter for all
         # of them, which has the function's name before its own, as a module's type has its module's.
         own = job["own"]
@@ -399,6 +400,8 @@ class SymbolTable:
         if named in self.scopes[-1]:
             raise CheckError(word, "E0111", f"'{word.text}' is already declared in this scope")
         tok = word.token if word.expansion.feature is None else -1
+        if not borrowed and self.types[type].reference_counted:
+            self.has_rc = True
         self.scopes[-1][named] = Local(word.text, type, borrowed, token=tok)
         return self.scopes[-1][named]
 
@@ -411,3 +414,50 @@ class SymbolTable:
         a_type = word.text in self.type_names or word.text in self.types or word.text in self.types.language.aliases
         raise CheckError(word, "E0101", f"'{word.text}' is a type, not a variable" if a_type
                          else f"unknown name '{word.text}'", False)
+
+
+def full(visible: dict, written: str, generic: dict | None = None) -> str:
+    """A type as a module writes it, with every name in it qualified, and each of `generic` in its
+    other spelling."""
+    if generic and written in generic:
+        return generic[written]
+    if written in visible:
+        return f"{visible[written][1]}.{written}"
+    if written is None or ("<" not in written and "!" not in written):
+        return written
+    return TYPE_NAME.sub(lambda name: full(visible, name.group(), generic), written)
+
+
+def qualified(module: str, visible: dict, signature: dict, named: bool = False) -> dict:
+    """A function's signature with every type name qualified. Its type parameters are written
+    `$T`, which can't be the name of a type in a program."""
+    generic = {name: f"${name}" for name, _ in signature["generics"]}
+    out = {**signature, "module": module, "result": full(visible, signature["result"], generic),
+           "parameters": [full(visible, each, generic) for each in signature["parameters"]],
+           "generics": {generic[name]: category for name, category in signature["generics"]}}
+    if "constraints" in signature:
+        out["constraints"] = [[generic.get(n, f"${n}"), cat] for n, cat in signature["constraints"]]
+    if not named:
+        out.pop("labels", None)
+    return out
+
+
+def usable(table: dict, path: str, other: str, declared: dict) -> bool:
+    """Whether a module can use what another module declares: every package can use it, or the two
+    modules are in one package."""
+    return declared["access"] == "public" or table["owner"][other] == table["owner"][path]
+
+
+def named(types: list) -> set[str]:
+    """Every type that some types name: each one's own name, and those of its type arguments."""
+    return {name for each in types if each for name in TYPE_NAME.findall(each)}
+
+
+def members(shape: dict) -> set[str]:
+    """The types that a type's members name, and the types that it inherits from."""
+    found = [shape["extends"], *shape["implements"], *(field[0] for field in shape["fields"].values()),
+             *shape.get("private_rc", ())]
+    for overloads in [shape["constructors"], *shape["functions"].values()]:
+        for each in overloads:
+            found += [*each["parameters"], each["result"]]
+    return named(found)

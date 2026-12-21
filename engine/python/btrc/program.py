@@ -113,8 +113,11 @@ class Program(Stages):
         return grouped
 
     def instances_of(self, path: str):
-        """The instances of one module's generic functions. It is a query of its own so that a new
-        instance of another module's function reruns nothing here."""
+        """The instances of one module's generic functions. Modules with no generics return empty
+        immediately without depending on `instances used`."""
+        [has_gen] = yield [("has generics", path)]
+        if not has_gen:
+            return []
         module, used = yield [("module", path), ("instances used",)]
         return used.get(module, [])
 

@@ -397,8 +397,11 @@ class Writer(Control):
         text, precedence, operator = self.emit(value)
         self.in_weak = saved_weak
         type = self.types[value.type] if value.type else None
-        tpl = self.target.emit(core, self.types).template
-        is_pass = core.feature.cast or (tpl.passthrough and tpl.slots[0].name == parameter.name)
+        if type is not None and type.reference_counted:
+            tpl = self.target.emit(core, self.types).template
+            is_pass = core.feature.cast or (tpl.passthrough and tpl.slots[0].name == parameter.name)
+        else:
+            is_pass = True
         if type is not None and type.reference_counted and not is_pass:
             borrow_decl = (core.feature.kind != VALUE and any(
                 p.has("declares") and isinstance(v, Local) and v in self.borrowed_locals

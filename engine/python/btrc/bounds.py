@@ -34,11 +34,11 @@ def matching_fast_path(owner_t: UserType | None, fn: dict, fast_n: str) -> dict 
     return None
 
 
-def is_unit_step(loc: Local, loop_node: Core, delta: int, checker) -> bool:
+def is_unit_step(loc: Local, loop_node: Core, delta: int, checker, nodes: list[Core]) -> bool:
     """True iff `loc` is assigned exactly once in `loop_node`, not inside a nested loop, by `loc +/- 1`."""
     count = 0
     want = "plus" if delta > 0 else "minus"
-    for n in every(loop_node):
+    for n in nodes:
         if n is not loop_node and n.feature.loops and loc in assigned_locals(n):
             return False
         if n.feature.assigns and variable(n.values[n.feature.assigns[0][0]], True) is loc:
@@ -315,15 +315,19 @@ def check(checker, declaration: Core) -> None:
             loop_env = cur.copy()
             if any(may_mutate_props(n, checker) for n in all_n):
                 drop_matching(loop_env, lambda k: isinstance(k, tuple))
-            for loc in assigned_locals(code):
+            assigned = {loc for n in all_n for p_i, _ in n.feature.assigns
+                        if (loc := n.values[p_i] if isinstance(n.values[p_i], Local)
+                            else variable(n.values[p_i], True)) is not None}
+            for loc in assigned:
                 old_iv = cur.iv.get(loc)
                 old_lt = {(a, b) for a, b in loop_env.lt if a is loc}
                 t_iv = type_iv(checker, loc.type)
                 drop_local(loop_env, loc)
                 if (t_iv and old_iv and old_iv[0] >= 0 and cond is not None
-                        and is_unit_step(loc, code, 1, checker) and cond_bounds_upper(cond, loc)):
+                        and is_unit_step(loc, code, 1, checker, all_n) and cond_bounds_upper(cond, loc)):
                     loop_env.iv[loc] = (old_iv[0], t_iv[1])
-                if (t_iv and t_iv[0] < 0 and old_lt and cond is not None and is_unit_step(loc, code, -1, checker)
+                if (t_iv and t_iv[0] < 0 and old_lt and cond is not None
+                        and is_unit_step(loc, code, -1, checker, all_n)
                         and refine(Env(), cond, True, checker).iv.get(loc, t_iv)[0] >= 0):
                     loop_env.lt |= old_lt
             if cond is not None:
