@@ -54,7 +54,7 @@ Each phase is one file in `compiler/python/btrc/`.
 The language is btrd files under `language/`: `language/btrc.btrd`, `language/literals.btrd`,
 `language/operators.btrd`, `language/properties.btrd`, `language/tuples.btrd`, `language/enums.btrd`,
 `language/errors.btrd`, `language/effects.btrd` and `language/functions.btrd` declare btrc: its kinds of code, its types
-and its features. A core feature has a template in `language/c.btrd`, the C target. A shorthand has
+and its features. A core feature has a template in `language/c.btrd` (or its companion file `language/c/runtime.btrd`), the C target. A shorthand has
 a body written in btrc, which lowering puts in its place.
 
 `compiler/meta.btrd` declares everything those files can use: each annotation and each built-in

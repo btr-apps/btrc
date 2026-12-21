@@ -271,14 +271,17 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language, names = Language(meta or Meta()), set()
     files = ([(str(path.relative_to(directory)), read(path, str(path.relative_to(directory))))
               for path in sorted(directory.rglob("*.btrd"))] if parsed is None else parsed)
+    files = sorted(files, key=lambda item: (len(Path(item[0]).parts), item[0]))
     for rel, declarations in files:
         targets = [each.name for each in declarations if isinstance(each, Declaration) and each.keyword == "target"]
         if len(targets) > 1 or (targets and language.targets.setdefault(targets[0], TargetFile()).target is not None):
             raise LanguageError(f"{Path(rel).name}: a target is declared once, in a file of its own")
+        parts = Path(rel).parts
+        owner = targets[0] if targets else (parts[0] if len(parts) > 1 and parts[0] in language.targets else None)
         for declaration in declarations:
             if isinstance(declaration, Declaration):
-                language.declare(declaration, targets[0] if targets else None)
-            elif targets:
+                language.declare(declaration, owner)
+            elif owner is not None:
                 raise LanguageError(f"{declaration.where}: a target's file declares no features")
             elif declaration.name in names:
                 raise LanguageError(f"{declaration.where}: '{declaration.name}' is already declared")

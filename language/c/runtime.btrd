@@ -1,0 +1,44 @@
+//! C11 runtime and `@native` templates companion to `language/c.btrd`.
+
+// Runtime functions supplied by C under `@native`.
+@emit("btrc__allocate__({count}, sizeof({T}))",
+	helpers = "static inline void *btrc__allocate__(int64_t slots__, size_t size__) {{\n\tif (slots__ < 0 || (uint64_t)slots__ > SIZE_MAX) {{\n\t\treturn NULL;\n\t}}\n\tsize_t count__ = slots__ > 0 ? (size_t)slots__ : 1;\n\tif (size__ > 0 && count__ > SIZE_MAX / size__) {{\n\t\treturn NULL;\n\t}}\n\treturn calloc(count__, size__);\n}}")
+@include("stddef.h", "stdint.h", "stdlib.h")
+native Library.Core.Memory.Memory.allocateZeroed;
+@emit("free({start})") @include("stdlib.h")
+native Library.Core.Memory.Memory.free;
+@when(T, referenceCounted) @emit("{T.keep}({start}[{index}])")
+native Library.Core.Memory.Memory.read;
+@emit("{start}[{index}]")
+native Library.Core.Memory.Memory.read;
+@when(T, referenceCounted) @emit("{start}[{index}] = {T.keep}({value})")
+native Library.Core.Memory.Memory.initialize;
+@emit("{start}[{index}] = {value}")
+native Library.Core.Memory.Memory.initialize;
+@when(T, referenceCounted) @emit("{T.store}(&{start}[{index}], {T.keep}({value}))")
+native Library.Core.Memory.Memory.write;
+@emit("{start}[{index}] = {value}")
+native Library.Core.Memory.Memory.write;
+@when(T, referenceCounted)
+@emit("btrc__destroy__{T.drop}({start}, {count})",
+	helpers = "static inline void btrc__destroy__{T.drop}({T} *memory, int64_t slots) {{\n\tfor (int64_t slot = 0; slot < slots; slot = slot + 1) {{\n\t\t{T.drop}(memory[slot]);\n\t}}\n}}")
+@include("stdint.h")
+native Library.Core.Memory.Memory.destroy;
+@emit("((void){start}, (void){count})")
+native Library.Core.Memory.Memory.destroy;
+@emit("{start} + {count}")
+native Library.Core.Memory.Memory.offset;
+@emit("memmove({to}, {from}, (size_t){count} * sizeof({T}))") @include("string.h")
+native Library.Core.Memory.Memory.move;
+@emit("btrc__write_line__({start}, {length}, {toError})",
+	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
+@include("stdbool.h", "stdint.h", "stdio.h")
+native Library.Core.Memory.Memory.writeLine;
+@when(T, floating)
+@emit("btrc__format__{T}__({start}, {capacity}, {value})",
+	helpers = "static inline int64_t btrc__format__{T}__(uint8_t *start__, int64_t capacity__, {T} value__) {{\n\tchar text__[32];\n\tif (value__ != value__) {{\n\t\treturn (int64_t)snprintf((char *)start__, (size_t)capacity__, \"nan\");\n\t}}\n\tint digits__ = {T.digits};\n\tint written__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)value__);\n\twhile (digits__ < {T.exact} && {T.parse}(text__, NULL) != value__) {{\n\t\tdigits__ = digits__ + 1;\n\t\twritten__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)value__);\n\t}}\n\tif ((int64_t)written__ > capacity__) {{\n\t\twritten__ = (int)capacity__;\n\t}}\n\tmemcpy(start__, text__, (size_t)written__);\n\treturn (int64_t)written__;\n}}")
+@include("stdint.h", "stdio.h", "stdlib.h", "string.h")
+native Library.Core.Memory.Memory.formatNumber;
+@emit("(int64_t)snprintf((char *){start}, (size_t){capacity}, \"%\" {T.format}, ({T}){value})")
+@include("inttypes.h", "stdint.h", "stdio.h")
+native Library.Core.Memory.Memory.formatNumber;

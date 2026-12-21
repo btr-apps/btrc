@@ -344,6 +344,20 @@ class LanguageFilesMore(Case):
         self.assertIn("fn Demo_Math_scale(x: int32, y: int32) -> int32 {\n"
                       "\tret ((let a = x + 1; a + a) + y) * 3\n}", text)
         self.assertNotIn("__", text)
+        # Companion target file under `<target>/*.btrd` merges templates cleanly and rejects features.
+        (lang_dir / "ir").mkdir()
+        (lang_dir / "ir" / "extra.btrd").write_text('@emit("({a} * {b})")\ncore mul;\n')
+        (lang_dir / "ir.btrd").write_text((lang_dir / "ir.btrd").read_text().replace('@emit("{a} * {b}")\ncore mul;\n', ""))
+        base2 = {"language": str(lang_dir), "identity": "tiny-ir-split"}
+        checked2 = json.loads(jobs.check({
+            **base2, "module": "Demo.Math", "tree": decl["tree"], "own": own, "owner": None,
+            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
+        self.assertEqual(checked2["diagnostics"], [])
+        self.assertIn("((let a = x + 1; a + a) + y) * 3", checked2["definition"])
+        (lang_dir / "ir" / "extra.btrd").write_text('@core("oops")\nnum oops();\n')
+        with self.assertRaises(Exception) as err:
+            jobs.language({"language": str(lang_dir), "identity": "tiny-ir-bad"})
+        self.assertIn("a target's file declares no features", str(err.exception))
 
     def test_variadic_and_binds_misuse_is_refused(self):
         for expected, added in (
