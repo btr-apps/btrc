@@ -426,11 +426,13 @@ class Stages(Run):
             tree = self.trees[path][(label, n)]
         tag = f"{module}.{label}" + (f"<{', '.join(types)}>" if types else "")
         for retry in range(2):
+            prof_tpl = self.profile if self.profile == "live" else ""
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
-                   "native": native, **({"lines": True} if self.emit_lines else {})}
+                   "native": native, **({"lines": True} if self.emit_lines else {}),
+                   **({"profile_tpl": prof_tpl} if prof_tpl else {})}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
-            extra_key = ("lines",) if self.emit_lines else ()
+            extra_key = (*( ("lines",) if self.emit_lines else () ), *( (prof_tpl,) if prof_tpl else () ))
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
                                *extra_key))

@@ -782,6 +782,8 @@ annotation escape;
 ///   `@synthesized(cell)` defining `envVisit`, `plainVisit`, `weakEnvVisit`, and `weakPlainVisit`.
 /// - Effect features (such as `@realtime`) may define `enter` and `leave` templates emitted on
 ///   function/closure entry and every exit.
+/// - A target template may define a named template matching a build profile (such as `live`) which
+///   code generation uses in place of the main template when building with that profile.
 /// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default
 ///   (unconditional) template of the same feature or generic type.
 @on(template) @takes(1) @named(any)

@@ -298,3 +298,15 @@ native Library.Core.Thread.Thread.join;
 	helpers = "static inline int64_t btrc__cpu_count__(void) {{\n#if defined(_SC_NPROCESSORS_ONLN)\n\tlong n__ = sysconf(_SC_NPROCESSORS_ONLN);\n\treturn n__ > 0 ? (int64_t)n__ : 1;\n#else\n\treturn 1;\n#endif\n}}")
 @include("stdint.h", "unistd.h")
 native Library.Core.Thread.Thread.cpuCount;
+
+// Live function hot-reload lookup table (emitted only under `profile = live`).
+
+@emit("btrc__live_lookup__",
+	types = "typedef void (*btrc__live_fn__)(void);",
+	declarations = "btrc__live_fn__ btrc__live_lookup__(const char *name__, btrc__live_fn__ fallback__);")
+helper liveDecl;
+
+@emit("static int64_t btrc__live_gen__ = 0;\nstatic void *btrc__live_handles__[64];\nstatic int btrc__live_count__ = 0;\nstatic pthread_mutex_t btrc__live_mu__ = PTHREAD_MUTEX_INITIALIZER;\n\nbtrc__live_fn__ btrc__live_lookup__(const char *name__, btrc__live_fn__ fallback__) {{\n\tconst char *manifest__ = getenv(\"BTRC_LIVE_MANIFEST\");\n\tif (manifest__ == NULL || manifest__[0] == '\\0') {{\n\t\treturn fallback__;\n\t}}\n\tpthread_mutex_lock(&btrc__live_mu__);\n\tFILE *fp__ = fopen(manifest__, \"r\");\n\tif (fp__ != NULL) {{\n\t\tlong long gen__ = 0;\n\t\tchar path__[1024];\n\t\tif (fscanf(fp__, \"%lld\\n\", &gen__) == 1 && (int64_t)gen__ > btrc__live_gen__ && fgets(path__, (int)sizeof(path__), fp__) != NULL) {{\n\t\t\tsize_t len__ = strlen(path__);\n\t\t\twhile (len__ > 0 && (path__[len__ - 1] == '\\n' || path__[len__ - 1] == '\\r')) {{\n\t\t\t\tpath__[--len__] = '\\0';\n\t\t\t}}\n\t\t\tvoid *h__ = dlopen(path__, RTLD_NOW | RTLD_LOCAL);\n\t\t\tif (h__ != NULL && btrc__live_count__ < 64) {{\n\t\t\t\tbtrc__live_handles__[btrc__live_count__++] = h__;\n\t\t\t\tbtrc__live_gen__ = (int64_t)gen__;\n\t\t\t}}\n\t\t}}\n\t\tfclose(fp__);\n\t}}\n\tbtrc__live_fn__ found__ = fallback__;\n\tfor (int i__ = btrc__live_count__ - 1; i__ >= 0; i__ = i__ - 1) {{\n\t\tvoid *sym__ = dlsym(btrc__live_handles__[i__], name__);\n\t\tif (sym__ != NULL) {{\n\t\t\tunion {{ void *raw; btrc__live_fn__ fn; }} cast__;\n\t\t\tcast__.raw = sym__;\n\t\t\tfound__ = cast__.fn;\n\t\t\tbreak;\n\t\t}}\n\t}}\n\tpthread_mutex_unlock(&btrc__live_mu__);\n\treturn found__;\n}}",
+	types = "typedef void (*btrc__live_fn__)(void);")
+@include("dlfcn.h", "pthread.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h")
+helper liveImpl;

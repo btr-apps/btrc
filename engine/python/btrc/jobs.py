@@ -430,7 +430,8 @@ def check(job: dict) -> bytes:
         checker.closure_mutated_tokens = frozenset()
     own = job["own"]
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
-    writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")))
+    writer = code_generator.Writer(target, checker.types, enclosing, emit_lines=bool(job.get("lines")),
+                                   profile_tpl=job.get("profile_tpl", ""))
     try:
         checked = checker.declaration(tree)
         rules.check(checker, checked)

@@ -54,9 +54,9 @@ class Writer(Control):
     the function has to release at each point."""
 
     def __init__(self, target: Target, types: Types, enclosing: str = "",
-                 borrowed: frozenset[Local] = frozenset(), emit_lines: bool = False):
+                 borrowed: frozenset[Local] = frozenset(), emit_lines: bool = False, profile_tpl: str = ""):
         self.target, self.types, self.enclosing = target, types, enclosing
-        self.borrowed_locals, self.emit_lines = borrowed, emit_lines
+        self.borrowed_locals, self.emit_lines, self.profile_tpl = borrowed, emit_lines, profile_tpl
         self.counts: dict[str, int] = {}
         self.includes: set[str] = set()
         self.uses: set[tuple] = set()  # the functions and types the code uses, each as (module, label, n, types...)
@@ -187,7 +187,8 @@ class Writer(Control):
             made.types = {name.lstrip("$"): core.resolve(name)[1] for name in function["generics"]}
             core, made.type = made, core.type
         emit = self.target.emit(core, self.types)
-        template, cleanup = emit.template, emit.named.get("cleanup") if core.feature.exits else None
+        template = emit.named.get(self.profile_tpl, emit.template) if self.profile_tpl else emit.template
+        cleanup = emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
         if core.feature.contract:
             bucket = self.preconditions if core.feature.contract == "precondition" else self.postconditions

@@ -21,6 +21,7 @@
 @flags("-O0", "-g", "-fdebug-compilation-dir=.", profile = debug)
 @flags("-O2", profile = release)
 @flags("-O0", "-g", "-fPIC", profile = live)
+@flags("-O0", "-g", "-fPIC", "-shared", profile = patch)
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
 	"float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
 	"sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "main",
@@ -213,7 +214,13 @@ irreducible import;
 @emit("")
 irreducible importSeveral;
 
+@when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	live = "static void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}{parameters.defaults+:\n\n}")
+irreducible function;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	live = "static {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}\n{result} {name}({parameters:, |void}) {{\n\treturn (({result} (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
@@ -281,7 +288,8 @@ irreducible allocatesEffect;
 irreducible arenaAllocatesEffect;
 
 // The program's own `main` defines the thread-local error/realtime state and the cycle collector.
-@emit("_Thread_local void *btrc__error__ = NULL;\n_Thread_local void (*btrc__report__)(void *) = NULL;\n_Thread_local int btrc__rt_depth__ = 0;\n{helper.gcImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\tif (btrc__error__ != NULL) {{\n\t\tvoid *err__ = btrc__error__;\n\t\tbtrc__error__ = NULL;\n\t\tif (btrc__report__ != NULL) {{\n\t\t\tbtrc__report__(err__);\n\t\t}} else {{\n\t\t\tfputs(\"unhandled error\\n\", stderr);\n\t\t}}\n\t\tif (btrc__error__ != NULL) {{\n\t\t\t{helper.release}(btrc__error__);\n\t\t\tbtrc__error__ = NULL;\n\t\t}}\n\t\t{helper.release}(err__);\n\t\t(void){helper.gcDecl}();\n\t\treturn 1;\n\t}}\n\t(void){helper.gcDecl}();\n\treturn 0;\n}}")
+@emit("_Thread_local void *btrc__error__ = NULL;\n_Thread_local void (*btrc__report__)(void *) = NULL;\n_Thread_local int btrc__rt_depth__ = 0;\n{helper.gcImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\tif (btrc__error__ != NULL) {{\n\t\tvoid *err__ = btrc__error__;\n\t\tbtrc__error__ = NULL;\n\t\tif (btrc__report__ != NULL) {{\n\t\t\tbtrc__report__(err__);\n\t\t}} else {{\n\t\t\tfputs(\"unhandled error\\n\", stderr);\n\t\t}}\n\t\tif (btrc__error__ != NULL) {{\n\t\t\t{helper.release}(btrc__error__);\n\t\t\tbtrc__error__ = NULL;\n\t\t}}\n\t\t{helper.release}(err__);\n\t\t(void){helper.gcDecl}();\n\t\treturn 1;\n\t}}\n\t(void){helper.gcDecl}();\n\treturn 0;\n}}",
+	live = "_Thread_local void *btrc__error__ = NULL;\n_Thread_local void (*btrc__report__)(void *) = NULL;\n_Thread_local int btrc__rt_depth__ = 0;\n{helper.gcImpl}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\tif (btrc__error__ != NULL) {{\n\t\tvoid *err__ = btrc__error__;\n\t\tbtrc__error__ = NULL;\n\t\tif (btrc__report__ != NULL) {{\n\t\t\tbtrc__report__(err__);\n\t\t}} else {{\n\t\t\tfputs(\"unhandled error\\n\", stderr);\n\t\t}}\n\t\tif (btrc__error__ != NULL) {{\n\t\t\t{helper.release}(btrc__error__);\n\t\t\tbtrc__error__ = NULL;\n\t\t}}\n\t\t{helper.release}(err__);\n\t\t(void){helper.gcDecl}();\n\t\treturn 1;\n\t}}\n\t(void){helper.gcDecl}();\n\treturn 0;\n}}")
 @include("stddef.h", "stdio.h")
 irreducible main;
 

@@ -40,6 +40,12 @@
             --set PYTHONPATH ${engine}/engine/python \
             --add-flags "-B -S -m btrc"
         '';
+        btrc-build = pkgs.runCommand "btrc-build" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
+          makeBinaryWrapper ${pkgs.python314}/bin/python3 $out/bin/btrc-build \
+            --prefix PATH : ${lib.makeBinPath [ pkgs.stdenv.cc ]} \
+            --set PYTHONPATH ${engine}/engine/python \
+            --add-flags "-B -S -m btrc.cli"
+        '';
         default = btrcpy;
       });
 
