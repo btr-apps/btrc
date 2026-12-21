@@ -201,7 +201,7 @@ def check(checker, declaration: Core) -> None:
                     has_closes = True
         if not has_closes and (
                 (node.type and closes_info(checker, node.type)[0])
-                or any(isinstance(v, dict) and v.get("closes") for v in node.values)):
+                or any(isinstance(v, dict) and (v.get("closes") or v.get("closes_params")) for v in node.values)):
             has_closes = True
     if has_closes:
         closes.ClosesFlow(checker, closes_params, closes_info, tag).run(declaration)

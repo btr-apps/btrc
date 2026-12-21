@@ -242,6 +242,69 @@ class Concurrency(Case):
         self.reports_code("E0117", "Vector<i64> xs = [1, 2];", "parallel for x in xs { break; }")
         self.reports_code("E0117", "Vector<i64> xs = [1, 2];", "parallel for x in xs { continue; }")
         self.reports_code("E0115", "Thread.start(() => {});")
+        # Transitive @send / sharedMut cannot be bypassed via helper, virtual method, or bound method.
+        bypass_before = """
+        void run(Function<void()> cb) { cb(); }
+        class Runner {
+            public Function<void()> cb;
+            public Runner(Function<void()> cb) { self.cb = cb; }
+            public void go() { self.cb(); }
+        }
+        """
+        self.reports_code("E0136", "i64 x = 0;", "Function<void()> bad = () => { x += 1; };",
+                          "var w = spawn(() => { run(bad); });", "w.join();", before=bypass_before)
+        self.reports_code("E0136", "i64 x = 0;", "Function<void()> bad = () => { x += 1; };",
+                          "var r = Runner(bad);", "var w = spawn(() => { r.go(); });", "w.join();",
+                          before=bypass_before)
+        self.reports_code("E0106", "i64 x = 0;", "Function<void()> bad = () => { x += 1; };",
+                          "var r = Runner(bad);", "var w = spawn(r.go);", "w.join();", before=bypass_before)
+        # @when(T : integer) @inline cannot satisfy an unconstrained interface method.
+        self.reports_code("E0130", 'IAdder<string> a = BadHolder<string>("hi");', before="""
+        interface IAdder<T> { T doubled(); }
+        class BadHolder<T> implements IAdder<T> {
+            public T value;
+            public BadHolder(T value) { self.value = value; }
+            @when(T : integer) @inline public T doubled() { return self.value + self.value; }
+        }
+        """)
+
+    def test_concurrent_task_join_and_lockfree_weak_load_in_realtime(self):
+        before = """
+        class Item {
+            public i64 id;
+            public Item(i64 id) { self.id = id; }
+        }
+        class Box {
+            @weak public Item? ref = null;
+            public Box(Item target) { self.ref = target; }
+        }
+        @realtime i64 peekRt(Box b) {
+            Item? got = b.ref;
+            return got != null ? got.id : -1;
+        }
+        i64 slowVal() {
+            i64 s = 0;
+            for (i64 i = 1; i <= 5000; i += 1) { s += i; }
+            return s;
+        }
+        """
+        self.prints(
+            ["joins:50010000", "rt_weak:42", "rt_weak_dead:-1"],
+            "var t = spawn(slowVal);",
+            "var sum = Atomic<i64>(0);",
+            "var j1 = spawn(() => { sum.add(t.join()); });",
+            "var j2 = spawn(() => { sum.add(t.join()); });",
+            "var j3 = spawn(() => { sum.add(t.join()); });",
+            "var j4 = spawn(() => { sum.add(t.join()); });",
+            "j1.join(); j2.join(); j3.join(); j4.join();",
+            'Console.print(f"joins:{sum.get()}");',
+            "Item? item = Item(42);",
+            "var b = Box(item);",
+            'Console.print(f"rt_weak:{peekRt(b)}");',
+            "item = null;",
+            'Console.print(f"rt_weak_dead:{peekRt(b)}");',
+            before=before,
+        )
 
 
 if __name__ == "__main__":

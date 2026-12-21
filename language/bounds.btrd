@@ -12,6 +12,10 @@ Parameter rangeParameter(Number<i64> low, Number<i64> high, Parameter parameter)
 @core("@range(min = low) member") @contextual("min") @bounds(min)
 Member rangeMinMember(Number<i64> low, Member member);
 
+/// Guarantees an interface signature's integer return value is at least `low`.
+@core("@range(min = low) signature") @contextual("min") @bounds(min)
+Signature rangeMinSignature(Number<i64> low, Signature signature);
+
 /// Guarantees a top-level function's integer return value is at least `low`.
 @core("@range(min = low) declaration") @contextual("min") @bounds(min)
 Declaration rangeMinDeclaration(Number<i64> low, Declaration declaration);

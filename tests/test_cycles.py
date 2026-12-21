@@ -261,6 +261,88 @@ class Node {
         self.reports_code("E0136", "", before="@ui void bad() { Runtime.collectCycles(); }\n",
                           contains="blocks:compute")
 
+    def test_private_field_subclass_tracing_realtime_deferred_free_and_resurrection(self):
+        before = """
+class Node {
+    public i64 id;
+    public Node? next = null;
+    public Node(i64 id) { self.id = id; }
+    ~Node() { Console.print(self.id); }
+}
+
+class SecretBase {
+    private Node? secret = null;
+    public SecretBase() {}
+    public void attach(Node n) { self.secret = n; }
+}
+
+class SecretSub extends SecretBase {
+    public i64 tag;
+    public SecretSub(i64 tag) { super(); self.tag = tag; }
+}
+
+class Holder {
+    public Node? item = null;
+    public Holder(Node? item) { self.item = item; }
+}
+
+@realtime void dropInRt(Holder h) {
+    h.item = null;
+}
+
+class Vault {
+    public Revive? saved = null;
+    public Vault() {}
+}
+
+class Revive {
+    public i64 id;
+    public Revive? next = null;
+    public Vault vault;
+    public bool savePartner;
+    public Revive(i64 id, Vault vault, bool savePartner) {
+        self.id = id;
+        self.vault = vault;
+        self.savePartner = savePartner;
+    }
+    ~Revive() {
+        Console.print(self.id);
+        Revive? nxt = self.next;
+        if (self.savePartner && nxt != null) {
+            self.vault.saved = nxt;
+            self.next = null;
+        }
+    }
+}
+"""
+        workspace = self.prints(
+            ["sub_ok", "rt_before", "77", "rt_after", "10", "20", "survived:20", "vault_cleared", "5"],
+            # Subclass inheriting private strong RC field gets visit__ (not NULL).
+            "var sub = SecretSub(1);",
+            "var sn = Node(5);",
+            "sub.attach(sn);",
+            'Console.print("sub_ok");',
+            # Registered cyclic root dropped inside @realtime defers free lock-free until collectCycles().
+            "var h = Holder(null);",
+            "{ var rn = Node(77); h.item = rn; }",
+            'Console.print("rt_before");',
+            "dropInRt(h);",
+            "Runtime.collectCycles();",
+            'Console.print("rt_after");',
+            # Partner resurrection during cyclic destructor survives without UAF or double-finalization.
+            "var v = Vault();",
+            "{ var r1 = Revive(10, v, true); var r2 = Revive(20, v, false); r1.next = r2; r2.next = r1; }",
+            "Runtime.collectCycles();",
+            "Revive? sv = v.saved;",
+            'if (sv != null) { Console.print(f"survived:{sv.id}"); }',
+            "v.saved = null;",
+            "Runtime.collectCycles();",
+            'Console.print("vault_cleared");',
+            before=before,
+        )
+        c_code = workspace.c("Gallery.Program", instances=False)
+        self.assertIn("Gallery__Program__SecretSub__visit__", c_code)
+
 
 if __name__ == "__main__":
     unittest.main()

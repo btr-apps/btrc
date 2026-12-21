@@ -657,10 +657,35 @@ class LanguageFilesMore(Case):
                 ("btrc.btrd:749: 'badProvenNz': @proven(nonzero) wraps a member with 1 `Name` parameter(s)",
                  '\n@core("badpnz m") @proven(nonzero)\nMember badProvenNz(Member m);\n'),
                 ("btrc.btrd:750: @forbids goes on `feature` or `value`, not on `Name`",
-                 '\n@core("badpf n")\nStatement badParamForbids(@forbids(throws) Name n);\n')):
+                 '\n@core("badpf n")\nStatement badParamForbids(@forbids(throws) Name n);\n'),
+                ("btrc.btrd:749: 'badParamForbidsStr': @forbids takes a word",
+                 '\n@core("badpf2 x")\nStatement badParamForbidsStr(@forbids("throws") i64 x);\n'),
+                ("btrc.btrd:749: 'badTrace': @trace goes on a `@memberOf` `Field` parameter",
+                 '\n@core("badtr f")\nMember badTrace(@trace Field<i64> f);\n'),
+                ("ownership.btrd:9: 'weakDeclare': a language has one @weak variable declaration feature",
+                 '\n@core("dupw type name = value;") @weak(object)\nStatement dupWeak<T>(Type<T> type, @declares Variable<T> name, T value);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
-        # Standalone custom language proving @bounds(min, lt) + dead-branch elimination without btrc names.
+        # Missing required @weak target template (`load`/`store`/`release`) is refused at load time.
+        ws_bad = self.workspace("Hello")
+        rt_path = ws_bad.own_language() / "c" / "runtime.btrd"
+        rt_path.write_text(rt_path.read_text().replace('\tload = "({T}){helper.weakLoad}({expr})",\n', ""))
+        bad_res = ws_bad.build()
+        self.assertIsNone(bad_res.executable)
+        self.assertTrue(any("'weakDeclare' requires named template `load`" in d for d in bad_res.diagnostics),
+                        bad_res.diagnostics)
+        # Custom @closes wrapper with a non-btrc keyword (`consumes`) uses its own label in diagnostics.
+        ws_cl = self.language(
+            language='\n@core("consumes member") @closes\nMember consumesMember(Member member);\n'
+                     '\n@core("consumes parameter") @closes\nParameter consumesParam(Parameter parameter);\n',
+            target='\n@emit("{member}")\ncore consumesMember;\n@emit("{parameter}")\ncore consumesParam;\n',
+            corpus="Gallery",
+        )
+        ws_cl.main("var f = F();", before="class F { public F() {} consumes public void end() {} }\n")
+        cl_res = ws_cl.build()
+        self.assertIsNone(cl_res.executable)
+        self.assertTrue(any("error E0141:" in d for d in cl_res.diagnostics), cl_res.diagnostics)
+        # Standalone custom language proving @bounds(min, lt) + pure dead-branch replacement without btrc names.
         tmp = tempfile.TemporaryDirectory(prefix="btrc-mini-bnd-")
         self.addCleanup(tmp.cleanup)
         mini_dir = Path(tmp.name)

@@ -216,6 +216,48 @@ class SubPipe extends Pipe {
         self.reports_code("E0122", "var c = C();", before="class C { @closes ~C() {} }\n")
         self.reports_code("E0122", "var c = C();", before="class C { @closes @closes public void f() {} }\n")
 
+    def test_soundness_compound_conditions_try_scope_loops_callables_and_moves(self):
+        # Valid closure factory returning @closes resource when closed, and valid move transfer.
+        self.prints(
+            ["1", "2"],
+            "Function<GPUFence()> factory = () => openFence(1);",
+            "var f1 = factory();",
+            "Console.print(f1.tag());",
+            "f1.close();",
+            "var a = openFence(2);",
+            "var b = a;",
+            "Console.print(b.tag());",
+            "b.close();",
+            before=FENCE,
+        )
+        # Compound && / || must not mark optional @closes ABSENT on unguaranteed paths.
+        self.reports_code("E0141", "bool cond2 = false;", "GPUFence? opt = maybeFence(true, 1);",
+                          "if (opt != null && cond2) { opt.close(); }", before=FENCE)
+        self.reports_code("E0141", "bool cond2 = true;", "GPUFence? opt = maybeFence(true, 1);",
+                          "if (opt == null || cond2) { return; }", "opt.close();", before=FENCE)
+        # try-scoped local leaked on caught throw must be rejected.
+        self.reports_code("E0141",
+                          "try { var f = openFence(1); mayFail(true); f.close(); } catch (IError e) {}",
+                          before=FENCE)
+        # Multi-iteration loop shift overwrite must reach fixpoint and reject.
+        self.reports_code("E0141",
+                          "GPUFence? a = null; GPUFence? b = null;",
+                          "for (i64 i = 0; i < 3; i += 1) { b = a; a = openFence(i); }",
+                          "if (a != null) { a.close(); }",
+                          before=FENCE)
+        # Closure calls returning @closes types must track discard and unclosed result.
+        self.reports_code("E0141", "Function<GPUFence()> factory = () => openFence(1);", "factory();", before=FENCE)
+        self.reports_code("E0141", "Function<GPUFence()> factory = () => openFence(1);",
+                          "var f = factory();", before=FENCE)
+        # Bound method value on @closes method and function value on @closes parameter must be rejected.
+        self.reports_code("E0141", "var f = openFence(1);", "var cb = f.close;", before=FENCE)
+        self.reports_code("E0141", "var fn = adopt;",
+                          before=FENCE + "@noThrow void adopt(@closes GPUFence f) { f.close(); }\n")
+        # Move transfer marks source closed, rejecting use-after-move and double-close.
+        self.reports_code("E0141", "var a = openFence(1);", "var b = a;", "b.close();",
+                          "Console.print(a.tag());", before=FENCE)
+        self.reports_code("E0141", "var a = openFence(1);", "var b = a;", "b.close();", "a.close();", before=FENCE)
+
 
 if __name__ == "__main__":
     unittest.main()

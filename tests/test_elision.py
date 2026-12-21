@@ -258,6 +258,109 @@ class Elision(Case):
         self.reports_code("E0142", before="void bad(@range(min = 0) string s) {}")
         self.reports_code("E0142", before="void bad(@range(min = 300) u8 b) {}")
 
+    def test_soundness_reassignments_switch_for_step_finally_underflow_and_overrides(self):
+        before = """
+        interface IGreet { i64 id(); }
+        class A implements IGreet { public i64 x = 1; public A() {} @inline public i64 id() { return self.x; } }
+        class B implements IGreet { public string s = "hi"; public B() {} @inline public i64 id() { return 2; } }
+        i64 reassignedDevirt() {
+            IGreet g = A();
+            g = B();
+            return g.id();
+        }
+        bool bump2(Vector<i64> xs) {
+            xs.push(1);
+            xs.push(2);
+            return true;
+        }
+        @noThrow i64 deadReturnBranch(@range(min = 1) i64 d) {
+            if (d > 0) { return d; } else { return 0; }
+        }
+        void mayFail() { throw Error("boom"); }
+        i64 finallyAfterCatchDiv() {
+            i64 d = 2;
+            try { mayFail(); }
+            catch (Error e) { d = 0; }
+            finally {
+                try { i64 x = 100 / d; return x; }
+                catch (ArithmeticError ae) { Console.print("caught_fin_div0"); }
+            }
+            return -1;
+        }
+        """
+        ws = self.prints(
+            ["2", "live_reassign", "live_u64", "live_u8", "live_self", "live_sc", "7", "caught_fin_div0"],
+            'Console.print(f"{reassignedDevirt()}");',
+            'i64 rx = 1; rx = 2; if (rx == 2) { Console.print("live_reassign"); }',
+            'u64 ui = 100; u64 ulen = 0; if (ui <= ulen - 1) { if (ui >= ulen) { Console.print("live_u64"); } }',
+            'u8 by = 0; i64 bloc = by - 1; if (bloc >= by) { Console.print("live_u8"); }',
+            'i64 sx = 5; sx = sx - 1; if (sx == sx) { Console.print("live_self"); }',
+            'Vector<i64> xs = [10]; i64 idx = 2; if (idx > xs.length && bump2(xs)) { if (idx < xs.length) { Console.print("live_sc"); } }',
+            'Console.print(f"{deadReturnBranch(7)}");',
+            "finallyAfterCatchDiv();",
+            before=before,
+        )
+        # @inline @realtime leaf helpers (Vector.length, getUnchecked, divideSignedUnchecked) emit zero TLS hooks.
+        c = ws.c("Gallery.Program")
+        for leaf in ("Library__Core__Vector__Vector__length__1__i64__0__direct__",
+                     "Library__Core__Vector__Vector__getUnchecked__1__i64__0__direct__"):
+            m = re.search(rf"{leaf}\([^)]*\) \{{.*?\n\}}\n", c, re.S)
+            if m is not None:
+                self.assertNotIn("btrc__rt_enter__", m.group(0))
+        # Expression reassignments invalidate divisors, bounds, and @range proofs.
+        self.reports_code("E0136", before="@realtime i64 bad() { i64 d = 2; d = 0; return 100 / d; }")
+        self.reports_code("E0142", before="@noThrow i64 needPos(@range(min = 1) i64 d) { return d; }\n"
+                                          "i64 bad() { i64 d = 2; d = 0; return needPos(d); }")
+        self.reports_code("E0136", before="@realtime i64 bad(Vector<i64> xs) { if (xs.length > 0) { i64 i = 0; i = 999; return xs[i]; } return 0; }")
+        self.reports_code("E0136", before="@realtime i64 bad(Vector<i64> xs) { i64 i = 0; while (i < xs.length) { i += 1; return xs[i]; } return 0; }")
+        # switch arms must not leak facts across sibling arms.
+        self.reports_code("E0136", before="""
+        @realtime i64 badSwitch(i64 k, i64 d) {
+            switch (k) {
+                case 0: if (d == 0) { return 0; }
+                default: return 100 / d;
+            }
+            return 0;
+        }
+        """)
+        # for-step executes after body and must not assume cond still holds.
+        self.reports_code("E0136", before="@realtime void touch(i64 x) {}\n"
+                                          "@realtime void bad() { i64 d = 1; for (; d != 0; touch(100 / d)) { d = 0; } }")
+        self.reports_code("E0136", before="@realtime void touch(i64 x) {}\n"
+                                          "@realtime void bad(Vector<i64> xs) { i64 i = 0; for (; i >= 0 && i < xs.length; touch(xs[i])) { i = 999; } }")
+        # Short-circuit mutation and user getters invalidate property bounds.
+        self.reports_code("E0136", before="""
+        @realtime bool mut(Vector<i64> xs) { return true; }
+        @realtime i64 bad(Vector<i64> xs, bool flag) {
+            i64 i = 0;
+            if (i < xs.length) { bool b = flag && mut(xs); return xs[i]; }
+            return 0;
+        }
+        """)
+        self.reports_code("E0136", before="""
+        class Mutator { public Mutator() {} @realtime public i64 poke { get => 1; } }
+        @realtime i64 bad(Vector<i64> xs, Mutator m) {
+            i64 i = 0;
+            if (i < xs.length) { i64 u = m.poke; return xs[i]; }
+            return 0;
+        }
+        """)
+        # @range cannot be bypassed via function values, tighter overrides, or weaker interface returns.
+        self.reports_code("E0142", before="@realtime i64 divR(i64 a, @range(min = 1) i64 d) { return a / d; }\n"
+                                          "void bad() { var fn = divR; i64 x = fn(10, 0); }")
+        self.reports_code("E0142", before="class Base { public Base() {} public i64 div(i64 a, i64 d) { return a; } }\n"
+                                          "class Sub extends Base { public Sub() { super(); }\n"
+                                          "public override i64 div(i64 a, @range(min = 1) i64 d) { return a / d; } }")
+        self.reports_code("E0142", before="interface ISize { @range(min = 0) i64 size(); }\n"
+                                          "class Bad implements ISize { public Bad() {} public i64 size() { return -1; } }")
+        # @proven fast path must match signature.
+        self.reports_code("E0142", before="""
+        class BadProv {
+            public static bool wrongFast(i64 a, i64 b) { return true; }
+            @proven(nonzero => wrongFast) public static i64 div(i64 a, i64 b) { return a; }
+        }
+        """)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -180,6 +180,9 @@ core rangeParameter;
 @emit("{member}")
 core rangeMinMember;
 
+@emit("{signature}")
+core rangeMinSignature;
+
 @emit("{declaration}")
 core rangeMinDeclaration;
 

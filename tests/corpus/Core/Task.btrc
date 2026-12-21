@@ -57,7 +57,7 @@ public class Task<T> {
 	}
 
 	/// Waits for the task to complete, re-throwing any error from the worker thread, and returns its value.
-	@blocking(threadWait) public T join() {
+	@blocking(threadWait) @send public T join() {
 		IError? err = Thread.join(self.handle, false);
 		if (err != null) {
 			throw err;
@@ -92,7 +92,7 @@ public class VoidTask {
 	}
 
 	/// Waits for the task to complete, re-throwing any error from the worker thread.
-	@blocking(threadWait) public void join() {
+	@blocking(threadWait) @send public void join() {
 		IError? err = Thread.join(self.handle, false);
 		if (err != null) {
 			throw err;
