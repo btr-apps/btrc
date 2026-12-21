@@ -201,7 +201,12 @@ class Stages(Run):
         functions, types, variables = {}, {}, {}
         for each in (parsed or {}).get("declarations", []):
             interface, owner = each["declares"], split(each["owner"] or "")[0]
-            if interface["name"] is None or each["n"]:
+            if interface["name"] is None:
+                continue
+            distinct_op = (each["n"] and owner in types and interface["name"] in self.language.operators
+                           and all(len(old["parameters"]) != len(interface["parameters"])
+                                   for old in types[owner]["functions"].get(interface["name"], [])))
+            if each["n"] and not distinct_op:
                 continue
             if interface["kind"] == "Variable":
                 variables[interface["name"]] = {"access": each["access"], "type": interface["result"]}
@@ -365,7 +370,7 @@ class Stages(Run):
         for line, column, name in scope["unknown"]:
             found.append([file, line, column, "E0112", f"there's no module '{name}'"])
         made = yield [("check", path, each["label"], each["n"]) for each in parsed["declarations"]]
-        errors, entries = [], 0  # each error with its token, counted from the start of the file
+        errors, entries, seen = [], 0, set()  # each error with its token, counted from the start of the file
         for declaration, each in zip(parsed["declarations"], made):
             # A type's declaration numbers its tokens without its members: `table` maps them back.
             first, table = declaration["first"], declaration["tokens"]
@@ -373,10 +378,14 @@ class Stages(Run):
                 if code:  # an error without a code is reported by the declaration it is about
                     errors.append([first + (table[token] if table else token), code, message])
             name, again = declaration["declares"]["name"], None
-            if declaration["n"] and name is not None:
+            arity = (len(declaration["declares"]["parameters"])
+                     if declaration["owner"] and name in self.language.operators else None)
+            slot = (declaration["label"], arity)
+            if name is not None and slot in seen:
                 again = f"'{declaration['label']}' is already declared in {module}"
             elif not declaration["owner"] and name in scope["inside"]:
                 again = f"'{name}' is already declared: {module}.{name} is a module"
+            seen.add(slot)
             if again:
                 token = declaration["declares"]["token"]
                 errors.append([first + (table[token] if table else token), "E0111", again])

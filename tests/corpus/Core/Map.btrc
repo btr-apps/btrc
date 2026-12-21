@@ -3,7 +3,7 @@
 import Library.Core.Vector;
 
 /// Keys paired with values, in the order they were added.
-public class Map<K, V> {
+public class Map<K : IEquatable, V> {
 	Vector<K> keys;
 	Vector<V> values;
 
@@ -18,10 +18,31 @@ public class Map<K, V> {
 		return self.keys.length();
 	}
 
-	/// Adds a key and its value.
+	/// Adds a key and its value, or updates the value if the key is already present.
 	public void set(K key, V value) {
+		for (i64 index = 0; index < self.keys.length(); index += 1) {
+			if (self.keys.get(index) == key) {
+				self.values.set(index, value);
+				return;
+			}
+		}
 		self.keys.push(key);
 		self.values.push(value);
+	}
+
+	/// The value for `key`, or `null` if the key is not present.
+	public V? operator [](K key) {
+		for (i64 index = 0; index < self.keys.length(); index += 1) {
+			if (self.keys.get(index) == key) {
+				return self.values.get(index);
+			}
+		}
+		return null;
+	}
+
+	/// Adds or replaces the value for `key`.
+	public void operator []=(K key, V value) {
+		self.set(key, value);
 	}
 
 	/// The key at an index.

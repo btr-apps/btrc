@@ -232,6 +232,23 @@ annotation temporary;
 @on(feature)
 annotation sequence;
 
+/// A core feature that no program writes directly: assignment to a node of the named @assignable
+/// feature uses this feature instead, passing that node's operands and the assigned value.
+@on(feature) @takes(1)
+annotation setter;
+
+/// On a `@core` feature whose result is `Function` or `Function<T>`: declares an operator name
+/// (such as `operator +`) that a type's member function can use, naming the expression pattern(s)
+/// that it overloads and optionally a `category` added to any type that defines it for itself.
+///
+/// On a `@shorthand` expression feature (with no values): marks a derived overload that yields to
+/// direct overloads when both fit.
+///
+/// On a `Function` parameter of a core or `@setter` feature: an unwritten parameter filled by the
+/// program-declared operator resolved on the receiver.
+@on(feature, Function) @takes(0, any) @named(category)
+annotation overload;
+
 /// Who can use what the code in this feature declares. With @exported, every package can. With
 /// @private, only the type it is a member of can. A declaration in neither is for its own
 /// package, which can be in at most one of them. One that a file is a list of declares a name.

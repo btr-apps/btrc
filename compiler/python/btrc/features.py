@@ -24,26 +24,49 @@ def resolve(language, feature: Feature, split, a) -> None:
     where = f"{feature.where}: '{feature.name}'"
     shorthand, implicit = feature.annotation("shorthand"), feature.annotation("implicit")
     syntax, temporary = feature.annotation("core") or shorthand, feature.annotation("temporary")
-    sequence = feature.annotation("sequence")
+    sequence, setter = feature.annotation("sequence"), feature.annotation("setter")
     error, table = feature.annotation("error"), feature.annotation("virtualTable")
-    added = implicit or temporary or sequence or table
-    if ((syntax is None) == (added is None) or sum(bool(each) for each in (implicit, temporary, sequence, table)) > 1
+    overload = feature.annotation("overload")
+    added = implicit or temporary or sequence or setter or table
+    if ((syntax is None) == (added is None)
+            or sum(bool(each) for each in (implicit, temporary, sequence, setter, table)) > 1
             or (feature.body is None) != (shorthand is None or error is not None)):
         raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit, a @temporary, a "
-                            f"@sequence or a @virtualTable feature without one")
+                            f"@sequence, a @setter or a @virtualTable feature without one")
     feature.precedence = syntax.number("precedence") if syntax else None
     feature.right = syntax is not None and "right" in syntax.words()
     feature.language = language
     generics = {**language.generic, **language.prelude_generic}
     if feature.result in generics and feature.of:  # an expression of a generic type: `Optional<T>`
         feature.result, feature.of = f"{feature.result}<{feature.of}>", None
-    if (feature.result == TYPE) != (feature.of is not None) or (feature.of and syntax is shorthand):
+    if feature.result == "Function":
+        if overload is None or syntax is shorthand or feature.parameters:
+            raise LanguageError(f"{where}: a feature returning `Function` is a @core @overload feature with no "
+                                f"parameters")
+        if feature.of is not None and not language.typed(feature.of, feature.generics):
+            raise LanguageError(f"{where}: its result, {feature.of}, is no type or type parameter")
+        feature.kind = "Function"
+    elif (feature.result == TYPE) != (feature.of is not None) or (feature.of and syntax is shorthand):
         raise LanguageError(f"{where}: a feature that writes a type is a @core feature with the result `Type<T>`")
-    feature.kind = VALUE
-    if feature.result in language.kinds or feature.result == TYPE:
-        feature.kind = feature.result
-    elif not language.typed(feature.result, feature.generics):
-        raise LanguageError(f"{where}: its result, {feature.result}, is no kind, type or type parameter")
+    else:
+        feature.kind = VALUE
+        if feature.result in language.kinds or feature.result == TYPE:
+            feature.kind = feature.result
+        elif not language.typed(feature.result, feature.generics):
+            raise LanguageError(f"{where}: its result, {feature.result}, is no kind, type or type parameter")
+    if overload is not None:
+        texts, category = overload.texts(), overload.named.get("category")
+        if feature.kind == "Function":
+            if not texts or len(texts) != len(overload.values) or (
+                    category is not None and not isinstance(category, str)):
+                raise LanguageError(f"{where}: @overload on a `Function` feature names one or more pattern strings")
+            feature.overloads = tuple(texts)
+            feature.overload_category = str(category) if category is not None else None
+        elif shorthand is not None and feature.kind == VALUE and not overload.values and not overload.named:
+            feature.derived = True
+        else:
+            raise LanguageError(f"{where}: @overload on a feature goes on a `Function` feature with pattern strings, "
+                                f"or on a @shorthand expression with no values")
     if feature.kind in language.lowers and shorthand is None:
         raise LanguageError(f"{where}: every feature of '{feature.kind}' is a @shorthand")
     for generic, category in feature.generics.items():
@@ -51,7 +74,7 @@ def resolve(language, feature: Feature, split, a) -> None:
             raise LanguageError(f"{where}: its type parameter '{generic}' has the name of a type")
         if category is not None and category not in language.categories:
             raise LanguageError(f"{where}: no type is {a(category)}")
-    if feature.of is not None and feature.of not in feature.generics:
+    if feature.kind == TYPE and feature.of is not None and feature.of not in feature.generics:
         head, written = split(feature.of)
         named = [parameter.of for parameter in feature.parameters if parameter.kind == "TypeName"] == [head]
         known = language.typed(feature.of, feature.generics) or (named and all(
@@ -99,9 +122,13 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.error = error.texts() if error and shorthand else None  # an overload that is an error to use
     parse_pattern(feature, syntax, names, where)
     feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
+    feature.setter_for = str(setter.values[0]) if setter else None
+    if setter and feature.kind != VALUE:
+        raise LanguageError(f"{where}: a @setter feature is an expression")
     feature.unwritten = [index for index, parameter in enumerate(feature.parameters)
                          if parameter.has("self") or parameter.has("virtual") or parameter.has("count")
-                         or parameter.has("given") or (parameter.has("extended") and not parameter.has("memberOf"))]
+                         or parameter.has("given") or parameter.has("overload")
+                         or (parameter.has("extended") and not parameter.has("memberOf"))]
     feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), table is not None
     feature.inherits = any(parameter.has("extended") and not parameter.has("memberOf")
                            for parameter in feature.parameters)

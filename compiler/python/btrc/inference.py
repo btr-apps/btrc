@@ -21,7 +21,7 @@ from .lexer import number, unescape
 from .loader import TYPE_NAME, Language, a, split
 from .parser import MANY, PARAMETER
 from .reader import Feature, Parameter
-from .symbol_table import CheckError, Expansion, SymbolTable, Types, Word, written
+from .symbol_table import CheckError, Expansion, SymbolTable, Types, UserType, Word, written
 
 
 class Core:
@@ -188,9 +188,77 @@ class Inference:
             return one or other
         types = [*self.types.values(), *self.types.generic.values()]
         for inner, outer in ((one, other), (other, one)):
+            if inner in self.language.counted and outer not in self.language.counted:
+                continue
             if all(outer in type.categories for type in types if inner in type.categories):
                 return inner
         return None
+
+    def operator_member(self, recv_type: UserType, name: str, arity: int, word: Word) -> tuple | None:
+        """Looks up a program-declared operator member by name and arity, returning None if absent."""
+        try:
+            return self.table.member(recv_type, Word(name, word.token, word.expansion), False, False, arity)
+        except CheckError as error:
+            if error.code == "E0101":
+                return None
+            raise
+
+    def operator_call(self, pattern: int, first: Feature, given: list, word: Word) -> Core | None:
+        """Resolves a program-declared operator overload on the receiver's type (or an abstract
+        type parameter carrying the operator's protocol category)."""
+        op_name, arity, category, fixed = self.language.pattern_operators[pattern]
+        if not given or not isinstance(given[0], Core) or not given[0].type or len(given) - 1 != arity:
+            return None
+        recv = self.types[given[0].type]
+        if recv.abstract and category and category in recv.categories:
+            if arity == 1 and (not isinstance(given[1], Core) or given[1].type != recv.name):
+                return None
+            made = Core(first, list(given), word)
+            made.type = fixed or recv.name
+            return made
+        found = self.operator_member(recv, op_name, arity, word) if isinstance(recv, UserType) else None
+        if not found:
+            return None
+        if first.annotation("assignable") is not None:
+            return self.finish_operator(first, [given[0], *given[1:], found[1]], found[0], found[1], given[1:], word)
+        return self.finish_operator(self.language.method_call, [given[0], found[1], [], list(given[1:])],
+                                    found[0], found[1], given[1:], word)
+
+    def setter_call(self, first: Feature, given: list, word: Word) -> Core:
+        """Redirects assignment to an @assignable node whose feature has a @setter."""
+        left = given[0]
+        setter = self.language.setters[left.feature.name]
+        op_name, arity, _ = self.language.setter_operators[setter.name]
+        recv, recv_type = left.values[0], self.types[left.values[0].type]
+        found = self.operator_member(recv_type, op_name, arity, word) if isinstance(recv_type, UserType) else None
+        if not found:
+            raise CheckError(word, "E0108", f"'{left.feature.label}' can't be assigned")
+        extra = [left.values[index] for index in left.feature.order[1:]] + [given[1]]
+        return self.finish_operator(setter, [recv, *extra, found[1]], found[0], found[1], extra, word)
+
+    def finish_operator(self, feature: Feature, values: list, declaring: UserType, fn: dict, args: list,
+                        word: Word) -> Core:
+        """Type-checks arguments and receiver upcast for a resolved operator or setter call."""
+        core, deferred = Core(feature, values, word), []
+        core.generics = {**feature.generics, **fn.get("generics", {})}
+        core.types.update(declaring.arguments)
+        if feature.parameters[0].kind in feature.generics:
+            core.types[feature.parameters[0].kind] = declaring.name
+        if values[0].type != declaring.name:
+            conversion = self.conversion(values[0].type, declaring.name, values[0].word)
+            if conversion is not None:
+                core.converted += ((values[0], conversion),)
+        for each in [*fn["parameters"], fn["result"]]:
+            self.known(core, each, word)
+        self.bind(core, feature.result, fn["result"], word)
+        for wanted, each in zip(fn["parameters"], args):
+            self.expect(core, wanted, each, deferred)
+        known, result = core.resolve(feature.result)
+        core.type, core.pending = (result, None) if known else (None, result)
+        core.category = None if known else self.category(core, result)
+        self.compatible(core, deferred)
+        core.deferred = deferred
+        return self.commit(core)
 
     def expect(self, core: Core, wanted: str, value: Core, deferred: list, assigned: bool = False) -> None:
         """Checks an expression against the type its parameter expects: now if the expression has

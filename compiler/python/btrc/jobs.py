@@ -38,6 +38,7 @@ def language(job: dict) -> loader.Language:
                                  if parameter.kind in loaded.defaults]
         loaded.mentioned = symbol_table.mentioned(loaded)
         loaded.pattern_prelude = symbol_table.prelude_uses(loaded)
+        loader.bind_overloads(loaded)
         _languages[known] = loaded
     return _languages[known]
 

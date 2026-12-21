@@ -125,6 +125,10 @@ class Types(dict):
         self.has_native = any(type.native for type in language.types.values())
         for name, shape in shapes.items():
             (self.generic if shape["generics"] else self)[name] = UserType(name, shape)
+        if language.operator_categories:
+            for found in list(self.values()):
+                if isinstance(found, UserType):
+                    self.add_protocols(found)
 
     def __missing__(self, name: str | None) -> Type:
         found = self.instance(name)
@@ -154,6 +158,8 @@ class Types(dict):
         if generic.shape is not None:  # an instance of a generic class of the program
             made = self[name] = UserType(name, generic.shape, given, self.language.flat)
             made.described = self.language.spell(name)
+            if self.language.operator_categories:
+                self.add_protocols(made)
             return made
         made = self[name] = Type(name, generic.categories)
         made.category, made.instance_of, made.native = generic.category, head, generic.native
@@ -195,19 +201,32 @@ class Types(dict):
                        for given, expected in zip(one.arguments.values(), other.arguments.values()))
         return other in self.inherited(found)
 
+    def add_protocols(self, user: UserType) -> None:
+        """Adds categories declared via `@overload(..., category = ...)` to a user type when it
+        or a type it inherits from defines a non-private operator taking that type."""
+        extra = set()
+        for owner in [user, *self.inherited(user.name)]:
+            for op_name, category in self.language.operator_categories.items():
+                if any(fn["access"] != "private" and [owner.of(p) for p in fn["parameters"]] == [owner.name]
+                       for fn in owner.functions.get(op_name, [])):
+                    extra.add(category)
+        if extra:
+            user.categories |= extra
+
     def virtual(self, name: str) -> list[tuple]:
         """The virtual functions of a type, as its table has them: for each type that the type is,
         the ones it extends first and the ones it implements last, that type with its own virtual
         functions by name."""
         chain = self.chain(name)
-        return [(type, [(word, type.functions[word][0]) for word in sorted(type.functions)
-                        if type.functions[word][0].get("virtual")])
+        return [(type, [(word, fn) for word in sorted(type.functions)
+                        for fn in type.functions[word] if fn.get("virtual")])
                 for type in [*reversed(chain), *self.inherited(name)[len(chain) - 1:]]]
 
-    def used(self, name: str, word: str) -> tuple | None:
+    def used(self, name: str, word: str, arity: int | None = None) -> tuple | None:
         """The function that an object of a type runs where a function of this name is called on
         it: the type's own, or that of the nearest type it extends that has one. With its type."""
-        return next(((type, type.functions[word][0]) for type in self.chain(name) if word in type.functions), None)
+        return next(((type, fn) for type in self.chain(name) for fn in type.functions.get(word, [])
+                     if arity is None or len(fn["parameters"]) == arity), None)
 
     def get(self, name: str | None, default: Type | None = None) -> Type | None:
         found = dict.get(self, name, default)
@@ -240,9 +259,9 @@ class SymbolTable:
         for (name, category), type in zip(own["generics"], own["types"] or [None] * len(own["generics"])):
             self.type_names[name] = type or f"{own['module']}.{own['name']}.{name}"
             if type is None:
-                types = [each for each in language.types.values() if category in each.categories]
-                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], category, types,
-                                                                  category is None or category in language.counted)
+                counted = category is None or category in language.counted
+                types = [] if counted else [each for each in language.types.values() if category in each.categories]
+                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], category, types, counted)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and TYPE_NAME.sub(
             lambda found: self.type_names.get(found.group(), found.group()), job["owner"])
@@ -256,7 +275,7 @@ class SymbolTable:
             return CheckError(word, "E0115", f"'{name}' isn't exported, so only its package can use it")
         return None
 
-    def member(self, type: Type, word: Word, field: bool, extended: bool) -> tuple:
+    def member(self, type: Type, word: Word, field: bool, extended: bool, arity: int | None = None) -> tuple:
         """What a name refers to in a type, with the type that declares it: a field, as [type, who
         can use it, uninitialized], or a function. The type itself is searched, then the types it
         extends, nearest first, then the ones that those implement. A function that overrides one
@@ -267,6 +286,8 @@ class SymbolTable:
         searched = chain[1:] if extended else [chain[0], *self.types.inherited(type.name)]
         for each in searched:
             found = (each.fields if field else each.functions).get(word.text)
+            if not field and found is not None and arity is not None:
+                found = [fn for fn in found if len(fn["parameters"]) == arity] or None
             if found is not None and (field or extended or not found[0].get("overrides")):
                 access = found[1] if field else found[0]["access"]
                 hidden = self.hidden(word, word.text, access, each.shape["package"], each.name)

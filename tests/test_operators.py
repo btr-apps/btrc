@@ -1,0 +1,298 @@
+"""Operators on classes, derived comparisons, indexing, and Map/Vector/string operators.
+
+From the repository root:
+    nix develop -c python3 -B -m unittest discover -s tests
+"""
+
+import unittest
+
+from test_language import Case
+
+NOTE = (
+    "class Note {\n"
+    "\tpublic i64 value;\n\n"
+    "\tpublic Note(i64 value) {\n"
+    "\t\tself.value = value;\n"
+    "\t}\n\n"
+    "\t~Note() {\n"
+    "\t\tConsole.print(0 - self.value);\n"
+    "\t}\n"
+    "}\n\n"
+)
+
+GAIN = (
+    "class Gain {\n"
+    "\tpublic f64 db;\n\n"
+    "\tpublic Gain(f64 db) {\n"
+    "\t\tself.db = db;\n"
+    "\t}\n\n"
+    "\tpublic Gain operator +(Gain other) {\n"
+    "\t\treturn Gain(self.db + other.db);\n"
+    "\t}\n\n"
+    "\tpublic Gain operator -(Gain other) {\n"
+    "\t\treturn Gain(self.db - other.db);\n"
+    "\t}\n\n"
+    "\tpublic Gain operator -() {\n"
+    "\t\treturn Gain(-self.db);\n"
+    "\t}\n\n"
+    "\tpublic Gain operator *(f64 scale) {\n"
+    "\t\treturn Gain(self.db * scale);\n"
+    "\t}\n\n"
+    "\tpublic Gain operator /(f64 divisor) {\n"
+    "\t\treturn Gain(self.db / divisor);\n"
+    "\t}\n\n"
+    "\tpublic Gain operator %(Gain wrap) {\n"
+    "\t\tf64 v = self.db;\n"
+    "\t\twhile (v >= wrap.db) {\n"
+    "\t\t\tv -= wrap.db;\n"
+    "\t\t}\n"
+    "\t\treturn Gain(v);\n"
+    "\t}\n\n"
+    "\tpublic bool operator ==(Gain other) {\n"
+    "\t\treturn self.db == other.db;\n"
+    "\t}\n\n"
+    "\tpublic bool operator <(Gain other) {\n"
+    "\t\treturn self.db < other.db;\n"
+    "\t}\n"
+    "}\n\n"
+)
+
+
+class Operators(Case):
+    def test_arithmetic_and_unary_operators_on_classes(self):
+        self.prints(
+            ["9.5", "3.5", "-6.5", "13", "3.25", "1.5", "8.5", "1.5"],
+            "Gain a = Gain(6.5);",
+            "Gain b = Gain(3.0);",
+            "Console.print((a + b).db);",
+            "Console.print((a - b).db);",
+            "Console.print((-a).db);",
+            "Console.print((a * 2).db);",
+            "Console.print((a / 2.0).db);",
+            "Console.print((a % Gain(2.5)).db);",
+            "Gain total = Gain(5.0);",
+            "total += Gain(3.5);",
+            "Console.print(total.db);",
+            "total %= Gain(3.5);",
+            "Console.print(total.db);",
+            before=GAIN)
+
+    def test_equality_ordering_and_string_comparisons(self):
+        before = (
+            GAIN
+            + "bool same<T : IEquatable>(T a, T b) {\n"
+            "\treturn a == b && !(a != b);\n"
+            "}\n\n"
+            "bool differs<T : IEquatable>(T a, T b) {\n"
+            "\treturn a != b;\n"
+            "}\n\n"
+            "T smaller<T : IComparable>(T a, T b) {\n"
+            "\treturn a <= b ? a : b;\n"
+            "}\n\n"
+            "bool atLeast<T : IComparable>(T a, T b) {\n"
+            "\treturn a >= b && !(a < b);\n"
+            "}\n\n"
+            "bool greaterThan<T : IComparable>(T a, T b) {\n"
+            "\treturn a > b;\n"
+            "}\n\n"
+            "string? maybe(bool has) {\n"
+            '\treturn has ? "active" : null;\n'
+            "}\n\n"
+        )
+        self.prints(
+            ["true", "false", "true", "true", "true", "false",
+             "true", "false", "true", "true", "true", "false",
+             "true", "false", "true", "true", "true", "false",
+             "true", "true", "2", "alpha", "false"],
+            "Gain x = Gain(2.0);",
+            "Gain y = Gain(5.0);",
+            "Console.print(x == Gain(2.0));",
+            "Console.print(x == y);",
+            "Console.print(x != y);",
+            "Console.print(x < y);",
+            "Console.print(y > x && x <= y && x <= Gain(2.0) && y >= x && x >= Gain(2.0));",
+            "Console.print(y < x || x > y || y <= x || x >= y);",
+            'string s = "active";',
+            'string t = f"act{"ive"}";',
+            'Console.print(s == "active" && s == t);',
+            'Console.print(s != t);',
+            'Console.print("alpha" < "beta" && "a" < "aa");',
+            'Console.print("beta" > "alpha" && "alpha" <= "alpha" && "beta" >= "alpha");',
+            'Console.print(maybe(true) == "active" && maybe(false) != "active");',
+            'Console.print(maybe(false) == "active");',
+            "Console.print(same(x, Gain(2.0)) && same(s, t) && same(i64(4), i64(4)) && same(true, true));",
+            "Console.print(differs(i64(1), i64(1)));",
+            "Console.print(differs(x, y) && differs(true, false));",
+            "Console.print(atLeast(y, x) && atLeast(y, Gain(5.0)));",
+            "Console.print(greaterThan(y, x) && greaterThan(i64(9), i64(3)));",
+            "Console.print(greaterThan(x, y));",
+            "Gain? maybeGain = x;",
+            "Console.print(maybeGain == Gain(2.0));",
+            "Gain? noGain = null;",
+            "Console.print(noGain != Gain(2.0));",
+            "Console.print(smaller(Gain(5.0), Gain(2.0)).db);",
+            'Console.print(smaller("beta", "alpha"));',
+            "f64 nan = 0.0 / 0.0;",
+            "Console.print(atLeast(nan, 1.0));",
+            before=before, corpus="Gallery")
+
+    def test_indexing_on_vector_map_and_custom_classes(self):
+        before = (
+            NOTE
+            + "class Tag {\n"
+            "\tpublic i64 id;\n\n"
+            "\tpublic Tag(i64 id) {\n"
+            "\t\tself.id = id;\n"
+            "\t}\n\n"
+            "\tpublic bool operator ==(Tag other) {\n"
+            "\t\treturn self.id == other.id;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 readNote(Note n) {\n"
+            "\treturn n.value;\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["10", "25", "26", "3", "7", "false", "2", "99", "2", "10", "20", "-30", "40", "-40", "-10", "-20"],
+            "Vector<i64> nums = [10, 20, 30];",
+            "Console.print(nums[0]);",
+            "i64 idx = 1;",
+            "nums[idx] += 5;",
+            "Console.print(nums[1]);",
+            "nums[1]++;",
+            "Console.print(nums[1]);",
+            'Map<string, i64> plays = {"kick": 3, "snare": 5};',
+            'Console.print(plays["kick"] || 0);',
+            'plays["snare"] = 7;',
+            'Console.print(plays["snare"] || 0);',
+            'Console.print(plays["hihat"] != null);',
+            "Console.print(plays.length());",
+            "Map<Tag, i64> tagged = {Tag(1): 50};",
+            "tagged[Tag(1)] = 99;",
+            "tagged[Tag(2)] = 88;",
+            "Console.print(tagged[Tag(1)] || 0);",
+            "Console.print(tagged.length());",
+            "Vector<Note> items = [Note(10), Note(20)];",
+            "Console.print(readNote(items[0]));",
+            "Console.print(items[1].value);",
+            "Map<string, Note> notes = {\"a\": Note(30)};",
+            'notes["a"] = Note(40);',
+            'Note? got = notes["a"];',
+            "if (got != null) {",
+            "\tConsole.print(readNote(got));",
+            "}",
+            before=before, corpus="Gallery")
+
+    def test_virtual_override_abstract_and_interface_operators(self):
+        before = (
+            "interface IScalable {\n"
+            "\ti64 operator *(i64 factor);\n"
+            "\ti64 operator [](i64 index);\n"
+            "\tvoid operator []=(i64 index, i64 value);\n"
+            "}\n\n"
+            "abstract class Metric {\n"
+            "\tpublic abstract i64 operator -();\n"
+            "\tpublic i64 operator -(Metric other) {\n"
+            "\t\treturn (-other) - (-self);\n"
+            "\t}\n"
+            "}\n\n"
+            "class Meter extends Metric implements IScalable {\n"
+            "\tpublic i64 level;\n\n"
+            "\tpublic Meter(i64 level) {\n"
+            "\t\tself.level = level;\n"
+            "\t}\n\n"
+            "\tpublic override i64 operator -() {\n"
+            "\t\treturn 0 - self.level;\n"
+            "\t}\n\n"
+            "\tpublic i64 operator *(i64 factor) {\n"
+            "\t\treturn self.level * factor;\n"
+            "\t}\n\n"
+            "\tpublic i64 operator [](i64 index) {\n"
+            "\t\treturn self.level + index;\n"
+            "\t}\n\n"
+            "\tpublic void operator []=(i64 index, i64 value) {\n"
+            "\t\tself.level = value - index;\n"
+            "\t}\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["-4", "6", "12", "7", "20"],
+            "Metric m = Meter(4);",
+            "Metric n = Meter(10);",
+            "Console.print(-m);",
+            "Console.print(n - m);",
+            "IScalable s = Meter(4);",
+            "Console.print(s * 3);",
+            "Console.print(s[3]);",
+            "s[5] = 25;",
+            "Console.print(s[0]);",
+            before=before)
+
+    def test_operator_misuses_report_real_names(self):
+        box = "class Box {\n\tpublic i64 v;\n\tpublic Box(i64 v) {\n\t\tself.v = v;\n\t}\n}\n\n"
+        secret = (
+            "class Secret {\n"
+            "\tpublic i64 v;\n"
+            "\tpublic Secret(i64 v) {\n"
+            "\t\tself.v = v;\n"
+            "\t}\n"
+            "\tprivate bool operator ==(Secret other) {\n"
+            "\t\treturn self.v == other.v;\n"
+            "\t}\n"
+            "}\n\n"
+        )
+        readonly = (
+            "class ReadOnly {\n"
+            "\tpublic i64 operator [](i64 index) {\n"
+            "\t\treturn index;\n"
+            "\t}\n"
+            "}\n\n"
+        )
+        for expected, before, line, corpus in (
+                ("Program.btrc:1:5: error E0101: 'operator +' is for a member of a type",
+                 "i64 operator +(i64 a) {\n\treturn a;\n}\n\n", "Console.print(true);", "Hello"),
+                ("Program.btrc:2:13: error E0103: 'operator +' takes 1 parameter, not 2",
+                 "class A {\n\tpublic i64 operator +(i64 a, i64 b) {\n\t\treturn a + b;\n\t}\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:2:13: error E0103: 'operator -' takes 0 or 1 parameters, not 2",
+                 "class A {\n\tpublic i64 operator -(i64 a, i64 b) {\n\t\treturn a - b;\n\t}\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:2:13: error E0103: 'operator ==' must give bool, found i64",
+                 "class A {\n\tpublic i64 operator ==(A other) {\n\t\treturn 1;\n\t}\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:2:13: error E0103: 'operator []=' must give void, found i64",
+                 "class A {\n\tpublic i64 operator []=(i64 i, i64 v) {\n\t\treturn v;\n\t}\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:12:26: error E0115: 'operator ==' is private to 'Secret'",
+                 secret, "Console.print(Secret(1) == Secret(1));", "Hello"),
+                ("Program.btrc:9:23: error E0106: no '+' takes (Box, Box)",
+                 box, "Console.print(Box(1) + Box(2));", "Hello"),
+                ("Program.btrc:9:23: error E0106: no '==' takes (Box, Box)",
+                 box, "Console.print(Box(1) == Box(2));", "Hello"),
+                ("Program.btrc:9:23: error E0106: no '!=' takes (Box, Box)",
+                 box, "Console.print(Box(1) != Box(2));", "Hello"),
+                ("Program.btrc:9:23: error E0106: no '%' takes (Box, Box)",
+                 box, "Console.print(Box(1) % Box(2));", "Hello"),
+                ("Program.btrc:9:22: error E0106: no '[' takes (Box, a number)",
+                 box, "Console.print(Box(1)[0]);", "Hello"),
+                ("Program.btrc:8:16: error E0108: '[' can't be assigned",
+                 readonly, "ReadOnly()[0] = 5;", "Hello"),
+                ("Program.btrc:9:2: error E0102: 'Map<Box, i64>' is no type: it takes an IEquatable, not Box",
+                 box, "Map<Box, i64> m = Map<Box, i64>(4);", "Gallery"),
+                ("Program.btrc:5:13: error E0111: 'A.operator +' is already declared in Hello.Program",
+                 "class A {\n\tpublic i64 operator +(i64 a) {\n\t\treturn a;\n\t}\n"
+                 "\tpublic i64 operator +(i64 b) {\n\t\treturn b;\n\t}\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:4:7: error E0130: 'A' needs code for 'operator ==' of 'IEq'",
+                 "interface IEq {\n\tbool operator ==(IEq other);\n}\nclass A implements IEq {\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:7:4: error E0108: '+=' reads this more than once, so it must be a variable or a field "
+                 "of one",
+                 "i64 pick() {\n\treturn 0;\n}\n\n",
+                 "Vector<i64> xs = [1, 2];\n\txs[pick()] += 1;", "Gallery")):
+            with self.subTest(expected):
+                self.reports(expected, line, before=before, corpus=corpus)
+
+
+if __name__ == "__main__":
+    unittest.main()

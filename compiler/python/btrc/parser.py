@@ -37,8 +37,9 @@ NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # What the parser reads for a parameter: (CODE, kind, minimum) code of that kind whose precedence is
 # at least `minimum`, (WORD, kind) one name, number or character, (PATH,) names joined by dots,
 # (EACH, shape, separator) any number of the same, (OPTIONAL, shape) one that can be left out,
-# and (GROUP_EACH, steps, separator) any number of a repeating group of literals and parameters.
-CODE, WORD, PATH, EACH, OPTIONAL, GROUP_EACH = range(6)
+# and (GROUP_EACH, steps, separator) any number of a repeating group of literals and parameters,
+# and (FUNCTION_NAME,) either a declared operator name or a plain function name.
+CODE, WORD, PATH, EACH, OPTIONAL, GROUP_EACH, FUNCTION_NAME = range(7)
 WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "OfType": NAME,
          "Number": NUMBER, "Character": CHARACTER, "String": STRING}
 EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character", STRING: "a string"}
@@ -79,6 +80,8 @@ class State:
 def shape(feature: Feature, index: int) -> tuple:
     """What the parser reads for one parameter of a feature."""
     parameter = feature.parameters[index]
+    if parameter.kind == "Function" and parameter.has("declares") and feature.language.operators:
+        return (FUNCTION_NAME,)
     if parameter.kind in WORDS:
         return WORD, WORDS[parameter.kind]
     if parameter.kind == "Module":
@@ -99,7 +102,7 @@ def like(feature: Feature, index: int) -> tuple:
 class Grammar:
     def __init__(self, language: Language):
         self.language = language
-        kinds = [VALUE, TYPE, *language.kinds]
+        kinds = [VALUE, TYPE, "Function", *language.kinds]
         self.prefix = {kind: State(kind) for kind in kinds}  # how a node of each kind can start
         self.infix = {kind: State() for kind in kinds}  # how a left-recursive pattern continues after its first operand
         self.patterns: list[list[Feature]] = []  # each pattern's overloads
@@ -309,6 +312,16 @@ class Parser:
             return [MANY, [self.parameter(wanted[1], after)]]
         if wanted[0] == CODE:
             return self.node(wanted[1], wanted[2])
+        if wanted[0] == FUNCTION_NAME:
+            state = self.grammar.prefix["Function"]
+            if self.word() in state.literals:
+                here, taken = self.position, self.taken
+                try:
+                    pattern = self.match(state, [])
+                    return [LEAF, here - self.base, self.grammar.patterns[pattern][0].annotation("core").text()]
+                except ParseError:
+                    self.position, self.taken = here, taken
+            return [LEAF, token - self.base, self.one(NAME)]
         passed = self.parameters.get(self.word())
         if passed is not None and passed[1] == wanted:
             self.position += 1

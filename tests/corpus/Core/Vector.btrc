@@ -29,6 +29,16 @@ public class Vector<T> implements IIterable<T> {
 		Memory.write(self.storage.start, index, value);
 	}
 
+	/// Reads the value at an index: `items[0]`.
+	public T operator [](i64 index) {
+		return Memory.read(self.storage.start, index);
+	}
+
+	/// Replaces the value at an index: `items[0] = value`.
+	public void operator []=(i64 index, T value) {
+		Memory.write(self.storage.start, index, value);
+	}
+
 	/// Adds a value at the end, and moves to larger storage when this one is full.
 	public void push(T value) {
 		if (self.storage.count == self.storage.capacity) {

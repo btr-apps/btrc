@@ -28,8 +28,10 @@ from .types import Checker
 def check(checker: Checker, declaration: Core) -> None:
     if checker.owner is not None:
         inherits(checker, within(declaration, lambda parameter: parameter.takes == "TypeName"))
-    elif checker.table.owner is not None and checker.declared is not None:
-        replaces(checker, declaration)
+    elif checker.declared is not None:
+        overload_signature(checker)
+        if checker.table.owner is not None:
+            replaces(checker, declaration)
     function = within(declaration, lambda parameter: parameter.has("body"))
     if function is None:
         declared = within(declaration, lambda parameter: parameter.has("declares") and parameter.takes == "Variable")
@@ -118,6 +120,29 @@ def returns(core: Core) -> bool:
     return annotation is not None and not annotation.values
 
 
+def overload_signature(checker: Checker) -> None:
+    """Checks that an @overload operator declaration is a member of a type, has one of its
+    declared parameter counts, and returns its fixed result type if any."""
+    word = checker.declared
+    op = checker.language.operators.get(word.text)
+    if op is None:
+        return
+    if checker.table.owner is None:
+        raise CheckError(word, "E0101", f"'{word.text}' is for a member of a type")
+    nargs = len(checker.table.own["parameters"])
+    if nargs not in op.arities:
+        allowed = " or ".join(map(str, sorted(op.arities)))
+        raise CheckError(word, "E0103", f"'{word.text}' takes {allowed} parameter{'s' * (op.arities != {1})}, "
+                                        f"not {nargs}")
+    fixed = None if op.of is None or op.of in op.generics else op.of
+    if fixed is not None:
+        actual = checker.table.own["result"]
+        if (checker.types[fixed].void and checker.result is not None) or (
+                not checker.types[fixed].void and checker.result != fixed):
+            raise CheckError(word, "E0103", f"'{word.text}' must give {checker.language.spell(fixed)}, "
+                                            f"found {checker.language.spell(checker.result or actual)}")
+
+
 def replaces(checker: Checker, declaration: Core) -> None:
     """A member function among the members of the types that its type extends. It has the name of
     one of them only if it @overrides a function, and then it takes and returns what that one
@@ -125,18 +150,28 @@ def replaces(checker: Checker, declaration: Core) -> None:
     gets its place among the virtual functions of its type: see @virtual."""
     types, word = checker.types, checker.declared
     type, *extended = types.chain(checker.table.owner)
-    own = type.functions.get(word.text, [None])[0]
+    nargs = len(checker.table.own["parameters"])
+    fns = type.functions.get(word.text, [])
+    own = next((fn for fn in fns if fn["n"] == checker.table.own["n"]), fns[0] if fns else None)
     if own is None or own["name"] != checker.table.own["name"]:  # a constructor is no member of the table
         return
     virtual = within(declaration, lambda parameter: parameter.has("virtual"))
     if virtual is not None:
         *before, (_, last) = types.virtual(type.name)[:len(extended) + 1]
-        names = [name for name, _ in last]
-        place = sum(len(functions) for _, functions in before) + (names.index(word.text) if word.text in names else 0)
+        slots = [(name, fn["n"]) for name, fn in last]
+        key = (word.text, own["n"])
+        place = sum(len(functions) for _, functions in before) + (slots.index(key) if key in slots else 0)
         index = next(index for index, parameter in enumerate(virtual.feature.parameters) if parameter.has("virtual"))
         virtual.values[index] = Word(str(place), word.token, word.expansion)
-    inherited = next((each for each in extended if word.text in each.functions or word.text in each.fields), None)
-    replaced = inherited.functions.get(word.text, [None])[0] if inherited else None
+    is_op = word.text in checker.language.operators
+
+    def match(each):
+        found = each.functions.get(word.text, [])
+        same = next((fn for fn in found if len(fn["parameters"]) == nargs), None)
+        return same or (found[0] if len(found) == 1 and (not is_op or own.get("overrides")) else None)
+
+    inherited = next((each for each in extended if word.text in each.fields or match(each) is not None), None)
+    replaced = match(inherited) if inherited else None
     overrides = own.get("overrides")
     if own.get("abstract") and not type.shape["abstract"]:
         raise CheckError(word, "E0126", f"'{word.text}' needs code, since '{type.word}' has objects of its own")
@@ -184,7 +219,7 @@ def inherits(checker: Checker, core: Core) -> None:
                                         Word(str(first), name.token, name.expansion)], name))
             entries[-1].types = {entry.parameters[0].of: declaring.name}
         for word, function in functions:
-            used = types.used(type.name, word)
+            used = types.used(type.name, word, len(function["parameters"]) if word in language.operators else None)
             if used is None or not (used[1].get("virtual") or used[1].get("overrides")):
                 used = (declaring, function)
             if not type.shape["abstract"] and used[1].get("abstract") and used[0] is not type:

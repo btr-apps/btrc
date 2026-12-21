@@ -1,0 +1,107 @@
+"""More LanguageFiles tests for newer annotations and built-in kinds.
+
+From the repository root:
+    nix develop -c python3 -B -m unittest discover -s tests
+"""
+
+import unittest
+
+from test_build import ROOT, Workspace
+from test_language import Case
+
+ADDED = len((ROOT / "language" / "btrc.btrd").read_text().splitlines()) + 2
+
+
+class LanguageFilesMore(Case):
+    def language(self, language: str = "", target: str = "", corpus: str = "Hello") -> Workspace:
+        workspace = self.workspace(corpus)
+        folder = workspace.own_language()
+        for name, text in (("btrc.btrd", language), ("c.btrd", target)):
+            with (folder / name).open("a") as file:
+                file.write(text)
+        return workspace
+
+    def prints(self, expected: list[str], *lines: str, language: str = "", target: str = "", before: str = "",
+               corpus: str = "Hello") -> Workspace:
+        workspace = self.language(language, target, corpus)
+        workspace.main(*lines, before=before)
+        result = workspace.build()
+        self.assertEqual(result.diagnostics, [])
+        self.assertEqual(workspace.output(result), expected)
+        return workspace
+
+    def refused(self, expected: str, language: str = "", target: str = "") -> None:
+        result = self.language(language, target).build()
+        self.assertIsNone(result.executable)
+        self.assertEqual(result.diagnostics, [f"error E0003: {expected}"])
+
+    def test_overload_and_setter_can_declare_a_new_class_operator_in_btrd(self):
+        added = (
+            '\n@core("operator <>") @overload("a <> b", category = ISwappable)\n'
+            'Function<R> operatorSwap<R>();\n'
+            '\n@core("operator #") @overload("object # key")\n'
+            'Function<R> operatorAt<R>();\n'
+            '\n@core("operator #=") @overload("atSet")\n'
+            'Function<void> operatorAtSet();\n'
+            '\n@shorthand("a <> b", precedence = 12)\n'
+            '@error("no \'<>\' takes these types")\n'
+            'T swapFallback<T : number>(T a, T b);\n'
+            '\n@core("object # key", precedence = 15) @assignable\n'
+            'R atGet<O : object, K, R>(O object, K key, @overload Function<R> op);\n'
+            '\n@setter(atGet)\n'
+            'void atSet<O : object, K, V>(O object, K key, V value, @overload Function<void> op);\n'
+        )
+        target = (
+            '\n@emit("{op}({object}, {key})")\ncore atGet;\n'
+            '\n@emit("{op}({object}, {key}, {value})")\ncore atSet;\n'
+        )
+        before = (
+            "class Cell {\n"
+            "\tpublic i64 v;\n"
+            "\tpublic Cell(i64 v) { self.v = v; }\n"
+            "\tpublic i64 operator <>(Cell other) { return self.v * 10 + other.v; }\n"
+            "\tpublic i64 operator #(i64 k) { return self.v + k; }\n"
+            "\tpublic void operator #=(i64 k, i64 val) { self.v = val - k; }\n"
+            "}\n\n"
+            "i64 combine<T : ISwappable>(T a, T b) {\n"
+            "\treturn 1;\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["12", "6", "10", "1"],
+            "Cell a = Cell(1);",
+            "Cell b = Cell(2);",
+            "Console.print(a <> b);",
+            "Console.print(a # 5);",
+            "a # 3 = 13;",
+            "Console.print(a.v);",
+            "Console.print(combine(a, b));",
+            language=added, target=target, before=before)
+
+    def test_overload_and_setter_misuses_are_reported(self):
+        for expected, added in (
+                (f"btrc.btrd:{ADDED}: 'bad': a feature returning `Function` is a @core @overload feature with no "
+                 "parameters",
+                 '\n@core("operator ^^")\nFunction<R> bad<R>();\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @overload on a `Function` feature names one or more pattern strings",
+                 '\n@core("operator ^^") @overload\nFunction<R> bad<R>();\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @overload on a feature goes on a `Function` feature with pattern strings, "
+                 "or on a @shorthand expression with no values",
+                 '\n@core("bad a") @overload("a + b")\ni64 bad(i64 a);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @overload on a feature goes on a `Function` feature with pattern strings, "
+                 "or on a @shorthand expression with no values",
+                 '\n@shorthand("bad a") @overload("a + b")\ni64 bad(i64 a) {\n\ta\n}\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @overload names unknown pattern or @setter 'nope'",
+                 '\n@core("operator ^^") @overload("nope")\nFunction<R> bad<R>();\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @setter names an @assignable @core feature",
+                 '\n@setter(add)\nvoid bad<T>(T a, T b);\n'),
+                ("operators.btrd:57: 'indexSet': 'indexGet' already has a @setter",
+                 '\n@setter(indexGet)\nvoid bad<T>(T a, T b);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': a @setter feature is an expression",
+                 '\n@setter(indexGet)\nStatement bad<T>(T a, T b);\n')):
+            with self.subTest(expected):
+                self.refused(expected, added)
+
+
+if __name__ == "__main__":
+    unittest.main()

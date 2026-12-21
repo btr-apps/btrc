@@ -89,6 +89,12 @@ class Language:
         self.target = None
         self.flattens: frozenset[str] = frozenset()  # the generic types that have @flattens
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
+        self.setters: dict[str, Feature] = {}  # @assignable core feature name -> its @setter feature
+        self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature
+        self.operator_categories: dict[str, str] = {}  # operator name -> category added to types declaring it
+        self.pattern_operators: dict[int, tuple] = {}  # pattern id -> (op_name, arity, category, result)
+        self.setter_operators: dict[str, tuple] = {}  # setter feature name -> (op_name, arity, result)
+        self.method_call: Feature | None = None  # the core feature that calls a method on an object
 
     def typed(self, type: str | None, generics: dict) -> bool:
         """Whether a feature's signature names a type here: a type, a @prelude type, one of the
@@ -227,16 +233,39 @@ def load(directory: Path) -> Language:
     declared = [(feature, category) for feature in language.features for parameter in feature.parameters
                 if parameter.kind == "TypeName" and parameter.has("declares") for category in (
                     feature.generics.get(parameter.of), *feature.categories)]
-    language.categories |= {category for _, category in declared}
+    language.categories |= {category for _, category in declared} | {
+        str(feature.annotation("overload").named["category"]) for feature in language.features
+        if feature.annotation("overload") and "category" in feature.annotation("overload").named}
     language.counted = {category for feature, category in declared if feature.annotation("referenceCounted")} | {
-        category for type in language.generic.values() if type.counted for category in type.categories}
+        category for type in language.generic.values() if type.counted for category in type.categories} | {
+        str(feature.annotation("overload").named["category"]) for feature in language.features
+        if feature.annotation("overload") and "category" in feature.annotation("overload").named}
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
         resolve(language, feature, split, a)
+        if feature.kind == "Function":
+            name = feature.annotation("core").text()
+            language.operators[name] = feature
+            if feature.overload_category:
+                language.operator_categories[name] = feature.overload_category
         literals = part_literals(feature.parts)
         keywords.update(literal for literal in literals if literal.isidentifier())
         symbols.update(literal for literal in literals if literal not in keywords)
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
+    by_name = {feature.name: feature for feature in language.features}
+    for feature in language.features:
+        if feature.setter_for is None:
+            continue
+        target = by_name.get(feature.setter_for)
+        if target is None or target.body is not None or target.error or target.annotation("assignable") is None:
+            raise LanguageError(f"{feature.where}: '{feature.name}': @setter names an @assignable @core feature")
+        if target.name in language.setters:
+            raise LanguageError(f"{feature.where}: '{feature.name}': '{target.name}' already has a @setter")
+        language.setters[target.name] = feature
+    method_calls = [feature for feature in language.features if feature.body is None and not feature.error
+                    and [p.takes for p in feature.parameters] == ["value", "Function", "TypeArguments", "Arguments"]
+                    and feature.parameters[1].has("memberOf") and not feature.parameters[1].has("extended")]
+    language.method_call = method_calls[0] if method_calls else None
     language.tables = once([feature for feature in language.features if feature.table],
                            lambda feature: feature.parameters[0].takes, "a language has one @virtualTable feature of "
                                                                         "each form")
@@ -299,8 +328,41 @@ def package(source: str, file: str, meta: Meta) -> dict:
 
 
 def a(word: str) -> str:
-    """A word with its article, for an error message: a statement, an expression."""
-    return f"an {word.lower()}" if word[0] in "AEIOUaeiou" else f"a {word.lower()}"
+    """A word with its article, for an error message: a statement, an expression, an IEquatable."""
+    shown = word if word[0].isupper() and len(word) > 1 and word[1].isupper() else word.lower()
+    return f"an {shown}" if shown[0] in "AEIOUaeiou" else f"a {shown}"
+
+
+def bind_overloads(language: Language) -> None:
+    """Connects each @overload operator feature to the expression patterns and @setter features it
+    overloads, and records the valid parameter counts (arities) of each operator."""
+    by_syntax: dict[str, tuple[int, int]] = {}
+    for pattern, overloads in enumerate(language.grammar.patterns):
+        feature = overloads[0]
+        syntax = feature.annotation("core") or feature.annotation("shorthand")
+        if syntax and feature.kind == VALUE:
+            operands = sum(1 for index in feature.order if feature.parameters[index].takes == "value")
+            by_syntax.setdefault(syntax.text(), (pattern, operands - 1))
+    by_setter = {feature.name: sum(1 for p in feature.parameters if p.takes == "value") - 1
+                 for feature in language.setters.values()}
+    for name, feature in language.operators.items():
+        fixed = None if feature.of is None or feature.of in feature.generics else feature.of
+        arities = set()
+        for target in feature.overloads:
+            if target in by_syntax:
+                pattern, arity = by_syntax[target]
+                if arity < 0:
+                    raise LanguageError(f"{feature.where}: '{feature.name}': '{target}' has no receiver operand")
+                language.pattern_operators[pattern] = (name, arity, feature.overload_category, fixed)
+                arities.add(arity)
+            elif target in by_setter:
+                arity = by_setter[target]
+                language.setter_operators[target] = (name, arity, fixed)
+                arities.add(arity)
+            else:
+                raise LanguageError(f"{feature.where}: '{feature.name}': @overload names unknown pattern or @setter "
+                                    f"'{target}'")
+        feature.arities = frozenset(arities)
 
 
 def split(type: str) -> tuple[str, list[str]]:

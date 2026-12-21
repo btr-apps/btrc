@@ -53,4 +53,30 @@ public class string implements IFormattable {
 	public string toString() {
 		return self;
 	}
+
+	/// Whether two strings have the same UTF-8 bytes.
+	public bool operator ==(string other) {
+		if (self.bytes != other.bytes) {
+			return false;
+		}
+		for (i64 index = 0; index < self.bytes; index += 1) {
+			if (Memory.read(self.start, index) != Memory.read(other.start, index)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Lexicographic ordering by UTF-8 bytes.
+	public bool operator <(string other) {
+		i64 limit = self.bytes < other.bytes ? self.bytes : other.bytes;
+		for (i64 index = 0; index < limit; index += 1) {
+			u8 left = Memory.read(self.start, index);
+			u8 right = Memory.read(other.start, index);
+			if (left != right) {
+				return left < right;
+			}
+		}
+		return self.bytes < other.bytes;
+	}
 }

@@ -159,7 +159,7 @@ class Target:
         self.header = Template(declaration.only("header").text(), self)
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
         cores = {feature.name: feature for feature in language.features
-                 if feature.body is None and feature.kind != TYPE and not feature.error}
+                 if feature.body is None and feature.kind not in (TYPE, "Function") and not feature.error}
         # Each core feature that calls a function: where the function and its arguments are among its parameters.
         self.calls = {name: (kinds.index("Function"), kinds.index("Arguments")) for name, kinds in (
             (name, [each.takes for each in feature.parameters]) for name, feature in cores.items())
@@ -284,10 +284,14 @@ class Target:
                 precedence = max(precedence, self.unary_precedence)
         return precedence, operator
 
-    def symbol(self, module: str, name: str, types: list[str] | tuple = ()) -> str:
+    def symbol(self, module: str, name: str, types: list[str] | tuple = (), n: int = 0) -> str:
         """The name in the target of a function or a type: its module's parts and its own, joined
-        by the separator. An instance of a generic function has its types after that."""
-        parts = [*module.split("."), *name.split(".")]
+        by the separator. Non-identifier operator names are hex-encoded with a trailing underscore
+        so they never collide with program identifiers."""
+        parts = [part if part.isidentifier() else "op_" + "_".join(f"{ord(c):x}" for c in part) + "_"
+                 for part in [*module.split("."), *name.split(".")]]
+        if n:
+            parts.append(f"{n}_")
         return self.separator.join(parts + [str(len(types)), *map(self.identifier, types)] if types else parts)
 
     def identifier(self, type: str) -> str:

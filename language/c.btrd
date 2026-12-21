@@ -487,6 +487,12 @@ core callOn;
 @emit("{function}({arguments:, })")
 core callStatic;
 
+@emit("{op}({object}, {index})")
+core indexGet;
+
+@emit("{op}({object}, {index}, {value})")
+core indexSet;
+
 @emit("printf(\"%\" {T.format} \"\\n\", ({T}){value})") @include("inttypes.h", "stdio.h")
 core print;
 

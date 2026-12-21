@@ -60,6 +60,12 @@ class Checker(Flow):
         given, tried, called = self.given(first, node[4], expansion), [], []
         if expansion.feature is not None and len(given) == 1 and node[4][0][0] == PARAMETER and type(given[0]) is Word:
             word = given[0]  # in a shorthand's body, a node that is one name of the program's is at that name
+        if first.assigns and given and isinstance(given[0], Core) and given[0].feature.name in self.language.setters:
+            return self.setter_call(first, given, word)
+        if node[1] in self.language.pattern_operators:
+            op_made = self.operator_call(node[1], first, given, word)
+            if op_made is not None:
+                return self.narrow(op_made) if self.narrowed else op_made
         if self.language.pattern_prelude[node[1]]:
             missing = [self.missing_prelude(feature) for feature in overloads]
             if all(missing):
@@ -73,8 +79,10 @@ class Checker(Flow):
                 tried += self.fit(feature, order, given, word, called)
         fits = [core for core in tried if isinstance(core, Core)]
         # Of those that fit: the ones that convert the fewest expressions, and of those the most specific.
-        best = min(((len(core.converted), len(core.feature.generics)) for core in fits), default=None)
-        fits = [core for core in fits if (len(core.converted), len(core.feature.generics)) == best]
+        best = min(((len(core.converted), core.feature.derived, len(core.feature.generics)) for core in fits),
+                   default=None)
+        fits = [core for core in fits
+                if (len(core.converted), core.feature.derived, len(core.feature.generics)) == best]
         if len(fits) == 1:
             if self.types.has_native and not self.table.native and expansion.feature is None and fits[0].type:
                 found = self.types.get(fits[0].type)
@@ -172,7 +180,8 @@ class Checker(Flow):
         for index in order[1]:  # what the pattern leaves out is none of it
             values[index] = []
         names = [value for parameter, value in zip(feature.parameters, values) if parameter.takes == "Function"
-                 and not (parameter.has("declares") or parameter.has("memberOf") or parameter.has("extended"))]
+                 and not (parameter.has("declares") or parameter.has("memberOf") or parameter.has("extended")
+                          or parameter.has("overload"))]
         called += [] if called else names
         # The functions that it can call: those of the name it has, or the constructors of the type
         # that this declaration's type extends, or none.
@@ -227,6 +236,8 @@ class Checker(Flow):
                     core.values[index] = local if feature.body is None else value
                     self.bind(core, parameter.of, local.type, core.word)
                 elif parameter.takes == "Function":
+                    if parameter.has("overload"):
+                        raise CheckError(core.word, "E0103", f"no '{feature.label}' on this type", False)
                     if parameter.has("memberOf"):
                         function = self.member(core, parameter, value)
                     elif parameter.has("extended"):  # a constructor of the type that this one's type extends

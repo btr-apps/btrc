@@ -294,11 +294,11 @@ def constant(core: Core) -> bool:
 
 
 def repeatable(core: Core) -> bool:
-    """Whether evaluating an expression twice is the same as evaluating it once: a variable, or a
-    field of one."""
+    """Whether evaluating an expression twice is the same as evaluating it once: a variable, a
+    field of one, or an indexed element with repeatable or constant operands."""
     values = zip(core.feature.parameters, core.values)
     return core.feature.annotation("assignable") is not None and all(
-        repeatable(value) for parameter, value in values if parameter.takes == "value")
+        repeatable(value) or constant(value) for parameter, value in values if parameter.takes == "value")
 
 
 def located(error: CheckError) -> list:
