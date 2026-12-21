@@ -33,4 +33,7 @@ class Memory {
 	/// Writes `value` as decimal text into `start` (at most `capacity` bytes) and returns how many
 	/// bytes were written.
 	@native static i64 formatNumber<T : number>(Address<u8> start, i64 capacity, T value);
+
+	/// Runs the cycle collector and returns how many unreachable cyclic objects were freed.
+	@blocking(compute) @native static i64 collectCycles();
 }

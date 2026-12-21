@@ -132,7 +132,10 @@ class Control:
         if consume:
             del self.statements[-1][1][:]
         lines = own + [line for _, after in reversed(self.statements[statements:-1]) for line in after]
-        return lines + [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)]
+        lines += [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)]
+        if scopes == 0 and statements == 0 and self.fn_leave:
+            lines += list(reversed(self.fn_leave))
+        return lines
 
     def unwind(self, consume: bool = False) -> list[str]:
         """Statements to unwind the current error to the nearest handler or out of the function."""
@@ -377,6 +380,53 @@ class Control:
         if local.weak:
             return ownership.fill_weak(self, "release", value=self.local(local))[0]
         return self.type(local.type, "release", self.local(local))
+
+    def queue_effect_hooks(self, core: Core) -> None:
+        """Queues `enter`/`leave` hooks from effect wrappers (such as `@realtime`) on a declaration."""
+        if core.values is None:
+            return
+        effect_kinds = self.target.language.effect_kinds
+        for param, val in zip(core.feature.parameters, core.values):
+            if param.kind in effect_kinds and isinstance(val, Core):
+                e_emit = self.target.emit(val, self.types)
+                if "enter" in e_emit.named and "leave" in e_emit.named:
+                    self.includes.update(e_emit.includes)
+                    enter_s = e_emit.named["enter"].fill(lambda s: self.slot(val, s)[0])
+                    leave_s = e_emit.named["leave"].fill(lambda s: self.slot(val, s)[0])
+                    if enter_s and enter_s not in self.fn_enter:
+                        self.fn_enter.append(enter_s)
+                    if leave_s and leave_s not in self.fn_leave:
+                        self.fn_leave.append(leave_s)
+
+    def visit_slot(self, core: Core) -> str:
+        """Fills `{visit}` on a type declaration from `visitSlot` (cyclic) or `noVisitSlot` (acyclic)."""
+        emit = self.target.emit(core, self.types)
+        tp = next((p for p in core.feature.parameters if p.has("declares") and p.takes == "TypeName"), None)
+        owner = core.types.get(tp.of) if tp is not None else None
+        key = "visitSlot" if ownership.has_rc_edges(self.types, owner) else "noVisitSlot"
+        return emit.named[key].fill(lambda s: self.slot(core, s)[0]) if key in emit.named else ""
+
+    def cleanup_slot(self, core: Core, slot: Slot) -> str:
+        """Fills `{cleanup}` for `@leaves`, `@ends`, constructors, and scoped block features."""
+        feature = core.feature
+        if (lv := feature.annotation("leaves")) is not None:
+            frame = next(e for e in reversed(self.loops) if e[2]) if "loop" in lv.words() else self.loops[-1]
+            lines = self.cleanup_lines(frame[0], frame[1], True)
+        elif (end := feature.annotation("ends")) is not None and not end.values and not end.named:
+            lines = self.cleanup_lines(0, 0, True)
+        else:
+            body = next((core.values[i] for i, p in enumerate(feature.parameters) if p.has("body")), None)
+            if body is None:
+                body = next((core.values[i] for i, p in enumerate(feature.parameters)
+                             if p.takes == "code" and not p.has("binds")), [])
+            lines = ([] if not self.scopes or flow_analysis.ends(body, "any")
+                     else [self.release(local) for local in reversed(self.scopes[-1])])
+            if feature.annotation("constructor") is not None:
+                for p, old in self.saved_emitted.items():
+                    p.emitted = old
+                    self.boxed_active.discard(p)
+        self.released = bool(lines)
+        return slot.separator.join(lines)
 
     def symbol(self, type: Type) -> str:
         """The name in the target of a type that a program declares. An instance of a generic class

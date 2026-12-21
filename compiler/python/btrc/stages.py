@@ -234,7 +234,7 @@ class Stages(Run):
                     "access": each["access"], "functions": var_fns, "extends": interface.get("extends"),
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
                     **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")},
-                    **{k: interface[k] for k in ("underlying", "variants", "spare") if k in interface}}
+                    **{k: interface[k] for k in ("underlying", "variants", "spare", "traced") if k in interface}}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
@@ -333,7 +333,7 @@ class Stages(Run):
         generic = {name: f"${name}" for name, _ in type["generics"]} if type else {}
         return type and {"module": module, "package": package, "word": word, "access": type["access"],
                          **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
-                         **{name: type[name] for name in ("underlying", "variants", "spare") if name in type},
+                         **{name: type[name] for name in ("underlying", "variants", "spare", "traced") if name in type},
                          "extends": full(visible, type["extends"], generic),
                          "implements": [full(visible, each, generic) for each in type["implements"]],
                          "constructors": [{**qualified(module, visible, each, named), "package": package}

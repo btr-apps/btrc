@@ -293,10 +293,11 @@ class Inheritance(Case):
                       "\t{ .function = (void (*)(void))Hello__Program__Puppy__finalize__ },\n"
                       "\t{ .function = (void (*)(void))Hello__Program__Puppy__drop__ },\n"
                       "\t{ .data = Hello__Program__Puppy__inherits__ },\n"
+                      "\t{ .function = NULL },\n"
                       "\t{ .function = (void (*)(void))Hello__Program__Puppy__speak__direct__ },\n"
                       "\t{ .function = (void (*)(void))Hello__Program__Animal__walk__direct__ },\n};\n", c)
         self.assertIn("#define Hello__Program__Animal__pace Hello__Program__Animal__pace__direct__\n", c)
-        self.assertIn("\treturn ((int64_t (*)(void *, int64_t))((btrc__object__ *)self__)->class__[3 + 0].function)"
+        self.assertIn("\treturn ((int64_t (*)(void *, int64_t))((btrc__object__ *)self__)->class__[4 + 0].function)"
                       "(self__, times);\n", c)
 
     def test_an_object_of_a_child_class_goes_where_the_parent_is_expected(self):

@@ -8,3 +8,9 @@ Member weakMember(Member member);
 /// Declares a weak local variable holding a non-owning reference to an optional heap object.
 @core("@weak type name = value;") @weak(object) @effect(allocates)
 Statement weakDeclare<T>(Type<T> type, @declares Variable<T> name, T value);
+
+/// Declares that a class owns `count` initialized elements of type `T` starting at `start`,
+/// so the cycle collector visits them when `T` is reference counted.
+@core("@trace(start, count);")
+Member traceBuffer<O : object, T, C : integer>(@self O self, @memberOf(O) Field<Address<T>> start,
+	@memberOf(O) Field<C> count);

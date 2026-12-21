@@ -25,6 +25,30 @@ def is_weak_field(types: Types, obj_type: str | None, field_name: str) -> bool:
     return False
 
 
+def has_rc_edges(types: Types, owner_name: str | None) -> bool:
+    """Whether instances of `owner_name` can hold any outgoing strong reference-counted edge."""
+    if not owner_name:
+        return False
+    for each in types.chain(owner_name):
+        skip = each.shape.get("variants") or ()
+        for fname, info in each.fields.items():
+            if fname in skip or (len(info) > 3 and info[3]):
+                continue
+            ft = types.get(info[0])
+            if ft is not None and ft.reference_counted:
+                return True
+        for fname in each.shape.get("traced") or ():
+            info = each.fields.get(fname)
+            ft = types.get(info[0]) if info else None
+            if ft is not None and ft.arguments:
+                for arg in ft.arguments.values():
+                    for elem in (arg if isinstance(arg, tuple) else (arg,)):
+                        et = types.get(elem)
+                        if et is not None and et.reference_counted:
+                            return True
+    return False
+
+
 def is_weak_expr(types: Types, core) -> bool:
     """Whether `core` directly addresses a `@weak` local variable or a `@weak` field."""
     if not isinstance(core, Core) or core.values is None or core.feature.annotation("assignable") is None:

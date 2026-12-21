@@ -712,7 +712,12 @@ annotation escape;
 ///   `payloadExpr` for boxing enum-payload variables.
 /// - `@weak` variable declaration features define `load` (`{T}`, `{expr}`), `store` (`{expr}`,
 ///   `{value}`), and `release` (`{value}`). Field features define `weak`, `weakStart`,
-///   `weakStartCleanup`, and `weakLast` for weak fields.
+///   `weakStartCleanup`, `weakLast`, and `weakVisit` for weak fields.
+/// - Type declarations with cycle tracing may define `visitSlot`, `noVisitSlot`, and `{visit}`
+///   alongside per-type `visit` templates, and `@callable(statements)` may use `{visits}` with
+///   `@generated(cell)` defining `envVisit`, `plainVisit`, `weakEnvVisit`, and `weakPlainVisit`.
+/// - Effect features (such as `@realtime`) may define `enter` and `leave` templates emitted on
+///   function/closure entry and every exit.
 /// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default
 ///   (unconditional) template of the same feature or generic type.
 @on(template) @takes(1) @named(any)

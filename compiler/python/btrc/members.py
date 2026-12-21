@@ -256,7 +256,7 @@ class Members(Inference):
                             if p.has("declares") and isinstance(core.values[i], Word)), core.word.expansion)
                 self.object = self.table.declare(Word(parameter.name, core.word.token, exp),
                                                  core.types[parameter.kind], True)
-            elif self.object is None:
+            elif self.object is None and self.owner is None:
                 raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called on an object")
             core.values[index] = self.object
 

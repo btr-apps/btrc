@@ -81,6 +81,8 @@ class Writer(Control):
         self.raw_cell = False  # True when reading a boxed local's raw cell pointer for capture passing
         self.fn_params: list[Local] = []  # parameters of the enclosing function/constructor for entry boxing
         self.saved_emitted: dict[Local, str] = {}  # original parameter emitted names before entry boxing
+        self.fn_enter: list[str] = []  # effect entry hooks (e.g. @realtime depth enter) for current body
+        self.fn_leave: list[str] = []  # effect exit hooks (e.g. @realtime depth leave) for current body
         self.in_weak = False  # True while emitting a direct weak field/assignment initializer
         self.skip_weak_id = 0  # id of the weak lvalue Core currently being emitted without weakLoad
 
@@ -102,6 +104,8 @@ class Writer(Control):
         sections = {}
         for name in self.target.sections:
             self.counts.clear()
+            self.fn_enter.clear()
+            self.fn_leave.clear()
             sections[name] = closure_emit.prepend_closures(self, self.named(core, name))
         forward = {"sections": {name: text for name, text in sections.items() if text},
                    "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
@@ -119,6 +123,7 @@ class Writer(Control):
         if feature.contract and core not in (self.preconditions if feature.contract == "precondition"
                                              else self.postconditions):
             (self.preconditions if feature.contract == "precondition" else self.postconditions).append(core)
+        self.queue_effect_hooks(core)
         emit = self.target.emit(core, self.types)
         template, main = emit.named.get(name), emit.template
         if template is not None:
@@ -177,6 +182,7 @@ class Writer(Control):
             bucket = self.preconditions if core.feature.contract == "precondition" else self.postconditions
             if core not in bucket:
                 bucket.append(core)
+        self.queue_effect_hooks(core)
         if core.feature.callable in ("statements", "reference", "bound"):
             return closure_emit.emit_callable(self, core, emit)
         if core.feature.kind != VALUE and (boxed := closure_emit.emit_boxed_stmt(self, core, emit)) is not None:
@@ -258,30 +264,15 @@ class Writer(Control):
         if index is None:
             if slot.name == "n":
                 return self.item_number, 0, ""
+            if slot.name == "visit":
+                return self.visit_slot(core), 0, ""
             if slot.name == "unwind":
                 return slot.separator.join(self.unwind(core.feature.exits)), 0, ""
             if slot.name == "preconditions":
                 self.pre_done = True
                 boxed = closure_emit.box_params(self, self.fn_params) if self.scopes else []
                 return slot.separator.join([*boxed, *self.emit_contracts(self.preconditions)]), 0, ""
-            if (lv := feature.annotation("leaves")) is not None:
-                frame = (next(e for e in reversed(self.loops) if e[2]) if "loop" in lv.words() else self.loops[-1])
-                lines = self.cleanup_lines(frame[0], frame[1], True)
-            elif (end := feature.annotation("ends")) is not None and not end.values and not end.named:
-                lines = self.cleanup_lines(0, 0, True)
-            else:
-                body = next((core.values[i] for i, p in enumerate(feature.parameters) if p.has("body")), None)
-                if body is None:
-                    body = next((core.values[i] for i, p in enumerate(feature.parameters)
-                                 if p.takes == "code" and not p.has("binds")), [])
-                lines = ([] if not self.scopes or flow_analysis.ends(body, "any")
-                         else [self.release(local) for local in reversed(self.scopes[-1])])
-                if feature.annotation("constructor") is not None:
-                    for p, old in self.saved_emitted.items():
-                        p.emitted = old
-                        self.boxed_active.discard(p)
-            self.released = bool(lines)
-            return slot.separator.join(lines), 0, ""
+            return self.cleanup_slot(core, slot), 0, ""
         parameter, value = feature.parameters[index], core.values[index]
         if not isinstance(value, list):
             if slot.named and isinstance(value, Core):
@@ -298,6 +289,8 @@ class Writer(Control):
             self.scopes.append([])
         if parameter.has("body") and self.fn_params:
             texts += closure_emit.box_params(self, self.fn_params)
+        if parameter.has("body") and self.fn_enter:
+            texts += self.fn_enter
         if parameter.has("body") and self.preconditions and not self.pre_done:
             texts += self.emit_contracts(self.preconditions)
         if branch:
@@ -325,7 +318,10 @@ class Writer(Control):
             texts += self.emit_contracts(self.postconditions)
         if scoped:  # the end of a scope releases its variables, last declared first
             locals = self.scopes.pop()
-            texts += [] if flow_analysis.ends(value, "any") else [self.release(local) for local in reversed(locals)]
+            if not flow_analysis.ends(value, "any"):
+                texts += [self.release(local) for local in reversed(locals)]
+                if parameter.has("body") and self.fn_leave:
+                    texts += list(reversed(self.fn_leave))
         texts = [text for text in texts if text]
         joined = "".join(slot.separator + text for text in texts) if slot.prefix else slot.separator.join(texts)
         return joined or slot.empty, 0, ""

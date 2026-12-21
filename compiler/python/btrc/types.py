@@ -254,10 +254,11 @@ class Checker(Flow):
                     raise CheckError(core.word, "E0103", f"expected one value here, found {len(value)}")
                 if parameter.annotations:
                     if parameter.has("self"):
-                        if self.table.owner is None:
+                        owner = self.table.owner or self.owner
+                        if owner is None:
                             raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called "
                                                                  f"on an object")
-                        self.bind(core, parameter.kind, self.table.owner, core.word)
+                        self.bind(core, parameter.kind, owner, core.word)
                         continue
                     if parameter.has("count"):
                         core.values[index] = self.count_of(core, parameter)

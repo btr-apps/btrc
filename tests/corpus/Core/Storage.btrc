@@ -8,6 +8,7 @@ class Storage<T> {
 	Address<T> start;
 	i64 capacity;
 	i64 count = 0;
+	@trace(start, count);
 
 	Storage(i64 capacity) {
 		if (capacity < 0) {
@@ -24,5 +25,6 @@ class Storage<T> {
 	~Storage() {
 		Memory.destroy(self.start, self.count);
 		Memory.free(self.start);
+		self.count = 0;
 	}
 }

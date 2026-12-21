@@ -1,0 +1,11 @@
+//! Runtime: safe cycle collection control for applications.
+
+import Library.Core.Memory;
+
+/// Runtime memory and cycle-collection utilities.
+public class Runtime {
+	/// Runs the cycle collector immediately and returns how many unreachable cyclic objects were freed.
+	@blocking(compute) public static i64 collectCycles() {
+		return Memory.collectCycles();
+	}
+}

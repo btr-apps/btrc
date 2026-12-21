@@ -26,7 +26,7 @@ SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
 BUILT_IN = ("value", "n", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell", "params",
-            "fields", "drops", "envParams", "inits", "captureArgs", "name")
+            "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name")
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
@@ -114,6 +114,7 @@ class Emit:
             ("preconditions",) if isinstance(feature, Feature) and feature.annotation("constructor") else ()) + (
             ("unwind",) if isinstance(feature, Feature) and language.handler is not None
             and feature.kind != VALUE else ()) + (
+            ("visit",) if isinstance(feature, Feature) and "TypeName" in feature.declares else ()) + (
             ("n", "ret", "expr") if isinstance(feature, Feature) and (feature.handles or feature.effects) else ()) + (
             ("env",) if isinstance(feature, Feature)
             and feature.callable in ("statements", "reference", "bound") else ()) + (

@@ -147,7 +147,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     saved = (writer.counts, writer.scopes, writer.statements, writer.loops, writer.return_type, writer.temporaries,
              writer.hoisted, writer.handlers, writer.preconditions, writer.postconditions, writer.pre_done,
              writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params,
-             writer.saved_emitted)
+             writer.saved_emitted, writer.fn_enter, writer.fn_leave)
     saved_emitted = {loc: loc.emitted for loc in param_locals}
     for loc in param_locals:
         loc.emitted = ""
@@ -155,6 +155,15 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     writer.loops, writer.temporaries, writer.hoisted, writer.handlers = [(0, 0, False)], 0, set(), []
     writer.preconditions, writer.postconditions, writer.pre_done = [], [], False
     writer.pending_locals, writer.defer_locals, writer.fn_params, writer.saved_emitted = [], False, [], {}
+    writer.fn_enter, writer.fn_leave = [], []
+    if c_forbids := core.closure.get("forbids"):
+        for ef in writer.target.language.features:
+            if ef.forbids and ef.kind in writer.target.language.effect_kinds and frozenset(ef.forbids) <= c_forbids:
+                e_emit = writer.target.emits[ef.name][-1]
+                if "enter" in e_emit.named and "leave" in e_emit.named:
+                    writer.includes.update(e_emit.includes)
+                    writer.fn_enter.append(e_emit.named["enter"].fill(lambda s: writer.helper(s.named)))
+                    writer.fn_leave.append(e_emit.named["leave"].fill(lambda s: writer.helper(s.named)))
     writer.return_type = None if writer.types[r_type].void else r_type
     writer.env_map = {cap: fill_cell(writer, cap.type, "envRead", register=False, name=f"c{sep}{i}")
                       for i, cap in enumerate(captures)}
@@ -163,7 +172,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         param_texts = [writer.emit(p)[0] for p in param_cores]
         writer.scopes = [[]]
         stmts = body_core.values[0]
-        body_lines = list(box_params(writer, param_locals))
+        body_lines = list(box_params(writer, param_locals)) + list(writer.fn_enter)
         for stmt in stmts:
             writer.statements.append(([], []))
             line = writer.emit(stmt)[0]
@@ -174,6 +183,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
                 writer.pending_locals.clear()
         if not flow_analysis.ends(stmts, "any"):
             body_lines += [writer.release(loc) for loc in reversed(writer.scopes[-1])]
+            body_lines += list(reversed(writer.fn_leave))
         body_lines = [line for line in body_lines if line]
     finally:
         for loc, old in saved_emitted.items():
@@ -181,35 +191,44 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         (writer.counts, writer.scopes, writer.statements, writer.loops, writer.return_type, writer.temporaries,
          writer.hoisted, writer.handlers, writer.preconditions, writer.postconditions, writer.pre_done,
          writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params,
-         writer.saved_emitted) = saved
+         writer.saved_emitted, writer.fn_enter, writer.fn_leave) = saved
     if not captures:
         static_def = emit.named["staticDef"].fill(
             lambda s: fill_lambda_slot(writer, core, s, env, param_texts, body_lines, {}))
         writer.closures.append(static_def)
         text = emit.template.fill(lambda s: env if s.name == "env" else writer.slot(core, s)[0])
         return text, emit.template.precedence, emit.template.operator
-    fields, drops, env_params, inits, cap_args = [], [], [], [], []
+    fields, drops, visits, env_params, inits, cap_args = [], [], [], [], [], []
     for i, cap in enumerate(captures):
         cname = f"c{sep}{i}"
         if cap.boxed:
             pfx, reg = ("weakEnv", False) if cap.weak else ("env", True)
+            c_emit = cell_emit(writer, cap.type, reg)[0]
             fields.append(fill_cell(writer, cap.type, f"{pfx}Field", register=reg, name=cname))
             env_params.append(fill_cell(writer, cap.type, f"{pfx}Param", register=reg, name=cname))
             inits.append(fill_cell(writer, cap.type, f"{pfx}Init", register=reg, name=cname))
             drops.append(fill_cell(writer, cap.type, f"{pfx}Drop", register=reg, name=cname))
+            if f"{pfx}Visit" in c_emit.named and (vis := fill_cell(writer, cap.type, f"{pfx}Visit", register=reg,
+                                                                  name=cname)):
+                visits.append(vis)
             writer.raw_cell = True
             cap_args.append(emit_local(writer, cap))
             writer.raw_cell = False
         else:
             pfx = "weakPlain" if cap.weak else "plain"
+            c_emit = cell_emit(writer, cap.type, False)[0]
             fields.append(fill_cell(writer, cap.type, f"{pfx}Field", register=False, name=cname))
             env_params.append(fill_cell(writer, cap.type, f"{pfx}Param", register=False, name=cname))
             inits.append(fill_cell(writer, cap.type, f"{pfx}Init", register=False, name=cname))
             if drop := fill_cell(writer, cap.type, f"{pfx}Drop", register=False, name=cname):
                 drops.append(drop)
+            if f"{pfx}Visit" in c_emit.named and (vis := fill_cell(writer, cap.type, f"{pfx}Visit", register=False,
+                                                                  name=cname)):
+                visits.append(vis)
             cap_args.append(emit_local(writer, cap))
-    extra = {"fields": fields, "drops": drops, "envParams": env_params, "inits": inits, "captureArgs": cap_args}
-    tpl_key = "heapDef" if drops else "heapPlainDef"
+    extra = {"fields": fields, "drops": drops, "visits": visits, "envParams": env_params, "inits": inits,
+             "captureArgs": cap_args}
+    tpl_key = "heapDef" if drops or visits else "heapPlainDef"
     heap_def = emit.named[tpl_key].fill(
         lambda s: fill_lambda_slot(writer, core, s, env, param_texts, body_lines, extra))
     writer.closures.append(heap_def)
