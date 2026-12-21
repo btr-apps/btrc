@@ -95,6 +95,8 @@ class Language:
         self.pattern_operators: dict[int, tuple] = {}  # pattern id -> (op_name, arity, category, result)
         self.setter_operators: dict[str, tuple] = {}  # setter feature name -> (op_name, arity, result)
         self.method_call: Feature | None = None  # the core feature that calls a method on an object
+        self.named_argument: Feature | None = None  # the @namedArgument feature for `name = value` arguments
+        self.default_argument: Feature | None = None  # the @defaultArgument feature filling omitted defaults
         self.void_type = ""  # the name of the language's @void type, if any
 
     def typed(self, type: str | None, generics: dict) -> bool:
@@ -294,6 +296,16 @@ def load(directory: Path) -> Language:
     if len(sequence) > 1:
         raise LanguageError(f"{sequence[-1].where}: '{sequence[-1].name}': a language has one @sequence feature")
     language.sequence = sequence[0] if sequence else None
+    named_args = [feature for feature in language.features if feature.named_argument]
+    if len(named_args) > 1:
+        raise LanguageError(f"{named_args[-1].where}: '{named_args[-1].name}': a language has one @namedArgument "
+                            f"feature")
+    language.named_argument = named_args[0] if named_args else None
+    default_args = [feature for feature in language.features if feature.default_argument]
+    if len(default_args) > 1:
+        raise LanguageError(f"{default_args[-1].where}: '{default_args[-1].name}': a language has one "
+                            f"@defaultArgument feature")
+    language.default_argument = default_args[0] if default_args else None
     results = [feature.kind for feature in language.features if any(p.has("result") for p in feature.parameters)]
     language.statement_kind = results[0] if results else None
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]

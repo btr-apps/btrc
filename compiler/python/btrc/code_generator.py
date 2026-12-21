@@ -96,6 +96,15 @@ class Writer:
             self.includes.update(emit.includes)
             if core.values is None:  # the type's own code uses this member
                 self.uses.add(core.use)
+            if (core.feature.default_value and "defaultCleanup" in emit.named
+                    and any(s.name == "value" for s in template.slots)):
+                self.statements.append(([], []))
+                filled = {s.name: self.slot(core, s)[0] for s in template.slots}
+                before, after = self.statements.pop()
+                chosen = emit.named["defaultCleanup"] if before or after else template
+                return chosen.fill(lambda s: s.separator.join(before) if s.name == "before"
+                                   else s.separator.join(after) if s.name == "cleanup"
+                                   else filled[s.name] if s.name in filled else self.slot(core, s)[0])
             return template.fill(lambda slot: self.slot(core, slot)[0])
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
@@ -195,13 +204,13 @@ class Writer:
                 self.scopes[-1].append(value)
             return self.local(value), 0, ""
         if parameter.takes in ("Function", "Property"):  # an instance of a generic member has its types in its name
-            types = value["types"] if parameter.has("declares") else [core.resolve(name)[1]
-                                                                      for name in value.get("generics", {})]
+            own_fn = parameter.has("declares") or parameter.has("defaultValue")
+            types = value["types"] if own_fn else [core.resolve(name)[1] for name in value.get("generics", {})]
             decl = value.get("decl", value["name"])
             use = (value["module"], decl, value["n"], *types)
             if core.feature.table and types and len(core.use) > 3 and not value.get("storage"):
                 self.entries.setdefault(use, []).append(core)
-            elif not (parameter.has("declares") and decl != value["name"]):
+            elif not (own_fn and (parameter.has("defaultValue") or decl != value["name"])):
                 self.uses.add(use)
             return self.target.symbol(value["module"], value["name"], types, value["n"], value.get("suffix", "")), 0, ""
         if parameter.takes == "Field":  # a field with a reserved name has the separator after it

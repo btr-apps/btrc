@@ -39,9 +39,9 @@ NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # (EACH, shape, separator) any number of the same, (OPTIONAL, shape) one that can be left out,
 # and (GROUP_EACH, steps, separator) any number of a repeating group of literals and parameters,
 # and (FUNCTION_NAME,) either a declared operator name or a plain function name.
-CODE, WORD, PATH, EACH, OPTIONAL, GROUP_EACH, FUNCTION_NAME = range(7)
-WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "Property": NAME, "OfType": NAME,
-         "Number": NUMBER, "Character": CHARACTER, "String": STRING}
+CODE, WORD, PATH, EACH, OPTIONAL, GROUP_EACH, FUNCTION_NAME, ARGUMENT = range(8)
+WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "Property": NAME, "Name": NAME,
+         "OfType": NAME, "Number": NUMBER, "Character": CHARACTER, "String": STRING}
 EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character", STRING: "a string"}
 
 
@@ -82,6 +82,8 @@ def shape(feature: Feature, index: int) -> tuple:
     parameter = feature.parameters[index]
     if parameter.kind == "Function" and parameter.has("declares") and feature.language.operators:
         return (FUNCTION_NAME,)
+    if parameter.kind == "Arguments" and feature.language.named_argument is not None:
+        return (ARGUMENT,)
     if parameter.kind in WORDS:
         return WORD, WORDS[parameter.kind]
     if parameter.kind == "Module":
@@ -95,14 +97,14 @@ def like(feature: Feature, index: int) -> tuple:
     annotations."""
     parameter = feature.parameters[index]
     annotations = sorted(annotation.name for annotation in parameter.annotations)
-    reads = "word" if parameter.kind in WORDS else shape(feature, index)[-1]
+    reads = "word" if parameter.kind in WORDS else VALUE if parameter.kind == "Arguments" else shape(feature, index)[-1]
     return reads, annotations, None if parameter.guard is None else feature.condition
 
 
 class Grammar:
     def __init__(self, language: Language):
         self.language = language
-        kinds = [VALUE, TYPE, "Function", *language.kinds]
+        kinds = [VALUE, TYPE, "Function", "Arguments", *language.kinds]
         self.prefix = {kind: State(kind) for kind in kinds}  # how a node of each kind can start
         self.infix = {kind: State() for kind in kinds}  # how a left-recursive pattern continues after its first operand
         self.patterns: list[list[Feature]] = []  # each pattern's overloads
@@ -161,7 +163,8 @@ class Grammar:
                 wanted = (CODE, wanted[1], feature.precedence + looser if tight else 0)
                 # Where an earlier feature takes several of these, this one is its overload that
                 # takes exactly one: `i32(count)` beside `function(arguments, ...)`.
-                several = [known for known, _ in state.parameters if known[0] == EACH and known[1] == wanted]
+                several = [known for known, _ in state.parameters if known[0] == EACH
+                           and (known[1] == wanted or (known[1] == (ARGUMENT,) and wanted == (CODE, VALUE, 0)))]
                 if part[0] == ONE and several:
                     feature.single.add(part[1])
                     wanted = several[0]
@@ -302,6 +305,8 @@ class Parser:
         return self.expected_of(wanted)
 
     def expected_of(self, wanted: tuple) -> str:
+        if wanted[0] == ARGUMENT:
+            return a(VALUE)
         return a(wanted[1]) if wanted[0] == CODE else EXPECTED[wanted[1]] if wanted[0] == WORD else "a name"
 
     def parameter(self, wanted: tuple, after: State) -> list:
@@ -312,6 +317,23 @@ class Parser:
             return [MANY, [self.parameter(wanted[1], after)]]
         if wanted[0] == CODE:
             return self.node(wanted[1], wanted[2])
+        if wanted[0] == ARGUMENT:
+            passed = self.parameters.get(self.word())
+            if passed is not None and passed[1] == wanted:
+                self.position += 1
+                return [PARAMETER, passed[0], token - self.base]
+            state = self.grammar.prefix["Arguments"]
+            if self.tokens.kinds[token] == NAME and state.parameters and not self.parameters:
+                follow = state.parameters[0][1].literals
+                if token + 1 < len(self.tokens.kinds) and self.tokens.text(token + 1) in follow:
+                    here, taken = self.position, self.taken
+                    try:
+                        children: list = []
+                        pattern = self.match(state, children)
+                        return [NODE, pattern, here - self.base, here - self.base, children]
+                    except ParseError:
+                        self.position, self.taken = here, taken
+            return self.node(VALUE, 0)
         if wanted[0] == FUNCTION_NAME:
             state = self.grammar.prefix["Function"]
             if self.word() in state.literals:

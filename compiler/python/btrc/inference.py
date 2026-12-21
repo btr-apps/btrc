@@ -363,10 +363,11 @@ class Inference:
 
     def infer(self, value: Core, type: str) -> None:
         """Gives a deferred expression the type its context expects."""
-        try:
-            self.bind(value, value.feature.result, type, value.word)
-        except CheckError:
-            raise self.unexpected(value, type) from None
+        if not value.feature.default_argument:
+            try:
+                self.bind(value, value.feature.result, type, value.word)
+            except CheckError:
+                raise self.unexpected(value, type) from None
         value.type, value.pending = type, None
         self.propagate(value)
         if value.feature.body is not None:

@@ -25,7 +25,7 @@ from .reader import Declaration, Feature, LanguageError, Parameter
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
-BUILT_IN = ("value", "n", "cleanup")  # the slots of a named template that the code generator fills itself
+BUILT_IN = ("value", "n", "before", "cleanup")  # the slots of a named template that the code generator fills itself
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
@@ -160,7 +160,7 @@ class Target:
         self.header = Template(declaration.only("header").text(), self)
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
         cores = {feature.name: feature for feature in language.features
-                 if feature.body is None and feature.kind not in (TYPE, "Function") and not feature.error}
+                 if feature.body is None and feature.kind not in (TYPE, "Function", "Arguments") and not feature.error}
         # Each core feature that calls a function: where the function and its arguments are among its parameters.
         self.calls = {name: (kinds.index("Function"), kinds.index("Arguments")) for name, kinds in (
             (name, [each.takes for each in feature.parameters]) for name, feature in cores.items())

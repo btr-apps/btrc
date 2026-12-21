@@ -156,6 +156,19 @@ Declaration main(Type<void> result, @body Statement body);
 @core("type name")
 Parameter parameter<T>(Type<T> type, @declares Variable<T> name);
 
+/// One parameter of a function with a default value: `i64 low = 0`.
+@core("type name = value") @defaultValue
+Parameter defaultParameter<T>(Type<T> type, @declares Variable<T> name, @retains T value,
+	@defaultValue Function<T> owner, @defaultValue Number index);
+
+/// A named argument in a call: `clampLevel(150, high = 120)`.
+@core("name = value") @namedArgument
+Arguments namedArgument<T>(Name name, T value);
+
+/// Fills an omitted parameter that has a default value.
+@defaultArgument
+T defaultArgument<T>(Function<T> owner, Number index);
+
 /// A constant of the module: a name for a value that is known when the program is built.
 ///
 ///     const i64 MAX_TRACKS = 128;

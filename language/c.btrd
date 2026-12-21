@@ -122,7 +122,8 @@ core import;
 @emit("")
 core importSeveral;
 
-@emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}", declarations = "{result} {name}({parameters:, |void});")
+@emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}\n\n{parameters.defaults:\n}",
+	declarations = "{result} {name}({parameters:, |void});\n{parameters.defaultDeclarations:\n}")
 core function;
 
 @emit("")
@@ -140,6 +141,15 @@ core typeParameter;
 
 @emit("{type} {name}", name = "{name}", type = "{type}")
 core parameter;
+
+@emit("{type} {name}", name = "{name}", type = "{type}",
+	defaults = "{type} {owner}__default__{index}(void) {{\n\treturn {value};\n}}",
+	defaultCleanup = "{type} {owner}__default__{index}(void) {{\n\t{before:\n}\n\t{type} value__default = {value};\n\t{cleanup:\n}\n\treturn value__default;\n}}",
+	defaultDeclarations = "{type} {owner}__default__{index}(void);")
+core defaultParameter;
+
+@emit("{owner}__default__{index}()")
+core defaultArgument;
 
 // A module's constant is a macro, so that C takes it wherever it takes a number.
 @emit("", declarations = "#define {name} (({type}){value})")
@@ -233,13 +243,13 @@ core implemented;
 // A method of an interface is called through the object's class: the class's table has the
 // interface's methods after where the class's list of types says they start.
 @when(R, void)
-@emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}",
-	declarations = "void {name}__direct__(void *self__{parameters+:, });",
+@emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}\n\n{parameters.defaults:\n}",
+	declarations = "void {name}__direct__(void *self__{parameters+:, });\n{parameters.defaultDeclarations:\n}",
 	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\tconst {helper.slot} *class = (({helper.object} *)self__)->class__;\n\t((void (*)(void *{parameters.type+:, }))class[3 + {helper.first}(class, {O.id}) + {place}].function)(self__{parameters.name+:, });\n}}")
 core signature;
 
-@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}",
-	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
+@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}\n\n{parameters.defaults:\n}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n{parameters.defaultDeclarations:\n}",
 	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\tconst {helper.slot} *class = (({helper.object} *)self__)->class__;\n\treturn (({result} (*)(void *{parameters.type+:, }))class[3 + {helper.first}(class, {O.id}) + {place}].function)(self__{parameters.name+:, });\n}}")
 core signature;
 
@@ -266,8 +276,8 @@ core uninitializedField;
 
 // A constructor. `{name}__set__` runs it on an object: the parent's constructor first, which
 // leaves the object an object of the parent class, then the class's own `start`, then the body.
-@emit("void {name}__set__({O} {self}{parameters+:, }) {{\n\t{parent:\n}\n\t{O.start}({self});\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\treturn made;\n}}",
-	declarations = "void {name}__set__({O} {self}{parameters+:, });\n{O} {name}({parameters:, |void});")
+@emit("void {name}__set__({O} {self}{parameters+:, }) {{\n\t{parent:\n}\n\t{O.start}({self});\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\treturn made;\n}}\n\n{parameters.defaults:\n}",
+	declarations = "void {name}__set__({O} {self}{parameters+:, });\n{O} {name}({parameters:, |void});\n{parameters.defaultDeclarations:\n}")
 core constructor;
 
 @when(P, class) @emit("{constructor}__set__(({P}){self}{arguments+:, });")
@@ -287,20 +297,20 @@ core destructor;
 // `place`. It takes any object, so a call needs no cast. `direct` is the name of a method that
 // can't be replaced.
 @when(R, void)
-@emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
-	declarations = "void {name}__direct__(void *self__{parameters+:, });",
+@emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\n{parameters.defaults:\n}",
+	declarations = "void {name}__direct__(void *self__{parameters+:, });\n{parameters.defaultDeclarations:\n}",
 	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\t((void (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[3 + {place}].function)(self__{parameters.name+:, });\n}}",
 	direct = "#define {name} {name}__direct__")
 core method;
 
-@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
-	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
+@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\n{parameters.defaults:\n}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n{parameters.defaultDeclarations:\n}",
 	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\treturn (({result} (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[3 + {place}].function)(self__{parameters.name+:, });\n}}",
 	direct = "#define {name} {name}__direct__")
 core method;
 
-@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
-	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
+@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\n{parameters.defaults:\n}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n{parameters.defaultDeclarations:\n}",
 	helpers = "#define {name} {name}__direct__")
 core genericMethod;
 
@@ -310,13 +320,13 @@ core genericMethod;
 core overrideMethod;
 
 @when(R, void)
-@emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}",
-	declarations = "void {name}__direct__(void *self__{parameters+:, });",
+@emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}\n\n{parameters.defaults:\n}",
+	declarations = "void {name}__direct__(void *self__{parameters+:, });\n{parameters.defaultDeclarations:\n}",
 	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\t((void (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[3 + {place}].function)(self__{parameters.name+:, });\n}}")
 core abstractMethod;
 
-@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}",
-	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
+@emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}\n\n{parameters.defaults:\n}",
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n{parameters.defaultDeclarations:\n}",
 	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\treturn (({result} (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[3 + {place}].function)(self__{parameters.name+:, });\n}}")
 core abstractMethod;
 
@@ -330,7 +340,8 @@ core inheritedType;
 	helpers = "#define {function}__direct__ {helper.abstract}")
 core virtualFunction;
 
-@emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}", declarations = "{result} {name}({parameters:, |void});")
+@emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}\n\n{parameters.defaults:\n}",
+	declarations = "{result} {name}({parameters:, |void});\n{parameters.defaultDeclarations:\n}")
 core staticMethod;
 
 @emit("")

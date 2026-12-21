@@ -9,11 +9,24 @@ from __future__ import annotations
 from .inference import Core, Inference
 from .loader import TYPE, split
 from .reader import Feature, Parameter
-from .symbol_table import CheckError, UserType, Word
+from .symbol_table import CheckError, Local, UserType, Word
 
 
 class Members(Inference):
-    """The part of the type checker that resolves member accesses, names, operators and setters."""
+    """The part of the type checker that resolves member accesses, names, arguments, operators and setters."""
+
+    def assignable(self, feature: Feature, target: Core) -> None:
+        """What a feature assigns to must be an @assignable expression: a variable, field, property
+        or indexed element. A parameter that refers to an object can't be assigned, because the
+        caller owns that reference and releases it."""
+        if target.feature.annotation("assignable") is None:
+            raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
+        for value in target.values:
+            if isinstance(value, Local) and value.constant:
+                raise CheckError(target.word, "E0108", f"'{value.text}' is a constant, so it can't be assigned")
+            if isinstance(value, Local) and value.borrowed and self.types[value.type].reference_counted:
+                raise CheckError(target.word, "E0108", f"'{value.text}' borrows its object from the caller, so it "
+                                                       f"can't be assigned; copy it into a variable first")
 
     def name(self, core: Core, parameter: Parameter, value: Word, deferred: list) -> None:
         """Checks a type, the name of a type, a field, a category or a number that the program wrote
@@ -64,6 +77,69 @@ class Members(Inference):
                              if member["object"] else f"'{word.text}' is called on '{type.word}' itself, not on an "
                                                       f"object")
         return member
+
+    def arguments(self, core: Core, index: int, function: dict | None, value: list, deferred: list) -> None:
+        """Checks call arguments, reordering named arguments by parameter label and inserting
+        @defaultArgument nodes for omitted parameters with default values."""
+        expected = function["parameters"] if function else []
+        if function is None:
+            if value:
+                raise CheckError(value[0].word, "E0103", f"'{self.types[self.table.owner].word}' extends no "
+                                                         f"type, so nothing takes these")
+            return
+        labels, defaults = function.get("labels", []), set(function.get("defaults", []))
+        named = any(each.feature.named_argument for each in value)
+        if not defaults and not named:
+            if len(value) != len(expected):
+                raise CheckError(core.word, "E0103", f"'{function['name']}' takes {len(expected)} argument"
+                                                     f"{'s' * (len(expected) != 1)}, not {len(value)}")
+            for wanted, each in zip(expected, value):
+                self.expect(core, wanted, each, deferred)
+            return
+        ordered: list = [None] * len(expected)
+        seen_named, pos = False, 0
+        for each in value:
+            if each.feature.named_argument:
+                seen_named = True
+                label_word, expr = each.values
+                if label_word.text not in labels:
+                    raise CheckError(label_word, "E0103", f"'{function['name']}' has no parameter '{label_word.text}'")
+                slot = labels.index(label_word.text)
+                if ordered[slot] is not None:
+                    raise CheckError(label_word, "E0103", f"argument for '{label_word.text}' is already given")
+                ordered[slot] = expr
+            else:
+                if seen_named:
+                    raise CheckError(each.word, "E0103", "positional argument can't follow a named argument")
+                if pos >= len(expected):
+                    raise CheckError(core.word, "E0103", f"'{function['name']}' takes at most {len(expected)} "
+                                                         f"argument{'s' * (len(expected) != 1)}, not {len(value)}")
+                ordered[pos], pos = each, pos + 1
+        for slot, (wanted, each) in enumerate(zip(expected, ordered)):
+            if each is not None:
+                self.expect(core, wanted, each, deferred)
+        for slot, wanted in enumerate(expected):
+            if ordered[slot] is not None:
+                continue
+            if slot not in defaults:
+                if not named and defaults:
+                    least = len(expected) - len(defaults)
+                    raise CheckError(core.word, "E0103", f"'{function['name']}' takes at least {least} argument"
+                                                         f"{'s' * (least != 1)}, not {len(value)}")
+                raise CheckError(core.word, "E0103", f"'{function['name']}' needs an argument for '{labels[slot]}'")
+            arg = Core(self.language.default_argument,
+                       [function, Word(str(slot), core.word.token, core.word.expansion)], core.word)
+            arg.generics = {**arg.feature.generics, **function.get("generics", {})}
+            arg.types = core.types
+            known, resolved = core.resolve(wanted)
+            if known:
+                arg.type = resolved
+            else:
+                arg.pending = resolved
+                deferred.append((wanted, arg))
+            ordered[slot] = arg
+        if core.feature.body is None:
+            core.values[index] = ordered
 
     def operator_member(self, recv_type: UserType, name: str, arity: int, word: Word) -> tuple | None:
         """Looks up a program-declared operator member by name and arity, returning None if absent."""

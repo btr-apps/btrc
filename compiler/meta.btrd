@@ -260,6 +260,22 @@ annotation contextual;
 @on(feature, Variable, Number) @takes(0, any) @words(storage, privateSet)
 annotation property;
 
+/// On a `Parameter` feature: declares a parameter with a default value expression.
+/// On an unwritten `Function` or `Number` parameter of that feature: receives the enclosing
+/// function and the parameter's 0-based index, so the target can emit its default helper.
+@on(feature, Function, Number)
+annotation defaultValue;
+
+/// On a `@core` feature whose result is `Arguments`: declares the syntax for a named argument
+/// (such as `name = value`) inside an `Arguments` list.
+@on(feature)
+annotation namedArgument;
+
+/// A core feature that no program writes: the type checker adds a node of it for each omitted
+/// parameter that has a default value, passing the called function and the parameter's index.
+@on(feature)
+annotation defaultArgument;
+
 /// Who can use what the code in this feature declares. With @exported, every package can. With
 /// @private, only the type it is a member of can. A declaration in neither is for its own
 /// package, which can be in at most one of them. One that a file is a list of declares a name.
@@ -649,6 +665,10 @@ kind Field;
 
 /// The name of a property of a type. `Property<T>` has type T. With @declares it is a new one.
 kind Property;
+
+/// A plain identifier written by the program without symbol lookup, such as a named argument's
+/// parameter label.
+kind Name;
 
 /// The name of a category, as `integer` is in `T : integer`. An `OfType<T>` parameter beside a
 /// `@declares TypeName<T>` one makes that new name a type parameter of the declaration's function

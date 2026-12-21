@@ -8,7 +8,7 @@ public class Map<K : IEquatable, V> {
 	Vector<V> values;
 
 	/// An empty map with room for `capacity` entries.
-	public Map(i64 capacity) {
+	public Map(i64 capacity = 0) {
 		self.keys = Vector<K>(capacity);
 		self.values = Vector<V>(capacity);
 	}

@@ -10,7 +10,7 @@ public class Vector<T> implements IIterable<T> {
 	Storage<T> storage;
 
 	/// An empty list with room for `capacity` values.
-	public Vector(i64 capacity) {
+	public Vector(i64 capacity = 0) {
 		self.storage = Storage<T>(capacity);
 	}
 

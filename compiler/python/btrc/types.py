@@ -36,6 +36,7 @@ class Checker(Flow):
         self.in_body = False  # whether the @body has begun: a variable declared before it is a parameter
         self.result: str | None = None  # the return type of this declaration's function
         self.declared: Word | None = None  # that function's name
+        self.param_index = 0  # 0-based index of the next parameter while checking a function header
         self.loops = 0  # how many loops' bodies the code being checked is inside
         self.expansions = 0  # how many shorthands this declaration has expanded so far
         self.provided: list[Local] = []  # variables of enclosing shorthand bodies, for @given parameters
@@ -58,6 +59,8 @@ class Checker(Flow):
             # A loop can run its code again: nothing that it assigns is narrowed in it.
             self.narrowed = self.unassigned(self.narrowed, node, expansion)
         given, tried, called = self.given(first, node[4], expansion), [], []
+        if first.named_argument:
+            return Core(first, given, word)
         if expansion.feature is not None and len(given) == 1 and node[4][0][0] == PARAMETER and type(given[0]) is Word:
             word = given[0]  # in a shorthand's body, a node that is one name of the program's is at that name
         if first.assigns and given and isinstance(given[0], Core) and given[0].feature.name in self.language.setters:
@@ -179,9 +182,9 @@ class Checker(Flow):
                 values[index] = each[0] if index in feature.single and len(each) == 1 else each
         for index in order[1]:  # what the pattern leaves out is none of it
             values[index] = []
-        names = [value for parameter, value in zip(feature.parameters, values) if parameter.takes == "Function"
-                 and not (parameter.has("declares") or parameter.has("memberOf") or parameter.has("extended")
-                          or parameter.has("overload"))]
+        names = [value for index, (parameter, value) in enumerate(zip(feature.parameters, values))
+                 if parameter.takes == "Function" and index not in feature.unwritten
+                 and not (parameter.has("declares") or parameter.has("memberOf"))]
         called += [] if called else names
         # The functions that it can call: those of the name it has, or the constructors of the type
         # that this declaration's type extends, or none.
@@ -230,8 +233,9 @@ class Checker(Flow):
                     core.values[index] = self.added(self.language.reads, [provided], core.word)
                     continue
                 if parameter.has("declares") or parameter.has("self") or parameter.has("virtual") or (
+                        parameter.has("defaultValue")) or (
                         parameter.has("property") and parameter.takes == "Variable") or (
-                        parameter.takes in ("code", "Module", "Character", "String")):
+                        parameter.takes in ("code", "Module", "Character", "String", "Name")):
                     continue
                 if parameter.takes == "Variable":  # a shorthand keeps the name, for its body to look up
                     local = value if isinstance(value, Local) else self.table.variable(value)
@@ -267,15 +271,7 @@ class Checker(Flow):
                     for name, each in zip(own, value):
                         self.bind(core, name, each.text, each)
                 elif parameter.takes == "Arguments":
-                    expected = function["parameters"] if function else []
-                    if function is None and value:
-                        raise CheckError(value[0].word, "E0103", f"'{self.types[self.table.owner].word}' extends no "
-                                                                 f"type, so nothing takes these")
-                    if len(value) != len(expected):
-                        raise CheckError(core.word, "E0103", f"'{function['name']}' takes {len(expected)} argument"
-                                                             f"{'s' * (len(expected) != 1)}, not {len(value)}")
-                    for wanted, each in zip(expected, value):
-                        self.expect(core, wanted, each, deferred)
+                    self.arguments(core, index, function, value, deferred)
                 elif parameter.takes != "value":
                     for each in value if isinstance(value, list) else [value]:
                         self.name(core, parameter, each, deferred)
@@ -320,6 +316,8 @@ class Checker(Flow):
             if core.feature.body is None:
                 values, core.values[index] = places, places if isinstance(value, list) else places[0]
         for each, place in zip(values, places):
+            if each.feature.named_argument:
+                raise CheckError(each.word, "E0103", f"'{core.feature.label}' doesn't take named arguments")
             if parameter.has("assignable"):
                 self.assignable(core.feature, place)
             self.expect(core, parameter.kind, each, deferred, parameter.has("assignable"))
@@ -336,19 +334,6 @@ class Checker(Flow):
         core.deferred += deferred
         self.convert(core)
         self.propagate(core)
-
-    def assignable(self, feature: Feature, target: Core) -> None:
-        """What a feature assigns to must be an @assignable expression: a variable or a field. A
-        parameter that refers to an object can't be assigned, because the caller owns that
-        reference and releases it."""
-        if target.feature.annotation("assignable") is None:
-            raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
-        for value in target.values:
-            if isinstance(value, Local) and value.constant:
-                raise CheckError(target.word, "E0108", f"'{value.text}' is a constant, so it can't be assigned")
-            if isinstance(value, Local) and value.borrowed and self.types[value.type].reference_counted:
-                raise CheckError(target.word, "E0108", f"'{value.text}' borrows its object from the caller, so it "
-                                                       f"can't be assigned; copy it into a variable first")
 
     def commit(self, core: Core) -> Core:
         """Makes the overload that fits the node's meaning. It infers the deferred types that depend
@@ -404,7 +389,7 @@ class Checker(Flow):
                 core.values[index] = {"module": self.table.module, "name": f"{self.table.own['name']}.{value.text}",
                                       "decl": self.table.own["name"], "n": 0, "types": self.table.own["types"]}
             elif parameter.has("declares") and parameter.takes in ("Function", "Property"):
-                self.declared, core.values[index] = value, self.table.own
+                self.declared, core.values[index], self.param_index = value, self.table.own, 0
                 self.result = None if constructor or type is None or types[type].void else type
                 if constructor and value.text != types[type].word:
                     raise CheckError(value, "E0101", f"the constructor of '{types[type].word}' is named "
@@ -420,6 +405,13 @@ class Checker(Flow):
                 made.constant = parameter.has("constant")
                 if feature.kind == self.language.top:  # a variable of the module
                     made.module = self.table.module
+                elif not self.in_body:
+                    if feature.default_value:
+                        for i, p in enumerate(feature.parameters):
+                            if p.has("defaultValue"):
+                                core.values[i] = (self.table.own if p.takes == "Function"
+                                                  else Word(str(self.param_index), value.token, value.expansion))
+                    self.param_index += 1
             elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
                 value.text = str(ord(unescape(value.text)))
             elif isinstance(value, tuple):  # code, or an expression that follows code

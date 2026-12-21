@@ -162,11 +162,16 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
                              reference_counted=False, constructed=False)
         elif parameter.has("declares"):
             found["parameters"].append(types.get(parameter.of, parameter.of))
+            found["labels"].append(child[2])
+            if feature.default_value:
+                found["defaults"].append(len(found["parameters"]) - 1)
             found.get("names", []).append(child[2])
         elif parameter.has("extends") and types[parameter.of]:
             found["extends"] = types[parameter.of]
         elif parameter.has("implements") and types[parameter.of]:
             found.setdefault("implements", []).append(types[parameter.of])
+        if parameter.takes == "value":
+            continue
         for each in nodes(child):
             if each[0] == NODE:
                 interface(language, each, found, access)

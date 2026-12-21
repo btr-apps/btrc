@@ -109,8 +109,8 @@ class Declarations:
         loaded, starts = self.loaded, self.tokens.starts
         word, generics = (outer["declares"]["name"], [*outer["declares"]["generics"]]) if outer else (None, [])
         owner = f"{word}<{','.join(each for each, _ in generics)}>" if generics else word
-        empty = {"name": None, "label": "", "entry": False, "parameters": [], "fields": [], "properties": [],
-                 "object": False, "access": "", "generics": [], "errors": []}
+        empty = {"name": None, "label": "", "entry": False, "parameters": [], "labels": [], "defaults": [],
+                 "fields": [], "properties": [], "object": False, "access": "", "generics": [], "errors": []}
         interface = declarations.interface(loaded, tree, empty, "exported" if implicit else "")
         for token, message in interface.pop("errors"):
             where = location(self.source, starts[first + (table[token] if table else token)])

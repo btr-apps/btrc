@@ -240,6 +240,10 @@ class Stages(Run):
                          **{name: interface[name] for name in ("parameters", "result", "object", "generics")}}
             if "names" in interface:  # a function that the target supplies
                 signature["names"] = interface["names"]
+            if interface.get("labels"):
+                signature["labels"] = interface["labels"]
+            if interface.get("defaults"):
+                signature["defaults"] = interface["defaults"]
             # What few functions are is left out of the others. A virtual function that only its type's
             # members can use is called as it is. Nothing runs for an abstract one: it has no code, or it is
             # the constructor of a type with no objects of its own.
@@ -360,7 +364,8 @@ class Stages(Run):
             shapes.update((each, shape) for each, shape in zip(asked, found) if shape)
             wanted = {each for shape in found if shape for each in members(shape)} - seen
         own = {"module": module, "package": table["packages"][table["owner"][path]], "name": label, "n": n,
-               "parameters": interface["parameters"],
+               "parameters": interface["parameters"], "labels": interface.get("labels", []),
+               "defaults": interface.get("defaults", []),
                "result": interface.get("result"), "generics": interface["generics"], "types": list(types)}
         owner = declaration["owner"] and full(visible, declaration["owner"])
         native = table["native"][table["owner"][path]]

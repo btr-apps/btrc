@@ -30,6 +30,7 @@ def check(checker: Checker, declaration: Core) -> None:
         inherits(checker, within(declaration, lambda parameter: parameter.takes == "TypeName"))
     elif checker.declared is not None:
         overload_signature(checker)
+        default_parameters(checker, declaration)
         if checker.table.owner is not None:
             replaces(checker, declaration)
     function = within(declaration, lambda parameter: parameter.has("body"))
@@ -128,6 +129,29 @@ def returns(core: Core) -> bool:
     """Whether a node always leaves the function."""
     annotation = core.feature.annotation("ends")
     return annotation is not None and not annotation.values
+
+
+def default_parameters(checker: Checker, declaration: Core) -> None:
+    """Checks that defaulted parameters come last, don't appear on overrides, and don't read locals."""
+    own, word = checker.table.own, checker.declared
+    defaults, labels = own.get("defaults", []), own.get("labels", [])
+    if not defaults:
+        return
+    if any(node.feature.annotation("overrides") is not None for node in every(declaration)):
+        raise CheckError(word, "E0103", f"'{word.text}' can't declare default values when overriding")
+    for index in range(defaults[0], len(labels)):
+        if index not in defaults:
+            raise CheckError(word, "E0103", f"parameter '{labels[index]}' needs a default value because an earlier "
+                                            f"parameter has one")
+    for node in every(declaration):
+        if not node.feature.default_value:
+            continue
+        for parameter, value in zip(node.feature.parameters, node.values):
+            if parameter.takes == "value" and isinstance(value, Core):
+                for inner in every(value):
+                    for each in inner.values:
+                        if isinstance(each, Local) and each.module is None and each.borrowed:
+                            raise CheckError(inner.word, "E0101", f"a default value can't use '{each.text}'")
 
 
 def overload_signature(checker: Checker) -> None:

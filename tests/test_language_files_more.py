@@ -138,6 +138,25 @@ class LanguageFilesMore(Case):
             with self.subTest(expected):
                 self.refused(expected, added)
 
+    def test_default_value_named_argument_and_default_argument_misuses_are_reported(self):
+        for expected, added in (
+                (f"btrc.btrd:{ADDED}: 'bad': a feature returning `Arguments` is a @core @namedArgument feature",
+                 '\n@core("name : value")\nArguments bad<T>(Name name, T value);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': a @namedArgument feature is `Arguments name<T>(Name name, T value)`",
+                 '\n@core("value") @namedArgument\nArguments bad<T>(T value);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': a language has one @namedArgument feature",
+                 '\n@core("name : value") @namedArgument\nArguments bad<T>(Name name, T value);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': a @defaultArgument feature is `T name<T>(Function<T> owner, Number index)`",
+                 '\n@defaultArgument\ni64 bad(i64 x);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': a language has one @defaultArgument feature",
+                 '\n@defaultArgument\nT bad<T>(Function<T> owner, Number index);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @defaultValue goes on a feature that declares a `Variable` with a value",
+                 '\n@core("bad x") @defaultValue\ni64 bad(i64 x);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @defaultValue on a parameter goes on a @defaultValue feature",
+                 '\n@core("bad")\ni64 bad(@defaultValue Number n);\n')):
+            with self.subTest(expected):
+                self.refused(expected, added)
+
 
 if __name__ == "__main__":
     unittest.main()

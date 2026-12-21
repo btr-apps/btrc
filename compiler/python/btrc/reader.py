@@ -90,6 +90,9 @@ class Feature:
         self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names
         self.property_storage = False  # whether this property feature has a backing field in its type
         self.property_private_set = False  # whether this property feature's setter is private to its type
+        self.default_value = False  # whether this Parameter feature declares a default value expression
+        self.named_argument = False  # whether this feature parses a named argument inside Arguments
+        self.default_argument = False  # whether this unwritten core feature fills an omitted defaulted parameter
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
         # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.
