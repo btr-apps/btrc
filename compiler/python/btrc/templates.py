@@ -25,7 +25,8 @@ from .reader import Declaration, Feature, LanguageError, Parameter
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
-BUILT_IN = ("value", "n", "before", "cleanup")  # the slots of a named template that the code generator fills itself
+BUILT_IN = ("value", "n", "before", "cleanup", "unwind", "expr", "ret", "check", "after",
+            "a_before", "a_after", "b_before", "b_after", "c_before", "c_after", "s_before", "s_after")
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
@@ -108,8 +109,10 @@ class Emit:
                            if (category is None or category in type.categories) and self.takes(generic, type)
                            and not any(list(each.when) == [generic] and each.takes(generic, type) for each in earlier)]
                  for generic, category in feature.generics.items()}
-        main_own = ((*own[:1], "cleanup")
-                    if isinstance(feature, Feature) and feature.annotation("scope") is not None else own[:1])
+        extra_own = (("cleanup",) if isinstance(feature, Feature) and feature.scoped else ()) + (
+            ("unwind", "n", "ret", "expr")
+            if isinstance(feature, Feature) and (feature.handles or feature.effects) else ())
+        main_own = (*own[:1], *extra_own)
         self.template = target.template(emit.text(), feature, types, emit.where, main_own)
         self.named = {name: target.template(text, feature, types, emit.where, own or BUILT_IN)
                       for name, text in emit.named.items()}

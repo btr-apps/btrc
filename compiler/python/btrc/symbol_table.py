@@ -131,16 +131,9 @@ class Types(dict):
                 if isinstance(found, UserType):
                     self.add_protocols(found)
 
-    def lookup(self, name: str) -> Type | None:
-        found = self.get(name)
-        if found is None and "<" in name:
-            inst = self.instance(name)
-            return inst if isinstance(inst, Type) else None
-        return found
-
     def resolve_rc(self, name: str, visiting: set[str]) -> bool:
         """Whether `name` is reference counted, resolving field-driven value types transitively."""
-        if name in visiting or (found := self.lookup(name)) is None:
+        if name in visiting or (found := self.get(name)) is None:
             return False
         visiting.add(name)
         if not isinstance(found, UserType) or found.shape["reference_counted"] is not None:

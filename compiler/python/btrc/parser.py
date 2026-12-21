@@ -69,6 +69,7 @@ class State:
         self.precedence: int | None = None  # after the operator of a left-recursive pattern: its precedence
         self.guess: bool | None = None  # whether every pattern has it inside a part that a program can leave out
         self.stop_kind: str | None = None  # enclosing clause kind whose prefixes terminate a trailing `...`
+        self.start_kind: str | None = None  # keyword-headed item kind whose prefixes continue an open `...`
 
     def after(self, shape: tuple) -> State:
         for known, state in self.parameters:
@@ -123,9 +124,14 @@ class Grammar:
                 left_out = [group for number, group in enumerate(feature.groups) if choice >> number & 1]
                 self.add(feature, [index for index in range(len(feature.parts))
                                    if not any(first <= index < after for first, after in left_out)])
-        for state, where in self.open_ends:
-            prefix = self.prefix[state.stop_kind]
-            if not prefix.literals or prefix.parameters:
+        for state, owner_kind, item_kind, where in self.open_ends:
+            item_pre = self.prefix.get(item_kind) if item_kind else None
+            owner_pre = self.prefix[owner_kind]
+            if item_pre is not None and item_pre.literals and not item_pre.parameters:
+                state.start_kind = item_kind
+            elif owner_pre.literals and not owner_pre.parameters:
+                state.stop_kind = owner_kind
+            else:
                 raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
         self.type_first = [any(f.precedence is not None and f.order and f.parameters[f.order[0]].takes == "TypeName"
                                for f in ovs) for ovs in self.patterns]
@@ -193,8 +199,7 @@ class Grammar:
                 wanted = (OPTIONAL, wanted)
             state = state.after(wanted)
             if trailing_open:
-                state.stop_kind = feature.kind
-                self.open_ends.append((state, where))
+                self.open_ends.append((state, feature.kind, wanted[1][1] if wanted[1][0] == CODE else None, where))
             state.guess = inside and state.guess is not False
         if state.pattern is None:
             state.pattern = len(self.patterns)
@@ -406,12 +411,14 @@ class Parser:
     def each_group(self, steps: tuple, separator: str | None, after: State) -> list:
         """Parses a repeating group of literals and parameters up to the symbol that follows them."""
         groups = [[] for step in steps if step[0] != LITERAL]
+        start_lits = self.grammar.prefix[after.start_kind].literals if after.start_kind is not None else None
         literals = (after.literals if after.literals or after.stop_kind is None
                     else {**(self.stops[-1] if self.stops else {}), **self.grammar.prefix[after.stop_kind].literals})
         kinds = self.tokens.kinds
         self.stops.append(literals)
         try:
-            while not self.ends(literals) and kinds[self.position] != END:
+            while (self.word() in start_lits if start_lits is not None
+                   else (not self.ends(literals) and kinds[self.position] != END)):
                 slot = 0
                 for step in steps:
                     if step[0] == LITERAL:

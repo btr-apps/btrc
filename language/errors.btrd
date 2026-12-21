@@ -1,0 +1,87 @@
+//! Errors, checked integer division and remainder, structured try/catch/finally, and checked
+//! runtime type casts (`value as Type?`).
+
+/// Standard error contract from the prelude.
+@prelude(Library.Core.IError.IError)
+type IError;
+
+/// Standard error base class from the prelude.
+@prelude(Library.Core.Error.Error)
+type Error;
+
+/// Standard arithmetic error and checked division/remainder helpers from the prelude.
+@prelude(Library.Core.Error.ArithmeticError)
+type ArithmeticError;
+
+/// Unchecked integer division used inside checked arithmetic helpers once divisor/overflow are handled.
+@core("@divideUnchecked(a, b)")
+T divideUnchecked<T : integer>(T a, T b);
+
+/// Unchecked integer remainder used inside checked arithmetic helpers once divisor/overflow are handled.
+@core("@remainderUnchecked(a, b)")
+T remainderUnchecked<T : integer>(T a, T b);
+
+/// Checked signed integer division: throws `ArithmeticError` on zero; wraps `MIN / -1` to `MIN`.
+@shorthand("a / b", precedence = 13)
+T divideSigned<T : signed>(T a, T b) {
+	ArithmeticError.divideSigned(a, b)
+}
+
+/// Checked unsigned integer division: throws `ArithmeticError` on zero.
+@shorthand("a / b", precedence = 13)
+T divideUnsigned<T : unsigned>(T a, T b) {
+	ArithmeticError.divideUnsigned(a, b)
+}
+
+/// Checked signed integer remainder: throws `ArithmeticError` on zero; `MIN % -1` is `0`.
+@shorthand("a % b", precedence = 13)
+T remainderSigned<T : signed>(T a, T b) {
+	ArithmeticError.remainderSigned(a, b)
+}
+
+/// Checked unsigned integer remainder: throws `ArithmeticError` on zero.
+@shorthand("a % b", precedence = 13)
+T remainderUnsigned<T : unsigned>(T a, T b) {
+	ArithmeticError.remainderUnsigned(a, b)
+}
+
+/// Raises a heap-allocated error object with a static unhandled-error reporter function.
+@core("@raise(value, reporter.fn)") @ends @effect(throws)
+Statement raiseError<E : object, H : object>(@retains E value, TypeName<H> reporter,
+	@memberOf(reporter) Function<void> fn);
+
+/// Throws an error implementing `IError`.
+@shorthand("throw value;")
+Statement throwError(IError value) {
+	@raise(value, Error.report)
+}
+
+/// A `catch` handler clause inside `try`.
+kind Catch;
+
+/// Catches errors of `type` (which must be `IError` or inherit from it), binding `name` inside `body`.
+@core("catch (type name) body") @scope @ends(body)
+Catch catchClause<E : object>(@subtype(IError) Type<E> type, @declares Variable<E> name, Block body);
+
+/// Structured error handling with zero or more `catch` clauses and an optional `finally` cleanup block.
+@core("try body catches ... [[finally after]]")
+@handles(throws, guarded = body, handlers = catches, cleanup = after)
+Statement tryStatement(Block body, Catch catches, Block after);
+
+/// Checked runtime downcast or interface cast: returns `null` if the object is not a `To`.
+@core("value as target", precedence = 11) @retains
+Optional<To> tryCast<From : object, To : object>(From value, Type<Optional<To>> target);
+
+/// Checked runtime cast on an optional object: returns `null` if missing or not a `To`.
+@core("value as target", precedence = 11) @retains
+Optional<To> tryCastOptional<From : object, To : object>(Optional<From> value, Type<Optional<To>> target);
+
+/// Rejects `value as Type` without `?`.
+@shorthand("value as target", precedence = 11)
+@error("type cast may fail: write `as Type?` with `?`")
+To tryCastNonOptional<From : object, To : object>(From value, Type<To> target);
+
+/// Rejects `optionalValue as Type` without `?`.
+@shorthand("value as target", precedence = 11)
+@error("type cast may fail: write `as Type?` with `?`")
+To tryCastOptionalNonOptional<From : object, To : object>(Optional<From> value, Type<To> target);

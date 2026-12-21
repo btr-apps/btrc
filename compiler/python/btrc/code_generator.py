@@ -24,6 +24,7 @@ from .loader import HELPER, TYPE, VALUE, Type
 from .reader import Feature, LanguageError, Parameter
 from .symbol_table import Local, Types
 from .templates import Slot, Target
+from .unwind import Control
 
 
 def calls(parameter: Parameter) -> bool:
@@ -33,8 +34,9 @@ def calls(parameter: Parameter) -> bool:
 
 def owns(feature: Feature) -> bool:
     """Whether the value of a feature has a reference of its own, as a new object has: the feature
-    calls a function for it, or keeps the reference that it retains in it."""
-    return any(each.has("retains") or (calls(each) and each.of == feature.result) for each in feature.parameters)
+    calls a function for it, has @retains, or keeps the reference that it retains in it."""
+    return feature.owns_result or any(
+        each.has("retains") or (calls(each) and each.of == feature.result) for each in feature.parameters)
 
 
 def grouped(needs: dict[tuple[str, str], tuple[str, tuple[str, ...]] | None]) -> dict[str, list]:
@@ -45,7 +47,7 @@ def grouped(needs: dict[tuple[str, str], tuple[str, tuple[str, ...]] | None]) ->
     return found
 
 
-class Writer:
+class Writer(Control):
     """Generates the code of one declaration. It tracks the names it gave the declaration's
     variables, the headers the code needs, the other declarations the code uses, and the references
     the function has to release at each point."""
@@ -64,6 +66,13 @@ class Writer:
         self.temporaries = 0
         self.released = False  # whether the last {cleanup} had anything to release
         self.item_number = ""  # 0-based index of the current item while filling a repeating list slot
+        self.return_type: str | None = None  # current function's non-void return type for error/contract unwinding
+        self.hoisted: set[int] = set()  # ids of Core nodes hoisted into `before` with their own `after` release
+        self.handlers: list[dict] = []  # stack of active `@handles` (`try`/`catch`/`finally`) frames
+        self.preconditions: list[Core] = []  # queued `@contract(precondition)` wrappers for the current body
+        self.postconditions: list[Core] = []  # queued `@contract(postcondition)` wrappers for the current body
+        self.pending_locals: list[Local] = []  # RC locals declared by the current statement, active after it runs
+        self.defer_locals = False  # True while emitting a statement with a value initializer
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
@@ -77,6 +86,7 @@ class Writer:
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
             for use, nodes in sorted(self.entries.items())]
         saved, self.includes, self.uses, self.needs = (self.includes, self.uses, self.needs), set(), set(), {}
+        self.temporaries = 0
         sections = {name: self.named(core, name) for name in self.target.sections}
         forward = {"sections": {name: text for name, text in sections.items() if text},
                    "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
@@ -91,24 +101,31 @@ class Writer:
         feature = core.feature
         if feature.name not in self.target.emits:
             return ""
+        if feature.contract and core not in (self.preconditions if feature.contract == "precondition"
+                                             else self.postconditions):
+            (self.preconditions if feature.contract == "precondition" else self.postconditions).append(core)
         emit = self.target.emit(core, self.types)
         template, main = emit.named.get(name), emit.template
         if template is not None:
             self.includes.update(emit.includes)
             if core.values is None:  # the type's own code uses this member
                 self.uses.add(core.use)
-            if (not feature.exits and name != "cleanup" and "cleanup" in emit.named
-                    and any(feature.parameters[i].takes == "value" for s in template.slots
-                            if (i := feature.by_name.get(s.name)) is not None)):
-                self.statements.append(([], []))
-                filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
-                before, after = self.statements.pop()
-                chosen = emit.named["cleanup"] if before or after else template
-                return chosen.fill(lambda s: s.separator.join(before if s.name == "before" else after)
-                                   if s.name in ("before", "cleanup")
-                                   else filled.get((s.name, s.named), "") if (s.name, s.named) in filled
-                                   else self.slot(core, s)[0])
-            return template.fill(lambda slot: self.slot(core, slot)[0])
+            saved_ret, self.return_type = self.return_type, self.body_return_type(core, name)
+            try:
+                if (not feature.exits and name != "cleanup" and "cleanup" in emit.named
+                        and any(feature.parameters[i].takes == "value" for s in template.slots
+                                if (i := feature.by_name.get(s.name)) is not None)):
+                    self.statements.append(([], []))
+                    filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
+                    before, after = self.statements.pop()
+                    chosen = emit.named["cleanup"] if before or after else template
+                    return chosen.fill(lambda s: s.separator.join(before if s.name == "before" else after)
+                                       if s.name in ("before", "cleanup")
+                                       else filled.get((s.name, s.named), "") if (s.name, s.named) in filled
+                                       else self.slot(core, s)[0])
+                return template.fill(lambda slot: self.slot(core, slot)[0])
+            finally:
+                self.return_type = saved_ret
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
         inner = core.values[feature.by_name[main.slots[0].name]]
@@ -129,6 +146,14 @@ class Writer:
         emit = self.target.emit(core, self.types)
         template, cleanup = emit.template, emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
+        if core.feature.contract:
+            bucket = self.preconditions if core.feature.contract == "precondition" else self.postconditions
+            if core not in bucket:
+                bucket.append(core)
+        if core.feature.handles is not None:
+            return self.emit_handles(core, emit)
+        if "hoisted" in emit.named and (core.feature.condition is not None or core.feature.loops):
+            return self.emit_hoisted(core, emit)
         if emit.needs:
             emit_deps = tuple(sorted({d for t in core.types.values()
                                       if isinstance(t, str) and (d := self.value_dep(t))}))
@@ -136,21 +161,37 @@ class Writer:
             for name, needed in emit.needs:
                 self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
         for index, around in emit.around:  # a line before the statement that the node is in, or one after it
-            line = around.fill(lambda slot: self.slot(core, slot)[0])
-            if line not in self.statements[-1][index]:
-                self.statements[-1][index].append(line)
-        if cleanup is not None:  # a return: if the function has references to release, they are released first
-            text = cleanup.fill(lambda slot: self.slot(core, slot)[0])
+            self.statements[-1][index].append(around.fill(lambda slot: self.slot(core, slot)[0]))
+        if core.feature.exits:
+            if core.feature.annotation("leaves") is not None and (left := self.emit_leave(core)) is not None:
+                return left
+            err = self.target.language.error_effect
+            if (core.feature.annotation("ends") is not None and not (err and err in core.feature.effects)
+                    and (ret := self.emit_return(core, emit)) is not None):
+                return ret
+        if cleanup is not None:  # evaluate slots once, then pick cleanup or plain exit template
+            filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
+            text = cleanup.fill(lambda s: filled[(s.name, s.named)] if (s.name, s.named) in filled
+                                else self.slot(core, s)[0])
             if self.released:
                 return text, 0, ""
+            return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
         if template.passthrough:
             return self.slot(core, template.slots[0])
-        scoped = core.feature.annotation("scope") is not None and bool(self.scopes)
+        saved_ret, self.return_type = self.return_type, self.body_return_type(core)
+        scoped = core.feature.scoped and bool(self.scopes)
+        prev_defer = self.defer_locals
+        if core.feature.kind != VALUE:
+            self.defer_locals = not core.feature.scoped and any(p.takes == "value" for p in core.feature.parameters)
         if scoped:
             self.scopes.append([])
         try:
-            return template.fill(lambda slot: self.slot(core, slot)[0]), template.precedence, template.operator
+            text = template.fill(lambda slot: self.slot(core, slot)[0])
+            if self.throws(core):
+                return self.hoist_call(core, text)
+            return text, template.precedence, template.operator
         finally:
+            self.return_type, self.defer_locals = saved_ret, prev_defer
             if scoped:
                 self.scopes.pop()
 
@@ -165,11 +206,13 @@ class Writer:
         if index is None:
             if slot.name == "n":
                 return self.item_number, 0, ""
+            if slot.name == "unwind":
+                return slot.separator.join(self.unwind(True)), 0, ""
             if (lv := feature.annotation("leaves")) is not None:
                 frame = (next(e for e in reversed(self.loops) if e[2]) if "loop" in lv.words() else self.loops[-1])
-                lines = self.cleanup(frame[0], frame[1])
+                lines = self.cleanup_lines(frame[0], frame[1], True)
             elif (end := feature.annotation("ends")) is not None and not end.values and not end.named:
-                lines = self.cleanup(0, 0)
+                lines = self.cleanup_lines(0, 0, True)
             else:
                 body = next((core.values[i] for i, p in enumerate(feature.parameters)
                              if p.takes == "code" and not p.has("binds")), [])
@@ -191,10 +234,13 @@ class Writer:
         branch = feature.annotation("exhaustive") is not None and parameter.has("matches")
         if scoped:
             self.scopes.append([])
+        if parameter.has("body") and self.preconditions:
+            texts += self.emit_contracts(self.preconditions)
         if branch:
             self.loops.append((len(self.scopes), len(self.statements), False))
+        is_stmt = code and slot.named is None and not parameter.has("binds")
         for item_idx, each in enumerate(value):
-            if code:
+            if is_stmt:
                 self.statements.append(([], []))
             # One of a node's named templates, or one of a written type's.
             prev_num = self.item_number
@@ -202,12 +248,17 @@ class Writer:
             text = self.named(each, slot.named) if slot.named and isinstance(each, Core) else self.value(
                 core, parameter, each, slot)[0]
             self.item_number = prev_num
-            if code:  # a statement: its temporaries are declared before it and released after it
+            if is_stmt:  # a statement: its temporaries are declared before it and released after it
                 before, after = self.statements.pop()
                 text = "\n".join([*before, text, *after]) if text else text
+                if self.pending_locals and self.scopes:
+                    self.scopes[-1].extend(self.pending_locals)
+                    self.pending_locals.clear()
             texts.append(text)
         if branch:
             self.loops.pop()
+        if parameter.has("body") and self.postconditions and self.return_type is None and not flow_analysis.ends(value):
+            texts += self.emit_contracts(self.postconditions)
         if scoped:  # the end of a scope releases its variables, last declared first
             locals = self.scopes.pop()
             texts += [] if flow_analysis.ends(value, "any") else [self.release(local) for local in reversed(locals)]
@@ -233,8 +284,9 @@ class Writer:
             return self.type(type, slot.named), 0, ""
         if parameter.takes == "Variable" or parameter.has("self"):
             owned = self.scopes and self.types[value.type].reference_counted
-            if parameter.has("declares") and owned and value not in self.scopes[-1]:
-                self.scopes[-1].append(value)
+            if (parameter.has("declares") and owned and core.feature.kind != VALUE
+                    and value not in self.scopes[-1] and value not in self.pending_locals):
+                (self.pending_locals if self.defer_locals else self.scopes[-1]).append(value)
             return self.local(value), 0, ""
         if parameter.takes == "Function":  # an instance of a generic member has its types in its name
             own_fn = parameter.has("declares") or parameter.has("defaultValue")
@@ -255,11 +307,14 @@ class Writer:
             return value.text, 0, ""
         text, precedence, operator = self.emit(value)
         type = self.types[value.type] if value.type else None
-        if type is not None and type.reference_counted and self.source(core) is core:
+        tpl = self.target.emit(core, self.types).template
+        is_pass = core.feature.cast or (tpl.passthrough and tpl.slots[0].name == parameter.name)
+        if type is not None and type.reference_counted and not is_pass:
             source, stored = self.source(value), parameter.has("retains") or parameter.has("result")
-            new = owns(source.feature)
+            hoisted = id(source) in self.hoisted
+            new = False if hoisted else owns(source.feature)
             passed = core.feature.name in self.target.supplies or any(calls(each) for each in core.feature.parameters)
-            from_field = (not new and passed and source.feature.annotation("assignable") is not None
+            from_field = (not hoisted and not new and passed and source.feature.annotation("assignable") is not None
                           and not any(isinstance(each, Local) for each in source.values))
             if stored and not new and source.feature.parameters:  # what takes nothing, like `null`, has no reference
                 text, precedence, operator = self.type(type.name, "retain", text), 1, ""
@@ -287,16 +342,6 @@ class Writer:
             return self.source(inner) if isinstance(inner, Core) else core
         return core
 
-    def cleanup(self, scopes: int, statements: int) -> list[str]:
-        """The lines that release the references the function has at this point: this statement's
-        own temporaries, which then aren't released after it, those of the statements around it,
-        and the variables of the open scopes, last declared first. A feature that leaves a loop's
-        body releases only what the body has: the scopes and statements opened after that many."""
-        own = self.statements[-1][1]
-        lines = own + [line for _, after in reversed(self.statements[statements:-1]) for line in after]
-        del own[:]
-        return lines + [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)]
-
     def release(self, local: Local) -> str:
         return self.type(local.type, "release", self.local(local))
 
@@ -313,9 +358,9 @@ class Writer:
         type = self.types[name]
         if type.instance_of is None:  # a type that a program declares: the templates of the feature that declares it
             emits = self.target.emits[type.feature]
+            f = self.target.language.by_name[type.feature]
             bound = {p.of: type if p.has("declares") else self.types.get((type.shape or {}).get("underlying"))
-                     for f in self.target.language.features if f.name == type.feature for p in f.parameters
-                     if p.of and (p.has("declares") or p.has("underlying"))}
+                     for p in f.parameters if p.of and (p.has("declares") or p.has("underlying"))}
             emit = next((each for each in emits[:-1] if all(each.takes(g, bound.get(g, type)) for g in each.when)),
                         emits[-1])
             symbol, template = self.symbol(type), emit.named.get(named or "type")
@@ -352,7 +397,7 @@ class Writer:
 
     def value_dep(self, name: str) -> str | None:
         """Symbol of a non-heap type whose layout/helpers must precede anything containing it by value."""
-        found = self.types.lookup(name)
+        found = self.types.get(name)
         if found is None or found.heap or found.native:
             return None
         if found.instance_of is not None:

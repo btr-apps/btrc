@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import os
 
+from . import effects
+from .lexer import lex, location
 from .queries import Start
 from .run import BuildError, describe
 from .stages import Stages
@@ -65,6 +67,7 @@ class Program(Stages):
                 "instances used": self.instances_used, "instances of": self.instances_of,
                 "used instance": self.used_instance, "instances": self.instances,
                 "instance objects": self.instance_objects, "reachable": self.reachable,
+                "module effects": self.module_effects, "effect diagnostics": self.effect_diagnostics,
                 "program": self.program, "build": self.build}
 
     def used(self, path: str):
@@ -220,6 +223,42 @@ class Program(Stages):
                       if other not in found]
         return found
 
+    def module_effects(self, path: str):
+        """Effect summary for every checked declaration in one module, with early cutoff on body edits."""
+        module, decls = yield [("module", path), ("declarations", path)]
+        if module is None or not decls:
+            return {"module": module, "has_forbids": False, "items": []}
+        made = yield [("check", path, label, n) for label, n, _ in decls]
+        items = [[label, n, eff] for (label, n, _), each in zip(decls, made)
+                 if each and not each["diagnostics"] and (eff := each.get("effects"))]
+        return {"module": module, "has_forbids": any(info.get("forbids") for _, _, info in items), "items": items}
+
+    def effect_diagnostics(self):
+        """Cross-module transitive effect violations (`E0136`). Zero cost when no declaration uses @forbids."""
+        [modules] = yield [("reachable",)]
+        mods = yield [("module effects", path) for path in modules]
+        if not any(m and m["has_forbids"] for m in mods):
+            return []
+        raw = effects.verify([(p, m["module"], m) for p, m in zip(modules, mods) if m and m["module"]],
+                             self.language.error_effect)
+        if not raw:
+            return []
+        bad_paths = sorted({item[0] for item in raw})
+        parsed_list = yield [("parse", p) for p in bad_paths]
+        by_path = {}
+        for p, parsed in zip(bad_paths, parsed_list):
+            source = self.read(p)
+            starts = lex(source, self.language.symbols).starts
+            decls_map = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
+            by_path[p] = (source, starts, decls_map)
+        out = []
+        for p, lbl, n, token, code, message in raw:
+            source, starts, decls_map = by_path[p]
+            first, table = decls_map.get((lbl, n), (0, None))
+            offset = starts[first + (table[token] if table else token)]
+            out.append([self.display(p), *location(source, offset), code, message])
+        return out
+
     def program(self):
         packages = yield [("package", root) for root in self.roots]
         table, modules = yield [("table",), ("reachable",)]
@@ -227,17 +266,18 @@ class Program(Stages):
         # are done rather than once every module's are.
         answers = yield [*(("diagnostics", path) for path in modules), *(("object", path) for path in modules),
                          *(("instance objects", path) for path in modules),
-                         *(("declarations", path) for path in modules), ("compiler",)]
+                         *(("declarations", path) for path in modules), ("effect diagnostics",), ("compiler",)]
         diagnostics, objects = answers[:len(modules)], answers[len(modules):3 * len(modules)]
-        listed, compiler = answers[3 * len(modules):-1], answers[-1]
+        listed, eff_diags, compiler = answers[3 * len(modules):-2], answers[-2], answers[-1]
         entries = [self.display(path) for path, declarations in zip(modules, listed)
                    if any(entry for _, _, entry in declarations)]
         if len(entries) > 1:
             return {"executable": None, "diagnostics": [["", 0, 0, "E0113", f"a program has one {self.entry}, and "
                                                                            f"this one has {len(entries)}: "
                                                                            f"{', '.join(entries)}"]]}
-        if not entries or any(diagnostics) or any(package["diagnostics"] for package in [table, *packages]):
-            return {"executable": None, "diagnostics": []}
+        if (not entries or any(diagnostics) or eff_diags
+                or any(package["diagnostics"] for package in [table, *packages])):
+            return {"executable": None, "diagnostics": eff_diags}
         executable = yield from self.link(packages[-1]["name"], [found for found in objects if found], compiler)
         return {"executable": executable, "diagnostics": []}
 

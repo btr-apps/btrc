@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from . import effects
 from .flow_analysis import ends, every
 from .inference import Core
 from .loader import TYPE
@@ -43,7 +44,10 @@ def check(checker: Checker, declaration: Core) -> None:
         return
     parameters = function.feature.parameters
     body = next(value for parameter, value in zip(parameters, function.values) if parameter.has("body"))
-    check_exhaustive(checker, body)
+    if checker.has_exhaustive:
+        check_exhaustive(checker, body)
+    if checker.has_handles:
+        check_handles(checker, body)
     if checker.result is not None and not ends(body):
         raise CheckError(checker.declared, "E0109", f"'{checker.declared.text}' returns "
                                                     f"{checker.language.spell(checker.result)}, but it can reach its "
@@ -210,10 +214,36 @@ def check_exhaustive(checker: Checker, body) -> None:
             arms.append(Core(checker.language.unreachable, [], node.word))
 
 
+def check_handles(checker: Checker, body: list) -> None:
+    """Checks every @handles statement for at least one handler/cleanup and non-shadowed handlers (`E0138`)."""
+    for node in every(body):
+        if node.feature.handles is None:
+            continue
+        _, _, h_idx, c_idx = node.feature.handles
+        handlers, cleanup = node.values[h_idx], node.values[c_idx]
+        if not handlers and not cleanup:
+            raise CheckError(node.word, "E0138", f"'{node.feature.label}' needs at least one handler or cleanup block")
+        seen: list[str] = []
+        for handler in handlers:
+            tp = next((p for p in handler.feature.parameters if p.subtype is not None), None)
+            if tp is None:
+                continue
+            caught = handler.resolve(tp.of)[1]
+            for prev in seen:
+                if caught == prev or checker.types.subtype(caught, prev):
+                    what = checker.language.spell(caught)
+                    msg = (f"duplicate handler for '{what}'" if caught == prev
+                           else f"handler for '{what}' is already covered by '{checker.language.spell(prev)}'")
+                    raise CheckError(handler.word, "E0138", msg)
+            seen.append(caught)
+
+
 def returns(core: Core) -> bool:
-    """Whether a node always leaves the function."""
+    """Whether a node always leaves the function normally (excluding error raises)."""
     annotation = core.feature.annotation("ends")
-    return annotation is not None and not annotation.values and not annotation.named
+    err = core.feature.language.error_effect
+    return annotation is not None and not annotation.values and not annotation.named and not (
+        err and err in core.feature.effects)
 
 
 def default_parameters(checker: Checker, declaration: Core, own: dict | None = None, word: Word | None = None) -> None:
@@ -287,6 +317,9 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
         detail = ("the same type and the same access" if is_prop
                   else "the same parameters, the same result and the same access")
         raise CheckError(word, "E0128", f"'{word.text}' must match '{word.text}' of '{inherited.word}': {detail}")
+    if overrides and replaced is not None:
+        effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
+                               replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
 
 
 def set_virtual(node: Core, word: Word, place: Callable[[Parameter], int]) -> None:
@@ -354,7 +387,7 @@ def inherits(checker: Checker, core: Core) -> None:
         def contains(target_name: str) -> bool:
             if target_name == type.name:
                 return True
-            if target_name in seen_val or (t := types.lookup(target_name)) is None or t.heap or t.native:
+            if target_name in seen_val or (t := types.get(target_name)) is None or t.heap or t.native:
                 return False
             seen_val.add(target_name)
             if t.instance_of is not None:
@@ -412,6 +445,10 @@ def inherits(checker: Checker, core: Core) -> None:
                 raise CheckError(name, "E0131", f"'{word}' of '{used[0].word}' must match '{word}' of "
                                                 f"'{declaring.word}': the same parameters, the same result and the "
                                                 f"same access")
+            if declaring not in chain:
+                effects.check_override(Word(word, name.token, name.expansion),
+                                       used[1].get("forbids", ()), used[1].get("effects", ()),
+                                       function.get("forbids", ()), function.get("effects", ()), declaring.word)
             if slot is not None:
                 slots.append(Core(slot, [used[1]], name))
                 slots[-1].types, slots[-1].generics = dict(used[0].arguments), used[1]["generics"]

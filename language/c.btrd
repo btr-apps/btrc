@@ -57,45 +57,26 @@ target c;
 
 @emit("bool") @include("stdbool.h")
 type bool;
-
-@emit("int8_t", math = "uint32_t", format = "PRId8", bits = "8", suffix = "", min = "INT8_MIN", max = "INT8_MAX")
-@include("stdint.h")
+@emit("int8_t", math = "uint32_t", format = "PRId8", bits = "8", suffix = "", min = "INT8_MIN", max = "INT8_MAX") @include("stdint.h")
 type i8;
-
-@emit("int16_t", math = "uint32_t", format = "PRId16", bits = "16", suffix = "", min = "INT16_MIN", max = "INT16_MAX")
-@include("stdint.h")
+@emit("int16_t", math = "uint32_t", format = "PRId16", bits = "16", suffix = "", min = "INT16_MIN", max = "INT16_MAX") @include("stdint.h")
 type i16;
-
-@emit("int32_t", math = "uint32_t", format = "PRId32", bits = "32", suffix = "", min = "INT32_MIN", max = "INT32_MAX")
-@include("stdint.h")
+@emit("int32_t", math = "uint32_t", format = "PRId32", bits = "32", suffix = "", min = "INT32_MIN", max = "INT32_MAX") @include("stdint.h")
 type i32;
-
-@emit("int64_t", math = "uint64_t", format = "PRId64", bits = "64", suffix = "", min = "INT64_MIN", max = "INT64_MAX")
-@include("stdint.h")
+@emit("int64_t", math = "uint64_t", format = "PRId64", bits = "64", suffix = "", min = "INT64_MIN", max = "INT64_MAX") @include("stdint.h")
 type i64;
-
-@emit("uint8_t", math = "uint32_t", format = "PRIu8", bits = "8", suffix = "", min = "0", max = "UINT8_MAX")
-@include("stdint.h")
+@emit("uint8_t", math = "uint32_t", format = "PRIu8", bits = "8", suffix = "", min = "0", max = "UINT8_MAX") @include("stdint.h")
 type u8;
-
-@emit("uint16_t", math = "uint32_t", format = "PRIu16", bits = "16", suffix = "", min = "0", max = "UINT16_MAX")
-@include("stdint.h")
+@emit("uint16_t", math = "uint32_t", format = "PRIu16", bits = "16", suffix = "", min = "0", max = "UINT16_MAX") @include("stdint.h")
 type u16;
-
-@emit("uint32_t", math = "uint32_t", format = "PRIu32", bits = "32", suffix = "U", min = "0", max = "UINT32_MAX")
-@include("stdint.h")
+@emit("uint32_t", math = "uint32_t", format = "PRIu32", bits = "32", suffix = "U", min = "0", max = "UINT32_MAX") @include("stdint.h")
 type u32;
-
-@emit("uint64_t", math = "uint64_t", format = "PRIu64", bits = "64", suffix = "U", min = "0", max = "UINT64_MAX")
-@include("stdint.h")
+@emit("uint64_t", math = "uint64_t", format = "PRIu64", bits = "64", suffix = "U", min = "0", max = "UINT64_MAX") @include("stdint.h")
 type u64;
-
 @emit("float", suffix = "f", digits = "6", exact = "9", parse = "strtof")
 type f32;
-
 @emit("double", suffix = "", digits = "15", exact = "17", parse = "strtod")
 type f64;
-
 @emit("void")
 type void;
 
@@ -135,16 +116,12 @@ type Address;
 // Parameterized helpers for per-element code generation in variadic types such as Tuple<T...>.
 @emit("{T} item__{n};")
 helper field<T>;
-
 @when(T, referenceCounted) @emit("value.item__{n} = {T.keep}(value.item__{n});")
 helper retainField<T>;
-
 @emit("")
 helper retainField<T>;
-
 @when(T, referenceCounted) @emit("{T.drop}(value.item__{n});")
 helper releaseField<T>;
-
 @emit("")
 helper releaseField<T>;
 
@@ -165,11 +142,72 @@ type Tuple;
 	layouts = "typedef struct {name} {{\n\t{T.field:\n}\n}} {name};")
 type Tuple;
 
+// Helpers. A helper is C that the templates share: {helper.name} writes it, and the lines it has
+// for the sections of a file go there once.
+
+@emit("btrc__slot__", types = "typedef union btrc__slot__ btrc__slot__;",
+	layouts = "union btrc__slot__ {{\n\tvoid (*function)(void);\n\tconst void *data;\n}};")
+helper slot;
+
+@emit("btrc__inherited__", types = "typedef struct btrc__inherited__ btrc__inherited__;",
+	layouts = "struct btrc__inherited__ {{\n\tconst void *type;\n\tint first;\n}};")
+helper inherited;
+
+@emit("btrc__object__", types = "typedef struct btrc__object__ btrc__object__;",
+	layouts = "struct btrc__object__ {{\n\tint64_t references__;\n\tconst {helper.slot} *class__;\n}};")
+@include("stdint.h")
+helper object;
+
+@emit("btrc__release__",
+	helpers = "static inline void btrc__release__(void *released) {{\n\t{helper.object} *object = released;\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\tif (object->class__ == NULL) {{\n\t\tfree(object);\n\t\treturn;\n\t}}\n\tobject->references__ = 1;\n\t((void (*)(void *))object->class__[0].function)(object);\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\t((void (*)(void *))object->class__[1].function)(object);\n\tfree(object);\n}}")
+@include("stddef.h", "stdlib.h")
+helper release;
+
+@emit("btrc__first__",
+	helpers = "static inline int btrc__first__(const {helper.slot} *class, const void *type) {{\n\tconst {helper.inherited} *inherited = class[2].data;\n\twhile (inherited->type != type) {{\n\t\tinherited = inherited + 1;\n\t}}\n\treturn inherited->first;\n}}")
+helper first;
+
+@emit("btrc__abstract__", helpers = "static _Noreturn void btrc__abstract__(void) {{\n\tabort();\n}}")
+@include("stdlib.h")
+helper abstract;
+
+@emit("btrc__is__",
+	helpers = "static inline bool btrc__is__(const void *object__, const void *type__) {{\n\tif (object__ == NULL) {{\n\t\treturn false;\n\t}}\n\tconst {helper.inherited} *inherited__ = (({helper.object} *)object__)->class__[2].data;\n\twhile (inherited__->type != NULL) {{\n\t\tif (inherited__->type == type__) {{\n\t\t\treturn true;\n\t\t}}\n\t\tinherited__ = inherited__ + 1;\n\t}}\n\treturn false;\n}}")
+@include("stdbool.h", "stddef.h")
+helper isType;
+
+@emit("btrc__cast__",
+	helpers = "static inline void *btrc__cast__(void *object__, const void *type__) {{\n\tif (!{helper.isType}(object__, type__)) {{\n\t\treturn NULL;\n\t}}\n\t(({helper.object} *)object__)->references__ = (({helper.object} *)object__)->references__ + 1;\n\treturn object__;\n}}")
+@include("stddef.h")
+helper cast;
+
+@emit("btrc__error__",
+	declarations = "extern _Thread_local void *btrc__error__;\nextern _Thread_local void (*btrc__report__)(void *);")
+helper error;
+
+@emit("btrc__failed__",
+	helpers = "static inline bool btrc__failed__(void) {{\n\treturn {helper.error} != NULL;\n}}")
+@include("stdbool.h", "stddef.h")
+helper failed;
+
+@emit("btrc__raise__",
+	helpers = "static inline void btrc__raise__(void *err__, void (*report__)(void *)) {{\n\t{helper.release}({helper.error});\n\t{helper.error} = err__;\n\tbtrc__report__ = report__;\n}}")
+helper raise;
+
+@emit("btrc__drop_partial__",
+	helpers = "static inline void btrc__drop_partial__(void *partial__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ == NULL) {{\n\t\treturn;\n\t}}\n\tif (object__->class__ != NULL) {{\n\t\t((void (*)(void *))object__->class__[1].function)(object__);\n\t}}\n\tfree(object__);\n}}")
+@include("stddef.h", "stdlib.h")
+helper dropPartial;
+
+@emit("btrc__contract__",
+	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n\texit(1);\n}}")
+@include("stdio.h", "stdlib.h")
+helper contract;
+
 // Declarations.
 
 @emit("")
 core import;
-
 @emit("")
 core importSeveral;
 
@@ -182,16 +220,55 @@ core function;
 
 @emit("")
 core nativeFunction;
-
 @emit("{declaration}")
 core public;
-
 @emit("{declaration.defaults}", declarations = "{declaration.inlineDeclarations}",
 	helpers = "{declaration.inlineHelpers}")
 core inlineDeclaration;
+@emit("{declaration}")
+core effectDeclaration;
+@emit("{member}")
+core effectMember;
+@emit("{signature}")
+core effectSignature;
+@emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed\");\n}}")
+core requiresDeclaration;
+@emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed\");\n}}")
+core requiresMember;
+@emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed\");\n}}")
+core ensuresDeclaration;
+@emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed\");\n}}")
+core ensuresMember;
+@emit("")
+core blockIo;
+@emit("")
+core blockGpuWait;
+@emit("")
+core blockThreadWait;
+@emit("")
+core blockCompute;
+@emit("")
+core blockSpawn;
+@emit("")
+core noThrowEffect;
+@emit("")
+core realtimeEffect;
+@emit("")
+core allocNoneEffect;
+@emit("")
+core allocArenaEffect;
+@emit("")
+core uiEffect;
+@emit("")
+core blockingEffect;
+@emit("")
+core allocatesEffect;
+@emit("")
+core arenaAllocatesEffect;
 
-// The program's own `main` is a function C's `main` calls, so `return;` in it is C's too.
-@emit("static void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\treturn 0;\n}}")
+// The program's own `main` defines the thread-local error state and reports any unhandled error.
+@emit("_Thread_local void *btrc__error__ = NULL;\n_Thread_local void (*btrc__report__)(void *) = NULL;\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\tif (btrc__error__ != NULL) {{\n\t\tvoid *err__ = btrc__error__;\n\t\tbtrc__error__ = NULL;\n\t\tif (btrc__report__ != NULL) {{\n\t\t\tbtrc__report__(err__);\n\t\t}} else {{\n\t\t\tfputs(\"unhandled error\\n\", stderr);\n\t\t}}\n\t\tif (btrc__error__ != NULL) {{\n\t\t\t{helper.release}(btrc__error__);\n\t\t\tbtrc__error__ = NULL;\n\t\t}}\n\t\t{helper.release}(err__);\n\t\treturn 1;\n\t}}\n\treturn 0;\n}}")
+@include("stddef.h", "stdio.h")
 core main;
 
 @emit("")
@@ -243,47 +320,6 @@ core constant;
 @emit("", declarations = "#define {name} (({type}){value})")
 core constant;
 
-// Helpers. A helper is C that the templates share: {helper.name} writes it, and the lines it has
-// for the sections of a file go there once.
-
-// One entry of a class's table: a function, or a pointer to data.
-@emit("btrc__slot__", types = "typedef union btrc__slot__ btrc__slot__;",
-	layouts = "union btrc__slot__ {{\n\tvoid (*function)(void);\n\tconst void *data;\n}};")
-helper slot;
-
-// One of the types that a class is, and where that type's methods start among the class's.
-@emit("btrc__inherited__", types = "typedef struct btrc__inherited__ btrc__inherited__;",
-	layouts = "struct btrc__inherited__ {{\n\tconst void *type;\n\tint first;\n}};")
-helper inherited;
-
-// What every object starts with: the count of its references, and its class. A class is a table:
-// the function that runs its destructors, the one that releases what its fields refer to, the
-// types that it is, and then its methods.
-@emit("btrc__object__", types = "typedef struct btrc__object__ btrc__object__;",
-	layouts = "struct btrc__object__ {{\n\tint64_t references__;\n\tconst {helper.slot} *class__;\n}};")
-@include("stdint.h")
-helper object;
-
-// Drops one reference to an object, and ends the object with its last one. The destructor runs
-// with the count back at one, so that a retain and a release inside it can't end the object a
-// second time. An object that its destructor stored somewhere lives on.
-@emit("btrc__release__",
-	helpers = "static inline void btrc__release__(void *released) {{\n\t{helper.object} *object = released;\n\tif (object == NULL) {{\n\t\treturn;\n\t}}\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\tobject->references__ = 1;\n\t((void (*)(void *))object->class__[0].function)(object);\n\tobject->references__ = object->references__ - 1;\n\tif (object->references__ != 0) {{\n\t\treturn;\n\t}}\n\t((void (*)(void *))object->class__[1].function)(object);\n\tfree(object);\n}}")
-@include("stddef.h", "stdlib.h")
-helper release;
-
-// Where the methods of an interface start in a class's table. The class implements the interface,
-// so the search ends.
-@emit("btrc__first__",
-	helpers = "static inline int btrc__first__(const {helper.slot} *class, const void *type) {{\n\tconst {helper.inherited} *inherited = class[2].data;\n\twhile (inherited->type != type) {{\n\t\tinherited = inherited + 1;\n\t}}\n\treturn inherited->first;\n}}")
-helper first;
-
-// What a method without code is in a class's table. Only an object whose constructor hasn't
-// reached a class with code for the method can get here.
-@emit("btrc__abstract__", helpers = "static _Noreturn void btrc__abstract__(void) {{\n\tabort();\n}}")
-@include("stdlib.h")
-helper abstract;
-
 // Classes. An object is a struct on the heap that starts with what every object starts with, or
 // with the struct of the parent class, which starts with that. `types`, `layouts` and
 // `declarations` are what a class puts in those sections of a file; `type` is how the class is
@@ -293,7 +329,7 @@ helper abstract;
 // it after the parent's constructor. `embedded`, `finalizes` and `drops` are what a class that
 // extends this one writes for it, and `id` is what tells the class from every other type.
 
-@emit("void {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n\t{parent.finalizes:\n}\n}}\n\nvoid {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t{members.last:\n}\n\t{parent.drops:\n}\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){name}__finalize__ }},\n\t{{ .function = (void (*)(void)){name}__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{members.slot:\n}\n}};\n\nvoid {name}__start__({name} *made) {{\n\t(({helper.object} *)made)->class__ = {name}__class__;\n\t{members.start:\n}\n}}\n\n{name} *{name}__new__(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\t(({helper.object} *)made)->references__ = 1;\n\treturn made;\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\t(({helper.object} *)object)->references__ = (({helper.object} *)object)->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
+@emit("void {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n\t{parent.finalizes:\n}\n}}\n\nvoid {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t{members.last:\n}\n\t{parent.drops:\n}\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n\t{{ NULL, 0 }}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){name}__finalize__ }},\n\t{{ .function = (void (*)(void)){name}__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{members.slot:\n}\n}};\n\nvoid {name}__start__({name} *made) {{\n\t(({helper.object} *)made)->class__ = {name}__class__;\n\t{members.start:\n}\n}}\n\n{name} *{name}__new__(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\t(({helper.object} *)made)->references__ = 1;\n\treturn made;\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\t(({helper.object} *)object)->references__ = (({helper.object} *)object)->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
 	types = "typedef struct {name} {name};",
 	layouts = "struct {name} {{\n\tunion {{\n\t\t{helper.object} object__;\n\t\t{parent.embedded:\n}\n\t}};\n\t{members:\n}\n}};",
 	declarations = "extern const {helper.slot} {name}__class__[];\nvoid {name}__finalize__(void *finalized);\nvoid {name}__drop__(void *dropped);\nvoid {name}__start__({name} *made);\n{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
@@ -352,29 +388,26 @@ core privateMember;
 core inlineMember;
 
 @when(T, referenceCounted)
-@emit("{type} {name};", start = "made->{name} = {value};", last = "{T.drop}(object->{name});")
+@emit("{type} {name};", start = "made->{name} = {value};",
+	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}", last = "{T.drop}(object->{name});")
 core field;
-
-@emit("{type} {name};", start = "made->{name} = {value};")
+@emit("{type} {name};", start = "made->{name} = {value};",
+	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}")
 core field;
-
 @when(T, referenceCounted)
 @emit("{type} {name};", last = "{T.drop}(object->{name});")
 core uninitializedField;
-
 @emit("{type} {name};")
 core uninitializedField;
 
 // A constructor. `{name}__set__` runs it on an object: the parent's constructor first, which
 // leaves the object an object of the parent class, then the class's own `start`, then the body.
-@emit("void {name}__set__({O} {self}{parameters+:, }) {{\n\t{parent:\n}\n\t{O.start}({self});\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\treturn made;\n}}{parameters.defaults+:\n\n}",
+@emit("void {name}__set__({O} {self}{parameters+:, }) {{\n\t{parent:\n}\n\t{O.start}({self});\n\tif ({helper.failed}()) {{\n\t\treturn;\n\t}}\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{helper.dropPartial}(made);\n\t\treturn NULL;\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}__set__({O} {self}{parameters+:, });\n{O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}")
 core constructor;
 
-@when(P, class) @emit("{constructor}__set__(({P}){self}{arguments+:, });")
+@when(P, class) @emit("{constructor}__set__(({P}){self}{arguments+:, });\nif ({helper.failed}()) {{\n\treturn;\n}}")
 core callParent;
-
-// In a class that extends nothing, there is no constructor to run.
 @emit("")
 core callParent;
 
@@ -517,94 +550,108 @@ core dataEnum;
 
 @emit("{value};")
 core expressionStatement;
-
 @emit("{type} {name} = {value};")
 core declare;
-
 @emit("{T} {name} = {value};")
 core declareInferred;
-
 @emit("const {type} {name} = {value};")
 core declareConstant;
-
 @emit("({Tuple<A,B,R>}){{ {first}, {second}{rest+:, } }}")
 core tupleLiteral;
-
 @emit("", declare = "", assign = "", bind = "")
 core discard;
-
 @when(T, referenceCounted)
 @emit("", declare = "{T} {name} = {T.empty};", assign = "{name} = {T.keep}(value__.item__{index});",
 	bind = "{T} {name} = {T.keep}(value__.p__{index});")
 core bindVariable;
-
 @emit("", declare = "{T} {name};", assign = "{name} = value__.item__{index};",
 	bind = "{T} {name} = value__.p__{index};")
 core bindVariable;
-
 @emit("{first.declare}\n{second.declare}\n{rest.declare:\n}\n{{\n\t{Tuple<A,B,R>} value__ = {value};\n\t(void)value__;\n\t{first.assign}\n\t{second.assign}\n\t{rest.assign:\n}\n}}")
 core destructure;
-
 @emit("{{\n\t{statements:\n}\n}}")
 core block;
-
 @emit("{block}")
 core nested;
-
 @emit("if ({condition}) {then}")
 core ifThen;
-
 @emit("if ({condition}) {then} else {otherwise}")
 core ifElse;
-
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__.tag__) {{\n\t\t{cases:\n}\n\t}}\n}}")
 core switchDataEnum;
-
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}")
 core switchPlainEnum;
-
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}")
 core switchInteger;
-
 @emit("case {tag}: {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.bind:\n}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 core casePayload;
-
 @when(O, discrete)
 @emit("case {O}__{variant}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 core caseVariant;
-
 @emit("case {tag}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 core caseVariant;
-
 @emit("case {value}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 core caseValue;
-
 @emit("default: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
 core caseDefault;
-
 @emit("default: {helper.abstract}();")
 core unreachableCase;
 
-@emit("while ({condition}) {body}")
+@emit("{helper.raise}({value}, btrc__report__{fn});\n{unwind:\n}",
+	helpers = "static void btrc__report__{fn}(void *err__) {{\n\t{fn}(({E})err__);\n}}")
+core raiseError;
+
+@emit("if ({helper.isType}({helper.error}, {E.id})) {{\n\t{type} {name} = ({type}){helper.error};\n\t{helper.error} = NULL;\n\t{body:\n}\n\t{cleanup:\n}\n}}")
+core catchClause;
+
+@emit("{{\n\t{body}\n\tgoto done__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\t{unwind:\n}\n\t}}\ndone__{n}:;\n\t{expr}\n}}",
+	withFinally = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{ret} ret__{n} = ({ret}){{ 0 }};\n\t(void)ret__{n};\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = btrc__report__;\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n\t{expr}\n}}",
+	withFinallyVoid = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = btrc__report__;\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n}}",
+	unreachable = "{helper.abstract}();",
+	hoistVoid = "{expr};\nif ({helper.failed}()) {{\n\t{unwind:\n}\n}}",
+	hoistValue = "{ret} call__{n} = {expr};\nif ({helper.failed}()) {{\n\t{unwind:\n}\n}}",
+	hoistRef = "call__{n}",
+	hoistEmpty = "(void)0",
+	unwindReturn = "{cleanup:\n}\nreturn ({ret}){{ 0 }};",
+	unwindVoid = "{cleanup:\n}\nreturn;",
+	unwindGoto = "{cleanup:\n}\ngoto {expr};",
+	saveRet = "ret__{n} = {value};\n{cleanup:\n}\naction__{n} = 1;\ngoto finally__{n};",
+	saveVoid = "{cleanup:\n}\naction__{n} = 1;\ngoto finally__{n};",
+	saveBreak = "{cleanup:\n}\naction__{n} = 2;\ngoto finally__{n};",
+	saveContinue = "{cleanup:\n}\naction__{n} = 3;\ngoto finally__{n};",
+	releaseSaved = "if (saved__{n} != NULL) {{\n\t{helper.release}(saved__{n});\n\tsaved__{n} = NULL;\n}}",
+	releaseRet = "if (action__{n} == 1) {{\n\t{expr}\n}}",
+	dispatchErr = "if (action__{n} == 4) {{\n\t{helper.error} = saved__{n};\n\tbtrc__report__ = saved_report__{n};\n\tsaved__{n} = NULL;\n\t{unwind:\n}\n}}",
+	dispatchRet = "if (action__{n} == 1) {{\n\t{expr}\n}}",
+	dispatchBreak = "if (action__{n} == 2) {{\n\t{expr}\n}}",
+	dispatchContinue = "if (action__{n} == 3) {{\n\t{expr}\n}}",
+	finallyReturn = "{check:\n}\n{cleanup:\n}\nreturn ret__{n};",
+	finallyReturnVoid = "{check:\n}\n{cleanup:\n}\nreturn;",
+	finallyBreak = "{cleanup:\n}\nbreak;",
+	finallyContinue = "{cleanup:\n}\ncontinue;",
+	returnPost = "{{\n\t{ret} value__return = {value};\n\t{check:\n}\n\t{cleanup:\n}\n\treturn value__return;\n}}",
+	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")
+@include("stddef.h")
+core tryStatement;
+
+@emit("while ({condition}) {body}",
+	hoisted = "for (;;) {{\n\t{c_before:\n}\n\tbool loop__{n} = {condition};\n\t{c_after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
+@include("stdbool.h")
 core whileLoop;
-
-@emit("do {body} while ({condition});")
+@emit("do {body} while ({condition});",
+	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{c_before:\n}\n\t\tbool loop__{n} = {condition};\n\t\t{c_after:\n}\n\t\tif (!loop__{n}) {{\n\t\t\tbreak;\n\t\t}}\n\t}}\n\t{body}\n}}")
+@include("stdbool.h")
 core doWhile;
-
-@emit("for (; {condition}; {step}) {body}")
+@emit("for (; {condition}; {step}) {body}",
+	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{s_before:\n}\n\t\t{step};\n\t\t{s_after:\n}\n\t}}\n\t{c_before:\n}\n\tbool loop__{n} = {condition};\n\t{c_after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
+@include("stdbool.h")
 core forStep;
-
 @emit("break;", cleanup = "{cleanup:\n}\nbreak;")
 core break;
-
 @emit("continue;", cleanup = "{cleanup:\n}\ncontinue;")
 core continue;
-
-// `cleanup` is written instead where the function still has references to release: {cleanup} is those
-// releases.
 @emit("return {value};", cleanup = "{{\n\t{R} value__return = {value};\n\t{cleanup:\n}\n\treturn value__return;\n}}")
 core returnValue;
-
 @emit("return;", cleanup = "{cleanup:\n}\nreturn;")
 core returnNothing;
 
@@ -612,39 +659,31 @@ core returnNothing;
 
 @emit("{digits}{T.suffix}")
 core numberLiteral;
-
-// The number is negated in the unsigned type, since C can't write the lowest 64-bit number.
 @emit("({T})-({T.math}){digits}U")
 core negativeLiteral;
-
 @when(T, floating) @emit("-{digits}{T.suffix}")
 core negativeLiteral;
-
 @emit("{character}")
 core characterLiteral;
-
 @emit("(uint8_t *)\"{text}\"") @include("stdint.h")
 core stringBytes;
-
 @emit("({To}){value}")
 core widen;
-
-// An object as a type that its class inherits from is the same pointer.
 @emit("({To}){value}")
 core upcast;
-
 @emit("({Optional<To>}){value}")
 core upcastOptional;
-
+@emit("({To}){helper.cast}({value}, {To.id})")
+core tryCast;
+@emit("({To}){helper.cast}({value}, {To.id})")
+core tryCastOptional;
 @emit("({T}){value}")
 core numberAs;
-
 @emit("({To}){value}")
 core narrow;
 
 // C leaves a floating-point number that is out of an integer type's range undefined, so the range
-// is checked first. The lowest and highest value are compared as floating-point numbers: the
-// highest of a 64-bit type rounds up to the first number past it, which is the right limit.
+// is checked first.
 @when(From, floating) @when(To, integer)
 @emit("btrc__to__{To}__({value})",
 	helpers = "static inline {To} btrc__to__{To}__(double value) {{\n\tif (value != value) {{\n\t\treturn 0;\n\t}}\n\tif (value <= (double){To.min}) {{\n\t\treturn {To.min};\n\t}}\n\tif (value >= (double){To.max}) {{\n\t\treturn {To.max};\n\t}}\n\treturn ({To})value;\n}}")
@@ -652,272 +691,197 @@ core narrow;
 
 @when(T, object, address) @emit("NULL") @include("stddef.h")
 core missing;
-
 @when(T, spare) @emit("{T.spare}")
 core missing;
-
-// Nothing, where a call that returns nothing isn't made.
 @when(T, void) @emit("(void)0")
 core missing;
-
 @emit("({Optional<T>}){{ .present = false }}") @include("stdbool.h")
 core missing;
-
 @when(T, object, address, spare, void) @emit("{value}")
 core present;
-
 @emit("({Optional<T>}){{ .value = {value}, .present = true }}") @include("stdbool.h")
 core present;
-
 @when(T, object, address, spare) @emit("{value}")
 core unwrap;
-
 @emit("{value}.value")
 core unwrap;
 
-// The variable is declared before the statement. One that refers to an object is released after it.
+// The variable is declared before the statement so throwing expressions inside it hoist cleanly.
 @when(V, referenceCounted)
-@emit("({V.store}(&{name}, {value}), {result})", before = "{V} {name} = {V.empty};", after = "{V.store}(&{name}, {V.empty});")
+@emit("{result}", before = "{V} {name} = {value};", after = "{V.store}(&{name}, {V.empty});")
 @include("stddef.h")
 core temporaryValue;
-
-@emit("({name} = {value}, {result})", before = "{V} {name};")
+@emit("{result}", before = "{V} {name} = {value};")
 core temporaryValue;
-
-@emit("({first}, {result})")
+@emit("{result}", before = "{first};")
 core sequenceValue;
 
 @emit("true") @include("stdbool.h")
 core true;
-
 @emit("false") @include("stdbool.h")
 core false;
-
 @emit("{name}")
 core read;
-
 @emit("{object}->{field}")
 core member;
-
 @emit("{function}({arguments:, })")
 core call;
-
 @emit("{method}({object}{arguments+:, })")
 core callMethod;
-
 @emit("{method}__direct__({self}{arguments+:, })")
 core callInherited;
-
 @emit("{method}({variable}{arguments+:, })")
 core callOn;
-
 @emit("{function}({arguments:, })")
 core callStatic;
-
 @emit("{op}({object}, {index})")
 core indexGet;
-
 @emit("{op}({object}, {index}, {value})")
 core indexSet;
-
-// Properties: getters and setters reuse the regular method and signature templates above.
-
 @emit("{member}")
 core getterMember;
-
 @emit("{member}")
 core setterMember;
-
 @emit("{signature}")
 core getterSignature;
-
 @emit("{signature}")
 core setterSignature;
-
 @emit("{field}({object})")
 core readProperty;
-
 @emit("{field}({object}, {value})")
 core writeProperty;
 
 @emit("printf(\"%\" {T.format} \"\\n\", ({T}){value})") @include("inttypes.h", "stdio.h")
 core print;
-
-// A floating-point number is printed with the fewest digits that read back as the same number.
 @when(T, floating)
 @emit("btrc__print__{T}__({value})",
 	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tputs(value != value ? \"nan\" : text);\n}}")
 @include("stdio.h", "stdlib.h")
 core print;
-
 @emit("puts({value} ? \"true\" : \"false\")") @include("stdio.h")
 core printBool;
 
 @emit("({T})(({T.math})0 - ({T.math}){a})")
 core negate;
-
 @emit("-{a}")
 core negateFloat;
-
 @emit("!{a}")
 core not;
-
 @emit("({T})~{a}")
 core bitwiseNot;
-
 @emit("({T})(({T.math}){a} * ({T.math}){b})")
 core multiply;
-
 @when(T, floating) @emit("{a} * {b}")
 core multiply;
-
 @emit("{a} / {b}")
 core divide;
-
+@emit("({T})({a} / {b})")
+core divideUnchecked;
+@emit("({T})({a} % {b})")
+core remainderUnchecked;
 @emit("({T})(({T.math}){a} + ({T.math}){b})")
 core add;
-
 @when(T, floating) @emit("{a} + {b}")
 core add;
-
 @emit("({T})(({T.math}){a} - ({T.math}){b})")
 core subtract;
-
 @when(T, floating) @emit("{a} - {b}")
 core subtract;
-
-// A shift uses the low bits of its count, so no count is undefined.
 @emit("({T})(({T.math}){a} << (({T.math}){b} & ({T.bits} - 1)))")
 core shiftLeft;
-
 @emit("({T})({a} >> (({T.math}){b} & ({T.bits} - 1)))")
 core shiftRight;
-
 @emit("{a} & {b}")
 core bitwiseAnd;
-
 @emit("{a} ^ {b}")
 core bitwiseXor;
-
 @emit("{a} | {b}")
 core bitwiseOr;
-
 @emit("{a} < {b}")
 core less;
-
 @emit("{a} <= {b}")
 core lessOrEqual;
-
 @emit("{a} > {b}")
 core greater;
-
 @emit("{a} >= {b}")
 core greaterOrEqual;
-
 @emit("{a} == {b}")
 core equal;
-
 @emit("{a} == {b}")
 core equalBool;
-
 @emit("{a} == {b}")
 core equalEnum;
-
 @emit("{type}__{field}")
 core readStatic;
-
 @emit("{a} != {b}")
 core notEqual;
-
 @emit("{a} != {b}")
 core notEqualBool;
-
 @when(T, object, address) @emit("{value} != NULL") @include("stddef.h")
 core isPresent;
-
 @when(T, spare) @emit("{value} != {T.spare}")
 core isPresent;
-
 @emit("{value}.present")
 core isPresent;
-
-@emit("{a} && {b}")
+@emit("{a} && {b}",
+	hoisted = "bool cond__{n} = false;\nif ({a}) {{\n\t{b_before:\n}\n\tcond__{n} = {b};\n\t{b_after:\n}\n}}",
+	hoistRef = "cond__{n}")
+@include("stdbool.h")
 core and;
-
-@emit("{a} || {b}")
+@emit("{a} || {b}",
+	hoisted = "bool cond__{n} = true;\nif (!({a})) {{\n\t{b_before:\n}\n\tcond__{n} = {b};\n\t{b_after:\n}\n}}",
+	hoistRef = "cond__{n}")
+@include("stdbool.h")
 core or;
-
-@emit("{condition} ? {then} : {otherwise}")
+@emit("{condition} ? {then} : {otherwise}",
+	hoisted = "{ret} cond__{n} = ({ret}){{ 0 }};\nif ({condition}) {{\n\t{a_before:\n}\n\tcond__{n} = {then};\n\t{a_after:\n}\n}} else {{\n\t{b_before:\n}\n\tcond__{n} = {otherwise};\n\t{b_after:\n}\n}}",
+	hoistedVoid = "if ({condition}) {{\n\t{a_before:\n}\n\t{then};\n\t{a_after:\n}\n}} else {{\n\t{b_before:\n}\n\t{otherwise};\n\t{b_after:\n}\n}}",
+	hoistRef = "cond__{n}", hoistEmpty = "(void)0")
 core conditional;
-
 @when(T, referenceCounted) @emit("{T.store}(&{left}, {value})")
 core assign;
-
 @emit("{left} = {value}")
 core assign;
 
-// The functions of the runtime package that C supplies: each is the C for one function that the
-// package declares with `@native`, under that function's name. A call is written as this C, so a
-// program that never calls one has none of it.
-
-// Memory for `count` values, with every bit zero. The program stops when there is none left, as
-// it does when there is none for a new object.
+// Runtime functions supplied by C under `@native`.
 @emit("btrc__allocate__({count}, sizeof({T}))",
-	helpers = "static inline void *btrc__allocate__(int64_t slots, size_t size) {{\n\tvoid *memory = calloc(slots > 0 ? (size_t)slots : 1, size);\n\tif (memory == NULL) {{\n\t\tabort();\n\t}}\n\treturn memory;\n}}")
-@include("stdint.h", "stdlib.h")
+	helpers = "static inline void *btrc__allocate__(int64_t slots__, size_t size__) {{\n\tif (slots__ < 0) {{\n\t\treturn NULL;\n\t}}\n\tsize_t count__ = slots__ > 0 ? (size_t)slots__ : 1;\n\tif (size__ > 0 && count__ > SIZE_MAX / size__) {{\n\t\treturn NULL;\n\t}}\n\treturn calloc(count__, size__);\n}}")
+@include("stddef.h", "stdint.h", "stdlib.h")
 native Library.Core.Memory.Memory.allocateZeroed;
-
 @emit("free({start})") @include("stdlib.h")
 native Library.Core.Memory.Memory.free;
-
-// What a call is has a reference of its own, so an object that is read is retained.
 @when(T, referenceCounted) @emit("{T.keep}({start}[{index}])")
 native Library.Core.Memory.Memory.read;
-
 @emit("{start}[{index}]")
 native Library.Core.Memory.Memory.read;
-
-// The slot is empty, so nothing is released. It gets a reference of its own.
 @when(T, referenceCounted) @emit("{start}[{index}] = {T.keep}({value})")
 native Library.Core.Memory.Memory.initialize;
-
 @emit("{start}[{index}] = {value}")
 native Library.Core.Memory.Memory.initialize;
-
-// The slot is full: the object that it referred to is released.
 @when(T, referenceCounted) @emit("{T.store}(&{start}[{index}], {T.keep}({value}))")
 native Library.Core.Memory.Memory.write;
-
 @emit("{start}[{index}] = {value}")
 native Library.Core.Memory.Memory.write;
-
 @when(T, referenceCounted)
 @emit("btrc__destroy__{T.drop}({start}, {count})",
 	helpers = "static inline void btrc__destroy__{T.drop}({T} *memory, int64_t slots) {{\n\tfor (int64_t slot = 0; slot < slots; slot = slot + 1) {{\n\t\t{T.drop}(memory[slot]);\n\t}}\n}}")
 @include("stdint.h")
 native Library.Core.Memory.Memory.destroy;
-
 @emit("((void){start}, (void){count})")
 native Library.Core.Memory.Memory.destroy;
-
 @emit("{start} + {count}")
 native Library.Core.Memory.Memory.offset;
-
-// The two may overlap.
 @emit("memmove({to}, {from}, (size_t){count} * sizeof({T}))") @include("string.h")
 native Library.Core.Memory.Memory.move;
-
-// Writes `length` bytes to standard output followed by a newline.
-@emit("((void)fwrite({start}, 1, (size_t){length}, stdout), (void)putchar('\\n'))") @include("stdio.h")
+@emit("btrc__write_line__({start}, {length}, {toError})",
+	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
+@include("stdbool.h", "stdint.h", "stdio.h")
 native Library.Core.Memory.Memory.writeLine;
-
-// Formats a number as decimal text into `start` and returns how many bytes were written.
 @when(T, floating)
 @emit("btrc__format__{T}__({start}, {capacity}, {value})",
 	helpers = "static inline int64_t btrc__format__{T}__(uint8_t *start__, int64_t capacity__, {T} value__) {{\n\tchar text__[32];\n\tif (value__ != value__) {{\n\t\treturn (int64_t)snprintf((char *)start__, (size_t)capacity__, \"nan\");\n\t}}\n\tint digits__ = {T.digits};\n\tint written__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)value__);\n\twhile (digits__ < {T.exact} && {T.parse}(text__, NULL) != value__) {{\n\t\tdigits__ = digits__ + 1;\n\t\twritten__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)value__);\n\t}}\n\tif ((int64_t)written__ > capacity__) {{\n\t\twritten__ = (int)capacity__;\n\t}}\n\tmemcpy(start__, text__, (size_t)written__);\n\treturn (int64_t)written__;\n}}")
 @include("stdint.h", "stdio.h", "stdlib.h", "string.h")
 native Library.Core.Memory.Memory.formatNumber;
-
 @emit("(int64_t)snprintf((char *){start}, (size_t){capacity}, \"%\" {T.format}, ({T}){value})")
 @include("inttypes.h", "stdint.h", "stdio.h")
 native Library.Core.Memory.Memory.formatNumber;

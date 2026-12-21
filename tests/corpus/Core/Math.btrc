@@ -3,7 +3,7 @@
 /// Functions on numbers.
 public class Math {
 	/// The larger of two numbers.
-	public static T max<T : number>(T a, T b) {
+	@realtime public static T max<T : number>(T a, T b) {
 		if (a > b) {
 			return a;
 		}
@@ -11,7 +11,7 @@ public class Math {
 	}
 
 	/// The smaller of two numbers.
-	public static T min<T : number>(T a, T b) {
+	@realtime public static T min<T : number>(T a, T b) {
 		if (a < b) {
 			return a;
 		}

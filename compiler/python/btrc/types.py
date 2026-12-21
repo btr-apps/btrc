@@ -18,7 +18,7 @@ expressions that have none by themselves.
 
 from __future__ import annotations
 
-from . import lowering
+from . import effects, lowering
 from .flow_analysis import Flow, ends, variable
 from .inference import Core, Wider
 from .lexer import unescape
@@ -46,6 +46,8 @@ class Checker(Flow):
         self.underlying: str | None = None  # @underlying type while checking a type's @variant children
         self.variant_next = 0  # next auto-assigned value or 1-based tag for @variant children
         self.current_fn: dict | None = None  # active function dict for @defaultValue parameter ownership
+        self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before @body
+        self.has_exhaustive = self.has_handles = False  # fast-path flags for rules.py
 
     def declaration(self, tree: list) -> Core:
         return self.node(tree, Expansion(0, None, [], None, {}))
@@ -87,7 +89,7 @@ class Checker(Flow):
                 error.called, error.reached = True, 1
                 tried.append(error)
         if self.language.pattern_prelude[node[1]]:
-            missing = [self.missing_prelude(f) for f in overloads]
+            missing = [self.missing_prelude(f, True) for f in overloads]
             if all(missing):
                 raise CheckError(word, "E0133", f"'{missing[0].rpartition('.')[2]}' is needed here, and no prelude of "
                                                 f"this package declares it")
@@ -104,6 +106,9 @@ class Checker(Flow):
         fits = [core for core in fits
                 if (len(core.converted), core.feature.derived, len(core.feature.generics)) == best]
         if len(fits) == 1:
+            if absent := self.missing_prelude(fits[0].feature):
+                raise CheckError(word, "E0133", f"'{absent.rpartition('.')[2]}' is needed here, and no prelude of "
+                                                f"this package declares it")
             if self.types.has_native and not self.table.native and expansion.feature is None and fits[0].type:
                 found = self.types.get(fits[0].type)
                 if found is not None and found.native:
@@ -111,6 +116,11 @@ class Checker(Flow):
                                                     f"'{found.instance_of or found.name}'")
             made = self.commit(fits[0])
             return self.narrow(made) if self.narrowed else made
+        if len(fits) > 1 and all(c.pending is not None and c.category is not None for c in fits):
+            if (super_cat := self.supercategory([c.category for c in fits])) is not None:
+                holder = Core(fits[0].feature, list(fits[0].values), word)
+                holder.pending, holder.category, holder.choices = fits[0].pending, super_cat, tuple(fits)
+                return holder
         where, label = (called[0], called[0].text) if called else (word, first.label)
         if fits:
             raise CheckError(where, "E0107", f"'{label}' is ambiguous here: more than one declaration matches")
@@ -137,7 +147,8 @@ class Checker(Flow):
         for pos, (index, child) in enumerate(zip(feature.order, children)):
             param = feature.parameters[index]
             takes = param.takes
-            if takes == "code" or param.has("body") or (after_code and takes == "value"):
+            if takes == "code" or param.has("body") or (after_code and takes == "value") or (
+                    feature.contract and takes == "value"):
                 found.append((child, expansion))
                 if not param.has("binds"):
                     after_code = True
@@ -245,7 +256,8 @@ class Checker(Flow):
                     if parameter.has("variant") and parameter.takes == "Number":
                         self.fit_case_tag(core, index)
                         continue
-                    if parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue"):
+                    if parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue") or (
+                            parameter.has("result") and parameter.takes == "Variable"):
                         continue
                 if parameter.takes in ("code", "Module", "Character", "String", "Name"):
                     continue
@@ -363,7 +375,8 @@ class Checker(Flow):
             self.bind_self(core)
         constructor = feature.annotation("constructor") is not None
         ends_ann = feature.annotation("ends")
-        returns = ends_ann is not None and not ends_ann.values and not ends_ann.named
+        returns = (ends_ann is not None and not ends_ann.values and not ends_ann.named
+                   and not (self.language.error_effect and self.language.error_effect in feature.effects))
         if returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
             raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
                                                  f"returns {self.language.spell(self.result)}")
@@ -372,6 +385,8 @@ class Checker(Flow):
         saved_fn = (self.param_index, self.current_fn) if saves_fn else None
         saved_type = (self.underlying, self.variant_next) if saves_type else None
         scrut = feature.scrutinee
+        self.has_exhaustive = self.has_exhaustive or scrut is not None
+        self.has_handles = self.has_handles or feature.handles is not None
         saved_match = (self.matched, self.breaks) if scrut is not None else None
         if scrut is not None:
             self.matched, self.breaks = core.values[scrut].type, self.breaks + 1
@@ -379,23 +394,30 @@ class Checker(Flow):
             self.param_index = 0
         if feature.annotation("variant") is not None:
             self.fill_variant(core)
-        scoped = feature.annotation("scope") is not None
+        scoped = feature.scoped
         if scoped:
             self.table.open()
         bind_pos = 0
         try:
-            for index in feature.order:
-                parameter, value = feature.parameters[index], core.values[index]
-                if parameter.has("declares"):
-                    self.declare_item(core, index, parameter, value, constructor)
-                elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
-                    value.text = str(ord(unescape(value.text)))
-                elif isinstance(value, tuple) and parameter.has("binds"):
-                    bind_pos += self.commit_binds(core, index, parameter, value, bind_pos)
-                elif isinstance(value, tuple) and parameter.has("matches"):
-                    self.commit_matches(core, index, value)
-                elif isinstance(value, tuple):  # code, or an expression that follows code
-                    self.commit_code(core, index, parameter, value, sides)
+            if feature.handles is not None:
+                self.commit_handles(core)
+            else:
+                for index in feature.order:
+                    parameter, value = feature.parameters[index], core.values[index]
+                    if feature.contract and parameter.takes == "value":
+                        self.contracts.append((core, index))
+                    elif parameter.has("declares"):
+                        self.declare_item(core, index, parameter, value, constructor)
+                    elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
+                        value.text = str(ord(unescape(value.text)))
+                    elif isinstance(value, tuple) and parameter.has("binds"):
+                        bind_pos += self.commit_binds(core, index, parameter, value, bind_pos)
+                    elif isinstance(value, tuple) and parameter.has("matches"):
+                        self.commit_matches(core, index, value)
+                    elif isinstance(value, tuple):  # code, or an expression that follows code
+                        if parameter.has("body") and self.contracts:
+                            effects.check_contracts(self)
+                        self.commit_code(core, index, parameter, value, sides)
         finally:
             if scoped:
                 self.table.close()

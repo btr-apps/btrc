@@ -49,13 +49,16 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
 
 
 def peel_wrappers(language: Language, node: list) -> tuple[list[tuple], list]:
-    """Peels single-child same-kind core wrapper nodes (such as `public`, `private`, `@inline`)."""
+    """Peels same-kind core wrapper nodes (access, @inline, effects, contracts), preserving siblings."""
     wrappers, inner = [], node
     while inner[0] == NODE:
         feat = language.grammar.patterns[inner[1]][0]
-        if len(feat.order) == 1 and feat.parameters[feat.order[0]].kind == feat.kind and feat.body is None:
-            wrappers.append((inner[1], inner[2], inner[3], any(feat.annotation(a) is not None for a in ACCESS)))
-            inner = inner[4][0]
+        is_fn_wrap = (feat.contract or any(p.kind in language.effect_kinds for p in feat.parameters[:-1]))
+        if feat.order and feat.parameters[feat.order[-1]].kind == feat.kind and feat.body is None and (
+                len(feat.order) == 1 or is_fn_wrap):
+            is_acc = any(feat.annotation(a) is not None for a in ACCESS)
+            wrappers.append((inner[1], inner[2], inner[3], inner[4][:-1], is_acc, bool(is_fn_wrap)))
+            inner = inner[4][-1]
             continue
         break
     return wrappers, inner
@@ -94,10 +97,14 @@ def expand_item(language: Language, node: list, owner: str | None) -> list[list]
     expanded = []
     for tree in feat.trees:
         made = subst_tree(language, tree, args, at, first, rename)
-        already = any(is_acc for *_, is_acc in peel_wrappers(language, made)[0])
-        for w_pat, w_at, _, is_acc in reversed(wrappers):
-            if not (already and is_acc):
-                made = [NODE, w_pat, w_at, first, [made]]
+        made_wraps, made_inner = peel_wrappers(language, made)
+        already = any(w[4] for w in made_wraps)
+        is_field = (made_inner[0] == NODE and any(
+            p.has("declares") and p.kind == "Field" for p in language.grammar.patterns[made_inner[1]][0].parameters))
+        for w_pat, w_at, _, siblings, is_acc, fn_only in reversed(wrappers):
+            if not (already and is_acc) and not (is_field and fn_only):
+                cloned = [subst_tree(language, s, None) for s in siblings]
+                made = [NODE, w_pat, w_at, first, [*cloned, made]]
         expanded.extend(expand_item(language, made, owner))
     return expanded
 
@@ -133,6 +140,8 @@ def by_itself(language: Language, node: list) -> list | None:
         if parameter.has("body") or (parameter.has("declares") and parameter.kind == "Function"):
             return node
     for parameter, child in children(language, node):
+        if parameter.takes == "value":
+            continue
         for each in nodes(child):
             found = each[0] == NODE and by_itself(language, each)
             if found:
@@ -194,6 +203,18 @@ def operator_arity(language: Language, owner: str | None, declared: dict) -> int
     return len(declared["parameters"]) if owner and declared["name"] in language.operators else None
 
 
+def collect_effects(language: Language, node: list, effects_out: list[str], forbids_out: list[str]) -> str:
+    """Extracts @effect (specialized with child labels when nested) and @forbids tags from an effect node."""
+    feat = language.grammar.patterns[node[1]][0]
+    forbids_out += [f for f in feat.forbids if f not in forbids_out]
+    if feat.effects:
+        sub = [language.grammar.patterns[e[1]][0].label for p, c in children(language, node)
+               if p.takes == "code" for e in nodes(c) if e[0] == NODE and language.grammar.patterns[e[1]][0].effects]
+        for eff in feat.effects:
+            effects_out += [t for t in ([f"{eff}:{lbl}" for lbl in sub] if sub else [eff]) if t not in effects_out]
+    return feat.label
+
+
 def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
               accessor: str = "") -> dict:
     """A declaration's interface, which is all that other declarations see of it: the function or
@@ -211,6 +232,17 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     if acc and accessor:
         found["errors"].append([node[2], f"'{feature.label}' can't be combined with another property accessor"])
     inlined, accessor, parameters = is_inline or inlined, acc or accessor, children(language, node)
+    is_effect_wrap = (bool(feature.order) and feature.parameters[feature.order[-1]].kind == feature.kind
+                      and any(p.kind in language.effect_kinds for p in feature.parameters[:-1]))
+    eff_label = ""
+    if is_effect_wrap:
+        for p, child in parameters[:-1]:
+            if p.kind in language.effect_kinds and child[0] == NODE:
+                eff_label = collect_effects(language, child, found.setdefault("effects", []),
+                                            found.setdefault("forbids", []))
+    elif feature.effects or feature.forbids:
+        found.setdefault("effects", []).extend(e for e in feature.effects if e not in found.get("effects", ()))
+        found.setdefault("forbids", []).extend(f for f in feature.forbids if f not in found.get("forbids", ()))
     before = len(found["errors"])
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     if any(p.has("body") or p.has("declares") for p in feature.parameters):
@@ -226,7 +258,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         variant_interface(language, parameters, found)
         return found
     for parameter, child in parameters:
-        if parameter.has("body"):
+        if parameter.has("body") or (is_effect_wrap and parameter.kind != feature.kind):
             continue
         category = [nodes(each) for other, each in parameters if other.kind == "OfType" and other.of == parameter.of]
         if parameter.has("declares") and parameter.kind == "TypeName" and category:
@@ -293,6 +325,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     if is_inline and (not found.get("body") or found.get("constructor") or found["name"] is None
                       or found.get("kind") == "TypeName"):
         found["errors"].append([node[2], f"'{feature.label}' is for a function or property with a body"])
+    if is_effect_wrap and (not by_itself(language, node) or found.get("kind") == "TypeName"
+                           or (found["name"] is None and not found.get("body"))):
+        found["errors"].append([node[2], f"'{eff_label or feature.label}' is for a function or property"])
+    if feature.contract and (not by_itself(language, node) or not found.get("body") or found.get("kind") == "TypeName"):
+        found["errors"].append([node[2], f"'{feature.label}' is for a function or constructor with a body"])
     if acc and len(found["errors"]) == before and (
             found.get("kind") != "Function" or not found["object"] or found.get("constructor")
             or found["generics"] or found["defaults"] or found["name"] in language.operators
@@ -376,8 +413,11 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
     known = set(language.prelude.values())
     required, possible, ops, refs = {}, {}, {}, {}
     for feature in language.features:
-        specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of)]
-        direct = {name for each in specs if each for name in TYPE_NAME.findall(each) if name in known}
+        specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of),
+                 *(p.subtype for p in feature.parameters if p.subtype)]
+        sig_direct = {name for each in specs if each for name in TYPE_NAME.findall(each) if name in known}
+        feature.sig_prelude = tuple(sorted(sig_direct))
+        direct = set(sig_direct)
         patterns: set[int] = set()
         for each in ([feature.tree] if feature.tree is not None else []) + list(feature.trees or ()) + [
                 part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
@@ -394,7 +434,8 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
         for feature in language.features:
             for pattern in refs[feature.name]:
                 overloads = language.grammar.patterns[pattern]
-                must = set.intersection(*(required[each.name] for each in overloads))
+                must = (set() if pattern in language.pattern_operators
+                        else set.intersection(*(required[each.name] for each in overloads)))
                 may = set().union(*(possible[each.name] for each in overloads))
                 op_may = set().union(*(ops[each.name] for each in overloads))
                 if not (must <= required[feature.name] and may <= possible[feature.name]

@@ -1,0 +1,91 @@
+//! Error: standard error classes and checked integer division and remainder helpers.
+
+import Library.Core.IError;
+import Library.Core.String;
+
+/// The standard error base class carrying a message and an optional underlying cause.
+public class Error implements IError {
+	public string text;
+	public IError? cause;
+
+	public Error(string text, IError? cause = null) {
+		self.text = text;
+		self.cause = cause;
+	}
+
+	public string message() {
+		return self.text;
+	}
+
+	/// Default handler called when an error escapes `main`.
+	public static void report(IError error) {
+		string.printError(f"unhandled error: {error.message()}");
+	}
+}
+
+/// Thrown on integer division or remainder by zero.
+public class ArithmeticError extends Error {
+	public ArithmeticError(string text = "arithmetic error") {
+		super(text);
+	}
+
+	@inline public static T divideSigned<T : signed>(T a, T b) {
+		if (b == 0) {
+			throw ArithmeticError("division by zero");
+		}
+		if (b == -1) {
+			return -a;
+		}
+		return @divideUnchecked(a, b);
+	}
+
+	@inline public static T divideUnsigned<T : unsigned>(T a, T b) {
+		if (b == 0) {
+			throw ArithmeticError("division by zero");
+		}
+		return @divideUnchecked(a, b);
+	}
+
+	@inline public static T remainderSigned<T : signed>(T a, T b) {
+		if (b == 0) {
+			throw ArithmeticError("remainder by zero");
+		}
+		if (b == -1) {
+			return 0;
+		}
+		return @remainderUnchecked(a, b);
+	}
+
+	@inline public static T remainderUnsigned<T : unsigned>(T a, T b) {
+		if (b == 0) {
+			throw ArithmeticError("remainder by zero");
+		}
+		return @remainderUnchecked(a, b);
+	}
+}
+
+/// Thrown when an index or capacity is out of range.
+public class IndexError extends Error {
+	public i64 index;
+	public i64 length;
+
+	public IndexError(i64 index, i64 length) {
+		super("index out of range");
+		self.index = index;
+		self.length = length;
+	}
+
+	public override string message() {
+		return f"index {self.index} out of range for length {self.length}";
+	}
+}
+
+/// Thrown when heap allocation fails or requested size overflows.
+public class OutOfMemory extends Error {
+	public i64 requested;
+
+	public OutOfMemory(i64 requested = 0) {
+		super("out of memory");
+		self.requested = requested;
+	}
+}

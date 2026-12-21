@@ -1,5 +1,6 @@
 //! Vector: a list that grows at the end.
 
+import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.Memory;
@@ -15,30 +16,42 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// How many values the list has.
-	@inline public i64 length { get => self.storage.count; }
+	@inline @realtime public i64 length { get => self.storage.count; }
 
 	/// The value at an index.
-	@inline public T get(i64 index) {
+	@inline @ui public T get(i64 index) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
 		return Memory.read(self.storage.start, index);
 	}
 
 	/// Replaces the value at an index.
-	public void set(i64 index, T value) {
+	@ui public void set(i64 index, T value) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
 		Memory.write(self.storage.start, index, value);
 	}
 
 	/// Reads the value at an index: `items[0]`.
-	@inline public T operator [](i64 index) {
+	@inline @ui public T operator [](i64 index) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
 		return Memory.read(self.storage.start, index);
 	}
 
 	/// Replaces the value at an index: `items[0] = value`.
-	public void operator []=(i64 index, T value) {
+	@ui public void operator []=(i64 index, T value) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
 		Memory.write(self.storage.start, index, value);
 	}
 
 	/// Adds a value at the end, and moves to larger storage when this one is full.
-	public void push(T value) {
+	@ui public void push(T value) {
 		if (self.storage.count == self.storage.capacity) {
 			self.grow();
 		}

@@ -1,0 +1,254 @@
+"""Structured error unwinding, throwing-call hoisting, handler frames, and contract emission.
+
+Base class for `code_generator.Writer`. Knows no target syntax: every emitted fragment comes from
+named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
+"""
+
+from __future__ import annotations
+
+from . import flow_analysis
+from .inference import Core
+from .loader import HELPER, VALUE
+from .templates import Emit, Slot, Template
+
+
+class Control:
+    """Error unwinding, expression hoisting, @handles frames, and @contract emission for `Writer`."""
+
+    def body_return_type(self, core: Core, name: str | None = None) -> str | None:
+        """Non-void return type for a declaration's body, default helper, or start helper."""
+        feat = core.feature
+        if feat.default_value and name == "defaults":
+            tp = next(p for p in feat.parameters if p.has("declares") and p.takes == "Variable")
+            return core.resolve(tp.of)[1]
+        if name == "start":
+            return None
+        if "Function" in feat.declares and any(p.has("body") for p in feat.parameters):
+            fp = next(p for p in feat.parameters if p.has("declares") and p.takes == "Function")
+            rt = core.resolve(fp.of)[1]
+            return None if feat.annotation("constructor") or self.types[rt].void else rt
+        return None if name is None and any(p.has("body") for p in feat.parameters) else self.return_type
+
+    def handler_emit(self) -> Emit | None:
+        handler = self.target.language.handler
+        return self.target.emits[handler.name][-1] if handler is not None else None
+
+    def fill(self, tpl: Template, **values) -> str:
+        """Fills a control-flow template with string/list values and helper lookups."""
+        def sub(slot: Slot) -> str:
+            if slot.name == HELPER:
+                return self.helper(slot.named)
+            val = values.get(slot.name, "")
+            return (slot.separator.join(v for v in val if v) if isinstance(val, list) else val) or slot.empty
+        return tpl.fill(sub)
+
+    def throws(self, core: Core) -> bool:
+        """Whether `core` calls a function that may produce the language's error effect."""
+        err = self.target.language.error_effect
+        if not err or self.target.language.handler is None or core.feature.kind != VALUE:
+            return False
+        fn = next((v for p, v in zip(core.feature.parameters, core.values)
+                   if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)
+                   and ("tag" not in v or core.feature.default_argument)), None)
+        return fn is not None and err not in fn.get("forbids", ()) and (
+            "names" not in fn or err in fn.get("effects", ()))
+
+    def cleanup_lines(self, scopes: int, statements: int, consume: bool) -> list[str]:
+        """Release lines for open scopes and statements above `(scopes, statements)`."""
+        own = list(self.statements[-1][1])
+        if consume:
+            del self.statements[-1][1][:]
+        lines = own + [line for _, after in reversed(self.statements[statements:-1]) for line in after]
+        return lines + [self.release(local) for scope in reversed(self.scopes[scopes:]) for local in reversed(scope)]
+
+    def unwind(self, consume: bool = False) -> list[str]:
+        """Statements to unwind the current error to the nearest handler or out of the function."""
+        h_emit = self.handler_emit()
+        self.includes.update(h_emit.includes)
+        target = next((h for h in reversed(self.handlers) if h["catch_label"] is not None), None)
+        if target is not None:
+            lines = self.cleanup_lines(target["scopes"], target["stmts"], consume)
+            return [self.fill(h_emit.named["unwindGoto"], cleanup=lines, expr=target["catch_label"])]
+        lines = self.cleanup_lines(0, 0, consume)
+        if self.return_type is None:
+            return [self.fill(h_emit.named["unwindVoid"], cleanup=lines)]
+        return [self.fill(h_emit.named["unwindReturn"], cleanup=lines, ret=self.type(self.return_type, None))]
+
+    def hoist_call(self, core: Core, text: str) -> tuple[str, int, str]:
+        """Hoists a potentially-throwing call into `before` with an error check and RC release."""
+        self.temporaries += 1
+        num, h_emit = str(self.temporaries), self.handler_emit()
+        self.includes.update(h_emit.includes)
+        void = core.type is None or self.types[core.type].void
+        r_ty = "" if void else self.type(core.type, None)
+        self.statements[-1][0].append(self.fill(
+            h_emit.named["hoistVoid" if void else "hoistValue"], expr=text, n=num, ret=r_ty, unwind=self.unwind(False)))
+        if void:
+            return self.fill(h_emit.named["hoistEmpty"], n=num), 0, ""
+        ref = self.fill(h_emit.named["hoistRef"], n=num)
+        if self.types[core.type].reference_counted:
+            self.statements[-1][1].append(self.type(core.type, "release", ref))
+            self.hoisted.add(id(core))
+        return ref, 0, ""
+
+    def emit_contracts(self, contracts: list[Core], result_name: str | None = None) -> list[str]:
+        """Emits @requires or @ensures check statements, binding @result locals when `result_name` is set."""
+        lines: list[str] = []
+        for contract in contracts:
+            emit = self.target.emit(contract, self.types)
+            self.includes.update(emit.includes)
+            if result_name is not None:
+                for p, v in zip(contract.feature.parameters, contract.values):
+                    if p.has("result") and p.takes == "Variable" and v is not None:
+                        v.emitted = result_name
+            self.statements.append(([], []))
+            text = emit.named["check"].fill(lambda s: self.slot(contract, s)[0])
+            before, after = self.statements.pop()
+            lines.append("\n".join([*before, text, *after]))
+        return lines
+
+    def checked_posts(self, result_name: str | None) -> list[str]:
+        """Runs postcondition checks, guarding an RC return value against leaks if a check throws."""
+        if not self.postconditions:
+            return []
+        rc = result_name is not None and self.return_type is not None and self.types[self.return_type].reference_counted
+        self.statements.append(([], [self.type(self.return_type, "release", result_name)] if rc else []))
+        checks = self.emit_contracts(self.postconditions, result_name)
+        self.statements.pop()
+        return checks
+
+    def emit_return(self, core: Core, emit: Emit) -> tuple[str, int, str] | None:
+        """Handles `return [value];` inside cleanup handlers or functions with `@ensures`."""
+        h_emit = self.handler_emit()
+        fin = next((h for h in reversed(self.handlers) if h["has_cleanup"]), None)
+        if fin is None and not self.postconditions:
+            return None
+        val_idx = next((i for i, p in enumerate(core.feature.parameters) if p.has("result") and p.takes == "value"),
+                       None)
+        val_text = (self.value(core, core.feature.parameters[val_idx], core.values[val_idx],
+                               emit.template.slots[0])[0] if val_idx is not None else "")
+        if fin is not None:
+            lines = self.cleanup_lines(fin["scopes"], fin["stmts"], True)
+            return self.fill(h_emit.named["saveRet" if val_idx is not None else "saveVoid"],
+                             n=fin["id"], value=val_text, cleanup=lines), 0, ""
+        checks = self.checked_posts("value__return" if val_idx is not None else None)
+        lines = self.cleanup_lines(0, 0, True)
+        if val_idx is not None:
+            return self.fill(h_emit.named["returnPost"], ret=self.type(self.return_type, None),
+                             value=val_text, check=checks, cleanup=lines), 0, ""
+        return self.fill(h_emit.named["returnPostVoid"], check=checks, cleanup=lines), 0, ""
+
+    def emit_leave(self, core: Core) -> tuple[str, int, str] | None:
+        """Intercepts `break`/`continue` escaping a cleanup handler frame."""
+        is_cont = "loop" in core.feature.annotation("leaves").words()
+        t_depth = (next(i for i in range(len(self.loops) - 1, -1, -1) if self.loops[i][2])
+                   if is_cont else len(self.loops) - 1)
+        fin = next((h for h in reversed(self.handlers) if h["has_cleanup"] and h["loops"] > t_depth), None)
+        if fin is None:
+            return None
+        lines = self.cleanup_lines(fin["scopes"], fin["stmts"], True)
+        return self.fill(self.handler_emit().named["saveContinue" if is_cont else "saveBreak"],
+                         n=fin["id"], cleanup=lines), 0, ""
+
+    def emit_handles(self, core: Core, emit: Emit) -> tuple[str, int, str]:
+        """Emits a `@handles` statement with exact unwind, cleanup, and ARC semantics."""
+        self.temporaries += 1
+        num, (_, g_idx, h_idx, c_idx) = str(self.temporaries), core.feature.handles
+        catches, has_fin = core.values[h_idx], bool(core.values[c_idx])
+        frame = {"id": num, "scopes": len(self.scopes), "stmts": len(self.statements), "loops": len(self.loops),
+                 "catch_label": f"catch__{num}" if catches else (f"finally_err__{num}" if has_fin else None),
+                 "has_cleanup": has_fin}
+        self.handlers.append(frame)
+        body_text = self.slot(core, Slot(core.feature.parameters[g_idx].name, None, None, "\n", None))[0]
+        frame["catch_label"] = f"finally_err__{num}" if has_fin else None
+        catches_text = self.slot(core, Slot(core.feature.parameters[h_idx].name, None, None, " else ", None))[0]
+        self.handlers.pop()
+        dead = (self.fill(emit.named["unreachable"])
+                if self.return_type is not None and flow_analysis.ends(core) else "")
+        if not has_fin:
+            return (self.fill(emit.template, n=num, body=body_text, catches=catches_text, unwind=self.unwind(False),
+                              expr=dead), 0, "")
+        guard = [self.fill(emit.named["releaseSaved"], n=num)]
+        if self.return_type is not None and self.types[self.return_type].reference_counted:
+            guard.append(self.fill(emit.named["releaseRet"], n=num,
+                                   expr=self.type(self.return_type, "release", f"ret__{num}")))
+        self.statements.append(([], guard))
+        after_text = self.slot(core, Slot(core.feature.parameters[c_idx].name, None, None, "\n", None))[0]
+        self.statements.pop()
+        r_ty = "" if self.return_type is None else self.type(self.return_type, None)
+        tpl = emit.named["withFinallyVoid" if self.return_type is None else "withFinally"]
+        return self.fill(tpl, n=num, ret=r_ty, body=body_text, catches=catches_text,
+                         after=after_text, check=self.cleanup_dispatch(emit, num), expr=dead), 0, ""
+
+    def cleanup_dispatch(self, emit: Emit, num: str) -> list[str]:
+        """Builds post-cleanup dispatch statements for pending error, return, break, and continue."""
+        out = [self.fill(emit.named["dispatchErr"], n=num, unwind=self.unwind(False))]
+        outer = next((h for h in reversed(self.handlers) if h["has_cleanup"]), None)
+        if outer is not None:
+            lines = self.cleanup_lines(outer["scopes"], outer["stmts"], False)
+            ret_act = self.fill(emit.named["saveRet" if self.return_type is not None else "saveVoid"],
+                                n=outer["id"], value=f"ret__{num}", cleanup=lines)
+        else:
+            checks = self.checked_posts(f"ret__{num}" if self.return_type is not None else None)
+            lines = self.cleanup_lines(0, 0, False)
+            ret_act = self.fill(emit.named["finallyReturn" if self.return_type is not None else "finallyReturnVoid"],
+                                n=num, check=checks, cleanup=lines)
+        out.append(self.fill(emit.named["dispatchRet"], n=num, expr=ret_act))
+        for is_cont, key, o_key, f_key in ((False, "dispatchBreak", "saveBreak", "finallyBreak"),
+                                           (True, "dispatchContinue", "saveContinue", "finallyContinue")):
+            t_depth = (next((i for i in range(len(self.loops) - 1, -1, -1) if self.loops[i][2]), -1)
+                       if is_cont else len(self.loops) - 1)
+            if t_depth <= 0:
+                continue
+            o_fin = next((h for h in reversed(self.handlers) if h["has_cleanup"] and h["loops"] > t_depth), None)
+            if o_fin is not None:
+                act = self.fill(emit.named[o_key], n=o_fin["id"],
+                                cleanup=self.cleanup_lines(o_fin["scopes"], o_fin["stmts"], False))
+            else:
+                frame = self.loops[t_depth]
+                act = self.fill(emit.named[f_key], cleanup=self.cleanup_lines(frame[0], frame[1], False))
+            out.append(self.fill(emit.named[key], n=num, expr=act))
+        return out
+
+    def emit_hoisted(self, core: Core, emit: Emit) -> tuple[str, int, str]:
+        """Emits short-circuit expressions or loop headers using sub-frames when hoisting occurs."""
+        feature, slots = core.feature, {s.name: s for s in emit.template.slots}
+        if feature.kind == VALUE:
+            c_name = feature.parameters[feature.order[feature.condition]].name
+            texts, subs = {c_name: self.slot(core, slots[c_name])[0]}, []
+            for p in feature.parameters:
+                if p.guard is not None:
+                    self.statements.append(([], []))
+                    texts[p.name] = self.slot(core, slots[p.name])[0]
+                    subs.append(self.statements.pop())
+            if not any(b or a for b, a in subs):
+                return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
+            self.temporaries += 1
+            void = core.type is None or self.types[core.type].void
+            vals: dict = {"n": str(self.temporaries), **texts, "ret": "" if void else self.type(core.type, None)}
+            for pref, (bef, aft) in zip(("b",) if len(subs) == 1 else ("a", "b"), subs):
+                vals[f"{pref}_before"], vals[f"{pref}_after"] = bef, aft
+            self.statements[-1][0].append(
+                self.fill(emit.named["hoistedVoid" if void and "hoistedVoid" in emit.named else "hoisted"], **vals))
+            if void:
+                return self.fill(emit.named["hoistEmpty"], **vals), 0, ""
+            ref = self.fill(emit.named["hoistRef"], **vals)
+            if self.types[core.type].reference_counted:
+                self.statements[-1][1].append(self.type(core.type, "release", ref))
+                self.hoisted.add(id(core))
+            return ref, 0, ""
+        texts, subs = {}, {}
+        for p in feature.parameters:
+            if p.takes == "value":
+                self.statements.append(([], []))
+                texts[p.name] = self.slot(core, slots[p.name])[0]
+                subs[p.name] = self.statements.pop()
+        loop_p = next(p for p in feature.parameters if p.has("loop"))
+        texts[loop_p.name] = self.slot(core, slots[loop_p.name])[0]
+        if not any(b or a for b, a in subs.values()):
+            return emit.template.fill(lambda s: texts[s.name]), emit.template.precedence, emit.template.operator
+        self.temporaries += 1
+        vals = {"n": str(self.temporaries), **texts}
+        for name, (bef, aft) in subs.items():
+            vals[f"{name[0]}_before"], vals[f"{name[0]}_after"] = bef, aft
+        return self.fill(emit.named["hoisted"], **vals), 0, ""

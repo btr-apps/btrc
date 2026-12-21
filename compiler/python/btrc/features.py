@@ -24,7 +24,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     where, ann = f"{feature.where}: '{feature.name}'", feature.annotation
     shorthand, implicit, setter, error = (ann(n) for n in ("shorthand", "implicit", "setter", "error"))
     syntax, overload, gen = ann("core") or shorthand, ann("overload"), ann("generated")
-    for each in (implicit, gen, ann("accessor"), ann("logic"), ann("leaves"), ann("exhaustive")):
+    for each in (implicit, gen, ann("accessor"), ann("logic"), ann("leaves"), ann("exhaustive"),
+                 ann("effect"), ann("forbids"), ann("contract")):
         if each is not None and len(each.words()) != len(each.values):
             raise LanguageError(f"{where}: @{each.name} takes a word")
     generated = feature.generated = next(iter(gen.words())) if gen is not None else ""
@@ -115,6 +116,10 @@ def resolve(language, feature: Feature, split, a) -> None:
                 if (len(binds.values) != 1 or len(binds.words()) != 1
                         or str(binds.values[0]) not in [*feature.generics, *fn_names]):
                     raise LanguageError(f"{where}: @binds names a type parameter or a `Function` parameter")
+        if (sub := parameter.annotation("subtype")) is not None:
+            if len(sub.words()) != 1 or not language.typed(str(sub.values[0]), {}):
+                raise LanguageError(f"{where}: @subtype names a declared type")
+            parameter.subtype = language.qualify(str(sub.values[0]))
     if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
         raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
     declares = feature.declares = [each.takes for each in feature.parameters if each.has("declares")]
@@ -172,6 +177,7 @@ def resolve(language, feature: Feature, split, a) -> None:
                          if any(p.has(a) for a in ("self", "virtual", "count", "given", "overload", "defaultValue"))
                          or (p.has("binds") and p.takes == "Number")
                          or (p.has("variant") and p.takes == "Number")
+                         or (p.has("result") and p.takes == "Variable")
                          or (p.has("extended") and not p.has("memberOf"))]
     if (var_ann := ann("variant")) is not None and var_ann.named:
         raise LanguageError(f"{where}: @variant on a feature takes no named values")
@@ -274,6 +280,33 @@ def resolve(language, feature: Feature, split, a) -> None:
         if not (all(expressions) and (feature.logic != "negation" or len(expressions) == 1)):
             raise LanguageError(f"{where}: @logic({feature.logic}) goes on a feature whose parameters are "
                                 f"{'one expression' if feature.logic == 'negation' else 'expressions'}")
+    feature.effects = tuple(str(v) for v in ann("effect").values) if ann("effect") else ()
+    feature.forbids = tuple(str(v) for v in ann("forbids").values) if ann("forbids") else ()
+    feature.scoped = ann("scope") is not None
+    feature.owns_result = ann("retains") is not None
+    if feature.owns_result and feature.kind != VALUE:
+        raise LanguageError(f"{where}: @retains on a feature goes on an expression")
+    if (handles := ann("handles")) is not None:
+        slots = [handles.named.get(k) for k in ("guarded", "handlers", "cleanup")]
+        if (len(handles.words()) != 1 or any(not isinstance(s, Bare) or str(s) not in names for s in slots)
+                or len({str(s) for s in slots}) != 3):
+            raise LanguageError(f"{where}: @handles names an effect and distinct `guarded`, `handlers`, `cleanup`")
+        g_idx, h_idx, c_idx = (names.index(str(s)) for s in slots)
+        if (any(feature.parameters[i].takes != "code" for i in (g_idx, h_idx, c_idx))
+                or h_idx not in feature.repeats or c_idx not in feature.repeats):
+            raise LanguageError(f"{where}: @handles `guarded`, `handlers`, `cleanup` are code parameters "
+                                f"(with `handlers` and `cleanup` repeating)")
+        feature.handles = (str(handles.values[0]), g_idx, h_idx, c_idx)
+    if (contract := ann("contract")) is not None:
+        feature.contract = next(iter(contract.words()))
+        has_val = sum(1 for p in feature.parameters if p.takes == "value") == 1
+        has_wrap = any(p.takes == "code" and p.kind == feature.kind for p in feature.parameters)
+        res_vars = [p for p in feature.parameters if p.has("result") and p.takes == "Variable"]
+        if not (has_val and has_wrap) or len(res_vars) != (1 if feature.contract == "postcondition" else 0):
+            raise LanguageError(f"{where}: @contract({feature.contract}) wraps code with one condition"
+                                f"{' and one @result Variable' if feature.contract == 'postcondition' else ''}")
+    elif any(p.has("result") and p.takes == "Variable" for p in feature.parameters):
+        raise LanguageError(f"{where}: @result on a `Variable` goes on a @contract(postcondition) feature")
     # Qualify @prelude type names in the signature so they always refer to the prelude's own types.
     if feature.kind == VALUE:
         feature.result = language.qualify(feature.result)

@@ -33,6 +33,9 @@ class Members(Inference):
         """Checks a type, the name of a type, a field, a category or a number that the program wrote
         for a parameter. Where the parameter has several, each is checked the same way."""
         if parameter.takes == TYPE:
+            if parameter.subtype is not None and value.text != parameter.subtype and not self.types.subtype(
+                    value.text, parameter.subtype):
+                raise self.mismatch(value, parameter.subtype, value.text)
             self.bind(core, parameter.of, value.text, value)
         elif parameter.takes == "TypeName":
             if not isinstance(value, Word):

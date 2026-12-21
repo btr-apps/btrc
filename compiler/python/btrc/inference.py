@@ -31,7 +31,7 @@ class Core:
     refers to: a variable, a function, or the Word itself. A member that is checked by itself has
     no values where its type is declared, and `use` says which declaration it is."""
     __slots__ = ("feature", "values", "word", "generics", "types", "packs", "type", "pending", "category", "deferred",
-                 "loose", "converted", "use", "narrowed")
+                 "loose", "converted", "use", "narrowed", "choices")
 
     def __init__(self, feature: Feature, values: list, word: Word):
         self.feature, self.values, self.word = feature, values, word
@@ -47,13 +47,14 @@ class Core:
         self.loose: tuple | None = ()
         self.converted: tuple = ()  # (expression, the @implicit features it goes inside, each with its types)
         self.narrowed: frozenset | None = None
+        self.choices: tuple[Core, ...] = ()
 
     def become(self, other: Core) -> None:
         """Replaces this node in place with a lowered node once deferred inference finishes."""
         self.feature, self.values, self.word = other.feature, other.values, other.word
         self.generics, self.types, self.packs, self.type = other.generics, other.types, other.packs, other.type
         self.pending, self.category = other.pending, other.category
-        self.deferred, self.converted = other.deferred, other.converted
+        self.deferred, self.converted, self.choices = other.deferred, other.converted, other.choices
 
     def slot(self, wanted: str | None) -> str | None:
         """The type parameter whose type a parameter expects, if it expects one: the feature's own,
@@ -381,8 +382,35 @@ class Inference:
                     raise CheckError(core.word, "E0104", f"can't infer which type '{name.lstrip('$')}' is: write "
                                                          f"it out in the call")
 
+    def supercategory(self, categories: list[str]) -> str | None:
+        """The narrowest category containing all of `categories`, if those categories are pairwise disjoint."""
+        types = [*self.types.values(), *self.types.generic.values()]
+        if any(sum(c in t.categories for c in categories) > 1 for t in types):
+            return None
+        cands = [cand for cand in sorted(self.language.categories)
+                 if all(self.narrower(c, cand) == c for c in categories)]
+        best = None
+        for cand in cands:
+            best = cand if best is None or self.narrower(cand, best) == cand else best
+        return best
+
     def infer(self, value: Core, type: str) -> None:
         """Gives a deferred expression the type its context expects."""
+        if value.choices:
+            matches = [c for c in value.choices if c.category in self.types[type].categories]
+            if len(matches) != 1:
+                raise self.unexpected(value, type)
+            chosen = matches[0]
+            if absent := self.missing_prelude(chosen.feature):
+                raise CheckError(value.word, "E0133", f"'{absent.rpartition('.')[2]}' is needed here, and no prelude "
+                                                      f"of this package declares it")
+            try:
+                self.bind(chosen, chosen.feature.result, type, value.word)
+            except CheckError:
+                raise self.unexpected(value, type) from None
+            chosen.type, chosen.pending = type, None
+            value.become(self.commit(chosen))
+            return
         try:
             self.bind(value, value.feature.result, type, value.word)
         except CheckError:
@@ -460,10 +488,10 @@ class Inference:
                    else (len(value[0][1]) if value[0][0] == MANY else 1) if isinstance(value, tuple) else len(value))
         return Word(str(counted), core.word.token, core.word.expansion)
 
-    def missing_prelude(self, feature: Feature) -> str | None:
+    def missing_prelude(self, feature: Feature, sig_only: bool = False) -> str | None:
         """The first @prelude type that `feature` needs and that this package has no prelude for."""
-        return next((each for each in feature.prelude if each not in self.types and each not in self.types.generic),
-                    None)
+        needed = feature.sig_prelude if sig_only else feature.prelude
+        return next((each for each in needed if each not in self.types and each not in self.types.generic), None)
 
     def provided_for(self, core: Core, parameter: Parameter):
         """The most recent variable declared in an enclosing shorthand body that fits a @given parameter."""

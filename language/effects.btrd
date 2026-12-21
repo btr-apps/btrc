@@ -1,0 +1,83 @@
+//! Checked effect annotations (`@noThrow`, `@realtime`, `@alloc`, `@ui`, `@blocking`, `@allocates`,
+//! `@arenaAllocates`) and runtime contracts (`@requires`, `@ensures`).
+
+/// One category of blocking work accepted by `@blocking(...)`.
+kind BlockingKind;
+
+@core("io") @contextual("io") @effect(blocks)
+BlockingKind blockIo();
+
+@core("gpuWait") @contextual("gpuWait") @effect(blocks)
+BlockingKind blockGpuWait();
+
+@core("threadWait") @contextual("threadWait") @effect(blocks)
+BlockingKind blockThreadWait();
+
+@core("compute") @contextual("compute") @effect(blocks)
+BlockingKind blockCompute();
+
+@core("spawn") @contextual("spawn") @effect(blocks)
+BlockingKind blockSpawn();
+
+/// One effect or restriction annotation on a function, method, property, or interface signature.
+kind Effect;
+
+/// Guarantees nothing reachable throws an unhandled error.
+@core("@noThrow") @forbids(throws)
+Effect noThrowEffect();
+
+/// Guarantees no throws, heap/arena allocations, or blocking operations are reachable.
+@core("@realtime") @forbids(throws, allocates, arena, blocks)
+Effect realtimeEffect();
+
+/// Guarantees no heap or arena allocations are reachable.
+@core("@alloc(none)") @contextual("none") @forbids(allocates, arena)
+Effect allocNoneEffect();
+
+/// Guarantees only arena/pool allocations (no general heap allocations) are reachable.
+@core("@alloc(arena)") @contextual("arena") @forbids(allocates)
+Effect allocArenaEffect();
+
+/// Guarantees no blocking operations are reachable from the UI thread.
+@core("@ui") @forbids(blocks)
+Effect uiEffect();
+
+/// Declares that a function performs one or more kinds of blocking work.
+@core("@blocking(first[[, rest]] ...)") @effect(blocks)
+Effect blockingEffect(BlockingKind first, BlockingKind rest);
+
+/// Declares that a function performs general heap allocation (such as `@native` allocators).
+@core("@allocates") @effect(allocates)
+Effect allocatesEffect();
+
+/// Declares that a function performs arena/pool allocation.
+@core("@arenaAllocates") @effect(arena)
+Effect arenaAllocatesEffect();
+
+/// Attaches an effect or restriction annotation to a top-level declaration.
+@core("effect declaration")
+Declaration effectDeclaration(Effect effect, Declaration declaration);
+
+/// Attaches an effect or restriction annotation to a class member or property.
+@core("effect member")
+Member effectMember(Effect effect, Member member);
+
+/// Attaches an effect or restriction annotation to an interface signature or property.
+@core("effect signature")
+Signature effectSignature(Effect effect, Signature signature);
+
+/// Precondition checked at function entry.
+@core("@requires(condition) declaration") @contract(precondition)
+Declaration requiresDeclaration(bool condition, Declaration declaration);
+
+/// Precondition checked at method, constructor, or property entry.
+@core("@requires(condition) member") @contract(precondition)
+Member requiresMember(bool condition, Member member);
+
+/// Postcondition checked before every normal return, with `result` bound to the return value.
+@core("@ensures(condition) declaration") @contract(postcondition)
+Declaration ensuresDeclaration<R>(bool condition, @result Variable<R> result, Declaration declaration);
+
+/// Postcondition checked before every normal return of a member, with `result` bound to the return value.
+@core("@ensures(condition) member") @contract(postcondition)
+Member ensuresMember<R>(bool condition, @result Variable<R> result, Member member);

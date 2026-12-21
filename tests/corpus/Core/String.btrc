@@ -1,5 +1,6 @@
 //! Text: a sequence of UTF-8 bytes.
 
+import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.Memory;
 import Library.Core.Storage;
@@ -28,15 +29,18 @@ public class string implements IFormattable {
 	}
 
 	/// How many bytes the string has.
-	@inline public i64 length { get => self.bytes; }
+	@inline @realtime public i64 length { get => self.bytes; }
 
 	/// The byte at an index.
 	public u8 byteAt(i64 index) {
+		if (index < 0 || index >= self.bytes) {
+			throw IndexError(index, self.bytes);
+		}
 		return Memory.read(self.start, index);
 	}
 
 	/// Copies this string's bytes into `target` at `offset`.
-	void copyInto(Address<u8> target, i64 offset) {
+	@noThrow void copyInto(Address<u8> target, i64 offset) {
 		if (self.bytes > 0) {
 			Memory.move(Memory.offset(target, offset), self.start, self.bytes);
 		}
@@ -44,16 +48,21 @@ public class string implements IFormattable {
 
 	/// Prints text on a line of its own.
 	public static void printLine(string value) {
-		Memory.writeLine(value.start, value.bytes);
+		Memory.writeLine(value.start, value.bytes, false);
+	}
+
+	/// Prints text to standard error on a line of its own.
+	public static void printError(string value) {
+		Memory.writeLine(value.start, value.bytes, true);
 	}
 
 	/// A string is already text.
-	public string toString() {
+	@noThrow public string toString() {
 		return self;
 	}
 
 	/// Whether two strings have the same UTF-8 bytes.
-	public bool operator ==(string other) {
+	@noThrow public bool operator ==(string other) {
 		if (self.bytes != other.bytes) {
 			return false;
 		}
@@ -66,7 +75,7 @@ public class string implements IFormattable {
 	}
 
 	/// Lexicographic ordering by UTF-8 bytes.
-	public bool operator <(string other) {
+	@noThrow public bool operator <(string other) {
 		i64 limit = self.bytes < other.bytes ? self.bytes : other.bytes;
 		for (i64 index = 0; index < limit; index += 1) {
 			u8 left = Memory.read(self.start, index);

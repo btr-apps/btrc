@@ -14,7 +14,7 @@ public class Map<K : IEquatable, V> {
 	}
 
 	/// How many entries the map has.
-	public i64 length { get => self.keys.length; }
+	@realtime public i64 length { get => self.keys.length; }
 
 	/// Adds a key and its value, or updates the value if the key is already present.
 	public void set(K key, V value) {

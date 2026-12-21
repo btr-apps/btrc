@@ -55,6 +55,7 @@ class Parameter:
         self.of = of  # the T in `Kind<T>`
         self.takes = ""  # what a program writes for it: `code`, a `value`, or one name or number of its kind
         self.guard: bool | None = None  # with @where, True: it runs only where the feature's condition is true
+        self.subtype: str | None = None  # with @subtype(T): qualified base type that a Type parameter must satisfy
         first = {annotation.name: annotation for annotation in reversed(annotations)}
         # `has(name)` is whether it has an annotation of that name, and `annotation(name)` is the first one or None.
         self.has, self.annotation = first.__contains__, first.get
@@ -99,12 +100,18 @@ class Feature:
         self.accessor = ""  # @accessor role: "get", "set", or ""
         self.default_value = self.named_argument = self.default_argument = False  # default and named arguments
         self.scrutinee: int | None = None  # index of the @matches value parameter on an @exhaustive branch
+        self.effects: tuple[str, ...] = ()  # @effect tags declared on this feature
+        self.forbids: tuple[str, ...] = ()  # @forbids effect families declared on this feature
+        self.handles: tuple[str, int, int, int] | None = None  # @handles: (effect, guarded, handlers, cleanup)
+        self.contract = ""  # @contract role: "precondition", "postcondition", or ""
+        self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
         # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.
         self.assigns: list[tuple] = []
         self.language = None  # the Language it is a feature of, once that is loaded
-        self.prelude: tuple[str, ...] = ()  # the @prelude types this feature requires
+        self.prelude: tuple[str, ...] = ()  # the @prelude types this feature requires (signature + body)
+        self.sig_prelude: tuple[str, ...] = ()  # @prelude types required by this feature's signature alone
         # `annotation(name)` is its first annotation of that name, or None.
         self.annotation = {annotation.name: annotation for annotation in reversed(annotations)}.get
 

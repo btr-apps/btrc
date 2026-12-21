@@ -3,8 +3,8 @@
 
 /// Memory by its address. The target supplies each of these.
 class Memory {
-	/// Zeroed memory for `count` values. The program stops when the system has none left.
-	@native static Address<T> allocateZeroed<T>(i64 count);
+	/// Zeroed memory for `count` values, or `null` when allocation fails or overflows.
+	@allocates @native static Address<T>? allocateZeroed<T>(i64 count);
 
 	/// Gives memory back. Nothing may use it after this.
 	@native static void free<T>(Address<T> start);
@@ -27,8 +27,8 @@ class Memory {
 	/// Moves `count` values. The two regions may overlap.
 	@native static void move<T>(Address<T> to, Address<T> from, i64 count);
 
-	/// Writes `length` bytes to standard output followed by a newline.
-	@native static void writeLine(Address<u8> start, i64 length);
+	/// Writes `length` bytes to standard output (or standard error when `toError` is true) followed by a newline.
+	@blocking(io) @native static void writeLine(Address<u8> start, i64 length, bool toError);
 
 	/// Writes `value` as decimal text into `start` (at most `capacity` bytes) and returns how many
 	/// bytes were written.

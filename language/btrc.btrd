@@ -256,7 +256,7 @@ Member uninitializedField<T>(Type<T> type, @declares Field<T> name);
 /// would read fields which aren't set yet.
 ///
 ///     public AudioClip(string name, f64 length) { super(name); self.length = length; }
-@core("name(parameters, ...) { [[parent]] body ... }") @constructor
+@core("name(parameters, ...) { [[parent]] body ... }") @constructor @effect(allocates)
 Member constructor<O : object>(@self O self, @declares Function<O> name, Parameter parameters, ParentCall parent,
 	@body Statement body);
 
@@ -265,7 +265,7 @@ Member constructor<O : object>(@self O self, @declares Function<O> name, Paramet
 ParentCall callParent<O : object, P : class>(@self O self, @extended Function<P> constructor, Arguments arguments);
 
 /// The destructor, named `~` and its class. It runs when the object's reference count reaches zero.
-@core("~name() { body ... }")
+@core("~name() { body ... }") @forbids(throws)
 Member destructor<O : object>(@self O self, TypeName<O> name, @body Statement body);
 
 /// A method: a function called on an object of the class, which its body knows as `self`. A
@@ -532,11 +532,11 @@ R callStatic<O, R>(TypeName<O> type, @memberOf(type) Function<R> function, TypeA
 	Arguments arguments);
 
 /// Prints a number on a line of its own.
-@core("Console.print(value)")
+@core("Console.print(value)") @effect(blocks)
 void print<T : number>(T value);
 
 /// Prints true or false on a line of its own.
-@core("Console.print(value)")
+@core("Console.print(value)") @effect(blocks)
 void printBool(bool value);
 
 /// Negation. Negating the smallest value of an integer type gives it back.

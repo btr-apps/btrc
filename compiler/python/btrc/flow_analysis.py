@@ -185,6 +185,34 @@ class Flow(Members):
         else:
             self.narrowed = before
 
+    def commit_handles(self, core: Core) -> None:
+        """Checks @handles guarded body, handler clauses, and optional cleanup with sound narrowing."""
+        _, g_idx, h_idx, c_idx = core.feature.handles
+        before = self.narrowed
+        g_raw, h_raw, c_raw = core.values[g_idx], core.values[h_idx], core.values[c_idx]
+        catch_entry = self.unassigned(before, *g_raw)
+        core.values[g_idx] = self.checked(*g_raw)
+        afters = [] if ends(core.values[g_idx], "any") else [self.narrowed]
+        h_items, h_exp = ((h_raw[0][1] if h_raw[0][0] == MANY else [h_raw[0]], h_raw[1])
+                          if isinstance(h_raw, tuple) else ([], None))
+        made_h = []
+        for each in h_items:
+            self.narrowed = catch_entry
+            made = self.node(each, h_exp)
+            made_h.append(made)
+            if not ends(made, "any"):
+                afters.append(self.narrowed)
+        core.values[h_idx] = made_h if not isinstance(h_raw, tuple) or h_raw[0][0] == MANY else made_h[0]
+        if isinstance(c_raw, tuple) and (c_raw[0][0] != MANY or c_raw[0][1]):
+            clean_entry = catch_entry
+            for each in h_items:
+                clean_entry = self.unassigned(clean_entry, each, h_exp)
+            self.narrowed = clean_entry
+            core.values[c_idx] = self.checked(*c_raw)
+        else:
+            core.values[c_idx] = []
+            self.narrowed = frozenset.intersection(*afters) if afters else before
+
     def words(self, takes: str, child: list, expansion: Expansion) -> Word | list[Word]:
         """The type or the name that the program wrote for a parameter, as a word, or each of several."""
         if child[0] == MANY:
@@ -287,6 +315,12 @@ def ends(code: Core | list, leaves: str = "") -> bool:
     if leaves and (lv := code.feature.annotation("leaves")) is not None:
         if leaves == "any" or "loop" in lv.words():
             return True
+    if code.feature.handles is not None:
+        _, g_idx, h_idx, c_idx = code.feature.handles
+        cleanup = code.values[c_idx]
+        if cleanup and ends(cleanup, leaves):
+            return True
+        return ends(code.values[g_idx], leaves) and all(ends(h, leaves) for h in code.values[h_idx])
     annotation = code.feature.annotation("ends")
     if annotation is None:
         return False

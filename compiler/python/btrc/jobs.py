@@ -12,7 +12,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import code_generator, interface as declarations, loader, lowering, meta, reader, rules, symbol_table, templates
+from . import (code_generator, effects, interface as declarations, loader, lowering, meta, reader, rules,
+               symbol_table, templates)
 from .interface import renumber
 from .lexer import NAME, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
@@ -249,10 +250,12 @@ def check(job: dict) -> bytes:
     try:
         checked = checker.declaration(json.loads(job["tree"]))
         rules.check(checker, checked)
+        eff = effects.summarize(checker, checked)
+        extra = {"effects": eff} if eff else {}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             forward = {"sections": {}, "includes": [], "uses": [], "needs": {}}
             return encode({"definition": "", "forward": forward, "includes": [], "uses": [], "needs": {},
-                           "diagnostics": []})
+                           "diagnostics": [], **extra})
         definition, forward, needs, entries = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
         if checker.owner is not None:
@@ -260,11 +263,12 @@ def check(job: dict) -> bytes:
             forward["layout"] = [writer.symbol(owner_type), writer.type_deps(owner_type)]
         if job["own"].get("inline"):
             forward["inline"] = True
-        more = {"entries": entries} if entries else {}
+        if entries:
+            extra["entries"] = entries
     except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})
     return encode({"definition": definition, "forward": forward, "includes": sorted(writer.includes),
-                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **more})
+                   "uses": sorted(writer.uses), "needs": needs, "diagnostics": [], **extra})
 
 
 def written(data: dict | list) -> str:

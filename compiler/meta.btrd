@@ -477,12 +477,10 @@ annotation inside;
 @on(feature, value)
 annotation assignable;
 
-/// The feature stores the value of this parameter in a variable or a field, so the value outlives
-/// the feature. A reference-counted object stored this way has one more reference: the compiler
-/// retains it. A feature that is an expression keeps the reference in its own value, which then
-/// has it as a new object has its one: in `flag ? a : Counter(1)` the conditional retains `a`,
-/// and what takes the conditional's value doesn't retain it again.
-@on(value)
+/// On a parameter: the feature stores the value of this parameter in a variable or a field, so the
+/// value outlives the feature (the compiler retains it). On a feature: the expression itself
+/// produces a new owned reference (+1 refcount), such as a runtime type cast.
+@on(feature, value)
 annotation retains;
 
 /// This parameter is the object a member function is called on. No program writes it, so the
@@ -527,10 +525,38 @@ annotation where;
 @on(code, value) @takes(1)
 annotation unless;
 
-/// The expression in this parameter is the function's return value, so it has the function's
-/// return type.
-@on(value)
+/// On a value parameter: the expression is the function's return value, so it has the function's
+/// return type. On an unwritten `Variable` parameter of a @contract(postcondition) feature: binds
+/// that parameter's name as a constant borrowed variable holding the function's return value.
+@on(value, Variable)
 annotation result;
+
+/// Effect tag(s) produced by a core feature, or carried by a declaration/member/signature wrapper.
+/// When a wrapper takes code parameters whose features also carry @effect, each child's label
+/// specializes that effect family as `family:label` (for example `blocks:io`).
+@on(feature) @takes(1, any)
+annotation effect;
+
+/// Effect families that a declaration, member or signature carrying this feature must not produce
+/// or transitively reach (for example `@forbids(throws)` or `@forbids(throws, allocates, blocks)`).
+@on(feature) @takes(1, any)
+annotation forbids;
+
+/// Structured unwind and cleanup handler for the named effect: `guarded` is the body being
+/// watched, `handlers` are the clauses that intercept the effect, and `cleanup` is the optional
+/// block that runs on every exit. Tells the compiler which effect is the unwinding error effect.
+@on(feature) @takes(1) @named(guarded, handlers, cleanup)
+annotation handles;
+
+/// Boolean contract wrapper checked at function entry (`precondition`) or before every normal
+/// return (`postcondition`), once parameters and `@self` are in scope.
+@on(feature) @takes(1) @words(precondition, postcondition)
+annotation contract;
+
+/// On a `Type` parameter: the written type must equal or inherit from the named type. Inside a
+/// `@handles` handler clause, matching the exact base type suppresses the handled effect.
+@on(Type) @takes(1)
+annotation subtype;
 
 /// The number is written after a minus sign, so it is its negative that must fit in the type.
 @on(Number)

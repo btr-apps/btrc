@@ -38,11 +38,6 @@ Function<R> operatorIndex<R>();
 @core("operator []=") @overload("indexSet")
 Function<void> operatorIndexSet();
 
-/// Remainder expression (integer remainder arrives with checked errors in Step 9).
-@shorthand("a % b", precedence = 13)
-@error("no '%' takes these types")
-T remainderFallback<T : number>(T a, T b);
-
 /// Compound remainder assignment: `total %= wrap` is `total = total % wrap`.
 @shorthand("left %= value", precedence = 1)
 void remainderAssign<T>(@assignable T left, T value) {

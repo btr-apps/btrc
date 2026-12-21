@@ -103,8 +103,12 @@ class Language:
         self.named_argument: Feature | None = None  # the @namedArgument feature for `name = value` arguments
         self.default_argument: Feature | None = None  # the @generated(defaultArgument) feature filling omitted defaults
         self.unreachable: Feature | None = None  # the @generated(unreachable) case appended to exhaustive switches
+        self.handler: Feature | None = None  # the @handles feature for structured error handling
+        self.error_effect = ""  # the effect name handled by `handler`
+        self.by_name: dict[str, Feature] = {}  # every feature by name
         self.structural: frozenset[str] = frozenset()  # declaration/member kinds expanded at parse time
         self.variant_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @variant items
+        self.effect_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @effect or @forbids
         self.void_type = ""  # the name of the language's @void type, if any
 
     def typed(self, type: str | None, generics: dict) -> bool:
@@ -275,7 +279,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
                 if not isinstance(cat, Bare):
                     raise LanguageError(f"{f.where}: '{f.name}': @variant `category` is a category name")
                 var_cats.add(str(cat))
-    language.categories |= {category for _, category in declared} | op_cats | var_cats
+    language.categories |= {category for _, category in declared if category is not None} | op_cats | var_cats
     language.counted = ({c for f, c in declared if f.annotation("referenceCounted")} | op_cats
                         | {c for t in language.generic.values() if t.counted for c in t.categories})
     symbols, keywords = set(ALONE) | {"."}, set()
@@ -291,8 +295,14 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         symbols.update(literal for literal in literals if not literal.isidentifier())
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
     language.variant_kinds = frozenset(f.kind for f in language.features if f.annotation("variant") is not None)
+    by_kind: dict[str, list[Feature]] = {}
+    for f in language.features:
+        by_kind.setdefault(f.kind, []).append(f)
+    language.effect_kinds = frozenset(k for k, fs in by_kind.items()
+                                      if k not in (VALUE, TYPE, language.top)
+                                      and all(f.effects or f.forbids for f in fs))
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
-    by_name = {feature.name: feature for feature in language.features}
+    by_name = language.by_name = {feature.name: feature for feature in language.features}
     for feature in language.features:
         if feature.setter_for is None:
             continue
@@ -337,7 +347,10 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.default_argument = only_one(def_args, "@generated(defaultArgument)")
     language.unreachable = only_one([f for f in language.features if f.generated == "unreachable"],
                                     "@generated(unreachable)")
-    results = [feature.kind for feature in language.features if any(p.has("result") for p in feature.parameters)]
+    language.handler = only_one([f for f in language.features if f.handles is not None], "@handles")
+    language.error_effect = language.handler.handles[0] if language.handler is not None else ""
+    results = [feature.kind for feature in language.features
+               if any(p.has("result") and p.takes == "value" for p in feature.parameters)]
     language.statement_kind = results[0] if results else None
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
     language.wraps = {generic.category for generic in made if generic is not None}

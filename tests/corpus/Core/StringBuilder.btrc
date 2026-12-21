@@ -16,7 +16,7 @@ public class StringBuilder {
 	}
 
 	/// How many bytes have been appended so far.
-	public i64 length { get => self.storage.count; }
+	@realtime public i64 length { get => self.storage.count; }
 
 	/// Appends `text`.
 	public void append(string text) {

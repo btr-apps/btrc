@@ -1,0 +1,9 @@
+//! IError: the contract every thrown error implements.
+
+import Library.Core.String;
+
+/// An error value that can be thrown and caught.
+public interface IError {
+	/// A human-readable description of what went wrong.
+	string message();
+}
