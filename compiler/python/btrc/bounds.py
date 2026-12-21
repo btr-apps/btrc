@@ -344,7 +344,7 @@ def check(checker, declaration: Core) -> None:
                     old = code.values[dead]
                     if isinstance(old, list):
                         code.values[dead] = []
-                    elif isinstance(old, Core) and old.values and len(old.values) == 1 and isinstance(old.values[0], list):
+                    elif isinstance(old, Core) and len(old.values or ()) == 1 and isinstance(old.values[0], list):
                         code.values[dead] = Core(old.feature, [[]], code.word)
                 return walk_code(code.values[live], cur, ret_min) if live is not None else cur
             t_in = refine(cur, cond, True, checker)
