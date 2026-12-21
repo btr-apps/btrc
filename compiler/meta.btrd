@@ -609,6 +609,25 @@ annotation bounds;
 @on(feature) @takes(1) @words(index, nonzero, safeDiv)
 annotation proven;
 
+/// On a `type`: declares a shorthand type name that resolves to the named type (including generic
+/// instances such as `"Vec4<f32>"`), and is spelled back by its alias in diagnostics.
+@on(type) @takes(1)
+annotation alias;
+
+/// On a `@core` feature: requires the named repeating parameter to receive exactly N arguments
+/// (for example `@arity(values, 4)` on a 4-lane vector constructor).
+@on(feature) @takes(2)
+annotation arity;
+
+/// Declares lane counts and swizzle alphabets for vector component access:
+/// - On a generic `type`: `@components(4)` gives the type's lane count.
+/// - On a `@core` feature taking a receiver, a `@memberOf` `Field`, and K unwritten `@components`
+///   `Number` parameters: `@components("xyzw", "rgba")` matches any K-letter component name from
+///   one alphabet within the receiver's lane count, fills the K `Number`s with 0-based lane
+///   indices, and normalizes the `Field` text to the first alphabet.
+@on(type, feature, Number) @takes(0, any)
+annotation components;
+
 /// The number is written after a minus sign, so it is its negative that must fit in the type.
 @on(Number)
 annotation negative;

@@ -22,6 +22,12 @@ class Members(Inference):
         caller owns that reference and releases it."""
         if target.feature.annotation("assignable") is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
+        if target.feature.components:
+            base = target.values[0]
+            if not isinstance(base, Core) or base.feature.name in self.language.setters:
+                raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
+            self.assignable(feature, base)
+            return
         for value in target.values:
             if isinstance(value, Local) and value.constant:
                 raise CheckError(target.word, "E0108", f"'{value.text}' is a constant, so it can't be assigned")
@@ -92,6 +98,8 @@ class Members(Inference):
         field, accessor = parameter.takes == "Field", core.feature.accessor
         if type is None:
             raise CheckError(word, "E0102", self.types.instance(bound))
+        if field and core.feature.components:
+            return self.table.component(core, type, word)
         declaring, member = self.table.member(type, word, field, parameter.has("extended"), accessor=accessor)
         conversion = (self.conversion(type.name, declaring.name, word)
                       if (field or accessor) and declaring is not type else None)

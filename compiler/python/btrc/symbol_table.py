@@ -204,6 +204,7 @@ class Types(dict):
             return made
         made = self[name] = Type(name, generic.categories)
         made.category, made.instance_of, made.native = generic.category, head, generic.native
+        made.components = generic.components
         if generic.native:
             self.has_native = True
         made.arguments = given
@@ -365,9 +366,26 @@ class SymbolTable:
         if accessor:
             raise CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'", False)
         if not any(word.text in (each.functions if field else each.fields) for each in searched):
-            raise CheckError(word, "E0101", f"'{searched[0].word}' has no member '{word.text}'")
+            raise CheckError(word, "E0101", f"'{searched[0].word}' has no member '{word.text}'", not type.components)
         raise CheckError(word, "E0101", f"'{word.text}' is a function of '{type.word}', not a field" if field else
                          f"'{word.text}' is a field of '{type.word}', not a function")
+
+    def component(self, core, type: Type, word: Word) -> str:
+        """Resolves a `@components` swizzle field on a vector type, filling unwritten lane numbers."""
+        num_idxs = [i for i, p in enumerate(core.feature.parameters) if p.has("components")]
+        if not type.components or len(word.text) != len(num_idxs):
+            raise CheckError(word, "E0101", f"'{type.word}' has no component '{word.text}'", False)
+        alpha = next((a for a in core.feature.components
+                      if all(ch in a and a.index(ch) < type.components for ch in word.text)), None)
+        if alpha is None:
+            raise CheckError(word, "E0101", f"'{type.word}' has no component '{word.text}'")
+        canonical = core.feature.components[0]
+        lanes = [alpha.index(ch) for ch in word.text]
+        for idx, lane in zip(num_idxs, lanes):
+            core.values[idx] = Word(str(lane), word.token, word.expansion)
+        field_idx = next(i for i, p in enumerate(core.feature.parameters) if p.takes == "Field")
+        core.values[field_idx] = Word("".join(canonical[lane] for lane in lanes), word.token, word.expansion)
+        return next(iter(type.arguments.values()))
 
     def open(self) -> None:
         self.scopes.append({})

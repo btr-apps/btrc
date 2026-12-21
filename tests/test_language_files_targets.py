@@ -234,6 +234,25 @@ class MultiTargetEngine(unittest.TestCase):
         self.assertEqual(res.diagnostics, [])
         self.assertIn("@ret(0) add_f32(a, b)", Path(res.outputs[0]).read_text())
 
+    def test_alias_arity_and_components_misuse_is_refused(self):
+        for bad, expected in (
+                ('@alias("Missing") type bad;\n', "@alias target 'Missing' isn't a valid declared type"),
+                ('@alias("f32") @is(value) type bad;\n', "@alias on a type takes one type string"),
+                ('@components(0) type Bad<T>;\n', "@components on a type takes one positive whole number"),
+                ('@components(2) type Bad;\n', "@components on a type takes one positive whole number"),
+                ('@core("mk(x)") @arity(x, 2)\nf32 mk(f32 x);\n', "@arity names a repeating parameter"),
+                ('@core("mk(x, ...)") @arity(x, 0)\nf32 mk(f32 x);\n', "@arity names a repeating parameter"),
+                ('@core("get v.f") @components("xy", "rgb")\nf32 getLane(f32 v, @memberOf(v) Field<f32> f, @components Number i);\n',
+                 "@components takes equal-length component alphabets"),
+                ('@core("get v.f")\nf32 getLane(f32 v, @memberOf(v) Field<f32> f, @components Number i);\n',
+                 "@components on a parameter goes on a @components feature")):
+            with self.subTest(expected):
+                lang, pkg, store = self.make_mini()
+                (lang / "mini.btrd").write_text(MINI_LANG + "\n" + bad)
+                res = build(pkg, store, language=lang, target="ir")
+                self.assertEqual(len(res.diagnostics), 1)
+                self.assertIn(expected, res.diagnostics[0])
+
 
 if __name__ == "__main__":
     unittest.main()

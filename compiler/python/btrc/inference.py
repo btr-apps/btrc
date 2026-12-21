@@ -498,7 +498,7 @@ class Inference:
             return expansion.types[name]
         if expansion.feature is not None and name in self.language.prelude:
             return self.language.prelude[name]
-        return self.table.type_names.get(name, name)
+        return self.table.type_names.get(name, self.language.aliases.get(name, name))
 
     def named(self, word: Word) -> Word:
         """Checks that a word is a type that a program can write, and gives the word back."""

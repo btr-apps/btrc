@@ -1,0 +1,708 @@
+//! ISO C11 companion templates for `f16`/`bf16`, aligned SIMD lane vectors, matrices,
+//! swizzles, `@dsp`, and CPU fallbacks for `@gpu(...)` declarations.
+
+// 16-bit float types stored as `uint16_t` with strict-aliasing-safe IEEE-754 RNE helpers.
+
+@emit("uint16_t") @include("stdint.h")
+type f16;
+
+@emit("uint16_t") @include("stdint.h")
+type bf16;
+
+@emit("btrc__f16_to_f32__",
+	helpers = "static inline float btrc__f16_to_f32__(uint16_t h__) {{\n\tuint32_t sign__ = ((uint32_t)h__ & 0x8000U) << 16;\n\tuint32_t exp__ = ((uint32_t)h__ >> 10) & 0x1FU;\n\tuint32_t mant__ = (uint32_t)h__ & 0x03FFU;\n\tuint32_t out__ = 0;\n\tif (exp__ == 0U) {{\n\t\tif (mant__ == 0U) {{\n\t\t\tout__ = sign__;\n\t\t}} else {{\n\t\t\tint e__ = -14;\n\t\t\twhile ((mant__ & 0x0400U) == 0U) {{\n\t\t\t\tmant__ = mant__ << 1;\n\t\t\t\te__ = e__ - 1;\n\t\t\t}}\n\t\t\tout__ = sign__ | ((uint32_t)(e__ + 127) << 23) | ((mant__ & 0x03FFU) << 13);\n\t\t}}\n\t}} else if (exp__ == 31U) {{\n\t\tout__ = sign__ | (mant__ == 0U ? 0x7F800000U : (0x7FC00000U | (mant__ << 13)));\n\t}} else {{\n\t\tout__ = sign__ | ((exp__ + 112U) << 23) | (mant__ << 13);\n\t}}\n\tfloat f__ = 0.0f;\n\tmemcpy(&f__, &out__, sizeof f__);\n\treturn f__;\n}}")
+@include("stdint.h", "string.h")
+helper f16ToF32;
+
+@emit("btrc__f32_to_f16__",
+	helpers = "static inline uint16_t btrc__f32_to_f16__(float f__) {{\n\tuint32_t bits__ = 0;\n\tmemcpy(&bits__, &f__, sizeof bits__);\n\tuint16_t sign__ = (uint16_t)((bits__ >> 16) & 0x8000U);\n\tint exp__ = (int)((bits__ >> 23) & 0xFFU) - 127;\n\tuint32_t mant__ = bits__ & 0x007FFFFFU;\n\tif (exp__ == 128) {{\n\t\treturn mant__ == 0U ? (uint16_t)(sign__ | 0x7C00U) : (uint16_t)(sign__ | 0x7E00U | (uint16_t)(mant__ >> 13));\n\t}}\n\tif (exp__ > 15) {{\n\t\treturn (uint16_t)(sign__ | 0x7C00U);\n\t}}\n\tif (exp__ < -25) {{\n\t\treturn sign__;\n\t}}\n\tif (exp__ < -14) {{\n\t\tuint32_t m__ = mant__ | 0x00800000U;\n\t\tint shift__ = -1 - exp__;\n\t\tuint32_t half__ = 1U << (shift__ - 1);\n\t\tuint32_t rem__ = m__ & ((1U << shift__) - 1U);\n\t\tuint32_t q__ = m__ >> shift__;\n\t\tif (rem__ > half__ || (rem__ == half__ && (q__ & 1U) != 0U)) {{\n\t\t\tq__ = q__ + 1U;\n\t\t}}\n\t\treturn (uint16_t)(sign__ | (uint16_t)q__);\n\t}}\n\tuint32_t rem__ = mant__ & 0x1FFFU;\n\tuint32_t q__ = mant__ >> 13;\n\tif (rem__ > 0x1000U || (rem__ == 0x1000U && (q__ & 1U) != 0U)) {{\n\t\tq__ = q__ + 1U;\n\t}}\n\tuint32_t he__ = (uint32_t)(exp__ + 15);\n\tif (q__ == 0x0400U) {{\n\t\tq__ = 0U;\n\t\the__ = he__ + 1U;\n\t}}\n\tif (he__ >= 31U) {{\n\t\treturn (uint16_t)(sign__ | 0x7C00U);\n\t}}\n\treturn (uint16_t)(sign__ | (uint16_t)(he__ << 10) | (uint16_t)q__);\n}}")
+@include("stdint.h", "string.h")
+helper f32ToF16;
+
+@emit("btrc__bf16_to_f32__",
+	helpers = "static inline float btrc__bf16_to_f32__(uint16_t b__) {{\n\tuint32_t bits__ = (uint32_t)b__ << 16;\n\tfloat f__ = 0.0f;\n\tmemcpy(&f__, &bits__, sizeof f__);\n\treturn f__;\n}}")
+@include("stdint.h", "string.h")
+helper bf16ToF32;
+
+@emit("btrc__f32_to_bf16__",
+	helpers = "static inline uint16_t btrc__f32_to_bf16__(float f__) {{\n\tuint32_t bits__ = 0;\n\tmemcpy(&bits__, &f__, sizeof bits__);\n\tif ((bits__ & 0x7FFFFFFFU) > 0x7F800000U) {{\n\t\treturn (uint16_t)((bits__ >> 16) | 0x0040U);\n\t}}\n\tuint32_t bias__ = 0x7FFFU + ((bits__ >> 16) & 1U);\n\treturn (uint16_t)((bits__ + bias__) >> 16);\n}}")
+@include("stdint.h", "string.h")
+helper f32ToBf16;
+
+@emit("btrc__sqrt_f32__",
+	helpers = "static inline float btrc__sqrt_f32__(float x__) {{\n\tif (x__ != x__ || x__ < 0.0f) {{\n\t\tuint32_t nan__ = 0x7FC00000U;\n\t\tfloat r__ = 0.0f;\n\t\tmemcpy(&r__, &nan__, sizeof r__);\n\t\treturn r__;\n\t}}\n\tif (x__ == 0.0f) {{\n\t\treturn x__;\n\t}}\n\tuint32_t bits__ = 0;\n\tmemcpy(&bits__, &x__, sizeof bits__);\n\tif (bits__ == 0x7F800000U) {{\n\t\treturn x__;\n\t}}\n\tfloat scale__ = 1.0f;\n\tif (bits__ < 0x00800000U) {{\n\t\tx__ = x__ * 16777216.0f;\n\t\tscale__ = 0.000244140625f;\n\t\tmemcpy(&bits__, &x__, sizeof bits__);\n\t}}\n\tuint32_t guess__ = (bits__ >> 1) + 0x1FC00000U;\n\tfloat y__ = 0.0f;\n\tmemcpy(&y__, &guess__, sizeof y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\ty__ = 0.5f * (y__ + x__ / y__);\n\treturn y__ * scale__;\n}}")
+@include("stdint.h", "string.h")
+helper sqrtF32;
+
+@emit("btrc__sqrt_f64__",
+	helpers = "static inline double btrc__sqrt_f64__(double x__) {{\n\tif (x__ != x__ || x__ < 0.0) {{\n\t\tuint64_t nan__ = 0x7FF8000000000000ULL;\n\t\tdouble r__ = 0.0;\n\t\tmemcpy(&r__, &nan__, sizeof r__);\n\t\treturn r__;\n\t}}\n\tif (x__ == 0.0) {{\n\t\treturn x__;\n\t}}\n\tuint64_t bits__ = 0;\n\tmemcpy(&bits__, &x__, sizeof bits__);\n\tif (bits__ == 0x7FF0000000000000ULL) {{\n\t\treturn x__;\n\t}}\n\tdouble scale__ = 1.0;\n\tif (bits__ < 0x0010000000000000ULL) {{\n\t\tx__ = x__ * 18014398509481984.0;\n\t\tscale__ = 7.450580596923828e-09;\n\t\tmemcpy(&bits__, &x__, sizeof bits__);\n\t}}\n\tuint64_t guess__ = (bits__ >> 1) + 0x1FF8000000000000ULL;\n\tdouble y__ = 0.0;\n\tmemcpy(&y__, &guess__, sizeof y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\ty__ = 0.5 * (y__ + x__ / y__);\n\treturn y__ * scale__;\n}}")
+@include("stdint.h", "string.h")
+helper sqrtF64;
+
+// Aligned SIMD vector and column-major matrix types.
+
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} lane[2];\n}} {name};")
+type Vec2;
+
+@when(T, f32, i32, u32)
+@emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(16) {T} lane[4];\n}} {name};")
+type Vec3;
+
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} lane[4];\n}} {name};")
+type Vec3;
+
+@when(T, f32, i32, u32)
+@emit("{name}", layouts = "typedef struct {name} {{\n\t_Alignas(16) {T} lane[4];\n}} {name};")
+type Vec4;
+
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{T} lane[4];\n}} {name};")
+type Vec4;
+
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{Vec3<T>} col[3];\n}} {name};")
+type Mat3;
+
+@emit("{name}", layouts = "typedef struct {name} {{\n\t{Vec4<T>} col[4];\n}} {name};")
+type Mat4;
+
+@emit("const {T} *")
+type ReadBuffer;
+
+@emit("{T} *")
+type ReadWriteBuffer;
+
+// Exact-type overrides for `f16` and `bf16` literals, math, comparisons, conversions, and formatting.
+
+@when(T, f16) @emit("{helper.f32ToF16}({digits}f)")
+core numberLiteral;
+@when(T, bf16) @emit("{helper.f32ToBf16}({digits}f)")
+core numberLiteral;
+@when(T, f16) @emit("{helper.f32ToF16}(-{digits}f)")
+core negativeLiteral;
+@when(T, bf16) @emit("{helper.f32ToBf16}(-{digits}f)")
+core negativeLiteral;
+
+@when(T, f16) @emit("{helper.f32ToF16}({helper.f16ToF32}({a}) + {helper.f16ToF32}({b}))")
+core add;
+@when(T, bf16) @emit("{helper.f32ToBf16}({helper.bf16ToF32}({a}) + {helper.bf16ToF32}({b}))")
+core add;
+@when(T, f16) @emit("{helper.f32ToF16}({helper.f16ToF32}({a}) - {helper.f16ToF32}({b}))")
+core subtract;
+@when(T, bf16) @emit("{helper.f32ToBf16}({helper.bf16ToF32}({a}) - {helper.bf16ToF32}({b}))")
+core subtract;
+@when(T, f16) @emit("{helper.f32ToF16}({helper.f16ToF32}({a}) * {helper.f16ToF32}({b}))")
+core multiply;
+@when(T, bf16) @emit("{helper.f32ToBf16}({helper.bf16ToF32}({a}) * {helper.bf16ToF32}({b}))")
+core multiply;
+@when(T, f16) @emit("{helper.f32ToF16}({helper.f16ToF32}({a}) / {helper.f16ToF32}({b}))")
+core divide;
+@when(T, bf16) @emit("{helper.f32ToBf16}({helper.bf16ToF32}({a}) / {helper.bf16ToF32}({b}))")
+core divide;
+@when(T, f16) @emit("{helper.f32ToF16}(-{helper.f16ToF32}({a}))")
+core negateFloat;
+@when(T, bf16) @emit("{helper.f32ToBf16}(-{helper.bf16ToF32}({a}))")
+core negateFloat;
+
+@when(T, f16) @emit("({helper.f16ToF32}({a}) < {helper.f16ToF32}({b}))")
+core less;
+@when(T, bf16) @emit("({helper.bf16ToF32}({a}) < {helper.bf16ToF32}({b}))")
+core less;
+@when(T, f16) @emit("({helper.f16ToF32}({a}) <= {helper.f16ToF32}({b}))")
+core lessOrEqual;
+@when(T, bf16) @emit("({helper.bf16ToF32}({a}) <= {helper.bf16ToF32}({b}))")
+core lessOrEqual;
+@when(T, f16) @emit("({helper.f16ToF32}({a}) > {helper.f16ToF32}({b}))")
+core greater;
+@when(T, bf16) @emit("({helper.bf16ToF32}({a}) > {helper.bf16ToF32}({b}))")
+core greater;
+@when(T, f16) @emit("({helper.f16ToF32}({a}) >= {helper.f16ToF32}({b}))")
+core greaterOrEqual;
+@when(T, bf16) @emit("({helper.bf16ToF32}({a}) >= {helper.bf16ToF32}({b}))")
+core greaterOrEqual;
+@when(T, f16) @emit("({helper.f16ToF32}({a}) == {helper.f16ToF32}({b}))")
+core equal;
+@when(T, bf16) @emit("({helper.bf16ToF32}({a}) == {helper.bf16ToF32}({b}))")
+core equal;
+@when(T, f16) @emit("({helper.f16ToF32}({a}) != {helper.f16ToF32}({b}))")
+core notEqual;
+@when(T, bf16) @emit("({helper.bf16ToF32}({a}) != {helper.bf16ToF32}({b}))")
+core notEqual;
+
+@when(From, f16) @emit("({To}){helper.f16ToF32}({value})")
+core widen;
+@when(From, bf16) @emit("({To}){helper.bf16ToF32}({value})")
+core widen;
+@when(To, f16) @emit("{helper.f32ToF16}((float){value})")
+core widen;
+@when(To, bf16) @emit("{helper.f32ToBf16}((float){value})")
+core widen;
+
+@when(From, f16) @when(To, f16) @emit("{value}")
+core narrow;
+@when(From, bf16) @when(To, bf16) @emit("{value}")
+core narrow;
+@when(From, f16) @when(To, bf16) @emit("{helper.f32ToBf16}({helper.f16ToF32}({value}))")
+core narrow;
+@when(From, bf16) @when(To, f16) @emit("{helper.f32ToF16}({helper.bf16ToF32}({value}))")
+core narrow;
+@when(From, f16) @when(To, integer)
+@emit("btrc__f16_to__{To}__({value})",
+	helpers = "static inline {To} btrc__f16_to__{To}__(uint16_t raw__) {{\n\tdouble value = (double){helper.f16ToF32}(raw__);\n\tif (value != value) {{\n\t\treturn 0;\n\t}}\n\tif (value <= (double){To.min}) {{\n\t\treturn {To.min};\n\t}}\n\tif (value >= (double){To.max}) {{\n\t\treturn {To.max};\n\t}}\n\treturn ({To})value;\n}}")
+core narrow;
+@when(From, bf16) @when(To, integer)
+@emit("btrc__bf16_to__{To}__({value})",
+	helpers = "static inline {To} btrc__bf16_to__{To}__(uint16_t raw__) {{\n\tdouble value = (double){helper.bf16ToF32}(raw__);\n\tif (value != value) {{\n\t\treturn 0;\n\t}}\n\tif (value <= (double){To.min}) {{\n\t\treturn {To.min};\n\t}}\n\tif (value >= (double){To.max}) {{\n\t\treturn {To.max};\n\t}}\n\treturn ({To})value;\n}}")
+core narrow;
+@when(From, f16) @emit("({To}){helper.f16ToF32}({value})")
+core narrow;
+@when(From, bf16) @emit("({To}){helper.bf16ToF32}({value})")
+core narrow;
+@when(To, f16) @emit("{helper.f32ToF16}((float){value})")
+core narrow;
+@when(To, bf16) @emit("{helper.f32ToBf16}((float){value})")
+core narrow;
+
+@when(T, f16) @emit("{value}")
+core numberAs;
+@when(T, bf16) @emit("{value}")
+core numberAs;
+
+@when(T, f16)
+@emit("btrc__print__f16__({value})",
+	helpers = "static inline void btrc__print__f16__(uint16_t raw__) {{\n\tfloat v__ = {helper.f16ToF32}(raw__);\n\tif (v__ != v__) {{\n\t\tputs(\"nan\");\n\t\treturn;\n\t}}\n\tchar text__[32];\n\tint digits__ = 3;\n\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\twhile (digits__ < 5 && {helper.f32ToF16}(strtof(text__, NULL)) != raw__) {{\n\t\tdigits__ = digits__ + 1;\n\t\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\t}}\n\tputs(text__);\n}}")
+@include("stdint.h", "stdio.h", "stdlib.h")
+core print;
+
+@when(T, bf16)
+@emit("btrc__print__bf16__({value})",
+	helpers = "static inline void btrc__print__bf16__(uint16_t raw__) {{\n\tfloat v__ = {helper.bf16ToF32}(raw__);\n\tif (v__ != v__) {{\n\t\tputs(\"nan\");\n\t\treturn;\n\t}}\n\tchar text__[32];\n\tint digits__ = 2;\n\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\twhile (digits__ < 4 && {helper.f32ToBf16}(strtof(text__, NULL)) != raw__) {{\n\t\tdigits__ = digits__ + 1;\n\t\tsnprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\t}}\n\tputs(text__);\n}}")
+@include("stdint.h", "stdio.h", "stdlib.h")
+core print;
+
+@when(T, f16)
+@emit("btrc__format__f16__({start}, {capacity}, {value})",
+	helpers = "static inline int64_t btrc__format__f16__(uint8_t *start__, int64_t capacity__, uint16_t raw__) {{\n\tfloat v__ = {helper.f16ToF32}(raw__);\n\tif (v__ != v__) {{\n\t\treturn (int64_t)snprintf((char *)start__, (size_t)capacity__, \"nan\");\n\t}}\n\tchar text__[32];\n\tint digits__ = 3;\n\tint written__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\twhile (digits__ < 5 && {helper.f32ToF16}(strtof(text__, NULL)) != raw__) {{\n\t\tdigits__ = digits__ + 1;\n\t\twritten__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\t}}\n\tif ((int64_t)written__ > capacity__) {{\n\t\twritten__ = (int)capacity__;\n\t}}\n\tmemcpy(start__, text__, (size_t)written__);\n\treturn (int64_t)written__;\n}}")
+@include("stdint.h", "stdio.h", "stdlib.h", "string.h")
+native Library.Core.Memory.Memory.formatNumber;
+
+@when(T, bf16)
+@emit("btrc__format__bf16__({start}, {capacity}, {value})",
+	helpers = "static inline int64_t btrc__format__bf16__(uint8_t *start__, int64_t capacity__, uint16_t raw__) {{\n\tfloat v__ = {helper.bf16ToF32}(raw__);\n\tif (v__ != v__) {{\n\t\treturn (int64_t)snprintf((char *)start__, (size_t)capacity__, \"nan\");\n\t}}\n\tchar text__[32];\n\tint digits__ = 2;\n\tint written__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\twhile (digits__ < 4 && {helper.f32ToBf16}(strtof(text__, NULL)) != raw__) {{\n\t\tdigits__ = digits__ + 1;\n\t\twritten__ = snprintf(text__, sizeof text__, \"%.*g\", digits__, (double)v__);\n\t}}\n\tif ((int64_t)written__ > capacity__) {{\n\t\twritten__ = (int)capacity__;\n\t}}\n\tmemcpy(start__, text__, (size_t)written__);\n\treturn (int64_t)written__;\n}}")
+@include("stdint.h", "stdio.h", "stdlib.h", "string.h")
+native Library.Core.Memory.Memory.formatNumber;
+
+@when(T, vector, matrix)
+@emit("", declarations = "#define {name} ({value})")
+core constant;
+
+// Vector/matrix construction, splats, and swizzles (all single-evaluation).
+
+@emit("btrc__splat2__{Vec2<T>}__({s})",
+	helpers = "static inline {Vec2<T>} btrc__splat2__{Vec2<T>}__({T} s__) {{\n\treturn ({Vec2<T>}){{ {{ s__, s__ }} }};\n}}")
+core splat2;
+
+@emit("btrc__splat3__{Vec3<T>}__({s})",
+	helpers = "static inline {Vec3<T>} btrc__splat3__{Vec3<T>}__({T} s__) {{\n\treturn ({Vec3<T>}){{ {{ s__, s__, s__, ({T})0 }} }};\n}}")
+core splat3;
+
+@emit("btrc__splat4__{Vec4<T>}__({s})",
+	helpers = "static inline {Vec4<T>} btrc__splat4__{Vec4<T>}__({T} s__) {{\n\treturn ({Vec4<T>}){{ {{ s__, s__, s__, s__ }} }};\n}}")
+core splat4;
+
+@emit("({Vec2<T>}){{ {{ {values:, } }} }}")
+core vec2New;
+@emit("({Vec3<T>}){{ {{ {values:, }, ({T})0 }} }}")
+core vec3New;
+@emit("({Vec4<T>}){{ {{ {values:, } }} }}")
+core vec4New;
+@emit("({Mat3<T>}){{ {{ {columns:, } }} }}")
+core mat3New;
+@emit("({Mat4<T>}){{ {{ {columns:, } }} }}")
+core mat4New;
+
+@emit("btrc__mat3_diag__{Mat3<T>}__({s})",
+	helpers = "static inline {Mat3<T>} btrc__mat3_diag__{Mat3<T>}__({T} s__) {{\n\t{T} z__ = ({T})0;\n\treturn ({Mat3<T>}){{ {{ {{ {{ s__, z__, z__, z__ }} }}, {{ {{ z__, s__, z__, z__ }} }}, {{ {{ z__, z__, s__, z__ }} }} }} }};\n}}")
+core mat3Diag;
+
+@emit("btrc__mat4_diag__{Mat4<T>}__({s})",
+	helpers = "static inline {Mat4<T>} btrc__mat4_diag__{Mat4<T>}__({T} s__) {{\n\t{T} z__ = ({T})0;\n\treturn ({Mat4<T>}){{ {{ {{ {{ s__, z__, z__, z__ }} }}, {{ {{ z__, s__, z__, z__ }} }}, {{ {{ z__, z__, s__, z__ }} }}, {{ {{ z__, z__, z__, s__ }} }} }} }};\n}}")
+core mat4Diag;
+
+@emit("{vector}.lane[{i0}]")
+core lane1;
+
+@emit("btrc__swiz2__{V}__({vector}, {i0}, {i1})",
+	helpers = "static inline {Vec2<T>} btrc__swiz2__{V}__({V} v__, int i0__, int i1__) {{\n\treturn ({Vec2<T>}){{ {{ v__.lane[i0__], v__.lane[i1__] }} }};\n}}")
+core lane2;
+
+@emit("btrc__swiz3__{V}__({vector}, {i0}, {i1}, {i2})",
+	helpers = "static inline {Vec3<T>} btrc__swiz3__{V}__({V} v__, int i0__, int i1__, int i2__) {{\n\treturn ({Vec3<T>}){{ {{ v__.lane[i0__], v__.lane[i1__], v__.lane[i2__], ({T})0 }} }};\n}}")
+core lane3;
+
+@emit("btrc__swiz4__{V}__({vector}, {i0}, {i1}, {i2}, {i3})",
+	helpers = "static inline {Vec4<T>} btrc__swiz4__{V}__({V} v__, int i0__, int i1__, int i2__, int i3__) {{\n\treturn ({Vec4<T>}){{ {{ v__.lane[i0__], v__.lane[i1__], v__.lane[i2__], v__.lane[i3__] }} }};\n}}")
+core lane4;
+
+// Vector arithmetic (exact f16/bf16, UB-free unsigned-wrapped integer math, native f32/f64).
+
+@when(T, f16)
+@emit("btrc__add2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__add2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) + {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) + {helper.f16ToF32}(b__.lane[1])) }} }};\n}}")
+core vec2Add;
+@when(T, bf16)
+@emit("btrc__add2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__add2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) + {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) + {helper.bf16ToF32}(b__.lane[1])) }} }};\n}}")
+core vec2Add;
+@when(T, integer)
+@emit("btrc__add2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__add2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ ({T})(({T.math})a__.lane[0] + ({T.math})b__.lane[0]), ({T})(({T.math})a__.lane[1] + ({T.math})b__.lane[1]) }} }};\n}}")
+core vec2Add;
+@emit("btrc__add2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__add2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ a__.lane[0] + b__.lane[0], a__.lane[1] + b__.lane[1] }} }};\n}}")
+core vec2Add;
+
+@when(T, f16)
+@emit("btrc__add3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__add3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) + {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) + {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) + {helper.f16ToF32}(b__.lane[2])), 0 }} }};\n}}")
+core vec3Add;
+@when(T, bf16)
+@emit("btrc__add3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__add3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) + {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) + {helper.bf16ToF32}(b__.lane[1])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[2]) + {helper.bf16ToF32}(b__.lane[2])), 0 }} }};\n}}")
+core vec3Add;
+@when(T, integer)
+@emit("btrc__add3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__add3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ ({T})(({T.math})a__.lane[0] + ({T.math})b__.lane[0]), ({T})(({T.math})a__.lane[1] + ({T.math})b__.lane[1]), ({T})(({T.math})a__.lane[2] + ({T.math})b__.lane[2]), ({T})0 }} }};\n}}")
+core vec3Add;
+@emit("btrc__add3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__add3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] + b__.lane[0], a__.lane[1] + b__.lane[1], a__.lane[2] + b__.lane[2], ({T})0 }} }};\n}}")
+core vec3Add;
+
+@when(T, f16)
+@emit("btrc__add4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__add4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) + {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) + {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) + {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) + {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
+core vec4Add;
+@when(T, bf16)
+@emit("btrc__add4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__add4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) + {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) + {helper.bf16ToF32}(b__.lane[1])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[2]) + {helper.bf16ToF32}(b__.lane[2])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[3]) + {helper.bf16ToF32}(b__.lane[3])) }} }};\n}}")
+core vec4Add;
+@when(T, integer)
+@emit("btrc__add4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__add4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ ({T})(({T.math})a__.lane[0] + ({T.math})b__.lane[0]), ({T})(({T.math})a__.lane[1] + ({T.math})b__.lane[1]), ({T})(({T.math})a__.lane[2] + ({T.math})b__.lane[2]), ({T})(({T.math})a__.lane[3] + ({T.math})b__.lane[3]) }} }};\n}}")
+core vec4Add;
+@emit("btrc__add4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__add4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ a__.lane[0] + b__.lane[0], a__.lane[1] + b__.lane[1], a__.lane[2] + b__.lane[2], a__.lane[3] + b__.lane[3] }} }};\n}}")
+core vec4Add;
+
+@when(T, f16)
+@emit("btrc__sub2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__sub2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) - {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) - {helper.f16ToF32}(b__.lane[1])) }} }};\n}}")
+core vec2Sub;
+@when(T, bf16)
+@emit("btrc__sub2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__sub2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) - {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) - {helper.bf16ToF32}(b__.lane[1])) }} }};\n}}")
+core vec2Sub;
+@when(T, integer)
+@emit("btrc__sub2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__sub2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ ({T})(({T.math})a__.lane[0] - ({T.math})b__.lane[0]), ({T})(({T.math})a__.lane[1] - ({T.math})b__.lane[1]) }} }};\n}}")
+core vec2Sub;
+@emit("btrc__sub2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__sub2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ a__.lane[0] - b__.lane[0], a__.lane[1] - b__.lane[1] }} }};\n}}")
+core vec2Sub;
+
+@when(T, f16)
+@emit("btrc__sub3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__sub3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) - {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) - {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) - {helper.f16ToF32}(b__.lane[2])), 0 }} }};\n}}")
+core vec3Sub;
+@when(T, bf16)
+@emit("btrc__sub3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__sub3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) - {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) - {helper.bf16ToF32}(b__.lane[1])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[2]) - {helper.bf16ToF32}(b__.lane[2])), 0 }} }};\n}}")
+core vec3Sub;
+@when(T, integer)
+@emit("btrc__sub3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__sub3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ ({T})(({T.math})a__.lane[0] - ({T.math})b__.lane[0]), ({T})(({T.math})a__.lane[1] - ({T.math})b__.lane[1]), ({T})(({T.math})a__.lane[2] - ({T.math})b__.lane[2]), ({T})0 }} }};\n}}")
+core vec3Sub;
+@emit("btrc__sub3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__sub3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] - b__.lane[0], a__.lane[1] - b__.lane[1], a__.lane[2] - b__.lane[2], ({T})0 }} }};\n}}")
+core vec3Sub;
+
+@when(T, f16)
+@emit("btrc__sub4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__sub4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) - {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) - {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) - {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) - {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
+core vec4Sub;
+@when(T, bf16)
+@emit("btrc__sub4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__sub4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) - {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) - {helper.bf16ToF32}(b__.lane[1])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[2]) - {helper.bf16ToF32}(b__.lane[2])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[3]) - {helper.bf16ToF32}(b__.lane[3])) }} }};\n}}")
+core vec4Sub;
+@when(T, integer)
+@emit("btrc__sub4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__sub4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ ({T})(({T.math})a__.lane[0] - ({T.math})b__.lane[0]), ({T})(({T.math})a__.lane[1] - ({T.math})b__.lane[1]), ({T})(({T.math})a__.lane[2] - ({T.math})b__.lane[2]), ({T})(({T.math})a__.lane[3] - ({T.math})b__.lane[3]) }} }};\n}}")
+core vec4Sub;
+@emit("btrc__sub4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__sub4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ a__.lane[0] - b__.lane[0], a__.lane[1] - b__.lane[1], a__.lane[2] - b__.lane[2], a__.lane[3] - b__.lane[3] }} }};\n}}")
+core vec4Sub;
+
+@when(T, f16)
+@emit("btrc__mul2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__mul2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) * {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) * {helper.f16ToF32}(b__.lane[1])) }} }};\n}}")
+core vec2Mul;
+@when(T, bf16)
+@emit("btrc__mul2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__mul2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) * {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) * {helper.bf16ToF32}(b__.lane[1])) }} }};\n}}")
+core vec2Mul;
+@when(T, integer)
+@emit("btrc__mul2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__mul2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ ({T})(({T.math})a__.lane[0] * ({T.math})b__.lane[0]), ({T})(({T.math})a__.lane[1] * ({T.math})b__.lane[1]) }} }};\n}}")
+core vec2Mul;
+@emit("btrc__mul2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__mul2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ a__.lane[0] * b__.lane[0], a__.lane[1] * b__.lane[1] }} }};\n}}")
+core vec2Mul;
+
+@when(T, f16)
+@emit("btrc__mul3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__mul3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) * {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) * {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) * {helper.f16ToF32}(b__.lane[2])), 0 }} }};\n}}")
+core vec3Mul;
+@when(T, bf16)
+@emit("btrc__mul3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__mul3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) * {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) * {helper.bf16ToF32}(b__.lane[1])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[2]) * {helper.bf16ToF32}(b__.lane[2])), 0 }} }};\n}}")
+core vec3Mul;
+@when(T, integer)
+@emit("btrc__mul3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__mul3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ ({T})(({T.math})a__.lane[0] * ({T.math})b__.lane[0]), ({T})(({T.math})a__.lane[1] * ({T.math})b__.lane[1]), ({T})(({T.math})a__.lane[2] * ({T.math})b__.lane[2]), ({T})0 }} }};\n}}")
+core vec3Mul;
+@emit("btrc__mul3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__mul3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] * b__.lane[0], a__.lane[1] * b__.lane[1], a__.lane[2] * b__.lane[2], ({T})0 }} }};\n}}")
+core vec3Mul;
+
+@when(T, f16)
+@emit("btrc__mul4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__mul4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) * {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) * {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) * {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) * {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
+core vec4Mul;
+@when(T, bf16)
+@emit("btrc__mul4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__mul4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) * {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) * {helper.bf16ToF32}(b__.lane[1])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[2]) * {helper.bf16ToF32}(b__.lane[2])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[3]) * {helper.bf16ToF32}(b__.lane[3])) }} }};\n}}")
+core vec4Mul;
+@when(T, integer)
+@emit("btrc__mul4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__mul4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ ({T})(({T.math})a__.lane[0] * ({T.math})b__.lane[0]), ({T})(({T.math})a__.lane[1] * ({T.math})b__.lane[1]), ({T})(({T.math})a__.lane[2] * ({T.math})b__.lane[2]), ({T})(({T.math})a__.lane[3] * ({T.math})b__.lane[3]) }} }};\n}}")
+core vec4Mul;
+@emit("btrc__mul4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__mul4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ a__.lane[0] * b__.lane[0], a__.lane[1] * b__.lane[1], a__.lane[2] * b__.lane[2], a__.lane[3] * b__.lane[3] }} }};\n}}")
+core vec4Mul;
+
+@when(T, f16)
+@emit("btrc__div2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__div2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) / {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) / {helper.f16ToF32}(b__.lane[1])) }} }};\n}}")
+core vec2Div;
+@when(T, bf16)
+@emit("btrc__div2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__div2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) / {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) / {helper.bf16ToF32}(b__.lane[1])) }} }};\n}}")
+core vec2Div;
+@emit("btrc__div2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {Vec2<T>} btrc__div2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn ({Vec2<T>}){{ {{ a__.lane[0] / b__.lane[0], a__.lane[1] / b__.lane[1] }} }};\n}}")
+core vec2Div;
+
+@when(T, f16)
+@emit("btrc__div3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__div3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) / {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) / {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) / {helper.f16ToF32}(b__.lane[2])), 0 }} }};\n}}")
+core vec3Div;
+@when(T, bf16)
+@emit("btrc__div3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__div3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) / {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) / {helper.bf16ToF32}(b__.lane[1])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[2]) / {helper.bf16ToF32}(b__.lane[2])), 0 }} }};\n}}")
+core vec3Div;
+@emit("btrc__div3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__div3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[0] / b__.lane[0], a__.lane[1] / b__.lane[1], a__.lane[2] / b__.lane[2], ({T})0 }} }};\n}}")
+core vec3Div;
+
+@when(T, f16)
+@emit("btrc__div4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__div4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) / {helper.f16ToF32}(b__.lane[0])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[1]) / {helper.f16ToF32}(b__.lane[1])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[2]) / {helper.f16ToF32}(b__.lane[2])), {helper.f32ToF16}({helper.f16ToF32}(a__.lane[3]) / {helper.f16ToF32}(b__.lane[3])) }} }};\n}}")
+core vec4Div;
+@when(T, bf16)
+@emit("btrc__div4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__div4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) / {helper.bf16ToF32}(b__.lane[0])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[1]) / {helper.bf16ToF32}(b__.lane[1])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[2]) / {helper.bf16ToF32}(b__.lane[2])), {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[3]) / {helper.bf16ToF32}(b__.lane[3])) }} }};\n}}")
+core vec4Div;
+@emit("btrc__div4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__div4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn ({Vec4<T>}){{ {{ a__.lane[0] / b__.lane[0], a__.lane[1] / b__.lane[1], a__.lane[2] / b__.lane[2], a__.lane[3] / b__.lane[3] }} }};\n}}")
+core vec4Div;
+
+@when(T, f16)
+@emit("btrc__neg2__{Vec2<T>}__({a})",
+	helpers = "static inline {Vec2<T>} btrc__neg2__{Vec2<T>}__({Vec2<T>} a__) {{\n\treturn ({Vec2<T>}){{ {{ {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[0])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[1])) }} }};\n}}")
+core vec2Neg;
+@when(T, bf16)
+@emit("btrc__neg2__{Vec2<T>}__({a})",
+	helpers = "static inline {Vec2<T>} btrc__neg2__{Vec2<T>}__({Vec2<T>} a__) {{\n\treturn ({Vec2<T>}){{ {{ {helper.f32ToBf16}(-{helper.bf16ToF32}(a__.lane[0])), {helper.f32ToBf16}(-{helper.bf16ToF32}(a__.lane[1])) }} }};\n}}")
+core vec2Neg;
+@emit("btrc__neg2__{Vec2<T>}__({a})",
+	helpers = "static inline {Vec2<T>} btrc__neg2__{Vec2<T>}__({Vec2<T>} a__) {{\n\treturn ({Vec2<T>}){{ {{ -a__.lane[0], -a__.lane[1] }} }};\n}}")
+core vec2Neg;
+
+@when(T, f16)
+@emit("btrc__neg3__{Vec3<T>}__({a})",
+	helpers = "static inline {Vec3<T>} btrc__neg3__{Vec3<T>}__({Vec3<T>} a__) {{\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[0])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[1])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[2])), 0 }} }};\n}}")
+core vec3Neg;
+@when(T, bf16)
+@emit("btrc__neg3__{Vec3<T>}__({a})",
+	helpers = "static inline {Vec3<T>} btrc__neg3__{Vec3<T>}__({Vec3<T>} a__) {{\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToBf16}(-{helper.bf16ToF32}(a__.lane[0])), {helper.f32ToBf16}(-{helper.bf16ToF32}(a__.lane[1])), {helper.f32ToBf16}(-{helper.bf16ToF32}(a__.lane[2])), 0 }} }};\n}}")
+core vec3Neg;
+@emit("btrc__neg3__{Vec3<T>}__({a})",
+	helpers = "static inline {Vec3<T>} btrc__neg3__{Vec3<T>}__({Vec3<T>} a__) {{\n\treturn ({Vec3<T>}){{ {{ -a__.lane[0], -a__.lane[1], -a__.lane[2], ({T})0 }} }};\n}}")
+core vec3Neg;
+
+@when(T, f16)
+@emit("btrc__neg4__{Vec4<T>}__({a})",
+	helpers = "static inline {Vec4<T>} btrc__neg4__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[0])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[1])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[2])), {helper.f32ToF16}(-{helper.f16ToF32}(a__.lane[3])) }} }};\n}}")
+core vec4Neg;
+@when(T, bf16)
+@emit("btrc__neg4__{Vec4<T>}__({a})",
+	helpers = "static inline {Vec4<T>} btrc__neg4__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ {{ {helper.f32ToBf16}(-{helper.bf16ToF32}(a__.lane[0])), {helper.f32ToBf16}(-{helper.bf16ToF32}(a__.lane[1])), {helper.f32ToBf16}(-{helper.bf16ToF32}(a__.lane[2])), {helper.f32ToBf16}(-{helper.bf16ToF32}(a__.lane[3])) }} }};\n}}")
+core vec4Neg;
+@emit("btrc__neg4__{Vec4<T>}__({a})",
+	helpers = "static inline {Vec4<T>} btrc__neg4__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ {{ -a__.lane[0], -a__.lane[1], -a__.lane[2], -a__.lane[3] }} }};\n}}")
+core vec4Neg;
+
+@emit("btrc__neg2i__{Vec2<T>}__({a})",
+	helpers = "static inline {Vec2<T>} btrc__neg2i__{Vec2<T>}__({Vec2<T>} a__) {{\n\treturn ({Vec2<T>}){{ {{ ({T})(({T.math})0 - ({T.math})a__.lane[0]), ({T})(({T.math})0 - ({T.math})a__.lane[1]) }} }};\n}}")
+core vec2NegInt;
+@emit("btrc__neg3i__{Vec3<T>}__({a})",
+	helpers = "static inline {Vec3<T>} btrc__neg3i__{Vec3<T>}__({Vec3<T>} a__) {{\n\treturn ({Vec3<T>}){{ {{ ({T})(({T.math})0 - ({T.math})a__.lane[0]), ({T})(({T.math})0 - ({T.math})a__.lane[1]), ({T})(({T.math})0 - ({T.math})a__.lane[2]), ({T})0 }} }};\n}}")
+core vec3NegInt;
+@emit("btrc__neg4i__{Vec4<T>}__({a})",
+	helpers = "static inline {Vec4<T>} btrc__neg4i__{Vec4<T>}__({Vec4<T>} a__) {{\n\treturn ({Vec4<T>}){{ {{ ({T})(({T.math})0 - ({T.math})a__.lane[0]), ({T})(({T.math})0 - ({T.math})a__.lane[1]), ({T})(({T.math})0 - ({T.math})a__.lane[2]), ({T})(({T.math})0 - ({T.math})a__.lane[3]) }} }};\n}}")
+core vec4NegInt;
+
+// Vector and matrix equality.
+
+@when(T, f16)
+@emit("btrc__eq2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn {helper.f16ToF32}(a__.lane[0]) == {helper.f16ToF32}(b__.lane[0]) && {helper.f16ToF32}(a__.lane[1]) == {helper.f16ToF32}(b__.lane[1]);\n}}")
+@include("stdbool.h")
+core vec2Eq;
+@when(T, bf16)
+@emit("btrc__eq2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn {helper.bf16ToF32}(a__.lane[0]) == {helper.bf16ToF32}(b__.lane[0]) && {helper.bf16ToF32}(a__.lane[1]) == {helper.bf16ToF32}(b__.lane[1]);\n}}")
+@include("stdbool.h")
+core vec2Eq;
+@emit("btrc__eq2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1];\n}}")
+@include("stdbool.h")
+core vec2Eq;
+
+@when(T, f16)
+@emit("btrc__eq3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn {helper.f16ToF32}(a__.lane[0]) == {helper.f16ToF32}(b__.lane[0]) && {helper.f16ToF32}(a__.lane[1]) == {helper.f16ToF32}(b__.lane[1]) && {helper.f16ToF32}(a__.lane[2]) == {helper.f16ToF32}(b__.lane[2]);\n}}")
+@include("stdbool.h")
+core vec3Eq;
+@when(T, bf16)
+@emit("btrc__eq3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn {helper.bf16ToF32}(a__.lane[0]) == {helper.bf16ToF32}(b__.lane[0]) && {helper.bf16ToF32}(a__.lane[1]) == {helper.bf16ToF32}(b__.lane[1]) && {helper.bf16ToF32}(a__.lane[2]) == {helper.bf16ToF32}(b__.lane[2]);\n}}")
+@include("stdbool.h")
+core vec3Eq;
+@emit("btrc__eq3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2];\n}}")
+@include("stdbool.h")
+core vec3Eq;
+
+@when(T, f16)
+@emit("btrc__eq4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn {helper.f16ToF32}(a__.lane[0]) == {helper.f16ToF32}(b__.lane[0]) && {helper.f16ToF32}(a__.lane[1]) == {helper.f16ToF32}(b__.lane[1]) && {helper.f16ToF32}(a__.lane[2]) == {helper.f16ToF32}(b__.lane[2]) && {helper.f16ToF32}(a__.lane[3]) == {helper.f16ToF32}(b__.lane[3]);\n}}")
+@include("stdbool.h")
+core vec4Eq;
+@when(T, bf16)
+@emit("btrc__eq4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn {helper.bf16ToF32}(a__.lane[0]) == {helper.bf16ToF32}(b__.lane[0]) && {helper.bf16ToF32}(a__.lane[1]) == {helper.bf16ToF32}(b__.lane[1]) && {helper.bf16ToF32}(a__.lane[2]) == {helper.bf16ToF32}(b__.lane[2]) && {helper.bf16ToF32}(a__.lane[3]) == {helper.bf16ToF32}(b__.lane[3]);\n}}")
+@include("stdbool.h")
+core vec4Eq;
+@emit("btrc__eq4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn a__.lane[0] == b__.lane[0] && a__.lane[1] == b__.lane[1] && a__.lane[2] == b__.lane[2] && a__.lane[3] == b__.lane[3];\n}}")
+@include("stdbool.h")
+core vec4Eq;
+
+@when(T, f16)
+@emit("btrc__eq_m3__{Mat3<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq_m3__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 3; r__ = r__ + 1) {{\n\t\t\tif ({helper.f16ToF32}(a__.col[c__].lane[r__]) != {helper.f16ToF32}(b__.col[c__].lane[r__])) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
+@include("stdbool.h")
+core mat3Eq;
+@when(T, bf16)
+@emit("btrc__eq_m3__{Mat3<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq_m3__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 3; r__ = r__ + 1) {{\n\t\t\tif ({helper.bf16ToF32}(a__.col[c__].lane[r__]) != {helper.bf16ToF32}(b__.col[c__].lane[r__])) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
+@include("stdbool.h")
+core mat3Eq;
+@emit("btrc__eq_m3__{Mat3<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq_m3__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 3; r__ = r__ + 1) {{\n\t\t\tif (a__.col[c__].lane[r__] != b__.col[c__].lane[r__]) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
+@include("stdbool.h")
+core mat3Eq;
+
+@when(T, f16)
+@emit("btrc__eq_m4__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq_m4__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 4; r__ = r__ + 1) {{\n\t\t\tif ({helper.f16ToF32}(a__.col[c__].lane[r__]) != {helper.f16ToF32}(b__.col[c__].lane[r__])) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
+@include("stdbool.h")
+core mat4Eq;
+@when(T, bf16)
+@emit("btrc__eq_m4__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq_m4__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 4; r__ = r__ + 1) {{\n\t\t\tif ({helper.bf16ToF32}(a__.col[c__].lane[r__]) != {helper.bf16ToF32}(b__.col[c__].lane[r__])) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
+@include("stdbool.h")
+core mat4Eq;
+@emit("btrc__eq_m4__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline bool btrc__eq_m4__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 4; r__ = r__ + 1) {{\n\t\t\tif (a__.col[c__].lane[r__] != b__.col[c__].lane[r__]) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
+@include("stdbool.h")
+core mat4Eq;
+
+// Dot, cross, sqrt, matrix multiply, transpose, and column indexing.
+
+@when(T, f16)
+@emit("btrc__dot2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline uint16_t btrc__dot2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) * {helper.f16ToF32}(b__.lane[0]) + {helper.f16ToF32}(a__.lane[1]) * {helper.f16ToF32}(b__.lane[1]));\n}}")
+core dot2;
+@when(T, bf16)
+@emit("btrc__dot2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline uint16_t btrc__dot2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) * {helper.bf16ToF32}(b__.lane[0]) + {helper.bf16ToF32}(a__.lane[1]) * {helper.bf16ToF32}(b__.lane[1]));\n}}")
+core dot2;
+@emit("btrc__dot2__{Vec2<T>}__({a}, {b})",
+	helpers = "static inline {T} btrc__dot2__{Vec2<T>}__({Vec2<T>} a__, {Vec2<T>} b__) {{\n\treturn a__.lane[0] * b__.lane[0] + a__.lane[1] * b__.lane[1];\n}}")
+core dot2;
+
+@when(T, f16)
+@emit("btrc__dot3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline uint16_t btrc__dot3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) * {helper.f16ToF32}(b__.lane[0]) + {helper.f16ToF32}(a__.lane[1]) * {helper.f16ToF32}(b__.lane[1]) + {helper.f16ToF32}(a__.lane[2]) * {helper.f16ToF32}(b__.lane[2]));\n}}")
+core dot3;
+@when(T, bf16)
+@emit("btrc__dot3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline uint16_t btrc__dot3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) * {helper.bf16ToF32}(b__.lane[0]) + {helper.bf16ToF32}(a__.lane[1]) * {helper.bf16ToF32}(b__.lane[1]) + {helper.bf16ToF32}(a__.lane[2]) * {helper.bf16ToF32}(b__.lane[2]));\n}}")
+core dot3;
+@emit("btrc__dot3__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {T} btrc__dot3__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn a__.lane[0] * b__.lane[0] + a__.lane[1] * b__.lane[1] + a__.lane[2] * b__.lane[2];\n}}")
+core dot3;
+
+@when(T, f16)
+@emit("btrc__dot4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline uint16_t btrc__dot4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn {helper.f32ToF16}({helper.f16ToF32}(a__.lane[0]) * {helper.f16ToF32}(b__.lane[0]) + {helper.f16ToF32}(a__.lane[1]) * {helper.f16ToF32}(b__.lane[1]) + {helper.f16ToF32}(a__.lane[2]) * {helper.f16ToF32}(b__.lane[2]) + {helper.f16ToF32}(a__.lane[3]) * {helper.f16ToF32}(b__.lane[3]));\n}}")
+core dot4;
+@when(T, bf16)
+@emit("btrc__dot4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline uint16_t btrc__dot4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn {helper.f32ToBf16}({helper.bf16ToF32}(a__.lane[0]) * {helper.bf16ToF32}(b__.lane[0]) + {helper.bf16ToF32}(a__.lane[1]) * {helper.bf16ToF32}(b__.lane[1]) + {helper.bf16ToF32}(a__.lane[2]) * {helper.bf16ToF32}(b__.lane[2]) + {helper.bf16ToF32}(a__.lane[3]) * {helper.bf16ToF32}(b__.lane[3]));\n}}")
+core dot4;
+@emit("btrc__dot4__{Vec4<T>}__({a}, {b})",
+	helpers = "static inline {T} btrc__dot4__{Vec4<T>}__({Vec4<T>} a__, {Vec4<T>} b__) {{\n\treturn a__.lane[0] * b__.lane[0] + a__.lane[1] * b__.lane[1] + a__.lane[2] * b__.lane[2] + a__.lane[3] * b__.lane[3];\n}}")
+core dot4;
+
+@when(T, f16)
+@emit("btrc__cross__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__cross__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\tfloat ax__ = {helper.f16ToF32}(a__.lane[0]), ay__ = {helper.f16ToF32}(a__.lane[1]), az__ = {helper.f16ToF32}(a__.lane[2]);\n\tfloat bx__ = {helper.f16ToF32}(b__.lane[0]), by__ = {helper.f16ToF32}(b__.lane[1]), bz__ = {helper.f16ToF32}(b__.lane[2]);\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToF16}(ay__ * bz__ - az__ * by__), {helper.f32ToF16}(az__ * bx__ - ax__ * bz__), {helper.f32ToF16}(ax__ * by__ - ay__ * bx__), 0 }} }};\n}}")
+core cross3;
+@when(T, bf16)
+@emit("btrc__cross__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__cross__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\tfloat ax__ = {helper.bf16ToF32}(a__.lane[0]), ay__ = {helper.bf16ToF32}(a__.lane[1]), az__ = {helper.bf16ToF32}(a__.lane[2]);\n\tfloat bx__ = {helper.bf16ToF32}(b__.lane[0]), by__ = {helper.bf16ToF32}(b__.lane[1]), bz__ = {helper.bf16ToF32}(b__.lane[2]);\n\treturn ({Vec3<T>}){{ {{ {helper.f32ToBf16}(ay__ * bz__ - az__ * by__), {helper.f32ToBf16}(az__ * bx__ - ax__ * bz__), {helper.f32ToBf16}(ax__ * by__ - ay__ * bx__), 0 }} }};\n}}")
+core cross3;
+@emit("btrc__cross__{Vec3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__cross__{Vec3<T>}__({Vec3<T>} a__, {Vec3<T>} b__) {{\n\treturn ({Vec3<T>}){{ {{ a__.lane[1] * b__.lane[2] - a__.lane[2] * b__.lane[1], a__.lane[2] * b__.lane[0] - a__.lane[0] * b__.lane[2], a__.lane[0] * b__.lane[1] - a__.lane[1] * b__.lane[0], ({T})0 }} }};\n}}")
+core cross3;
+
+@when(T, f16) @emit("{helper.f32ToF16}({helper.sqrtF32}({helper.f16ToF32}({x})))")
+core sqrtScalar;
+@when(T, bf16) @emit("{helper.f32ToBf16}({helper.sqrtF32}({helper.bf16ToF32}({x})))")
+core sqrtScalar;
+@when(T, f32) @emit("{helper.sqrtF32}({x})")
+core sqrtScalar;
+@emit("{helper.sqrtF64}({x})")
+core sqrtScalar;
+
+@when(T, f16)
+@emit("btrc__m3v__{Mat3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__m3v__{Mat3<T>}__({Mat3<T>} m__, {Vec3<T>} v__) {{\n\t{Vec3<T>} r__ = {{ {{ 0, 0, 0, 0 }} }};\n\tfloat x__ = {helper.f16ToF32}(v__.lane[0]), y__ = {helper.f16ToF32}(v__.lane[1]), z__ = {helper.f16ToF32}(v__.lane[2]);\n\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\tr__.lane[i__] = {helper.f32ToF16}({helper.f16ToF32}(m__.col[0].lane[i__]) * x__ + {helper.f16ToF32}(m__.col[1].lane[i__]) * y__ + {helper.f16ToF32}(m__.col[2].lane[i__]) * z__);\n\t}}\n\treturn r__;\n}}")
+core mat3MulVec;
+@when(T, bf16)
+@emit("btrc__m3v__{Mat3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__m3v__{Mat3<T>}__({Mat3<T>} m__, {Vec3<T>} v__) {{\n\t{Vec3<T>} r__ = {{ {{ 0, 0, 0, 0 }} }};\n\tfloat x__ = {helper.bf16ToF32}(v__.lane[0]), y__ = {helper.bf16ToF32}(v__.lane[1]), z__ = {helper.bf16ToF32}(v__.lane[2]);\n\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\tr__.lane[i__] = {helper.f32ToBf16}({helper.bf16ToF32}(m__.col[0].lane[i__]) * x__ + {helper.bf16ToF32}(m__.col[1].lane[i__]) * y__ + {helper.bf16ToF32}(m__.col[2].lane[i__]) * z__);\n\t}}\n\treturn r__;\n}}")
+core mat3MulVec;
+@emit("btrc__m3v__{Mat3<T>}__({a}, {b})",
+	helpers = "static inline {Vec3<T>} btrc__m3v__{Mat3<T>}__({Mat3<T>} m__, {Vec3<T>} v__) {{\n\t{Vec3<T>} r__ = {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }};\n\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\tr__.lane[i__] = m__.col[0].lane[i__] * v__.lane[0] + m__.col[1].lane[i__] * v__.lane[1] + m__.col[2].lane[i__] * v__.lane[2];\n\t}}\n\treturn r__;\n}}")
+core mat3MulVec;
+
+@when(T, f16)
+@emit("btrc__m4v__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__m4v__{Mat4<T>}__({Mat4<T>} m__, {Vec4<T>} v__) {{\n\t{Vec4<T>} r__ = {{ {{ 0, 0, 0, 0 }} }};\n\tfloat x__ = {helper.f16ToF32}(v__.lane[0]), y__ = {helper.f16ToF32}(v__.lane[1]), z__ = {helper.f16ToF32}(v__.lane[2]), w__ = {helper.f16ToF32}(v__.lane[3]);\n\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\tr__.lane[i__] = {helper.f32ToF16}({helper.f16ToF32}(m__.col[0].lane[i__]) * x__ + {helper.f16ToF32}(m__.col[1].lane[i__]) * y__ + {helper.f16ToF32}(m__.col[2].lane[i__]) * z__ + {helper.f16ToF32}(m__.col[3].lane[i__]) * w__);\n\t}}\n\treturn r__;\n}}")
+core mat4MulVec;
+@when(T, bf16)
+@emit("btrc__m4v__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__m4v__{Mat4<T>}__({Mat4<T>} m__, {Vec4<T>} v__) {{\n\t{Vec4<T>} r__ = {{ {{ 0, 0, 0, 0 }} }};\n\tfloat x__ = {helper.bf16ToF32}(v__.lane[0]), y__ = {helper.bf16ToF32}(v__.lane[1]), z__ = {helper.bf16ToF32}(v__.lane[2]), w__ = {helper.bf16ToF32}(v__.lane[3]);\n\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\tr__.lane[i__] = {helper.f32ToBf16}({helper.bf16ToF32}(m__.col[0].lane[i__]) * x__ + {helper.bf16ToF32}(m__.col[1].lane[i__]) * y__ + {helper.bf16ToF32}(m__.col[2].lane[i__]) * z__ + {helper.bf16ToF32}(m__.col[3].lane[i__]) * w__);\n\t}}\n\treturn r__;\n}}")
+core mat4MulVec;
+@emit("btrc__m4v__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline {Vec4<T>} btrc__m4v__{Mat4<T>}__({Mat4<T>} m__, {Vec4<T>} v__) {{\n\t{Vec4<T>} r__ = {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }};\n\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\tr__.lane[i__] = m__.col[0].lane[i__] * v__.lane[0] + m__.col[1].lane[i__] * v__.lane[1] + m__.col[2].lane[i__] * v__.lane[2] + m__.col[3].lane[i__] * v__.lane[3];\n\t}}\n\treturn r__;\n}}")
+core mat4MulVec;
+
+@when(T, f16)
+@emit("btrc__m3m__{Mat3<T>}__({a}, {b})",
+	helpers = "static inline {Mat3<T>} btrc__m3m__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\t{Mat3<T>} r__ = {{ {{ {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = {helper.f32ToF16}({helper.f16ToF32}(a__.col[0].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[0]) + {helper.f16ToF32}(a__.col[1].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[1]) + {helper.f16ToF32}(a__.col[2].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[2]));\n\t\t}}\n\t}}\n\treturn r__;\n}}")
+core mat3MulMat;
+@when(T, bf16)
+@emit("btrc__m3m__{Mat3<T>}__({a}, {b})",
+	helpers = "static inline {Mat3<T>} btrc__m3m__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\t{Mat3<T>} r__ = {{ {{ {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = {helper.f32ToBf16}({helper.bf16ToF32}(a__.col[0].lane[i__]) * {helper.bf16ToF32}(b__.col[c__].lane[0]) + {helper.bf16ToF32}(a__.col[1].lane[i__]) * {helper.bf16ToF32}(b__.col[c__].lane[1]) + {helper.bf16ToF32}(a__.col[2].lane[i__]) * {helper.bf16ToF32}(b__.col[c__].lane[2]));\n\t\t}}\n\t}}\n\treturn r__;\n}}")
+core mat3MulMat;
+@emit("btrc__m3m__{Mat3<T>}__({a}, {b})",
+	helpers = "static inline {Mat3<T>} btrc__m3m__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\t{Mat3<T>} r__ = {{ {{ {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = a__.col[0].lane[i__] * b__.col[c__].lane[0] + a__.col[1].lane[i__] * b__.col[c__].lane[1] + a__.col[2].lane[i__] * b__.col[c__].lane[2];\n\t\t}}\n\t}}\n\treturn r__;\n}}")
+core mat3MulMat;
+
+@when(T, f16)
+@emit("btrc__m4m__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline {Mat4<T>} btrc__m4m__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\t{Mat4<T>} r__ = {{ {{ {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = {helper.f32ToF16}({helper.f16ToF32}(a__.col[0].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[0]) + {helper.f16ToF32}(a__.col[1].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[1]) + {helper.f16ToF32}(a__.col[2].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[2]) + {helper.f16ToF32}(a__.col[3].lane[i__]) * {helper.f16ToF32}(b__.col[c__].lane[3]));\n\t\t}}\n\t}}\n\treturn r__;\n}}")
+core mat4MulMat;
+@when(T, bf16)
+@emit("btrc__m4m__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline {Mat4<T>} btrc__m4m__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\t{Mat4<T>} r__ = {{ {{ {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }}, {{ {{ 0, 0, 0, 0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = {helper.f32ToBf16}({helper.bf16ToF32}(a__.col[0].lane[i__]) * {helper.bf16ToF32}(b__.col[c__].lane[0]) + {helper.bf16ToF32}(a__.col[1].lane[i__]) * {helper.bf16ToF32}(b__.col[c__].lane[1]) + {helper.bf16ToF32}(a__.col[2].lane[i__]) * {helper.bf16ToF32}(b__.col[c__].lane[2]) + {helper.bf16ToF32}(a__.col[3].lane[i__]) * {helper.bf16ToF32}(b__.col[c__].lane[3]));\n\t\t}}\n\t}}\n\treturn r__;\n}}")
+core mat4MulMat;
+@emit("btrc__m4m__{Mat4<T>}__({a}, {b})",
+	helpers = "static inline {Mat4<T>} btrc__m4m__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\t{Mat4<T>} r__ = {{ {{ {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = a__.col[0].lane[i__] * b__.col[c__].lane[0] + a__.col[1].lane[i__] * b__.col[c__].lane[1] + a__.col[2].lane[i__] * b__.col[c__].lane[2] + a__.col[3].lane[i__] * b__.col[c__].lane[3];\n\t\t}}\n\t}}\n\treturn r__;\n}}")
+core mat4MulMat;
+
+@emit("btrc__tr3__{Mat3<T>}__({m})",
+	helpers = "static inline {Mat3<T>} btrc__tr3__{Mat3<T>}__({Mat3<T>} m__) {{\n\t{Mat3<T>} r__ = {{ {{ {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 3; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = m__.col[i__].lane[c__];\n\t\t}}\n\t}}\n\treturn r__;\n}}")
+core transpose3;
+
+@emit("btrc__tr4__{Mat4<T>}__({m})",
+	helpers = "static inline {Mat4<T>} btrc__tr4__{Mat4<T>}__({Mat4<T>} m__) {{\n\t{Mat4<T>} r__ = {{ {{ {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }}, {{ {{ ({T})0, ({T})0, ({T})0, ({T})0 }} }} }} }};\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int i__ = 0; i__ < 4; i__ = i__ + 1) {{\n\t\t\tr__.col[c__].lane[i__] = m__.col[i__].lane[c__];\n\t\t}}\n\t}}\n\treturn r__;\n}}")
+core transpose4;
+
+@emit("btrc__m3col__{Mat3<T>}__({m}, (int64_t){index})",
+	helpers = "static inline {Vec3<T>} btrc__m3col__{Mat3<T>}__({Mat3<T>} m__, int64_t i__) {{\n\treturn m__.col[i__];\n}}")
+@include("stdint.h")
+core mat3Col;
+
+@emit("btrc__m4col__{Mat4<T>}__({m}, (int64_t){index})",
+	helpers = "static inline {Vec4<T>} btrc__m4col__{Mat4<T>}__({Mat4<T>} m__, int64_t i__) {{\n\treturn m__.col[i__];\n}}")
+@include("stdint.h")
+core mat4Col;
+
+// Buffers, `@dsp`, and CPU fallbacks for `@gpu(...)` declarations and intrinsics.
+
+@emit("{buffer}[{index}]")
+core readBufferGet;
+
+@emit("{buffer}[{index}]")
+core rwBufferGet;
+
+@emit("", enter = "{helper.rtEnter}();", leave = "{helper.rtLeave}();")
+core dspEffect;
+
+@emit("{declaration}")
+core gpuCompute;
+@emit("{declaration}")
+core gpuVertex;
+@emit("{declaration}")
+core gpuPixel;
+
+@emit("({Vec3<u32>}){{ {{ 0U, 0U, 0U, 0U }} }}")
+core gpuGlobalId;
+@emit("({Vec3<u32>}){{ {{ 0U, 0U, 0U, 0U }} }}")
+core gpuLocalId;
+@emit("({Vec3<u32>}){{ {{ 0U, 0U, 0U, 0U }} }}")
+core gpuWorkgroupId;
+@emit("0U")
+core gpuVertexIndex;
+@emit("0U")
+core gpuInstanceIndex;
+@emit("({Vec4<f32>}){{ {{ 0.0f, 0.0f, 0.0f, 1.0f }} }}")
+core gpuPixelPosition;
+@emit("(void)0")
+core workgroupBarrier;
+@emit("(void)0")
+core discardPixel;

@@ -1,0 +1,313 @@
+//! Half-precision floats (`f16`, `bf16`), SIMD lane vectors, matrices, swizzles, `@dsp`,
+//! and `@gpu(compute, vertex, pixel)` shader entry points, buffers, and intrinsics.
+
+// 16-bit floating-point types. Widening (`i8`/`u8` -> `f16`/`bf16` -> `f32` -> `f64`) and
+// exact literal range/mantissa checks work automatically via @range and @mantissa.
+
+/// 16-bit IEEE 754 binary16 floating-point number (5-bit exponent, 11-bit significand).
+@is(value, number, floating, IEquatable, IComparable) @range(-65504.0, 65504.0) @mantissa(11)
+type f16;
+
+/// 16-bit brain floating-point number (8-bit exponent, 8-bit significand).
+@is(value, number, floating, IEquatable, IComparable) @range(-3.3895313892515355e38, 3.3895313892515355e38) @mantissa(8)
+type bf16;
+
+// Generic SIMD lane vector and column-major matrix families.
+
+/// 2-lane SIMD vector of a numeric type `T`.
+@is(value, vector, IEquatable) @components(2)
+type Vec2<T : number>;
+
+/// 3-lane SIMD vector of a numeric type `T`.
+@is(value, vector, IEquatable) @components(3)
+type Vec3<T : number>;
+
+/// 4-lane SIMD vector of a numeric type `T`.
+@is(value, vector, IEquatable) @components(4)
+type Vec4<T : number>;
+
+/// 3x3 column-major matrix of a floating-point type `T`.
+@is(value, matrix, IEquatable)
+type Mat3<T : floating>;
+
+/// 4x4 column-major matrix of a floating-point type `T`.
+@is(value, matrix, IEquatable)
+type Mat4<T : floating>;
+
+// Named lane-vector and matrix aliases (`f32x4`, `f16x4`, `i32x3`, `f32x4x4`, ...).
+
+@alias("Vec2<f32>") type f32x2;
+@alias("Vec3<f32>") type f32x3;
+@alias("Vec4<f32>") type f32x4;
+@alias("Vec2<f16>") type f16x2;
+@alias("Vec3<f16>") type f16x3;
+@alias("Vec4<f16>") type f16x4;
+@alias("Vec2<bf16>") type bf16x2;
+@alias("Vec3<bf16>") type bf16x3;
+@alias("Vec4<bf16>") type bf16x4;
+@alias("Vec2<f64>") type f64x2;
+@alias("Vec3<f64>") type f64x3;
+@alias("Vec4<f64>") type f64x4;
+@alias("Vec2<i32>") type i32x2;
+@alias("Vec3<i32>") type i32x3;
+@alias("Vec4<i32>") type i32x4;
+@alias("Vec2<u32>") type u32x2;
+@alias("Vec3<u32>") type u32x3;
+@alias("Vec4<u32>") type u32x4;
+@alias("Vec2<i16>") type i16x2;
+@alias("Vec4<i16>") type i16x4;
+@alias("Vec2<u16>") type u16x2;
+@alias("Vec4<u16>") type u16x4;
+@alias("Vec4<i8>") type i8x4;
+@alias("Vec4<u8>") type u8x4;
+@alias("Vec2<i64>") type i64x2;
+@alias("Vec4<i64>") type i64x4;
+@alias("Vec2<u64>") type u64x2;
+@alias("Vec4<u64>") type u64x4;
+@alias("Mat3<f32>") type f32x3x3;
+@alias("Mat4<f32>") type f32x4x4;
+@alias("Mat3<f64>") type f64x3x3;
+@alias("Mat4<f64>") type f64x4x4;
+@alias("Mat3<f16>") type f16x3x3;
+@alias("Mat4<f16>") type f16x4x4;
+
+// GPU storage buffer parameter types (plain value elements only).
+
+/// Read-only GPU storage buffer of plain value elements `T`.
+@is(gpuBuffer, readBuffer)
+type ReadBuffer<T : value>;
+
+/// Read-write GPU storage buffer of plain value elements `T`.
+@is(gpuBuffer, rwBuffer)
+type ReadWriteBuffer<T : value>;
+
+// Vector and matrix constructors and scalar splats.
+
+@core("splat2(s)") @contextual("splat2")
+Vec2<T> splat2<T : number>(T s);
+
+@core("splat3(s)") @contextual("splat3")
+Vec3<T> splat3<T : number>(T s);
+
+@core("splat4(s)") @contextual("splat4")
+Vec4<T> splat4<T : number>(T s);
+
+/// Constructs a 2-lane vector from 2 scalar elements.
+@core("type(values, ...)") @arity(values, 2)
+Vec2<T> vec2New<T : number>(TypeName<Vec2<T>> type, T values);
+
+/// Constructs a 3-lane vector from 3 scalar elements.
+@core("type(values, ...)") @arity(values, 3)
+Vec3<T> vec3New<T : number>(TypeName<Vec3<T>> type, T values);
+
+/// Constructs a 4-lane vector from 4 scalar elements.
+@core("type(values, ...)") @arity(values, 4)
+Vec4<T> vec4New<T : number>(TypeName<Vec4<T>> type, T values);
+
+/// Constructs a 2-lane vector by broadcasting one scalar to both lanes.
+@shorthand("type(s)")
+Vec2<T> vec2Splat<T : number>(TypeName<Vec2<T>> type, T s) {
+	splat2(s)
+}
+
+/// Constructs a 3-lane vector by broadcasting one scalar to all 3 lanes.
+@shorthand("type(s)")
+Vec3<T> vec3Splat<T : number>(TypeName<Vec3<T>> type, T s) {
+	splat3(s)
+}
+
+/// Constructs a 4-lane vector by broadcasting one scalar to all 4 lanes.
+@shorthand("type(s)")
+Vec4<T> vec4Splat<T : number>(TypeName<Vec4<T>> type, T s) {
+	splat4(s)
+}
+
+/// Constructs a column-major 3x3 matrix from 3 column vectors.
+@core("type(columns, ...)") @arity(columns, 3)
+Mat3<T> mat3New<T : floating>(TypeName<Mat3<T>> type, Vec3<T> columns);
+
+/// Constructs a column-major 4x4 matrix from 4 column vectors.
+@core("type(columns, ...)") @arity(columns, 4)
+Mat4<T> mat4New<T : floating>(TypeName<Mat4<T>> type, Vec4<T> columns);
+
+/// Constructs a diagonal 3x3 matrix with `s` along the diagonal.
+@core("type(s)")
+Mat3<T> mat3Diag<T : floating>(TypeName<Mat3<T>> type, T s);
+
+/// Constructs a diagonal 4x4 matrix with `s` along the diagonal.
+@core("type(s)")
+Mat4<T> mat4Diag<T : floating>(TypeName<Mat4<T>> type, T s);
+
+// Component access and swizzles (`.x/.y/.z/.w`, `.r/.g/.b/.a`, and 2/3/4-lane swizzles).
+
+/// Single-lane vector component access (assignable when the vector expression is assignable).
+@core("vector.lane", precedence = 15) @assignable @components("xyzw", "rgba")
+T lane1<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane, @components Number i0);
+
+/// 2-lane vector swizzle (for example `v.xy`, `v.rg`, `v.xx`).
+@core("vector.lane", precedence = 15) @components("xyzw", "rgba")
+Vec2<T> lane2<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane,
+	@components Number i0, @components Number i1);
+
+/// 3-lane vector swizzle (for example `v.xyz`, `v.rgb`, `v.zyx`).
+@core("vector.lane", precedence = 15) @components("xyzw", "rgba")
+Vec3<T> lane3<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane,
+	@components Number i0, @components Number i1, @components Number i2);
+
+/// 4-lane vector swizzle (for example `v.xyzw`, `v.bgra`, `v.xxxx`).
+@core("vector.lane", precedence = 15) @components("xyzw", "rgba")
+Vec4<T> lane4<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane,
+	@components Number i0, @components Number i1, @components Number i2, @components Number i3);
+
+// Element-wise vector arithmetic, negation, and equality (`!=` and `+=/-=/*=/=` come free).
+
+@core("a + b", precedence = 12) Vec2<T> vec2Add<T : number>(Vec2<T> a, Vec2<T> b);
+@core("a + b", precedence = 12) Vec3<T> vec3Add<T : number>(Vec3<T> a, Vec3<T> b);
+@core("a + b", precedence = 12) Vec4<T> vec4Add<T : number>(Vec4<T> a, Vec4<T> b);
+
+@core("a - b", precedence = 12) Vec2<T> vec2Sub<T : number>(Vec2<T> a, Vec2<T> b);
+@core("a - b", precedence = 12) Vec3<T> vec3Sub<T : number>(Vec3<T> a, Vec3<T> b);
+@core("a - b", precedence = 12) Vec4<T> vec4Sub<T : number>(Vec4<T> a, Vec4<T> b);
+
+@core("a * b", precedence = 13) Vec2<T> vec2Mul<T : number>(Vec2<T> a, Vec2<T> b);
+@core("a * b", precedence = 13) Vec3<T> vec3Mul<T : number>(Vec3<T> a, Vec3<T> b);
+@core("a * b", precedence = 13) Vec4<T> vec4Mul<T : number>(Vec4<T> a, Vec4<T> b);
+
+@core("a / b", precedence = 13) Vec2<T> vec2Div<T : floating>(Vec2<T> a, Vec2<T> b);
+@core("a / b", precedence = 13) Vec3<T> vec3Div<T : floating>(Vec3<T> a, Vec3<T> b);
+@core("a / b", precedence = 13) Vec4<T> vec4Div<T : floating>(Vec4<T> a, Vec4<T> b);
+
+@core("-a", precedence = 14) Vec2<T> vec2Neg<T : floating>(Vec2<T> a);
+@core("-a", precedence = 14) Vec3<T> vec3Neg<T : floating>(Vec3<T> a);
+@core("-a", precedence = 14) Vec4<T> vec4Neg<T : floating>(Vec4<T> a);
+
+@core("-a", precedence = 14) Vec2<T> vec2NegInt<T : signed>(Vec2<T> a);
+@core("-a", precedence = 14) Vec3<T> vec3NegInt<T : signed>(Vec3<T> a);
+@core("-a", precedence = 14) Vec4<T> vec4NegInt<T : signed>(Vec4<T> a);
+
+@core("a == b", precedence = 6) bool vec2Eq<T : number>(Vec2<T> a, Vec2<T> b);
+@core("a == b", precedence = 6) bool vec3Eq<T : number>(Vec3<T> a, Vec3<T> b);
+@core("a == b", precedence = 6) bool vec4Eq<T : number>(Vec4<T> a, Vec4<T> b);
+@core("a == b", precedence = 6) bool mat3Eq<T : floating>(Mat3<T> a, Mat3<T> b);
+@core("a == b", precedence = 6) bool mat4Eq<T : floating>(Mat4<T> a, Mat4<T> b);
+
+// Scalar broadcast shorthands (both `v op s` and `s op v`).
+
+@shorthand("a + b", precedence = 12) Vec2<T> vec2AddS<T : number>(Vec2<T> a, T b) { a + splat2(b) }
+@shorthand("a + b", precedence = 12) Vec2<T> vec2SAdd<T : number>(T a, Vec2<T> b) { splat2(a) + b }
+@shorthand("a - b", precedence = 12) Vec2<T> vec2SubS<T : number>(Vec2<T> a, T b) { a - splat2(b) }
+@shorthand("a - b", precedence = 12) Vec2<T> vec2SSub<T : number>(T a, Vec2<T> b) { splat2(a) - b }
+@shorthand("a * b", precedence = 13) Vec2<T> vec2MulS<T : number>(Vec2<T> a, T b) { a * splat2(b) }
+@shorthand("a * b", precedence = 13) Vec2<T> vec2SMul<T : number>(T a, Vec2<T> b) { splat2(a) * b }
+@shorthand("a / b", precedence = 13) Vec2<T> vec2DivS<T : floating>(Vec2<T> a, T b) { a / splat2(b) }
+
+@shorthand("a + b", precedence = 12) Vec3<T> vec3AddS<T : number>(Vec3<T> a, T b) { a + splat3(b) }
+@shorthand("a + b", precedence = 12) Vec3<T> vec3SAdd<T : number>(T a, Vec3<T> b) { splat3(a) + b }
+@shorthand("a - b", precedence = 12) Vec3<T> vec3SubS<T : number>(Vec3<T> a, T b) { a - splat3(b) }
+@shorthand("a - b", precedence = 12) Vec3<T> vec3SSub<T : number>(T a, Vec3<T> b) { splat3(a) - b }
+@shorthand("a * b", precedence = 13) Vec3<T> vec3MulS<T : number>(Vec3<T> a, T b) { a * splat3(b) }
+@shorthand("a * b", precedence = 13) Vec3<T> vec3SMul<T : number>(T a, Vec3<T> b) { splat3(a) * b }
+@shorthand("a / b", precedence = 13) Vec3<T> vec3DivS<T : floating>(Vec3<T> a, T b) { a / splat3(b) }
+
+@shorthand("a + b", precedence = 12) Vec4<T> vec4AddS<T : number>(Vec4<T> a, T b) { a + splat4(b) }
+@shorthand("a + b", precedence = 12) Vec4<T> vec4SAdd<T : number>(T a, Vec4<T> b) { splat4(a) + b }
+@shorthand("a - b", precedence = 12) Vec4<T> vec4SubS<T : number>(Vec4<T> a, T b) { a - splat4(b) }
+@shorthand("a - b", precedence = 12) Vec4<T> vec4SSub<T : number>(T a, Vec4<T> b) { splat4(a) - b }
+@shorthand("a * b", precedence = 13) Vec4<T> vec4MulS<T : number>(Vec4<T> a, T b) { a * splat4(b) }
+@shorthand("a * b", precedence = 13) Vec4<T> vec4SMul<T : number>(T a, Vec4<T> b) { splat4(a) * b }
+@shorthand("a / b", precedence = 13) Vec4<T> vec4DivS<T : floating>(Vec4<T> a, T b) { a / splat4(b) }
+
+// Dot product, cross product, square root, length, normalize, matrix multiply, and transpose.
+
+@core("dot(a, b)") @contextual("dot") T dot2<T : floating>(Vec2<T> a, Vec2<T> b);
+@core("dot(a, b)") @contextual("dot") T dot3<T : floating>(Vec3<T> a, Vec3<T> b);
+@core("dot(a, b)") @contextual("dot") T dot4<T : floating>(Vec4<T> a, Vec4<T> b);
+@core("cross(a, b)") @contextual("cross") Vec3<T> cross3<T : floating>(Vec3<T> a, Vec3<T> b);
+@core("sqrt(x)") @contextual("sqrt") T sqrtScalar<T : floating>(T x);
+@shorthand("length(v)") @contextual("length") T length2<T : floating>(Vec2<T> v) { sqrt(dot(v, v)) }
+@shorthand("length(v)") @contextual("length") T length3<T : floating>(Vec3<T> v) { sqrt(dot(v, v)) }
+@shorthand("length(v)") @contextual("length") T length4<T : floating>(Vec4<T> v) { sqrt(dot(v, v)) }
+@shorthand("normalize(v)") @contextual("normalize") Vec2<T> norm2<T : floating>(Vec2<T> v) { v / sqrt(dot(v, v)) }
+@shorthand("normalize(v)") @contextual("normalize") Vec3<T> norm3<T : floating>(Vec3<T> v) { v / sqrt(dot(v, v)) }
+@shorthand("normalize(v)") @contextual("normalize") Vec4<T> norm4<T : floating>(Vec4<T> v) { v / sqrt(dot(v, v)) }
+
+@core("a * b", precedence = 13) Vec3<T> mat3MulVec<T : floating>(Mat3<T> a, Vec3<T> b);
+@core("a * b", precedence = 13) Vec4<T> mat4MulVec<T : floating>(Mat4<T> a, Vec4<T> b);
+@core("a * b", precedence = 13) Mat3<T> mat3MulMat<T : floating>(Mat3<T> a, Mat3<T> b);
+@core("a * b", precedence = 13) Mat4<T> mat4MulMat<T : floating>(Mat4<T> a, Mat4<T> b);
+@shorthand("matmul(a, b)") @contextual("matmul") Vec3<T> matmul3v<T : floating>(Mat3<T> a, Vec3<T> b) { a * b }
+@shorthand("matmul(a, b)") @contextual("matmul") Vec4<T> matmul4v<T : floating>(Mat4<T> a, Vec4<T> b) { a * b }
+@shorthand("matmul(a, b)") @contextual("matmul") Mat3<T> matmul3m<T : floating>(Mat3<T> a, Mat3<T> b) { a * b }
+@shorthand("matmul(a, b)") @contextual("matmul") Mat4<T> matmul4m<T : floating>(Mat4<T> a, Mat4<T> b) { a * b }
+@core("transpose(m)") @contextual("transpose") Mat3<T> transpose3<T : floating>(Mat3<T> m);
+@core("transpose(m)") @contextual("transpose") Mat4<T> transpose4<T : floating>(Mat4<T> m);
+@core("m[index]", precedence = 15) Vec3<T> mat3Col<T : floating>(Mat3<T> m, u32 index);
+@core("m[index]", precedence = 15) Vec4<T> mat4Col<T : floating>(Mat4<T> m, u32 index);
+@shorthand("m[index]", precedence = 15) @overload Vec3<T> mat3ColI<T : floating, I : integer>(Mat3<T> m, I index) { m[u32(index)] }
+@shorthand("m[index]", precedence = 15) @overload Vec4<T> mat4ColI<T : floating, I : integer>(Mat4<T> m, I index) { m[u32(index)] }
+
+// GPU storage buffer indexing (`ReadBuffer` is read-only; `ReadWriteBuffer` is `@assignable`).
+
+@core("buffer[index]", precedence = 15)
+T readBufferGet<T : value>(ReadBuffer<T> buffer, u32 index);
+
+@shorthand("buffer[index]", precedence = 15) @overload
+T readBufferGetI<T : value, I : integer>(ReadBuffer<T> buffer, I index) {
+	buffer[u32(index)]
+}
+
+@core("buffer[index]", precedence = 15) @assignable
+T rwBufferGet<T : value>(ReadWriteBuffer<T> buffer, u32 index);
+
+// Checked `@dsp` (realtime SIMD audio) and `@gpu(compute, vertex, pixel)` entry points and intrinsics.
+
+/// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, or GPU-only intrinsics.
+@core("@dsp") @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly)
+Effect dspEffect();
+
+/// GPU compute shader entry point.
+@core("@gpu(compute) declaration") @contextual("compute")
+@forbids(throws, allocates, arena, blocks, gpuVertexOnly, gpuPixelOnly)
+Declaration gpuCompute(Declaration declaration);
+
+/// GPU vertex shader entry point.
+@core("@gpu(vertex) declaration") @contextual("vertex")
+@forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuPixelOnly)
+Declaration gpuVertex(Declaration declaration);
+
+/// GPU pixel (fragment) shader entry point.
+@core("@gpu(pixel) declaration") @contextual("pixel")
+@forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly)
+Declaration gpuPixel(Declaration declaration);
+
+/// Global invocation ID inside a `@gpu(compute)` shader.
+@core("Gpu.globalId()") @contextual("Gpu", "globalId") @effect(gpuComputeOnly)
+Vec3<u32> gpuGlobalId();
+
+/// Local thread ID within a workgroup inside a `@gpu(compute)` shader.
+@core("Gpu.localId()") @contextual("Gpu", "localId") @effect(gpuComputeOnly)
+Vec3<u32> gpuLocalId();
+
+/// Workgroup ID inside a `@gpu(compute)` shader.
+@core("Gpu.workgroupId()") @contextual("Gpu", "workgroupId") @effect(gpuComputeOnly)
+Vec3<u32> gpuWorkgroupId();
+
+/// Vertex index inside a `@gpu(vertex)` shader.
+@core("Gpu.vertexIndex()") @contextual("Gpu", "vertexIndex") @effect(gpuVertexOnly)
+u32 gpuVertexIndex();
+
+/// Instance index inside a `@gpu(vertex)` shader.
+@core("Gpu.instanceIndex()") @contextual("Gpu", "instanceIndex") @effect(gpuVertexOnly)
+u32 gpuInstanceIndex();
+
+/// Fragment screen-space position inside a `@gpu(pixel)` shader.
+@core("Gpu.pixelPosition()") @contextual("Gpu", "pixelPosition") @effect(gpuPixelOnly)
+Vec4<f32> gpuPixelPosition();
+
+/// Workgroup execution and memory barrier inside a `@gpu(compute)` shader.
+@core("workgroupBarrier()") @contextual("workgroupBarrier") @effect(gpuComputeOnly)
+void workgroupBarrier();
+
+/// Discards the current pixel inside a `@gpu(pixel)` shader.
+@core("discardPixel()") @contextual("discardPixel") @effect(gpuPixelOnly)
+void discardPixel();

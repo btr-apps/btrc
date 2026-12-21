@@ -34,7 +34,8 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
     if node[0] == MANY:  # each of several, as the arguments of a generic type are written
         return ",".join(written(language, each, leaf, context) for each in node[1])
     if node[0] != NODE:
-        return leaf(node, context)
+        res = leaf(node, context)
+        return language.aliases.get(res, res)
     feature = language.grammar.patterns[node[1]][0]
     if feature.of is None:  # helper kind inside a Type feature (e.g. a named/unnamed parameter type)
         return next(written(language, child, leaf, context) for index, child in zip(feature.order, node[4])
@@ -296,6 +297,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         (is_effect_wrap and (not by_itself(language, node) or found.get("kind") == "TypeName"
                              or (found["name"] is None and not found.get("body"))),
          f"'{eff_label or feature.label}' is for a function or property"),
+        (bool(feature.forbids) and not is_effect_wrap and feature.kind == language.top
+         and (found.get("kind") != "Function" or not found.get("body")),
+         f"'{feature.label}' is for a function with a body"),
         (feature.contract and (not by_itself(language, node) or not found.get("body")
                                or found.get("kind") == "TypeName"),
          f"'{feature.label}' is for a function or constructor with a body"),

@@ -78,7 +78,8 @@ class Feature:
         self.order: list[int] = []  # its parameters, in the order the pattern has them
         self.precedence: int | None = None
         self.right = False  # whether it is right-associative
-        self.single: set[int] = set()  # its parameters that take one where another of its pattern takes several
+        self.exact: dict[int, int] = {}  # parameter index -> exact argument count required (e.g. 1 or @arity)
+        self.components: tuple[str, ...] = ()  # swizzle alphabets declared via @components("xyzw", ...)
         self.unwritten: list[int] = []  # its parameters that no program writes, which the type checker fills
         self.callee: int | None = None  # index of the written Function parameter this feature calls, if any
         self.categories: list[str] = []  # the categories of the type it declares, after the one its name requires: @is
@@ -468,3 +469,18 @@ def repeat_group(inner: list[tuple], separator: str | None, where: str) -> tuple
     if not any(each[0] == ONE for each in inner) or any(each[0] not in (LITERAL, ONE) for each in inner):
         raise LanguageError(f"{where}: a repeating `[[...]]` group holds parameters and literals")
     return REPEAT, tuple(inner), separator
+
+
+def only_one(features: list[Feature], label: str) -> Feature | None:
+    if len(features) > 1:
+        raise LanguageError(f"{features[-1].where}: '{features[-1].name}': a language has one {label} feature")
+    return features[0] if features else None
+
+
+def once(features: list[Feature], key, rule: str) -> dict[str, Feature]:
+    """Some features by a key that only one of them may have."""
+    found: dict[str, Feature] = {}
+    for feature in features:
+        if found.setdefault(key(feature), feature) is not feature:
+            raise LanguageError(f"{feature.where}: '{feature.name}': {rule}, and '{found[key(feature)].name}' is one")
+    return found

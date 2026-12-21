@@ -51,3 +51,44 @@ class Meta:
                     raise LanguageError(f"{where}: @{name} has no value named `{key}`")
             for word in sorted(annotation.words() - set(words)) if words is not None else []:
                 raise LanguageError(f"{where}: @{name} has no word `{word}`")
+
+
+def declare_alias(language, declaration: Declaration) -> bool:
+    """Handles `@alias("Target")` on a `type` declaration; returns True if it was an alias."""
+    alias = declaration.all("alias")
+    if not alias:
+        return False
+    texts = alias[0].texts()
+    if len(declaration.annotations) > 1 or declaration.generics or len(texts) != 1 or not texts[0]:
+        raise LanguageError(f"{declaration.where}: @alias on a type takes one type string and no other annotations")
+    target = texts[0].replace(" ", "")
+    language.aliases[declaration.name] = target
+    language.alias_names.setdefault(target, declaration.name)
+    language.alias_where[declaration.name] = declaration.where
+    return True
+
+
+def validate_aliases(language, split) -> None:
+    """Verifies every `@alias` target names a valid declared type or constrained generic instance."""
+    for name, target in language.aliases.items():
+        where = language.alias_where[name]
+        head, args = split(target)
+        ok = target not in language.aliases and language.typed(target, {})
+        if ok and args and (gen := language.generic.get(head)) is not None:
+            cats = list(gen.generics.values())
+            ok = all(cat is None or (arg in language.types and cat in language.types[arg].categories)
+                     for arg, cat in zip(args, cats))
+        if not ok:
+            raise LanguageError(f"{where}: @alias target '{target}' isn't a valid declared type")
+
+
+def type_components(declaration: Declaration) -> int:
+    """Validates optional `@components(N)` on a generic `type` declaration."""
+    comps = declaration.all("components")
+    if not comps:
+        return 0
+    vals = comps[0].values
+    if len(comps) > 1 or not declaration.generics or len(vals) != 1 or type(vals[0]) is not int or vals[0] <= 0:
+        raise LanguageError(f"{declaration.where}: @components on a type takes one positive whole number on a "
+                            f"generic type")
+    return vals[0]

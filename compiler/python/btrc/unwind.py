@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from . import closure_emit, flow_analysis, ownership
 from .inference import Core
-from .loader import HELPER, VALUE, Type
+from .loader import HELPER, TYPE_NAME, VALUE, Type
 from .symbol_table import Local
 from .templates import Emit, Slot, Template
 
@@ -76,6 +76,25 @@ class Control:
                 deps.update(dep for fns in type.functions.values() for fn in fns if "tag" in fn
                             for param in fn["parameters"] if (dep := self.value_dep(type.of(param))))
         return sorted(deps)
+
+    def type_fill(self, type: Type, slot: Slot, value: str, number: str, symbol: str, deps: list[str]) -> str:
+        """Fills one slot of a type's template, including nested generic types like `{Vec4<T>}`."""
+        if slot.name == HELPER:
+            return self.helper(slot.named)
+        if slot.name in type.arguments:
+            arg = type.arguments[slot.name]
+            if isinstance(arg, tuple):
+                items = [t for i, each in enumerate(arg) if (t := self.type_helper(slot.named, each, str(i)))]
+                joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
+                return joined or slot.empty
+            return self.type(arg, slot.named)
+        if "<" in slot.name:
+            sub = TYPE_NAME.sub(lambda m: type.arguments.get(m.group(), m.group()), slot.name)
+            flat = self.target.language.flat(sub)
+            if dep := self.value_dep(flat):
+                deps.append(dep)
+            return self.type(flat, slot.named)
+        return {"value": value, "n": number}.get(slot.name, symbol)
 
     def body_return_type(self, core: Core, name: str | None = None) -> str | None:
         """Non-void return type for a declaration's body, default helper, or start helper."""

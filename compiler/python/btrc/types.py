@@ -201,7 +201,7 @@ class Checker(Flow):
         values = [None] * len(feature.parameters)
         for index, each in zip(order[0], given):
             if index is not None:  # one of several: see Grammar.add
-                values[index] = each[0] if index in feature.single and len(each) == 1 else each
+                values[index] = each[0] if feature.exact.get(index) == 1 and len(each) == 1 else each
         for index in order[1]:  # what the pattern leaves out is none of it
             values[index] = []
         callee = None if feature.callee is None else values[feature.callee]
@@ -250,8 +250,8 @@ class Checker(Flow):
                 self.fit_variant(core)
             for index, parameter in enumerate(feature.parameters):
                 value = core.values[index]
-                if index in feature.single and isinstance(value, list):
-                    raise CheckError(core.word, "E0103", f"expected one value here, found {len(value)}")
+                if (w := feature.exact.get(index)) is not None and isinstance(value, list) and len(value) != w:
+                    raise CheckError(core.word, "E0103", f"expected {w} value{'s' * (w != 1)} here, found {len(value)}")
                 if parameter.annotations:
                     if parameter.has("self"):
                         owner = self.table.owner or self.owner
@@ -273,7 +273,7 @@ class Checker(Flow):
                     if parameter.has("variant") and parameter.takes == "Number":
                         self.fit_case_tag(core, index)
                         continue
-                    if parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue") or (
+                    if any(parameter.has(a) for a in ("declares", "virtual", "defaultValue", "components")) or (
                             parameter.has("result") and parameter.takes == "Variable"):
                         continue
                 if parameter.takes in ("code", "Module", "Character", "String", "Name"):

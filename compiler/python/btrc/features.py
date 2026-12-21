@@ -173,7 +173,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     if setter and feature.kind != VALUE:
         raise LanguageError(f"{where}: a @setter feature is an expression")
     feature.unwritten = [index for index, p in enumerate(feature.parameters)
-                         if any(p.has(a) for a in ("self", "virtual", "count", "given", "overload", "defaultValue"))
+                         if any(p.has(a) for a in ("self", "virtual", "count", "given", "overload", "defaultValue",
+                                                   "components"))
                          or (p.has("binds") and p.takes == "Number")
                          or (p.has("variant") and p.takes == "Number")
                          or (p.has("result") and p.takes == "Variable")
@@ -352,6 +353,24 @@ def resolve(language, feature: Feature, split, a) -> None:
         need_n = 2 if feature.proven == "index" else 1
         if "code" not in takes or takes.count("Name") != need_n:
             raise LanguageError(f"{where}: @proven({feature.proven}) wraps a member with {need_n} `Name` parameter(s)")
+    if (ar := ann("arity")) is not None:
+        pname, count = ar.values
+        if (not isinstance(pname, Bare) or type(count) is not int or count <= 0 or str(pname) not in names
+                or names.index(str(pname)) not in feature.repeats):
+            raise LanguageError(f"{where}: @arity names a repeating parameter and a positive whole number")
+        feature.exact[names.index(str(pname))] = count
+    comp_params = [p for p in feature.parameters if p.has("components")]
+    if (comp := ann("components")) is not None:
+        texts = comp.texts()
+        has_field = any(p.takes == "Field" and p.has("memberOf") for p in feature.parameters)
+        if (not texts or len(texts) != len(comp.values) or not texts[0]
+                or any(len(t) != len(texts[0]) or len(set(t)) != len(t) for t in texts)
+                or not comp_params or not has_field):
+            raise LanguageError(f"{where}: @components takes equal-length component alphabets, a `@memberOf` `Field`, "
+                                f"and `@components` `Number` parameters")
+        feature.components = tuple(texts)
+    elif comp_params:
+        raise LanguageError(f"{where}: @components on a parameter goes on a @components feature")
     # Qualify @prelude type names in the signature so they always refer to the prelude's own types.
     if feature.kind == VALUE:
         feature.result = language.qualify(feature.result)

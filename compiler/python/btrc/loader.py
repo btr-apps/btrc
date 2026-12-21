@@ -16,8 +16,9 @@ from pathlib import Path
 from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
                        part_literals, part_parameters, resolve)
 from .lexer import ALONE
-from .meta import Meta
-from .reader import Bare, Declaration, Feature, LanguageError, Reader, a, package, qualifiers, read, split
+from .meta import Meta, declare_alias, type_components, validate_aliases
+from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
+                     read, split)
 
 HELPER = "helper"  # in a target's file: code of the target's own that its templates share, as {helper.name}
 TYPE_NAME = re.compile(r"(?<![@:\w.$])[\w.$]+")  # one name in a type, skipping `@tag` effect prefixes
@@ -44,6 +45,7 @@ class Type:
     base_type: str | None = None  # unqualified underlying type sharing the same target representation
     native = False  # whether only a package with @native can name it
     flattens = False  # whether one of itself is itself: see @flattens
+    components = 0  # lane count for @components(N) generic vector types
     category: str | None = None  # the first category it is in, which a message names it by
 
     def __init__(self, name: str, categories: frozenset[str], lowest: int | float | None = None,
@@ -83,6 +85,9 @@ class Language:
         self.lowers: dict[str, str] = {}  # each @lowers kind -> the kind its shorthands lower to
         self.types: dict[str, Type] = {}
         self.generic: dict[str, Type] = {}  # the generic types, like `Optional<T>`, by name
+        self.aliases: dict[str, str] = {}  # @alias type name -> target type string (e.g. f32x4 -> Vec4<f32>)
+        self.alias_names: dict[str, str] = {}  # canonical target type string -> preferred alias for spelling
+        self.alias_where: dict[str, str] = {}  # alias name -> source location for load-time validation
         self.prelude: dict[str, str] = {}  # each @prelude type name -> its qualified name in a prelude
         self.prelude_generic: dict[str, Type] = {}  # the generic @prelude types, by name
         self.spelled: dict[str, Feature] = {}
@@ -130,7 +135,7 @@ class Language:
         feature's type parameters, or a generic type with those as its type arguments."""
         head, arguments = split(type or "")
         if not arguments:
-            return head in self.types or head in generics or (
+            return head in self.types or head in self.aliases or head in generics or (
                 head in self.prelude and head not in self.prelude_generic)
         generic = self.generic.get(head) or self.prelude_generic.get(head)
         arity = (generic is not None and (len(arguments) >= len(generic.generics) - 1 if generic.variadic is not None
@@ -157,6 +162,8 @@ class Language:
         for a generic class of the program. A name is written without its module, unless `full`."""
         forbids, type = qualifiers(type)
         prefix = self.spell_forbids(forbids)
+        if type in self.alias_names:
+            return prefix + self.alias_names[type]
         head, arguments = split(type)
         feature = self.spelled.get(head, self.spelled.get(""))
         if feature is None or not arguments:
@@ -218,7 +225,7 @@ class Language:
             self.kinds.append(name)
             if declaration.all("lowers"):
                 self.lowers[name] = str(declaration.all("lowers")[0].values[0])
-        elif keyword == "type" and name not in self.types and name not in self.generic and name not in self.prelude:
+        elif keyword == "type" and name not in (*self.types, *self.generic, *self.prelude, *self.aliases):
             self.declare_type(declaration)
         elif keyword in ("language", "kind", "type"):
             raise LanguageError(f"{where}: '{name}' is already declared")
@@ -239,6 +246,8 @@ class Language:
                 made.generics, made.variadic = declaration.generics, declaration.variadic
                 self.prelude_generic[name] = made
             return
+        if declare_alias(self, declaration):
+            return
         categories = [str(value) for each in declaration.all("is") for value in each.values]
         limits = [value for each in declaration.all("range") for value in each.values] or [None, None]
         mantissa = [value for each in declaration.all("mantissa") for value in each.values]
@@ -249,6 +258,7 @@ class Language:
         made.category = categories[0] if categories else None
         made.generics, made.variadic = declaration.generics, declaration.variadic
         made.flattens, made.native = bool(declaration.all("flattens")), bool(declaration.all("native"))
+        made.components = type_components(declaration)
         counted, void = (declaration.all(each) for each in ("referenceCounted", "void"))
         made.counted = tuple(str(v) for each in counted for v in each.values)
         made.heap = bool(counted) and not made.counted
@@ -301,6 +311,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
             raise LanguageError(f"{language.name}: @lowers on '{kind}' names another kind of code")
     language.categories = {category for type in [*language.types.values(), *language.generic.values()]
                            for category in type.categories}
+    validate_aliases(language, split)
     language.flattens = frozenset(name for name, type in language.generic.items() if type.flattens)
     for feature in language.features:
         feature.categories = [str(each) for each in feature.annotation("is").values] if feature.annotation("is") else []
@@ -429,18 +440,3 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
     language.wraps = {generic.category for generic in made if generic is not None}
     return language
-
-
-def only_one(features: list[Feature], label: str) -> Feature | None:
-    if len(features) > 1:
-        raise LanguageError(f"{features[-1].where}: '{features[-1].name}': a language has one {label} feature")
-    return features[0] if features else None
-
-
-def once(features: list[Feature], key: Callable[[Feature], str], rule: str) -> dict[str, Feature]:
-    """Some features by a key that only one of them may have."""
-    found: dict[str, Feature] = {}
-    for feature in features:
-        if found.setdefault(key(feature), feature) is not feature:
-            raise LanguageError(f"{feature.where}: '{feature.name}': {rule}, and '{found[key(feature)].name}' is one")
-    return found

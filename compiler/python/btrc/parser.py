@@ -220,7 +220,7 @@ class Grammar:
                 several = [known for known, _ in state.parameters if known[0] == EACH
                            and (known[1] == wanted or (known[1] == (ARGUMENT,) and wanted == (CODE, VALUE, 0)))]
                 if part[0] == ONE and several:
-                    feature.single.add(part[1])
+                    feature.exact[part[1]] = 1
                     wanted = several[0]
             trailing_open = False
             if part[0] != ONE:

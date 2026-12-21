@@ -449,23 +449,17 @@ class Writer(Control):
         if template is None:
             raise LanguageError(f"{self.target.name}: '{emit.name}' has no `{named}`, which '{type.word}' needs")
 
+        extra_deps: list[str] = []
+
         def fill(slot: Slot) -> str:
-            if slot.name == HELPER:
-                return self.helper(slot.named)
-            if slot.name in type.arguments:
-                arg = type.arguments[slot.name]
-                if isinstance(arg, tuple):
-                    items = [t for i, each in enumerate(arg) if (t := self.type_helper(slot.named, each, str(i)))]
-                    joined = "".join(slot.separator + t for t in items) if slot.prefix else slot.separator.join(items)
-                    return joined or slot.empty
-                return self.type(arg, slot.named)
-            return {"value": value, "n": number}.get(slot.name, symbol)
+            return self.type_fill(type, slot, value, number, symbol, extra_deps)
 
         text = template.fill(fill)
         self.includes.update(emit.includes)
-        meta = (symbol, tuple(self.type_deps(type))) if type.instance_of else None
-        for section, needed in emit.needs if type.instance_of else []:
-            self.needs[section, needed.fill(fill)] = meta
+        filled_needs = [(section, needed.fill(fill)) for section, needed in (emit.needs if type.instance_of else [])]
+        meta = (symbol, tuple(sorted({*self.type_deps(type), *extra_deps}))) if type.instance_of else None
+        for section, body in filled_needs:
+            self.needs[section, body] = meta
         return text
 
     def local(self, local: Local) -> str:
