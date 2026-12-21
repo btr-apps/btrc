@@ -14,14 +14,14 @@ from btrc import jobs
 from test_build import ROOT, Workspace
 from test_language import Case
 
-ADDED = len((ROOT / "language" / "btrc.btrd").read_text().splitlines()) + 2
+ADDED = len((ROOT / "spec" / "language" / "btrc.btrd").read_text().splitlines()) + 2
 
 
 class LanguageFilesMore(Case):
     def language(self, language: str = "", target: str = "", corpus: str = "Hello") -> Workspace:
         workspace = self.workspace(corpus)
         folder = workspace.own_language()
-        for name, text in (("btrc.btrd", language), ("c.btrd", target)):
+        for name, text in (("language/btrc.btrd", language), ("targets/c.btrd", target)):
             with (folder / name).open("a") as file:
                 file.write(text)
         return workspace
@@ -85,24 +85,24 @@ class LanguageFilesMore(Case):
 
     def test_overload_and_setter_misuses_are_reported(self):
         for expected, added in (
-                (f"btrc.btrd:{ADDED}: 'bad': a feature returning `Function` is a @core @overload feature with no "
+                (f"language/btrc.btrd:{ADDED}: 'bad': a feature returning `Function` is a @core @overload feature with no "
                  "parameters",
                  '\n@core("operator ^^")\nFunction<R> bad<R>();\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @overload on a `Function` feature names one or more pattern strings",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @overload on a `Function` feature names one or more pattern strings",
                  '\n@core("operator ^^") @overload\nFunction<R> bad<R>();\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @overload on a feature goes on a `Function` feature with pattern strings, "
+                (f"language/btrc.btrd:{ADDED}: 'bad': @overload on a feature goes on a `Function` feature with pattern strings, "
                  "or on a @shorthand expression with no values",
                  '\n@core("bad a") @overload("a + b")\ni64 bad(i64 a);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @overload on a feature goes on a `Function` feature with pattern strings, "
+                (f"language/btrc.btrd:{ADDED}: 'bad': @overload on a feature goes on a `Function` feature with pattern strings, "
                  "or on a @shorthand expression with no values",
                  '\n@shorthand("bad a") @overload("a + b")\ni64 bad(i64 a) {\n\ta\n}\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @overload names unknown pattern or @setter 'nope'",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @overload names unknown pattern or @setter 'nope'",
                  '\n@core("operator ^^") @overload("nope")\nFunction<R> bad<R>();\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @setter names an @assignable @core feature",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @setter names an @assignable @core feature",
                  '\n@setter(add)\nvoid bad<T>(T a, T b);\n'),
-                ("operators.btrd:52: 'indexSet': 'indexGet' already has a @setter",
+                ("language/operators.btrd:52: 'indexSet': 'indexGet' already has a @setter",
                  '\n@setter(indexGet)\nvoid bad<T>(T a, T b);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': a @setter feature is an expression",
+                (f"language/btrc.btrd:{ADDED}: 'bad': a @setter feature is an expression",
                  '\n@setter(indexGet)\nStatement bad<T>(T a, T b);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
@@ -140,13 +140,13 @@ class LanguageFilesMore(Case):
 
     def test_contextual_and_accessor_misuses_are_reported(self):
         for expected, added in (
-                (f"btrc.btrd:{ADDED}: 'bad': @contextual names identifier literals from the feature's pattern",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @contextual names identifier literals from the feature's pattern",
                  '\n@core("bad x") @contextual("missing")\ni64 bad(i64 x);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @contextual names identifier literals from the feature's pattern",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @contextual names identifier literals from the feature's pattern",
                  '\n@core("bad + x") @contextual("+")\ni64 bad(i64 x);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @accessor goes on a wrapper feature or a feature accessing a `Function`",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @accessor goes on a wrapper feature or a feature accessing a `Function`",
                  '\n@core("bad x") @accessor(get)\ni64 bad(i64 x);\n'),
-                (f"btrc.btrd:{ADDED}: @accessor has no word `other`",
+                (f"language/btrc.btrd:{ADDED}: @accessor has no word `other`",
                  '\n@core("bad member") @accessor(other)\nMember bad(Member member);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
@@ -154,7 +154,7 @@ class LanguageFilesMore(Case):
     def test_default_value_named_argument_default_argument_and_inline_work_from_btrd(self):
         workspace = self.workspace("Hello")
         folder = workspace.own_language()
-        btrc_path, c_path = folder / "btrc.btrd", folder / "c.btrd"
+        btrc_path, c_path = folder / "language" / "btrc.btrd", folder / "targets" / "c.btrd"
         # Replace `@namedArgument` with leading-literal `.name = value`, add custom `@defaultValue` whose value
         # parameter isn't named `value`, use `{T}` in `@generated(defaultArgument)`, add a shorthand calling with
         # named args, add a custom `@inline` wrapper `fast`, and add `operator ..` (containing dots).
@@ -220,38 +220,38 @@ class LanguageFilesMore(Case):
 
     def test_default_value_named_argument_and_default_argument_misuses_are_reported(self):
         for expected, added in (
-                (f"btrc.btrd:{ADDED}: 'bad': a feature returning `Arguments` is a @core @namedArgument feature",
+                (f"language/btrc.btrd:{ADDED}: 'bad': a feature returning `Arguments` is a @core @namedArgument feature",
                  '\n@core("name : value")\nArguments bad<T>(Name name, T value);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': a @namedArgument feature is `Arguments name<T>(Name name, T value)`",
+                (f"language/btrc.btrd:{ADDED}: 'bad': a @namedArgument feature is `Arguments name<T>(Name name, T value)`",
                  '\n@core("value") @namedArgument\nArguments bad<T>(T value);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': a language has one @namedArgument feature",
+                (f"language/btrc.btrd:{ADDED}: 'bad': a language has one @namedArgument feature",
                  '\n@core("name : value") @namedArgument\nArguments bad<T>(Name name, T value);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': a @generated(defaultArgument) feature is `T name<T>(Function<T> owner, Number index)`",
+                (f"language/btrc.btrd:{ADDED}: 'bad': a @generated(defaultArgument) feature is `T name<T>(Function<T> owner, Number index)`",
                  '\n@generated(defaultArgument)\ni64 bad(i64 x);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': a language has one @generated(defaultArgument) feature",
+                (f"language/btrc.btrd:{ADDED}: 'bad': a language has one @generated(defaultArgument) feature",
                  '\n@generated(defaultArgument)\nT bad<T>(Function<T> owner, Number index);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @defaultValue goes on a feature that declares a `Variable` with a value",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @defaultValue goes on a feature that declares a `Variable` with a value",
                  '\n@core("bad x") @defaultValue\ni64 bad(i64 x);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @defaultValue on a parameter goes on a @defaultValue feature",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @defaultValue on a parameter goes on a @defaultValue feature",
                  '\n@core("bad")\ni64 bad(@defaultValue Number n);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @inline goes on a feature that wraps a declaration",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @inline goes on a feature that wraps a declaration",
                  '\n@core("bad x") @inline\ni64 bad(i64 x);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @generated takes a word",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @generated takes a word",
                  '\n@generated("temporary")\nT bad<T, V>(Variable<V> name, V value, T result);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @accessor takes a word",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @accessor takes a word",
                  '\n@core("bad member") @accessor("get")\nMember bad(Member member);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @logic takes a word",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @logic takes a word",
                  '\n@core("bad a") @logic("negation")\nbool bad(bool a);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @implicit takes a word",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @implicit takes a word",
                  '\n@implicit("lossless")\ni64 bad(i32 x);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @referenceCounted goes on a feature that declares a type",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @referenceCounted goes on a feature that declares a type",
                  '\n@core("bad x") @referenceCounted\ni64 bad(i64 x);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @referenceCounted on a feature names its code parameters",
+                (f"language/btrc.btrd:{ADDED}: 'bad': @referenceCounted on a feature names its code parameters",
                  '\n@core("bad name") @referenceCounted(name)\nDeclaration bad<T>(@declares TypeName<T> name);\n'),
-                (f"btrc.btrd:{ADDED}: 'loopProp' is recursive: its body expands to 'loopProp'",
+                (f"language/btrc.btrd:{ADDED}: 'loopProp' is recursive: its body expands to 'loopProp'",
                  '\n@shorthand("loop type name;") @contextual("loop")\n'
                  'Member loopProp<T>(Type<T> type, Name name) {\n\tloop type name;\n}\n'),
-                (f"btrc.btrd:{ADDED + 4}: 'loopB' is recursive: its body expands to 'loopA'",
+                (f"language/btrc.btrd:{ADDED + 4}: 'loopB' is recursive: its body expands to 'loopA'",
                  '\n@shorthand("loopA type name;") @contextual("loopA")\n'
                  'Member loopA<T>(Type<T> type, Name name) {\n\tloopB type name;\n}\n'
                  '@shorthand("loopB type name;") @contextual("loopB")\n'
@@ -361,75 +361,75 @@ class LanguageFilesMore(Case):
 
     def test_variadic_and_binds_misuse_is_refused(self):
         for expected, added in (
-                ("btrc.btrd:749: a variadic type parameter must be last",
+                ("language/btrc.btrd:749: a variadic type parameter must be last",
                  "\ntype BadVar<A..., B>;\n"),
-                ("btrc.btrd:749: @flattens goes on a generic type with one type parameter",
+                ("language/btrc.btrd:749: @flattens goes on a generic type with one type parameter",
                  "\n@flattens\ntype BadFlat<T...>;\n"),
-                ("btrc.btrd:749: 'badPack': variadic parameter 'items' must repeat in the pattern",
+                ("language/btrc.btrd:749: 'badPack': variadic parameter 'items' must repeat in the pattern",
                  '\n@core("pack items")\nvoid badPack<R...>(R items);\n'),
-                ("btrc.btrd:749: 'badBinds': @binds names a type parameter or a `Function` parameter",
+                ("language/btrc.btrd:749: 'badBinds': @binds names a type parameter or a `Function` parameter",
                  '\n@core("badb x")\nStatement badBinds(@binds(Unknown) Binding x);\n'),
-                ("btrc.btrd:749: 'badBindNum': @binds on a `Number` parameter takes no values",
+                ("language/btrc.btrd:749: 'badBindNum': @binds on a `Number` parameter takes no values",
                  '\n@core("badn x")\nBinding badBindNum<T>(@declares Variable<T> x, @binds(T) Number index);\n'),
-                ("btrc.btrd:749: 'badUnder': @underlying goes once on a feature that declares a type",
+                ("language/btrc.btrd:749: 'badUnder': @underlying goes once on a feature that declares a type",
                  '\n@core("badu t")\nStatement badUnder<U : integer>(@underlying Type<U> t);\n'),
-                ("btrc.btrd:749: 'badVarCat': @variant(category = ...) goes on a feature that declares a type",
+                ("language/btrc.btrd:749: 'badVarCat': @variant(category = ...) goes on a feature that declares a type",
                  '\n@core("badvc")\nStatement badVarCat(@variant(category = spare) Number n);\n'),
-                ("btrc.btrd:749: 'badEndAll': @ends(all = ...) names a repeating code parameter",
+                ("language/btrc.btrd:749: 'badEndAll': @ends(all = ...) names a repeating code parameter",
                  '\n@core("bade x") @ends(all = x)\nStatement badEndAll(i64 x);\n'),
-                ("btrc.btrd:749: 'badExh': @exhaustive requires a @matches value and a repeating @matches code "
+                ("language/btrc.btrd:749: 'badExh': @exhaustive requires a @matches value and a repeating @matches code "
                  "parameter",
                  '\n@core("badx x") @exhaustive\nStatement badExh(i64 x);\n'),
-                ("btrc.btrd:749: 'badUnreach': a @generated(unreachable) feature is `Kind name()`",
+                ("language/btrc.btrd:749: 'badUnreach': a @generated(unreachable) feature is `Kind name()`",
                  '\n@generated(unreachable)\nStatement badUnreach(i64 x);\n'),
-                ("btrc.btrd:749: 'badLeave': @leaves takes a word",
+                ("language/btrc.btrd:749: 'badLeave': @leaves takes a word",
                  '\n@core("badl;") @leaves("loop")\nStatement badLeave();\n'),
-                ("btrc.btrd:749: 'badVarFeat': @variant on a feature takes no named values",
+                ("language/btrc.btrd:749: 'badVarFeat': @variant on a feature takes no named values",
                  '\n@core("badvf") @variant(category = spare)\nEnumVariant badVarFeat();\n'),
-                ("btrc.btrd:749: 'badMatch': @matches value and code parameters require @exhaustive",
+                ("language/btrc.btrd:749: 'badMatch': @matches value and code parameters require @exhaustive",
                  '\n@core("badm x { arms ... }")\nStatement badMatch<T>(@matches T x, @matches Case arms);\n'),
-                ("btrc.btrd:749: 'badVarBind': variadic parameter 'b' must repeat in the pattern",
+                ("language/btrc.btrd:749: 'badVarBind': variadic parameter 'b' must repeat in the pattern",
                  '\n@core("badvb b")\nStatement badVarBind<R...>(@binds(R) Binding b);\n'),
-                ("btrc.btrd:749: 'badVarNum': @variant on a `Number` parameter needs a type, @variant, or @memberOf",
+                ("language/btrc.btrd:749: 'badVarNum': @variant on a `Number` parameter needs a type, @variant, or @memberOf",
                  '\n@core("badvn;")\nStatement badVarNum(@variant Number n);\n'),
-                ("btrc.btrd:749: 'badEndBoth': @ends(all = ...) names a repeating code parameter",
+                ("language/btrc.btrd:749: 'badEndBoth': @ends(all = ...) names a repeating code parameter",
                  '\n@core("badeb { a ... } { b ... }") @ends(a, all = b)\nStatement badEndBoth(Statement a, Statement b);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
-        c_line = len((ROOT / "language" / "c.btrd").read_text().splitlines()) + 2
+        c_line = len((ROOT / "spec" / "targets" / "c.btrd").read_text().splitlines()) + 2
         for expected, target_added in (
                 ("helper 'badH' takes at most one type parameter", '\n@emit("")\nhelper badH<A, B>;\n'),
                 ("only a type or helper takes type parameters, after its name", '\n@emit("")\nhelper badV<T...>;\n')):
             with self.subTest(expected):
-                self.refused(f"c.btrd:{c_line}: {expected}", "", target=target_added)
+                self.refused(f"targets/c.btrd:{c_line}: {expected}", "", target=target_added)
 
     def test_effect_handler_contract_and_subtype_misuse_is_refused(self):
         for expected, added in (
-                ("btrc.btrd:749: 'badEff': @effect takes a word",
+                ("language/btrc.btrd:749: 'badEff': @effect takes a word",
                  '\n@core("badeff;") @effect("io")\nStatement badEff();\n'),
-                ("btrc.btrd:749: 'badForb': @forbids takes a word",
+                ("language/btrc.btrd:749: 'badForb': @forbids takes a word",
                  '\n@core("badforb;") @forbids("io")\nStatement badForb();\n'),
-                ("btrc.btrd:749: 'badRet': @retains on a feature goes on an expression",
+                ("language/btrc.btrd:749: 'badRet': @retains on a feature goes on an expression",
                  '\n@core("badret;") @retains\nStatement badRet();\n'),
-                ("btrc.btrd:749: 'badSub': @subtype names a declared type",
+                ("language/btrc.btrd:749: 'badSub': @subtype names a declared type",
                  '\n@core("badsub t;")\nStatement badSub<T>(@subtype(NoSuchType) Type<T> t);\n'),
-                ("btrc.btrd:749: 'badHandle': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
+                ("language/btrc.btrd:749: 'badHandle': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
                  '\n@core("badh a b") @handles(throws, guarded = a, handlers = a, cleanup = b)\n'
                  'Statement badHandle(Block a, Block b);\n'),
-                ("btrc.btrd:749: 'badHandle2': @handles `guarded`, `handlers`, `cleanup` are code parameters "
+                ("language/btrc.btrd:749: 'badHandle2': @handles `guarded`, `handlers`, `cleanup` are code parameters "
                  "(with `handlers` and `cleanup` repeating)",
                  '\n@core("badh2 a b c") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
                  'Statement badHandle2(Block a, Block b, Block c);\n'),
-                ("btrc.btrd:749: 'badCon': @contract(precondition) wraps code with one condition",
+                ("language/btrc.btrd:749: 'badCon': @contract(precondition) wraps code with one condition",
                  '\n@core("badc x") @contract(precondition)\nStatement badCon(bool x);\n'),
-                ("btrc.btrd:749: 'badPost': @contract(postcondition) wraps code with one condition and one @result Variable",
+                ("language/btrc.btrd:749: 'badPost': @contract(postcondition) wraps code with one condition and one @result Variable",
                  '\n@core("badp x d") @contract(postcondition)\nDeclaration badPost(bool x, Declaration d);\n'),
-                ("btrc.btrd:749: 'badRes': @result on a `Variable` goes on a @contract(postcondition) feature",
+                ("language/btrc.btrd:749: 'badRes': @result on a `Variable` goes on a @contract(postcondition) feature",
                  '\n@core("badr;")\nStatement badRes<R>(@result Variable<R> x);\n'),
-                ("btrc.btrd:749: 'badHandWord': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
+                ("language/btrc.btrd:749: 'badHandWord': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
                  '\n@core("badhw a b ... c ...") @handles("throws", guarded = a, handlers = b, cleanup = c)\n'
                  'Statement badHandWord(Block a, Block b, Block c);\n'),
-                ("errors.btrd:67: 'tryStatement': a language has one @handles feature",
+                ("language/errors.btrd:67: 'tryStatement': a language has one @handles feature",
                  '\n@core("duph a b ... [[end c]]") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
                  'Statement dupHand(Block a, Catch b, Block c);\n')):
             with self.subTest(expected):
@@ -517,15 +517,15 @@ class LanguageFilesMore(Case):
 
     def test_callable_mini_language_and_misuse_is_refused(self):
         for expected, added in (
-                ("btrc.btrd:749: 'badCallExpr': @callable(expression) doesn't match this feature's signature",
+                ("language/btrc.btrd:749: 'badCallExpr': @callable(expression) doesn't match this feature's signature",
                  '\n@core("badce x") @callable(expression)\nStatement badCallExpr(i64 x);\n'),
-                ("btrc.btrd:749: 'badCallApply': @callable(apply) doesn't match this feature's signature",
+                ("language/btrc.btrd:749: 'badCallApply': @callable(apply) doesn't match this feature's signature",
                  '\n@core("badca x") @callable(apply)\ni64 badCallApply(i64 x);\n'),
-                ("btrc.btrd:749: 'badCallRef': @callable(reference) doesn't match this feature's signature",
+                ("language/btrc.btrd:749: 'badCallRef': @callable(reference) doesn't match this feature's signature",
                  '\n@core("badcr f") @callable(reference)\nClosure<R> badCallRef<R>(Function<R> f);\n'),
-                ("btrc.btrd:749: 'badCell': a @generated(cell) feature is `T name<T>(T value)`",
+                ("language/btrc.btrd:749: 'badCell': a @generated(cell) feature is `T name<T>(T value)`",
                  '\n@generated(cell)\ni64 badCell(i64 a, i64 b);\n'),
-                ("btrc.btrd:749: @void on a type names one of its type parameters",
+                ("language/btrc.btrd:749: @void on a type names one of its type parameters",
                  '\n@void(allow = Z)\ntype BadAllow<T>;\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
@@ -638,37 +638,37 @@ class LanguageFilesMore(Case):
 
     def test_ownership_concurrency_and_bounds_annotations_misuse_and_mini_language(self):
         for expected, added in (
-                ("btrc.btrd:749: 'badWeakCat': @weak names a declared category",
+                ("language/btrc.btrd:749: 'badWeakCat': @weak names a declared category",
                  '\n@core("badw m") @weak(noSuchCat)\nMember badWeakCat(Member m);\n'),
-                ("btrc.btrd:749: 'badWeakExpr': @weak goes on a wrapper or a variable declaration",
+                ("language/btrc.btrd:749: 'badWeakExpr': @weak goes on a wrapper or a variable declaration",
                  '\n@core("badw2 x") @weak\ni64 badWeakExpr(i64 x);\n'),
-                ("btrc.btrd:749: 'badClosesExpr': @closes goes on a feature that wraps a member, signature or parameter",
+                ("language/btrc.btrd:749: 'badClosesExpr': @closes goes on a feature that wraps a member, signature or parameter",
                  '\n@core("badc x") @closes\ni64 badClosesExpr(i64 x);\n'),
-                ("btrc.btrd:749: 'badConstraint': @constraint wraps a member with `TypeName` and `OfType` parameters",
+                ("language/btrc.btrd:749: 'badConstraint': @constraint wraps a member with `TypeName` and `OfType` parameters",
                  '\n@core("badcon m") @constraint\nMember badConstraint(Member m);\n'),
-                ("btrc.btrd:749: 'badBoundsMin': @bounds(min) wraps code with 1 `Number` parameter(s)",
+                ("language/btrc.btrd:749: 'badBoundsMin': @bounds(min) wraps code with 1 `Number` parameter(s)",
                  '\n@core("badmin m") @bounds(min)\nMember badBoundsMin(Member m);\n'),
-                ("btrc.btrd:749: 'badBoundsRange': @bounds(range) wraps code with 2 `Number` parameter(s)",
+                ("language/btrc.btrd:749: 'badBoundsRange': @bounds(range) wraps code with 2 `Number` parameter(s)",
                  '\n@core("badrng n m") @bounds(range)\nMember badBoundsRange(Number<i64> n, Member m);\n'),
-                ("btrc.btrd:749: 'badBoundsLt': @bounds(lt) goes on a two-operand expression",
+                ("language/btrc.btrd:749: 'badBoundsLt': @bounds(lt) goes on a two-operand expression",
                  '\n@core("badlt x") @bounds(lt)\nbool badBoundsLt(i64 x);\n'),
-                ("btrc.btrd:749: 'badProvenIdx': @proven(index) wraps a member with 2 `Name` parameter(s)",
+                ("language/btrc.btrd:749: 'badProvenIdx': @proven(index) wraps a member with 2 `Name` parameter(s)",
                  '\n@core("badpi f m") @proven(index)\nMember badProvenIdx(Name f, Member m);\n'),
-                ("btrc.btrd:749: 'badProvenNz': @proven(nonzero) wraps a member with 1 `Name` parameter(s)",
+                ("language/btrc.btrd:749: 'badProvenNz': @proven(nonzero) wraps a member with 1 `Name` parameter(s)",
                  '\n@core("badpnz m") @proven(nonzero)\nMember badProvenNz(Member m);\n'),
-                ("btrc.btrd:750: @forbids goes on `feature` or `value`, not on `Name`",
+                ("language/btrc.btrd:750: @forbids goes on `feature` or `value`, not on `Name`",
                  '\n@core("badpf n")\nStatement badParamForbids(@forbids(throws) Name n);\n'),
-                ("btrc.btrd:749: 'badParamForbidsStr': @forbids takes a word",
+                ("language/btrc.btrd:749: 'badParamForbidsStr': @forbids takes a word",
                  '\n@core("badpf2 x")\nStatement badParamForbidsStr(@forbids("throws") i64 x);\n'),
-                ("btrc.btrd:749: 'badTrace': @trace goes on a `@memberOf` `Field` parameter",
+                ("language/btrc.btrd:749: 'badTrace': @trace goes on a `@memberOf` `Field` parameter",
                  '\n@core("badtr f")\nMember badTrace(@trace Field<i64> f);\n'),
-                ("ownership.btrd:9: 'weakDeclare': a language has one @weak variable declaration feature",
+                ("language/ownership.btrd:9: 'weakDeclare': a language has one @weak variable declaration feature",
                  '\n@core("dupw type name = value;") @weak(object)\nStatement dupWeak<T>(Type<T> type, @declares Variable<T> name, T value);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
         # Missing required @weak target template (`load`/`store`/`release`) is refused at load time.
         ws_bad = self.workspace("Hello")
-        rt_path = ws_bad.own_language() / "c" / "runtime.btrd"
+        rt_path = ws_bad.own_language() / "targets" / "c" / "runtime.btrd"
         rt_path.write_text(rt_path.read_text().replace('\tload = "({T}){helper.weakLoad}({expr})",\n', ""))
         bad_res = ws_bad.build()
         self.assertIsNone(bad_res.executable)

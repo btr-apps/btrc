@@ -25,7 +25,7 @@ class KnownBugs(Case):
         workspace.main("Console.print(grow<i64>(1, 3));", before=GROW)
         # In a process of its own, so that the test ends when the build doesn't.
         process = subprocess.run([sys.executable, "-B", "-m", "btrc", "build", str(workspace.package), "--store",
-                                  str(workspace.store), "--jobs", "1"], cwd=ROOT / "compiler" / "python",
+                                  str(workspace.store), "--jobs", "1"], cwd=ROOT / "engine" / "python",
                                  capture_output=True, text=True, timeout=20)
         self.assertEqual(process.returncode, 1)
         self.assertIn("error E0132: ", process.stderr)

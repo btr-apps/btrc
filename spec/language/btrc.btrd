@@ -2,7 +2,7 @@
 //! parameter types are the type check, and a shorthand's body is the btrc it is lowered to. What a
 //! core feature becomes in C is in c.btrd, under the same name.
 //!
-//! compiler/meta.btrd explains every annotation and kind used here.
+//! spec/schema.btrd explains every annotation and kind used here.
 
 /// btrc. A file is a list of declarations.
 @files(Declaration)

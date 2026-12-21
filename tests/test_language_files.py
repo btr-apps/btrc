@@ -11,7 +11,7 @@ import unittest
 from test_build import HELLO, ROOT, Workspace
 from test_language import COUNTERS, GEOMETRY, Case
 
-LANGUAGE = [(ROOT / "language" / name).read_text().splitlines() for name in ("btrc.btrd", "c.btrd")]
+LANGUAGE = [(ROOT / "spec" / name).read_text().splitlines() for name in ("language/btrc.btrd", "targets/c.btrd")]
 ADDED, ADDED_C = len(LANGUAGE[0]) + 2, len(LANGUAGE[1]) + 2  # the line that a test's addition to each file starts on
 TARGET = 1 + next(index for index, line in enumerate(LANGUAGE[1]) if line.startswith("@flags"))  # where `c` is declared
 
@@ -56,7 +56,7 @@ class LanguageFiles(Case):
         ADDED after an empty line, and `target` added to c.btrd, on line ADDED_C."""
         workspace = self.workspace(corpus)
         folder = workspace.own_language()
-        for name, text in (("btrc.btrd", language), ("c.btrd", target)):
+        for name, text in (("language/btrc.btrd", language), ("targets/c.btrd", target)):
             with (folder / name).open("a") as file:
                 file.write(text)
         return workspace
@@ -95,7 +95,7 @@ class LanguageFiles(Case):
     def test_a_feature_can_be_a_way_to_write_a_type(self):
         the = '\n@core("the type")\nType<T> the<T>(Type<T> type);\n'
         self.prints(["5"], "the i32 x = 5;", "Console.print(x);", language=the)
-        refused = f"btrc.btrd:{ADDED}: 'the': a feature that writes a type is a @core feature with the result `Type<T>`"
+        refused = f"language/btrc.btrd:{ADDED}: 'the': a feature that writes a type is a @core feature with the result `Type<T>`"
         self.refused(refused, '\n@shorthand("the type")\nType<T> the<T>(Type<T> type) {\n\ttype\n}\n')
         self.refused(refused, '\n@core("the type")\nType the<T>(Type<T> type);\n')
         self.refused(refused, '\n@core("the type")\nbool<T> the<T>(Type<T> type);\n')
@@ -142,7 +142,7 @@ class LanguageFiles(Case):
         workspace.main("Two of [i64, bool] two = Two();", "Two of [bool, i64] other = two;", before=two)
         self.assertEqual(workspace.build().diagnostics,
                          ["Program.btrc:8:29: error E0103: expected Two<bool, i64>, found Two<i64, bool>"])
-        refused = (f"btrc.btrd:{ADDED}: 'ofType': `Type<G<A>>` is a type parameter of the feature, or a generic type of "
+        refused = (f"language/btrc.btrd:{ADDED}: 'ofType': `Type<G<A>>` is a type parameter of the feature, or a generic type of "
                    f"the types that its `Type` parameters write: one of the language's, or the one that its `TypeName` "
                    f"parameter names")
         self.refused(refused, '\n@core("name of")\nType<G<A>> ofType<G, A>(TypeName<G> name);\n')
@@ -185,14 +185,14 @@ class LanguageFiles(Case):
                 ("'bare': the kind of 'a' is no kind, type or type parameter",
                  '\n@core("bare a", precedence = 14)\nbool bare(Optional a);\n')):
             with self.subTest(language):
-                self.refused(f"btrc.btrd:{ADDED}: {expected}", language)
+                self.refused(f"language/btrc.btrd:{ADDED}: {expected}", language)
         template, cores = self.PAIR_C
-        self.refused(f"c.btrd:{TARGET}: c has no template for 'Pair'", self.PAIR)
-        self.refused(f"c.btrd:{ADDED_C + 3}: 'pairOf' has no parameter or type parameter 'Foo<T>'", self.PAIR,
+        self.refused(f"targets/c.btrd:{TARGET}: c has no template for 'Pair'", self.PAIR)
+        self.refused(f"targets/c.btrd:{ADDED_C + 3}: 'pairOf' has no parameter or type parameter 'Foo<T>'", self.PAIR,
                      template + cores.replace("{Pair<T>}", "{Foo<T>}"))
-        self.refused(f"c.btrd:{ADDED_C}: every template of 'Pair' has a @when, and one must be for the rest", self.PAIR,
+        self.refused(f"targets/c.btrd:{ADDED_C}: every template of 'Pair' has a @when, and one must be for the rest", self.PAIR,
                      "\n@when(T, number)" + template[1:] + cores)
-        self.refused(f"c.btrd:{ADDED_C}: @when names a type parameter of 'Pair', then types and categories", self.PAIR,
+        self.refused(f"targets/c.btrd:{ADDED_C}: @when names a type parameter of 'Pair', then types and categories", self.PAIR,
                      "\n@when(U, number)" + template[1:] + template + cores)
 
     def test_a_feature_says_what_it_tells_about_a_variable(self):
@@ -239,8 +239,8 @@ class LanguageFiles(Case):
                 ("'orElse': it shares its pattern with 'or', so the two may differ only in the types of their parameters",
                  '\n@core("a || b", precedence = 4)\nbool orElse<T : number>(T a, T b);\n')):
             with self.subTest(language):
-                self.refused(f"btrc.btrd:{ADDED}: {expected}", language)
-        self.refused(f"btrc.btrd:{ADDED + 1}: @where goes on `code` or `value`, not on `Variable`",
+                self.refused(f"language/btrc.btrd:{ADDED}: {expected}", language)
+        self.refused(f"language/btrc.btrd:{ADDED + 1}: @where goes on `code` or `value`, not on `Variable`",
                      '\n@core("exists name")\nbool exists<T>(@where(name) Variable<T> name);\n')
 
     def test_an_implicit_feature_can_be_for_a_narrowed_variable_only(self):
@@ -352,7 +352,7 @@ class LanguageFiles(Case):
                     language=unless, before=self.LOUD)
         # With @unless on its own parameter, the shorthand says that `a` runs only where `b` is false.
         guarded = unless.replace("T unless<T : integer>(T a, bool b)", "T unless<T : integer>(@unless(b) T a, bool b)")
-        self.refused(f"btrc.btrd:{ADDED}: 'unless': @where and @unless name one expression of the feature, which its "
+        self.refused(f"language/btrc.btrd:{ADDED}: 'unless': @where and @unless name one expression of the feature, which its "
                      "pattern has before the parameters they are on", guarded)
 
     def test_a_temporary_feature_is_one_variable_one_value_and_one_result(self):
@@ -368,7 +368,7 @@ class LanguageFiles(Case):
                  "without one",
                  '\n@generated(temporary) @core("hold value")\nT hold<T>(T value);\n')):
             with self.subTest(added):
-                self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
+                self.refused(f"language/btrc.btrd:{ADDED}: {expected}", added)
 
     def test_an_error_that_only_an_instance_of_a_generic_function_has_is_reported(self):
         # Two overloads that both fit an i32, where only one fits every type T can be.
@@ -425,7 +425,7 @@ class LanguageFiles(Case):
         workspace.main("Console.print(both(true, false));")
         self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:16: error E0121: a bool isn't a number"])
         # It has no template, since it never reaches the code generator.
-        self.refused(f"c.btrd:{ADDED_C}: c has a template for 'addBools', which the language doesn't declare", added,
+        self.refused(f"targets/c.btrd:{ADDED_C}: c has a template for 'addBools', which the language doesn't declare", added,
                      '\n@emit("{a} + {b}")\ncore addBools;\n')
 
     def test_a_wrong_use_of_a_shorthands_value_is_the_programs_error(self):
@@ -444,7 +444,7 @@ class LanguageFiles(Case):
 
     def test_editing_a_shorthand_checks_its_uses_again(self):
         workspace = Workspace(self)
-        language = workspace.own_language() / "btrc.btrd"
+        language = workspace.own_language() / "language" / "btrc.btrd"
         self.assertEqual(workspace.build().diagnostics, [])
         language.write_text(language.read_text().replace("left = left + value\n", "left = value + left\n"))
         result = workspace.build()
@@ -455,12 +455,12 @@ class LanguageFiles(Case):
     def test_a_core_feature_can_have_a_template_for_some_types(self):
         self.prints(["3", "3.5", "127"], "i32 a = 7;", "f64 b = 7.0;", "u8 c = 255;", "Console.print(halve a);",
                     "Console.print(halve b);", "Console.print(halve c);", language=self.HALVE, target="".join(self.HALVE_C))
-        self.refused(f"c.btrd:{ADDED_C}: every template of 'halve' has a @when, and one must be for the rest",
+        self.refused(f"targets/c.btrd:{ADDED_C}: every template of 'halve' has a @when, and one must be for the rest",
                      self.HALVE, self.HALVE_C[0])
         for wrong in ("S, floating", "T, half"):
-            self.refused(f"c.btrd:{ADDED_C}: @when names a type parameter of 'halve', then types and categories",
+            self.refused(f"targets/c.btrd:{ADDED_C}: @when names a type parameter of 'halve', then types and categories",
                          self.HALVE, self.HALVE_C[0].replace("T, floating", wrong) + self.HALVE_C[1])
-        self.refused(f"c.btrd:{ADDED_C}: @when goes on a template of a core feature or of a generic type, and 'i32' "
+        self.refused(f"targets/c.btrd:{ADDED_C}: @when goes on a template of a core feature or of a generic type, and 'i32' "
                      "is neither", target='\n@when(T, floating) @emit("int")\ntype i32;\n')
         # `referenceCounted` there is for the types whose values are reference counted: an object, or an optional one.
         counted = '\n@when(T, referenceCounted) @emit("true")\ncore counted;\n\n@emit("false")\ncore counted;\n'
@@ -494,13 +494,13 @@ class LanguageFiles(Case):
         self.assertEqual(c.count("static inline int32_t doubled(int32_t a) {\n"), 1)
         self.assertLess(c.index("int32_t atLeastZero"), c.index("int32_t doubled"))
         # A helper uses the helpers before it in the file, and has no parameters and one template.
-        self.refused(f"c.btrd:{ADDED_C}: there's no helper 'least' before 'double'", language, double + least + cores)
-        self.refused(f"c.btrd:{ADDED_C}: there's no helper 'most' before 'floor'", language,
+        self.refused(f"targets/c.btrd:{ADDED_C}: there's no helper 'least' before 'double'", language, double + least + cores)
+        self.refused(f"targets/c.btrd:{ADDED_C}: there's no helper 'most' before 'floor'", language,
                      cores.replace("helper.least", "helper.most") + least + double)
-        self.refused(f"c.btrd:{ADDED_C}: 'least' has no parameter or type parameter 'a'", language,
+        self.refused(f"targets/c.btrd:{ADDED_C}: 'least' has no parameter or type parameter 'a'", language,
                      least.replace('"atLeastZero"', '"atLeastZero({a})"'))
-        self.refused(f"c.btrd:{ADDED_C + 4}: c already has a template for 'least'", language, least + least)
-        self.refused(f"c.btrd:{ADDED_C}: @when names a type parameter of 'least', then types and categories",
+        self.refused(f"targets/c.btrd:{ADDED_C + 4}: c already has a template for 'least'", language, least + least)
+        self.refused(f"targets/c.btrd:{ADDED_C}: @when names a type parameter of 'least', then types and categories",
                      language, least.replace("\n@emit", "\n@when(T, floating) @emit", 1))
 
     def test_an_implicit_feature_converts_an_expression_to_the_type_that_is_expected(self):
@@ -510,10 +510,10 @@ class LanguageFiles(Case):
         workspace = self.language("\n@implicit(lossless)" + self.COUNT[0], self.COUNT[1])
         workspace.main("i32 x = true;")
         self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:10: error E0103: expected i32, found bool"])
-        self.refused(f"btrc.btrd:{ADDED}: @implicit has no word `exact`", "\n@implicit(exact)" + self.COUNT[0])
-        self.refused(f"btrc.btrd:{ADDED}: 'count': an @implicit feature is an expression made from one expression",
+        self.refused(f"language/btrc.btrd:{ADDED}: @implicit has no word `exact`", "\n@implicit(exact)" + self.COUNT[0])
+        self.refused(f"language/btrc.btrd:{ADDED}: 'count': an @implicit feature is an expression made from one expression",
                      "\n@implicit\ni32 count(bool value, bool other);\n")
-        self.refused(f"btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core, an @implicit, a @setter "
+        self.refused(f"language/btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core, an @implicit, a @setter "
                      "or a @generated feature without one", '\n@implicit @core("count value")' + self.COUNT[0])
 
     def test_an_operator_can_be_right_associative(self):
@@ -521,7 +521,7 @@ class LanguageFiles(Case):
         self.prints(["true", "false"], "Console.print(false => false => false);",
                     "Console.print((false => false) => false);", language=implies,
                     target='\n@emit("!{a} || {b}")\ncore implies;\n')
-        self.refused(f"btrc.btrd:{ADDED}: @core has no word `left`", implies.replace("right", "left"))
+        self.refused(f"language/btrc.btrd:{ADDED}: @core has no word `left`", implies.replace("right", "left"))
 
     def test_a_feature_can_take_one_expression_where_another_takes_several(self):
         # `i32(true)` has the pattern of a call. This overload fits it because it has exactly one argument.
@@ -534,17 +534,17 @@ class LanguageFiles(Case):
         self.assertEqual(workspace.build().diagnostics, ["Program.btrc:2:16: error E0106: no 'i32' takes (bool, bool)"])
 
     def test_what_the_compiler_doesnt_declare_is_refused(self):
-        self.refused(f"btrc.btrd:{ADDED}: there's no annotation @fast", '\n@fast @core("hurry;")\nStatement hurry();\n')
-        self.refused(f"btrc.btrd:{ADDED + 1}: @scope goes on `code` or `feature`, not on `value`",
+        self.refused(f"language/btrc.btrd:{ADDED}: there's no annotation @fast", '\n@fast @core("hurry;")\nStatement hurry();\n')
+        self.refused(f"language/btrc.btrd:{ADDED + 1}: @scope goes on `code` or `feature`, not on `value`",
                      '\n@core("keep value;")\nStatement keep(@scope bool value);\n')
-        self.refused(f"btrc.btrd:{ADDED}: @entry takes 0 values, and this has 1",
+        self.refused(f"language/btrc.btrd:{ADDED}: @entry takes 0 values, and this has 1",
                      '\n@core("keep value;") @entry(1)\nStatement keep(bool value);\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'keep': the kind of 'value' is no kind, type or type parameter",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'keep': the kind of 'value' is no kind, type or type parameter",
                      '\n@core("keep value;")\nStatement keep(Widget value);\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'keep': its result, Widget, is no kind, type or type parameter",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'keep': its result, Widget, is no kind, type or type parameter",
                      '\n@core("keep value;")\nWidget keep(bool value);\n')
-        self.refused(f"btrc.btrd:{ADDED}: a language's files don't declare a `package`", "\npackage Hello;\n")
-        self.refused(f"btrc.btrd:{ADDED}: @range takes two numbers, and @mantissa a whole number",
+        self.refused(f"language/btrc.btrd:{ADDED}: a language's files don't declare a `package`", "\npackage Hello;\n")
+        self.refused(f"language/btrc.btrd:{ADDED}: @range takes two numbers, and @mantissa a whole number",
                      "\n@is(value) @range(0, 1) @mantissa(1.5)\ntype half;\n")
 
     def test_a_program_can_leave_out_a_part_of_a_pattern(self):
@@ -568,7 +568,7 @@ class LanguageFiles(Case):
                                   (f"'pick': {wrong}", "pick(first [[]] second)"),
                                   (f"'pick': {wrong}", "pick(first ]] second)"),
                                   ("'pick': `[[` has no `]]`", "pick(first [[or second)")):
-            self.refused(f"btrc.btrd:{ADDED}: {expected}", f'\n@core("{pattern}")\ni32 pick(i32 first, i32 second);\n')
+            self.refused(f"language/btrc.btrd:{ADDED}: {expected}", f'\n@core("{pattern}")\ni32 pick(i32 first, i32 second);\n')
         # Overloads of one pattern can leave out different parts: `pick(first)` is `pick` with no `second`, or `pickWide`.
         self.prints(["1", "3", "10"], "i32 small = 1;", "i64 wide = 5;", "Console.print(pick(small));",
                     "Console.print(pick(small or 2));", "Console.print(pick(wide));",
@@ -576,7 +576,7 @@ class LanguageFiles(Case):
                              '\n@core("pick(first)")\ni64 pickWide(i64 first);\n',
                     target='\n@emit("({first}{second+: + })")\ncore pick;\n\n@emit("({first} * 2)")\ncore pickWide;\n')
         # What they write is the same, but for the types.
-        self.refused(f"btrc.btrd:{ADDED + 3}: 'pickPlace': it shares its pattern with 'pick', so the two may differ only "
+        self.refused(f"language/btrc.btrd:{ADDED + 3}: 'pickPlace': it shares its pattern with 'pick', so the two may differ only "
                      "in the types of their parameters", '\n@core("pick(first [[or second]])")\ni32 pick(i32 first, '
                      'i32 second);\n\n@core("pick(first)")\ni32 pickPlace(@assignable i32 first);\n')
 
@@ -606,8 +606,8 @@ class LanguageFiles(Case):
         for pattern, make in (("make<types, ...>(arguments, ...)", "i32 make(TypeArguments types, Arguments arguments);"),
                               ("make<types, ...> function", "R make<R>(TypeArguments types, Function<R> function);"),
                               ("make function<types>", "R make<R>(Function<R> function, TypeArguments types);")):
-            self.refused(f"btrc.btrd:{ADDED}: 'make': {wrong}", f'\n@core("{pattern}")\n{make}\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'apply': its body must use 'types' once, and uses it 0 times",
+            self.refused(f"language/btrc.btrd:{ADDED}: 'make': {wrong}", f'\n@core("{pattern}")\n{make}\n')
+        self.refused(f"language/btrc.btrd:{ADDED}: 'apply': its body must use 'types' once, and uses it 0 times",
                      '\n@shorthand("apply function<types, ...>(arguments, ...)")\nR apply<R>(Function<R> function, '
                      'TypeArguments types, Arguments arguments) {\n\tfunction(arguments)\n}\n')
 
@@ -637,7 +637,7 @@ class LanguageFiles(Case):
                 (f"'both': 'names' {once}", '@core("type names, ...;")\nStatement both<T>(Type<T> type, @declares '
                                             'Variable<T> names);'),
                 (f"'spell': 'letters' {once}", '@core("spell letters ...")\ni32 spell(Character letters);')):
-            self.refused(f"btrc.btrd:{ADDED}: {expected}", f"\n{language}\n")
+            self.refused(f"language/btrc.btrd:{ADDED}: {expected}", f"\n{language}\n")
 
     ACCESS = ('\n@core("hidden member") @private\nMember hiddenMember(Member member);\n'
               '\n@core("open member") @exported\nMember openMember(Member member);\n',
@@ -655,9 +655,9 @@ class LanguageFiles(Case):
             workspace.main(line, before=before)
             self.assertEqual(workspace.build().diagnostics, [f"Program.btrc:{expected}"])
         one = "a feature has one of @exported and @private, for what its code declares"
-        self.refused(f"btrc.btrd:{ADDED}: 'both': {one}", '\n@core("both member") @exported @private\n'
+        self.refused(f"language/btrc.btrd:{ADDED}: 'both': {one}", '\n@core("both member") @exported @private\n'
                                                            'Member both(Member member);\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'loud': {one}", '\n@core("loud a", precedence = 14) @exported\n'
+        self.refused(f"language/btrc.btrd:{ADDED}: 'loud': {one}", '\n@core("loud a", precedence = 14) @exported\n'
                                                            'bool loud(bool a);\n')
 
     SUPPLIED = ('\n@core("supplied result name(parameters, ...);") @native\n'
@@ -683,14 +683,14 @@ class LanguageFiles(Case):
         self.assertEqual(workspace.build().diagnostics, [
             f"Program.btrc:1:1: {only} declare a function with 'supplied'", f"Program.btrc:4:2: {only} name 'Place'"])
         one = "a @native feature declares a function, and has no @body"
-        self.refused(f"btrc.btrd:{ADDED}: 'supplied': {one}", '\n@core("supplied result name() body") @native\n'
+        self.refused(f"language/btrc.btrd:{ADDED}: 'supplied': {one}", '\n@core("supplied result name() body") @native\n'
                      "Declaration supplied<R>(Type<R> result, @declares Function<R> name, @body Block body);\n")
-        self.refused(f"btrc.btrd:{ADDED}: 'supplied': {one}", '\n@core("supplied a;") @native\nStatement supplied(bool a);\n')
-        self.refused(f"btrc.btrd:{ADDED}: @native takes 0 values, and this has 1",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'supplied': {one}", '\n@core("supplied a;") @native\nStatement supplied(bool a);\n')
+        self.refused(f"language/btrc.btrd:{ADDED}: @native takes 0 values, and this has 1",
                      '\n@core("supplied a;") @native(1)\nStatement supplied(bool a);\n')
-        self.refused(f"btrc.btrd:{ADDED + 1}: @native goes on `package` or `feature` or `type`, not on `value`",
+        self.refused(f"language/btrc.btrd:{ADDED + 1}: @native goes on `package` or `feature` or `type`, not on `value`",
                      '\n@core("supplied a;")\nStatement supplied(@native bool a);\n')
-        self.refused(f"c.btrd:{ADDED_C}: @native goes on `package` or `feature` or `type`, not on `template`",
+        self.refused(f"targets/c.btrd:{ADDED_C}: @native goes on `package` or `feature` or `type`, not on `template`",
                      target='\n@native @emit("{n} * 2")\nnative Hello.Program.twice;\n')
 
     USE = ('\n@core("use prefix:(modules, ...);")\nDeclaration use(Module prefix, @inside(prefix) Module modules);\n'
@@ -708,13 +708,13 @@ class LanguageFiles(Case):
                                                          "Program.btrc:2:6: error E0112: there's no module 'Hello'"])
         named = "@inside names another of its parameters, a `Module`"
         for expected, declared in (
-                (f"btrc.btrd:{ADDED}: 'use': {named}", "Module prefix, @inside(other) Module modules"),
-                (f"btrc.btrd:{ADDED}: 'use': {named}", "Module prefix, @inside(modules) Module modules"),
-                (f"btrc.btrd:{ADDED + 1}: @inside takes 1 values, and this has 0", "Module prefix, @inside Module modules")):
+                (f"language/btrc.btrd:{ADDED}: 'use': {named}", "Module prefix, @inside(other) Module modules"),
+                (f"language/btrc.btrd:{ADDED}: 'use': {named}", "Module prefix, @inside(modules) Module modules"),
+                (f"language/btrc.btrd:{ADDED + 1}: @inside takes 1 values, and this has 0", "Module prefix, @inside Module modules")):
             self.refused(expected, f'\n@core("use prefix:(modules, ...);")\nDeclaration use({declared});\n')
-        self.refused(f"btrc.btrd:{ADDED + 1}: @inside goes on `Module`, not on `value`",
+        self.refused(f"language/btrc.btrd:{ADDED + 1}: @inside goes on `Module`, not on `value`",
                      '\n@core("keep a in b;")\nStatement keep(bool a, @inside(a) bool b);\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'keep': {named}",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'keep': {named}",
                      '\n@core("keep a in b;")\nDeclaration keep(bool a, @inside(a) Module b);\n')
 
     def test_a_feature_can_declare_a_function_that_replaces_the_parents(self):
@@ -737,13 +737,13 @@ class LanguageFiles(Case):
                 ("'late': @virtual goes on a feature that declares a function",
                  '\n@core("late member")\nMember late<O : object>(@self O self, Member member, @virtual Number place);\n')):
             with self.subTest(added):
-                self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
+                self.refused(f"language/btrc.btrd:{ADDED}: {expected}", added)
 
     def test_a_feature_says_what_the_types_it_declares_are(self):
         # @is: every class is then a shape too, which a type parameter can ask for.
         sides = '\n@core("sides value", precedence = 14)\ni64 sides<T : shape>(T value);\n'
         workspace = self.language(sides, '\n@emit("({value} != NULL ? 4 : 0)")\ncore sides;\n')
-        file = workspace.language / "btrc.btrd"
+        file = workspace.language / "language" / "btrc.btrd"
         file.write_text(file.read_text().replace("@is(class)", "@is(class, shape)"))
         workspace.main("Note note = Note();", "i64 n = sides note;", "Console.print(n);", before="class Note {\n}\n\n")
         result = workspace.build()
@@ -751,8 +751,8 @@ class LanguageFiles(Case):
         self.assertEqual(workspace.output(result), ["4"])
         workspace.main("i64 five = 5;", "i64 n = sides five;", "Console.print(n);")
         self.assertEqual(workspace.build().diagnostics, ["Program.btrc:3:10: error E0106: no 'sides' takes (i64)"])
-        self.refused(f"btrc.btrd:{ADDED}: 'sides': no type is a shape", sides)
-        self.refused(f"btrc.btrd:{ADDED}: 'loud': @is goes on a feature that declares a type",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'sides': no type is a shape", sides)
+        self.refused(f"language/btrc.btrd:{ADDED}: 'loud': @is goes on a feature that declares a type",
                      '\n@core("loud a", precedence = 14) @is(shape)\nbool loud(bool a);\n')
         # @abstract: a type that is declared through the feature has no objects of its own.
         partial = '\n@core("partial declaration") @abstract\nDeclaration partialDeclaration(Declaration declaration);\n'
@@ -764,7 +764,7 @@ class LanguageFiles(Case):
         self.assertEqual(workspace.build().diagnostics, [
             "Program.btrc:9:14: error E0125: 'Clip' has no objects of its own: only a type that extends it has"])
         # @extends and @implements are for where a type is declared.
-        self.refused(f"btrc.btrd:{ADDED}: 'like': @extends goes on a feature that declares a type, or on one of a kind "
+        self.refused(f"language/btrc.btrd:{ADDED}: 'like': @extends goes on a feature that declares a type, or on one of a kind "
                      "that such a feature takes",
                      '\n@core("like type value", precedence = 14)\nbool like<T : class>(@extends Type<T> type, bool value);\n')
 
@@ -776,10 +776,10 @@ class LanguageFiles(Case):
         self.prints(["0", "3"], "count { }", "i64 one = 1;", "count { finally(one, 2); }", language=language, target=target)
         nothing = "a @default feature is a @core feature that a program can write with nothing in it: each parameter in " \
                   "its pattern repeats"
-        self.refused(f"btrc.btrd:{ADDED}: 'tail': {nothing}", '\n@core("finally(value);") @default\nStatement tail(i64 value);\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'tail': {nothing}",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'tail': {nothing}", '\n@core("finally(value);") @default\nStatement tail(i64 value);\n')
+        self.refused(f"language/btrc.btrd:{ADDED}: 'tail': {nothing}",
                      '\n@shorthand("finally(values, ...);") @default\nStatement tail(i64 values) {\n\t{\n\t}\n}\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'callAgain': a kind of code has one @default feature, and 'callParent' is one",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'callAgain': a kind of code has one @default feature, and 'callParent' is one",
                      '\n@core("again(arguments, ...);") @default\nParentCall callAgain<O : object, P : class>(@self O self, '
                      "@extended Function<P> constructor, Arguments arguments);\n")
 
@@ -793,48 +793,48 @@ class LanguageFiles(Case):
                 ("'other' is a @shorthand with a body, or a @core, an @implicit, a @setter or a @generated feature "
                  "without one", '\n@generated(virtualTable) @core("other function")\nMember other<R>(Function<R> function);\n')):
             with self.subTest(added):
-                self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
+                self.refused(f"language/btrc.btrd:{ADDED}: {expected}", added)
 
     def test_a_wrong_feature_is_refused(self):
-        self.refused(f"btrc.btrd:{ADDED}: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the ones that "
+        self.refused(f"language/btrc.btrd:{ADDED}: 'block' is already declared", '\n@core("keep value;")\nStatement block(bool value);\n')
+        self.refused(f"language/btrc.btrd:{ADDED}: 'keep': its pattern names each of its parameters once, except the ones that "
                      "no program writes", '\n@core("keep;")\nStatement keep(bool value);\n')
         # The arguments of a call are any number of expressions, checked against the parameters of a function,
         # which the feature names first.
         for pattern, apply in (("apply(arguments, ...)", "i32 apply(Arguments arguments);"),
                                ("apply function(arguments, ...)", "R apply<R>(Arguments arguments, Function<R> function);"),
                                ("apply function(arguments)", "R apply<R>(Function<R> function, Arguments arguments);")):
-            self.refused(f"btrc.btrd:{ADDED}: 'apply': `Arguments` repeats, as `arguments, ...` does, and comes after "
+            self.refused(f"language/btrc.btrd:{ADDED}: 'apply': `Arguments` repeats, as `arguments, ...` does, and comes after "
                          f"the `Function` parameter that names the function they are for",
                          f'\n@core("{pattern}")\n{apply}\n')
         # Only a target's file has the target's code.
-        self.refused(f"btrc.btrd:{ADDED}: @emit goes on `template`, not on `feature`",
+        self.refused(f"language/btrc.btrd:{ADDED}: @emit goes on `template`, not on `feature`",
                      '\n@core("a <> b", precedence = 6) @emit("{a} != {b}")\nbool differ<T : integer>(T a, T b);\n')
 
     def test_a_core_feature_and_its_template_must_match(self):
-        self.refused(f"c.btrd:{TARGET}: c has no template for 'differ'", self.DIFFER)
-        self.refused(f"c.btrd:{ADDED_C}: c has a template for 'differ', which the language doesn't declare",
+        self.refused(f"targets/c.btrd:{TARGET}: c has no template for 'differ'", self.DIFFER)
+        self.refused(f"targets/c.btrd:{ADDED_C}: c has a template for 'differ', which the language doesn't declare",
                      target='\n@emit("{a} != {b}")\ncore differ;\n')
-        self.refused(f"c.btrd:{ADDED_C}: c already has a template for 'equal'", target='\n@emit("{a} != {b}")\ncore equal;\n')
-        self.refused(f"c.btrd:{ADDED_C}: 'differ' has no parameter or type parameter 'c'", self.DIFFER,
+        self.refused(f"targets/c.btrd:{ADDED_C}: c already has a template for 'equal'", target='\n@emit("{a} != {b}")\ncore equal;\n')
+        self.refused(f"targets/c.btrd:{ADDED_C}: 'differ' has no parameter or type parameter 'c'", self.DIFFER,
                      '\n@emit("{a} != {c}")\ncore differ;\n')
 
     def test_a_second_target_requires_default_or_explicit_selection(self):
         workspace = self.language()
-        c_file = workspace.language / "c.btrd"
+        c_file = workspace.language / "targets" / "c.btrd"
         c_text = c_file.read_text()
-        (workspace.language / "other.btrd").write_text('@separator("_q")\n@file("{definitions:\\n}", extension = "o")\ntarget other;\n')
+        (workspace.language / "targets" / "other.btrd").write_text('@separator("_q")\n@file("{definitions:\\n}", extension = "o")\ntarget other;\n')
         # With @default on c, building without --target picks c cleanly.
         self.assertEqual(workspace.build().diagnostics, [])
         # Removing @default from c makes selection ambiguous unless --target is given.
         c_file.write_text(c_text.replace("@default\n", ""))
-        n_targets = sum(1 for p in workspace.language.glob("*.btrd") if "\ntarget " in "\n" + p.read_text())
+        n_targets = sum(1 for p in workspace.language.rglob("*.btrd") if "\ntarget " in "\n" + p.read_text())
         self.assertEqual(workspace.build().diagnostics,
                          [f"error E0003: btrc: has {n_targets} targets, and none has @default"])
         self.assertEqual(workspace.build(target="c").diagnostics, [])
         # Two @default targets are refused.
         c_file.write_text(c_text)
-        (workspace.language / "other.btrd").write_text('@default\n@separator("_q")\n@file("{definitions:\\n}", extension = "o")\ntarget other;\n')
+        (workspace.language / "targets" / "other.btrd").write_text('@default\n@separator("_q")\n@file("{definitions:\\n}", extension = "o")\ntarget other;\n')
         self.assertEqual(workspace.build().diagnostics,
                          ["error E0003: btrc: more than one target has @default"])
         # Unknown --target reports cleanly.
@@ -844,21 +844,21 @@ class LanguageFiles(Case):
     def test_a_wrong_shorthand_is_refused(self):
         # A body evaluates each expression it is given exactly once. Only a shorthand that is an expression
         # can keep one in a variable, and so read it twice.
-        self.refused(f"btrc.btrd:{ADDED}: 'twice': its body must use 'a' once, and uses it 2 times",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'twice': its body must use 'a' once, and uses it 2 times",
                      '\n@shorthand("twice a;")\nStatement twice<T : integer>(T a) {\n\ta + a;\n}\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'either': its body must use 'b' once, and uses it 2 times",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'either': its body must use 'b' once, and uses it 2 times",
                      '\n@shorthand("a either b", precedence = 2)\nbool either(bool a, @unless(a) bool b) {\n'
                      "\ta ? b : b\n}\n")
-        self.refused(f"btrc.btrd:{ADDED}: 'ignore': its body must use 'a' once, and uses it 0 times",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'ignore': its body must use 'a' once, and uses it 0 times",
                      '\n@shorthand("ignore a;")\nStatement ignore<T : integer>(T a) {\n\t{\n\t}\n}\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'calls': its body must use 'arguments' once, and uses it 2 times",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'calls': its body must use 'arguments' once, and uses it 2 times",
                      '\n@shorthand("calls function(arguments, ...)")\nR calls<R : number>(Function<R> function, '
                      "Arguments arguments) {\n\tfunction(arguments) + function(arguments)\n}\n")
         # A body is written in the language itself, and is one statement or one expression.
-        self.refused(f"btrc.btrd:{ADDED}: 'lower': in its body, expected ';', found 'minus'",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'lower': in its body, expected ';', found 'minus'",
                      '\n@shorthand("lower name by amount;")\nStatement lower<T : integer>(@assignable T name, T amount) '
                      "{\n\tname = name minus amount;\n}\n")
-        self.refused(f"btrc.btrd:{ADDED}: 'both': in its body, expected the end of the body, found 'a'",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'both': in its body, expected the end of the body, found 'a'",
                      '\n@shorthand("both a;")\nStatement both<T : integer>(@assignable T a) {\n\ta = a;\n\ta = a;\n}\n')
 
     def test_string_count_escape_and_prelude_types_are_checked(self):
@@ -876,8 +876,8 @@ class LanguageFiles(Case):
                 (f"'bad': {bad_count}", '\n@core("bad x")\ni64 bad(i64 x, @count(x) Number n);\n'),
                 (f"'bad': {bad_count}", '\n@core("bad x")\ni64 bad(i64 x, @count(y) Number n);\n'),
                 (f"'bad': {bad_count}", '\n@core("bad")\ni64 bad(@count(n) Number n);\n')):
-            self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
-        self.refused(f"btrc.btrd:{ADDED + 1}: @count goes on `Number`, not on `value`",
+            self.refused(f"language/btrc.btrd:{ADDED}: {expected}", added)
+        self.refused(f"language/btrc.btrd:{ADDED + 1}: @count goes on `Number`, not on `value`",
                      '\n@core("bad items, ...")\ni64 bad(i64 items, @count(items) i64 n);\n')
         # @prelude on a type names Module.Type and takes no other annotations.
         for expected, added in (
@@ -885,12 +885,12 @@ class LanguageFiles(Case):
                 ("@prelude on a type names its full type, as Module.Type", "\n@prelude(Plain)\ntype Thing;\n"),
                 ("@prelude on a type names its full type, as Module.Type", '\n@prelude("A.B")\ntype Thing;\n'),
                 ("a @prelude type takes no other annotations", "\n@prelude(A.B) @is(value)\ntype Thing;\n")):
-            self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
-        self.refused(f"btrc.btrd:{ADDED + 2}: 'Thing' is already declared",
+            self.refused(f"language/btrc.btrd:{ADDED}: {expected}", added)
+        self.refused(f"language/btrc.btrd:{ADDED + 2}: 'Thing' is already declared",
                      "\n@prelude(A.B)\ntype Thing;\n@prelude(A.B)\ntype Thing;\n")
         # @escape on a target validates its regex and escape format.
         workspace = self.language()
-        c_file = workspace.language / "c.btrd"
+        c_file = workspace.language / "targets" / "c.btrd"
         original = c_file.read_text()
         for replacement, expected in (
                 ('@escape("[ -~]", "\\\\{octal}")\n@escape("[ -~]", "\\\\{hex}")\ntarget c;',
@@ -923,7 +923,7 @@ class LanguageFiles(Case):
                 ("'bad': its body must end with a final result",
                  '\n@shorthand("bad x")\ni64 bad(i64 x) {\n\ti64 y = x;\n}\n')):
             with self.subTest(expected):
-                self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
+                self.refused(f"language/btrc.btrd:{ADDED}: {expected}", added)
 
     def test_lowers_and_given_work_for_custom_builder_kinds(self):
         # A @lowers(Expression) kind's shorthands can receive an enclosing body's variable via @given.
@@ -937,7 +937,7 @@ class LanguageFiles(Case):
         # Misuses of @lowers and @given are refused.
         self.refused("btrc: @lowers on 'Step' names another kind of code", "\n@lowers(Missing)\nkind Step;\n")
         self.refused("btrc: @lowers on 'Step' names another kind of code", "\n@lowers(Step)\nkind Step;\n")
-        self.refused(f"btrc.btrd:{ADDED + 2}: 'bad': every feature of 'Step' is a @shorthand",
+        self.refused(f"language/btrc.btrd:{ADDED + 2}: 'bad': every feature of 'Step' is a @shorthand",
                      '\n@lowers(Expression)\nkind Step;\n@core("bad")\nStep bad();\n')
         # Using a @given feature with no matching enclosing variable reports E0101.
         workspace = self.language('\n@shorthand("orphan value")\ni64 orphan(@given i64 host, i64 value) {\n'
@@ -950,9 +950,9 @@ class LanguageFiles(Case):
         pairs = ('\n@shorthand("pairs([[left => right]], ...)")\ni64 pairs(i64 left, i64 right) {\n'
                  "\ti64 total = 0;\n\ttotal += left * right;\n\treturn total;\n}\n")
         self.prints(["0", "14"], "Console.print(pairs());", "Console.print(pairs(1 => 2, 3 => 4));", language=pairs)
-        self.refused(f"btrc.btrd:{ADDED}: 'bad': a repeating `[[...]]` group holds parameters and literals",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'bad': a repeating `[[...]]` group holds parameters and literals",
                      '\n@core("bad([[x]], ...)")\ni64 bad();\n')
-        self.refused(f"btrc.btrd:{ADDED}: 'bad': a keyword or a symbol follows `...`, to end it",
+        self.refused(f"language/btrc.btrd:{ADDED}: 'bad': a keyword or a symbol follows `...`, to end it",
                      '\n@core("bad [[a: b]], ...")\ni64 bad(i64 a, i64 b);\n')
 
 

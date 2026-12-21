@@ -1,10 +1,10 @@
 # btrc-next
 
-The btrc compiler, built as a compiler of compilers. The language and its target are data: btrd
-files in `language/`, written with the annotations and kinds that `compiler/meta.btrd` declares.
-The Python in `compiler/python/btrc/` reads those files and knows no language. btrcpy is this
-Python compiler. btrcc, the same compiler written in btrc, comes later and must emit the same
-bytes.
+The btrc compiler, built as a compiler of compilers. The language and its targets are data: btrd
+files in `spec/language/` and `spec/targets/`, written with the annotations and kinds that
+`spec/schema.btrd` declares. The Python in `engine/python/btrc/` reads those files and knows no
+language. btrcpy is this Python compiler. btrcc, the same compiler written in btrc in `engine/`,
+comes later and must emit the same bytes.
 
 Read this file before any change. The numbers are in `limits.toml`. This is the only rules file
 here, so every harness reads the same thing. Don't add a CLAUDE.md or GEMINI.md: Claude Code
@@ -13,7 +13,7 @@ stops reading this file when a CLAUDE.md sits beside it.
 ## Rules
 
 A line of Python must be the same for any language and any target. If it names a btrc keyword,
-type or feature, or has any of the target's code in it, it is data and belongs in `language/`.
+type or feature, or has any of the target's code in it, it is data and belongs in `spec/`.
 `if word == "class"` in Python is wrong. A pattern in a `.btrd` file with `class` in it is right.
 
 | Rule | What it means here | Checked by |
@@ -23,7 +23,7 @@ type or feature, or has any of the target's code in it, it is data and belongs i
 | Parallel | All work is jobs on the one scheduler: parse one file, check one declaration, compile one module. A job never reads another function's body. Only the link sees the whole program. | `Parallel` tests, `speedup` |
 | Cached | A job's result depends only on what it read, and its cache key is the content of exactly that: no paths, times or environment. An edit reruns only the jobs that read what changed. The same source gives the same bytes on any machine with any number of jobs. | `Incremental`, `Cache`, `Parallel` tests |
 | Fast | An edit costs the same however large the program is. The C compiler runs only for a module whose C changed. | `Scale` tests, `[speed]` |
-| Many targets | C is one target. The GPU targets come the same way: Metal, Vulkan, Direct3D 12, WebGPU, CUDA. A target lives in `language/` (one main file plus optional companion files under `language/<target>/` listed in `limits.toml [target_text]`), and no other file has the target's code. The C is ISO C11 with no extensions, so gcc and MSVC take what clang takes. | `target_text`, `-pedantic-errors` |
+| Many targets | C is one target. The GPU targets come the same way: Metal, Vulkan, Direct3D 12, WebGPU, CUDA. A target lives in `spec/targets/` (one main file plus optional companion files under `spec/targets/<target>/` listed in `limits.toml [target_text]`), and no other file has the target's code. The C is ISO C11 with no extensions, so gcc and MSVC take what clang takes. | `target_text`, `-pedantic-errors` |
 | No native code | No hand-written C, C++, Objective-C, Java, JavaScript or shader source, here or in the runtime and standard library, which are btrc. A program can't write the target's code. What only the target can do is a function that the runtime package declares with `@native` and no code: the target's file has its code, and the number of them is a limit. | `native`, `target_text`, `supplied` |
 | Truthful | Nothing is accepted and then ignored or miscompiled. What the compiler can't handle is an error that says so. If btrcpy accepts a program, the C compiler accepts its C. | `Errors` tests |
 | Portable | The Python ports to btrc line for line: standard library only, no reflection. | `imports`, `reflection` |
@@ -37,11 +37,11 @@ program that uses it.
 
 ## The compiler
 
-Each phase is one file in `compiler/python/btrc/`.
+Each phase is one file in `engine/python/btrc/`.
 
 | Phase | File | What it does | What it reads from the language |
 | --- | --- | --- | --- |
-| Loader | reader.py, meta.py, loader.py, features.py | Reads the language's files into tables. Reports anything that `compiler/meta.btrd` doesn't declare. | every file |
+| Loader | reader.py, meta.py, loader.py, features.py | Reads the language's files into tables. Reports anything that `spec/schema.btrd` doesn't declare. | every file |
 | Lexer | lexer.py | Source text to tokens. | the symbols in the patterns |
 | Parser | parser.py | Tokens to a syntax tree with one kind of node: a use of a feature, with what the program wrote for each of its parameters. | every pattern: declarations, statements, expressions, types |
 | Symbol table | symbol_table.py, interface.py | What each name refers to. Each declaration's interface and the names it uses from other declarations are found in interface.py (after lowering.py expands structural shorthands at parse time); the signatures of those names are part of its check's cache key. A member is looked up in a type, then in the types it extends, then in the ones those implement. | what each feature declares, the scopes it opens, and what a type extends and implements |
@@ -51,14 +51,14 @@ Each phase is one file in `compiler/python/btrc/`.
 | Code generator | templates.py, code_generator.py, unwind.py, closure_emit.py, ownership.py, encoder.py, bitstream.py | A checked declaration to the target's code, by filling the target's templates, which templates.py reads once. A core feature can have one template for some types and one for the rest. A generic type's template is filled once for each instance. A call of a function that the target supplies is filled from that function's template. It retains a reference-counted object where a feature keeps it, and releases it where its variable ends. unwind.py emits structured error unwinding, throwing-call hoisting, `@handles` cleanup dispatch, and `@contract` checks from the target's named templates; closure_emit.py emits hoisted closures, function-value thunks, and mutable capture cells from `@callable` and `@generated(cell)` templates; ownership.py fills `@weak` load/store/release templates and filters release-free `@inline` effect hooks; encoder.py and bitstream.py encode `@format(words)` and `@format(bitstream)` target output into binary modules (used by `spirv` and `dxil`). | the target's file, which values a feature keeps, where a block, loop, or handler ends |
 | Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a content-addressed cache, one scheduler, and the C compiler and linker. jobs.py, stages.py and program.py run the phases on it as jobs and queries. A generic function is generated once for each set of types that the program uses it with, and a method of a generic class for the sets that a call can reach it with: directly, through the parent class, or through an interface. | nothing |
 
-The language is btrd files under `language/`: `language/btrc.btrd`, `language/literals.btrd`,
-`language/operators.btrd`, `language/properties.btrd`, `language/tuples.btrd`, `language/enums.btrd`,
-`language/errors.btrd`, `language/effects.btrd`, `language/functions.btrd`, `language/ownership.btrd`,
-`language/concurrency.btrd`, `language/bounds.btrd` and `language/vectors.btrd` declare btrc: its kinds of code, its types
-and its features. A core feature has a template in `language/c.btrd` (or its companion files `language/c/runtime.btrd` and `language/c/vectors.btrd`), the default C target, or in one of the `@partial` GPU targets (`language/metal.btrd`, `language/wgsl.btrd`, `language/cuda.btrd`, `language/spirv.btrd`, `language/dxil.btrd`). A shorthand has
+The language is btrd files under `spec/language/`: `spec/language/btrc.btrd`, `spec/language/literals.btrd`,
+`spec/language/operators.btrd`, `spec/language/properties.btrd`, `spec/language/tuples.btrd`, `spec/language/enums.btrd`,
+`spec/language/errors.btrd`, `spec/language/effects.btrd`, `spec/language/functions.btrd`, `spec/language/ownership.btrd`,
+`spec/language/concurrency.btrd`, `spec/language/bounds.btrd` and `spec/language/vectors.btrd` declare btrc: its kinds of code, its types
+and its features. A core feature has a template in `spec/targets/c.btrd` (or its companion files `spec/targets/c/runtime.btrd` and `spec/targets/c/vectors.btrd`), the default C target, or in one of the `@partial` GPU targets (`spec/targets/metal.btrd`, `spec/targets/wgsl.btrd`, `spec/targets/cuda.btrd`, `spec/targets/spirv.btrd`, `spec/targets/dxil.btrd`). A shorthand has
 a body written in btrc, which lowering puts in its place.
 
-`compiler/meta.btrd` declares everything those files can use: each annotation and each built-in
+`spec/schema.btrd` declares everything those files can use: each annotation and each built-in
 kind of parameter, with a doc comment that says what it means. A language file that uses anything
 else is an error.
 
@@ -86,8 +86,8 @@ other package reaches memory through its classes.
 1. Write the btrc a user would write and what it prints. Put the sample in the feature's doc
    comment, and the program with its output in `tests/test_language.py`, or in the file for its
    part of the language.
-2. If plainer btrc can say it, it is a `@shorthand` in `language/btrc.btrd`. If only the target
-   can say it, it is a `@core` feature there, with its template in `language/c.btrd`. Where the
+2. If plainer btrc can say it, it is a `@shorthand` in `spec/language/btrc.btrd`. If only the target
+   can say it, it is a `@core` feature there, with its template in `spec/targets/c.btrd`. Where the
    target's code differs by type, the feature has a template with `@when` for those types and one
    for the rest. A helper function the code needs is a named value of the template, and code that
    many templates share is a `helper` declaration in the target's file. Either way it needs no
@@ -136,19 +136,19 @@ runtime package is btrc.
 ### Make up a name in a template
 
 A name that a template makes up ends with the target's separator, as `{name}__release__` and
-`btrc__allocate__` do in `language/c.btrd`. No name of a program can end that way, so the name
+`btrc__allocate__` do in `spec/targets/c.btrd`. No name of a program can end that way, so the name
 is never one that a program declared.
 
 ### Add a target
 
-One file (plus optional companion files under `language/<target>/`) listed under `[target_text]` in `limits.toml`. Select a target with `--target <name>` (or `target="<name>"` in `build()`); the `@default` target (`c`) is used when omitted. A target that covers a subset of the language marks `@partial` so missing features or types report `E0143` instead of failing at load time, and a binary target declares `@format(words)` or `@format(bitstream)`. If a target needs
+One file (plus optional companion files under `spec/targets/<target>/`) listed under `[target_text]` in `limits.toml`. Select a target with `--target <name>` (or `target="<name>"` in `build()`); the `@default` target (`c`) is used when omitted. A target that covers a subset of the language marks `@partial` so missing features or types report `E0143` instead of failing at load time, and a binary target declares `@format(words)` or `@format(bitstream)`. If a target needs
 Python that knows it, the code generator is missing something general. Stop: that is the owner's
 call.
 
 ### Add an annotation or a kind of parameter
 
-The owner's call. Once approved, declare it in `compiler/meta.btrd` with its doc comment, use it
-in `language/`, and test it in `tests/test_language_files.py`, in the same commit: what it does, and
+The owner's call. Once approved, declare it in `spec/schema.btrd` with its doc comment, use it
+in `spec/`, and test it in `tests/test_language_files.py`, in the same commit: what it does, and
 what each misuse reports.
 
 ## What to work on
@@ -179,7 +179,7 @@ The shared rules say to decide without asking. In this repo, stop and ask before
 ## Words
 
 Code, comments, messages, replies and commit messages use the words in this file and in
-`compiler/meta.btrd`: lexer, parser, symbol table, types, rules, lowering, code generator;
+`spec/schema.btrd`: lexer, parser, symbol table, types, rules, lowering, code generator;
 feature, core feature, shorthand, pattern, parameter, kind, category, target, template;
 overload, precedence, literal, implicit conversion, widening, narrowing, flow analysis;
 declaration, a declaration's interface, job, cache, limit; constructor, destructor, method, field, reference

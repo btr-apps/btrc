@@ -19,14 +19,14 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "compiler" / "python"))
+sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import jobs, loader, reader  # noqa: E402
 from btrc.meta import META, Meta  # noqa: E402
 
 LIMITS = tomllib.loads((ROOT / "limits.toml").read_text())
 SIZE, PYTHON, WORDS, TARGET_TEXT = LIMITS["size"], LIMITS["python"], LIMITS["words"], LIMITS["target_text"]
-LANGUAGE, CORPUS = ROOT / "language", ROOT / "tests" / "corpus"
+LANGUAGE, CORPUS = ROOT / "spec", ROOT / "tests" / "corpus"
 QUIET = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
 
 
@@ -57,7 +57,7 @@ def declared() -> tuple[set[str], set[str]]:
 
 
 def unused() -> list[str]:
-    """The annotations and kinds that compiler/meta.btrd declares and that neither it, the language
+    """The annotations and kinds that spec/schema.btrd declares and that neither it, the language
     nor a package of tests/corpus uses."""
     meta, used = Meta(), set()
     for path in [META, *sorted(LANGUAGE.rglob("*.btrd")), *sorted(CORPUS.rglob("*.btrd"))]:

@@ -10,8 +10,8 @@ import time
 
 ENGINE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(ENGINE)))
-META = os.path.join(ROOT, "compiler", "meta.btrd")
-LANGUAGE = os.path.join(ROOT, "language")
+META = os.path.join(ROOT, "spec", "schema.btrd")
+LANGUAGE = os.path.join(ROOT, "spec")
 
 # Environment the C compiler reads besides its arguments: Nix's compiler wrapper takes flags from
 # these, so they're part of the compiler's identity.
@@ -47,12 +47,12 @@ class Inputs:
 
     def __init__(self, package: str, language: str, target: str = ""):
         self.language, self.roots, self.target = language, (package,), target
-        python, btrd = sorted(engine_files(ENGINE)), sorted(sources(language, language, (".btrd",)))
+        python = sorted(engine_files(ENGINE))
+        btrd = sorted(p for p in sources(language, language, (".btrd",)) if p != os.path.join(language, "schema.btrd"))
         self.engine = python + [META] + btrd
         # What each engine file is called in the engine's identity, the same in every checkout.
-        self.labels = {path: os.path.relpath(path, ENGINE) for path in python}
-        self.labels.update({path: os.path.relpath(path, language) for path in btrd})
-        self.labels[META] = os.path.basename(META)
+        self.labels = {**{p: os.path.relpath(p, ENGINE) for p in python},
+                       **{p: os.path.relpath(p, language) for p in btrd}, META: os.path.basename(META)}
         self.suffixes: tuple = ()
         self.packages: list[tuple] = []
         self._cc: str | None = None

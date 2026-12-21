@@ -1,4 +1,4 @@
-"""What compiler/meta.btrd declares: every annotation and every kind of parameter that a language's
+"""What spec/schema.btrd declares: every annotation and every kind of parameter that a language's
 files can use. The loader checks each annotation it reads against this, so a language can use only
 what the compiler reads.
 """
@@ -9,12 +9,12 @@ from pathlib import Path
 
 from .reader import Annotation, Declaration, LanguageError, read
 
-META = Path(__file__).resolve().parents[2] / "meta.btrd"
+META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
 
 
 class Meta:
-    """What meta.btrd declares: where each annotation may be written, the values it takes, and the
+    """What schema.btrd declares: where each annotation may be written, the values it takes, and the
     built-in kinds of parameter."""
 
     def __init__(self, parsed: list | None = None) -> None:

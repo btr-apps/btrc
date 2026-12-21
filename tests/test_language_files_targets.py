@@ -15,7 +15,7 @@ from test_build import ROOT
 
 import sys
 
-sys.path.insert(0, str(ROOT / "compiler" / "python"))
+sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.__main__ import main as cli_main  # noqa: E402
 from btrc.build import build  # noqa: E402

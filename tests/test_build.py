@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "compiler" / "python"))
+sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import Result, build  # noqa: E402
 from btrc.store import Store  # noqa: E402
@@ -33,12 +33,12 @@ class Workspace:
         self.package = self.root / corpus
         shutil.copytree(ROOT / "tests" / "corpus", self.root, dirs_exist_ok=True)
         self.store = store or self.root / "store"
-        self.language = ROOT / "language"
+        self.language = ROOT / "spec"
 
     def own_language(self) -> Path:
         """Gives the workspace its own copy of the language, which a test can then change."""
-        self.language = self.root / "language"
-        shutil.copytree(ROOT / "language", self.language)
+        self.language = self.root / "spec"
+        shutil.copytree(ROOT / "spec", self.language)
         return self.language
 
     def build(self, jobs: int = 1, keep_days: float = 30, target: str = "") -> Result:
@@ -171,7 +171,7 @@ class Incremental(unittest.TestCase):
 
     def test_a_comment_edit_in_the_language_checks_nothing_again(self):
         workspace = Workspace(self)
-        language = workspace.own_language() / "btrc.btrd"
+        language = workspace.own_language() / "language" / "btrc.btrd"
         self.assertEqual(workspace.build().diagnostics, [])
         language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
         self.assertEqual(workspace.build().ran(), [])

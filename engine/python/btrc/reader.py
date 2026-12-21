@@ -1,6 +1,6 @@
 """Reads one btrd file into its declarations and features.
 
-btrd is the format compiler/meta.btrd describes: annotations, then `keyword name;` for a
+btrd is the format spec/schema.btrd describes: annotations, then `keyword name;` for a
 declaration, or `Result name<T>(Kind parameter, ...)` for a feature, which ends in `;` or in a
 body in braces. The reader knows the format and not what any name in it means: loader.py checks
 that, and builds a language's tables from what the reader gives it.

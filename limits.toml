@@ -17,10 +17,10 @@ imports = ["__future__", "array", "collections", "concurrent", "contextlib", "da
     "threading", "time", "typing"]
 reflection = ["eval", "exec", "compile", "getattr", "setattr", "delattr", "globals", "locals", "vars", "__import__"]
 
-[words]              # no string in the compiler's Python may name what belongs in language/
+[words]              # no string in the compiler's Python may name what belongs in spec/
 # Checked without a list: every keyword in a pattern, and the name of every feature and type that
 # the language files declare. A string that is exactly one of those counts, unless it is also the
-# name of an annotation or a kind that compiler/meta.btrd declares, which Python has to read.
+# name of an annotation or a kind that spec/schema.btrd declares, which Python has to read.
 # `anywhere` adds btrc and C words that count wherever they appear in a string.
 anywhere = ["class", "enum", "abstract", "implements", "static", "public", "var", "self", "return", "destructor",
     "method", "void", "bool", "i32", "i64", "f32", "f64", "signed", "typedef", "struct", "sizeof", "NULL", "calloc",
@@ -31,14 +31,14 @@ alone = ["import", "main", "in", "null", "case", "operator", "field", "private",
 [target_text]        # these annotations carry the target's code; only these files may use them
 annotations = ["emit", "include", "file", "header", "probe", "format"]
 files = [
-    "language/c.btrd",
-    "language/c/runtime.btrd",
-    "language/c/vectors.btrd",
-    "language/metal.btrd",
-    "language/wgsl.btrd",
-    "language/cuda.btrd",
-    "language/spirv.btrd",
-    "language/dxil.btrd",
+    "spec/targets/c.btrd",
+    "spec/targets/c/runtime.btrd",
+    "spec/targets/c/vectors.btrd",
+    "spec/targets/metal.btrd",
+    "spec/targets/wgsl.btrd",
+    "spec/targets/cuda.btrd",
+    "spec/targets/spirv.btrd",
+    "spec/targets/dxil.btrd",
 ]
 
 [native]             # no hand-written file of these kinds anywhere in the repo

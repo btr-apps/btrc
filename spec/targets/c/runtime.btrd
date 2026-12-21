@@ -1,5 +1,5 @@
 //! C11 runtime, atomic reference counting, lock-free weak control blocks, Bacon-Rajan cycle
-//! collector, and `@native` templates companion to `language/c.btrd`.
+//! collector, and `@native` templates companion to `spec/targets/c.btrd`.
 
 // Atomic reference-counted object header, weak control blocks, and cycle-collector hooks.
 

@@ -29,7 +29,7 @@ class Native(Case):
         the C target has `target` added."""
         workspace = self.workspace("Gallery")
         if target:
-            with (workspace.own_language() / "c.btrd").open("a") as file:
+            with (workspace.own_language() / "targets" / "c.btrd").open("a") as file:
                 file.write(target)
         workspace.add("Core", CORE, **core)
         workspace.main(*lines, before=before)
@@ -87,15 +87,15 @@ class Native(Case):
         self.assertIn('(int64_t)((uint64_t)(2 + 3) * (uint64_t)2)', workspace.c("Gallery.Program"))
 
     def test_a_template_names_the_functions_parameters(self):
-        added = len((self.workspace().language / "c.btrd").read_text().splitlines()) + 2
+        added = len((self.workspace().language / "targets" / "c.btrd").read_text().splitlines()) + 2
         for target, expected in (
                 (SUM.replace("{b}", "{c}"), "'Library.Core.Clock.sum' has no parameter or type parameter 'c'"),
                 (SUM.replace("@emit", "@when(T, integer) @emit"),
                  "@when names a type parameter of 'Library.Core.Clock.sum', then types and categories")):
             result = self.gallery("Console.print(sum(2, 3));", target=target, Clock=CLOCK).build()
-            self.assertEqual(result.diagnostics, [f"error E0900: check Gallery.Program.main: c.btrd:{added}: {expected}"])
+            self.assertEqual(result.diagnostics, [f"error E0900: check Gallery.Program.main: targets/c.btrd:{added}: {expected}"])
         result = self.gallery("Console.print(sum(2, 3));", target=SUM + SUM, Clock=CLOCK).build()
-        self.assertEqual(result.diagnostics, [f"error E0003: c.btrd:{added + 3}: c already has a template for "
+        self.assertEqual(result.diagnostics, [f"error E0003: targets/c.btrd:{added + 3}: c already has a template for "
                                               f"'Library.Core.Clock.sum'"])
 
     def test_only_a_package_that_says_native_can_declare_one(self):

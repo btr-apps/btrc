@@ -2,7 +2,7 @@
 and `@gpu` effect/stage checks on CPU.
 
 From the repository root:
-    nix develop -c env PYTHONPATH=tests:compiler/python python3 -B -m unittest test_vectors
+    nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_vectors
 """
 
 import subprocess

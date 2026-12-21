@@ -7,7 +7,7 @@ vectors, and live external oracles (macOS `Metal.framework`, `naga`, `clang++`, 
 `llvm-dis`, `opt -passes=verify`, `obj2yaml`) when present on the machine.
 
 From the repository root:
-    nix develop -c env PYTHONPATH=tests:compiler/python python3 -B -m unittest test_gpu
+    nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest test_gpu
 """
 
 import glob
@@ -23,7 +23,7 @@ from pathlib import Path
 
 from test_build import ROOT
 
-sys.path.insert(0, str(ROOT / "compiler" / "python"))
+sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bitstream, encoder  # noqa: E402
 from btrc.build import build  # noqa: E402
@@ -761,9 +761,9 @@ class GpuTargets(unittest.TestCase):
         self.assertTrue(any("error E0136" in d for d in r_2h.diagnostics), r_2h.diagnostics)
         # 2-hop default-arg and inner-closure calls into prelude @blocking(io) report E0136 on non-C builds.
         non_c_lang = root / "lang_non_c"
-        shutil.copytree(ROOT / "language", non_c_lang)
-        c_txt = (non_c_lang / "c.btrd").read_text()
-        (non_c_lang / "c.btrd").write_text("\n".join(ln for ln in c_txt.splitlines() if not ln.startswith("@probe(")))
+        shutil.copytree(ROOT / "spec", non_c_lang)
+        c_txt = (non_c_lang / "targets" / "c.btrd").read_text()
+        (non_c_lang / "targets" / "c.btrd").write_text("\n".join(ln for ln in c_txt.splitlines() if not ln.startswith("@probe(")))
         p_def, s_def = self.make_pkg(
             {"Kernels.btrc": (
                 "f32 helper(f32 x = wrapIo(1.0)) { return x; }\n"

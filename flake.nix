@@ -15,12 +15,12 @@
       # The compiler finds the language's files beside it, so they ship together.
       source = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./compiler ./language ./tests ];
+        fileset = lib.fileset.unions [ ./engine ./spec ./tests ];
       };
       # What the tests read besides: the limits they enforce, and the rules whose paths they check.
       checked = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./compiler ./language ./tests ./limits.toml ./AGENTS.md ];
+        fileset = lib.fileset.unions [ ./engine ./spec ./tests ./limits.toml ./AGENTS.md ];
       };
     in {
       packages = each (pkgs: rec {
@@ -29,7 +29,7 @@
         engine = pkgs.runCommand "btrc-next-engine" { nativeBuildInputs = [ pkgs.python314 ]; } ''
           cp -r ${source} $out
           chmod -R u+w $out
-          python3 -m compileall -q --invalidation-mode unchecked-hash $out/compiler/python
+          python3 -m compileall -q --invalidation-mode unchecked-hash $out/engine/python
         '';
         # `btrcpy build <package>` and `btrcpy run <package>`, with the C compiler on its path. The
         # wrapper is a small compiled program rather than a shell script, which would cost more to
@@ -37,7 +37,7 @@
         btrcpy = pkgs.runCommand "btrcpy" { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
           makeBinaryWrapper ${pkgs.python314}/bin/python3 $out/bin/btrcpy \
             --prefix PATH : ${lib.makeBinPath [ pkgs.stdenv.cc ]} \
-            --set PYTHONPATH ${engine}/compiler/python \
+            --set PYTHONPATH ${engine}/engine/python \
             --add-flags "-B -S -m btrc"
         '';
         default = btrcpy;

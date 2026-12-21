@@ -43,8 +43,8 @@ def language(job: dict) -> loader.Language:
             loaded = loader.load(directory, cached[0], cached[1])
         else:
             meta_decls = reader.read(meta.META, meta.META.name)
-            files = [(str(p.relative_to(directory)), reader.read(p, str(p.relative_to(directory))))
-                     for p in sorted(directory.rglob("*.btrd"))]
+            files = [(rel, reader.read(p, rel)) for p in sorted(directory.rglob("*.btrd"))
+                     if (rel := str(p.relative_to(directory))) != meta.META.name]
             if cache is not None:
                 packed = marshal.dumps((reader.pack(meta_decls), [(rel, reader.pack(d)) for rel, d in files]))
             loaded = loader.load(directory, meta.Meta(meta_decls), files)

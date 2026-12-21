@@ -1,13 +1,13 @@
 """btrcpy, the btrc compiler in Python.
 
-A language is declared in btrd files, not here. compiler/meta.btrd declares what those files can
+A language is declared in btrd files, not here. spec/schema.btrd declares what those files can
 use: every annotation, and every built-in kind of parameter. A language's files declare its kinds
 of code, its types and its features: each feature has the pattern that is its syntax and, for a
 shorthand, the body that replaces it. A target's file has a template for each type and each core
 feature. The compiler's phases read those files and know no language:
 
     reader.py          reads one btrd file into its declarations and features
-    loader.py          a language's files to its tables, and refuses what meta.btrd doesn't declare
+    loader.py          a language's files to its tables, and refuses what schema.btrd doesn't declare
     lexer.py           source text to tokens, with the symbols that the patterns use
     parser.py          tokens to a syntax tree, by a grammar built from the patterns
     symbol_table.py    what each name refers to: scopes, and keeping the names in a shorthand's
@@ -23,7 +23,7 @@ feature. The compiler's phases read those files and know no language:
     code_generator.py  a checked declaration to the target's code, by filling the target's templates
 
     jobs.py            the two jobs that run those phases: parse one file, check one declaration
-    meta.py            what compiler/meta.btrd declares, which every annotation is checked against
+    meta.py            what spec/schema.btrd declares, which every annotation is checked against
     stages.py          the build's queries for those jobs
     program.py         the build's queries for the program: the instances of generic functions it uses,
                        its files in the target, its objects and its executable

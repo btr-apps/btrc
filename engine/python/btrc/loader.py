@@ -1,7 +1,7 @@
 """Reads a language's files into tables, and reports an error for anything it doesn't know.
 
-Every file is btrd, the format compiler/meta.btrd describes: annotations, then `keyword name;` for
-a declaration or `Result name<T>(Kind parameter, ...)` for a feature. meta.btrd also declares every
+Every file is btrd, the format spec/schema.btrd describes: annotations, then `keyword name;` for
+a declaration or `Result name<T>(Kind parameter, ...)` for a feature. schema.btrd also declares every
 annotation and every kind of parameter, so a language can use only what the compiler reads.
 
     load(directory)       a language: its kinds, types and features, and its target's templates
@@ -16,7 +16,7 @@ from pathlib import Path
 from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
                        part_literals, part_parameters, resolve)
 from .lexer import ALONE
-from .meta import Meta, declare_alias, type_components, validate_aliases
+from .meta import META, Meta, declare_alias, type_components, validate_aliases
 from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
                      read, split)
 
@@ -282,16 +282,16 @@ class Language:
 
 def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list]] | None = None) -> Language:
     """A language folder's files, read and checked: every btrd file under it."""
-    language, names = Language(meta or Meta()), set()
-    files = ([(str(path.relative_to(directory)), read(path, str(path.relative_to(directory))))
-              for path in sorted(directory.rglob("*.btrd"))] if parsed is None else parsed)
+    language, names, target_dirs = Language(meta or Meta()), set(), {}
+    files = ([(rel, read(path, rel)) for path in sorted(directory.rglob("*.btrd"))
+              if (rel := str(path.relative_to(directory))) != META.name] if parsed is None else parsed)
     files = sorted(files, key=lambda item: (len(Path(item[0]).parts), item[0]))
     for rel, declarations in files:
         targets = [each.name for each in declarations if isinstance(each, Declaration) and each.keyword == "target"]
         if len(targets) > 1 or (targets and language.targets.setdefault(targets[0], TargetFile()).target is not None):
             raise LanguageError(f"{Path(rel).name}: a target is declared once, in a file of its own")
-        parts = Path(rel).parts
-        owner = targets[0] if targets else (parts[0] if len(parts) > 1 and parts[0] in language.targets else None)
+        parent = Path(rel).parent
+        owner = target_dirs.setdefault(parent / targets[0], targets[0]) if targets else target_dirs.get(parent)
         for declaration in declarations:
             if isinstance(declaration, Declaration):
                 language.declare(declaration, owner)
